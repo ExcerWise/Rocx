@@ -8,7 +8,7 @@ use krilla::action::{Action, LinkAction};
 use krilla::annotation::{Annotation, LinkAnnotation, Target};
 use krilla::destination::{Destination, XyzDestination};
 use krilla::geom::{Point as KrillaPoint, Rect as KrillaRect};
-use krilla::metadata::Metadata;
+use krilla::metadata::{DateTime, Metadata};
 use krilla::outline::{Outline, OutlineNode};
 use krilla::page::Page;
 use krilla::surface::Surface;
@@ -29,7 +29,7 @@ use rocx_store::{
 
 use crate::error::IoError;
 use crate::limits::MAX_PDF_OUTLINE_DEPTH;
-use crate::pdf_export::PdfExportOptions;
+use crate::pdf_export::{PdfComplianceProfile, PdfExportOptions};
 
 /// Pre-indexed `(page_index, paragraph_id) -> (x0, y0)` top-left paragraph origins.
 pub(crate) type ParagraphOriginIndex = BTreeMap<(usize, u64), (f32, f32)>;
@@ -42,6 +42,8 @@ struct CoreXmlMetadata {
     description: Option<String>,
     keywords: Option<String>,
     language: Option<String>,
+    created: Option<String>,
+    modified: Option<String>,
 }
 
 /// Builds a fast lookup of every paragraph's top-left origin per page for outline and link jumps.
@@ -101,9 +103,10 @@ fn collect_para_origin(
     }
 }
 
-/// Resolved document metadata paired with the canonical trimmed language tag.
+/// Resolved document metadata paired with the canonical trimmed title and language tag.
 pub(crate) struct ResolvedPdfMetadata {
     pub(crate) metadata: Metadata,
+    pub(crate) title: Option<String>,
     pub(crate) language: Option<String>,
 }
 
@@ -114,11 +117,12 @@ pub(crate) fn build_pdf_metadata(
     limits: &ResourceLimits,
 ) -> Result<ResolvedPdfMetadata, IoError> {
     let core = read_core_properties(pkg, limits)?;
+    let title = non_empty_str(pdf_opts.title.as_deref(), core.title.as_deref());
     let language = non_empty_str(pdf_opts.language.as_deref(), core.language.as_deref());
 
     let mut meta = Metadata::new();
-    if let Some(title) = non_empty_str(pdf_opts.title.as_deref(), core.title.as_deref()) {
-        meta = meta.title(title);
+    if let Some(ref doc_title) = title {
+        meta = meta.title(doc_title.clone());
     }
     if let Some(author) = non_empty_str(pdf_opts.author.as_deref(), core.author.as_deref()) {
         meta = meta.authors(vec![author]);
@@ -143,10 +147,58 @@ pub(crate) fn build_pdf_metadata(
     if let Some(lang) = &language {
         meta = meta.language(lang.clone());
     }
+    if pdf_opts.compliance_profile != PdfComplianceProfile::Standard {
+        let dt = core
+            .modified
+            .as_deref()
+            .or(core.created.as_deref())
+            .and_then(parse_iso_datetime)
+            .unwrap_or_else(default_compliance_datetime);
+        meta = meta.creation_date(dt);
+    }
     Ok(ResolvedPdfMetadata {
         metadata: meta,
+        title,
         language,
     })
+}
+
+fn default_compliance_datetime() -> DateTime {
+    DateTime::new(2026)
+        .month(1)
+        .day(1)
+        .hour(0)
+        .minute(0)
+        .second(0)
+        .utc_offset_hour(0)
+}
+
+fn parse_iso_datetime(raw: &str) -> Option<DateTime> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    let year: u16 = trimmed.get(0..4)?.parse().ok()?;
+    let month: u8 = trimmed.get(5..7)?.parse().ok()?;
+    let day: u8 = trimmed.get(8..10)?.parse().ok()?;
+    let mut dt = DateTime::new(year).month(month).day(day);
+    if trimmed.len() >= 19
+        && (bytes.get(10) == Some(&b'T') || bytes.get(10) == Some(&b' '))
+        && bytes.get(13) == Some(&b':')
+        && bytes.get(16) == Some(&b':')
+        && let (Ok(hour), Ok(minute), Ok(second)) = (
+            trimmed[11..13].parse::<u8>(),
+            trimmed[14..16].parse::<u8>(),
+            trimmed[17..19].parse::<u8>(),
+        )
+    {
+        dt = dt.hour(hour).minute(minute).second(second).utc_offset_hour(0);
+    }
+    Some(dt)
 }
 
 fn non_empty_str(override_val: Option<&str>, fallback: Option<&str>) -> Option<String> {
@@ -232,6 +284,8 @@ fn assign_core_field(out: &mut CoreXmlMetadata, tag: &str, raw_value: &str) {
         "description" => out.description = Some(trimmed.to_owned()),
         "keywords" => out.keywords = Some(trimmed.to_owned()),
         "language" => out.language = Some(trimmed.to_owned()),
+        "created" => out.created = Some(trimmed.to_owned()),
+        "modified" => out.modified = Some(trimmed.to_owned()),
         _ => {}
     }
 }
@@ -301,6 +355,19 @@ pub(crate) struct PageLinkSlot {
     pub(crate) group: Option<TagGroup>,
 }
 
+/// Builds a minimal single-entry PDF outline for accessibility validators when no headings exist.
+pub(crate) fn build_fallback_ua_outline(title: Option<&str>) -> Outline {
+    let label = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Document")
+        .to_owned();
+    let dest = XyzDestination::new(0, KrillaPoint::from_xy(0.0, 0.0));
+    let mut outline = Outline::new();
+    outline.push_child(OutlineNode::new(label, dest).with_open(true));
+    outline
+}
+
 /// Emits external URI and internal `#bookmark` link annotations onto `pdf_page`.
 pub(crate) fn emit_page_link_annotations(
     pdf_page: &mut Page<'_>,
@@ -308,6 +375,7 @@ pub(crate) fn emit_page_link_annotations(
     layout: &DocumentLayout,
     origins: &ParagraphOriginIndex,
     enable_tagging: bool,
+    require_annotation_alt: bool,
 ) -> Vec<PageLinkSlot> {
     let mut slots = Vec::with_capacity(links.len());
     for link in links {
@@ -317,7 +385,14 @@ pub(crate) fn emit_page_link_annotations(
         let Some(target) = resolve_link_target(link, layout, origins) else {
             continue;
         };
-        let annot = Annotation::from(LinkAnnotation::new(rect, target));
+        let annot = if require_annotation_alt {
+            Annotation::new_link(
+                LinkAnnotation::new(rect, target),
+                Some(link_annotation_alt_text(link)),
+            )
+        } else {
+            Annotation::from(LinkAnnotation::new(rect, target))
+        };
         let group = if enable_tagging {
             let annot_id = pdf_page.add_tagged_annotation(annot);
             Some(TagGroup::with_children(Tag::Link, vec![annot_id.into()]))
@@ -331,6 +406,18 @@ pub(crate) fn emit_page_link_annotations(
         });
     }
     slots
+}
+
+fn link_annotation_alt_text(link: &PdfLinkTarget) -> String {
+    let raw = link.target.trim();
+    if raw.is_empty() {
+        "Document link".to_owned()
+    } else if link.is_internal_bookmark {
+        let name = raw.strip_prefix('#').unwrap_or(raw);
+        format!("Link to bookmark {name}")
+    } else {
+        raw.to_owned()
+    }
 }
 
 fn resolve_link_target(
@@ -371,6 +458,7 @@ pub(crate) struct PageTagSession<'a> {
     blocks: &'a [PdfSemanticNode],
     run_texts: &'a BTreeMap<usize, GlyphRunSemantics>,
     outlined_fonts: Option<&'a BTreeSet<FontKey>>,
+    require_heading_title: bool,
     top_idx: usize,
     stack: Vec<ActiveTagScope<'a>>,
     link_slots: Vec<PageLinkSlot>,
@@ -385,6 +473,7 @@ impl<'a> PageTagSession<'a> {
             blocks: &semantics.blocks,
             run_texts: &semantics.run_texts,
             outlined_fonts: None,
+            require_heading_title: false,
             top_idx: 0,
             stack: Vec::new(),
             link_slots,
@@ -402,12 +491,18 @@ impl<'a> PageTagSession<'a> {
             blocks: &semantics.blocks,
             run_texts: &semantics.run_texts,
             outlined_fonts: Some(outlined_fonts),
+            require_heading_title: false,
             top_idx: 0,
             stack: Vec::new(),
             link_slots,
             root_groups: Vec::new(),
             active_content_tag: false,
         }
+    }
+
+    pub(crate) fn with_require_heading_title(mut self, require: bool) -> Self {
+        self.require_heading_title = require;
+        self
     }
 
     /// Advances semantic scopes to `cmd_idx` and begins a leaf tag on `surface` if appropriate.
@@ -518,9 +613,12 @@ impl<'a> PageTagSession<'a> {
             let Some(node) = next_node else {
                 break;
             };
+            let heading_title = (self.require_heading_title
+                && matches!(node.role, PdfBlockRole::Heading(_)))
+            .then(|| extract_heading_title(node, self.run_texts));
             self.stack.push(ActiveTagScope {
                 node,
-                group: TagGroup::new(tag_kind_for_node(node)),
+                group: TagGroup::new(tag_kind_for_node_with_title(node, heading_title)),
                 next_child_idx: 0,
                 active_link_idx: None,
             });
@@ -600,13 +698,34 @@ impl<'a> PageTagSession<'a> {
     }
 }
 
+fn extract_heading_title(
+    node: &PdfSemanticNode,
+    run_texts: &BTreeMap<usize, GlyphRunSemantics>,
+) -> String {
+    let mut raw = String::new();
+    for (_, sem) in run_texts.range(node.start_cmd..node.end_cmd) {
+        raw.push_str(&sem.text);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "Heading".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[cfg(test)]
 fn tag_kind_for_node(node: &PdfSemanticNode) -> TagKind {
+    tag_kind_for_node_with_title(node, None)
+}
+
+fn tag_kind_for_node_with_title(node: &PdfSemanticNode, heading_title: Option<String>) -> TagKind {
     match node.role {
         PdfBlockRole::Paragraph | PdfBlockRole::Artifact => Tag::P.into(),
         PdfBlockRole::Heading(level) => {
             let clamped =
                 NonZeroU16::new(u16::from(level.clamp(1, 6))).expect("clamped heading level >= 1");
-            Tag::Hn(clamped, None).into()
+            Tag::Hn(clamped, heading_title).into()
         }
         PdfBlockRole::Table => Tag::Table.into(),
         PdfBlockRole::TableRow => Tag::TR.into(),
@@ -1156,7 +1275,8 @@ mod tests {
         });
         let page_settings = PageSettings::from_wh(612.0, 792.0).expect("page settings");
         let mut p1 = krilla_doc.start_page_with(page_settings.clone());
-        let untagged_slots = emit_page_link_annotations(&mut p1, &links, &layout, &origins, false);
+        let untagged_slots =
+            emit_page_link_annotations(&mut p1, &links, &layout, &origins, false, false);
         assert_eq!(untagged_slots.len(), 3);
         assert!(untagged_slots.iter().all(|s| s.group.is_none()));
         p1.finish();
@@ -1166,7 +1286,8 @@ mod tests {
         let _ = tag_kind_for_node(&sem.blocks[3]);
 
         let mut p2 = krilla_doc.start_page_with(page_settings);
-        let tagged_slots = emit_page_link_annotations(&mut p2, &links, &layout, &origins, true);
+        let tagged_slots =
+            emit_page_link_annotations(&mut p2, &links, &layout, &origins, true, true);
         assert_eq!(tagged_slots.len(), 3);
 
         let leaf = DisplayCommand::FillRect {

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use krilla::configure::{Accessibility, Archival, ConfigurationBuilder, ValidationError};
 use krilla::error::KrillaError;
 use krilla::image::Image as KrillaImage;
 use krilla::tagging::TagTree;
@@ -28,8 +29,8 @@ use crate::error::IoError;
 use crate::limits::{MAX_FONT_OUTLINE_RETRIES, MAX_PDF_PAGES};
 use crate::pdf_export::fonts::{CidEmbedContext, PdfFontCache};
 use crate::pdf_export::semantic::{
-    PageTagSession, ParagraphOriginIndex, build_pdf_metadata, build_pdf_outline,
-    emit_page_link_annotations, index_paragraph_origins,
+    PageTagSession, ParagraphOriginIndex, build_fallback_ua_outline, build_pdf_metadata,
+    build_pdf_outline, emit_page_link_annotations, index_paragraph_origins,
 };
 use crate::pdf_export::writer::{
     PdfPageWriter, panic_message, validate_page_complexity, validate_page_settings,
@@ -308,7 +309,19 @@ pub fn export_document_to_pdf(
 
         match inner {
             Ok(bytes) => {
-                let final_bytes = if opts.pdf.interactive_forms {
+                let is_compliance =
+                    opts.pdf.compliance_profile != PdfComplianceProfile::Standard;
+                let final_bytes = if is_compliance {
+                    if opts.pdf.interactive_forms && forms::has_form_widgets(layout) {
+                        warnings.push(ImportWarning {
+                            kind: ImportWarningKind::Loss,
+                            part: None,
+                            message: "interactive PDF form widgets were flattened for compliance export"
+                                .to_owned(),
+                        });
+                    }
+                    bytes
+                } else if opts.pdf.interactive_forms {
                     forms::append_acroform_incremental(&bytes, layout)?
                 } else {
                     bytes
@@ -334,6 +347,9 @@ pub fn export_document_to_pdf(
                     ),
                 });
             }
+            Err(KrillaError::Validation(errors)) => {
+                return Err(IoError::PdfExport(format_validation_errors(&errors)));
+            }
             Err(err) => return Err(IoError::PdfExport(format!("krilla PDF error: {err:?}"))),
         }
     }
@@ -341,6 +357,69 @@ pub fn export_document_to_pdf(
     Err(IoError::PdfExport(
         "exhausted PDF font outline fallback retries".to_owned(),
     ))
+}
+
+fn format_validation_errors(errors: &[(ValidationError, krilla::configure::Validators)]) -> String {
+    let mut parts = Vec::with_capacity(errors.len());
+    for (err, _) in errors {
+        let label = match err {
+            ValidationError::NoDocumentTitle => "missing document title".to_owned(),
+            ValidationError::NoDocumentLanguage => "missing document language".to_owned(),
+            ValidationError::MissingAltText(_) => "figure or formula missing alt text".to_owned(),
+            ValidationError::MissingAnnotationAltText(_) => {
+                "link annotation missing alt text".to_owned()
+            }
+            ValidationError::MissingDocumentOutline => "missing document outline".to_owned(),
+            ValidationError::MissingHeadingTitle => "heading missing title".to_owned(),
+            ValidationError::MissingTagging => "document tagging is required".to_owned(),
+            ValidationError::MissingDocumentDate => "missing document date".to_owned(),
+            ValidationError::RestrictedLicense(_) => {
+                "font license restricts embedding".to_owned()
+            }
+            other => format!("{other:?}"),
+        };
+        if !parts.contains(&label) {
+            parts.push(label);
+        }
+    }
+    format!("PDF compliance validation failed: {}", parts.join("; "))
+}
+
+fn build_serialize_settings(pdf_opts: &PdfExportOptions) -> Result<SerializeSettings, IoError> {
+    match pdf_opts.compliance_profile {
+        PdfComplianceProfile::Standard => Ok(SerializeSettings {
+            compress_content_streams: true,
+            enable_tagging: pdf_opts.include_tags,
+            ..SerializeSettings::default()
+        }),
+        PdfComplianceProfile::PdfA2b => {
+            let configuration = ConfigurationBuilder::new()
+                .with_archival_validator(Archival::A2_B)
+                .finish()
+                .map_err(|err| IoError::PdfExport(format!("invalid PDF/A-2b config: {err:?}")))?;
+            Ok(SerializeSettings {
+                compress_content_streams: true,
+                no_device_cs: true,
+                xmp_metadata: true,
+                enable_tagging: pdf_opts.include_tags,
+                configuration,
+                ..SerializeSettings::default()
+            })
+        }
+        PdfComplianceProfile::PdfUa1 => {
+            let configuration = ConfigurationBuilder::new()
+                .with_accessibility_validator(Accessibility::UA1)
+                .finish()
+                .map_err(|err| IoError::PdfExport(format!("invalid PDF/UA-1 config: {err:?}")))?;
+            Ok(SerializeSettings {
+                compress_content_streams: true,
+                xmp_metadata: true,
+                enable_tagging: true,
+                configuration,
+                ..SerializeSettings::default()
+            })
+        }
+    }
 }
 
 fn compute_export_layout(
@@ -381,19 +460,22 @@ fn render_semantic_attempt(
     font_cache: &mut PdfFontCache,
     outlined_fonts: &BTreeSet<FontKey>,
 ) -> Result<Result<Vec<u8>, KrillaError>, IoError> {
-    let settings = SerializeSettings {
-        compress_content_streams: true,
-        enable_tagging: input.opts.pdf.include_tags,
-        ..SerializeSettings::default()
-    };
+    let settings = build_serialize_settings(&input.opts.pdf)?;
+    let is_compliance = input.opts.pdf.compliance_profile != PdfComplianceProfile::Standard;
+    let is_ua1 = input.opts.pdf.compliance_profile == PdfComplianceProfile::PdfUa1;
+    let enable_tagging = input.opts.pdf.include_tags || is_ua1;
+    let embed_subset_fonts = input.opts.pdf.embed_subset_fonts || is_compliance;
+
     let mut doc = Document::new_with(settings);
     let resolved_meta = build_pdf_metadata(input.ctx.package, &input.opts.pdf, &input.opts.limits)?;
     doc.set_metadata(resolved_meta.metadata);
 
-    if input.opts.pdf.include_outline
-        && let Some(outline) = build_pdf_outline(input.layout, input.origins)
-    {
-        doc.set_outline(outline);
+    if input.opts.pdf.include_outline || is_ua1 {
+        let outline = build_pdf_outline(input.layout, input.origins)
+            .or_else(|| is_ua1.then(|| build_fallback_ua_outline(resolved_meta.title.as_deref())));
+        if let Some(outline) = outline {
+            doc.set_outline(outline);
+        }
     }
 
     let mut image_cache: BTreeMap<u64, KrillaImage> = BTreeMap::new();
@@ -410,16 +492,17 @@ fn render_semantic_attempt(
                 &page_sem.links,
                 input.layout,
                 input.origins,
-                input.opts.pdf.include_tags,
+                enable_tagging,
+                is_ua1,
             )
         } else {
             Vec::new()
         };
 
-        let mut tag_session =
-            input.opts.pdf.include_tags.then(|| {
-                PageTagSession::new_with_outlined_fonts(page_sem, link_slots, outlined_fonts)
-            });
+        let mut tag_session = enable_tagging.then(|| {
+            PageTagSession::new_with_outlined_fonts(page_sem, link_slots, outlined_fonts)
+                .with_require_heading_title(is_ua1)
+        });
 
         {
             let mut surface = pdf_page.surface();
@@ -427,7 +510,7 @@ fn render_semantic_attempt(
                 let cid_ctx = CidEmbedContext {
                     font_cache,
                     outlined_fonts,
-                    embed_subset_fonts: input.opts.pdf.embed_subset_fonts,
+                    embed_subset_fonts,
                 };
                 let mut writer = PdfPageWriter::new(
                     &mut surface,
@@ -449,7 +532,7 @@ fn render_semantic_attempt(
         }
     }
 
-    if input.opts.pdf.include_tags {
+    if enable_tagging {
         doc.set_tag_tree(tag_tree);
     }
 
@@ -632,5 +715,57 @@ mod tests {
             PdfExportOptions::default().compliance_profile,
             super::PdfComplianceProfile::Standard
         );
+    }
+
+    #[test]
+    fn pdfa2b_and_pdfua1_profiles_validate_xmp_tagging_and_missing_title_rejection() {
+        let pkg = OoxmlPackage::new_blank();
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let ctx = ExportContext {
+            package: &pkg,
+            layout: None,
+            fonts: Some(&fonts),
+        };
+
+        // PDF/A-2b succeeds and emits PDF/A-2B XMP markers.
+        let pdfa_opts = ExportOptions {
+            pdf: PdfExportOptions {
+                title: Some("Archival Spec".to_owned()),
+                compliance_profile: super::PdfComplianceProfile::PdfA2b,
+                ..PdfExportOptions::default()
+            },
+            ..ExportOptions::default()
+        };
+        let (pdfa_bytes, _) = export_document_to_pdf(&ctx, &pdfa_opts).expect("PDF/A-2b succeeds");
+        assert!(pdfa_bytes.starts_with(b"%PDF-1."));
+        assert!(pdfa_bytes.windows(10).any(|w| w == b"pdfaid:par"));
+
+        // PDF/UA-1 without title fails krilla validation with descriptive error.
+        let ua_missing_title = ExportOptions {
+            pdf: PdfExportOptions {
+                language: Some("en-US".to_owned()),
+                compliance_profile: super::PdfComplianceProfile::PdfUa1,
+                ..PdfExportOptions::default()
+            },
+            ..ExportOptions::default()
+        };
+        let err = export_document_to_pdf(&ctx, &ua_missing_title)
+            .expect_err("PDF/UA-1 without title must fail validation");
+        assert!(err.to_string().contains("missing document title"));
+
+        // PDF/UA-1 with title + language succeeds and emits /StructTreeRoot + pdfuaid:part.
+        let ua_opts = ExportOptions {
+            pdf: PdfExportOptions {
+                title: Some("Accessible Spec".to_owned()),
+                language: Some("en-US".to_owned()),
+                compliance_profile: super::PdfComplianceProfile::PdfUa1,
+                ..PdfExportOptions::default()
+            },
+            ..ExportOptions::default()
+        };
+        let (ua_bytes, _) = export_document_to_pdf(&ctx, &ua_opts).expect("PDF/UA-1 succeeds");
+        assert!(ua_bytes.starts_with(b"%PDF-1."));
+        assert!(ua_bytes.windows(15).any(|w| w == b"/StructTreeRoot"));
+        assert!(ua_bytes.windows(10).any(|w| w == b"pdfuaid:pa"));
     }
 }

@@ -47,6 +47,11 @@ struct PdfFormWidget {
     kind: WidgetKind,
 }
 
+/// Returns `true` when `layout` contains at least one exportable interactive form widget.
+pub(crate) fn has_form_widgets(layout: &DocumentLayout) -> bool {
+    !collect_form_widgets(layout).is_empty()
+}
+
 /// Appends an ISO 32000-1 §7.5.6 incremental `/AcroForm` update onto a `krilla`-emitted PDF when
 /// `layout` contains at least one interactive form widget; returns `pdf_bytes` unchanged otherwise.
 pub fn append_acroform_incremental(

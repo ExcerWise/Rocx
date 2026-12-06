@@ -18,7 +18,8 @@ use rocx_paint_ir::PredecodedMediaCache;
 use crate::error::{SandboxError, SandboxFailureKind};
 use crate::limits::SandboxPolicy;
 use crate::protocol::{
-    FrameKind, ValidatedEmbeddedFont, WorkerRequest, WorkerResponse, read_frame, write_frame,
+    FrameKind, ValidatedEmbeddedFont, WorkerPassword, WorkerRequest, WorkerResponse, read_frame,
+    write_frame,
 };
 
 #[cfg(feature = "test-probes")]
@@ -160,6 +161,10 @@ impl SandboxedDocumentLoader {
             is_global_normal: opts.is_global_normal,
             skip_embedded_media: policy.skip_embedded_media,
             source_file_name,
+            password: opts
+                .password
+                .as_ref()
+                .map(|cred| WorkerPassword::new(cred.as_str())),
         };
         let resp = self.run_worker_request(&req, opts, policy)?;
         match resp {
@@ -244,7 +249,7 @@ impl SandboxedDocumentLoader {
         policy: &SandboxPolicy,
     ) -> Result<WorkerResponse, SandboxError> {
         let exe = self.resolve_worker_exe(policy)?;
-        let encoded_req = postcard::to_allocvec(req).map_err(|err| SandboxError {
+        let mut encoded_req = postcard::to_allocvec(req).map_err(|err| SandboxError {
             kind: SandboxFailureKind::ProtocolViolation,
             detail: format!("failed to serialize worker request: {err}"),
             exit_status: None,
@@ -314,6 +319,7 @@ impl SandboxedDocumentLoader {
                 tier,
                 skip_media,
             );
+            encoded_req.fill(0);
             drop(stdin_pipe);
             res
         });

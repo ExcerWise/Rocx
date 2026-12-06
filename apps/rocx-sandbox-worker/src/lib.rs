@@ -6,7 +6,7 @@ use std::io::{stdin, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rocx_io::{FormatRegistry, ImportOptions};
+use rocx_io::{FormatRegistry, ImportOptions, SecretCredential};
 use rocx_os_sandbox::{OsSandboxLimits, enter_worker_sandbox};
 use rocx_sandbox::{
     FrameKind, RetryTier, WorkerErrorPayload, WorkerImportPayload, WorkerRequest, WorkerResponse,
@@ -66,6 +66,7 @@ pub fn handle_import_with_registry(
             is_global_normal,
             skip_embedded_media,
             source_file_name,
+            password,
         } => {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let opts = ImportOptions {
@@ -73,6 +74,7 @@ pub fn handle_import_with_registry(
                     template_open_mode,
                     source_path: source_file_name.map(PathBuf::from),
                     is_global_normal,
+                    password: password.map(|pw| SecretCredential::new(pw.as_str())),
                     ..ImportOptions::default()
                 };
                 let mut imported = registry.import_bytes(&format, &raw_bytes, &opts)?;
@@ -301,6 +303,7 @@ mod tests {
             is_global_normal: false,
             skip_embedded_media: false,
             source_file_name: Some("note.txt".to_owned()),
+            password: None,
         };
         match handle_import_with_registry(ok_req, &registry) {
             WorkerResponse::Ok(payload) => assert_eq!(payload.format, FormatId::PlainText),
@@ -315,6 +318,7 @@ mod tests {
             is_global_normal: false,
             skip_embedded_media: true,
             source_file_name: Some("corrupt.docx".to_owned()),
+            password: None,
         };
         match handle_import_with_registry(bad_req, &registry) {
             WorkerResponse::Err(err) => {
@@ -323,5 +327,9 @@ mod tests {
             }
             other => panic!("expected Err payload, got {other:?}"),
         }
+
+        let pw = rocx_sandbox::WorkerPassword::new("S3cr3t!");
+        assert_eq!(format!("{pw:?}"), "WorkerPassword(<redacted>)");
+        assert_eq!(pw.as_str(), "S3cr3t!");
     }
 }

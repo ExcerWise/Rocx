@@ -6,7 +6,11 @@ pub mod catalog;
 pub mod desktop_keys;
 pub mod limits;
 
-pub use catalog::{Catalog, I18nError, Locale, LocaleOverlay, TextDirection, catalog};
+pub use catalog::{
+    Catalog, I18nError, Locale, LocaleOverlay, TextDirection, catalog,
+    clear_all_runtime_locale_overlays, clear_runtime_locale_overlay, runtime_locale_overlay,
+    set_runtime_locale_overlay,
+};
 pub use desktop_keys::{DESKTOP_EN_KEYS, desktop_key_count};
 pub use limits::{
     MAX_CATALOG_KEYS, MAX_INTERPOLATED_BYTES, MAX_INTERPOLATION_PARAMS, MAX_KEY_BYTES,
@@ -368,5 +372,61 @@ mod tests {
             bounded.insert("overflow", "v"),
             Err(I18nError::LimitExceeded(_))
         ));
+    }
+
+    #[test]
+    fn runtime_locale_overlay_applies_to_translate_format_and_effective_direction() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::{
+            clear_all_runtime_locale_overlays, clear_runtime_locale_overlay,
+            runtime_locale_overlay, set_runtime_locale_overlay,
+        };
+
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                clear_all_runtime_locale_overlays();
+            }
+        }
+
+        let _lock = TEST_LOCK.lock().expect("lock runtime overlay test");
+        let _guard = Guard;
+
+        let base = catalog(Locale::Fr);
+        let plain_key = base
+            .keys()
+            .find(|k| base.get(k).is_some_and(|v| !v.contains('{')))
+            .expect("plain key")
+            .to_owned();
+        let untouched_key = base
+            .keys()
+            .find(|k| *k != plain_key && base.get(k).is_some())
+            .expect("untouched key")
+            .to_owned();
+        let original = base.translate(&plain_key);
+        let untouched_original = base.translate(&untouched_key);
+        assert_eq!(base.effective_direction(), TextDirection::Ltr);
+
+        let mut overlay = LocaleOverlay::new().with_direction(TextDirection::Rtl);
+        overlay
+            .insert(&plain_key, "Libelle {org}")
+            .expect("insert override");
+        set_runtime_locale_overlay(Locale::Fr, Arc::new(overlay));
+
+        assert!(runtime_locale_overlay(Locale::Fr).is_some());
+        assert_eq!(base.effective_direction(), TextDirection::Rtl);
+        assert_eq!(base.translate(&plain_key), "Libelle {org}");
+        assert_eq!(
+            base.format(&plain_key, &[("org", "Acme")]).expect("format"),
+            "Libelle Acme"
+        );
+        assert_eq!(base.translate(&untouched_key), untouched_original);
+
+        clear_runtime_locale_overlay(Locale::Fr);
+        assert!(runtime_locale_overlay(Locale::Fr).is_none());
+        assert_eq!(base.effective_direction(), TextDirection::Ltr);
+        assert_eq!(base.translate(&plain_key), original);
     }
 }

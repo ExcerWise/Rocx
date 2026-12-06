@@ -13,8 +13,8 @@ pub use error::{SandboxError, SandboxFailureKind};
 pub use limits::{RetryTier, SandboxPolicy};
 pub use loader::{SandboxedDocumentLoader, SandboxedImportResult};
 pub use protocol::{
-    FrameKind, ValidatedEmbeddedFont, WorkerErrorPayload, WorkerImportPayload, WorkerRequest,
-    WorkerResponse, read_frame, write_frame, write_postcard_frame,
+    FrameKind, ValidatedEmbeddedFont, WorkerErrorPayload, WorkerImportPayload, WorkerPassword,
+    WorkerRequest, WorkerResponse, read_frame, write_frame, write_postcard_frame,
 };
 
 #[cfg(feature = "test-probes")]

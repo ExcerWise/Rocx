@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, RwLock};
 
 use rocx_contracts::EngineError;
 use serde::{Deserialize, Serialize};
@@ -449,6 +449,39 @@ pub fn catalog(locale: Locale) -> &'static Catalog {
     Catalog::for_locale(locale)
 }
 
+static RUNTIME_OVERLAYS: LazyLock<RwLock<BTreeMap<Locale, Arc<LocaleOverlay>>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// Registers or replaces the process-wide runtime [`LocaleOverlay`] for `locale`.
+pub fn set_runtime_locale_overlay(locale: Locale, overlay: Arc<LocaleOverlay>) {
+    if let Ok(mut guard) = RUNTIME_OVERLAYS.write() {
+        guard.insert(locale, overlay);
+    }
+}
+
+/// Removes any process-wide runtime [`LocaleOverlay`] registered for `locale`.
+pub fn clear_runtime_locale_overlay(locale: Locale) {
+    if let Ok(mut guard) = RUNTIME_OVERLAYS.write() {
+        guard.remove(&locale);
+    }
+}
+
+/// Removes all process-wide runtime [`LocaleOverlay`] entries.
+pub fn clear_all_runtime_locale_overlays() {
+    if let Ok(mut guard) = RUNTIME_OVERLAYS.write() {
+        guard.clear();
+    }
+}
+
+/// Returns the active process-wide runtime [`LocaleOverlay`] for `locale`, if registered.
+#[must_use]
+pub fn runtime_locale_overlay(locale: Locale) -> Option<Arc<LocaleOverlay>> {
+    RUNTIME_OVERLAYS
+        .read()
+        .ok()
+        .and_then(|guard| guard.get(&locale).cloned())
+}
+
 impl Catalog {
     /// Returns the static parsed [`Catalog`] for `locale`.
     #[must_use]
@@ -489,6 +522,14 @@ impl Catalog {
         self.locale.direction()
     }
 
+    /// Returns the effective UI text direction, applying any active runtime overlay override.
+    #[must_use]
+    pub fn effective_direction(&self) -> TextDirection {
+        runtime_locale_overlay(self.locale)
+            .and_then(|ov| ov.direction())
+            .unwrap_or_else(|| self.direction())
+    }
+
     /// Returns the number of non-metadata (`_` keys excluded) entries imported from the locale JSON.
     #[must_use]
     pub fn imported_key_count(&self) -> usize {
@@ -524,19 +565,23 @@ impl Catalog {
         lookup_desktop_key_for_locale(self.locale, key).or_else(|| lookup_desktop_key(key))
     }
 
-    /// Resolves `key` into an owned `String`, falling back to `??<key>??` when missing.
+    /// Resolves `key` into an owned `String` (checking any active runtime overlay first),
+    /// falling back to `??<key>??` when missing.
     #[must_use]
     pub fn translate(&self, key: &str) -> String {
-        if let Some(value) = self.get(key) {
+        let overlay = runtime_locale_overlay(self.locale);
+        if let Some(value) = self.lookup_with_overlay(key, overlay.as_deref()) {
             return value.to_owned();
         }
         missing_key_sentinel(key)
     }
 
     /// Formats `key` using single-pass non-recursive placeholder interpolation bounded by
-    /// `MAX_INTERPOLATION_PARAMS`, `MAX_PLACEHOLDER_VALUE_BYTES`, and `MAX_INTERPOLATED_BYTES`.
+    /// `MAX_INTERPOLATION_PARAMS`, `MAX_PLACEHOLDER_VALUE_BYTES`, and `MAX_INTERPOLATED_BYTES`,
+    /// checking any active runtime overlay first.
     pub fn format(&self, key: &str, params: &[(&str, &str)]) -> Result<String, I18nError> {
-        self.format_with_overlay(key, params, None)
+        let overlay = runtime_locale_overlay(self.locale);
+        self.format_with_overlay(key, params, overlay.as_deref())
     }
 
     /// Resolves `key` checking `overlay` first, then falling back to [`Self::get`].

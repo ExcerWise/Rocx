@@ -70,6 +70,40 @@ pub enum SelfTestKind {
     RunawayAllocation(usize),
 }
 
+/// Redacting and zero-on-drop UTF-8 credential forwarded to the confined sandbox worker.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerPassword {
+    bytes: Vec<u8>,
+}
+
+impl WorkerPassword {
+    /// Wraps a UTF-8 credential string.
+    #[must_use]
+    pub fn new(password: impl Into<String>) -> Self {
+        Self {
+            bytes: password.into().into_bytes(),
+        }
+    }
+
+    /// Returns the credential as a UTF-8 string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes).unwrap_or("")
+    }
+}
+
+impl std::fmt::Debug for WorkerPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkerPassword(<redacted>)")
+    }
+}
+
+impl Drop for WorkerPassword {
+    fn drop(&mut self) {
+        self.bytes.fill(0);
+    }
+}
+
 /// Request sent from the parent process to `rocx-sandbox-worker` over stdin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkerRequest {
@@ -89,6 +123,9 @@ pub enum WorkerRequest {
         skip_embedded_media: bool,
         /// Basename of source file if available (never host directory paths).
         source_file_name: Option<String>,
+        /// Optional password/credential passed to encrypted document importers.
+        #[serde(default)]
+        password: Option<WorkerPassword>,
     },
     /// Feature-gated confinement/crash probe for integration tests.
     #[cfg(feature = "test-probes")]
