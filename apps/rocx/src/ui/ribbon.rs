@@ -53,6 +53,7 @@ use crate::chrome_router::{
     ProjectedRibbonTab, ProjectedSlot, RibbonTabHeader,
 };
 use crate::feature_groups::FeatureGroup;
+use crate::launcher::{EditionActionCategory, EditionActionDispatcher};
 use crate::limits::MAX_RECENT_FILES;
 use crate::native_io::{
     confined_templates_dir, scan_personal_templates, scan_personal_templates_for_language,
@@ -3261,6 +3262,7 @@ pub struct BackstageProps<'a> {
     pub on_about: CustomUiDispatcher,
     pub on_open_recent: PathCallback,
     pub on_new_from_template_path: PathCallback,
+    pub on_edition_action: EditionActionDispatcher,
     pub help_registry: Option<&'a HelpHitRegistry>,
 }
 
@@ -3401,6 +3403,10 @@ fn render_backstage_rail(props: &BackstageProps<'_>, cat: &Catalog, cx: &App) ->
     let vis = props.state.chrome.feature_visibility;
     let show_templates = vis.is_enabled(FeatureGroup::StylesAndTemplates);
     let show_multi_export = vis.is_enabled(FeatureGroup::MultiFormatExport);
+    let edition_actions = props
+        .state
+        .edition_hooks
+        .ui_actions(&props.state.session, &props.state.profile);
 
     v_flex()
         .w(px(230.0))
@@ -3519,6 +3525,30 @@ fn render_backstage_rail(props: &BackstageProps<'_>, cat: &Catalog, cx: &App) ->
                 .on_click(move |_, window, cx| on_new_win(window, cx)),
         )
         .child(slot_btn("file.properties", "desktop.documentProperties"))
+        .when(!edition_actions.is_empty(), |rail| {
+            let mut r = rail.child(div().h(px(1.0)).w_full().bg(cx.theme().border.opacity(0.3)));
+            for action in edition_actions {
+                let icon = match action.category {
+                    EditionActionCategory::Export => IconName::FileOutput,
+                    EditionActionCategory::Security => IconName::ShieldCheck,
+                    EditionActionCategory::Governance => IconName::Tag,
+                };
+                let aid = action.id;
+                let on_ed = Rc::clone(&props.on_edition_action);
+                r = r.child(
+                    Button::new(SharedString::from(format!("backstage-edition-{aid}")))
+                        .icon(lucide_15_icon(icon))
+                        .label(action.label)
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .justify_start()
+                        .text_color(props.tokens.backstage_rail_fg)
+                        .on_click(move |_, window, cx| on_ed(aid.clone(), window, cx)),
+                );
+            }
+            r
+        })
         .child(slot_btn("app.settings", "desktop.settings"))
         .child(slot_btn("help.onlineHelp", "help.onlineHelp"))
         .child(slot_btn("help.howTo", "help.howTo"))

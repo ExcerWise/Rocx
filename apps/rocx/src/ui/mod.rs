@@ -6471,6 +6471,95 @@ impl AppWorkspaceView {
         self.open_dialog_for_kind(ActiveDialog::ConvertToMasterPrompt, window, cx);
     }
 
+    /// Opens an interactive modal dialog for the edition action matching `action_id`.
+    pub(crate) fn open_edition_action(
+        &mut self,
+        action_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(descriptor) = self
+            .state
+            .edition_hooks
+            .ui_actions(&self.state.session, &self.state.profile)
+            .into_iter()
+            .find(|a| a.id == action_id)
+        else {
+            self.state.chrome.last_status_banner =
+                Some(format!("Action '{action_id}' is not available."));
+            cx.notify();
+            return;
+        };
+        self.close_backstage(window, cx);
+        self.dialog_host.edition_action.open(descriptor);
+        self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
+    }
+
+    /// Executes the active [`ActiveDialog::EditionAction`] form against [`EditionHooks`].
+    pub(crate) fn execute_active_edition_action(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut dialog_state = self.dialog_host.edition_action.clone();
+        let res = crate::ui::dialogs::edition_action_dialog::execute_edition_action_state(
+            &mut self.state,
+            &mut dialog_state,
+        );
+        self.dialog_host.edition_action = dialog_state;
+        if let Ok(outcome) = res
+            && let Some(bytes) = outcome.updated_docx_bytes
+        {
+            match OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT) {
+                Ok((pkg, _warnings)) => {
+                    let source_path = self.state.session.lifecycle().source_path.clone();
+                    let locale = self.state.session.locale();
+                    let chrome_mode = self.state.session.chrome_mode();
+                    let view_mode = self.state.session.view_mode();
+                    let page_spread_mode = self.state.session.page_spread_mode();
+                    let cfg = SessionConfig {
+                        font_registry: Some(Arc::clone(self.state.session.fonts_arc())),
+                        format_registry: Some(
+                            crate::launcher::build_format_registry_with_hooks(
+                                self.state.edition_hooks.as_ref(),
+                            ),
+                        ),
+                        locale,
+                        chrome_mode,
+                        view_mode,
+                        page_spread_mode,
+                        sandbox: self.state.session.sandbox().clone(),
+                        ..SessionConfig::default()
+                    };
+                    match EditorSession::from_package(pkg, source_path, cfg) {
+                        Ok(mut refreshed) => {
+                            let _ =
+                                sync_profile_custom_dictionary(&self.state.profile, &mut refreshed);
+                            let _ =
+                                sync_profile_user_dictionaries(&self.state.profile, &mut refreshed);
+                            sync_profile_proofing_settings(&self.state.settings, &mut refreshed);
+                            self.state.edition_hooks.configure_session(&mut refreshed);
+                            self.state.session = refreshed;
+                            self.state.sync_chrome_from_session();
+                            self.reset_document_switch_caches();
+                            self.canvas_view
+                                .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+                        }
+                        Err(err) => {
+                            self.dialog_host.edition_action.validation_error =
+                                Some(format!("Updated document applied, but session reload failed: {err}"));
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.dialog_host.edition_action.validation_error =
+                        Some(format!("Updated document bytes invalid: {err}"));
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn select_ribbon_tab(
         &mut self,
         tab_id: &'static str,
@@ -7611,7 +7700,8 @@ impl Render for AppWorkspaceView {
                 current_page,
                 total_pages,
             );
-            let w_open_pages = weak;
+            let w_open_pages = weak.clone();
+            let w_edition_sb = weak;
             root = root.child(render_status_bar(
                 &StatusBarRenderProps {
                     state: &self.state,
@@ -7625,6 +7715,11 @@ impl Render for AppWorkspaceView {
                             view.open_workspace_panel_preserving_slot(ActivePanel::Navigation);
                             view.nav_tab = NavigationTabKind::Pages;
                             cx.notify();
+                        });
+                    }),
+                    on_edition_action: Rc::new(move |action_id, window, app| {
+                        let _ = w_edition_sb.update(app, |view, cx| {
+                            view.open_edition_action(&action_id, window, cx);
                         });
                     }),
                     help_registry: help_reg.as_ref(),
@@ -8736,6 +8831,7 @@ impl AppWorkspaceView {
         let w_abt = weak.clone();
         let w_rec = weak.clone();
         let w_tpl_path = weak.clone();
+        let w_edition_bs = weak.clone();
         let template_cards = self.build_backstage_template_cards();
         let help_reg = self.help_registry_if_active();
         render_file_backstage(
@@ -8788,6 +8884,11 @@ impl AppWorkspaceView {
                 on_new_from_template_path: Rc::new(move |path, window, app| {
                     let _ = w_tpl_path.update(app, |view, cx| {
                         view.new_from_template_path(path, window, cx);
+                    });
+                }),
+                on_edition_action: Rc::new(move |action_id, window, app| {
+                    let _ = w_edition_bs.update(app, |view, cx| {
+                        view.open_edition_action(&action_id, window, cx);
                     });
                 }),
                 help_registry: help_reg.as_ref(),

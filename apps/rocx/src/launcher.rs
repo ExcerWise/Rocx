@@ -3,13 +3,14 @@
 //! Configurable desktop application launcher and open-core edition extension hooks.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::LayoutDirection;
 use gpui_kit::{
-    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions,
+    App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, Window, WindowBounds, WindowOptions,
     actions, px, size,
 };
 use rocx_commands::EditorSession;
@@ -33,8 +34,116 @@ use crate::ui::{AppWorkspaceView, WorkspaceRuntime, request_close_all_windows_or
 
 actions!(rocx_app, [Quit]);
 
+/// High-level grouping for optional edition-supplied Backstage or menu actions.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionActionCategory {
+    /// Specialized document export or compliance conversion.
+    Export = 0,
+    /// Encryption, digital signatures, or credential verification.
+    Security = 1,
+    /// Enterprise policy, governance, or classification actions.
+    Governance = 2,
+}
+
+/// Selectable choice item for [`EditionFieldKind::Select`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionSelectOption {
+    /// Internal option value stored in the submitted field map.
+    pub value: String,
+    /// User-facing option label displayed in the selector button.
+    pub label: String,
+}
+
+/// Visual control variant for an [`EditionActionField`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditionFieldKind {
+    /// Single-line text entry field.
+    Text,
+    /// Single-line secret/passphrase entry field.
+    Secret,
+    /// Boolean toggle checkbox (`"true"` / `"false"`).
+    Checkbox,
+    /// Fixed set of mutually exclusive choices.
+    Select {
+        /// Available options for this field.
+        options: Vec<EditionSelectOption>,
+    },
+}
+
+/// Single form field rendered in an edition-supplied action dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionActionField {
+    /// Field key passed back in [`EditionActionContext::values`].
+    pub id: String,
+    /// Human-readable label displayed next to the control.
+    pub label: String,
+    /// Placeholder hint shown when a text field is empty.
+    pub placeholder: String,
+    /// Field widget kind.
+    pub kind: EditionFieldKind,
+    /// Initial value seeded when opening the dialog.
+    pub default_value: String,
+    /// Whether non-empty input is required before execution.
+    pub required: bool,
+}
+
+/// Metadata describing an interactive edition-supplied desktop action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionActionDescriptor {
+    /// Stable identifier passed to [`EditionHooks::execute_ui_action`].
+    pub id: String,
+    /// User-facing action title shown in Backstage and dialog header.
+    pub label: String,
+    /// Short explanatory summary shown inside the action dialog.
+    pub description: String,
+    /// Logical category used for rail ordering and iconography.
+    pub category: EditionActionCategory,
+    /// Primary submit button label (for example `"Export"` or `"Apply"`).
+    pub submit_label: String,
+    /// Parameter fields rendered inside the modal dialog.
+    pub fields: Vec<EditionActionField>,
+}
+
+/// Compact indicator chip contributed to the desktop status bar by [`EditionHooks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionStatusBadge {
+    /// Stable element identifier suffix for UI rendering.
+    pub id: String,
+    /// Concise status bar label text.
+    pub label: String,
+    /// Hover tooltip text.
+    pub tooltip: String,
+    /// Optional [`EditionActionDescriptor::id`] opened when clicking the badge.
+    pub action_id: Option<String>,
+}
+
+/// Mutable execution context passed to [`EditionHooks::execute_ui_action`].
+pub struct EditionActionContext<'a> {
+    /// Active editor session for the focused window.
+    pub session: &'a mut EditorSession,
+    /// Resolved application profile paths.
+    pub profile: &'a ProfilePaths,
+    /// Submitted field values keyed by [`EditionActionField::id`].
+    pub values: &'a BTreeMap<String, String>,
+}
+
+/// Callback invoked when clicking an edition-supplied UI action button or status badge.
+pub type EditionActionDispatcher = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Result returned by [`EditionHooks::execute_ui_action`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionActionOutcome {
+    /// Concise summary message shown in the modal result box and status banner.
+    pub status_message: String,
+    /// Additional diagnostic or verification detail lines shown inside the modal dialog.
+    pub details: Vec<String>,
+    /// Optional updated `.docx`/`.dotx` package bytes to reload into the active session.
+    pub updated_docx_bytes: Option<Vec<u8>>,
+}
+
 /// Extension hooks allowing derivative editions (such as `Rocx Pro`) to customize startup,
-/// fonts, codecs, and session policies without forking the core desktop application.
+/// fonts, codecs, session policies, and optional desktop UI actions without forking the core app.
 pub trait EditionHooks: Send + Sync + 'static {
     /// Returns metadata describing this edition's identity and enabled capabilities.
     fn edition(&self) -> EditionInfo {
@@ -54,6 +163,33 @@ pub trait EditionHooks: Send + Sync + 'static {
 
     /// Applies edition-specific runtime policies or proofing extensions to the [`EditorSession`].
     fn configure_session(&self, _session: &mut EditorSession) {}
+
+    /// Returns interactive desktop actions exposed by this edition (empty for default builds).
+    fn ui_actions(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+    ) -> Vec<EditionActionDescriptor> {
+        Vec::new()
+    }
+
+    /// Returns compact status bar badges for the active document/session (empty for default builds).
+    fn status_badges(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+    ) -> Vec<EditionStatusBadge> {
+        Vec::new()
+    }
+
+    /// Executes an interactive action previously returned by [`Self::ui_actions`].
+    fn execute_ui_action(
+        &self,
+        _action_id: &str,
+        _ctx: EditionActionContext<'_>,
+    ) -> Result<EditionActionOutcome, String> {
+        Err("edition action is not supported in this build".to_owned())
+    }
 }
 
 /// Default no-op [`EditionHooks`] implementation used by the MIT Community edition.
@@ -127,7 +263,7 @@ fn start_control_bridge(
     Ok(Some(bridge))
 }
 
-fn build_format_registry_with_hooks(hooks: &dyn EditionHooks) -> Arc<FormatRegistry> {
+pub(crate) fn build_format_registry_with_hooks(hooks: &dyn EditionHooks) -> Arc<FormatRegistry> {
     let mut registry = FormatRegistry::with_builtin_codecs();
     hooks.configure_formats(&mut registry);
     Arc::new(registry)
@@ -279,13 +415,13 @@ fn run_headless_probe(
     cli: &CliArgs,
     profile: ProfilePaths,
     settings: DesktopSettings,
-    hooks: &dyn EditionHooks,
+    hooks: Arc<dyn EditionHooks>,
     edition: EditionInfo,
 ) -> Result<(), String> {
     hooks.on_startup(&profile)?;
     let mut fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
     hooks.register_fonts(&mut fonts);
-    let format_registry = build_format_registry_with_hooks(hooks);
+    let format_registry = build_format_registry_with_hooks(hooks.as_ref());
     let mut startup = load_startup_session_with_registries(
         cli,
         &profile,
@@ -303,7 +439,8 @@ fn run_headless_probe(
         startup.template_update,
         startup.sandbox_active,
     )
-    .with_edition(edition);
+    .with_edition(edition)
+    .with_edition_hooks(hooks);
     println!(
         "rocx probe: format={} dirty={} requires_save_as={} edition={}",
         window_state.session.lifecycle().opened_format.as_str(),
@@ -369,9 +506,13 @@ pub fn run_desktop_app(config: DesktopAppConfig) {
     );
 
     if cli.headless_probe {
-        if let Err(err) =
-            run_headless_probe(&cli, profile, settings, config.hooks.as_ref(), edition)
-        {
+        if let Err(err) = run_headless_probe(
+            &cli,
+            profile,
+            settings,
+            Arc::clone(&config.hooks),
+            edition,
+        ) {
             eprintln!("{}: {err}", edition.binary_name);
             std::process::exit(1);
         }
@@ -400,7 +541,8 @@ pub fn run_desktop_app(config: DesktopAppConfig) {
         startup.template_update,
         startup.sandbox_active,
     )
-    .with_edition(edition);
+    .with_edition(edition)
+    .with_edition_hooks(Arc::clone(&config.hooks));
     window_state.chrome.start_screen.visible =
         crate::ui::start_screen::should_open_start_screen_on_launch(&cli, &window_state.settings);
     if crate::ui::dialogs::onboarding_dialog::should_open_onboarding_on_launch(
@@ -707,7 +849,7 @@ mod tests {
             &CliArgs::default(),
             profile,
             settings,
-            pro_cfg.hooks.as_ref(),
+            Arc::clone(&pro_cfg.hooks),
             pro_cfg.edition(),
         )
         .expect("headless probe with hooks");

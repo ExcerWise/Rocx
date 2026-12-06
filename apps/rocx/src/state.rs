@@ -1,6 +1,7 @@
 //! Desktop window state, active panels, modal dialog selectors, and dirty-close guards.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rocx_commands::{
     ChromeMode, CommandRequest, EditorSession, MarkdownLossCategory, OdtLossCategory,
@@ -151,6 +152,7 @@ pub enum ActiveDialog {
     ConvertToMasterDocument = 76,
     MultiOpenPrompt = 77,
     MasterApplyTemplate = 78,
+    EditionAction = 79,
 }
 
 /// Pending save/export operation paused while awaiting confirmation to strip unsupported Markdown formatting.
@@ -487,6 +489,7 @@ pub struct DocumentWindowState {
     pub close_confirmed: bool,
     pub sandbox_active: bool,
     pub edition_display_name: &'static str,
+    pub edition_hooks: Arc<dyn crate::launcher::EditionHooks>,
     pub measurement_system: MeasurementSystem,
     pub pending_lifecycle_action: Option<PendingLifecycleAction>,
     pub pending_markdown_save: Option<PendingMarkdownSave>,
@@ -521,6 +524,7 @@ impl DocumentWindowState {
             close_confirmed: false,
             sandbox_active,
             edition_display_name: rocx_contracts::EditionInfo::COMMUNITY.display_name,
+            edition_hooks: Arc::new(crate::launcher::CommunityHooks),
             measurement_system,
             pending_lifecycle_action: None,
             pending_markdown_save: None,
@@ -920,6 +924,14 @@ impl DocumentWindowState {
     #[must_use]
     pub fn with_edition(mut self, edition: rocx_contracts::EditionInfo) -> Self {
         self.edition_display_name = edition.display_name;
+        self
+    }
+
+    /// Attaches active [`crate::launcher::EditionHooks`] to the window state and updates the edition name.
+    #[must_use]
+    pub fn with_edition_hooks(mut self, hooks: Arc<dyn crate::launcher::EditionHooks>) -> Self {
+        self.edition_display_name = hooks.edition().display_name;
+        self.edition_hooks = hooks;
         self
     }
 

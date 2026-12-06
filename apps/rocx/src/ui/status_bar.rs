@@ -37,6 +37,7 @@ use serde_json::json;
 use crate::branding::lucide_icon_15px_path;
 use crate::chrome_router::HostChromeRouter;
 use crate::feature_groups::FeatureGroup;
+use crate::launcher::{EditionActionDispatcher, EditionStatusBadge};
 use crate::state::DocumentWindowState;
 use crate::ui::help::{HELP_PRIORITY_CONTAINER, HelpHitRegistry, HelpTarget};
 use crate::ui::slot_widgets::{SlotDispatcher, slot_icon, zoom_presets};
@@ -438,6 +439,7 @@ pub struct StatusBarModel {
     pub zoom_pct: u32,
     pub zoom_label: String,
     pub zoom_aria_label: String,
+    pub edition_badges: Vec<EditionStatusBadge>,
 }
 
 impl StatusBarModel {
@@ -502,6 +504,9 @@ impl StatusBarModel {
         let zoom_aria_label = cat
             .format("zoom.ariaLabel", &[("label", zoom_label.as_str())])
             .unwrap_or_else(|_| zoom_label.clone());
+        let edition_badges = state
+            .edition_hooks
+            .status_badges(&state.session, &state.profile);
 
         Self {
             page_label,
@@ -520,6 +525,7 @@ impl StatusBarModel {
             zoom_pct,
             zoom_label,
             zoom_aria_label,
+            edition_badges,
         }
     }
 }
@@ -536,6 +542,7 @@ pub struct StatusBarRenderProps<'a> {
     pub tokens: ChromeUiTokens,
     pub on_slot: SlotDispatcher,
     pub on_click_page: OpenPagesNavCallback,
+    pub on_edition_action: EditionActionDispatcher,
     pub help_registry: Option<&'a HelpHitRegistry>,
 }
 
@@ -615,7 +622,28 @@ pub fn render_status_bar(props: &StatusBarRenderProps<'_>, cx: &App) -> AnyEleme
                     .feature_visibility
                     .is_enabled(FeatureGroup::Reviewing),
             |row| row.child(render_track_changes_indicator(props)),
-        );
+        )
+        .when(!props.model.edition_badges.is_empty(), |mut row| {
+            for badge in &props.model.edition_badges {
+                let on_ed = Rc::clone(&props.on_edition_action);
+                let action_id = badge.action_id.clone();
+                let mut btn = Button::new(gpui_kit::SharedString::from(format!(
+                    "status-bar-edition-{}",
+                    badge.id
+                )))
+                .label(badge.label.clone())
+                .xsmall()
+                .ghost()
+                .tooltip(badge.tooltip.clone());
+                if let Some(aid) = action_id {
+                    btn = btn.on_click(move |_, window, cx| on_ed(aid.clone(), window, cx));
+                } else {
+                    btn = btn.disabled(true);
+                }
+                row = row.child(btn);
+            }
+            row
+        });
 
     let right_cluster = h_flex()
         .flex_row_dir(cx)

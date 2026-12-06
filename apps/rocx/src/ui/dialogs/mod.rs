@@ -4,6 +4,7 @@ pub mod color_picker;
 pub mod compare_dialog;
 pub mod compliance_dialog;
 pub mod convert_master_dialog;
+pub mod edition_action_dialog;
 pub mod find_replace;
 pub mod font_viewer;
 pub mod formatting_dialogs;
@@ -149,6 +150,7 @@ pub(crate) struct DialogHost {
     pub(crate) save_named_version: compare_dialog::SaveNamedVersionDialogState,
     pub(crate) settings: shell_dialogs::SettingsDialogState,
     pub(crate) onboarding: onboarding_dialog::OnboardingWizardDialogState,
+    pub(crate) edition_action: edition_action_dialog::EditionActionDialogState,
     pub(crate) pending_settings_tab: Option<shell_dialogs::SettingsTab>,
     pub(crate) keyboard_recorder_focus: Option<gpui_kit::FocusHandle>,
     pub(crate) insert_symbol: shell_dialogs::InsertSymbolDialogState,
@@ -425,6 +427,7 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::ProtectDocument => "protect_document",
         ActiveDialog::Settings => "settings",
         ActiveDialog::OnboardingWizard => "onboarding_wizard",
+        ActiveDialog::EditionAction => "edition_action",
         ActiveDialog::InsertSymbol => "insert_symbol",
         ActiveDialog::GoTo => "go_to",
         ActiveDialog::DocumentProperties => "document_properties",
@@ -535,6 +538,7 @@ const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_HEIGHT_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_HEIGHT_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_HEIGHT_PX,
+        ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_HEIGHT_PX,
         ActiveDialog::WordCount => find_replace::WORD_COUNT_DIALOG_HEIGHT_PX,
         ActiveDialog::Language => 540.0,
         ActiveDialog::SplitCell
@@ -563,6 +567,12 @@ fn resolve_dialog_window_title(
         && ws.dialog_host.content_control.editing_sdt_id.is_none()
     {
         cat.translate("dialogs.contentControl.insertTitle")
+    } else if dialog == ActiveDialog::EditionAction {
+        ws.dialog_host
+            .edition_action
+            .action
+            .as_ref()
+            .map_or_else(|| "Edition Action".to_owned(), |a| a.label.clone())
     } else {
         dialog_title_for_kind(&dialog, cat)
     }
@@ -1914,6 +1924,9 @@ fn prepare_dialog_state_and_inputs(
             sync_input_pair(ws, "cp.s", &cp.s_text, "52", window, cx);
             sync_input_pair(ws, "cp.l", &cp.l_text, "52", window, cx);
             Some("cp.hex")
+        }
+        ActiveDialog::EditionAction => {
+            edition_action_dialog::sync_edition_action_inputs(ws, window, cx)
         }
     }
 }
@@ -3926,6 +3939,14 @@ fn sync_input_to_dialog_state(
                 val,
             );
         }
+        "edition.field.0" => h.edition_action.set_text_slot(0, val),
+        "edition.field.1" => h.edition_action.set_text_slot(1, val),
+        "edition.field.2" => h.edition_action.set_text_slot(2, val),
+        "edition.field.3" => h.edition_action.set_text_slot(3, val),
+        "edition.field.4" => h.edition_action.set_text_slot(4, val),
+        "edition.field.5" => h.edition_action.set_text_slot(5, val),
+        "edition.field.6" => h.edition_action.set_text_slot(6, val),
+        "edition.field.7" => h.edition_action.set_text_slot(7, val),
         _ => {}
     }
     if refresh_font_caps {
@@ -4194,6 +4215,7 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::FontViewer => cat.translate("fontViewer.title"),
         ActiveDialog::InsertTable => cat.translate("dialogs.insertTable.dialogTitle"),
         ActiveDialog::ColorPicker => cat.translate("colorPicker.dialogTitle"),
+        ActiveDialog::EditionAction => "Edition Action".to_owned(),
         ActiveDialog::None => String::new(),
     }
 }
@@ -4256,6 +4278,7 @@ const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_WIDTH_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_WIDTH_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_WIDTH_PX,
+        ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_WIDTH_PX,
         ActiveDialog::ImportNotices => 640.0,
         ActiveDialog::Language => 660.0,
         ActiveDialog::ConvertTextTable { .. } => 500.0,
@@ -4500,6 +4523,9 @@ fn build_dialog_content_and_footer(
         ActiveDialog::ColorPicker => color_picker::build_color_picker_dialog(ws, weak, cat, cx),
         ActiveDialog::UnsavedChangesPrompt => {
             proofing_templates::build_unsaved_changes_dialog(ws, weak, cat, cx)
+        }
+        ActiveDialog::EditionAction => {
+            edition_action_dialog::build_edition_action_dialog(ws, weak, cat, cx)
         }
         ActiveDialog::None => (Vec::new(), div().into_any_element()),
     }
@@ -5015,6 +5041,10 @@ fn confirm_non_form_dialog(
                 false
             }
         }
+        ActiveDialog::EditionAction => {
+            ws.execute_active_edition_action(window, cx);
+            false
+        }
         _ => {
             ws.state.chrome.active_dialog = ActiveDialog::None;
             ws.dialog_host.mounted_dialog = ActiveDialog::None;
@@ -5264,6 +5294,11 @@ fn set_dialog_error_on_host(
         ActiveDialog::MultiOpenPrompt => {
             h.multi_open_prompt.validation_error = Some(err);
         }
+        ActiveDialog::EditionAction => {
+            h.edition_action.validation_error = Some(err);
+            h.edition_action.result_message = None;
+            h.edition_action.result_details.clear();
+        }
         _ => return Some(err),
     }
     None
@@ -5340,6 +5375,7 @@ fn clear_dialog_validation_error(h: &mut DialogHost, dialog: ActiveDialog) {
         ActiveDialog::ConvertToMasterDocument => h.convert_master.validation_error = None,
         ActiveDialog::MasterApplyTemplate => h.master_apply_template.validation_error = None,
         ActiveDialog::MultiOpenPrompt => h.multi_open_prompt.validation_error = None,
+        ActiveDialog::EditionAction => h.edition_action.validation_error = None,
         _ => {}
     }
 }
