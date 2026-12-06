@@ -200,9 +200,7 @@ impl fmt::Debug for SecretCredential {
 
 impl Drop for SecretCredential {
     fn drop(&mut self) {
-        for byte in &mut self.bytes {
-            *byte = 0;
-        }
+        self.bytes.fill(0);
     }
 }
 

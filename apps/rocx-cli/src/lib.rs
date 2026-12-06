@@ -40,13 +40,16 @@ pub fn edition_help_text(edition: &EditionInfo, topic: HelpTopic) -> String {
         .replace("Rocx ", &format!("{} ", edition.display_name))
 }
 
+/// Callback configuring a [`FontRegistry`] prior to PDF layout.
+pub type FontConfigurator = Arc<dyn Fn(&mut FontRegistry) + Send + Sync>;
+
 /// Runtime extension hooks supplied to CLI execution (`rocx-cli` and derivative editions).
 #[derive(Clone)]
 pub struct CliRuntimeHooks {
     /// Format registry supplying importers and exporters for `convert`.
     pub format_registry: Arc<FormatRegistry>,
     /// Optional font configurator invoked prior to PDF layout.
-    pub font_configurator: Option<Arc<dyn Fn(&mut FontRegistry) + Send + Sync>>,
+    pub font_configurator: Option<FontConfigurator>,
 }
 
 impl Default for CliRuntimeHooks {
