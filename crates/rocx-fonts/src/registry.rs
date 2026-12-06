@@ -15,7 +15,9 @@ use skrifa::string::StringId;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use crate::FontError;
-use crate::limits::{MAX_EMBEDDED_FONT_BYTES, MAX_FALLBACK_CHAIN, MAX_REGISTERED_FACES};
+use crate::limits::{
+    MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES, MAX_FALLBACK_CHAIN, MAX_REGISTERED_FACES,
+};
 use crate::metrics::{WordLineMetricsOverride, metric_twin_family, word_line_metrics_override};
 use crate::odttf::deobfuscate_odttf;
 
@@ -308,6 +310,7 @@ pub struct FontRegistry {
     mode: DiscoveryMode,
     font_data: BTreeMap<FontKey, FontDataEntry>,
     by_family: BTreeMap<String, Vec<FaceRegistration>>,
+    custom_metric_twins: BTreeMap<String, (String, Option<WordLineMetricsOverride>)>,
     registration_count: usize,
     system_cache: Option<Arc<RwLock<SystemFontCache>>>,
     system_discovery: Option<Arc<Mutex<SystemDiscoveryState>>>,
@@ -513,6 +516,7 @@ impl FontRegistry {
             mode,
             font_data: BTreeMap::new(),
             by_family: BTreeMap::new(),
+            custom_metric_twins: BTreeMap::new(),
             registration_count: 0,
             system_cache,
             system_discovery,
@@ -559,6 +563,7 @@ impl FontRegistry {
             mode: self.mode,
             font_data: self.font_data.clone(),
             by_family: self.by_family.clone(),
+            custom_metric_twins: self.custom_metric_twins.clone(),
             registration_count: self.registration_count,
             system_cache: self.system_cache.clone(),
             system_discovery: self.system_discovery.clone(),
@@ -665,6 +670,40 @@ impl FontRegistry {
         }
 
         None
+    }
+
+    /// Registers a custom metric-twin family alias mapping `requested_family` to `target_family`.
+    ///
+    /// Aliases are consulted after explicit/system/direct-bundled matches and before built-in
+    /// metric-twin substitutions.
+    pub fn register_metric_twin_alias(
+        &mut self,
+        requested_family: &str,
+        target_family: &str,
+        metrics: Option<WordLineMetricsOverride>,
+    ) -> Result<(), FontError> {
+        let req_norm = normalize_family(requested_family);
+        let target_trimmed = target_family.trim();
+        if req_norm.is_empty() || target_trimmed.is_empty() {
+            return Err(FontError::InvalidFontData(
+                "metric-twin alias requires non-empty requested and target family names".to_owned(),
+            ));
+        }
+        if !self.custom_metric_twins.contains_key(&req_norm)
+            && self.custom_metric_twins.len() >= MAX_CUSTOM_METRIC_TWINS
+        {
+            return Err(FontError::ResourceLimitExceeded(format!(
+                "custom metric-twin count exceeds MAX_CUSTOM_METRIC_TWINS ({MAX_CUSTOM_METRIC_TWINS})"
+            )));
+        }
+        self.custom_metric_twins
+            .insert(req_norm.clone(), (target_trimmed.to_owned(), metrics));
+        if let Some(cache) = &self.system_cache
+            && let Ok(mut guard) = cache.write()
+        {
+            guard.resolved.retain(|(fam, _, _), _| fam != &req_norm);
+        }
+        Ok(())
     }
 
     /// Validates and registers raw SFNT font bytes into the registry.
@@ -929,7 +968,23 @@ impl FontRegistry {
             return Some(resolved);
         }
 
-        // 4. Word metric-twin substitutes (e.g., "Calibri" -> "Carlito", "Segoe UI" -> "Selawik").
+        // 4. Custom metric-twin aliases registered via extension hooks.
+        if let Some((target_family, registered_metrics)) =
+            self.custom_metric_twins.get(&normalize_family(trimmed))
+        {
+            let override_metrics =
+                (*registered_metrics).or_else(|| word_line_metrics_override(trimmed, weight.0));
+            if let Some(resolved) = self
+                .resolve_local_family(target_family, weight, italic, false, override_metrics)
+                .or_else(|| {
+                    self.resolve_local_family(target_family, weight, italic, true, override_metrics)
+                })
+            {
+                return Some(resolved);
+            }
+        }
+
+        // 5. Word metric-twin substitutes (e.g., "Calibri" -> "Carlito", "Segoe UI" -> "Selawik").
         if let Some(twin) = metric_twin_family(trimmed) {
             let override_metrics = word_line_metrics_override(trimmed, weight.0);
             if let Some(resolved) =
@@ -1545,5 +1600,65 @@ mod tests {
             }
         }
         panic!("Selawik-Regular.ttf must contain a head table");
+    }
+
+    #[test]
+    fn custom_metric_twin_alias_resolves_case_insensitively_and_enforces_limits() {
+        use crate::FontError;
+        use crate::limits::MAX_CUSTOM_METRIC_TWINS;
+        use crate::metrics::WordLineMetricsOverride;
+
+        let mut reg = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let custom_metrics = WordLineMetricsOverride {
+            ascent_ratio: 1.0,
+            descent_ratio: 0.25,
+            line_gap_ratio: 0.0,
+        };
+        reg.register_metric_twin_alias("Custom Sans", "Carlito", Some(custom_metrics))
+            .expect("register custom metric twin");
+
+        let resolved = reg
+            .resolve(&FontResolveQuery {
+                family: "  custom sans ",
+                weight: FontWeight::NORMAL,
+                italic: false,
+                fallback_chain: &[],
+            })
+            .expect("custom alias resolves");
+        assert_eq!(resolved.family.as_ref(), "Carlito");
+        assert_eq!(resolved.metric_scale_to_requested, Some(custom_metrics));
+
+        // Built-in metric twins remain intact.
+        let calibri = reg
+            .resolve(&FontResolveQuery {
+                family: "Calibri",
+                weight: FontWeight::NORMAL,
+                italic: false,
+                fallback_chain: &[],
+            })
+            .expect("Calibri built-in twin resolves");
+        assert_eq!(calibri.family.as_ref(), "Carlito");
+
+        // Empty family names are rejected.
+        assert!(matches!(
+            reg.register_metric_twin_alias("   ", "Carlito", None),
+            Err(FontError::InvalidFontData(_))
+        ));
+        assert!(matches!(
+            reg.register_metric_twin_alias("ValidName", "", None),
+            Err(FontError::InvalidFontData(_))
+        ));
+
+        // Capacity cap is enforced for distinct aliases; overwriting an existing alias still succeeds.
+        for idx in 1..MAX_CUSTOM_METRIC_TWINS {
+            reg.register_metric_twin_alias(&format!("AliasFamily{idx}"), "Carlito", None)
+                .expect("within MAX_CUSTOM_METRIC_TWINS");
+        }
+        reg.register_metric_twin_alias("Custom Sans", "Caladea", None)
+            .expect("updating existing alias within cap succeeds");
+        assert!(matches!(
+            reg.register_metric_twin_alias("OverflowAlias", "Carlito", None),
+            Err(FontError::ResourceLimitExceeded(_))
+        ));
     }
 }

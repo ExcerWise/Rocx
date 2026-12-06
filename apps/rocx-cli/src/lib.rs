@@ -7,8 +7,11 @@ pub mod cli;
 pub mod commands;
 pub mod exit_code;
 
+use std::fmt;
 use std::io::Write;
+use std::sync::Arc;
 
+use rocx_api::{FontRegistry, FormatRegistry};
 use rocx_contracts::EditionInfo;
 
 pub use cli::{
@@ -37,11 +40,58 @@ pub fn edition_help_text(edition: &EditionInfo, topic: HelpTopic) -> String {
         .replace("Rocx ", &format!("{} ", edition.display_name))
 }
 
+/// Runtime extension hooks supplied to CLI execution (`rocx-cli` and derivative editions).
+#[derive(Clone)]
+pub struct CliRuntimeHooks {
+    /// Format registry supplying importers and exporters for `convert`.
+    pub format_registry: Arc<FormatRegistry>,
+    /// Optional font configurator invoked prior to PDF layout.
+    pub font_configurator: Option<Arc<dyn Fn(&mut FontRegistry) + Send + Sync>>,
+}
+
+impl Default for CliRuntimeHooks {
+    fn default() -> Self {
+        Self {
+            format_registry: Arc::new(FormatRegistry::with_builtin_codecs()),
+            font_configurator: None,
+        }
+    }
+}
+
+impl fmt::Debug for CliRuntimeHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CliRuntimeHooks")
+            .field("format_registry", &self.format_registry)
+            .field("has_font_configurator", &self.font_configurator.is_some())
+            .finish()
+    }
+}
+
 /// Executes a parsed [`CliCommand`] with edition-specific help/version formatting.
 #[must_use]
 pub fn execute_cli_with_edition<W: Write, E: Write>(
     edition: &EditionInfo,
     version: &str,
+    cmd: CliCommand,
+    out: W,
+    err: E,
+) -> ExitCode {
+    execute_cli_with_edition_and_hooks(
+        edition,
+        version,
+        &CliRuntimeHooks::default(),
+        cmd,
+        out,
+        err,
+    )
+}
+
+/// Executes a parsed [`CliCommand`] with edition metadata and caller-supplied [`CliRuntimeHooks`].
+#[must_use]
+pub fn execute_cli_with_edition_and_hooks<W: Write, E: Write>(
+    edition: &EditionInfo,
+    version: &str,
+    hooks: &CliRuntimeHooks,
     cmd: CliCommand,
     mut out: W,
     mut err: E,
@@ -63,7 +113,9 @@ pub fn execute_cli_with_edition<W: Write, E: Write>(
             }
             ExitCode::Success
         }
-        CliCommand::Convert(args) => commands::convert::run_convert(&args, &mut out, &mut err),
+        CliCommand::Convert(args) => {
+            commands::convert::run_convert_with_hooks(&args, hooks, &mut out, &mut err)
+        }
         CliCommand::Inspect(args) => commands::inspect::run_inspect(&args, &mut out, &mut err),
         CliCommand::Run(args) => commands::run::run_batch(&args, &mut out, &mut err),
     }
@@ -76,6 +128,24 @@ pub fn run_args_with_edition<I, W, E>(
     version: &str,
     args: I,
     out: W,
+    err: E,
+) -> ExitCode
+where
+    I: IntoIterator<Item = String>,
+    W: Write,
+    E: Write,
+{
+    run_args_with_edition_and_hooks(edition, version, &CliRuntimeHooks::default(), args, out, err)
+}
+
+/// Parses and executes `args` with edition metadata and caller-supplied [`CliRuntimeHooks`].
+#[must_use]
+pub fn run_args_with_edition_and_hooks<I, W, E>(
+    edition: &EditionInfo,
+    version: &str,
+    hooks: &CliRuntimeHooks,
+    args: I,
+    out: W,
     mut err: E,
 ) -> ExitCode
 where
@@ -84,7 +154,7 @@ where
     E: Write,
 {
     match parse_cli_args(args) {
-        Ok(cmd) => execute_cli_with_edition(edition, version, cmd, out, err),
+        Ok(cmd) => execute_cli_with_edition_and_hooks(edition, version, hooks, cmd, out, err),
         Err(cli_err) => {
             let _ = writeln!(err, "{}: {cli_err}", edition.cli_name);
             map_cli_error(&cli_err)
@@ -293,5 +363,62 @@ mod tests {
         );
         assert_eq!(bad_code, ExitCode::BadRequest);
         assert!(String::from_utf8_lossy(&err).starts_with("rocx-pro-cli:"));
+    }
+
+    #[test]
+    fn cli_runtime_hooks_thread_format_registry_and_font_configurator_to_convert() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use rocx_api::FormatRegistry;
+        use rocx_contracts::EditionInfo;
+
+        use super::CliRuntimeHooks;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rocx_cli_hooks_{nanos}"));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let md_path = dir.join("in.md");
+        let pdf_path = dir.join("out.pdf");
+        std::fs::write(&md_path, b"# CLI Hooks\n\nTest.\n").expect("write md");
+
+        let called = Arc::new(AtomicBool::new(false));
+        let called_flag = Arc::clone(&called);
+        let hooks = CliRuntimeHooks {
+            format_registry: Arc::new(FormatRegistry::with_builtin_codecs()),
+            font_configurator: Some(Arc::new(move |_fonts| {
+                called_flag.store(true, Ordering::SeqCst);
+            })),
+        };
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = super::run_args_with_edition_and_hooks(
+            &EditionInfo::COMMUNITY,
+            "0.1.0",
+            &hooks,
+            args(&[
+                "rocx-cli",
+                "convert",
+                &md_path.to_string_lossy(),
+                &pdf_path.to_string_lossy(),
+                "--bundled-fonts-only",
+                "--automation-read-root",
+                &dir.to_string_lossy(),
+                "--automation-write-root",
+                &dir.to_string_lossy(),
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, ExitCode::Success, "stderr: {}", String::from_utf8_lossy(&err));
+        assert!(called.load(Ordering::SeqCst));
+        assert!(pdf_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

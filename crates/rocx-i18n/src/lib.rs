@@ -6,7 +6,7 @@ pub mod catalog;
 pub mod desktop_keys;
 pub mod limits;
 
-pub use catalog::{Catalog, I18nError, Locale, TextDirection, catalog};
+pub use catalog::{Catalog, I18nError, Locale, LocaleOverlay, TextDirection, catalog};
 pub use desktop_keys::{DESKTOP_EN_KEYS, desktop_key_count};
 pub use limits::{
     MAX_CATALOG_KEYS, MAX_INTERPOLATED_BYTES, MAX_INTERPOLATION_PARAMS, MAX_KEY_BYTES,
@@ -20,7 +20,8 @@ mod tests {
     use rocx_contracts::EngineError;
 
     use crate::{
-        DESKTOP_EN_KEYS, I18nError, Locale, MAX_INTERPOLATED_BYTES, MAX_INTERPOLATION_PARAMS,
+        DESKTOP_EN_KEYS, I18nError, Locale, LocaleOverlay, MAX_CATALOG_KEYS,
+        MAX_INTERPOLATED_BYTES, MAX_INTERPOLATION_PARAMS, MAX_KEY_BYTES, MAX_LOCALE_JSON_DEPTH,
         MAX_PLACEHOLDER_VALUE_BYTES, TextDirection, catalog, desktop_key_count,
     };
 
@@ -292,5 +293,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn locale_overlay_overrides_interpolates_and_enforces_bounds() {
+        let base = catalog(Locale::En);
+        let sample_key = base
+            .keys()
+            .find(|k| base.get(k).is_some_and(|v| !v.contains('{')))
+            .expect("plain base key")
+            .to_owned();
+        let untouched_key = base
+            .keys()
+            .find(|k| *k != sample_key && base.get(k).is_some())
+            .expect("untouched base key")
+            .to_owned();
+
+        let json = format!(
+            r#"{{ "_dir": "rtl", "{sample_key}": "Enterprise Override {{name}}" }}"#
+        );
+        let overlay = LocaleOverlay::from_json_str(&json).expect("valid overlay JSON");
+        assert_eq!(overlay.direction(), Some(TextDirection::Rtl));
+        assert_eq!(overlay.len(), 1);
+        assert!(!overlay.is_empty());
+
+        assert_eq!(
+            base.lookup_with_overlay(&sample_key, Some(&overlay)),
+            Some("Enterprise Override {name}")
+        );
+        assert_eq!(
+            base.lookup_with_overlay(&untouched_key, Some(&overlay)),
+            base.get(&untouched_key)
+        );
+        assert_eq!(
+            base.format_with_overlay(&sample_key, &[("name", "Acme")], Some(&overlay))
+                .expect("overlay interpolation"),
+            "Enterprise Override Acme"
+        );
+
+        // Rejects invalid _dir and non-string leaf values.
+        assert!(matches!(
+            LocaleOverlay::from_json_str(r#"{"_dir": "diagonal"}"#),
+            Err(I18nError::InvalidCatalog { .. })
+        ));
+        assert!(matches!(
+            LocaleOverlay::from_json_str(r#"{"k": 123}"#),
+            Err(I18nError::InvalidCatalog { .. })
+        ));
+
+        // Rejects deep JSON beyond MAX_LOCALE_JSON_DEPTH.
+        let mut deep = "\"leaf\"".to_owned();
+        for _ in 0..=MAX_LOCALE_JSON_DEPTH {
+            deep = format!("{{\"nested\": {deep}}}");
+        }
+        assert!(matches!(
+            LocaleOverlay::from_json_str(&deep),
+            Err(I18nError::InvalidCatalog { .. })
+        ));
+
+        // Rejects oversized key and capacity overflow.
+        let mut bounded = LocaleOverlay::new().with_direction(TextDirection::Ltr);
+        assert_eq!(bounded.direction(), Some(TextDirection::Ltr));
+        let long_key = "k".repeat(MAX_KEY_BYTES + 1);
+        assert!(matches!(
+            bounded.insert(long_key, "ok"),
+            Err(I18nError::LimitExceeded(_))
+        ));
+        for idx in 0..MAX_CATALOG_KEYS {
+            bounded
+                .insert(format!("k{idx}"), "v")
+                .expect("within MAX_CATALOG_KEYS");
+        }
+        assert!(matches!(
+            bounded.insert("overflow", "v"),
+            Err(I18nError::LimitExceeded(_))
+        ));
     }
 }

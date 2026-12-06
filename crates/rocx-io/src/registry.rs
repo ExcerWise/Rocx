@@ -164,6 +164,48 @@ pub struct CodecCapabilities {
     pub lossy_export: bool,
 }
 
+/// Opaque UTF-8 credential wrapper that redacts `Debug` output and zeros its backing buffer on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretCredential {
+    bytes: Vec<u8>,
+}
+
+impl SecretCredential {
+    /// Wraps a UTF-8 credential string.
+    #[must_use]
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self {
+            bytes: secret.into().into_bytes(),
+        }
+    }
+
+    /// Returns the credential as a UTF-8 string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes).unwrap_or("")
+    }
+
+    /// Returns `true` when the credential is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+impl fmt::Debug for SecretCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretCredential(<redacted>)")
+    }
+}
+
+impl Drop for SecretCredential {
+    fn drop(&mut self) {
+        for byte in &mut self.bytes {
+            *byte = 0;
+        }
+    }
+}
+
 /// Options passed to every importer.
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
@@ -177,6 +219,8 @@ pub struct ImportOptions {
     pub source_path: Option<PathBuf>,
     /// `true` when the source is the global `Normal.dotm`/`Normal.dotx` template.
     pub is_global_normal: bool,
+    /// Optional password/credential passed to encrypted document importers.
+    pub password: Option<SecretCredential>,
 }
 
 /// Successful import output.
@@ -214,6 +258,8 @@ pub struct ExportOptions {
     pub markdown: MarkdownExportOptions,
     /// Options specific to PDF export.
     pub pdf: PdfExportOptions,
+    /// Optional password/credential passed to encrypted document exporters.
+    pub password: Option<SecretCredential>,
 }
 
 /// Binary media written next to an exported artifact (for example Markdown images).
@@ -1545,5 +1591,22 @@ mod tests {
             .import_with_auto_detect(&cursor.into_inner(), None, None, &ImportOptions::default())
             .expect_err("encrypted epub must fail");
         assert!(enc_err.is_encrypted_document());
+    }
+
+    #[test]
+    fn secret_credential_redacts_debug_and_defaults_to_none() {
+        use super::SecretCredential;
+
+        let cred = SecretCredential::new("S3cr3t-P@ssphrase!");
+        assert_eq!(cred.as_str(), "S3cr3t-P@ssphrase!");
+        assert!(!cred.is_empty());
+        assert!(SecretCredential::new("").is_empty());
+
+        let dbg = format!("{cred:?}");
+        assert_eq!(dbg, "SecretCredential(<redacted>)");
+        assert!(!dbg.contains("S3cr3t"));
+
+        assert!(ImportOptions::default().password.is_none());
+        assert!(ExportOptions::default().password.is_none());
     }
 }

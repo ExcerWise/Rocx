@@ -18,6 +18,45 @@ use rocx_sandbox::{SandboxPolicy, SandboxedDocumentLoader};
 use crate::error::ApiError;
 pub use crate::types::{ConvertFormat, ConvertOptions, ConvertReport};
 
+/// Runtime registries and font configurators supplied to headless conversion entrypoints.
+#[derive(Clone, Copy)]
+pub struct ConvertRuntime<'a> {
+    /// Format registry supplying importers and exporters.
+    pub registry: &'a FormatRegistry,
+    /// Optional font configurator invoked before PDF layout rendering.
+    pub configure_fonts: Option<&'a dyn Fn(&mut FontRegistry)>,
+}
+
+impl std::fmt::Debug for ConvertRuntime<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConvertRuntime")
+            .field("registry", &self.registry)
+            .field("has_configure_fonts", &self.configure_fonts.is_some())
+            .finish()
+    }
+}
+
+impl<'a> ConvertRuntime<'a> {
+    /// Builds a [`ConvertRuntime`] wrapping `registry` with no custom font configurator.
+    #[must_use]
+    pub const fn new(registry: &'a FormatRegistry) -> Self {
+        Self {
+            registry,
+            configure_fonts: None,
+        }
+    }
+
+    /// Attaches a font-registry configurator callback invoked prior to PDF layout.
+    #[must_use]
+    pub const fn with_font_configurator(
+        mut self,
+        configure_fonts: &'a dyn Fn(&mut FontRegistry),
+    ) -> Self {
+        self.configure_fonts = Some(configure_fonts);
+        self
+    }
+}
+
 /// Converts in-memory `bytes` from `input_format` into `output_format` using `opts`.
 ///
 /// Enforces `opts.resource_limits.max_package_bytes` on `bytes`, opens templates according to
@@ -35,6 +74,27 @@ pub fn convert_bytes(
     output_format: ConvertFormat,
     opts: &ConvertOptions,
 ) -> Result<(Vec<u8>, ConvertReport), ApiError> {
+    let registry = FormatRegistry::with_builtin_codecs();
+    let runtime = ConvertRuntime::new(&registry);
+    convert_bytes_with_registry(input_format, bytes, output_format, opts, &runtime)
+}
+
+/// Converts in-memory `bytes` from `input_format` into `output_format` using `opts` and `runtime`.
+///
+/// Allows edition wrappers to supply an extended [`FormatRegistry`] and font configurator without
+/// duplicating the sandboxed conversion pipeline.
+///
+/// # Errors
+///
+/// Returns [`ApiError`] when `bytes` exceed `opts.resource_limits.max_package_bytes`, import or
+/// layout fails, or export fails.
+pub fn convert_bytes_with_registry(
+    input_format: ConvertFormat,
+    bytes: &[u8],
+    output_format: ConvertFormat,
+    opts: &ConvertOptions,
+    runtime: &ConvertRuntime<'_>,
+) -> Result<(Vec<u8>, ConvertReport), ApiError> {
     let max_bytes = opts.resource_limits.max_package_bytes;
     if bytes.len() > max_bytes {
         return Err(ApiError::Command(CommandError::Engine(
@@ -45,7 +105,6 @@ pub fn convert_bytes(
         )));
     }
 
-    let registry = FormatRegistry::with_builtin_codecs();
     let import_opts = ImportOptions {
         limits: opts.resource_limits,
         template_open_mode: opts.template_open_mode,
@@ -70,6 +129,9 @@ pub fn convert_bytes(
             DiscoveryMode::BundledAndSystem
         };
         let mut font_reg = FontRegistry::new(discovery_mode);
+        if let Some(configure) = runtime.configure_fonts {
+            configure(&mut font_reg);
+        }
         for font in sandboxed.validated_embedded_fonts.values() {
             let _ = font_reg.register_font_bytes(
                 font.family_name.as_deref(),
@@ -114,7 +176,8 @@ pub fn convert_bytes(
         export_opts.pdf.predecoded_media = Some(sandboxed.predecoded_media);
         export_opts.pdf.strict_predecoded_media = true;
     }
-    let artifact = registry
+    let artifact = runtime
+        .registry
         .export_bytes(&output_format.to_format_id(), &ctx, &export_opts)
         .map_err(CommandError::from)?;
 
@@ -154,6 +217,32 @@ pub fn convert_file(
     output_format: Option<ConvertFormat>,
     opts: &ConvertOptions,
 ) -> Result<ConvertReport, ApiError> {
+    let registry = FormatRegistry::with_builtin_codecs();
+    let runtime = ConvertRuntime::new(&registry);
+    convert_file_with_registry(
+        input_path,
+        output_path,
+        input_format,
+        output_format,
+        opts,
+        &runtime,
+    )
+}
+
+/// Converts a document on disk from `input_path` to `output_path` using `opts` and `runtime`.
+///
+/// # Errors
+///
+/// Returns [`ApiError`] on sandbox violations, symlink escapes, non-regular inputs/outputs,
+/// oversized files, unrecognizable formats, or conversion/I/O failures.
+pub fn convert_file_with_registry(
+    input_path: &Path,
+    output_path: &Path,
+    input_format: Option<ConvertFormat>,
+    output_format: Option<ConvertFormat>,
+    opts: &ConvertOptions,
+    runtime: &ConvertRuntime<'_>,
+) -> Result<ConvertReport, ApiError> {
     let resolved_in = opts.sandbox.resolve_read_path(input_path)?;
     ensure_safe_read_leaf(input_path)?;
     let pre_verified_out = opts.sandbox.resolve_write_path(output_path)?;
@@ -161,8 +250,9 @@ pub fn convert_file(
     let out_fmt = resolve_output_format(output_path, output_format)?;
 
     let bytes = read_bounded_regular_file(&resolved_in, opts.resource_limits.max_package_bytes)?;
-    let in_fmt = resolve_input_format(input_path, &bytes, input_format)?;
-    let (out_bytes, report) = convert_bytes(in_fmt, &bytes, out_fmt, opts)?;
+    let in_fmt = resolve_input_format_with_registry(input_path, &bytes, input_format, runtime.registry)?;
+    let (out_bytes, report) =
+        convert_bytes_with_registry(in_fmt, &bytes, out_fmt, opts, runtime)?;
     let _written_path = write_atomic_bytes(&opts.sandbox, output_path, &out_bytes)?;
     Ok(report)
 }
@@ -202,15 +292,15 @@ fn resolve_output_format(
     })
 }
 
-fn resolve_input_format(
+fn resolve_input_format_with_registry(
     input_path: &Path,
     bytes: &[u8],
     explicit: Option<ConvertFormat>,
+    registry: &FormatRegistry,
 ) -> Result<ConvertFormat, ApiError> {
     if let Some(fmt) = explicit {
         return Ok(fmt);
     }
-    let registry = FormatRegistry::with_builtin_codecs();
     let ext = input_path.extension().and_then(|s| s.to_str());
     match registry.detect_format(bytes, ext, None) {
         Some(FormatId::Docx) => Ok(ConvertFormat::Docx),
@@ -1140,5 +1230,38 @@ mod tests {
             convert_bytes(ConvertFormat::Docx, &docx_bytes, ConvertFormat::Wpd, &opts).is_err(),
             "import-only WPD must reject export"
         );
+    }
+
+    #[test]
+    fn convert_with_registry_invokes_font_configurator_on_pdf_export() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        use rocx_io::FormatRegistry;
+
+        use super::{ConvertRuntime, convert_bytes_with_registry};
+
+        let registry = FormatRegistry::with_builtin_codecs();
+        let called = AtomicBool::new(false);
+        let configure = |fonts: &mut rocx_fonts::FontRegistry| {
+            called.store(true, AtomicOrdering::SeqCst);
+            let _ = fonts.register_metric_twin_alias("HookTestSans", "Carlito", None);
+        };
+        let runtime = ConvertRuntime::new(&registry).with_font_configurator(&configure);
+        let opts = ConvertOptions {
+            bundled_fonts_only: true,
+            ..ConvertOptions::default()
+        };
+
+        let (pdf_bytes, report) = convert_bytes_with_registry(
+            ConvertFormat::Markdown,
+            b"# Hook Test\n\nBody.\n",
+            ConvertFormat::Pdf,
+            &opts,
+            &runtime,
+        )
+        .expect("convert markdown to pdf via ConvertRuntime");
+        assert!(called.load(AtomicOrdering::SeqCst));
+        assert!(pdf_bytes.starts_with(b"%PDF-1."));
+        assert_eq!(report.output_format, ConvertFormat::Pdf);
     }
 }

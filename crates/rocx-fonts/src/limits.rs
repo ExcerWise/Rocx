@@ -15,3 +15,6 @@ pub const DEFAULT_SHAPE_CACHE_CAPACITY: usize = 32_768;
 
 /// Maximum text byte length eligible for memoization in [`crate::ShapedTextMeasurer`].
 pub const MAX_SHAPE_CACHE_TEXT_BYTES: usize = 4_096;
+
+/// Maximum number of custom metric-twin family aliases registered on a [`crate::FontRegistry`].
+pub const MAX_CUSTOM_METRIC_TWINS: usize = 256;

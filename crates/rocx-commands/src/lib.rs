@@ -10,6 +10,7 @@ pub mod host;
 pub mod keymap;
 pub mod limits;
 mod markup_map;
+pub mod policy;
 pub mod regex_engine;
 pub mod sandbox;
 pub mod search;
@@ -44,8 +45,9 @@ pub use control::{
     ControlClient, ControlResponse, ControlServer, ControlServerConfig, RemoteCanExecuteState,
     is_non_idempotent_command,
 };
-pub use error::CommandError;
+pub use crate::error::CommandError;
 pub use host::{DocumentHost, HeadlessDocumentHost, HostClient, HostInbox, QueuedDocumentHost};
+pub use policy::{AuditEvent, AuditEventKind, AuditSink, SessionPolicy};
 pub use keymap::{
     CustomKeymap, DEFAULT_SHORTCUTS, EffectiveShortcutEntry, KeyCode, KeyModifiers, KeyPlatform,
     MAX_CUSTOM_SHORTCUTS, ShortcutBinding, ShortcutConflict, ShortcutKeyChord, ShortcutOverride,

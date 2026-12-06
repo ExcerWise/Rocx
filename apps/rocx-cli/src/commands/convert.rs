@@ -2,8 +2,11 @@
 
 use std::io::Write;
 
-use rocx_api::{ConvertOptions, ConvertReport, convert_file};
+use rocx_api::{
+    ConvertOptions, ConvertReport, ConvertRuntime, convert_file_with_registry,
+};
 
+use crate::CliRuntimeHooks;
 use crate::cli::ConvertArgs;
 use crate::commands::{
     build_automation_sandbox, report_api_error, write_json_line, write_output_line,
@@ -12,11 +15,27 @@ use crate::exit_code::ExitCode;
 
 /// Executes `rocx-cli convert`, writing output to `out` and diagnostics to `err`.
 pub fn run_convert<W: Write, E: Write>(args: &ConvertArgs, out: &mut W, err: &mut E) -> ExitCode {
+    run_convert_with_hooks(args, &CliRuntimeHooks::default(), out, err)
+}
+
+/// Executes `rocx-cli convert` using caller-supplied [`CliRuntimeHooks`].
+pub fn run_convert_with_hooks<W: Write, E: Write>(
+    args: &ConvertArgs,
+    hooks: &CliRuntimeHooks,
+    out: &mut W,
+    err: &mut E,
+) -> ExitCode {
     let opts = build_convert_options(args);
-    let report = match convert_file(&args.input, &args.output, args.from, args.to, &opts) {
-        Ok(report) => report,
-        Err(api_err) => return report_api_error(err, "convert", &api_err),
-    };
+    let mut runtime = ConvertRuntime::new(hooks.format_registry.as_ref());
+    if let Some(configure) = &hooks.font_configurator {
+        runtime = runtime.with_font_configurator(configure.as_ref());
+    }
+    let report =
+        match convert_file_with_registry(&args.input, &args.output, args.from, args.to, &opts, &runtime)
+        {
+            Ok(report) => report,
+            Err(api_err) => return report_api_error(err, "convert", &api_err),
+        };
 
     if args.json {
         return write_json_line(out, err, &report);

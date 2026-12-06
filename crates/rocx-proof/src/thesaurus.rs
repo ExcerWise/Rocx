@@ -822,6 +822,28 @@ impl ThesaurusRegistry {
             .and_then(|index| index.lookup(query, language))
     }
 
+    /// Registers or replaces a built-in/extension thesaurus index after validating tag and bounds.
+    pub fn register(
+        &mut self,
+        language: LanguageTag,
+        index: Arc<ThesaurusIndex>,
+    ) -> Result<(), ProofError> {
+        let tag_str = language.as_str();
+        if !is_valid_canonical_bcp47(tag_str) {
+            return Err(ProofError::InvalidDictionary(format!(
+                "invalid BCP-47 language tag '{tag_str}'"
+            )));
+        }
+        let is_new_slot = !self.bundled.contains_key(tag_str) && !self.user.contains_key(tag_str);
+        if is_new_slot && self.len() >= MAX_INSTALLED_DICTIONARIES {
+            return Err(ProofError::ResourceLimitExceeded(format!(
+                "installed thesaurus pack count exceeds MAX_INSTALLED_DICTIONARIES ({MAX_INSTALLED_DICTIONARIES})"
+            )));
+        }
+        self.bundled.insert(tag_str.to_owned(), index);
+        Ok(())
+    }
+
     /// Installs or replaces a user thesaurus `.dat` pack after validating tag, bounds, and syntax.
     pub fn install_user_thesaurus(
         &mut self,

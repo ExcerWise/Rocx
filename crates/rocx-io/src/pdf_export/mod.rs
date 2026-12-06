@@ -36,6 +36,19 @@ use crate::pdf_export::writer::{
 };
 use crate::registry::{DocumentExporter, ExportArtifact, ExportContext, ExportOptions, FormatId};
 
+/// Compliance profile targeted during PDF export.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PdfComplianceProfile {
+    /// Standard PDF output without archival or accessibility validator restrictions.
+    #[default]
+    Standard = 0,
+    /// Archival PDF/A-2b profile.
+    PdfA2b = 1,
+    /// Accessible tagged PDF/UA-1 profile.
+    PdfUa1 = 2,
+}
+
 /// Options controlling PDF export fidelity, metadata, tagging, outline, and link annotations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdfExportOptions {
@@ -77,6 +90,8 @@ pub struct PdfExportOptions {
     pub predecoded_media: Option<Arc<PredecodedMediaCache>>,
     /// When `true`, painting skips raw image/SVG decoding and relies strictly on `predecoded_media`.
     pub strict_predecoded_media: bool,
+    /// PDF compliance profile targeted by extension or archival exporters.
+    pub compliance_profile: PdfComplianceProfile,
 }
 
 impl Default for PdfExportOptions {
@@ -100,6 +115,7 @@ impl Default for PdfExportOptions {
             strict_sandbox_media: false,
             predecoded_media: None,
             strict_predecoded_media: false,
+            compliance_profile: PdfComplianceProfile::Standard,
         }
     }
 }
@@ -611,6 +627,10 @@ mod tests {
         assert_ne!(
             precomputed_pdf, no_markup_pdf,
             "precomputed AllMarkup layout must not be flattened to NoMarkup"
+        );
+        assert_eq!(
+            PdfExportOptions::default().compliance_profile,
+            super::PdfComplianceProfile::Standard
         );
     }
 }

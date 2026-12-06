@@ -44,14 +44,14 @@ pub use odt::{
 };
 pub use ooxml::{DocxCodec, DotxCodec};
 pub use pdf_export::{
-    FlattenedPageBitmap, PdfExportOptions, PdfExporter, export_display_lists_to_pdf,
-    export_document_to_pdf, export_flattened_redacted_pdf,
+    FlattenedPageBitmap, PdfComplianceProfile, PdfExportOptions, PdfExporter,
+    export_display_lists_to_pdf, export_document_to_pdf, export_flattened_redacted_pdf,
 };
 pub use pdf_import::{PdfImporter, import_pdf_to_docx};
 pub use registry::{
     CodecCapabilities, DocumentExporter, DocumentImporter, ExportArtifact, ExportContext,
     ExportOptions, ExportedMedia, FormatId, FormatRegistry, ImportOptions, ImportResult,
-    TemplateOpenMode,
+    SecretCredential, TemplateOpenMode,
 };
 pub use rtf::{RtfCodec, export_document_to_rtf, import_rtf_to_package};
 pub use txt::{PlainTextCodec, export_document_to_plain_text, import_plain_text_to_package};

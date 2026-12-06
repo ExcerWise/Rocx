@@ -29,7 +29,7 @@ use crate::rules::{
     DoubleSpaceRule, FlattenedParagraph, ProofCategory, ProofRule, ProofSeverity, ProofSpan,
     RepeatedWordRule,
 };
-use crate::thesaurus::ThesaurusRegistry;
+use crate::thesaurus::{ThesaurusIndex, ThesaurusRegistry};
 
 const MAX_SUGGESTION_CACHE_ENTRIES: usize = 4_096;
 
@@ -50,6 +50,7 @@ pub struct ProofEngine {
     thesaurus: ThesaurusRegistry,
     dictionaries: BTreeMap<String, Arc<dyn DictionaryProvider>>,
     custom_dictionary: CustomDictionary,
+    managed_custom_dictionary: CustomDictionary,
     ignored_words: CustomDictionary,
     rule_config: ProofRuleConfig,
     compliance_config: ComplianceConfig,
@@ -69,6 +70,10 @@ impl fmt::Debug for ProofEngine {
         f.debug_struct("ProofEngine")
             .field("languages", &self.dictionaries.keys().collect::<Vec<_>>())
             .field("custom_word_count", &self.custom_dictionary.len())
+            .field(
+                "managed_custom_word_count",
+                &self.managed_custom_dictionary.len(),
+            )
             .field("ignored_word_count", &self.ignored_words.len())
             .field("rule_config", &self.rule_config)
             .field("compliance_config", &self.compliance_config)
@@ -157,6 +162,7 @@ impl ProofEngine {
             thesaurus,
             dictionaries: BTreeMap::new(),
             custom_dictionary: CustomDictionary::new(),
+            managed_custom_dictionary: CustomDictionary::new(),
             ignored_words: CustomDictionary::new(),
             rule_config: ProofRuleConfig::default(),
             compliance_config: ComplianceConfig::default(),
@@ -275,6 +281,17 @@ impl ProofEngine {
         self.hyphenators.resolve(tag)
     }
 
+    /// Registers an additional [`LiangHyphenator`] pack for `language` and invalidates cached spans.
+    pub fn register_hyphenator(
+        &mut self,
+        language: LanguageTag,
+        hyphenator: LiangHyphenator,
+    ) -> Result<(), ProofError> {
+        self.hyphenators.register(language, Arc::new(hyphenator))?;
+        self.clear_cache();
+        Ok(())
+    }
+
     /// Returns a shared reference to the active [`ThesaurusRegistry`].
     #[must_use]
     pub const fn thesaurus(&self) -> &ThesaurusRegistry {
@@ -284,6 +301,15 @@ impl ProofEngine {
     /// Returns a mutable reference to the active [`ThesaurusRegistry`].
     pub const fn thesaurus_mut(&mut self) -> &mut ThesaurusRegistry {
         &mut self.thesaurus
+    }
+
+    /// Registers an additional [`ThesaurusIndex`] pack for `language`.
+    pub fn register_thesaurus(
+        &mut self,
+        language: LanguageTag,
+        index: ThesaurusIndex,
+    ) -> Result<(), ProofError> {
+        self.thesaurus.register(language, Arc::new(index))
     }
 
     /// Looks up offline synonyms and antonyms for `word` using the thesaurus resolved for `language`.
@@ -494,6 +520,18 @@ impl ProofEngine {
         self.compliance_registry
             .resolve(tag)
             .map(|p| p.language.as_str())
+    }
+
+    /// Returns a shared reference to the read-only managed [`CustomDictionary`].
+    #[must_use]
+    pub const fn managed_custom_dictionary(&self) -> &CustomDictionary {
+        &self.managed_custom_dictionary
+    }
+
+    /// Replaces the read-only managed [`CustomDictionary`] and invalidates cached spans.
+    pub fn set_managed_custom_dictionary(&mut self, dict: CustomDictionary) {
+        self.managed_custom_dictionary = dict;
+        self.clear_cache();
     }
 
     /// Returns a shared reference to the active [`CustomDictionary`].
@@ -843,7 +881,10 @@ impl ProofEngine {
             if flattened.overlaps_no_proof(word_start..word_end) {
                 continue;
             }
-            if self.custom_dictionary.contains(token) || self.ignored_words.contains(token) {
+            if self.custom_dictionary.contains(token)
+                || self.managed_custom_dictionary.contains(token)
+                || self.ignored_words.contains(token)
+            {
                 continue;
             }
 
@@ -1647,5 +1688,69 @@ mod tests {
             )
             .expect("moh valid");
         assert!(moh_ok.is_empty(), "unexpected Mohawk spans: {moh_ok:?}");
+    }
+
+    #[test]
+    fn managed_custom_dictionary_is_read_only_and_extension_registries_attach() {
+        use crate::{CustomDictionary, LanguageTag, LiangHyphenator, ThesaurusIndex};
+
+        let mut engine = ProofEngine::new();
+        let runs = [ProofRunInput {
+            text: "RocxCorpTerm",
+            lang: Some("en-US"),
+            no_proof: false,
+        }];
+        let before = engine
+            .check_paragraph(NodeId(101), &runs)
+            .expect("initial check");
+        assert_eq!(before.len(), 1);
+
+        let mut managed = CustomDictionary::new();
+        managed.add("RocxCorpTerm");
+        engine.set_managed_custom_dictionary(managed);
+        assert_eq!(engine.managed_custom_dictionary().len(), 1);
+        assert!(
+            engine
+                .check_paragraph(NodeId(101), &runs)
+                .expect("managed term accepted")
+                .is_empty()
+        );
+
+        // User removal must not strip managed corporate terms.
+        assert!(!engine.remove_custom_word("RocxCorpTerm"));
+        assert!(
+            engine
+                .check_paragraph(NodeId(101), &runs)
+                .expect("managed term still accepted")
+                .is_empty()
+        );
+
+        // Replacing with empty clears managed words and invalidates cache.
+        engine.set_managed_custom_dictionary(CustomDictionary::new());
+        assert_eq!(
+            engine
+                .check_paragraph(NodeId(101), &runs)
+                .expect("cache invalidated after managed dict reset")
+                .len(),
+            1
+        );
+
+        // Registering an extra hyphenator and thesaurus attaches cleanly.
+        let hyph = LiangHyphenator::from_pattern_str("1ba\n").expect("valid pattern");
+        let pl_tag = LanguageTag::parse("pl-PL");
+        engine
+            .register_hyphenator(pl_tag.clone(), hyph)
+            .expect("register hyphenator");
+        assert!(engine.hyphenator_for(&pl_tag).is_some());
+
+        let idx = ThesaurusIndex::from_dat_str("UTF-8\nfast|1\n(adj)|quick|rapid\n")
+            .expect("valid thesaurus");
+        engine
+            .register_thesaurus(pl_tag.clone(), idx)
+            .expect("register thesaurus");
+        let entry = engine
+            .lookup_thesaurus("fast", &pl_tag)
+            .expect("registered thesaurus lookup");
+        assert_eq!(entry.headword, "fast");
     }
 }

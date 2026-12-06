@@ -63,6 +63,7 @@ use crate::commands::{
     CanExecuteState, CommandOutcome, CommandRequest, builtin_registry, story_part,
 };
 use crate::error::CommandError;
+use crate::policy::{AuditEvent, AuditEventKind, AuditSink, SessionPolicy};
 use crate::limits::{DEFAULT_ZOOM, MAX_REDACTION_MARKS, MAX_ZOOM, MIN_ZOOM};
 use crate::markup_map::{
     ParagraphOffsetMap, block_del_context_indexed, block_del_context_opt_index,
@@ -575,6 +576,8 @@ pub struct EditorSession {
     predecoded_media: Option<Arc<PredecodedMediaCache>>,
     preprobed_media: Option<Arc<MediaProbeMap>>,
     strict_sandbox_media: bool,
+    policy: SessionPolicy,
+    audit_sink: Option<Arc<dyn AuditSink>>,
     query_cache: Mutex<SessionQueryCache>,
     master_expansion: MasterExpansionState,
     master_expansion_undo: VecDeque<MasterExpansionState>,
@@ -896,6 +899,8 @@ impl EditorSession {
             predecoded_media: None,
             preprobed_media: None,
             strict_sandbox_media: false,
+            policy: SessionPolicy::default(),
+            audit_sink: None,
             query_cache: Mutex::new(SessionQueryCache::default()),
             master_expansion: MasterExpansionState::default(),
             master_expansion_undo: VecDeque::new(),
@@ -2645,14 +2650,56 @@ impl EditorSession {
         self.sandbox = sandbox;
     }
 
+    /// Returns the active [`SessionPolicy`] controlling command and feature locks.
+    #[must_use]
+    pub const fn policy(&self) -> &SessionPolicy {
+        &self.policy
+    }
+
+    /// Replaces the active [`SessionPolicy`] for this session.
+    pub fn set_policy(&mut self, policy: SessionPolicy) {
+        self.policy = policy;
+    }
+
+    /// Attaches or clears an [`AuditSink`] for this session.
+    pub fn set_audit_sink(&mut self, sink: Option<Arc<dyn AuditSink>>) {
+        self.audit_sink = sink;
+    }
+
+    /// Emits an [`AuditEvent`] to the configured [`AuditSink`], if any.
+    pub fn emit_audit_event(&self, kind: AuditEventKind, detail: impl Into<String>) {
+        if let Some(sink) = &self.audit_sink {
+            sink.record(&AuditEvent {
+                kind,
+                document_id: self.document_id.as_str().to_owned(),
+                detail: detail.into(),
+            });
+        }
+    }
+
     /// Queries [`CanExecuteState`] for `id` using the built-in [`crate::commands::CommandRegistry`].
     #[must_use]
     pub fn can_execute(&self, id: &CommandId) -> CanExecuteState {
+        if self.policy.is_command_blocked(id.as_str()) {
+            return CanExecuteState {
+                enabled: false,
+                active: false,
+                reason_key: None,
+                reason: "disabled by policy".to_owned(),
+            };
+        }
         builtin_registry().can_execute(self, id)
     }
 
     /// Dispatches `req` through the built-in [`crate::commands::CommandRegistry`] with atomic panic rollback.
     pub fn execute_command(&mut self, req: CommandRequest) -> Result<CommandOutcome, CommandError> {
+        if self.policy.is_command_blocked(req.command.as_str()) {
+            self.emit_audit_event(AuditEventKind::PolicyBlockedCommand, req.command.as_str());
+            return Err(CommandError::Engine(EngineError::SecurityViolation(format!(
+                "command `{}` blocked by session policy",
+                req.command.as_str()
+            ))));
+        }
         builtin_registry().execute(self, req)
     }
 
@@ -7760,5 +7807,67 @@ mod tests {
         drop(s1);
         worker.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_policy_blocks_commands_and_emits_audit_events() {
+        use std::sync::{Arc, Mutex};
+
+        use rocx_contracts::CommandId;
+
+        use crate::error::CommandError;
+        use crate::policy::{AuditEvent, AuditEventKind, AuditSink, SessionPolicy};
+        use crate::{CommandRequest};
+
+        struct RecordingSink(Mutex<Vec<AuditEvent>>);
+        impl AuditSink for RecordingSink {
+            fn record(&self, event: &AuditEvent) {
+                self.0.lock().expect("lock sink").push(event.clone());
+            }
+        }
+
+        let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
+        session.set_audit_sink(Some(Arc::clone(&sink) as Arc<dyn AuditSink>));
+
+        let mut policy = SessionPolicy::default();
+        policy.disabled_commands.insert("edit.insertText".to_owned());
+        policy.disabled_export_formats.insert("PDF".to_owned());
+        assert!(policy.is_restrictive());
+        assert!(policy.is_export_format_blocked("pdf"));
+        assert!(!policy.is_export_format_blocked("docx"));
+
+        session.set_policy(policy);
+        assert!(session.policy().is_command_blocked("EDIT.INSERTTEXT"));
+
+        let insert_id = CommandId::new("edit.insertText").expect("valid command id");
+        let state = session.can_execute(&insert_id);
+        assert!(!state.enabled);
+        assert_eq!(state.reason, "disabled by policy");
+
+        let err = session
+            .execute_command(CommandRequest::new(
+                insert_id,
+                serde_json::json!({ "text": "blocked" }),
+            ))
+            .expect_err("blocked command must fail");
+        assert!(matches!(
+            err,
+            CommandError::Engine(rocx_contracts::EngineError::SecurityViolation(_))
+        ));
+
+        let recorded = sink.0.lock().expect("read sink");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].kind, AuditEventKind::PolicyBlockedCommand);
+        assert_eq!(recorded[0].detail, "edit.insertText");
+        assert_eq!(recorded[0].document_id, session.document_id().as_str());
+        drop(recorded);
+
+        // Unblocked commands still execute normally.
+        let bold_id = CommandId::new("text.bold").expect("valid command id");
+        assert!(session.can_execute(&bold_id).enabled);
+        session
+            .execute_command(CommandRequest::new(bold_id, serde_json::Value::Null))
+            .expect("unblocked command executes");
     }
 }

@@ -19,7 +19,10 @@ pub mod types;
 
 pub use backend::{default_profile_dir, resolve_connect_key};
 pub use client::DocxClient;
-pub use convert::{convert_bytes, convert_file};
+pub use convert::{
+    ConvertRuntime, convert_bytes, convert_bytes_with_registry, convert_file,
+    convert_file_with_registry,
+};
 pub use error::ApiError;
 pub use rocx_commands::{
     CommandError, CommandMeta, CommandOutcome, CommandRegistry, CommandRequest, ControlClient,
@@ -34,8 +37,11 @@ pub use rocx_contracts::{
     ResourceLimits, RevisionChangeId, RevisionId, RevisionKind,
 };
 pub use rocx_control_key::ControlKeyError;
+pub use rocx_fonts::FontRegistry;
 pub use rocx_i18n::Locale;
-pub use rocx_io::{ExportLossReport, FormatId, MarkdownExportOptions, TemplateOpenMode};
+pub use rocx_io::{
+    ExportLossReport, FormatId, FormatRegistry, MarkdownExportOptions, TemplateOpenMode,
+};
 pub use rocx_sandbox::{RetryTier, SandboxError, SandboxFailureKind, SandboxPolicy};
 pub use rocx_store::{NoteKind, OoxmlPackage, StoryScope};
 pub use rocx_versioning::{VersionKind, VersionStore};

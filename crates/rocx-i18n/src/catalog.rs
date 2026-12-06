@@ -260,6 +260,159 @@ fn match_primary_language(lang: &str) -> Locale {
     }
 }
 
+/// Runtime localization overlay applying enterprise or custom key overrides atop a [`Catalog`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocaleOverlay {
+    entries: BTreeMap<String, String>,
+    direction: Option<TextDirection>,
+}
+
+impl LocaleOverlay {
+    /// Creates an empty [`LocaleOverlay`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets an optional UI text direction override on this overlay.
+    #[must_use]
+    pub const fn with_direction(mut self, direction: TextDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+
+    /// Returns the optional UI text direction override carried by this overlay.
+    #[must_use]
+    pub const fn direction(&self) -> Option<TextDirection> {
+        self.direction
+    }
+
+    /// Inserts or replaces an override `key -> value`, enforcing catalog length and capacity limits.
+    pub fn insert(
+        &mut self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Result<(), I18nError> {
+        let key = key.into();
+        let value = value.into();
+        if key.is_empty() || key.len() > MAX_KEY_BYTES {
+            return Err(I18nError::LimitExceeded(format!(
+                "overlay key length {} is invalid (1..={MAX_KEY_BYTES})",
+                key.len()
+            )));
+        }
+        if value.len() > MAX_INTERPOLATED_BYTES {
+            return Err(I18nError::LimitExceeded(format!(
+                "overlay value for `{key}` exceeds {MAX_INTERPOLATED_BYTES} bytes"
+            )));
+        }
+        if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CATALOG_KEYS {
+            return Err(I18nError::LimitExceeded(format!(
+                "overlay entry count exceeds {MAX_CATALOG_KEYS}"
+            )));
+        }
+        self.entries.insert(key, value);
+        Ok(())
+    }
+
+    /// Looks up `key` in this overlay without falling back to a base [`Catalog`].
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&str> {
+        if key.is_empty() || key.len() > MAX_KEY_BYTES {
+            return None;
+        }
+        self.entries.get(key).map(String::as_str)
+    }
+
+    /// Returns the number of override entries stored in this overlay.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when this overlay contains no override entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Parses a JSON object (flat or nested) into a bounded [`LocaleOverlay`].
+    ///
+    /// Supports an optional `"_dir"` metadata field (`"ltr"` or `"rtl"`). Non-string leaf
+    /// values and deeply nested objects exceeding `MAX_LOCALE_JSON_DEPTH` are rejected.
+    pub fn from_json_str(raw: &str) -> Result<Self, I18nError> {
+        let value: Value = serde_json::from_str(raw).map_err(|err| I18nError::InvalidCatalog {
+            locale: "overlay",
+            reason: err.to_string(),
+        })?;
+        let Value::Object(root) = value else {
+            return Err(I18nError::InvalidCatalog {
+                locale: "overlay",
+                reason: "root JSON value must be an object".to_owned(),
+            });
+        };
+
+        let mut overlay = Self::new();
+        if let Some(dir_val) = root.get("_dir") {
+            let dir = match dir_val.as_str() {
+                Some("ltr") => TextDirection::Ltr,
+                Some("rtl") => TextDirection::Rtl,
+                _ => {
+                    return Err(I18nError::InvalidCatalog {
+                        locale: "overlay",
+                        reason: "`_dir` must be \"ltr\" or \"rtl\"".to_owned(),
+                    });
+                }
+            };
+            overlay.direction = Some(dir);
+        }
+
+        flatten_overlay_object(&root, "", 1, &mut overlay)?;
+        Ok(overlay)
+    }
+}
+
+fn flatten_overlay_object(
+    object: &serde_json::Map<String, Value>,
+    prefix: &str,
+    depth: usize,
+    overlay: &mut LocaleOverlay,
+) -> Result<(), I18nError> {
+    if depth > MAX_LOCALE_JSON_DEPTH {
+        return Err(I18nError::InvalidCatalog {
+            locale: "overlay",
+            reason: format!("JSON nesting depth exceeded {MAX_LOCALE_JSON_DEPTH}"),
+        });
+    }
+
+    for (raw_key, val) in object {
+        if raw_key.starts_with('_') {
+            continue;
+        }
+        let full_key = if prefix.is_empty() {
+            raw_key.clone()
+        } else {
+            format!("{prefix}.{raw_key}")
+        };
+        if full_key.len() > MAX_KEY_BYTES {
+            return Err(I18nError::LimitExceeded(format!(
+                "overlay key `{full_key}` exceeds {MAX_KEY_BYTES} bytes"
+            )));
+        }
+        match val {
+            Value::Object(child) => flatten_overlay_object(child, &full_key, depth + 1, overlay)?,
+            Value::String(text) => overlay.insert(full_key, text.clone())?,
+            other => {
+                return Err(I18nError::InvalidCatalog {
+                    locale: "overlay",
+                    reason: format!("unsupported leaf value for `{full_key}`: {other}"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Parsed, deterministic localization catalog for one [`Locale`] with English and desktop fallbacks.
 #[derive(Debug, Clone)]
 pub struct Catalog {
@@ -383,8 +536,33 @@ impl Catalog {
     /// Formats `key` using single-pass non-recursive placeholder interpolation bounded by
     /// `MAX_INTERPOLATION_PARAMS`, `MAX_PLACEHOLDER_VALUE_BYTES`, and `MAX_INTERPOLATED_BYTES`.
     pub fn format(&self, key: &str, params: &[(&str, &str)]) -> Result<String, I18nError> {
+        self.format_with_overlay(key, params, None)
+    }
+
+    /// Resolves `key` checking `overlay` first, then falling back to [`Self::get`].
+    #[must_use]
+    pub fn lookup_with_overlay<'a>(
+        &'a self,
+        key: &str,
+        overlay: Option<&'a LocaleOverlay>,
+    ) -> Option<&'a str> {
+        if let Some(ov) = overlay
+            && let Some(value) = ov.get(key)
+        {
+            return Some(value);
+        }
+        self.get(key)
+    }
+
+    /// Formats `key` using `overlay` (when present) before falling back to this catalog.
+    pub fn format_with_overlay(
+        &self,
+        key: &str,
+        params: &[(&str, &str)],
+        overlay: Option<&LocaleOverlay>,
+    ) -> Result<String, I18nError> {
         validate_format_inputs(key, params)?;
-        let Some(template) = self.get(key) else {
+        let Some(template) = self.lookup_with_overlay(key, overlay) else {
             return missing_key_result(key);
         };
         interpolate_template(template, self.locale, params, MAX_INTERPOLATED_BYTES)

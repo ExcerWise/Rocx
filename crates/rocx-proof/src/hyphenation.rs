@@ -801,6 +801,28 @@ impl HyphenatorRegistry {
         self.resolve(tag).is_some()
     }
 
+    /// Registers or replaces a built-in/extension hyphenation pack after validating tag and bounds.
+    pub fn register(
+        &mut self,
+        language: LanguageTag,
+        hyphenator: Arc<LiangHyphenator>,
+    ) -> Result<(), ProofError> {
+        let tag_str = language.as_str();
+        if !is_valid_canonical_bcp47(tag_str) {
+            return Err(ProofError::InvalidDictionary(format!(
+                "invalid BCP-47 language tag '{tag_str}'"
+            )));
+        }
+        let is_new_slot = !self.bundled.contains_key(tag_str) && !self.user.contains_key(tag_str);
+        if is_new_slot && self.len() >= MAX_INSTALLED_DICTIONARIES {
+            return Err(ProofError::ResourceLimitExceeded(format!(
+                "installed hyphenation pack count exceeds MAX_INSTALLED_DICTIONARIES ({MAX_INSTALLED_DICTIONARIES})"
+            )));
+        }
+        self.bundled.insert(tag_str.to_owned(), hyphenator);
+        Ok(())
+    }
+
     /// Installs or replaces a user hyphenation pattern pack after validating tag, bounds, and syntax.
     pub fn install_user_pattern(
         &mut self,
