@@ -1,0 +1,585 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
+
+namespace Rocx.WordExporter
+{
+    /// <summary>
+    /// Exports documents to PDF using local Microsoft Word COM automation on an STA thread.
+    /// </summary>
+    internal static class Program
+    {
+        private const int WdFormatPdf = 17;
+        private const int WdDoNotSaveChanges = 0;
+        private const int MaxExportsPerInstance = 100;
+
+        /// <summary>
+        /// Entry point supporting one-shot (&lt;input&gt; &lt;output-pdf&gt;) and persistent (--serve) modes.
+        /// </summary>
+        /// <param name="args">Command-line arguments.</param>
+        /// <returns>Zero on success; non-zero on invalid usage or fatal startup errors.</returns>
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            if (args.Length == 1 && args[0] == "--serve")
+            {
+                return RunServer();
+            }
+
+            if (args.Length == 2 && !args[0].StartsWith("--", StringComparison.Ordinal))
+            {
+                return RunOneShot(args[0], args[1]);
+            }
+
+            Console.Error.WriteLine("Usage: WordExporter <input-path> <output-pdf> | WordExporter --serve");
+
+            return 2;
+        }
+
+        private static int RunOneShot(string inputPath, string outputPath)
+        {
+            if (!File.Exists(inputPath))
+            {
+                Console.Error.WriteLine($"Input file not found: {inputPath}");
+
+                return 3;
+            }
+
+            using WordComHost host = new WordComHost();
+
+            try
+            {
+                host.EnsureStarted();
+                host.ExportToPdf(inputPath, outputPath);
+
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Word export failed: {ex.Message}");
+
+                return 4;
+            }
+        }
+
+        private static int RunServer()
+        {
+            using WordComHost host = new WordComHost();
+
+            try
+            {
+                host.EnsureStarted();
+            }
+            catch (Exception ex)
+            {
+                WriteStartup(false, null, ex.Message);
+
+                return 4;
+            }
+
+            WriteStartup(true, host.WordPid, null);
+
+            string? line;
+
+            while ((line = Console.ReadLine()) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                HandleServeRequest(host, line);
+            }
+
+            return 0;
+        }
+
+        private static void HandleServeRequest(WordComHost host, string line)
+        {
+            ExportRequest? req = null;
+
+            try
+            {
+                req = JsonSerializer.Deserialize(line, ExporterJsonContext.Default.ExportRequest);
+            }
+            catch (Exception ex)
+            {
+                WriteResponse(false, $"invalid request JSON: {ex.Message}", host.WordPid);
+
+                return;
+            }
+
+            if (req == null || string.IsNullOrWhiteSpace(req.Input) || string.IsNullOrWhiteSpace(req.Output))
+            {
+                WriteResponse(false, "request must include non-empty input and output paths", host.WordPid);
+
+                return;
+            }
+
+            try
+            {
+                host.ExportToPdf(req.Input, req.Output);
+                WriteResponse(true, null, host.WordPid);
+            }
+            catch (Exception ex)
+            {
+                WriteResponse(false, ex.Message, host.WordPid);
+            }
+        }
+
+        private static void WriteStartup(bool ready, int? wordPid, string? error)
+        {
+            StartupMessage msg = new StartupMessage(ready, wordPid, error);
+            string json = JsonSerializer.Serialize(msg, ExporterJsonContext.Default.StartupMessage);
+            Console.WriteLine(json);
+            Console.Out.Flush();
+        }
+
+        private static void WriteResponse(bool ok, string? error, int? wordPid)
+        {
+            ExportResponse resp = new ExportResponse(ok, error, wordPid);
+            string json = JsonSerializer.Serialize(resp, ExporterJsonContext.Default.ExportResponse);
+            Console.WriteLine(json);
+            Console.Out.Flush();
+        }
+
+        /// <summary>
+        /// Manages a single hidden Microsoft Word COM instance and ensures deterministic teardown.
+        /// </summary>
+        private sealed class WordComHost : IDisposable
+        {
+            private dynamic? wordApp;
+            private int? wordPid;
+            private int exportCount;
+
+            /// <summary>
+            /// Gets the OS process identifier of the managed WINWORD.EXE instance, if known.
+            /// </summary>
+            public int? WordPid => wordPid;
+
+            /// <summary>
+            /// Ensures Word.Application is running and ready for export calls.
+            /// </summary>
+            public void EnsureStarted()
+            {
+                if (wordApp != null)
+                {
+                    return;
+                }
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    throw new PlatformNotSupportedException("Word COM automation is only supported on Windows");
+                }
+
+                Type? wordType = Type.GetTypeFromProgID("Word.Application");
+
+                if (wordType == null)
+                {
+                    throw new InvalidOperationException("Word.Application COM ProgID is not registered");
+                }
+
+                HashSet<int> beforePids = SnapshotWinwordPids();
+                dynamic instance = Activator.CreateInstance(wordType)
+                    ?? throw new InvalidOperationException("Failed to create Word.Application COM instance");
+
+                wordApp = instance;
+                exportCount = 0;
+
+                try
+                {
+                    instance.Visible = false;
+                    instance.DisplayAlerts = 0;
+                    instance.AutomationSecurity = 3;
+                    instance.Options.SaveNormalPrompt = false;
+                    wordPid = ResolveSpawnedPid(instance, beforePids);
+                }
+                catch
+                {
+                    ShutdownInstance();
+
+                    throw;
+                }
+            }
+
+            /// <summary>
+            /// Opens <paramref name="inputPath"/> read-only without repair dialogs and saves PDF to <paramref name="outputPath"/>.
+            /// </summary>
+            /// <param name="inputPath">Full path to source .docx or .odt file.</param>
+            /// <param name="outputPath">Full path to destination .pdf file.</param>
+            public void ExportToPdf(string inputPath, string outputPath)
+            {
+                if (exportCount >= MaxExportsPerInstance)
+                {
+                    ShutdownInstance();
+                }
+
+                EnsureStarted();
+
+                string fullInput = Path.GetFullPath(inputPath);
+                string fullOutput = Path.GetFullPath(outputPath);
+                string? outDir = Path.GetDirectoryName(fullOutput);
+
+                if (!string.IsNullOrEmpty(outDir))
+                {
+                    Directory.CreateDirectory(outDir);
+                }
+
+                if (File.Exists(fullOutput))
+                {
+                    File.Delete(fullOutput);
+                }
+
+                ExecuteExportWithRecovery(fullInput, fullOutput);
+            }
+
+            /// <summary>
+            /// Runs PDF export with busy retries and recycles the Word instance once if persistent busy/disconnect occurs.
+            /// </summary>
+            /// <param name="fullInput">Full path to source document.</param>
+            /// <param name="fullOutput">Full path to destination PDF.</param>
+            private void ExecuteExportWithRecovery(string fullInput, string fullOutput)
+            {
+                bool reusedInstance = exportCount > 0;
+
+                try
+                {
+                    RunExportWithBusyRetry(fullInput, fullOutput);
+                    exportCount++;
+                }
+                catch (COMException ex) when (IsTransientComBusy(ex) || (reusedInstance && IsRpcDisconnected(ex)))
+                {
+                    ShutdownInstance();
+                    EnsureStarted();
+
+                    try
+                    {
+                        RunExportWithBusyRetry(fullInput, fullOutput);
+                        exportCount++;
+                    }
+                    catch (COMException retryEx) when (IsRpcDisconnected(retryEx))
+                    {
+                        ShutdownInstance();
+
+                        throw;
+                    }
+                }
+                catch (COMException ex) when (IsRpcDisconnected(ex))
+                {
+                    ShutdownInstance();
+
+                    throw;
+                }
+            }
+
+            private void RunExportWithBusyRetry(string fullInput, string fullOutput)
+            {
+                const int maxAttempts = 5;
+
+                for (int attempt = 1; attempt <= maxAttempts; attempt++)
+                {
+                    try
+                    {
+                        RunExportCore(fullInput, fullOutput);
+
+                        return;
+                    }
+                    catch (COMException ex) when (IsTransientComBusy(ex) && attempt < maxAttempts)
+                    {
+                        Thread.Sleep(200 * attempt);
+                    }
+                }
+            }
+
+            private void RunExportCore(string fullInput, string fullOutput)
+            {
+                dynamic? doc = null;
+
+                try
+                {
+                    doc = wordApp!.Documents.OpenNoRepairDialog(fullInput, false, true);
+                    doc.SaveAs2(fullOutput, WdFormatPdf);
+                }
+                finally
+                {
+                    if (doc != null)
+                    {
+                        try
+                        {
+                            doc.Close(WdDoNotSaveChanges);
+                        }
+                        catch
+                        {
+                        }
+
+                        try
+                        {
+                            Marshal.ReleaseComObject(doc);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+
+                FileInfo info = new FileInfo(fullOutput);
+
+                if (!info.Exists || info.Length == 0)
+                {
+                    throw new IOException($"Word produced missing or empty PDF at {fullOutput}");
+                }
+            }
+
+            /// <inheritdoc />
+            public void Dispose()
+            {
+                ShutdownInstance();
+            }
+
+            private void ShutdownInstance()
+            {
+                int? pid = wordPid;
+
+                if (wordApp != null)
+                {
+                    try
+                    {
+                        wordApp.Quit(WdDoNotSaveChanges);
+                    }
+                    catch
+                    {
+                    }
+
+                    try
+                    {
+                        Marshal.ReleaseComObject(wordApp);
+                    }
+                    catch
+                    {
+                    }
+
+                    wordApp = null;
+                }
+
+                wordPid = null;
+                exportCount = 0;
+
+                if (pid.HasValue)
+                {
+                    EnsureProcessExited(pid.Value);
+                }
+            }
+
+            private static bool IsRpcDisconnected(COMException ex)
+            {
+                int hr = ex.HResult;
+
+                return hr == unchecked((int)0x800706BA)
+                    || hr == unchecked((int)0x80010108)
+                    || hr == unchecked((int)0x80010105);
+            }
+
+            private static bool IsTransientComBusy(COMException ex)
+            {
+                int hr = ex.HResult;
+
+                return hr == unchecked((int)0x80010001)
+                    || hr == unchecked((int)0x8001010A);
+            }
+
+            private static HashSet<int> SnapshotWinwordPids()
+            {
+                HashSet<int> pids = new HashSet<int>();
+
+                foreach (Process proc in Process.GetProcessesByName("WINWORD"))
+                {
+                    using (proc)
+                    {
+                        pids.Add(proc.Id);
+                    }
+                }
+
+                return pids;
+            }
+
+            private static int? ResolveSpawnedPid(dynamic instance, HashSet<int> beforePids)
+            {
+                int? byWindow = TryResolvePidByCaption(instance);
+
+                if (byWindow.HasValue)
+                {
+                    return byWindow;
+                }
+
+                foreach (Process proc in Process.GetProcessesByName("WINWORD"))
+                {
+                    using (proc)
+                    {
+                        if (!beforePids.Contains(proc.Id))
+                        {
+                            return proc.Id;
+                        }
+                    }
+                }
+
+                return null;
+            }
+
+            private static int? TryResolvePidByCaption(dynamic instance)
+            {
+                string marker = $"RocxWordExporter-{Guid.NewGuid():N}";
+
+                try
+                {
+                    string prevCaption = (string)instance.Caption;
+                    instance.Caption = marker;
+                    IntPtr hwnd = FindWindow("OpusApp", marker);
+                    instance.Caption = prevCaption;
+
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        GetWindowThreadProcessId(hwnd, out uint pid);
+
+                        if (pid != 0)
+                        {
+                            return unchecked((int)pid);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                return null;
+            }
+
+            private static void EnsureProcessExited(int pid)
+            {
+                try
+                {
+                    using Process proc = Process.GetProcessById(pid);
+
+                    if (!proc.WaitForExit(3000))
+                    {
+                        proc.Kill();
+                        proc.WaitForExit(2000);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+            [DllImport("user32.dll")]
+            private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+        }
+    }
+
+    /// <summary>
+    /// JSON startup line emitted by persistent server mode.
+    /// </summary>
+    internal sealed class StartupMessage
+    {
+        /// <summary>
+        /// Initializes a new <see cref="StartupMessage"/> instance.
+        /// </summary>
+        /// <param name="ready">True when Word COM initialized successfully.</param>
+        /// <param name="wordPid">OS PID of the managed WINWORD.EXE process.</param>
+        /// <param name="error">Optional startup error message.</param>
+        public StartupMessage(bool ready, int? wordPid, string? error)
+        {
+            Ready = ready;
+            WordPid = wordPid;
+            Error = error;
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether the worker is ready for requests.
+        /// </summary>
+        [JsonPropertyName("ready")]
+        public bool Ready { get; }
+
+        /// <summary>
+        /// Gets the managed WINWORD.EXE process ID, if known.
+        /// </summary>
+        [JsonPropertyName("word_pid")]
+        public int? WordPid { get; }
+
+        /// <summary>
+        /// Gets the optional startup error message.
+        /// </summary>
+        [JsonPropertyName("error")]
+        public string? Error { get; }
+    }
+
+    /// <summary>
+    /// NDJSON export request read from stdin.
+    /// </summary>
+    internal sealed class ExportRequest
+    {
+        /// <summary>
+        /// Gets or sets the input document path.
+        /// </summary>
+        [JsonPropertyName("input")]
+        public string? Input { get; set; }
+
+        /// <summary>
+        /// Gets or sets the destination PDF path.
+        /// </summary>
+        [JsonPropertyName("output")]
+        public string? Output { get; set; }
+    }
+
+    /// <summary>
+    /// NDJSON export response written to stdout.
+    /// </summary>
+    internal sealed class ExportResponse
+    {
+        /// <summary>
+        /// Initializes a new <see cref="ExportResponse"/> instance.
+        /// </summary>
+        /// <param name="ok">True when the PDF export succeeded.</param>
+        /// <param name="error">Error description when <paramref name="ok"/> is false.</param>
+        /// <param name="wordPid">Managed WINWORD.EXE PID.</param>
+        public ExportResponse(bool ok, string? error, int? wordPid)
+        {
+            Ok = ok;
+            Error = error;
+            WordPid = wordPid;
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether the export succeeded.
+        /// </summary>
+        [JsonPropertyName("ok")]
+        public bool Ok { get; }
+
+        /// <summary>
+        /// Gets the failure description when export failed.
+        /// </summary>
+        [JsonPropertyName("error")]
+        public string? Error { get; }
+
+        /// <summary>
+        /// Gets the managed WINWORD.EXE PID.
+        /// </summary>
+        [JsonPropertyName("word_pid")]
+        public int? WordPid { get; }
+    }
+
+    [JsonSourceGenerationOptions(WriteIndented = false)]
+    [JsonSerializable(typeof(StartupMessage))]
+    [JsonSerializable(typeof(ExportRequest))]
+    [JsonSerializable(typeof(ExportResponse))]
+    internal sealed partial class ExporterJsonContext : JsonSerializerContext
+    {
+    }
+}

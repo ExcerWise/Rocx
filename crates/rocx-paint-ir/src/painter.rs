@@ -1,0 +1,8083 @@
+//! Full `DocumentLayout` to `PageDisplayList` painter preserving authentic Word Z-order.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rocx_contracts::{
+    AuthorColorIndex, DocumentViewMode, FontVariationCoord, GridConfig, MarkupViewMode, NodeId,
+    PartId, RedactionStyle, RevisionDecoration, RevisionKind, ShapeStrokeDash,
+};
+use rocx_fonts::{
+    FontFallbackSpec, FontRegistry, ShapingOptions, segment_paragraph_runs, shape_run,
+};
+use rocx_layout::{
+    AnchorPlacement, AttachmentCardKind, BlockBox, BorderBox, BorderEdgeKind, CompatibilityProfile,
+    CropRectFraction, DiagramShapeBox, DocumentLayout, DrawingBox, FormattingMarkBox,
+    FormattingMarkKind, InlineAttachmentCard, LineBox, MathLayoutBox, PageLayout, ParagraphBox,
+    PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, SdtControlBox, SelectionRect,
+    StyleCascade, SubDocumentBox, TabLeaderBox, TableBox, ThemeCatalog, UnderlineStyle,
+    WatermarkBox,
+};
+use rocx_proof::ProofSeverity;
+use rocx_store::{
+    OoxmlElement, OoxmlPackage, TargetMode, ops::find_element_in_part, part_name_key,
+};
+
+pub use crate::PaintError;
+use crate::images::{
+    apply_image_effects, decode_raster_image, drawing_placement_transform, hash_image_effects,
+    parse_svg_tree, translate_svg_tree_to_commands,
+};
+use crate::semantics::SemanticCollector;
+pub use crate::semantics::{
+    GlyphRunSemantics, PagePdfSemantics, PdfBlockRole, PdfLinkTarget, PdfSemanticNode,
+};
+use crate::{
+    DisplayCommand, PageDisplayList, PositionedGlyph, PredecodedMediaCache, PredecodedMediaEntry,
+    RasterImageData, Rgba8, StrokeDash, VariableGlyphRun, pack_synthesis_flags,
+};
+
+const MAX_BLOCK_DEPTH: usize = 32;
+const MAX_PAINT_MEDIA_CACHE_ENTRIES: usize = 512;
+const MAX_TAB_LEADER_GLYPHS: usize = 8_192;
+const MAX_WAVE_HALF_PERIODS: f64 = 16_384.0;
+const WAVE_HALF_PERIOD_PT: f64 = 2.0;
+const WAVE_AMPLITUDE_PT: f64 = 1.0;
+const SELECTION_HIGHLIGHT_RGBA: Rgba8 = Rgba8::rgba(51, 144, 255, 84);
+const SPELL_ERROR_RGBA: Rgba8 = Rgba8::rgb(209, 52, 56);
+const GRAMMAR_WARNING_RGBA: Rgba8 = Rgba8::rgb(43, 87, 154);
+const STYLE_SUGGESTION_RGBA: Rgba8 = Rgba8::rgb(138, 136, 134);
+const CHANGE_BAR_WIDTH_PT: f64 = 2.0;
+const CHANGE_BAR_OFFSET_PT: f64 = 10.0;
+const FORMAT_CHANGE_TINT_ALPHA: u8 = 28;
+const COMMENT_HIGHLIGHT_ALPHA: u8 = 44;
+const ACTIVE_COMMENT_HIGHLIGHT_ALPHA: u8 = 96;
+const FORMATTING_MARK_RGBA: Rgba8 = Rgba8::rgba(72, 128, 200, 180);
+const MAX_BREAK_DASH_SEGMENTS: usize = 512;
+const MAX_VISUAL_AID_LINES_PER_AXIS: usize = 512;
+const MAX_BREAK_LABELS_PER_PAGE: usize = 64;
+const REDACTION_WHITE_BORDER_RGBA: Rgba8 = Rgba8::rgb(64, 64, 64);
+const REDACTION_BORDER_WIDTH_PT: f64 = 0.75;
+const REDACTION_PREVIEW_BLACK_FILL_RGBA: Rgba8 = Rgba8::rgba(0, 0, 0, 88);
+const REDACTION_PREVIEW_WHITE_FILL_RGBA: Rgba8 = Rgba8::rgba(255, 255, 255, 144);
+const REDACTION_PREVIEW_HATCH_RGBA: Rgba8 = Rgba8::rgba(185, 28, 28, 176);
+const REDACTION_PREVIEW_BORDER_RGBA: Rgba8 = Rgba8::rgba(185, 28, 28, 210);
+const REDACTION_HATCH_STEP_PT: f64 = 6.0;
+const MAX_REDACTION_HATCH_LINES: usize = 512;
+
+/// Charcoal sheet backdrop (`#1E1E1E`) used when `PaintOptions::dark_canvas` is enabled on white paper.
+pub const DARK_CANVAS_PAPER_RGBA: Rgba8 = Rgba8::rgb(0x1E, 0x1E, 0x1E);
+
+/// Deterministic accessible 8-color reviewer markup palette with high contrast on white paper.
+pub const AUTHOR_MARKUP_PALETTE: [Rgba8; 8] = [
+    Rgba8::rgb(181, 18, 27),  // Crimson Red
+    Rgba8::rgb(18, 84, 168),  // Royal Blue
+    Rgba8::rgb(16, 124, 16),  // Forest Green
+    Rgba8::rgb(116, 39, 116), // Deep Purple
+    Rgba8::rgb(179, 71, 0),   // Burnt Orange
+    Rgba8::rgb(0, 118, 128),  // Deep Teal
+    Rgba8::rgb(164, 38, 110), // Plum Magenta
+    Rgba8::rgb(122, 72, 24),  // Saddle Brown
+];
+
+/// Deterministic accessible 12-hue Style Spotlight palette with high contrast on white paper.
+pub const STYLE_SPOTLIGHT_PALETTE: [Rgba8; 12] = [
+    Rgba8::rgb(29, 78, 216),  // Royal Blue
+    Rgba8::rgb(185, 28, 28),  // Crimson
+    Rgba8::rgb(4, 120, 87),   // Emerald
+    Rgba8::rgb(180, 83, 9),   // Amber
+    Rgba8::rgb(109, 40, 217), // Violet
+    Rgba8::rgb(15, 118, 110), // Teal
+    Rgba8::rgb(190, 24, 93),  // Rose
+    Rgba8::rgb(67, 56, 202),  // Indigo
+    Rgba8::rgb(77, 124, 15),  // Olive
+    Rgba8::rgb(14, 116, 144), // Cyan
+    Rgba8::rgb(194, 65, 12),  // Coral
+    Rgba8::rgb(134, 25, 143), // Plum
+];
+
+/// Returns a deterministic Style Spotlight color for `style_id` using FNV-1a hashing.
+#[must_use]
+pub fn style_spotlight_color(style_id: &str) -> Rgba8 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = FNV_OFFSET;
+    for &b in style_id.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    STYLE_SPOTLIGHT_PALETTE[(hash as usize) % STYLE_SPOTLIGHT_PALETTE.len()]
+}
+
+/// Returns the deterministic reviewer markup color for `idx` (wrapped modulo 8).
+#[must_use]
+pub const fn author_markup_color(idx: AuthorColorIndex) -> Rgba8 {
+    AUTHOR_MARKUP_PALETTE[idx.index() as usize]
+}
+
+/// Returns the semi-transparent comment highlight fill color for `idx`.
+///
+/// Uses stronger opacity when `selected` is `true` for the active comment thread.
+#[must_use]
+pub const fn comment_highlight_fill(idx: AuthorColorIndex, selected: bool) -> Rgba8 {
+    let base = author_markup_color(idx);
+    let alpha = if selected {
+        ACTIVE_COMMENT_HIGHLIGHT_ALPHA
+    } else {
+        COMMENT_HIGHLIGHT_ALPHA
+    };
+    Rgba8::rgba(base.r, base.g, base.b, alpha)
+}
+
+/// Options controlling optional overlays, markup visuals, and page paper background when painting layout output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PaintOptions {
+    /// Emits `DisplayCommand::SpellSquiggle` overlays when `true`.
+    pub include_proofing_squiggles: bool,
+    /// Selection rectangles rendered above text and behind proofing squiggles.
+    pub include_selection_highlights: Vec<SelectionRect>,
+    /// Paper background color painted behind each page.
+    pub paper_color: Rgba8,
+    /// Markup view mode controlling revision decorations, margin change bars, and comment overlays.
+    pub markup_mode: MarkupViewMode,
+    /// Paints semi-transparent `comment_highlight_fill` rectangles behind text runs when `true`.
+    ///
+    /// Suppressed automatically in [`MarkupViewMode::NoMarkup`] and [`MarkupViewMode::Original`].
+    pub show_comment_highlights: bool,
+    /// Optional active comment identifier (`w:id`) highlighted with stronger opacity.
+    pub active_comment_id: Option<String>,
+    /// Emits non-printing formatting mark vector glyphs when `true`.
+    pub show_formatting_marks: bool,
+    /// Renders a display-only dark charcoal document canvas (`#1E1E1E` sheet + adapted ink/borders)
+    /// without mutating document XML, Print Preview, native printing, or PDF export.
+    pub dark_canvas: bool,
+    /// Non-printing canvas visual aids (gridlines, baseline grid, text/table boundaries, break labels).
+    pub visual_aids: VisualAidPaintConfig,
+    /// Emits canvas-only interactive form chrome (placeholder muting, focus/design borders,
+    /// dropdown/date chevrons, validation error outlines) without affecting Print/PDF streams.
+    pub show_form_chrome: bool,
+    /// Renders bounding frames around every form content control when Form Design Mode is active.
+    pub form_design_mode: bool,
+    /// Optional focused `<w:sdt>` [`NodeId`] highlighted with an active focus outline.
+    pub focused_sdt_id: Option<NodeId>,
+    /// Topmost per-page redaction rectangles `(page_index, rect_pt, style)` painted at the end of each page.
+    pub redaction_rects: Vec<(usize, kurbo::Rect, RedactionStyle)>,
+    /// When `true`, paints redaction marks as semi-transparent hatched preview overlays instead of opaque bars.
+    pub redaction_preview_mode: bool,
+    /// Optional pre-decoded raster and pre-translated SVG media produced by an isolated sandbox worker.
+    pub predecoded_media: Option<Arc<PredecodedMediaCache>>,
+    /// When `true`, refuses to invoke raster or SVG decoders on unverified raw package bytes.
+    pub strict_predecoded_media: bool,
+}
+
+/// Configuration for non-printing canvas visual aids painted behind or alongside page content.
+///
+/// All flags default to `false` so [`PaintOptions::default`], Print Preview, PDF export,
+/// native printing, and template thumbnails emit zero visual aids.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisualAidPaintConfig {
+    /// Paints a crisp hairline layout grid across `content_rect` at `grid_spacing_pt`.
+    pub show_gridlines: bool,
+    /// Layout grid spacing in typographic points (`4.0..=144.0`).
+    pub grid_spacing_pt: f32,
+    /// Paints horizontal typographic baseline register lines across the body area at `baseline_step_pt`.
+    pub show_baseline_grid: bool,
+    /// Baseline grid vertical step in typographic points (`4.0..=144.0`).
+    pub baseline_step_pt: f32,
+    /// Paints subtle corner margin crop ticks and dashed column/header/footer boundary rules.
+    pub show_text_boundaries: bool,
+    /// Paints dotted gridlines on borderless `<w:tbl>` cells.
+    pub show_table_boundaries: bool,
+    /// Paints compact page/section break labels at break transitions.
+    pub show_break_labels: bool,
+    /// Paints non-printing Style Spotlight margin bars, index tags, and direct-formatting badges.
+    pub show_style_spotlight: bool,
+}
+
+impl VisualAidPaintConfig {
+    const fn any_behind_text_enabled(self) -> bool {
+        self.show_gridlines
+            || self.show_baseline_grid
+            || self.show_text_boundaries
+            || self.show_table_boundaries
+    }
+}
+
+impl Default for VisualAidPaintConfig {
+    fn default() -> Self {
+        Self {
+            show_gridlines: false,
+            grid_spacing_pt: GridConfig::DEFAULT_GRID_SPACING_PT,
+            show_baseline_grid: false,
+            baseline_step_pt: GridConfig::DEFAULT_BASELINE_STEP_PT,
+            show_text_boundaries: false,
+            show_table_boundaries: false,
+            show_break_labels: false,
+            show_style_spotlight: false,
+        }
+    }
+}
+
+impl Default for PaintOptions {
+    fn default() -> Self {
+        Self {
+            include_proofing_squiggles: false,
+            include_selection_highlights: Vec::new(),
+            paper_color: Rgba8::WHITE,
+            markup_mode: MarkupViewMode::NoMarkup,
+            show_comment_highlights: false,
+            active_comment_id: None,
+            show_formatting_marks: false,
+            dark_canvas: false,
+            visual_aids: VisualAidPaintConfig::default(),
+            show_form_chrome: false,
+            form_design_mode: false,
+            focused_sdt_id: None,
+            redaction_rects: Vec::new(),
+            redaction_preview_mode: false,
+            predecoded_media: None,
+            strict_predecoded_media: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum CachedMedia {
+    Raster(Arc<RasterImageData>),
+    Svg(Arc<usvg::Tree>),
+    PretranslatedSvg {
+        width_px: f64,
+        height_px: f64,
+        commands: Arc<[DisplayCommand]>,
+    },
+}
+
+struct PaintCtx<'a> {
+    pkg: &'a OoxmlPackage,
+    fonts: &'a FontRegistry,
+    options: &'a PaintOptions,
+    view_mode: DocumentViewMode,
+    media_cache: BTreeMap<(String, String), CachedMedia>,
+    filtered_raster_cache: BTreeMap<(String, String, u64), Arc<RasterImageData>>,
+    semantics: Option<SemanticCollector<'a>>,
+    style_spotlight_indices: BTreeMap<String, usize>,
+    line_number_color: Rgba8,
+}
+
+fn resolve_line_number_color(
+    layout: &DocumentLayout,
+    pkg: &OoxmlPackage,
+    dark_canvas: bool,
+) -> Rgba8 {
+    let default_color = Rgba8::rgb(0x66, 0x66, 0x66);
+    if !layout.pages.iter().any(|p| !p.line_numbers.is_empty()) {
+        return default_color;
+    }
+    let compat = CompatibilityProfile::from_package(pkg);
+    let theme = ThemeCatalog::from_package(pkg);
+    let cascade = StyleCascade::from_package(pkg, &theme, &compat);
+    let base = cascade
+        .resolve_line_number_character_style()
+        .and_then(|s| s.color)
+        .map_or(default_color, rgb_to_rgba8);
+    adapt_color_for_dark_canvas(base, dark_canvas)
+}
+
+const fn suppresses_page_chrome(mode: DocumentViewMode) -> bool {
+    matches!(mode, DocumentViewMode::WebLayout | DocumentViewMode::Draft)
+}
+
+/// Converts a laid-out [`DocumentLayout`] into per-page [`PageDisplayList`]s.
+///
+/// Pages are painted in Word's canonical Z-order:
+/// paper background -> page borders -> watermarks & behind-text floating anchors ->
+/// headers/footers -> column separators & body columns -> footnote/endnote separators & notes ->
+/// in-front floating anchors -> selection highlights -> proofing squiggles (when enabled).
+pub fn paint_document_layout(
+    layout: &DocumentLayout,
+    pkg: &OoxmlPackage,
+    fonts: &FontRegistry,
+    options: &PaintOptions,
+) -> Result<Vec<PageDisplayList>, PaintError> {
+    let style_spotlight_indices = if options.visual_aids.show_style_spotlight {
+        collect_document_style_spotlight_indices(layout)
+    } else {
+        BTreeMap::new()
+    };
+    let line_number_color = resolve_line_number_color(layout, pkg, options.dark_canvas);
+    let mut ctx = PaintCtx {
+        pkg,
+        fonts,
+        options,
+        view_mode: layout.view_mode,
+        media_cache: BTreeMap::new(),
+        filtered_raster_cache: BTreeMap::new(),
+        semantics: None,
+        style_spotlight_indices,
+        line_number_color,
+    };
+    let mut pages = Vec::with_capacity(layout.pages.len());
+    for page in layout.pages.iter() {
+        pages.push(paint_single_page(&mut ctx, page)?);
+    }
+    Ok(pages)
+}
+
+/// Converts a single laid-out page at `page_index` into a [`PageDisplayList`] without semantic sidecars.
+pub fn paint_single_page_layout(
+    layout: &DocumentLayout,
+    page_index: usize,
+    pkg: &OoxmlPackage,
+    fonts: &FontRegistry,
+    options: &PaintOptions,
+) -> Result<PageDisplayList, PaintError> {
+    let page = layout.pages.get(page_index).ok_or_else(|| {
+        PaintError::Engine(rocx_contracts::EngineError::InvalidDimension(format!(
+            "page_index {page_index} out of bounds ({} pages)",
+            layout.pages.len()
+        )))
+    })?;
+    let style_spotlight_indices = if options.visual_aids.show_style_spotlight {
+        collect_document_style_spotlight_indices(layout)
+    } else {
+        BTreeMap::new()
+    };
+    let line_number_color = resolve_line_number_color(layout, pkg, options.dark_canvas);
+    let mut ctx = PaintCtx {
+        pkg,
+        fonts,
+        options,
+        view_mode: layout.view_mode,
+        media_cache: BTreeMap::new(),
+        filtered_raster_cache: BTreeMap::new(),
+        semantics: None,
+        style_spotlight_indices,
+        line_number_color,
+    };
+    paint_single_page(&mut ctx, page)
+}
+
+/// Converts a laid-out [`DocumentLayout`] into per-page [`PageDisplayList`]s plus [`PagePdfSemantics`] sidecars.
+pub fn paint_document_layout_with_semantics(
+    layout: &DocumentLayout,
+    pkg: &OoxmlPackage,
+    fonts: &FontRegistry,
+    options: &PaintOptions,
+) -> Result<(Vec<PageDisplayList>, Vec<PagePdfSemantics>), PaintError> {
+    let style_spotlight_indices = if options.visual_aids.show_style_spotlight {
+        collect_document_style_spotlight_indices(layout)
+    } else {
+        BTreeMap::new()
+    };
+    let line_number_color = resolve_line_number_color(layout, pkg, options.dark_canvas);
+    let mut ctx = PaintCtx {
+        pkg,
+        fonts,
+        options,
+        view_mode: layout.view_mode,
+        media_cache: BTreeMap::new(),
+        filtered_raster_cache: BTreeMap::new(),
+        semantics: Some(SemanticCollector::new(layout, pkg)),
+        style_spotlight_indices,
+        line_number_color,
+    };
+    let mut pages = Vec::with_capacity(layout.pages.len());
+    let mut semantics = Vec::with_capacity(layout.pages.len());
+    for page in layout.pages.iter() {
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.start_page();
+        }
+        pages.push(paint_single_page(&mut ctx, page)?);
+        if let Some(sem) = ctx.semantics.as_mut() {
+            semantics.push(sem.finish_page());
+        }
+    }
+    Ok((pages, semantics))
+}
+
+fn paint_single_page(
+    ctx: &mut PaintCtx<'_>,
+    page: &PageLayout,
+) -> Result<PageDisplayList, PaintError> {
+    let mut list = PageDisplayList::new(page.page_index, page.width_pt, page.height_pt)?;
+    let suppress_chrome = suppresses_page_chrome(ctx.view_mode);
+
+    paint_page_backdrop_and_chrome(ctx, page, suppress_chrome, &mut list)?;
+    paint_floating_anchors(ctx, &page.floating_anchors, true, &mut list)?;
+    paint_page_comment_highlights(ctx, page, &mut list);
+    if !suppress_chrome {
+        paint_page_headers_and_footers(ctx, page, &mut list)?;
+    }
+
+    // 5. Column separators and body column flow blocks.
+    let dark_canvas = ctx.options.dark_canvas;
+    let csep_start = list.commands.len();
+    for sep in page.column_separators.iter() {
+        paint_border_box(sep, suppress_chrome, dark_canvas, &mut list);
+    }
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.record_artifact_span(csep_start, list.commands.len());
+    }
+    for col in page.columns.iter() {
+        paint_blocks(ctx, &col.blocks, 0, &mut list)?;
+    }
+
+    // 6. Footnote/endnote separators and note blocks.
+    let nsep_start = list.commands.len();
+    for sep in page.note_separators.iter() {
+        paint_border_box(sep, suppress_chrome, dark_canvas, &mut list);
+    }
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.record_artifact_span(nsep_start, list.commands.len());
+    }
+    paint_blocks(ctx, &page.footnotes, 0, &mut list)?;
+    paint_blocks(ctx, &page.endnotes, 0, &mut list)?;
+
+    // 7. In-front floating anchors.
+    paint_floating_anchors(ctx, &page.floating_anchors, false, &mut list)?;
+
+    // 8. Selection highlights, margin change bars, proofing squiggles, and formatting/break overlays.
+    paint_page_overlays(ctx, page, suppress_chrome, &mut list);
+
+    Ok(list)
+}
+
+fn paint_page_backdrop_and_chrome(
+    ctx: &mut PaintCtx<'_>,
+    page: &PageLayout,
+    suppress_chrome: bool,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let dark_canvas = ctx.options.dark_canvas;
+    // 1. Paper backdrop.
+    let backdrop_start = list.commands.len();
+    list.push(DisplayCommand::FillRect {
+        rect: kurbo::Rect::new(0.0, 0.0, page.width_pt, page.height_pt),
+        color: adapt_paper_color_for_dark_canvas(ctx.options.paper_color, dark_canvas),
+    });
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.record_artifact_span(backdrop_start, list.commands.len());
+    }
+    if !suppress_chrome {
+        // 2. Page-level borders.
+        let pborder_start = list.commands.len();
+        for border in page.page_borders.iter() {
+            paint_border_box(border, false, dark_canvas, list);
+        }
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.record_artifact_span(pborder_start, list.commands.len());
+        }
+    }
+
+    // 2b. Behind-text canvas visual aids (gridlines, baseline grid, text & table boundaries).
+    if ctx.view_mode != DocumentViewMode::Outline
+        && ctx.options.visual_aids.any_behind_text_enabled()
+    {
+        let aid_start = list.commands.len();
+        paint_page_visual_aids_behind_text(ctx, page, suppress_chrome, list);
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.record_artifact_span(aid_start, list.commands.len());
+        }
+    }
+
+    if !suppress_chrome {
+        // 3. Watermark backdrops.
+        let wm_start = list.commands.len();
+        for wm in page.watermarks.iter() {
+            paint_watermark(wm, ctx.fonts, dark_canvas, list)?;
+        }
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.record_artifact_span(wm_start, list.commands.len());
+        }
+    }
+    Ok(())
+}
+
+fn paint_page_comment_highlights(
+    ctx: &mut PaintCtx<'_>,
+    page: &PageLayout,
+    list: &mut PageDisplayList,
+) {
+    if !shows_markup_overlays(ctx.options.markup_mode) {
+        return;
+    }
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.record_comment_anchors(&page.comment_anchors);
+    }
+    if ctx.options.show_comment_highlights {
+        let hl_start = list.commands.len();
+        paint_comment_highlights(ctx.options, page, list);
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.record_artifact_span(hl_start, list.commands.len());
+        }
+    }
+}
+
+fn paint_page_headers_and_footers(
+    ctx: &mut PaintCtx<'_>,
+    page: &PageLayout,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let hf_start = list.commands.len();
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.begin_scope(PdfBlockRole::Artifact, hf_start, None);
+    }
+    for hf in page.headers.iter().chain(page.footers.iter()) {
+        paint_blocks(ctx, &hf.blocks, 0, list)?;
+    }
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.end_scope(PdfBlockRole::Artifact, list.commands.len());
+    }
+    Ok(())
+}
+
+fn paint_page_overlays(
+    ctx: &mut PaintCtx<'_>,
+    page: &PageLayout,
+    suppress_chrome: bool,
+    list: &mut PageDisplayList,
+) {
+    let dark_canvas = ctx.options.dark_canvas;
+    let overlay_start = list.commands.len();
+    paint_selection_highlights(ctx.options, page.page_index, list);
+    if shows_markup_overlays(ctx.options.markup_mode) {
+        paint_page_change_bars(ctx, page, list);
+    }
+    if !suppress_chrome && !page.line_numbers.is_empty() {
+        paint_page_line_numbers(ctx, page, list);
+    }
+    if ctx.options.include_proofing_squiggles {
+        paint_page_squiggles(page, suppress_chrome, dark_canvas, list);
+    }
+    if ctx.options.show_formatting_marks {
+        paint_page_formatting_marks(page, suppress_chrome, dark_canvas, list);
+    }
+    if ctx.view_mode == DocumentViewMode::Draft {
+        paint_draft_break_rules(page, ctx.options.show_formatting_marks, dark_canvas, list);
+    }
+    if ctx.view_mode != DocumentViewMode::Outline && ctx.options.visual_aids.show_break_labels {
+        paint_page_break_labels(ctx, page, list);
+    }
+    if ctx.view_mode != DocumentViewMode::Outline && ctx.options.visual_aids.show_style_spotlight {
+        paint_page_style_spotlight(ctx, page, list);
+    }
+    if ctx.options.show_form_chrome
+        && ctx.view_mode != DocumentViewMode::Outline
+        && !suppress_chrome
+    {
+        paint_page_form_chrome(ctx.options, page, list);
+    }
+    paint_page_redaction_overlays(ctx.options, page.page_index, list);
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.record_artifact_span(overlay_start, list.commands.len());
+    }
+}
+
+fn collect_sdt_controls_from_blocks<'a>(
+    blocks: &'a [BlockBox],
+    depth: usize,
+    out: &mut Vec<&'a SdtControlBox>,
+) {
+    if depth > MAX_BLOCK_DEPTH {
+        return;
+    }
+    for blk in blocks {
+        match blk {
+            BlockBox::Paragraph(p) => out.extend(p.sdt_controls.iter()),
+            BlockBox::Table(t) => {
+                for row in t.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_sdt_controls_from_blocks(&cell.blocks, depth + 1, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn paint_page_form_chrome(options: &PaintOptions, page: &PageLayout, list: &mut PageDisplayList) {
+    let mut controls = Vec::new();
+    for hdr in page.headers.iter() {
+        collect_sdt_controls_from_blocks(&hdr.blocks, 0, &mut controls);
+    }
+    for col in page.columns.iter() {
+        collect_sdt_controls_from_blocks(&col.blocks, 0, &mut controls);
+    }
+    collect_sdt_controls_from_blocks(&page.footnotes, 0, &mut controls);
+    collect_sdt_controls_from_blocks(&page.endnotes, 0, &mut controls);
+    for ftr in page.footers.iter() {
+        collect_sdt_controls_from_blocks(&ftr.blocks, 0, &mut controls);
+    }
+    for ctl in controls {
+        paint_single_form_control_chrome(options, ctl, list);
+    }
+}
+
+fn paint_single_form_control_chrome(
+    options: &PaintOptions,
+    ctl: &SdtControlBox,
+    list: &mut PageDisplayList,
+) {
+    if !is_finite_positive_rect(ctl.rect) {
+        return;
+    }
+    let frame = kurbo::Rect::new(
+        ctl.rect.x0 - 1.5,
+        ctl.rect.y0 - 0.5,
+        ctl.rect.x1 + 1.5,
+        ctl.rect.y1 + 0.5,
+    );
+    let has_error = ctl.validation_error.is_some();
+    let is_focused = options.focused_sdt_id == Some(ctl.node_id);
+    let dark = options.dark_canvas;
+
+    if has_error {
+        let err_color = if dark {
+            Rgba8::rgb(244, 102, 102)
+        } else {
+            Rgba8::rgb(211, 47, 47)
+        };
+        list.push(DisplayCommand::StrokeRect {
+            rect: frame,
+            color: err_color,
+            width_pt: 1.25,
+        });
+    } else if is_focused {
+        let focus_fill = if dark {
+            Rgba8::rgba(100, 165, 255, 28)
+        } else {
+            Rgba8::rgba(26, 115, 232, 22)
+        };
+        let focus_border = if dark {
+            Rgba8::rgb(100, 165, 255)
+        } else {
+            Rgba8::rgb(26, 115, 232)
+        };
+        fill_positive_rect(frame, focus_fill, list);
+        list.push(DisplayCommand::StrokeRect {
+            rect: frame,
+            color: focus_border,
+            width_pt: 1.0,
+        });
+    } else if options.form_design_mode {
+        let design_border = if dark {
+            Rgba8::rgba(145, 160, 180, 185)
+        } else {
+            Rgba8::rgba(95, 110, 130, 185)
+        };
+        list.push(DisplayCommand::StrokeRect {
+            rect: frame,
+            color: design_border,
+            width_pt: 0.75,
+        });
+    }
+
+    if matches!(
+        ctl.control_kind.as_ref(),
+        "dropDownList" | "comboBox" | "date"
+    ) && frame.width() >= 14.0
+    {
+        let cy = (frame.y0 + frame.y1) * 0.5;
+        let rx = frame.x1 - 3.0;
+        let mut tri = kurbo::BezPath::new();
+        tri.move_to((rx - 6.0, cy - 1.5));
+        tri.line_to((rx, cy - 1.5));
+        tri.line_to((rx - 3.0, cy + 2.5));
+        tri.close_path();
+        let chevron_color = if dark {
+            Rgba8::rgba(185, 195, 210, 210)
+        } else {
+            Rgba8::rgba(90, 100, 115, 210)
+        };
+        list.push(DisplayCommand::FillPath {
+            path: tri,
+            color: chevron_color,
+        });
+    }
+}
+
+fn paint_page_line_numbers(ctx: &PaintCtx<'_>, page: &PageLayout, list: &mut PageDisplayList) {
+    for ln in page.line_numbers.iter() {
+        if !ln.x_pt.is_finite() || !ln.baseline_y_pt.is_finite() {
+            continue;
+        }
+        let fallback = FontFallbackSpec {
+            ascii: Some(ln.font_family.as_ref()),
+            h_ansi: Some(ln.font_family.as_ref()),
+            east_asia: None,
+            cs: None,
+            hint: None,
+        };
+        let opts = ShapingOptions {
+            font_size_pt: f64::from(ln.font_size_pt),
+            ..ShapingOptions::default()
+        };
+        let script_runs = segment_paragraph_runs(ln.text.as_ref(), false, &fallback);
+        let mut pen_x = ln.x_pt;
+        for sr in script_runs {
+            let slice = &ln.text[sr.byte_range];
+            if let Ok(shaped) = shape_run(ctx.fonts, slice, &fallback, false, sr.script, &opts) {
+                emit_shaped_watermark_run(
+                    &shaped,
+                    pen_x,
+                    ln.baseline_y_pt,
+                    ln.font_size_pt,
+                    ctx.line_number_color,
+                    list,
+                );
+                pen_x += shaped.width_pt;
+            }
+        }
+    }
+}
+
+fn sanitize_spacing_pt(raw: f32, default_pt: f32) -> f64 {
+    if raw.is_finite() {
+        f64::from(raw.clamp(GridConfig::MIN_SPACING_PT, GridConfig::MAX_SPACING_PT))
+    } else {
+        f64::from(default_pt)
+    }
+}
+
+fn is_finite_positive_rect(rect: kurbo::Rect) -> bool {
+    rect.x0.is_finite()
+        && rect.y0.is_finite()
+        && rect.x1.is_finite()
+        && rect.y1.is_finite()
+        && rect.x1 > rect.x0 + 0.5
+        && rect.y1 > rect.y0 + 0.5
+}
+
+fn clamped_visual_aid_area(page: &PageLayout) -> Option<kurbo::Rect> {
+    if !page.width_pt.is_finite()
+        || !page.height_pt.is_finite()
+        || page.width_pt <= 1.0
+        || page.height_pt <= 1.0
+    {
+        return None;
+    }
+    let page_rect = kurbo::Rect::new(0.0, 0.0, page.width_pt, page.height_pt);
+    let candidate = if is_finite_positive_rect(page.content_rect) {
+        kurbo::Rect::new(
+            page.content_rect.x0.clamp(0.0, page.width_pt),
+            page.content_rect.y0.clamp(0.0, page.height_pt),
+            page.content_rect.x1.clamp(0.0, page.width_pt),
+            page.content_rect.y1.clamp(0.0, page.height_pt),
+        )
+    } else {
+        page_rect
+    };
+    is_finite_positive_rect(candidate).then_some(candidate)
+}
+
+fn paint_page_visual_aids_behind_text(
+    ctx: &PaintCtx<'_>,
+    page: &PageLayout,
+    suppress_chrome: bool,
+    list: &mut PageDisplayList,
+) {
+    let aids = ctx.options.visual_aids;
+    let dark = ctx.options.dark_canvas;
+    if let Some(area) = clamped_visual_aid_area(page) {
+        if aids.show_gridlines {
+            paint_layout_gridlines(area, aids.grid_spacing_pt, dark, list);
+        }
+        if aids.show_baseline_grid {
+            paint_baseline_grid(area, aids.baseline_step_pt, dark, list);
+        }
+        if aids.show_text_boundaries {
+            paint_text_boundaries(page, area, suppress_chrome, dark, list);
+        }
+    }
+    if aids.show_table_boundaries {
+        paint_table_boundaries(page, suppress_chrome, dark, list);
+    }
+}
+
+fn paint_layout_gridlines(
+    area: kurbo::Rect,
+    spacing_pt: f32,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let step = sanitize_spacing_pt(spacing_pt, GridConfig::DEFAULT_GRID_SPACING_PT);
+    let mut path = kurbo::BezPath::new();
+    for k in 0..MAX_VISUAL_AID_LINES_PER_AXIS {
+        let x = area.x0 + (k as f64) * step;
+        if x > area.x1 + 0.01 {
+            break;
+        }
+        path.move_to((x, area.y0));
+        path.line_to((x, area.y1));
+    }
+    for k in 0..MAX_VISUAL_AID_LINES_PER_AXIS {
+        let y = area.y0 + (k as f64) * step;
+        if y > area.y1 + 0.01 {
+            break;
+        }
+        path.move_to((area.x0, y));
+        path.line_to((area.x1, y));
+    }
+    if !path.is_empty() {
+        let color = if dark_canvas {
+            Rgba8::rgba(148, 163, 184, 72)
+        } else {
+            Rgba8::rgba(148, 163, 184, 96)
+        };
+        list.push(DisplayCommand::StrokePath {
+            path,
+            color,
+            width_pt: 0.5,
+        });
+    }
+}
+
+fn paint_baseline_grid(
+    area: kurbo::Rect,
+    step_pt: f32,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let step = sanitize_spacing_pt(step_pt, GridConfig::DEFAULT_BASELINE_STEP_PT);
+    let mut path = kurbo::BezPath::new();
+    for k in 1..=MAX_VISUAL_AID_LINES_PER_AXIS {
+        let y = area.y0 + (k as f64) * step;
+        if y > area.y1 + 0.01 {
+            break;
+        }
+        path.move_to((area.x0, y));
+        path.line_to((area.x1, y));
+    }
+    if !path.is_empty() {
+        let color = if dark_canvas {
+            Rgba8::rgba(96, 165, 250, 88)
+        } else {
+            Rgba8::rgba(59, 130, 246, 84)
+        };
+        list.push(DisplayCommand::StrokePath {
+            path,
+            color,
+            width_pt: 0.5,
+        });
+    }
+}
+
+fn append_rect_outline_to_path(rect: kurbo::Rect, path: &mut kurbo::BezPath) {
+    if !is_finite_positive_rect(rect) {
+        return;
+    }
+    path.move_to((rect.x0, rect.y0));
+    path.line_to((rect.x1, rect.y0));
+    path.line_to((rect.x1, rect.y1));
+    path.line_to((rect.x0, rect.y1));
+    path.close_path();
+}
+
+fn paint_text_boundaries(
+    page: &PageLayout,
+    area: kurbo::Rect,
+    suppress_chrome: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let color = if dark_canvas {
+        Rgba8::rgba(156, 163, 175, 130)
+    } else {
+        Rgba8::rgba(140, 146, 156, 150)
+    };
+    let tick = 10.0_f64;
+    let mut ticks = kurbo::BezPath::new();
+    let corners = [
+        (area.x0, area.y0, -1.0, -1.0),
+        (area.x1, area.y0, 1.0, -1.0),
+        (area.x0, area.y1, -1.0, 1.0),
+        (area.x1, area.y1, 1.0, 1.0),
+    ];
+    for (cx, cy, sx, sy) in corners {
+        let hx = (cx + sx * tick).clamp(0.0, page.width_pt);
+        if (hx - cx).abs() > 1.0 {
+            ticks.move_to((cx, cy));
+            ticks.line_to((hx, cy));
+        }
+        let vy = (cy + sy * tick).clamp(0.0, page.height_pt);
+        if (vy - cy).abs() > 1.0 {
+            ticks.move_to((cx, cy));
+            ticks.line_to((cx, vy));
+        }
+    }
+    if !ticks.is_empty() {
+        list.push(DisplayCommand::StrokePath {
+            path: ticks,
+            color,
+            width_pt: 0.65,
+        });
+    }
+
+    let mut rules = kurbo::BezPath::new();
+    for col in page.columns.iter() {
+        append_rect_outline_to_path(col.rect, &mut rules);
+    }
+    if !suppress_chrome {
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            append_rect_outline_to_path(hf.rect, &mut rules);
+        }
+    }
+    if !rules.is_empty() {
+        list.push(DisplayCommand::StrokePathStyled {
+            path: rules,
+            color,
+            width_pt: 0.6,
+            dash: StrokeDash::Dashed,
+        });
+    }
+}
+
+fn paint_table_boundaries(
+    page: &PageLayout,
+    suppress_chrome: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let mut path = kurbo::BezPath::new();
+    let mut seen_edges = BTreeSet::new();
+    if !suppress_chrome {
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            collect_table_boundaries_in_blocks(&hf.blocks, 0, &mut seen_edges, &mut path);
+        }
+    }
+    for col in page.columns.iter() {
+        collect_table_boundaries_in_blocks(&col.blocks, 0, &mut seen_edges, &mut path);
+    }
+    collect_table_boundaries_in_blocks(&page.footnotes, 0, &mut seen_edges, &mut path);
+    collect_table_boundaries_in_blocks(&page.endnotes, 0, &mut seen_edges, &mut path);
+    for anchor in page.floating_anchors.iter() {
+        if let Some(drawing) = &anchor.drawing {
+            collect_table_boundaries_in_blocks(
+                &drawing.textbox_blocks,
+                0,
+                &mut seen_edges,
+                &mut path,
+            );
+        }
+    }
+    if !path.is_empty() {
+        let color = if dark_canvas {
+            Rgba8::rgba(148, 163, 184, 120)
+        } else {
+            Rgba8::rgba(148, 163, 184, 150)
+        };
+        list.push(DisplayCommand::StrokePathStyled {
+            path,
+            color,
+            width_pt: 0.55,
+            dash: StrokeDash::Dotted,
+        });
+    }
+}
+
+fn collect_table_boundaries_in_blocks(
+    blocks: &[BlockBox],
+    depth: usize,
+    seen_edges: &mut BTreeSet<(i64, i64, i64, i64)>,
+    path: &mut kurbo::BezPath,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                collect_table_boundaries_in_para(para, depth, seen_edges, path);
+            }
+            BlockBox::Table(table) => {
+                collect_borderless_table_edges(table, seen_edges, path);
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_table_boundaries_in_blocks(
+                            &cell.blocks,
+                            depth + 1,
+                            seen_edges,
+                            path,
+                        );
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn collect_table_boundaries_in_para(
+    para: &ParagraphBox,
+    depth: usize,
+    seen_edges: &mut BTreeSet<(i64, i64, i64, i64)>,
+    path: &mut kurbo::BezPath,
+) {
+    for line in para.lines.iter() {
+        for sp in line.spacers.iter() {
+            if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                collect_table_boundaries_in_blocks(&db.textbox_blocks, depth + 1, seen_edges, path);
+            }
+        }
+    }
+}
+
+fn is_visible_border(border: &BorderBox) -> bool {
+    if !border.width_pt.is_finite() || border.width_pt <= 0.0 {
+        return false;
+    }
+    let val = border.style_val.as_ref();
+    !val.eq_ignore_ascii_case("none") && !val.eq_ignore_ascii_case("nil")
+}
+
+fn border_covers_horizontal_edge(border: &BorderBox, y: f64, x0: f64, x1: f64) -> bool {
+    let r = border.rect;
+    let mid_y = (r.y0 + r.y1) * 0.5;
+    (mid_y - y).abs() <= 2.0 && r.x1.min(x1) - r.x0.max(x0) > 1.0
+}
+
+fn border_covers_vertical_edge(border: &BorderBox, x: f64, y0: f64, y1: f64) -> bool {
+    let r = border.rect;
+    let mid_x = (r.x0 + r.x1) * 0.5;
+    (mid_x - x).abs() <= 2.0 && r.y1.min(y1) - r.y0.max(y0) > 1.0
+}
+
+fn push_unique_segment(
+    seen_edges: &mut BTreeSet<(i64, i64, i64, i64)>,
+    path: &mut kurbo::BezPath,
+    a: (f64, f64),
+    b: (f64, f64),
+) {
+    let ka = ((a.0 * 10.0).round() as i64, (a.1 * 10.0).round() as i64);
+    let kb = ((b.0 * 10.0).round() as i64, (b.1 * 10.0).round() as i64);
+    let key = if ka <= kb {
+        (ka.0, ka.1, kb.0, kb.1)
+    } else {
+        (kb.0, kb.1, ka.0, ka.1)
+    };
+    if seen_edges.insert(key) {
+        path.move_to(a);
+        path.line_to(b);
+    }
+}
+
+fn collect_borderless_table_edges(
+    table: &TableBox,
+    seen_edges: &mut BTreeSet<(i64, i64, i64, i64)>,
+    path: &mut kurbo::BezPath,
+) {
+    let visible: Vec<&BorderBox> = table
+        .borders
+        .iter()
+        .filter(|b| is_visible_border(b))
+        .collect();
+    for row in table.rows.iter() {
+        for cell in row.cells.iter() {
+            let r = cell.rect;
+            if !is_finite_positive_rect(r) {
+                continue;
+            }
+            if !visible
+                .iter()
+                .any(|b| border_covers_horizontal_edge(b, r.y0, r.x0, r.x1))
+            {
+                push_unique_segment(seen_edges, path, (r.x0, r.y0), (r.x1, r.y0));
+            }
+            if !visible
+                .iter()
+                .any(|b| border_covers_horizontal_edge(b, r.y1, r.x0, r.x1))
+            {
+                push_unique_segment(seen_edges, path, (r.x0, r.y1), (r.x1, r.y1));
+            }
+            if !visible
+                .iter()
+                .any(|b| border_covers_vertical_edge(b, r.x0, r.y0, r.y1))
+            {
+                push_unique_segment(seen_edges, path, (r.x0, r.y0), (r.x0, r.y1));
+            }
+            if !visible
+                .iter()
+                .any(|b| border_covers_vertical_edge(b, r.x1, r.y0, r.y1))
+            {
+                push_unique_segment(seen_edges, path, (r.x1, r.y0), (r.x1, r.y1));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BreakLabelCandidate {
+    label: &'static str,
+    x0: f64,
+    x1: f64,
+    y_pt: f64,
+}
+
+fn paint_page_break_labels(ctx: &PaintCtx<'_>, page: &PageLayout, list: &mut PageDisplayList) {
+    let mut items = Vec::new();
+    for col in page.columns.iter() {
+        collect_break_labels_in_blocks(&col.blocks, 0, &mut items);
+        if items.len() >= MAX_BREAK_LABELS_PER_PAGE {
+            break;
+        }
+    }
+    for pair in page.columns.windows(2) {
+        if items.len() >= MAX_BREAK_LABELS_PER_PAGE {
+            break;
+        }
+        let is_new_band = pair[1].column_index == 0
+            && pair[1].rect.y0.is_finite()
+            && pair[0].rect.y1.is_finite()
+            && pair[1].rect.y0 >= pair[0].rect.y1 - 0.5;
+        if is_new_band
+            && !column_ends_with_section_break(&pair[0])
+            && let Some(span) = finite_rect_x_span(pair[0].rect)
+        {
+            items.push(BreakLabelCandidate {
+                label: "Section Break",
+                x0: span.0,
+                x1: span.1,
+                y_pt: pair[0].rect.y1,
+            });
+        }
+    }
+    for item in items.into_iter().take(MAX_BREAK_LABELS_PER_PAGE) {
+        emit_break_label_pill(ctx.fonts, item, ctx.options.dark_canvas, list);
+    }
+}
+
+fn collect_break_labels_in_blocks(
+    blocks: &[BlockBox],
+    depth: usize,
+    out: &mut Vec<BreakLabelCandidate>,
+) {
+    if depth >= MAX_BLOCK_DEPTH || out.len() >= MAX_BREAK_LABELS_PER_PAGE {
+        return;
+    }
+    for block in blocks {
+        if out.len() >= MAX_BREAK_LABELS_PER_PAGE {
+            break;
+        }
+        match block {
+            BlockBox::Paragraph(para) => collect_break_labels_in_para(para, depth, out),
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_break_labels_in_blocks(&cell.blocks, depth + 1, out);
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn collect_break_labels_in_para(
+    para: &ParagraphBox,
+    depth: usize,
+    out: &mut Vec<BreakLabelCandidate>,
+) {
+    let para_span = finite_rect_x_span(para.content_rect).unwrap_or((72.0, 216.0));
+    if para.lines.is_empty() {
+        if (para.utf16_len > 0 || para.page_break_before) && para.empty_baseline_y_pt.is_finite() {
+            out.push(BreakLabelCandidate {
+                label: "Page Break",
+                x0: para_span.0,
+                x1: para_span.1,
+                y_pt: para.empty_baseline_y_pt - 3.0,
+            });
+        }
+        return;
+    }
+    if para.page_break_before
+        && !para.lines[0]
+            .formatting_marks
+            .iter()
+            .any(|m| m.kind == FormattingMarkKind::PageBreak)
+        && para.content_rect.y0.is_finite()
+    {
+        out.push(BreakLabelCandidate {
+            label: "Page Break",
+            x0: para_span.0,
+            x1: para_span.1,
+            y_pt: para.content_rect.y0 + 3.0,
+        });
+    }
+    for line in para.lines.iter() {
+        let (x0, x1) = resolve_line_rule_span(line, para).unwrap_or(para_span);
+        for mark in line.formatting_marks.iter() {
+            let label = match mark.kind {
+                FormattingMarkKind::PageBreak => Some("Page Break"),
+                FormattingMarkKind::SectionBreak => Some("Section Break"),
+                _ => None,
+            };
+            if let Some(lbl) = label
+                && mark.baseline_y_pt.is_finite()
+            {
+                out.push(BreakLabelCandidate {
+                    label: lbl,
+                    x0,
+                    x1,
+                    y_pt: mark.baseline_y_pt - mark.font_size_pt.clamp(6.0, 24.0) * 0.25,
+                });
+            }
+        }
+        for sp in line.spacers.iter() {
+            if sp.kind == rocx_layout::InlineSpacerKind::ColumnBreak && sp.y_pt.is_finite() {
+                out.push(BreakLabelCandidate {
+                    label: "Column Break",
+                    x0,
+                    x1,
+                    y_pt: sp.y_pt + sp.height_pt * 0.5,
+                });
+            } else if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                collect_break_labels_in_blocks(&db.textbox_blocks, depth + 1, out);
+            }
+        }
+    }
+}
+
+fn shape_ui_label_runs(
+    fonts: &FontRegistry,
+    label: &str,
+    font_size_pt: f32,
+) -> (Vec<rocx_fonts::ShapedRun>, f64, f64, f64) {
+    let fallback = FontFallbackSpec::default();
+    let script_runs = segment_paragraph_runs(label, false, &fallback);
+    let mut shaped_runs = Vec::new();
+    let mut text_w = 0.0_f64;
+    let mut max_asc = 5.5_f64;
+    let mut max_desc = 1.5_f64;
+    for sr in script_runs {
+        let slice = &label[sr.byte_range];
+        let opts = ShapingOptions {
+            font_size_pt: f64::from(font_size_pt),
+            ..ShapingOptions::default()
+        };
+        if let Ok(shaped) = shape_run(fonts, slice, &fallback, false, sr.script, &opts) {
+            text_w += shaped.width_pt;
+            max_asc = max_asc.max(shaped.ascent_pt);
+            max_desc = max_desc.max(shaped.descent_pt);
+            shaped_runs.push(shaped);
+        }
+    }
+    (shaped_runs, text_w, max_asc, max_desc)
+}
+
+fn emit_break_label_pill(
+    fonts: &FontRegistry,
+    item: BreakLabelCandidate,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if !item.x0.is_finite()
+        || !item.x1.is_finite()
+        || !item.y_pt.is_finite()
+        || item.x1 <= item.x0 + 1.0
+    {
+        return;
+    }
+    let accent = if dark_canvas {
+        Rgba8::rgba(125, 180, 245, 210)
+    } else {
+        Rgba8::rgba(59, 130, 246, 200)
+    };
+    let pill_bg = if dark_canvas {
+        Rgba8::rgba(30, 58, 95, 235)
+    } else {
+        Rgba8::rgba(239, 246, 255, 235)
+    };
+
+    let mut rule = kurbo::BezPath::new();
+    rule.move_to((item.x0, item.y_pt));
+    rule.line_to((item.x1, item.y_pt));
+    list.push(DisplayCommand::StrokePathStyled {
+        path: rule,
+        color: accent,
+        width_pt: 0.75,
+        dash: StrokeDash::Dashed,
+    });
+
+    let font_size_pt = 7.5_f32;
+    let (shaped_runs, text_w, max_asc, max_desc) =
+        shape_ui_label_runs(fonts, item.label, font_size_pt);
+
+    let pill_w = (text_w.max(42.0) + 10.0).min((item.x1 - item.x0).max(24.0));
+    let pill_h = (max_asc + max_desc + 3.0).clamp(10.0, 16.0);
+    let pill_x0 = (item.x0 + (item.x1 - item.x0 - pill_w) * 0.5).max(item.x0);
+    let pill_y0 = (item.y_pt - pill_h * 0.5).max(1.0);
+    let pill_rect = kurbo::Rect::new(pill_x0, pill_y0, pill_x0 + pill_w, pill_y0 + pill_h);
+
+    list.push(DisplayCommand::FillRect {
+        rect: pill_rect,
+        color: pill_bg,
+    });
+    list.push(DisplayCommand::StrokeRect {
+        rect: pill_rect,
+        color: accent,
+        width_pt: 0.5,
+    });
+
+    if !shaped_runs.is_empty() {
+        let mut pen_x = pill_x0 + ((pill_w - text_w) * 0.5).max(3.0);
+        let baseline_y = pill_y0 + (pill_h + max_asc - max_desc) * 0.5;
+        for shaped in shaped_runs {
+            emit_shaped_watermark_run(&shaped, pen_x, baseline_y, font_size_pt, accent, list);
+            pen_x += shaped.width_pt;
+        }
+    }
+}
+
+fn effective_para_style_id(para: &ParagraphBox) -> &str {
+    para.style_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Normal")
+}
+
+fn collect_document_style_spotlight_indices(layout: &DocumentLayout) -> BTreeMap<String, usize> {
+    let mut map = BTreeMap::new();
+    for page in layout.pages.iter() {
+        for col in page.columns.iter() {
+            collect_block_style_ids(&col.blocks, 0, &mut map);
+        }
+        collect_block_style_ids(&page.footnotes, 0, &mut map);
+        collect_block_style_ids(&page.endnotes, 0, &mut map);
+    }
+    map
+}
+
+fn collect_block_style_ids(blocks: &[BlockBox], depth: usize, map: &mut BTreeMap<String, usize>) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                let style_id = effective_para_style_id(para);
+                if !map.contains_key(style_id) {
+                    let next = map.len() + 1;
+                    map.insert(style_id.to_owned(), next);
+                }
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_block_style_ids(&cell.blocks, depth + 1, map);
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn paint_page_style_spotlight(ctx: &PaintCtx<'_>, page: &PageLayout, list: &mut PageDisplayList) {
+    for col in page.columns.iter() {
+        paint_spotlight_blocks(ctx, page, &col.blocks, 0, list);
+    }
+    paint_spotlight_blocks(ctx, page, &page.footnotes, 0, list);
+    paint_spotlight_blocks(ctx, page, &page.endnotes, 0, list);
+}
+
+fn paint_spotlight_blocks(
+    ctx: &PaintCtx<'_>,
+    page: &PageLayout,
+    blocks: &[BlockBox],
+    depth: usize,
+    list: &mut PageDisplayList,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => paint_paragraph_spotlight(ctx, page, para, list),
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        paint_spotlight_blocks(ctx, page, &cell.blocks, depth + 1, list);
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn paragraph_spotlight_span(para: &ParagraphBox, page_height_pt: f64) -> Option<(f64, f64)> {
+    let mut y0 = f64::INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for line in para.lines.iter() {
+        if line.rect.y0.is_finite() && line.rect.y1.is_finite() {
+            y0 = y0.min(line.rect.y0.min(line.rect.y1));
+            y1 = y1.max(line.rect.y0.max(line.rect.y1));
+        }
+    }
+    if !y0.is_finite() || !y1.is_finite() {
+        if para.empty_baseline_y_pt.is_finite() && para.empty_line_height_pt.is_finite() {
+            let h = para.empty_line_height_pt.clamp(8.0, 48.0);
+            y0 = para.empty_baseline_y_pt - h * 0.78;
+            y1 = y0 + h;
+        } else if para.content_rect.y0.is_finite() && para.content_rect.y1.is_finite() {
+            y0 = para.content_rect.y0.min(para.content_rect.y1);
+            y1 = para.content_rect.y0.max(para.content_rect.y1);
+        }
+    }
+    if !y0.is_finite() || !y1.is_finite() || !page_height_pt.is_finite() {
+        return None;
+    }
+    let cy0 = y0.clamp(1.0, (page_height_pt - 2.0).max(1.0));
+    let cy1 = y1.clamp(cy0 + 2.0, page_height_pt.max(cy0 + 2.0));
+    Some((cy0, cy1))
+}
+
+fn paint_paragraph_spotlight(
+    ctx: &PaintCtx<'_>,
+    page: &PageLayout,
+    para: &ParagraphBox,
+    list: &mut PageDisplayList,
+) {
+    let Some((y0, y1)) = paragraph_spotlight_span(para, page.height_pt) else {
+        return;
+    };
+    let anchor_x = if page.content_rect.x0.is_finite() {
+        page.content_rect.x0
+    } else if para.content_rect.x0.is_finite() {
+        para.content_rect.x0
+    } else {
+        72.0
+    };
+    let bar_w = 2.5_f64;
+    let bar_x0 = (anchor_x - 6.0)
+        .max(2.0)
+        .min((page.width_pt - bar_w - 1.0).max(2.0));
+    let style_id = effective_para_style_id(para);
+    let accent =
+        adapt_color_for_dark_canvas(style_spotlight_color(style_id), ctx.options.dark_canvas);
+    fill_positive_rect(
+        kurbo::Rect::new(bar_x0, y0, bar_x0 + bar_w, y1),
+        accent,
+        list,
+    );
+
+    let index = ctx
+        .style_spotlight_indices
+        .get(style_id)
+        .copied()
+        .unwrap_or(1);
+    let tag = format!("{index}");
+    let tag_rect = emit_style_spotlight_tag(
+        ctx.fonts,
+        &tag,
+        (bar_x0, y0),
+        accent,
+        ctx.options.dark_canvas,
+        list,
+    );
+
+    if paragraph_has_direct_formatting(ctx.pkg, para) {
+        emit_direct_override_indicators(para, page.height_pt, accent, tag_rect, list);
+    }
+}
+
+fn emit_style_spotlight_tag(
+    fonts: &FontRegistry,
+    tag: &str,
+    bar_origin: (f64, f64),
+    accent: Rgba8,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) -> kurbo::Rect {
+    let font_size_pt = 6.5_f32;
+    let fallback = FontFallbackSpec::default();
+    let script_runs = segment_paragraph_runs(tag, false, &fallback);
+    let mut shaped_runs = Vec::new();
+    let mut text_w = 0.0_f64;
+    let mut max_asc = 4.8_f64;
+    let mut max_desc = 1.2_f64;
+    for sr in script_runs {
+        let slice = &tag[sr.byte_range];
+        let opts = ShapingOptions {
+            font_size_pt: f64::from(font_size_pt),
+            ..ShapingOptions::default()
+        };
+        if let Ok(shaped) = shape_run(fonts, slice, &fallback, false, sr.script, &opts) {
+            text_w += shaped.width_pt;
+            max_asc = max_asc.max(shaped.ascent_pt);
+            max_desc = max_desc.max(shaped.descent_pt);
+            shaped_runs.push(shaped);
+        }
+    }
+
+    let pill_w = (text_w + 6.0).clamp(11.0, 26.0);
+    let pill_h = (max_asc + max_desc + 2.5).clamp(9.0, 13.0);
+    let pill_x0 = (bar_origin.0 - pill_w - 6.0).max(1.5);
+    let pill_y0 = bar_origin.1.max(1.0);
+    let pill_rect = kurbo::Rect::new(pill_x0, pill_y0, pill_x0 + pill_w, pill_y0 + pill_h);
+    let pill_bg = if dark_canvas {
+        Rgba8::rgba(accent.r / 4, accent.g / 4, accent.b / 4, 235)
+    } else {
+        Rgba8::rgba(255, 255, 255, 238)
+    };
+
+    list.push(DisplayCommand::FillRect {
+        rect: pill_rect,
+        color: pill_bg,
+    });
+    list.push(DisplayCommand::StrokeRect {
+        rect: pill_rect,
+        color: accent,
+        width_pt: 0.6,
+    });
+    let mut pen_x = pill_x0 + ((pill_w - text_w) * 0.5).max(2.0);
+    let baseline_y = pill_y0 + (pill_h + max_asc - max_desc) * 0.5;
+    for shaped in shaped_runs {
+        emit_shaped_watermark_run(&shaped, pen_x, baseline_y, font_size_pt, accent, list);
+        pen_x += shaped.width_pt;
+    }
+    pill_rect
+}
+
+fn emit_direct_override_indicators(
+    para: &ParagraphBox,
+    page_height_pt: f64,
+    accent: Rgba8,
+    tag_rect: kurbo::Rect,
+    list: &mut PageDisplayList,
+) {
+    let badge = kurbo::Rect::new(
+        (tag_rect.x1 - 2.5).max(tag_rect.x0),
+        tag_rect.y0,
+        tag_rect.x1,
+        (tag_rect.y0 + 2.5).min(tag_rect.y1),
+    );
+    fill_positive_rect(badge, accent, list);
+
+    let mut emitted_line = false;
+    for line in para.lines.iter() {
+        let Some((x0, x1)) = resolve_line_rule_span(line, para) else {
+            continue;
+        };
+        if !line.baseline_y_pt.is_finite() || x1 <= x0 + 1.0 {
+            continue;
+        }
+        let y =
+            (line.baseline_y_pt + line.descent_pt.max(1.5)).min((page_height_pt - 1.0).max(1.0));
+        let mut path = kurbo::BezPath::new();
+        path.move_to((x0, y));
+        path.line_to((x1, y));
+        list.push(DisplayCommand::StrokePathStyled {
+            path,
+            color: accent,
+            width_pt: 0.75,
+            dash: StrokeDash::Dotted,
+        });
+        emitted_line = true;
+    }
+    if !emitted_line
+        && let Some((x0, x1)) = finite_rect_x_span(para.content_rect)
+        && para.empty_baseline_y_pt.is_finite()
+    {
+        let y = (para.empty_baseline_y_pt + 2.0).min((page_height_pt - 1.0).max(1.0));
+        let mut path = kurbo::BezPath::new();
+        path.move_to((x0, y));
+        path.line_to((x1, y));
+        list.push(DisplayCommand::StrokePathStyled {
+            path,
+            color: accent,
+            width_pt: 0.75,
+            dash: StrokeDash::Dotted,
+        });
+    }
+}
+
+fn paragraph_has_direct_formatting(pkg: &OoxmlPackage, para: &ParagraphBox) -> bool {
+    let Some(part) = pkg.part(&para.part_id) else {
+        return false;
+    };
+    let Some(p_elem) = find_element_in_part(part, para.paragraph_id) else {
+        return false;
+    };
+    element_has_direct_ppr_override(p_elem) || element_has_direct_rpr_override(p_elem, 0)
+}
+
+fn is_ignored_ppr_child(local: &str) -> bool {
+    matches!(local, "pStyle" | "rPr" | "sectPr" | "pPrChange")
+}
+
+fn is_ignored_rpr_child(local: &str) -> bool {
+    matches!(local, "rStyle" | "rPrChange" | "noProof" | "lang")
+}
+
+fn element_has_direct_ppr_override(p_elem: &OoxmlElement) -> bool {
+    for child in &p_elem.children {
+        let Some(ppr) = child.as_element() else {
+            continue;
+        };
+        if !ppr.is_wml("pPr") {
+            continue;
+        }
+        for prop in &ppr.children {
+            let Some(el) = prop.as_element() else {
+                continue;
+            };
+            if el.is_wml("rPr") {
+                if el
+                    .children
+                    .iter()
+                    .filter_map(|c| c.as_element())
+                    .any(|r| !is_ignored_rpr_child(&r.local_name))
+                {
+                    return true;
+                }
+            } else if !is_ignored_ppr_child(&el.local_name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn element_has_direct_rpr_override(elem: &OoxmlElement, depth: usize) -> bool {
+    if depth >= MAX_BLOCK_DEPTH {
+        return false;
+    }
+    for child in &elem.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if ce.is_wml("r") {
+            for r_child in &ce.children {
+                if let Some(rpr) = r_child.as_element()
+                    && rpr.is_wml("rPr")
+                    && rpr
+                        .children
+                        .iter()
+                        .filter_map(|c| c.as_element())
+                        .any(|prop| !is_ignored_rpr_child(&prop.local_name))
+                {
+                    return true;
+                }
+            }
+        } else if !ce.is_wml("pPr") && element_has_direct_rpr_override(ce, depth + 1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn paint_floating_anchors(
+    ctx: &mut PaintCtx<'_>,
+    anchors: &[AnchorPlacement],
+    behind_doc: bool,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    for anchor in anchors {
+        if anchor.behind_doc == behind_doc
+            && let Some(drawing) = &anchor.drawing
+        {
+            paint_drawing_box(ctx, drawing, 0, list)?;
+        }
+    }
+    Ok(())
+}
+
+fn paint_watermark(
+    wm: &WatermarkBox,
+    fonts: &FontRegistry,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    if wm.text.is_empty() || wm.font_size_pt <= 0.0 || !wm.font_size_pt.is_finite() {
+        return Ok(());
+    }
+    let fallback = FontFallbackSpec {
+        ascii: Some(wm.font_family.as_ref()),
+        h_ansi: Some(wm.font_family.as_ref()),
+        ..FontFallbackSpec::default()
+    };
+    let script_runs = segment_paragraph_runs(&wm.text, false, &fallback);
+    if script_runs.is_empty() {
+        return Ok(());
+    }
+
+    let mut shaped_runs = Vec::with_capacity(script_runs.len());
+    let mut total_w = 0.0_f64;
+    let mut max_asc = 0.0_f64;
+    let mut max_desc = 0.0_f64;
+    for sr in script_runs {
+        let slice = &wm.text[sr.byte_range];
+        let is_rtl = (sr.bidi_level % 2) == 1;
+        let opts = ShapingOptions {
+            font_size_pt: f64::from(wm.font_size_pt),
+            ..ShapingOptions::default()
+        };
+        let shaped = shape_run(fonts, slice, &fallback, is_rtl, sr.script, &opts)
+            .map_err(|err| PaintError::FontShaping(err.to_string()))?;
+        total_w += shaped.width_pt;
+        max_asc = max_asc.max(shaped.ascent_pt);
+        max_desc = max_desc.max(shaped.descent_pt);
+        shaped_runs.push(shaped);
+    }
+
+    let center = wm.rect.center();
+    let start_x = center.x - total_w * 0.5;
+    let baseline_y = center.y + (max_asc - max_desc) * 0.5;
+    let color = adapt_color_for_dark_canvas(rgb_to_rgba8(wm.color), dark_canvas);
+    let has_rotation = wm.rotation_deg.abs() > 1e-6;
+    let opacity = wm.opacity.clamp(0.0, 1.0);
+    let has_opacity = opacity < 1.0 - f32::EPSILON;
+
+    if has_rotation {
+        let rot = kurbo::Affine::translate((center.x, center.y))
+            * kurbo::Affine::rotate(wm.rotation_deg.to_radians())
+            * kurbo::Affine::translate((-center.x, -center.y));
+        list.push(DisplayCommand::PushTransform(rot));
+    }
+    if has_opacity {
+        list.push(DisplayCommand::PushOpacity(opacity));
+    }
+
+    let mut pen_x = start_x;
+    for shaped in shaped_runs {
+        emit_shaped_watermark_run(&shaped, pen_x, baseline_y, wm.font_size_pt, color, list);
+        pen_x += shaped.width_pt;
+    }
+
+    if has_opacity {
+        list.push(DisplayCommand::PopOpacity);
+    }
+    if has_rotation {
+        list.push(DisplayCommand::PopTransform);
+    }
+    Ok(())
+}
+
+fn emit_shaped_watermark_run(
+    shaped: &rocx_fonts::ShapedRun,
+    start_x: f64,
+    baseline_y: f64,
+    size_pt: f32,
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    if shaped.font_spans.is_empty() {
+        let mut glyph_x = start_x;
+        let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+        for g in &shaped.glyphs {
+            glyphs.push(PositionedGlyph {
+                glyph_id: g.glyph_id,
+                x: (glyph_x + g.x_offset_pt) as f32,
+                y: (baseline_y - g.y_offset_pt) as f32,
+            });
+            glyph_x += g.x_advance_pt;
+        }
+        push_glyph_run(
+            shaped.font_key.0,
+            size_pt,
+            color,
+            pack_synthesis_flags(shaped.synthesis),
+            &[],
+            glyphs,
+            list,
+        );
+        return;
+    }
+    let mut span_cursor = start_x;
+    for span in &shaped.font_spans {
+        let slice = shaped
+            .glyphs
+            .get(span.glyph_start..span.glyph_end)
+            .unwrap_or(&[]);
+        if slice.is_empty() {
+            continue;
+        }
+        let mut glyphs = Vec::with_capacity(slice.len());
+        for g in slice {
+            glyphs.push(PositionedGlyph {
+                glyph_id: g.glyph_id,
+                x: (span_cursor + g.x_offset_pt) as f32,
+                y: (baseline_y - g.y_offset_pt) as f32,
+            });
+            span_cursor += g.x_advance_pt;
+        }
+        push_glyph_run(
+            span.font_key.0,
+            size_pt,
+            color,
+            pack_synthesis_flags(span.synthesis),
+            &[],
+            glyphs,
+            list,
+        );
+    }
+}
+
+fn paint_blocks(
+    ctx: &mut PaintCtx<'_>,
+    blocks: &[BlockBox],
+    depth: usize,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    if depth >= MAX_BLOCK_DEPTH {
+        return Ok(());
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => paint_paragraph(ctx, para, depth, list)?,
+            BlockBox::Table(table) => paint_table(ctx, table, depth, list)?,
+            BlockBox::SubDocument(subdoc) => paint_subdocument(ctx, subdoc, list),
+        }
+    }
+    Ok(())
+}
+
+fn format_subdocument_card_label(subdoc: &SubDocumentBox) -> String {
+    let char_count = subdoc.target_path.chars().count();
+    let target = if char_count > 68 {
+        let prefix: String = subdoc.target_path.chars().take(65).collect();
+        format!("{prefix}...")
+    } else {
+        subdoc.target_path.clone()
+    };
+    if subdoc.locked {
+        format!("Subdocument (Locked): {target} [{}]", subdoc.rel_id)
+    } else {
+        format!("Subdocument: {target} [{}]", subdoc.rel_id)
+    }
+}
+
+fn paint_subdocument(ctx: &mut PaintCtx<'_>, subdoc: &SubDocumentBox, list: &mut PageDisplayList) {
+    let r = subdoc.rect;
+    if !r.x0.is_finite() || !r.y0.is_finite() || r.width() <= 2.0 || r.height() <= 2.0 {
+        return;
+    }
+    let start_idx = list.commands.len();
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.begin_scope(PdfBlockRole::Paragraph, start_idx, None);
+    }
+
+    let dark = ctx.options.dark_canvas;
+    let (fill, border, accent) = match (subdoc.locked, dark) {
+        (true, true) => (
+            Rgba8::rgba(52, 44, 34, 232),
+            Rgba8::rgba(217, 166, 78, 220),
+            Rgba8::rgba(245, 158, 11, 235),
+        ),
+        (true, false) => (
+            Rgba8::rgba(254, 249, 239, 240),
+            Rgba8::rgba(217, 155, 56, 220),
+            Rgba8::rgba(217, 119, 6, 225),
+        ),
+        (false, true) => (
+            Rgba8::rgba(36, 44, 58, 232),
+            Rgba8::rgba(110, 148, 198, 220),
+            Rgba8::rgba(96, 165, 250, 235),
+        ),
+        (false, false) => (
+            Rgba8::rgba(244, 247, 251, 240),
+            Rgba8::rgba(148, 163, 184, 220),
+            Rgba8::rgba(37, 99, 235, 220),
+        ),
+    };
+    let text_color = adapt_color_for_dark_canvas(Rgba8::rgb(0x1E, 0x29, 0x3B), dark);
+
+    fill_positive_rect(r, fill, list);
+    list.push(DisplayCommand::StrokeRect {
+        rect: r,
+        color: border,
+        width_pt: 0.75,
+    });
+    fill_positive_rect(
+        kurbo::Rect::new(r.x0, r.y0, (r.x0 + 3.5).min(r.x1), r.y1),
+        accent,
+        list,
+    );
+
+    let label = format_subdocument_card_label(subdoc);
+    let font_size_pt = 9.0_f32;
+    let (shaped_runs, _, max_asc, max_desc) = shape_ui_label_runs(ctx.fonts, &label, font_size_pt);
+    if !shaped_runs.is_empty() {
+        let mut pen_x = r.x0 + 10.0;
+        let baseline_y = r.y0 + (r.height() + max_asc - max_desc) * 0.5;
+        let max_x = r.x1 - 6.0;
+        for shaped in shaped_runs {
+            if pen_x >= max_x {
+                break;
+            }
+            emit_shaped_watermark_run(&shaped, pen_x, baseline_y, font_size_pt, text_color, list);
+            pen_x += shaped.width_pt;
+        }
+    }
+
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.end_scope(PdfBlockRole::Paragraph, list.commands.len());
+    }
+}
+
+fn paint_table(
+    ctx: &mut PaintCtx<'_>,
+    table: &TableBox,
+    depth: usize,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let tbl_start = list.commands.len();
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.begin_scope(PdfBlockRole::Table, tbl_start, None);
+    }
+    let dark_canvas = ctx.options.dark_canvas;
+    for sh in table.shadings.iter() {
+        fill_positive_rect(
+            sh.rect,
+            adapt_shading_for_dark_canvas(rgb_to_rgba8(sh.color), dark_canvas),
+            list,
+        );
+    }
+    for row in table.rows.iter() {
+        let row_start = list.commands.len();
+        let is_header = row.is_repeated_header
+            || ctx
+                .semantics
+                .as_ref()
+                .is_some_and(|sem| sem.is_table_header_row(&table.part_id, row.node_id));
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.begin_scope(PdfBlockRole::TableRow, row_start, None);
+        }
+        for cell in row.cells.iter() {
+            let cell_start = list.commands.len();
+            if let Some(sem) = ctx.semantics.as_mut() {
+                sem.begin_scope(PdfBlockRole::TableCell { is_header }, cell_start, None);
+            }
+            paint_blocks(ctx, &cell.blocks, depth + 1, list)?;
+            if let Some(sem) = ctx.semantics.as_mut() {
+                sem.end_scope(PdfBlockRole::TableCell { is_header }, list.commands.len());
+            }
+        }
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.end_scope(PdfBlockRole::TableRow, list.commands.len());
+        }
+    }
+    let suppress_shadow = suppresses_page_chrome(ctx.view_mode);
+    for border in table.borders.iter() {
+        paint_border_box(border, suppress_shadow, dark_canvas, list);
+    }
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.end_scope(PdfBlockRole::Table, list.commands.len());
+    }
+    Ok(())
+}
+
+fn span_overlaps_inline_sdt(controls: &[SdtControlBox], start: u32, len: u32) -> bool {
+    let end = start.saturating_add(len);
+    controls.iter().any(|c| {
+        c.utf16_range
+            .is_some_and(|(s, e)| s < e && start < e && end > s)
+    })
+}
+
+fn run_is_placeholder(controls: &[SdtControlBox], run: &PositionedRun) -> bool {
+    let run_end = run.utf16_start.saturating_add(run.utf16_len);
+    controls.iter().any(|c| {
+        c.is_placeholder
+            && match c.utf16_range {
+                None => true,
+                Some((s, e)) => s < e && run.utf16_start < e && run_end > s,
+            }
+    })
+}
+
+fn placeholder_ink_color(dark_canvas: bool) -> Rgba8 {
+    if dark_canvas {
+        Rgba8::rgba(160, 168, 180, 220)
+    } else {
+        Rgba8::rgba(118, 124, 134, 230)
+    }
+}
+
+fn paint_paragraph(
+    ctx: &mut PaintCtx<'_>,
+    para: &ParagraphBox,
+    depth: usize,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let suppress_shadow = suppresses_page_chrome(ctx.view_mode);
+    let dark_canvas = ctx.options.dark_canvas;
+    let para_start = list.commands.len();
+    let has_block_form = para.sdt_controls.iter().any(|c| c.utf16_range.is_none());
+    let para_role = ctx.semantics.as_mut().map(|sem| sem.paragraph_role(para));
+    if let (Some(sem), Some(role)) = (ctx.semantics.as_mut(), para_role) {
+        if has_block_form {
+            sem.begin_scope(PdfBlockRole::Form, para_start, None);
+        }
+        sem.begin_scope(role, para_start, None);
+    }
+    for sh in para.shadings.iter() {
+        fill_positive_rect(
+            sh.rect,
+            adapt_shading_for_dark_canvas(rgb_to_rgba8(sh.color), dark_canvas),
+            list,
+        );
+    }
+    for border in para.borders.iter() {
+        paint_border_box(border, suppress_shadow, dark_canvas, list);
+    }
+    for line in para.lines.iter() {
+        paint_paragraph_line(ctx, para, line, has_block_form, depth, list)?;
+    }
+    if let (Some(sem), Some(role)) = (ctx.semantics.as_mut(), para_role) {
+        let end_idx = list.commands.len();
+        sem.end_scope(role, end_idx);
+        if has_block_form {
+            sem.end_scope(PdfBlockRole::Form, end_idx);
+        }
+    }
+    Ok(())
+}
+
+fn paint_paragraph_line(
+    ctx: &mut PaintCtx<'_>,
+    para: &ParagraphBox,
+    line: &LineBox,
+    has_block_form: bool,
+    depth: usize,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let suppress_shadow = suppresses_page_chrome(ctx.view_mode);
+    let dark_canvas = ctx.options.dark_canvas;
+    for sh in line.shadings.iter() {
+        fill_positive_rect(
+            sh.rect,
+            adapt_shading_for_dark_canvas(rgb_to_rgba8(sh.color), dark_canvas),
+            list,
+        );
+    }
+    let line_link_floor = ctx
+        .semantics
+        .as_ref()
+        .map_or(0, SemanticCollector::link_count);
+    for run in line.runs.iter() {
+        let inline_form = !has_block_form
+            && (run.kind == PositionedRunKind::SdtControl
+                || span_overlaps_inline_sdt(&para.sdt_controls, run.utf16_start, run.utf16_len));
+        let muted_ph = ctx.options.show_form_chrome && run_is_placeholder(&para.sdt_controls, run);
+        let run_start = list.commands.len();
+        if inline_form && let Some(sem) = ctx.semantics.as_mut() {
+            sem.begin_scope(PdfBlockRole::Form, run_start, None);
+        }
+        paint_run_inner(
+            ctx.options,
+            ctx.semantics.as_mut(),
+            run,
+            line_link_floor,
+            muted_ph,
+            list,
+        );
+        if inline_form && let Some(sem) = ctx.semantics.as_mut() {
+            sem.end_scope(PdfBlockRole::Form, list.commands.len());
+        }
+    }
+    for ib in line.inline_borders.iter() {
+        paint_border_box(ib, suppress_shadow, dark_canvas, list);
+    }
+    for tl in line.tab_leaders.iter() {
+        paint_tab_leader(tl, dark_canvas, list);
+    }
+    for spacer in line.spacers.iter() {
+        paint_paragraph_spacer(ctx, para, spacer, has_block_form, depth, list)?;
+    }
+    Ok(())
+}
+
+fn paint_paragraph_spacer(
+    ctx: &mut PaintCtx<'_>,
+    para: &ParagraphBox,
+    spacer: &rocx_layout::InlineSpacerBox,
+    has_block_form: bool,
+    depth: usize,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let sp_form = !has_block_form
+        && spacer.utf16_len > 0
+        && span_overlaps_inline_sdt(&para.sdt_controls, spacer.utf16_start, spacer.utf16_len);
+    let sp_start = list.commands.len();
+    if sp_form && let Some(sem) = ctx.semantics.as_mut() {
+        sem.begin_scope(PdfBlockRole::Form, sp_start, None);
+    }
+    match &spacer.kind {
+        rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) => {
+            paint_drawing_box(ctx, db, depth + 1, list)?;
+        }
+        rocx_layout::InlineSpacerKind::AttachmentCard(card) => {
+            paint_attachment_card(card, false, ctx.options.dark_canvas, list);
+        }
+        rocx_layout::InlineSpacerKind::Equation(Some(mb)) => {
+            paint_math_box(ctx, mb, list);
+        }
+        _ => {}
+    }
+    if sp_form && let Some(sem) = ctx.semantics.as_mut() {
+        sem.end_scope(PdfBlockRole::Form, list.commands.len());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn paint_run(
+    ctx: &mut PaintCtx<'_>,
+    run: &PositionedRun,
+    line_link_floor: usize,
+    list: &mut PageDisplayList,
+) {
+    paint_run_inner(
+        ctx.options,
+        ctx.semantics.as_mut(),
+        run,
+        line_link_floor,
+        false,
+        list,
+    );
+}
+
+fn paint_run_inner(
+    options: &PaintOptions,
+    mut semantics: Option<&mut SemanticCollector<'_>>,
+    run: &PositionedRun,
+    line_link_floor: usize,
+    muted_placeholder: bool,
+    list: &mut PageDisplayList,
+) {
+    if run.kind == PositionedRunKind::Hidden {
+        return;
+    }
+    let dark_canvas = options.dark_canvas;
+    let cmd_start = list.commands.len();
+    let active_rev = (options.markup_mode == MarkupViewMode::AllMarkup)
+        .then_some(run.revision_decoration)
+        .flatten();
+    let color = if muted_placeholder && active_rev.is_none() {
+        placeholder_ink_color(dark_canvas)
+    } else {
+        adapt_color_for_dark_canvas(
+            revision_glyph_color(rgb_to_rgba8(run.color), active_rev),
+            dark_canvas,
+        )
+    };
+    let flags = pack_synthesis_flags(run.synthesis);
+    let shift = if run.baseline_shift_pt.is_finite() {
+        run.baseline_shift_pt
+    } else {
+        0.0
+    };
+    if let Some(dec) = active_rev {
+        paint_revision_format_tint(run, dec, shift, dark_canvas, list);
+    }
+    if !run.glyphs.is_empty() {
+        let glyphs: Vec<PositionedGlyph> = run
+            .glyphs
+            .iter()
+            .map(|g| PositionedGlyph {
+                glyph_id: g.glyph_id,
+                x: g.x_pt,
+                y: g.y_pt - shift,
+            })
+            .collect();
+        let glyph_cmd_idx = list.commands.len();
+        push_glyph_run(
+            run.font_key.0,
+            run.font_size_pt,
+            color,
+            flags,
+            run.variation_coords.as_deref().unwrap_or(&[]),
+            glyphs,
+            list,
+        );
+        if list.commands.len() > glyph_cmd_idx
+            && let Some(sem) = semantics.as_mut()
+        {
+            sem.record_glyph_run(run, glyph_cmd_idx);
+        }
+    }
+    paint_run_decorations(run, color, shift, dark_canvas, list);
+    if let Some(dec) = active_rev {
+        paint_revision_decoration(run, dec, shift, dark_canvas, list);
+    }
+    if let Some(sem) = semantics {
+        sem.record_link_run(run, cmd_start, list.commands.len(), line_link_floor);
+    }
+}
+
+const fn revision_glyph_color(base: Rgba8, rev: Option<RevisionDecoration>) -> Rgba8 {
+    let Some(dec) = rev else {
+        return base;
+    };
+    match dec.kind {
+        RevisionKind::FormatChange | RevisionKind::TableCellMerge => base,
+        RevisionKind::Insertion
+        | RevisionKind::Deletion
+        | RevisionKind::MoveFrom
+        | RevisionKind::MoveTo
+        | RevisionKind::ParagraphMarkInsert
+        | RevisionKind::ParagraphMarkDelete
+        | RevisionKind::TableRowInsert
+        | RevisionKind::TableRowDelete => author_markup_color(dec.author_color),
+    }
+}
+
+fn paint_revision_format_tint(
+    run: &PositionedRun,
+    dec: RevisionDecoration,
+    baseline_shift_pt: f32,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if !matches!(
+        dec.kind,
+        RevisionKind::FormatChange | RevisionKind::TableCellMerge
+    ) || run.width_pt <= 0.0
+        || !run.width_pt.is_finite()
+        || !run.x_pt.is_finite()
+        || !run.baseline_y_pt.is_finite()
+    {
+        return;
+    }
+    let rev_color = adapt_color_for_dark_canvas(author_markup_color(dec.author_color), dark_canvas);
+    let eff_baseline_y = run.baseline_y_pt - f64::from(baseline_shift_pt);
+    let y0 = eff_baseline_y - run.ascent_pt.max(0.0);
+    let y1 = eff_baseline_y + run.descent_pt.max(0.0);
+    if y0.is_finite() && y1.is_finite() {
+        fill_positive_rect(
+            kurbo::Rect::new(run.x_pt, y0, run.x_pt + run.width_pt, y1),
+            Rgba8::rgba(
+                rev_color.r,
+                rev_color.g,
+                rev_color.b,
+                FORMAT_CHANGE_TINT_ALPHA,
+            ),
+            list,
+        );
+    }
+}
+
+fn paint_revision_decoration(
+    run: &PositionedRun,
+    dec: RevisionDecoration,
+    baseline_shift_pt: f32,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if run.width_pt <= 0.0
+        || !run.width_pt.is_finite()
+        || !run.x_pt.is_finite()
+        || !run.baseline_y_pt.is_finite()
+    {
+        return;
+    }
+    let x0 = run.x_pt;
+    let x1 = run.x_pt + run.width_pt;
+    let size = f64::from(run.font_size_pt.max(1.0));
+    let eff_baseline_y = run.baseline_y_pt - f64::from(baseline_shift_pt);
+    let rev_color = adapt_color_for_dark_canvas(author_markup_color(dec.author_color), dark_canvas);
+    let base_thick = (size * 0.065).clamp(0.5, 2.5);
+    let ul_offset = if run.underline != UnderlineStyle::None {
+        1.5
+    } else {
+        0.0
+    };
+    let ul_y = eff_baseline_y + (size * 0.14).max(1.2) + ul_offset;
+    let strike_y = eff_baseline_y - size * 0.28;
+
+    match dec.kind {
+        RevisionKind::Insertion
+        | RevisionKind::ParagraphMarkInsert
+        | RevisionKind::TableRowInsert => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                ul_y,
+                rev_color,
+                base_thick as f32,
+                StrokeDash::Solid,
+                list,
+            );
+        }
+        RevisionKind::Deletion
+        | RevisionKind::ParagraphMarkDelete
+        | RevisionKind::TableRowDelete => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                strike_y,
+                rev_color,
+                base_thick as f32,
+                StrokeDash::Solid,
+                list,
+            );
+        }
+        RevisionKind::MoveTo => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                ul_y,
+                rev_color,
+                (base_thick * 2.0) as f32,
+                StrokeDash::Double,
+                list,
+            );
+        }
+        RevisionKind::MoveFrom => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                strike_y,
+                rev_color,
+                (base_thick * 2.0) as f32,
+                StrokeDash::Double,
+                list,
+            );
+        }
+        RevisionKind::FormatChange | RevisionKind::TableCellMerge => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                ul_y,
+                rev_color,
+                base_thick as f32,
+                StrokeDash::Dotted,
+                list,
+            );
+        }
+    }
+}
+
+fn push_glyph_run(
+    font_key: u64,
+    size_pt: f32,
+    color: Rgba8,
+    synthesis_flags: u8,
+    variations: &[FontVariationCoord],
+    glyphs: Vec<PositionedGlyph>,
+    list: &mut PageDisplayList,
+) {
+    if glyphs.is_empty() {
+        return;
+    }
+    if !variations.is_empty() {
+        let encoded = variations
+            .iter()
+            .map(|coord| (u32::from_be_bytes(coord.tag), coord.value))
+            .collect();
+        list.push(DisplayCommand::DrawGlyphRunVariable(Box::new(
+            VariableGlyphRun {
+                font_key,
+                size_pt,
+                color,
+                synthesis_flags,
+                variations: encoded,
+                glyphs,
+            },
+        )));
+    } else if synthesis_flags == 0 {
+        list.push(DisplayCommand::DrawGlyphRun {
+            font_key,
+            size_pt,
+            color,
+            glyphs,
+        });
+    } else {
+        list.push(DisplayCommand::DrawGlyphRunStyled {
+            font_key,
+            size_pt,
+            color,
+            synthesis_flags,
+            glyphs,
+        });
+    }
+}
+
+fn paint_run_decorations(
+    run: &PositionedRun,
+    fg_color: Rgba8,
+    baseline_shift_pt: f32,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if run.width_pt <= 0.0 || !run.width_pt.is_finite() {
+        return;
+    }
+    let x0 = run.x_pt;
+    let x1 = run.x_pt + run.width_pt;
+    let size = f64::from(run.font_size_pt.max(1.0));
+    let eff_baseline_y = run.baseline_y_pt - f64::from(baseline_shift_pt);
+
+    if run.underline != UnderlineStyle::None {
+        let ul_color = run.underline_color.map_or(fg_color, |c| {
+            adapt_color_for_dark_canvas(rgb_to_rgba8(c), dark_canvas)
+        });
+        let ul_y = eff_baseline_y + (size * 0.14).max(1.2);
+        paint_underline(run.underline, x0, x1, ul_y, size, ul_color, list);
+    }
+
+    if run.double_strike {
+        let mid_y = eff_baseline_y - size * 0.28;
+        let thick = ((size * 0.06).clamp(0.5, 2.0) * 1.8) as f32;
+        emit_horizontal_styled(x0, x1, mid_y, fg_color, thick, StrokeDash::Double, list);
+    } else if run.strike {
+        let y = eff_baseline_y - size * 0.28;
+        let thick = (size * 0.06).clamp(0.5, 2.0);
+        emit_horizontal_solid(x0, x1, y, fg_color, thick, list);
+    }
+}
+
+fn paint_underline(
+    style: UnderlineStyle,
+    x0: f64,
+    x1: f64,
+    y: f64,
+    font_size_pt: f64,
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let base_thick = (font_size_pt * 0.065).clamp(0.5, 2.5);
+    match style {
+        UnderlineStyle::None => {}
+        UnderlineStyle::Single | UnderlineStyle::Words => {
+            emit_horizontal_solid(x0, x1, y, color, base_thick, list);
+        }
+        UnderlineStyle::Thick => {
+            emit_horizontal_solid(x0, x1, y, color, base_thick * 1.8, list);
+        }
+        UnderlineStyle::Double => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                y,
+                color,
+                (base_thick * 2.0) as f32,
+                StrokeDash::Double,
+                list,
+            );
+        }
+        UnderlineStyle::Dotted => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                y,
+                color,
+                base_thick as f32,
+                StrokeDash::Dotted,
+                list,
+            );
+        }
+        UnderlineStyle::DottedHeavy => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                y,
+                color,
+                (base_thick * 1.8) as f32,
+                StrokeDash::Dotted,
+                list,
+            );
+        }
+        UnderlineStyle::Dash | UnderlineStyle::DashLong => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                y,
+                color,
+                base_thick as f32,
+                StrokeDash::Dashed,
+                list,
+            );
+        }
+        UnderlineStyle::DashedHeavy | UnderlineStyle::DashLongHeavy => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                y,
+                color,
+                (base_thick * 1.8) as f32,
+                StrokeDash::Dashed,
+                list,
+            );
+        }
+        UnderlineStyle::DotDash | UnderlineStyle::DotDotDash => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                y,
+                color,
+                base_thick as f32,
+                StrokeDash::DashDot,
+                list,
+            );
+        }
+        UnderlineStyle::DashDotHeavy | UnderlineStyle::DashDotDotHeavy => {
+            emit_horizontal_styled(
+                x0,
+                x1,
+                y,
+                color,
+                (base_thick * 1.8) as f32,
+                StrokeDash::DashDot,
+                list,
+            );
+        }
+        UnderlineStyle::Wave => {
+            emit_wave_stroke(x0, x1, y, color, base_thick.max(0.75), list);
+        }
+        UnderlineStyle::WavyHeavy => {
+            emit_wave_stroke(x0, x1, y, color, (base_thick * 1.8).max(1.25), list);
+        }
+        UnderlineStyle::WavyDouble => {
+            let stroke_w = (base_thick * 0.8).max(0.55);
+            let gap = (base_thick * 1.1).max(1.0);
+            emit_wave_stroke(x0, x1, y - gap, color, stroke_w, list);
+            emit_wave_stroke(x0, x1, y + gap, color, stroke_w, list);
+        }
+    }
+}
+
+fn emit_wave_stroke(
+    x0: f64,
+    x1: f64,
+    mid_y: f64,
+    color: Rgba8,
+    width_pt: f64,
+    list: &mut PageDisplayList,
+) {
+    let Some(path) = build_wave_underline_path(x0, x1, mid_y) else {
+        return;
+    };
+    list.push(DisplayCommand::StrokePath {
+        path,
+        color,
+        width_pt,
+    });
+}
+
+fn build_wave_underline_path(x0: f64, x1: f64, mid_y: f64) -> Option<kurbo::BezPath> {
+    if !x0.is_finite() || !x1.is_finite() || !mid_y.is_finite() || x1 <= x0 {
+        return None;
+    }
+    let steps_f = ((x1 - x0) / WAVE_HALF_PERIOD_PT).ceil();
+    let mut path = kurbo::BezPath::new();
+    if !steps_f.is_finite() || steps_f > MAX_WAVE_HALF_PERIODS {
+        path.move_to((x0, mid_y));
+        path.line_to((x1, mid_y));
+        return Some(path);
+    }
+    let steps = (steps_f as usize).max(1);
+    path.move_to((x0, mid_y));
+    for k in 1..=steps {
+        let next_x = (x0 + (k as f64) * WAVE_HALF_PERIOD_PT).min(x1);
+        let prev_x = x0 + ((k - 1) as f64) * WAVE_HALF_PERIOD_PT;
+        let prev_y = wave_y_at(k - 1, mid_y);
+        let target_y = wave_y_at(k, mid_y);
+        let y = if k == steps && next_x < prev_x + WAVE_HALF_PERIOD_PT {
+            let t = ((next_x - prev_x) / WAVE_HALF_PERIOD_PT).clamp(0.0, 1.0);
+            prev_y + (target_y - prev_y) * t
+        } else {
+            target_y
+        };
+        path.line_to((next_x, y));
+    }
+    Some(path)
+}
+
+const fn wave_y_at(step: usize, mid_y: f64) -> f64 {
+    if step == 0 {
+        mid_y
+    } else if step.is_multiple_of(2) {
+        mid_y + WAVE_AMPLITUDE_PT
+    } else {
+        mid_y - WAVE_AMPLITUDE_PT
+    }
+}
+
+fn emit_horizontal_solid(
+    x0: f64,
+    x1: f64,
+    y: f64,
+    color: Rgba8,
+    width_pt: f64,
+    list: &mut PageDisplayList,
+) {
+    let mut path = kurbo::BezPath::new();
+    path.move_to((x0, y));
+    path.line_to((x1, y));
+    list.push(DisplayCommand::StrokePath {
+        path,
+        color,
+        width_pt,
+    });
+}
+
+fn emit_horizontal_styled(
+    x0: f64,
+    x1: f64,
+    y: f64,
+    color: Rgba8,
+    width_pt: f32,
+    dash: StrokeDash,
+    list: &mut PageDisplayList,
+) {
+    let mut path = kurbo::BezPath::new();
+    path.move_to((x0, y));
+    path.line_to((x1, y));
+    list.push(DisplayCommand::StrokePathStyled {
+        path,
+        color,
+        width_pt,
+        dash,
+    });
+}
+
+fn paint_tab_leader(tl: &TabLeaderBox, dark_canvas: bool, list: &mut PageDisplayList) {
+    if tl.glyph_count == 0
+        || !tl.font_size_pt.is_finite()
+        || tl.font_size_pt <= 0.0
+        || !tl.advance_pt.is_finite()
+        || tl.advance_pt <= 0.0
+        || !tl.rect.x0.is_finite()
+        || !tl.offset_pt.is_finite()
+        || !tl.baseline_y_pt.is_finite()
+    {
+        return;
+    }
+    let count = tl.glyph_count.min(MAX_TAB_LEADER_GLYPHS);
+    let mut glyphs = Vec::with_capacity(count);
+    let y = tl.baseline_y_pt as f32;
+    for i in 0..count {
+        let x = tl.rect.x0 + tl.offset_pt + (i as f64) * tl.advance_pt;
+        glyphs.push(PositionedGlyph {
+            glyph_id: tl.glyph_id,
+            x: x as f32,
+            y,
+        });
+    }
+    push_glyph_run(
+        tl.font_key.0,
+        tl.font_size_pt,
+        adapt_color_for_dark_canvas(rgb_to_rgba8(tl.color), dark_canvas),
+        pack_synthesis_flags(tl.synthesis),
+        &[],
+        glyphs,
+        list,
+    );
+}
+
+fn paint_border_box(
+    border: &BorderBox,
+    suppress_shadow: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if border.width_pt <= 0.0 || !border.width_pt.is_finite() {
+        return;
+    }
+    let val = border.style_val.as_ref();
+    if val.eq_ignore_ascii_case("none") || val.eq_ignore_ascii_case("nil") {
+        return;
+    }
+
+    let dash = border_style_to_dash(val);
+    let path = border_rect_to_path(border);
+    let color = adapt_color_for_dark_canvas(rgb_to_rgba8(border.color), dark_canvas);
+
+    if border.shadow && !suppress_shadow {
+        let shadow_color = Rgba8::rgba(0, 0, 0, 96);
+        let shifted = kurbo::Affine::translate((1.0, 1.0)) * path.clone();
+        emit_border_stroke(shifted, shadow_color, border.width_pt, dash, list);
+    }
+    emit_border_stroke(path, color, border.width_pt, dash, list);
+}
+
+fn emit_border_stroke(
+    path: kurbo::BezPath,
+    color: Rgba8,
+    width_pt: f64,
+    dash: StrokeDash,
+    list: &mut PageDisplayList,
+) {
+    if dash == StrokeDash::Solid {
+        list.push(DisplayCommand::StrokePath {
+            path,
+            color,
+            width_pt,
+        });
+    } else {
+        list.push(DisplayCommand::StrokePathStyled {
+            path,
+            color,
+            width_pt: width_pt as f32,
+            dash,
+        });
+    }
+}
+
+fn border_rect_to_path(border: &BorderBox) -> kurbo::BezPath {
+    let r = border.rect;
+    let mut path = kurbo::BezPath::new();
+    match border.edge {
+        BorderEdgeKind::InlineRun => {
+            path.move_to((r.x0, r.y0));
+            path.line_to((r.x1, r.y0));
+            path.line_to((r.x1, r.y1));
+            path.line_to((r.x0, r.y1));
+            path.close_path();
+        }
+        BorderEdgeKind::Top
+        | BorderEdgeKind::Bottom
+        | BorderEdgeKind::Between
+        | BorderEdgeKind::NoteSeparator => {
+            let mid_y = (r.y0 + r.y1) * 0.5;
+            path.move_to((r.x0, mid_y));
+            path.line_to((r.x1, mid_y));
+        }
+        BorderEdgeKind::Left
+        | BorderEdgeKind::Right
+        | BorderEdgeKind::Bar
+        | BorderEdgeKind::ColumnSeparator => {
+            let mid_x = (r.x0 + r.x1) * 0.5;
+            path.move_to((mid_x, r.y0));
+            path.line_to((mid_x, r.y1));
+        }
+        BorderEdgeKind::PageBorder | BorderEdgeKind::TableCell => {
+            let is_horizontal = if (r.width() - r.height()).abs() > 1e-6 && border.width_pt > 0.0 {
+                let h_err = (r.height() - border.width_pt).abs();
+                let v_err = (r.width() - border.width_pt).abs();
+                if (h_err - v_err).abs() > 1e-6 {
+                    h_err < v_err
+                } else {
+                    r.width() >= r.height()
+                }
+            } else {
+                r.width() >= r.height()
+            };
+            if is_horizontal {
+                let mid_y = (r.y0 + r.y1) * 0.5;
+                path.move_to((r.x0, mid_y));
+                path.line_to((r.x1, mid_y));
+            } else {
+                let mid_x = (r.x0 + r.x1) * 0.5;
+                path.move_to((mid_x, r.y0));
+                path.line_to((mid_x, r.y1));
+            }
+        }
+    }
+    path
+}
+
+fn border_style_to_dash(style: &str) -> StrokeDash {
+    match style.to_ascii_lowercase().as_str() {
+        "dotted" => StrokeDash::Dotted,
+        "dashed" | "dashsmallgap" => StrokeDash::Dashed,
+        "dotdash" | "dashdotstroked" | "dotdotdash" => StrokeDash::DashDot,
+        "double" | "triple" | "thinthicksmallgap" | "thickthinsmallgap" => StrokeDash::Double,
+        _ => StrokeDash::Solid,
+    }
+}
+
+fn paint_drawing_box(
+    ctx: &mut PaintCtx<'_>,
+    drawing: &DrawingBox,
+    depth: usize,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    if depth >= MAX_BLOCK_DEPTH {
+        return Ok(());
+    }
+    let fig_start = list.commands.len();
+    let (drawing_role, alt_text) = ctx
+        .semantics
+        .as_ref()
+        .map_or((PdfBlockRole::Figure, None), |sem| {
+            sem.drawing_semantics(&drawing.part_id, drawing.node_id)
+        });
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.begin_scope(drawing_role, fig_start, alt_text);
+    }
+    if let Some(rel_id) = drawing.embed_rel_id.as_deref() {
+        paint_embedded_drawing_media(ctx, drawing, rel_id, list)?;
+    }
+
+    // `DrawingBox::vector_path` already includes `rotation_deg`, `flip_h`, and `flip_v`
+    // applied by `rocx-layout`; do not double-transform or emit empty transform wrappers.
+    let dark_canvas = ctx.options.dark_canvas;
+    if let Some(vpath) = &drawing.vector_path {
+        if let Some(fill) = drawing.fill_color {
+            list.push(DisplayCommand::FillPath {
+                path: vpath.clone(),
+                color: adapt_shading_for_dark_canvas(rgb_to_rgba8(fill), dark_canvas),
+            });
+        }
+        if let Some(stroke) = drawing.stroke_color
+            && drawing.stroke_width_pt > 0.0
+            && drawing.stroke_width_pt.is_finite()
+        {
+            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
+            let cmd = match drawing.stroke_dash {
+                ShapeStrokeDash::Solid => DisplayCommand::StrokePath {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: drawing.stroke_width_pt,
+                },
+                ShapeStrokeDash::Dash => DisplayCommand::StrokePathStyled {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: drawing.stroke_width_pt as f32,
+                    dash: StrokeDash::Dashed,
+                },
+                ShapeStrokeDash::Dot => DisplayCommand::StrokePathStyled {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: drawing.stroke_width_pt as f32,
+                    dash: StrokeDash::Dotted,
+                },
+                ShapeStrokeDash::DashDot => DisplayCommand::StrokePathStyled {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: drawing.stroke_width_pt as f32,
+                    dash: StrokeDash::DashDot,
+                },
+            };
+            list.push(cmd);
+        }
+    }
+
+    if !drawing.diagram_shapes.is_empty() {
+        paint_diagram_shape_slice(&drawing.diagram_shapes, dark_canvas, list);
+    }
+
+    if let Some(card) = &drawing.attachment_card {
+        paint_attachment_card(card, true, dark_canvas, list);
+    }
+
+    if !drawing.textbox_blocks.is_empty() {
+        paint_blocks(ctx, &drawing.textbox_blocks, depth + 1, list)?;
+    }
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.end_scope(drawing_role, list.commands.len());
+    }
+    Ok(())
+}
+
+fn smartart_run_color_for_fill(
+    run_color: RgbColor,
+    effective_fill: Option<Rgba8>,
+    dark_canvas: bool,
+) -> Rgba8 {
+    let base = rgb_to_rgba8(run_color);
+    let Some(bg) = effective_fill else {
+        return adapt_color_for_dark_canvas(base, dark_canvas);
+    };
+    if !dark_canvas {
+        return base;
+    }
+    let bg_lum = relative_luma(bg);
+    if (bg_lum - relative_luma(base)).abs() >= 0.42 {
+        return base;
+    }
+    let dark_ink = Rgba8::rgba(0x11, 0x18, 0x27, base.a);
+    let light_ink = Rgba8::rgba(0xFF, 0xFF, 0xFF, base.a);
+    if (bg_lum - relative_luma(dark_ink)).abs() >= (bg_lum - relative_luma(light_ink)).abs() {
+        dark_ink
+    } else {
+        light_ink
+    }
+}
+
+fn paint_diagram_run(
+    run: &PositionedRun,
+    effective_fill: Option<Rgba8>,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if run.kind == PositionedRunKind::Hidden || run.glyphs.is_empty() {
+        return;
+    }
+    let color = smartart_run_color_for_fill(run.color, effective_fill, dark_canvas);
+    let flags = pack_synthesis_flags(run.synthesis);
+    let glyphs: Vec<PositionedGlyph> = run
+        .glyphs
+        .iter()
+        .map(|g| PositionedGlyph {
+            glyph_id: g.glyph_id,
+            x: g.x_pt,
+            y: g.y_pt,
+        })
+        .collect();
+    push_glyph_run(
+        run.font_key.0,
+        run.font_size_pt,
+        color,
+        flags,
+        run.variation_coords.as_deref().unwrap_or(&[]),
+        glyphs,
+        list,
+    );
+}
+
+fn paint_diagram_shape_slice(
+    shapes: &[DiagramShapeBox],
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    for shape in shapes {
+        let effective_fill = shape
+            .fill_color
+            .map(|c| adapt_shading_for_dark_canvas(rgb_to_rgba8(c), dark_canvas));
+        if let Some(vpath) = &shape.vector_path {
+            if let Some(fill_color) = effective_fill {
+                list.push(DisplayCommand::FillPath {
+                    path: vpath.clone(),
+                    color: fill_color,
+                });
+            }
+            if let Some(stroke) = shape.stroke_color
+                && shape.stroke_width_pt > 0.0
+                && shape.stroke_width_pt.is_finite()
+            {
+                list.push(DisplayCommand::StrokePath {
+                    path: vpath.clone(),
+                    color: adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas),
+                    width_pt: shape.stroke_width_pt,
+                });
+            }
+        } else {
+            if let Some(fill_color) = effective_fill {
+                fill_positive_rect(shape.rect, fill_color, list);
+            }
+            if let Some(stroke) = shape.stroke_color
+                && shape.stroke_width_pt > 0.0
+                && shape.stroke_width_pt.is_finite()
+                && shape.rect.width() > 0.0
+                && shape.rect.height() > 0.0
+            {
+                list.push(DisplayCommand::StrokeRect {
+                    rect: shape.rect,
+                    color: adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas),
+                    width_pt: shape.stroke_width_pt,
+                });
+            }
+        }
+        for run in &shape.runs {
+            paint_diagram_run(run, effective_fill, dark_canvas, list);
+        }
+    }
+}
+
+/// Paints synthesized SmartArt [`DiagramShapeBox`]es into an isolated preview [`PageDisplayList`]
+/// for live UI rasterization via `rocx-render` (`vello_cpu`).
+pub fn paint_diagram_shapes_preview(
+    shapes: &[DiagramShapeBox],
+    width_pt: f64,
+    height_pt: f64,
+    dark_canvas: bool,
+) -> Result<PageDisplayList, PaintError> {
+    let mut list = PageDisplayList::new(0, width_pt.max(1.0), height_pt.max(1.0))?;
+    if dark_canvas {
+        fill_positive_rect(
+            kurbo::Rect::new(0.0, 0.0, list.width_pt, list.height_pt),
+            DARK_CANVAS_PAPER_RGBA,
+            &mut list,
+        );
+    }
+    paint_diagram_shape_slice(shapes, dark_canvas, &mut list);
+    Ok(list)
+}
+
+fn card_accent_color(card: &InlineAttachmentCard) -> Rgba8 {
+    match card.kind {
+        AttachmentCardKind::Video => Rgba8::rgb(0x25, 0x63, 0xEB),
+        AttachmentCardKind::Audio => Rgba8::rgb(0x0D, 0x94, 0x88),
+        AttachmentCardKind::OnlineMedia => Rgba8::rgb(0x4F, 0x46, 0xE5),
+        AttachmentCardKind::OleObject => match card.kind_badge.as_ref() {
+            "PDF" => Rgba8::rgb(0xDC, 0x26, 0x26),
+            "XLSX" => Rgba8::rgb(0x15, 0x80, 0x3D),
+            "PPTX" => Rgba8::rgb(0xC2, 0x41, 0x0C),
+            "DOCX" => Rgba8::rgb(0x1D, 0x4E, 0xD8),
+            _ => Rgba8::rgb(0x33, 0x41, 0x55),
+        },
+    }
+}
+
+fn rounded_card_path(rect: kurbo::Rect, radius: f64) -> kurbo::BezPath {
+    kurbo::Shape::to_path(&kurbo::RoundedRect::from_rect(rect, radius), 0.25)
+}
+
+fn paint_ole_file_emblem(
+    rect: kurbo::Rect,
+    accent: Rgba8,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let bx0 = rect.x0 + 10.0;
+    let by0 = rect.y0 + 9.0;
+    let bx1 = (bx0 + 26.0).min(rect.x1 - 8.0);
+    let by1 = (by0 + 30.0).min(rect.y1 - 8.0);
+    if bx1 <= bx0 + 8.0 || by1 <= by0 + 8.0 {
+        return;
+    }
+    let fold = 7.0;
+    let mut page = kurbo::BezPath::new();
+    page.move_to((bx0, by0));
+    page.line_to((bx1 - fold, by0));
+    page.line_to((bx1, by0 + fold));
+    page.line_to((bx1, by1));
+    page.line_to((bx0, by1));
+    page.close_path();
+    let tint = Rgba8::rgba(
+        accent.r,
+        accent.g,
+        accent.b,
+        if dark_canvas { 56 } else { 28 },
+    );
+    list.push(DisplayCommand::FillPath {
+        path: page.clone(),
+        color: tint,
+    });
+    list.push(DisplayCommand::StrokePath {
+        path: page,
+        color: adapt_color_for_dark_canvas(accent, dark_canvas),
+        width_pt: 1.2,
+    });
+    let mut corner = kurbo::BezPath::new();
+    corner.move_to((bx1 - fold, by0));
+    corner.line_to((bx1 - fold, by0 + fold));
+    corner.line_to((bx1, by0 + fold));
+    list.push(DisplayCommand::StrokePath {
+        path: corner,
+        color: adapt_color_for_dark_canvas(accent, dark_canvas),
+        width_pt: 1.0,
+    });
+}
+
+fn paint_media_center_emblem(
+    rect: kurbo::Rect,
+    kind: AttachmentCardKind,
+    accent: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let strip_h = 26.0_f64.min(rect.height() * 0.48).max(20.0);
+    let stage_h = rect.height() - strip_h;
+    if stage_h < 38.0 || rect.width() < 64.0 {
+        return;
+    }
+    let cx = rect.x0 + rect.width() * 0.5;
+    let cy = rect.y0 + stage_h * 0.5;
+    let r = 16.0_f64.min(stage_h * 0.32);
+    let badge_rect = kurbo::Rect::new(cx - r, cy - r, cx + r, cy + r);
+    let circle_path = rounded_card_path(badge_rect, r);
+    list.push(DisplayCommand::FillPath {
+        path: circle_path.clone(),
+        color: Rgba8::rgba(0x0F, 0x17, 0x2A, 200),
+    });
+    list.push(DisplayCommand::StrokePath {
+        path: circle_path,
+        color: accent,
+        width_pt: 1.4,
+    });
+    let mut glyph = kurbo::BezPath::new();
+    match kind {
+        AttachmentCardKind::Video => {
+            let tri = r * 0.45;
+            glyph.move_to((cx - tri * 0.6, cy - tri));
+            glyph.line_to((cx + tri * 1.0, cy));
+            glyph.line_to((cx - tri * 0.6, cy + tri));
+            glyph.close_path();
+            list.push(DisplayCommand::FillPath {
+                path: glyph,
+                color: Rgba8::WHITE,
+            });
+        }
+        AttachmentCardKind::OnlineMedia => {
+            let d = r * 0.48;
+            glyph.move_to((cx, cy - d));
+            glyph.line_to((cx + d, cy));
+            glyph.line_to((cx, cy + d));
+            glyph.line_to((cx - d, cy));
+            glyph.close_path();
+            list.push(DisplayCommand::StrokePath {
+                path: glyph,
+                color: Rgba8::WHITE,
+                width_pt: 1.5,
+            });
+        }
+        AttachmentCardKind::Audio | AttachmentCardKind::OleObject => {
+            let bar = r * 0.45;
+            glyph.move_to((cx - bar, cy + bar * 0.35));
+            glyph.line_to((cx - bar, cy - bar * 0.35));
+            glyph.move_to((cx, cy + bar * 0.7));
+            glyph.line_to((cx, cy - bar * 0.7));
+            glyph.move_to((cx + bar, cy + bar * 0.45));
+            glyph.line_to((cx + bar, cy - bar * 0.45));
+            list.push(DisplayCommand::StrokePath {
+                path: glyph,
+                color: Rgba8::WHITE,
+                width_pt: 1.8,
+            });
+        }
+    }
+}
+
+fn paint_attachment_card(
+    card: &InlineAttachmentCard,
+    is_poster_overlay: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if card.rect.width() <= 1.0 || card.rect.height() <= 1.0 {
+        return;
+    }
+    let accent = card_accent_color(card);
+    let (run_bg, effective_dark) = if !is_poster_overlay {
+        let card_bg = adapt_shading_for_dark_canvas(Rgba8::rgb(0xF8, 0xFA, 0xFC), dark_canvas);
+        let card_path = rounded_card_path(card.rect, 6.0);
+        list.push(DisplayCommand::FillPath {
+            path: card_path.clone(),
+            color: card_bg,
+        });
+        list.push(DisplayCommand::StrokePath {
+            path: card_path,
+            color: adapt_color_for_dark_canvas(Rgba8::rgb(0xCB, 0xD5, 0xE1), dark_canvas),
+            width_pt: 1.0,
+        });
+        paint_ole_file_emblem(card.rect, accent, dark_canvas, list);
+        (card_bg, dark_canvas)
+    } else {
+        let strip_h = 26.0_f64.min(card.rect.height() * 0.48).max(20.0);
+        let strip_rect = kurbo::Rect::new(
+            card.rect.x0 + 1.0,
+            (card.rect.y1 - strip_h).max(card.rect.y0 + 1.0),
+            (card.rect.x1 - 1.0).max(card.rect.x0 + 2.0),
+            (card.rect.y1 - 1.0).max(card.rect.y0 + 2.0),
+        );
+        let strip_bg = Rgba8::rgba(0x0F, 0x17, 0x2A, 224);
+        fill_positive_rect(strip_rect, strip_bg, list);
+        paint_media_center_emblem(card.rect, card.kind, accent, list);
+        (Rgba8::rgb(0x0F, 0x17, 0x2A), false)
+    };
+
+    for (idx, run) in card.runs.iter().enumerate() {
+        if idx == 0 && !card.kind_badge.is_empty() && run.width_pt > 0.0 {
+            let pill_rect = kurbo::Rect::new(
+                run.x_pt - 4.0,
+                run.baseline_y_pt - run.ascent_pt - 1.5,
+                run.x_pt + run.width_pt + 4.0,
+                run.baseline_y_pt + run.descent_pt + 1.0,
+            );
+            list.push(DisplayCommand::FillPath {
+                path: rounded_card_path(pill_rect, 3.0),
+                color: accent,
+            });
+            paint_diagram_run(run, Some(accent), false, list);
+        } else {
+            paint_diagram_run(run, Some(run_bg), effective_dark, list);
+        }
+    }
+}
+
+fn lookup_predecoded_media<'a>(
+    cache: &'a PredecodedMediaCache,
+    target: &PartId,
+) -> Option<&'a PredecodedMediaEntry> {
+    if let Some(entry) = cache.get(target) {
+        return Some(entry);
+    }
+    let key = part_name_key(target.as_str());
+    cache
+        .iter()
+        .find(|(k, _)| part_name_key(k.as_str()) == key)
+        .map(|(_, v)| v)
+}
+
+fn load_cached_media(
+    options: &PaintOptions,
+    pkg: &OoxmlPackage,
+    drawing: &DrawingBox,
+    rel_id: &str,
+) -> Result<Option<CachedMedia>, PaintError> {
+    let Some(rel) = pkg
+        .relationships()
+        .find_by_id(Some(&drawing.part_id), rel_id)
+    else {
+        return Ok(None);
+    };
+    if rel.target_mode != TargetMode::Internal {
+        return Err(PaintError::ExternalRelationshipRejected {
+            part: drawing.part_id.as_str().to_owned(),
+            rel_id: rel_id.to_owned(),
+            target: rel.raw_target.clone(),
+        });
+    }
+    let target = rel
+        .resolved_target
+        .as_ref()
+        .ok_or_else(|| PaintError::PackagePartRead {
+            part: rel.raw_target.clone(),
+            reason: "internal relationship has no resolved package target".to_owned(),
+        })?;
+    if let Some(predecoded) = options.predecoded_media.as_deref()
+        && let Some(entry) = lookup_predecoded_media(predecoded, target)
+    {
+        let media = match entry {
+            PredecodedMediaEntry::Raster { raster, .. } => CachedMedia::Raster(Arc::clone(raster)),
+            PredecodedMediaEntry::Svg {
+                width_px,
+                height_px,
+                commands,
+            } => CachedMedia::PretranslatedSvg {
+                width_px: *width_px,
+                height_px: *height_px,
+                commands: Arc::clone(commands),
+            },
+        };
+        return Ok(Some(media));
+    }
+    if options.strict_predecoded_media {
+        return Ok(None);
+    }
+    let bytes = pkg
+        .raw_part(target)
+        .ok_or_else(|| PaintError::PackagePartRead {
+            part: target.as_str().to_owned(),
+            reason: "embedded media part missing from OPC package".to_owned(),
+        })?;
+    let media = if looks_like_svg(target.as_str(), bytes) {
+        CachedMedia::Svg(parse_svg_tree(bytes)?)
+    } else {
+        CachedMedia::Raster(Arc::new(decode_raster_image(bytes)?))
+    };
+    Ok(Some(media))
+}
+
+fn paint_embedded_drawing_media(
+    ctx: &mut PaintCtx<'_>,
+    drawing: &DrawingBox,
+    rel_id: &str,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let key = (drawing.part_id.as_str().to_owned(), rel_id.to_owned());
+    if !ctx.media_cache.contains_key(&key) {
+        let Some(media) = load_cached_media(ctx.options, ctx.pkg, drawing, rel_id)? else {
+            return Ok(());
+        };
+        if ctx.media_cache.len() >= MAX_PAINT_MEDIA_CACHE_ENTRIES {
+            ctx.media_cache.pop_first();
+        }
+        ctx.media_cache.insert(key.clone(), media);
+    }
+
+    let Some(cached) = ctx.media_cache.get(&key).cloned() else {
+        return Ok(());
+    };
+    let opacity = if drawing.opacity.is_finite() {
+        drawing.opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if opacity <= 0.0 {
+        return Ok(());
+    }
+    let has_crop = drawing.crop.left > 1e-6
+        || drawing.crop.top > 1e-6
+        || drawing.crop.right > 1e-6
+        || drawing.crop.bottom > 1e-6;
+    let paint_rect = if has_crop {
+        expanded_cropped_rect(drawing.rect, drawing.crop)
+    } else {
+        drawing.rect
+    };
+
+    match &cached {
+        CachedMedia::Svg(tree) => {
+            emit_cached_svg_drawing(tree, drawing, paint_rect, has_crop, opacity, list);
+        }
+        CachedMedia::PretranslatedSvg {
+            width_px,
+            height_px,
+            commands,
+        } => {
+            emit_pretranslated_svg_drawing(
+                (*width_px, *height_px),
+                commands,
+                drawing,
+                paint_rect,
+                has_crop,
+                opacity,
+                list,
+            );
+        }
+        CachedMedia::Raster(base_image) => {
+            let effective_image = match drawing.image_effects.filter(|fx| !fx.is_identity()) {
+                None => Arc::clone(base_image),
+                Some(effects) => {
+                    let fx_key = (
+                        drawing.part_id.as_str().to_owned(),
+                        rel_id.to_owned(),
+                        hash_image_effects(&effects),
+                    );
+                    if let Some(cached_fx) = ctx.filtered_raster_cache.get(&fx_key) {
+                        Arc::clone(cached_fx)
+                    } else {
+                        let processed = Arc::new(apply_image_effects(base_image, &effects));
+                        if ctx.filtered_raster_cache.len() >= MAX_PAINT_MEDIA_CACHE_ENTRIES {
+                            ctx.filtered_raster_cache.pop_first();
+                        }
+                        ctx.filtered_raster_cache
+                            .insert(fx_key, Arc::clone(&processed));
+                        processed
+                    }
+                }
+            };
+            emit_cached_raster_drawing(
+                &effective_image,
+                drawing,
+                paint_rect,
+                has_crop,
+                opacity,
+                list,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn expanded_cropped_rect(rect: kurbo::Rect, crop: CropRectFraction) -> kurbo::Rect {
+    let vis_w = (1.0 - crop.left - crop.right).clamp(0.001, 1.0);
+    let vis_h = (1.0 - crop.top - crop.bottom).clamp(0.001, 1.0);
+    let full_w = rect.width() / vis_w;
+    let full_h = rect.height() / vis_h;
+    let x0 = rect.x0 - crop.left * full_w;
+    let y0 = rect.y0 - crop.top * full_h;
+    kurbo::Rect::new(x0, y0, x0 + full_w, y0 + full_h)
+}
+
+fn emit_cached_svg_drawing(
+    tree: &usvg::Tree,
+    drawing: &DrawingBox,
+    paint_rect: kurbo::Rect,
+    has_crop: bool,
+    opacity: f32,
+    list: &mut PageDisplayList,
+) {
+    let has_opacity = opacity < 1.0 - f32::EPSILON;
+    if has_opacity {
+        list.push(DisplayCommand::PushOpacity(opacity));
+    }
+    if has_crop {
+        let has_xform = drawing.rotation_deg.abs() > 1e-6 || drawing.flip_h || drawing.flip_v;
+        if has_xform {
+            list.push(DisplayCommand::PushTransform(drawing_placement_transform(
+                drawing.rect,
+                drawing.rotation_deg,
+                drawing.flip_h,
+                drawing.flip_v,
+            )));
+        }
+        list.push(DisplayCommand::PushClip(drawing.rect));
+        for cmd in translate_svg_tree_to_commands(tree, paint_rect, 0.0, false, false) {
+            list.push(cmd);
+        }
+        list.push(DisplayCommand::PopClip);
+        if has_xform {
+            list.push(DisplayCommand::PopTransform);
+        }
+    } else {
+        let cmds = translate_svg_tree_to_commands(
+            tree,
+            drawing.rect,
+            drawing.rotation_deg,
+            drawing.flip_h,
+            drawing.flip_v,
+        );
+        for cmd in cmds {
+            list.push(cmd);
+        }
+    }
+    if has_opacity {
+        list.push(DisplayCommand::PopOpacity);
+    }
+}
+
+fn emit_pretranslated_svg_drawing(
+    intrinsic_px: (f64, f64),
+    commands: &[DisplayCommand],
+    drawing: &DrawingBox,
+    paint_rect: kurbo::Rect,
+    has_crop: bool,
+    opacity: f32,
+    list: &mut PageDisplayList,
+) {
+    let (svg_w, svg_h) = intrinsic_px;
+    let target_rect = if has_crop { paint_rect } else { drawing.rect };
+    let target_w = target_rect.width();
+    let target_h = target_rect.height();
+    if svg_w <= 0.0 || svg_h <= 0.0 || target_w <= 0.0 || target_h <= 0.0 {
+        return;
+    }
+
+    let has_opacity = opacity < 1.0 - f32::EPSILON;
+    if has_opacity {
+        list.push(DisplayCommand::PushOpacity(opacity));
+    }
+    let svg_to_target = kurbo::Affine::translate((target_rect.x0, target_rect.y0))
+        * kurbo::Affine::scale_non_uniform(target_w / svg_w, target_h / svg_h);
+
+    if has_crop {
+        let has_xform = drawing.rotation_deg.abs() > 1e-6 || drawing.flip_h || drawing.flip_v;
+        if has_xform {
+            list.push(DisplayCommand::PushTransform(drawing_placement_transform(
+                drawing.rect,
+                drawing.rotation_deg,
+                drawing.flip_h,
+                drawing.flip_v,
+            )));
+        }
+        list.push(DisplayCommand::PushClip(drawing.rect));
+        list.push(DisplayCommand::PushTransform(svg_to_target));
+        list.push(DisplayCommand::PushClip(kurbo::Rect::new(
+            0.0, 0.0, svg_w, svg_h,
+        )));
+        for cmd in commands {
+            list.push(cmd.clone());
+        }
+        list.push(DisplayCommand::PopClip);
+        list.push(DisplayCommand::PopTransform);
+        list.push(DisplayCommand::PopClip);
+        if has_xform {
+            list.push(DisplayCommand::PopTransform);
+        }
+    } else {
+        let placement = drawing_placement_transform(
+            drawing.rect,
+            drawing.rotation_deg,
+            drawing.flip_h,
+            drawing.flip_v,
+        );
+        list.push(DisplayCommand::PushTransform(placement * svg_to_target));
+        list.push(DisplayCommand::PushClip(kurbo::Rect::new(
+            0.0, 0.0, svg_w, svg_h,
+        )));
+        for cmd in commands {
+            list.push(cmd.clone());
+        }
+        list.push(DisplayCommand::PopClip);
+        list.push(DisplayCommand::PopTransform);
+    }
+
+    if has_opacity {
+        list.push(DisplayCommand::PopOpacity);
+    }
+}
+
+fn emit_cached_raster_drawing(
+    image: &Arc<RasterImageData>,
+    drawing: &DrawingBox,
+    paint_rect: kurbo::Rect,
+    has_crop: bool,
+    opacity: f32,
+    list: &mut PageDisplayList,
+) {
+    let has_xform = drawing.rotation_deg.abs() > 1e-6 || drawing.flip_h || drawing.flip_v;
+    if has_xform {
+        list.push(DisplayCommand::PushTransform(drawing_placement_transform(
+            drawing.rect,
+            drawing.rotation_deg,
+            drawing.flip_h,
+            drawing.flip_v,
+        )));
+    }
+    if has_crop {
+        list.push(DisplayCommand::PushClip(drawing.rect));
+    }
+    list.push(DisplayCommand::DrawImage {
+        rect: paint_rect,
+        image: Arc::clone(image),
+        opacity,
+    });
+    if has_crop {
+        list.push(DisplayCommand::PopClip);
+    }
+    if has_xform {
+        list.push(DisplayCommand::PopTransform);
+    }
+}
+
+fn looks_like_svg(target: &str, bytes: &[u8]) -> bool {
+    if target.to_ascii_lowercase().ends_with(".svg") {
+        return true;
+    }
+    let slice = &bytes[..bytes.len().min(4096)];
+    let text = match std::str::from_utf8(slice) {
+        Ok(s) => s,
+        Err(err) if err.error_len().is_none() && bytes.len() > slice.len() => {
+            std::str::from_utf8(&slice[..err.valid_up_to()]).unwrap_or("")
+        }
+        Err(_) => return false,
+    };
+    let mut rest = text.trim_start_matches(['\u{FEFF}', ' ', '\t', '\r', '\n']);
+    for _ in 0..16 {
+        if let Some(after_decl) = rest.strip_prefix("<?")
+            && let Some(end) = after_decl.find("?>")
+        {
+            rest = after_decl[end + 2..].trim_start();
+        } else if let Some(after_comment) = rest.strip_prefix("<!--")
+            && let Some(end) = after_comment.find("-->")
+        {
+            rest = after_comment[end + 3..].trim_start();
+        } else {
+            break;
+        }
+    }
+    if let Some(after_svg) = rest.strip_prefix("<svg") {
+        return after_svg.is_empty()
+            || matches!(
+                after_svg.as_bytes()[0],
+                b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/'
+            );
+    }
+    rest.starts_with("<svg:svg")
+}
+
+fn paint_math_box(ctx: &mut PaintCtx<'_>, math: &MathLayoutBox, list: &mut PageDisplayList) {
+    paint_math_box_inner(ctx.options, ctx.semantics.as_mut(), math, list);
+}
+
+fn paint_math_box_inner(
+    options: &PaintOptions,
+    mut semantics: Option<&mut SemanticCollector<'_>>,
+    math: &MathLayoutBox,
+    list: &mut PageDisplayList,
+) {
+    let default_color = adapt_color_for_dark_canvas(
+        math.runs
+            .first()
+            .map_or(Rgba8::BLACK, |r| rgb_to_rgba8(r.color)),
+        options.dark_canvas,
+    );
+    for rule in math.rules.iter() {
+        fill_positive_rect(*rule, default_color, list);
+    }
+    for path in math.paths.iter() {
+        list.push(DisplayCommand::StrokePath {
+            path: path.clone(),
+            color: default_color,
+            width_pt: 0.75,
+        });
+    }
+    let math_link_floor = semantics
+        .as_deref()
+        .map_or(0, SemanticCollector::link_count);
+    for run in math.runs.iter() {
+        paint_run_inner(
+            options,
+            semantics.as_deref_mut(),
+            run,
+            math_link_floor,
+            false,
+            list,
+        );
+    }
+}
+
+/// Paints an isolated [`MathLayoutBox`] centered and fitted inside `(width_pt, height_pt)`
+/// for live UI rasterization via `rocx-render` (`vello_cpu`).
+pub fn paint_math_box_preview(
+    math: &MathLayoutBox,
+    width_pt: f64,
+    height_pt: f64,
+    dark_canvas: bool,
+) -> Result<PageDisplayList, PaintError> {
+    let w = width_pt.max(1.0);
+    let h = height_pt.max(1.0);
+    let mut list = PageDisplayList::new(0, w, h)?;
+    let paper = if dark_canvas {
+        DARK_CANVAS_PAPER_RGBA
+    } else {
+        Rgba8::WHITE
+    };
+    fill_positive_rect(kurbo::Rect::new(0.0, 0.0, w, h), paper, &mut list);
+    let mw = math.rect.width().max(1.0);
+    let mh = math.rect.height().max(1.0);
+    let pad = 10.0_f64;
+    let avail_w = (w - 2.0 * pad).max(8.0);
+    let avail_h = (h - 2.0 * pad).max(8.0);
+    let scale = (avail_w / mw).min(avail_h / mh).clamp(0.25, 1.5);
+    let scaled_w = mw * scale;
+    let scaled_h = mh * scale;
+    let tx = (w - scaled_w) * 0.5 - math.rect.x0 * scale;
+    let ty = (h - scaled_h) * 0.5 - math.rect.y0 * scale;
+    list.push(DisplayCommand::PushTransform(
+        kurbo::Affine::translate((tx, ty)) * kurbo::Affine::scale(scale),
+    ));
+    let options = PaintOptions {
+        dark_canvas,
+        ..PaintOptions::default()
+    };
+    paint_math_box_inner(&options, None, math, &mut list);
+    list.push(DisplayCommand::PopTransform);
+    Ok(list)
+}
+
+const fn shows_markup_overlays(mode: MarkupViewMode) -> bool {
+    matches!(
+        mode,
+        MarkupViewMode::AllMarkup | MarkupViewMode::SimpleMarkup
+    )
+}
+
+fn paint_comment_highlights(options: &PaintOptions, page: &PageLayout, list: &mut PageDisplayList) {
+    for hl in &page.comment_highlights {
+        if !hl.x_pt.is_finite()
+            || !hl.y_pt.is_finite()
+            || !hl.width_pt.is_finite()
+            || !hl.height_pt.is_finite()
+            || hl.width_pt <= 0.0
+            || hl.height_pt <= 0.0
+        {
+            continue;
+        }
+        let selected = options
+            .active_comment_id
+            .as_deref()
+            .is_some_and(|id| id == hl.comment_id);
+        let color = comment_highlight_fill(hl.author_color, selected);
+        fill_positive_rect(
+            kurbo::Rect::new(
+                hl.x_pt,
+                hl.y_pt,
+                hl.x_pt + hl.width_pt,
+                hl.y_pt + hl.height_pt,
+            ),
+            color,
+            list,
+        );
+    }
+}
+
+fn page_change_bar_x0(page: &PageLayout) -> Option<f64> {
+    if !page.width_pt.is_finite() || !page.content_rect.x0.is_finite() {
+        return None;
+    }
+    let max_x = (page.width_pt - CHANGE_BAR_WIDTH_PT).max(0.0);
+    Some(
+        (page.content_rect.x0 - CHANGE_BAR_OFFSET_PT)
+            .max(2.0)
+            .min(max_x),
+    )
+}
+
+fn paint_page_change_bars(ctx: &mut PaintCtx<'_>, page: &PageLayout, list: &mut PageDisplayList) {
+    let Some(bar_x0) = page_change_bar_x0(page) else {
+        return;
+    };
+    if !suppresses_page_chrome(ctx.view_mode) {
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            collect_change_bars_in_blocks(ctx, &hf.blocks, bar_x0, 0, list);
+        }
+    }
+    for col in page.columns.iter() {
+        collect_change_bars_in_blocks(ctx, &col.blocks, bar_x0, 0, list);
+    }
+    collect_change_bars_in_blocks(ctx, &page.footnotes, bar_x0, 0, list);
+    collect_change_bars_in_blocks(ctx, &page.endnotes, bar_x0, 0, list);
+    for anchor in page.floating_anchors.iter() {
+        if let Some(drawing) = &anchor.drawing {
+            collect_change_bars_in_blocks(ctx, &drawing.textbox_blocks, bar_x0, 0, list);
+        }
+    }
+}
+
+fn collect_change_bars_in_blocks(
+    ctx: &mut PaintCtx<'_>,
+    blocks: &[BlockBox],
+    bar_x0: f64,
+    depth: usize,
+    list: &mut PageDisplayList,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                emit_paragraph_change_bars(ctx, para, bar_x0, depth, list);
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_change_bars_in_blocks(ctx, &cell.blocks, bar_x0, depth + 1, list);
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn emit_paragraph_change_bars(
+    ctx: &mut PaintCtx<'_>,
+    para: &ParagraphBox,
+    bar_x0: f64,
+    depth: usize,
+    list: &mut PageDisplayList,
+) {
+    for line in para.lines.iter() {
+        if line.has_change_bar && line.rect.y0.is_finite() && line.rect.y1.is_finite() {
+            let y0 = line.rect.y0.min(line.rect.y1);
+            let y1 = line.rect.y0.max(line.rect.y1);
+            let rect = kurbo::Rect::new(bar_x0, y0, bar_x0 + CHANGE_BAR_WIDTH_PT, y1);
+            if rect.width() > 0.0 && rect.height() > 0.0 {
+                let color = adapt_color_for_dark_canvas(
+                    author_markup_color(
+                        line.change_bar_author_color.unwrap_or(AuthorColorIndex(0)),
+                    ),
+                    ctx.options.dark_canvas,
+                );
+                fill_positive_rect(rect, color, list);
+                if let Some(sem) = ctx.semantics.as_mut() {
+                    sem.record_change_bar_rect(rect);
+                }
+            }
+        }
+        for sp in line.spacers.iter() {
+            if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                collect_change_bars_in_blocks(ctx, &db.textbox_blocks, bar_x0, depth + 1, list);
+            }
+        }
+    }
+}
+
+fn paint_selection_highlights(
+    options: &PaintOptions,
+    page_index: usize,
+    list: &mut PageDisplayList,
+) {
+    for sel in &options.include_selection_highlights {
+        if sel.page_index == page_index {
+            fill_positive_rect(sel.rect, SELECTION_HIGHLIGHT_RGBA, list);
+        }
+    }
+}
+
+fn paint_page_redaction_overlays(
+    options: &PaintOptions,
+    page_index: usize,
+    list: &mut PageDisplayList,
+) {
+    for &(target_page, rect, style) in &options.redaction_rects {
+        if target_page != page_index || !is_positive_finite_rect(rect) {
+            continue;
+        }
+        if options.redaction_preview_mode {
+            paint_redaction_preview_rect(rect, style, list);
+        } else {
+            paint_redaction_opaque_rect(rect, style, list);
+        }
+    }
+}
+
+fn is_positive_finite_rect(rect: kurbo::Rect) -> bool {
+    rect.x0.is_finite()
+        && rect.y0.is_finite()
+        && rect.x1.is_finite()
+        && rect.y1.is_finite()
+        && rect.width() > 0.0
+        && rect.height() > 0.0
+}
+
+fn paint_redaction_opaque_rect(
+    rect: kurbo::Rect,
+    style: RedactionStyle,
+    list: &mut PageDisplayList,
+) {
+    match style {
+        RedactionStyle::Black => {
+            list.push(DisplayCommand::FillRect {
+                rect,
+                color: Rgba8::BLACK,
+            });
+        }
+        RedactionStyle::White => {
+            list.push(DisplayCommand::FillRect {
+                rect,
+                color: Rgba8::WHITE,
+            });
+            list.push(DisplayCommand::StrokeRect {
+                rect,
+                color: REDACTION_WHITE_BORDER_RGBA,
+                width_pt: REDACTION_BORDER_WIDTH_PT,
+            });
+        }
+    }
+}
+
+fn paint_redaction_preview_rect(
+    rect: kurbo::Rect,
+    style: RedactionStyle,
+    list: &mut PageDisplayList,
+) {
+    let fill_color = match style {
+        RedactionStyle::Black => REDACTION_PREVIEW_BLACK_FILL_RGBA,
+        RedactionStyle::White => REDACTION_PREVIEW_WHITE_FILL_RGBA,
+    };
+    list.push(DisplayCommand::FillRect {
+        rect,
+        color: fill_color,
+    });
+    let hatch = build_redaction_hatch_path(rect);
+    if !hatch.elements().is_empty() {
+        list.push(DisplayCommand::StrokePath {
+            path: hatch,
+            color: REDACTION_PREVIEW_HATCH_RGBA,
+            width_pt: REDACTION_BORDER_WIDTH_PT,
+        });
+    }
+    list.push(DisplayCommand::StrokeRect {
+        rect,
+        color: REDACTION_PREVIEW_BORDER_RGBA,
+        width_pt: REDACTION_BORDER_WIDTH_PT,
+    });
+}
+
+fn build_redaction_hatch_path(rect: kurbo::Rect) -> kurbo::BezPath {
+    let mut path = kurbo::BezPath::new();
+    let span = (rect.x1 - rect.x0) + (rect.y1 - rect.y0);
+    if !span.is_finite() || span <= 0.0 {
+        return path;
+    }
+    let step = REDACTION_HATCH_STEP_PT.max(span / MAX_REDACTION_HATCH_LINES as f64);
+    let min_k = rect.x0 + rect.y0;
+    let max_k = rect.x1 + rect.y1;
+    let mut count = 0_usize;
+    let mut k = min_k + step;
+    while k < max_k && count < MAX_REDACTION_HATCH_LINES {
+        let xa = rect.x0.max(k - rect.y1);
+        let xb = rect.x1.min(k - rect.y0);
+        if xb - xa > 1e-3 {
+            path.move_to((xa, k - xa));
+            path.line_to((xb, k - xb));
+        }
+        k += step;
+        count += 1;
+    }
+    path
+}
+
+fn paint_page_formatting_marks(
+    page: &PageLayout,
+    suppress_chrome: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let mark_color = adapt_color_for_dark_canvas(FORMATTING_MARK_RGBA, dark_canvas);
+    if !suppress_chrome {
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            collect_formatting_marks_in_blocks(&hf.blocks, 0, mark_color, list);
+        }
+    }
+    for col in page.columns.iter() {
+        collect_formatting_marks_in_blocks(&col.blocks, 0, mark_color, list);
+    }
+    collect_formatting_marks_in_blocks(&page.footnotes, 0, mark_color, list);
+    collect_formatting_marks_in_blocks(&page.endnotes, 0, mark_color, list);
+    for anchor in page.floating_anchors.iter() {
+        if let Some(drawing) = &anchor.drawing {
+            collect_formatting_marks_in_blocks(&drawing.textbox_blocks, 0, mark_color, list);
+        }
+    }
+}
+
+fn paint_draft_break_rules(
+    page: &PageLayout,
+    already_painted_line_breaks: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let mark_color = adapt_color_for_dark_canvas(FORMATTING_MARK_RGBA, dark_canvas);
+    for col in page.columns.iter() {
+        collect_draft_breaks_in_blocks(
+            &col.blocks,
+            already_painted_line_breaks,
+            0,
+            mark_color,
+            list,
+        );
+    }
+    for pair in page.columns.windows(2) {
+        if !column_ends_with_section_break(&pair[0])
+            && let Some(span) = finite_rect_x_span(pair[0].rect)
+        {
+            let mark = FormattingMarkBox {
+                kind: FormattingMarkKind::SectionBreak,
+                x_pt: span.0,
+                baseline_y_pt: pair[0].rect.y1,
+                font_size_pt: 11.0,
+                advance_pt: span.1 - span.0,
+            };
+            emit_break_rule(Some(span), &mark, 11.0, true, 0.85, mark_color, list);
+        }
+    }
+}
+
+fn column_ends_with_section_break(col: &rocx_layout::SectionColumnBox) -> bool {
+    let Some(BlockBox::Paragraph(para)) = col.blocks.last() else {
+        return false;
+    };
+    para.lines.last().is_some_and(|line| {
+        line.formatting_marks
+            .iter()
+            .any(|m| m.kind == FormattingMarkKind::SectionBreak)
+    })
+}
+
+fn collect_draft_breaks_in_blocks(
+    blocks: &[BlockBox],
+    already_painted_line_breaks: bool,
+    depth: usize,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                paint_paragraph_draft_breaks(
+                    para,
+                    already_painted_line_breaks,
+                    depth,
+                    mark_color,
+                    list,
+                );
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_draft_breaks_in_blocks(
+                            &cell.blocks,
+                            already_painted_line_breaks,
+                            depth + 1,
+                            mark_color,
+                            list,
+                        );
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn paint_paragraph_draft_breaks(
+    para: &ParagraphBox,
+    already_painted_line_breaks: bool,
+    depth: usize,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let span = finite_rect_x_span(para.content_rect);
+    if para.lines.is_empty() {
+        let needs_empty_pb =
+            (!already_painted_line_breaks && para.utf16_len > 0) || para.page_break_before;
+        if needs_empty_pb {
+            let mark = FormattingMarkBox {
+                kind: FormattingMarkKind::PageBreak,
+                x_pt: para.empty_caret_x_pt,
+                baseline_y_pt: para.empty_baseline_y_pt,
+                font_size_pt: 11.0,
+                advance_pt: 72.0,
+            };
+            emit_formatting_mark_with_color(&mark, span, mark_color, list);
+        }
+        return;
+    }
+
+    if para.page_break_before
+        && !para.lines[0]
+            .formatting_marks
+            .iter()
+            .any(|m| m.kind == FormattingMarkKind::PageBreak)
+    {
+        let mark = FormattingMarkBox {
+            kind: FormattingMarkKind::PageBreak,
+            x_pt: para.content_rect.x0,
+            baseline_y_pt: para.content_rect.y0 + 3.0,
+            font_size_pt: 11.0,
+            advance_pt: 72.0,
+        };
+        emit_formatting_mark_with_color(&mark, span, mark_color, list);
+    }
+
+    for line in para.lines.iter() {
+        if !already_painted_line_breaks {
+            let line_span = span.or_else(|| finite_rect_x_span(line.rect));
+            for mark in line.formatting_marks.iter() {
+                if matches!(
+                    mark.kind,
+                    FormattingMarkKind::PageBreak | FormattingMarkKind::SectionBreak
+                ) {
+                    emit_formatting_mark_with_color(mark, line_span, mark_color, list);
+                }
+            }
+        }
+        for sp in line.spacers.iter() {
+            if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                collect_draft_breaks_in_blocks(
+                    &db.textbox_blocks,
+                    already_painted_line_breaks,
+                    depth + 1,
+                    mark_color,
+                    list,
+                );
+            }
+        }
+    }
+}
+
+fn collect_formatting_marks_in_blocks(
+    blocks: &[BlockBox],
+    depth: usize,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                paint_paragraph_formatting_marks(para, depth, mark_color, list);
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_formatting_marks_in_blocks(
+                            &cell.blocks,
+                            depth + 1,
+                            mark_color,
+                            list,
+                        );
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn paint_paragraph_formatting_marks(
+    para: &ParagraphBox,
+    depth: usize,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    if para.lines.is_empty() {
+        let fs = if para.empty_line_height_pt.is_finite() && para.empty_line_height_pt > 0.0 {
+            (para.empty_line_height_pt * 0.78).clamp(8.0, 36.0)
+        } else {
+            11.0
+        };
+        let para_span = finite_rect_x_span(para.content_rect);
+        if para.utf16_len > 0 {
+            let pb = FormattingMarkBox {
+                kind: FormattingMarkKind::PageBreak,
+                x_pt: para.empty_caret_x_pt,
+                baseline_y_pt: para.empty_baseline_y_pt,
+                font_size_pt: fs,
+                advance_pt: 0.0,
+            };
+            emit_formatting_mark_with_color(&pb, para_span, mark_color, list);
+        }
+        let pilcrow = FormattingMarkBox {
+            kind: FormattingMarkKind::ParagraphMark,
+            x_pt: para.empty_caret_x_pt,
+            baseline_y_pt: para.empty_baseline_y_pt,
+            font_size_pt: fs,
+            advance_pt: 0.0,
+        };
+        emit_formatting_mark_with_color(&pilcrow, para_span, mark_color, list);
+        return;
+    }
+
+    for line in para.lines.iter() {
+        let rule_span = resolve_line_rule_span(line, para);
+        for mark in line.formatting_marks.iter() {
+            emit_formatting_mark_with_color(mark, rule_span, mark_color, list);
+        }
+        for sp in line.spacers.iter() {
+            if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                collect_formatting_marks_in_blocks(&db.textbox_blocks, depth + 1, mark_color, list);
+            }
+        }
+    }
+}
+
+fn finite_rect_x_span(rect: kurbo::Rect) -> Option<(f64, f64)> {
+    if rect.x0.is_finite() && rect.x1.is_finite() && rect.x1 > rect.x0 + 1.0 {
+        Some((rect.x0, rect.x1))
+    } else {
+        None
+    }
+}
+
+fn resolve_line_rule_span(line: &LineBox, para: &ParagraphBox) -> Option<(f64, f64)> {
+    finite_rect_x_span(line.rect).or_else(|| finite_rect_x_span(para.content_rect))
+}
+
+#[cfg(test)]
+fn emit_formatting_mark(
+    mark: &FormattingMarkBox,
+    rule_span: Option<(f64, f64)>,
+    list: &mut PageDisplayList,
+) {
+    emit_formatting_mark_with_color(mark, rule_span, FORMATTING_MARK_RGBA, list);
+}
+
+fn emit_formatting_mark_with_color(
+    mark: &FormattingMarkBox,
+    rule_span: Option<(f64, f64)>,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    if !mark.x_pt.is_finite() || !mark.baseline_y_pt.is_finite() || !mark.font_size_pt.is_finite() {
+        return;
+    }
+    let fs = mark.font_size_pt.clamp(6.0, 96.0);
+    let stroke_w = (fs * 0.075).clamp(0.65, 2.2);
+    match mark.kind {
+        FormattingMarkKind::Space => emit_space_dot(mark, fs, mark_color, list),
+        FormattingMarkKind::NonBreakingSpace => {
+            emit_nbsp_circle(mark, fs, stroke_w, mark_color, list);
+        }
+        FormattingMarkKind::Tab => emit_tab_arrow(mark, fs, stroke_w, mark_color, list),
+        FormattingMarkKind::LineBreak => {
+            emit_line_break_arrow(
+                mark.x_pt,
+                mark.baseline_y_pt,
+                fs,
+                stroke_w,
+                mark_color,
+                list,
+            );
+        }
+        FormattingMarkKind::ParagraphMark => {
+            emit_pilcrow_mark(
+                mark.x_pt,
+                mark.baseline_y_pt,
+                fs,
+                stroke_w,
+                mark_color,
+                list,
+            );
+        }
+        FormattingMarkKind::PageBreak => {
+            emit_break_rule(rule_span, mark, fs, false, stroke_w, mark_color, list);
+        }
+        FormattingMarkKind::SectionBreak => {
+            emit_break_rule(rule_span, mark, fs, true, stroke_w, mark_color, list);
+        }
+        FormattingMarkKind::BidiControl => {
+            emit_bidi_control_tick(
+                mark.x_pt,
+                mark.baseline_y_pt,
+                fs,
+                stroke_w,
+                mark_color,
+                list,
+            );
+        }
+    }
+}
+
+fn circle_bez_path(cx: f64, cy: f64, r: f64) -> kurbo::BezPath {
+    let k = 0.552_284_749_8 * r;
+    let mut path = kurbo::BezPath::new();
+    path.move_to((cx + r, cy));
+    path.curve_to((cx + r, cy + k), (cx + k, cy + r), (cx, cy + r));
+    path.curve_to((cx - k, cy + r), (cx - r, cy + k), (cx - r, cy));
+    path.curve_to((cx - r, cy - k), (cx - k, cy - r), (cx, cy - r));
+    path.curve_to((cx + k, cy - r), (cx + r, cy - k), (cx + r, cy));
+    path.close_path();
+    path
+}
+
+fn emit_space_dot(
+    mark: &FormattingMarkBox,
+    fs: f64,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let half_adv = if mark.advance_pt.is_finite() && mark.advance_pt > 0.0 {
+        mark.advance_pt * 0.5
+    } else {
+        fs * 0.14
+    };
+    let cx = mark.x_pt + half_adv;
+    let cy = mark.baseline_y_pt - fs * 0.30;
+    let r = (fs * 0.068).clamp(0.65, 2.4);
+    list.push(DisplayCommand::FillPath {
+        path: circle_bez_path(cx, cy, r),
+        color: mark_color,
+    });
+}
+
+fn emit_nbsp_circle(
+    mark: &FormattingMarkBox,
+    fs: f64,
+    stroke_w: f64,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let half_adv = if mark.advance_pt.is_finite() && mark.advance_pt > 0.0 {
+        mark.advance_pt * 0.5
+    } else {
+        fs * 0.16
+    };
+    let cx = mark.x_pt + half_adv;
+    let cy = mark.baseline_y_pt - fs * 0.56;
+    let r = (fs * 0.125).clamp(1.1, 3.6);
+    list.push(DisplayCommand::StrokePath {
+        path: circle_bez_path(cx, cy, r),
+        color: mark_color,
+        width_pt: (stroke_w * 0.9).max(0.6),
+    });
+}
+
+fn emit_tab_arrow(
+    mark: &FormattingMarkBox,
+    fs: f64,
+    stroke_w: f64,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let span = if mark.advance_pt.is_finite() && mark.advance_pt > 2.0 {
+        mark.advance_pt
+    } else {
+        fs * 0.85
+    };
+    let arrow_len = (fs * 0.85).min((span * 0.78).max(2.5));
+    let ax0 = mark.x_pt + ((span - arrow_len) * 0.5).max(0.5);
+    let ax1 = ax0 + arrow_len;
+    let cy = mark.baseline_y_pt - fs * 0.32;
+    let head = (fs * 0.18).min(arrow_len * 0.42).max(1.0);
+    let mut path = kurbo::BezPath::new();
+    path.move_to((ax0, cy));
+    path.line_to((ax1, cy));
+    path.move_to((ax1 - head, cy - head));
+    path.line_to((ax1, cy));
+    path.line_to((ax1 - head, cy + head));
+    list.push(DisplayCommand::StrokePath {
+        path,
+        color: mark_color,
+        width_pt: stroke_w,
+    });
+}
+
+fn emit_line_break_arrow(
+    x_pt: f64,
+    baseline_y_pt: f64,
+    fs: f64,
+    stroke_w: f64,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let cy = baseline_y_pt - fs * 0.26;
+    let top_y = baseline_y_pt - fs * 0.58;
+    let left_x = x_pt + fs * 0.12;
+    let right_x = x_pt + fs * 0.62;
+    let head = fs * 0.15;
+    let mut path = kurbo::BezPath::new();
+    path.move_to((right_x, top_y));
+    path.line_to((right_x, cy));
+    path.line_to((left_x, cy));
+    path.move_to((left_x + head, cy - head));
+    path.line_to((left_x, cy));
+    path.line_to((left_x + head, cy + head));
+    list.push(DisplayCommand::StrokePath {
+        path,
+        color: mark_color,
+        width_pt: stroke_w,
+    });
+}
+
+fn emit_pilcrow_mark(
+    x_pt: f64,
+    baseline_y_pt: f64,
+    fs: f64,
+    stroke_w: f64,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let left_x = x_pt + fs * 0.12;
+    let stem1_x = left_x + fs * 0.28;
+    let stem2_x = stem1_x + fs * 0.16;
+    let top_y = baseline_y_pt - fs * 0.74;
+    let bowl_bot_y = baseline_y_pt - fs * 0.34;
+    let bot_y = baseline_y_pt + fs * 0.04;
+    let mid_y = (top_y + bowl_bot_y) * 0.5;
+
+    let mut bowl = kurbo::BezPath::new();
+    bowl.move_to((stem1_x, top_y));
+    bowl.curve_to(
+        (left_x - fs * 0.04, top_y),
+        (left_x - fs * 0.04, mid_y),
+        (left_x, mid_y),
+    );
+    bowl.curve_to(
+        (left_x - fs * 0.04, bowl_bot_y),
+        (left_x - fs * 0.04, bowl_bot_y),
+        (stem1_x, bowl_bot_y),
+    );
+    bowl.close_path();
+    list.push(DisplayCommand::FillPath {
+        path: bowl,
+        color: mark_color,
+    });
+
+    let mut stems = kurbo::BezPath::new();
+    stems.move_to((stem1_x, top_y));
+    stems.line_to((stem1_x, bot_y));
+    stems.move_to((stem2_x, top_y));
+    stems.line_to((stem2_x, bot_y));
+    stems.move_to((left_x + fs * 0.14, top_y));
+    stems.line_to((stem2_x + stroke_w * 0.35, top_y));
+    list.push(DisplayCommand::StrokePath {
+        path: stems,
+        color: mark_color,
+        width_pt: stroke_w,
+    });
+}
+
+fn emit_bidi_control_tick(
+    x_pt: f64,
+    baseline_y_pt: f64,
+    fs: f64,
+    stroke_w: f64,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let bot_y = baseline_y_pt - fs * 0.14;
+    let top_y = baseline_y_pt - fs * 0.72;
+    let flag_w = fs * 0.18;
+    let mut path = kurbo::BezPath::new();
+    path.move_to((x_pt, bot_y));
+    path.line_to((x_pt, top_y));
+    path.line_to((x_pt + flag_w, top_y + fs * 0.09));
+    path.line_to((x_pt, top_y + fs * 0.18));
+    list.push(DisplayCommand::StrokePath {
+        path,
+        color: mark_color,
+        width_pt: (stroke_w * 0.9).max(0.6),
+    });
+}
+
+fn emit_break_rule(
+    rule_span: Option<(f64, f64)>,
+    mark: &FormattingMarkBox,
+    fs: f64,
+    double_line: bool,
+    stroke_w: f64,
+    mark_color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let (x0, x1) = rule_span.unwrap_or_else(|| {
+        let adv = if mark.advance_pt.is_finite() && mark.advance_pt > 8.0 {
+            mark.advance_pt
+        } else {
+            72.0
+        };
+        (mark.x_pt, mark.x_pt + adv)
+    });
+    let base_y = mark.baseline_y_pt - fs * 0.25;
+    let rule_stroke = (stroke_w * 0.85).clamp(0.65, 1.4);
+    let dot_len = 2.0;
+    let gap_len = 2.5;
+    if double_line {
+        let half_sep = (fs * 0.11).clamp(1.1, 2.0);
+        for y in [base_y - half_sep, base_y + half_sep] {
+            let path = build_dotted_rule_path(x0, x1, y, dot_len, gap_len);
+            if !path.is_empty() {
+                list.push(DisplayCommand::StrokePath {
+                    path,
+                    color: mark_color,
+                    width_pt: rule_stroke,
+                });
+            }
+        }
+    } else {
+        let path = build_dotted_rule_path(x0, x1, base_y, dot_len, gap_len);
+        if !path.is_empty() {
+            list.push(DisplayCommand::StrokePath {
+                path,
+                color: mark_color,
+                width_pt: rule_stroke,
+            });
+        }
+    }
+}
+
+fn build_dotted_rule_path(
+    x0: f64,
+    x1: f64,
+    y_pt: f64,
+    dot_len: f64,
+    gap_len: f64,
+) -> kurbo::BezPath {
+    let mut path = kurbo::BezPath::new();
+    if !x0.is_finite() || !x1.is_finite() || !y_pt.is_finite() || x1 <= x0 + 1.0 {
+        return path;
+    }
+    let step = (dot_len + gap_len).max(1.0);
+    let mut x = x0;
+    for _ in 0..MAX_BREAK_DASH_SEGMENTS {
+        if x >= x1 {
+            break;
+        }
+        let seg_end = (x + dot_len).min(x1);
+        path.move_to((x, y_pt));
+        path.line_to((seg_end, y_pt));
+        x += step;
+    }
+    path
+}
+
+fn paint_page_squiggles(
+    page: &PageLayout,
+    suppress_chrome: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if !suppress_chrome {
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            collect_squiggles_in_blocks(&hf.blocks, 0, dark_canvas, list);
+        }
+    }
+    for col in page.columns.iter() {
+        collect_squiggles_in_blocks(&col.blocks, 0, dark_canvas, list);
+    }
+    collect_squiggles_in_blocks(&page.footnotes, 0, dark_canvas, list);
+    collect_squiggles_in_blocks(&page.endnotes, 0, dark_canvas, list);
+    for anchor in page.floating_anchors.iter() {
+        if let Some(drawing) = &anchor.drawing {
+            collect_squiggles_in_blocks(&drawing.textbox_blocks, 0, dark_canvas, list);
+        }
+    }
+}
+
+fn collect_squiggles_in_blocks(
+    blocks: &[BlockBox],
+    depth: usize,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                for sq in para.proof_squiggles.iter() {
+                    emit_squiggle(sq, dark_canvas, list);
+                }
+                for line in para.lines.iter() {
+                    for sp in line.spacers.iter() {
+                        if let rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                            collect_squiggles_in_blocks(
+                                &db.textbox_blocks,
+                                depth + 1,
+                                dark_canvas,
+                                list,
+                            );
+                        }
+                    }
+                }
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_squiggles_in_blocks(&cell.blocks, depth + 1, dark_canvas, list);
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn emit_squiggle(sq: &PositionedProofSpan, dark_canvas: bool, list: &mut PageDisplayList) {
+    if sq.width_pt <= 0.0 || !sq.width_pt.is_finite() {
+        return;
+    }
+    let base_color = match sq.span.severity {
+        ProofSeverity::Error => SPELL_ERROR_RGBA,
+        ProofSeverity::Warning => GRAMMAR_WARNING_RGBA,
+        ProofSeverity::Suggestion => STYLE_SUGGESTION_RGBA,
+    };
+    let color = adapt_color_for_dark_canvas(base_color, dark_canvas);
+    list.push(DisplayCommand::SpellSquiggle {
+        start_x: sq.x_pt,
+        end_x: sq.x_pt + sq.width_pt,
+        baseline_y: sq.baseline_y_pt,
+        color,
+    });
+}
+
+fn fill_positive_rect(rect: kurbo::Rect, color: Rgba8, list: &mut PageDisplayList) {
+    if rect.width() > 0.0 && rect.height() > 0.0 && color.a > 0 {
+        list.push(DisplayCommand::FillRect { rect, color });
+    }
+}
+
+const fn rgb_to_rgba8(c: RgbColor) -> Rgba8 {
+    Rgba8::rgb(c.r, c.g, c.b)
+}
+
+fn relative_luma(c: Rgba8) -> f64 {
+    let r = f64::from(c.r) / 255.0;
+    let g = f64::from(c.g) / 255.0;
+    let b = f64::from(c.b) / 255.0;
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn rgb_to_hsl(c: Rgba8) -> (f64, f64, f64) {
+    let r = f64::from(c.r) / 255.0;
+    let g = f64::from(c.g) / 255.0;
+    let b = f64::from(c.b) / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d <= 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if (max - r).abs() <= 1e-6 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() <= 1e-6 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h /= 6.0;
+    (h, s, l)
+}
+
+fn hue_to_channel(p: f64, q: f64, t: f64) -> f64 {
+    let wrapped = t.rem_euclid(1.0);
+    if wrapped < 1.0 / 6.0 {
+        p + (q - p) * 6.0 * wrapped
+    } else if wrapped < 0.5 {
+        q
+    } else if wrapped < 2.0 / 3.0 {
+        p + (q - p) * (2.0 / 3.0 - wrapped) * 6.0
+    } else {
+        p
+    }
+}
+
+fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
+    let clamped_s = s.clamp(0.0, 1.0);
+    let clamped_l = l.clamp(0.0, 1.0);
+    if clamped_s <= 1e-6 {
+        let ch = (clamped_l * 255.0).round().clamp(0.0, 255.0) as u8;
+        return (ch, ch, ch);
+    }
+    let q = if clamped_l < 0.5 {
+        clamped_l * (1.0 + clamped_s)
+    } else {
+        clamped_l + clamped_s - clamped_l * clamped_s
+    };
+    let p = 2.0 * clamped_l - q;
+    let r = (hue_to_channel(p, q, h + 1.0 / 3.0) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (hue_to_channel(p, q, h) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let b = (hue_to_channel(p, q, h - 1.0 / 3.0) * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    (r, g, b)
+}
+
+/// Adapts a foreground ink, border, separator, or hairline color for display on the dark `#1E1E1E`
+/// document canvas while preserving bright highlight/accent chroma and passing colors through
+/// untouched when `dark_canvas` is `false`.
+#[must_use]
+pub fn adapt_color_for_dark_canvas(color: Rgba8, dark_canvas: bool) -> Rgba8 {
+    if !dark_canvas || color.a == 0 {
+        return color;
+    }
+    let lum = relative_luma(color);
+    if lum >= 0.45 {
+        return color;
+    }
+    let (h, s, l) = rgb_to_hsl(color);
+    let target_l = if s < 0.15 {
+        (0.90 - l * 0.62).clamp(0.62, 0.90)
+    } else {
+        (0.88 - l * 0.58).clamp(0.58, 0.88)
+    };
+    let (r, g, b) = hsl_to_rgb(h, s, target_l);
+    Rgba8::rgba(r, g, b, color.a)
+}
+
+/// Resolves the page paper sheet color for dark canvas rendering, mapping default `#FFFFFF` paper
+/// and light neutral backgrounds to `#1E1E1E` while leaving dark backgrounds dark.
+#[must_use]
+pub fn adapt_paper_color_for_dark_canvas(paper_color: Rgba8, dark_canvas: bool) -> Rgba8 {
+    if !dark_canvas || paper_color.a == 0 {
+        return paper_color;
+    }
+    if paper_color == Rgba8::WHITE {
+        return DARK_CANVAS_PAPER_RGBA;
+    }
+    let lum = relative_luma(paper_color);
+    if lum < 0.45 {
+        return paper_color;
+    }
+    let (h, s, l) = rgb_to_hsl(paper_color);
+    if lum >= 0.85 && s < 0.10 {
+        return DARK_CANVAS_PAPER_RGBA;
+    }
+    let target_l = if lum >= 0.85 {
+        0.14
+    } else {
+        (0.34 - (l - 0.45) * 0.40).clamp(0.14, 0.34)
+    };
+    let (r, g, b) = hsl_to_rgb(h, s.min(0.45), target_l);
+    Rgba8::rgba(r, g, b, paper_color.a)
+}
+
+fn adapt_shading_for_dark_canvas(color: Rgba8, dark_canvas: bool) -> Rgba8 {
+    if !dark_canvas || color.a == 0 {
+        return color;
+    }
+    let lum = relative_luma(color);
+    let (h, s, l) = rgb_to_hsl(color);
+    if s < 0.15 {
+        if lum >= 0.78 {
+            return Rgba8::rgba(0x2A, 0x2A, 0x2A, color.a);
+        }
+        if lum <= 0.15 {
+            return Rgba8::rgba(0x32, 0x32, 0x32, color.a);
+        }
+        return color;
+    }
+    if lum >= 0.55 {
+        let target_l = (0.34 - (l - 0.55) * 0.25).clamp(0.22, 0.36);
+        let (r, g, b) = hsl_to_rgb(h, s, target_l);
+        return Rgba8::rgba(r, g, b, color.a);
+    }
+    color
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rocx_layout::{BorderBox, BorderEdgeKind, RgbColor};
+
+    use super::{border_rect_to_path, looks_like_svg};
+
+    #[test]
+    fn border_rect_to_path_honors_edge_kind_even_when_narrow_or_short() {
+        let narrow_top = BorderBox {
+            edge: BorderEdgeKind::Top,
+            rect: kurbo::Rect::new(10.0, 20.0, 11.0, 26.0),
+            style_val: Arc::from("single"),
+            width_pt: 6.0,
+            color: RgbColor::new(0, 0, 0),
+            shadow: false,
+        };
+        let top_path = border_rect_to_path(&narrow_top);
+        assert_eq!(
+            top_path.elements(),
+            &[
+                kurbo::PathEl::MoveTo(kurbo::Point::new(10.0, 23.0)),
+                kurbo::PathEl::LineTo(kurbo::Point::new(11.0, 23.0)),
+            ]
+        );
+
+        let short_left = BorderBox {
+            edge: BorderEdgeKind::Left,
+            rect: kurbo::Rect::new(10.0, 20.0, 16.0, 21.0),
+            style_val: Arc::from("single"),
+            width_pt: 6.0,
+            color: RgbColor::new(0, 0, 0),
+            shadow: false,
+        };
+        let left_path = border_rect_to_path(&short_left);
+        assert_eq!(
+            left_path.elements(),
+            &[
+                kurbo::PathEl::MoveTo(kurbo::Point::new(13.0, 20.0)),
+                kurbo::PathEl::LineTo(kurbo::Point::new(13.0, 21.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn looks_like_svg_handles_multibyte_utf8_comment_across_byte_256() {
+        let mut payload = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- ");
+        // Pad with 3-byte UTF-8 glyphs so byte 256 splits a multi-byte character.
+        while payload.len() < 320 {
+            payload.push('\u{2014}');
+        }
+        payload.push_str(
+            " -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>",
+        );
+        assert!(looks_like_svg("word/media/image1.bin", payload.as_bytes()));
+    }
+
+    #[test]
+    fn repeated_svg_placements_reuse_cached_usvg_tree_and_keep_invalid_svg_uncached() {
+        use std::collections::BTreeMap;
+
+        use rocx_contracts::{NodeId, PartId, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry};
+        use rocx_layout::DrawingBox;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_IMAGE,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use super::{CachedMedia, PaintCtx, PaintOptions, paint_embedded_drawing_media};
+        use crate::PageDisplayList;
+        use crate::images::translate_svg_to_commands;
+
+        let svg_bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+            <rect x="2" y="2" width="36" height="16" fill="#224488"/>
+        </svg>"##;
+        let bad_svg =
+            br#"<!DOCTYPE svg [<!ENTITY lol "lol">]><svg xmlns="http://www.w3.org/2000/svg"/>"#;
+
+        let doc_xml =
+            format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="svg" ContentType="image/svg+xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdSvg" Type="{REL_TYPE_IMAGE}" Target="media/logo.svg"/><Relationship Id="rIdBadSvg" Type="{REL_TYPE_IMAGE}" Target="media/bad.svg"/></Relationships>"#
+        );
+        let parts = [
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/media/logo.svg".to_owned(), svg_bytes.as_slice()),
+            ("word/media/bad.svg".to_owned(), bad_svg.as_slice()),
+        ];
+        let zip = write_zip_deterministic(&parts).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("open pkg")
+            .0;
+
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let options = PaintOptions::default();
+        let mut ctx = PaintCtx {
+            pkg: &pkg,
+            fonts: &fonts,
+            options: &options,
+            view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
+            media_cache: BTreeMap::new(),
+            filtered_raster_cache: BTreeMap::new(),
+            semantics: None,
+            style_spotlight_indices: BTreeMap::new(),
+            line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
+        };
+        let part_id = PartId::new("word/document.xml").unwrap();
+
+        let make_drawing = |rect: kurbo::Rect, rot: f64, flip_h: bool| DrawingBox {
+            part_id: part_id.clone(),
+            node_id: NodeId(1),
+            rect,
+            rotation_deg: rot,
+            flip_h,
+            flip_v: false,
+            opacity: 1.0,
+            crop: rocx_layout::CropRectFraction::default(),
+            embed_rel_id: Some(Arc::from("rIdSvg")),
+            vector_path: None,
+            fill_color: None,
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            textbox_blocks: Arc::from([]),
+            image_effects: None,
+            stroke_dash: rocx_contracts::ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow: false,
+            diagram_shapes: Arc::from([]),
+            attachment_card: None,
+        };
+
+        let d1 = make_drawing(kurbo::Rect::new(72.0, 72.0, 152.0, 112.0), 0.0, false);
+        let d2 = make_drawing(kurbo::Rect::new(200.0, 140.0, 280.0, 180.0), 15.0, true);
+
+        let mut page1 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        paint_embedded_drawing_media(&mut ctx, &d1, "rIdSvg", &mut page1).expect("first svg");
+        assert_eq!(ctx.media_cache.len(), 1);
+        let first_ptr = match ctx.media_cache.values().next().unwrap() {
+            CachedMedia::Svg(tree) => Arc::as_ptr(tree),
+            _ => panic!("expected CachedMedia::Svg"),
+        };
+
+        let mut page2 = PageDisplayList::new(1, 612.0, 792.0).unwrap();
+        paint_embedded_drawing_media(&mut ctx, &d2, "rIdSvg", &mut page2).expect("second svg");
+        assert_eq!(ctx.media_cache.len(), 1);
+        let second_ptr = match ctx.media_cache.values().next().unwrap() {
+            CachedMedia::Svg(tree) => Arc::as_ptr(tree),
+            _ => panic!("expected CachedMedia::Svg"),
+        };
+        assert_eq!(
+            first_ptr, second_ptr,
+            "repeated SVG placements must share the same parsed Arc<usvg::Tree>"
+        );
+
+        let expected1 =
+            translate_svg_to_commands(svg_bytes, d1.rect, d1.rotation_deg, d1.flip_h, d1.flip_v)
+                .expect("direct translate 1");
+        let expected2 =
+            translate_svg_to_commands(svg_bytes, d2.rect, d2.rotation_deg, d2.flip_h, d2.flip_v)
+                .expect("direct translate 2");
+        assert_eq!(page1.commands, expected1);
+        assert_eq!(page2.commands, expected2);
+
+        // Invalid SVG must return PaintError::InvalidSvg and stay out of media_cache.
+        let mut bad_drawing = d1;
+        bad_drawing.embed_rel_id = Some(Arc::from("rIdBadSvg"));
+        let err = paint_embedded_drawing_media(&mut ctx, &bad_drawing, "rIdBadSvg", &mut page1)
+            .expect_err("DTD SVG must fail");
+        assert!(matches!(err, crate::PaintError::InvalidSvg(_)));
+        assert_eq!(ctx.media_cache.len(), 1, "invalid SVG must not be cached");
+    }
+
+    fn build_markup_test_pkg() -> rocx_store::OoxmlPackage {
+        use rocx_contracts::ResourceLimits;
+        use rocx_store::{
+            CONTENT_TYPE_COMMENTS, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_COMMENTS, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+            REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
+        };
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p>
+                  <w:commentRangeStart w:id="1"/>
+                  <w:r><w:t xml:space="preserve">Keep </w:t></w:r>
+                  <w:ins w:id="10" w:author="Alice"><w:r><w:t xml:space="preserve">added </w:t></w:r></w:ins>
+                  <w:del w:id="11" w:author="Bob"><w:r><w:delText xml:space="preserve">removed </w:delText></w:r></w:del>
+                  <w:moveFrom w:id="12" w:author="Alice"><w:r><w:delText xml:space="preserve">mvout </w:delText></w:r></w:moveFrom>
+                  <w:moveTo w:id="13" w:author="Alice"><w:r><w:t xml:space="preserve">mvin </w:t></w:r></w:moveTo>
+                  <w:r><w:rPr><w:b/><w:rPrChange w:id="14" w:author="Bob"><w:rPr/></w:rPrChange></w:rPr><w:t>styled</w:t></w:r>
+                  <w:commentRangeEnd w:id="1"/>
+                  <w:r><w:commentReference w:id="1"/></w:r>
+                </w:p>
+                <w:p>
+                  <w:commentRangeStart w:id="2"/>
+                  <w:r><w:t>Clean second paragraph</w:t></w:r>
+                  <w:commentRangeEnd w:id="2"/>
+                  <w:r><w:commentReference w:id="2"/></w:r>
+                </w:p>
+              </w:body>
+            </w:document>"#
+        );
+        let comments_xml = format!(
+            r#"<w:comments xmlns:w="{WML_NS}">
+              <w:comment w:id="1" w:author="Alice"><w:p><w:r><w:t>First note</w:t></w:r></w:p></w:comment>
+              <w:comment w:id="2" w:author="Bob"><w:p><w:r><w:t>Second note</w:t></w:r></w:p></w:comment>
+            </w:comments>"#
+        );
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+              </w:style>
+            </w:styles>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdComments" Type="{REL_TYPE_COMMENTS}" Target="comments.xml"/></Relationships>"#
+        );
+        let entries = [
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/comments.xml".to_owned(), comments_xml.as_bytes()),
+        ];
+        let zip = write_zip_deterministic(&entries).expect("zip");
+        OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("open pkg")
+            .0
+    }
+
+    fn assert_all_markup_page(
+        page: &crate::PageDisplayList,
+        sem: &crate::PagePdfSemantics,
+        margin_x_limit: f64,
+        alice_idx: rocx_contracts::AuthorColorIndex,
+        bob_idx: rocx_contracts::AuthorColorIndex,
+    ) {
+        use crate::{
+            DisplayCommand, PagePdfSemantics, StrokeDash, author_markup_color,
+            comment_highlight_fill,
+        };
+
+        let alice_color = author_markup_color(alice_idx);
+        let bob_color = author_markup_color(bob_idx);
+        let cmds = &page.commands;
+
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::DrawGlyphRun { color, .. }
+                | DisplayCommand::DrawGlyphRunStyled { color, .. }
+                if *color == alice_color
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::DrawGlyphRun { color, .. }
+                | DisplayCommand::DrawGlyphRunStyled { color, .. }
+                if *color == bob_color
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathStyled { color, dash: StrokeDash::Solid, .. }
+                if *color == alice_color || *color == bob_color
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathStyled { color, dash: StrokeDash::Double, .. }
+                if *color == alice_color
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathStyled { color, dash: StrokeDash::Dotted, .. }
+                if *color == bob_color
+        )));
+
+        assert!(!sem.change_bar_rects.is_empty());
+        assert!(sem.change_bar_rects.iter().all(|r| {
+            (r.width() - 2.0).abs() < 1e-6 && r.x1 <= margin_x_limit && r.height() > 0.0
+        }));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::FillRect { rect, .. } if sem.change_bar_rects.contains(rect)
+        )));
+
+        let active_hl = comment_highlight_fill(alice_idx, true);
+        let inactive_hl = comment_highlight_fill(bob_idx, false);
+        assert!(active_hl.a > inactive_hl.a);
+        let first_glyph_idx = cmds
+            .iter()
+            .position(|c| {
+                matches!(
+                    c,
+                    DisplayCommand::DrawGlyphRun { .. } | DisplayCommand::DrawGlyphRunStyled { .. }
+                )
+            })
+            .expect("glyph command");
+        let active_hl_idx = cmds
+            .iter()
+            .position(
+                |c| matches!(c, DisplayCommand::FillRect { color, .. } if *color == active_hl),
+            )
+            .expect("active comment highlight FillRect");
+        let inactive_hl_idx = cmds
+            .iter()
+            .position(
+                |c| matches!(c, DisplayCommand::FillRect { color, .. } if *color == inactive_hl),
+            )
+            .expect("inactive comment highlight FillRect");
+        assert!(active_hl_idx < first_glyph_idx);
+        assert!(inactive_hl_idx < first_glyph_idx);
+        assert!(sem.comment_anchors.iter().any(|a| a.comment_id == "1"));
+        assert!(sem.comment_anchors.iter().any(|a| a.comment_id == "2"));
+
+        let sem_json = serde_json::to_string(sem).expect("serialize PagePdfSemantics");
+        let decoded_sem: PagePdfSemantics =
+            serde_json::from_str(&sem_json).expect("deserialize PagePdfSemantics");
+        assert_eq!(decoded_sem.comment_anchors, sem.comment_anchors);
+        assert_eq!(decoded_sem.change_bar_rects, sem.change_bar_rects);
+    }
+
+    fn assert_simple_and_suppressed_modes(
+        pkg: &rocx_store::OoxmlPackage,
+        fonts: &rocx_fonts::FontRegistry,
+        all_layout: &rocx_layout::DocumentLayout,
+        simple_layout: &rocx_layout::DocumentLayout,
+        no_layout: &rocx_layout::DocumentLayout,
+        orig_layout: &rocx_layout::DocumentLayout,
+    ) {
+        use rocx_contracts::{AuthorColorIndex, MarkupViewMode};
+
+        use crate::{
+            DisplayCommand, Rgba8, author_markup_color, comment_highlight_fill,
+            paint_document_layout_with_semantics,
+        };
+
+        let alice_idx = all_layout.pages[0].author_colors["Alice"];
+        let bob_idx = all_layout.pages[0].author_colors["Bob"];
+        let alice_color = author_markup_color(alice_idx);
+        let bob_color = author_markup_color(bob_idx);
+        let active_hl = comment_highlight_fill(alice_idx, true);
+        let inactive_hl = comment_highlight_fill(bob_idx, false);
+
+        let simple_opts = super::PaintOptions {
+            markup_mode: MarkupViewMode::SimpleMarkup,
+            show_comment_highlights: false,
+            active_comment_id: None,
+            ..super::PaintOptions::default()
+        };
+        let (simple_pages, simple_sems) =
+            paint_document_layout_with_semantics(simple_layout, pkg, fonts, &simple_opts)
+                .expect("paint simple markup");
+        let simple_cmds = &simple_pages[0].commands;
+        assert!(!simple_sems[0].change_bar_rects.is_empty());
+        assert!(!simple_sems[0].comment_anchors.is_empty());
+        assert!(!simple_cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathStyled { color, .. }
+                if *color == alice_color || *color == bob_color
+        )));
+        assert!(!simple_cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::DrawGlyphRun { color, .. }
+                | DisplayCommand::DrawGlyphRunStyled { color, .. }
+                if *color != Rgba8::BLACK
+        )));
+        assert!(!simple_cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::FillRect { color, .. } if *color == active_hl || *color == inactive_hl
+        )));
+
+        for (layout, mode) in [
+            (no_layout, MarkupViewMode::NoMarkup),
+            (orig_layout, MarkupViewMode::Original),
+            (all_layout, MarkupViewMode::NoMarkup),
+            (all_layout, MarkupViewMode::Original),
+        ] {
+            let opts = super::PaintOptions {
+                markup_mode: mode,
+                show_comment_highlights: true,
+                active_comment_id: Some("1".to_owned()),
+                ..super::PaintOptions::default()
+            };
+            let (pages, sems) = paint_document_layout_with_semantics(layout, pkg, fonts, &opts)
+                .expect("paint suppressed markup mode");
+            assert!(sems[0].change_bar_rects.is_empty());
+            assert!(sems[0].comment_anchors.is_empty());
+            assert!(!pages[0].commands.iter().any(|c| matches!(
+                c,
+                DisplayCommand::FillRect { color, .. }
+                    if *color == alice_color
+                        || *color == bob_color
+                        || *color == active_hl
+                        || *color == inactive_hl
+            )));
+            assert!(!pages[0].commands.iter().any(|c| matches!(
+                c,
+                DisplayCommand::DrawGlyphRun { color, .. }
+                    | DisplayCommand::DrawGlyphRunStyled { color, .. }
+                    if *color != Rgba8::BLACK
+            )));
+        }
+
+        assert_eq!(
+            author_markup_color(AuthorColorIndex(8)),
+            author_markup_color(AuthorColorIndex(0))
+        );
+    }
+
+    #[test]
+    fn paint_all_markup_emits_author_colored_runs_decorations_change_bars_and_comment_highlights() {
+        use std::collections::BTreeSet;
+
+        use rocx_contracts::{AuthorColorIndex, MarkupFilter, MarkupViewMode};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+
+        use crate::{
+            AUTHOR_MARKUP_PALETTE, author_markup_color, paint_document_layout_with_semantics,
+        };
+
+        let unique: BTreeSet<(u8, u8, u8, u8)> = AUTHOR_MARKUP_PALETTE
+            .iter()
+            .map(|c| (c.r, c.g, c.b, c.a))
+            .collect();
+        assert_eq!(unique.len(), 8);
+        assert_eq!(
+            author_markup_color(AuthorColorIndex(15)),
+            AUTHOR_MARKUP_PALETTE[7]
+        );
+
+        let pkg = build_markup_test_pkg();
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout_mode = |mode: MarkupViewMode| {
+            layout_document_full(
+                &pkg,
+                &measurer,
+                None,
+                &LayoutOptions {
+                    markup_mode: mode,
+                    markup_filter: MarkupFilter::default(),
+                    ..LayoutOptions::default()
+                },
+            )
+            .expect("layout")
+        };
+
+        let all_layout = layout_mode(MarkupViewMode::AllMarkup);
+        let simple_layout = layout_mode(MarkupViewMode::SimpleMarkup);
+        let no_layout = layout_mode(MarkupViewMode::NoMarkup);
+        let orig_layout = layout_mode(MarkupViewMode::Original);
+
+        let alice_idx = all_layout.pages[0].author_colors["Alice"];
+        let bob_idx = all_layout.pages[0].author_colors["Bob"];
+        assert_ne!(author_markup_color(alice_idx), author_markup_color(bob_idx));
+
+        let all_opts = super::PaintOptions {
+            markup_mode: MarkupViewMode::AllMarkup,
+            show_comment_highlights: true,
+            active_comment_id: Some("1".to_owned()),
+            ..super::PaintOptions::default()
+        };
+        let (all_pages, all_sems) =
+            paint_document_layout_with_semantics(&all_layout, &pkg, &fonts, &all_opts)
+                .expect("paint all markup");
+        assert_all_markup_page(
+            &all_pages[0],
+            &all_sems[0],
+            all_layout.pages[0].content_rect.x0,
+            alice_idx,
+            bob_idx,
+        );
+
+        let all_no_active = super::PaintOptions {
+            active_comment_id: None,
+            ..all_opts.clone()
+        };
+        let (all_no_active_pages, _) =
+            paint_document_layout_with_semantics(&all_layout, &pkg, &fonts, &all_no_active)
+                .expect("paint without active comment");
+        assert_ne!(
+            all_pages[0].content_hash(),
+            all_no_active_pages[0].content_hash()
+        );
+
+        let all_no_hl = super::PaintOptions {
+            show_comment_highlights: false,
+            ..all_opts
+        };
+        let (all_no_hl_pages, _) =
+            paint_document_layout_with_semantics(&all_layout, &pkg, &fonts, &all_no_hl)
+                .expect("paint without comment highlights");
+        assert_ne!(
+            all_pages[0].content_hash(),
+            all_no_hl_pages[0].content_hash()
+        );
+
+        let (no_pages, _) = paint_document_layout_with_semantics(
+            &no_layout,
+            &pkg,
+            &fonts,
+            &super::PaintOptions::default(),
+        )
+        .expect("paint no markup");
+        assert_ne!(all_pages[0].content_hash(), no_pages[0].content_hash());
+
+        assert_simple_and_suppressed_modes(
+            &pkg,
+            &fonts,
+            &all_layout,
+            &simple_layout,
+            &no_layout,
+            &orig_layout,
+        );
+    }
+
+    #[test]
+    fn semantic_collector_aligns_utf16_run_texts_under_filtered_layout_and_mismatched_paint_mode() {
+        use std::collections::BTreeSet;
+
+        use rocx_contracts::{MarkupFilter, MarkupViewMode, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::paint_document_layout_with_semantics;
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p>
+                  <w:r><w:t xml:space="preserve">Keep </w:t></w:r>
+                  <w:ins w:id="10" w:author="Alice"><w:r><w:t xml:space="preserve">added </w:t></w:r></w:ins>
+                  <w:del w:id="11" w:author="Bob"><w:r><w:delText xml:space="preserve">bobdel </w:delText></w:r></w:del>
+                  <w:ins w:id="12" w:author="Alice"><w:r><w:t>tail</w:t></w:r></w:ins>
+                </w:p>
+              </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+              </w:style>
+            </w:styles>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let entries = [
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ];
+        let zip = write_zip_deterministic(&entries).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("open pkg")
+            .0;
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let mut hidden_authors = BTreeSet::new();
+        hidden_authors.insert("Bob".to_owned());
+        let filter = MarkupFilter {
+            hidden_authors,
+            ..MarkupFilter::default()
+        };
+        let filtered_layout = layout_document_full(
+            &pkg,
+            &measurer,
+            None,
+            &LayoutOptions {
+                markup_mode: MarkupViewMode::AllMarkup,
+                markup_filter: filter.clone(),
+                ..LayoutOptions::default()
+            },
+        )
+        .expect("filtered layout");
+        assert_eq!(filtered_layout.markup_mode, MarkupViewMode::AllMarkup);
+        assert_eq!(filtered_layout.markup_filter, filter);
+
+        for paint_opts in [
+            super::PaintOptions {
+                markup_mode: MarkupViewMode::AllMarkup,
+                ..super::PaintOptions::default()
+            },
+            super::PaintOptions::default(),
+        ] {
+            let (_pages, sems) =
+                paint_document_layout_with_semantics(&filtered_layout, &pkg, &fonts, &paint_opts)
+                    .expect("paint filtered layout");
+            let joined: String = sems[0]
+                .run_texts
+                .values()
+                .map(|r| r.text.as_ref())
+                .collect();
+            assert_eq!(joined, "Keep added tail");
+            assert!(sems[0].run_texts.values().all(|r| !r.text.is_empty()));
+        }
+    }
+
+    #[test]
+    fn painter_covers_decorations_tables_headings_lists_links_overlays_and_external_rel_rejection()
+    {
+        use std::io::Cursor;
+
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        use rocx_contracts::{MarkupViewMode, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, SelectionRect, layout_document_full};
+        use rocx_proof::ProofEngine;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_IMAGE, REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintError, PaintOptions, PdfBlockRole, paint_document_layout,
+            paint_document_layout_with_semantics,
+        };
+
+        let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let pic_ns = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{r_ns}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}" xmlns:pic="{pic_ns}">
+              <w:body>
+                <w:bookmarkStart w:id="0" w:name="top"/><w:bookmarkEnd w:id="0"/>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pBdr><w:bottom w:val="single" w:sz="12" w:color="112233"/></w:pBdr><w:shd w:val="clear" w:fill="EFEFEF"/></w:pPr><w:r><w:t>Heading One</w:t></w:r></w:p>
+                <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:hyperlink r:id="rIdExt"><w:r><w:rPr><w:u w:val="single"/><w:strike/><w:dstrike/><w:highlight w:val="yellow"/><w:vertAlign w:val="superscript"/></w:rPr><w:t>Link teh </w:t></w:r></w:hyperlink><w:hyperlink w:anchor="top"><w:r><w:t>Bm</w:t></w:r></w:hyperlink></w:p>
+                <w:p><w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="1" name="Pic" descr="Sample Alt"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+                <w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="DDEEFF"/></w:tcPr><w:p><w:r><w:t>C1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>C2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+              </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:style>
+              <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+            </w:styles>"#
+        );
+        let num_xml = format!(
+            r#"<w:numbering xmlns:w="{WML_NS}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdNum" Type="{REL_TYPE_NUMBERING}" Target="numbering.xml"/><Relationship Id="rIdImg" Type="{REL_TYPE_IMAGE}" Target="media/p.png"/><Relationship Id="rIdExt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org" TargetMode="External"/></Relationships>"#
+        );
+        let mut png_buf = Cursor::new(Vec::new());
+        ImageBuffer::<Rgba<u8>, Vec<u8>>::new(4, 4)
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .expect("png");
+        let png_bytes = png_buf.into_inner();
+        let entries = [
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/numbering.xml".to_owned(), num_xml.as_bytes()),
+            ("word/media/p.png".to_owned(), png_bytes.as_slice()),
+        ];
+        let zip = write_zip_deterministic(&entries).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("open pkg")
+            .0;
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let mut proof = ProofEngine::new();
+        let layout =
+            layout_document_full(&pkg, &measurer, Some(&mut proof), &LayoutOptions::default())
+                .expect("layout");
+
+        let opts = PaintOptions {
+            include_proofing_squiggles: true,
+            include_selection_highlights: vec![SelectionRect {
+                page_index: 0,
+                rect: kurbo::Rect::new(72.0, 72.0, 140.0, 86.0),
+            }],
+            markup_mode: MarkupViewMode::AllMarkup,
+            show_comment_highlights: true,
+            ..PaintOptions::default()
+        };
+        let (pages, sems) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &opts).expect("paint");
+        assert!(
+            pages[0]
+                .commands
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::DrawImage { .. }))
+        );
+        assert!(
+            sems[0]
+                .blocks
+                .iter()
+                .any(|b| b.role == PdfBlockRole::Heading(1))
+        );
+        assert!(sems[0].links.iter().any(|l| l.is_internal_bookmark));
+
+        let doc_ext_img = doc_xml.replace(r#"r:embed="rIdImg""#, r#"r:embed="rIdExt""#);
+        let entries_bad = [
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_ext_img.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/numbering.xml".to_owned(), num_xml.as_bytes()),
+            ("word/media/p.png".to_owned(), png_bytes.as_slice()),
+        ];
+        let pkg_bad = OoxmlPackage::from_bytes(
+            &write_zip_deterministic(&entries_bad).expect("bad zip"),
+            &ResourceLimits::DEFAULT,
+        )
+        .expect("bad pkg")
+        .0;
+        let bad_layout = layout_document_full(&pkg_bad, &measurer, None, &LayoutOptions::default())
+            .expect("bad layout");
+        assert!(matches!(
+            paint_document_layout(&bad_layout, &pkg_bad, &fonts, &PaintOptions::default()),
+            Err(PaintError::ExternalRelationshipRejected { .. })
+        ));
+    }
+
+    #[test]
+    fn painter_covers_omml_wave_underline_tabs_watermark_and_svg() {
+        use std::io::Cursor;
+
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_HEADER, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_HEADER, REL_TYPE_IMAGE, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_SETTINGS, REL_TYPE_STYLES, VML_NS, WML_NS, write_zip_deterministic,
+        };
+
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout_with_semantics};
+
+        let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let pic_ns = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{r_ns}" xmlns:m="{OMML_NS}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}" xmlns:pic="{pic_ns}">
+              <w:body>
+                <w:p>
+                  <w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="5760"/></w:tabs></w:pPr>
+                  <w:r><w:rPr><w:u w:val="wave" w:color="FF0000"/></w:rPr><w:t>Wave</w:t></w:r>
+                  <w:r><w:rPr><w:u w:val="double"/><w:sz w:val="28"/></w:rPr><w:t>Double</w:t></w:r>
+                  <w:r><w:rPr><w:u w:val="dotted"/></w:rPr><w:t>Dot</w:t></w:r>
+                  <w:r><w:rPr><w:u w:val="thick"/></w:rPr><w:t>Thick</w:t></w:r>
+                  <w:r><w:tab/></w:r>
+                  <w:r><w:t>Right</w:t></w:r>
+                </w:p>
+                <w:p>
+                  <m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>
+                  <w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="2" name="SvgPic"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdSvg"/></pic:blipFill><pic:spPr><a:xfrm rot="5400000" flipH="1"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+                  <w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="3" name="RotPng"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdPng"/></pic:blipFill><pic:spPr><a:xfrm rot="5400000" flipV="1"/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+                </w:p>
+                <w:sectPr><w:headerReference w:type="default" r:id="rIdHdr"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let hdr_xml = format!(
+            r#"<w:hdr xmlns:w="{WML_NS}" xmlns:v="{VML_NS}"><w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1" style="width:200pt;height:60pt;rotation:315" fillcolor="silver"><v:textpath string="DRAFT"/></v:shape></w:pict></w:r></w:p></w:hdr>"#
+        );
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="svg" ContentType="image/svg+xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/header1.xml" ContentType="{CONTENT_TYPE_HEADER}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdHdr" Type="{REL_TYPE_HEADER}" Target="header1.xml"/><Relationship Id="rIdSvg" Type="{REL_TYPE_IMAGE}" Target="media/v.svg"/><Relationship Id="rIdPng" Type="{REL_TYPE_IMAGE}" Target="media/r.png"/></Relationships>"#
+        );
+        let svg_bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#112233"/></svg>"##;
+        let mut png_buf = Cursor::new(Vec::new());
+        ImageBuffer::<Rgba<u8>, Vec<u8>>::new(2, 2)
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .unwrap();
+        let png_bytes = png_buf.into_inner();
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/header1.xml".to_owned(), hdr_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/media/v.svg".to_owned(), svg_bytes.as_slice()),
+            ("word/media/r.png".to_owned(), png_bytes.as_slice()),
+        ])
+        .unwrap();
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .unwrap()
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let (pages, _sems) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .unwrap();
+        assert!(pages[0].commands.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePath { .. } | DisplayCommand::StrokePathStyled { .. }
+        )));
+        assert!(
+            pages[0]
+                .commands
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::PushTransform(_)))
+        );
+    }
+
+    #[test]
+    fn drawing_opacity_and_crop_emit_balanced_paint_commands() {
+        use std::io::Cursor;
+
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_IMAGE,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout_with_semantics};
+
+        let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let pic_ns = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{r_ns}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}" xmlns:pic="{pic_ns}">
+              <w:body>
+                <w:p>
+                  <w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="CropHalfPng"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdPng"><a:alphaModFix amt="50000"/></a:blip><a:srcRect l="25000" t="0" r="25000" b="0"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+                  <w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="2" name="HalfSvg"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdSvg"><a:alphaModFix amt="50000"/></a:blip></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+                  <w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="3" name="OpaquePng"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdPng"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="svg" ContentType="image/svg+xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdSvg" Type="{REL_TYPE_IMAGE}" Target="media/v.svg"/><Relationship Id="rIdPng" Type="{REL_TYPE_IMAGE}" Target="media/r.png"/></Relationships>"#
+        );
+        let svg_bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#112233"/></svg>"##;
+        let mut png_buf = Cursor::new(Vec::new());
+        ImageBuffer::<Rgba<u8>, Vec<u8>>::new(4, 4)
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .unwrap();
+        let png_bytes = png_buf.into_inner();
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/media/v.svg".to_owned(), svg_bytes.as_slice()),
+            ("word/media/r.png".to_owned(), png_bytes.as_slice()),
+        ])
+        .unwrap();
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .unwrap()
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let (pages, _sems) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .unwrap();
+
+        let cmds = &pages[0].commands;
+        let draw_imgs: Vec<_> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::DrawImage { rect, opacity, .. } => Some((*rect, *opacity)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(draw_imgs.len(), 2);
+        // First DrawImage is cropped 25% L + 25% R (vis_w = 0.5 -> full_w = 2 * 72 = 144 pt) and opacity 0.5.
+        assert!((draw_imgs[0].0.width() - 144.0).abs() < 0.5);
+        assert!((draw_imgs[0].1 - 0.5).abs() < 1e-4);
+        // Second DrawImage is uncropped opaque PNG -> 36 pt wide, opacity 1.0.
+        assert!((draw_imgs[1].0.width() - 36.0).abs() < 0.5);
+        assert!((draw_imgs[1].1 - 1.0).abs() < 1e-4);
+
+        // SVG PushOpacity(0.5) + PopOpacity balanced; crop PushClip/PopClip balanced.
+        let push_op = cmds
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::PushOpacity(o) if (*o - 0.5).abs() < 1e-4))
+            .count();
+        let pop_op = cmds
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::PopOpacity))
+            .count();
+        assert_eq!(push_op, 1);
+        assert_eq!(pop_op, 1);
+
+        let push_clips = cmds
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::PushClip(_)))
+            .count();
+        let pop_clips = cmds
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::PopClip))
+            .count();
+        assert_eq!(push_clips, pop_clips);
+        assert!(push_clips >= 1);
+    }
+
+    #[test]
+    fn paint_options_formatting_marks_off_by_default_and_emits_commands_when_enabled() {
+        use std::sync::Arc;
+
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{PaintOptions, paint_document_layout};
+
+        let defaults = PaintOptions::default();
+        assert!(!defaults.show_formatting_marks);
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t xml:space="preserve">a b</w:t><w:tab/><w:t>c&#x00A0;d</w:t><w:br/></w:r></w:p>
+                <w:p><w:r><w:t>Next&#x200F;</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+
+        let pages_baseline =
+            paint_document_layout(&layout, &pkg, &fonts, &defaults).expect("paint default");
+        let opts_off = PaintOptions {
+            show_formatting_marks: false,
+            ..PaintOptions::default()
+        };
+        let pages_off = paint_document_layout(&layout, &pkg, &fonts, &opts_off).expect("paint off");
+        assert_eq!(
+            pages_off[0].commands.len(),
+            pages_baseline[0].commands.len()
+        );
+        assert_eq!(
+            pages_off[0].content_hash(),
+            pages_baseline[0].content_hash()
+        );
+
+        let opts_on = PaintOptions {
+            show_formatting_marks: true,
+            ..PaintOptions::default()
+        };
+        let pages_on = paint_document_layout(&layout, &pkg, &fonts, &opts_on).expect("paint on");
+        assert!(pages_on[0].commands.len() > pages_off[0].commands.len());
+        assert_ne!(pages_on[0].content_hash(), pages_off[0].content_hash());
+    }
+
+    #[test]
+    fn paint_formatting_marks_handles_all_kinds_empty_paras_tables_headers_and_nan() {
+        use std::sync::Arc;
+
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{
+            FormattingMarkBox, FormattingMarkKind, LayoutOptions, layout_document_full,
+        };
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_HEADER, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_HEADER, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+            REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintOptions, paint_document_layout,
+            paint_document_layout_with_semantics,
+        };
+
+        let header_xml = format!(
+            r#"<w:hdr xmlns:w="{WML_NS}"><w:p><w:r><w:t xml:space="preserve">hdr text</w:t></w:r></w:p></w:hdr>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{OPC_RELS_NS}"><w:body>
+                <w:p>
+                    <w:r><w:t xml:space="preserve">a b</w:t><w:tab/><w:t>c&#x00A0;d</w:t><w:br/></w:r><w:dir w:val="rtl"><w:r><w:t>ef</w:t></w:r></w:dir>
+                </w:p>
+                <w:p/>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p>
+                    <w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>
+                    <w:r><w:t>before sec</w:t></w:r>
+                </w:p>
+                <w:tbl>
+                    <w:tblPr><w:tblW w:w="4320" w:type="dxa"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid>
+                    <w:tr><w:tc>
+                        <w:tcPr><w:tcW w:w="4320" w:type="dxa"/></w:tcPr>
+                        <w:p><w:r><w:t>cell</w:t><w:tab/><w:t>end</w:t></w:r></w:p>
+                    </w:tc></w:tr>
+                </w:tbl>
+                <w:p><w:r><w:t>after sec</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:headerReference w:type="default" r:id="rHdr"/>
+                    <w:pgSz w:w="12240" w:h="15840"/>
+                    <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+                </w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/header1.xml" ContentType="{CONTENT_TYPE_HEADER}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rHdr" Type="{REL_TYPE_HEADER}" Target="header1.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/header1.xml".to_owned(), header_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+
+        let opts_on = PaintOptions {
+            show_formatting_marks: true,
+            ..PaintOptions::default()
+        };
+        let (pages_off, _) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .expect("off");
+        let (pages_on, sems_on) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &opts_on).expect("on");
+
+        let count_mark_cmds = |cmds: &[DisplayCommand]| {
+            cmds.iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        DisplayCommand::FillPath { color, .. }
+                            | DisplayCommand::StrokePath { color, .. }
+                            if *color == super::FORMATTING_MARK_RGBA
+                    )
+                })
+                .count()
+        };
+        assert_eq!(count_mark_cmds(&pages_off[0].commands), 0);
+        assert!(count_mark_cmds(&pages_on[0].commands) >= 6);
+        assert!(pages_on.len() >= 2);
+        assert!(count_mark_cmds(&pages_on[1].commands) >= 2);
+        assert!(sems_on[0].blocks.iter().any(|b| {
+            b.role == crate::PdfBlockRole::Artifact && b.end_cmd > pages_off[0].commands.len()
+        }));
+
+        // Also test synthetic non-finite mark resilience on `emit_formatting_mark`.
+        let mut synthetic = crate::PageDisplayList::new(0, 612.0, 792.0).expect("list");
+        let nan_mark = FormattingMarkBox {
+            kind: FormattingMarkKind::Space,
+            x_pt: f64::NAN,
+            baseline_y_pt: 100.0,
+            font_size_pt: 11.0,
+            advance_pt: 4.0,
+        };
+        super::emit_formatting_mark(&nan_mark, Some((72.0, 540.0)), &mut synthetic);
+        assert!(synthetic.commands.is_empty());
+
+        let page_mark = FormattingMarkBox {
+            kind: FormattingMarkKind::PageBreak,
+            x_pt: 72.0,
+            baseline_y_pt: 120.0,
+            font_size_pt: 11.0,
+            advance_pt: 0.0,
+        };
+        super::emit_formatting_mark(&page_mark, None, &mut synthetic);
+        assert_eq!(count_mark_cmds(&synthetic.commands), 1);
+
+        let sec_mark = FormattingMarkBox {
+            kind: FormattingMarkKind::SectionBreak,
+            ..page_mark
+        };
+        super::emit_formatting_mark(&sec_mark, Some((72.0, 540.0)), &mut synthetic);
+        assert_eq!(count_mark_cmds(&synthetic.commands), 3);
+
+        let clean_pages = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default())
+            .expect("default");
+        assert_eq!(clean_pages[0].content_hash(), pages_off[0].content_hash());
+    }
+
+    #[test]
+    fn dark_canvas_inverts_dark_ink_preserves_images_and_isolates_pdf_and_print_preview() {
+        use std::io::Cursor;
+
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_IMAGE,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use super::adapt_color_for_dark_canvas;
+        use crate::{DisplayCommand, PaintOptions, Rgba8, paint_document_layout};
+
+        assert!(!PaintOptions::default().dark_canvas);
+        assert_eq!(
+            adapt_color_for_dark_canvas(Rgba8::BLACK, false),
+            Rgba8::BLACK
+        );
+        let adapted_black = adapt_color_for_dark_canvas(Rgba8::BLACK, true);
+        assert!(adapted_black.r >= 200 && adapted_black.g >= 200 && adapted_black.b >= 200);
+        let yellow = Rgba8::rgb(255, 220, 0);
+        let adapted_yellow = adapt_color_for_dark_canvas(yellow, true);
+        assert!(adapted_yellow.r >= 200 && adapted_yellow.g >= 180 && adapted_yellow.b < 80);
+
+        let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let pic_ns = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{r_ns}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}" xmlns:pic="{pic_ns}">
+              <w:body>
+                <w:p>
+                  <w:pPr><w:pBdr><w:bottom w:val="single" w:sz="8" w:color="000000"/></w:pBdr></w:pPr>
+                  <w:r><w:rPr><w:color w:val="000000"/></w:rPr><w:t>Hello Dark Canvas</w:t></w:r>
+                  <w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="1" name="Photo"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdPng"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdPng" Type="{REL_TYPE_IMAGE}" Target="media/r.png"/></Relationships>"#
+        );
+        let img = ImageBuffer::from_pixel(2, 2, Rgba([40_u8, 80_u8, 160_u8, 255_u8]));
+        let mut png_buf = Cursor::new(Vec::new());
+        img.write_to(&mut png_buf, ImageFormat::Png).unwrap();
+        let png_bytes = png_buf.into_inner();
+
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/media/r.png".to_owned(), png_bytes.as_slice()),
+        ])
+        .unwrap();
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .unwrap()
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+
+        let light_pages =
+            paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+        let dark_opts = PaintOptions {
+            dark_canvas: true,
+            ..PaintOptions::default()
+        };
+        let dark_pages = paint_document_layout(&layout, &pkg, &fonts, &dark_opts).unwrap();
+
+        assert_eq!(
+            light_pages[0].commands.first(),
+            Some(&DisplayCommand::FillRect {
+                rect: kurbo::Rect::new(
+                    0.0,
+                    0.0,
+                    layout.pages[0].width_pt,
+                    layout.pages[0].height_pt
+                ),
+                color: Rgba8::WHITE,
+            })
+        );
+        assert_eq!(
+            dark_pages[0].commands.first(),
+            Some(&DisplayCommand::FillRect {
+                rect: kurbo::Rect::new(
+                    0.0,
+                    0.0,
+                    layout.pages[0].width_pt,
+                    layout.pages[0].height_pt
+                ),
+                color: Rgba8::rgb(0x1E, 0x1E, 0x1E),
+            })
+        );
+
+        let light_glyph_color = light_pages[0]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::DrawGlyphRun { color, .. }
+                | DisplayCommand::DrawGlyphRunStyled { color, .. } => Some(*color),
+                _ => None,
+            })
+            .expect("light glyph");
+        let dark_glyph_color = dark_pages[0]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::DrawGlyphRun { color, .. }
+                | DisplayCommand::DrawGlyphRunStyled { color, .. } => Some(*color),
+                _ => None,
+            })
+            .expect("dark glyph");
+        assert_eq!(light_glyph_color, Rgba8::BLACK);
+        assert!(
+            dark_glyph_color.r >= 200 && dark_glyph_color.g >= 200 && dark_glyph_color.b >= 200
+        );
+
+        let dark_border_color = dark_pages[0]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::StrokePath { color, .. }
+                | DisplayCommand::StrokePathStyled { color, .. } => Some(*color),
+                _ => None,
+            })
+            .expect("dark border");
+        assert!(
+            dark_border_color.r >= 200 && dark_border_color.g >= 200 && dark_border_color.b >= 200
+        );
+
+        let light_img = light_pages[0]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::DrawImage { image, .. } => Some(Arc::clone(image)),
+                _ => None,
+            })
+            .expect("light image");
+        let dark_img = dark_pages[0]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::DrawImage { image, .. } => Some(Arc::clone(image)),
+                _ => None,
+            })
+            .expect("dark image");
+        assert_eq!(light_img.rgba8, dark_img.rgba8);
+    }
+
+    #[test]
+    fn dark_canvas_adapts_shading_paper_watermarks_and_formatting_marks() {
+        use super::{
+            DARK_CANVAS_PAPER_RGBA, FORMATTING_MARK_RGBA, adapt_color_for_dark_canvas,
+            adapt_paper_color_for_dark_canvas, adapt_shading_for_dark_canvas,
+        };
+        use crate::Rgba8;
+
+        // Transparent colors remain transparent.
+        assert_eq!(
+            adapt_color_for_dark_canvas(Rgba8::rgba(0, 0, 0, 0), true),
+            Rgba8::rgba(0, 0, 0, 0)
+        );
+        // Dark chromatic ink lifts in lightness while preserving hue dominance.
+        let navy = Rgba8::rgb(18, 45, 130);
+        let adapted_navy = adapt_color_for_dark_canvas(navy, true);
+        assert!(adapted_navy.b > adapted_navy.r && adapted_navy.b > 150);
+
+        // Paper adaptation maps white and near-white neutral to #1E1E1E, preserves dark paper.
+        assert_eq!(
+            adapt_paper_color_for_dark_canvas(Rgba8::WHITE, true),
+            DARK_CANVAS_PAPER_RGBA
+        );
+        assert_eq!(
+            adapt_paper_color_for_dark_canvas(Rgba8::rgb(245, 245, 245), true),
+            DARK_CANVAS_PAPER_RGBA
+        );
+        let dark_paper = Rgba8::rgb(20, 28, 40);
+        assert_eq!(
+            adapt_paper_color_for_dark_canvas(dark_paper, true),
+            dark_paper
+        );
+        let cream_paper = Rgba8::rgb(252, 246, 224);
+        let adapted_cream = adapt_paper_color_for_dark_canvas(cream_paper, true);
+        assert!(adapted_cream.r < 90 && adapted_cream.g < 90 && adapted_cream.b < 90);
+
+        // White and near-black shading adapt onto dark surface without blinding #FFFFFF fills.
+        let white_shd = adapt_shading_for_dark_canvas(Rgba8::WHITE, true);
+        assert!(white_shd.r < 70 && white_shd.g < 70 && white_shd.b < 70);
+        let black_shd = adapt_shading_for_dark_canvas(Rgba8::BLACK, true);
+        assert!(black_shd.r >= 30 && black_shd.r < 80);
+
+        // Bright yellow highlight shading dims cleanly while staying yellow-dominant.
+        let yellow_shd = adapt_shading_for_dark_canvas(Rgba8::rgb(255, 255, 0), true);
+        assert!(yellow_shd.r > 80 && yellow_shd.g > 80 && yellow_shd.b < 20);
+        assert_eq!(
+            adapt_shading_for_dark_canvas(Rgba8::rgb(255, 255, 0), false),
+            Rgba8::rgb(255, 255, 0)
+        );
+
+        // Formatting marks remain visible with preserved alpha.
+        let adapted_mark = adapt_color_for_dark_canvas(FORMATTING_MARK_RGBA, true);
+        assert_eq!(adapted_mark.a, FORMATTING_MARK_RGBA.a);
+        assert!(adapted_mark.b > adapted_mark.r);
+    }
+
+    #[test]
+    fn visual_aids_emit_gridlines_baseline_boundaries_and_strip_in_print_preview() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintOptions, StrokeDash, VisualAidPaintConfig, paint_document_layout,
+        };
+
+        assert_eq!(
+            PaintOptions::default().visual_aids,
+            VisualAidPaintConfig::default()
+        );
+        assert!(!VisualAidPaintConfig::default().show_gridlines);
+        assert!(!VisualAidPaintConfig::default().show_baseline_grid);
+        assert!(!VisualAidPaintConfig::default().show_text_boundaries);
+        assert!(!VisualAidPaintConfig::default().show_table_boundaries);
+        assert!(!VisualAidPaintConfig::default().show_break_labels);
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p><w:r><w:t>First page text</w:t></w:r></w:p>
+                <w:tbl>
+                  <w:tblGrid><w:gridCol w:w="2880"/><w:gridCol w:w="2880"/></w:tblGrid>
+                  <w:tr>
+                    <w:tc><w:p><w:r><w:t>Cell A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>Cell B</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                </w:tbl>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p><w:r><w:t>Second page text</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .unwrap();
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .unwrap()
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+
+        let default_pages =
+            paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+        assert!(!default_pages[0].commands.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePath { .. } | DisplayCommand::StrokePathStyled { .. }
+        )));
+
+        let aid_opts = PaintOptions {
+            visual_aids: VisualAidPaintConfig {
+                show_gridlines: true,
+                grid_spacing_pt: 36.0,
+                show_baseline_grid: true,
+                baseline_step_pt: 18.0,
+                show_text_boundaries: true,
+                show_table_boundaries: true,
+                show_break_labels: true,
+                show_style_spotlight: false,
+            },
+            ..PaintOptions::default()
+        };
+        let aid_pages = paint_document_layout(&layout, &pkg, &fonts, &aid_opts).unwrap();
+        let p0 = &aid_pages[0].commands;
+        let first_glyph_ix = p0
+            .iter()
+            .position(|c| {
+                matches!(
+                    c,
+                    DisplayCommand::DrawGlyphRun { .. } | DisplayCommand::DrawGlyphRunStyled { .. }
+                )
+            })
+            .expect("body text glyphs");
+        assert!(
+            p0[..first_glyph_ix]
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::StrokePath { .. })),
+            "gridlines / baseline grid / crop ticks must be painted behind body text"
+        );
+        assert!(
+            p0[..first_glyph_ix].iter().any(|c| matches!(
+                c,
+                DisplayCommand::StrokePathStyled {
+                    dash: StrokeDash::Dashed,
+                    ..
+                }
+            )),
+            "text boundaries must emit dashed column/margin rules behind body text"
+        );
+        assert!(
+            p0[..first_glyph_ix].iter().any(|c| matches!(
+                c,
+                DisplayCommand::StrokePathStyled {
+                    dash: StrokeDash::Dotted,
+                    ..
+                }
+            )),
+            "borderless table cells must emit dotted gridlines behind body text"
+        );
+        assert!(p0.len() > default_pages[0].commands.len());
+        assert!(
+            p0[first_glyph_ix..].iter().any(|c| matches!(
+                c,
+                DisplayCommand::StrokeRect { .. } | DisplayCommand::StrokePathStyled { .. }
+            )),
+            "break labels must emit compact label pill / rule at page break"
+        );
+    }
+
+    #[test]
+    fn visual_aids_adapt_dark_canvas_skip_outline_bound_spacing_and_respect_bordered_tables() {
+        use rocx_contracts::{DocumentViewMode, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintOptions, StrokeDash, VisualAidPaintConfig, paint_document_layout,
+        };
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:tbl>
+                  <w:tblPr>
+                    <w:tblBorders>
+                      <w:top w:val="single" w:sz="4" w:color="000000"/>
+                      <w:left w:val="single" w:sz="4" w:color="000000"/>
+                      <w:bottom w:val="single" w:sz="4" w:color="000000"/>
+                      <w:right w:val="single" w:sz="4" w:color="000000"/>
+                    </w:tblBorders>
+                  </w:tblPr>
+                  <w:tblGrid><w:gridCol w:w="2880"/></w:tblGrid>
+                  <w:tr><w:tc><w:p><w:r><w:t>Bordered</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:p><w:r><w:br w:type="column"/></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr><w:r><w:t>Sec</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .unwrap();
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .unwrap()
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+
+        let print_layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let mut outline_layout = print_layout.clone();
+        outline_layout.view_mode = DocumentViewMode::Outline;
+
+        let adversarial_aids = VisualAidPaintConfig {
+            show_gridlines: true,
+            grid_spacing_pt: f32::NAN,
+            show_baseline_grid: true,
+            baseline_step_pt: 0.1,
+            show_text_boundaries: true,
+            show_table_boundaries: true,
+            show_break_labels: true,
+            show_style_spotlight: false,
+        };
+        let light_opts = PaintOptions {
+            visual_aids: adversarial_aids,
+            ..PaintOptions::default()
+        };
+        let dark_opts = PaintOptions {
+            dark_canvas: true,
+            visual_aids: adversarial_aids,
+            ..PaintOptions::default()
+        };
+
+        // Outline skips all visual aids (identical to default options in Outline).
+        let outline_aids =
+            paint_document_layout(&outline_layout, &pkg, &fonts, &light_opts).unwrap();
+        let outline_plain =
+            paint_document_layout(&outline_layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+        assert_eq!(
+            outline_aids[0].content_hash(),
+            outline_plain[0].content_hash()
+        );
+
+        // Bordered table emits zero dotted table boundary lines.
+        let light_pages = paint_document_layout(&print_layout, &pkg, &fonts, &light_opts).unwrap();
+        assert!(!light_pages[0].commands.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathStyled {
+                dash: StrokeDash::Dotted,
+                ..
+            }
+        )));
+
+        // Dark canvas adapts visual-aid stroke/pill colors compared to light canvas.
+        let dark_pages = paint_document_layout(&print_layout, &pkg, &fonts, &dark_opts).unwrap();
+        assert_ne!(light_pages[0].content_hash(), dark_pages[0].content_hash());
+
+        // WebLayout / Draft continuous sheets paint visual aids safely without stalling.
+        let web_layout = layout_document_full(
+            &pkg,
+            &measurer,
+            None,
+            &LayoutOptions {
+                view_mode: DocumentViewMode::WebLayout,
+                ..LayoutOptions::default()
+            },
+        )
+        .unwrap();
+        let web_pages = paint_document_layout(&web_layout, &pkg, &fonts, &light_opts).unwrap();
+        assert!(!web_pages[0].commands.is_empty());
+    }
+
+    #[test]
+    fn multi_column_print_layout_without_section_break_emits_zero_section_break_labels() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{DisplayCommand, PaintOptions, VisualAidPaintConfig, paint_document_layout};
+
+        let make_pkg = |doc_xml: String| {
+            let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+            let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+            let ct = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+            );
+            let root_rels = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+            );
+            let doc_rels = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+            );
+            let zip = write_zip_deterministic(&[
+                ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+                ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+                (
+                    "word/_rels/document.xml.rels".to_owned(),
+                    doc_rels.as_bytes(),
+                ),
+                ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+                ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+                ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ])
+            .unwrap();
+            OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+                .unwrap()
+                .0
+        };
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+
+        // 1) Normal 2-column PrintLayout page without any section break.
+        let mut body_paras = String::new();
+        for i in 0..70 {
+            body_paras.push_str(&format!("<w:p><w:r><w:t>Line {i}</w:t></w:r></w:p>"));
+        }
+        let two_col_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>{body_paras}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>"#
+        );
+        let two_col_pkg = make_pkg(two_col_doc);
+        let two_col_layout =
+            layout_document_full(&two_col_pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        assert!(
+            two_col_layout.pages[0].columns.len() >= 2,
+            "expected side-by-side columns on page 0"
+        );
+        assert_eq!(two_col_layout.pages[0].columns[1].column_index, 1);
+
+        let break_only_opts = PaintOptions {
+            visual_aids: VisualAidPaintConfig {
+                show_break_labels: true,
+                ..VisualAidPaintConfig::default()
+            },
+            ..PaintOptions::default()
+        };
+        let two_col_pages =
+            paint_document_layout(&two_col_layout, &two_col_pkg, &fonts, &break_only_opts).unwrap();
+        let pill_count_no_break = two_col_pages[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::StrokeRect { .. }))
+            .count();
+        assert_eq!(
+            pill_count_no_break, 0,
+            "side-by-side columns without a section break must emit zero break label pills"
+        );
+
+        // 2) 2-column band followed by a continuous section break into a single-column band below.
+        let sec_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p><w:r><w:t>Col 1</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Col 2</w:t></w:r></w:p>
+                <w:p>
+                  <w:pPr><w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr></w:pPr>
+                  <w:r><w:t>End band 1</w:t></w:r>
+                </w:p>
+                <w:p><w:r><w:t>Band 2</w:t></w:r></w:p>
+                <w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let sec_pkg = make_pkg(sec_doc);
+        let sec_layout =
+            layout_document_full(&sec_pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let sec_pages =
+            paint_document_layout(&sec_layout, &sec_pkg, &fonts, &break_only_opts).unwrap();
+        let pill_count_with_sec = sec_pages[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::StrokeRect { .. }))
+            .count();
+        assert_eq!(
+            pill_count_with_sec, 1,
+            "continuous section transition between bands must emit exactly one Section Break label pill"
+        );
+    }
+
+    #[test]
+    fn style_spotlight_emits_deterministic_margin_tags_and_strips_in_pdf_and_print_preview() {
+        use std::sync::Arc;
+
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintOptions, VisualAidPaintConfig, paint_document_layout,
+            style_spotlight_color,
+        };
+
+        assert!(!VisualAidPaintConfig::default().show_style_spotlight);
+        assert!(!PaintOptions::default().visual_aids.show_style_spotlight);
+
+        let c_normal_a = style_spotlight_color("Normal");
+        let c_normal_b = style_spotlight_color("Normal");
+        let c_h1 = style_spotlight_color("Heading1");
+        let c_custom = style_spotlight_color("CalloutBox");
+        assert_eq!(c_normal_a, c_normal_b);
+        assert_ne!(c_normal_a, c_h1);
+        assert_ne!(c_h1, c_custom);
+
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+              <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+              <w:style w:type="paragraph" w:styleId="CalloutBox"><w:name w:val="Callout Box"/></w:style>
+            </w:styles>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Title Heading</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t>Clean normal paragraph.</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="CalloutBox"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>Overridden callout paragraph.</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+
+        let default_pages =
+            paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+        let spot_opts = PaintOptions {
+            visual_aids: VisualAidPaintConfig {
+                show_style_spotlight: true,
+                ..VisualAidPaintConfig::default()
+            },
+            ..PaintOptions::default()
+        };
+        let spot_pages = paint_document_layout(&layout, &pkg, &fonts, &spot_opts).unwrap();
+        let spot_pages_2 = paint_document_layout(&layout, &pkg, &fonts, &spot_opts).unwrap();
+
+        assert_eq!(
+            spot_pages[0].content_hash(),
+            spot_pages_2[0].content_hash(),
+            "Style Spotlight display list must be deterministic"
+        );
+        assert_ne!(
+            default_pages[0].content_hash(),
+            spot_pages[0].content_hash(),
+            "Style Spotlight must add overlay primitives relative to PaintOptions::default()"
+        );
+
+        let extra_fills = spot_pages[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::FillRect { .. }))
+            .count()
+            .saturating_sub(
+                default_pages[0]
+                    .commands
+                    .iter()
+                    .filter(|c| matches!(c, DisplayCommand::FillRect { .. }))
+                    .count(),
+            );
+        assert!(
+            extra_fills >= 6,
+            "expected left-margin accent bars and tag pills for 3 paragraphs, got {extra_fills}"
+        );
+
+        let dotted_override_strokes = spot_pages[0]
+            .commands
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    DisplayCommand::StrokePathStyled {
+                        dash: crate::StrokeDash::Dotted,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert!(
+            dotted_override_strokes >= 1,
+            "expected dotted direct-formatting indicator for overridden paragraph"
+        );
+    }
+
+    #[test]
+    fn style_spotlight_handles_dark_canvas_tables_empty_paras_and_outline_suppression() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{DocumentViewMode, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintOptions, StrokeDash, VisualAidPaintConfig, paint_document_layout,
+        };
+
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            </w:styles>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:rPr><w:lang w:val="en-US"/></w:rPr><w:t>Language only</w:t></w:r></w:p>
+                <w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr></w:p>
+                <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+              </w:body>
+            </w:document>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+
+        let dark_spot_opts = PaintOptions {
+            dark_canvas: true,
+            visual_aids: VisualAidPaintConfig {
+                show_style_spotlight: true,
+                ..VisualAidPaintConfig::default()
+            },
+            ..PaintOptions::default()
+        };
+        let dark_base_opts = PaintOptions {
+            dark_canvas: true,
+            ..PaintOptions::default()
+        };
+        let dark_spot = paint_document_layout(&layout, &pkg, &fonts, &dark_spot_opts).unwrap();
+        let dark_base = paint_document_layout(&layout, &pkg, &fonts, &dark_base_opts).unwrap();
+        assert_ne!(dark_spot[0].content_hash(), dark_base[0].content_hash());
+        // Only the empty paragraph with <w:pPr><w:rPr><w:b/></w:rPr></w:pPr> should emit a dotted stroke;
+        // the <w:lang w:val="en-US"/> run must NOT be flagged as direct formatting.
+        let dotted_count = dark_spot[0]
+            .commands
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    DisplayCommand::StrokePathStyled {
+                        dash: StrokeDash::Dotted,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(dotted_count, 1);
+
+        let mut outline_layout = layout;
+        outline_layout.view_mode = DocumentViewMode::Outline;
+        let outline_spot =
+            paint_document_layout(&outline_layout, &pkg, &fonts, &dark_spot_opts).unwrap();
+        let outline_base =
+            paint_document_layout(&outline_layout, &pkg, &fonts, &dark_base_opts).unwrap();
+        assert_eq!(
+            outline_spot[0].content_hash(),
+            outline_base[0].content_hash(),
+            "Style Spotlight must be suppressed in Outline view"
+        );
+    }
+
+    #[test]
+    fn variable_glyph_run_painter_helper_emits_and_adapts_dark_ink() {
+        use crate::{DisplayCommand, PageDisplayList, PositionedGlyph, Rgba8};
+
+        let mut page = PageDisplayList::new(0, 612.0, 792.0).expect("page");
+        let wght = rocx_contracts::FontVariationCoord::new(*b"wght", 700.0).unwrap();
+        let dark_adapted = super::adapt_color_for_dark_canvas(Rgba8::BLACK, true);
+        let glyphs = vec![PositionedGlyph {
+            glyph_id: 1,
+            x: 72.0,
+            y: 100.0,
+        }];
+        super::push_glyph_run(
+            123,
+            12.0,
+            dark_adapted,
+            0,
+            &[wght],
+            glyphs.clone(),
+            &mut page,
+        );
+        match &page.commands[0] {
+            DisplayCommand::DrawGlyphRunVariable(run) => {
+                assert_eq!(run.font_key, 123);
+                assert_eq!(run.variations, vec![(u32::from_be_bytes(*b"wght"), 700.0)]);
+                assert!(run.color.r >= 200 && run.color.g >= 200 && run.color.b >= 200);
+                assert_eq!(run.glyphs, glyphs);
+            }
+            other => panic!("expected DrawGlyphRunVariable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn paint_run_emits_variable_glyph_run_for_variation_coords() {
+        use crate::{DisplayCommand, PageDisplayList, PaintOptions};
+        use rocx_contracts::{DocumentViewMode, FontVariationCoord, NodeId};
+        use rocx_fonts::{FontKey, GlyphSynthesis};
+        use rocx_layout::{
+            GlyphPositionSlot, PositionedRun, PositionedRunKind, RgbColor, UnderlineStyle,
+            VerticalAlign,
+        };
+        use std::sync::Arc;
+
+        let pkg = rocx_store::OoxmlPackage::new_blank();
+        let fonts = rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly);
+        let opts = PaintOptions::default();
+        let mut ctx = super::PaintCtx {
+            pkg: &pkg,
+            fonts: &fonts,
+            options: &opts,
+            view_mode: DocumentViewMode::PrintLayout,
+            media_cache: std::collections::BTreeMap::new(),
+            filtered_raster_cache: std::collections::BTreeMap::new(),
+            semantics: None,
+            style_spotlight_indices: std::collections::BTreeMap::new(),
+            line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
+        };
+        let mut page = PageDisplayList::new(0, 612.0, 792.0).expect("page");
+        let run = PositionedRun {
+            part_id: pkg.main_part_id().clone(),
+            paragraph_id: NodeId(1),
+            utf16_start: 0,
+            utf16_len: 1,
+            is_rtl: false,
+            x_pt: 72.0,
+            baseline_y_pt: 100.0,
+            width_pt: 10.0,
+            ascent_pt: 8.0,
+            descent_pt: 2.0,
+            font_key: FontKey(7),
+            font_size_pt: 14.0,
+            synthesis: GlyphSynthesis::default(),
+            color: RgbColor::new(0, 0, 0),
+            underline: UnderlineStyle::None,
+            underline_color: None,
+            strike: false,
+            double_strike: false,
+            baseline_shift_pt: 0.0,
+            vertical_align: VerticalAlign::Baseline,
+            kind: PositionedRunKind::Text,
+            revision_decoration: None,
+            hyperlink_target: None,
+            glyphs: Arc::from([GlyphPositionSlot {
+                glyph_id: 42,
+                cluster_utf16: 0,
+                x_pt: 72.0,
+                y_pt: 100.0,
+                advance_pt: 8.0,
+                utf16_len: 1,
+            }]),
+            variation_coords: Some(Arc::from([
+                FontVariationCoord::new(*b"wght", 625.0).unwrap()
+            ])),
+        };
+        super::paint_run(&mut ctx, &run, 0, &mut page);
+        assert!(matches!(
+            page.commands.as_slice(),
+            [DisplayCommand::DrawGlyphRunVariable(var_run)]
+                if var_run.variations == vec![(u32::from_be_bytes(*b"wght"), 625.0)]
+        ));
+    }
+
+    #[test]
+    fn line_numbers_paint_and_command_round_trip() {
+        use crate::{DisplayCommand, PaintOptions, Rgba8, paint_document_layout_with_semantics};
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, PositionedLineNumber, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_STYLES,
+            OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
+        };
+
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Body text line</w:t></w:r></w:p>
+                <w:sectPr><w:lnNumType w:countBy="1" w:start="1" w:restart="newPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles_default = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_default.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = std::sync::Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(std::sync::Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let ln: &PositionedLineNumber = &layout.pages[0].line_numbers[0];
+        assert_eq!(ln.number, 1);
+
+        let (light_pages, _) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .unwrap();
+        let muted = Rgba8::rgb(0x66, 0x66, 0x66);
+        assert!(light_pages[0].commands.iter().any(|cmd| matches!(
+            cmd,
+            DisplayCommand::DrawGlyphRun { color, size_pt, glyphs, .. }
+                if *color == muted && (*size_pt - 9.0).abs() < 0.01 && !glyphs.is_empty()
+        )));
+
+        let dark_opts = PaintOptions {
+            dark_canvas: true,
+            ..PaintOptions::default()
+        };
+        let (dark_pages, _) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &dark_opts).unwrap();
+        let adapted = super::adapt_color_for_dark_canvas(muted, true);
+        assert!(dark_pages[0].commands.iter().any(|cmd| matches!(
+            cmd,
+            DisplayCommand::DrawGlyphRun { color, .. } if *color == adapted
+        )));
+    }
+
+    #[test]
+    fn subdocument_card_paints_crisp_border_and_link_label_in_light_and_dark_modes() {
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout_with_semantics};
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_STYLES, LifecycleOp,
+            OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_STYLES, TransactionOptions, TreePackageStore, WML_NS, write_zip_deterministic,
+        };
+
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Master Intro</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        let mut store = TreePackageStore::new(pkg);
+        store
+            .apply_lifecycle_op(
+                &LifecycleOp::InsertSubDocument {
+                    insert_after_block_id: None,
+                    target_path: "chapters/ch1.docx".to_owned(),
+                },
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+
+        let fonts = std::sync::Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(std::sync::Arc::clone(&fonts));
+        let layout =
+            layout_document_full(store.package(), &measurer, None, &LayoutOptions::default())
+                .unwrap();
+
+        let (light_pages, _) = paint_document_layout_with_semantics(
+            &layout,
+            store.package(),
+            &fonts,
+            &PaintOptions::default(),
+        )
+        .unwrap();
+        assert!(light_pages[0]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, DisplayCommand::StrokeRect { width_pt, .. } if (*width_pt - 0.75).abs() < 0.01)));
+        assert!(light_pages[0].commands.iter().any(
+            |cmd| matches!(cmd, DisplayCommand::DrawGlyphRun { glyphs, .. } if !glyphs.is_empty())
+        ));
+
+        let dark_opts = PaintOptions {
+            dark_canvas: true,
+            ..PaintOptions::default()
+        };
+        let (dark_pages, _) =
+            paint_document_layout_with_semantics(&layout, store.package(), &fonts, &dark_opts)
+                .unwrap();
+        assert_ne!(light_pages[0].content_hash(), dark_pages[0].content_hash());
+    }
+
+    #[test]
+    fn locked_subdocument_card_formats_locked_label_and_distinct_light_dark_accents() {
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        use crate::{DisplayCommand, PaintOptions, Rgba8, paint_document_layout_with_semantics};
+        use rocx_contracts::{NodeId, PartId, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, SubDocumentBox, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_STYLES,
+            OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_STYLES, REL_TYPE_SUBDOCUMENT, RELS_NS, WML_NS, write_zip_deterministic,
+        };
+
+        let part_id = PartId::new("word/document.xml").unwrap();
+        let unlocked_box = SubDocumentBox {
+            part_id: part_id.clone(),
+            node_id: NodeId(10),
+            rel_id: "rId5".to_owned(),
+            target_path: "chapters/ch1.docx".to_owned(),
+            rect: kurbo::Rect::new(72.0, 72.0, 540.0, 106.0),
+            locked: false,
+        };
+        assert_eq!(
+            super::format_subdocument_card_label(&unlocked_box),
+            "Subdocument: chapters/ch1.docx [rId5]"
+        );
+        let locked_box = SubDocumentBox {
+            locked: true,
+            ..unlocked_box
+        };
+        assert_eq!(
+            super::format_subdocument_card_label(&locked_box),
+            "Subdocument (Locked): chapters/ch1.docx [rId5]"
+        );
+
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId5" Type="{REL_TYPE_SUBDOCUMENT}" Target="chapters/ch1.docx" TargetMode="External"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body><w:p><w:subDoc r:id="rId5"/></w:p><w:sectPr/></w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let unlocked_layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let locked_opts = LayoutOptions {
+            locked_subdoc_rel_ids: BTreeSet::from(["rId5".to_owned()]),
+            ..LayoutOptions::default()
+        };
+        let locked_layout = layout_document_full(&pkg, &measurer, None, &locked_opts).unwrap();
+
+        let (light_unlocked, _) = paint_document_layout_with_semantics(
+            &unlocked_layout,
+            &pkg,
+            &fonts,
+            &PaintOptions::default(),
+        )
+        .unwrap();
+        let (light_locked, _) = paint_document_layout_with_semantics(
+            &locked_layout,
+            &pkg,
+            &fonts,
+            &PaintOptions::default(),
+        )
+        .unwrap();
+        assert_ne!(
+            light_unlocked[0].content_hash(),
+            light_locked[0].content_hash()
+        );
+        assert!(light_locked[0].commands.iter().any(|cmd| matches!(
+            cmd,
+            DisplayCommand::StrokeRect { color, width_pt, .. }
+                if *color == Rgba8::rgba(217, 155, 56, 220) && (*width_pt - 0.75).abs() < 0.01
+        )));
+
+        let dark_opts = PaintOptions {
+            dark_canvas: true,
+            ..PaintOptions::default()
+        };
+        let (dark_unlocked, _) =
+            paint_document_layout_with_semantics(&unlocked_layout, &pkg, &fonts, &dark_opts)
+                .unwrap();
+        let (dark_locked, _) =
+            paint_document_layout_with_semantics(&locked_layout, &pkg, &fonts, &dark_opts).unwrap();
+        assert_ne!(
+            dark_unlocked[0].content_hash(),
+            dark_locked[0].content_hash()
+        );
+        assert_ne!(
+            light_locked[0].content_hash(),
+            dark_locked[0].content_hash()
+        );
+        assert!(dark_locked[0].commands.iter().any(|cmd| matches!(
+            cmd,
+            DisplayCommand::StrokeRect { color, width_pt, .. }
+                if *color == Rgba8::rgba(217, 166, 78, 220) && (*width_pt - 0.75).abs() < 0.01
+        )));
+    }
+
+    #[test]
+    fn paint_embedded_drawing_effects_and_filtered_cache_work_deterministically() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{DocumentViewMode, ImageColorMode, ImageEffectsSpec, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{
+            BlockBox, CropRectFraction, DrawingBox, InlineSpacerKind, LayoutOptions,
+            layout_document_full,
+        };
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_STYLES,
+            OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_STYLES, TransactionOptions, TreeDocOp, TreeDocumentStore, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{DisplayCommand, PageDisplayList, PaintOptions, paint_document_layout};
+
+        let mut rgba_img = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::new(4, 4);
+        for (x, y, px) in rgba_img.enumerate_pixels_mut() {
+            *px = image::Rgba([200, (x * 40) as u8, (y * 50) as u8, 220]);
+        }
+        let mut png_cur = std::io::Cursor::new(Vec::new());
+        rgba_img
+            .write_to(&mut png_cur, image::ImageFormat::Png)
+            .expect("encode png");
+        let png_bytes = png_cur.into_inner();
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Pic</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        let mut store = TreeDocumentStore::new(pkg);
+        let pid = store.index().paragraphs()[0];
+        let ins = store
+            .transact([TreeDocOp::InsertDrawing {
+                paragraph_id: pid,
+                offset: 3,
+                width_emu: 914_400,
+                height_emu: 914_400,
+                content_type: "image/png".to_owned(),
+                bytes: png_bytes,
+                name: "FxPic".to_owned(),
+                alt_text: None,
+                anchor: None,
+            }])
+            .unwrap();
+        let drawing_id = *ins.created_nodes.last().unwrap();
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout_base =
+            layout_document_full(store.package(), &measurer, None, &LayoutOptions::default())
+                .unwrap();
+        let pages_base = paint_document_layout(
+            &layout_base,
+            store.package(),
+            &fonts,
+            &PaintOptions::default(),
+        )
+        .unwrap();
+
+        let sepia = ImageEffectsSpec {
+            color_mode: ImageColorMode::Sepia,
+            brightness: 10,
+            ..ImageEffectsSpec::default()
+        };
+        store
+            .transact_with(TransactionOptions::interactive(), |tx| {
+                tx.apply(&TreeDocOp::SetDrawingEffects {
+                    drawing_id,
+                    effects: sepia,
+                })
+            })
+            .unwrap();
+        let layout_fx =
+            layout_document_full(store.package(), &measurer, None, &LayoutOptions::default())
+                .unwrap();
+        let pages_fx = paint_document_layout(
+            &layout_fx,
+            store.package(),
+            &fonts,
+            &PaintOptions::default(),
+        )
+        .unwrap();
+        assert_ne!(pages_base[0].content_hash(), pages_fx[0].content_hash());
+
+        // Direct PaintCtx::filtered_raster_cache verification: first paint populates cache,
+        // repeated paint reuses exact cached Arc<RasterImageData>, different effect gets distinct entry.
+        let mut drawing_box = DrawingBox {
+            node_id: drawing_id,
+            part_id: store.package().main_part_id().clone(),
+            embed_rel_id: None,
+            rect: kurbo::Rect::new(0.0, 0.0, 72.0, 72.0),
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            opacity: 1.0,
+            crop: CropRectFraction::default(),
+            vector_path: None,
+            fill_color: None,
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            textbox_blocks: Arc::from([]),
+            image_effects: Some(sepia),
+            stroke_dash: rocx_contracts::ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow: false,
+            diagram_shapes: Arc::from([]),
+            attachment_card: None,
+        };
+        let rel_id = layout_fx.pages[0]
+            .columns
+            .iter()
+            .flat_map(|col| col.blocks.iter())
+            .filter_map(|blk| match blk {
+                BlockBox::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .flat_map(|p| p.lines.iter())
+            .flat_map(|l| l.spacers.iter())
+            .find_map(|sp| match &sp.kind {
+                InlineSpacerKind::InlineDrawing(Some(db)) => db.embed_rel_id.as_deref(),
+                _ => None,
+            })
+            .unwrap()
+            .to_owned();
+
+        let opts = PaintOptions::default();
+        let mut ctx = super::PaintCtx {
+            pkg: store.package(),
+            fonts: &fonts,
+            options: &opts,
+            view_mode: DocumentViewMode::PrintLayout,
+            media_cache: std::collections::BTreeMap::new(),
+            filtered_raster_cache: std::collections::BTreeMap::new(),
+            semantics: None,
+            style_spotlight_indices: std::collections::BTreeMap::new(),
+            line_number_color: crate::Rgba8::BLACK,
+        };
+        let mut list1 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        super::paint_embedded_drawing_media(&mut ctx, &drawing_box, &rel_id, &mut list1).unwrap();
+        assert_eq!(ctx.filtered_raster_cache.len(), 1);
+
+        let mut list2 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        super::paint_embedded_drawing_media(&mut ctx, &drawing_box, &rel_id, &mut list2).unwrap();
+        assert_eq!(ctx.filtered_raster_cache.len(), 1);
+        let extract_raster = |list: &PageDisplayList| {
+            list.commands
+                .iter()
+                .find_map(|c| match c {
+                    DisplayCommand::DrawImage { image, .. } => Some(Arc::clone(image)),
+                    _ => None,
+                })
+                .expect("DrawImage emitted")
+        };
+        assert!(Arc::ptr_eq(
+            &extract_raster(&list1),
+            &extract_raster(&list2)
+        ));
+
+        drawing_box.image_effects = Some(ImageEffectsSpec {
+            color_mode: ImageColorMode::Invert,
+            ..ImageEffectsSpec::default()
+        });
+        let mut list3 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        super::paint_embedded_drawing_media(&mut ctx, &drawing_box, &rel_id, &mut list3).unwrap();
+        assert_eq!(ctx.filtered_raster_cache.len(), 2);
+        assert!(!Arc::ptr_eq(
+            &extract_raster(&list1),
+            &extract_raster(&list3)
+        ));
+    }
+
+    #[test]
+    fn paint_shape_stroke_dash_patterns() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use kurbo::Shape;
+        use rocx_contracts::{DocumentViewMode, NodeId, ResourceLimits, ShapeStrokeDash};
+        use rocx_fonts::{DiscoveryMode, FontRegistry};
+        use rocx_layout::{CropRectFraction, DrawingBox, RgbColor};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, WML_NS, write_zip_deterministic,
+        };
+
+        use super::PaintOptions;
+        use crate::{DisplayCommand, PageDisplayList, StrokeDash};
+
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let opts = PaintOptions::default();
+        let mut ctx = super::PaintCtx {
+            pkg: &pkg,
+            fonts: &fonts,
+            options: &opts,
+            view_mode: DocumentViewMode::PrintLayout,
+            media_cache: BTreeMap::new(),
+            filtered_raster_cache: BTreeMap::new(),
+            semantics: None,
+            style_spotlight_indices: BTreeMap::new(),
+            line_number_color: crate::Rgba8::BLACK,
+        };
+        let rect = kurbo::Rect::new(10.0, 20.0, 110.0, 70.0);
+        let base = DrawingBox {
+            node_id: NodeId(77),
+            part_id: pkg.main_part_id().clone(),
+            embed_rel_id: None,
+            rect,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            opacity: 1.0,
+            crop: CropRectFraction::default(),
+            vector_path: Some(rect.to_path(0.25)),
+            fill_color: None,
+            stroke_color: Some(RgbColor::new(0x11, 0x22, 0x33)),
+            stroke_width_pt: 2.0,
+            textbox_blocks: Arc::from([]),
+            image_effects: None,
+            stroke_dash: ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow: false,
+            diagram_shapes: Arc::from([]),
+            attachment_card: None,
+        };
+
+        let mut list_solid = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        super::paint_drawing_box(&mut ctx, &base, 0, &mut list_solid).unwrap();
+        assert!(matches!(
+            list_solid.commands.as_slice(),
+            [DisplayCommand::StrokePath { .. }]
+        ));
+
+        for (dash, expected) in [
+            (ShapeStrokeDash::Dash, StrokeDash::Dashed),
+            (ShapeStrokeDash::Dot, StrokeDash::Dotted),
+            (ShapeStrokeDash::DashDot, StrokeDash::DashDot),
+        ] {
+            let mut db = base.clone();
+            db.stroke_dash = dash;
+            let mut list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+            super::paint_drawing_box(&mut ctx, &db, 0, &mut list).unwrap();
+            assert!(matches!(
+                list.commands.as_slice(),
+                [DisplayCommand::StrokePathStyled { dash: d, .. }] if *d == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn smartart_all_six_layouts_synthesize_and_paint_deterministically() {
+        use rocx_contracts::{SmartArtColorPalette, SmartArtLayoutKind};
+        use rocx_fonts::{BorrowedTextMeasurer, DiscoveryMode, FontRegistry};
+        use rocx_layout::{
+            DiagramShapeBox, LayoutOptions, ThemeCatalog, layout_document_full,
+            smartart::synthesize_smartart_shapes,
+        };
+        use rocx_store::{OoxmlPackage, SmartArtNode, SmartArtSpec, TreeDocOp, TreeDocumentStore};
+
+        use super::{PaintOptions, paint_diagram_shapes_preview, paint_document_layout};
+        use crate::DisplayCommand;
+
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer = BorrowedTextMeasurer::new(&fonts);
+
+        for (idx, layout_kind) in [
+            SmartArtLayoutKind::BasicBlockList,
+            SmartArtLayoutKind::BasicProcess,
+            SmartArtLayoutKind::BasicCycle,
+            SmartArtLayoutKind::Hierarchy,
+            SmartArtLayoutKind::BasicMatrix,
+            SmartArtLayoutKind::BasicPyramid,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let palette = [
+                SmartArtColorPalette::Accent1,
+                SmartArtColorPalette::Colorful,
+                SmartArtColorPalette::Accent2,
+                SmartArtColorPalette::Accent3,
+                SmartArtColorPalette::Monochrome,
+                SmartArtColorPalette::HighContrast,
+            ][idx];
+            let mut store = TreeDocumentStore::new(OoxmlPackage::new_blank());
+            let p0 = store.index().paragraphs()[0];
+            let spec = SmartArtSpec {
+                layout: layout_kind,
+                palette,
+                width_emu: 3_657_600,
+                height_emu: 2_286_000,
+                nodes: vec![
+                    SmartArtNode {
+                        id: "s1".to_owned(),
+                        label: "Input".to_owned(),
+                        children: vec![SmartArtNode {
+                            id: "s1a".to_owned(),
+                            label: "Detail".to_owned(),
+                            children: Vec::new(),
+                        }],
+                    },
+                    SmartArtNode {
+                        id: "s2".to_owned(),
+                        label: "Process".to_owned(),
+                        children: Vec::new(),
+                    },
+                    SmartArtNode {
+                        id: "s3".to_owned(),
+                        label: "Output".to_owned(),
+                        children: Vec::new(),
+                    },
+                ],
+            };
+            store
+                .transact([TreeDocOp::InsertSmartArt {
+                    paragraph_id: p0,
+                    offset: 0,
+                    spec: spec.clone(),
+                    anchor: None,
+                }])
+                .expect("insert smartart");
+            let pkg = store.snapshot();
+            let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+                .expect("layout");
+            let pages_a =
+                paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+            let pages_b =
+                paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+            assert_eq!(pages_a[0].content_hash(), pages_b[0].content_hash());
+            assert!(
+                pages_a[0].commands.iter().any(|c| matches!(
+                    c,
+                    DisplayCommand::FillPath { .. } | DisplayCommand::FillRect { .. }
+                )),
+                "expected vector fills for {layout_kind:?}"
+            );
+            assert!(
+                pages_a[0]
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, DisplayCommand::DrawGlyphRun { .. })),
+                "expected glyph runs for {layout_kind:?}"
+            );
+
+            let dark_pages = paint_document_layout(
+                &layout,
+                &pkg,
+                &fonts,
+                &PaintOptions {
+                    dark_canvas: true,
+                    ..PaintOptions::default()
+                },
+            )
+            .unwrap();
+            assert_ne!(pages_a[0].content_hash(), dark_pages[0].content_hash());
+
+            let direct_shapes: Vec<DiagramShapeBox> = synthesize_smartart_shapes(
+                &spec,
+                kurbo::Rect::new(0.0, 0.0, 288.0, 180.0),
+                &ThemeCatalog::default(),
+                Some(&measurer),
+                pkg.main_part_id(),
+                rocx_contracts::NodeId(0),
+            );
+            let preview_list =
+                paint_diagram_shapes_preview(&direct_shapes, 288.0, 180.0, false).unwrap();
+            assert!(!preview_list.commands.is_empty());
+        }
+    }
+
+    #[test]
+    fn smartart_dark_canvas_preserves_contrast_for_monochrome_and_all_palettes() {
+        use rocx_contracts::{NodeId, SmartArtColorPalette, SmartArtLayoutKind};
+        use rocx_fonts::{BorrowedTextMeasurer, DiscoveryMode, FontRegistry};
+        use rocx_layout::ThemeCatalog;
+        use rocx_layout::smartart::synthesize_smartart_shapes;
+        use rocx_store::{SmartArtNode, SmartArtSpec};
+
+        use super::{paint_diagram_shapes_preview, relative_luma};
+        use crate::DisplayCommand;
+
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer = BorrowedTextMeasurer::new(&fonts);
+        let theme = ThemeCatalog::default();
+        let part_id = rocx_contracts::PartId::new("word/document.xml").unwrap();
+        let nodes: Vec<SmartArtNode> = (1..=6)
+            .map(|i| SmartArtNode {
+                id: format!("n{i}"),
+                label: format!("Node {i}"),
+                children: Vec::new(),
+            })
+            .collect();
+
+        for palette in [
+            SmartArtColorPalette::Accent1,
+            SmartArtColorPalette::Colorful,
+            SmartArtColorPalette::Accent2,
+            SmartArtColorPalette::Accent3,
+            SmartArtColorPalette::Monochrome,
+            SmartArtColorPalette::HighContrast,
+        ] {
+            let spec = SmartArtSpec {
+                layout: SmartArtLayoutKind::BasicBlockList,
+                palette,
+                width_emu: 3_657_600,
+                height_emu: 2_286_000,
+                nodes: nodes.clone(),
+            };
+            let shapes = synthesize_smartart_shapes(
+                &spec,
+                kurbo::Rect::new(0.0, 0.0, 288.0, 180.0),
+                &theme,
+                Some(&measurer),
+                &part_id,
+                NodeId(1),
+            );
+            for dark_canvas in [false, true] {
+                let mut pairs = 0usize;
+                for shape in &shapes {
+                    if shape.fill_color.is_none() || shape.runs.is_empty() {
+                        continue;
+                    }
+                    let single = paint_diagram_shapes_preview(
+                        std::slice::from_ref(shape),
+                        288.0,
+                        180.0,
+                        dark_canvas,
+                    )
+                    .unwrap();
+                    let fill_col = single.commands.iter().rev().find_map(|c| match c {
+                        DisplayCommand::FillPath { color, .. }
+                        | DisplayCommand::FillRect { color, .. } => Some(*color),
+                        _ => None,
+                    });
+                    let run_col = single.commands.iter().find_map(|c| match c {
+                        DisplayCommand::DrawGlyphRun { color, .. } => Some(*color),
+                        _ => None,
+                    });
+                    if let (Some(bg), Some(fg)) = (fill_col, run_col) {
+                        let diff = (relative_luma(bg) - relative_luma(fg)).abs();
+                        assert!(
+                            diff >= 0.40,
+                            "low contrast ({diff:.3}) in {palette:?} dark={dark_canvas}: bg={bg:?} fg={fg:?}"
+                        );
+                        pairs += 1;
+                    }
+                }
+                assert_eq!(pairs, 6);
+            }
+        }
+    }
+
+    #[test]
+    fn paint_options_redaction_rects_emit_topmost_opaque_rectangles_without_affecting_defaults() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{RedactionStyle, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintOptions, Rgba8, paint_document_layout,
+            paint_document_layout_with_semantics,
+        };
+
+        let defaults = PaintOptions::default();
+        assert!(defaults.redaction_rects.is_empty());
+        assert!(!defaults.redaction_preview_mode);
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Confidential page one line</w:t></w:r></w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p><w:r><w:t>Page two body</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert_eq!(layout.pages.len(), 2);
+
+        let baseline =
+            paint_document_layout(&layout, &pkg, &fonts, &defaults).expect("baseline paint");
+        let preview_empty = PaintOptions {
+            redaction_preview_mode: true,
+            ..PaintOptions::default()
+        };
+        let empty_preview_pages =
+            paint_document_layout(&layout, &pkg, &fonts, &preview_empty).expect("empty preview");
+        assert_eq!(
+            baseline[0].content_hash(),
+            empty_preview_pages[0].content_hash()
+        );
+        assert_eq!(
+            baseline[1].content_hash(),
+            empty_preview_pages[1].content_hash()
+        );
+
+        let black_rect = kurbo::Rect::new(72.0, 72.0, 260.0, 96.0);
+        let white_rect = kurbo::Rect::new(72.0, 120.0, 220.0, 144.0);
+        let page1_rect = kurbo::Rect::new(80.0, 80.0, 200.0, 100.0);
+        let invalid_zero = kurbo::Rect::new(10.0, 10.0, 10.0, 40.0);
+        let invalid_nan = kurbo::Rect::new(f64::NAN, 10.0, 50.0, 40.0);
+
+        let opaque_opts = PaintOptions {
+            redaction_rects: vec![
+                (0, black_rect, RedactionStyle::Black),
+                (0, white_rect, RedactionStyle::White),
+                (1, page1_rect, RedactionStyle::Black),
+                (0, invalid_zero, RedactionStyle::Black),
+                (0, invalid_nan, RedactionStyle::Black),
+                (99, black_rect, RedactionStyle::Black),
+            ],
+            redaction_preview_mode: false,
+            ..PaintOptions::default()
+        };
+        let (opaque_pages, opaque_sem) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &opaque_opts)
+                .expect("opaque redaction paint");
+
+        let p0_base_len = baseline[0].commands.len();
+        assert_eq!(
+            &opaque_pages[0].commands[..p0_base_len],
+            &baseline[0].commands[..],
+            "existing page commands must remain completely unchanged before redaction overlays"
+        );
+        let p0_tail = &opaque_pages[0].commands[p0_base_len..];
+        assert!(
+            matches!(
+                p0_tail.first(),
+                Some(DisplayCommand::FillRect { rect, color })
+                    if *rect == black_rect && *color == Rgba8::BLACK
+            ),
+            "expected opaque black FillRect first in page 0 tail, got {p0_tail:?}"
+        );
+        assert!(
+            p0_tail.iter().any(|c| matches!(
+                c,
+                DisplayCommand::FillRect { rect, color }
+                    if *rect == white_rect && *color == Rgba8::WHITE
+            )),
+            "expected opaque white FillRect for White style, got {p0_tail:?}"
+        );
+        assert!(
+            p0_tail.iter().any(|c| matches!(
+                c,
+                DisplayCommand::StrokeRect { rect, color, width_pt }
+                    if *rect == white_rect && color.a == u8::MAX && *width_pt > 0.0
+            )),
+            "expected thin border StrokeRect for White style, got {p0_tail:?}"
+        );
+        assert_eq!(p0_tail.len(), 3, "unexpected extra commands: {p0_tail:?}");
+
+        let p1_base_len = baseline[1].commands.len();
+        assert_eq!(
+            &opaque_pages[1].commands[p1_base_len..],
+            &[DisplayCommand::FillRect {
+                rect: page1_rect,
+                color: Rgba8::BLACK,
+            }]
+        );
+        assert!(
+            !opaque_sem[0].blocks.is_empty(),
+            "semantics should remain populated"
+        );
+
+        let preview_opts = PaintOptions {
+            redaction_rects: vec![
+                (0, black_rect, RedactionStyle::Black),
+                (0, white_rect, RedactionStyle::White),
+            ],
+            redaction_preview_mode: true,
+            ..PaintOptions::default()
+        };
+        let preview_pages =
+            paint_document_layout(&layout, &pkg, &fonts, &preview_opts).expect("preview paint");
+        let preview_tail = &preview_pages[0].commands[p0_base_len..];
+        let translucent_fills = preview_tail
+            .iter()
+            .filter(|c| match c {
+                DisplayCommand::FillRect { color, .. } => color.a > 0 && color.a < u8::MAX,
+                _ => false,
+            })
+            .count();
+        assert_eq!(
+            translucent_fills, 2,
+            "expected translucent FillRect overlays in preview mode, got {preview_tail:?}"
+        );
+        assert!(
+            preview_tail
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::StrokePath { color, .. } if color.a > 0)),
+            "expected hatched StrokePath in preview mode, got {preview_tail:?}"
+        );
+        assert!(
+            preview_tail
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::StrokeRect { color, .. } if color.a > 0)),
+            "expected border StrokeRect in preview mode, got {preview_tail:?}"
+        );
+    }
+
+    #[test]
+    fn redaction_overlays_cover_headers_images_and_bound_hatch_paths() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{RedactionStyle, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, DRAWINGML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            PIC_NS, REL_TYPE_HEADER, REL_TYPE_IMAGE, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+            REL_TYPE_STYLES, RELS_NS, WML_NS, WP_NS, write_zip_deterministic,
+        };
+
+        use super::{MAX_REDACTION_HATCH_LINES, build_redaction_hatch_path};
+        use crate::{
+            DisplayCommand, PaintOptions, PdfBlockRole, paint_document_layout_with_semantics,
+        };
+
+        let mut png_buf = Vec::new();
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 40, 200, 255]));
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_buf),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+
+        let header_xml = format!(
+            r#"<w:hdr xmlns:w="{WML_NS}"><w:p><w:r><w:t>Header Secret</w:t></w:r></w:p></w:hdr>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}" xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}"><w:body>
+                <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+                <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Img"/><a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Img"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rImg"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+                <w:sectPr><w:headerReference w:type="default" r:id="rHdr"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rHdr" Type="{REL_TYPE_HEADER}" Target="header1.xml"/><Relationship Id="rImg" Type="{REL_TYPE_IMAGE}" Target="media/img1.png"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/header1.xml".to_owned(), header_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/media/img1.png".to_owned(), &png_buf),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+
+        let cover_rect = kurbo::Rect::new(0.0, 0.0, 612.0, 792.0);
+        let opts = PaintOptions {
+            redaction_rects: vec![(0, cover_rect, RedactionStyle::Black)],
+            ..PaintOptions::default()
+        };
+        let (pages, sem) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &opts).expect("paint");
+        let cmds = &pages[0].commands;
+        let last_idx = cmds.len() - 1;
+        assert!(matches!(
+            cmds[last_idx],
+            DisplayCommand::FillRect { rect, .. } if rect == cover_rect
+        ));
+        let last_glyph_or_image = cmds[..last_idx]
+            .iter()
+            .rposition(|c| {
+                matches!(
+                    c,
+                    DisplayCommand::DrawGlyphRun { .. }
+                        | DisplayCommand::DrawGlyphRunStyled { .. }
+                        | DisplayCommand::DrawImage { .. }
+                )
+            })
+            .expect("expected glyph and image commands before redaction");
+        assert!(last_glyph_or_image < last_idx);
+        assert!(
+            cmds[..last_idx]
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::DrawImage { .. })),
+            "expected DrawImage before redaction"
+        );
+        assert!(
+            sem[0]
+                .blocks
+                .iter()
+                .any(|b| b.role == PdfBlockRole::Artifact && b.end_cmd == cmds.len()),
+            "redaction command must be bracketed inside Artifact semantic node"
+        );
+
+        let huge_hatch =
+            build_redaction_hatch_path(kurbo::Rect::new(0.0, 0.0, 100_000.0, 100_000.0));
+        let move_count = huge_hatch
+            .elements()
+            .iter()
+            .filter(|el| matches!(el, kurbo::PathEl::MoveTo(_)))
+            .count();
+        assert!(
+            move_count > 0 && move_count <= MAX_REDACTION_HATCH_LINES,
+            "hatch line count {move_count} must stay bounded by {MAX_REDACTION_HATCH_LINES}"
+        );
+    }
+
+    #[test]
+    fn strict_predecoded_media_paints_pretranslated_svg_without_raw_parsing() {
+        use std::collections::BTreeMap;
+
+        use rocx_contracts::{PartId, ShapeStrokeDash};
+        use rocx_fonts::{DiscoveryMode, FontRegistry};
+        use rocx_layout::{CropRectFraction, DrawingBox};
+
+        use super::{PaintCtx, paint_embedded_drawing_media};
+        use crate::{
+            DisplayCommand, PageDisplayList, PaintOptions, PredecodedMediaCache,
+            PredecodedMediaEntry, Rgba8, translate_svg_intrinsic,
+        };
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect x="0" y="0" width="100" height="50" fill="#224466"/></svg>"##;
+        let (w_px, h_px, cmds) = translate_svg_intrinsic(svg).expect("intrinsic svg");
+        assert!((w_px - 100.0).abs() < 1e-6);
+        assert!((h_px - 50.0).abs() < 1e-6);
+        assert!(!cmds.is_empty());
+
+        let media_part = PartId::new("word/media/vector1.svg").unwrap();
+        let main_part = PartId::new("word/document.xml").unwrap();
+        let mut pkg = rocx_store::OoxmlPackage::new_blank();
+        // Put intentionally invalid bytes in raw_parts to prove strict mode never invokes usvg on them.
+        rocx_store::ensure_raw_part(
+            &mut pkg,
+            media_part.clone(),
+            "image/svg+xml",
+            b"corrupt".to_vec(),
+        )
+        .unwrap();
+        let rid = rocx_store::add_relationship(
+            &mut pkg,
+            Some(&main_part),
+            rocx_store::REL_TYPE_IMAGE,
+            "media/vector1.svg",
+            rocx_store::TargetMode::Internal,
+        )
+        .unwrap();
+
+        let mut cache = PredecodedMediaCache::new();
+        cache.insert(
+            media_part,
+            PredecodedMediaEntry::Svg {
+                width_px: w_px,
+                height_px: h_px,
+                commands: Arc::from(cmds),
+            },
+        );
+        let opts = PaintOptions {
+            predecoded_media: Some(Arc::new(cache)),
+            strict_predecoded_media: true,
+            ..PaintOptions::default()
+        };
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let mut ctx = PaintCtx {
+            pkg: &pkg,
+            fonts: &fonts,
+            options: &opts,
+            view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
+            media_cache: BTreeMap::new(),
+            filtered_raster_cache: BTreeMap::new(),
+            semantics: None,
+            style_spotlight_indices: BTreeMap::new(),
+            line_number_color: Rgba8::BLACK,
+        };
+        let drawing = DrawingBox {
+            node_id: rocx_contracts::NodeId(1),
+            part_id: main_part,
+            embed_rel_id: Some(Arc::from(rid.as_str())),
+            rect: kurbo::Rect::new(10.0, 20.0, 210.0, 120.0),
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            opacity: 1.0,
+            crop: CropRectFraction::default(),
+            vector_path: None,
+            fill_color: None,
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            textbox_blocks: Arc::from([]),
+            image_effects: None,
+            stroke_dash: ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow: false,
+            diagram_shapes: Arc::from([]),
+            attachment_card: None,
+        };
+        let mut list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        paint_embedded_drawing_media(&mut ctx, &drawing, &rid, &mut list)
+            .expect("pretranslated svg paints");
+        assert!(
+            list.commands
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::FillPath { .. })),
+            "expected vector fill command from pretranslated svg"
+        );
+
+        let strict_empty = PaintOptions {
+            predecoded_media: None,
+            strict_predecoded_media: true,
+            ..PaintOptions::default()
+        };
+        let mut strict_ctx = PaintCtx {
+            pkg: &pkg,
+            fonts: &fonts,
+            options: &strict_empty,
+            view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
+            media_cache: BTreeMap::new(),
+            filtered_raster_cache: BTreeMap::new(),
+            semantics: None,
+            style_spotlight_indices: BTreeMap::new(),
+            line_number_color: Rgba8::BLACK,
+        };
+        let mut empty_list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        paint_embedded_drawing_media(&mut strict_ctx, &drawing, &rid, &mut empty_list)
+            .expect("strict mode skips unverified raw part safely");
+        assert!(empty_list.commands.is_empty());
+    }
+
+    #[test]
+    fn paint_single_page_layout_matches_full_paint_and_checks_bounds() {
+        let pkg = rocx_store::OoxmlPackage::new_blank();
+        let fonts = rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly);
+        let measurer = rocx_fonts::ShapedTextMeasurer::new(std::sync::Arc::new(
+            rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly),
+        ));
+        let layout = rocx_layout::layout_document_full(
+            &pkg,
+            &measurer,
+            None,
+            &rocx_layout::LayoutOptions::default(),
+        )
+        .expect("layout");
+        let opts = crate::PaintOptions::default();
+        let full = super::paint_document_layout(&layout, &pkg, &fonts, &opts).expect("full paint");
+        let single =
+            super::paint_single_page_layout(&layout, 0, &pkg, &fonts, &opts).expect("single paint");
+        assert_eq!(single.content_hash(), full[0].content_hash());
+        assert_eq!(single, full[0]);
+        assert!(super::paint_single_page_layout(&layout, 99, &pkg, &fonts, &opts).is_err());
+    }
+}

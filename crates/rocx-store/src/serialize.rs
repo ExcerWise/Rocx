@@ -1,0 +1,879 @@
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use crate::errors::StoreError;
+use crate::namespaces::{
+    ADEC_NS, CP_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DRAWINGML_NS, MC_NS, OLE_OFFICE_NS, OMML_NS,
+    PIC_NS, RELS_NS, ROCX_EXT_NS, VML_NS, W14_NS, W15_NS, WML_NS, WP_NS, WP14_NS, WPS_NS, XML_NS,
+    XMLNS_NS, XSI_NS, XmlNamespace,
+};
+use crate::tree::classify::{
+    is_mc_prefix_list_attr, is_mc_qname_list_attr, is_qname_valued_attr, is_xml_indentation,
+    split_qname_token,
+};
+use crate::tree::repair::{own_xml_space, serialized_property_order};
+use crate::tree::{NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart};
+use crate::xml::NamespaceBinding;
+use crate::xml_util::{escape_xml, escape_xml_attr, is_valid_xml_text, is_xml_ncname};
+
+const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
+
+const STANDARD_PREFIXES: &[(&str, &str)] = &[
+    (WML_NS, "w"),
+    (MC_NS, "mc"),
+    (XSI_NS, "xsi"),
+    (RELS_NS, "r"),
+    (DRAWINGML_NS, "a"),
+    (WP_NS, "wp"),
+    (PIC_NS, "pic"),
+    (W14_NS, "w14"),
+    (W15_NS, "w15"),
+    (OMML_NS, "m"),
+    (VML_NS, "v"),
+    (OLE_OFFICE_NS, "o"),
+    (WPS_NS, "wps"),
+    (WP14_NS, "wp14"),
+    (ADEC_NS, "adec"),
+    (ROCX_EXT_NS, "rocx"),
+    (CP_NS, "cp"),
+    (DC_NS, "dc"),
+    (DCTERMS_NS, "dcterms"),
+    (DCMITYPE_NS, "dcmitype"),
+];
+
+pub(crate) struct ControlledPrefixes {
+    by_uri: BTreeMap<String, String>,
+    attribute_aliases: BTreeMap<String, String>,
+}
+
+pub(crate) fn default_namespace_bindings() -> BTreeMap<String, XmlNamespace> {
+    let mut map = BTreeMap::new();
+    map.insert("xml".to_owned(), XmlNamespace::Xml);
+    map.insert("xmlns".to_owned(), XmlNamespace::Xmlns);
+    map
+}
+
+pub(crate) fn extended_bindings<'a>(
+    inherited: &'a BTreeMap<String, XmlNamespace>,
+    bindings: &[NamespaceBinding],
+) -> Cow<'a, BTreeMap<String, XmlNamespace>> {
+    if bindings.is_empty() {
+        return Cow::Borrowed(inherited);
+    }
+    let mut next = inherited.clone();
+    for binding in bindings {
+        next.insert(binding.prefix.clone(), binding.namespace.clone());
+    }
+    Cow::Owned(next)
+}
+
+pub(crate) fn wml_text_needs_xml_space_preserve(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    matches!(bytes.first(), Some(b' ' | b'\t' | b'\r' | b'\n'))
+        || matches!(bytes.last(), Some(b' ' | b'\t' | b'\r' | b'\n'))
+        || bytes.contains(&b'\t')
+}
+
+pub(crate) fn wml_text_value_of(elem: &OoxmlElement) -> String {
+    let mut out = String::new();
+    for child in &elem.children {
+        if let Some(text) = child.as_text() {
+            out.push_str(&text.value);
+        }
+    }
+    out
+}
+
+pub(crate) fn normalized_element_attributes(elem: &OoxmlElement) -> Cow<'_, [OoxmlAttribute]> {
+    if !matches!(
+        elem.kind,
+        NodeKind::Text | NodeKind::DeletedText | NodeKind::InstrText
+    ) {
+        return Cow::Borrowed(&elem.attributes);
+    }
+    let text = wml_text_value_of(elem);
+    let needs_preserve = wml_text_needs_xml_space_preserve(&text);
+    let mut out: Vec<OoxmlAttribute> = elem
+        .attributes
+        .iter()
+        .filter(|attr| {
+            !(attr.namespace == XmlNamespace::Xml && attr.local_name.as_ref() == "space")
+        })
+        .cloned()
+        .collect();
+    if needs_preserve {
+        out.push(OoxmlAttribute {
+            namespace: XmlNamespace::Xml,
+            local_name: Arc::from("space"),
+            prefix: Some(Arc::from("xml")),
+            value: Box::from("preserve"),
+        });
+    }
+    Cow::Owned(out)
+}
+
+pub(crate) fn inherited_preserve_of(attrs: &[OoxmlAttribute], inherited: bool) -> bool {
+    own_xml_space(attrs).unwrap_or(inherited)
+}
+
+pub(crate) fn keeps_all_text_for_emit(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Text
+            | NodeKind::DeletedText
+            | NodeKind::InstrText
+            | NodeKind::DrawingPositionAlign
+            | NodeKind::DrawingPositionOffset
+    )
+}
+
+pub(crate) fn significant_children(elem: &OoxmlElement, preserve: bool) -> Cow<'_, [OoxmlNode]> {
+    let has_text = elem.children.iter().any(OoxmlNode::is_text);
+    if !has_text || preserve || keeps_all_text_for_emit(elem.kind) {
+        return Cow::Borrowed(&elem.children);
+    }
+    let has_element = elem.children.iter().any(|child| !child.is_text());
+    let has_non_blank_text = elem.children.iter().any(|child| {
+        child
+            .as_text()
+            .is_some_and(|t| !is_xml_indentation(&t.value))
+    });
+    if !has_element || has_non_blank_text {
+        return Cow::Borrowed(&elem.children);
+    }
+    let filtered: Vec<OoxmlNode> = elem
+        .children
+        .iter()
+        .filter(|child| {
+            child
+                .as_text()
+                .is_none_or(|t| !is_xml_indentation(&t.value))
+        })
+        .cloned()
+        .collect();
+    Cow::Owned(filtered)
+}
+
+pub(crate) fn resolved_qname_token(
+    token: &str,
+    bindings: &BTreeMap<String, XmlNamespace>,
+) -> Result<(XmlNamespace, String), StoreError> {
+    let (prefix, local) = split_qname_token(token)?;
+    let ns = match prefix {
+        None => bindings.get("").cloned().unwrap_or(XmlNamespace::None),
+        Some("xmlns") => {
+            return Err(StoreError::Xml(
+                "`xmlns` prefix cannot appear in QName value".to_owned(),
+            ));
+        }
+        Some(p) => bindings.get(p).cloned().ok_or_else(|| {
+            StoreError::Xml(format!("undeclared QName prefix `{p}` in `{token}`"))
+        })?,
+    };
+    Ok((ns, local.to_owned()))
+}
+
+pub(crate) fn resolved_prefix_namespace_set(
+    value: &str,
+    bindings: &BTreeMap<String, XmlNamespace>,
+) -> Result<Vec<String>, StoreError> {
+    let mut uris = BTreeSet::new();
+    for prefix in value.split_whitespace() {
+        if !is_xml_ncname(prefix) {
+            return Err(StoreError::Xml(format!(
+                "invalid NCName prefix `{prefix}` in MC prefix list"
+            )));
+        }
+        let ns = bindings
+            .get(prefix)
+            .ok_or_else(|| StoreError::Xml(format!("undeclared prefix `{prefix}` in MC list")))?;
+        uris.insert(ns.as_str().to_owned());
+    }
+    Ok(uris.into_iter().collect())
+}
+
+fn collect_namespaces_and_aliases(
+    elem: &OoxmlElement,
+    namespace_uris: &mut BTreeSet<String>,
+    alias_uris: &mut BTreeMap<String, BTreeSet<String>>,
+) {
+    if elem.namespace != XmlNamespace::None {
+        namespace_uris.insert(elem.namespace.as_str().to_owned());
+    }
+    for attr in &elem.attributes {
+        if attr.namespace != XmlNamespace::None {
+            namespace_uris.insert(attr.namespace.as_str().to_owned());
+        }
+    }
+    for binding in elem.namespace_bindings() {
+        if binding.namespace != XmlNamespace::None {
+            namespace_uris.insert(binding.namespace.as_str().to_owned());
+        }
+        alias_uris
+            .entry(binding.prefix.clone())
+            .or_default()
+            .insert(binding.namespace.as_str().to_owned());
+    }
+    for child in &elem.children {
+        if let Some(child_elem) = child.as_element() {
+            collect_namespaces_and_aliases(child_elem, namespace_uris, alias_uris);
+        }
+    }
+}
+
+fn collect_non_empty_prefix_uris(
+    elem: &OoxmlElement,
+    inherited: &BTreeMap<String, XmlNamespace>,
+    default_uri: Option<&str>,
+    needs_non_empty: &mut BTreeSet<String>,
+) {
+    let bindings = extended_bindings(inherited, elem.namespace_bindings());
+    if elem.namespace != XmlNamespace::None
+        && default_uri == Some(elem.namespace.as_str())
+        && bindings.get("").map(XmlNamespace::as_str) != Some(elem.namespace.as_str())
+    {
+        needs_non_empty.insert(elem.namespace.as_str().to_owned());
+    }
+    for attr in &elem.attributes {
+        if attr.namespace != XmlNamespace::None {
+            needs_non_empty.insert(attr.namespace.as_str().to_owned());
+        }
+        if is_mc_prefix_list_attr(attr, &elem.namespace, &elem.local_name) {
+            if let Ok(uris) = resolved_prefix_namespace_set(&attr.value, bindings.as_ref()) {
+                for uri in uris {
+                    needs_non_empty.insert(uri);
+                }
+            }
+        } else if is_qname_valued_attr(attr) {
+            for token in attr.value.split_whitespace() {
+                if let Ok((ns, _)) = resolved_qname_token(token, bindings.as_ref())
+                    && ns != XmlNamespace::None
+                {
+                    needs_non_empty.insert(ns.as_str().to_owned());
+                }
+            }
+        }
+    }
+    for child in &elem.children {
+        if let Some(child_elem) = child.as_element() {
+            collect_non_empty_prefix_uris(
+                child_elem,
+                bindings.as_ref(),
+                default_uri,
+                needs_non_empty,
+            );
+        }
+    }
+}
+
+fn alias_conflicts(
+    prefix: &str,
+    target_uri: &str,
+    alias_uris: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
+    alias_uris
+        .get(prefix)
+        .is_some_and(|uris| uris.iter().any(|u| u != target_uri))
+}
+
+fn preferred_authored_prefix(
+    uri: &str,
+    alias_uris: &BTreeMap<String, BTreeSet<String>>,
+    used: &HashSet<String>,
+) -> Option<String> {
+    let mut candidates: Vec<&str> = alias_uris
+        .iter()
+        .filter_map(|(prefix, uris)| {
+            if !prefix.is_empty()
+                && is_xml_ncname(prefix)
+                && !used.contains(prefix.as_str())
+                && uris.len() == 1
+                && uris.contains(uri)
+            {
+                Some(prefix.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    candidates.sort_unstable();
+    candidates.first().map(|s| (*s).to_owned())
+}
+
+fn allocate_prefix(
+    uri: &str,
+    preferred: &str,
+    alias_uris: &BTreeMap<String, BTreeSet<String>>,
+    used: &mut HashSet<String>,
+) -> String {
+    let mut candidate = preferred.to_owned();
+    let mut suffix = 0usize;
+    while used.contains(&candidate) || alias_conflicts(&candidate, uri, alias_uris) {
+        suffix += 1;
+        candidate = if preferred.is_empty() {
+            format!("ns{suffix}")
+        } else {
+            format!("{preferred}{suffix}")
+        };
+    }
+    used.insert(candidate.clone());
+    candidate
+}
+
+fn allocate_fallback_prefix(
+    uri: &str,
+    alias_uris: &BTreeMap<String, BTreeSet<String>>,
+    used: &mut HashSet<String>,
+    generated: &mut usize,
+) -> String {
+    if let Some(authored) = preferred_authored_prefix(uri, alias_uris, used) {
+        used.insert(authored.clone());
+        return authored;
+    }
+    loop {
+        *generated += 1;
+        let candidate = format!("ns{}", *generated);
+        if !used.contains(&candidate) && !alias_conflicts(&candidate, uri, alias_uris) {
+            used.insert(candidate.clone());
+            return candidate;
+        }
+    }
+}
+
+fn controlled_prefix_map(root: &OoxmlElement) -> ControlledPrefixes {
+    let mut namespace_uris = BTreeSet::new();
+    let mut alias_uris = BTreeMap::new();
+    collect_namespaces_and_aliases(root, &mut namespace_uris, &mut alias_uris);
+    namespace_uris.remove("");
+    namespace_uris.remove(XML_NS);
+    namespace_uris.remove(XMLNS_NS);
+
+    let mut by_uri = BTreeMap::new();
+    by_uri.insert(XML_NS.to_owned(), "xml".to_owned());
+    let mut used: HashSet<String> = ["xml".to_owned(), "xmlns".to_owned()].into_iter().collect();
+
+    let root_default = root.namespace != XmlNamespace::None
+        && root
+            .namespace_bindings()
+            .iter()
+            .any(|b| b.prefix.is_empty() && b.namespace == root.namespace);
+    let default_uri = if root_default {
+        let uri = root.namespace.as_str().to_owned();
+        by_uri.insert(uri.clone(), String::new());
+        used.insert(String::new());
+        namespace_uris.remove(&uri);
+        Some(uri)
+    } else {
+        None
+    };
+
+    for &(std_uri, std_prefix) in STANDARD_PREFIXES {
+        if namespace_uris.remove(std_uri) {
+            let prefix = allocate_prefix(std_uri, std_prefix, &alias_uris, &mut used);
+            by_uri.insert(std_uri.to_owned(), prefix);
+        }
+    }
+
+    let mut generated = 0usize;
+    let remaining: Vec<String> = namespace_uris.into_iter().collect();
+    for uri in remaining {
+        let prefix = allocate_fallback_prefix(&uri, &alias_uris, &mut used, &mut generated);
+        by_uri.insert(uri, prefix);
+    }
+
+    let mut needs_non_empty = BTreeSet::new();
+    let base = default_namespace_bindings();
+    collect_non_empty_prefix_uris(root, &base, default_uri.as_deref(), &mut needs_non_empty);
+    needs_non_empty.remove("");
+    needs_non_empty.remove(XML_NS);
+    needs_non_empty.remove(XMLNS_NS);
+
+    let mut attribute_aliases = BTreeMap::new();
+    for uri in needs_non_empty {
+        if by_uri.get(&uri).is_some_and(String::is_empty) {
+            let preferred_std = STANDARD_PREFIXES
+                .iter()
+                .find(|&&(std_uri, _)| std_uri == uri)
+                .map(|&(_, p)| p);
+            let alias = if let Some(std_p) = preferred_std {
+                allocate_prefix(&uri, std_p, &alias_uris, &mut used)
+            } else {
+                allocate_fallback_prefix(&uri, &alias_uris, &mut used, &mut generated)
+            };
+            attribute_aliases.insert(uri, alias);
+        }
+    }
+
+    ControlledPrefixes {
+        by_uri,
+        attribute_aliases,
+    }
+}
+
+fn assert_serializable_name(local_name: &str) -> Result<(), StoreError> {
+    if !is_xml_ncname(local_name) {
+        return Err(StoreError::Xml(format!(
+            "invalid XML local name for serialization: `{local_name}`"
+        )));
+    }
+    Ok(())
+}
+
+fn assert_serializable_namespace(ns: &XmlNamespace) -> Result<(), StoreError> {
+    if *ns == XmlNamespace::Xmlns {
+        return Err(StoreError::Xml(
+            "the XMLNS namespace cannot name an OOXML element or attribute".to_owned(),
+        ));
+    }
+    if !is_valid_xml_text(ns.as_str()) {
+        return Err(StoreError::InvalidXmlText(
+            "namespace URI contains invalid XML 1.0 characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn prefix_for_attribute_or_qname<'a>(
+    ns: &XmlNamespace,
+    prefixes: &'a ControlledPrefixes,
+) -> Result<&'a str, StoreError> {
+    let uri = ns.as_str();
+    if let Some(alias) = prefixes.attribute_aliases.get(uri) {
+        return Ok(alias.as_str());
+    }
+    let prefix = prefixes
+        .by_uri
+        .get(uri)
+        .ok_or_else(|| StoreError::Xml(format!("no controlled prefix for namespace `{uri}`")))?;
+    if prefix.is_empty() {
+        return Err(StoreError::Xml(format!(
+            "namespace `{uri}` requires a non-empty controlled prefix"
+        )));
+    }
+    Ok(prefix.as_str())
+}
+
+fn controlled_element_qname(
+    ns: &XmlNamespace,
+    local_name: &str,
+    bindings: &BTreeMap<String, XmlNamespace>,
+    prefixes: &ControlledPrefixes,
+) -> Result<String, StoreError> {
+    assert_serializable_name(local_name)?;
+    assert_serializable_namespace(ns)?;
+    if *ns == XmlNamespace::None {
+        if bindings
+            .get("")
+            .is_some_and(|default_ns| *default_ns != XmlNamespace::None)
+        {
+            return Err(StoreError::Xml(format!(
+                "unqualified element `{local_name}` under non-empty default namespace"
+            )));
+        }
+        return Ok(local_name.to_owned());
+    }
+    let uri = ns.as_str();
+    let prefix = prefixes
+        .by_uri
+        .get(uri)
+        .ok_or_else(|| StoreError::Xml(format!("no controlled prefix for namespace `{uri}`")))?;
+    if prefix.is_empty() {
+        if bindings.get("") == Some(ns) {
+            return Ok(local_name.to_owned());
+        }
+        let alias = prefix_for_attribute_or_qname(ns, prefixes)?;
+        return Ok(format!("{alias}:{local_name}"));
+    }
+    Ok(format!("{prefix}:{local_name}"))
+}
+
+fn controlled_attribute_qname(
+    ns: &XmlNamespace,
+    local_name: &str,
+    prefixes: &ControlledPrefixes,
+) -> Result<String, StoreError> {
+    assert_serializable_name(local_name)?;
+    assert_serializable_namespace(ns)?;
+    if *ns == XmlNamespace::None {
+        return Ok(local_name.to_owned());
+    }
+    let prefix = prefix_for_attribute_or_qname(ns, prefixes)?;
+    Ok(format!("{prefix}:{local_name}"))
+}
+
+fn sorted_unique_attributes(attrs: &[OoxmlAttribute]) -> Result<Vec<&OoxmlAttribute>, StoreError> {
+    if attrs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut refs: Vec<&OoxmlAttribute> = attrs.iter().collect();
+    for attr in &refs {
+        assert_serializable_name(&attr.local_name)?;
+        assert_serializable_namespace(&attr.namespace)?;
+    }
+    if refs.len() == 1 {
+        return Ok(refs);
+    }
+    refs.sort_by(|a, b| {
+        a.namespace
+            .as_str()
+            .cmp(b.namespace.as_str())
+            .then_with(|| a.local_name.as_ref().cmp(b.local_name.as_ref()))
+    });
+    for pair in refs.windows(2) {
+        if pair[0].namespace == pair[1].namespace && pair[0].local_name == pair[1].local_name {
+            return Err(StoreError::Xml(format!(
+                "duplicate expanded attribute `{}` in namespace `{}`",
+                pair[0].local_name, pair[0].namespace
+            )));
+        }
+    }
+    Ok(refs)
+}
+
+fn controlled_attribute_value(
+    attr: &OoxmlAttribute,
+    owner: &OoxmlElement,
+    bindings: &BTreeMap<String, XmlNamespace>,
+    prefixes: &ControlledPrefixes,
+) -> Result<String, StoreError> {
+    if is_mc_prefix_list_attr(attr, &owner.namespace, &owner.local_name) {
+        let uris = resolved_prefix_namespace_set(&attr.value, bindings)?;
+        let mut rewritten: Vec<String> = Vec::with_capacity(uris.len());
+        for uri in uris {
+            let ns = XmlNamespace::from_uri(&uri);
+            rewritten.push(prefix_for_attribute_or_qname(&ns, prefixes)?.to_owned());
+        }
+        rewritten.sort();
+        return Ok(rewritten.join(" "));
+    }
+    if !is_qname_valued_attr(attr) {
+        return Ok(attr.value.as_ref().to_owned());
+    }
+    let mut tokens = Vec::new();
+    for token in attr.value.split_whitespace() {
+        let (ns, local) = resolved_qname_token(token, bindings)?;
+        assert_serializable_name(&local)?;
+        assert_serializable_namespace(&ns)?;
+        if ns == XmlNamespace::None {
+            tokens.push(local);
+        } else {
+            let prefix = prefix_for_attribute_or_qname(&ns, prefixes)?;
+            tokens.push(format!("{prefix}:{local}"));
+        }
+    }
+    if is_mc_qname_list_attr(attr) {
+        tokens.sort();
+    }
+    Ok(tokens.join(" "))
+}
+
+fn root_scope_and_declarations(
+    prefixes: &ControlledPrefixes,
+) -> Result<(BTreeMap<String, XmlNamespace>, String), StoreError> {
+    let mut root_bindings = default_namespace_bindings();
+    let mut entries: Vec<(&str, &str)> = Vec::new();
+    for (uri, prefix) in &prefixes.by_uri {
+        if uri == XML_NS {
+            continue;
+        }
+        entries.push((prefix.as_str(), uri.as_str()));
+    }
+    for (uri, prefix) in &prefixes.attribute_aliases {
+        entries.push((prefix.as_str(), uri.as_str()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+
+    let mut declarations = String::new();
+    for (prefix, uri) in entries {
+        root_bindings.insert(prefix.to_owned(), XmlNamespace::from_uri(uri));
+        let escaped_uri = escape_xml_attr(uri)?;
+        if prefix.is_empty() {
+            let _ = write!(declarations, " xmlns=\"{escaped_uri}\"");
+        } else {
+            let _ = write!(declarations, " xmlns:{prefix}=\"{escaped_uri}\"");
+        }
+    }
+    Ok((root_bindings, declarations))
+}
+
+fn controlled_root_declares(binding: &NamespaceBinding, prefixes: &ControlledPrefixes) -> bool {
+    let uri = binding.namespace.as_str();
+    prefixes.by_uri.contains_key(uri) || prefixes.attribute_aliases.contains_key(uri)
+}
+
+fn collect_element_declarations(
+    elem: &OoxmlElement,
+    is_root: bool,
+    inherited: &BTreeMap<String, XmlNamespace>,
+    prefixes: &ControlledPrefixes,
+    out: &mut String,
+) -> Result<BTreeMap<String, XmlNamespace>, StoreError> {
+    let mut own = inherited.clone();
+    let mut sorted_bindings = elem.namespace_bindings().to_vec();
+    sorted_bindings.sort_by(|a, b| {
+        a.prefix
+            .cmp(&b.prefix)
+            .then_with(|| a.namespace.as_str().cmp(b.namespace.as_str()))
+    });
+
+    let mut seen_prefixes = HashSet::with_capacity(sorted_bindings.len());
+    for binding in sorted_bindings {
+        if (!binding.prefix.is_empty() && !is_xml_ncname(&binding.prefix))
+            || binding.prefix == "xmlns"
+            || !seen_prefixes.insert(binding.prefix.clone())
+        {
+            return Err(StoreError::Xml(format!(
+                "invalid or duplicate namespace prefix `{}`",
+                binding.prefix
+            )));
+        }
+        assert_serializable_namespace(&binding.namespace)?;
+        if (binding.prefix == "xml" && binding.namespace != XmlNamespace::Xml)
+            || (binding.prefix != "xml" && binding.namespace == XmlNamespace::Xml)
+        {
+            return Err(StoreError::Xml(
+                "invalid `xml` namespace prefix binding".to_owned(),
+            ));
+        }
+        if !binding.prefix.is_empty() && binding.namespace == XmlNamespace::None {
+            return Err(StoreError::Xml(format!(
+                "prefixed namespace `xmlns:{}` cannot bind to empty URI",
+                binding.prefix
+            )));
+        }
+        own.insert(binding.prefix.clone(), binding.namespace.clone());
+        if is_root && controlled_root_declares(&binding, prefixes) {
+            continue;
+        }
+        let escaped_uri = escape_xml_attr(binding.namespace.as_str())?;
+        if binding.prefix.is_empty() {
+            let _ = write!(out, " xmlns=\"{escaped_uri}\"");
+        } else {
+            let _ = write!(out, " xmlns:{}=\"{escaped_uri}\"", binding.prefix);
+        }
+    }
+    Ok(own)
+}
+
+struct SerializeCtx<'a> {
+    prefixes: &'a ControlledPrefixes,
+}
+
+fn serialize_node(
+    node: &OoxmlNode,
+    ctx: &SerializeCtx<'_>,
+    inherited_bindings: &BTreeMap<String, XmlNamespace>,
+    inherited_preserve: bool,
+    root_declarations: Option<&str>,
+    out: &mut String,
+) -> Result<(), StoreError> {
+    match node {
+        OoxmlNode::Text(text) => {
+            out.push_str(&escape_xml(&text.value)?);
+            Ok(())
+        }
+        OoxmlNode::Element(elem) => serialize_element(
+            elem,
+            ctx,
+            inherited_bindings,
+            inherited_preserve,
+            root_declarations,
+            out,
+        ),
+    }
+}
+
+fn serialize_element(
+    elem: &OoxmlElement,
+    ctx: &SerializeCtx<'_>,
+    inherited_bindings: &BTreeMap<String, XmlNamespace>,
+    inherited_preserve: bool,
+    root_declarations: Option<&str>,
+    out: &mut String,
+) -> Result<(), StoreError> {
+    let is_root = root_declarations.is_some();
+    let mut declarations = String::new();
+    let owned_bindings;
+    let bindings = if elem.namespace_bindings().is_empty() {
+        inherited_bindings
+    } else {
+        owned_bindings = collect_element_declarations(
+            elem,
+            is_root,
+            inherited_bindings,
+            ctx.prefixes,
+            &mut declarations,
+        )?;
+        &owned_bindings
+    };
+
+    let elem_attrs = normalized_element_attributes(elem);
+    let preserve = inherited_preserve_of(elem_attrs.as_ref(), inherited_preserve);
+    let tag_name =
+        controlled_element_qname(&elem.namespace, &elem.local_name, bindings, ctx.prefixes)?;
+
+    out.push('<');
+    out.push_str(&tag_name);
+    if let Some(root_decls) = root_declarations {
+        out.push_str(root_decls);
+    }
+    out.push_str(&declarations);
+
+    for attr in sorted_unique_attributes(elem_attrs.as_ref())? {
+        let attr_name =
+            controlled_attribute_qname(&attr.namespace, &attr.local_name, ctx.prefixes)?;
+        let raw_val = controlled_attribute_value(attr, elem, bindings, ctx.prefixes)?;
+        let escaped_val = escape_xml_attr(&raw_val)?;
+        let _ = write!(out, " {attr_name}=\"{escaped_val}\"");
+    }
+
+    let sig_children = significant_children(elem, preserve).into_owned();
+    let ordered_children = serialized_property_order(elem, sig_children);
+    if ordered_children.is_empty() {
+        out.push_str("/>");
+        return Ok(());
+    }
+
+    out.push('>');
+    for child in &ordered_children {
+        serialize_node(child, ctx, bindings, preserve, None, out)?;
+    }
+    let _ = write!(out, "</{tag_name}>");
+    Ok(())
+}
+
+/// Serializes a canonical [`OoxmlPart`] into normalized UTF-8 XML bytes.
+pub fn serialize_ooxml_part(part: &OoxmlPart) -> Result<Vec<u8>, StoreError> {
+    let mut out = String::with_capacity(256);
+    out.push_str(XML_DECLARATION);
+    serialize_ooxml_element_into(&part.root, &mut out)?;
+    Ok(out.into_bytes())
+}
+
+/// Serializes a single canonical [`OoxmlElement`] subtree as a standalone XML fragment.
+pub fn serialize_ooxml_element(elem: &OoxmlElement) -> Result<String, StoreError> {
+    let mut out = String::with_capacity(128);
+    serialize_ooxml_element_into(elem, &mut out)?;
+    Ok(out)
+}
+
+fn serialize_ooxml_element_into(elem: &OoxmlElement, out: &mut String) -> Result<(), StoreError> {
+    let prefixes = controlled_prefix_map(elem);
+    let (root_bindings, root_declarations) = root_scope_and_declarations(&prefixes)?;
+    let ctx = SerializeCtx {
+        prefixes: &prefixes,
+    };
+    serialize_element(
+        elem,
+        &ctx,
+        &root_bindings,
+        false,
+        Some(&root_declarations),
+        out,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use rocx_contracts::{PartId, ResourceLimits};
+
+    use super::serialize_ooxml_part;
+    use crate::errors::{StoreError, WarningCollector};
+    use crate::namespaces::{MC_NS, W14_NS, WML_NS, XSI_NS};
+    use crate::oracle::canonical_ooxml_fingerprint;
+    use crate::tree::{OoxmlElement, OoxmlNode, OoxmlPart, OoxmlText, build_ooxml_part};
+    use crate::xml::read_xml_bounded;
+
+    #[test]
+    fn serializes_controlled_prefixes_mc_qnames_xml_space_and_property_order() {
+        let xml = format!(
+            r#"<wml:document xmlns:wml="{WML_NS}" xmlns:m="{MC_NS}" xmlns:ext="{W14_NS}" xmlns:xi="{XSI_NS}" m:Ignorable="ext">
+                <wml:body>
+                    <wml:p>
+                        <wml:pPr><wml:jc wml:val="center"/><wml:pStyle wml:val="Heading1"/></wml:pPr>
+                        <wml:r><wml:t>  padded  </wml:t></wml:r>
+                        <wml:r><wml:t xml:space="preserve">  kept  </wml:t></wml:r>
+                        <wml:r><wml:t xml:space="preserve">tab	inside</wml:t></wml:r>
+                        <wml:custom m:ProcessContent="ext:foo wml:bar" xi:type="ext:MyType"/>
+                    </wml:p>
+                </wml:body>
+            </wml:document>"#
+        );
+        let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("raw xml");
+        let mut warnings = WarningCollector::new(32);
+        let part = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw,
+            &mut warnings,
+        )
+        .unwrap();
+
+        let bytes = serialize_ooxml_part(&part).expect("serialize");
+        let s = std::str::from_utf8(&bytes).expect("utf8");
+        assert!(s.starts_with(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#));
+        assert!(s.contains("<w:document"));
+        assert!(s.contains(r#"mc:Ignorable="w14""#));
+        assert!(s.contains(r#"mc:ProcessContent="w14:foo w:bar""#));
+        assert!(s.contains(r#"xsi:type="w14:MyType""#));
+        assert!(s.contains(r#"<w:t>padded</w:t>"#));
+        assert!(s.contains(r#"<w:t xml:space="preserve">  kept  </w:t>"#));
+        assert!(s.contains(r#"<w:t xml:space="preserve">tab	inside</w:t>"#));
+
+        // Property order: pStyle precedes jc inside pPr.
+        let style_pos = s.find("<w:pStyle").unwrap();
+        let jc_pos = s.find("<w:jc").unwrap();
+        assert!(style_pos < jc_pos);
+
+        // Reopen and verify exact fingerprint match.
+        let raw2 = read_xml_bounded(&bytes, &ResourceLimits::DEFAULT).expect("reopen xml");
+        let part2 = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw2,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(
+            canonical_ooxml_fingerprint(&part),
+            canonical_ooxml_fingerprint(&part2)
+        );
+    }
+
+    #[test]
+    fn fails_closed_on_invalid_xml_chars_or_names() {
+        use std::sync::Arc;
+
+        use rocx_contracts::NodeId;
+
+        use crate::namespaces::{PrefixTag, XmlNamespace};
+        use crate::tree::NodeKind;
+
+        let bad_text_part = OoxmlPart {
+            part_id: PartId::new("word/document.xml").unwrap(),
+            content_type: "application/xml".to_owned(),
+            root: Arc::new(OoxmlElement {
+                id: NodeId(1),
+                kind: NodeKind::Generic,
+                prefix_tag: PrefixTag::None,
+                namespace: XmlNamespace::None,
+                local_name: Arc::from("root"),
+                meta: None,
+                attributes: Box::new([]),
+                children: Box::new([OoxmlNode::Text(Arc::new(OoxmlText {
+                    id: NodeId(2),
+                    value: Box::from("bad\x00char"),
+                }))]),
+            }),
+        };
+        assert!(matches!(
+            serialize_ooxml_part(&bad_text_part),
+            Err(StoreError::InvalidXmlText(_))
+        ));
+    }
+}

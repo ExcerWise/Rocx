@@ -1,0 +1,21 @@
+# Rocx
+
+This is a rust language repository and project.
+Create unit tests for every new piece of code, consider edge cases, cover at least 75% of the code with unit tests. All unit tests must pass.
+
+For functionality reference existing similar projects like LibreOffice, Euro-Office and docx-editor (all on Github) - the ultimate reference is Microsoft Word.
+
+Always keep the user experience as first priority. Performance and compatibility is most important for the user, the UI/UX must follow.
+
+Dont take shortcuts, verify each piece of code if it is required or if it can be solved with less code. 
+Dont leave functionality dangling, always make sure a feature is implemented from start to end and verified.
+
+Do not use MIT as part of the product name or specification or documentation. Only in references to the License type.
+
+New or changed features must update the documentation and the help sites in the P:\source\Rocx-sites repository.
+
+For UI elements that require scrollbars, make sure that the scrollbar is not overlaying/hiding elements, that the scrollbar size is accounted for in calculating canvas sizes. 
+
+List containers, must not scroll their borders with the contents.
+
+All text labels must be high enough to contain typography ascenders and descenders.

@@ -1,0 +1,2683 @@
+//! Task 8 TDD integration tests for `rocx-layout`:
+//! DrawingML inline & anchored placement (`Emu -> Points`, `a:srcRect`, `a:xfrm` rotated AABB),
+//! text-wrap contours (`wrapSquare`, `wrapTight`, `wrapThrough`, `wrapTopAndBottom`, `wrapNone`),
+//! `HeaderFooterAnchorsWrapText` & `LargestWrapTieLeft` compatibility rules,
+//! preset geometries + nested `wps:txbx/w:txbxContent` textbox layout,
+//! offline security-hardened `usvg` SVG & `image` raster header dimension probing,
+//! bounded recursive OMML math layout (`m:oMathPara`, `m:oMath`, `MAX_MATH_DEPTH`),
+//! and `LineBox::content_hash` / `shift_line_contents_xy` coverage of spacers.
+
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use rocx_contracts::ResourceLimits;
+use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+use rocx_layout::{
+    BlockBox, CompatibilityProfile, CompatibilityRule, DocumentLayout, InlineSpacerKind,
+    LayoutOptions, MAX_IMAGE_DIMENSION_PX, MAX_MATH_DEPTH, PageLayout, ParagraphBox, RgbColor,
+    layout_document_full, probe_raster_dimensions, probe_svg_dimensions,
+};
+use rocx_proof::ProofEngine;
+use rocx_store::{
+    CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_HEADER, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+    CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_HEADER,
+    REL_TYPE_IMAGE, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+    write_zip_deterministic,
+};
+
+const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+const WPS_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+const ASVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+const OMML_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+const WORD_COMPAT_URI: &str = "http://schemas.microsoft.com/office/word";
+
+struct ExtraPart<'a> {
+    part_path: &'a str,
+    rel_id: Option<&'a str>,
+    rel_type: Option<&'a str>,
+    target: Option<&'a str>,
+    owner_part_rels: Option<&'a str>,
+    content_type: Option<&'a str>,
+    bytes: Vec<u8>,
+}
+
+fn build_pkg(
+    doc_xml: &str,
+    styles_xml: &str,
+    settings_xml: &str,
+    extras: &[ExtraPart<'_>],
+) -> OoxmlPackage {
+    let mut ct_overrides = String::new();
+    let mut doc_rels = format!(
+        r#"<Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/>"#
+    );
+    let mut other_rels: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+
+    for extra in extras {
+        if let Some(ct) = extra.content_type {
+            ct_overrides.push_str(&format!(
+                r#"<Override PartName="/{}" ContentType="{ct}"/>"#,
+                extra.part_path
+            ));
+        }
+        if let (Some(rid), Some(rtype), Some(target)) = (extra.rel_id, extra.rel_type, extra.target)
+        {
+            let rel_xml = format!(r#"<Relationship Id="{rid}" Type="{rtype}" Target="{target}"/>"#);
+            if let Some(owner_rels_path) = extra.owner_part_rels {
+                other_rels
+                    .entry(owner_rels_path.to_owned())
+                    .or_default()
+                    .push_str(&rel_xml);
+            } else {
+                doc_rels.push_str(&rel_xml);
+            }
+        }
+        entries.push((extra.part_path.to_owned(), extra.bytes.clone()));
+    }
+
+    let ct = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="svg" ContentType="image/svg+xml"/>{ct_overrides}<Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}">{doc_rels}</Relationships>"#
+    );
+
+    entries.push(("[Content_Types].xml".to_owned(), ct.into_bytes()));
+    entries.push(("_rels/.rels".to_owned(), root_rels.into_bytes()));
+    entries.push((
+        "word/_rels/document.xml.rels".to_owned(),
+        doc_rels_xml.into_bytes(),
+    ));
+    for (rels_path, body) in other_rels {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}">{body}</Relationships>"#
+        );
+        entries.push((rels_path, xml.into_bytes()));
+    }
+    entries.push(("word/document.xml".to_owned(), doc_xml.as_bytes().to_vec()));
+    entries.push(("word/styles.xml".to_owned(), styles_xml.as_bytes().to_vec()));
+    entries.push((
+        "word/settings.xml".to_owned(),
+        settings_xml.as_bytes().to_vec(),
+    ));
+
+    let borrowed: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
+    let zip = write_zip_deterministic(&borrowed).expect("zip");
+    OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+        .expect("open pkg")
+        .0
+}
+
+fn bundled_measurer() -> ShapedTextMeasurer {
+    ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)))
+}
+
+fn default_styles() -> String {
+    format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+                <w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+                <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+            </w:style>
+        </w:styles>"#
+    )
+}
+
+fn settings_with_mode(mode: u32) -> String {
+    format!(
+        r#"<w:settings xmlns:w="{WML_NS}">
+            <w:compat>
+                <w:compatSetting w:name="compatibilityMode" w:uri="{WORD_COMPAT_URI}" w:val="{mode}"/>
+            </w:compat>
+        </w:settings>"#
+    )
+}
+
+fn layout_pkg(pkg: &OoxmlPackage) -> DocumentLayout {
+    let measurer = bundled_measurer();
+    layout_document_full(pkg, &measurer, None, &LayoutOptions::default()).expect("layout")
+}
+
+fn page_paragraphs(doc: &DocumentLayout, page_idx: usize) -> Vec<&ParagraphBox> {
+    let mut out = Vec::new();
+    for col in doc.pages[page_idx].columns.iter() {
+        for blk in col.blocks.iter() {
+            if let BlockBox::Paragraph(p) = blk {
+                out.push(p.as_ref());
+            }
+        }
+    }
+    out
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffff_u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn png_header_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::from(*b"\x89PNG\r\n\x1a\n");
+    out.extend_from_slice(&13_u32.to_be_bytes());
+    let mut ihdr = Vec::from(*b"IHDR");
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let ihdr_crc = crc32(&ihdr);
+    out.extend_from_slice(&ihdr);
+    out.extend_from_slice(&ihdr_crc.to_be_bytes());
+
+    let idat_payload = [
+        0x08_u8, 0xd7, 0x63, 0x60, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01,
+    ];
+    out.extend_from_slice(&(idat_payload.len() as u32).to_be_bytes());
+    let mut idat = Vec::from(*b"IDAT");
+    idat.extend_from_slice(&idat_payload);
+    let idat_crc = crc32(&idat);
+    out.extend_from_slice(&idat);
+    out.extend_from_slice(&idat_crc.to_be_bytes());
+
+    out.extend_from_slice(&0_u32.to_be_bytes());
+    let iend = *b"IEND";
+    let iend_crc = crc32(&iend);
+    out.extend_from_slice(&iend);
+    out.extend_from_slice(&iend_crc.to_be_bytes());
+    out
+}
+
+fn jpeg_header_bytes(width: u16, height: u16) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8];
+    // DQT (quantization table 0, 64 entries)
+    out.extend_from_slice(&[0xff, 0xdb, 0x00, 0x43, 0x00]);
+    out.extend_from_slice(&[1_u8; 64]);
+    // SOF0
+    out.extend_from_slice(&[0xff, 0xc0, 0x00, 0x0b, 0x08]);
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+    // SOS
+    out.extend_from_slice(&[0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
+    out.extend_from_slice(&[0xff, 0xd9]);
+    out
+}
+
+fn gif_header_bytes(width: u16, height: u16) -> Vec<u8> {
+    let mut out = Vec::from(*b"GIF89a");
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    // Packed=0x80 (GCT flag=1, 2 colors -> 6 bytes), bg=0, aspect=0
+    out.extend_from_slice(&[0x80, 0x00, 0x00]);
+    out.extend_from_slice(&[0_u8; 6]);
+    // Image Descriptor (0x2c) + left(2)=0 + top(2)=0 + width(2) + height(2) + packed=0
+    out.push(0x2c);
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.push(0x00);
+    // LZW minimum code size + terminator + GIF trailer
+    out.extend_from_slice(&[0x02, 0x00, 0x3b]);
+    out
+}
+
+fn bmp_header_bytes(width: i32, height: i32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(54);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&54_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+    out.extend_from_slice(&54_u32.to_le_bytes());
+    out.extend_from_slice(&40_u32.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&24_u16.to_le_bytes());
+    out.resize(54, 0);
+    out
+}
+
+fn webp_vp8_header_bytes(width: u16, height: u16) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&22_u32.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8 ");
+    out.extend_from_slice(&10_u32.to_le_bytes());
+    out.extend_from_slice(&[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a]);
+    out.extend_from_slice(&(width & 0x3fff).to_le_bytes());
+    out.extend_from_slice(&(height & 0x3fff).to_le_bytes());
+    out
+}
+
+fn pic_graphic_xml(rel_id: &str, cx: i64, cy: i64, rot_60k: i64, crop_attr: &str) -> String {
+    format!(
+        r#"<a:graphic xmlns:a="{A_NS}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="{PIC_NS}"><pic:nvPicPr><pic:cNvPr id="1" name="Pic"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rel_id}"/><a:srcRect {crop_attr}/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="{rot_60k}" flipH="1"><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>"#
+    )
+}
+
+#[test]
+fn inline_and_anchored_drawing_resolve_emu_crop_rotation_and_wrap() {
+    let png_40x20 = png_header_bytes(40, 20);
+    let extras = [ExtraPart {
+        part_path: "word/media/img1.png",
+        rel_id: Some("rIdImg1"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/img1.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png_40x20,
+    }];
+
+    // 1. Inline rotated 90deg (5400000 in 60k deg) 72pt x 36pt -> rotated AABB is 36pt x 72pt.
+    //    Second inline omits cy (cy="0") and crops 25% left + 25% right -> 20x20 cropped aspect -> 72x72pt.
+    let g_inline_rot = pic_graphic_xml("rIdImg1", 914_400, 457_200, 5_400_000, "");
+    let g_inline_crop = pic_graphic_xml(
+        "rIdImg1",
+        914_400,
+        0,
+        0,
+        r#"l="25000" r="25000" t="0" b="0""#,
+    );
+    let doc_inline = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p>
+                    <w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Rot"/>{g_inline_rot}</wp:inline></w:drawing></w:r>
+                    <w:r><w:t xml:space="preserve"> Mid </w:t></w:r>
+                    <w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="0"/><wp:docPr id="2" name="Crop"/>{g_inline_crop}</wp:inline></w:drawing></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg_inline = build_pkg(
+        &doc_inline,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
+    let layout_inline = layout_pkg(&pkg_inline);
+    let p0 = page_paragraphs(&layout_inline, 0)[0];
+    let drawings: Vec<_> = p0.lines[0]
+        .spacers
+        .iter()
+        .filter_map(|s| match &s.kind {
+            InlineSpacerKind::InlineDrawing(Some(db)) => Some((s, db)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        drawings.len(),
+        2,
+        "both inline drawings must produce populated DrawingBox"
+    );
+    let (sp_rot, db_rot) = drawings[0];
+    assert_eq!(db_rot.embed_rel_id.as_deref(), Some("rIdImg1"));
+    assert!((db_rot.rotation_deg - 90.0).abs() < 0.01);
+    assert!(db_rot.flip_h);
+    assert!(
+        (sp_rot.width_pt - 36.0).abs() < 0.5 && (sp_rot.height_pt - 72.0).abs() < 0.5,
+        "90-deg rotated 72x36 drawing must reserve 36x72 rotated AABB, got {}x{}",
+        sp_rot.width_pt,
+        sp_rot.height_pt
+    );
+    assert!(
+        (db_rot.rect.width() - 72.0).abs() < 0.5 && (db_rot.rect.height() - 36.0).abs() < 0.5,
+        "unrotated DrawingBox rect should stay 72x36 centered in AABB"
+    );
+
+    let (sp_crop, db_crop) = drawings[1];
+    assert!(
+        (sp_crop.width_pt - 72.0).abs() < 0.5 && (sp_crop.height_pt - 72.0).abs() < 0.5,
+        "cropped 40x20 image with l=25%, r=25% must scale to 1:1 (72x72), got {}x{}",
+        sp_crop.width_pt,
+        sp_crop.height_pt
+    );
+    assert!((db_crop.rect.height() - 72.0).abs() < 0.5);
+
+    // 2. Wrap modes: wrapSquare, wrapTight (triangle polygon), wrapThrough (U-polygon), wrapTopAndBottom, wrapNone.
+    let long_prose = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega ".repeat(8);
+
+    // 2a. wrapSquare on left edge (x=72, y=72, w=100, h=60, distR=10pt -> excludes up to x=182 for y in [72, 132]).
+    let doc_square = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="127000">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1270000" cy="762000"/>
+                        <wp:wrapSquare wrapText="bothSides"/>
+                        <wp:docPr id="10" name="Sq"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>{long_prose}</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdImg1", 1_270_000, 762_000, 0, "")
+    );
+    let sq_layout = layout_pkg(&build_pkg(
+        &doc_square,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let sq_para = page_paragraphs(&sq_layout, 0)[0];
+    assert!(
+        sq_para.lines[0].rect.x0 >= 181.5,
+        "wrapSquare first line must clear anchor right+distR (182pt), got x0={}",
+        sq_para.lines[0].rect.x0
+    );
+    assert!(
+        sq_para
+            .lines
+            .iter()
+            .any(|l| l.rect.y0 >= 131.5 && (l.rect.x0 - 72.0).abs() < 1.0),
+        "lines below wrapSquare anchor must return to left margin 72pt"
+    );
+
+    // 2b. wrapTight with right-pointing triangle polygon: widest at middle y, narrower near top.
+    let doc_tight = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="2540000" cy="1143000"/>
+                        <wp:wrapTight wrapText="bothSides">
+                            <wp:wrapPolygon edited="0">
+                                <wp:start x="0" y="0"/>
+                                <wp:lineTo x="21600" y="10800"/>
+                                <wp:lineTo x="0" y="21600"/>
+                                <wp:lineTo x="0" y="0"/>
+                            </wp:wrapPolygon>
+                        </wp:wrapTight>
+                        <wp:docPr id="11" name="Tight"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>{long_prose}</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdImg1", 2_540_000, 1_143_000, 0, "")
+    );
+    let tight_layout = layout_pkg(&build_pkg(
+        &doc_tight,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    assert!(
+        tight_layout.pages[0].floating_anchors[0]
+            .wrap_polygon_pt
+            .len()
+            >= 3
+    );
+    let tight_para = page_paragraphs(&tight_layout, 0)[0];
+    let top_x0 = tight_para.lines[0].rect.x0;
+    let mid_x0 = tight_para
+        .lines
+        .iter()
+        .map(|l| l.rect.x0)
+        .fold(0.0_f64, f64::max);
+    assert!(
+        mid_x0 > top_x0 + 30.0,
+        "wrapTight triangular contour must push middle line further right ({mid_x0}) than top line ({top_x0})"
+    );
+
+    // 2c. wrapThrough with U-shape polygon (gap across x in 20%..80% at top) allows text inside pocket.
+    let u_words = "One Two Three Four Five Six Seven Eight Nine Ten ".repeat(6);
+    let doc_through = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="5080000" cy="762000"/>
+                        <wp:wrapThrough wrapText="bothSides">
+                            <wp:wrapPolygon edited="0">
+                                <wp:start x="0" y="0"/>
+                                <wp:lineTo x="4000" y="0"/>
+                                <wp:lineTo x="4000" y="18000"/>
+                                <wp:lineTo x="17600" y="18000"/>
+                                <wp:lineTo x="17600" y="0"/>
+                                <wp:lineTo x="21600" y="0"/>
+                                <wp:lineTo x="21600" y="21600"/>
+                                <wp:lineTo x="0" y="21600"/>
+                                <wp:lineTo x="0" y="0"/>
+                            </wp:wrapPolygon>
+                        </wp:wrapThrough>
+                        <wp:docPr id="12" name="Through"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>{u_words}</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdImg1", 5_080_000, 762_000, 0, "")
+    );
+    let thr_layout = layout_pkg(&build_pkg(
+        &doc_through,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let thr_para = page_paragraphs(&thr_layout, 0)[0];
+    // Anchor spans x=72..472 (width=400pt). U-shape opening is x ~ 72+74=146 .. 72+326=398.
+    assert!(
+        thr_para
+            .lines
+            .iter()
+            .any(|l| l.rect.y0 < 120.0 && l.rect.x0 >= 140.0 && l.rect.x1 <= 405.0),
+        "wrapThrough U-shape must permit text line segment inside the central hollow gap"
+    );
+
+    // 2d. wrapTopAndBottom excludes whole band [72, 132+10=142].
+    let doc_tb = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="127000" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1270000" cy="762000"/>
+                        <wp:wrapTopAndBottom/>
+                        <wp:docPr id="13" name="TopBot"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>Below Anchor</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdImg1", 1_270_000, 762_000, 0, "")
+    );
+    let tb_layout = layout_pkg(&build_pkg(
+        &doc_tb,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let tb_para = page_paragraphs(&tb_layout, 0)[0];
+    assert!(
+        tb_para.lines[0].rect.y0 >= 141.5,
+        "wrapTopAndBottom must push lines below y=142pt, got y0={}",
+        tb_para.lines[0].rect.y0
+    );
+
+    // 2e. wrapNone + behindDoc="1" does not exclude text at all.
+    let doc_none = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="1" allowOverlap="1">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1270000" cy="762000"/>
+                        <wp:wrapNone/>
+                        <wp:docPr id="14" name="Behind"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>Over Image</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdImg1", 1_270_000, 762_000, 0, "")
+    );
+    let none_layout = layout_pkg(&build_pkg(
+        &doc_none,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    assert!(none_layout.pages[0].floating_anchors[0].behind_doc);
+    let none_para = page_paragraphs(&none_layout, 0)[0];
+    assert!((none_para.lines[0].rect.x0 - 72.0).abs() < 0.5);
+    assert!((none_para.lines[0].rect.y0 - 72.0).abs() < 0.5);
+
+    // 2f. LargestWrapTieLeft: centered 68pt anchor on 468pt col leaves 200pt left & 200pt right tie.
+    let doc_tie = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:align>center</wp:align></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="863600" cy="762000"/>
+                        <wp:wrapSquare wrapText="largest"/>
+                        <wp:docPr id="15" name="Tie"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>Tie side word</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdImg1", 863_600, 762_000, 0, "")
+    );
+    let pkg_tie_12 = build_pkg(
+        &doc_tie,
+        &default_styles(),
+        &settings_with_mode(12),
+        &extras,
+    );
+    let pkg_tie_15 = build_pkg(
+        &doc_tie,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
+    let check_tie = |pkg: &OoxmlPackage| {
+        let prof = CompatibilityProfile::from_package(pkg);
+        let l = layout_pkg(pkg);
+        let x0 = page_paragraphs(&l, 0)[0].lines[0].rect.x0;
+        if prof.applies(CompatibilityRule::LargestWrapTieLeft) {
+            assert!(
+                x0 < 80.0,
+                "tie-left compat rule must put line on left (x0={x0})"
+            );
+        } else {
+            assert!(
+                x0 > 270.0,
+                "tie-right compat rule must put line on right (x0={x0})"
+            );
+        }
+    };
+    check_tie(&pkg_tie_12);
+    check_tie(&pkg_tie_15);
+}
+
+#[test]
+fn header_footer_anchors_respect_compat_wrap_rule() {
+    let png = png_header_bytes(40, 20);
+    let hdr_xml = format!(
+        r#"<w:hdr xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:p><w:r><w:drawing>
+                <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                    <wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionH>
+                    <wp:positionV relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionV>
+                    <wp:extent cx="2540000" cy="1270000"/>
+                    <wp:wrapSquare wrapText="bothSides"/>
+                    <wp:docPr id="20" name="HdrFloat"/>
+                    {}
+                </wp:anchor>
+            </w:drawing></w:r></w:p>
+        </w:hdr>"#,
+        pic_graphic_xml("rIdHdrImg", 2_540_000, 1_270_000, 0, "")
+    );
+    let extras = [
+        ExtraPart {
+            part_path: "word/header1.xml",
+            rel_id: Some("rIdH1"),
+            rel_type: Some(REL_TYPE_HEADER),
+            target: Some("header1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_HEADER),
+            bytes: hdr_xml.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/media/hdr_img.png",
+            rel_id: Some("rIdHdrImg"),
+            rel_type: Some(REL_TYPE_IMAGE),
+            target: Some("media/hdr_img.png"),
+            owner_part_rels: Some("word/_rels/header1.xml.rels"),
+            content_type: None,
+            bytes: png,
+        },
+    ];
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}">
+            <w:body>
+                <w:p><w:r><w:t>Body text overlapping header anchor band</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:headerReference w:type="default" r:id="rIdH1"/>
+                    <w:pgSz w:w="12240" w:h="15840"/>
+                    <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let mut observed_wrap = false;
+    let mut observed_nowrap = false;
+    for mode in [12_u32, 15_u32] {
+        let pkg = build_pkg(
+            &doc_xml,
+            &default_styles(),
+            &settings_with_mode(mode),
+            &extras,
+        );
+        let prof = CompatibilityProfile::from_package(&pkg);
+        let should_wrap = prof.applies(CompatibilityRule::HeaderFooterAnchorsWrapText);
+        let layout = layout_pkg(&pkg);
+        assert!(
+            !layout.pages[0].floating_anchors.is_empty(),
+            "header anchor must still be emitted in floating_anchors in mode {mode}"
+        );
+        let body_p = page_paragraphs(&layout, 0)[0];
+        let x0 = body_p.lines[0].rect.x0;
+        if should_wrap {
+            observed_wrap = true;
+            assert!(
+                x0 >= 271.5,
+                "mode {mode} applies HeaderFooterAnchorsWrapText: body line must wrap past 72+200=272pt, got x0={x0}"
+            );
+        } else {
+            observed_nowrap = true;
+            assert!(
+                (x0 - 72.0).abs() < 0.5,
+                "mode {mode} omits HeaderFooterAnchorsWrapText: body line stays at 72pt, got x0={x0}"
+            );
+        }
+    }
+    assert!(observed_wrap && observed_nowrap);
+}
+
+#[test]
+fn drawingml_preset_geometry_and_textbox_layout() {
+    let presets = [
+        "rect",
+        "roundRect",
+        "ellipse",
+        "triangle",
+        "rightArrow",
+        "leftArrow",
+        "upArrow",
+        "downArrow",
+        "line",
+    ];
+    let mut shape_paras = String::new();
+    for (idx, prst) in presets.iter().enumerate() {
+        let txbx_xml = if idx == 0 {
+            r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>Inside Shape Textbox</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>"#
+        } else {
+            r#"<wps:bodyPr/>"#
+        };
+        shape_paras.push_str(&format!(
+            r#"<w:p><w:r><w:drawing><wp:inline>
+                <wp:extent cx="1828800" cy="914400"/>
+                <wp:docPr id="{}" name="{prst}"/>
+                <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                    <wps:wsp>
+                        <wps:cNvSpPr/>
+                        <wps:spPr>
+                            <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+                            <a:prstGeom prst="{prst}"><a:avLst/></a:prstGeom>
+                            <a:solidFill><a:srgbClr val="336699"/></a:solidFill>
+                            <a:ln w="25400"><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:ln>
+                        </wps:spPr>
+                        {txbx_xml}
+                    </wps:wsp>
+                </a:graphicData></a:graphic>
+            </wp:inline></w:drawing></w:r></w:p>"#,
+            idx + 100
+        ));
+    }
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>{shape_paras}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body>
+        </w:document>"#
+    );
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &[]);
+    let layout = layout_pkg(&pkg);
+    let mut found_boxes = Vec::new();
+    for page in layout.pages.iter() {
+        for col in page.columns.iter() {
+            for blk in col.blocks.iter() {
+                if let BlockBox::Paragraph(p) = blk {
+                    for line in p.lines.iter() {
+                        for sp in line.spacers.iter() {
+                            if let InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                                found_boxes.push(db.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(found_boxes.len(), presets.len());
+    for (idx, db) in found_boxes.iter().enumerate() {
+        let path = db
+            .vector_path
+            .as_ref()
+            .unwrap_or_else(|| panic!("preset {} missing vector_path", presets[idx]));
+        assert!(!path.elements().is_empty());
+        assert_eq!(db.fill_color, Some(RgbColor::new(0x33, 0x66, 0x99)));
+        assert_eq!(db.stroke_color, Some(RgbColor::new(0x11, 0x22, 0x33)));
+        assert!((db.stroke_width_pt - 2.0).abs() < 0.05);
+    }
+
+    // First shape carries nested textbox content constrained to shape bounds minus bodyPr insets.
+    let shape0 = &found_boxes[0];
+    assert_eq!(shape0.textbox_blocks.len(), 1);
+    let BlockBox::Paragraph(tb_para) = &shape0.textbox_blocks[0] else {
+        panic!("expected Paragraph inside textbox_blocks");
+    };
+    assert!(!tb_para.lines.is_empty());
+    assert!(!tb_para.lines[0].runs.is_empty());
+    assert!(
+        tb_para.rect.x0 >= shape0.rect.x0 + 7.1 && tb_para.rect.y0 >= shape0.rect.y0 + 3.5,
+        "textbox paragraph {:?} must start inside shape {:?} + (7.2, 3.6) insets",
+        tb_para.rect,
+        shape0.rect
+    );
+    assert!(tb_para.rect.x1 <= shape0.rect.x1 - 7.1);
+}
+
+#[test]
+fn svg_header_probe_rejects_external_fetch_and_scales_cleanly() {
+    let hostile_svg_http = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><image href="https://evil.example/track.png" width="200" height="100"/><rect width="200" height="100" fill="red"/></svg>"#;
+    let probed_http = probe_svg_dimensions(hostile_svg_http).expect("safe outer SVG dims");
+    assert!(probed_http.rejected_external_refs >= 1);
+    assert_eq!(
+        probed_http.rendered_image_nodes, 0,
+        "external image URI must never produce a rendered usvg Image node"
+    );
+    assert!((probed_http.width_pt - 150.0).abs() < 0.5);
+    assert!((probed_http.height_pt - 75.0).abs() < 0.5);
+
+    let hostile_svg_use = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><use href="file:///etc/passwd"/></svg>"#;
+    let probed_use = probe_svg_dimensions(hostile_svg_use).expect("safe outer SVG dims");
+    assert!(probed_use.rejected_external_refs >= 1);
+
+    let hostile_svg_dtd =
+        br#"<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg width="100" height="100"/>"#;
+    assert!(
+        probe_svg_dimensions(hostile_svg_dtd).is_none(),
+        "DTD / ENTITY SVG must be refused"
+    );
+
+    // Raster dimension probes (all 5 enabled codecs + oversized header rejection).
+    assert_eq!(
+        probe_raster_dimensions(&png_header_bytes(640, 480)),
+        Some((640, 480))
+    );
+    assert_eq!(
+        probe_raster_dimensions(&jpeg_header_bytes(320, 240)),
+        Some((320, 240))
+    );
+    assert_eq!(
+        probe_raster_dimensions(&gif_header_bytes(120, 90)),
+        Some((120, 90))
+    );
+    assert_eq!(
+        probe_raster_dimensions(&bmp_header_bytes(80, 40)),
+        Some((80, 40))
+    );
+    assert_eq!(
+        probe_raster_dimensions(&webp_vp8_header_bytes(400, 200)),
+        Some((400, 200))
+    );
+    assert!(
+        probe_raster_dimensions(&png_header_bytes(MAX_IMAGE_DIMENSION_PX + 1, 16)).is_none(),
+        "oversized PNG dimension header must be rejected"
+    );
+    // Minimal JXL codestream header encoding 64x32 (div8=0, size=(w,h)) and container signature check.
+    assert!(rocx_layout::is_jxl_signature(&[0xFF, 0x0A, 0x00]));
+    assert!(rocx_layout::is_jxl_signature(&[
+        0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+    ]));
+    assert!(
+        probe_raster_dimensions(&[0xFF, 0x0A]).is_none(),
+        "truncated JXL codestream must return None without panicking"
+    );
+    assert!(
+        probe_raster_dimensions(&[
+            0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+        ])
+        .is_none(),
+        "truncated JXL container must return None without panicking"
+    );
+
+    // End-to-end DOCX with asvg:svgBlip + partial wp:extent (cx=144pt, cy=0) scales cleanly 2:1 -> 72pt height.
+    let svg_200x100 =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100"/></svg>"#;
+    let fallback_png = png_header_bytes(40, 40);
+    let extras = [
+        ExtraPart {
+            part_path: "word/media/fallback.png",
+            rel_id: Some("rIdPng"),
+            rel_type: Some(REL_TYPE_IMAGE),
+            target: Some("media/fallback.png"),
+            owner_part_rels: None,
+            content_type: None,
+            bytes: fallback_png,
+        },
+        ExtraPart {
+            part_path: "word/media/vector.svg",
+            rel_id: Some("rIdSvg"),
+            rel_type: Some(REL_TYPE_IMAGE),
+            target: Some("media/vector.svg"),
+            owner_part_rels: None,
+            content_type: None,
+            bytes: svg_200x100.to_vec(),
+        },
+    ];
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}" xmlns:asvg="{ASVG_NS}">
+            <w:body><w:p><w:r><w:drawing><wp:inline>
+                <wp:extent cx="1828800" cy="0"/>
+                <wp:docPr id="1" name="SvgPic"/>
+                <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                    <pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="SvgPic"/><pic:cNvPicPr/></pic:nvPicPr>
+                    <pic:blipFill>
+                        <a:blip r:embed="rIdPng"><a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip r:embed="rIdSvg"/></a:ext></a:extLst></a:blip>
+                        <a:stretch><a:fillRect/></a:stretch>
+                    </pic:blipFill>
+                    <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
+                </a:graphicData></a:graphic>
+            </wp:inline></w:drawing></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let layout = layout_pkg(&build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let p0 = page_paragraphs(&layout, 0)[0];
+    let InlineSpacerKind::InlineDrawing(Some(db)) = &p0.lines[0].spacers[0].kind else {
+        panic!("expected InlineDrawing spacer");
+    };
+    assert!(
+        (db.rect.width() - 144.0).abs() < 0.5 && (db.rect.height() - 72.0).abs() < 0.5,
+        "SVG 200x100 scaled to cx=144pt must produce height=72pt, got {}x{}",
+        db.rect.width(),
+        db.rect.height()
+    );
+}
+
+#[test]
+fn omml_builds_aligned_fraction_radical_sup_sub_nary_and_matrix_boxes() {
+    // 1. Display quadratic equation + inline equation + 2x2 matrix + nary + subSup + acc + bar + eqArr.
+    let quadratic_omml = r#"<m:oMathPara><m:oMathParaPr><m:jc m:val="center"/></m:oMathParaPr><m:oMath>
+            <m:r><m:t>x=</m:t></m:r>
+            <m:f>
+                <m:num>
+                    <m:r><m:t>-b±</m:t></m:r>
+                    <m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:e>
+                        <m:sSup><m:e><m:r><m:t>b</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>
+                        <m:r><m:t>-4ac</m:t></m:r>
+                    </m:e></m:rad>
+                </m:num>
+                <m:den><m:r><m:t>2a</m:t></m:r></m:den>
+            </m:f>
+        </m:oMath></m:oMathPara>"#;
+    let matrix_and_nary_omml = r#"<m:oMathPara><m:oMath>
+            <m:nary>
+                <m:naryPr><m:chr m:val="∑"/><m:limLoc m:val="undOvr"/></m:naryPr>
+                <m:sub><m:r><m:t>i=1</m:t></m:r></m:sub>
+                <m:sup><m:r><m:t>n</m:t></m:r></m:sup>
+                <m:e>
+                    <m:sSubSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSubSup>
+                </m:e>
+            </m:nary>
+            <m:d><m:dPr><m:begChr m:val="("/><m:endChr m:val=")"/></m:dPr><m:e><m:m>
+                <m:mr><m:e><m:r><m:t>1</m:t></m:r></m:e><m:e><m:r><m:t>0</m:t></m:r></m:e></m:mr>
+                <m:mr><m:e><m:r><m:t>0</m:t></m:r></m:e><m:e><m:r><m:t>1</m:t></m:r></m:e></m:mr>
+            </m:m></m:e></m:d>
+            <m:acc><m:accPr><m:chr m:val="^"/></m:accPr><m:e><m:r><m:t>y</m:t></m:r></m:e></m:acc>
+            <m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e><m:r><m:t>z</m:t></m:r></m:e></m:bar>
+        </m:oMath></m:oMathPara>"#;
+    let inline_omml = r#"<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"#;
+    let eq_arr_omml = r#"<m:oMathPara><m:oMath><m:eqArr><m:e><m:r><m:t>x=1</m:t></m:r></m:e><m:e><m:r><m:t>y=2</m:t></m:r></m:e></m:eqArr></m:oMath></m:oMathPara>"#;
+
+    // 2. Excessively nested equation exceeding MAX_MATH_DEPTH must truncate cleanly without panic.
+    let mut deep_omml = String::from("<m:r><m:t>leaf</m:t></m:r>");
+    for _ in 0..(MAX_MATH_DEPTH + 16) {
+        deep_omml =
+            format!("<m:f><m:num>{deep_omml}</m:num><m:den><m:r><m:t>1</m:t></m:r></m:den></m:f>");
+    }
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:m="{OMML_NS}">
+            <w:body>
+                <w:p>{quadratic_omml}</w:p>
+                <w:p>{matrix_and_nary_omml}</w:p>
+                <w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r>{inline_omml}<w:r><w:t xml:space="preserve"> After</w:t></w:r></w:p>
+                <w:p>{eq_arr_omml}</w:p>
+                <w:p><m:oMath>{deep_omml}</m:oMath></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let layout = layout_pkg(&build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &[],
+    ));
+    let mut paras = Vec::new();
+    for page_idx in 0..layout.pages.len() {
+        paras.extend(page_paragraphs(&layout, page_idx));
+    }
+    assert_eq!(paras.len(), 5);
+
+    // Display quadratic equation: centered on line & carries runs, rules, paths.
+    let q_sp = &paras[0].lines[0].spacers[0];
+    let InlineSpacerKind::Equation(Some(q_math)) = &q_sp.kind else {
+        panic!("expected populated Equation spacer for quadratic formula");
+    };
+    assert!(!q_math.runs.is_empty());
+    assert!(
+        q_math.rules.len() >= 2,
+        "quadratic formula needs fraction bar + radical overbar, got {}",
+        q_math.rules.len()
+    );
+    assert!(!q_math.paths.is_empty(), "radical must emit BezPath");
+    assert!(
+        q_sp.x_pt > 120.0,
+        "center-aligned oMathPara must center on line"
+    );
+    assert!((q_math.baseline_y_pt - paras[0].lines[0].baseline_y_pt).abs() < 0.5);
+
+    // 2x2 Matrix + nary + acc + bar.
+    let InlineSpacerKind::Equation(Some(m_math)) = &paras[1].lines[0].spacers[0].kind else {
+        panic!("expected Equation spacer for matrix+nary");
+    };
+    assert!(m_math.runs.len() >= 9);
+    assert!(!m_math.rules.is_empty(), "m:bar should emit rule");
+    assert!(
+        m_math.paths.len() >= 2,
+        "2x2 delimiter should emit stretched paths"
+    );
+
+    // Inline math baseline aligned with surrounding "Before " / " After" text.
+    let p_inline = paras[2];
+    assert_eq!(p_inline.lines[0].runs.len(), 2);
+    let before_run = &p_inline.lines[0].runs[0];
+    let after_run = &p_inline.lines[0].runs[1];
+    let sp_in = &p_inline.lines[0].spacers[0];
+    let InlineSpacerKind::Equation(Some(in_math)) = &sp_in.kind else {
+        panic!("expected inline Equation");
+    };
+    assert!((in_math.baseline_y_pt - p_inline.lines[0].baseline_y_pt).abs() < 0.5);
+    assert!((in_math.baseline_y_pt - before_run.baseline_y_pt).abs() < 0.5);
+    assert!(after_run.x_pt >= sp_in.x_pt + sp_in.width_pt - 0.1);
+
+    // EqArr builds cleanly.
+    let InlineSpacerKind::Equation(Some(arr_math)) = &paras[3].lines[0].spacers[0].kind else {
+        panic!("expected eqArr Equation");
+    };
+    assert!(arr_math.runs.len() >= 2 && arr_math.rect.height() > 16.0);
+
+    // Deeply nested equation bounded by MAX_MATH_DEPTH without panic.
+    let InlineSpacerKind::Equation(Some(deep_math)) = &paras[4].lines[0].spacers[0].kind else {
+        panic!("expected bounded Equation spacer");
+    };
+    assert!(deep_math.rect.width() > 0.0 && deep_math.rect.height() > 0.0);
+}
+
+#[test]
+fn layout_hash_and_shift_track_inline_drawing_math_and_anchors() {
+    let png = png_header_bytes(40, 20);
+    let extras = [ExtraPart {
+        part_path: "word/media/hash.png",
+        rel_id: Some("rIdH"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/hash.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png,
+    }];
+    // Place inline drawing + inline math inside a vertically centered table cell so shift_blocks_xy moves them.
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}" xmlns:m="{OMML_NS}">
+            <w:body>
+                <w:tbl>
+                    <w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid>
+                    <w:tr>
+                        <w:trPr><w:trHeight w:val="2880" w:hRule="exact"/></w:trPr>
+                        <w:tc><w:tcPr><w:vAlign w:val="center"/></w:tcPr>
+                            <w:p>
+                                <w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="228600"/><wp:docPr id="1" name="CellImg"/>{}</wp:inline></w:drawing></w:r>
+                                <m:oMath><m:f><m:num><m:r><m:t>p</m:t></m:r></m:num><m:den><m:r><m:t>q</m:t></m:r></m:den></m:f></m:oMath>
+                            </w:p>
+                        </w:tc>
+                    </w:tr>
+                </w:tbl>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdH", 457_200, 228_600, 0, "")
+    );
+    let base = layout_pkg(&build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let BlockBox::Table(tbl) = &base.pages[0].columns[0].blocks[0] else {
+        panic!("expected Table");
+    };
+    let BlockBox::Paragraph(cell_p) = &tbl.rows[0].cells[0].blocks[0] else {
+        panic!("expected cell Paragraph");
+    };
+    let line = &cell_p.lines[0];
+    assert!(
+        line.rect.y0 > 100.0,
+        "vAlign=center inside 144pt row must vertically shift cell line downward"
+    );
+    let InlineSpacerKind::InlineDrawing(Some(cell_db)) = &line.spacers[0].kind else {
+        panic!("expected InlineDrawing in cell");
+    };
+    assert!(
+        (cell_db.rect.y0 - line.spacers[0].y_pt).abs() < 0.5 && cell_db.rect.y0 > 100.0,
+        "DrawingBox.rect inside spacer must shift along with centered table cell"
+    );
+    let InlineSpacerKind::Equation(Some(cell_math)) = &line.spacers[1].kind else {
+        panic!("expected Equation in cell");
+    };
+    assert!(
+        cell_math.rect.y0 > 100.0 && (cell_math.baseline_y_pt - line.baseline_y_pt).abs() < 0.5,
+        "MathLayoutBox inside spacer must shift along with centered table cell"
+    );
+
+    // Mutating inline DrawingBox / MathLayoutBox / spacer kind must alter PageLayout::content_hash.
+    let base_hash = base.pages[0].content_hash();
+    let mut mutated_page: PageLayout = (*base.pages[0]).clone();
+    {
+        let cols = Arc::make_mut(&mut mutated_page.columns);
+        let col_blocks = Arc::make_mut(&mut cols[0].blocks);
+        let BlockBox::Table(mut_tbl) = &mut col_blocks[0] else {
+            unreachable!();
+        };
+        let rows = Arc::make_mut(&mut Arc::make_mut(mut_tbl).rows);
+        let cells = Arc::make_mut(&mut rows[0].cells);
+        let blocks = Arc::make_mut(&mut cells[0].blocks);
+        let BlockBox::Paragraph(mut_p) = &mut blocks[0] else {
+            unreachable!();
+        };
+        let lines = Arc::make_mut(&mut Arc::make_mut(mut_p).lines);
+        let spacers = Arc::make_mut(&mut lines[0].spacers);
+        if let InlineSpacerKind::InlineDrawing(Some(db)) = &mut spacers[0].kind {
+            Arc::make_mut(db).fill_color = Some(RgbColor::new(0xaa, 0xbb, 0xcc));
+        }
+    }
+    assert_ne!(
+        base_hash,
+        mutated_page.content_hash(),
+        "mutating InlineDrawing payload must change PageLayout::content_hash"
+    );
+
+    let mut mutated_math: PageLayout = (*base.pages[0]).clone();
+    {
+        let cols = Arc::make_mut(&mut mutated_math.columns);
+        let col_blocks = Arc::make_mut(&mut cols[0].blocks);
+        let BlockBox::Table(mut_tbl) = &mut col_blocks[0] else {
+            unreachable!();
+        };
+        let rows = Arc::make_mut(&mut Arc::make_mut(mut_tbl).rows);
+        let cells = Arc::make_mut(&mut rows[0].cells);
+        let blocks = Arc::make_mut(&mut cells[0].blocks);
+        let BlockBox::Paragraph(mut_p) = &mut blocks[0] else {
+            unreachable!();
+        };
+        let lines = Arc::make_mut(&mut Arc::make_mut(mut_p).lines);
+        let spacers = Arc::make_mut(&mut lines[0].spacers);
+        if let InlineSpacerKind::Equation(Some(mb)) = &mut spacers[1].kind {
+            Arc::make_mut(mb).baseline_y_pt += 3.0;
+        }
+    }
+    assert_ne!(
+        base_hash,
+        mutated_math.content_hash(),
+        "mutating Equation payload must change PageLayout::content_hash"
+    );
+}
+
+#[test]
+fn keep_lines_and_keep_next_relocate_floating_anchor_to_next_page() {
+    let png = png_header_bytes(40, 20);
+    let extras = [ExtraPart {
+        part_path: "word/media/reloc.png",
+        rel_id: Some("rIdReloc"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/reloc.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png,
+    }];
+    // Page height 288pt, top/bottom margins 72pt -> 144pt usable body height.
+    // Fill top ~115pt, then put a 4-line keepLines paragraph owning a floating anchor near bottom.
+    let mut filler = String::new();
+    for i in 1..=9 {
+        filler.push_str(&format!(
+            r#"<w:p><w:r><w:t>Filler line {i} pushing close to page bottom.</w:t></w:r></w:p>"#
+        ));
+    }
+    let long_keep_text = "Anchored keepLines paragraph spanning at least four lines across narrow page height so it cannot fit below filler lines. ".repeat(3);
+    let doc_keep_lines = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                {filler}
+                <w:p>
+                    <w:pPr><w:keepLines/></w:pPr>
+                    <w:r><w:drawing>
+                        <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                            <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                            <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                            <wp:extent cx="914400" cy="457200"/>
+                            <wp:wrapSquare wrapText="bothSides"/>
+                            <wp:docPr id="51" name="KeepLinesAnchor"/>
+                            {}
+                        </wp:anchor>
+                    </w:drawing></w:r>
+                    <w:r><w:t>{long_keep_text}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="5760"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdReloc", 914_400, 457_200, 0, "")
+    );
+    let layout_kl = layout_pkg(&build_pkg(
+        &doc_keep_lines,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    assert_eq!(layout_kl.pages.len(), 2);
+    assert!(
+        layout_kl.pages[0].floating_anchors.is_empty(),
+        "keepLines paragraph moving to page 1 must not strand its anchor on page 0"
+    );
+    assert_eq!(
+        layout_kl.pages[1].floating_anchors.len(),
+        1,
+        "keepLines paragraph anchor must relocate onto page 1"
+    );
+
+    // Also verify keepNext moves a 1-line anchored paragraph + its anchor when next para overflows.
+    let mut filler_kn = String::new();
+    for i in 1..=8 {
+        filler_kn.push_str(&format!(
+            r#"<w:p><w:r><w:t>KeepNext filler {i}.</w:t></w:r></w:p>"#
+        ));
+    }
+    let doc_keep_next = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                {filler_kn}
+                <w:p>
+                    <w:pPr><w:keepNext/></w:pPr>
+                    <w:r><w:drawing>
+                        <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                            <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                            <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                            <wp:extent cx="914400" cy="457200"/>
+                            <wp:wrapNone/>
+                            <wp:docPr id="52" name="KeepNextAnchor"/>
+                            {}
+                        </wp:anchor>
+                    </w:drawing></w:r>
+                    <w:r><w:t>Heading with anchor</w:t></w:r>
+                </w:p>
+                <w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t>{long_keep_text}</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="5760"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdReloc", 914_400, 457_200, 0, "")
+    );
+    let layout_kn = layout_pkg(&build_pkg(
+        &doc_keep_next,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    assert!(layout_kn.pages.len() >= 2);
+    assert!(
+        layout_kn.pages[0].floating_anchors.is_empty(),
+        "keepNext paragraph moving to page 1 must not strand its anchor on page 0"
+    );
+    assert_eq!(layout_kn.pages[1].floating_anchors.len(), 1);
+}
+
+#[test]
+fn empty_and_anchor_only_paragraphs_clear_wrap_top_and_bottom_obstacles() {
+    let png = png_header_bytes(40, 20);
+    let extras = [ExtraPart {
+        part_path: "word/media/tb.png",
+        rel_id: Some("rIdTb"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/tb.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png,
+    }];
+    // Para 0 emits wrapTopAndBottom obstacle covering y = 72..142.
+    // Para 1 is an empty spacer <w:p/>, Para 2 is an anchor-only paragraph <w:p><w:r><w:drawing><wp:anchor.../></w:drawing></w:r></w:p>,
+    // Para 3 is following body text. Neither Para 1 nor Para 2 may overlap y = 72..142.
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="127000" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1270000" cy="762000"/>
+                        <wp:wrapTopAndBottom/>
+                        <wp:docPr id="61" name="TopBotWall"/>
+                        {pic1}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>Lead text below wall</w:t></w:r></w:p>
+                <w:p/>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="1" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>2540000</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="457200" cy="457200"/>
+                        <wp:wrapNone/>
+                        <wp:docPr id="62" name="AnchorOnlyHolder"/>
+                        {pic2}
+                    </wp:anchor>
+                </w:drawing></w:r></w:p>
+                <w:p><w:r><w:t>Final paragraph</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic1 = pic_graphic_xml("rIdTb", 1_270_000, 762_000, 0, ""),
+        pic2 = pic_graphic_xml("rIdTb", 457_200, 457_200, 0, ""),
+    );
+    let layout = layout_pkg(&build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let paras = page_paragraphs(&layout, 0);
+    assert_eq!(paras.len(), 4);
+    assert!(
+        paras[0].content_rect.y0 >= 141.5,
+        "lead paragraph must clear [72, 142], got y0={}",
+        paras[0].content_rect.y0
+    );
+    assert!(
+        paras[1].content_rect.y0 >= 141.5
+            && paras[1].content_rect.y0 >= paras[0].content_rect.y1 - 0.1,
+        "empty spacer paragraph must stay below obstacle & para 0, got {:?}",
+        paras[1].content_rect
+    );
+    assert!(
+        paras[2].content_rect.y0 >= paras[1].content_rect.y1 - 0.1,
+        "anchor-only paragraph must stay below empty spacer & obstacle, got {:?}",
+        paras[2].content_rect
+    );
+
+    // Also test empty spacer paragraph directly after an anchor-only wrapTopAndBottom holder.
+    let doc_direct_empty = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1270000" cy="762000"/>
+                        <wp:wrapTopAndBottom/>
+                        <wp:docPr id="63" name="DirectWall"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r></w:p>
+                <w:p/>
+                <w:p><w:r><w:t>Text after empty</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdTb", 1_270_000, 762_000, 0, "")
+    );
+    let layout2 = layout_pkg(&build_pkg(
+        &doc_direct_empty,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let paras2 = page_paragraphs(&layout2, 0);
+    assert_eq!(paras2.len(), 3);
+    assert!(
+        paras2[0].content_rect.y0 >= 131.5,
+        "anchor-only para itself must clear wrapTopAndBottom [72, 132], got y0={}",
+        paras2[0].content_rect.y0
+    );
+    assert!(
+        paras2[1].content_rect.y0 >= 131.5
+            && paras2[1].content_rect.y0 >= paras2[0].content_rect.y1 - 0.1,
+        "empty para directly after wrapTopAndBottom must clear [72, 132], got y0={}",
+        paras2[1].content_rect.y0
+    );
+}
+
+#[test]
+fn wrap_reflow_respects_keep_lines_widow_control_and_tab_expansion() {
+    let png = png_header_bytes(40, 20);
+    let extras = [ExtraPart {
+        part_path: "word/media/wrap3.png",
+        rel_id: Some("rIdW3"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/wrap3.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png,
+    }];
+
+    // 1. Tab expansion inside a wrapped segment:
+    //    wrapSquare anchor occupies x=72..172 (rel 0..100pt, h=80pt). Col width = 468pt.
+    //    Custom tab stop at rel 380pt (7600 twips). "Tag" + <w:tab/> leaves only 88pt before col right,
+    //    so "LongWordExceedingRemainingTabSpaceAfter380pt" must wrap onto line 2 instead of fitting on line 1.
+    let doc_tab = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="left" w:pos="7600"/></w:tabs></w:pPr>
+                    <w:r><w:drawing>
+                        <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                            <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                            <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                            <wp:extent cx="1270000" cy="1016000"/>
+                            <wp:wrapSquare wrapText="bothSides"/>
+                            <wp:docPr id="71" name="TabWrap"/>
+                            {}
+                        </wp:anchor>
+                    </w:drawing></w:r>
+                    <w:r><w:t>Tag</w:t><w:tab/><w:t xml:space="preserve">WordOne WordTwo WordThree WordFour</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdW3", 1_270_000, 1_016_000, 0, "")
+    );
+    let tab_layout = layout_pkg(&build_pkg(
+        &doc_tab,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    let tab_para = page_paragraphs(&tab_layout, 0)[0];
+    assert!(
+        tab_para.lines.len() >= 2,
+        "tab advance to 380pt inside wrapped segment must force following words to wrap onto line 2, got {} lines",
+        tab_para.lines.len()
+    );
+    assert!(tab_para.lines[0].rect.x0 >= 171.5);
+
+    // 2. keepLines + widowControl inside wrap-reflow near page bottom (pgSz h=288pt, usable 144pt).
+    let mut filler = String::new();
+    for i in 1..=8 {
+        filler.push_str(&format!(
+            r#"<w:p><w:r><w:t>Side filler line {i} beside square anchor.</w:t></w:r></w:p>"#
+        ));
+    }
+    let wrapped_4_lines =
+        "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ".repeat(3);
+    let doc_keep_wrapped = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1270000" cy="1778000"/>
+                        <wp:wrapSquare wrapText="bothSides"/>
+                        <wp:docPr id="72" name="TallSideAnchor"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>Top line beside anchor.</w:t></w:r></w:p>
+                {filler}
+                <w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t>{wrapped_4_lines}</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="5760"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdW3", 1_270_000, 1_778_000, 0, "")
+    );
+    let kl_wrap = layout_pkg(&build_pkg(
+        &doc_keep_wrapped,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    assert_eq!(kl_wrap.pages.len(), 2);
+    let kl_last_p = page_paragraphs(&kl_wrap, 1)[0];
+    assert!(
+        kl_last_p.keep_lines && kl_last_p.lines.len() >= 3,
+        "keepLines wrapped paragraph must move intact to page 1"
+    );
+
+    // 3. widowControl prevents leaving a 1-line orphan on page 0 when splitting a wrapped paragraph.
+    let doc_widow_wrapped = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1270000" cy="1778000"/>
+                        <wp:wrapSquare wrapText="bothSides"/>
+                        <wp:docPr id="73" name="WidowSideAnchor"/>
+                        {}
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>Top line beside anchor.</w:t></w:r></w:p>
+                {filler}
+                <w:p><w:r><w:t>Second side line leaving room for at most one wrapped line before bottom.</w:t></w:r></w:p>
+                <w:p><w:pPr><w:widowControl/></w:pPr><w:r><w:t>{wrapped_4_lines}</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="5760"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdW3", 1_270_000, 1_778_000, 0, "")
+    );
+    let w_wrap = layout_pkg(&build_pkg(
+        &doc_widow_wrapped,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    assert_eq!(w_wrap.pages.len(), 2);
+    let w_p1_lines = page_paragraphs(&w_wrap, 1)[0].lines.len();
+    assert!(
+        w_p1_lines >= 2,
+        "widowControl in wrap-reflow must never leave a 1-line orphan/widow, got {w_p1_lines}"
+    );
+    // And verify the wrapped paragraph never left just 1 orphan line on page 0.
+    let p0_paras = page_paragraphs(&w_wrap, 0);
+    if p0_paras.last().unwrap().paragraph_id == page_paragraphs(&w_wrap, 1)[0].paragraph_id {
+        assert!(p0_paras.last().unwrap().lines.len() >= 2);
+    }
+}
+
+#[test]
+fn wrap_reflow_widow_control_pullback_preserves_full_text_and_moves_line_cleanly() {
+    let png = png_header_bytes(40, 20);
+    let extras = [ExtraPart {
+        part_path: "word/media/wdp.png",
+        rel_id: Some("rIdWdp"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/wdp.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png,
+    }];
+
+    // Single-run paragraph with 36 indexed words so 3 lines (~330pt each beside a 120pt-wide
+    // wrapSquare obstacle -> 348pt available) initially fit on page 0 (`y = 108..216pt` inside
+    // 144pt usable height after 1 x 36pt lead line), leaving 1 trailing line on page 1.
+    // Widow pullback moves line 3 onto page 1, where line 3 + line 4 (~530pt > 468pt) wrap to >= 2
+    // lines without losing any text.
+    let words: Vec<String> = (1..=36).map(|i| format!("tok{i:02}x")).collect();
+    let full_text = words.join(" ");
+    let full_utf16: Vec<u16> = full_text.encode_utf16().collect();
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+            <w:body>
+                <w:p>
+                    <w:pPr><w:spacing w:line="720" w:lineRule="exact"/></w:pPr>
+                    <w:r><w:drawing>
+                        <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                            <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                            <wp:positionV relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                            <wp:extent cx="1524000" cy="1828800"/>
+                            <wp:wrapSquare wrapText="bothSides"/>
+                            <wp:docPr id="81" name="WidowPullbackAnchor"/>
+                            {}
+                        </wp:anchor>
+                    </w:drawing></w:r>
+                    <w:r><w:t>Lead.</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:widowControl/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr>
+                    <w:r><w:t>{full_text}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="5760"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#,
+        pic_graphic_xml("rIdWdp", 1_524_000, 1_828_800, 0, "")
+    );
+    let layout = layout_pkg(&build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    ));
+    assert_eq!(
+        layout.pages.len(),
+        2,
+        "expected pullback split across 2 pages"
+    );
+
+    let p0_para = page_paragraphs(&layout, 0)
+        .into_iter()
+        .last()
+        .expect("page 0 wrapped paragraph");
+    let p1_para = page_paragraphs(&layout, 1)[0];
+    assert_eq!(
+        p0_para.paragraph_id, p1_para.paragraph_id,
+        "paragraph must split across page 0 and page 1"
+    );
+    assert_eq!(
+        p0_para.lines.len(),
+        2,
+        "widowControl pullback must leave 1 fewer line (2 instead of 3) on page 0"
+    );
+    assert!(
+        p1_para.lines.len() >= 2,
+        "widowControl pullback must place >= 2 lines on page 1, got {}",
+        p1_para.lines.len()
+    );
+
+    let mut laid_out = String::new();
+    let mut covered_utf16 = 0u32;
+    let mut total_glyphs = 0usize;
+    for line in p0_para.lines.iter().chain(p1_para.lines.iter()) {
+        for run in line.runs.iter() {
+            assert_eq!(
+                run.utf16_start, covered_utf16,
+                "gap or duplicate in laid-out UTF-16 offsets at {covered_utf16}"
+            );
+            let end = (run.utf16_start + run.utf16_len) as usize;
+            let piece = String::from_utf16(&full_utf16[run.utf16_start as usize..end])
+                .expect("valid utf16 slice");
+            laid_out.push_str(&piece);
+            covered_utf16 += run.utf16_len;
+            total_glyphs += run.glyphs.len();
+        }
+    }
+    assert_eq!(
+        laid_out, full_text,
+        "widowControl pullback must preserve 100% of paragraph text"
+    );
+    assert!(total_glyphs >= full_text.len());
+}
+
+#[test]
+fn svg_probe_rejects_mixed_css_urls_style_imports_and_funciri_attributes() {
+    // 1. Mixed local + external url(...) in inline style attribute must not bypass detection.
+    let svg_mixed_style = br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">
+        <defs><clipPath id="c"><rect width="60" height="60"/></clipPath></defs>
+        <rect width="60" height="60" style="clip-path:url(#c); fill:url(https://evil.example/grad.svg#g)"/>
+    </svg>"##;
+    let probed_mixed = probe_svg_dimensions(svg_mixed_style).expect("mixed style outer dims");
+    assert_eq!(probed_mixed.rejected_external_refs, 1);
+
+    // 2. Pure local fragment + allowed inline raster data URI in style/presentation attrs stays clean.
+    let svg_safe_local = br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">
+        <style>/* url(https://ignored.example/in-comment) */ .safe { clip-path: url(#c); }</style>
+        <defs>
+            <clipPath id="c"><rect width="60" height="60"/></clipPath>
+            <linearGradient id="g"><stop offset="0%" stop-color="red"/></linearGradient>
+        </defs>
+        <rect width="60" height="60" fill="url(#g)" style="clip-path:url(#c); background:url('data:image/png;base64,AAAA')"/>
+    </svg>"##;
+    let probed_safe = probe_svg_dimensions(svg_safe_local).expect("safe local SVG dims");
+    assert_eq!(probed_safe.rejected_external_refs, 0);
+
+    // 3. <style> element scanning catches @import "..." / '...' / url(...) and property url(...).
+    let svg_style_tag = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+        <style>
+            @import "https://evil.example/a.css";
+            @import 'http://evil.example/b.css';
+            @import /*c*/ url(https://evil.example/c.css);
+            .box { mask: url("https://evil.example/mask.svg#m"); filter: url(#localOnly); }
+        </style>
+        <rect class="box" width="50" height="50"/>
+    </svg>"##;
+    let probed_style = probe_svg_dimensions(svg_style_tag).expect("style tag SVG dims");
+    assert_eq!(probed_style.rejected_external_refs, 4);
+
+    // 4. Every SVG presentation FuncIRI attribute is scanned for external/mixed url(...) targets.
+    let svg_funciri = br##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80">
+        <rect width="10" height="10"
+            fill="url(#ok) url(https://evil.example/fill)"
+            stroke="URL(https://evil.example/stroke)"
+            clip-path="url('https://evil.example/clip')"
+            mask="url(&quot;https://evil.example/mask&quot;)"
+            filter="url(file:///etc/passwd)"
+            marker-start="url(http://evil.example/ms)"
+            marker-mid="url(//evil.example/mm)"
+            marker-end="url(relative.svg#me)"/>
+    </svg>"##;
+    let probed_funciri = probe_svg_dimensions(svg_funciri).expect("funciri SVG dims");
+    assert_eq!(probed_funciri.rejected_external_refs, 8);
+
+    // 5. End-to-end layout with mixed-CSS SVG probes dimensions safely offline.
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}" xmlns:asvg="{ASVG_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing><wp:inline>
+                    <wp:extent cx="914400" cy="0"/>
+                    <wp:docPr id="90" name="MixedCssSvg"/>
+                    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                        <pic:pic><pic:nvPicPr><pic:cNvPr id="90" name="Svg90"/><pic:cNvPicPr/></pic:nvPicPr>
+                        <pic:blipFill><a:blip><a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip r:embed="rIdMixedSvg"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                        <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
+                    </a:graphicData></a:graphic>
+                </wp:inline></w:drawing></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &[ExtraPart {
+            part_path: "word/media/mixed.svg",
+            rel_id: Some("rIdMixedSvg"),
+            rel_type: Some(REL_TYPE_IMAGE),
+            target: Some("media/mixed.svg"),
+            owner_part_rels: None,
+            content_type: None,
+            bytes: svg_mixed_style.to_vec(),
+        }],
+    );
+    let layout = layout_pkg(&pkg);
+    let para = page_paragraphs(&layout, 0)[0];
+    let drawing = para.lines[0]
+        .spacers
+        .iter()
+        .find_map(|s| match &s.kind {
+            InlineSpacerKind::InlineDrawing(Some(db)) => Some(db),
+            _ => None,
+        })
+        .expect("mixed SVG drawing");
+    assert!((drawing.rect.height() - 36.0).abs() < 0.5);
+}
+
+#[test]
+fn drawingml_textbox_proofing_emits_squiggles_for_inline_and_floating_shapes() {
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>
+                <w:p>
+                    <w:r><w:drawing><wp:inline>
+                        <wp:extent cx="1828800" cy="914400"/>
+                        <wp:docPr id="201" name="InlineTbx"/>
+                        <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                            <wps:wsp>
+                                <wps:cNvSpPr/>
+                                <wps:spPr>
+                                    <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+                                    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                </wps:spPr>
+                                <wps:txbx><w:txbxContent>
+                                    <w:p><w:r><w:t>Helo wrld</w:t></w:r></w:p>
+                                    <w:p><w:r><w:t>Clean text</w:t></w:r></w:p>
+                                </w:txbxContent></wps:txbx>
+                                <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
+                            </wps:wsp>
+                        </a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r>
+                    <w:r><w:drawing><wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                        <wp:positionH relativeFrom="margin"><wp:posOffset>1828800</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="margin"><wp:posOffset>914400</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1828800" cy="914400"/>
+                        <wp:wrapNone/>
+                        <wp:docPr id="202" name="FloatingTbx"/>
+                        <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                            <wps:wsp>
+                                <wps:cNvSpPr/>
+                                <wps:spPr>
+                                    <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+                                    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                </wps:spPr>
+                                <wps:txbx><w:txbxContent>
+                                    <w:p><w:r><w:t>Teh anchor typo</w:t></w:r></w:p>
+                                </w:txbxContent></wps:txbx>
+                                <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
+                            </wps:wsp>
+                        </a:graphicData></a:graphic>
+                    </wp:anchor></w:drawing></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &[]);
+    let measurer = bundled_measurer();
+    let mut proof = ProofEngine::new();
+    let layout = layout_document_full(&pkg, &measurer, Some(&mut proof), &LayoutOptions::default())
+        .expect("layout with proof");
+
+    let p0 = page_paragraphs(&layout, 0)[0];
+    let inline_db = p0.lines[0]
+        .spacers
+        .iter()
+        .find_map(|sp| match &sp.kind {
+            InlineSpacerKind::InlineDrawing(Some(db)) => Some(db),
+            _ => None,
+        })
+        .expect("inline textbox drawing");
+    assert_eq!(inline_db.textbox_blocks.len(), 2);
+    let BlockBox::Paragraph(in_tbx_p0) = &inline_db.textbox_blocks[0] else {
+        panic!("expected paragraph 0 in inline textbox");
+    };
+    let BlockBox::Paragraph(in_tbx_p1) = &inline_db.textbox_blocks[1] else {
+        panic!("expected paragraph 1 in inline textbox");
+    };
+    assert_ne!(in_tbx_p0.paragraph_id, in_tbx_p1.paragraph_id);
+    assert!(
+        !in_tbx_p0.proof_spans.is_empty(),
+        "inline textbox typo must produce proof_spans"
+    );
+    assert!(
+        !in_tbx_p0.proof_squiggles.is_empty() && !in_tbx_p0.lines[0].proof_squiggles.is_empty(),
+        "inline textbox typo must attach squiggles to paragraph and line"
+    );
+    assert!(in_tbx_p1.proof_spans.is_empty());
+    assert!(in_tbx_p0.proof_squiggles[0].x_pt >= inline_db.rect.x0);
+
+    let float_db = layout.pages[0].floating_anchors[0]
+        .drawing
+        .as_ref()
+        .expect("floating textbox drawing");
+    let BlockBox::Paragraph(fl_tbx_p) = &float_db.textbox_blocks[0] else {
+        panic!("expected paragraph in floating textbox");
+    };
+    assert!(
+        !fl_tbx_p.proof_spans.is_empty(),
+        "floating textbox typo must produce proof_spans"
+    );
+    assert!(
+        !fl_tbx_p.proof_squiggles.is_empty() && !fl_tbx_p.lines[0].proof_squiggles.is_empty(),
+        "floating textbox typo must attach squiggles to paragraph and line"
+    );
+    assert!(fl_tbx_p.proof_squiggles[0].x_pt >= float_db.rect.x0);
+}
+
+#[test]
+fn omml_group_chr_and_deg_hide_boolean_variants() {
+    let underbrace = r#"<m:oMath><m:groupChr><m:groupChrPr><m:pos m:val="bot"/></m:groupChrPr><m:e><m:r><m:t>a+b</m:t></m:r></m:e></m:groupChr></m:oMath>"#;
+    let overbrace = r#"<m:oMath><m:groupChr><m:groupChrPr><m:chr m:val="&#x23DE;"/><m:pos m:val="top"/></m:groupChrPr><m:e><m:r><m:t>a+b</m:t></m:r></m:e></m:groupChr></m:oMath>"#;
+    let bar_ref = r#"<m:oMath><m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e><m:r><m:t>a+b</m:t></m:r></m:e></m:bar></m:oMath>"#;
+    let group_vert_bot = r#"<m:oMath><m:groupChr><m:groupChrPr><m:pos m:val="bot"/><m:vertJc m:val="bot"/></m:groupChrPr><m:e><m:r><m:t>a+b</m:t></m:r></m:e></m:groupChr></m:oMath>"#;
+    let rad_deg_empty = r#"<m:oMath><m:rad><m:radPr><m:degHide/></m:radPr><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:oMath>"#;
+    let rad_deg_true = r#"<m:oMath><m:rad><m:radPr><m:degHide m:val="true"/></m:radPr><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:oMath>"#;
+    let rad_deg_false = r#"<m:oMath><m:rad><m:radPr><m:degHide m:val="false"/></m:radPr><m:deg><m:r><m:t>3</m:t></m:r></m:deg><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:oMath>"#;
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:m="{OMML_NS}">
+            <w:body>
+                <w:p>{underbrace}</w:p>
+                <w:p>{overbrace}</w:p>
+                <w:p>{bar_ref}</w:p>
+                <w:p>{group_vert_bot}</w:p>
+                <w:p>{rad_deg_empty}</w:p>
+                <w:p>{rad_deg_true}</w:p>
+                <w:p>{rad_deg_false}</w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let layout = layout_pkg(&build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &[],
+    ));
+    let paras = page_paragraphs(&layout, 0);
+    let math_of = |p_idx: usize| match &paras[p_idx].lines[0].spacers[0].kind {
+        InlineSpacerKind::Equation(Some(m)) => m,
+        _ => panic!("expected Equation at paragraph {p_idx}"),
+    };
+
+    let ub = math_of(0);
+    let ob = math_of(1);
+    let bar = math_of(2);
+    let ub_bot = math_of(3);
+    assert!(
+        !ub.paths.is_empty() && ub.rules.is_empty(),
+        "underbrace must render brace BezPath rather than delegating to m:bar"
+    );
+    assert!(
+        !ob.paths.is_empty() && ob.rules.is_empty(),
+        "overbrace must render brace BezPath"
+    );
+    assert!(!bar.rules.is_empty() && bar.paths.is_empty());
+    assert_ne!(ub.paths[0], ob.paths[0]);
+    assert!(
+        ub.descent_pt > ob.descent_pt && ob.ascent_pt > ub.ascent_pt,
+        "pos=bot must expand descent while pos=top expands ascent"
+    );
+    assert!(
+        ub_bot.ascent_pt > ub.ascent_pt,
+        "vertJc=bot with pos=bot must lift base above baseline"
+    );
+
+    let r_empty = math_of(4);
+    let r_true = math_of(5);
+    let r_false = math_of(6);
+    assert_eq!(
+        r_empty.runs.len(),
+        1,
+        "<m:degHide/> must hide degree run '3'"
+    );
+    assert_eq!(
+        r_true.runs.len(),
+        1,
+        "degHide='true' must hide degree run '3'"
+    );
+    assert_eq!(
+        r_false.runs.len(),
+        2,
+        "degHide='false' must keep degree run '3'"
+    );
+    assert!((r_empty.rect.width() - r_true.rect.width()).abs() < 1e-6);
+    assert!(
+        r_false.rect.width() > r_true.rect.width(),
+        "visible degree must widen radical box"
+    );
+}
+
+fn collect_all_inline_drawings(
+    layout: &DocumentLayout,
+) -> Vec<std::sync::Arc<rocx_layout::DrawingBox>> {
+    let mut out = Vec::new();
+    for page in layout.pages.iter() {
+        for col in page.columns.iter() {
+            for blk in col.blocks.iter() {
+                if let BlockBox::Paragraph(p) = blk {
+                    for line in p.lines.iter() {
+                        for sp in line.spacers.iter() {
+                            if let InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind {
+                                out.push(db.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn find_inline_drawing_box(
+    layout: &DocumentLayout,
+    target_id: rocx_contracts::NodeId,
+) -> std::sync::Arc<rocx_layout::DrawingBox> {
+    collect_all_inline_drawings(layout)
+        .into_iter()
+        .find(|db| db.node_id == target_id)
+        .unwrap_or_else(|| panic!("drawing {:?} not found", target_id))
+}
+
+fn verify_24_preset_shapes_and_dashes() {
+    use rocx_contracts::{ShapePresetKind, ShapeStrokeDash};
+
+    let mut all_presets: Vec<&'static str> = ShapePresetKind::ALL
+        .iter()
+        .map(|k| k.as_prst_str())
+        .collect();
+    all_presets.extend(["straightConnector1", "snip1Rect", "wedgeRoundRectCallout"]);
+
+    let mut shape_paras = String::new();
+    let dashes = ["solid", "dash", "dot", "dashDot"];
+    for (idx, prst) in all_presets.iter().enumerate() {
+        let dash = dashes[idx % dashes.len()];
+        shape_paras.push_str(&format!(
+            r#"<w:p><w:r><w:drawing><wp:inline>
+                <wp:extent cx="914400" cy="685800"/>
+                <wp:docPr id="{}" name="Shp{idx}"/>
+                <a:graphic><a:graphicData uri="{WPS_NS}">
+                    <wps:wsp>
+                        <wps:cNvSpPr/>
+                        <wps:spPr>
+                            <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="685800"/></a:xfrm>
+                            <a:prstGeom prst="{prst}"><a:avLst/></a:prstGeom>
+                            <a:solidFill><a:srgbClr val="336699"/></a:solidFill>
+                            <a:ln w="12700"><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:prstDash val="{dash}"/></a:ln>
+                        </wps:spPr>
+                        <wps:bodyPr/>
+                    </wps:wsp>
+                </a:graphicData></a:graphic>
+            </wp:inline></w:drawing></w:r></w:p>"#,
+            idx + 1
+        ));
+    }
+    let shapes_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>{shape_paras}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body>
+        </w:document>"#
+    );
+    let shapes_pkg = build_pkg(&shapes_doc, &default_styles(), &settings_with_mode(15), &[]);
+    let shapes_layout = layout_pkg(&shapes_pkg);
+    let shape_boxes = collect_all_inline_drawings(&shapes_layout);
+    assert_eq!(shape_boxes.len(), all_presets.len());
+
+    let rect_path = shape_boxes[0]
+        .vector_path
+        .as_ref()
+        .unwrap()
+        .elements()
+        .to_vec();
+    let expected_dashes = [
+        ShapeStrokeDash::Solid,
+        ShapeStrokeDash::Dash,
+        ShapeStrokeDash::Dot,
+        ShapeStrokeDash::DashDot,
+    ];
+    for (idx, db) in shape_boxes.iter().enumerate() {
+        let vp = db
+            .vector_path
+            .as_ref()
+            .unwrap_or_else(|| panic!("preset {} missing BezPath", all_presets[idx]));
+        assert!(
+            !vp.elements().is_empty(),
+            "preset {} emitted empty BezPath",
+            all_presets[idx]
+        );
+        if idx > 0 {
+            assert_ne!(
+                vp.elements(),
+                rect_path.as_slice(),
+                "preset {} must have distinct geometry from rect",
+                all_presets[idx]
+            );
+        }
+        assert_eq!(db.stroke_dash, expected_dashes[idx % 4]);
+    }
+}
+
+fn verify_linked_textbox_overflow_and_d12_parity() {
+    use rocx_contracts::{ShapePresetKind, ShapeStrokeDash};
+    use rocx_layout::{IncrementalLayoutCache, layout_document_incremental};
+    use rocx_store::{
+        ShapeInsertSpec, ShapeVerticalAnchor, StoryScope, TreeDocOp, TreePackageStore,
+    };
+
+    let base_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>
+                <w:p><w:r><w:t>Page 1 host</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Page 2 host</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let base_pkg = build_pkg(&base_doc, &default_styles(), &settings_with_mode(15), &[]);
+    let mut store = TreePackageStore::new(base_pkg);
+    let p0 = store.body().index().paragraphs()[0];
+    let p1 = store.body().index().paragraphs()[1];
+
+    let long_text = "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
+    let insert_box = |s: &mut TreePackageStore, para_id, w, h, name: &str, txt: Option<&str>| {
+        s.transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertShape {
+                paragraph_id: para_id,
+                offset: 0,
+                spec: ShapeInsertSpec {
+                    preset: ShapePresetKind::Rect,
+                    width_emu: w,
+                    height_emu: h,
+                    name: name.to_owned(),
+                    alt_text: None,
+                    fill_hex: Some("FFFFFF".to_owned()),
+                    stroke_hex: Some("000000".to_owned()),
+                    stroke_width_emu: 9_525,
+                    stroke_dash: ShapeStrokeDash::Solid,
+                    is_textbox: true,
+                    body_text: txt.map(ToOwned::to_owned),
+                    vertical_anchor: ShapeVerticalAnchor::Top,
+                    text_insets: None,
+                    head_end: None,
+                    tail_end: None,
+                },
+                anchor: None,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap()
+        .created_nodes[0]
+    };
+
+    let box1_id = insert_box(
+        &mut store,
+        p0,
+        1_828_800,
+        457_200,
+        "HeadBox",
+        Some(long_text),
+    );
+    let unlinked_layout = layout_pkg(store.package());
+    let db1_unlinked = find_inline_drawing_box(&unlinked_layout, box1_id);
+    assert!(db1_unlinked.has_overflow);
+    assert_eq!(db1_unlinked.linked_txbx_id, None);
+
+    let box2_id = insert_box(&mut store, p1, 1_143_000, 2_286_000, "FollowerBox", None);
+    store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::LinkTextBoxes {
+                source_drawing_id: box1_id,
+                target_drawing_id: box2_id,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap();
+
+    let measurer = bundled_measurer();
+    let opts = LayoutOptions::default();
+    let mut cache = IncrementalLayoutCache::new();
+    let snap0 = store.snapshot();
+    let full0 = layout_document_full(&snap0, &measurer, None, &opts).unwrap();
+    let inc0 =
+        layout_document_incremental(&snap0, &measurer, None, &opts, &mut cache, None).unwrap();
+    assert_eq!(full0.pages.len(), 2);
+    assert_eq!(full0.pages[0].content_hash(), inc0.pages[0].content_hash());
+    assert_eq!(full0.pages[1].content_hash(), inc0.pages[1].content_hash());
+
+    let db1 = find_inline_drawing_box(&full0, box1_id);
+    let db2 = find_inline_drawing_box(&full0, box2_id);
+    assert!(db1.linked_txbx_id.is_some());
+    assert_eq!(db1.linked_txbx_seq, Some(0));
+    assert!(!db1.has_overflow);
+    assert_eq!(db2.linked_txbx_id, db1.linked_txbx_id);
+    assert_eq!(db2.linked_txbx_seq, Some(1));
+    assert!(!db2.has_overflow);
+    let BlockBox::Paragraph(tb1_p) = &db1.textbox_blocks[0] else {
+        panic!("expected paragraph in box1");
+    };
+    let BlockBox::Paragraph(tb2_p) = &db2.textbox_blocks[0] else {
+        panic!("expected paragraph in box2");
+    };
+    let max_line_w1 = tb1_p
+        .lines
+        .iter()
+        .map(|l| l.rect.width())
+        .fold(0.0_f64, f64::max);
+    let max_line_w2 = tb2_p
+        .lines
+        .iter()
+        .map(|l| l.rect.width())
+        .fold(0.0_f64, f64::max);
+    assert!(max_line_w2 <= 90.0 - 14.3 && max_line_w1 > max_line_w2);
+
+    let chg = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::UpdateShapeStyle {
+                drawing_id: box1_id,
+                update: rocx_store::ShapeUpdateSpec {
+                    body_text: Some(format!(
+                        "{long_text} EXTRA WORD ONE TWO THREE FOUR FIVE SIX"
+                    )),
+                    ..Default::default()
+                },
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap();
+    let snap1 = store.snapshot();
+    let full1 = layout_document_full(&snap1, &measurer, None, &opts).unwrap();
+    let inc1 = layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg))
+        .unwrap();
+    assert_eq!(full1.pages[0].content_hash(), inc1.pages[0].content_hash());
+    assert_eq!(full1.pages[1].content_hash(), inc1.pages[1].content_hash());
+
+    // Unlink Box 2 and confirm full vs incremental parity for both boxes.
+    let unlink_chg = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::UnlinkTextBox {
+                drawing_id: box2_id,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap();
+    let snap2 = store.snapshot();
+    let full2 = layout_document_full(&snap2, &measurer, None, &opts).unwrap();
+    let inc2 = layout_document_incremental(
+        &snap2,
+        &measurer,
+        None,
+        &opts,
+        &mut cache,
+        Some(&unlink_chg),
+    )
+    .unwrap();
+    assert_eq!(full2.pages[0].content_hash(), inc2.pages[0].content_hash());
+    assert_eq!(full2.pages[1].content_hash(), inc2.pages[1].content_hash());
+    let db1_after_unlink = find_inline_drawing_box(&inc2, box1_id);
+    let db2_after_unlink = find_inline_drawing_box(&inc2, box2_id);
+    assert_eq!(db1_after_unlink.linked_txbx_id, None);
+    assert_eq!(db1_after_unlink.linked_txbx_seq, None);
+    assert!(db1_after_unlink.has_overflow);
+    assert_eq!(db2_after_unlink.linked_txbx_id, None);
+    let follower_has_text = db2_after_unlink.textbox_blocks.iter().any(|b| match b {
+        BlockBox::Paragraph(p) => !p.lines.is_empty(),
+        _ => true,
+    });
+    assert!(!follower_has_text);
+
+    // Terminal chain-tail overflow: when Box 2 is also short, Box 1 passes overflow cleanly
+    // (has_overflow == false) and Box 2 marks terminal has_overflow == true.
+    let p_tail = insert_box(
+        &mut store,
+        p0,
+        1_828_800,
+        457_200,
+        "ShortHead",
+        Some(long_text),
+    );
+    let f_tail = insert_box(&mut store, p1, 1_828_800, 457_200, "ShortFollower", None);
+    store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::LinkTextBoxes {
+                source_drawing_id: p_tail,
+                target_drawing_id: f_tail,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap();
+    let tail_layout = layout_pkg(store.package());
+    let db_tail_head = find_inline_drawing_box(&tail_layout, p_tail);
+    let db_tail_end = find_inline_drawing_box(&tail_layout, f_tail);
+    assert!(!db_tail_head.has_overflow);
+    assert!(db_tail_end.has_overflow);
+    assert!(!db_tail_end.textbox_blocks.is_empty());
+}
+
+fn verify_stale_unlinked_box_prefix_reuse() {
+    use rocx_contracts::{ShapePresetKind, ShapeStrokeDash};
+    use rocx_layout::{IncrementalLayoutCache, layout_document_incremental};
+    use rocx_store::{
+        ShapeInsertSpec, ShapeVerticalAnchor, StoryScope, TreeDocOp, TreePackageStore,
+    };
+
+    // Layout across 2 pages where Page 0 has head `box1`, and Page 1 begins with clean separator
+    // paragraphs before follower `box2` so deleting `box2` leaves `box1` + Page 0 prefix-reused.
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>
+                <w:p><w:r><w:t>Page 0 host</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Page 1 sep A</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Page 1 sep B</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Page 1 sep C</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Page 1 follower host</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg = build_pkg(&doc, &default_styles(), &settings_with_mode(15), &[]);
+    let mut store = TreePackageStore::new(pkg);
+    let paras = store.body().index().paragraphs().to_vec();
+    let (p_head, p_follower) = (paras[0], paras[4]);
+    let long_text = "Alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango uniform";
+
+    let insert_box = |s: &mut TreePackageStore, pid, h, name: &str, txt: Option<&str>| {
+        s.transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertShape {
+                paragraph_id: pid,
+                offset: 0,
+                spec: ShapeInsertSpec {
+                    preset: ShapePresetKind::Rect,
+                    width_emu: 1_828_800,
+                    height_emu: h,
+                    name: name.to_owned(),
+                    alt_text: None,
+                    fill_hex: Some("FFFFFF".to_owned()),
+                    stroke_hex: Some("000000".to_owned()),
+                    stroke_width_emu: 9_525,
+                    stroke_dash: ShapeStrokeDash::Solid,
+                    is_textbox: true,
+                    body_text: txt.map(ToOwned::to_owned),
+                    vertical_anchor: ShapeVerticalAnchor::Top,
+                    text_insets: None,
+                    head_end: None,
+                    tail_end: None,
+                },
+                anchor: None,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap()
+        .created_nodes[0]
+    };
+
+    let head_id = insert_box(&mut store, p_head, 457_200, "PrefixHead", Some(long_text));
+    let follower_id = insert_box(&mut store, p_follower, 1_828_800, "PrefixFollower", None);
+    store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::LinkTextBoxes {
+                source_drawing_id: head_id,
+                target_drawing_id: follower_id,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap();
+
+    let measurer = bundled_measurer();
+    let opts = LayoutOptions::default();
+    let mut cache = IncrementalLayoutCache::new();
+    let snap0 = store.snapshot();
+    let inc0 =
+        layout_document_incremental(&snap0, &measurer, None, &opts, &mut cache, None).unwrap();
+    assert_eq!(inc0.pages.len(), 2);
+    assert!(
+        find_inline_drawing_box(&inc0, head_id)
+            .linked_txbx_id
+            .is_some()
+    );
+
+    // Delete ONLY the follower drawing on Page 1 so Page 0 (holding stale linked `head_id`) is prefix-reused.
+    let del_chg = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::DeleteDrawing {
+                drawing_id: follower_id,
+            }],
+            rocx_store::TransactionOptions::interactive(),
+        )
+        .unwrap();
+    let snap1 = store.snapshot();
+    let full1 = layout_document_full(&snap1, &measurer, None, &opts).unwrap();
+    let inc1 =
+        layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&del_chg))
+            .unwrap();
+
+    assert!(
+        cache
+            .last_stats()
+            .is_some_and(|s| s.prefix_pages_reused >= 1),
+        "Page 0 must be prefix-reused so `settle_stale_unlinked_box` runs on stale cached head; stats={:?}",
+        cache.last_stats()
+    );
+    assert_eq!(full1.pages.len(), inc1.pages.len());
+    for i in 0..full1.pages.len() {
+        assert_eq!(full1.pages[i].content_hash(), inc1.pages[i].content_hash());
+    }
+    let db_head = find_inline_drawing_box(&inc1, head_id);
+    assert_eq!(db_head.linked_txbx_id, None);
+    assert_eq!(db_head.linked_txbx_seq, None);
+    assert!(db_head.has_overflow);
+}
+
+#[test]
+fn preset_shapes_and_linked_textbox_overflow_layout_deterministically() {
+    assert_eq!(rocx_layout::MAX_LINKED_TEXTBOX_CHAIN, 32);
+    verify_24_preset_shapes_and_dashes();
+    verify_linked_textbox_overflow_and_d12_parity();
+    verify_stale_unlinked_box_prefix_reuse();
+}
+
+#[test]
+fn smartart_all_six_layouts_synthesize_deterministically() {
+    use rocx_contracts::{SmartArtColorPalette, SmartArtLayoutKind};
+    use rocx_layout::{
+        DiagramShapeBox, IncrementalLayoutCache, LayoutOptions, layout_document_full,
+        layout_document_incremental,
+    };
+    use rocx_store::{
+        SmartArtNode, SmartArtSpec, StoryScope, TransactionOptions, TreeDocOp, TreePackageStore,
+    };
+
+    let measurer = bundled_measurer();
+    let opts = LayoutOptions::default();
+
+    for (idx, layout_kind) in [
+        SmartArtLayoutKind::BasicBlockList,
+        SmartArtLayoutKind::BasicProcess,
+        SmartArtLayoutKind::BasicCycle,
+        SmartArtLayoutKind::Hierarchy,
+        SmartArtLayoutKind::BasicMatrix,
+        SmartArtLayoutKind::BasicPyramid,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let palette = [
+            SmartArtColorPalette::Accent1,
+            SmartArtColorPalette::Colorful,
+            SmartArtColorPalette::Accent2,
+            SmartArtColorPalette::Accent3,
+            SmartArtColorPalette::Monochrome,
+            SmartArtColorPalette::HighContrast,
+        ][idx];
+        let pkg = OoxmlPackage::new_blank();
+        let mut store = TreePackageStore::new(pkg);
+        let p0 = store.body().index().paragraphs()[0];
+        let spec = SmartArtSpec {
+            layout: layout_kind,
+            palette,
+            width_emu: 3_657_600,
+            height_emu: 2_286_000,
+            nodes: vec![
+                SmartArtNode {
+                    id: "n1".to_owned(),
+                    label: "Alpha".to_owned(),
+                    children: vec![SmartArtNode {
+                        id: "n1a".to_owned(),
+                        label: "Sub A".to_owned(),
+                        children: Vec::new(),
+                    }],
+                },
+                SmartArtNode {
+                    id: "n2".to_owned(),
+                    label: "Beta".to_owned(),
+                    children: Vec::new(),
+                },
+                SmartArtNode {
+                    id: "n3".to_owned(),
+                    label: "Gamma".to_owned(),
+                    children: Vec::new(),
+                },
+                SmartArtNode {
+                    id: "n4".to_owned(),
+                    label: "Delta".to_owned(),
+                    children: Vec::new(),
+                },
+            ],
+        };
+        let chg = store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::InsertSmartArt {
+                    paragraph_id: p0,
+                    offset: 0,
+                    spec,
+                    anchor: None,
+                }],
+                TransactionOptions::interactive(),
+            )
+            .expect("insert smartart");
+        let did = chg.created_nodes[0];
+        let snap = store.snapshot();
+        let full = layout_document_full(&snap, &measurer, None, &opts).expect("full");
+        let mut cache = IncrementalLayoutCache::new();
+        let inc = layout_document_incremental(&snap, &measurer, None, &opts, &mut cache, None)
+            .expect("inc");
+        assert_eq!(full.pages[0].content_hash(), inc.pages[0].content_hash());
+
+        let db = find_inline_drawing_box(&full, did);
+        let shapes: &[DiagramShapeBox] = &db.diagram_shapes;
+        assert!(!shapes.is_empty(), "expected shapes for {layout_kind:?}");
+        for shape in shapes {
+            assert!(shape.rect.x0.is_finite() && shape.rect.y0.is_finite());
+            assert!(shape.rect.x1.is_finite() && shape.rect.y1.is_finite());
+            assert!(shape.stroke_width_pt.is_finite());
+        }
+    }
+}
+
+#[test]
+fn smartart_external_word_locat_asst_and_multicat_parts_layout_cleanly() {
+    use rocx_contracts::{SmartArtColorPalette, SmartArtLayoutKind};
+    use rocx_layout::{LayoutOptions, layout_document_full};
+    use rocx_store::{
+        CONTENT_TYPE_DIAGRAM_COLORS, CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_LAYOUT,
+        DGM_NS, NodeKind, REL_TYPE_DIAGRAM_COLORS, REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_LAYOUT,
+        read_smartart_spec,
+    };
+
+    let data_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{A_NS}">
+            <dgm:ptLst>
+                <dgm:pt modelId="{{DOC}}" type="doc">
+                    <dgm:prSet loTypeId="urn:microsoft.com/office/officeart/2005/8/layout/radial2" loCatId="cycle" csTypeId="urn:microsoft.com/office/officeart/2005/8/colors/accent4_1" csCatId="colorful"/>
+                </dgm:pt>
+                <dgm:pt modelId="{{N1}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Core</a:t></a:r></a:p></dgm:t></dgm:pt>
+                <dgm:pt modelId="{{A1}}" type="asst"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Assistant</a:t></a:r></a:p></dgm:t></dgm:pt>
+                <dgm:pt modelId="{{N2}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Orbit</a:t></a:r></a:p></dgm:t></dgm:pt>
+                <dgm:pt modelId="{{P1}}" type="pres"><dgm:t><a:bodyPr/><a:p><a:r><a:t>IgnoredPres</a:t></a:r></a:p></dgm:t></dgm:pt>
+            </dgm:ptLst>
+            <dgm:cxnLst>
+                <dgm:cxn modelId="{{C1}}" type="parOf" srcId="{{DOC}}" destId="{{N1}}" srcOrd="0"/>
+                <dgm:cxn modelId="{{C2}}" type="parOf" srcId="{{DOC}}" destId="{{N2}}" srcOrd="1"/>
+                <dgm:cxn modelId="{{C3}}" type="parOf" srcId="{{N1}}" destId="{{A1}}" srcOrd="0"/>
+                <dgm:cxn modelId="{{C4}}" type="presOf" srcId="{{N1}}" destId="{{P1}}" srcOrd="0"/>
+                <dgm:cxn modelId="{{C5}}" type="parTrans" srcId="{{N1}}" destId="{{N2}}" srcOrd="0"/>
+            </dgm:cxnLst>
+        </dgm:dataModel>"#
+    );
+    let layout_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dgm:layoutDef xmlns:dgm="{DGM_NS}" uniqueId="urn:microsoft.com/office/officeart/2005/8/layout/radial2">
+            <dgm:title val="Radial Custom"/>
+            <dgm:catLst><dgm:cat type="other" pri="1000"/><dgm:cat type="cycle" pri="2000"/></dgm:catLst>
+        </dgm:layoutDef>"#
+    );
+    let colors_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dgm:colorsDef xmlns:dgm="{DGM_NS}" uniqueId="urn:microsoft.com/office/officeart/2005/8/colors/accent4_1">
+            <dgm:title val="Custom Hues"/>
+            <dgm:catLst><dgm:cat type="other" pri="1000"/><dgm:cat type="colorful" pri="2000"/></dgm:catLst>
+        </dgm:colorsDef>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:dgm="{DGM_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+                    <wp:extent cx="3657600" cy="2286000"/>
+                    <wp:docPr id="77" name="WordSmartArt"/>
+                    <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+                        <dgm:relIds r:dm="rIdDgmDm" r:lo="rIdDgmLo" r:cs="rIdDgmCs"/>
+                    </a:graphicData></a:graphic>
+                </wp:inline></w:drawing></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let extras = [
+        ExtraPart {
+            part_path: "word/diagrams/data1.xml",
+            rel_id: Some("rIdDgmDm"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DATA),
+            target: Some("diagrams/data1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DATA),
+            bytes: data_xml.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/diagrams/layout1.xml",
+            rel_id: Some("rIdDgmLo"),
+            rel_type: Some(REL_TYPE_DIAGRAM_LAYOUT),
+            target: Some("diagrams/layout1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_LAYOUT),
+            bytes: layout_xml.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/diagrams/colors1.xml",
+            rel_id: Some("rIdDgmCs"),
+            rel_type: Some(REL_TYPE_DIAGRAM_COLORS),
+            target: Some("diagrams/colors1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_COLORS),
+            bytes: colors_xml.into_bytes(),
+        },
+    ];
+
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
+    let main_id = pkg.main_part_id().clone();
+    let main_part = pkg.part(&main_id).expect("main part");
+    let mut stack = vec![&main_part.root];
+    let mut found_drawing = None;
+    while let Some(el) = stack.pop() {
+        if el.kind == NodeKind::Drawing {
+            found_drawing = Some(el.id);
+            break;
+        }
+        for c in &el.children {
+            if let Some(ce) = c.as_element() {
+                stack.push(ce);
+            }
+        }
+    }
+    let drawing_id = found_drawing.expect("drawing node");
+    let spec = read_smartart_spec(&pkg, &main_id, drawing_id).expect("parsed external smartart");
+
+    assert_eq!(spec.layout, SmartArtLayoutKind::BasicCycle);
+    assert_eq!(spec.palette, SmartArtColorPalette::Colorful);
+    assert_eq!(spec.nodes.len(), 2);
+    assert_eq!(spec.nodes[0].label, "Core");
+    assert_eq!(spec.nodes[0].children.len(), 1);
+    assert_eq!(spec.nodes[0].children[0].label, "Assistant");
+    assert_eq!(spec.nodes[1].label, "Orbit");
+
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let db = find_inline_drawing_box(&layout, drawing_id);
+    assert!(!db.diagram_shapes.is_empty());
+}
+
+#[test]
+fn ole_and_media_cards_lay_out_and_paint_deterministically() {
+    use rocx_layout::{
+        AttachmentCardKind, IncrementalLayoutCache, InlineSpacerKind, layout_document_incremental,
+    };
+    use rocx_store::ops::media_ole::EmbeddedMediaSpec;
+    use rocx_store::{OoxmlPackage, TreeDocOp, TreeDocumentStore};
+
+    let mut store = TreeDocumentStore::new(OoxmlPackage::new_blank());
+    let p0 = store.index().paragraphs()[0];
+    let p_tail = store
+        .transact([TreeDocOp::SplitParagraph {
+            paragraph_id: p0,
+            offset: 0,
+            tail_style_id: None,
+        }])
+        .expect("split para")
+        .created_nodes[0];
+    store
+        .transact([TreeDocOp::InsertText {
+            paragraph_id: p_tail,
+            offset: 0,
+            text: "Following text".to_owned(),
+        }])
+        .expect("insert tail text");
+
+    store
+        .transact([
+            TreeDocOp::InsertOleObject {
+                paragraph_id: p0,
+                offset: 0,
+                filename: "invoice.pdf".to_owned(),
+                bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n".to_vec(),
+                prog_id: None,
+                display_as_icon: true,
+            },
+            TreeDocOp::InsertEmbeddedMedia {
+                paragraph_id: p0,
+                offset: 1,
+                spec: EmbeddedMediaSpec::LocalMedia {
+                    filename: "demo.mp4".to_owned(),
+                    bytes: b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec(),
+                    label: Some("Demo Video".to_owned()),
+                    width_emu: None,
+                    height_emu: None,
+                    poster_image: None,
+                    anchor: None,
+                },
+            },
+        ])
+        .expect("insert ole and video");
+
+    let measurer = bundled_measurer();
+    let opts = LayoutOptions::default();
+    let mut cache = IncrementalLayoutCache::default();
+    let full_a =
+        layout_document_full(store.package(), &measurer, None, &opts).expect("full layout a");
+    let full_b =
+        layout_document_full(store.package(), &measurer, None, &opts).expect("full layout b");
+    let _ = layout_document_incremental(store.package(), &measurer, None, &opts, &mut cache, None)
+        .expect("seed incremental cache");
+    assert_eq!(full_a.pages.len(), 1);
+    assert_eq!(
+        full_a.pages[0].content_hash(),
+        full_b.pages[0].content_hash(),
+        "OLE & media cards must hash deterministically"
+    );
+
+    let BlockBox::Paragraph(para_box) = &full_a.pages[0].columns[0].blocks[0] else {
+        panic!("expected paragraph box");
+    };
+    let mut found_ole = false;
+    let mut found_video = false;
+    for line in para_box.lines.iter() {
+        for sp in line.spacers.iter() {
+            match &sp.kind {
+                InlineSpacerKind::AttachmentCard(card) => {
+                    assert_eq!(card.kind, AttachmentCardKind::OleObject);
+                    assert_eq!(card.label.as_ref(), "invoice.pdf");
+                    assert_eq!(card.kind_badge.as_ref(), "PDF");
+                    assert!(card.rect.width() > 0.0 && card.rect.height() > 0.0);
+                    found_ole = true;
+                }
+                InlineSpacerKind::InlineDrawing(Some(db)) => {
+                    if let Some(card) = &db.attachment_card {
+                        assert_eq!(card.kind, AttachmentCardKind::Video);
+                        assert_eq!(card.label.as_ref(), "Demo Video");
+                        assert_eq!(card.kind_badge.as_ref(), "MP4");
+                        assert!(card.rect.width() > 0.0 && card.rect.height() > 0.0);
+                        found_video = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        found_ole,
+        "expected laid out InlineAttachmentCard for <w:object>"
+    );
+    assert!(
+        found_video,
+        "expected laid out poster AttachmentCard on DrawingBox"
+    );
+
+    // D12 incremental layout parity when editing the following paragraph.
+    let edit = store
+        .transact([TreeDocOp::InsertText {
+            paragraph_id: p_tail,
+            offset: 0,
+            text: "Updated ".to_owned(),
+        }])
+        .expect("edit tail");
+    let full_after =
+        layout_document_full(store.package(), &measurer, None, &opts).expect("full after edit");
+    let inc_after = layout_document_incremental(
+        store.package(),
+        &measurer,
+        None,
+        &opts,
+        &mut cache,
+        Some(&edit),
+    )
+    .expect("incremental after edit");
+    assert_eq!(
+        full_after.pages[0].content_hash(),
+        inc_after.pages[0].content_hash(),
+        "D12 full vs incremental parity must hold with OLE & media cards"
+    );
+}

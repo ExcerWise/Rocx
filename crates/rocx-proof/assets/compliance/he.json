@@ -1,0 +1,91 @@
+{
+  "id": "compliance.he",
+  "language": "he",
+  "version": "1.0.0",
+  "sources": [
+    "W3C Hebrew Layout Requirements (w3.org/TR/hlreq)",
+    "Academy of the Hebrew Language — כללי הכתיב המלא והפיסוק",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.he.typography.quotes_ellipsis",
+      "domain": "typography",
+      "title": "מירכאות טיפוגרפיות ושלוש נקודות (…)",
+      "description": "השתמש במירכאות טיפוגרפיות ובסימן שלוש נקודות יחיד (…).",
+      "sourceRef": "W3C HLReq",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": false
+      }
+    },
+    {
+      "id": "compliance.he.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "ריווח סימני פיסוק",
+      "description": "אין להשאיר רווח לפני סימני פיסוק; יש להוסיף רווח אחרי פסיק ונקודה-פסיק.",
+      "sourceRef": "האקדמיה ללשון העברית — כללי הפיסוק",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.he.orthography.dugma",
+      "domain": "orthography",
+      "title": "כתיב תקני: דוגמה",
+      "description": "על פי כללי האקדמיה ללשון העברית, שמות שמקורם בארמית מסתיימים בה״א: 'דוגמה'.",
+      "sourceRef": "האקדמיה ללשון העברית",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "דוגמא",
+        "replacement": "דוגמה",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.he.orthography.ima",
+      "domain": "orthography",
+      "title": "כתיב חסר ניקוד: אימא",
+      "description": "בכתיב המלא התקני נכתבת המילה 'אימא' ביו״ד.",
+      "sourceRef": "האקדמיה ללשון העברית — כתיב מלא",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "אמא",
+        "replacement": "אימא",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.he.writing.bikhdei",
+      "domain": "writing",
+      "title": "ניסוח תקני: כדי",
+      "description": "הצורה התקנית היא 'כדי' ולא 'בכדי'.",
+      "sourceRef": "האקדמיה ללשון העברית",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "בכדי",
+        "replacement": "כדי",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

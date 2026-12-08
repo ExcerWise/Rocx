@@ -1,0 +1,23 @@
+[package]
+name = "rocx-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rocx-api = { workspace = true }
+rocx-contracts = { workspace = true }
+rocx-recovery = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+rocx-commands = { workspace = true }
+rocx-control-key = { workspace = true }
+rocx-io = { workspace = true }
+rocx-store = { workspace = true }
+
+[lints]
+workspace = true

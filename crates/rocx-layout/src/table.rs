@@ -1,0 +1,4970 @@
+//! MS Word table grid solver, horizontal/vertical cell merging, conditional table
+//! style resolution, weighted border conflict precedence, and multi-page row pagination.
+
+use std::collections::BTreeMap;
+
+use rocx_contracts::{HyphenationSettings, NodeId};
+use rocx_fonts::TextMeasurer;
+use rocx_proof::HyphenatorRegistry;
+use rocx_store::OoxmlPackage;
+
+use crate::cascade::StyleCascade;
+use crate::compat::CompatibilityProfile;
+use crate::fields::{FieldSettlementState, PackageMetadata};
+use crate::line_break::{LayoutOptions, ProofChunkSpec, SectionSpec, StyleCatalogMeta};
+use crate::notes::ResolvedNoteMarks;
+use crate::numbering::NumberingResolver;
+use crate::theme::ThemeCatalog;
+use crate::walker::{MarkupCatalog, ParaCommentSpan, StoryTable};
+
+const MAX_TABLE_COLS: usize = 63;
+const MAX_TABLE_ROWS: usize = 16_384;
+const MAX_TABLE_CELLS: usize = 65_536;
+const MIN_COLUMN_PT: f64 = 1.0;
+
+/// Shared pass-level services threaded from `line_break::run_layout_pass` into table preparation.
+pub(crate) struct TablePassServices<'a> {
+    pub(crate) pkg: &'a OoxmlPackage,
+    pub(crate) compat: &'a CompatibilityProfile,
+    pub(crate) cascade: &'a StyleCascade,
+    pub(crate) metadata: &'a PackageMetadata,
+    pub(crate) measurer: &'a dyn TextMeasurer,
+    pub(crate) options: &'a LayoutOptions<'a>,
+    pub(crate) markup_catalog: &'a MarkupCatalog,
+    pub(crate) style_meta: &'a StyleCatalogMeta,
+    pub(crate) theme: &'a ThemeCatalog,
+    pub(crate) bibliography: &'a rocx_store::BibliographyStore,
+    pub(crate) hyphenation: HyphenationSettings,
+    pub(crate) hyphenators: &'a HyphenatorRegistry,
+    pub(crate) prev_settlement: &'a FieldSettlementState,
+    pub(crate) note_marks: Option<&'a ResolvedNoteMarks>,
+    pub(crate) active_note_id: Option<(bool, i32)>,
+    pub(crate) is_pass_two: bool,
+    pub(crate) section_index: usize,
+    pub(crate) section_spec: &'a SectionSpec,
+    pub(crate) numbering: &'a mut NumberingResolver,
+    pub(crate) seq_counters: &'a mut BTreeMap<String, u32>,
+    pub(crate) proof_chunks: &'a mut Vec<(NodeId, Vec<ProofChunkSpec>)>,
+}
+
+pub(crate) use grid::collect_table_cells_for_scan;
+pub(crate) use row_pagination::{
+    PreparedTable, paginate_table_across_pages, prepare_table_for_pass,
+};
+
+mod grid {
+    use std::sync::Arc;
+
+    use rocx_contracts::{
+        AuthorColorIndex, MarkupFilter, MarkupViewMode, NodeId, PartId, RevisionKind, Twips,
+    };
+    use rocx_store::{NodeKind, OoxmlElement, OoxmlNode, TableStyleRegion, XmlNamespace};
+
+    use super::{
+        MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, MIN_COLUMN_PT, TablePassServices,
+    };
+    use crate::cascade::{
+        PartialMarginsPt, StyleCascade, TableLookFlags, effective_tbl_grid_for_mode,
+        effective_tbl_pr_ex_for_mode, effective_tbl_pr_for_mode, effective_tc_pr_for_mode,
+        effective_tc_pr_for_mode_arc, effective_tr_pr_for_mode, last_wml_child, on_off_str,
+        parse_margin_container, parse_twips_measure,
+    };
+    use crate::limits::MAX_PARAGRAPH_SPACING_PT;
+    use crate::line_break::{attr_twips_f64, find_wml_child, wml_attr};
+    use crate::theme::RgbColor;
+    use crate::walker::{
+        MarkupCatalog, StoryBlock, StoryTable, block_revision_kind, elem_author_opt,
+        rev_author_visible, walk_table_cell_blocks_for_mode,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum TableAlign {
+        Left,
+        Center,
+        Right,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(super) enum TblWidth {
+        Auto,
+        Dxa(f64),
+        Pct(f64),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(super) struct CellMargins {
+        pub(super) top: f64,
+        pub(super) left: f64,
+        pub(super) bottom: f64,
+        pub(super) right: f64,
+    }
+
+    impl Default for CellMargins {
+        fn default() -> Self {
+            Self {
+                top: 0.0,
+                left: 0.5,
+                bottom: 0.0,
+                right: 0.5,
+            }
+        }
+    }
+
+    impl CellMargins {
+        pub(super) fn apply_partial(&mut self, p: PartialMarginsPt) {
+            if let Some(v) = p.top {
+                self.top = v;
+            }
+            if let Some(v) = p.left {
+                self.left = v;
+            }
+            if let Some(v) = p.bottom {
+                self.bottom = v;
+            }
+            if let Some(v) = p.right {
+                self.right = v;
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum VMergeKind {
+        Restart,
+        Continue,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(super) enum RowHeightSpec {
+        Auto,
+        AtLeast(f64),
+        Exact(f64),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum CellVAlign {
+        Top,
+        Center,
+        Bottom,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum FloatHorzAnchor {
+        Text,
+        Margin,
+        Page,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum FloatVertAnchor {
+        Text,
+        Margin,
+        Page,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum FloatXSpec {
+        Left,
+        Center,
+        Right,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum FloatYSpec {
+        Inline,
+        Top,
+        Center,
+        Bottom,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(super) struct TableFloatSpec {
+        pub(super) horz_anchor: FloatHorzAnchor,
+        pub(super) vert_anchor: FloatVertAnchor,
+        pub(super) x_spec: Option<FloatXSpec>,
+        pub(super) x_pt: f64,
+        pub(super) y_spec: Option<FloatYSpec>,
+        pub(super) y_pt: f64,
+        pub(super) bottom_from_text_pt: f64,
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct ParsedCell {
+        pub(super) node_id: NodeId,
+        pub(super) tc_pr: Option<Arc<OoxmlElement>>,
+        pub(super) col_start: usize,
+        pub(super) grid_span: usize,
+        pub(super) row_span: usize,
+        pub(super) vmerge_end_row: usize,
+        pub(super) is_vmerge_continue: bool,
+        pub(super) vmerge_anchor: Option<(usize, usize)>,
+        pub(super) preferred_w: TblWidth,
+        pub(super) regions: Vec<TableStyleRegion>,
+        pub(super) margins: CellMargins,
+        pub(super) shading: Option<RgbColor>,
+        pub(super) v_align: CellVAlign,
+        pub(super) no_wrap: bool,
+        pub(super) borders: super::borders::CellBorderBox,
+        pub(super) raw_blocks: Vec<StoryBlock>,
+        pub(super) enclosing_rev: Option<(RevisionKind, Option<String>)>,
+        pub(super) allow_del_text: bool,
+        pub(super) change_bar_author: Option<AuthorColorIndex>,
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct ParsedRow {
+        pub(super) node_id: NodeId,
+        pub(super) is_tbl_header: bool,
+        pub(super) cant_split: bool,
+        pub(super) height_spec: RowHeightSpec,
+        pub(super) row_ex_borders: Option<super::borders::TableBorderBox>,
+        pub(super) cells: Vec<ParsedCell>,
+        pub(super) change_bar_author: Option<AuthorColorIndex>,
+    }
+
+    #[derive(Debug, Clone)]
+    pub(super) struct ParsedTable {
+        pub(super) node_id: NodeId,
+        pub(super) part_id: PartId,
+        pub(super) table_style_id: Option<String>,
+        pub(super) tbl_w: TblWidth,
+        pub(super) is_fixed_layout: bool,
+        pub(super) align: TableAlign,
+        pub(super) indent_pt: f64,
+        pub(super) float_spec: Option<TableFloatSpec>,
+        pub(super) col_count: usize,
+        pub(super) grid_cols_pt: Vec<f64>,
+        pub(super) table_borders: super::borders::TableBorderBox,
+        pub(super) rows: Vec<ParsedRow>,
+        pub(super) slot_map: Vec<Vec<Option<(usize, usize)>>>,
+        pub(super) table_change_bar_author: Option<AuthorColorIndex>,
+    }
+
+    pub(super) fn parse_table_structure(
+        story: &StoryTable,
+        depth: usize,
+        services: &TablePassServices<'_>,
+    ) -> Option<ParsedTable> {
+        let part_id = &story.part_id;
+        let tbl = story.element.as_ref();
+        let cascade = services.cascade;
+        let mode = services.options.markup_mode;
+        let filter = &services.options.markup_filter;
+        let catalog = services.markup_catalog;
+
+        let raw_tbl_pr = find_tbl_pr(tbl);
+        let tbl_pr = effective_tbl_pr_for_mode(raw_tbl_pr, mode);
+        let raw_grid = find_tbl_grid(tbl);
+        let table_change_bar_author =
+            detect_table_change_bar_author(story, raw_tbl_pr, raw_grid, mode, filter, catalog);
+
+        let style_id = tbl_pr
+            .and_then(|p| find_wml_child(p, "tblStyle"))
+            .and_then(|s| wml_attr(s, "val"))
+            .map(str::to_owned);
+        let style_chain = cascade.table_style_chain_entries(style_id.as_deref());
+        let tbl_look = tbl_pr
+            .and_then(|p| find_wml_child(p, "tblLook"))
+            .map(TableLookFlags::from_element)
+            .unwrap_or_default();
+
+        let tbl_w = read_table_width(tbl_pr, &style_chain);
+        let is_fixed_layout = read_is_fixed_layout(tbl_pr, &style_chain);
+        let align = read_table_align(tbl_pr, &style_chain);
+        let indent_pt = read_table_indent(tbl_pr, &style_chain, depth);
+        let float_spec = if depth == 0 {
+            tbl_pr.and_then(parse_tbl_p_pr)
+        } else {
+            None
+        };
+        let base_margins = super::cell_style::resolve_table_margins(tbl_pr, &style_chain);
+        let table_shd = super::cell_style::resolve_table_shading(tbl_pr, &style_chain, cascade);
+        let table_borders =
+            super::cell_style::resolve_table_base_borders(tbl_pr, &style_chain, cascade.theme());
+
+        let raw_grid_cols = read_tbl_grid(raw_grid, mode);
+        let has_explicit_grid = !raw_grid_cols.is_empty();
+        let raw_rows = collect_raw_rows(story, mode, filter, catalog);
+        if raw_rows.is_empty() {
+            return None;
+        }
+
+        let col_count = if has_explicit_grid {
+            raw_grid_cols.len().min(MAX_TABLE_COLS)
+        } else {
+            derive_max_col_count(&raw_rows, mode).clamp(1, MAX_TABLE_COLS)
+        };
+        let mut grid_cols_pt = raw_grid_cols;
+        grid_cols_pt.truncate(col_count);
+
+        let mut rows = build_parsed_rows(
+            part_id,
+            &raw_rows,
+            col_count,
+            &RowBuildCtx {
+                tbl_look,
+                base_margins,
+                table_shd,
+                table_borders: &table_borders,
+                style_chain: &style_chain,
+                cascade,
+                mode,
+                filter,
+                catalog,
+            },
+        );
+        let slot_map = resolve_vmerge_groups(&mut rows, col_count);
+        resolve_all_cell_borders(
+            &mut rows,
+            &slot_map,
+            col_count,
+            &style_chain,
+            cascade.theme(),
+        );
+        propagate_vmerge_bottom_borders(&mut rows);
+
+        Some(ParsedTable {
+            node_id: tbl.id,
+            part_id: part_id.clone(),
+            table_style_id: style_id,
+            tbl_w,
+            is_fixed_layout,
+            align,
+            indent_pt,
+            float_spec,
+            col_count,
+            grid_cols_pt,
+            table_borders,
+            rows,
+            slot_map,
+            table_change_bar_author,
+        })
+    }
+
+    struct RowBuildCtx<'a> {
+        tbl_look: TableLookFlags,
+        base_margins: CellMargins,
+        table_shd: Option<RgbColor>,
+        table_borders: &'a super::borders::TableBorderBox,
+        style_chain: &'a [(
+            &'a rocx_store::StyleDefinition,
+            &'a crate::cascade::StyleTableMargins,
+        )],
+        cascade: &'a StyleCascade,
+        mode: MarkupViewMode,
+        filter: &'a MarkupFilter,
+        catalog: &'a MarkupCatalog,
+    }
+
+    struct RawCell {
+        elem: Arc<OoxmlElement>,
+        enclosing_rev: Option<(RevisionKind, Option<String>)>,
+        allow_del_text: bool,
+    }
+
+    struct RawRow {
+        elem: Arc<OoxmlElement>,
+        tr_pr: Option<Arc<OoxmlElement>>,
+        tbl_pr_ex: Option<Arc<OoxmlElement>>,
+        cells: Vec<RawCell>,
+        row_rev: Option<(RevisionKind, Option<String>)>,
+        allow_del_text: bool,
+        change_bar_author: Option<AuthorColorIndex>,
+    }
+
+    struct UnwrappedElem {
+        elem: Arc<OoxmlElement>,
+        enclosing_rev: Option<(RevisionKind, Option<String>)>,
+        allow_del_text: bool,
+    }
+
+    struct UnwrapCtx<'a> {
+        target_kind: NodeKind,
+        target_local: &'a str,
+        mode: MarkupViewMode,
+        filter: &'a MarkupFilter,
+        out: Vec<UnwrappedElem>,
+        hidden_simple_del_authors: Vec<(usize, Option<String>)>,
+    }
+
+    fn detect_pr_change_author(
+        container: Option<&OoxmlElement>,
+        change_local: &str,
+        mode: MarkupViewMode,
+        filter: &MarkupFilter,
+        catalog: &MarkupCatalog,
+    ) -> Option<AuthorColorIndex> {
+        if !matches!(
+            mode,
+            MarkupViewMode::AllMarkup | MarkupViewMode::SimpleMarkup
+        ) || !filter.show_formatting
+        {
+            return None;
+        }
+        let chg = container.and_then(|c| last_wml_child(c, change_local))?;
+        rev_author_visible(chg, filter)
+            .then(|| catalog.color_for_author(elem_author_opt(chg).unwrap_or("")))
+    }
+
+    fn detect_table_change_bar_author(
+        story: &StoryTable,
+        raw_tbl_pr: Option<&OoxmlElement>,
+        raw_grid: Option<&OoxmlElement>,
+        mode: MarkupViewMode,
+        filter: &MarkupFilter,
+        catalog: &MarkupCatalog,
+    ) -> Option<AuthorColorIndex> {
+        if !matches!(
+            mode,
+            MarkupViewMode::AllMarkup | MarkupViewMode::SimpleMarkup
+        ) {
+            return None;
+        }
+        if let Some((_, author_opt)) = &story.enclosing_block_rev
+            && filter.show_insertions_deletions
+            && author_opt
+                .as_deref()
+                .is_none_or(|a| filter.is_author_visible(a))
+        {
+            return Some(catalog.color_for_author(author_opt.as_deref().unwrap_or("")));
+        }
+        detect_pr_change_author(raw_tbl_pr, "tblPrChange", mode, filter, catalog)
+            .or_else(|| detect_pr_change_author(raw_grid, "tblGridChange", mode, filter, catalog))
+    }
+
+    pub(crate) fn collect_table_cells_for_scan(
+        tbl: &OoxmlElement,
+        mode: MarkupViewMode,
+        filter: &MarkupFilter,
+    ) -> Vec<Arc<OoxmlElement>> {
+        let mut row_ctx = UnwrapCtx {
+            target_kind: NodeKind::TableRow,
+            target_local: "tr",
+            mode,
+            filter,
+            out: Vec::new(),
+            hidden_simple_del_authors: Vec::new(),
+        };
+        unwrap_wml_elements(&tbl.children, &mut row_ctx, 0, None, false);
+        let mut out = Vec::new();
+        for wrapped_tr in row_ctx.out.into_iter().take(MAX_TABLE_ROWS) {
+            let tr = wrapped_tr.elem;
+            let tr_pr = find_wml_child_arc(&tr, "trPr");
+            if !is_row_marker_visible_for_scan(tr_pr.as_deref(), mode, filter) {
+                continue;
+            }
+            let mut cell_ctx = UnwrapCtx {
+                target_kind: NodeKind::TableCell,
+                target_local: "tc",
+                mode,
+                filter,
+                out: Vec::new(),
+                hidden_simple_del_authors: Vec::new(),
+            };
+            unwrap_wml_elements(&tr.children, &mut cell_ctx, 0, None, false);
+            let rem = MAX_TABLE_CELLS.saturating_sub(out.len());
+            out.extend(cell_ctx.out.into_iter().take(rem).map(|c| c.elem));
+            if out.len() >= MAX_TABLE_CELLS {
+                break;
+            }
+        }
+        out
+    }
+
+    fn is_row_marker_visible_for_scan(
+        tr_pr: Option<&OoxmlElement>,
+        mode: MarkupViewMode,
+        filter: &MarkupFilter,
+    ) -> bool {
+        let tr_del = tr_pr.and_then(|p| find_wml_child(p, "del"));
+        let tr_ins = tr_pr.and_then(|p| find_wml_child(p, "ins"));
+        match mode {
+            MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => tr_del.is_none(),
+            MarkupViewMode::Original => tr_ins.is_none(),
+            MarkupViewMode::AllMarkup => tr_del
+                .is_none_or(|d| filter.show_insertions_deletions && rev_author_visible(d, filter)),
+        }
+    }
+
+    struct RowRevInput<'a> {
+        tr_pr: Option<&'a OoxmlElement>,
+        tbl_pr_ex: Option<&'a OoxmlElement>,
+        wrapper_rev: Option<(RevisionKind, Option<String>)>,
+        wrapper_allow_del: bool,
+        story_rev: Option<&'a (RevisionKind, Option<String>)>,
+        story_allow_del: bool,
+        mode: MarkupViewMode,
+        filter: &'a MarkupFilter,
+        catalog: &'a MarkupCatalog,
+    }
+
+    enum RowRevOutcome {
+        Keep {
+            row_rev: Option<(RevisionKind, Option<String>)>,
+            allow_del_text: bool,
+            change_bar_author: Option<AuthorColorIndex>,
+        },
+        Skip {
+            hidden_simple_del_author: Option<Option<String>>,
+        },
+    }
+
+    fn resolve_row_revision_state(inp: RowRevInput<'_>) -> RowRevOutcome {
+        let tr_del = inp.tr_pr.and_then(|p| find_wml_child(p, "del"));
+        let tr_ins = inp.tr_pr.and_then(|p| find_wml_child(p, "ins"));
+        let mut outcome = match inp.mode {
+            MarkupViewMode::NoMarkup => {
+                if tr_del.is_some() {
+                    return RowRevOutcome::Skip {
+                        hidden_simple_del_author: None,
+                    };
+                }
+                RowRevOutcome::Keep {
+                    row_rev: None,
+                    allow_del_text: false,
+                    change_bar_author: None,
+                }
+            }
+            MarkupViewMode::Original => {
+                if tr_ins.is_some() {
+                    return RowRevOutcome::Skip {
+                        hidden_simple_del_author: None,
+                    };
+                }
+                RowRevOutcome::Keep {
+                    row_rev: None,
+                    allow_del_text: inp.wrapper_allow_del
+                        || inp.story_allow_del
+                        || tr_del.is_some(),
+                    change_bar_author: None,
+                }
+            }
+            MarkupViewMode::SimpleMarkup => {
+                if let Some(del_el) = tr_del {
+                    let hidden_author = (inp.filter.show_insertions_deletions
+                        && rev_author_visible(del_el, inp.filter))
+                    .then(|| elem_author_opt(del_el).map(str::to_owned));
+                    return RowRevOutcome::Skip {
+                        hidden_simple_del_author: hidden_author,
+                    };
+                }
+                resolve_simple_kept_row(tr_ins, &inp)
+            }
+            MarkupViewMode::AllMarkup => match resolve_all_markup_row(tr_del, tr_ins, &inp) {
+                Some(keep) => keep,
+                None => {
+                    return RowRevOutcome::Skip {
+                        hidden_simple_del_author: None,
+                    };
+                }
+            },
+        };
+        let fmt_cb =
+            detect_pr_change_author(inp.tr_pr, "trPrChange", inp.mode, inp.filter, inp.catalog)
+                .or_else(|| {
+                    detect_pr_change_author(
+                        inp.tbl_pr_ex,
+                        "tblPrExChange",
+                        inp.mode,
+                        inp.filter,
+                        inp.catalog,
+                    )
+                });
+        if let (
+            RowRevOutcome::Keep {
+                change_bar_author, ..
+            },
+            Some(c),
+        ) = (&mut outcome, fmt_cb)
+        {
+            change_bar_author.get_or_insert(c);
+        }
+        outcome
+    }
+
+    fn resolve_simple_kept_row(
+        tr_ins: Option<&OoxmlElement>,
+        inp: &RowRevInput<'_>,
+    ) -> RowRevOutcome {
+        let mut cb = inp
+            .wrapper_rev
+            .as_ref()
+            .or(inp.story_rev)
+            .map(|(_, a)| inp.catalog.color_for_author(a.as_deref().unwrap_or("")));
+        if let Some(ins_el) = tr_ins
+            && inp.filter.show_insertions_deletions
+            && rev_author_visible(ins_el, inp.filter)
+        {
+            cb.get_or_insert_with(|| {
+                inp.catalog
+                    .color_for_author(elem_author_opt(ins_el).unwrap_or(""))
+            });
+        }
+        RowRevOutcome::Keep {
+            row_rev: inp.wrapper_rev.clone().or_else(|| inp.story_rev.cloned()),
+            allow_del_text: false,
+            change_bar_author: cb,
+        }
+    }
+
+    fn resolve_all_markup_row(
+        tr_del: Option<&OoxmlElement>,
+        tr_ins: Option<&OoxmlElement>,
+        inp: &RowRevInput<'_>,
+    ) -> Option<RowRevOutcome> {
+        if let Some(del_el) = tr_del {
+            if !inp.filter.show_insertions_deletions || !rev_author_visible(del_el, inp.filter) {
+                return None;
+            }
+            let author = elem_author_opt(del_el).map(str::to_owned);
+            let color = inp
+                .catalog
+                .color_for_author(author.as_deref().unwrap_or(""));
+            return Some(RowRevOutcome::Keep {
+                row_rev: Some((RevisionKind::TableRowDelete, author)),
+                allow_del_text: true,
+                change_bar_author: Some(color),
+            });
+        }
+        if let Some(ins_el) = tr_ins
+            && inp.filter.show_insertions_deletions
+            && rev_author_visible(ins_el, inp.filter)
+        {
+            let author = elem_author_opt(ins_el).map(str::to_owned);
+            let color = inp
+                .catalog
+                .color_for_author(author.as_deref().unwrap_or(""));
+            return Some(RowRevOutcome::Keep {
+                row_rev: Some((RevisionKind::TableRowInsert, author)),
+                allow_del_text: inp.wrapper_allow_del || inp.story_allow_del,
+                change_bar_author: Some(color),
+            });
+        }
+        let row_rev = inp.wrapper_rev.clone().or_else(|| inp.story_rev.cloned());
+        let cb = row_rev
+            .as_ref()
+            .map(|(_, a)| inp.catalog.color_for_author(a.as_deref().unwrap_or("")));
+        Some(RowRevOutcome::Keep {
+            row_rev,
+            allow_del_text: inp.wrapper_allow_del || inp.story_allow_del,
+            change_bar_author: cb,
+        })
+    }
+
+    fn collect_raw_rows(
+        story: &StoryTable,
+        mode: MarkupViewMode,
+        filter: &MarkupFilter,
+        catalog: &MarkupCatalog,
+    ) -> Vec<RawRow> {
+        let mut row_ctx = UnwrapCtx {
+            target_kind: NodeKind::TableRow,
+            target_local: "tr",
+            mode,
+            filter,
+            out: Vec::new(),
+            hidden_simple_del_authors: Vec::new(),
+        };
+        unwrap_wml_elements(&story.element.children, &mut row_ctx, 0, None, false);
+
+        let mut hidden_del_markers: Vec<(usize, Option<String>)> = Vec::new();
+        let mut hidden_cursor = 0usize;
+        let mut out = Vec::new();
+        let mut total_cells = 0usize;
+
+        for (raw_idx, wrapped_tr) in row_ctx.out.into_iter().take(MAX_TABLE_ROWS).enumerate() {
+            while let Some((h_pos, h_auth)) = row_ctx.hidden_simple_del_authors.get(hidden_cursor)
+                && *h_pos <= raw_idx
+            {
+                hidden_del_markers.push((out.len(), h_auth.clone()));
+                hidden_cursor += 1;
+            }
+            let tr = wrapped_tr.elem;
+            let tr_pr = find_wml_child_arc(&tr, "trPr");
+            let tbl_pr_ex = find_wml_child_arc(&tr, "tblPrEx");
+
+            let (row_rev, allow_del_text, mut change_bar_author) =
+                match resolve_row_revision_state(RowRevInput {
+                    tr_pr: tr_pr.as_deref(),
+                    tbl_pr_ex: tbl_pr_ex.as_deref(),
+                    wrapper_rev: wrapped_tr.enclosing_rev,
+                    wrapper_allow_del: wrapped_tr.allow_del_text,
+                    story_rev: story.enclosing_block_rev.as_ref(),
+                    story_allow_del: story.block_allow_del_text,
+                    mode,
+                    filter,
+                    catalog,
+                }) {
+                    RowRevOutcome::Keep {
+                        row_rev,
+                        allow_del_text,
+                        change_bar_author,
+                    } => (row_rev, allow_del_text, change_bar_author),
+                    RowRevOutcome::Skip {
+                        hidden_simple_del_author,
+                    } => {
+                        if let Some(auth) = hidden_simple_del_author {
+                            hidden_del_markers.push((out.len(), auth));
+                        }
+                        continue;
+                    }
+                };
+
+            let mut cell_ctx = UnwrapCtx {
+                target_kind: NodeKind::TableCell,
+                target_local: "tc",
+                mode,
+                filter,
+                out: Vec::new(),
+                hidden_simple_del_authors: Vec::new(),
+            };
+            unwrap_wml_elements(
+                &tr.children,
+                &mut cell_ctx,
+                0,
+                row_rev.as_ref(),
+                allow_del_text,
+            );
+            total_cells = total_cells.saturating_add(cell_ctx.out.len());
+            if total_cells > MAX_TABLE_CELLS {
+                break;
+            }
+            if let Some((_, auth)) = cell_ctx.hidden_simple_del_authors.first() {
+                change_bar_author
+                    .get_or_insert_with(|| catalog.color_for_author(auth.as_deref().unwrap_or("")));
+            }
+            let cells = cell_ctx
+                .out
+                .into_iter()
+                .map(|c| RawCell {
+                    elem: c.elem,
+                    enclosing_rev: c.enclosing_rev,
+                    allow_del_text: c.allow_del_text,
+                })
+                .collect();
+            out.push(RawRow {
+                elem: tr,
+                tr_pr,
+                tbl_pr_ex,
+                cells,
+                row_rev,
+                allow_del_text,
+                change_bar_author,
+            });
+        }
+        while let Some((_, h_auth)) = row_ctx.hidden_simple_del_authors.get(hidden_cursor) {
+            hidden_del_markers.push((out.len(), h_auth.clone()));
+            hidden_cursor += 1;
+        }
+        if !out.is_empty() {
+            for (pos, auth) in hidden_del_markers {
+                let target_idx = pos.min(out.len() - 1);
+                out[target_idx]
+                    .change_bar_author
+                    .get_or_insert_with(|| catalog.color_for_author(auth.as_deref().unwrap_or("")));
+            }
+        }
+        out
+    }
+
+    fn unwrap_wml_elements(
+        nodes: &[OoxmlNode],
+        ctx: &mut UnwrapCtx<'_>,
+        depth: usize,
+        cur_rev: Option<&(RevisionKind, Option<String>)>,
+        allow_del_text: bool,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        for node in nodes {
+            let Some(el) = node.as_element() else {
+                continue;
+            };
+            if el.kind == ctx.target_kind || el.is_wml(ctx.target_local) {
+                ctx.out.push(UnwrappedElem {
+                    elem: Arc::clone(el),
+                    enclosing_rev: cur_rev.cloned(),
+                    allow_del_text,
+                });
+                continue;
+            }
+            if let Some(rev_kind) = block_revision_kind(el) {
+                unwrap_revision_wrapper(el, rev_kind, ctx, depth, cur_rev, allow_del_text);
+                continue;
+            }
+            if el.kind == NodeKind::ContentControl {
+                if let Some(content) = find_wml_child_arc(el, "sdtContent") {
+                    unwrap_wml_elements(&content.children, ctx, depth + 1, cur_rev, allow_del_text);
+                }
+            } else if el.namespace == XmlNamespace::Wml
+                && matches!(
+                    el.local_name.as_ref(),
+                    "customXml" | "smartTag" | "sdtContent"
+                )
+            {
+                unwrap_wml_elements(&el.children, ctx, depth + 1, cur_rev, allow_del_text);
+            }
+        }
+    }
+
+    fn unwrap_revision_wrapper(
+        el: &OoxmlElement,
+        rev_kind: RevisionKind,
+        ctx: &mut UnwrapCtx<'_>,
+        depth: usize,
+        cur_rev: Option<&(RevisionKind, Option<String>)>,
+        allow_del_text: bool,
+    ) {
+        let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
+        match ctx.mode {
+            MarkupViewMode::NoMarkup => {
+                if is_ins_like {
+                    unwrap_wml_elements(&el.children, ctx, depth + 1, None, false);
+                }
+            }
+            MarkupViewMode::Original => {
+                if !is_ins_like {
+                    unwrap_wml_elements(&el.children, ctx, depth + 1, None, true);
+                }
+            }
+            MarkupViewMode::SimpleMarkup => {
+                let visible =
+                    ctx.filter.show_insertions_deletions && rev_author_visible(el, ctx.filter);
+                if is_ins_like {
+                    let next_rev = if visible {
+                        Some((rev_kind, elem_author_opt(el).map(str::to_owned)))
+                    } else {
+                        cur_rev.cloned()
+                    };
+                    unwrap_wml_elements(&el.children, ctx, depth + 1, next_rev.as_ref(), false);
+                } else if visible {
+                    ctx.hidden_simple_del_authors
+                        .push((ctx.out.len(), elem_author_opt(el).map(str::to_owned)));
+                }
+            }
+            MarkupViewMode::AllMarkup => {
+                let visible =
+                    ctx.filter.show_insertions_deletions && rev_author_visible(el, ctx.filter);
+                if is_ins_like {
+                    let next_rev = if visible {
+                        Some((rev_kind, elem_author_opt(el).map(str::to_owned)))
+                    } else {
+                        cur_rev.cloned()
+                    };
+                    unwrap_wml_elements(
+                        &el.children,
+                        ctx,
+                        depth + 1,
+                        next_rev.as_ref(),
+                        allow_del_text,
+                    );
+                } else if visible {
+                    let next_rev = (rev_kind, elem_author_opt(el).map(str::to_owned));
+                    unwrap_wml_elements(&el.children, ctx, depth + 1, Some(&next_rev), true);
+                }
+            }
+        }
+    }
+
+    fn derive_max_col_count(raw_rows: &[RawRow], mode: MarkupViewMode) -> usize {
+        let mut max_cols = 1usize;
+        for row in raw_rows {
+            let tr_pr = effective_tr_pr_for_mode(row.tr_pr.as_deref(), mode);
+            let before = read_grid_skip(tr_pr, "gridBefore");
+            let after = read_grid_skip(tr_pr, "gridAfter");
+            let mut sum = before;
+            for tc in &row.cells {
+                let tc_pr = effective_tc_pr_for_mode(find_wml_child(&tc.elem, "tcPr"), mode);
+                sum = sum.saturating_add(read_raw_grid_span(tc_pr));
+            }
+            max_cols = max_cols.max(sum.saturating_add(after));
+        }
+        max_cols
+    }
+
+    fn build_parsed_rows(
+        part_id: &PartId,
+        raw_rows: &[RawRow],
+        col_count: usize,
+        ctx: &RowBuildCtx<'_>,
+    ) -> Vec<ParsedRow> {
+        let row_count = raw_rows.len();
+        let mut parsed_rows = Vec::with_capacity(row_count);
+        for (r_idx, raw) in raw_rows.iter().enumerate() {
+            let tr_pr = effective_tr_pr_for_mode(raw.tr_pr.as_deref(), ctx.mode);
+            let tbl_pr_ex = effective_tbl_pr_ex_for_mode(raw.tbl_pr_ex.as_deref(), ctx.mode);
+            let is_tbl_header = read_tr_flag(tr_pr, "tblHeader");
+            let cant_split = read_tr_flag(tr_pr, "cantSplit");
+            let height_spec = read_row_height(tr_pr);
+            let row_ex_borders = tbl_pr_ex.and_then(|ex| {
+                super::cell_style::resolve_tbl_pr_ex_borders(
+                    ex,
+                    ctx.table_borders,
+                    ctx.cascade.theme(),
+                )
+            });
+            let row_ex_margins = tbl_pr_ex
+                .and_then(|ex| find_wml_child(ex, "tblCellMar"))
+                .map(parse_margin_container);
+            let row_ex_shd = tbl_pr_ex
+                .and_then(|ex| find_wml_child(ex, "shd"))
+                .and_then(|s| super::cell_style::resolve_shd_elem(s, ctx.cascade.theme()));
+
+            let mut col_cursor = read_grid_skip(tr_pr, "gridBefore").min(col_count);
+            let mut cells = Vec::with_capacity(raw.cells.len());
+            for raw_tc in &raw.cells {
+                let rem = col_count.saturating_sub(col_cursor);
+                if rem == 0 {
+                    break;
+                }
+                let cell = build_parsed_cell(
+                    part_id,
+                    raw_tc,
+                    raw,
+                    (r_idx, row_count, col_cursor, col_count, rem),
+                    (tr_pr, row_ex_margins, row_ex_shd),
+                    ctx,
+                );
+                col_cursor += cell.grid_span;
+                cells.push(cell);
+            }
+            raise_row_top_margins(&mut cells);
+            parsed_rows.push(ParsedRow {
+                node_id: raw.elem.id,
+                is_tbl_header,
+                cant_split,
+                height_spec,
+                row_ex_borders,
+                cells,
+                change_bar_author: raw.change_bar_author,
+            });
+        }
+        parsed_rows
+    }
+
+    fn build_parsed_cell(
+        part_id: &PartId,
+        raw_tc: &RawCell,
+        raw_row: &RawRow,
+        pos: (usize, usize, usize, usize, usize),
+        row_style: (
+            Option<&OoxmlElement>,
+            Option<PartialMarginsPt>,
+            Option<RgbColor>,
+        ),
+        ctx: &RowBuildCtx<'_>,
+    ) -> ParsedCell {
+        let (r_idx, row_count, col_cursor, col_count, rem) = pos;
+        let (tr_pr, row_ex_margins, row_ex_shd) = row_style;
+        let raw_tc_pr_arc = find_wml_child_arc(&raw_tc.elem, "tcPr");
+        let tc_pr_arc = effective_tc_pr_for_mode_arc(raw_tc_pr_arc.as_ref(), ctx.mode);
+        let tc_pr = tc_pr_arc.as_deref();
+        let grid_span = read_raw_grid_span(tc_pr).clamp(1, rem);
+        let regions =
+            super::cell_style::active_table_conditions(super::cell_style::ConditionInput {
+                look: ctx.tbl_look,
+                row_index: r_idx,
+                row_count,
+                col_start: col_cursor,
+                grid_span,
+                col_count,
+                tr_pr,
+                tc_pr,
+            });
+        let margins = super::cell_style::resolve_cell_margins(
+            ctx.base_margins,
+            row_ex_margins,
+            tc_pr,
+            &regions,
+            ctx.style_chain,
+        );
+        let shading = super::cell_style::resolve_cell_shading(
+            ctx.table_shd,
+            row_ex_shd,
+            tc_pr,
+            &regions,
+            ctx.style_chain,
+            ctx.cascade.theme(),
+        );
+        let v_align = super::cell_style::resolve_cell_valign(tc_pr, &regions, ctx.style_chain);
+        let no_wrap = tc_pr.is_some_and(|p| find_wml_child(p, "noWrap").is_some());
+        let borders = super::borders::CellBorderBox::default();
+        let preferred_w = tc_pr
+            .and_then(|p| find_wml_child(p, "tcW"))
+            .map_or(TblWidth::Auto, parse_width_elem);
+        let raw_blocks =
+            walk_table_cell_blocks_for_mode(part_id, &raw_tc.elem, ctx.mode, ctx.filter);
+        let enclosing_rev = raw_tc
+            .enclosing_rev
+            .clone()
+            .or_else(|| raw_row.row_rev.clone());
+        let allow_del_text = raw_tc.allow_del_text || raw_row.allow_del_text;
+        let mut cell_cb = detect_pr_change_author(
+            raw_tc_pr_arc.as_deref(),
+            "tcPrChange",
+            ctx.mode,
+            ctx.filter,
+            ctx.catalog,
+        );
+        if cell_cb.is_none()
+            && matches!(
+                ctx.mode,
+                MarkupViewMode::AllMarkup | MarkupViewMode::SimpleMarkup
+            )
+            && let Some((_, auth)) = &raw_tc.enclosing_rev
+        {
+            cell_cb = Some(ctx.catalog.color_for_author(auth.as_deref().unwrap_or("")));
+        }
+
+        ParsedCell {
+            node_id: raw_tc.elem.id,
+            tc_pr: tc_pr_arc,
+            col_start: col_cursor,
+            grid_span,
+            row_span: 1,
+            vmerge_end_row: r_idx,
+            is_vmerge_continue: false,
+            vmerge_anchor: None,
+            preferred_w,
+            regions,
+            margins,
+            shading,
+            v_align,
+            no_wrap,
+            borders,
+            raw_blocks,
+            enclosing_rev,
+            allow_del_text,
+            change_bar_author: cell_cb,
+        }
+    }
+
+    fn raise_row_top_margins(cells: &mut [ParsedCell]) {
+        let mut max_top = 0.0_f64;
+        for c in cells.iter() {
+            max_top = max_top.max(c.margins.top);
+        }
+        for c in cells.iter_mut() {
+            if c.margins.top < max_top {
+                c.margins.top = max_top;
+            }
+        }
+    }
+
+    fn resolve_vmerge_groups(
+        rows: &mut [ParsedRow],
+        col_count: usize,
+    ) -> Vec<Vec<Option<(usize, usize)>>> {
+        let mut slot_map: Vec<Vec<Option<(usize, usize)>>> =
+            vec![vec![None; col_count]; rows.len()];
+
+        for r in 0..rows.len() {
+            for ci in 0..rows[r].cells.len() {
+                let col_start = rows[r].cells[ci].col_start;
+                let grid_span = rows[r].cells[ci].grid_span;
+                let vm = read_vmerge(rows[r].cells[ci].tc_pr.as_deref());
+
+                let mut merged_anchor: Option<(usize, usize)> = None;
+                if vm == Some(VMergeKind::Continue)
+                    && r > 0
+                    && let Some((ar, ac)) = slot_map[r - 1].get(col_start).copied().flatten()
+                {
+                    let anchor = &rows[ar].cells[ac];
+                    if anchor.col_start == col_start && anchor.grid_span == grid_span {
+                        merged_anchor = Some((ar, ac));
+                    }
+                }
+
+                if let Some((ar, ac)) = merged_anchor {
+                    rows[r].cells[ci].is_vmerge_continue = true;
+                    rows[r].cells[ci].vmerge_anchor = Some((ar, ac));
+                    rows[ar].cells[ac].vmerge_end_row = r;
+                    rows[ar].cells[ac].row_span = r - ar + 1;
+                    for slot in slot_map[r].iter_mut().skip(col_start).take(grid_span) {
+                        *slot = Some((ar, ac));
+                    }
+                } else {
+                    for slot in slot_map[r].iter_mut().skip(col_start).take(grid_span) {
+                        *slot = Some((r, ci));
+                    }
+                }
+            }
+        }
+
+        slot_map
+    }
+
+    fn resolve_all_cell_borders(
+        rows: &mut [ParsedRow],
+        slot_map: &[Vec<Option<(usize, usize)>>],
+        col_count: usize,
+        style_chain: &[(
+            &rocx_store::StyleDefinition,
+            &crate::cascade::StyleTableMargins,
+        )],
+        theme: &crate::theme::ThemeCatalog,
+    ) {
+        let row_count = rows.len();
+        for r_idx in 0..row_count {
+            let cell_count = rows[r_idx].cells.len();
+            for c_idx in 0..cell_count {
+                let tc_pr = rows[r_idx].cells[c_idx].tc_pr.clone();
+                let regions = rows[r_idx].cells[c_idx].regions.clone();
+                let col_start = rows[r_idx].cells[c_idx].col_start;
+                let grid_span = rows[r_idx].cells[c_idx].grid_span;
+                let vmerge_end_row = rows[r_idx].cells[c_idx].vmerge_end_row;
+                let mut bounds_by_reg = Vec::with_capacity(regions.len());
+                for &reg in &regions {
+                    let bounds = compute_region_bounds(
+                        rows,
+                        slot_map,
+                        col_count,
+                        (r_idx, vmerge_end_row, col_start, grid_span),
+                        reg,
+                    );
+                    bounds_by_reg.push((reg, bounds));
+                }
+                let resolved = super::cell_style::resolve_cell_border_box(
+                    tc_pr.as_deref(),
+                    &bounds_by_reg,
+                    style_chain,
+                    theme,
+                );
+                rows[r_idx].cells[c_idx].borders = resolved;
+            }
+        }
+    }
+
+    fn compute_region_bounds(
+        rows: &[ParsedRow],
+        slot_map: &[Vec<Option<(usize, usize)>>],
+        col_count: usize,
+        span: (usize, usize, usize, usize),
+        reg: rocx_store::TableStyleRegion,
+    ) -> super::cell_style::RegionBoundaryFlags {
+        let (r_idx, end_r, col_start, grid_span) = span;
+        let col_end = col_start + grid_span;
+        let top_outer = r_idx == 0
+            || !(col_start..col_end).all(|c| slot_has_region(rows, slot_map, r_idx - 1, c, reg));
+        let bottom_outer = end_r + 1 >= rows.len()
+            || !(col_start..col_end).all(|c| slot_has_region(rows, slot_map, end_r + 1, c, reg));
+        let left_outer = col_start == 0
+            || !(r_idx..=end_r).all(|r| slot_has_region(rows, slot_map, r, col_start - 1, reg));
+        let right_outer = col_end >= col_count
+            || !(r_idx..=end_r).all(|r| slot_has_region(rows, slot_map, r, col_end, reg));
+        super::cell_style::RegionBoundaryFlags {
+            top_outer,
+            bottom_outer,
+            left_outer,
+            right_outer,
+        }
+    }
+
+    fn slot_has_region(
+        rows: &[ParsedRow],
+        slot_map: &[Vec<Option<(usize, usize)>>],
+        r: usize,
+        c: usize,
+        reg: rocx_store::TableStyleRegion,
+    ) -> bool {
+        let Some((ar, ac)) = slot_map
+            .get(r)
+            .and_then(|row| row.get(c))
+            .copied()
+            .flatten()
+        else {
+            return false;
+        };
+        rows[ar].cells[ac].regions.contains(&reg)
+    }
+
+    fn propagate_vmerge_bottom_borders(rows: &mut [ParsedRow]) {
+        // Propagate explicit bottom border from final vMerge continue cell onto anchor's bottom.
+        for r in 0..rows.len() {
+            for ci in 0..rows[r].cells.len() {
+                if rows[r].cells[ci].is_vmerge_continue {
+                    continue;
+                }
+                let end_r = rows[r].cells[ci].vmerge_end_row;
+                if end_r > r {
+                    let col_start = rows[r].cells[ci].col_start;
+                    let tail_bottom = rows[end_r]
+                        .cells
+                        .iter()
+                        .find(|c| c.col_start == col_start && c.vmerge_anchor == Some((r, ci)))
+                        .map(|c| c.borders.bottom.clone());
+                    if let Some(bot) = tail_bottom
+                        && let Some(tail_owner) = bot.owner()
+                        && rows[r].cells[ci]
+                            .borders
+                            .bottom
+                            .owner()
+                            .is_none_or(|ao| tail_owner >= ao)
+                    {
+                        rows[r].cells[ci].borders.bottom = bot;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn solve_column_widths(
+        parsed: &ParsedTable,
+        cell_min_max: &[Vec<(f64, f64)>],
+        container_width: f64,
+    ) -> (Vec<f64>, f64) {
+        let col_count = parsed.col_count.max(1);
+        let avail_after_indent = match parsed.align {
+            TableAlign::Left => {
+                (container_width - parsed.indent_pt.max(0.0)).max(MIN_COLUMN_PT * col_count as f64)
+            }
+            TableAlign::Center | TableAlign::Right => container_width,
+        };
+        let target_w = match parsed.tbl_w {
+            TblWidth::Dxa(pt) if pt > 0.0 => Some(pt),
+            TblWidth::Pct(frac) if frac > 0.0 => Some(container_width * frac),
+            _ => None,
+        };
+
+        let mut base_widths = Vec::with_capacity(col_count);
+        for c in 0..col_count {
+            let gw = parsed.grid_cols_pt.get(c).copied().unwrap_or(0.0);
+            base_widths.push(gw);
+        }
+
+        let pref_cols =
+            collect_preferred_column_widths(parsed, target_w.unwrap_or(container_width));
+
+        let widths = if parsed.is_fixed_layout {
+            solve_fixed_widths(&base_widths, &pref_cols, target_w, avail_after_indent)
+        } else {
+            solve_autofit_widths(
+                parsed,
+                cell_min_max,
+                &base_widths,
+                &pref_cols,
+                target_w,
+                avail_after_indent,
+            )
+        };
+
+        let total_w: f64 = widths.iter().sum();
+        let x0_offset = match parsed.align {
+            TableAlign::Left => parsed.indent_pt,
+            TableAlign::Center => ((container_width - total_w) * 0.5).max(0.0),
+            TableAlign::Right => (container_width - total_w).max(0.0),
+        };
+        (widths, x0_offset)
+    }
+
+    fn collect_preferred_column_widths(parsed: &ParsedTable, basis_w: f64) -> Vec<Option<f64>> {
+        let mut prefs = vec![None; parsed.col_count];
+        for row in &parsed.rows {
+            for cell in &row.cells {
+                if cell.is_vmerge_continue || cell.grid_span != 1 {
+                    continue;
+                }
+                let w = match cell.preferred_w {
+                    TblWidth::Dxa(pt) if pt > 0.0 => Some(pt),
+                    TblWidth::Pct(frac) if frac > 0.0 => Some(basis_w * frac),
+                    _ => None,
+                };
+                if let Some(val) = w {
+                    let cur: f64 = prefs[cell.col_start].unwrap_or(0.0);
+                    prefs[cell.col_start] = Some(cur.max(val));
+                }
+            }
+        }
+        prefs
+    }
+
+    fn solve_fixed_widths(
+        grid_cols: &[f64],
+        pref_cols: &[Option<f64>],
+        target_w: Option<f64>,
+        fallback_total: f64,
+    ) -> Vec<f64> {
+        let n = grid_cols.len().max(1);
+        let mut widths = Vec::with_capacity(n);
+        let fallback_col = (target_w.unwrap_or(fallback_total) / n as f64).max(MIN_COLUMN_PT);
+        for c in 0..n {
+            let w = if grid_cols[c] > 0.0 {
+                grid_cols[c]
+            } else {
+                pref_cols[c].unwrap_or(fallback_col)
+            };
+            widths.push(w.max(MIN_COLUMN_PT));
+        }
+        if let Some(tw) = target_w {
+            let sum: f64 = widths.iter().sum();
+            let grid_missing = grid_cols.iter().any(|&w| w <= 0.0);
+            if sum > 0.0 && (grid_missing || (sum - tw).abs() > 0.5) {
+                let scale = tw / sum;
+                for w in &mut widths {
+                    *w = (*w * scale).max(MIN_COLUMN_PT);
+                }
+            }
+        }
+        widths
+    }
+
+    fn solve_autofit_widths(
+        parsed: &ParsedTable,
+        cell_min_max: &[Vec<(f64, f64)>],
+        grid_cols: &[f64],
+        pref_cols: &[Option<f64>],
+        target_w: Option<f64>,
+        avail_w: f64,
+    ) -> Vec<f64> {
+        let n = parsed.col_count.max(1);
+        let mut mins = vec![MIN_COLUMN_PT; n];
+        let mut maxs = vec![MIN_COLUMN_PT; n];
+        let mut spans: Vec<(usize, usize, f64, f64)> = Vec::new();
+
+        for (r_idx, row) in parsed.rows.iter().enumerate() {
+            for (c_idx, cell) in row.cells.iter().enumerate() {
+                if cell.is_vmerge_continue {
+                    continue;
+                }
+                let (c_min, c_max) = cell_min_max
+                    .get(r_idx)
+                    .and_then(|rv| rv.get(c_idx))
+                    .copied()
+                    .unwrap_or((MIN_COLUMN_PT, MIN_COLUMN_PT));
+                if cell.grid_span == 1 {
+                    mins[cell.col_start] = mins[cell.col_start].max(c_min);
+                    maxs[cell.col_start] = maxs[cell.col_start].max(c_max);
+                } else {
+                    spans.push((cell.col_start, cell.grid_span, c_min, c_max));
+                }
+            }
+        }
+
+        for (start, span, s_min, s_max) in spans {
+            let end = (start + span).min(n);
+            distribute_span_deficit(&mut mins[start..end], s_min);
+            distribute_span_deficit(&mut maxs[start..end], s_max);
+        }
+
+        let mut desired = Vec::with_capacity(n);
+        let mut sized_by_content = Vec::with_capacity(n);
+        for c in 0..n {
+            maxs[c] = maxs[c].max(mins[c]);
+            if let Some(pw) = pref_cols[c] {
+                desired.push(pw.max(mins[c]));
+                sized_by_content.push(false);
+            } else {
+                let fallback_grid = if target_w.is_none() && maxs[c] <= MIN_COLUMN_PT + 1.0 {
+                    grid_cols[c].max(mins[c])
+                } else {
+                    maxs[c]
+                };
+                desired.push(fallback_grid.max(mins[c]));
+                sized_by_content.push(true);
+            }
+        }
+
+        let sum_min: f64 = mins.iter().sum();
+        let sum_des: f64 = desired.iter().sum();
+        let effective_target = match target_w {
+            Some(tw) => tw.max(sum_min.min(avail_w)),
+            None => sum_des.min(avail_w).max(sum_min.min(avail_w)),
+        };
+
+        if sum_des <= effective_target + 0.01 {
+            if target_w.is_some() {
+                let extra = effective_target - sum_des;
+                expand_widths(&mut desired, &sized_by_content, extra);
+            }
+            return desired;
+        }
+
+        // Need to compress desired widths toward mins to reach effective_target.
+        if sum_min >= effective_target {
+            if sum_min > avail_w && avail_w > n as f64 * MIN_COLUMN_PT {
+                let scale = avail_w / sum_min;
+                return mins
+                    .iter()
+                    .map(|m| (m * scale).max(MIN_COLUMN_PT))
+                    .collect();
+            }
+            return mins;
+        }
+
+        let need = sum_des - effective_target;
+        let total_slack: f64 = desired
+            .iter()
+            .zip(mins.iter())
+            .map(|(d, m)| (d - m).max(0.0))
+            .sum();
+        if total_slack > 0.001 {
+            let ratio = (need / total_slack).min(1.0);
+            for c in 0..n {
+                let slack = (desired[c] - mins[c]).max(0.0);
+                desired[c] -= slack * ratio;
+            }
+        }
+        desired
+    }
+
+    fn distribute_span_deficit(slice: &mut [f64], needed: f64) {
+        if slice.is_empty() {
+            return;
+        }
+        let cur: f64 = slice.iter().sum();
+        if needed <= cur {
+            return;
+        }
+        let extra = (needed - cur) / slice.len() as f64;
+        for w in slice.iter_mut() {
+            *w += extra;
+        }
+    }
+
+    fn expand_widths(desired: &mut [f64], sized_by_content: &[bool], extra: f64) {
+        if extra <= 0.001 || desired.is_empty() {
+            return;
+        }
+        let content_sum: f64 = desired
+            .iter()
+            .zip(sized_by_content.iter())
+            .filter(|&(_, &c)| c)
+            .map(|(w, _)| *w)
+            .sum();
+        if content_sum > 0.001 {
+            for (w, &is_content) in desired.iter_mut().zip(sized_by_content.iter()) {
+                if is_content {
+                    *w += extra * (*w / content_sum);
+                }
+            }
+            return;
+        }
+        let total: f64 = desired.iter().sum();
+        if total > 0.001 {
+            for w in desired.iter_mut() {
+                *w += extra * (*w / total);
+            }
+        }
+    }
+
+    fn find_tbl_pr(tbl: &OoxmlElement) -> Option<&OoxmlElement> {
+        tbl.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::TableProperties || e.is_wml("tblPr"))
+            .map(Arc::as_ref)
+    }
+
+    fn find_tbl_grid(tbl: &OoxmlElement) -> Option<&OoxmlElement> {
+        tbl.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::TableGrid || e.is_wml("tblGrid"))
+            .map(Arc::as_ref)
+    }
+
+    fn find_wml_child_arc(elem: &OoxmlElement, local: &str) -> Option<Arc<OoxmlElement>> {
+        elem.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml(local))
+            .cloned()
+    }
+
+    fn read_tbl_grid(raw_grid: Option<&OoxmlElement>, mode: MarkupViewMode) -> Vec<f64> {
+        let Some(grid) = effective_tbl_grid_for_mode(raw_grid, mode) else {
+            return Vec::new();
+        };
+        grid.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.is_wml("gridCol"))
+            .map(|col| {
+                attr_twips_f64(col, "w")
+                    .filter(|&w| w > 0.0)
+                    .unwrap_or(120.0)
+            })
+            .collect()
+    }
+
+    fn read_raw_grid_span(tc_pr: Option<&OoxmlElement>) -> usize {
+        tc_pr
+            .and_then(|p| find_wml_child(p, "gridSpan"))
+            .and_then(|g| wml_attr(g, "val"))
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .map_or(1, |n| usize::try_from(n.clamp(1, 1024)).unwrap_or(1))
+    }
+
+    fn read_grid_skip(tr_pr: Option<&OoxmlElement>, name: &str) -> usize {
+        tr_pr
+            .and_then(|p| find_wml_child(p, name))
+            .and_then(|g| wml_attr(g, "val"))
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .map_or(0, |n| usize::try_from(n.clamp(0, 1024)).unwrap_or(0))
+    }
+
+    fn read_vmerge(tc_pr: Option<&OoxmlElement>) -> Option<VMergeKind> {
+        let vm = find_wml_child(tc_pr?, "vMerge")?;
+        match wml_attr(vm, "val") {
+            Some("restart") => Some(VMergeKind::Restart),
+            _ => Some(VMergeKind::Continue),
+        }
+    }
+
+    fn read_tr_flag(tr_pr: Option<&OoxmlElement>, name: &str) -> bool {
+        tr_pr
+            .and_then(|p| find_wml_child(p, name))
+            .is_some_and(|el| wml_attr(el, "val").is_none_or(on_off_str))
+    }
+
+    fn read_row_height(tr_pr: Option<&OoxmlElement>) -> RowHeightSpec {
+        let Some(th) = tr_pr.and_then(|p| find_wml_child(p, "trHeight")) else {
+            return RowHeightSpec::Auto;
+        };
+        let Some(val_pt) = attr_twips_f64(th, "val").filter(|&v| v > 0.0) else {
+            return RowHeightSpec::Auto;
+        };
+        let clamped = val_pt.min(MAX_PARAGRAPH_SPACING_PT);
+        match wml_attr(th, "hRule") {
+            Some("exact") => RowHeightSpec::Exact(clamped),
+            Some("auto") => RowHeightSpec::Auto,
+            _ => RowHeightSpec::AtLeast(clamped),
+        }
+    }
+
+    fn parse_width_elem(el: &OoxmlElement) -> TblWidth {
+        let ty = wml_attr(el, "type").unwrap_or("dxa");
+        let raw = wml_attr(el, "w").unwrap_or("");
+        match ty {
+            "nil" | "auto" => TblWidth::Auto,
+            "pct" => {
+                let frac = if let Some(pct_s) = raw.trim().strip_suffix('%') {
+                    pct_s.trim().parse::<f64>().ok().map(|p| p / 100.0)
+                } else {
+                    raw.trim().parse::<f64>().ok().map(|p| p / 5000.0)
+                };
+                match frac.filter(|f| f.is_finite() && *f > 0.0) {
+                    Some(f) => TblWidth::Pct(f.clamp(0.0, 5.0)),
+                    None => TblWidth::Auto,
+                }
+            }
+            _ => match parse_twips_measure(raw) {
+                Some(tw) if tw > 0 => {
+                    TblWidth::Dxa(Twips(tw).to_points().value().min(MAX_PARAGRAPH_SPACING_PT))
+                }
+                _ => TblWidth::Auto,
+            },
+        }
+    }
+
+    fn read_table_width(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(
+            &rocx_store::StyleDefinition,
+            &crate::cascade::StyleTableMargins,
+        )],
+    ) -> TblWidth {
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "tblW")) {
+            return parse_width_elem(el);
+        }
+        let mut from_style = TblWidth::Auto;
+        for (def, _) in style_chain {
+            for prop in &def.tbl_pr {
+                if prop.local_name == "tblW" {
+                    let ty = prop
+                        .attributes
+                        .get("type")
+                        .map(String::as_str)
+                        .unwrap_or("dxa");
+                    let raw = prop.attributes.get("w").map(String::as_str).unwrap_or("");
+                    from_style = parse_width_attrs(ty, raw);
+                }
+            }
+        }
+        from_style
+    }
+
+    fn parse_width_attrs(ty: &str, raw: &str) -> TblWidth {
+        match ty {
+            "nil" | "auto" => TblWidth::Auto,
+            "pct" => raw
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .map(|v| v / 5000.0)
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .map_or(TblWidth::Auto, |f| TblWidth::Pct(f.clamp(0.0, 5.0))),
+            _ => parse_twips_measure(raw)
+                .filter(|&tw| tw > 0)
+                .map_or(TblWidth::Auto, |tw| {
+                    TblWidth::Dxa(Twips(tw).to_points().value().min(MAX_PARAGRAPH_SPACING_PT))
+                }),
+        }
+    }
+
+    fn read_is_fixed_layout(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(
+            &rocx_store::StyleDefinition,
+            &crate::cascade::StyleTableMargins,
+        )],
+    ) -> bool {
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "tblLayout")) {
+            return wml_attr(el, "type") == Some("fixed");
+        }
+        let mut fixed = false;
+        for (def, _) in style_chain {
+            for prop in &def.tbl_pr {
+                if prop.local_name == "tblLayout" {
+                    fixed = prop.attributes.get("type").map(String::as_str) == Some("fixed");
+                }
+            }
+        }
+        fixed
+    }
+
+    fn read_table_align(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(
+            &rocx_store::StyleDefinition,
+            &crate::cascade::StyleTableMargins,
+        )],
+    ) -> TableAlign {
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "jc")) {
+            return match wml_attr(el, "val") {
+                Some("center") => TableAlign::Center,
+                Some("right" | "end") => TableAlign::Right,
+                _ => TableAlign::Left,
+            };
+        }
+        let mut align = TableAlign::Left;
+        for (def, _) in style_chain {
+            for prop in &def.tbl_pr {
+                if prop.local_name == "jc" {
+                    align = match prop.attributes.get("val").map(String::as_str) {
+                        Some("center") => TableAlign::Center,
+                        Some("right" | "end") => TableAlign::Right,
+                        _ => TableAlign::Left,
+                    };
+                }
+            }
+        }
+        align
+    }
+
+    fn read_table_indent(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(
+            &rocx_store::StyleDefinition,
+            &crate::cascade::StyleTableMargins,
+        )],
+        depth: usize,
+    ) -> f64 {
+        let mut ind = 0.0_f64;
+        for (def, _) in style_chain {
+            for prop in &def.tbl_pr {
+                if prop.local_name == "tblInd"
+                    && let Some(raw) = prop.attributes.get("w")
+                    && let Some(tw) = parse_twips_measure(raw)
+                {
+                    ind = Twips(tw).to_points().value();
+                }
+            }
+        }
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "tblInd"))
+            && let TblWidth::Dxa(pt) = parse_width_elem(el)
+        {
+            ind = pt;
+        }
+        if depth > 0 { ind.max(0.0) } else { ind }
+    }
+
+    fn parse_tbl_p_pr(tbl_pr: &OoxmlElement) -> Option<TableFloatSpec> {
+        let fp = find_wml_child(tbl_pr, "tblpPr")?;
+        let horz_anchor = match wml_attr(fp, "horzAnchor") {
+            Some("page") => FloatHorzAnchor::Page,
+            Some("margin") => FloatHorzAnchor::Margin,
+            _ => FloatHorzAnchor::Text,
+        };
+        let vert_anchor = match wml_attr(fp, "vertAnchor") {
+            Some("page") => FloatVertAnchor::Page,
+            Some("text") => FloatVertAnchor::Text,
+            _ => FloatVertAnchor::Margin,
+        };
+        let x_spec = match wml_attr(fp, "tblpXSpec") {
+            Some("left" | "inside") => Some(FloatXSpec::Left),
+            Some("center") => Some(FloatXSpec::Center),
+            Some("right" | "outside") => Some(FloatXSpec::Right),
+            _ => None,
+        };
+        let y_spec = match wml_attr(fp, "tblpYSpec") {
+            Some("inline") => Some(FloatYSpec::Inline),
+            Some("top" | "inside") => Some(FloatYSpec::Top),
+            Some("center") => Some(FloatYSpec::Center),
+            Some("bottom" | "outside") => Some(FloatYSpec::Bottom),
+            _ => None,
+        };
+        let x_pt = attr_twips_f64(fp, "tblpX").unwrap_or(0.0);
+        let y_pt = attr_twips_f64(fp, "tblpY").unwrap_or(0.0);
+        let bottom_from_text_pt = attr_twips_f64(fp, "bottomFromText")
+            .filter(|v| *v > 0.0)
+            .unwrap_or(0.0);
+        Some(TableFloatSpec {
+            horz_anchor,
+            vert_anchor,
+            x_spec,
+            x_pt,
+            y_spec,
+            y_pt,
+            bottom_from_text_pt,
+        })
+    }
+}
+
+mod cell_style {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use rocx_store::{OoxmlElement, StyleDefinition, TableBorderWrite, TableStyleRegion};
+
+    use super::borders::{BorderOwner, CellBorderBox, TableBorderBox};
+    use super::grid::{CellMargins, CellVAlign};
+    use crate::cascade::{
+        PartialMarginsPt, StyleCascade, StyleTableMargins, TableLookFlags, on_off_str,
+        parse_margin_container, resolve_shading_attrs,
+    };
+    use crate::line_break::{find_wml_child, wml_attr};
+    use crate::theme::{RgbColor, ThemeCatalog};
+
+    pub(super) struct ConditionInput<'a> {
+        pub(super) look: TableLookFlags,
+        pub(super) row_index: usize,
+        pub(super) row_count: usize,
+        pub(super) col_start: usize,
+        pub(super) grid_span: usize,
+        pub(super) col_count: usize,
+        pub(super) tr_pr: Option<&'a OoxmlElement>,
+        pub(super) tc_pr: Option<&'a OoxmlElement>,
+    }
+
+    const CONDITION_PRECEDENCE: [TableStyleRegion; 13] = [
+        TableStyleRegion::WholeTable,
+        TableStyleRegion::Band1Vert,
+        TableStyleRegion::Band2Vert,
+        TableStyleRegion::Band1Horz,
+        TableStyleRegion::Band2Horz,
+        TableStyleRegion::FirstCol,
+        TableStyleRegion::LastCol,
+        TableStyleRegion::FirstRow,
+        TableStyleRegion::LastRow,
+        TableStyleRegion::NwCell,
+        TableStyleRegion::NeCell,
+        TableStyleRegion::SwCell,
+        TableStyleRegion::SeCell,
+    ];
+
+    // ECMA-376 ST_Cnf `w:val` 12-bit string (indices 0..=11, MSB-first):
+    // bits 8..=11 are `firstRowLastColumn` (NeCell), `firstRowFirstColumn` (NwCell),
+    // `lastRowLastColumn` (SeCell), `lastRowFirstColumn` (SwCell).
+    const CNF_VAL_BITS: [TableStyleRegion; 12] = [
+        TableStyleRegion::FirstRow,
+        TableStyleRegion::LastRow,
+        TableStyleRegion::FirstCol,
+        TableStyleRegion::LastCol,
+        TableStyleRegion::Band1Vert,
+        TableStyleRegion::Band2Vert,
+        TableStyleRegion::Band1Horz,
+        TableStyleRegion::Band2Horz,
+        TableStyleRegion::NeCell,
+        TableStyleRegion::NwCell,
+        TableStyleRegion::SeCell,
+        TableStyleRegion::SwCell,
+    ];
+
+    const CNF_ATTRS: [(&str, TableStyleRegion); 12] = [
+        ("firstRow", TableStyleRegion::FirstRow),
+        ("lastRow", TableStyleRegion::LastRow),
+        ("firstColumn", TableStyleRegion::FirstCol),
+        ("lastColumn", TableStyleRegion::LastCol),
+        ("oddVBand", TableStyleRegion::Band1Vert),
+        ("evenVBand", TableStyleRegion::Band2Vert),
+        ("oddHBand", TableStyleRegion::Band1Horz),
+        ("evenHBand", TableStyleRegion::Band2Horz),
+        ("firstRowFirstColumn", TableStyleRegion::NwCell),
+        ("firstRowLastColumn", TableStyleRegion::NeCell),
+        ("lastRowFirstColumn", TableStyleRegion::SwCell),
+        ("lastRowLastColumn", TableStyleRegion::SeCell),
+    ];
+
+    pub(super) fn active_table_conditions(input: ConditionInput<'_>) -> Vec<TableStyleRegion> {
+        let mut active = BTreeSet::new();
+        active.insert(TableStyleRegion::WholeTable as u8);
+        read_cnf_style(input.tr_pr, &mut active);
+        read_cnf_style(input.tc_pr, &mut active);
+
+        let is_first_row = has_reg(&active, TableStyleRegion::FirstRow)
+            || (input.look.first_row && input.row_index == 0);
+        let is_last_row = has_reg(&active, TableStyleRegion::LastRow)
+            || (input.look.last_row && input.row_index + 1 == input.row_count);
+        let is_first_col = has_reg(&active, TableStyleRegion::FirstCol)
+            || (input.look.first_col && input.col_start == 0);
+        let is_last_col = has_reg(&active, TableStyleRegion::LastCol)
+            || (input.look.last_col && input.col_start + input.grid_span >= input.col_count);
+
+        let stated_v = has_reg(&active, TableStyleRegion::Band1Vert)
+            || has_reg(&active, TableStyleRegion::Band2Vert);
+        if !stated_v && !input.look.no_v_band && !is_first_col && !is_last_col {
+            let band = input
+                .col_start
+                .saturating_sub(usize::from(input.look.first_col));
+            active.insert(if band.is_multiple_of(2) {
+                TableStyleRegion::Band1Vert as u8
+            } else {
+                TableStyleRegion::Band2Vert as u8
+            });
+        }
+        let stated_h = has_reg(&active, TableStyleRegion::Band1Horz)
+            || has_reg(&active, TableStyleRegion::Band2Horz);
+        if !stated_h && !input.look.no_h_band && !is_first_row && !is_last_row {
+            let band = input
+                .row_index
+                .saturating_sub(usize::from(input.look.first_row));
+            active.insert(if band.is_multiple_of(2) {
+                TableStyleRegion::Band1Horz as u8
+            } else {
+                TableStyleRegion::Band2Horz as u8
+            });
+        }
+
+        if is_first_col {
+            active.insert(TableStyleRegion::FirstCol as u8);
+        }
+        if is_last_col {
+            active.insert(TableStyleRegion::LastCol as u8);
+        }
+        if is_first_row {
+            active.insert(TableStyleRegion::FirstRow as u8);
+        }
+        if is_last_row {
+            active.insert(TableStyleRegion::LastRow as u8);
+        }
+        if is_first_row && is_first_col {
+            active.insert(TableStyleRegion::NwCell as u8);
+        }
+        if is_first_row && is_last_col {
+            active.insert(TableStyleRegion::NeCell as u8);
+        }
+        if is_last_row && is_first_col {
+            active.insert(TableStyleRegion::SwCell as u8);
+        }
+        if is_last_row && is_last_col {
+            active.insert(TableStyleRegion::SeCell as u8);
+        }
+
+        CONDITION_PRECEDENCE
+            .iter()
+            .copied()
+            .filter(|r| active.contains(&(*r as u8)))
+            .collect()
+    }
+
+    fn has_reg(set: &BTreeSet<u8>, reg: TableStyleRegion) -> bool {
+        set.contains(&(reg as u8))
+    }
+
+    fn read_cnf_style(container: Option<&OoxmlElement>, into: &mut BTreeSet<u8>) {
+        let Some(cnf) = container.and_then(|c| find_wml_child(c, "cnfStyle")) else {
+            return;
+        };
+        if let Some(val) = wml_attr(cnf, "val") {
+            for (idx, ch) in val.chars().take(CNF_VAL_BITS.len()).enumerate() {
+                if ch == '1' {
+                    into.insert(CNF_VAL_BITS[idx] as u8);
+                }
+            }
+        }
+        for &(attr_name, region) in &CNF_ATTRS {
+            if wml_attr(cnf, attr_name).is_some_and(on_off_str) {
+                into.insert(region as u8);
+            }
+        }
+    }
+
+    pub(super) fn resolve_table_margins(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+    ) -> CellMargins {
+        let mut mar = CellMargins::default();
+        for (_, sm) in style_chain {
+            mar.apply_partial(sm.tbl_cell_mar);
+        }
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "tblCellMar")) {
+            mar.apply_partial(parse_margin_container(el));
+        }
+        mar
+    }
+
+    pub(super) fn resolve_cell_margins(
+        table_mar: CellMargins,
+        row_ex_mar: Option<PartialMarginsPt>,
+        tc_pr: Option<&OoxmlElement>,
+        regions: &[TableStyleRegion],
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+    ) -> CellMargins {
+        let mut mar = table_mar;
+        for (_, sm) in style_chain {
+            mar.apply_partial(sm.tc_mar);
+        }
+        for &reg in regions {
+            for (_, sm) in style_chain {
+                for (c_reg, c_mar) in &sm.cond_tc_mar {
+                    if *c_reg == reg {
+                        mar.apply_partial(*c_mar);
+                    }
+                }
+            }
+        }
+        if let Some(ex) = row_ex_mar {
+            mar.apply_partial(ex);
+        }
+        if let Some(el) = tc_pr.and_then(|p| find_wml_child(p, "tcMar")) {
+            mar.apply_partial(parse_margin_container(el));
+        }
+        mar
+    }
+
+    pub(super) fn resolve_table_shading(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+        cascade: &StyleCascade,
+    ) -> Option<RgbColor> {
+        let mut color = None;
+        for (def, _) in style_chain {
+            for prop in &def.tbl_pr {
+                if prop.local_name == "shd" {
+                    color = resolve_shading_attrs(&prop.attributes, Some(cascade.theme()));
+                }
+            }
+        }
+        if let Some(shd) = tbl_pr.and_then(|p| find_wml_child(p, "shd")) {
+            color = resolve_shd_elem(shd, cascade.theme());
+        }
+        color
+    }
+
+    pub(super) fn resolve_cell_shading(
+        table_shd: Option<RgbColor>,
+        row_ex_shd: Option<RgbColor>,
+        tc_pr: Option<&OoxmlElement>,
+        regions: &[TableStyleRegion],
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+        theme: &ThemeCatalog,
+    ) -> Option<RgbColor> {
+        let mut color = table_shd;
+        for (def, _) in style_chain {
+            for prop in &def.tc_pr {
+                if prop.local_name == "shd" {
+                    color = resolve_shading_attrs(&prop.attributes, Some(theme));
+                }
+            }
+        }
+        for &reg in regions {
+            for (def, _) in style_chain {
+                for cond in &def.tbl_style_pr {
+                    if cond.region == reg {
+                        for prop in &cond.tc_pr {
+                            if prop.local_name == "shd" {
+                                color = resolve_shading_attrs(&prop.attributes, Some(theme));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ex) = row_ex_shd {
+            color = Some(ex);
+        }
+        if let Some(shd) = tc_pr.and_then(|p| find_wml_child(p, "shd")) {
+            color = resolve_shd_elem(shd, theme);
+        }
+        color
+    }
+
+    pub(super) fn resolve_shd_elem(shd: &OoxmlElement, theme: &ThemeCatalog) -> Option<RgbColor> {
+        let mut attrs = BTreeMap::new();
+        for a in &shd.attributes {
+            attrs.insert(
+                a.local_name.as_ref().to_owned(),
+                a.value.as_ref().to_owned(),
+            );
+        }
+        resolve_shading_attrs(&attrs, Some(theme))
+    }
+
+    pub(super) fn resolve_cell_valign(
+        tc_pr: Option<&OoxmlElement>,
+        regions: &[TableStyleRegion],
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+    ) -> CellVAlign {
+        let mut align = CellVAlign::Top;
+        for (def, _) in style_chain {
+            for prop in &def.tc_pr {
+                if prop.local_name == "vAlign" {
+                    align = parse_valign_str(prop.attributes.get("val").map(String::as_str));
+                }
+            }
+        }
+        for &reg in regions {
+            for (def, _) in style_chain {
+                for cond in &def.tbl_style_pr {
+                    if cond.region == reg {
+                        for prop in &cond.tc_pr {
+                            if prop.local_name == "vAlign" {
+                                align = parse_valign_str(
+                                    prop.attributes.get("val").map(String::as_str),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(va) = tc_pr.and_then(|p| find_wml_child(p, "vAlign")) {
+            align = parse_valign_str(wml_attr(va, "val"));
+        }
+        align
+    }
+
+    fn parse_valign_str(raw: Option<&str>) -> CellVAlign {
+        match raw {
+            Some("center") => CellVAlign::Center,
+            Some("bottom") => CellVAlign::Bottom,
+            _ => CellVAlign::Top,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(super) struct RegionBoundaryFlags {
+        pub(super) top_outer: bool,
+        pub(super) bottom_outer: bool,
+        pub(super) left_outer: bool,
+        pub(super) right_outer: bool,
+    }
+
+    pub(super) fn resolve_table_base_borders(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+        theme: &ThemeCatalog,
+    ) -> TableBorderBox {
+        let mut box_b = TableBorderBox::default();
+        for (def, _) in style_chain {
+            box_b.apply_writes(&def.tbl_borders, BorderOwner::StyleDefault, theme);
+            for cond in &def.tbl_style_pr {
+                if cond.region == TableStyleRegion::WholeTable {
+                    box_b.apply_writes(&cond.tbl_borders, BorderOwner::StyleDefault, theme);
+                }
+            }
+        }
+        if let Some(bdr) = tbl_pr.and_then(|p| find_wml_child(p, "tblBorders")) {
+            box_b.apply_element(bdr, BorderOwner::TableDefault, theme);
+        }
+        box_b
+    }
+
+    pub(super) fn resolve_tbl_pr_ex_borders(
+        tbl_pr_ex: &OoxmlElement,
+        base: &TableBorderBox,
+        theme: &ThemeCatalog,
+    ) -> Option<TableBorderBox> {
+        let bdr = find_wml_child(tbl_pr_ex, "tblBorders")?;
+        let mut out = base.clone();
+        out.apply_element(bdr, BorderOwner::RowEx, theme);
+        Some(out)
+    }
+
+    pub(super) fn resolve_cell_border_box(
+        tc_pr: Option<&OoxmlElement>,
+        regions_with_bounds: &[(TableStyleRegion, RegionBoundaryFlags)],
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+        theme: &ThemeCatalog,
+    ) -> CellBorderBox {
+        let mut out = CellBorderBox::default();
+        for (def, _) in style_chain {
+            out.apply_writes(&def.tc_borders, BorderOwner::StyleDefault, theme);
+            for cond in &def.tbl_style_pr {
+                if cond.region == TableStyleRegion::WholeTable {
+                    out.apply_writes(&cond.tc_borders, BorderOwner::StyleDefault, theme);
+                }
+            }
+        }
+        for &(reg, bounds) in regions_with_bounds {
+            if reg == TableStyleRegion::WholeTable {
+                continue;
+            }
+            for (def, _) in style_chain {
+                for cond in &def.tbl_style_pr {
+                    if cond.region == reg {
+                        apply_cond_tbl_borders(
+                            &mut out,
+                            &cond.tbl_borders,
+                            bounds,
+                            BorderOwner::StyleConditional,
+                            theme,
+                        );
+                        out.apply_writes(&cond.tc_borders, BorderOwner::StyleConditional, theme);
+                    }
+                }
+            }
+        }
+        if let Some(bdr) = tc_pr.and_then(|p| find_wml_child(p, "tcBorders")) {
+            out.apply_element(bdr, BorderOwner::Cell, theme);
+        }
+        out
+    }
+
+    fn apply_cond_tbl_borders(
+        out: &mut CellBorderBox,
+        writes: &[TableBorderWrite],
+        bounds: RegionBoundaryFlags,
+        owner: BorderOwner,
+        theme: &ThemeCatalog,
+    ) {
+        if writes.is_empty() {
+            return;
+        }
+        let mut tb = TableBorderBox::default();
+        tb.apply_writes(writes, owner, theme);
+        let top = if bounds.top_outer {
+            &tb.top
+        } else {
+            &tb.inside_h
+        };
+        if !top.is_omitted() {
+            out.top = top.clone();
+        }
+        let bottom = if bounds.bottom_outer {
+            &tb.bottom
+        } else {
+            &tb.inside_h
+        };
+        if !bottom.is_omitted() {
+            out.bottom = bottom.clone();
+        }
+        let left = if bounds.left_outer {
+            &tb.left
+        } else {
+            &tb.inside_v
+        };
+        if !left.is_omitted() {
+            out.left = left.clone();
+        }
+        let right = if bounds.right_outer {
+            &tb.right
+        } else {
+            &tb.inside_v
+        };
+        if !right.is_omitted() {
+            out.right = right.clone();
+        }
+    }
+}
+
+mod borders {
+    use std::sync::Arc;
+
+    use kurbo::Rect;
+    use rocx_store::{OoxmlElement, TableBorderEdge, TableBorderWrite, XmlNamespace};
+
+    use super::grid::ParsedTable;
+    use crate::limits::{MAX_BORDER_WIDTH_PT, MAX_TABLE_DEPTH};
+    use crate::line_break::wml_attr;
+    use crate::model::{BorderBox, BorderEdgeKind};
+    use crate::theme::{RgbColor, ThemeCatalog};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(super) enum BorderOwner {
+        StyleDefault = 0,
+        TableDefault = 1,
+        StyleConditional = 2,
+        RowEx = 3,
+        Cell = 4,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub(super) struct BorderSpec {
+        pub(super) style_val: Arc<str>,
+        pub(super) width_pt: f64,
+        pub(super) width_eighths: u32,
+        pub(super) color: RgbColor,
+        pub(super) shadow: bool,
+        pub(super) owner: BorderOwner,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Default)]
+    pub(super) enum ThreeStateBorder {
+        #[default]
+        Omitted,
+        None(BorderOwner),
+        Edge(BorderSpec),
+    }
+
+    impl ThreeStateBorder {
+        pub(super) const fn is_omitted(&self) -> bool {
+            matches!(self, Self::Omitted)
+        }
+
+        pub(super) const fn owner(&self) -> Option<BorderOwner> {
+            match self {
+                Self::Omitted => None,
+                Self::None(o) => Some(*o),
+                Self::Edge(s) => Some(s.owner),
+            }
+        }
+
+        pub(super) fn from_write(
+            w: &TableBorderWrite,
+            owner: BorderOwner,
+            theme: &ThemeCatalog,
+        ) -> Self {
+            if matches!(w.val.as_str(), "nil" | "none") {
+                return Self::None(owner);
+            }
+            let eighths = w.size_eighths_pt.unwrap_or(4).clamp(1, 96);
+            let width_pt = (f64::from(eighths) / 8.0).clamp(0.5, MAX_BORDER_WIDTH_PT);
+            let color = w
+                .theme_color
+                .as_deref()
+                .and_then(|tc| {
+                    theme.resolve_color_with_modifiers(
+                        tc,
+                        w.theme_tint.as_deref(),
+                        w.theme_shade.as_deref(),
+                    )
+                })
+                .or_else(|| w.color.as_deref().and_then(RgbColor::from_hex))
+                .unwrap_or(RgbColor::new(0, 0, 0));
+            Self::Edge(BorderSpec {
+                style_val: Arc::from(w.val.as_str()),
+                width_pt,
+                width_eighths: eighths,
+                color,
+                shadow: w.shadow.unwrap_or(false),
+                owner,
+            })
+        }
+
+        pub(super) fn from_element(
+            el: &OoxmlElement,
+            owner: BorderOwner,
+            theme: &ThemeCatalog,
+        ) -> Self {
+            let Some(val) = wml_attr(el, "val") else {
+                return Self::Omitted;
+            };
+            if matches!(val, "nil" | "none") {
+                return Self::None(owner);
+            }
+            let eighths = wml_attr(el, "sz")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(4)
+                .clamp(1, 96);
+            let width_pt = (f64::from(eighths) / 8.0).clamp(0.5, MAX_BORDER_WIDTH_PT);
+            let color = wml_attr(el, "themeColor")
+                .and_then(|tc| {
+                    theme.resolve_color_with_modifiers(
+                        tc,
+                        wml_attr(el, "themeTint"),
+                        wml_attr(el, "themeShade"),
+                    )
+                })
+                .or_else(|| wml_attr(el, "color").and_then(RgbColor::from_hex))
+                .unwrap_or(RgbColor::new(0, 0, 0));
+            let shadow =
+                wml_attr(el, "shadow").is_some_and(|v| !matches!(v, "0" | "false" | "off"));
+            Self::Edge(BorderSpec {
+                style_val: Arc::from(val),
+                width_pt,
+                width_eighths: eighths,
+                color,
+                shadow,
+                owner,
+            })
+        }
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct TableBorderBox {
+        pub(super) top: ThreeStateBorder,
+        pub(super) left: ThreeStateBorder,
+        pub(super) bottom: ThreeStateBorder,
+        pub(super) right: ThreeStateBorder,
+        pub(super) inside_h: ThreeStateBorder,
+        pub(super) inside_v: ThreeStateBorder,
+    }
+
+    impl TableBorderBox {
+        pub(super) fn apply_writes(
+            &mut self,
+            writes: &[TableBorderWrite],
+            owner: BorderOwner,
+            theme: &ThemeCatalog,
+        ) {
+            for w in writes {
+                let b = ThreeStateBorder::from_write(w, owner, theme);
+                self.set_edge(w.edge, b);
+            }
+        }
+
+        pub(super) fn apply_element(
+            &mut self,
+            container: &OoxmlElement,
+            owner: BorderOwner,
+            theme: &ThemeCatalog,
+        ) {
+            for node in &container.children {
+                let Some(ce) = node.as_element() else {
+                    continue;
+                };
+                if ce.namespace != XmlNamespace::Wml {
+                    continue;
+                }
+                if let Some(edge) = parse_border_edge_name(ce.local_name.as_ref()) {
+                    let b = ThreeStateBorder::from_element(ce, owner, theme);
+                    self.set_edge(edge, b);
+                }
+            }
+        }
+
+        fn set_edge(&mut self, edge: TableBorderEdge, val: ThreeStateBorder) {
+            if val.is_omitted() {
+                return;
+            }
+            match edge {
+                TableBorderEdge::Top => self.top = val,
+                TableBorderEdge::Left => self.left = val,
+                TableBorderEdge::Bottom => self.bottom = val,
+                TableBorderEdge::Right => self.right = val,
+                TableBorderEdge::InsideH => self.inside_h = val,
+                TableBorderEdge::InsideV => self.inside_v = val,
+                TableBorderEdge::Tl2Br | TableBorderEdge::Tr2Bl => {}
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct CellBorderBox {
+        pub(super) top: ThreeStateBorder,
+        pub(super) left: ThreeStateBorder,
+        pub(super) bottom: ThreeStateBorder,
+        pub(super) right: ThreeStateBorder,
+        pub(super) inside_h: Option<ThreeStateBorder>,
+        pub(super) inside_v: Option<ThreeStateBorder>,
+    }
+
+    impl CellBorderBox {
+        pub(super) fn apply_writes(
+            &mut self,
+            writes: &[TableBorderWrite],
+            owner: BorderOwner,
+            theme: &ThemeCatalog,
+        ) {
+            for w in writes {
+                let b = ThreeStateBorder::from_write(w, owner, theme);
+                self.set_edge(w.edge, b);
+            }
+        }
+
+        pub(super) fn apply_element(
+            &mut self,
+            container: &OoxmlElement,
+            owner: BorderOwner,
+            theme: &ThemeCatalog,
+        ) {
+            for node in &container.children {
+                let Some(ce) = node.as_element() else {
+                    continue;
+                };
+                if ce.namespace != XmlNamespace::Wml {
+                    continue;
+                }
+                if let Some(edge) = parse_border_edge_name(ce.local_name.as_ref()) {
+                    let b = ThreeStateBorder::from_element(ce, owner, theme);
+                    self.set_edge(edge, b);
+                }
+            }
+        }
+
+        fn set_edge(&mut self, edge: TableBorderEdge, val: ThreeStateBorder) {
+            if val.is_omitted() {
+                return;
+            }
+            match edge {
+                TableBorderEdge::Top => self.top = val,
+                TableBorderEdge::Left => self.left = val,
+                TableBorderEdge::Bottom => self.bottom = val,
+                TableBorderEdge::Right => self.right = val,
+                TableBorderEdge::InsideH => self.inside_h = Some(val),
+                TableBorderEdge::InsideV => self.inside_v = Some(val),
+                TableBorderEdge::Tl2Br | TableBorderEdge::Tr2Bl => {}
+            }
+        }
+    }
+
+    fn parse_border_edge_name(local: &str) -> Option<TableBorderEdge> {
+        match local {
+            "top" => Some(TableBorderEdge::Top),
+            "left" | "start" => Some(TableBorderEdge::Left),
+            "bottom" => Some(TableBorderEdge::Bottom),
+            "right" | "end" => Some(TableBorderEdge::Right),
+            "insideH" => Some(TableBorderEdge::InsideH),
+            "insideV" => Some(TableBorderEdge::InsideV),
+            _ => None,
+        }
+    }
+
+    pub(super) fn style_weight(style: &str) -> u8 {
+        match style {
+            "nil" | "none" => 0,
+            "dotted" => 1,
+            "dashed" | "dashSmallGap" | "dotDash" | "dotDotDash" => 2,
+            "thick" | "thinThickSmallGap" | "thickThinSmallGap" | "thinThickMediumGap"
+            | "thickThinMediumGap" | "thinThickLargeGap" | "thickThinLargeGap" => 4,
+            "double"
+            | "thinThickThinSmallGap"
+            | "thinThickThinMediumGap"
+            | "thinThickThinLargeGap" => 5,
+            "triple" => 6,
+            _ => 3, // single and remaining named solid styles
+        }
+    }
+
+    fn color_luminance_key(c: RgbColor) -> (u16, u16, u8) {
+        let r = u16::from(c.r);
+        let g = u16::from(c.g);
+        let b = u16::from(c.b);
+        (r + b + 2 * g, b + 2 * g, c.g)
+    }
+
+    pub(super) fn resolve_border_conflict(
+        first: &ThreeStateBorder,
+        second: &ThreeStateBorder,
+    ) -> Option<BorderSpec> {
+        let _ = MAX_TABLE_DEPTH;
+        match (first, second) {
+            (ThreeStateBorder::Omitted, ThreeStateBorder::Edge(b))
+            | (ThreeStateBorder::Edge(b), ThreeStateBorder::Omitted)
+            | (ThreeStateBorder::None(_), ThreeStateBorder::Edge(b))
+            | (ThreeStateBorder::Edge(b), ThreeStateBorder::None(_)) => Some(b.clone()),
+            (ThreeStateBorder::Edge(a), ThreeStateBorder::Edge(b)) => {
+                Some(pick_winning_edge(a, b).clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn pick_winning_edge<'a>(a: &'a BorderSpec, b: &'a BorderSpec) -> &'a BorderSpec {
+        if a.width_eighths != b.width_eighths {
+            return if a.width_eighths > b.width_eighths {
+                a
+            } else {
+                b
+            };
+        }
+        let sa = style_weight(&a.style_val);
+        let sb = style_weight(&b.style_val);
+        if sa != sb {
+            return if sa > sb { a } else { b };
+        }
+        let ca = color_luminance_key(a.color);
+        let cb = color_luminance_key(b.color);
+        if ca != cb {
+            return if ca < cb { a } else { b };
+        }
+        if a.owner != b.owner {
+            return if a.owner > b.owner { a } else { b };
+        }
+        a
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct FragRowSlice {
+        pub(super) src_row_idx: usize,
+        pub(super) y0: f64,
+        pub(super) y1: f64,
+    }
+
+    pub(super) fn emit_fragment_borders(
+        parsed: &ParsedTable,
+        col_xs: &[f64],
+        frag_rows: &[FragRowSlice],
+    ) -> Vec<BorderBox> {
+        if frag_rows.is_empty() || col_xs.len() < 2 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let col_count = parsed.col_count;
+
+        // Horizontal grid boundaries (0..=frag_rows.len()).
+        for b_idx in 0..=frag_rows.len() {
+            let y = if b_idx == 0 {
+                frag_rows[0].y0
+            } else {
+                frag_rows[b_idx - 1].y1
+            };
+            let mut run_start_col = 0usize;
+            let mut active_spec: Option<BorderSpec> = None;
+
+            for c in 0..col_count {
+                let spec = resolve_horizontal_cell_border(parsed, frag_rows, b_idx, c);
+                if same_border_visual(active_spec.as_ref(), spec.as_ref()) {
+                    continue;
+                }
+                if let Some(prev) = active_spec.take() {
+                    push_horiz_border(&mut out, &prev, col_xs[run_start_col], col_xs[c], y);
+                }
+                run_start_col = c;
+                active_spec = spec;
+            }
+            if let Some(prev) = active_spec {
+                push_horiz_border(&mut out, &prev, col_xs[run_start_col], col_xs[col_count], y);
+            }
+        }
+
+        // Vertical grid boundaries (0..=col_count).
+        for (c, &x) in col_xs.iter().enumerate().take(col_count + 1) {
+            let mut run_start_r = 0usize;
+            let mut active_spec: Option<BorderSpec> = None;
+
+            for (fr_idx, fr) in frag_rows.iter().enumerate() {
+                let spec = resolve_vertical_cell_border(parsed, fr.src_row_idx, c);
+                if same_border_visual(active_spec.as_ref(), spec.as_ref()) {
+                    continue;
+                }
+                if let Some(prev) = active_spec.take() {
+                    push_vert_border(
+                        &mut out,
+                        &prev,
+                        x,
+                        frag_rows[run_start_r].y0,
+                        frag_rows[fr_idx - 1].y1,
+                    );
+                }
+                run_start_r = fr_idx;
+                active_spec = spec;
+            }
+            if let Some(prev) = active_spec {
+                push_vert_border(
+                    &mut out,
+                    &prev,
+                    x,
+                    frag_rows[run_start_r].y0,
+                    frag_rows[frag_rows.len() - 1].y1,
+                );
+            }
+        }
+
+        out
+    }
+
+    fn resolve_horizontal_cell_border(
+        parsed: &ParsedTable,
+        frag_rows: &[FragRowSlice],
+        boundary_idx: usize,
+        col: usize,
+    ) -> Option<BorderSpec> {
+        if boundary_idx == 0 {
+            let r0 = frag_rows[0].src_row_idx;
+            let (ar, ac) = parsed.slot_map[r0][col]?;
+            let cell = &parsed.rows[ar].cells[ac];
+            let eff = effective_side(
+                cell,
+                &parsed.rows[r0],
+                &parsed.table_borders,
+                Side::Top,
+                false,
+            );
+            return match eff {
+                ThreeStateBorder::Edge(spec) => Some(spec),
+                _ => None,
+            };
+        }
+        if boundary_idx == frag_rows.len() {
+            let r_last = frag_rows[frag_rows.len() - 1].src_row_idx;
+            let (ar, ac) = parsed.slot_map[r_last][col]?;
+            let cell = &parsed.rows[ar].cells[ac];
+            let eff = effective_side(
+                cell,
+                &parsed.rows[r_last],
+                &parsed.table_borders,
+                Side::Bottom,
+                false,
+            );
+            return match eff {
+                ThreeStateBorder::Edge(spec) => Some(spec),
+                _ => None,
+            };
+        }
+
+        let r_above = frag_rows[boundary_idx - 1].src_row_idx;
+        let r_below = frag_rows[boundary_idx].src_row_idx;
+        let slot_a = parsed.slot_map[r_above][col];
+        let slot_b = parsed.slot_map[r_below][col];
+        if slot_a.is_some() && slot_a == slot_b {
+            return None;
+        }
+        let cand_a = slot_a.map_or(ThreeStateBorder::Omitted, |(ar, ac)| {
+            effective_side(
+                &parsed.rows[ar].cells[ac],
+                &parsed.rows[r_above],
+                &parsed.table_borders,
+                Side::Bottom,
+                true,
+            )
+        });
+        let cand_b = slot_b.map_or(ThreeStateBorder::Omitted, |(ar, ac)| {
+            effective_side(
+                &parsed.rows[ar].cells[ac],
+                &parsed.rows[r_below],
+                &parsed.table_borders,
+                Side::Top,
+                true,
+            )
+        });
+        resolve_border_conflict(&cand_a, &cand_b)
+    }
+
+    fn resolve_vertical_cell_border(
+        parsed: &ParsedTable,
+        row_idx: usize,
+        boundary_col: usize,
+    ) -> Option<BorderSpec> {
+        let col_count = parsed.col_count;
+        if boundary_col == 0 {
+            let (ar, ac) = parsed.slot_map[row_idx][0]?;
+            let eff = effective_side(
+                &parsed.rows[ar].cells[ac],
+                &parsed.rows[row_idx],
+                &parsed.table_borders,
+                Side::Left,
+                false,
+            );
+            return match eff {
+                ThreeStateBorder::Edge(spec) => Some(spec),
+                _ => None,
+            };
+        }
+        if boundary_col == col_count {
+            let (ar, ac) = parsed.slot_map[row_idx][col_count - 1]?;
+            let eff = effective_side(
+                &parsed.rows[ar].cells[ac],
+                &parsed.rows[row_idx],
+                &parsed.table_borders,
+                Side::Right,
+                false,
+            );
+            return match eff {
+                ThreeStateBorder::Edge(spec) => Some(spec),
+                _ => None,
+            };
+        }
+
+        let slot_l = parsed.slot_map[row_idx][boundary_col - 1];
+        let slot_r = parsed.slot_map[row_idx][boundary_col];
+        if slot_l.is_some() && slot_l == slot_r {
+            return None;
+        }
+        let cand_l = slot_l.map_or(ThreeStateBorder::Omitted, |(ar, ac)| {
+            effective_side(
+                &parsed.rows[ar].cells[ac],
+                &parsed.rows[row_idx],
+                &parsed.table_borders,
+                Side::Right,
+                true,
+            )
+        });
+        let cand_r = slot_r.map_or(ThreeStateBorder::Omitted, |(ar, ac)| {
+            effective_side(
+                &parsed.rows[ar].cells[ac],
+                &parsed.rows[row_idx],
+                &parsed.table_borders,
+                Side::Left,
+                true,
+            )
+        });
+        resolve_border_conflict(&cand_l, &cand_r)
+    }
+
+    #[derive(Clone, Copy)]
+    enum Side {
+        Top,
+        Left,
+        Bottom,
+        Right,
+    }
+
+    fn effective_side(
+        cell: &super::grid::ParsedCell,
+        row: &super::grid::ParsedRow,
+        table_borders: &TableBorderBox,
+        side: Side,
+        interior: bool,
+    ) -> ThreeStateBorder {
+        let cell_b = match side {
+            Side::Top => &cell.borders.top,
+            Side::Left => &cell.borders.left,
+            Side::Bottom => &cell.borders.bottom,
+            Side::Right => &cell.borders.right,
+        };
+        let cell_cand = if !cell_b.is_omitted() {
+            cell_b.clone()
+        } else if interior {
+            match side {
+                Side::Top | Side::Bottom => cell
+                    .borders
+                    .inside_h
+                    .as_ref()
+                    .filter(|b| !b.is_omitted())
+                    .cloned()
+                    .unwrap_or(ThreeStateBorder::Omitted),
+                Side::Left | Side::Right => cell
+                    .borders
+                    .inside_v
+                    .as_ref()
+                    .filter(|b| !b.is_omitted())
+                    .cloned()
+                    .unwrap_or(ThreeStateBorder::Omitted),
+            }
+        } else {
+            ThreeStateBorder::Omitted
+        };
+
+        let tbl_b = row.row_ex_borders.as_ref().unwrap_or(table_borders);
+        let tbl_cand = match (side, interior) {
+            (Side::Top | Side::Bottom, true) => tbl_b.inside_h.clone(),
+            (Side::Left | Side::Right, true) => tbl_b.inside_v.clone(),
+            (Side::Top, false) => tbl_b.top.clone(),
+            (Side::Left, false) => tbl_b.left.clone(),
+            (Side::Bottom, false) => tbl_b.bottom.clone(),
+            (Side::Right, false) => tbl_b.right.clone(),
+        };
+
+        match (cell_cand.owner(), tbl_cand.owner()) {
+            (None, None) => ThreeStateBorder::Omitted,
+            (Some(_), None) => cell_cand,
+            (None, Some(_)) => tbl_cand,
+            (Some(co), Some(to)) => {
+                if co >= to {
+                    cell_cand
+                } else {
+                    tbl_cand
+                }
+            }
+        }
+    }
+
+    fn same_border_visual(a: Option<&BorderSpec>, b: Option<&BorderSpec>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(x), Some(y)) => {
+                x.style_val == y.style_val
+                    && (x.width_pt - y.width_pt).abs() < 1e-6
+                    && x.color == y.color
+                    && x.shadow == y.shadow
+            }
+            _ => false,
+        }
+    }
+
+    fn push_horiz_border(out: &mut Vec<BorderBox>, spec: &BorderSpec, x0: f64, x1: f64, y: f64) {
+        if x1 <= x0 {
+            return;
+        }
+        let half = spec.width_pt * 0.5;
+        out.push(BorderBox {
+            edge: BorderEdgeKind::TableCell,
+            rect: Rect::new(x0, y - half, x1, y + half),
+            style_val: Arc::clone(&spec.style_val),
+            width_pt: spec.width_pt,
+            color: spec.color,
+            shadow: spec.shadow,
+        });
+    }
+
+    fn push_vert_border(out: &mut Vec<BorderBox>, spec: &BorderSpec, x: f64, y0: f64, y1: f64) {
+        if y1 <= y0 {
+            return;
+        }
+        let half = spec.width_pt * 0.5;
+        out.push(BorderBox {
+            edge: BorderEdgeKind::TableCell,
+            rect: Rect::new(x - half, y0, x + half, y1),
+            style_val: Arc::clone(&spec.style_val),
+            width_pt: spec.width_pt,
+            color: spec.color,
+            shadow: spec.shadow,
+        });
+    }
+}
+
+mod row_pagination {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    use kurbo::Rect;
+    use rocx_contracts::{AuthorColorIndex, NodeId, PartId};
+
+    use super::borders::{FragRowSlice, emit_fragment_borders};
+    use super::grid::{
+        CellVAlign, FloatHorzAnchor, FloatVertAnchor, FloatXSpec, FloatYSpec, ParsedRow,
+        ParsedTable, RowHeightSpec, TableFloatSpec, parse_table_structure, solve_column_widths,
+    };
+    use super::{ParaCommentSpan, TablePassServices};
+    use crate::LayoutError;
+    use crate::cascade::effective_p_pr_for_mode;
+    use crate::compat::{CompatibilityProfile, CompatibilityRule};
+    use crate::fields::{
+        FieldEvalCtx, FieldSettlementState, ResolvedInlinePiece,
+        resolve_paragraph_tokens_with_citation_positions,
+    };
+    use crate::limits::MAX_TABLE_DEPTH;
+    use crate::line_break::{
+        ActiveColumnPage, BuildParagraphInput, BuiltParagraphLines, NoteMarkContext,
+        PaginationCursor, PrewalkedParagraph, advance_column_or_page_cursor,
+        advance_paragraph_marker, at_column_top, build_paragraph_decorations,
+        build_paragraph_lines, compute_inter_paragraph_gap, count_fitting_lines, default_page_info,
+        extract_outline_level, find_wml_child, measure_pieces_min_max_width,
+        record_settled_para_metadata, translate_line_box, wml_attr,
+    };
+    use crate::model::{
+        BlockBox, ParagraphBox, ShadingBox, ShadingKind, TableBox, TableCellBox, TableRowBox,
+    };
+    use crate::numbering::ResolvedListItem;
+    use crate::walker::{
+        MarkupWalkOptions, StoryBlock, StoryParagraph, walk_paragraph_inlines_for_mode,
+    };
+
+    #[derive(Debug, Clone)]
+    struct CellRawParagraph {
+        pre: PrewalkedParagraph,
+        pieces: Vec<ResolvedInlinePiece>,
+        marker: Option<ResolvedListItem>,
+        tc_entries: Vec<(String, u8, Option<String>)>,
+        xe_entries: Vec<crate::fields::CollectedXeField>,
+        seq_entries: Vec<(String, u32)>,
+        citation_positions: Vec<(usize, String)>,
+    }
+
+    #[derive(Debug, Clone)]
+    enum CellRawItem {
+        Paragraph(Box<CellRawParagraph>),
+        NestedTable(super::StoryTable),
+    }
+
+    #[derive(Debug, Clone)]
+    pub(crate) enum CellBuiltBlock {
+        Paragraph(Box<BuiltParagraphLines>),
+        NestedTable(Box<PreparedTable>),
+    }
+
+    #[derive(Debug, Clone)]
+    pub(crate) struct PreparedTable {
+        parsed: ParsedTable,
+        col_widths_pt: Vec<f64>,
+        table_width_pt: f64,
+        table_x0_offset_pt: f64,
+        row_heights_pt: Vec<f64>,
+        cell_blocks: Vec<Vec<Vec<CellBuiltBlock>>>,
+        cell_content_heights: Vec<Vec<f64>>,
+        header_count: usize,
+        header_height_pt: f64,
+    }
+
+    impl PreparedTable {
+        pub(crate) fn total_height_pt(&self) -> f64 {
+            self.row_heights_pt.iter().sum()
+        }
+
+        pub(crate) fn first_row_height_pt(&self) -> f64 {
+            self.row_heights_pt.first().copied().unwrap_or(14.0)
+        }
+
+        pub(crate) const fn node_id(&self) -> super::NodeId {
+            self.parsed.node_id
+        }
+
+        pub(crate) fn collect_comment_spans(
+            &self,
+            out: &mut BTreeMap<(PartId, NodeId), Vec<ParaCommentSpan>>,
+        ) {
+            for row in &self.cell_blocks {
+                for cell in row {
+                    for blk in cell {
+                        match blk {
+                            CellBuiltBlock::Paragraph(p) => {
+                                p.collect_comment_spans(out);
+                            }
+                            CellBuiltBlock::NestedTable(nt) => {
+                                nt.collect_comment_spans(out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        pub(crate) fn collect_citation_tags(&self, out: &mut Vec<String>) {
+            for row in &self.cell_blocks {
+                for cell in row {
+                    for blk in cell {
+                        match blk {
+                            CellBuiltBlock::Paragraph(p) => {
+                                for tag in &p.citation_tags {
+                                    if !out.iter().any(|existing| existing == tag) {
+                                        out.push(tag.clone());
+                                    }
+                                }
+                            }
+                            CellBuiltBlock::NestedTable(nt) => nt.collect_citation_tags(out),
+                        }
+                    }
+                }
+            }
+        }
+
+        pub(crate) fn has_bookmark_markers(&self) -> bool {
+            self.cell_blocks.iter().any(|row| {
+                row.iter().any(|cell| {
+                    cell.iter().any(|blk| match blk {
+                        CellBuiltBlock::Paragraph(p) => {
+                            !p.bookmark_starts.is_empty()
+                                || !p.bookmark_ends.is_empty()
+                                || !p.bookmarks.is_empty()
+                        }
+                        CellBuiltBlock::NestedTable(nt) => nt.has_bookmark_markers(),
+                    })
+                })
+            })
+        }
+    }
+
+    pub(crate) fn prepare_table_for_pass(
+        story: &super::StoryTable,
+        available_width: f64,
+        depth: usize,
+        services: &mut TablePassServices<'_>,
+    ) -> Result<Option<PreparedTable>, LayoutError> {
+        if depth >= MAX_TABLE_DEPTH {
+            return Ok(None);
+        }
+        let Some(parsed) = parse_table_structure(story, depth, services) else {
+            return Ok(None);
+        };
+
+        let formula_results = evaluate_table_formula_results(&story.element);
+        let raw_items = pre_evaluate_cell_items(&parsed, &formula_results, services);
+        let cell_min_max = measure_all_cells_min_max(&parsed, &raw_items, depth, services)?;
+        let (col_widths_pt, table_x0_offset_pt) =
+            solve_column_widths(&parsed, &cell_min_max, available_width);
+        let table_width_pt: f64 = col_widths_pt.iter().sum();
+
+        let cell_blocks =
+            build_all_cell_blocks(&parsed, raw_items, &col_widths_pt, depth, services)?;
+        let cell_content_heights = compute_cell_content_heights(&cell_blocks, services);
+        let row_heights_pt = solve_row_heights(&parsed, &cell_content_heights);
+
+        let header_count = count_leading_header_rows(&parsed.rows);
+        let header_height_pt: f64 = row_heights_pt.iter().take(header_count).sum();
+
+        Ok(Some(PreparedTable {
+            parsed,
+            col_widths_pt,
+            table_width_pt,
+            table_x0_offset_pt,
+            row_heights_pt,
+            cell_blocks,
+            cell_content_heights,
+            header_count,
+            header_height_pt,
+        }))
+    }
+
+    fn evaluate_table_formula_results(
+        table_elem: &rocx_store::OoxmlElement,
+    ) -> BTreeMap<NodeId, String> {
+        let grid = rocx_store::extract_table_formula_grid(table_elem);
+        let mut results = BTreeMap::new();
+        if grid.num_rows == 0 || grid.num_cols == 0 {
+            return results;
+        }
+        for tr_node in &table_elem.children {
+            let Some(tr) = tr_node
+                .as_element()
+                .filter(|e| e.kind == rocx_store::NodeKind::TableRow)
+            else {
+                continue;
+            };
+            for tc_node in &tr.children {
+                let Some(tc) = tc_node
+                    .as_element()
+                    .filter(|e| e.kind == rocx_store::NodeKind::TableCell)
+                else {
+                    continue;
+                };
+                let Some((row, col)) = grid.cell_position(tc.id) else {
+                    continue;
+                };
+                for (field_id, instr) in rocx_store::collect_formula_fields_in_cell(tc) {
+                    if rocx_store::is_allowed_formula_instruction(&instr) {
+                        let val =
+                            rocx_store::evaluate_table_cell_formula(&grid, row, col, &instr, None);
+                        results.insert(field_id, val);
+                    }
+                }
+            }
+        }
+        results
+    }
+
+    fn pre_evaluate_cell_items(
+        parsed: &ParsedTable,
+        formula_results: &BTreeMap<NodeId, String>,
+        services: &mut TablePassServices<'_>,
+    ) -> Vec<Vec<Vec<CellRawItem>>> {
+        let mut all_rows = Vec::with_capacity(parsed.rows.len());
+        for row in &parsed.rows {
+            let mut row_cells = Vec::with_capacity(row.cells.len());
+            for cell in &row.cells {
+                if cell.is_vmerge_continue {
+                    row_cells.push(Vec::new());
+                    continue;
+                }
+                let mut items = Vec::with_capacity(cell.raw_blocks.len());
+                let mut open_comments = Vec::new();
+                for blk in &cell.raw_blocks {
+                    match blk {
+                        StoryBlock::Paragraph(sp) => {
+                            items.push(resolve_cell_paragraph(
+                                parsed,
+                                cell,
+                                sp,
+                                formula_results,
+                                services,
+                                &mut open_comments,
+                            ));
+                        }
+                        StoryBlock::Table(nested) => {
+                            let mut nt = nested.clone();
+                            if nt.enclosing_block_rev.is_none() {
+                                nt.enclosing_block_rev.clone_from(&cell.enclosing_rev);
+                            }
+                            nt.block_allow_del_text |= cell.allow_del_text;
+                            items.push(CellRawItem::NestedTable(nt));
+                        }
+                        StoryBlock::SubDocument { .. } => {}
+                    }
+                }
+                row_cells.push(items);
+            }
+            all_rows.push(row_cells);
+        }
+        all_rows
+    }
+
+    fn resolve_cell_paragraph(
+        parsed: &ParsedTable,
+        cell: &super::grid::ParsedCell,
+        sp: &StoryParagraph,
+        formula_results: &BTreeMap<NodeId, String>,
+        services: &mut TablePassServices<'_>,
+        open_comments: &mut Vec<String>,
+    ) -> CellRawItem {
+        let mode = services.options.markup_mode;
+        let effective_p_pr = effective_p_pr_for_mode(sp.p_pr.as_deref(), mode);
+        let style_id = effective_p_pr
+            .and_then(|p| find_wml_child(p, "pStyle"))
+            .and_then(|s| wml_attr(s, "val"));
+        let para_style = services.cascade.resolve_paragraph_with_regions_for_mode(
+            style_id,
+            sp.p_pr.as_deref(),
+            parsed.table_style_id.as_deref(),
+            Some(&cell.regions),
+            mode,
+        );
+        let enclosing_block_rev = sp
+            .enclosing_block_rev
+            .as_ref()
+            .or(cell.enclosing_rev.as_ref())
+            .map(|(k, a)| (*k, a.as_deref()));
+        let block_allow_del_text = sp.block_allow_del_text || cell.allow_del_text;
+        let walked = walk_paragraph_inlines_for_mode(
+            services.pkg,
+            &sp.part_id,
+            services.cascade,
+            &para_style,
+            &sp.element,
+            MarkupWalkOptions {
+                mode,
+                filter: &services.options.markup_filter,
+                catalog: Some(services.markup_catalog),
+                enclosing_block_rev,
+                block_allow_del_text,
+            },
+            open_comments,
+        );
+        let outline_level = extract_outline_level(effective_p_pr);
+        let pre = PrewalkedParagraph {
+            story: sp.clone(),
+            para_style,
+            walked,
+            outline_level,
+        };
+        let marker = advance_paragraph_marker(&pre.para_style, services.numbering);
+        let page_info = default_page_info(
+            services.prev_settlement,
+            pre.story.element.id,
+            services.section_spec,
+            services.section_index,
+        );
+        let mut extra_tc = Vec::new();
+        let mut extra_xe = Vec::new();
+        let mut extra_seq = Vec::new();
+        let mut extra_citations = Vec::new();
+        let mut eval_ctx = FieldEvalCtx {
+            metadata: services.metadata,
+            settlement: services.prev_settlement,
+            page_info: &page_info,
+            current_paragraph_id: Some(pre.story.element.id),
+            document_filename: services.options.document_filename,
+            reference_datetime: services.options.reference_datetime,
+            field_overrides: &services.options.field_overrides,
+            style_aliases: &services.style_meta.aliases,
+            is_pass_two: services.is_pass_two,
+            seq_counters: services.seq_counters,
+            extra_tc_entries: &mut extra_tc,
+            extra_xe_entries: &mut extra_xe,
+            extra_seq_entries: &mut extra_seq,
+            table_formula_results: (!formula_results.is_empty()).then_some(formula_results),
+            bibliography: Some(services.bibliography),
+            extra_citation_tags: &mut extra_citations,
+        };
+        let (pieces, citation_positions) =
+            resolve_paragraph_tokens_with_citation_positions(&pre.walked, &mut eval_ctx);
+        CellRawItem::Paragraph(Box::new(CellRawParagraph {
+            pre,
+            pieces,
+            marker,
+            tc_entries: extra_tc,
+            xe_entries: extra_xe,
+            seq_entries: extra_seq,
+            citation_positions,
+        }))
+    }
+
+    fn measure_all_cells_min_max(
+        parsed: &ParsedTable,
+        raw_items: &[Vec<Vec<CellRawItem>>],
+        depth: usize,
+        services: &TablePassServices<'_>,
+    ) -> Result<Vec<Vec<(f64, f64)>>, LayoutError> {
+        let mut out = Vec::with_capacity(parsed.rows.len());
+        for (r_idx, row) in parsed.rows.iter().enumerate() {
+            let mut row_mm = Vec::with_capacity(row.cells.len());
+            for (c_idx, cell) in row.cells.iter().enumerate() {
+                if cell.is_vmerge_continue {
+                    row_mm.push((0.0, 0.0));
+                    continue;
+                }
+                let pad_h = cell.margins.left + cell.margins.right;
+                let mut cell_min = 0.0_f64;
+                let mut cell_max = 0.0_f64;
+                for item in &raw_items[r_idx][c_idx] {
+                    match item {
+                        CellRawItem::Paragraph(raw) => {
+                            let (pmin, pmax) = measure_pieces_min_max_width(
+                                &raw.pieces,
+                                &raw.pre.para_style,
+                                raw.marker.as_ref(),
+                                services.cascade.default_tab_stop_pt(),
+                                services.compat,
+                                services.measurer,
+                                NoteMarkContext {
+                                    note_marks: services.note_marks,
+                                    active_note_id: services.active_note_id,
+                                },
+                            )?;
+                            cell_min = cell_min.max(if cell.no_wrap { pmax } else { pmin });
+                            cell_max = cell_max.max(pmax);
+                        }
+                        CellRawItem::NestedTable(_) => {
+                            if depth + 1 < MAX_TABLE_DEPTH {
+                                cell_min = cell_min.max(12.0);
+                                cell_max = cell_max.max(72.0);
+                            }
+                        }
+                    }
+                }
+                row_mm.push(((cell_min + pad_h).max(1.0), (cell_max + pad_h).max(1.0)));
+            }
+            out.push(row_mm);
+        }
+        Ok(out)
+    }
+
+    fn build_all_cell_blocks(
+        parsed: &ParsedTable,
+        raw_items: Vec<Vec<Vec<CellRawItem>>>,
+        col_widths_pt: &[f64],
+        depth: usize,
+        services: &mut TablePassServices<'_>,
+    ) -> Result<Vec<Vec<Vec<CellBuiltBlock>>>, LayoutError> {
+        let mut all_rows = Vec::with_capacity(parsed.rows.len());
+        for (r_idx, row_items) in raw_items.into_iter().enumerate() {
+            let row = &parsed.rows[r_idx];
+            let mut row_built = Vec::with_capacity(row_items.len());
+            let mut empty_cell_cb: Option<AuthorColorIndex> = None;
+            for (c_idx, cell_items) in row_items.into_iter().enumerate() {
+                let cell = &row.cells[c_idx];
+                if cell.is_vmerge_continue {
+                    empty_cell_cb = empty_cell_cb.or(cell.change_bar_author);
+                    row_built.push(Vec::new());
+                    continue;
+                }
+                let cell_w: f64 = col_widths_pt[cell.col_start..cell.col_start + cell.grid_span]
+                    .iter()
+                    .sum();
+                let inner_w = (cell_w - cell.margins.left - cell.margins.right).max(1.0);
+                let wrap_w = if cell.no_wrap {
+                    inner_w.max(10_000.0)
+                } else {
+                    inner_w
+                };
+                let mut built_list = build_single_cell_blocks(cell_items, wrap_w, depth, services)?;
+                let effective_cb = cell
+                    .change_bar_author
+                    .or(row.change_bar_author)
+                    .or(parsed.table_change_bar_author);
+                if let Some(cb_color) = effective_cb {
+                    apply_change_bar_to_cell_blocks(&mut built_list, cb_color);
+                }
+                if cell.change_bar_author.is_some() && !cell_blocks_have_any_line(&built_list) {
+                    empty_cell_cb = empty_cell_cb.or(cell.change_bar_author);
+                }
+                row_built.push(built_list);
+            }
+            if let Some(cb_color) = empty_cell_cb {
+                for cell_blks in &mut row_built {
+                    apply_change_bar_to_cell_blocks(cell_blks, cb_color);
+                }
+            }
+            all_rows.push(row_built);
+        }
+        Ok(all_rows)
+    }
+
+    fn build_single_cell_blocks(
+        cell_items: Vec<CellRawItem>,
+        inner_w: f64,
+        depth: usize,
+        services: &mut TablePassServices<'_>,
+    ) -> Result<Vec<CellBuiltBlock>, LayoutError> {
+        let mut built_list = Vec::with_capacity(cell_items.len());
+        for item in cell_items {
+            match item {
+                CellRawItem::Paragraph(raw) => {
+                    let read_env = crate::line_break::FlowReadEnv {
+                        pkg: services.pkg,
+                        compat: services.compat,
+                        cascade: services.cascade,
+                        metadata: services.metadata,
+                        measurer: services.measurer,
+                        options: services.options,
+                        markup_catalog: services.markup_catalog,
+                        style_meta: services.style_meta,
+                        theme: services.theme,
+                        bibliography: services.bibliography,
+                        hyphenation: services.hyphenation,
+                        hyphenators: services.hyphenators,
+                    };
+                    let cell_page_info = default_page_info(
+                        services.prev_settlement,
+                        raw.pre.story.element.id,
+                        services.section_spec,
+                        services.section_index,
+                    );
+                    let built = build_paragraph_lines(BuildParagraphInput {
+                        pre: &raw.pre,
+                        pieces: &raw.pieces,
+                        marker: raw.marker.as_ref(),
+                        tc_entries: raw.tc_entries,
+                        xe_entries: raw.xe_entries,
+                        seq_entries: raw.seq_entries,
+                        citation_positions: raw.citation_positions,
+                        col_width: inner_w,
+                        cascade: services.cascade,
+                        compat: services.compat,
+                        measurer: services.measurer,
+                        style_meta: services.style_meta,
+                        in_table_cell: true,
+                        grid_pitch_pt: services.section_spec.grid_pitch_pt,
+                        note_marks: services.note_marks,
+                        active_note_id: services.active_note_id,
+                        read_env: Some(read_env),
+                        textbox_depth: 0,
+                        drop_cap_body_line_h_pt: None,
+                        page_info: Some(&cell_page_info),
+                        settlement: services.prev_settlement,
+                        is_pass_two: services.is_pass_two,
+                    })?;
+                    services
+                        .proof_chunks
+                        .push((raw.pre.story.element.id, built.proof_chunks.clone()));
+                    services
+                        .proof_chunks
+                        .extend(built.tbx_proof_chunks.iter().cloned());
+                    built_list.push(CellBuiltBlock::Paragraph(Box::new(built)));
+                }
+                CellRawItem::NestedTable(nested_tbl) => {
+                    if let Some(prep) =
+                        prepare_table_for_pass(&nested_tbl, inner_w, depth + 1, services)?
+                    {
+                        built_list.push(CellBuiltBlock::NestedTable(Box::new(prep)));
+                    }
+                }
+            }
+        }
+        Ok(built_list)
+    }
+
+    fn apply_change_bar_to_cell_blocks(blocks: &mut [CellBuiltBlock], color: AuthorColorIndex) {
+        for blk in blocks {
+            match blk {
+                CellBuiltBlock::Paragraph(p) => {
+                    for line in &mut p.lines {
+                        if !line.has_change_bar {
+                            line.has_change_bar = true;
+                            line.change_bar_author_color = Some(color);
+                        }
+                    }
+                }
+                CellBuiltBlock::NestedTable(nt) => {
+                    for row_cells in &mut nt.cell_blocks {
+                        for cell_blks in row_cells {
+                            apply_change_bar_to_cell_blocks(cell_blks, color);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn cell_blocks_have_any_line(blocks: &[CellBuiltBlock]) -> bool {
+        blocks.iter().any(|blk| match blk {
+            CellBuiltBlock::Paragraph(p) => !p.lines.is_empty(),
+            CellBuiltBlock::NestedTable(nt) => nt
+                .cell_blocks
+                .iter()
+                .any(|row| row.iter().any(|c| cell_blocks_have_any_line(c))),
+        })
+    }
+
+    fn compute_cell_content_heights(
+        cell_blocks: &[Vec<Vec<CellBuiltBlock>>],
+        services: &TablePassServices<'_>,
+    ) -> Vec<Vec<f64>> {
+        let fixed_spacing = services
+            .compat
+            .applies(CompatibilityRule::FixedParagraphSpacing);
+        let mut heights = Vec::with_capacity(cell_blocks.len());
+        for row_cells in cell_blocks {
+            let mut rh = Vec::with_capacity(row_cells.len());
+            for blocks in row_cells {
+                rh.push(measure_cell_blocks_height(blocks, fixed_spacing));
+            }
+            heights.push(rh);
+        }
+        heights
+    }
+
+    fn measure_cell_blocks_height(blocks: &[CellBuiltBlock], fixed_spacing: bool) -> f64 {
+        let mut y = 0.0_f64;
+        let mut prev_para: Option<&BuiltParagraphLines> = None;
+        for blk in blocks {
+            match blk {
+                CellBuiltBlock::Paragraph(p) => {
+                    let (gap, _, _) = compute_inter_paragraph_gap(
+                        prev_para,
+                        p,
+                        prev_para.is_none(),
+                        fixed_spacing,
+                    );
+                    y += gap + paragraph_natural_height(p);
+                    prev_para = Some(p);
+                }
+                CellBuiltBlock::NestedTable(tbl) => {
+                    if let Some(pr) = prev_para {
+                        y += pr.para_style.space_after_pt;
+                    }
+                    y += tbl.total_height_pt();
+                    prev_para = None;
+                }
+            }
+        }
+        y
+    }
+
+    fn paragraph_natural_height(p: &BuiltParagraphLines) -> f64 {
+        if p.lines.is_empty() {
+            p.empty_line_height_pt
+        } else {
+            p.lines.iter().map(|l| l.rect.height()).sum()
+        }
+    }
+
+    fn solve_row_heights(parsed: &ParsedTable, cell_content_heights: &[Vec<f64>]) -> Vec<f64> {
+        let row_count = parsed.rows.len();
+        let mut row_heights = vec![0.0_f64; row_count];
+
+        for (r_idx, row) in parsed.rows.iter().enumerate() {
+            let mut max_single = 0.0_f64;
+            for (c_idx, cell) in row.cells.iter().enumerate() {
+                if cell.is_vmerge_continue || cell.row_span > 1 {
+                    continue;
+                }
+                let ch = cell_content_heights[r_idx][c_idx];
+                let total = cell.margins.top + ch + cell.margins.bottom;
+                max_single = max_single.max(total);
+            }
+            row_heights[r_idx] = match row.height_spec {
+                RowHeightSpec::Exact(h) => h.max(1.0),
+                RowHeightSpec::AtLeast(h) => max_single.max(h),
+                RowHeightSpec::Auto => max_single,
+            };
+        }
+
+        // Collect vertical merges and sort by ending row so final merged row reserves overflow.
+        let mut merges: Vec<(usize, usize, usize, f64)> = Vec::new();
+        for (r_idx, row) in parsed.rows.iter().enumerate() {
+            for (c_idx, cell) in row.cells.iter().enumerate() {
+                if !cell.is_vmerge_continue && cell.row_span >= 2 {
+                    let needed =
+                        cell.margins.top + cell_content_heights[r_idx][c_idx] + cell.margins.bottom;
+                    merges.push((r_idx, cell.vmerge_end_row, c_idx, needed));
+                }
+            }
+        }
+        merges.sort_by_key(|m| (m.1, m.0));
+
+        for (start_r, end_r, _, needed) in merges {
+            let current_sum: f64 = row_heights[start_r..=end_r].iter().sum();
+            if needed > current_sum {
+                let deficit = needed - current_sum;
+                let target_r = (start_r..=end_r)
+                    .rev()
+                    .find(|&k| !matches!(parsed.rows[k].height_spec, RowHeightSpec::Exact(_)))
+                    .unwrap_or(end_r);
+                if !matches!(parsed.rows[target_r].height_spec, RowHeightSpec::Exact(_)) {
+                    row_heights[target_r] += deficit;
+                }
+            }
+        }
+
+        row_heights
+    }
+
+    fn count_leading_header_rows(rows: &[ParsedRow]) -> usize {
+        let mut count = 0usize;
+        for r in rows {
+            if r.is_tbl_header {
+                count += 1;
+            } else {
+                break;
+            }
+        }
+        if count >= rows.len() { 0 } else { count }
+    }
+
+    pub(crate) fn paginate_table_across_pages(
+        pages: &mut Vec<ActiveColumnPage>,
+        mut cursor: PaginationCursor<'_>,
+        table: &PreparedTable,
+        compat: &CompatibilityProfile,
+        settlement: &mut FieldSettlementState,
+    ) -> Result<(), LayoutError> {
+        if table.parsed.rows.is_empty() {
+            return Ok(());
+        }
+
+        // Advance past previous paragraph's spaceAfter before placing a table.
+        if let Some(ap) = pages.last_mut() {
+            if !at_column_top(Some(ap))
+                && let Some(prev_p) = ap.last_para_in_col.as_deref()
+                && table.parsed.float_spec.is_none()
+            {
+                ap.cursor_y += prev_p.para_style.space_after_pt;
+            }
+            ap.last_para_in_col = None;
+        }
+
+        // Handle floating table (`w:tblpPr`) + `DoNotBreakWrappedTables`.
+        if let Some(fp) = table.parsed.float_spec {
+            let usable_page_h = {
+                let ap = pages.last().expect("active page");
+                (ap.spec.height_pt - ap.spec.margin_bottom_pt - ap.col_top_pt()).max(18.0)
+            };
+            let total_h = table.total_height_pt();
+            let keep_whole = compat.applies(CompatibilityRule::DoNotBreakWrappedTables)
+                && total_h <= usable_page_h + 0.5;
+            if keep_whole {
+                let fits_here = if cursor.virtual_unbounded {
+                    true
+                } else {
+                    let ap = pages.last().expect("active page");
+                    let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+                    let start_y = compute_float_y(ap, fp, total_h);
+                    start_y + total_h <= col_bottom + 0.5
+                };
+                if !fits_here && !at_column_top(pages.last()) {
+                    advance_column_or_page_cursor(pages, &mut cursor)?;
+                }
+                let ap = pages.last_mut().expect("active page");
+                let x0 = compute_float_x(ap, fp, table.table_width_pt);
+                let y0 = compute_float_y(ap, fp, total_h);
+                emit_whole_table_on_page(
+                    ap,
+                    table,
+                    x0,
+                    y0,
+                    cursor.fixed_spacing,
+                    cursor.collect_tc,
+                    settlement,
+                );
+                if fp.vert_anchor == FloatVertAnchor::Text || y0 + total_h > ap.cursor_y {
+                    ap.cursor_y = y0 + total_h + fp.bottom_from_text_pt;
+                }
+                ap.last_para_in_col = None;
+                return Ok(());
+            }
+        }
+
+        paginate_flowing_table(pages, &mut cursor, table, settlement)
+    }
+
+    fn compute_float_x(ap: &ActiveColumnPage, fp: TableFloatSpec, table_w: f64) -> f64 {
+        let col = &ap.spec.columns[ap.cur_col_idx];
+        let (ax0, ax1) = match fp.horz_anchor {
+            FloatHorzAnchor::Page => (0.0, ap.spec.width_pt),
+            FloatHorzAnchor::Margin => (
+                ap.spec.margin_left_pt,
+                (ap.spec.width_pt - ap.spec.margin_right_pt).max(ap.spec.margin_left_pt),
+            ),
+            FloatHorzAnchor::Text => {
+                let cx0 = ap.spec.margin_left_pt + col.x_offset_pt;
+                (cx0, cx0 + col.width_pt)
+            }
+        };
+        match fp.x_spec {
+            Some(FloatXSpec::Left) => ax0,
+            Some(FloatXSpec::Center) => ax0 + ((ax1 - ax0) - table_w) * 0.5,
+            Some(FloatXSpec::Right) => ax1 - table_w,
+            None => ax0 + fp.x_pt,
+        }
+    }
+
+    fn compute_float_y(ap: &ActiveColumnPage, fp: TableFloatSpec, table_h: f64) -> f64 {
+        let (ay0, ay1) = match fp.vert_anchor {
+            FloatVertAnchor::Page => (0.0, ap.spec.height_pt),
+            FloatVertAnchor::Margin => (
+                ap.spec.margin_top_pt,
+                (ap.spec.height_pt - ap.spec.margin_bottom_pt).max(ap.spec.margin_top_pt),
+            ),
+            FloatVertAnchor::Text => (ap.cursor_y, ap.spec.height_pt - ap.spec.margin_bottom_pt),
+        };
+        match fp.y_spec {
+            Some(FloatYSpec::Inline) => ap.cursor_y,
+            Some(FloatYSpec::Top) => ay0,
+            Some(FloatYSpec::Center) => ay0 + ((ay1 - ay0) - table_h) * 0.5,
+            Some(FloatYSpec::Bottom) => ay1 - table_h,
+            None => (ay0 + fp.y_pt).max(ap.cursor_y),
+        }
+    }
+
+    fn emit_whole_table_on_page(
+        ap: &mut ActiveColumnPage,
+        table: &PreparedTable,
+        x0: f64,
+        y0: f64,
+        fixed_spacing: bool,
+        collect_tc: bool,
+        settlement: &mut FieldSettlementState,
+    ) {
+        let slices: Vec<RowFragBuild> = (0..table.parsed.rows.len())
+            .map(|r| RowFragBuild {
+                src_row_idx: r,
+                is_repeated_header: false,
+                is_row_continuation: false,
+                height_pt: table.row_heights_pt[r],
+                cell_slices: None,
+            })
+            .collect();
+        let table_box = materialize_table_box(
+            ap,
+            table,
+            &slices,
+            MaterializePos {
+                x0,
+                y0,
+                fixed_spacing,
+                collect_tc,
+            },
+            None,
+            settlement,
+        );
+        ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
+    }
+
+    struct RowSplitCursor {
+        row_idx: usize,
+        // Per-cell (block_idx, line_idx)
+        cursors: Vec<(usize, usize)>,
+        has_emitted_first_frag: bool,
+    }
+
+    struct RowFragBuild {
+        src_row_idx: usize,
+        is_repeated_header: bool,
+        is_row_continuation: bool,
+        height_pt: f64,
+        // When Some, holds per-cell sliced blocks for a split row.
+        cell_slices: Option<Vec<SlicedCellContent>>,
+    }
+
+    struct SlicedCellContent {
+        blocks: Vec<CellBuiltBlock>,
+        top_margin_pt: f64,
+        content_height_pt: f64,
+    }
+
+    fn paginate_flowing_table(
+        pages: &mut Vec<ActiveColumnPage>,
+        cursor: &mut PaginationCursor<'_>,
+        table: &PreparedTable,
+        settlement: &mut FieldSettlementState,
+    ) -> Result<(), LayoutError> {
+        let total_rows = table.parsed.rows.len();
+        let mut row_idx = 0usize;
+        let mut active_split: Option<RowSplitCursor> = None;
+        let mut vmerge_carries: VMergeCarryMap = BTreeMap::new();
+        let mut placed_any_table_frag = false;
+
+        let usable_h = {
+            let ap = pages.last().expect("active page");
+            (ap.spec.height_pt - ap.spec.margin_bottom_pt - ap.col_top_pt()).max(18.0)
+        };
+        let repeat_headers = !cursor.virtual_unbounded
+            && table.header_count > 0
+            && table.header_height_pt < usable_h - 1.0;
+
+        while row_idx < total_rows {
+            let mut frag_rows: Vec<RowFragBuild> = Vec::new();
+            let col_top_initial = at_column_top(pages.last());
+            let mut cur_y = pages.last().expect("active page").cursor_y;
+            let col_bottom = if cursor.virtual_unbounded {
+                f64::INFINITY
+            } else {
+                let ap = pages.last().expect("active page");
+                ap.spec.height_pt - ap.spec.margin_bottom_pt
+            };
+
+            let emit_headers_now =
+                placed_any_table_frag && repeat_headers && row_idx >= table.header_count;
+            if emit_headers_now {
+                let first_body_min = min_row_slice_height(table, row_idx, cursor.fixed_spacing);
+                if !col_top_initial
+                    && cur_y + table.header_height_pt + first_body_min > col_bottom + 0.5
+                {
+                    advance_column_or_page_cursor(pages, cursor)?;
+                    continue;
+                }
+                for (h_idx, &hh) in table
+                    .row_heights_pt
+                    .iter()
+                    .enumerate()
+                    .take(table.header_count)
+                {
+                    frag_rows.push(RowFragBuild {
+                        src_row_idx: h_idx,
+                        is_repeated_header: true,
+                        is_row_continuation: false,
+                        height_pt: hh,
+                        cell_slices: None,
+                    });
+                    cur_y += hh;
+                }
+            }
+
+            let mut placed_body_on_this_page = false;
+            while row_idx < total_rows {
+                let avail_h = (col_bottom - cur_y).max(0.0);
+                let fresh_band = col_top_initial && !placed_body_on_this_page;
+
+                if let Some(mut split_cur) = active_split.take() {
+                    let RowSliceResult {
+                        sliced_cells: sliced,
+                        next_cursors: next_cur,
+                        frag_h,
+                    } = slice_row_for_height(
+                        table,
+                        &split_cur,
+                        avail_h,
+                        fresh_band,
+                        cursor.fixed_spacing,
+                    );
+                    if frag_h <= 0.0 && !fresh_band {
+                        active_split = Some(split_cur);
+                        break;
+                    }
+                    let used_h = if fresh_band { frag_h.max(1.0) } else { frag_h };
+                    frag_rows.push(RowFragBuild {
+                        src_row_idx: split_cur.row_idx,
+                        is_repeated_header: false,
+                        is_row_continuation: split_cur.has_emitted_first_frag,
+                        height_pt: used_h,
+                        cell_slices: Some(sliced),
+                    });
+                    placed_body_on_this_page = true;
+                    if let Some(nc) = next_cur {
+                        split_cur.cursors = nc;
+                        split_cur.has_emitted_first_frag = true;
+                        active_split = Some(split_cur);
+                        break;
+                    }
+                    cur_y += used_h;
+                    row_idx += 1;
+                    continue;
+                }
+
+                let row_h = table.row_heights_pt[row_idx];
+                if cursor.virtual_unbounded || row_h <= avail_h + 0.5 {
+                    frag_rows.push(RowFragBuild {
+                        src_row_idx: row_idx,
+                        is_repeated_header: false,
+                        is_row_continuation: false,
+                        height_pt: row_h,
+                        cell_slices: None,
+                    });
+                    cur_y += row_h;
+                    placed_body_on_this_page = true;
+                    row_idx += 1;
+                    continue;
+                }
+
+                // Row does not fit whole on this page.
+                let row = &table.parsed.rows[row_idx];
+                if !fresh_band
+                    && (row.cant_split
+                        || avail_h < min_row_slice_height(table, row_idx, cursor.fixed_spacing))
+                {
+                    break;
+                }
+
+                // Either !cant_split with some room, OR oversized cant_split on fresh_band!
+                let init_cur = RowSplitCursor {
+                    row_idx,
+                    cursors: vec![(0, 0); row.cells.len()],
+                    has_emitted_first_frag: false,
+                };
+                if can_row_split_across_pages(table, row_idx) {
+                    let RowSliceResult {
+                        sliced_cells: sliced,
+                        next_cursors: next_cur,
+                        frag_h,
+                    } = slice_row_for_height(
+                        table,
+                        &init_cur,
+                        avail_h,
+                        fresh_band,
+                        cursor.fixed_spacing,
+                    );
+                    if frag_h > 0.0 || fresh_band {
+                        frag_rows.push(RowFragBuild {
+                            src_row_idx: row_idx,
+                            is_repeated_header: false,
+                            is_row_continuation: false,
+                            height_pt: frag_h.max(1.0),
+                            cell_slices: Some(sliced),
+                        });
+                        placed_body_on_this_page = true;
+                        if let Some(nc) = next_cur {
+                            active_split = Some(RowSplitCursor {
+                                row_idx,
+                                cursors: nc,
+                                has_emitted_first_frag: true,
+                            });
+                            break;
+                        }
+                        cur_y += frag_h.max(1.0);
+                        row_idx += 1;
+                        continue;
+                    }
+                }
+
+                if fresh_band {
+                    // Unsplittable single row taller than page: place it whole to guarantee progress.
+                    frag_rows.push(RowFragBuild {
+                        src_row_idx: row_idx,
+                        is_repeated_header: false,
+                        is_row_continuation: false,
+                        height_pt: row_h,
+                        cell_slices: None,
+                    });
+                    placed_body_on_this_page = true;
+                    row_idx += 1;
+                }
+                break;
+            }
+
+            if placed_body_on_this_page {
+                let ap = pages.last_mut().expect("active page");
+                let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[ap.cur_col_idx].x_offset_pt;
+                let table_x0 = col_x0 + table.table_x0_offset_pt;
+                let table_y0 = ap.cursor_y;
+                let table_box = materialize_table_box(
+                    ap,
+                    table,
+                    &frag_rows,
+                    MaterializePos {
+                        x0: table_x0,
+                        y0: table_y0,
+                        fixed_spacing: cursor.fixed_spacing,
+                        collect_tc: cursor.collect_tc,
+                    },
+                    Some(&mut vmerge_carries),
+                    settlement,
+                );
+                let new_y = table_box.rect.y1;
+                ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
+                ap.cursor_y = new_y;
+                ap.last_para_in_col = None;
+                placed_any_table_frag = true;
+            }
+
+            if row_idx < total_rows || active_split.is_some() {
+                advance_column_or_page_cursor(pages, cursor)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn min_row_slice_height(table: &PreparedTable, row_idx: usize, fixed_spacing: bool) -> f64 {
+        let row = &table.parsed.rows[row_idx];
+        let mut min_h = 0.0_f64;
+        for (c_idx, cell) in row.cells.iter().enumerate() {
+            if cell.is_vmerge_continue || cell.row_span > 1 {
+                continue;
+            }
+            let first_blk_h = table.cell_blocks[row_idx][c_idx]
+                .first()
+                .map_or(0.0, |b| match b {
+                    CellBuiltBlock::Paragraph(p) => p
+                        .lines
+                        .first()
+                        .map_or(p.empty_line_height_pt, |l| l.rect.height()),
+                    CellBuiltBlock::NestedTable(nt) => {
+                        nt.row_heights_pt.first().copied().unwrap_or(12.0)
+                    }
+                });
+            let _ = fixed_spacing;
+            min_h = min_h.max(cell.margins.top + first_blk_h);
+        }
+        min_h.max(12.0)
+    }
+
+    fn can_row_split_across_pages(table: &PreparedTable, row_idx: usize) -> bool {
+        let row = &table.parsed.rows[row_idx];
+        if matches!(row.height_spec, RowHeightSpec::Exact(_)) {
+            return false;
+        }
+        for (c_idx, cell) in row.cells.iter().enumerate() {
+            if cell.is_vmerge_continue || cell.row_span > 1 {
+                continue;
+            }
+            let blocks = &table.cell_blocks[row_idx][c_idx];
+            if blocks.len() > 1 {
+                return true;
+            }
+            if let Some(CellBuiltBlock::Paragraph(p)) = blocks.first()
+                && p.lines.len() > 1
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    struct RowSliceResult {
+        sliced_cells: Vec<SlicedCellContent>,
+        next_cursors: Option<Vec<(usize, usize)>>,
+        frag_h: f64,
+    }
+
+    fn slice_row_for_height(
+        table: &PreparedTable,
+        split_cur: &RowSplitCursor,
+        avail_h: f64,
+        force_progress: bool,
+        fixed_spacing: bool,
+    ) -> RowSliceResult {
+        let r = split_cur.row_idx;
+        let row = &table.parsed.rows[r];
+        let mut sliced_cells = Vec::with_capacity(row.cells.len());
+        let mut next_cursors = Vec::with_capacity(row.cells.len());
+        let mut any_remaining = false;
+        let mut max_frag_h = 0.0_f64;
+
+        for (c_idx, cell) in row.cells.iter().enumerate() {
+            if cell.is_vmerge_continue || cell.row_span > 1 {
+                sliced_cells.push(SlicedCellContent {
+                    blocks: Vec::new(),
+                    top_margin_pt: 0.0,
+                    content_height_pt: 0.0,
+                });
+                next_cursors.push((0, 0));
+                continue;
+            }
+            let top_mar = if split_cur.has_emitted_first_frag {
+                0.0
+            } else {
+                cell.margins.top
+            };
+            let blocks = &table.cell_blocks[r][c_idx];
+            let (start_b, start_l) = split_cur.cursors.get(c_idx).copied().unwrap_or((0, 0));
+            let avail_inner = (avail_h - top_mar).max(0.0);
+
+            let (taken, (nb, nl), content_h) = take_cell_blocks_within(
+                blocks,
+                (start_b, start_l),
+                avail_inner,
+                force_progress,
+                fixed_spacing,
+            );
+            if nb < blocks.len() {
+                any_remaining = true;
+            }
+            let bot_mar = if nb >= blocks.len() {
+                cell.margins.bottom
+            } else {
+                0.0
+            };
+            max_frag_h = max_frag_h.max(top_mar + content_h + bot_mar);
+            sliced_cells.push(SlicedCellContent {
+                blocks: taken,
+                top_margin_pt: top_mar,
+                content_height_pt: content_h,
+            });
+            next_cursors.push((nb, nl));
+        }
+
+        let next_cursors = any_remaining.then_some(next_cursors);
+        RowSliceResult {
+            sliced_cells,
+            next_cursors,
+            frag_h: max_frag_h,
+        }
+    }
+
+    fn take_cell_blocks_within(
+        blocks: &[CellBuiltBlock],
+        start: (usize, usize),
+        avail_inner: f64,
+        force_progress: bool,
+        fixed_spacing: bool,
+    ) -> (Vec<CellBuiltBlock>, (usize, usize), f64) {
+        let mut out = Vec::new();
+        let mut b_idx = start.0;
+        let mut l_idx = start.1;
+        let mut cur_y = 0.0_f64;
+        let mut prev_para: Option<&BuiltParagraphLines> = None;
+
+        while b_idx < blocks.len() {
+            match &blocks[b_idx] {
+                CellBuiltBlock::Paragraph(p) => {
+                    let (gap, _, _) = if l_idx == 0 {
+                        compute_inter_paragraph_gap(
+                            prev_para,
+                            p,
+                            prev_para.is_none(),
+                            fixed_spacing,
+                        )
+                    } else {
+                        (0.0, 0.0, false)
+                    };
+                    let rem = (avail_inner - cur_y - gap).max(0.0);
+                    if p.lines.is_empty() {
+                        let eh = p.empty_line_height_pt;
+                        if cur_y + gap + eh > avail_inner + 0.5
+                            && !(force_progress && out.is_empty())
+                        {
+                            break;
+                        }
+                        out.push(CellBuiltBlock::Paragraph(p.clone()));
+                        cur_y += gap + eh;
+                        prev_para = Some(p);
+                        b_idx += 1;
+                        l_idx = 0;
+                        continue;
+                    }
+                    let fitting = count_fitting_lines(&p.lines[l_idx..], rem);
+                    let take = if fitting > 0 {
+                        fitting
+                    } else if force_progress && out.is_empty() {
+                        1
+                    } else {
+                        break;
+                    };
+                    let mut frag_p = (**p).clone();
+                    frag_p.lines = p.lines[l_idx..l_idx + take].to_vec();
+                    let frag_h: f64 = frag_p.lines.iter().map(|l| l.rect.height()).sum();
+                    out.push(CellBuiltBlock::Paragraph(Box::new(frag_p)));
+                    cur_y += gap + frag_h;
+                    prev_para = Some(p);
+                    l_idx += take;
+                    if l_idx >= p.lines.len() {
+                        b_idx += 1;
+                        l_idx = 0;
+                    } else {
+                        break;
+                    }
+                }
+                CellBuiltBlock::NestedTable(nt) => {
+                    let nh = nt.total_height_pt();
+                    if cur_y + nh > avail_inner + 0.5 && !(force_progress && out.is_empty()) {
+                        break;
+                    }
+                    out.push(CellBuiltBlock::NestedTable(nt.clone()));
+                    cur_y += nh;
+                    prev_para = None;
+                    b_idx += 1;
+                    l_idx = 0;
+                }
+            }
+        }
+        (out, (b_idx, l_idx), cur_y)
+    }
+
+    #[derive(Clone, Copy)]
+    struct MaterializePos {
+        x0: f64,
+        y0: f64,
+        fixed_spacing: bool,
+        collect_tc: bool,
+    }
+
+    struct MaterializeCellCtx<'a> {
+        ap: &'a ActiveColumnPage,
+        table: &'a PreparedTable,
+        frag_rows: &'a [RowFragBuild],
+        row_y0s: &'a [f64],
+        col_xs: &'a [f64],
+        pos: MaterializePos,
+    }
+
+    type VMergeCarryMap = BTreeMap<(usize, usize), (usize, usize)>;
+
+    struct MaterializeMutState<'a> {
+        resumed_anchors: BTreeSet<(usize, usize)>,
+        vmerge_carries: Option<&'a mut VMergeCarryMap>,
+        shadings: Vec<ShadingBox>,
+        settlement: &'a mut FieldSettlementState,
+    }
+
+    fn materialize_table_box(
+        ap: &ActiveColumnPage,
+        table: &PreparedTable,
+        frag_rows: &[RowFragBuild],
+        pos: MaterializePos,
+        vmerge_carries: Option<&mut VMergeCarryMap>,
+        settlement: &mut FieldSettlementState,
+    ) -> TableBox {
+        let table_x0 = pos.x0;
+        let table_y0 = pos.y0;
+        let col_xs = build_col_xs(table_x0, &table.col_widths_pt);
+        let mut row_boxes = Vec::with_capacity(frag_rows.len());
+        let mut border_slices = Vec::with_capacity(frag_rows.len());
+
+        let mut row_y0s = Vec::with_capacity(frag_rows.len());
+        let mut y_cursor = table_y0;
+        for fr in frag_rows {
+            row_y0s.push(y_cursor);
+            border_slices.push(FragRowSlice {
+                src_row_idx: fr.src_row_idx,
+                y0: y_cursor,
+                y1: y_cursor + fr.height_pt,
+            });
+            y_cursor += fr.height_pt;
+        }
+
+        let ctx = MaterializeCellCtx {
+            ap,
+            table,
+            frag_rows,
+            row_y0s: &row_y0s,
+            col_xs: &col_xs,
+            pos,
+        };
+        let mut mstate = MaterializeMutState {
+            resumed_anchors: BTreeSet::new(),
+            vmerge_carries,
+            shadings: Vec::new(),
+            settlement,
+        };
+
+        for (fr_idx, fr) in frag_rows.iter().enumerate() {
+            let row_y0 = row_y0s[fr_idx];
+            let row_y1 = row_y0 + fr.height_pt;
+            let src_row = &table.parsed.rows[fr.src_row_idx];
+            let mut cell_boxes = Vec::new();
+
+            for c_idx in 0..src_row.cells.len() {
+                if let Some(cb) = materialize_single_cell(&ctx, fr_idx, c_idx, &mut mstate) {
+                    cell_boxes.push(cb);
+                }
+            }
+
+            row_boxes.push(TableRowBox {
+                node_id: src_row.node_id,
+                rect: Rect::new(table_x0, row_y0, table_x0 + table.table_width_pt, row_y1),
+                is_repeated_header: fr.is_repeated_header,
+                cells: Arc::from(cell_boxes),
+            });
+        }
+
+        let borders = emit_fragment_borders(&table.parsed, &col_xs, &border_slices);
+        TableBox {
+            node_id: table.parsed.node_id,
+            part_id: table.parsed.part_id.clone(),
+            rect: Rect::new(
+                table_x0,
+                table_y0,
+                table_x0 + table.table_width_pt,
+                y_cursor,
+            ),
+            rows: Arc::from(row_boxes),
+            borders: Arc::from(borders),
+            shadings: Arc::from(mstate.shadings),
+        }
+    }
+
+    fn materialize_single_cell(
+        ctx: &MaterializeCellCtx<'_>,
+        fr_idx: usize,
+        c_idx: usize,
+        mstate: &mut MaterializeMutState<'_>,
+    ) -> Option<TableCellBox> {
+        let fr = &ctx.frag_rows[fr_idx];
+        let row_y0 = ctx.row_y0s[fr_idx];
+        let row_y1 = row_y0 + fr.height_pt;
+        let src_row = &ctx.table.parsed.rows[fr.src_row_idx];
+        let cell = &src_row.cells[c_idx];
+
+        if cell.is_vmerge_continue {
+            return materialize_vmerge_continue_cell(ctx, fr_idx, cell, mstate);
+        }
+
+        let cx0 = ctx.col_xs[cell.col_start];
+        let cx1 = ctx.col_xs[cell.col_start + cell.grid_span];
+        let (span_rows, span_y1, ends_group) = if fr.is_repeated_header {
+            (1, row_y1, true)
+        } else {
+            compute_cell_span_in_fragment(ctx.frag_rows, ctx.row_y0s, fr_idx, cell.vmerge_end_row)
+        };
+        let crect = Rect::new(cx0, row_y0, cx1, span_y1);
+        if let Some(shd) = cell.shading {
+            mstate.shadings.push(ShadingBox {
+                rect: crect,
+                color: shd,
+                kind: ShadingKind::TableCell,
+            });
+        }
+
+        let mut owned_blocks: Option<Vec<CellBuiltBlock>> = None;
+        let (blocks_slice, top_mar, content_h, effective_valign): (
+            &[CellBuiltBlock],
+            f64,
+            f64,
+            CellVAlign,
+        ) = if !fr.is_repeated_header
+            && cell.row_span > 1
+            && let Some(carries) = mstate.vmerge_carries.as_deref_mut()
+        {
+            resolve_vmerge_anchor_cell_content(
+                ctx,
+                fr_idx,
+                c_idx,
+                (span_y1, ends_group),
+                carries,
+                &mut owned_blocks,
+            )
+        } else if let Some(sliced_vec) = &fr.cell_slices {
+            let sc = &sliced_vec[c_idx];
+            (
+                &sc.blocks,
+                sc.top_margin_pt,
+                sc.content_height_pt,
+                cell.v_align,
+            )
+        } else {
+            (
+                &ctx.table.cell_blocks[fr.src_row_idx][c_idx],
+                cell.margins.top,
+                ctx.table.cell_content_heights[fr.src_row_idx][c_idx],
+                cell.v_align,
+            )
+        };
+
+        let cell_box_h = span_y1 - row_y0;
+        let avail_interior = (cell_box_h - top_mar - cell.margins.bottom).max(0.0);
+        let extra_y = (avail_interior - content_h).max(0.0);
+        let valign_dy = match effective_valign {
+            CellVAlign::Top => top_mar,
+            CellVAlign::Center => top_mar + extra_y * 0.5,
+            CellVAlign::Bottom => top_mar + extra_y,
+        };
+        let content_x0 = cx0 + cell.margins.left;
+        let content_x1 = (cx1 - cell.margins.right).max(content_x0 + 1.0);
+        let content_y0 = row_y0 + valign_dy;
+
+        let laid_blocks = layout_cell_blocks(
+            ctx.ap,
+            blocks_slice,
+            CellBoxOrigin {
+                x0: content_x0,
+                x1: content_x1,
+                y0: content_y0,
+                max_y1: span_y1,
+            },
+            CellLayoutFlags {
+                fixed_spacing: ctx.pos.fixed_spacing,
+                collect_tc: ctx.pos.collect_tc,
+                record_settlement: !fr.is_repeated_header,
+                clip_exact: matches!(src_row.height_spec, RowHeightSpec::Exact(_)),
+            },
+            mstate.settlement,
+        );
+
+        Some(TableCellBox {
+            node_id: cell.node_id,
+            col_index: cell.col_start,
+            grid_span: cell.grid_span,
+            row_span: span_rows,
+            rect: crect,
+            blocks: Arc::from(laid_blocks),
+        })
+    }
+
+    fn resolve_vmerge_anchor_cell_content<'a>(
+        ctx: &MaterializeCellCtx<'a>,
+        fr_idx: usize,
+        c_idx: usize,
+        span_info: (f64, bool),
+        carries: &mut VMergeCarryMap,
+        owned_blocks: &'a mut Option<Vec<CellBuiltBlock>>,
+    ) -> (&'a [CellBuiltBlock], f64, f64, CellVAlign) {
+        let fr = &ctx.frag_rows[fr_idx];
+        let row_y0 = ctx.row_y0s[fr_idx];
+        let (span_y1, ends_group) = span_info;
+        let cell = &ctx.table.parsed.rows[fr.src_row_idx].cells[c_idx];
+        let full_blocks = &ctx.table.cell_blocks[fr.src_row_idx][c_idx];
+        if ends_group && !fr.is_row_continuation {
+            return (
+                full_blocks.as_slice(),
+                cell.margins.top,
+                ctx.table.cell_content_heights[fr.src_row_idx][c_idx],
+                cell.v_align,
+            );
+        }
+        let top_mar = if fr.is_row_continuation {
+            0.0
+        } else {
+            cell.margins.top
+        };
+        let start_cur = if fr.is_row_continuation {
+            carries
+                .remove(&(fr.src_row_idx, c_idx))
+                .unwrap_or((full_blocks.len(), 0))
+        } else {
+            (0, 0)
+        };
+        let avail_inner = if ends_group {
+            1e9
+        } else {
+            (span_y1 - row_y0 - top_mar).max(0.0)
+        };
+        let (taken, next_cur, taken_h) = take_cell_blocks_within(
+            full_blocks,
+            start_cur,
+            avail_inner,
+            ends_group,
+            ctx.pos.fixed_spacing,
+        );
+        if !ends_group {
+            carries.insert((fr.src_row_idx, c_idx), next_cur);
+        }
+        let valign = if ends_group && start_cur == (0, 0) {
+            cell.v_align
+        } else {
+            CellVAlign::Top
+        };
+        let slice_ref = owned_blocks.insert(taken);
+        (slice_ref.as_slice(), top_mar, taken_h, valign)
+    }
+
+    fn materialize_vmerge_continue_cell(
+        ctx: &MaterializeCellCtx<'_>,
+        fr_idx: usize,
+        cell: &super::grid::ParsedCell,
+        mstate: &mut MaterializeMutState<'_>,
+    ) -> Option<TableCellBox> {
+        let fr = &ctx.frag_rows[fr_idx];
+        if fr.is_repeated_header {
+            return None;
+        }
+        let anchor = cell.vmerge_anchor?;
+        let anchor_in_frag = ctx
+            .frag_rows
+            .iter()
+            .any(|x| x.src_row_idx == anchor.0 && !x.is_repeated_header);
+        if anchor_in_frag || !mstate.resumed_anchors.insert(anchor) {
+            return None;
+        }
+        let anchor_cell = &ctx.table.parsed.rows[anchor.0].cells[anchor.1];
+        let row_y0 = ctx.row_y0s[fr_idx];
+        let (span_rows, span_y1, ends_group) = compute_cell_span_in_fragment(
+            ctx.frag_rows,
+            ctx.row_y0s,
+            fr_idx,
+            anchor_cell.vmerge_end_row,
+        );
+        let cx0 = ctx.col_xs[cell.col_start];
+        let cx1 = ctx.col_xs[cell.col_start + cell.grid_span];
+        let crect = Rect::new(cx0, row_y0, cx1, span_y1);
+        if let Some(shd) = cell.shading.or(anchor_cell.shading) {
+            mstate.shadings.push(ShadingBox {
+                rect: crect,
+                color: shd,
+                kind: ShadingKind::TableCell,
+            });
+        }
+        let laid_blocks = take_and_layout_carried_vmerge(
+            ctx,
+            anchor,
+            anchor_cell,
+            (cx0, cx1, row_y0, span_y1),
+            ends_group,
+            mstate,
+        );
+        Some(TableCellBox {
+            node_id: cell.node_id,
+            col_index: cell.col_start,
+            grid_span: cell.grid_span,
+            row_span: span_rows,
+            rect: crect,
+            blocks: Arc::from(laid_blocks),
+        })
+    }
+
+    fn take_and_layout_carried_vmerge(
+        ctx: &MaterializeCellCtx<'_>,
+        anchor: (usize, usize),
+        anchor_cell: &super::grid::ParsedCell,
+        bounds: (f64, f64, f64, f64),
+        ends_group: bool,
+        mstate: &mut MaterializeMutState<'_>,
+    ) -> Vec<BlockBox> {
+        let Some(carries) = mstate.vmerge_carries.as_deref_mut() else {
+            return Vec::new();
+        };
+        let Some(sc) = carries.remove(&anchor) else {
+            return Vec::new();
+        };
+        let (cx0, cx1, row_y0, span_y1) = bounds;
+        let full_blocks = &ctx.table.cell_blocks[anchor.0][anchor.1];
+        let top_mar = if sc == (0, 0) {
+            anchor_cell.margins.top
+        } else {
+            0.0
+        };
+        let avail_inner = if ends_group {
+            1e9
+        } else {
+            (span_y1 - row_y0 - top_mar).max(0.0)
+        };
+        let (taken, next_cur, taken_h) = take_cell_blocks_within(
+            full_blocks,
+            sc,
+            avail_inner,
+            ends_group,
+            ctx.pos.fixed_spacing,
+        );
+        if !ends_group {
+            carries.insert(anchor, next_cur);
+        }
+        let content_x0 = cx0 + anchor_cell.margins.left;
+        let content_x1 = (cx1 - anchor_cell.margins.right).max(content_x0 + 1.0);
+        let avail_interior = (span_y1 - row_y0 - top_mar - anchor_cell.margins.bottom).max(0.0);
+        let extra_y = (avail_interior - taken_h).max(0.0);
+        let valign_dy = if ends_group {
+            match anchor_cell.v_align {
+                CellVAlign::Top => top_mar,
+                CellVAlign::Center => top_mar + extra_y * 0.5,
+                CellVAlign::Bottom => top_mar + extra_y,
+            }
+        } else {
+            top_mar
+        };
+        layout_cell_blocks(
+            ctx.ap,
+            &taken,
+            CellBoxOrigin {
+                x0: content_x0,
+                x1: content_x1,
+                y0: row_y0 + valign_dy,
+                max_y1: span_y1,
+            },
+            CellLayoutFlags {
+                fixed_spacing: ctx.pos.fixed_spacing,
+                collect_tc: ctx.pos.collect_tc,
+                record_settlement: true,
+                clip_exact: false,
+            },
+            mstate.settlement,
+        )
+    }
+
+    struct CellBoxOrigin {
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        max_y1: f64,
+    }
+
+    struct CellLayoutFlags {
+        fixed_spacing: bool,
+        collect_tc: bool,
+        record_settlement: bool,
+        clip_exact: bool,
+    }
+
+    fn layout_cell_blocks(
+        ap: &ActiveColumnPage,
+        blocks: &[CellBuiltBlock],
+        origin: CellBoxOrigin,
+        flags: CellLayoutFlags,
+        settlement: &mut FieldSettlementState,
+    ) -> Vec<BlockBox> {
+        let mut out: Vec<BlockBox> = Vec::with_capacity(blocks.len());
+        let mut cur_y = origin.y0;
+        let mut prev_para: Option<&BuiltParagraphLines> = None;
+
+        for blk in blocks {
+            match blk {
+                CellBuiltBlock::Paragraph(p) => {
+                    let (gap, space_before_col, ctx_applied) = compute_inter_paragraph_gap(
+                        prev_para,
+                        p,
+                        prev_para.is_none(),
+                        flags.fixed_spacing,
+                    );
+                    let frag_y0 = cur_y + gap;
+                    let para_box = materialize_cell_paragraph(
+                        p,
+                        prev_para,
+                        out.last_mut(),
+                        CellParaPos {
+                            x0: origin.x0,
+                            x1: origin.x1,
+                            y0: frag_y0,
+                            space_before_col,
+                            ctx_applied,
+                        },
+                    );
+                    let next_y = para_box.content_rect.y1;
+                    let emitted = !flags.clip_exact || frag_y0 < origin.max_y1;
+                    if emitted {
+                        out.push(BlockBox::Paragraph(Arc::new(para_box)));
+                        if flags.record_settlement
+                            && !settlement.paragraph_pages.contains_key(&p.paragraph_id)
+                        {
+                            record_settled_para_metadata(Some(ap), p, flags.collect_tc, settlement);
+                        }
+                    }
+                    cur_y = next_y;
+                    prev_para = Some(p);
+                }
+                CellBuiltBlock::NestedTable(nt) => {
+                    if let Some(pr) = prev_para {
+                        cur_y += pr.para_style.space_after_pt;
+                    }
+                    let nested_x0 = origin.x0 + nt.table_x0_offset_pt;
+                    let slices: Vec<RowFragBuild> = (0..nt.parsed.rows.len())
+                        .map(|r| RowFragBuild {
+                            src_row_idx: r,
+                            is_repeated_header: false,
+                            is_row_continuation: false,
+                            height_pt: nt.row_heights_pt[r],
+                            cell_slices: None,
+                        })
+                        .collect();
+                    let nested_box = materialize_table_box(
+                        ap,
+                        nt,
+                        &slices,
+                        MaterializePos {
+                            x0: nested_x0,
+                            y0: cur_y,
+                            fixed_spacing: flags.fixed_spacing,
+                            collect_tc: flags.collect_tc,
+                        },
+                        None,
+                        settlement,
+                    );
+                    cur_y = nested_box.rect.y1;
+                    prev_para = None;
+                    out.push(BlockBox::Table(Arc::new(nested_box)));
+                }
+            }
+        }
+        out
+    }
+
+    struct CellParaPos {
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        space_before_col: f64,
+        ctx_applied: bool,
+    }
+
+    fn materialize_cell_paragraph(
+        p: &BuiltParagraphLines,
+        prev_para: Option<&BuiltParagraphLines>,
+        prev_block: Option<&mut BlockBox>,
+        pos: CellParaPos,
+    ) -> ParagraphBox {
+        if p.lines.is_empty() {
+            let content_rect = Rect::new(pos.x0, pos.y0, pos.x1, pos.y0 + p.empty_line_height_pt);
+            let (borders, shadings, outer_rect) =
+                build_paragraph_decorations(prev_para, p, content_rect, prev_block);
+            let sdt_controls = crate::line_break::resolve_sdt_controls_for_fragment(
+                &p.sdt_controls,
+                &[],
+                content_rect,
+                pos.x0 + p.empty_caret_x_rel,
+                pos.y0 + p.empty_baseline_y_pt,
+                p.empty_line_height_pt,
+            );
+            return ParagraphBox {
+                part_id: p.part_id.clone(),
+                paragraph_id: p.paragraph_id,
+                style_id: p.style_id.clone(),
+                rect: outer_rect,
+                content_rect,
+                utf16_len: p.utf16_len,
+                is_rtl: p.is_rtl,
+                empty_line_height_pt: p.empty_line_height_pt,
+                empty_baseline_y_pt: pos.y0 + p.empty_baseline_y_pt,
+                empty_caret_x_pt: pos.x0 + p.empty_caret_x_rel,
+                lines: Arc::from(Vec::new()),
+                borders: Arc::from(borders),
+                shadings: Arc::from(shadings),
+                proof_spans: Arc::from(Vec::new()),
+                proof_squiggles: Arc::from(Vec::new()),
+                space_before_collapsed_pt: pos.space_before_col,
+                space_after_collapsed_pt: p.para_style.space_after_pt,
+                contextual_spacing_applied: pos.ctx_applied,
+                keep_next: p.para_style.keep_next(),
+                keep_lines: p.para_style.keep_lines(),
+                page_break_before: p.para_style.page_break_before(),
+                sdt_controls,
+            };
+        }
+
+        let mut shifted_lines = Vec::with_capacity(p.lines.len());
+        let mut cur_y = pos.y0;
+        for src in &p.lines {
+            let lh = src.rect.height();
+            let mut l = src.clone();
+            translate_line_box(&mut l, pos.x0, cur_y);
+            shifted_lines.push(l);
+            cur_y += lh;
+        }
+        let content_rect = Rect::new(pos.x0, pos.y0, pos.x1, cur_y);
+        let (borders, shadings, outer_rect) =
+            build_paragraph_decorations(prev_para, p, content_rect, prev_block);
+        let lines_arc: Arc<[crate::model::LineBox]> = Arc::from(shifted_lines);
+        let sdt_controls = crate::line_break::resolve_sdt_controls_for_fragment(
+            &p.sdt_controls,
+            &lines_arc,
+            content_rect,
+            pos.x0 + p.empty_caret_x_rel,
+            pos.y0 + p.empty_baseline_y_pt,
+            p.empty_line_height_pt,
+        );
+        ParagraphBox {
+            part_id: p.part_id.clone(),
+            paragraph_id: p.paragraph_id,
+            style_id: p.style_id.clone(),
+            rect: outer_rect,
+            content_rect,
+            utf16_len: p.utf16_len,
+            is_rtl: p.is_rtl,
+            empty_line_height_pt: p.empty_line_height_pt,
+            empty_baseline_y_pt: pos.y0 + p.empty_baseline_y_pt,
+            empty_caret_x_pt: pos.x0 + p.empty_caret_x_rel,
+            lines: lines_arc,
+            borders: Arc::from(borders),
+            shadings: Arc::from(shadings),
+            proof_spans: Arc::from(Vec::new()),
+            proof_squiggles: Arc::from(Vec::new()),
+            space_before_collapsed_pt: pos.space_before_col,
+            space_after_collapsed_pt: p.para_style.space_after_pt,
+            contextual_spacing_applied: pos.ctx_applied,
+            keep_next: p.para_style.keep_next(),
+            keep_lines: p.para_style.keep_lines(),
+            page_break_before: p.para_style.page_break_before(),
+            sdt_controls,
+        }
+    }
+
+    fn compute_cell_span_in_fragment(
+        frag_rows: &[RowFragBuild],
+        row_y0s: &[f64],
+        start_frag_idx: usize,
+        vmerge_end_row: usize,
+    ) -> (usize, f64, bool) {
+        let start_hdr = frag_rows[start_frag_idx].is_repeated_header;
+        let mut span = 1usize;
+        let mut last_src = frag_rows[start_frag_idx].src_row_idx;
+        let mut end_y1 = row_y0s[start_frag_idx] + frag_rows[start_frag_idx].height_pt;
+        for idx in (start_frag_idx + 1)..frag_rows.len() {
+            if frag_rows[idx].is_repeated_header != start_hdr {
+                break;
+            }
+            if frag_rows[idx].src_row_idx <= vmerge_end_row {
+                span += 1;
+                last_src = frag_rows[idx].src_row_idx;
+                end_y1 = row_y0s[idx] + frag_rows[idx].height_pt;
+            } else {
+                break;
+            }
+        }
+        (span, end_y1, last_src >= vmerge_end_row)
+    }
+
+    fn build_col_xs(table_x0: f64, col_widths: &[f64]) -> Vec<f64> {
+        let mut xs = Vec::with_capacity(col_widths.len() + 1);
+        let mut x = table_x0;
+        xs.push(x);
+        for &w in col_widths {
+            x += w;
+            xs.push(x);
+        }
+        xs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rocx_store::WML_NS;
+
+    use crate::line_break::{LayoutOptions, layout_document_full};
+    use crate::model::{BlockBox, TableBox};
+    use crate::tests::{build_test_pkg, bundled_measurer};
+
+    fn collect_tables(doc: &crate::DocumentLayout) -> Vec<(usize, &TableBox)> {
+        let mut out = Vec::new();
+        for (p_idx, page) in doc.pages.iter().enumerate() {
+            for col in page.columns.iter() {
+                for blk in col.blocks.iter() {
+                    if let BlockBox::Table(t) = blk {
+                        out.push((p_idx, t.as_ref()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn layout_wml(doc_body: &str, extra_styles: &str, compat_xml: &str) -> crate::DocumentLayout {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>{doc_body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:style>{extra_styles}</w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}">{compat_xml}</w:settings>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout")
+    }
+
+    #[test]
+    fn spans_vmerge_valign_borders_shading_and_bidi_visual_layout() {
+        let body = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="5000" w:type="pct"/>
+                    <w:tblLayout w:type="fixed"/>
+                    <w:bidiVisual/>
+                    <w:tblBorders>
+                        <w:top w:val="single" w:sz="12" w:color="112233"/>
+                        <w:bottom w:val="double" w:sz="6" w:color="445566"/>
+                        <w:insideH w:val="single" w:sz="4" w:color="999999"/>
+                        <w:insideV w:val="single" w:sz="4" w:color="999999"/>
+                    </w:tblBorders>
+                    <w:tblCellMar>
+                        <w:top w:w="100" w:type="dxa"/>
+                        <w:left w:w="120" w:type="dxa"/>
+                    </w:tblCellMar>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="720" w:hRule="exact"/></w:trPr>
+                    <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vAlign w:val="center"/><w:shd w:val="clear" w:fill="EEEEEE"/></w:tcPr><w:p><w:r><w:t>Span2</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:vMerge w:val="restart"/><w:vAlign w:val="bottom"/><w:tcBorders><w:left w:val="nil"/></w:tcBorders></w:tcPr><w:p><w:r><w:t>TopMerge</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="400" w:hRule="atLeast"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>OrphanContinue</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Mid</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t/></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let t = tables[0].1;
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.rows[0].cells.len(), 2);
+        assert_eq!(t.rows[0].cells[0].grid_span, 2);
+        assert_eq!(t.rows[0].cells[1].row_span, 2);
+        assert!(t.rows[0].cells[1].rect.x0 > t.rows[0].cells[0].rect.x0);
+        assert!((t.rows[0].rect.height() - 36.0).abs() < 0.2);
+        assert!(!t.borders.is_empty());
+        assert!(!t.shadings.is_empty());
+    }
+
+    #[test]
+    fn repeating_header_cant_split_and_oversized_row_paginate_safely() {
+        let mut rows = String::from(
+            r#"<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>HeaderCol</w:t></w:r></w:p></w:tc></w:tr>"#,
+        );
+        for idx in 0..45 {
+            rows.push_str(&format!(
+                r#"<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="500" w:hRule="atLeast"/></w:trPr><w:tc><w:p><w:r><w:t>Row {idx}</w:t></w:r></w:p></w:tc></w:tr>"#
+            ));
+        }
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblLayout w:type="autofit"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>{rows}</w:tbl>"#
+        );
+        let layout = layout_wml(&body, "", "");
+        let tables = collect_tables(&layout);
+        assert!(tables.len() >= 2, "expected table to span pages");
+        let page1_tbl = tables
+            .iter()
+            .find(|(p, _)| *p == 1)
+            .expect("page 1 table")
+            .1;
+        assert!(page1_tbl.rows[0].is_repeated_header);
+
+        let mut giant_paras = String::new();
+        for i in 0..70 {
+            giant_paras.push_str(&format!("<w:p><w:r><w:t>Giant line {i}</w:t></w:r></w:p>"));
+        }
+        let giant_body = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc>{giant_paras}</w:tc></w:tr></w:tbl>"#
+        );
+        let giant_layout = layout_wml(&giant_body, "", "");
+        assert!(giant_layout.pages.len() >= 2);
+    }
+
+    #[test]
+    fn nested_floating_conditional_and_empty_tables_behave_safely() {
+        let style = r#"
+            <w:style w:type="table" w:styleId="GridAccent">
+                <w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr><w:tcPr><w:shd w:val="clear" w:fill="DDEEFF"/></w:tcPr></w:tblStylePr>
+                <w:tblStylePr w:type="lastRow"><w:tcPr><w:shd w:val="clear" w:fill="CCCCCC"/></w:tcPr></w:tblStylePr>
+                <w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="F5F5F5"/></w:tcPr></w:tblStylePr>
+            </w:style>"#;
+        let body = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblStyle w:val="GridAccent"/>
+                    <w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="1" w:noHBand="0"/>
+                    <w:tblpPr w:horzAnchor="margin" w:vertAnchor="text" w:tblpXSpec="right" w:leftFromText="144" w:rightFromText="144"/>
+                    <w:tblW w:w="4000" w:type="dxa"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+                <w:tr><w:tc>
+                    <w:tbl><w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Nested</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+                    <w:p><w:r><w:t>AfterNested</w:t></w:r></w:p>
+                </w:tc></w:tr>
+                <w:tr><w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>
+            <w:tbl/>
+            <w:tbl><w:tr/></w:tbl>
+            <w:p><w:r><w:t>Flow around floating table</w:t></w:r></w:p>"#;
+        let layout = layout_wml(body, style, "");
+        let tables = collect_tables(&layout);
+        assert!(!tables.is_empty());
+        let first_tbl = tables[0].1;
+        assert!(
+            first_tbl.rows[0].cells[0]
+                .blocks
+                .iter()
+                .any(|b| matches!(b, BlockBox::Table(_)))
+        );
+    }
+
+    #[test]
+    fn splittable_row_carried_vmerge_autofit_and_float_anchors_paginate_cleanly() {
+        let mut tall_paras = String::new();
+        for i in 0..70 {
+            tall_paras.push_str(&format!("<w:p><w:r><w:t>Split line {i}</w:t></w:r></w:p>"));
+        }
+        let body = format!(
+            r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblLayout w:type="autofit"/>
+                    <w:tblpPr w:horzAnchor="page" w:vertAnchor="page" w:tblpXSpec="center" w:tblpYSpec="top"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:tblHeader/></w:trPr>
+                    <w:tc><w:p><w:r><w:t>Col A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>Col B</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>{tall_paras}</w:tc>
+                    <w:tc><w:p><w:r><w:t>Side 1</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                    <w:tc><w:p><w:r><w:t>Side 2</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#
+        );
+        let layout = layout_wml(&body, "", "");
+        assert!(layout.pages.len() >= 2);
+        let tables = collect_tables(&layout);
+        assert!(tables.len() >= 2);
+    }
+
+    #[test]
+    fn table_formula_layout_and_command_refresh_round_trip() {
+        use crate::fields::{FieldKind, parse_field_instruction};
+
+        assert_eq!(
+            parse_field_instruction(r#"=SUM(ABOVE) \# "$#,##0.00""#),
+            FieldKind::Formula {
+                expr: "=SUM(ABOVE)".to_owned(),
+                number_format: Some("$#,##0.00".to_owned()),
+            }
+        );
+
+        let body = r#"
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:p><w:r><w:t>10</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>25</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:p><w:r><w:t>15</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:fldSimple w:instr="=SUM(ABOVE)"><w:r><w:t>0</w:t></w:r></w:fldSimple></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:p>
+                        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                        <w:r><w:instrText xml:space="preserve"> =SUM(ABOVE) \# "$#,##0.00" </w:instrText></w:r>
+                        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                        <w:r><w:t>stale</w:t></w:r>
+                        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+                    </w:p></w:tc>
+                    <w:tc><w:p><w:fldSimple w:instr="=AVERAGE(LEFT)"><w:r><w:t>0</w:t></w:r></w:fldSimple></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+            <w:p><w:r><w:t>25</w:t></w:r></w:p>
+            <w:p><w:r><w:t>$25.00</w:t></w:r></w:p>"#;
+        let layout = layout_wml(body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let tbl = tables[0].1;
+
+        let cell_glyphs = |r: usize, c: usize| -> Vec<u32> {
+            tbl.rows[r].cells[c]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    BlockBox::Paragraph(p) => Some(p),
+                    _ => None,
+                })
+                .flat_map(|p| p.lines.iter())
+                .flat_map(|l| l.runs.iter())
+                .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id))
+                .collect()
+        };
+        let para_glyphs = |para_idx: usize| -> Vec<u32> {
+            let paras: Vec<_> = layout.pages[0].columns[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    BlockBox::Paragraph(p) => Some(p),
+                    _ => None,
+                })
+                .collect();
+            paras[para_idx].lines[0].runs[0]
+                .glyphs
+                .iter()
+                .map(|g| g.glyph_id)
+                .collect()
+        };
+
+        assert_eq!(cell_glyphs(1, 1), para_glyphs(0));
+        assert_eq!(cell_glyphs(2, 0), para_glyphs(1));
+        assert_eq!(cell_glyphs(2, 1), para_glyphs(0));
+    }
+
+    #[test]
+    fn no_wrap_cell_keeps_text_on_single_line_unlike_wrapped_cell() {
+        let body = r#"<w:tbl>
+                <w:tblPr><w:tblLayout w:type="fixed"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="900"/><w:gridCol w:w="900"/></w:tblGrid>
+                <w:tr>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="900" w:type="dxa"/><w:noWrap/></w:tcPr>
+                        <w:p><w:r><w:t>Long single line cell text</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="900" w:type="dxa"/></w:tcPr>
+                        <w:p><w:r><w:t>Long single line cell text</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let tbl = tables[0].1;
+        let line_count = |c: usize| -> usize {
+            tbl.rows[0].cells[c]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    BlockBox::Paragraph(p) => Some(p.lines.len()),
+                    _ => None,
+                })
+                .sum()
+        };
+        assert_eq!(line_count(0), 1, "noWrap cell must not soft-wrap");
+        assert!(line_count(1) > 1, "normal narrow cell must soft-wrap");
+    }
+}

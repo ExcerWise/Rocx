@@ -1,0 +1,157 @@
+{
+  "id": "compliance.pt-BR",
+  "language": "pt-BR",
+  "version": "1.0.0",
+  "sources": [
+    "Academia Brasileira de Letras — Acordo Ortográfico da Língua Portuguesa",
+    "Manual de Redação e Estilo (Folha / Senado Federal)",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.pt-BR.typography.smart_quotes",
+      "domain": "typography",
+      "title": "Aspas tipográficas (“…”)",
+      "description": "Use aspas tipográficas curvas (“…”) e apóstrofo tipográfico (’).",
+      "sourceRef": "Manual de Estilo / ABL",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.pt-BR.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Travessão (—) e reticências (…)",
+      "description": "Substitua '--' por travessão (—) e '...' por reticências tipográficas (…).",
+      "sourceRef": "Manual de Redação",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "—",
+        "tripleHyphenTo": "—",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.pt-BR.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Espaçamento de pontuação",
+      "description": "Não deixe espaço antes dos sinais de pontuação e insira espaço após vírgula e ponto e vírgula.",
+      "sourceRef": "Manual de Redação",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.pt-BR.orthography.ideia_acordo",
+      "domain": "orthography",
+      "title": "Acordo Ortográfico: ideia",
+      "description": "Pelo Acordo Ortográfico, ditongos abertos em paroxítonas não recebem acento: 'ideia'.",
+      "sourceRef": "Acordo Ortográfico Base IX",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "idéia",
+        "replacement": "ideia",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pt-BR.orthography.voo_acordo",
+      "domain": "orthography",
+      "title": "Acordo Ortográfico: voo",
+      "description": "Pelo Acordo Ortográfico, não se acentua o hiato 'oo': 'voo'.",
+      "sourceRef": "Acordo Ortográfico Base IX",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "vôo",
+        "replacement": "voo",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pt-BR.orthography.excessao",
+      "domain": "orthography",
+      "title": "Ortografia: exceção",
+      "description": "A grafia correta é 'exceção'.",
+      "sourceRef": "VOLP — ABL",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "excessão",
+        "replacement": "exceção",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pt-BR.orthography.lowercase_months",
+      "domain": "orthography",
+      "title": "Minúscula em meses",
+      "description": "Em português, os nomes dos meses escrevem-se com inicial minúscula.",
+      "sourceRef": "Acordo Ortográfico Base XIX",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "capitalization",
+        "forbiddenCapitalizedWords": [
+          "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto",
+          "Setembro", "Outubro", "Novembro", "Dezembro"
+        ]
+      }
+    },
+    {
+      "id": "compliance.pt-BR.writing.fazem_anos",
+      "domain": "writing",
+      "title": "Concordância: faz anos",
+      "description": "O verbo 'fazer' indicando tempo decorrido é impessoal: use 'faz anos'.",
+      "sourceRef": "Manual de Redação do Senado",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "fazem anos",
+        "replacement": "faz anos",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pt-BR.writing.a_nivel_de",
+      "domain": "writing",
+      "title": "Clareza: em nível de",
+      "description": "Prefira 'em nível de' ou 'no âmbito de' em vez de 'a nível de'.",
+      "sourceRef": "Manual de Redação",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "a nível de",
+        "replacement": "em nível de",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}

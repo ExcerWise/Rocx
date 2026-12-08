@@ -1,0 +1,3206 @@
+//! OOXML style cascade (`docDefaults` -> table style -> paragraph style `basedOn` chain ->
+//! character style -> direct formatting), toggle XOR resolution (ECMA-376 §17.7.3), and
+//! `w:tblLook` conditional table formatting.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rocx_contracts::{
+    DropCapMode, DropCapSpec, FontVariationCoord, HalfPoints, MAX_VARIATION_AXES, MarkupViewMode,
+    OpenTypeFeatureSettings, OpenTypeNumForm, OpenTypeNumSpacing, Twips,
+};
+use rocx_store::{
+    BorderEdgeName, BorderEdgeWrite, MAX_STYLE_CHAIN_DEPTH, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlProperty, StyleDefinition, StyleKind, TableBorderWrite, TableStyleRegion, XmlNamespace,
+    list_styles, read_rpr_opentype, read_rpr_variations, settings_part_id, styles_part_id,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::compat::{CompatibilityProfile, CompatibilityRule};
+use crate::limits::{
+    MAX_BORDER_SPACE_PT, MAX_BORDER_WIDTH_PT, MAX_PARAGRAPH_SPACING_PT, MAX_STYLE_DEFINITIONS,
+    MAX_STYLE_ID_LEN, MAX_TABS_PER_LINE,
+};
+use crate::theme::{RgbColor, ThemeCatalog};
+
+const TOGGLE_BIT_B: u16 = 1 << 0;
+const TOGGLE_BIT_B_CS: u16 = 1 << 1;
+const TOGGLE_BIT_CAPS: u16 = 1 << 2;
+const TOGGLE_BIT_EMBOSS: u16 = 1 << 3;
+const TOGGLE_BIT_I: u16 = 1 << 4;
+const TOGGLE_BIT_I_CS: u16 = 1 << 5;
+const TOGGLE_BIT_IMPRINT: u16 = 1 << 6;
+const TOGGLE_BIT_OUTLINE: u16 = 1 << 7;
+const TOGGLE_BIT_SHADOW: u16 = 1 << 8;
+const TOGGLE_BIT_SMALL_CAPS: u16 = 1 << 9;
+const TOGGLE_BIT_STRIKE: u16 = 1 << 10;
+const TOGGLE_BIT_VANISH: u16 = 1 << 11;
+
+const RUN_FLAG_RTL: u16 = 1 << 0;
+const RUN_FLAG_CS: u16 = 1 << 1;
+const RUN_FLAG_DOUBLE_STRIKE: u16 = 1 << 2;
+const RUN_FLAG_KERNING_ENABLED: u16 = 1 << 3;
+const RUN_FLAG_OPTIONAL_LIGATURES: u16 = 1 << 4;
+const RUN_FLAG_NO_PROOF: u16 = 1 << 5;
+const RUN_FLAG_EAST_ASIAN_AUTHORED: u16 = 1 << 6;
+const RUN_FLAG_HAS_LATIN_REF: u16 = 1 << 7;
+const RUN_FLAG_CS_LANE_APPLIED: u16 = 1 << 8;
+
+const PARA_FLAG_KEEP_NEXT: u32 = 1 << 0;
+const PARA_FLAG_KEEP_LINES: u32 = 1 << 1;
+const PARA_FLAG_WIDOW_CONTROL: u32 = 1 << 2;
+const PARA_FLAG_PAGE_BREAK_BEFORE: u32 = 1 << 3;
+const PARA_FLAG_CONTEXTUAL_SPACING: u32 = 1 << 4;
+const PARA_FLAG_BIDI: u32 = 1 << 5;
+const PARA_FLAG_BEFORE_AUTOSPACING: u32 = 1 << 6;
+const PARA_FLAG_AFTER_AUTOSPACING: u32 = 1 << 7;
+const PARA_FLAG_KINSOKU: u32 = 1 << 8;
+const PARA_FLAG_OVERFLOW_PUNCT: u32 = 1 << 9;
+const PARA_FLAG_WORD_WRAP: u32 = 1 << 10;
+const PARA_FLAG_AUTO_SPACE_DN: u32 = 1 << 11;
+const PARA_FLAG_AUTO_SPACE_DE: u32 = 1 << 12;
+const PARA_FLAG_SUPPRESS_AUTO_HYPHENS: u32 = 1 << 13;
+const PARA_FLAG_MIRROR_INDENTS: u32 = 1 << 14;
+const PARA_FLAG_EXPLICIT_JC: u32 = 1 << 15;
+const PARA_FLAG_SNAP_TO_GRID: u32 = 1 << 16;
+const PARA_FLAG_SUPPRESS_LINE_NUMBERS: u32 = 1 << 17;
+
+const DEFAULT_TAB_STOP_TWIPS: i32 = 720;
+const AUTO_SPACING_PT: f64 = 14.0;
+const LINE_UNIT_DEFAULT_PT: f64 = 12.0;
+
+/// Paragraph horizontal alignment (`ST_Jc`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ParagraphAlignment {
+    #[default]
+    Left = 0,
+    Center = 1,
+    Right = 2,
+    Both = 3,
+    Distribute = 4,
+    LowKashida = 5,
+    MediumKashida = 6,
+    HighKashida = 7,
+    ThaiDistribute = 8,
+}
+
+impl ParagraphAlignment {
+    fn from_wml(raw: &str) -> Option<Self> {
+        match raw {
+            "left" | "start" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" | "end" => Some(Self::Right),
+            "both" => Some(Self::Both),
+            "distribute" => Some(Self::Distribute),
+            "lowKashida" => Some(Self::LowKashida),
+            "mediumKashida" => Some(Self::MediumKashida),
+            "highKashida" => Some(Self::HighKashida),
+            "thaiDistribute" => Some(Self::ThaiDistribute),
+            _ => None,
+        }
+    }
+}
+
+/// Line spacing rule (`ST_LineSpacingRule`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LineSpacingRule {
+    #[default]
+    Auto = 0,
+    Exact = 1,
+    AtLeast = 2,
+}
+
+/// Resolved paragraph line spacing (`w:spacing/@w:line`, `@w:lineRule`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LineSpacing {
+    pub rule: LineSpacingRule,
+    /// `240`ths of a line for `Auto`; points for `Exact` / `AtLeast`.
+    pub value: f64,
+}
+
+impl Default for LineSpacing {
+    fn default() -> Self {
+        Self {
+            rule: LineSpacingRule::Auto,
+            value: 240.0,
+        }
+    }
+}
+
+/// Run script vertical alignment (`w:vertAlign`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum VerticalAlign {
+    #[default]
+    Baseline = 0,
+    Superscript = 1,
+    Subscript = 2,
+}
+
+/// Run underline style (`ST_Underline`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum UnderlineStyle {
+    #[default]
+    None = 0,
+    Single = 1,
+    Words = 2,
+    Double = 3,
+    Thick = 4,
+    Dotted = 5,
+    DottedHeavy = 6,
+    Dash = 7,
+    DashedHeavy = 8,
+    DashLong = 9,
+    DashLongHeavy = 10,
+    DotDash = 11,
+    DashDotHeavy = 12,
+    DotDotDash = 13,
+    DashDotDotHeavy = 14,
+    Wave = 15,
+    WavyHeavy = 16,
+    WavyDouble = 17,
+}
+
+impl UnderlineStyle {
+    fn from_wml(raw: &str) -> Self {
+        match raw {
+            "single" => Self::Single,
+            "words" => Self::Words,
+            "double" => Self::Double,
+            "thick" => Self::Thick,
+            "dotted" => Self::Dotted,
+            "dottedHeavy" => Self::DottedHeavy,
+            "dash" => Self::Dash,
+            "dashedHeavy" => Self::DashedHeavy,
+            "dashLong" => Self::DashLong,
+            "dashLongHeavy" => Self::DashLongHeavy,
+            "dotDash" => Self::DotDash,
+            "dashDotHeavy" => Self::DashDotHeavy,
+            "dotDotDash" => Self::DotDotDash,
+            "dashDotDotHeavy" => Self::DashDotDotHeavy,
+            "wave" => Self::Wave,
+            "wavyHeavy" => Self::WavyHeavy,
+            "wavyDouble" => Self::WavyDouble,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Highlight color (`ST_HighlightColor`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum HighlightColor {
+    #[default]
+    None = 0,
+    Black = 1,
+    Blue = 2,
+    Cyan = 3,
+    Green = 4,
+    Magenta = 5,
+    Red = 6,
+    Yellow = 7,
+    White = 8,
+    DarkBlue = 9,
+    DarkCyan = 10,
+    DarkGreen = 11,
+    DarkMagenta = 12,
+    DarkRed = 13,
+    DarkYellow = 14,
+    DarkGray = 15,
+    LightGray = 16,
+}
+
+impl HighlightColor {
+    fn from_wml(raw: &str) -> Self {
+        match raw {
+            "black" => Self::Black,
+            "blue" => Self::Blue,
+            "cyan" => Self::Cyan,
+            "green" => Self::Green,
+            "magenta" => Self::Magenta,
+            "red" => Self::Red,
+            "yellow" => Self::Yellow,
+            "white" => Self::White,
+            "darkBlue" => Self::DarkBlue,
+            "darkCyan" => Self::DarkCyan,
+            "darkGreen" => Self::DarkGreen,
+            "darkMagenta" => Self::DarkMagenta,
+            "darkRed" => Self::DarkRed,
+            "darkYellow" => Self::DarkYellow,
+            "darkGray" => Self::DarkGray,
+            "lightGray" => Self::LightGray,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Tab stop alignment (`ST_TabJc`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TabStopAlignment {
+    #[default]
+    Left = 0,
+    Center = 1,
+    Right = 2,
+    Decimal = 3,
+    Bar = 4,
+    Clear = 5,
+    Num = 6,
+}
+
+impl TabStopAlignment {
+    fn from_wml(raw: &str) -> Option<Self> {
+        match raw {
+            "left" | "start" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" | "end" => Some(Self::Right),
+            "decimal" => Some(Self::Decimal),
+            "bar" => Some(Self::Bar),
+            "clear" => Some(Self::Clear),
+            "num" => Some(Self::Num),
+            _ => None,
+        }
+    }
+}
+
+/// Tab stop leader (`ST_TabTlc`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TabStopLeader {
+    #[default]
+    None = 0,
+    Dot = 1,
+    Hyphen = 2,
+    Underscore = 3,
+    Heavy = 4,
+    MiddleDot = 5,
+}
+
+impl TabStopLeader {
+    fn from_wml(raw: &str) -> Self {
+        match raw {
+            "dot" => Self::Dot,
+            "hyphen" => Self::Hyphen,
+            "underscore" => Self::Underscore,
+            "heavy" => Self::Heavy,
+            "middleDot" => Self::MiddleDot,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Resolved paragraph custom tab stop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedTabStop {
+    pub position_pt: f64,
+    pub alignment: TabStopAlignment,
+    pub leader: TabStopLeader,
+}
+
+/// Resolved paragraph or character border edge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedBorderEdge {
+    pub val: Arc<str>,
+    pub color: Option<RgbColor>,
+    pub width_pt: f64,
+    pub space_pt: f64,
+    pub shadow: bool,
+}
+
+/// Resolved six-edge paragraph borders (`w:pBdr`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ResolvedParagraphBorders {
+    pub top: Option<ResolvedBorderEdge>,
+    pub left: Option<ResolvedBorderEdge>,
+    pub bottom: Option<ResolvedBorderEdge>,
+    pub right: Option<ResolvedBorderEdge>,
+    pub between: Option<ResolvedBorderEdge>,
+    pub bar: Option<ResolvedBorderEdge>,
+}
+
+/// Out-of-line rare run properties keeping [`ResolvedRunStyle`] within 96 bytes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RunStyleExtras {
+    pub font_family_cs: Option<Arc<str>>,
+    pub font_size_cs_pt: Option<f32>,
+    pub underline_color: Option<RgbColor>,
+    pub lang_east_asia: Option<Arc<str>>,
+    pub lang_bidi: Option<Arc<str>>,
+    pub border: Option<ResolvedBorderEdge>,
+    pub latin_lane_font: Option<Arc<str>>,
+    pub latin_lane_font_east_asia: Option<Arc<str>>,
+    pub latin_lane_size_pt: Option<f32>,
+    pub latin_lane_bold: bool,
+    pub latin_lane_italic: bool,
+    pub opentype: OpenTypeFeatureSettings,
+    pub variations: Option<Arc<[FontVariationCoord]>>,
+}
+
+/// Fully cascaded run formatting (`<= 96` bytes on 64-bit).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedRunStyle {
+    pub font_family: Option<Arc<str>>,
+    pub font_family_east_asia: Option<Arc<str>>,
+    pub lang: Option<Arc<str>>,
+    pub font_size_pt: f32,
+    pub letter_spacing_pt: f32,
+    pub baseline_shift_pt: f32,
+    pub kerning_min_pt: f32,
+    pub color: Option<RgbColor>,
+    pub shading_color: Option<RgbColor>,
+    pub horizontal_scale_pct: u16,
+    toggle_values: u16,
+    toggle_forced: u16,
+    flags: u16,
+    pub underline: UnderlineStyle,
+    pub highlight: HighlightColor,
+    pub vertical_align: VerticalAlign,
+    extras: Option<Arc<RunStyleExtras>>,
+}
+
+impl Default for ResolvedRunStyle {
+    fn default() -> Self {
+        Self {
+            font_family: None,
+            font_family_east_asia: None,
+            lang: None,
+            font_size_pt: 10.0,
+            letter_spacing_pt: 0.0,
+            baseline_shift_pt: 0.0,
+            kerning_min_pt: 0.0,
+            color: None,
+            shading_color: None,
+            horizontal_scale_pct: 100,
+            toggle_values: 0,
+            toggle_forced: 0,
+            flags: 0,
+            underline: UnderlineStyle::None,
+            highlight: HighlightColor::None,
+            vertical_align: VerticalAlign::Baseline,
+            extras: None,
+        }
+    }
+}
+
+impl ResolvedRunStyle {
+    #[must_use]
+    pub const fn is_bold(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_B) != 0
+    }
+
+    #[must_use]
+    pub const fn is_bold_cs(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_B_CS) != 0
+    }
+
+    #[must_use]
+    pub const fn is_italic(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_I) != 0
+    }
+
+    #[must_use]
+    pub const fn is_italic_cs(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_I_CS) != 0
+    }
+
+    #[must_use]
+    pub const fn is_strike(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_STRIKE) != 0
+    }
+
+    #[must_use]
+    pub const fn is_double_strike(&self) -> bool {
+        (self.flags & RUN_FLAG_DOUBLE_STRIKE) != 0
+    }
+
+    #[must_use]
+    pub const fn is_caps(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_CAPS) != 0
+    }
+
+    #[must_use]
+    pub const fn is_small_caps(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_SMALL_CAPS) != 0
+    }
+
+    #[must_use]
+    pub const fn is_vanish(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_VANISH) != 0
+    }
+
+    #[must_use]
+    pub const fn is_emboss(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_EMBOSS) != 0
+    }
+
+    #[must_use]
+    pub const fn is_imprint(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_IMPRINT) != 0
+    }
+
+    #[must_use]
+    pub const fn is_outline(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_OUTLINE) != 0
+    }
+
+    #[must_use]
+    pub const fn is_shadow(&self) -> bool {
+        (self.toggle_values & TOGGLE_BIT_SHADOW) != 0
+    }
+
+    #[must_use]
+    pub const fn is_rtl(&self) -> bool {
+        (self.flags & RUN_FLAG_RTL) != 0
+    }
+
+    #[must_use]
+    pub const fn is_cs(&self) -> bool {
+        (self.flags & RUN_FLAG_CS) != 0
+    }
+
+    #[must_use]
+    pub const fn kerning_enabled(&self) -> bool {
+        (self.flags & RUN_FLAG_KERNING_ENABLED) != 0
+    }
+
+    #[must_use]
+    pub const fn optional_ligatures(&self) -> bool {
+        (self.flags & RUN_FLAG_OPTIONAL_LIGATURES) != 0
+    }
+
+    #[must_use]
+    pub const fn no_proof(&self) -> bool {
+        (self.flags & RUN_FLAG_NO_PROOF) != 0
+    }
+
+    #[must_use]
+    pub const fn east_asian_font_authored(&self) -> bool {
+        (self.flags & RUN_FLAG_EAST_ASIAN_AUTHORED) != 0
+    }
+
+    #[must_use]
+    pub fn font_family_cs(&self) -> Option<&str> {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.font_family_cs.as_deref())
+    }
+
+    #[must_use]
+    pub fn font_size_cs_pt(&self) -> f32 {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.font_size_cs_pt)
+            .unwrap_or(10.0)
+    }
+
+    #[must_use]
+    pub fn underline_color(&self) -> Option<RgbColor> {
+        self.extras.as_deref().and_then(|e| e.underline_color)
+    }
+
+    #[must_use]
+    pub fn lang_east_asia(&self) -> Option<&str> {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.lang_east_asia.as_deref())
+    }
+
+    #[must_use]
+    pub fn lang_bidi(&self) -> Option<&str> {
+        self.extras.as_deref().and_then(|e| e.lang_bidi.as_deref())
+    }
+
+    #[must_use]
+    pub fn border(&self) -> Option<&ResolvedBorderEdge> {
+        self.extras.as_deref().and_then(|e| e.border.as_ref())
+    }
+
+    #[must_use]
+    pub fn opentype(&self) -> OpenTypeFeatureSettings {
+        self.extras
+            .as_deref()
+            .map_or_else(OpenTypeFeatureSettings::default, |e| e.opentype)
+    }
+
+    #[must_use]
+    pub fn variations(&self) -> Option<&Arc<[FontVariationCoord]>> {
+        self.extras.as_deref().and_then(|e| e.variations.as_ref())
+    }
+
+    pub fn set_opentype(&mut self, opentype: OpenTypeFeatureSettings) {
+        let clean = opentype.sanitized();
+        if clean.is_default() && self.extras.is_none() {
+            return;
+        }
+        self.extras_mut().opentype = clean;
+    }
+
+    pub fn set_variations(&mut self, variations: Option<Arc<[FontVariationCoord]>>) {
+        let normalized = variations.filter(|v| !v.is_empty());
+        if normalized.is_none() && self.extras.is_none() {
+            return;
+        }
+        self.extras_mut().variations = normalized;
+    }
+
+    pub(crate) fn extras_mut(&mut self) -> &mut RunStyleExtras {
+        let arc = self
+            .extras
+            .get_or_insert_with(|| Arc::new(RunStyleExtras::default()));
+        Arc::make_mut(arc)
+    }
+}
+
+/// Fully cascaded paragraph formatting (`<= 256` bytes on 64-bit).
+/// Resolved OOXML `<w:framePr w:dropCap="..."/>` drop-cap specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DropCapLayoutSpec {
+    pub mode: DropCapMode,
+    pub lines: u8,
+    pub distance_pt: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedParagraphStyle {
+    pub style_id: Option<Arc<str>>,
+    pub alignment: ParagraphAlignment,
+    pub outline_level: Option<u8>,
+    pub indent_left_pt: f64,
+    pub indent_right_pt: f64,
+    pub indent_hanging_pt: f64,
+    pub indent_first_line_pt: f64,
+    pub space_before_pt: f64,
+    pub space_after_pt: f64,
+    pub line_spacing: LineSpacing,
+    pub shading_color: Option<RgbColor>,
+    flags: u32,
+    pub borders: Option<Arc<ResolvedParagraphBorders>>,
+    pub tab_stops: Arc<[ResolvedTabStop]>,
+    pub num_id: Option<Arc<str>>,
+    pub ilvl: Option<u8>,
+    pub default_run_style: ResolvedRunStyle,
+    mark_run_style: Option<Arc<ResolvedRunStyle>>,
+    pub drop_cap: Option<Arc<DropCapLayoutSpec>>,
+}
+
+impl Default for ResolvedParagraphStyle {
+    fn default() -> Self {
+        Self {
+            style_id: None,
+            alignment: ParagraphAlignment::Left,
+            outline_level: None,
+            indent_left_pt: 0.0,
+            indent_right_pt: 0.0,
+            indent_hanging_pt: 0.0,
+            indent_first_line_pt: 0.0,
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            line_spacing: LineSpacing::default(),
+            shading_color: None,
+            flags: PARA_FLAG_WIDOW_CONTROL
+                | PARA_FLAG_KINSOKU
+                | PARA_FLAG_OVERFLOW_PUNCT
+                | PARA_FLAG_WORD_WRAP
+                | PARA_FLAG_AUTO_SPACE_DN
+                | PARA_FLAG_AUTO_SPACE_DE
+                | PARA_FLAG_SNAP_TO_GRID,
+            borders: None,
+            tab_stops: Arc::from([]),
+            num_id: None,
+            ilvl: None,
+            default_run_style: ResolvedRunStyle::default(),
+            mark_run_style: None,
+            drop_cap: None,
+        }
+    }
+}
+
+impl ResolvedParagraphStyle {
+    #[must_use]
+    pub const fn keep_next(&self) -> bool {
+        (self.flags & PARA_FLAG_KEEP_NEXT) != 0
+    }
+
+    #[must_use]
+    pub const fn keep_lines(&self) -> bool {
+        (self.flags & PARA_FLAG_KEEP_LINES) != 0
+    }
+
+    #[must_use]
+    pub const fn widow_control(&self) -> bool {
+        (self.flags & PARA_FLAG_WIDOW_CONTROL) != 0
+    }
+
+    #[must_use]
+    pub const fn page_break_before(&self) -> bool {
+        (self.flags & PARA_FLAG_PAGE_BREAK_BEFORE) != 0
+    }
+
+    #[must_use]
+    pub const fn contextual_spacing(&self) -> bool {
+        (self.flags & PARA_FLAG_CONTEXTUAL_SPACING) != 0
+    }
+
+    #[must_use]
+    pub const fn bidi(&self) -> bool {
+        (self.flags & PARA_FLAG_BIDI) != 0
+    }
+
+    #[must_use]
+    pub const fn kinsoku(&self) -> bool {
+        (self.flags & PARA_FLAG_KINSOKU) != 0
+    }
+
+    #[must_use]
+    pub const fn overflow_punct(&self) -> bool {
+        (self.flags & PARA_FLAG_OVERFLOW_PUNCT) != 0
+    }
+
+    #[must_use]
+    pub const fn word_wrap(&self) -> bool {
+        (self.flags & PARA_FLAG_WORD_WRAP) != 0
+    }
+
+    #[must_use]
+    pub const fn auto_space_dn(&self) -> bool {
+        (self.flags & PARA_FLAG_AUTO_SPACE_DN) != 0
+    }
+
+    #[must_use]
+    pub const fn auto_space_de(&self) -> bool {
+        (self.flags & PARA_FLAG_AUTO_SPACE_DE) != 0
+    }
+
+    #[must_use]
+    pub const fn mirror_indents(&self) -> bool {
+        (self.flags & PARA_FLAG_MIRROR_INDENTS) != 0
+    }
+
+    #[must_use]
+    pub const fn has_explicit_jc(&self) -> bool {
+        (self.flags & PARA_FLAG_EXPLICIT_JC) != 0
+    }
+
+    #[must_use]
+    pub const fn snap_to_grid(&self) -> bool {
+        (self.flags & PARA_FLAG_SNAP_TO_GRID) != 0
+    }
+
+    #[must_use]
+    pub const fn suppress_line_numbers(&self) -> bool {
+        (self.flags & PARA_FLAG_SUPPRESS_LINE_NUMBERS) != 0
+    }
+
+    /// Returns `true` when `<w:suppressAutoHyphens/>` suppresses automatic hyphenation for this paragraph.
+    #[must_use]
+    pub const fn suppress_auto_hyphens(&self) -> bool {
+        (self.flags & PARA_FLAG_SUPPRESS_AUTO_HYPHENS) != 0
+    }
+
+    #[must_use]
+    pub fn mark_run_style(&self) -> &ResolvedRunStyle {
+        self.mark_run_style
+            .as_deref()
+            .unwrap_or(&self.default_run_style)
+    }
+}
+
+/// Bitflags from `w:tblPr/w:tblLook` controlling conditional table style formatting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct TableLookFlags {
+    pub first_row: bool,
+    pub last_row: bool,
+    pub first_col: bool,
+    pub last_col: bool,
+    pub no_h_band: bool,
+    pub no_v_band: bool,
+}
+
+impl TableLookFlags {
+    /// Parses `w:tblLook` attributes (`firstRow`, `lastRow`, `firstColumn`, `lastColumn`,
+    /// `noHBand`, `noVBand`) and legacy hex `w:val` bitflags (`0x0020..=0x0400`).
+    #[must_use]
+    pub fn from_element(elem: &OoxmlElement) -> Self {
+        let mut flags = Self::default();
+        if let Some(raw_val) = elem.wml_attr("val")
+            && let Ok(mask) = u16::from_str_radix(raw_val.trim(), 16)
+        {
+            flags.first_row = (mask & 0x0020) != 0;
+            flags.last_row = (mask & 0x0040) != 0;
+            flags.first_col = (mask & 0x0080) != 0;
+            flags.last_col = (mask & 0x0100) != 0;
+            flags.no_h_band = (mask & 0x0200) != 0;
+            flags.no_v_band = (mask & 0x0400) != 0;
+        }
+        apply_tbl_look_attr(elem, "firstRow", &mut flags.first_row);
+        apply_tbl_look_attr(elem, "lastRow", &mut flags.last_row);
+        apply_tbl_look_attr(elem, "firstColumn", &mut flags.first_col);
+        apply_tbl_look_attr(elem, "firstCol", &mut flags.first_col);
+        apply_tbl_look_attr(elem, "lastColumn", &mut flags.last_col);
+        apply_tbl_look_attr(elem, "lastCol", &mut flags.last_col);
+        apply_tbl_look_attr(elem, "noHBand", &mut flags.no_h_band);
+        apply_tbl_look_attr(elem, "noVBand", &mut flags.no_v_band);
+        flags
+    }
+}
+
+fn apply_tbl_look_attr(elem: &OoxmlElement, name: &str, target: &mut bool) {
+    if let Some(raw) = elem.wml_attr(name) {
+        *target = !matches!(raw, "0" | "false" | "off");
+    }
+}
+
+/// Table cell position and style context supplied when cascading cell paragraphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableCellStyleContext<'a> {
+    pub table_style_id: Option<&'a str>,
+    pub tbl_look: TableLookFlags,
+    pub row_index: usize,
+    pub row_count: usize,
+    pub col_index: usize,
+    pub col_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct PartialMarginsPt {
+    pub(crate) top: Option<f64>,
+    pub(crate) left: Option<f64>,
+    pub(crate) bottom: Option<f64>,
+    pub(crate) right: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StyleTableMargins {
+    pub(crate) tbl_cell_mar: PartialMarginsPt,
+    pub(crate) tc_mar: PartialMarginsPt,
+    pub(crate) cond_tc_mar: Vec<(TableStyleRegion, PartialMarginsPt)>,
+}
+
+#[derive(Debug, Clone)]
+struct StyleEntry {
+    def: StyleDefinition,
+    style_id_arc: Arc<str>,
+    tabs: Vec<TabEdit>,
+    num_id: Option<String>,
+    ilvl: Option<u8>,
+    table_margins: StyleTableMargins,
+    r_pr_opentype: OpenTypeFeatureSettings,
+    r_pr_variations: Vec<FontVariationCoord>,
+    cond_r_pr_typo: Vec<(
+        TableStyleRegion,
+        OpenTypeFeatureSettings,
+        Vec<FontVariationCoord>,
+    )>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TabEdit {
+    pub(crate) position_twips: i32,
+    pub(crate) alignment: TabStopAlignment,
+    pub(crate) leader: TabStopLeader,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DocDefaults {
+    p_pr: Vec<OoxmlProperty>,
+    p_borders: Vec<BorderEdgeWrite>,
+    tabs: Vec<TabEdit>,
+    r_pr: Vec<OoxmlProperty>,
+    opentype: OpenTypeFeatureSettings,
+    variations: Vec<FontVariationCoord>,
+}
+
+/// Indexed, immutable document style cascade built once per package revision.
+#[derive(Debug, Clone)]
+pub struct StyleCascade {
+    theme: ThemeCatalog,
+    compat: CompatibilityProfile,
+    doc_defaults: DocDefaults,
+    styles: BTreeMap<String, StyleEntry>,
+    default_paragraph_style_id: Option<String>,
+    default_character_style_id: Option<String>,
+    default_table_style_id: Option<String>,
+    default_tab_stop_pt: f64,
+    cache_token: [u8; 32],
+}
+
+impl StyleCascade {
+    /// Builds a [`StyleCascade`] from `pkg`, `theme`, and `compat`.
+    #[must_use]
+    pub fn from_package(
+        pkg: &OoxmlPackage,
+        theme: &ThemeCatalog,
+        compat: &CompatibilityProfile,
+    ) -> Self {
+        let styles_root = styles_part_id(pkg)
+            .and_then(|id| pkg.part(&id))
+            .map(|p| p.root.as_ref());
+        let settings_root = settings_part_id(pkg)
+            .and_then(|id| pkg.part(&id))
+            .map(|p| p.root.as_ref());
+
+        let doc_defaults = styles_root.map(parse_doc_defaults).unwrap_or_default();
+        let raw_defs = list_styles(pkg);
+        let style_extras = styles_root
+            .map(collect_style_xml_extras)
+            .unwrap_or_default();
+
+        let mut styles = BTreeMap::new();
+        let mut default_p: Option<String> = None;
+        let mut default_c: Option<String> = None;
+        let mut default_t: Option<String> = None;
+
+        for def in raw_defs.into_iter().take(MAX_STYLE_DEFINITIONS) {
+            if !is_valid_style_id(&def.style_id) {
+                continue;
+            }
+            update_default_style_id(
+                def.kind,
+                &def.style_id,
+                def.is_default,
+                &mut default_p,
+                &mut default_c,
+                &mut default_t,
+            );
+            let extra = style_extras.get(&def.style_id);
+            let tabs = extra.map(|e| e.tabs.clone()).unwrap_or_default();
+            let num_id = extra.and_then(|e| e.num_id.clone());
+            let ilvl = extra.and_then(|e| e.ilvl);
+            let table_margins = extra.map(|e| e.table_margins.clone()).unwrap_or_default();
+            let r_pr_opentype =
+                extra.map_or_else(OpenTypeFeatureSettings::default, |e| e.r_pr_opentype);
+            let r_pr_variations = extra.map(|e| e.r_pr_variations.clone()).unwrap_or_default();
+            let cond_r_pr_typo = extra.map(|e| e.cond_r_pr_typo.clone()).unwrap_or_default();
+            let style_id_arc: Arc<str> = Arc::from(def.style_id.as_str());
+            styles.insert(
+                def.style_id.clone(),
+                StyleEntry {
+                    def,
+                    style_id_arc,
+                    tabs,
+                    num_id,
+                    ilvl,
+                    table_margins,
+                    r_pr_opentype,
+                    r_pr_variations,
+                    cond_r_pr_typo,
+                },
+            );
+        }
+
+        let default_tab_stop_pt = parse_default_tab_stop_pt(settings_root);
+        let mut cascade = Self {
+            theme: theme.clone(),
+            compat: *compat,
+            doc_defaults,
+            styles,
+            default_paragraph_style_id: default_p,
+            default_character_style_id: default_c,
+            default_table_style_id: default_t,
+            default_tab_stop_pt,
+            cache_token: [0u8; 32],
+        };
+        cascade.cache_token = cascade.compute_cache_token();
+        cascade
+    }
+
+    /// Deterministic 256-bit digest covering styles, theme, and compatibility rules.
+    #[must_use]
+    pub const fn cache_token(&self) -> [u8; 32] {
+        self.cache_token
+    }
+
+    /// Default tab interval in points (`w:defaultTabStop`, default 36.0 pt).
+    #[must_use]
+    pub const fn default_tab_stop_pt(&self) -> f64 {
+        self.default_tab_stop_pt
+    }
+
+    pub(crate) const fn theme(&self) -> &ThemeCatalog {
+        &self.theme
+    }
+
+    pub(crate) fn table_style_chain_entries(
+        &self,
+        style_id: Option<&str>,
+    ) -> Vec<(&StyleDefinition, &StyleTableMargins)> {
+        self.table_style_chain(style_id)
+            .into_iter()
+            .map(|e| (&e.def, &e.table_margins))
+            .collect()
+    }
+
+    /// Resolves the `w:numId` associated with `style_id` via its `basedOn` chain.
+    #[must_use]
+    pub fn style_num_id(&self, style_id: &str) -> Option<&str> {
+        let mut current = Some(style_id);
+        let mut visited = BTreeSet::new();
+        while let Some(id) = current {
+            if visited.len() >= MAX_STYLE_CHAIN_DEPTH || !visited.insert(id) {
+                break;
+            }
+            let entry = self.styles.get(id)?;
+            if let Some(num_id) = entry.num_id.as_deref() {
+                return Some(num_id);
+            }
+            current = entry.def.based_on.as_deref();
+        }
+        None
+    }
+
+    /// Resolves a paragraph's cascaded properties and inherited content/mark run styles.
+    #[must_use]
+    pub fn resolve_paragraph(
+        &self,
+        p_style_id: Option<&str>,
+        direct_p_pr: Option<&OoxmlElement>,
+        table_ctx: Option<&TableCellStyleContext<'_>>,
+    ) -> ResolvedParagraphStyle {
+        self.resolve_paragraph_for_markup_mode(
+            p_style_id,
+            direct_p_pr,
+            table_ctx,
+            MarkupViewMode::NoMarkup,
+        )
+    }
+
+    /// Resolves a paragraph's cascaded properties for the requested [`MarkupViewMode`].
+    #[must_use]
+    pub fn resolve_paragraph_for_markup_mode(
+        &self,
+        p_style_id: Option<&str>,
+        direct_p_pr: Option<&OoxmlElement>,
+        table_ctx: Option<&TableCellStyleContext<'_>>,
+        mode: MarkupViewMode,
+    ) -> ResolvedParagraphStyle {
+        let regions = table_ctx.map(active_table_regions);
+        self.resolve_paragraph_with_regions_for_mode(
+            p_style_id,
+            direct_p_pr,
+            table_ctx.and_then(|c| c.table_style_id),
+            regions.as_deref(),
+            mode,
+        )
+    }
+
+    pub(crate) fn resolve_paragraph_with_regions_for_mode(
+        &self,
+        p_style_id: Option<&str>,
+        direct_p_pr: Option<&OoxmlElement>,
+        table_style_id: Option<&str>,
+        regions: Option<&[TableStyleRegion]>,
+        mode: MarkupViewMode,
+    ) -> ResolvedParagraphStyle {
+        let has_ppr_change = mode == MarkupViewMode::Original
+            && direct_p_pr.is_some_and(|el| last_wml_child(el, "pPrChange").is_some());
+        let effective_p_pr = effective_p_pr_for_mode(direct_p_pr, mode);
+        let style_hint = if has_ppr_change { None } else { p_style_id };
+        let direct_p_props = effective_p_pr
+            .map(|el| extract_simple_wml_props(el, &["pBdr", "tabs", "pPrChange"]))
+            .unwrap_or_default();
+        let explicit_style_id = style_hint
+            .filter(|id| is_valid_style_id(id))
+            .or_else(|| style_id_from_props(&direct_p_props, "pStyle"));
+        let p_chain = self.paragraph_chain(explicit_style_id);
+
+        let table_layers =
+            regions.map(|regs| self.collect_table_cell_layers_for_regions(table_style_id, regs));
+        let strict_table = self
+            .compat
+            .applies(CompatibilityRule::StrictTableStyleHierarchy);
+        let table_has_sz = table_layers
+            .as_ref()
+            .is_some_and(|layers| props_have_positive_sz(&layers.r_pr, "sz"));
+        let table_has_sz_cs = table_layers
+            .as_ref()
+            .is_some_and(|layers| props_have_positive_sz(&layers.r_pr, "szCs"));
+
+        let mut p_acc = ParagraphAccumulator::new(
+            &self.theme,
+            ParagraphCompatFlags {
+                allow_contextual_spacing: self
+                    .compat
+                    .applies(CompatibilityRule::ContextualSpacingCollapse),
+                fixed_paragraph_spacing: self
+                    .compat
+                    .applies(CompatibilityRule::FixedParagraphSpacing),
+            },
+        );
+        p_acc.apply_doc_defaults(&self.doc_defaults);
+        if let Some(ref tbl) = table_layers {
+            p_acc.apply_table_layers(tbl);
+        }
+        for entry in &p_chain {
+            let is_default_para = self.default_paragraph_style_id.as_deref()
+                == Some(entry.def.style_id.as_str())
+                && table_layers.is_some()
+                && !strict_table;
+            p_acc.apply_style_entry(entry, is_default_para);
+        }
+        if let Some(direct) = effective_p_pr {
+            p_acc.apply_direct_element(direct, &direct_p_props);
+        }
+
+        let resolved_style_id = p_chain
+            .last()
+            .map(|e| Arc::clone(&e.style_id_arc))
+            .or_else(|| explicit_style_id.map(Arc::from));
+
+        let default_run_style = self.resolve_paragraph_content_run(
+            table_layers.as_ref(),
+            &p_chain,
+            LegacyTableFilter {
+                enabled: table_layers.is_some() && !strict_table,
+                drop_sz: table_has_sz,
+                drop_sz_cs: table_has_sz_cs,
+            },
+        );
+
+        let mark_run_style = effective_p_pr
+            .and_then(|ppr| find_wml_child(ppr, "rPr"))
+            .filter(|rpr| !rpr.children.is_empty())
+            .map(|mark_rpr| {
+                Arc::new(self.resolve_run_for_markup_mode(
+                    &default_run_style,
+                    None,
+                    Some(mark_rpr),
+                    mode,
+                ))
+            });
+
+        p_acc.finish(resolved_style_id, default_run_style, mark_run_style)
+    }
+
+    /// Resolves a run's formatting over `inherited_run`, applying an optional character style
+    /// (`r_style_id` or `w:rPr/w:rStyle`) and direct `w:rPr` properties.
+    #[must_use]
+    pub fn resolve_run(
+        &self,
+        inherited_run: &ResolvedRunStyle,
+        r_style_id: Option<&str>,
+        direct_r_pr: Option<&OoxmlElement>,
+    ) -> ResolvedRunStyle {
+        self.resolve_run_for_markup_mode(
+            inherited_run,
+            r_style_id,
+            direct_r_pr,
+            MarkupViewMode::NoMarkup,
+        )
+    }
+
+    /// Resolves a run's formatting for the requested [`MarkupViewMode`].
+    #[must_use]
+    pub fn resolve_run_for_markup_mode(
+        &self,
+        inherited_run: &ResolvedRunStyle,
+        r_style_id: Option<&str>,
+        direct_r_pr: Option<&OoxmlElement>,
+        mode: MarkupViewMode,
+    ) -> ResolvedRunStyle {
+        let has_rpr_change = mode == MarkupViewMode::Original
+            && direct_r_pr.is_some_and(|el| last_wml_child(el, "rPrChange").is_some());
+        let effective_r_pr = effective_r_pr_for_mode(direct_r_pr, mode);
+        let style_hint = if has_rpr_change { None } else { r_style_id };
+        let direct_props = effective_r_pr
+            .map(|el| extract_simple_wml_props(el, &["rPrChange"]))
+            .unwrap_or_default();
+        self.resolve_run_with_props_and_element(
+            inherited_run,
+            style_hint,
+            &direct_props,
+            effective_r_pr,
+        )
+    }
+
+    /// Resolves a run's formatting over `inherited_run` using pre-extracted direct [`OoxmlProperty`] values.
+    #[must_use]
+    pub fn resolve_run_with_props(
+        &self,
+        inherited_run: &ResolvedRunStyle,
+        r_style_id: Option<&str>,
+        direct_props: &[OoxmlProperty],
+    ) -> ResolvedRunStyle {
+        self.resolve_run_with_props_and_element(inherited_run, r_style_id, direct_props, None)
+    }
+
+    fn resolve_run_with_props_and_element(
+        &self,
+        inherited_run: &ResolvedRunStyle,
+        r_style_id: Option<&str>,
+        direct_props: &[OoxmlProperty],
+        effective_r_pr: Option<&OoxmlElement>,
+    ) -> ResolvedRunStyle {
+        let explicit_r_style = r_style_id
+            .filter(|id| is_valid_style_id(id))
+            .or_else(|| style_id_from_props(direct_props, "rStyle"));
+        let char_props = explicit_r_style
+            .map(|id| self.character_chain_props(id))
+            .unwrap_or_default();
+        let char_typo = explicit_r_style
+            .map(|id| self.character_chain_typo(id))
+            .unwrap_or_default();
+
+        let mut acc = RunAccumulator::from_inherited(inherited_run);
+        if !char_props.is_empty() {
+            acc.apply_level(&char_props, ToggleRole::Xor, &self.theme);
+        }
+        for (ot, vars) in char_typo {
+            acc.apply_typography(ot, &vars);
+        }
+        if !direct_props.is_empty() {
+            acc.apply_level(direct_props, ToggleRole::Direct, &self.theme);
+        }
+        if let Some(rpr) = effective_r_pr {
+            acc.apply_r_pr_element(rpr);
+        }
+        acc.finish(&self.theme)
+    }
+
+    /// Returns an application-default run style (before `docDefaults`) or `docDefaults` run style.
+    #[must_use]
+    pub fn doc_defaults_run_style(&self) -> ResolvedRunStyle {
+        let mut acc =
+            RunAccumulator::new(self.compat.applies(CompatibilityRule::OptionalLigatures));
+        acc.apply_level(&self.doc_defaults.r_pr, ToggleRole::Defaults, &self.theme);
+        acc.apply_typography(self.doc_defaults.opentype, &self.doc_defaults.variations);
+        acc.finish(&self.theme)
+    }
+
+    /// Resolves the `LineNumber` character style when defined, starting from 9pt `#666666` fallback.
+    #[must_use]
+    pub fn resolve_line_number_character_style(&self) -> Option<ResolvedRunStyle> {
+        let chain = self.style_chain("LineNumber", StyleKind::Character);
+        if chain.is_empty() {
+            return None;
+        }
+        let mut base = self.doc_defaults_run_style();
+        base.font_size_pt = 9.0;
+        base.color = Some(RgbColor::new(0x66, 0x66, 0x66));
+        Some(self.resolve_run(&base, Some("LineNumber"), None))
+    }
+
+    fn resolve_paragraph_content_run(
+        &self,
+        table_layers: Option<&TableCellLayers>,
+        p_chain: &[&StyleEntry],
+        legacy_filter: LegacyTableFilter,
+    ) -> ResolvedRunStyle {
+        let mut acc =
+            RunAccumulator::new(self.compat.applies(CompatibilityRule::OptionalLigatures));
+        acc.apply_level(&self.doc_defaults.r_pr, ToggleRole::Defaults, &self.theme);
+        acc.apply_typography(self.doc_defaults.opentype, &self.doc_defaults.variations);
+        if let Some(tbl) = table_layers {
+            if !tbl.r_pr.is_empty() {
+                acc.apply_level(&tbl.r_pr, ToggleRole::Xor, &self.theme);
+            }
+            for (ot, vars) in &tbl.typo_layers {
+                acc.apply_typography(*ot, vars);
+            }
+        }
+        let para_r_props = self.collect_paragraph_run_props(p_chain, legacy_filter);
+        if !para_r_props.is_empty() {
+            acc.apply_level(&para_r_props, ToggleRole::Xor, &self.theme);
+        }
+        for entry in p_chain {
+            acc.apply_typography(entry.r_pr_opentype, &entry.r_pr_variations);
+        }
+        acc.finish(&self.theme)
+    }
+
+    fn collect_paragraph_run_props(
+        &self,
+        p_chain: &[&StyleEntry],
+        legacy_filter: LegacyTableFilter,
+    ) -> Vec<OoxmlProperty> {
+        let mut out = Vec::new();
+        for entry in p_chain {
+            let is_default_para =
+                self.default_paragraph_style_id.as_deref() == Some(entry.def.style_id.as_str());
+            if legacy_filter.enabled && is_default_para {
+                for prop in &entry.def.r_pr {
+                    if should_drop_legacy_default_run_prop(prop, legacy_filter) {
+                        continue;
+                    }
+                    out.push(prop.clone());
+                }
+            } else {
+                out.extend(entry.def.r_pr.iter().cloned());
+            }
+        }
+        out
+    }
+
+    fn paragraph_chain(&self, style_id: Option<&str>) -> Vec<&StyleEntry> {
+        if let Some(id) = style_id {
+            let chain = self.style_chain(id, StyleKind::Paragraph);
+            if !chain.is_empty() {
+                return chain;
+            }
+        }
+        if let Some(default_id) = self.default_paragraph_style_id.as_deref() {
+            return self.style_chain(default_id, StyleKind::Paragraph);
+        }
+        Vec::new()
+    }
+
+    fn character_chain_props(&self, style_id: &str) -> Vec<OoxmlProperty> {
+        let chain = self.style_chain(style_id, StyleKind::Character);
+        let mut out = Vec::new();
+        for entry in chain {
+            if self.default_character_style_id.as_deref() == Some(entry.def.style_id.as_str()) {
+                continue;
+            }
+            out.extend(entry.def.r_pr.iter().cloned());
+        }
+        out
+    }
+
+    fn character_chain_typo(
+        &self,
+        style_id: &str,
+    ) -> Vec<(OpenTypeFeatureSettings, Vec<FontVariationCoord>)> {
+        let chain = self.style_chain(style_id, StyleKind::Character);
+        let mut out = Vec::new();
+        for entry in chain {
+            if self.default_character_style_id.as_deref() == Some(entry.def.style_id.as_str()) {
+                continue;
+            }
+            if !entry.r_pr_opentype.is_default() || !entry.r_pr_variations.is_empty() {
+                out.push((entry.r_pr_opentype, entry.r_pr_variations.clone()));
+            }
+        }
+        out
+    }
+
+    fn style_chain(&self, style_id: &str, expected_kind: StyleKind) -> Vec<&StyleEntry> {
+        let Some(tip) = self.styles.get(style_id) else {
+            return Vec::new();
+        };
+        if tip.def.kind != expected_kind {
+            return Vec::new();
+        }
+        let mut tip_first = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut current = Some(style_id);
+        while let Some(id) = current {
+            if tip_first.len() >= MAX_STYLE_CHAIN_DEPTH || !visited.insert(id) {
+                break;
+            }
+            let Some(entry) = self.styles.get(id) else {
+                break;
+            };
+            if entry.def.kind != expected_kind {
+                break;
+            }
+            tip_first.push(entry);
+            current = entry.def.based_on.as_deref();
+        }
+        tip_first.reverse();
+        tip_first
+    }
+
+    fn collect_table_cell_layers_for_regions(
+        &self,
+        table_style_id: Option<&str>,
+        regions: &[TableStyleRegion],
+    ) -> TableCellLayers {
+        let chain = self.table_style_chain(table_style_id);
+        let mut layers = TableCellLayers::default();
+        if chain.is_empty() {
+            return layers;
+        }
+        for entry in &chain {
+            layers.p_pr.extend(entry.def.p_pr.iter().cloned());
+            layers.p_borders.extend(entry.def.p_borders.iter().cloned());
+            layers.r_pr.extend(entry.def.r_pr.iter().cloned());
+            if !entry.r_pr_opentype.is_default() || !entry.r_pr_variations.is_empty() {
+                layers
+                    .typo_layers
+                    .push((entry.r_pr_opentype, entry.r_pr_variations.clone()));
+            }
+        }
+        for &region in regions {
+            for entry in &chain {
+                for cond in &entry.def.tbl_style_pr {
+                    if cond.region == region {
+                        layers.p_pr.extend(cond.p_pr.iter().cloned());
+                        layers.r_pr.extend(cond.r_pr.iter().cloned());
+                    }
+                }
+                for (cond_region, ot, vars) in &entry.cond_r_pr_typo {
+                    if *cond_region == region && (!ot.is_default() || !vars.is_empty()) {
+                        layers.typo_layers.push((*ot, vars.clone()));
+                    }
+                }
+            }
+        }
+        layers
+    }
+
+    fn table_style_chain(&self, style_id: Option<&str>) -> Vec<&StyleEntry> {
+        if let Some(id) = style_id
+            && is_valid_style_id(id)
+        {
+            let chain = self.style_chain(id, StyleKind::Table);
+            if !chain.is_empty() {
+                return chain;
+            }
+        }
+        if let Some(default_id) = self.default_table_style_id.as_deref() {
+            return self.style_chain(default_id, StyleKind::Table);
+        }
+        Vec::new()
+    }
+
+    fn compute_cache_token(&self) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        self.theme.update_hash(&mut hasher);
+        hasher.update([
+            u8::from(self.compat.applies(CompatibilityRule::OptionalLigatures)),
+            u8::from(
+                self.compat
+                    .applies(CompatibilityRule::StrictTableStyleHierarchy),
+            ),
+            u8::from(
+                self.compat
+                    .applies(CompatibilityRule::FixedParagraphSpacing),
+            ),
+            u8::from(
+                self.compat
+                    .applies(CompatibilityRule::IgnoreIndentAsNumberingTabStop),
+            ),
+            u8::from(
+                self.compat
+                    .applies(CompatibilityRule::AdjustLineHeightInTable),
+            ),
+            u8::from(
+                self.compat
+                    .applies(CompatibilityRule::PreserveExactLineBaseline),
+            ),
+            u8::from(
+                self.compat
+                    .applies(CompatibilityRule::ContextualSpacingCollapse),
+            ),
+        ]);
+        hasher.update(self.default_tab_stop_pt.to_bits().to_le_bytes());
+        hash_opt_str(&mut hasher, self.default_paragraph_style_id.as_deref());
+        hash_opt_str(&mut hasher, self.default_character_style_id.as_deref());
+        hash_opt_str(&mut hasher, self.default_table_style_id.as_deref());
+        hash_doc_defaults(&mut hasher, &self.doc_defaults);
+        hasher.update((self.styles.len() as u64).to_le_bytes());
+        for (id, entry) in &self.styles {
+            hash_style_entry(&mut hasher, id, entry);
+        }
+        hasher.finalize().into()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LegacyTableFilter {
+    enabled: bool,
+    drop_sz: bool,
+    drop_sz_cs: bool,
+}
+
+#[derive(Debug, Default)]
+struct TableCellLayers {
+    p_pr: Vec<OoxmlProperty>,
+    p_borders: Vec<BorderEdgeWrite>,
+    r_pr: Vec<OoxmlProperty>,
+    typo_layers: Vec<(OpenTypeFeatureSettings, Vec<FontVariationCoord>)>,
+}
+
+#[derive(Debug, Default)]
+struct StyleXmlExtras {
+    tabs: Vec<TabEdit>,
+    num_id: Option<String>,
+    ilvl: Option<u8>,
+    table_margins: StyleTableMargins,
+    r_pr_opentype: OpenTypeFeatureSettings,
+    r_pr_variations: Vec<FontVariationCoord>,
+    cond_r_pr_typo: Vec<(
+        TableStyleRegion,
+        OpenTypeFeatureSettings,
+        Vec<FontVariationCoord>,
+    )>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToggleRole {
+    Defaults,
+    Xor,
+    Direct,
+}
+
+struct RunAccumulator {
+    style: ResolvedRunStyle,
+    font_family_cs: Option<Arc<str>>,
+    font_size_cs_pt: Option<f32>,
+    underline_color: Option<RgbColor>,
+    lang_east_asia: Option<Arc<str>>,
+    lang_bidi: Option<Arc<str>>,
+    border: Option<ResolvedBorderEdge>,
+    opentype: OpenTypeFeatureSettings,
+    variations: Option<Arc<[FontVariationCoord]>>,
+}
+
+impl RunAccumulator {
+    fn new(optional_ligatures: bool) -> Self {
+        let mut style = ResolvedRunStyle::default();
+        if optional_ligatures {
+            style.flags |= RUN_FLAG_OPTIONAL_LIGATURES;
+        }
+        Self {
+            style,
+            font_family_cs: None,
+            font_size_cs_pt: None,
+            underline_color: None,
+            lang_east_asia: None,
+            lang_bidi: None,
+            border: None,
+            opentype: OpenTypeFeatureSettings::default(),
+            variations: None,
+        }
+    }
+
+    fn from_inherited(inherited: &ResolvedRunStyle) -> Self {
+        let mut style = inherited.clone();
+        if (style.flags & RUN_FLAG_CS_LANE_APPLIED) != 0 {
+            restore_latin_lane(&mut style);
+        }
+        let extras = style.extras.as_deref();
+        let font_family_cs = extras.and_then(|e| e.font_family_cs.clone());
+        let font_size_cs_pt = extras.and_then(|e| e.font_size_cs_pt);
+        let underline_color = extras.and_then(|e| e.underline_color);
+        let lang_east_asia = extras.and_then(|e| e.lang_east_asia.clone());
+        let lang_bidi = extras.and_then(|e| e.lang_bidi.clone());
+        let border = extras.and_then(|e| e.border.clone());
+        let opentype = extras.map_or_else(OpenTypeFeatureSettings::default, |e| e.opentype);
+        let variations = extras.and_then(|e| e.variations.clone());
+        Self {
+            style,
+            font_family_cs,
+            font_size_cs_pt,
+            underline_color,
+            lang_east_asia,
+            lang_bidi,
+            border,
+            opentype,
+            variations,
+        }
+    }
+
+    fn apply_r_pr_element(&mut self, rpr: &OoxmlElement) {
+        let ot = read_rpr_opentype(rpr);
+        let vars = read_rpr_variations(rpr);
+        self.apply_typography(ot, &vars);
+    }
+
+    fn apply_typography(&mut self, ot: OpenTypeFeatureSettings, vars: &[FontVariationCoord]) {
+        if let Some(lig) = ot.ligatures {
+            self.opentype.ligatures = Some(lig);
+        }
+        if ot.num_form != OpenTypeNumForm::Default {
+            self.opentype.num_form = ot.num_form;
+        }
+        if ot.num_spacing != OpenTypeNumSpacing::Default {
+            self.opentype.num_spacing = ot.num_spacing;
+        }
+        if let Some(calt) = ot.contextual_alternates {
+            self.opentype.contextual_alternates = Some(calt);
+        }
+        let sets = ot.masked_stylistic_sets();
+        if sets != 0 {
+            self.opentype.stylistic_sets = sets;
+        }
+        if !vars.is_empty() {
+            let mut merged: Vec<FontVariationCoord> = self
+                .variations
+                .as_deref()
+                .map_or_else(Vec::new, <[FontVariationCoord]>::to_vec);
+            for coord in vars {
+                if let Some(existing) = merged.iter_mut().find(|c| c.tag == coord.tag) {
+                    existing.value = coord.value;
+                } else if merged.len() < MAX_VARIATION_AXES {
+                    merged.push(*coord);
+                }
+            }
+            self.variations = (!merged.is_empty()).then(|| Arc::from(merged));
+        }
+    }
+
+    fn apply_level(&mut self, props: &[OoxmlProperty], role: ToggleRole, theme: &ThemeCatalog) {
+        let mut level_toggles: [Option<bool>; 12] = [None; 12];
+        for prop in props {
+            if let Some(toggle_idx) = toggle_index(&prop.local_name) {
+                level_toggles[toggle_idx] = Some(on_off_prop(prop));
+                continue;
+            }
+            self.apply_non_toggle_prop(prop, theme);
+        }
+        self.apply_toggles(&level_toggles, role);
+    }
+
+    fn apply_non_toggle_prop(&mut self, prop: &OoxmlProperty, theme: &ThemeCatalog) {
+        match prop.local_name.as_str() {
+            "rFonts" => self.apply_r_fonts(prop, theme),
+            "sz" => {
+                if let Some(hp) = parse_positive_u32_attr(prop, "val") {
+                    self.style.font_size_pt = HalfPoints(hp).to_points().value() as f32;
+                }
+            }
+            "szCs" => {
+                if let Some(hp) = parse_positive_u32_attr(prop, "val") {
+                    self.font_size_cs_pt = Some(HalfPoints(hp).to_points().value() as f32);
+                }
+            }
+            "color" => self.style.color = resolve_wml_color_attr(prop, theme),
+            _ => self.apply_secondary_run_prop(prop, theme),
+        }
+    }
+
+    fn apply_secondary_run_prop(&mut self, prop: &OoxmlProperty, theme: &ThemeCatalog) {
+        match prop.local_name.as_str() {
+            "u" => {
+                let variant = prop
+                    .attributes
+                    .get("val")
+                    .map(|v| UnderlineStyle::from_wml(v))
+                    .unwrap_or(self.style.underline);
+                if variant == UnderlineStyle::None || !on_off_prop(prop) {
+                    self.style.underline = UnderlineStyle::None;
+                    self.underline_color = None;
+                } else {
+                    self.style.underline = variant;
+                    self.underline_color = prop
+                        .attributes
+                        .get("themeColor")
+                        .and_then(|tc| {
+                            theme.resolve_color_with_modifiers(
+                                tc,
+                                prop.attributes.get("themeTint").map(String::as_str),
+                                prop.attributes.get("themeShade").map(String::as_str),
+                            )
+                        })
+                        .or_else(|| {
+                            prop.attributes
+                                .get("color")
+                                .and_then(|c| RgbColor::from_hex(c))
+                        });
+                }
+            }
+            "dstrike" => set_flag(
+                &mut self.style.flags,
+                RUN_FLAG_DOUBLE_STRIKE,
+                on_off_prop(prop),
+            ),
+            "highlight" => {
+                let val = prop.attributes.get("val").map(String::as_str).unwrap_or("");
+                self.style.highlight = HighlightColor::from_wml(val);
+            }
+            "shd" => {
+                self.style.shading_color = resolve_shading_attrs(&prop.attributes, Some(theme));
+            }
+            "vertAlign" => match prop.attributes.get("val").map(String::as_str) {
+                Some("superscript") => self.style.vertical_align = VerticalAlign::Superscript,
+                Some("subscript") => self.style.vertical_align = VerticalAlign::Subscript,
+                Some("baseline") => self.style.vertical_align = VerticalAlign::Baseline,
+                _ => {}
+            },
+            "position" => {
+                if let Some(hp) = parse_signed_i32_attr(prop, "val") {
+                    self.style.baseline_shift_pt = (f64::from(hp) / 2.0) as f32;
+                }
+            }
+            "spacing" => {
+                if let Some(tw) = parse_signed_i32_attr(prop, "val")
+                    && tw.abs() <= 9_999_999
+                {
+                    self.style.letter_spacing_pt = Twips(tw).to_points().value() as f32;
+                }
+            }
+            "w" => {
+                if let Some(pct) = parse_positive_u32_attr(prop, "val")
+                    && pct <= 600
+                {
+                    self.style.horizontal_scale_pct = pct as u16;
+                }
+            }
+            "kern" => {
+                if let Some(hp) = parse_nonneg_u32_attr(prop, "val") {
+                    self.style.kerning_min_pt = HalfPoints(hp).to_points().value() as f32;
+                    set_flag(&mut self.style.flags, RUN_FLAG_KERNING_ENABLED, hp > 0);
+                }
+            }
+            "rtl" => set_flag(&mut self.style.flags, RUN_FLAG_RTL, on_off_prop(prop)),
+            "cs" => set_flag(&mut self.style.flags, RUN_FLAG_CS, on_off_prop(prop)),
+            "noProof" => set_flag(&mut self.style.flags, RUN_FLAG_NO_PROOF, on_off_prop(prop)),
+            "lang" => {
+                if let Some(v) = prop.attributes.get("val") {
+                    self.style.lang = Some(Arc::from(v.as_str()));
+                }
+                if let Some(v) = prop.attributes.get("eastAsia") {
+                    self.lang_east_asia = Some(Arc::from(v.as_str()));
+                }
+                if let Some(v) = prop.attributes.get("bidi") {
+                    self.lang_bidi = Some(Arc::from(v.as_str()));
+                }
+            }
+            "bdr" => {
+                self.border = parse_border_from_map(&prop.attributes, Some(theme));
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_r_fonts(&mut self, prop: &OoxmlProperty, theme: &ThemeCatalog) {
+        let attrs = &prop.attributes;
+        if attrs.contains_key("ascii")
+            || attrs.contains_key("hAnsi")
+            || attrs.contains_key("asciiTheme")
+            || attrs.contains_key("hAnsiTheme")
+        {
+            self.style.flags |= RUN_FLAG_HAS_LATIN_REF;
+        }
+        let latin = resolve_font_slot(
+            attrs.get("asciiTheme").map(String::as_str),
+            attrs.get("ascii").map(String::as_str),
+            theme,
+        )
+        .or_else(|| {
+            resolve_font_slot(
+                attrs.get("hAnsiTheme").map(String::as_str),
+                attrs.get("hAnsi").map(String::as_str),
+                theme,
+            )
+        });
+        if let Some(name) = latin {
+            self.style.font_family = Some(Arc::from(name));
+        } else if attrs.contains_key("asciiTheme") || attrs.contains_key("hAnsiTheme") {
+            self.style.font_family = None;
+        }
+        if let Some(ea) = resolve_font_slot(
+            attrs.get("eastAsiaTheme").map(String::as_str),
+            attrs.get("eastAsia").map(String::as_str),
+            theme,
+        ) {
+            self.style.font_family_east_asia = Some(Arc::from(ea));
+            self.style.flags |= RUN_FLAG_EAST_ASIAN_AUTHORED;
+        }
+        if let Some(cs) = resolve_font_slot(
+            attrs.get("cstheme").map(String::as_str),
+            attrs.get("cs").map(String::as_str),
+            theme,
+        ) {
+            self.font_family_cs = Some(Arc::from(cs));
+        }
+    }
+
+    fn apply_toggles(&mut self, level_toggles: &[Option<bool>; 12], role: ToggleRole) {
+        for (idx, maybe_on) in level_toggles.iter().enumerate() {
+            let Some(on) = *maybe_on else {
+                continue;
+            };
+            let bit = 1u16 << idx;
+            match role {
+                ToggleRole::Direct => {
+                    set_flag(&mut self.style.toggle_values, bit, on);
+                    self.style.toggle_forced &= !bit;
+                }
+                ToggleRole::Defaults => {
+                    set_flag(&mut self.style.toggle_values, bit, on);
+                    set_flag(&mut self.style.toggle_forced, bit, on);
+                }
+                ToggleRole::Xor => {
+                    if !on {
+                        self.style.toggle_values &= !bit;
+                        self.style.toggle_forced &= !bit;
+                    } else if (self.style.toggle_forced & bit) != 0 {
+                        self.style.toggle_values |= bit;
+                    } else {
+                        self.style.toggle_values ^= bit;
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(mut self, theme: &ThemeCatalog) -> ResolvedRunStyle {
+        // Note: re-resolve theme font references cleanly against `theme`.
+        if let Some(ref fam) = self.style.font_family
+            && let Some(resolved) = theme.resolve_font(fam)
+        {
+            self.style.font_family = Some(Arc::from(resolved));
+        } else if (self.style.flags & RUN_FLAG_HAS_LATIN_REF) == 0
+            && self.style.font_family.is_none()
+            && let Some(minor) = theme.resolve_font("minorHAnsi")
+        {
+            self.style.font_family = Some(Arc::from(minor));
+        }
+
+        if let Some(ref ea) = self.style.font_family_east_asia
+            && let Some(resolved) = theme.resolve_font(ea)
+        {
+            self.style.font_family_east_asia = Some(Arc::from(resolved));
+        } else if self.style.font_family_east_asia.is_none()
+            && let Some(minor_ea) = theme.resolve_font("minorEastAsia")
+        {
+            self.style.font_family_east_asia = Some(Arc::from(minor_ea));
+        }
+
+        if let Some(ref cs) = self.font_family_cs
+            && let Some(resolved) = theme.resolve_font(cs)
+        {
+            self.font_family_cs = Some(Arc::from(resolved));
+        }
+
+        let has_extras = self.font_family_cs.is_some()
+            || self.font_size_cs_pt.is_some()
+            || self.underline_color.is_some()
+            || self.lang_east_asia.is_some()
+            || self.lang_bidi.is_some()
+            || self.border.is_some()
+            || !self.opentype.is_default()
+            || self.variations.is_some();
+
+        if has_extras {
+            let ex = self.style.extras_mut();
+            ex.font_family_cs = self.font_family_cs;
+            ex.font_size_cs_pt = self.font_size_cs_pt;
+            ex.underline_color = self.underline_color;
+            ex.lang_east_asia = self.lang_east_asia;
+            ex.lang_bidi = self.lang_bidi;
+            ex.border = self.border;
+            ex.opentype = self.opentype;
+            ex.variations = self.variations;
+        }
+
+        if self.style.is_rtl() || self.style.is_cs() {
+            apply_cs_lane(&mut self.style);
+        }
+
+        self.style
+    }
+}
+
+fn restore_latin_lane(style: &mut ResolvedRunStyle) {
+    style.flags &= !RUN_FLAG_CS_LANE_APPLIED;
+    if let Some(ex) = style.extras.as_mut() {
+        let ex_mut = Arc::make_mut(ex);
+        style.font_family = ex_mut.latin_lane_font.take();
+        style.font_family_east_asia = ex_mut.latin_lane_font_east_asia.take();
+        if let Some(sz) = ex_mut.latin_lane_size_pt.take() {
+            style.font_size_pt = sz;
+        }
+        set_flag(
+            &mut style.toggle_values,
+            TOGGLE_BIT_B,
+            ex_mut.latin_lane_bold,
+        );
+        set_flag(
+            &mut style.toggle_values,
+            TOGGLE_BIT_I,
+            ex_mut.latin_lane_italic,
+        );
+        ex_mut.latin_lane_bold = false;
+        ex_mut.latin_lane_italic = false;
+    }
+}
+
+fn apply_cs_lane(style: &mut ResolvedRunStyle) {
+    let latin_font = style.font_family.clone();
+    let latin_ea_font = style.font_family_east_asia.clone();
+    let latin_size = style.font_size_pt;
+    let latin_bold = style.is_bold();
+    let latin_italic = style.is_italic();
+
+    let cs_font: Arc<str> = style
+        .font_family_cs()
+        .map(Arc::from)
+        .unwrap_or_else(|| Arc::from("Times New Roman"));
+    let cs_size = style.font_size_cs_pt();
+    let cs_bold = style.is_bold_cs();
+    let cs_italic = style.is_italic_cs();
+
+    let ex = style.extras_mut();
+    ex.latin_lane_font = latin_font;
+    ex.latin_lane_font_east_asia = latin_ea_font;
+    ex.latin_lane_size_pt = Some(latin_size);
+    ex.latin_lane_bold = latin_bold;
+    ex.latin_lane_italic = latin_italic;
+
+    style.font_family = Some(cs_font.clone());
+    style.font_family_east_asia = Some(cs_font);
+    style.font_size_pt = cs_size;
+    set_flag(&mut style.toggle_values, TOGGLE_BIT_B, cs_bold);
+    set_flag(&mut style.toggle_values, TOGGLE_BIT_I, cs_italic);
+    style.flags |= RUN_FLAG_CS_LANE_APPLIED;
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ParagraphCompatFlags {
+    allow_contextual_spacing: bool,
+    fixed_paragraph_spacing: bool,
+}
+
+struct ParagraphAccumulator<'a> {
+    theme: &'a ThemeCatalog,
+    allow_contextual_spacing: bool,
+    fixed_paragraph_spacing: bool,
+    style: ResolvedParagraphStyle,
+    before_lines: Option<i32>,
+    after_lines: Option<i32>,
+    line_twips: Option<i32>,
+    line_rule: Option<LineSpacingRule>,
+    borders: ResolvedParagraphBorders,
+    has_any_border: bool,
+    tabs_by_pos: BTreeMap<i32, ResolvedTabStop>,
+    has_num_pr: bool,
+}
+
+impl<'a> ParagraphAccumulator<'a> {
+    fn new(theme: &'a ThemeCatalog, compat_flags: ParagraphCompatFlags) -> Self {
+        Self {
+            theme,
+            allow_contextual_spacing: compat_flags.allow_contextual_spacing,
+            fixed_paragraph_spacing: compat_flags.fixed_paragraph_spacing,
+            style: ResolvedParagraphStyle::default(),
+            before_lines: None,
+            after_lines: None,
+            line_twips: None,
+            line_rule: None,
+            borders: ResolvedParagraphBorders::default(),
+            has_any_border: false,
+            tabs_by_pos: BTreeMap::new(),
+            has_num_pr: false,
+        }
+    }
+
+    fn apply_doc_defaults(&mut self, defaults: &DocDefaults) {
+        self.apply_props(&defaults.p_pr, false);
+        self.apply_border_writes(&defaults.p_borders);
+        self.apply_tabs(&defaults.tabs);
+    }
+
+    fn apply_table_layers(&mut self, layers: &TableCellLayers) {
+        self.apply_props(&layers.p_pr, false);
+        self.apply_border_writes(&layers.p_borders);
+    }
+
+    fn apply_style_entry(&mut self, entry: &StyleEntry, filter_legacy_default: bool) {
+        self.apply_props(&entry.def.p_pr, filter_legacy_default);
+        self.apply_border_writes(&entry.def.p_borders);
+        self.apply_tabs(&entry.tabs);
+        if let Some(ref num_id) = entry.num_id {
+            if num_id == "0" {
+                self.style.num_id = None;
+                self.style.ilvl = None;
+                self.has_num_pr = false;
+            } else {
+                self.style.num_id = Some(Arc::from(num_id.as_str()));
+                self.style.ilvl = Some(entry.ilvl.unwrap_or(0));
+                self.has_num_pr = true;
+            }
+        } else if let Some(ilvl) = entry.ilvl
+            && self.has_num_pr
+        {
+            self.style.ilvl = Some(ilvl);
+        }
+    }
+
+    fn apply_direct_element(&mut self, direct_p_pr: &OoxmlElement, props: &[OoxmlProperty]) {
+        self.apply_props(props, false);
+        if let Some(pbdr) = find_wml_child(direct_p_pr, "pBdr") {
+            let parsed = parse_p_bdr_element(pbdr);
+            self.apply_border_writes(&parsed);
+        }
+        if let Some(tabs_el) = find_wml_child(direct_p_pr, "tabs") {
+            let parsed = parse_tabs_element(tabs_el);
+            self.apply_tabs(&parsed);
+        }
+        if let Some(num_pr) = find_wml_child(direct_p_pr, "numPr") {
+            let (num_id, ilvl) = parse_num_pr_element(num_pr);
+            if let Some(id) = num_id {
+                if id == "0" {
+                    self.style.num_id = None;
+                    self.style.ilvl = None;
+                    self.has_num_pr = false;
+                } else {
+                    self.style.num_id = Some(Arc::from(id.as_str()));
+                    self.style.ilvl = Some(ilvl.unwrap_or(0));
+                    self.has_num_pr = true;
+                }
+            } else if let Some(level) = ilvl
+                && self.has_num_pr
+            {
+                self.style.ilvl = Some(level);
+            }
+        }
+    }
+
+    fn apply_props(&mut self, props: &[OoxmlProperty], filter_legacy_default: bool) {
+        for prop in props {
+            if filter_legacy_default
+                && prop.local_name == "jc"
+                && prop.attributes.get("val").map(String::as_str) == Some("left")
+            {
+                continue;
+            }
+            self.apply_single_p_prop(prop);
+        }
+    }
+
+    fn apply_single_p_prop(&mut self, prop: &OoxmlProperty) {
+        match prop.local_name.as_str() {
+            "framePr" => {
+                self.style.drop_cap = parse_frame_pr_drop_cap(prop).map(Arc::new);
+            }
+            "jc" => {
+                if let Some(val) = prop.attributes.get("val")
+                    && let Some(align) = ParagraphAlignment::from_wml(val)
+                {
+                    self.style.alignment = align;
+                    self.style.flags |= PARA_FLAG_EXPLICIT_JC;
+                }
+            }
+            "spacing" => self.apply_spacing(prop),
+            "ind" => self.apply_ind(prop),
+            "outlineLvl" => {
+                if let Some(lvl) = parse_nonneg_u32_attr(prop, "val") {
+                    self.style.outline_level = if lvl <= 8 { Some(lvl as u8) } else { None };
+                }
+            }
+            "shd" => {
+                self.style.shading_color =
+                    resolve_shading_attrs(&prop.attributes, Some(self.theme));
+            }
+            _ => self.apply_p_flag_prop(prop),
+        }
+    }
+
+    fn apply_p_flag_prop(&mut self, prop: &OoxmlProperty) {
+        let bit = match prop.local_name.as_str() {
+            "keepNext" => PARA_FLAG_KEEP_NEXT,
+            "keepLines" => PARA_FLAG_KEEP_LINES,
+            "widowControl" => PARA_FLAG_WIDOW_CONTROL,
+            "pageBreakBefore" => PARA_FLAG_PAGE_BREAK_BEFORE,
+            "contextualSpacing" => PARA_FLAG_CONTEXTUAL_SPACING,
+            "bidi" => PARA_FLAG_BIDI,
+            "kinsoku" => PARA_FLAG_KINSOKU,
+            "overflowPunct" => PARA_FLAG_OVERFLOW_PUNCT,
+            "wordWrap" => PARA_FLAG_WORD_WRAP,
+            "autoSpaceDN" => PARA_FLAG_AUTO_SPACE_DN,
+            "autoSpaceDE" => PARA_FLAG_AUTO_SPACE_DE,
+            "suppressAutoHyphens" => PARA_FLAG_SUPPRESS_AUTO_HYPHENS,
+            "mirrorIndents" => PARA_FLAG_MIRROR_INDENTS,
+            "snapToGrid" => PARA_FLAG_SNAP_TO_GRID,
+            "suppressLineNumbers" => PARA_FLAG_SUPPRESS_LINE_NUMBERS,
+            _ => return,
+        };
+        set_flag_u32(&mut self.style.flags, bit, on_off_prop(prop));
+    }
+
+    fn apply_spacing(&mut self, prop: &OoxmlProperty) {
+        let attrs = &prop.attributes;
+        if let Some(raw) = attrs.get("before")
+            && let Some(tw) = parse_twips_measure(raw)
+        {
+            self.style.space_before_pt = clamp_pt(Twips(tw).to_points().value());
+            self.before_lines = None;
+        }
+        if let Some(raw) = attrs.get("after")
+            && let Some(tw) = parse_twips_measure(raw)
+        {
+            self.style.space_after_pt = clamp_pt(Twips(tw).to_points().value());
+            self.after_lines = None;
+        }
+        if let Some(raw) = attrs.get("beforeLines") {
+            self.before_lines = parse_i32(raw);
+        }
+        if let Some(raw) = attrs.get("afterLines") {
+            self.after_lines = parse_i32(raw);
+        }
+        if let Some(raw) = attrs.get("beforeAutospacing") {
+            set_flag_u32(
+                &mut self.style.flags,
+                PARA_FLAG_BEFORE_AUTOSPACING,
+                on_off_str(raw),
+            );
+        }
+        if let Some(raw) = attrs.get("afterAutospacing") {
+            set_flag_u32(
+                &mut self.style.flags,
+                PARA_FLAG_AFTER_AUTOSPACING,
+                on_off_str(raw),
+            );
+        }
+        if let Some(raw) = attrs.get("lineRule") {
+            match raw.as_str() {
+                "auto" => self.line_rule = Some(LineSpacingRule::Auto),
+                "exact" => self.line_rule = Some(LineSpacingRule::Exact),
+                "atLeast" => self.line_rule = Some(LineSpacingRule::AtLeast),
+                _ => {}
+            }
+        }
+        if let Some(raw) = attrs.get("line")
+            && let Some(tw) = parse_twips_measure(raw)
+        {
+            self.line_twips = Some(tw);
+        }
+    }
+
+    fn apply_ind(&mut self, prop: &OoxmlProperty) {
+        let attrs = &prop.attributes;
+        if let Some(raw) = attrs.get("left").or_else(|| attrs.get("start"))
+            && let Some(tw) = parse_twips_measure(raw)
+        {
+            self.style.indent_left_pt = clamp_signed_pt(Twips(tw).to_points().value());
+        }
+        if let Some(raw) = attrs.get("right").or_else(|| attrs.get("end"))
+            && let Some(tw) = parse_twips_measure(raw)
+        {
+            self.style.indent_right_pt = clamp_signed_pt(Twips(tw).to_points().value());
+        }
+        if attrs.contains_key("hanging") || attrs.contains_key("firstLine") {
+            let hanging = attrs
+                .get("hanging")
+                .and_then(|r| parse_twips_measure(r))
+                .map(|tw| clamp_pt(Twips(tw).to_points().value()))
+                .unwrap_or(0.0);
+            let first_line = attrs
+                .get("firstLine")
+                .and_then(|r| parse_twips_measure(r))
+                .map(|tw| clamp_signed_pt(Twips(tw).to_points().value()))
+                .unwrap_or(0.0);
+            self.style.indent_hanging_pt = hanging;
+            self.style.indent_first_line_pt = first_line;
+        }
+    }
+
+    fn apply_border_writes(&mut self, writes: &[BorderEdgeWrite]) {
+        for w in writes {
+            let resolved = if matches!(w.val.as_str(), "nil" | "none") {
+                w.space_pt.filter(|&s| s > 0).map(|s| ResolvedBorderEdge {
+                    val: Arc::from("none"),
+                    color: None,
+                    width_pt: 0.0,
+                    space_pt: f64::from(s).clamp(0.0, MAX_BORDER_SPACE_PT),
+                    shadow: false,
+                })
+            } else {
+                let color = w
+                    .theme_color
+                    .as_deref()
+                    .and_then(|tc| {
+                        self.theme.resolve_color_with_modifiers(
+                            tc,
+                            w.theme_tint.as_deref(),
+                            w.theme_shade.as_deref(),
+                        )
+                    })
+                    .or_else(|| w.color.as_deref().and_then(RgbColor::from_hex));
+                Some(ResolvedBorderEdge {
+                    val: Arc::from(w.val.as_str()),
+                    color,
+                    width_pt: w.size_eighths_pt.map_or(0.5, |e| {
+                        (f64::from(e) / 8.0).clamp(0.5, MAX_BORDER_WIDTH_PT)
+                    }),
+                    space_pt: w
+                        .space_pt
+                        .map_or(0.0, |s| f64::from(s).clamp(0.0, MAX_BORDER_SPACE_PT)),
+                    shadow: w.shadow.unwrap_or(false),
+                })
+            };
+            self.has_any_border = true;
+            match w.edge {
+                BorderEdgeName::Top => self.borders.top = resolved,
+                BorderEdgeName::Left => self.borders.left = resolved,
+                BorderEdgeName::Bottom => self.borders.bottom = resolved,
+                BorderEdgeName::Right => self.borders.right = resolved,
+                BorderEdgeName::Between => self.borders.between = resolved,
+                BorderEdgeName::Bar => self.borders.bar = resolved,
+            }
+        }
+    }
+
+    fn apply_tabs(&mut self, tabs: &[TabEdit]) {
+        for tab in tabs {
+            if tab.alignment == TabStopAlignment::Clear {
+                self.tabs_by_pos.remove(&tab.position_twips);
+            } else if self.tabs_by_pos.len() < MAX_TABS_PER_LINE
+                || self.tabs_by_pos.contains_key(&tab.position_twips)
+            {
+                self.tabs_by_pos.insert(
+                    tab.position_twips,
+                    ResolvedTabStop {
+                        position_pt: Twips(tab.position_twips).to_points().value(),
+                        alignment: tab.alignment,
+                        leader: tab.leader,
+                    },
+                );
+            }
+        }
+    }
+
+    fn finish(
+        mut self,
+        style_id: Option<Arc<str>>,
+        default_run_style: ResolvedRunStyle,
+        mark_run_style: Option<Arc<ResolvedRunStyle>>,
+    ) -> ResolvedParagraphStyle {
+        if let Some(lines) = self.before_lines {
+            self.style.space_before_pt = clamp_pt(f64::from(lines) * LINE_UNIT_DEFAULT_PT / 100.0);
+        }
+        if let Some(lines) = self.after_lines {
+            self.style.space_after_pt = clamp_pt(f64::from(lines) * LINE_UNIT_DEFAULT_PT / 100.0);
+        }
+        if !self.fixed_paragraph_spacing {
+            if (self.style.flags & PARA_FLAG_BEFORE_AUTOSPACING) != 0 {
+                self.style.space_before_pt = AUTO_SPACING_PT;
+            }
+            if (self.style.flags & PARA_FLAG_AFTER_AUTOSPACING) != 0 {
+                self.style.space_after_pt = AUTO_SPACING_PT;
+            }
+        }
+        self.style.line_spacing = resolve_line_spacing(self.line_twips, self.line_rule);
+        if !self.allow_contextual_spacing {
+            self.style.flags &= !PARA_FLAG_CONTEXTUAL_SPACING;
+        }
+        self.style.style_id = style_id;
+        self.style.default_run_style = default_run_style;
+        self.style.mark_run_style = mark_run_style;
+        if self.has_any_border {
+            self.style.borders = Some(Arc::new(self.borders));
+        }
+        if !self.tabs_by_pos.is_empty() {
+            let stops: Vec<ResolvedTabStop> = self.tabs_by_pos.into_values().collect();
+            self.style.tab_stops = Arc::from(stops);
+        }
+        self.style
+    }
+}
+
+fn active_table_regions(ctx: &TableCellStyleContext<'_>) -> Vec<TableStyleRegion> {
+    let mut regions = vec![TableStyleRegion::WholeTable];
+    if ctx.row_count == 0 || ctx.col_count == 0 {
+        return regions;
+    }
+    let last_row_idx = ctx.row_count - 1;
+    let last_col_idx = ctx.col_count - 1;
+    let is_first_row = ctx.tbl_look.first_row && ctx.row_index == 0;
+    let is_last_row = ctx.tbl_look.last_row && ctx.row_index == last_row_idx;
+    let is_first_col = ctx.tbl_look.first_col && ctx.col_index == 0;
+    let is_last_col = ctx.tbl_look.last_col && ctx.col_index == last_col_idx;
+
+    if !ctx.tbl_look.no_v_band && !is_first_col && !is_last_col {
+        let adj_col = ctx.col_index - usize::from(ctx.tbl_look.first_col);
+        regions.push(if adj_col.is_multiple_of(2) {
+            TableStyleRegion::Band1Vert
+        } else {
+            TableStyleRegion::Band2Vert
+        });
+    }
+    if !ctx.tbl_look.no_h_band && !is_first_row && !is_last_row {
+        let adj_row = ctx.row_index - usize::from(ctx.tbl_look.first_row);
+        regions.push(if adj_row.is_multiple_of(2) {
+            TableStyleRegion::Band1Horz
+        } else {
+            TableStyleRegion::Band2Horz
+        });
+    }
+    if is_first_col {
+        regions.push(TableStyleRegion::FirstCol);
+    }
+    if is_last_col {
+        regions.push(TableStyleRegion::LastCol);
+    }
+    if is_first_row {
+        regions.push(TableStyleRegion::FirstRow);
+    }
+    if is_last_row {
+        regions.push(TableStyleRegion::LastRow);
+    }
+    if is_first_row && is_first_col {
+        regions.push(TableStyleRegion::NwCell);
+    }
+    if is_first_row && is_last_col {
+        regions.push(TableStyleRegion::NeCell);
+    }
+    if is_last_row && is_first_col {
+        regions.push(TableStyleRegion::SwCell);
+    }
+    if is_last_row && is_last_col {
+        regions.push(TableStyleRegion::SeCell);
+    }
+    regions
+}
+
+fn parse_doc_defaults(styles_root: &OoxmlElement) -> DocDefaults {
+    let mut defaults = DocDefaults::default();
+    let Some(dd) = find_wml_child(styles_root, "docDefaults") else {
+        return defaults;
+    };
+    if let Some(ppr_def) = find_wml_child(dd, "pPrDefault")
+        && let Some(ppr) = find_wml_child(ppr_def, "pPr")
+    {
+        defaults.p_pr = extract_simple_wml_props(ppr, &["pBdr", "tabs", "pPrChange"]);
+        if let Some(pbdr) = find_wml_child(ppr, "pBdr") {
+            defaults.p_borders = parse_p_bdr_element(pbdr);
+        }
+        if let Some(tabs) = find_wml_child(ppr, "tabs") {
+            defaults.tabs = parse_tabs_element(tabs);
+        }
+    }
+    if let Some(rpr_def) = find_wml_child(dd, "rPrDefault")
+        && let Some(rpr) = find_wml_child(rpr_def, "rPr")
+    {
+        defaults.r_pr = extract_simple_wml_props(rpr, &["rPrChange"]);
+        defaults.opentype = read_rpr_opentype(rpr);
+        defaults.variations = read_rpr_variations(rpr);
+    }
+    defaults
+}
+
+fn collect_style_xml_extras(styles_root: &OoxmlElement) -> BTreeMap<String, StyleXmlExtras> {
+    let mut map = BTreeMap::new();
+    for node in &styles_root.children {
+        let Some(elem) = node.as_element() else {
+            continue;
+        };
+        if !elem.is_wml("style") {
+            continue;
+        }
+        let Some(id) = elem.wml_attr("styleId") else {
+            continue;
+        };
+        if !is_valid_style_id(id) {
+            continue;
+        }
+        let mut extras = StyleXmlExtras::default();
+        if let Some(ppr) = find_wml_child(elem, "pPr") {
+            if let Some(tabs) = find_wml_child(ppr, "tabs") {
+                extras.tabs = parse_tabs_element(tabs);
+            }
+            if let Some(num_pr) = find_wml_child(ppr, "numPr") {
+                let (num_id, ilvl) = parse_num_pr_element(num_pr);
+                extras.num_id = num_id;
+                extras.ilvl = ilvl;
+            }
+        }
+        if let Some(tbl_pr) = find_wml_child(elem, "tblPr")
+            && let Some(mar) = find_wml_child(tbl_pr, "tblCellMar")
+        {
+            extras.table_margins.tbl_cell_mar = parse_margin_container(mar);
+        }
+        if let Some(tc_pr) = find_wml_child(elem, "tcPr")
+            && let Some(mar) = find_wml_child(tc_pr, "tcMar")
+        {
+            extras.table_margins.tc_mar = parse_margin_container(mar);
+        }
+        if let Some(r_pr) = find_wml_child(elem, "rPr") {
+            extras.r_pr_opentype = read_rpr_opentype(r_pr);
+            extras.r_pr_variations = read_rpr_variations(r_pr);
+        }
+        for child in &elem.children {
+            let Some(ce) = child.as_element() else {
+                continue;
+            };
+            if ce.is_wml("tblStylePr")
+                && let Some(region) = ce.wml_attr("type").and_then(TableStyleRegion::from_wml_str)
+            {
+                if let Some(tc_pr) = find_wml_child(ce, "tcPr")
+                    && let Some(mar) = find_wml_child(tc_pr, "tcMar")
+                {
+                    extras
+                        .table_margins
+                        .cond_tc_mar
+                        .push((region, parse_margin_container(mar)));
+                }
+                if let Some(r_pr) = find_wml_child(ce, "rPr") {
+                    let ot = read_rpr_opentype(r_pr);
+                    let vars = read_rpr_variations(r_pr);
+                    if !ot.is_default() || !vars.is_empty() {
+                        extras.cond_r_pr_typo.push((region, ot, vars));
+                    }
+                }
+            }
+        }
+        map.insert(id.to_owned(), extras);
+    }
+    map
+}
+
+fn update_default_style_id(
+    kind: StyleKind,
+    style_id: &str,
+    is_default: bool,
+    default_p: &mut Option<String>,
+    default_c: &mut Option<String>,
+    default_t: &mut Option<String>,
+) {
+    let slot = match kind {
+        StyleKind::Paragraph => default_p,
+        StyleKind::Character => default_c,
+        StyleKind::Table => default_t,
+        StyleKind::Numbering => return,
+    };
+    if is_default {
+        *slot = Some(style_id.to_owned());
+    } else if slot.as_deref() == Some(style_id) {
+        *slot = None;
+    }
+}
+
+fn parse_frame_pr_drop_cap(prop: &OoxmlProperty) -> Option<DropCapLayoutSpec> {
+    let mode = match prop.attributes.get("dropCap").map(String::as_str) {
+        Some("drop") => DropCapMode::Dropped,
+        Some("margin") => DropCapMode::InMargin,
+        _ => return None,
+    };
+    let lines = prop
+        .attributes
+        .get("lines")
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(DropCapSpec::DEFAULT_LINES)
+        .clamp(DropCapSpec::MIN_LINES, DropCapSpec::MAX_LINES);
+    let distance_pt = prop
+        .attributes
+        .get("hSpace")
+        .and_then(|v| parse_twips_measure(v))
+        .map(|tw| (f64::from(tw) / 20.0).clamp(0.0, 72.0))
+        .unwrap_or(0.0);
+    Some(DropCapLayoutSpec {
+        mode,
+        lines,
+        distance_pt,
+    })
+}
+
+pub(crate) fn extract_simple_wml_props(
+    container: &OoxmlElement,
+    skip: &[&str],
+) -> Vec<OoxmlProperty> {
+    let mut out = Vec::new();
+    for node in &container.children {
+        let Some(ce) = node.as_element() else {
+            continue;
+        };
+        if ce.namespace != XmlNamespace::Wml || skip.contains(&ce.local_name.as_ref()) {
+            continue;
+        }
+        if !ce.children.is_empty() {
+            continue;
+        }
+        let mut attributes = BTreeMap::new();
+        for attr in &ce.attributes {
+            if attr.namespace == XmlNamespace::Wml || attr.namespace == XmlNamespace::None {
+                attributes.insert(
+                    attr.local_name.as_ref().to_owned(),
+                    attr.value.as_ref().to_owned(),
+                );
+            }
+        }
+        out.push(OoxmlProperty {
+            local_name: ce.local_name.as_ref().to_owned(),
+            attributes,
+        });
+    }
+    out
+}
+
+pub(crate) fn parse_tabs_element(tabs_el: &OoxmlElement) -> Vec<TabEdit> {
+    let mut out = Vec::new();
+    for node in &tabs_el.children {
+        let Some(tab) = node.as_element() else {
+            continue;
+        };
+        if !tab.is_wml("tab") {
+            continue;
+        }
+        let Some(pos) = tab.wml_attr("pos").and_then(parse_twips_measure) else {
+            continue;
+        };
+        let Some(alignment) = tab.wml_attr("val").and_then(TabStopAlignment::from_wml) else {
+            continue;
+        };
+        let leader = tab
+            .wml_attr("leader")
+            .map(TabStopLeader::from_wml)
+            .unwrap_or(TabStopLeader::None);
+        out.push(TabEdit {
+            position_twips: pos,
+            alignment,
+            leader,
+        });
+    }
+    out
+}
+
+fn parse_num_pr_element(num_pr: &OoxmlElement) -> (Option<String>, Option<u8>) {
+    let num_id = find_wml_child(num_pr, "numId")
+        .and_then(|e| e.wml_attr("val"))
+        .map(str::to_owned);
+    let ilvl = find_wml_child(num_pr, "ilvl")
+        .and_then(|e| e.wml_attr("val"))
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|lvl| *lvl <= 8);
+    (num_id, ilvl)
+}
+
+fn parse_p_bdr_element(pbdr: &OoxmlElement) -> Vec<BorderEdgeWrite> {
+    let mut out = Vec::new();
+    for node in &pbdr.children {
+        let Some(ce) = node.as_element() else {
+            continue;
+        };
+        if ce.namespace != XmlNamespace::Wml {
+            continue;
+        }
+        let edge = match ce.local_name.as_ref() {
+            "top" => BorderEdgeName::Top,
+            "left" | "start" => BorderEdgeName::Left,
+            "bottom" => BorderEdgeName::Bottom,
+            "right" | "end" => BorderEdgeName::Right,
+            "between" => BorderEdgeName::Between,
+            "bar" => BorderEdgeName::Bar,
+            _ => continue,
+        };
+        let Some(val) = ce.wml_attr("val") else {
+            continue;
+        };
+        let mut write = BorderEdgeWrite::new(edge, val);
+        write.size_eighths_pt = ce.wml_attr("sz").and_then(|v| v.parse::<u32>().ok());
+        write.space_pt = ce.wml_attr("space").and_then(|v| v.parse::<u32>().ok());
+        write.color = ce.wml_attr("color").map(str::to_owned);
+        write.theme_color = ce.wml_attr("themeColor").map(str::to_owned);
+        write.theme_tint = ce.wml_attr("themeTint").map(str::to_owned);
+        write.theme_shade = ce.wml_attr("themeShade").map(str::to_owned);
+        write.shadow = ce.wml_attr("shadow").map(on_off_str);
+        write.frame = ce.wml_attr("frame").map(on_off_str);
+        out.push(write);
+    }
+    out
+}
+
+pub(crate) fn parse_border_from_element(
+    el: &OoxmlElement,
+    theme: Option<&ThemeCatalog>,
+) -> Option<ResolvedBorderEdge> {
+    let mut attrs = BTreeMap::new();
+    for attr in &el.attributes {
+        if matches!(attr.namespace, XmlNamespace::Wml | XmlNamespace::None) {
+            attrs.insert(attr.local_name.to_string(), attr.value.to_string());
+        }
+    }
+    parse_border_from_map(&attrs, theme)
+}
+
+pub(crate) fn parse_border_from_map(
+    attrs: &BTreeMap<String, String>,
+    theme: Option<&ThemeCatalog>,
+) -> Option<ResolvedBorderEdge> {
+    let val = attrs.get("val")?;
+    if matches!(val.as_str(), "nil" | "none") {
+        return None;
+    }
+    let width_pt = attrs
+        .get("sz")
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(0.5, |e| {
+            (f64::from(e) / 8.0).clamp(0.5, MAX_BORDER_WIDTH_PT)
+        });
+    let space_pt = attrs
+        .get("space")
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(0.0, |s| f64::from(s).clamp(0.0, MAX_BORDER_SPACE_PT));
+    let color = attrs
+        .get("themeColor")
+        .and_then(|tc| {
+            theme.and_then(|t| {
+                t.resolve_color_with_modifiers(
+                    tc,
+                    attrs.get("themeTint").map(String::as_str),
+                    attrs.get("themeShade").map(String::as_str),
+                )
+            })
+        })
+        .or_else(|| attrs.get("color").and_then(|c| RgbColor::from_hex(c)));
+    let shadow = attrs.get("shadow").is_some_and(|s| on_off_str(s));
+    Some(ResolvedBorderEdge {
+        val: Arc::from(val.as_str()),
+        color,
+        width_pt,
+        space_pt,
+        shadow,
+    })
+}
+
+fn resolve_wml_color_attr(prop: &OoxmlProperty, theme: &ThemeCatalog) -> Option<RgbColor> {
+    if let Some(theme_slot) = prop.attributes.get("themeColor")
+        && let Some(rgb) = theme.resolve_color_with_modifiers(
+            theme_slot,
+            prop.attributes.get("themeTint").map(String::as_str),
+            prop.attributes.get("themeShade").map(String::as_str),
+        )
+    {
+        return Some(rgb);
+    }
+    prop.attributes
+        .get("val")
+        .and_then(|v| RgbColor::from_hex(v))
+}
+
+pub(crate) fn resolve_shading_attrs(
+    attrs: &BTreeMap<String, String>,
+    theme: Option<&ThemeCatalog>,
+) -> Option<RgbColor> {
+    if attrs.get("val").map(String::as_str) == Some("nil") {
+        return None;
+    }
+    let theme_fill = attrs.get("themeFill").and_then(|slot| {
+        theme.and_then(|t| {
+            t.resolve_color_with_modifiers(
+                slot,
+                attrs.get("themeFillTint").map(String::as_str),
+                attrs.get("themeFillShade").map(String::as_str),
+            )
+        })
+    });
+    theme_fill.or_else(|| attrs.get("fill").and_then(|f| RgbColor::from_hex(f)))
+}
+
+fn should_drop_legacy_default_run_prop(prop: &OoxmlProperty, filter: LegacyTableFilter) -> bool {
+    let drop_sz = prop.local_name == "sz" && filter.drop_sz;
+    let drop_sz_cs = prop.local_name == "szCs" && filter.drop_sz_cs;
+    if !drop_sz && !drop_sz_cs {
+        return false;
+    }
+    matches!(
+        prop.attributes.get("val").map(String::as_str),
+        Some("22" | "24")
+    )
+}
+
+fn props_have_positive_sz(props: &[OoxmlProperty], local_name: &str) -> bool {
+    props
+        .iter()
+        .any(|p| p.local_name == local_name && parse_positive_u32_attr(p, "val").is_some())
+}
+
+fn style_id_from_props<'a>(props: &'a [OoxmlProperty], local_name: &str) -> Option<&'a str> {
+    let mut out: Option<&'a str> = None;
+    for prop in props {
+        if prop.local_name == local_name {
+            let val = prop.attributes.get("val").map(String::as_str);
+            out = val.filter(|id| is_valid_style_id(id));
+        }
+    }
+    out
+}
+
+fn is_valid_style_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_STYLE_ID_LEN && !id.chars().any(char::is_control)
+}
+
+fn resolve_font_slot<'a>(
+    theme_token: Option<&'a str>,
+    explicit: Option<&'a str>,
+    theme: &'a ThemeCatalog,
+) -> Option<&'a str> {
+    if let Some(tok) = theme_token
+        && let Some(resolved) = theme.resolve_font(tok)
+    {
+        return Some(resolved);
+    }
+    if let Some(exp) = explicit {
+        return Some(theme.resolve_font(exp).unwrap_or(exp));
+    }
+    None
+}
+
+fn toggle_index(local_name: &str) -> Option<usize> {
+    match local_name {
+        "b" => Some(0),
+        "bCs" => Some(1),
+        "caps" => Some(2),
+        "emboss" => Some(3),
+        "i" => Some(4),
+        "iCs" => Some(5),
+        "imprint" => Some(6),
+        "outline" => Some(7),
+        "shadow" => Some(8),
+        "smallCaps" => Some(9),
+        "strike" => Some(10),
+        "vanish" => Some(11),
+        _ => None,
+    }
+}
+
+fn on_off_prop(prop: &OoxmlProperty) -> bool {
+    prop.attributes.get("val").is_none_or(|raw| on_off_str(raw))
+}
+
+pub(crate) fn on_off_str(raw: &str) -> bool {
+    !matches!(raw, "0" | "false" | "off")
+}
+
+fn set_flag(flags: &mut u16, bit: u16, enabled: bool) {
+    if enabled {
+        *flags |= bit;
+    } else {
+        *flags &= !bit;
+    }
+}
+
+fn set_flag_u32(flags: &mut u32, bit: u32, enabled: bool) {
+    if enabled {
+        *flags |= bit;
+    } else {
+        *flags &= !bit;
+    }
+}
+
+pub(crate) fn parse_margin_container(container: &OoxmlElement) -> PartialMarginsPt {
+    let read_side = |primary: &str, alt: Option<&str>| -> Option<f64> {
+        let el = find_wml_child(container, primary)
+            .or_else(|| alt.and_then(|name| find_wml_child(container, name)))?;
+        if el.wml_attr("type") == Some("nil") {
+            return Some(0.0);
+        }
+        let raw = el.wml_attr("w")?;
+        let tw = parse_twips_measure(raw)?;
+        (tw >= 0).then(|| clamp_pt(Twips(tw).to_points().value()))
+    };
+    PartialMarginsPt {
+        top: read_side("top", None),
+        left: read_side("left", Some("start")),
+        bottom: read_side("bottom", None),
+        right: read_side("right", Some("end")),
+    }
+}
+
+fn parse_default_tab_stop_pt(settings_root: Option<&OoxmlElement>) -> f64 {
+    let twips = settings_root
+        .and_then(|root| find_wml_child(root, "defaultTabStop"))
+        .and_then(|el| el.wml_attr("val"))
+        .and_then(parse_twips_measure)
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_TAB_STOP_TWIPS);
+    Twips(twips).to_points().value()
+}
+
+pub(crate) fn find_wml_child<'a>(elem: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
+    elem.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml(local))
+        .map(Arc::as_ref)
+}
+
+pub(crate) fn last_wml_child<'a>(elem: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
+    elem.children
+        .iter()
+        .rev()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml(local))
+        .map(Arc::as_ref)
+}
+
+pub(crate) fn effective_pr_for_mode<'a>(
+    direct_pr: Option<&'a OoxmlElement>,
+    change_local: &str,
+    container_local: &str,
+    mode: MarkupViewMode,
+) -> Option<&'a OoxmlElement> {
+    let pr = direct_pr?;
+    if mode == MarkupViewMode::Original
+        && let Some(pr_change) = last_wml_child(pr, change_local)
+    {
+        return find_wml_child(pr_change, container_local);
+    }
+    Some(pr)
+}
+
+pub(crate) fn effective_pr_for_mode_arc(
+    direct_pr: Option<&Arc<OoxmlElement>>,
+    change_local: &str,
+    container_local: &str,
+    mode: MarkupViewMode,
+) -> Option<Arc<OoxmlElement>> {
+    let pr = direct_pr?;
+    if mode == MarkupViewMode::Original
+        && let Some(pr_change) = last_wml_child(pr, change_local)
+    {
+        return pr_change
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml(container_local))
+            .cloned();
+    }
+    Some(Arc::clone(pr))
+}
+
+pub(crate) fn effective_p_pr_for_mode(
+    direct_p_pr: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+) -> Option<&OoxmlElement> {
+    effective_pr_for_mode(direct_p_pr, "pPrChange", "pPr", mode)
+}
+
+pub(crate) fn effective_r_pr_for_mode(
+    direct_r_pr: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+) -> Option<&OoxmlElement> {
+    effective_pr_for_mode(direct_r_pr, "rPrChange", "rPr", mode)
+}
+
+pub(crate) fn effective_tbl_pr_for_mode(
+    direct_tbl_pr: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+) -> Option<&OoxmlElement> {
+    effective_pr_for_mode(direct_tbl_pr, "tblPrChange", "tblPr", mode)
+}
+
+pub(crate) fn effective_tr_pr_for_mode(
+    direct_tr_pr: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+) -> Option<&OoxmlElement> {
+    effective_pr_for_mode(direct_tr_pr, "trPrChange", "trPr", mode)
+}
+
+pub(crate) fn effective_tbl_pr_ex_for_mode(
+    direct_tbl_pr_ex: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+) -> Option<&OoxmlElement> {
+    effective_pr_for_mode(direct_tbl_pr_ex, "tblPrExChange", "tblPrEx", mode)
+}
+
+pub(crate) fn effective_tc_pr_for_mode(
+    direct_tc_pr: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+) -> Option<&OoxmlElement> {
+    effective_pr_for_mode(direct_tc_pr, "tcPrChange", "tcPr", mode)
+}
+
+pub(crate) fn effective_tc_pr_for_mode_arc(
+    direct_tc_pr: Option<&Arc<OoxmlElement>>,
+    mode: MarkupViewMode,
+) -> Option<Arc<OoxmlElement>> {
+    effective_pr_for_mode_arc(direct_tc_pr, "tcPrChange", "tcPr", mode)
+}
+
+pub(crate) fn effective_tbl_grid_for_mode(
+    direct_tbl_grid: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+) -> Option<&OoxmlElement> {
+    effective_pr_for_mode(direct_tbl_grid, "tblGridChange", "tblGrid", mode)
+}
+
+fn parse_positive_u32_attr(prop: &OoxmlProperty, attr: &str) -> Option<u32> {
+    let raw = prop.attributes.get(attr)?;
+    let val = raw.parse::<u32>().ok()?;
+    (val > 0).then_some(val)
+}
+
+fn parse_nonneg_u32_attr(prop: &OoxmlProperty, attr: &str) -> Option<u32> {
+    prop.attributes.get(attr)?.parse::<u32>().ok()
+}
+
+fn parse_signed_i32_attr(prop: &OoxmlProperty, attr: &str) -> Option<i32> {
+    parse_i32(prop.attributes.get(attr)?)
+}
+
+fn parse_i32(raw: &str) -> Option<i32> {
+    raw.trim().parse::<i32>().ok()
+}
+
+pub(crate) fn parse_twips_measure(raw: &str) -> Option<i32> {
+    let trimmed = raw.trim();
+    if let Ok(v) = trimmed.parse::<i32>() {
+        return Some(v);
+    }
+    if let Some(pt_str) = trimmed.strip_suffix("pt")
+        && let Ok(pt) = pt_str.trim().parse::<f64>()
+        && pt.is_finite()
+    {
+        return Some((pt * 20.0).round() as i32);
+    }
+    None
+}
+
+pub(crate) fn clamp_pt(pt: f64) -> f64 {
+    if !pt.is_finite() || pt <= 0.0 {
+        0.0
+    } else {
+        pt.min(MAX_PARAGRAPH_SPACING_PT)
+    }
+}
+
+pub(crate) fn clamp_signed_pt(pt: f64) -> f64 {
+    if !pt.is_finite() {
+        0.0
+    } else {
+        pt.clamp(-MAX_PARAGRAPH_SPACING_PT, MAX_PARAGRAPH_SPACING_PT)
+    }
+}
+
+fn hash_props(hasher: &mut Sha256, props: &[OoxmlProperty]) {
+    hasher.update((props.len() as u64).to_le_bytes());
+    for prop in props {
+        hasher.update((prop.local_name.len() as u64).to_le_bytes());
+        hasher.update(prop.local_name.as_bytes());
+        hasher.update((prop.attributes.len() as u64).to_le_bytes());
+        for (k, v) in &prop.attributes {
+            hasher.update((k.len() as u64).to_le_bytes());
+            hasher.update(k.as_bytes());
+            hasher.update((v.len() as u64).to_le_bytes());
+            hasher.update(v.as_bytes());
+        }
+    }
+}
+
+fn resolve_line_spacing(
+    line_twips: Option<i32>,
+    line_rule: Option<LineSpacingRule>,
+) -> LineSpacing {
+    let Some(tw) = line_twips else {
+        return LineSpacing::default();
+    };
+    let rule = line_rule.unwrap_or(LineSpacingRule::Auto);
+    match rule {
+        LineSpacingRule::Auto if tw > 0 => LineSpacing {
+            rule,
+            value: f64::from(tw).min(132.0 * 240.0),
+        },
+        LineSpacingRule::Exact | LineSpacingRule::AtLeast => {
+            let pt = Twips(tw).to_points().value();
+            if pt > 0.0 {
+                LineSpacing {
+                    rule,
+                    value: pt.min(132.0 * 12.0),
+                }
+            } else {
+                LineSpacing::default()
+            }
+        }
+        _ => LineSpacing::default(),
+    }
+}
+
+fn hash_opt_str(hasher: &mut Sha256, value: Option<&str>) {
+    match value {
+        Some(s) => {
+            hasher.update([1u8]);
+            hasher.update((s.len() as u64).to_le_bytes());
+            hasher.update(s.as_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+}
+
+fn hash_opt_u32(hasher: &mut Sha256, value: Option<u32>) {
+    match value {
+        Some(v) => {
+            hasher.update([1u8]);
+            hasher.update(v.to_le_bytes());
+        }
+        None => hasher.update([0u8]),
+    }
+}
+
+fn hash_opt_bool(hasher: &mut Sha256, value: Option<bool>) {
+    let tag = match value {
+        None => 0u8,
+        Some(false) => 1u8,
+        Some(true) => 2u8,
+    };
+    hasher.update([tag]);
+}
+
+fn hash_border_writes(hasher: &mut Sha256, borders: &[BorderEdgeWrite]) {
+    hasher.update((borders.len() as u64).to_le_bytes());
+    for b in borders {
+        hasher.update([b.edge as u8]);
+        hasher.update((b.val.len() as u64).to_le_bytes());
+        hasher.update(b.val.as_bytes());
+        hash_opt_u32(hasher, b.size_eighths_pt);
+        hash_opt_u32(hasher, b.space_pt);
+        hash_opt_str(hasher, b.color.as_deref());
+        hash_opt_str(hasher, b.theme_color.as_deref());
+        hash_opt_str(hasher, b.theme_tint.as_deref());
+        hash_opt_str(hasher, b.theme_shade.as_deref());
+        hash_opt_bool(hasher, b.shadow);
+        hash_opt_bool(hasher, b.frame);
+    }
+}
+
+fn hash_tab_edits(hasher: &mut Sha256, tabs: &[TabEdit]) {
+    hasher.update((tabs.len() as u64).to_le_bytes());
+    for t in tabs {
+        hasher.update(t.position_twips.to_le_bytes());
+        hasher.update([t.alignment as u8, t.leader as u8]);
+    }
+}
+
+fn hash_opentype_and_vars(
+    hasher: &mut Sha256,
+    ot: &OpenTypeFeatureSettings,
+    vars: &[FontVariationCoord],
+) {
+    match ot.ligatures {
+        None => hasher.update([0u8]),
+        Some(lig) => hasher.update([1u8, lig as u8]),
+    }
+    hasher.update([ot.num_form as u8, ot.num_spacing as u8]);
+    hash_opt_bool(hasher, ot.contextual_alternates);
+    hasher.update(ot.masked_stylistic_sets().to_le_bytes());
+    hasher.update((vars.len() as u64).to_le_bytes());
+    for coord in vars {
+        hasher.update(coord.tag);
+        let clean = if coord.value == 0.0 {
+            0.0_f32
+        } else {
+            coord.value
+        };
+        hasher.update(clean.to_bits().to_le_bytes());
+    }
+}
+
+fn hash_doc_defaults(hasher: &mut Sha256, defaults: &DocDefaults) {
+    hash_props(hasher, &defaults.p_pr);
+    hash_border_writes(hasher, &defaults.p_borders);
+    hash_tab_edits(hasher, &defaults.tabs);
+    hash_props(hasher, &defaults.r_pr);
+    hash_opentype_and_vars(hasher, &defaults.opentype, &defaults.variations);
+}
+
+fn hash_table_border_writes(hasher: &mut Sha256, borders: &[TableBorderWrite]) {
+    hasher.update((borders.len() as u64).to_le_bytes());
+    for b in borders {
+        hasher.update([b.edge as u8]);
+        hasher.update((b.val.len() as u64).to_le_bytes());
+        hasher.update(b.val.as_bytes());
+        hash_opt_u32(hasher, b.size_eighths_pt);
+        hash_opt_u32(hasher, b.space_pt);
+        hash_opt_str(hasher, b.color.as_deref());
+        hash_opt_str(hasher, b.theme_color.as_deref());
+        hash_opt_str(hasher, b.theme_tint.as_deref());
+        hash_opt_str(hasher, b.theme_shade.as_deref());
+        hash_opt_bool(hasher, b.shadow);
+        hash_opt_bool(hasher, b.frame);
+    }
+}
+
+fn hash_partial_margins(hasher: &mut Sha256, mar: &PartialMarginsPt) {
+    for side in [mar.top, mar.left, mar.bottom, mar.right] {
+        match side {
+            Some(v) => {
+                hasher.update([1u8]);
+                hasher.update(v.to_bits().to_le_bytes());
+            }
+            None => hasher.update([0u8]),
+        }
+    }
+}
+
+const fn table_style_region_rank(region: TableStyleRegion) -> u8 {
+    match region {
+        TableStyleRegion::WholeTable => 0,
+        TableStyleRegion::FirstRow => 1,
+        TableStyleRegion::LastRow => 2,
+        TableStyleRegion::FirstCol => 3,
+        TableStyleRegion::LastCol => 4,
+        TableStyleRegion::Band1Vert => 5,
+        TableStyleRegion::Band2Vert => 6,
+        TableStyleRegion::Band1Horz => 7,
+        TableStyleRegion::Band2Horz => 8,
+        TableStyleRegion::NeCell => 9,
+        TableStyleRegion::NwCell => 10,
+        TableStyleRegion::SeCell => 11,
+        TableStyleRegion::SwCell => 12,
+    }
+}
+
+fn hash_cond_tc_mar(hasher: &mut Sha256, cond_tc_mar: &[(TableStyleRegion, PartialMarginsPt)]) {
+    let mut ordered: Vec<(u8, PartialMarginsPt)> = cond_tc_mar
+        .iter()
+        .map(|(region, mar)| (table_style_region_rank(*region), *mar))
+        .collect();
+    ordered.sort_by_key(|(rank, _)| *rank);
+    hasher.update((ordered.len() as u64).to_le_bytes());
+    for (rank, mar) in &ordered {
+        hasher.update([*rank]);
+        hash_partial_margins(hasher, mar);
+    }
+}
+
+fn hash_style_entry(hasher: &mut Sha256, id: &str, entry: &StyleEntry) {
+    hasher.update((id.len() as u64).to_le_bytes());
+    hasher.update(id.as_bytes());
+    hasher.update([entry.def.kind as u8, u8::from(entry.def.is_default)]);
+    hash_opt_str(hasher, entry.def.based_on.as_deref());
+    hash_props(hasher, &entry.def.p_pr);
+    hash_border_writes(hasher, &entry.def.p_borders);
+    hash_tab_edits(hasher, &entry.tabs);
+    hash_opt_str(hasher, entry.num_id.as_deref());
+    hash_opt_u32(hasher, entry.ilvl.map(u32::from));
+    hash_props(hasher, &entry.def.r_pr);
+    hash_opentype_and_vars(hasher, &entry.r_pr_opentype, &entry.r_pr_variations);
+    let mut cond_typo: Vec<(u8, &OpenTypeFeatureSettings, &[FontVariationCoord])> = entry
+        .cond_r_pr_typo
+        .iter()
+        .map(|(reg, ot, vars)| (table_style_region_rank(*reg), ot, vars.as_slice()))
+        .collect();
+    cond_typo.sort_by_key(|(rank, _, _)| *rank);
+    hasher.update((cond_typo.len() as u64).to_le_bytes());
+    for (rank, ot, vars) in cond_typo {
+        hasher.update([rank]);
+        hash_opentype_and_vars(hasher, ot, vars);
+    }
+    hash_props(hasher, &entry.def.tbl_pr);
+    hash_table_border_writes(hasher, &entry.def.tbl_borders);
+    hash_props(hasher, &entry.def.tr_pr);
+    hash_props(hasher, &entry.def.tc_pr);
+    hash_table_border_writes(hasher, &entry.def.tc_borders);
+    hash_partial_margins(hasher, &entry.table_margins.tbl_cell_mar);
+    hash_partial_margins(hasher, &entry.table_margins.tc_mar);
+    hash_cond_tc_mar(hasher, &entry.table_margins.cond_tc_mar);
+    hasher.update((entry.def.tbl_style_pr.len() as u64).to_le_bytes());
+    for cond in &entry.def.tbl_style_pr {
+        hasher.update([cond.region as u8]);
+        hash_props(hasher, &cond.p_pr);
+        hash_props(hasher, &cond.r_pr);
+        hash_props(hasher, &cond.tbl_pr);
+        hash_table_border_writes(hasher, &cond.tbl_borders);
+        hash_props(hasher, &cond.tr_pr);
+        hash_props(hasher, &cond.tc_pr);
+        hash_table_border_writes(hasher, &cond.tc_borders);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rocx_contracts::NodeId;
+    use rocx_store::{NodeKind, OoxmlAttribute, OoxmlElement, PrefixTag, WML_NS, XmlNamespace};
+
+    use super::{
+        HighlightColor, LineSpacingRule, ParagraphAlignment, StyleCascade, TableCellStyleContext,
+        TableLookFlags, UnderlineStyle, VerticalAlign, clamp_pt, clamp_signed_pt, on_off_str,
+        parse_twips_measure,
+    };
+    use crate::compat::CompatibilityProfile;
+    use crate::tests::build_test_pkg;
+    use crate::theme::{RgbColor, ThemeCatalog};
+
+    #[test]
+    fn style_cascade_handles_cycles_toggle_xor_links_and_missing_styles() {
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:docDefaults>
+                    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia"/><w:sz w:val="22"/><w:i/></w:rPr></w:rPrDefault>
+                    <w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+                </w:docDefaults>
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:name w:val="Normal"/>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="ToggleChild">
+                    <w:basedOn w:val="Normal"/>
+                    <w:rPr><w:b/><w:i/><w:caps/><w:strike/><w:color w:val="123456"/><w:highlight w:val="yellow"/><w:u w:val="double"/><w:vertAlign w:val="superscript"/></w:rPr>
+                    <w:pPr><w:jc w:val="both"/><w:spacing w:line="240" w:lineRule="exact"/><w:numPr><w:numId w:val="9"/></w:numPr></w:pPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="CycleA"><w:basedOn w:val="CycleB"/><w:rPr><w:sz w:val="30"/></w:rPr></w:style>
+                <w:style w:type="paragraph" w:styleId="CycleB"><w:basedOn w:val="CycleA"/></w:style>
+                <w:style w:type="character" w:styleId="NoBoldChar"><w:rPr><w:b/><w:smallCaps/><w:vanish/></w:rPr></w:style>
+                <w:style w:type="table" w:styleId="Tbl">
+                    <w:tblStylePr w:type="firstRow"><w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:pPr><w:jc w:val="center"/></w:pPr></w:tblStylePr>
+                </w:style>
+            </w:styles>"#
+        );
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:defaultTabStop w:val="480"/></w:settings>"#
+        );
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let theme = ThemeCatalog::from_package(&pkg);
+        let compat = CompatibilityProfile::from_package(&pkg);
+        let cascade = StyleCascade::from_package(&pkg, &theme, &compat);
+
+        assert!((cascade.default_tab_stop_pt() - 24.0).abs() < 1e-6);
+        assert_eq!(cascade.style_num_id("ToggleChild"), Some("9"));
+        assert_eq!(cascade.style_num_id("CycleA"), None);
+
+        let cyc = cascade.resolve_paragraph(Some("CycleA"), None, None);
+        assert!((cyc.default_run_style.font_size_pt - 15.0).abs() < 1e-3);
+
+        let missing = cascade.resolve_paragraph(Some("NoSuchStyle"), None, None);
+        assert!(missing.default_run_style.is_italic());
+
+        let child = cascade.resolve_paragraph(Some("ToggleChild"), None, None);
+        assert!(child.default_run_style.is_bold());
+        assert!(child.default_run_style.is_italic());
+        assert!(child.default_run_style.is_caps());
+        assert!(child.default_run_style.is_strike());
+        assert_eq!(
+            child.default_run_style.color,
+            Some(RgbColor::new(0x12, 0x34, 0x56))
+        );
+        assert_eq!(child.default_run_style.highlight, HighlightColor::Yellow);
+        assert_eq!(child.default_run_style.underline, UnderlineStyle::Double);
+        assert_eq!(
+            child.default_run_style.vertical_align,
+            VerticalAlign::Superscript
+        );
+        assert_eq!(child.alignment, ParagraphAlignment::Both);
+        assert_eq!(child.line_spacing.rule, LineSpacingRule::Exact);
+
+        let run = cascade.resolve_run(&child.default_run_style, Some("NoBoldChar"), None);
+        assert!(!run.is_bold());
+        assert!(run.is_small_caps());
+        assert!(run.is_vanish());
+
+        let tbl_look = TableLookFlags::from_element(&OoxmlElement {
+            id: NodeId(1),
+            kind: NodeKind::Generic,
+            prefix_tag: PrefixTag::W,
+            namespace: XmlNamespace::Wml,
+            local_name: std::sync::Arc::from("tblLook"),
+            meta: None,
+            attributes: Box::new([OoxmlAttribute {
+                namespace: XmlNamespace::Wml,
+                local_name: std::sync::Arc::from("val"),
+                prefix: None,
+                value: Box::from("0620"),
+            }]),
+            children: Box::new([]),
+        });
+        assert!(tbl_look.first_row && tbl_look.no_h_band && tbl_look.no_v_band);
+        let cell_p = cascade.resolve_paragraph(
+            None,
+            None,
+            Some(&TableCellStyleContext {
+                table_style_id: Some("Tbl"),
+                tbl_look,
+                row_index: 0,
+                row_count: 2,
+                col_index: 0,
+                col_count: 1,
+            }),
+        );
+        assert_eq!(cell_p.alignment, ParagraphAlignment::Center);
+    }
+
+    #[test]
+    fn scalar_helpers_handle_bounds_and_flags() {
+        assert!(on_off_str("1"));
+        assert!(!on_off_str("0"));
+        assert_eq!(parse_twips_measure(" 720 "), Some(720));
+        assert_eq!(parse_twips_measure("bad"), None);
+        assert!(clamp_pt(-5.0) >= 0.0);
+        assert!(clamp_signed_pt(100_000.0) <= 5000.0);
+    }
+}

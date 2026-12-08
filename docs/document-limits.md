@@ -1,0 +1,105 @@
+# Document Size & Resource Limits
+
+Rocx enforces deterministic size, structural, and sandbox limits to protect memory, keep layout responsive, and guard against malformed or adversarial files. Limits apply per opened or converted document across desktop, `rocx-cli`, and `rocx-api`.
+
+## OOXML Package & Structure (`.docx` / `.dotx`)
+
+| Scope | Limit | Constant / Field |
+| --- | --- | --- |
+| Uncompressed package size | `512 MiB` | `ResourceLimits::max_package_bytes` |
+| Single OPC part size | `256 MiB` | `ResourceLimits::max_part_bytes` |
+| ZIP entries per package | `10,000` | `ResourceLimits::max_package_entries` |
+| Modeled XML parts per package | `4,096` | `MAX_XML_PARTS` |
+| XML nodes per part / package | `2,000,000` (`Standard` default) / `5,000,000` (`Elevated`) | `ResourceLimits::DEFAULT` / `ResourceLimits::ELEVATED` (`max_xml_nodes`) |
+| XML element nesting depth | `256` levels | `ResourceLimits::max_xml_depth` |
+| Total document text | `50,000,000` chars | `ResourceLimits::max_text_chars` |
+| ZIP inflation ratio guard | `100:1` above `64 KiB` | `max_inflate_ratio` / `inflate_ratio_floor_bytes` |
+| Embedded packages | `32` packages, `4` nesting levels | `max_embedded_packages` / `max_embedded_depth` |
+| Master Document aggregate size | `64 MiB` (in-memory `Expand` / `Compile Book`) | `MAX_MASTER_AGGREGATE_BYTES` |
+| Master Document subdocuments | `64` chapters | `MAX_MASTER_SUBDOCS` |
+| Master Document target path | `1,024` UTF-8 bytes | `MAX_SUBDOC_TARGET_LEN` |
+| Master Document nesting depth | `1` level (no nested subdocuments) | `verify_no_nested_subdoc_cycle` |
+
+## Format-Specific Import Limits
+
+| Format | Max Input Size | Additional Structural Limits |
+| --- | --- | --- |
+| `.doc` (Word 97–2003 / 6.0–95) | `128 MiB` | Up to `1,024` embedded images (encrypted files rejected) |
+| `.odt` (OpenDocument Text) | `128 MiB` | Up to `1,024` images, `32` nesting levels |
+| `.fodt` (Flat OpenDocument) | `128 MiB` | Shares OOXML package/node caps on import |
+| `.epub` (EPUB 3) | `128 MiB` | Shares ZIP inflation and XML depth caps |
+| `.pdf` (PDF import) | `128 MiB` | `64 MiB` extracted text, `1,024` images, `512` cached images, `16` form/outline depth, `256` graphics state depth |
+| `.rtf` (Rich Text Format) | `64 MiB` | `64` group nesting levels, shared `2,000,000` node cap |
+| `.html` / `.htm` | `64 MiB` | `200,000` DOM nodes |
+| `.md` / `.markdown` (GFM) | `64 MiB` | `200,000` elements, `50,000` list items, `100,000` table cells |
+| `.txt` (Plain Text) | `64 MiB` | Line budget capped at `500,000` (`max_xml_nodes / 4`) |
+| `.wpd` / `.wp` (WordPerfect) | `64 MiB` | `64` nesting levels |
+
+## Embedded Media, Fonts & Objects
+
+| Asset Type | Limit | Notes |
+| --- | --- | --- |
+| Raster image (`.png`, `.jpg`, `.gif`, `.bmp`, `.webp`, `.jxl`) | `64 MiB` encoded, `16,384 × 16,384 px`, `16,777,216` total pixels | Decoded allocation capped at `64 MiB` RGBA8 per image |
+| Embedded SVG | `8 MiB`, `50,000` XML nodes | External URI references stripped offline |
+| Pre-decoded media display cache (per open) | `128 MiB` aggregate | Assets beyond the display cache cap are still validated, probed for layout dimensions, and preserved losslessly in `.docx` |
+| Embedded font (`.ttf`, `.otf`, `.odttf`) | `32 MiB` per font part |Validated offline inside the sandbox worker |
+| Embedded OLE / Office object | `16 MiB` per object | Executable extensions and binaries stripped automatically |
+
+## Layout, Editing, Versioning & Automation
+
+| Feature | Limit |
+| --- | --- |
+| Nested tables | `8` levels |
+| Header / footer parts | `1,024` |
+| Style inheritance chain | `32` levels |
+| Field expansion depth | `16` levels |
+| Table formula nesting / AST | `16` levels / `256` nodes |
+| OMML equations / LaTeX input | `64` depth & `16,384` nodes (OMML); `32` depth & `1,024` nodes (LaTeX) |
+| Linked / nested shape text boxes | `4` levels |
+| SmartArt diagrams | `64` nodes / `6` depth levels |
+| Clipboard paste | `16 MiB` payload or image, `50,000` nodes, `64` HTML depth |
+| Comments | `64 KiB` per comment, `32` reply thread levels |
+| Local Version History | `128 MiB` per snapshot, `2 GiB` total profile cap |
+| AutoRecover | `256 MiB` per snapshot, `2 GiB` total profile cap |
+| CLI / Automation scripts & IPC | `1 MiB` JSON script or control line, `512 KiB` query response, `1,000` retained warnings |
+
+## Master Document Word-Parity & Security Boundaries
+
+Rocx implements Microsoft Word-parity Master Document workflows while enforcing strict offline, sandboxed security boundaries:
+
+### OOXML Conformance & Live Editing Workflow
+
+1. **ECMA-376 `<w:subDoc>` conformance & legacy compatibility:** Authored and collapsed master documents store paragraph-wrapped `<w:p><w:subDoc r:id="..."/></w:p>` links backed by `External` `REL_TYPE_SUBDOCUMENT` relationships in `word/_rels/document.xml.rels`. Legacy bare `<w:subDoc r:id="..."/>` elements directly inside `<w:body>` are also read and collapsed cleanly.
+2. **Live `Expand` / `Collapse` & non-destructive save:** `Expand` (`master.expandSubDocuments`) merges linked chapters in-place into the active editor session with unified pagination, Table of Contents, dynamic fields (`PAGE`, `NUMPAGES`, `REF`, `STYLEREF`), Find & Replace, and PDF / Markdown export. Cross-boundary paragraph joins or block moves across subdocuments are prevented. Saving (`file.save` / `Save As` `.docx`/`.dotx`) or `Collapse` (`master.collapseSubDocuments`) atomically writes dirty unlocked chapters back to their `.docx` files on disk while keeping `<w:subDoc r:id="..."/>` links intact inside the master `.docx`.
+3. **Per-subdocument `Lock` / `Unlock` & OS read-only enforcement:** `Lock` / `Unlock` (`master.setSubDocumentLock`) blocks in-place edits on finalized chapters, optionally synchronizes OS read-only file permissions (`syncFileReadOnly`), and automatically locks chapters that are OS read-only or protected in their source `.docx`.
+4. **Authoring & assembly actions:**
+   - `Create` (`master.createSubDocument`): extracts selected body blocks or the current heading subtree into a new `.docx` subdocument inheriting the master's styles and theme.
+   - `Insert` (`master.insertSubDocument`): attaches an existing `.docx` subdocument at the current cursor/selection (`atSelection`) or after a specified block (`insertAfterBlockId`).
+   - `Unlink` (`master.unlinkSubDocument`): merges a linked subdocument permanently inline into the master document (with optional next-page section breaks).
+   - `Merge` (`master.mergeSubDocuments`): combines two or more contiguous subdocuments into the first chapter `.docx` and removes redundant links.
+   - `Split` (`master.splitSubDocument`): splits an expanded, unlocked subdocument at an interior heading or block into two chapter `.docx` files.
+   - `Compile Book` (`master.compileBook`): assembles a standalone unified `.docx` book across all chapters while remapping conflicting styles, numbering, bookmarks, notes, comments, charts, and diagrams.
+   - `Convert to Master Document` (`master.convertToMaster`): non-destructively partitions an existing monolithic document into a new Master Document and prefixed, headline-derived subdocument `.docx` files within per-package `ResourceLimits::DEFAULT` bounds while preserving tracked changes, revision settings, `word/people.xml`, and threaded comments.
+
+### Intentional Security Boundaries (vs. Legacy Word)
+
+1. **No auto-fetch on passive open:** Opening a master `.docx` inspects `<w:subDoc>` relationships in memory without reading external files or network locations until the user explicitly triggers `Expand`, `Compile Book`, or opens a chapter.
+2. **`PathSandbox` confinement:** Every read and write to a linked chapter `.docx` is validated against the active `PathSandbox` roots; directory escapes, symlink escapes, and reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) are rejected.
+3. **Local URI resolution only (no remote UNC/network targets):** Resolves relative paths, `%XX` percent-encoded filenames (such as `%20`), and local `file:///` (`localhost`) URIs; remote UNC shares (`\\server\share`), non-local hosts, and HTTP/HTTPS/SMB or other network URI schemes are rejected.
+4. **Scale & depth-1 recursion limits:** Bounded to `MAX_MASTER_SUBDOCS` (`64` chapters), `MAX_MASTER_AGGREGATE_BYTES` (`64 MiB` aggregate expanded payload for in-memory `Expand` / `Compile Book`), `MAX_SUBDOC_TARGET_LEN` (`1,024` UTF-8 bytes per target), and a strict depth-1 recursion limit (nested subdocuments and cyclic self/ancestor references are rejected). Converting a larger document (`Tools -> Convert to Master Document…`) splits oversized source files into smaller subdocuments that each fit within per-package `ResourceLimits::DEFAULT` bounds.
+
+## Sandboxed Loader Resource Tiers
+
+All untrusted files are parsed inside an isolated `rocx-sandbox-worker` process before loading into memory:
+
+| Mode / Tier | Wall & CPU Timeout | Worker Memory Cap | Max XML Nodes | Max IPC Request / Response | How to Select |
+| --- | --- | --- | --- | --- | --- |
+| `Standard` (default) | `15 s` | `512 MiB` | `2,000,000` (`ResourceLimits::DEFAULT`) | `128 MiB` / `256 MiB` | Default on desktop and `rocx-cli` |
+| `Elevated` | `60 s` | `1.5 GiB` | `5,000,000` (`ResourceLimits::ELEVATED`) | `256 MiB` / `512 MiB` | User-confirmed desktop retry prompt or `--sandbox-tier elevated` |
+| Safe recovery | Tier-dependent | Tier-dependent | Tier-dependent | Tier-dependent | Desktop recovery prompt or `--skip-embedded-media` (skips image/SVG/font decoding) |
+
+## Handling Very Large Documents
+
+1. **Retry with `Elevated` tier:** When a large or image-heavy `.docx` exceeds the default `15 s` / `512 MiB` / `2,000,000`-node `Standard` (`ResourceLimits::DEFAULT`) sandbox budget, confirm the desktop retry prompt or run `rocx-cli --sandbox-tier elevated` to raise the budget to `60 s` / `1.5 GiB` / `5,000,000` XML nodes (`ResourceLimits::ELEVATED`).
+2. **Open in Safe Recovery Mode:** If embedded media causes a timeout or allocation failure, use the Safe Recovery option or `--skip-embedded-media` to extract text and document structure cleanly.
+3. **Split multi-chapter manuscripts:** Use `Tools -> Convert to Master Document…` (`References -> Convert to Master Document…`) or accept the large structured document prompt to non-destructively split oversized manuscripts into modular subdocuments within per-package `ResourceLimits::DEFAULT` limits (up to `64` chapters; `MAX_MASTER_AGGREGATE_BYTES` `64 MiB` applies when expanding all chapters in memory via `Expand` or `Compile Book`).

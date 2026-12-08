@@ -1,0 +1,140 @@
+{
+  "id": "compliance.tr-TR",
+  "language": "tr-TR",
+  "version": "1.0.0",
+  "sources": [
+    "Türk Dil Kurumu (TDK) — Yazım Kılavuzu",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.tr-TR.typography.smart_quotes",
+      "domain": "typography",
+      "title": "Tipografik tırnak işaretleri (“…”)",
+      "description": "Düz ASCII tırnak yerine tipografik tırnak (“…”) ve kesme işareti (’) kullanın.",
+      "sourceRef": "TDK Noktalama İşaretleri",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.tr-TR.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Çizgi (–) ve üç nokta (…)",
+      "description": "Kısa/uzun çizgi ve tek karakterli üç nokta (…) kullanın.",
+      "sourceRef": "TDK Noktalama İşaretleri",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "–",
+        "tripleHyphenTo": "—",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.tr-TR.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Noktalama boşlukları",
+      "description": "Noktalama işaretlerinden önce boşluk bırakmayın; virgül ve noktalı virgülden sonra boşluk bırakın.",
+      "sourceRef": "TDK Yazım Kılavuzu",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.tr-TR.orthography.herkes",
+      "domain": "orthography",
+      "title": "Yazım: herkes",
+      "description": "Doğru yazım 'herkes' şeklindedir.",
+      "sourceRef": "TDK Yazım Kılavuzu",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "herkez",
+        "replacement": "herkes",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.tr-TR.orthography.yanlis",
+      "domain": "orthography",
+      "title": "Yazım: yanlış",
+      "description": "Doğru yazım 'yanlış' şeklindedir.",
+      "sourceRef": "TDK Yazım Kılavuzu",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "yalnış",
+        "replacement": "yanlış",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.tr-TR.orthography.yalniz",
+      "domain": "orthography",
+      "title": "Yazım: yalnız",
+      "description": "Doğru yazım 'yalnız' şeklindedir.",
+      "sourceRef": "TDK Yazım Kılavuzu",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "yanlız",
+        "replacement": "yalnız",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.tr-TR.orthography.bircok",
+      "domain": "orthography",
+      "title": "Bitişik yazım: birçok",
+      "description": "'birçok' kelimesi bitişik yazılır.",
+      "sourceRef": "TDK Yazım Kılavuzu",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "bir çok",
+        "replacement": "birçok",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.tr-TR.writing.geri_iade",
+      "domain": "writing",
+      "title": "Gereksiz sözcük: iade",
+      "description": "'geri iade' anlatım bozukluğudur; yalnızca 'iade' kullanın.",
+      "sourceRef": "TDK Anlatım Bozuklukları",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "geri iade",
+        "replacement": "iade",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}

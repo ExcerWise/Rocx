@@ -1,0 +1,174 @@
+{
+  "id": "compliance.fr-FR",
+  "language": "fr-FR",
+  "version": "1.0.0",
+  "sources": [
+    "Lexique des règles typographiques en usage à l'Imprimerie nationale",
+    "Académie française — Dictionnaire et règles typographiques",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.fr-FR.typography.guillemets",
+      "domain": "typography",
+      "title": "Guillemets français (« … »)",
+      "description": "Utilisez les guillemets français avec espaces fines insécables et l'apostrophe typographique (’).",
+      "sourceRef": "Imprimerie nationale",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "«",
+        "closeDouble": "»",
+        "openSingle": "‹",
+        "closeSingle": "›",
+        "apostrophe": "’",
+        "innerSpace": "\u202F"
+      }
+    },
+    {
+      "id": "compliance.fr-FR.typography.high_punctuation_nbsp",
+      "domain": "typography",
+      "title": "Espace fine insécable avant ; : ! ?",
+      "description": "En typographie française, les signes doubles (; : ! ?) sont précédés d'une espace fine insécable.",
+      "sourceRef": "Imprimerie nationale — Ponctuation",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [";", ":", "!", "?"],
+        "requireBefore": "\u202F",
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.fr-FR.typography.comma_period_spacing",
+      "domain": "typography",
+      "title": "Espace autour de la virgule et du point",
+      "description": "Pas d'espace avant la virgule ou le point ; une espace après la virgule.",
+      "sourceRef": "Imprimerie nationale — Ponctuation",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", "."],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.fr-FR.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Tirets et points de suspension",
+      "description": "Remplacez '--' par un tiret cadratin/demi-cadratin et '...' par le caractère points de suspension (…).",
+      "sourceRef": "Imprimerie nationale",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "—",
+        "tripleHyphenTo": "—",
+        "spacedHyphenTo": " – ",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.fr-FR.typography.number_unit_nbsp",
+      "domain": "typography",
+      "title": "Espace insécable devant % et unités",
+      "description": "Placez une espace insécable entre le nombre et le symbole (%, €, km, kg).",
+      "sourceRef": "Imprimerie nationale — Nombres",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "numberUnitSpace",
+        "units": ["%", "€", "°C", "km", "cm", "mm", "kg"],
+        "separator": "\u00A0"
+      }
+    },
+    {
+      "id": "compliance.fr-FR.orthography.coeur_ligature",
+      "domain": "orthography",
+      "title": "Ligature œ : cœur",
+      "description": "Écrivez 'cœur' avec la ligature œ.",
+      "sourceRef": "Académie française",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "coeur",
+        "replacement": "cœur",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.fr-FR.orthography.oeuvre_ligature",
+      "domain": "orthography",
+      "title": "Ligature œ : œuvre",
+      "description": "Écrivez 'œuvre' avec la ligature œ.",
+      "sourceRef": "Académie française",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "oeuvre",
+        "replacement": "œuvre",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.fr-FR.orthography.lowercase_months_days",
+      "domain": "orthography",
+      "title": "Minuscule aux mois et jours",
+      "description": "En français, les noms de mois et de jours prennent une minuscule en milieu de phrase.",
+      "sourceRef": "Imprimerie nationale — Majuscules",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "capitalization",
+        "forbiddenCapitalizedWords": [
+          "Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août",
+          "Septembre", "Octobre", "Novembre", "Décembre",
+          "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"
+        ]
+      }
+    },
+    {
+      "id": "compliance.fr-FR.writing.malgre_que",
+      "domain": "writing",
+      "title": "Style : bien que",
+      "description": "Préférez 'bien que' à 'malgré que'.",
+      "sourceRef": "Académie française",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "malgré que",
+        "replacement": "bien que",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.fr-FR.writing.au_jour_daujourdhui",
+      "domain": "writing",
+      "title": "Pléonasme : aujourd’hui",
+      "description": "Remplacez le pléonasme 'au jour d'aujourd'hui' par 'aujourd’hui'.",
+      "sourceRef": "Académie française",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "au jour d'aujourd'hui",
+        "replacement": "aujourd’hui",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

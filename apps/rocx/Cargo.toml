@@ -1,0 +1,43 @@
+[package]
+name = "rocx"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+accesskit = { workspace = true }
+rocx-commands = { workspace = true }
+rocx-contracts = { workspace = true }
+rocx-control-key = { workspace = true }
+rocx-fonts = { workspace = true }
+rocx-i18n = { workspace = true }
+rocx-install = { workspace = true }
+rocx-io = { workspace = true }
+rocx-layout = { workspace = true }
+rocx-paint-ir = { workspace = true }
+rocx-print = { workspace = true }
+rocx-proof = { workspace = true }
+rocx-recovery = { workspace = true }
+rocx-render = { workspace = true }
+rocx-review = { workspace = true }
+rocx-sandbox = { workspace = true }
+rocx-store = { workspace = true }
+rocx-versioning = { workspace = true }
+gpui-kit = { workspace = true }
+hex = { workspace = true }
+image = { workspace = true, features = ["png"] }
+kurbo = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+rfd = { workspace = true }
+arboard = { workspace = true }
+sys-locale = { workspace = true }
+rustls = { workspace = true }
+ureq = { workspace = true }
+zip = { workspace = true }
+
+[lints]
+workspace = true

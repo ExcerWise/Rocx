@@ -1,0 +1,106 @@
+{
+  "en_US.aff.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/en/index.aff",
+    "license": "MIT AND BSD",
+    "upstreamSha256": "8ae1f19d4840d957728ad90555d5a8dff6cc5c046279c95ff0c00fc0a0136c7b",
+    "rawBytes": 3086,
+    "compressedSha256": "6a8314d9a3e85af8f5bfd09676225a51bf7c00bbe54f52abd72a82d5a055ef6d",
+    "compressedBytes": 996
+  },
+  "en_US.dic.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/en/index.dic",
+    "license": "MIT AND BSD",
+    "upstreamSha256": "f0b1a234bd178bdd01875b2a392a9647f888b8fe879f79c52aae62c2759b3647",
+    "rawBytes": 551762,
+    "compressedSha256": "c6d4a511b28de6192afd7a5cef9e9bc87fdbdae52e107c94defc7ad9f050f610",
+    "compressedBytes": 191809
+  },
+  "en_GB.aff.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/en-GB/index.aff",
+    "license": "MIT AND BSD",
+    "upstreamSha256": "8ae1f19d4840d957728ad90555d5a8dff6cc5c046279c95ff0c00fc0a0136c7b",
+    "rawBytes": 3086,
+    "compressedSha256": "6a8314d9a3e85af8f5bfd09676225a51bf7c00bbe54f52abd72a82d5a055ef6d",
+    "compressedBytes": 996
+  },
+  "en_GB.dic.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/en-GB/index.dic",
+    "license": "MIT AND BSD",
+    "upstreamSha256": "869fe17ba4ee4b5401c60a666ee2d6a3dcc237f460b7294435df1cc6a799aa57",
+    "rawBytes": 552106,
+    "compressedSha256": "2b35c1ac0224cc6bab787aabd513d575bf51cc512a7c91c42eb8bfcd6e30ab68",
+    "compressedBytes": 191844
+  },
+  "fr_FR.aff.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/fr/index.aff",
+    "license": "MPL-2.0",
+    "upstreamSha256": "05a735d34c912e4e381ff08ee7c747923ccf5cf9dca81d8467982fa1ca51c2b7",
+    "rawBytes": 199870,
+    "compressedSha256": "4853bac5f77eb10c54c7d204c86da28882cbc910e2e04c92bfaa3b8c539a90cb",
+    "compressedBytes": 23556
+  },
+  "fr_FR.dic.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/fr/index.dic",
+    "license": "MPL-2.0",
+    "upstreamSha256": "984e933237bc1224a48f42828233be9b03228260ef67aa8e2bdddcd03a26230d",
+    "rawBytes": 1229133,
+    "compressedSha256": "955d69cc42a442607cb1d416a9f6d81407fd3447fb38e0589a3854ba534afaf8",
+    "compressedBytes": 316249
+  },
+  "es_ES.aff.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/es/index.aff",
+    "license": "MPL-1.1",
+    "upstreamSha256": "892039d59db11d747061b81c3a92a52d48ba0e055b5835af1943cbd3c2fba85b",
+    "rawBytes": 167135,
+    "compressedSha256": "a7de681a592871d7b3f7d295d4c5225f9068fe1e11d6294b0874c198f86e9c13",
+    "compressedBytes": 25689
+  },
+  "es_ES.dic.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/es/index.dic",
+    "license": "MPL-1.1",
+    "upstreamSha256": "907f786a8ceb3456722b20ad91dd4dbe99c5c16e45015ea63155e36f26b06d2c",
+    "rawBytes": 706202,
+    "compressedSha256": "b1520695841e06ae6a71016f63d4c38ffb3d69fce5ff3956a74ba3705452dd60",
+    "compressedBytes": 207079
+  },
+  "pt_BR.aff.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/pt/index.aff",
+    "license": "MPL-2.0",
+    "upstreamSha256": "a9f3621b94eb4d6838474bf9982027758e77dcb248815f49409b1a4a477dbd27",
+    "rawBytes": 979789,
+    "compressedSha256": "0a498fc4505fc34c46ffcdcfb16c198d331d6fa701e5758a71dd1dbfe42d3a91",
+    "compressedBytes": 94600
+  },
+  "pt_BR.dic.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/pt/index.dic",
+    "license": "MPL-2.0",
+    "upstreamSha256": "32e2edd83541d58613bcc83ef731a79aadf85ed57e977a16c6b5f711a7a36cee",
+    "rawBytes": 4477692,
+    "compressedSha256": "20cfabe7ec239bfe1feec1333d856af743c1d2d43d0ae617e9083c09f51d4b8a",
+    "compressedBytes": 1289649
+  },
+  "nl_NL.aff.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/nl/index.aff",
+    "license": "BSD-3-Clause",
+    "upstreamSha256": "b430d9cf5f4170d9e5072397927e1402b34aa877d1f4c8fbc00dab6370d87312",
+    "rawBytes": 46732,
+    "compressedSha256": "6bbf24ec3873f21c23b08716ddb61197c27c665271d0d36e206d8c488a8326c5",
+    "compressedBytes": 17040
+  },
+  "nl_NL.dic.gz": {
+    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/nl/index.dic",
+    "license": "BSD-3-Clause",
+    "upstreamSha256": "be192fdc36efd39dde0fb9a5a113143e0a906782e81ed68a74a710edced378d0",
+    "rawBytes": 2489166,
+    "compressedSha256": "2453ed0e53565b1abf5ab745ae139e10fbc903bde1a3f7f8e90ef242ffcfe774",
+    "compressedBytes": 809665
+  },
+  "thesaurus_en.dat.gz": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/dictionaries/79195b017e6d70151337856c59e7d13d311d6630/en/th_en_US_v2.dat",
+    "license": "WordNet-2.1 (Princeton BSD-style)",
+    "upstreamSha256": "8a3e4637450b7277428da248f0a604b5c92942bc30507220c051181462340f39",
+    "normalizedBytes": 11561160,
+    "compressedSha256": "eb93e03c0d4082535ed41b3989a65cfd5f88d74f19e001d57e397482ac5f1c6f",
+    "compressedBytes": 3457362
+  }
+}

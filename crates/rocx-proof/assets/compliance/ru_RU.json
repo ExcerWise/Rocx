@@ -1,0 +1,126 @@
+{
+  "id": "compliance.ru-RU",
+  "language": "ru-RU",
+  "version": "1.0.0",
+  "sources": [
+    "А. Э. Мильчин, Л. К. Чельцова — Справочник издателя и автора",
+    "Правила русской орфографии и пунктуации (РАН)",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.ru-RU.typography.russian_quotes",
+      "domain": "typography",
+      "title": "Кавычки-ёлочки («…»)",
+      "description": "В русском наборе используйте кавычки-ёлочки («…») вместо прямых кавычек.",
+      "sourceRef": "Мильчин §7.1",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "«",
+        "closeDouble": "»",
+        "openSingle": "„",
+        "closeSingle": "“",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.ru-RU.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Тире (—) и многоточие (…)",
+      "description": "Используйте длинное тире (—) и единый символ многоточия (…).",
+      "sourceRef": "Мильчин §6.2",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "—",
+        "tripleHyphenTo": "—",
+        "spacedHyphenTo": " — ",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.ru-RU.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Пробелы при знаках препинания",
+      "description": "Не ставьте пробел перед знаками препинания; после запятой и точки с запятой нужен пробел.",
+      "sourceRef": "Мильчин §6.1",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.ru-RU.orthography.v_obshchem",
+      "domain": "orthography",
+      "title": "Орфография: в общем",
+      "description": "Раздельное написание вводного сочетания: 'в общем'.",
+      "sourceRef": "Грамота.ру / РАН",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "вообщем",
+        "replacement": "в общем",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.ru-RU.orthography.izvinyayus",
+      "domain": "orthography",
+      "title": "Орфография: извиняюсь",
+      "description": "Проверочное слово 'невинный': правильно 'извиняюсь' (или 'извините').",
+      "sourceRef": "РАН Орфографический словарь",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "извеняюсь",
+        "replacement": "извиняюсь",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.ru-RU.orthography.v_techenie",
+      "domain": "orthography",
+      "title": "Орфография: в течение",
+      "description": "Производный временной предлог пишется с 'е' на конце: 'в течение'.",
+      "sourceRef": "Правила русской орфографии РАН",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "в течении",
+        "replacement": "в течение",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.ru-RU.writing.v_nastoyashchee_vremya",
+      "domain": "writing",
+      "title": "Канцелярит: сейчас",
+      "description": "Замените канцеляризм 'в настоящее время' на более краткое 'сейчас'.",
+      "sourceRef": "Нора Галь — Слово живое и мёртвое",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "в настоящее время",
+        "replacement": "сейчас",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}

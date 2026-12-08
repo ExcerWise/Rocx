@@ -1,0 +1,28 @@
+[package]
+name = "rocx-sandbox"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+test-probes = []
+
+[dependencies]
+postcard = { workspace = true }
+rocx-contracts = { workspace = true }
+rocx-fonts = { workspace = true }
+rocx-io = { workspace = true }
+rocx-layout = { workspace = true }
+rocx-os-sandbox = { workspace = true }
+rocx-paint-ir = { workspace = true }
+rocx-store = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+rocx-contracts = { workspace = true }
+rocx-store = { workspace = true }
+
+[lints]
+workspace = true

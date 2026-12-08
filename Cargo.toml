@@ -1,0 +1,121 @@
+[workspace]
+resolver = "3"
+members = [
+    "xtask",
+    "crates/rocx-api",
+    "crates/rocx-commands",
+    "crates/rocx-contracts",
+    "crates/rocx-control-key",
+    "crates/rocx-fonts",
+    "crates/rocx-i18n",
+    "crates/rocx-install",
+    "crates/rocx-io",
+    "crates/rocx-layout",
+    "crates/rocx-os-sandbox",
+    "crates/rocx-paint-ir",
+    "crates/rocx-print",
+    "crates/rocx-proof",
+    "crates/rocx-recovery",
+    "crates/rocx-render",
+    "crates/rocx-review",
+    "crates/rocx-sandbox",
+    "crates/rocx-store",
+    "crates/rocx-versioning",
+    "apps/rocx",
+    "apps/rocx-cli",
+    "apps/rocx-installer",
+    "apps/rocx-sandbox-worker",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95"
+
+[workspace.dependencies]
+rocx-api = { path = "crates/rocx-api" }
+rocx-commands = { path = "crates/rocx-commands" }
+rocx-contracts = { path = "crates/rocx-contracts" }
+rocx-control-key = { path = "crates/rocx-control-key" }
+rocx-fonts = { path = "crates/rocx-fonts" }
+rocx-i18n = { path = "crates/rocx-i18n" }
+rocx-install = { path = "crates/rocx-install" }
+rocx-io = { path = "crates/rocx-io" }
+rocx-layout = { path = "crates/rocx-layout" }
+rocx-os-sandbox = { path = "crates/rocx-os-sandbox" }
+rocx-paint-ir = { path = "crates/rocx-paint-ir" }
+rocx-print = { path = "crates/rocx-print" }
+rocx-proof = { path = "crates/rocx-proof" }
+rocx-recovery = { path = "crates/rocx-recovery" }
+rocx-render = { path = "crates/rocx-render" }
+rocx-review = { path = "crates/rocx-review" }
+rocx-sandbox = { path = "crates/rocx-sandbox" }
+rocx-store = { path = "crates/rocx-store" }
+rocx-versioning = { path = "crates/rocx-versioning" }
+libc = "0.2.191"
+windows-sys = "0.61.2"
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+cargo_metadata = "0.23.1"
+thiserror = "2.0.21"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde_json = "1.0.154"
+quick-xml = { version = "0.42.0", features = ["encoding"] }
+zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+atoi_simd = "0.18.1"
+fast-float2 = "0.2.4"
+memchr = "2.8.3"
+sha2 = "0.11.1"
+kurbo = "0.13.1"
+peniko = "0.6.1"
+vello_cpu = "0.4.0"
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+hayro = "0.9.0"
+hayro-interpret = "0.9.0"
+hayro-syntax = "0.9.0"
+getrandom = "0.4.3"
+hex = "0.4.3"
+gpui-kit = "0.10.0"
+accesskit = "0.24.1"
+image = { version = "0.25.10", default-features = false }
+jxl = "0.8.0"
+jixel = { version = "0.5.14", default-features = false, features = ["avx", "neon", "sse", "wasm", "splines"] }
+usvg = { version = "0.46.0", default-features = false }
+harfrust = "0.15.0"
+skrifa = "0.49.0"
+fontique = "0.13.0"
+unicode-bidi = "0.3.18"
+unicode-linebreak = "0.1.5"
+unicode-script = "0.5.9"
+unicode-segmentation = "1.13.3"
+spellbook = "0.4.2"
+base64 = "0.22.1"
+chardetng = "1.0.0"
+encoding_rs = "0.8.44"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+rfd = "0.18.0"
+arboard = "3.7.0"
+sys-locale = "0.3.2"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.0", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = 0

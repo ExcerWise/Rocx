@@ -1,0 +1,864 @@
+use std::fmt;
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// WordprocessingML main namespace (`w:`).
+pub const WML_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+/// W3C XML namespace (`xml:`).
+pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+/// W3C XMLNS namespace (`xmlns:`).
+pub const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+/// OOXML Markup Compatibility namespace (`mc:`).
+pub const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+/// W3C XML Schema Instance namespace (`xsi:`).
+pub const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
+/// Word 2010 WordprocessingML extension namespace (`w14:`).
+pub const W14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+/// Word 2012 WordprocessingML extension namespace (`w15:`).
+pub const W15_NS: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
+/// DrawingML main namespace (`a:`).
+pub const DRAWINGML_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+/// WordprocessingDrawing namespace (`wp:`).
+pub const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+/// Word 2010 WordprocessingDrawing extension namespace (`wp14:`).
+pub const WP14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing";
+/// DrawingML Picture namespace (`pic:`).
+pub const PIC_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+/// Office Document Relationships namespace (`r:`).
+pub const RELS_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// WordprocessingShape namespace (`wps:`).
+pub const WPS_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+/// Vector Markup Language namespace (`v:`).
+pub const VML_NS: &str = "urn:schemas-microsoft-com:vml";
+/// Office Math Markup Language namespace (`m:`).
+pub const OMML_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+/// OPC package relationships namespace.
+pub const OPC_RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+/// OPC content types namespace.
+pub const OPC_CONTENT_TYPES_NS: &str =
+    "http://schemas.openxmlformats.org/package/2006/content-types";
+/// Office 2019 decorative image extension namespace (`adec:`).
+pub const ADEC_NS: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
+/// OPC core properties namespace (`cp:`).
+pub const CP_NS: &str = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+/// Dublin Core elements namespace (`dc:`).
+pub const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
+/// Dublin Core terms namespace (`dcterms:`).
+pub const DCTERMS_NS: &str = "http://purl.org/dc/terms/";
+/// Dublin Core DCMI type vocabulary namespace (`dcmitype:`).
+pub const DCMITYPE_NS: &str = "http://purl.org/dc/dcmitype/";
+/// OOXML extended application properties namespace (`docProps/app.xml`).
+pub const APP_PROPS_NS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
+/// OOXML custom properties namespace (`docProps/custom.xml`).
+pub const CUSTOM_PROPS_NS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties";
+/// OOXML property variant types namespace (`vt:`).
+pub const VT_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes";
+/// OOXML bibliography sources namespace (`b:`, `customXml/item*.xml`).
+pub const BIB_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/bibliography";
+/// OOXML custom XML data store properties namespace (`ds:`).
+pub const DS_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/customXml";
+/// DrawingML diagram (SmartArt) namespace (`dgm:`).
+pub const DGM_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+/// Office 2008 DrawingML diagram extension namespace (`dsp:`).
+pub const DSP_NS: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
+/// Microsoft Office OLE/VML companion namespace (`o:`).
+pub const OLE_OFFICE_NS: &str = "urn:schemas-microsoft-com:office:office";
+/// DrawingML `a:ext/@uri` GUID for lossless Rocx non-destructive image adjustment metadata.
+pub const ROCX_IMAGE_ADJUST_EXT_URI: &str = "{8F4E6C1A-9E3B-4A7C-9D1E-5B2A7F8C1018}";
+/// DrawingML `a:ext/@uri` GUID for lossless Rocx barcode/QR code metadata.
+pub const ROCX_BARCODE_EXT_URI: &str = "{9C3D1B2E-7A4F-4E91-8D2B-4A6C9E0F1802}";
+/// DrawingML `a:ext/@uri` GUID for lossless Rocx embedded audio/video/online media metadata.
+pub const ROCX_MEDIA_EXT_URI: &str = "{A7E4B91C-3D28-4F61-9B50-8E1C72A4D309}";
+/// Rocx custom OOXML extension namespace URI for non-ECMA attributes/elements.
+pub const ROCX_EXT_NS: &str = "https://github.com/Hefaistos68/rocx";
+
+/// Compact XML namespace identifier interned across all standard OOXML URIs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum XmlNamespace {
+    /// No namespace (`""`).
+    #[default]
+    None,
+    /// WordprocessingML (`WML_NS`).
+    Wml,
+    /// W3C XML (`XML_NS`).
+    Xml,
+    /// W3C XMLNS (`XMLNS_NS`).
+    Xmlns,
+    /// Markup Compatibility (`MC_NS`).
+    Mc,
+    /// XML Schema Instance (`XSI_NS`).
+    Xsi,
+    /// Word 2010 extension (`W14_NS`).
+    W14,
+    /// Word 2012 extension (`W15_NS`).
+    W15,
+    /// DrawingML main (`DRAWINGML_NS`).
+    DrawingMl,
+    /// WordprocessingDrawing (`WP_NS`).
+    Wp,
+    /// DrawingML Picture (`PIC_NS`).
+    Pic,
+    /// Office Document Relationships (`RELS_NS`).
+    Rels,
+    /// WordprocessingShape (`WPS_NS`).
+    Wps,
+    /// VML (`VML_NS`).
+    Vml,
+    /// Office Math (`OMML_NS`).
+    Omml,
+    /// OPC Relationships (`OPC_RELS_NS`).
+    OpcRels,
+    /// OPC Content Types (`OPC_CONTENT_TYPES_NS`).
+    OpcContentTypes,
+    /// Unrecognized or custom namespace URI shared via `Arc<Box<str>>` (thin pointer so enum stays `<= 16` bytes).
+    Other(Arc<Box<str>>),
+}
+
+/// Strict OOXML (ISO/IEC 29500 Strict) namespace URIs and their Transitional equivalents.
+///
+/// Word opens Strict documents and LibreOffice maps them onto the Transitional vocabulary at
+/// parse time; Rocx does the same so Strict packages share one tree model and save as
+/// Transitional.
+const STRICT_TO_TRANSITIONAL_NS: &[(&str, &str)] = &[
+    ("http://purl.oclc.org/ooxml/wordprocessingml/main", WML_NS),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        RELS_NS,
+    ),
+    ("http://purl.oclc.org/ooxml/officeDocument/math", OMML_NS),
+    ("http://purl.oclc.org/ooxml/drawingml/main", DRAWINGML_NS),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing",
+        WP_NS,
+    ),
+    ("http://purl.oclc.org/ooxml/drawingml/picture", PIC_NS),
+    ("http://purl.oclc.org/ooxml/drawingml/diagram", DGM_NS),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/chart",
+        "http://schemas.openxmlformats.org/drawingml/2006/chart",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/chartDrawing",
+        "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/drawingml/lockedCanvas",
+        "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
+        APP_PROPS_NS,
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/customProperties",
+        CUSTOM_PROPS_NS,
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes",
+        VT_NS,
+    ),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/bibliography",
+        BIB_NS,
+    ),
+    ("http://purl.oclc.org/ooxml/officeDocument/customXml", DS_NS),
+    (
+        "http://purl.oclc.org/ooxml/officeDocument/sharedTypes",
+        "http://schemas.openxmlformats.org/officeDocument/2006/sharedTypes",
+    ),
+    (
+        "http://purl.oclc.org/ooxml/schemaLibrary/main",
+        "http://schemas.openxmlformats.org/schemaLibrary/2006/main",
+    ),
+];
+
+/// Returns the Transitional namespace URI for a Strict OOXML namespace URI, if `uri` is one.
+#[must_use]
+pub fn transitional_namespace_uri(uri: &str) -> Option<&'static str> {
+    STRICT_TO_TRANSITIONAL_NS
+        .iter()
+        .find(|(strict, _)| *strict == uri)
+        .map(|(_, transitional)| *transitional)
+}
+
+impl XmlNamespace {
+    /// Resolves a namespace URI into a compact `XmlNamespace`, interning standard OOXML URIs.
+    ///
+    /// Strict OOXML namespace URIs resolve to their Transitional equivalents.
+    #[must_use]
+    pub fn from_uri(uri: &str) -> Self {
+        let uri = transitional_namespace_uri(uri).unwrap_or(uri);
+        match uri {
+            "" => Self::None,
+            WML_NS => Self::Wml,
+            XML_NS => Self::Xml,
+            XMLNS_NS => Self::Xmlns,
+            MC_NS => Self::Mc,
+            XSI_NS => Self::Xsi,
+            W14_NS => Self::W14,
+            W15_NS => Self::W15,
+            DRAWINGML_NS => Self::DrawingMl,
+            WP_NS => Self::Wp,
+            PIC_NS => Self::Pic,
+            RELS_NS => Self::Rels,
+            WPS_NS => Self::Wps,
+            VML_NS => Self::Vml,
+            OMML_NS => Self::Omml,
+            OPC_RELS_NS => Self::OpcRels,
+            OPC_CONTENT_TYPES_NS => Self::OpcContentTypes,
+            other => Self::Other(Arc::new(other.into())),
+        }
+    }
+
+    /// Returns the namespace URI string slice (`""` when [`XmlNamespace::None`]).
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::None => "",
+            Self::Wml => WML_NS,
+            Self::Xml => XML_NS,
+            Self::Xmlns => XMLNS_NS,
+            Self::Mc => MC_NS,
+            Self::Xsi => XSI_NS,
+            Self::W14 => W14_NS,
+            Self::W15 => W15_NS,
+            Self::DrawingMl => DRAWINGML_NS,
+            Self::Wp => WP_NS,
+            Self::Pic => PIC_NS,
+            Self::Rels => RELS_NS,
+            Self::Wps => WPS_NS,
+            Self::Vml => VML_NS,
+            Self::Omml => OMML_NS,
+            Self::OpcRels => OPC_RELS_NS,
+            Self::OpcContentTypes => OPC_CONTENT_TYPES_NS,
+            Self::Other(uri) => uri.as_ref(),
+        }
+    }
+}
+
+impl fmt::Display for XmlNamespace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for XmlNamespace {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for XmlNamespace {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let uri = String::deserialize(deserializer)?;
+        Ok(Self::from_uri(&uri))
+    }
+}
+
+/// One-byte XML namespace prefix tag for common OOXML prefixes.
+#[repr(u8)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+)]
+pub enum PrefixTag {
+    /// Unprefixed name.
+    #[default]
+    None = 0,
+    /// `w`
+    W = 1,
+    /// `r`
+    R = 2,
+    /// `a`
+    A = 3,
+    /// `wp`
+    Wp = 4,
+    /// `pic`
+    Pic = 5,
+    /// `mc`
+    Mc = 6,
+    /// `xsi`
+    Xsi = 7,
+    /// `w14`
+    W14 = 8,
+    /// `w15`
+    W15 = 9,
+    /// `m`
+    M = 10,
+    /// `v`
+    V = 11,
+    /// `wps`
+    Wps = 12,
+    /// `ct`
+    Ct = 13,
+    /// `xml`
+    Xml = 14,
+    /// `xmlns`
+    Xmlns = 15,
+    /// Any other prefix; caller stores the `Option<Arc<str>>` returned by [`PrefixTag::from_prefix`].
+    Custom = 255,
+}
+
+impl PrefixTag {
+    /// Classifies an optional XML prefix string into a 1-byte tag plus optional custom string.
+    #[must_use]
+    pub fn from_prefix(prefix: Option<&str>) -> (Self, Option<Arc<str>>) {
+        match prefix {
+            None | Some("") => (Self::None, None),
+            Some("w") => (Self::W, None),
+            Some("r") => (Self::R, None),
+            Some("a") => (Self::A, None),
+            Some("wp") => (Self::Wp, None),
+            Some("pic") => (Self::Pic, None),
+            Some("mc") => (Self::Mc, None),
+            Some("xsi") => (Self::Xsi, None),
+            Some("w14") => (Self::W14, None),
+            Some("w15") => (Self::W15, None),
+            Some("m") => (Self::M, None),
+            Some("v") => (Self::V, None),
+            Some("wps") => (Self::Wps, None),
+            Some("ct") => (Self::Ct, None),
+            Some("xml") => (Self::Xml, None),
+            Some("xmlns") => (Self::Xmlns, None),
+            Some(other) => (Self::Custom, Some(Arc::from(other))),
+        }
+    }
+
+    /// Returns the static prefix string for built-in tags, or `None` for `None` / `Custom`.
+    #[must_use]
+    pub const fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::None | Self::Custom => None,
+            Self::W => Some("w"),
+            Self::R => Some("r"),
+            Self::A => Some("a"),
+            Self::Wp => Some("wp"),
+            Self::Pic => Some("pic"),
+            Self::Mc => Some("mc"),
+            Self::Xsi => Some("xsi"),
+            Self::W14 => Some("w14"),
+            Self::W15 => Some("w15"),
+            Self::M => Some("m"),
+            Self::V => Some("v"),
+            Self::Wps => Some("wps"),
+            Self::Ct => Some("ct"),
+            Self::Xml => Some("xml"),
+            Self::Xmlns => Some("xmlns"),
+        }
+    }
+}
+
+/// ECMA-376 §17.3.1.26 `CT_PPr` child sequence.
+pub const CT_PPR_SEQUENCE: &[&str] = &[
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+    "numPr",
+    "suppressLineNumbers",
+    "pBdr",
+    "shd",
+    "tabs",
+    "suppressAutoHyphens",
+    "kinsoku",
+    "wordWrap",
+    "overflowPunct",
+    "topLinePunct",
+    "autoSpaceDE",
+    "autoSpaceDN",
+    "bidi",
+    "adjustRightInd",
+    "snapToGrid",
+    "spacing",
+    "ind",
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
+];
+
+/// ECMA-376 §17.3.2.28 `CT_RPr` / `CT_ParaRPr` child sequence.
+pub const CT_RPR_SEQUENCE: &[&str] = &[
+    "ins",
+    "del",
+    "moveFrom",
+    "moveTo",
+    "rStyle",
+    "rFonts",
+    "b",
+    "bCs",
+    "i",
+    "iCs",
+    "caps",
+    "smallCaps",
+    "strike",
+    "dstrike",
+    "outline",
+    "shadow",
+    "emboss",
+    "imprint",
+    "noProof",
+    "snapToGrid",
+    "vanish",
+    "webHidden",
+    "color",
+    "spacing",
+    "w",
+    "kern",
+    "position",
+    "sz",
+    "szCs",
+    "highlight",
+    "u",
+    "effect",
+    "bdr",
+    "shd",
+    "fitText",
+    "vertAlign",
+    "rtl",
+    "cs",
+    "em",
+    "lang",
+    "eastAsianLayout",
+    "specVanish",
+    "oMath",
+    "rPrChange",
+];
+
+/// ECMA-376 §17.4.78 `CT_TblPrBase` + `tblPrChange` child sequence.
+pub const CT_TBLPR_SEQUENCE: &[&str] = &[
+    "tblStyle",
+    "tblpPr",
+    "tblOverlap",
+    "bidiVisual",
+    "tblStyleRowBandSize",
+    "tblStyleColBandSize",
+    "tblW",
+    "jc",
+    "tblCellSpacing",
+    "tblInd",
+    "tblBorders",
+    "shd",
+    "tblLayout",
+    "tblCellMar",
+    "tblLook",
+    "tblCaption",
+    "tblDescription",
+    "tblPrChange",
+];
+
+/// ECMA-376 §17.4.61 `CT_TblPrExBase` + `tblPrExChange` child sequence.
+pub const CT_TBLPREX_SEQUENCE: &[&str] = &[
+    "tblW",
+    "jc",
+    "tblCellSpacing",
+    "tblInd",
+    "tblBorders",
+    "shd",
+    "tblLayout",
+    "tblCellMar",
+    "tblLook",
+    "tblPrExChange",
+];
+
+/// ECMA-376 §17.4.80 `CT_TrPrBase` + trailing `ins`/`del`/`trPrChange` sequence.
+pub const CT_TRPR_SEQUENCE: &[&str] = &[
+    "cnfStyle",
+    "divId",
+    "gridBefore",
+    "gridAfter",
+    "wBefore",
+    "wAfter",
+    "cantSplit",
+    "trHeight",
+    "tblHeader",
+    "tblCellSpacing",
+    "jc",
+    "hidden",
+    "ins",
+    "del",
+    "trPrChange",
+];
+
+/// ECMA-376 §17.4.68 `CT_TcPrBase` + cell markup/`tcPrChange` child sequence.
+pub const CT_TCPR_SEQUENCE: &[&str] = &[
+    "cnfStyle",
+    "tcW",
+    "gridSpan",
+    "hMerge",
+    "vMerge",
+    "tcBorders",
+    "shd",
+    "noWrap",
+    "tcMar",
+    "textDirection",
+    "tcFitText",
+    "vAlign",
+    "hideMark",
+    "headers",
+    "cellIns",
+    "cellDel",
+    "cellMerge",
+    "tcPrChange",
+];
+
+/// ECMA-376 §17.15.1.78 `CT_Settings` child element sequence.
+pub const CT_SETTINGS_SEQUENCE: &[&str] = &[
+    "writeProtection",
+    "view",
+    "zoom",
+    "removePersonalInformation",
+    "removeDateAndTime",
+    "doNotDisplayPageBoundaries",
+    "displayBackgroundShape",
+    "printPostScriptOverText",
+    "printFractionalCharacterWidth",
+    "printFormsData",
+    "embedTrueTypeFonts",
+    "embedSystemFonts",
+    "saveSubsetFonts",
+    "saveFormsData",
+    "mirrorMargins",
+    "alignBordersAndEdges",
+    "bordersDoNotSurroundHeader",
+    "bordersDoNotSurroundFooter",
+    "gutterAtTop",
+    "hideSpellingErrors",
+    "hideGrammaticalErrors",
+    "activeWritingStyle",
+    "proofState",
+    "formsDesign",
+    "attachedTemplate",
+    "linkStyles",
+    "stylePaneFormatFilter",
+    "stylePaneSortMethod",
+    "documentType",
+    "mailMerge",
+    "revisionView",
+    "trackRevisions",
+    "doNotTrackMoves",
+    "doNotTrackFormatting",
+    "documentProtection",
+    "autoFormatOverride",
+    "styleLockTheme",
+    "styleLockQFSet",
+    "defaultTabStop",
+    "autoHyphenation",
+    "consecutiveHyphenLimit",
+    "hyphenationZone",
+    "doNotHyphenateCaps",
+    "showEnvelope",
+    "summaryLength",
+    "clickAndTypeStyle",
+    "defaultTableStyle",
+    "evenAndOddHeaders",
+    "bookFoldRevPrinting",
+    "bookFoldPrinting",
+    "bookFoldPrintingSheets",
+    "drawingGridHorizontalSpacing",
+    "drawingGridVerticalSpacing",
+    "displayHorizontalDrawingGridEvery",
+    "displayVerticalDrawingGridEvery",
+    "doNotUseMarginsForDrawingGridOrigin",
+    "drawingGridHorizontalOrigin",
+    "drawingGridVerticalOrigin",
+    "doNotShadeFormData",
+    "punctuationKerning",
+    "characterSpacingControl",
+    "printTwoPagesPerSheet",
+    "printBodyTextBeforeHeader",
+    "printColorsBlack",
+    "noLineBreaksAfter",
+    "noLineBreaksBefore",
+    "savePreviewPicture",
+    "doNotValidateAgainstSchema",
+    "saveInvalidXml",
+    "ignoreMixedContent",
+    "alwaysShowPlaceholderText",
+    "doNotUnderlineInvalidXml",
+    "useXSLTWhenSaving",
+    "saveThroughXslt",
+    "showXMLTags",
+    "alwaysMergeEmptyNamespace",
+    "updateStylesOnOpen",
+    "hdrShapeDefaults",
+    "footnotePr",
+    "endnotePr",
+    "compat",
+    "docVars",
+    "rsids",
+    "mathPr",
+    "uiCompat97To2003",
+    "attachedSchema",
+    "themeFontLang",
+    "clrSchemeMapping",
+    "doNotIncludeSubdocsInStats",
+    "doNotAutoCompressPictures",
+    "forceUpgrade",
+    "captions",
+    "readModeInkLockDown",
+    "smartTagType",
+    "schemaLibrary",
+    "shapeDefaults",
+    "doNotEmbedSmartTags",
+    "decimalSymbol",
+    "listSeparator",
+];
+
+/// ECMA-376 §17.7.4.18 `CT_Styles` child element sequence.
+pub const CT_STYLES_SEQUENCE: &[&str] = &["docDefaults", "latentStyles", "style"];
+
+/// ECMA-376 §17.7.4.17 `CT_Style` child element sequence.
+pub const CT_STYLE_SEQUENCE: &[&str] = &[
+    "name",
+    "aliases",
+    "basedOn",
+    "next",
+    "link",
+    "autoRedefine",
+    "hidden",
+    "uiPriority",
+    "semiHidden",
+    "unhideWhenUsed",
+    "qFormat",
+    "locked",
+    "personal",
+    "personalCompose",
+    "personalReply",
+    "rsid",
+    "pPr",
+    "rPr",
+    "tblPr",
+    "trPr",
+    "tcPr",
+    "tblStylePr",
+];
+
+/// ECMA-376 §17.7.6.6 `CT_TblStylePr` child element sequence.
+pub const CT_TBLSTYLEPR_SEQUENCE: &[&str] = &["pPr", "rPr", "tblPr", "trPr", "tcPr"];
+
+/// Returns the ECMA-376 schema sequence slice for a WordprocessingML property container.
+#[must_use]
+pub fn property_container_sequence(container_local: &str) -> Option<&'static [&'static str]> {
+    match container_local {
+        "pPr" => Some(CT_PPR_SEQUENCE),
+        "rPr" => Some(CT_RPR_SEQUENCE),
+        "tblPr" => Some(CT_TBLPR_SEQUENCE),
+        "tblPrEx" => Some(CT_TBLPREX_SEQUENCE),
+        "trPr" => Some(CT_TRPR_SEQUENCE),
+        "tcPr" => Some(CT_TCPR_SEQUENCE),
+        "styles" => Some(CT_STYLES_SEQUENCE),
+        "style" => Some(CT_STYLE_SEQUENCE),
+        "tblStylePr" => Some(CT_TBLSTYLEPR_SEQUENCE),
+        _ => None,
+    }
+}
+
+/// `[MS-DOCX]` Word 2010 `w14:` run-property typography extension child sequence, ordered
+/// deterministically after standard `w:` `CT_RPr` children and strictly before `w:rPrChange`.
+pub const W14_RPR_TYPOGRAPHY_SEQUENCE: &[&str] = &[
+    "ligatures",
+    "numForm",
+    "numSpacing",
+    "stylisticSets",
+    "cntxtAlts",
+];
+
+/// Returns the ECMA-376 child rank inside `container_local`, plus deterministic ranks for
+/// modeled `w14:` typography children inside `rPr`, or `None` for unmodeled containers/children.
+#[must_use]
+pub fn property_order_rank(
+    container_local: &str,
+    child_ns: &XmlNamespace,
+    child_local: &str,
+) -> Option<usize> {
+    if container_local == "rPr" && *child_ns == XmlNamespace::W14 {
+        let w14_pos = W14_RPR_TYPOGRAPHY_SEQUENCE
+            .iter()
+            .position(|&name| name == child_local)?;
+        let rpr_change_pos = CT_RPR_SEQUENCE.len().saturating_sub(1);
+        return Some(rpr_change_pos + w14_pos);
+    }
+    if *child_ns != XmlNamespace::Wml {
+        return None;
+    }
+    let seq = property_container_sequence(container_local)?;
+    let pos = seq.iter().position(|&name| name == child_local)?;
+    if container_local == "rPr" && child_local == "rPrChange" {
+        return Some(pos + W14_RPR_TYPOGRAPHY_SEQUENCE.len());
+    }
+    Some(pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{
+        DRAWINGML_NS, MC_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, PIC_NS, PrefixTag,
+        RELS_NS, ROCX_EXT_NS, VML_NS, W14_NS, W14_RPR_TYPOGRAPHY_SEQUENCE, W15_NS, WML_NS, WP_NS,
+        WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace, property_order_rank,
+    };
+
+    #[test]
+    fn resolves_standard_namespaces_and_prefixes() {
+        for uri in [
+            WML_NS,
+            XML_NS,
+            XMLNS_NS,
+            MC_NS,
+            XSI_NS,
+            W14_NS,
+            W15_NS,
+            DRAWINGML_NS,
+            WP_NS,
+            PIC_NS,
+            RELS_NS,
+            WPS_NS,
+            VML_NS,
+            OMML_NS,
+            OPC_RELS_NS,
+            OPC_CONTENT_TYPES_NS,
+        ] {
+            let ns = XmlNamespace::from_uri(uri);
+            assert_eq!(ns.as_str(), uri);
+            assert_eq!(ns.to_string(), uri);
+        }
+
+        assert_eq!(XmlNamespace::from_uri(""), XmlNamespace::None);
+        assert_eq!(XmlNamespace::from_uri("").as_str(), "");
+        let custom = XmlNamespace::from_uri("urn:example:custom");
+        assert_eq!(custom.as_str(), "urn:example:custom");
+
+        assert_eq!(PrefixTag::from_prefix(None), (PrefixTag::None, None));
+        assert_eq!(PrefixTag::from_prefix(Some("")), (PrefixTag::None, None));
+        assert_eq!(PrefixTag::from_prefix(Some("w")), (PrefixTag::W, None));
+        assert_eq!(PrefixTag::W.as_str(), Some("w"));
+        assert_eq!(PrefixTag::None.as_str(), None);
+        assert_eq!(PrefixTag::Custom.as_str(), None);
+        assert_eq!(
+            PrefixTag::from_prefix(Some("custom")),
+            (PrefixTag::Custom, Some(Arc::from("custom")))
+        );
+
+        let json = serde_json::to_string(&custom).expect("serialize");
+        let back: XmlNamespace = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, custom);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn xml_namespace_and_prefix_tag_stay_within_size_budget() {
+        assert!(std::mem::size_of::<XmlNamespace>() <= 16);
+        assert_eq!(std::mem::size_of::<PrefixTag>(), 1);
+    }
+
+    #[test]
+    fn resolves_ecma376_property_order_ranks() {
+        assert!(
+            property_order_rank("pPr", &XmlNamespace::Wml, "pStyle")
+                < property_order_rank("pPr", &XmlNamespace::Wml, "jc")
+        );
+        assert!(
+            property_order_rank("pPr", &XmlNamespace::Wml, "rPr")
+                < property_order_rank("pPr", &XmlNamespace::Wml, "sectPr")
+        );
+        assert!(
+            property_order_rank("pPr", &XmlNamespace::Wml, "sectPr")
+                < property_order_rank("pPr", &XmlNamespace::Wml, "pPrChange")
+        );
+        assert!(
+            property_order_rank("rPr", &XmlNamespace::Wml, "ins")
+                < property_order_rank("rPr", &XmlNamespace::Wml, "b")
+        );
+        assert!(
+            property_order_rank("rPr", &XmlNamespace::Wml, "oMath")
+                < property_order_rank("rPr", &XmlNamespace::Wml, "rPrChange")
+        );
+        // Non-WML extensions (e.g., w14:shadow) are unranked so they stay in authored order.
+        assert_eq!(
+            property_order_rank("rPr", &XmlNamespace::W14, "shadow"),
+            None
+        );
+        assert_eq!(
+            property_order_rank("unknown", &XmlNamespace::Wml, "b"),
+            None
+        );
+
+        assert_eq!(ROCX_EXT_NS, "https://github.com/Hefaistos68/rocx");
+        let omath_rank = property_order_rank("rPr", &XmlNamespace::Wml, "oMath").unwrap();
+        let rpr_change_rank = property_order_rank("rPr", &XmlNamespace::Wml, "rPrChange").unwrap();
+        let w14_ranks: Vec<usize> = W14_RPR_TYPOGRAPHY_SEQUENCE
+            .iter()
+            .map(|name| property_order_rank("rPr", &XmlNamespace::W14, name).unwrap())
+            .collect();
+        assert!(w14_ranks.windows(2).all(|w| w[0] < w[1]));
+        assert!(omath_rank < w14_ranks[0]);
+        assert!(w14_ranks[w14_ranks.len() - 1] < rpr_change_rank);
+    }
+
+    #[test]
+    fn maps_strict_ooxml_namespaces_to_transitional() {
+        use super::transitional_namespace_uri;
+
+        assert_eq!(
+            transitional_namespace_uri("http://purl.oclc.org/ooxml/wordprocessingml/main"),
+            Some(WML_NS)
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/wordprocessingml/main"),
+            XmlNamespace::Wml
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/officeDocument/relationships"),
+            XmlNamespace::Rels
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/officeDocument/math"),
+            XmlNamespace::Omml
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/drawingml/main"),
+            XmlNamespace::DrawingMl
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing"),
+            XmlNamespace::Wp
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/drawingml/picture"),
+            XmlNamespace::Pic
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/drawingml/diagram"),
+            XmlNamespace::from_uri(super::DGM_NS)
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/officeDocument/extendedProperties"),
+            XmlNamespace::from_uri(super::APP_PROPS_NS)
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/officeDocument/bibliography"),
+            XmlNamespace::from_uri(super::BIB_NS)
+        );
+        assert_eq!(
+            XmlNamespace::from_uri("http://purl.oclc.org/ooxml/officeDocument/customXml"),
+            XmlNamespace::from_uri(super::DS_NS)
+        );
+        assert_eq!(transitional_namespace_uri(WML_NS), None);
+        assert_eq!(transitional_namespace_uri("urn:example:custom"), None);
+    }
+}

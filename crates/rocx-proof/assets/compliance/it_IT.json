@@ -1,0 +1,144 @@
+{
+  "id": "compliance.it-IT",
+  "language": "it-IT",
+  "version": "1.0.0",
+  "sources": [
+    "Accademia della Crusca — Consulenza linguistica",
+    "Manuale di stile tipografico italiano (UNI / Lesina)",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.it-IT.typography.italian_quotes",
+      "domain": "typography",
+      "title": "Virgolette tipografiche («…»)",
+      "description": "Utilizzare le virgolette tipografiche e l'apostrofo curvo (’).",
+      "sourceRef": "Lesina — Il nuovo manuale di stile",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "«",
+        "closeDouble": "»",
+        "openSingle": "“",
+        "closeSingle": "”",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.it-IT.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Trattini e puntini di sospensione (…)",
+      "description": "Usare il trattino (–/—) e i puntini di sospensione tipografici (…).",
+      "sourceRef": "Lesina — Punteggiatura",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "—",
+        "tripleHyphenTo": "—",
+        "spacedHyphenTo": " – ",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.it-IT.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Spaziatura della punteggiatura",
+      "description": "Nessuno spazio prima dei segni di punteggiatura; uno spazio dopo virgola e punto e virgola.",
+      "sourceRef": "UNI / Lesina",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.it-IT.orthography.qual_e",
+      "domain": "orthography",
+      "title": "Ortografia: qual è",
+      "description": "Scrivere 'qual è' senza apostrofo.",
+      "sourceRef": "Accademia della Crusca",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "qual'è",
+        "replacement": "qual è",
+        "caseSensitive": false,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.it-IT.orthography.un_po",
+      "domain": "orthography",
+      "title": "Ortografia: un po’",
+      "description": "'un po’' si scrive con l'apostrofo, non con l'accento.",
+      "sourceRef": "Accademia della Crusca",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "un pò",
+        "replacement": "un po’",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.it-IT.orthography.perche_accento",
+      "domain": "orthography",
+      "title": "Accento acuto: perché",
+      "description": "La forma corretta ha l'accento acuto: 'perché'.",
+      "sourceRef": "Accademia della Crusca",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "perchè",
+        "replacement": "perché",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.it-IT.orthography.lowercase_months_days",
+      "domain": "orthography",
+      "title": "Iniziale minuscola per mesi e giorni",
+      "description": "In italiano i nomi dei mesi e dei giorni si scrivono con l'iniziale minuscola.",
+      "sourceRef": "Accademia della Crusca",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "capitalization",
+        "forbiddenCapitalizedWords": [
+          "Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto",
+          "Settembre", "Ottobre", "Novembre", "Dicembre",
+          "Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"
+        ]
+      }
+    },
+    {
+      "id": "compliance.it-IT.writing.al_fine_di",
+      "domain": "writing",
+      "title": "Chiarezza: per",
+      "description": "Preferire 'per' alla forma burocratica 'al fine di'.",
+      "sourceRef": "Direttiva sulla semplificazione del linguaggio",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "al fine di",
+        "replacement": "per",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

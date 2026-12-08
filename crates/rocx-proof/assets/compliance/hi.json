@@ -1,0 +1,108 @@
+{
+  "id": "compliance.hi",
+  "language": "hi",
+  "version": "1.0.0",
+  "sources": [
+    "W3C Indic Layout Requirements (w3.org/TR/ilreq)",
+    "Central Hindi Directorate — देवनागरी लिपि तथा हिंदी वर्तनी का मानकीकरण",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.hi.typography.devanagari_danda",
+      "domain": "typography",
+      "title": "पूर्ण विराम (।)",
+      "description": "हिंदी वाक्यों के अंत में अंग्रेज़ी बिंदु (.) के स्थान पर देवनागरी पूर्ण विराम (।) का प्रयोग करें।",
+      "sourceRef": "W3C ILReq / केंद्रीय हिंदी निदेशालय",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "scriptPunctuation",
+        "replacements": [
+          { "ascii": ".", "replacement": "।", "message": "Use Devanagari danda (।) at the end of Hindi sentences" }
+        ]
+      }
+    },
+    {
+      "id": "compliance.hi.typography.smart_quotes_ellipsis",
+      "domain": "typography",
+      "title": "उद्धरण चिह्न (“…”) और लोप चिह्न (…)",
+      "description": "मानक उद्धरण चिह्न (“…”) और एकल लोप चिह्न (…) का उपयोग करें।",
+      "sourceRef": "केंद्रीय हिंदी निदेशालय",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.hi.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "विराम चिह्न रिक्ति",
+      "description": "विराम चिह्नों (। , ? !) से पहले अनावश्यक रिक्ति न छोड़ें।",
+      "sourceRef": "W3C ILReq",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": ["।", ",", ";", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.hi.orthography.chahiye",
+      "domain": "orthography",
+      "title": "मानक वर्तनी: चाहिए",
+      "description": "मानक हिंदी वर्तनी के अनुसार 'चाहिये' के स्थान पर 'चाहिए' लिखें।",
+      "sourceRef": "केंद्रीय हिंदी निदेशालय मानक वर्तनी",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "चाहिये",
+        "replacement": "चाहिए",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.hi.orthography.liye",
+      "domain": "orthography",
+      "title": "मानक वर्तनी: लिए",
+      "description": "मानक हिंदी वर्तनी के अनुसार 'लिये' के स्थान पर 'लिए' लिखें।",
+      "sourceRef": "केंद्रीय हिंदी निदेशालय मानक वर्तनी",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "लिये",
+        "replacement": "लिए",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.hi.writing.keval_matra",
+      "domain": "writing",
+      "title": "पुनरुक्ति: केवल",
+      "description": "'केवल मात्र' में दो समानार्थी शब्दों की पुनरुक्ति है; केवल 'केवल' या 'मात्र' प्रयोग करें।",
+      "sourceRef": "हिंदी व्याकरण व शैली निर्देशिका",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "केवल मात्र",
+        "replacement": "केवल",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

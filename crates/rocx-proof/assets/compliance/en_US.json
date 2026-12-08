@@ -1,0 +1,220 @@
+{
+  "id": "compliance.en-US",
+  "language": "en-US",
+  "version": "1.0.0",
+  "sources": [
+    "The Chicago Manual of Style (17th/18th ed.)",
+    "PlainLanguage.gov Federal Plain Language Guidelines",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.en-US.typography.smart_quotes",
+      "domain": "typography",
+      "title": "Typographic Quotation Marks",
+      "description": "Use curly quotation marks and typographic apostrophes instead of straight ASCII quotes.",
+      "sourceRef": "CMOS 6.115",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.en-US.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Dashes, Ellipsis & Symbols",
+      "description": "Use unspaced em dashes (—), en dashes (–) for numeric ranges, single-character ellipses (…), and × for dimensions.",
+      "sourceRef": "CMOS 6.78–6.92",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "—",
+        "tripleHyphenTo": "—",
+        "spacedHyphenTo": "—",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.en-US.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Punctuation Spacing",
+      "description": "Avoid spaces before commas, periods, semicolons, colons, exclamation marks, or question marks, and insert a space after commas and semicolons.",
+      "sourceRef": "CMOS 6.10",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.en-US.typography.number_unit_nbsp",
+      "domain": "typography",
+      "title": "Non-Breaking Space Before Units",
+      "description": "Insert a non-breaking space between numbers and measurement units.",
+      "sourceRef": "NIST SP 811 / CMOS 10.4",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "numberUnitSpace",
+        "units": ["km", "cm", "mm", "kg", "mg", "ms", "px", "pt", "°C", "°F"],
+        "separator": "\u00A0"
+      }
+    },
+    {
+      "id": "compliance.en-US.orthography.colour_to_color",
+      "domain": "orthography",
+      "title": "US Spelling: color",
+      "description": "Use American English spelling 'color' instead of 'colour'.",
+      "sourceRef": "Merriam-Webster / CMOS 5",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "colour",
+        "replacement": "color",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-US.orthography.organise_to_organize",
+      "domain": "orthography",
+      "title": "US Spelling: organize",
+      "description": "Use '-ize' spelling ('organize') in American English.",
+      "sourceRef": "Merriam-Webster / CMOS 5",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "organise",
+        "replacement": "organize",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-US.orthography.centre_to_center",
+      "domain": "orthography",
+      "title": "US Spelling: center",
+      "description": "Use American English spelling 'center' instead of 'centre'.",
+      "sourceRef": "Merriam-Webster",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "centre",
+        "replacement": "center",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-US.orthography.alot_to_a_lot",
+      "domain": "orthography",
+      "title": "Two-Word Form: a lot",
+      "description": "Write 'a lot' as two separate words.",
+      "sourceRef": "CMOS 5.250",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "alot",
+        "replacement": "a lot",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-US.orthography.latin_abbr_comma",
+      "domain": "orthography",
+      "title": "Comma After e.g. / i.e.",
+      "description": "In American English, follow 'e.g.' and 'i.e.' with a comma.",
+      "sourceRef": "CMOS 6.51",
+      "enabledByDefault": false,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "e.g. ",
+        "replacement": "e.g., ",
+        "caseSensitive": true,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.en-US.writing.in_order_to",
+      "domain": "writing",
+      "title": "Concise Infinitive: to",
+      "description": "Replace wordy 'in order to' with 'to'.",
+      "sourceRef": "PlainLanguage.gov",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "in order to",
+        "replacement": "to",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-US.writing.due_to_the_fact_that",
+      "domain": "writing",
+      "title": "Concise Cause: because",
+      "description": "Replace wordy 'due to the fact that' with 'because'.",
+      "sourceRef": "PlainLanguage.gov",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "due to the fact that",
+        "replacement": "because",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-US.writing.at_this_point_in_time",
+      "domain": "writing",
+      "title": "Concise Time Phrase: now",
+      "description": "Replace 'at this point in time' with 'now' or 'currently'.",
+      "sourceRef": "PlainLanguage.gov",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "at this point in time",
+        "replacement": "now",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-US.writing.could_of",
+      "domain": "writing",
+      "title": "Standard Auxiliary: could have",
+      "description": "Replace nonstandard 'could of' with 'could have'.",
+      "sourceRef": "CMOS 5.250",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "could of",
+        "replacement": "could have",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}

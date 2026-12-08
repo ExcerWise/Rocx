@@ -1,0 +1,19 @@
+[package]
+name = "rocx-installer"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+gpui-kit = { workspace = true }
+rfd = { workspace = true }
+rocx-contracts = { workspace = true }
+rocx-install = { workspace = true }
+rocx-io = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,142 @@
+{
+  "id": "compliance.id-ID",
+  "language": "id-ID",
+  "version": "1.0.0",
+  "sources": [
+    "Badan Pengembangan dan Pembinaan Bahasa — EYD Edisi V (2022)",
+    "Kamus Besar Bahasa Indonesia (KBBI)",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.id-ID.typography.smart_quotes",
+      "domain": "typography",
+      "title": "Tanda kutip tipografis (“…”)",
+      "description": "Gunakan tanda kutip tipografis (“…”) dan apostrof kurva (’).",
+      "sourceRef": "EYD V — Tanda Baca",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.id-ID.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Tanda pisah (—) dan elipsis (…)",
+      "description": "Gunakan tanda pisah (—), tanda hubung rentang (–), dan elipsis tunggal (…).",
+      "sourceRef": "EYD V — Tanda Baca",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "—",
+        "tripleHyphenTo": "—",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.id-ID.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Spasi tanda baca",
+      "description": "Hindari spasi sebelum tanda baca dan beri spasi setelah koma dan titik koma.",
+      "sourceRef": "EYD V",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.id-ID.orthography.aktivitas",
+      "domain": "orthography",
+      "title": "Kata baku: aktivitas",
+      "description": "Bentuk baku menurut KBBI adalah 'aktivitas'.",
+      "sourceRef": "KBBI",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "aktifitas",
+        "replacement": "aktivitas",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.id-ID.orthography.analisis",
+      "domain": "orthography",
+      "title": "Kata baku: analisis",
+      "description": "Bentuk baku menurut KBBI adalah 'analisis'.",
+      "sourceRef": "KBBI",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "analisa",
+        "replacement": "analisis",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.id-ID.orthography.praktik",
+      "domain": "orthography",
+      "title": "Kata baku: praktik",
+      "description": "Bentuk baku menurut KBBI adalah 'praktik'.",
+      "sourceRef": "KBBI",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "praktek",
+        "replacement": "praktik",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.id-ID.orthography.risiko",
+      "domain": "orthography",
+      "title": "Kata baku: risiko",
+      "description": "Bentuk baku menurut KBBI adalah 'risiko'.",
+      "sourceRef": "KBBI",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "resiko",
+        "replacement": "risiko",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.id-ID.writing.agar_supaya",
+      "domain": "writing",
+      "title": "Kalimat efektif: agar",
+      "description": "Hindari pleonasme 'agar supaya'; gunakan 'agar' saja.",
+      "sourceRef": "EYD V / Kalimat Efektif",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "agar supaya",
+        "replacement": "agar",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

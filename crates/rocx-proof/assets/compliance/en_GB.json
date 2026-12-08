@@ -1,0 +1,159 @@
+{
+  "id": "compliance.en-GB",
+  "language": "en-GB",
+  "version": "1.0.0",
+  "sources": [
+    "New Hart's Rules: The Oxford Style Guide",
+    "The Guardian and Observer Style Guide",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.en-GB.typography.smart_quotes",
+      "domain": "typography",
+      "title": "Typographic Quotation Marks",
+      "description": "Use curly quotation marks and typographic apostrophes instead of straight ASCII quotes.",
+      "sourceRef": "New Hart's Rules §9",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.en-GB.typography.spaced_en_dash",
+      "domain": "typography",
+      "title": "Spaced En Dashes & Ellipsis",
+      "description": "British editorial house style prefers spaced en dashes ( – ), en dashes for ranges, and single-character ellipses (…).",
+      "sourceRef": "Guardian Style Guide / Hart's §4.11",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": " – ",
+        "tripleHyphenTo": " – ",
+        "spacedHyphenTo": " – ",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.en-GB.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Punctuation Spacing",
+      "description": "Remove spaces before closing punctuation and ensure a space follows commas and semicolons.",
+      "sourceRef": "New Hart's Rules §4",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.en-GB.orthography.color_to_colour",
+      "domain": "orthography",
+      "title": "UK Spelling: colour",
+      "description": "Use British English spelling 'colour' instead of 'color'.",
+      "sourceRef": "Oxford / Guardian Style Guide",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "color",
+        "replacement": "colour",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-GB.orthography.center_to_centre",
+      "domain": "orthography",
+      "title": "UK Spelling: centre",
+      "description": "Use British English spelling 'centre' instead of 'center'.",
+      "sourceRef": "Oxford / Guardian Style Guide",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "center",
+        "replacement": "centre",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-GB.orthography.analyze_to_analyse",
+      "domain": "orthography",
+      "title": "UK Spelling: analyse",
+      "description": "Use British English spelling 'analyse' instead of 'analyze'.",
+      "sourceRef": "Oxford / Guardian Style Guide",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "analyze",
+        "replacement": "analyse",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-GB.orthography.mr_no_period",
+      "domain": "orthography",
+      "title": "Contraction Without Full Stop: Mr",
+      "description": "In British usage, contractions ending in the same letter as the full word (Mr, Mrs, Dr) omit the full stop.",
+      "sourceRef": "Guardian Style Guide / Hart's §10",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "Mr. ",
+        "replacement": "Mr ",
+        "caseSensitive": true,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.en-GB.writing.in_order_to",
+      "domain": "writing",
+      "title": "Concise Infinitive: to",
+      "description": "Replace wordy 'in order to' with 'to'.",
+      "sourceRef": "Guardian Style Guide",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "in order to",
+        "replacement": "to",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.en-GB.writing.prior_to",
+      "domain": "writing",
+      "title": "Plain English: before",
+      "description": "Prefer 'before' over bureaucratic 'prior to'.",
+      "sourceRef": "Plain English Campaign / Guardian",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "prior to",
+        "replacement": "before",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

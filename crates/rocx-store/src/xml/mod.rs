@@ -1,0 +1,5 @@
+//! Bounded XML trust-boundary reader producing namespace-resolved raw XML trees.
+
+pub mod reader;
+
+pub use reader::{NamespaceBinding, RawXmlAttr, RawXmlElement, RawXmlNode, read_xml_bounded};

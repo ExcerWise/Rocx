@@ -1,0 +1,741 @@
+//! WW8 SPRM, FKP (`PlcfBtePapx`/`PlcfBteChpx`), stylesheet (`STSH`), font, list, and section decoder.
+
+use std::collections::BTreeMap;
+
+use crate::IoError;
+use crate::doc::cfb::{read_i32_le, read_u16_le, read_u32_le};
+use crate::doc::fib::WordFib;
+use crate::doc::text::{decode_utf16_slice, parse_plcf};
+use crate::limits::{MAX_DOC_STYLES, MAX_DOC_TABLE_COLS};
+
+const FKP_PAGE_SIZE: usize = 512;
+
+const LEGACY_ICO_RGB: [&str; 17] = [
+    "000000", "000000", "0000FF", "00FFFF", "00FF00", "FF00FF", "FF0000", "FFFF00", "FFFFFF",
+    "000080", "008080", "008000", "800080", "800000", "808000", "808080", "C0C0C0",
+];
+
+const HIGHLIGHT_ICO_NAME: [&str; 17] = [
+    "none",
+    "black",
+    "blue",
+    "cyan",
+    "green",
+    "magenta",
+    "red",
+    "yellow",
+    "white",
+    "darkBlue",
+    "darkCyan",
+    "darkGreen",
+    "darkMagenta",
+    "darkRed",
+    "darkYellow",
+    "darkGray",
+    "lightGray",
+];
+
+/// Character formatting properties decoded from WW8 `CHPX` / `STSH`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DocCharProps {
+    pub(crate) bold: Option<bool>,
+    pub(crate) italic: Option<bool>,
+    pub(crate) strike: Option<bool>,
+    pub(crate) dstrike: Option<bool>,
+    pub(crate) underline: Option<u8>,
+    pub(crate) size_hp: Option<u16>,
+    pub(crate) vert_align: Option<u8>,
+    pub(crate) color_hex: Option<String>,
+    pub(crate) highlight: Option<&'static str>,
+    pub(crate) ftc_ascii: Option<u16>,
+    pub(crate) small_caps: Option<bool>,
+    pub(crate) all_caps: Option<bool>,
+    pub(crate) vanish: Option<bool>,
+    pub(crate) is_special: bool,
+    pub(crate) pic_offset: Option<u32>,
+}
+
+/// Paragraph & table-row formatting properties decoded from WW8 `PAPX` / `STSH`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DocParaProps {
+    pub(crate) istd: u16,
+    pub(crate) jc: Option<u8>,
+    pub(crate) left_indent_twips: Option<i32>,
+    pub(crate) right_indent_twips: Option<i32>,
+    pub(crate) first_indent_twips: Option<i32>,
+    pub(crate) space_before_twips: Option<u16>,
+    pub(crate) space_after_twips: Option<u16>,
+    pub(crate) line_spacing_raw: Option<(i16, u16)>,
+    pub(crate) in_table: bool,
+    pub(crate) is_ttp: bool,
+    pub(crate) itap: u32,
+    pub(crate) ilvl: Option<u8>,
+    pub(crate) ilfo: Option<u16>,
+    pub(crate) page_break_before: bool,
+    pub(crate) keep_next: bool,
+    pub(crate) keep_lines: bool,
+    pub(crate) outline_lvl: Option<u8>,
+    pub(crate) table_col_widths_twips: Vec<i32>,
+}
+
+/// Decoded named or built-in style entry from `STSH`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DocStyleEntry {
+    pub(crate) istd: u16,
+    pub(crate) sti: u16,
+    pub(crate) is_para: bool,
+    pub(crate) name: String,
+    pub(crate) chp: DocCharProps,
+}
+
+/// Decoded list level definition for `word/numbering.xml`.
+#[derive(Debug, Clone)]
+pub(crate) struct DocListLevel {
+    pub(crate) nfc: u8,
+    pub(crate) start_at: i32,
+    pub(crate) text: String,
+}
+
+/// Decoded abstract list (`LSTF` + `LVL`) and override (`LFO`).
+#[derive(Debug, Clone)]
+pub(crate) struct DocListTables {
+    pub(crate) lists: BTreeMap<u32, Vec<DocListLevel>>,
+    pub(crate) lfo_to_lsid: Vec<u32>,
+}
+
+/// Decoded primary section geometry (`Sepx`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DocSectionProps {
+    pub(crate) width_twips: u16,
+    pub(crate) height_twips: u16,
+    pub(crate) landscape: bool,
+    pub(crate) mar_top: u16,
+    pub(crate) mar_bottom: u16,
+    pub(crate) mar_left: u16,
+    pub(crate) mar_right: u16,
+}
+
+impl Default for DocSectionProps {
+    fn default() -> Self {
+        Self {
+            width_twips: 12_240,
+            height_twips: 15_840,
+            landscape: false,
+            mar_top: 1_440,
+            mar_bottom: 1_440,
+            mar_left: 1_440,
+            mar_right: 1_440,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FcRun<T> {
+    pub(crate) fc_start: u32,
+    pub(crate) fc_end: u32,
+    pub(crate) props: T,
+}
+
+/// Parsed WW8 formatting tables ready for O(log N) FC lookup.
+pub(crate) struct DocFormattingCatalog {
+    pub(crate) fonts: Vec<String>,
+    pub(crate) styles: BTreeMap<u16, DocStyleEntry>,
+    pub(crate) papx_runs: Vec<FcRun<DocParaProps>>,
+    pub(crate) chpx_runs: Vec<FcRun<DocCharProps>>,
+    pub(crate) lists: DocListTables,
+    pub(crate) section: DocSectionProps,
+}
+
+impl DocFormattingCatalog {
+    pub(crate) fn parse(word_doc: &[u8], table: &[u8], fib: &WordFib) -> Result<Self, IoError> {
+        if !fib.is_ww8 {
+            return Ok(Self {
+                fonts: Vec::new(),
+                styles: BTreeMap::new(),
+                papx_runs: Vec::new(),
+                chpx_runs: Vec::new(),
+                lists: DocListTables {
+                    lists: BTreeMap::new(),
+                    lfo_to_lsid: Vec::new(),
+                },
+                section: DocSectionProps::default(),
+            });
+        }
+        let fonts = fib
+            .slice_table(table, fib.sttbf_ffn)
+            .map(parse_font_table)
+            .unwrap_or_default();
+        let styles = fib
+            .slice_table(table, fib.stsh)
+            .map(parse_stsh)
+            .transpose()?
+            .unwrap_or_default();
+        let papx_runs = fib
+            .slice_table(table, fib.plcfbte_papx)
+            .map(|b| parse_papx_fkps(word_doc, b))
+            .unwrap_or_default();
+        let chpx_runs = fib
+            .slice_table(table, fib.plcfbte_chpx)
+            .map(|b| parse_chpx_fkps(word_doc, b))
+            .unwrap_or_default();
+        let lists = parse_list_tables(
+            fib.slice_table(table, fib.plf_lst),
+            fib.slice_table(table, fib.plf_lfo),
+        );
+        let section = fib
+            .slice_table(table, fib.plcfsed)
+            .map(|b| parse_first_section(word_doc, b))
+            .unwrap_or_default();
+
+        Ok(Self {
+            fonts,
+            styles,
+            papx_runs,
+            chpx_runs,
+            lists,
+            section,
+        })
+    }
+
+    pub(crate) fn papx_at_fc(&self, fc: u32) -> Option<&DocParaProps> {
+        find_fc_run(&self.papx_runs, fc)
+    }
+
+    pub(crate) fn chpx_at_fc(&self, fc: u32) -> Option<&DocCharProps> {
+        find_fc_run(&self.chpx_runs, fc)
+    }
+
+    pub(crate) fn font_name(&self, ftc: u16) -> Option<&str> {
+        self.fonts.get(usize::from(ftc)).map(String::as_str)
+    }
+}
+
+fn find_fc_run<T>(runs: &[FcRun<T>], fc: u32) -> Option<&T> {
+    let idx = runs
+        .binary_search_by(|r| {
+            if fc < r.fc_start {
+                std::cmp::Ordering::Greater
+            } else if fc >= r.fc_end {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .ok()?;
+    Some(&runs[idx].props)
+}
+
+fn parse_font_table(bytes: &[u8]) -> Vec<String> {
+    if bytes.len() < 6 {
+        return Vec::new();
+    }
+    let count = usize::from(read_u16_le(bytes, 2).unwrap_or(0)).min(MAX_DOC_STYLES);
+    let mut pos = 6usize;
+    let mut fonts = Vec::with_capacity(count);
+    for _ in 0..count {
+        if pos >= bytes.len() {
+            break;
+        }
+        let cb_ffn = usize::from(bytes[pos]);
+        let end = pos + 1 + cb_ffn;
+        if cb_ffn < 40 || end > bytes.len() {
+            break;
+        }
+        let name_start = pos + 40;
+        let name_slice = &bytes[name_start..end];
+        let mut units = Vec::new();
+        for pair in name_slice.as_chunks::<2>().0 {
+            let u = u16::from_le_bytes(*pair);
+            if u == 0 {
+                break;
+            }
+            units.push(u);
+        }
+        fonts.push(decode_utf16_slice(&units));
+        pos = end;
+    }
+    fonts
+}
+
+fn parse_stsh(bytes: &[u8]) -> Result<BTreeMap<u16, DocStyleEntry>, IoError> {
+    if bytes.len() < 6 {
+        return Ok(BTreeMap::new());
+    }
+    let cb_stshi = usize::from(read_u16_le(bytes, 0).unwrap_or(0));
+    let mut pos = 2 + cb_stshi;
+    if pos > bytes.len() || cb_stshi < 4 {
+        return Ok(BTreeMap::new());
+    }
+    let cstd = usize::from(read_u16_le(bytes, 2).unwrap_or(0));
+    if cstd > MAX_DOC_STYLES {
+        return Err(IoError::LimitExceeded(format!(
+            "DOC style count {cstd} exceeds MAX_DOC_STYLES ({MAX_DOC_STYLES})"
+        )));
+    }
+    let cb_std_base = usize::from(read_u16_le(bytes, 4).unwrap_or(10));
+    let mut styles = BTreeMap::new();
+
+    for idx in 0..cstd {
+        let Some(cb_std) = read_u16_le(bytes, pos).map(usize::from) else {
+            break;
+        };
+        pos += 2;
+        if cb_std == 0 {
+            continue;
+        }
+        let end = pos.saturating_add(cb_std);
+        let Some(std_bytes) = bytes.get(pos..end) else {
+            break;
+        };
+        pos = end;
+        if std_bytes.len() < cb_std_base.max(10) {
+            continue;
+        }
+        if let Some(entry) = decode_std_entry(idx as u16, std_bytes, cb_std_base) {
+            styles.insert(entry.istd, entry);
+        }
+    }
+    Ok(styles)
+}
+
+fn decode_std_entry(istd: u16, std_bytes: &[u8], cb_std_base: usize) -> Option<DocStyleEntry> {
+    let f0 = read_u16_le(std_bytes, 0)?;
+    let sti = f0 & 0x0FFF;
+    let f1 = read_u16_le(std_bytes, 2)?;
+    let sgc = f1 & 0x000F;
+    let f2 = read_u16_le(std_bytes, 4)?;
+    let cupx = usize::from(f2 & 0x000F);
+
+    let mut cur = cb_std_base;
+    let name_cch = usize::from(read_u16_le(std_bytes, cur)?);
+    cur += 2;
+    let name_bytes = name_cch.saturating_mul(2);
+    let name_slice = std_bytes.get(cur..cur.checked_add(name_bytes)?)?;
+    let units: Vec<u16> = name_slice
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u16::from_le_bytes(*p))
+        .collect();
+    let name = decode_utf16_slice(&units);
+    // Include null terminator (2 bytes), then 2-byte align.
+    cur += name_bytes + 2;
+    if !cur.is_multiple_of(2) {
+        cur += 1;
+    }
+
+    let mut para = DocParaProps::default();
+    let mut chp = DocCharProps::default();
+    for upx_idx in 0..cupx {
+        let Some(cb_upx) = read_u16_le(std_bytes, cur).map(usize::from) else {
+            break;
+        };
+        cur += 2;
+        let Some(upx) = std_bytes.get(cur..cur.saturating_add(cb_upx)) else {
+            break;
+        };
+        cur += cb_upx;
+        if !cur.is_multiple_of(2) {
+            cur += 1;
+        }
+        if sgc == 1 && upx_idx == 0 && upx.len() >= 2 {
+            apply_papx_sprms(&upx[2..], &mut para);
+        } else if (sgc == 1 && upx_idx == 1) || (sgc == 2 && upx_idx == 0) {
+            apply_chpx_sprms(upx, &mut chp);
+        }
+    }
+
+    Some(DocStyleEntry {
+        istd,
+        sti,
+        is_para: sgc == 1,
+        name,
+        chp,
+    })
+}
+
+fn parse_papx_fkps(word_doc: &[u8], plcfbte: &[u8]) -> Vec<FcRun<DocParaProps>> {
+    let Some((_, payload)) = parse_plcf(plcfbte, 4) else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    for pn_bytes in payload.as_chunks::<4>().0 {
+        let pn = u32::from_le_bytes(*pn_bytes);
+        let off = usize::try_from(pn)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(FKP_PAGE_SIZE);
+        let Some(page) = word_doc.get(off..off.saturating_add(FKP_PAGE_SIZE)) else {
+            continue;
+        };
+        decode_papx_fkp_page(page, &mut runs);
+    }
+    runs.sort_by_key(|r| (r.fc_start, r.fc_end));
+    runs
+}
+
+fn decode_papx_fkp_page(page: &[u8], out: &mut Vec<FcRun<DocParaProps>>) {
+    let crun = usize::from(page[511]);
+    if crun == 0 || (crun + 1) * 4 + crun * 13 > 511 {
+        return;
+    }
+    let bx_base = (crun + 1) * 4;
+    for i in 0..crun {
+        let fc_start = read_u32_le(page, i * 4).unwrap_or(0);
+        let fc_end = read_u32_le(page, (i + 1) * 4).unwrap_or(0);
+        if fc_end <= fc_start {
+            continue;
+        }
+        let b_offset = usize::from(page[bx_base + i * 13]) * 2;
+        let mut props = DocParaProps::default();
+        if b_offset != 0 && b_offset + 2 <= 511 {
+            let cb = usize::from(page[b_offset]);
+            let (grpprl_start, grpprl_len) = if cb == 0 && b_offset + 2 <= 511 {
+                let words = usize::from(page[b_offset + 1]);
+                (b_offset + 4, words.saturating_mul(2).saturating_sub(2))
+            } else {
+                (b_offset + 3, cb.saturating_mul(2).saturating_sub(3))
+            };
+            if let Some(istd) = read_u16_le(page, grpprl_start.saturating_sub(2)) {
+                props.istd = istd;
+            }
+            if let Some(grpprl) = page.get(grpprl_start..grpprl_start.saturating_add(grpprl_len)) {
+                apply_papx_sprms(grpprl, &mut props);
+            }
+        }
+        out.push(FcRun {
+            fc_start,
+            fc_end,
+            props,
+        });
+    }
+}
+
+fn parse_chpx_fkps(word_doc: &[u8], plcfbte: &[u8]) -> Vec<FcRun<DocCharProps>> {
+    let Some((_, payload)) = parse_plcf(plcfbte, 4) else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    for pn_bytes in payload.as_chunks::<4>().0 {
+        let pn = u32::from_le_bytes(*pn_bytes);
+        let off = usize::try_from(pn)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(FKP_PAGE_SIZE);
+        let Some(page) = word_doc.get(off..off.saturating_add(FKP_PAGE_SIZE)) else {
+            continue;
+        };
+        decode_chpx_fkp_page(page, &mut runs);
+    }
+    runs.sort_by_key(|r| (r.fc_start, r.fc_end));
+    runs
+}
+
+fn decode_chpx_fkp_page(page: &[u8], out: &mut Vec<FcRun<DocCharProps>>) {
+    let crun = usize::from(page[511]);
+    if crun == 0 || (crun + 1) * 4 + crun > 511 {
+        return;
+    }
+    let rgb_base = (crun + 1) * 4;
+    for i in 0..crun {
+        let fc_start = read_u32_le(page, i * 4).unwrap_or(0);
+        let fc_end = read_u32_le(page, (i + 1) * 4).unwrap_or(0);
+        if fc_end <= fc_start {
+            continue;
+        }
+        let b_offset = usize::from(page[rgb_base + i]) * 2;
+        let mut props = DocCharProps::default();
+        if b_offset != 0 && b_offset < 511 {
+            let cb = usize::from(page[b_offset]);
+            if let Some(grpprl) = page.get(b_offset + 1..b_offset + 1 + cb) {
+                apply_chpx_sprms(grpprl, &mut props);
+            }
+        }
+        out.push(FcRun {
+            fc_start,
+            fc_end,
+            props,
+        });
+    }
+}
+
+fn sprm_operand_len(opcode: u16, rest: &[u8]) -> Option<(usize, usize)> {
+    let spra = (opcode >> 13) & 0x7;
+    match spra {
+        0 | 1 => Some((1, 0)),
+        2 | 4 | 5 => Some((2, 0)),
+        3 => Some((4, 0)),
+        7 => Some((3, 0)),
+        6 => {
+            if opcode == 0xD608 {
+                let len = usize::from(read_u16_le(rest, 0)?) + 1;
+                Some((len, 2))
+            } else {
+                let len = usize::from(*rest.first()?);
+                if opcode == 0xC615 && len == 255 && rest.len() >= 4 {
+                    let del = usize::from(rest[1]);
+                    let add_off = 2 + del * 4;
+                    let add = usize::from(*rest.get(add_off)?);
+                    return Some((2 + del * 4 + 1 + add * 2, 0));
+                }
+                Some((len + 1, 1))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn apply_chpx_sprms(grpprl: &[u8], out: &mut DocCharProps) {
+    let mut pos = 0usize;
+    while pos + 2 <= grpprl.len() {
+        let opcode = u16::from_le_bytes([grpprl[pos], grpprl[pos + 1]]);
+        let rest = &grpprl[pos + 2..];
+        let Some((total_op_len, _)) = sprm_operand_len(opcode, rest) else {
+            break;
+        };
+        let Some(operand) = rest.get(..total_op_len) else {
+            break;
+        };
+        apply_one_chp_sprm(opcode, operand, out);
+        pos += 2 + total_op_len;
+    }
+}
+
+fn apply_one_chp_sprm(opcode: u16, op: &[u8], out: &mut DocCharProps) {
+    let toggle = |b: u8| -> Option<bool> {
+        match b {
+            0 => Some(false),
+            1 => Some(true),
+            _ => Some(true),
+        }
+    };
+    match opcode {
+        0x0835 => out.bold = toggle(op[0]),
+        0x0836 => out.italic = toggle(op[0]),
+        0x0837 => out.strike = toggle(op[0]),
+        0x083A => out.small_caps = toggle(op[0]),
+        0x083B => out.all_caps = toggle(op[0]),
+        0x083C => out.vanish = toggle(op[0]),
+        0x0855 => out.is_special = op[0] != 0,
+        0x2A53 => out.dstrike = toggle(op[0]),
+        0x2A3E => out.underline = Some(op[0]),
+        0x2A48 => out.vert_align = Some(op[0]),
+        0x2A42 => {
+            if let Some(hex) = LEGACY_ICO_RGB.get(usize::from(op[0])) {
+                out.color_hex = Some((*hex).to_owned());
+            }
+        }
+        0x2A0C => {
+            if let Some(name) = HIGHLIGHT_ICO_NAME.get(usize::from(op[0])) {
+                out.highlight = Some(name);
+            }
+        }
+        0x4A43 => out.size_hp = read_u16_le(op, 0),
+        0x4A4F..=0x4A51 => {
+            if out.ftc_ascii.is_none() || opcode == 0x4A4F {
+                out.ftc_ascii = read_u16_le(op, 0);
+            }
+        }
+        0x6870 if op.len() >= 4 => {
+            out.color_hex = Some(format!("{:02X}{:02X}{:02X}", op[0], op[1], op[2]));
+        }
+        0x6A03 if op.len() >= 4 => {
+            out.pic_offset = read_u32_le(op, 0);
+        }
+        _ => {}
+    }
+}
+
+fn apply_papx_sprms(grpprl: &[u8], out: &mut DocParaProps) {
+    let mut pos = 0usize;
+    while pos + 2 <= grpprl.len() {
+        let opcode = u16::from_le_bytes([grpprl[pos], grpprl[pos + 1]]);
+        let rest = &grpprl[pos + 2..];
+        let Some((total_op_len, hdr_len)) = sprm_operand_len(opcode, rest) else {
+            break;
+        };
+        let Some(operand) = rest.get(..total_op_len) else {
+            break;
+        };
+        apply_one_pap_sprm(opcode, operand, hdr_len, out);
+        pos += 2 + total_op_len;
+    }
+}
+
+fn apply_one_pap_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaProps) {
+    match opcode {
+        0x4600 => out.istd = read_u16_le(op, 0).unwrap_or(out.istd),
+        0x2403 | 0x2461 => out.jc = Some(op[0]),
+        0x2405 => out.keep_lines = op[0] != 0,
+        0x2406 => out.keep_next = op[0] != 0,
+        0x2407 => out.page_break_before = op[0] != 0,
+        0x2416 => out.in_table = op[0] != 0,
+        0x2417 => out.is_ttp = op[0] != 0,
+        0x260A => out.ilvl = Some(op[0]),
+        0x460B => out.ilfo = read_u16_le(op, 0),
+        0x2640 => out.outline_lvl = Some(op[0]),
+        0x6649 => out.itap = read_u32_le(op, 0).unwrap_or(0),
+        0x840E | 0x845D => {
+            out.right_indent_twips = read_u16_le(op, 0).map(|v| i32::from(v as i16));
+        }
+        0x840F | 0x845E => {
+            out.left_indent_twips = read_u16_le(op, 0).map(|v| i32::from(v as i16));
+        }
+        0x8411 | 0x8460 => {
+            out.first_indent_twips = read_u16_le(op, 0).map(|v| i32::from(v as i16));
+        }
+        0xA413 => out.space_before_twips = read_u16_le(op, 0),
+        0xA414 => out.space_after_twips = read_u16_le(op, 0),
+        0x6412 if op.len() >= 4 => {
+            let dya = read_u16_le(op, 0).unwrap_or(240) as i16;
+            let mult = read_u16_le(op, 2).unwrap_or(1);
+            out.line_spacing_raw = Some((dya, mult));
+        }
+        0xD608 if op.len() > hdr_len + 1 => {
+            decode_table_widths(&op[hdr_len..], &mut out.table_col_widths_twips);
+        }
+        _ => {}
+    }
+}
+
+fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>) {
+    let itc_mac = usize::from(data[0]).min(MAX_DOC_TABLE_COLS);
+    let mut centers = Vec::with_capacity(itc_mac + 1);
+    for i in 0..=itc_mac {
+        let Some(pos) = read_u16_le(data, 1 + i * 2) else {
+            return;
+        };
+        centers.push(i32::from(pos as i16));
+    }
+    widths.clear();
+    for pair in centers.windows(2) {
+        widths.push((pair[1] - pair[0]).max(180));
+    }
+}
+
+fn parse_list_tables(plf_lst: Option<&[u8]>, plf_lfo: Option<&[u8]>) -> DocListTables {
+    let mut lists = BTreeMap::new();
+    let mut lfo_to_lsid = Vec::new();
+
+    if let Some(lst_bytes) = plf_lst
+        && lst_bytes.len() >= 2
+    {
+        let c_lst = usize::from(read_u16_le(lst_bytes, 0).unwrap_or(0)).min(MAX_DOC_STYLES);
+        let mut lstf_meta = Vec::with_capacity(c_lst);
+        let mut pos = 2usize;
+        for _ in 0..c_lst {
+            if pos + 28 > lst_bytes.len() {
+                break;
+            }
+            let lsid = read_u32_le(lst_bytes, pos).unwrap_or(0);
+            let flags = read_u16_le(lst_bytes, pos + 26).unwrap_or(0);
+            let n_levels = if (flags & 0x0001) != 0 {
+                1usize
+            } else {
+                9usize
+            };
+            lstf_meta.push((lsid, n_levels));
+            pos += 28;
+        }
+        for (lsid, n_levels) in lstf_meta {
+            let mut levels = Vec::with_capacity(n_levels);
+            for _ in 0..n_levels {
+                if pos + 28 > lst_bytes.len() {
+                    break;
+                }
+                let start_at = read_i32_le(lst_bytes, pos).unwrap_or(1);
+                let nfc = lst_bytes[pos + 4];
+                let cb_grpprl_chpx = usize::from(lst_bytes[pos + 24]);
+                let cb_grpprl_papx = usize::from(lst_bytes[pos + 25]);
+                pos += 28 + cb_grpprl_papx + cb_grpprl_chpx;
+                let text = if pos + 2 <= lst_bytes.len() {
+                    let cch = usize::from(read_u16_le(lst_bytes, pos).unwrap_or(0));
+                    pos += 2;
+                    let byte_len = cch.saturating_mul(2);
+                    let s = lst_bytes
+                        .get(pos..pos + byte_len)
+                        .map(|sl| {
+                            let units: Vec<u16> = sl
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|p| u16::from_le_bytes(*p))
+                                .collect();
+                            decode_utf16_slice(&units)
+                        })
+                        .unwrap_or_default();
+                    pos += byte_len;
+                    s
+                } else {
+                    String::new()
+                };
+                levels.push(DocListLevel {
+                    nfc,
+                    start_at,
+                    text,
+                });
+            }
+            if !levels.is_empty() {
+                lists.insert(lsid, levels);
+            }
+        }
+    }
+
+    if let Some(lfo_bytes) = plf_lfo
+        && lfo_bytes.len() >= 4
+    {
+        let c_lfo = usize::try_from(read_u32_le(lfo_bytes, 0).unwrap_or(0))
+            .unwrap_or(0)
+            .min(MAX_DOC_STYLES);
+        for i in 0..c_lfo {
+            let off = 4 + i * 16;
+            if let Some(lsid) = read_u32_le(lfo_bytes, off) {
+                lfo_to_lsid.push(lsid);
+            }
+        }
+    }
+
+    DocListTables { lists, lfo_to_lsid }
+}
+
+fn parse_first_section(word_doc: &[u8], plcfsed: &[u8]) -> DocSectionProps {
+    let mut section = DocSectionProps::default();
+    let Some((_, payload)) = parse_plcf(plcfsed, 12) else {
+        return section;
+    };
+    if payload.len() < 12 {
+        return section;
+    }
+    let fc_sepx = read_u32_le(payload, 2).unwrap_or(u32::MAX);
+    if fc_sepx == u32::MAX {
+        return section;
+    }
+    let off = usize::try_from(fc_sepx).unwrap_or(usize::MAX);
+    let Some(cb) = read_u16_le(word_doc, off).map(usize::from) else {
+        return section;
+    };
+    let Some(grpprl) = word_doc.get(off + 2..off + 2 + cb) else {
+        return section;
+    };
+    let mut pos = 0usize;
+    while pos + 2 <= grpprl.len() {
+        let opcode = u16::from_le_bytes([grpprl[pos], grpprl[pos + 1]]);
+        let rest = &grpprl[pos + 2..];
+        let Some((len, _)) = sprm_operand_len(opcode, rest) else {
+            break;
+        };
+        let Some(op) = rest.get(..len) else {
+            break;
+        };
+        match opcode {
+            0x301D => section.landscape = op[0] != 0,
+            0xB01F => section.width_twips = read_u16_le(op, 0).unwrap_or(section.width_twips),
+            0xB020 => section.height_twips = read_u16_le(op, 0).unwrap_or(section.height_twips),
+            0xB021 => section.mar_left = read_u16_le(op, 0).unwrap_or(section.mar_left),
+            0xB022 => section.mar_right = read_u16_le(op, 0).unwrap_or(section.mar_right),
+            0xB023 => section.mar_top = read_u16_le(op, 0).unwrap_or(section.mar_top),
+            0xB024 => section.mar_bottom = read_u16_le(op, 0).unwrap_or(section.mar_bottom),
+            _ => {}
+        }
+        pos += 2 + len;
+    }
+    section
+}

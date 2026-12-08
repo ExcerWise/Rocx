@@ -1,0 +1,142 @@
+{
+  "id": "compliance.pl-PL",
+  "language": "pl-PL",
+  "version": "1.0.0",
+  "sources": [
+    "Rada Języka Polskiego — Zasady pisowni i interpunkcji polskiej (PWN)",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.pl-PL.typography.polish_quotes",
+      "domain": "typography",
+      "title": "Polskie cudzysłowy drukarskie („…”)",
+      "description": "Używaj polskich cudzysłowów drukarskich („…”) zamiast prostych znaków ASCII.",
+      "sourceRef": "Słownik ortograficzny PWN",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "„",
+        "closeDouble": "”",
+        "openSingle": "«",
+        "closeSingle": "»",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.pl-PL.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Półpauza (–) i wielokropek (…)",
+      "description": "Zastąp '--' półpauzą (–), a '...' jednolitym znakiem wielokropka (…).",
+      "sourceRef": "Zasady typografii PWN",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": " – ",
+        "tripleHyphenTo": " – ",
+        "spacedHyphenTo": " – ",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.pl-PL.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Spacje przy znakach interpunkcyjnych",
+      "description": "Nie stawiaj spacji przed znakami interpunkcyjnymi; po przecinku i średniku wymagana jest spacja.",
+      "sourceRef": "PWN Interpunkcja",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.pl-PL.orthography.na_prawde",
+      "domain": "orthography",
+      "title": "Pisownia łączna: naprawdę",
+      "description": "Partykułę 'naprawdę' piszemy łącznie.",
+      "sourceRef": "Rada Języka Polskiego",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "na prawdę",
+        "replacement": "naprawdę",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pl-PL.orthography.wogole",
+      "domain": "orthography",
+      "title": "Pisownia rozdzielna: w ogóle",
+      "description": "Wyrażenie przyimkowe 'w ogóle' piszemy rozdzielnie.",
+      "sourceRef": "Rada Języka Polskiego",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "wogóle",
+        "replacement": "w ogóle",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pl-PL.orthography.conajmniej",
+      "domain": "orthography",
+      "title": "Pisownia rozdzielna: co najmniej",
+      "description": "Wyrażenie 'co najmniej' piszemy rozdzielnie.",
+      "sourceRef": "Rada Języka Polskiego",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "conajmniej",
+        "replacement": "co najmniej",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pl-PL.writing.okres_czasu",
+      "domain": "writing",
+      "title": "Pleonazm: okres",
+      "description": "'okres czasu' to pleonazm; użyj samego słowa 'okres'.",
+      "sourceRef": "Poradnia Językowa PWN",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "okres czasu",
+        "replacement": "okres",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.pl-PL.writing.cofnac_sie_do_tylu",
+      "domain": "writing",
+      "title": "Pleonazm: cofnąć się",
+      "description": "'cofnąć się do tyłu' to pleonazm; użyj 'cofnąć się'.",
+      "sourceRef": "Poradnia Językowa PWN",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "cofnąć się do tyłu",
+        "replacement": "cofnąć się",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

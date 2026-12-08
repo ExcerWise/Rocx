@@ -1,0 +1,1348 @@
+//! OOXML package assembly for decoded binary `.doc` stories, tables, lists, notes, and media.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use rocx_contracts::{ImportWarning, ImportWarningKind, ResourceLimits, sanitize_hyperlink_url};
+use rocx_store::{
+    CONTENT_TYPE_COMMENTS, CONTENT_TYPE_CORE_PROPERTIES, CONTENT_TYPE_DOCUMENT_MAIN,
+    CONTENT_TYPE_ENDNOTES, CONTENT_TYPE_FOOTER, CONTENT_TYPE_FOOTNOTES, CONTENT_TYPE_HEADER,
+    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
+    CONTENT_TYPE_XML, CP_NS, DC_NS, DRAWINGML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+    PIC_NS, REL_TYPE_COMMENTS, REL_TYPE_CORE_PROPERTIES, REL_TYPE_ENDNOTES, REL_TYPE_FOOTER,
+    REL_TYPE_FOOTNOTES, REL_TYPE_HEADER, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE, REL_TYPE_NUMBERING,
+    REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, RELS_NS, WML_NS, WP_NS,
+    WarningCollector, XSI_NS, escape_xml, escape_xml_attr, is_valid_xml_text,
+    write_zip_deterministic,
+};
+
+use crate::doc::fib::WordFib;
+use crate::doc::media::{DocCoreMetadata, extract_inline_image};
+use crate::doc::sprm::{
+    DocCharProps, DocFormattingCatalog, DocListLevel, DocParaProps, DocSectionProps,
+};
+use crate::doc::text::{DocTextStream, decode_utf16_slice, parse_plcf};
+use crate::limits::{MAX_DOC_TABLE_COLS, MAX_DOC_TABLE_ROWS};
+use crate::{CancellationToken, IoError};
+
+const XML_HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+
+pub(crate) struct DocBuildInput<'a> {
+    pub(crate) fib: &'a WordFib,
+    pub(crate) table: &'a [u8],
+    pub(crate) data_stream: &'a [u8],
+    pub(crate) text: &'a DocTextStream,
+    pub(crate) fmt: &'a DocFormattingCatalog,
+    pub(crate) meta: &'a DocCoreMetadata,
+    pub(crate) limits: &'a ResourceLimits,
+    pub(crate) cancel: &'a CancellationToken,
+}
+
+#[derive(Default, Clone, Copy)]
+struct ContentTypesFlags {
+    has_num: bool,
+    has_ftn: bool,
+    has_edn: bool,
+    has_cmt: bool,
+    has_hdr: bool,
+    has_ftr: bool,
+    has_core: bool,
+}
+
+struct DocBuilderCtx<'a> {
+    text: &'a DocTextStream,
+    fmt: &'a DocFormattingCatalog,
+    data_stream: &'a [u8],
+    limits: &'a ResourceLimits,
+    cancel: &'a CancellationToken,
+    warnings: &'a mut WarningCollector,
+    doc_rels: Vec<(String, String, String, bool)>,
+    media_files: Vec<(String, Vec<u8>)>,
+    media_exts: BTreeSet<(&'static str, &'static str)>,
+    next_rel_id: u32,
+    next_img_id: u32,
+    footnote_cps: BTreeMap<u32, String>,
+    endnote_cps: BTreeMap<u32, String>,
+    comment_cps: BTreeMap<u32, String>,
+    note_seq: u32,
+}
+
+impl<'a> DocBuilderCtx<'a> {
+    fn alloc_rel(&mut self, rel_type: &str, target: String, external: bool) -> String {
+        self.next_rel_id = self.next_rel_id.saturating_add(1);
+        let id = format!("rId{}", self.next_rel_id);
+        self.doc_rels
+            .push((id.clone(), rel_type.to_owned(), target, external));
+        id
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DocParagraph {
+    para_props: DocParaProps,
+    ends_cell: bool,
+    runs: Vec<DocInlineItem>,
+}
+
+#[derive(Debug, Clone)]
+enum DocInlineItem {
+    Text {
+        text: String,
+        chp: DocCharProps,
+    },
+    Break {
+        is_page: bool,
+    },
+    Tab {
+        chp: DocCharProps,
+    },
+    Hyperlink {
+        rel_id: String,
+        runs: Vec<(String, DocCharProps)>,
+    },
+    Image {
+        rel_id: String,
+        width_emu: i64,
+        height_emu: i64,
+        pic_id: u32,
+    },
+    NoteRef {
+        is_endnote: bool,
+        id: u32,
+    },
+    CommentRef {
+        id: u32,
+    },
+}
+
+pub(crate) fn build_ooxml_from_doc(
+    input: &DocBuildInput<'_>,
+    warnings: &mut WarningCollector,
+) -> Result<OoxmlPackage, IoError> {
+    let fib = input.fib;
+    let table = input.table;
+    let fmt = input.fmt;
+    let mut ctx = DocBuilderCtx {
+        text: input.text,
+        fmt,
+        data_stream: input.data_stream,
+        limits: input.limits,
+        cancel: input.cancel,
+        warnings,
+        doc_rels: Vec::new(),
+        media_files: Vec::new(),
+        media_exts: BTreeSet::new(),
+        next_rel_id: 0,
+        next_img_id: 0,
+        footnote_cps: BTreeMap::new(),
+        endnote_cps: BTreeMap::new(),
+        comment_cps: BTreeMap::new(),
+        note_seq: 0,
+    };
+
+    let footnotes_xml = extract_notes_xml(&mut ctx, fib, table, false)?;
+    let endnotes_xml = extract_notes_xml(&mut ctx, fib, table, true)?;
+    let comments_xml = extract_comments_xml(&mut ctx, fib, table)?;
+    let (header_xml, footer_xml) = extract_header_footer_xml(&mut ctx, fib, table)?;
+
+    let body_paras = collect_story_paragraphs(&mut ctx, 0, fib.ccp_text, true)?;
+    let body_inner = render_story_blocks(&body_paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
+
+    let header_rid = header_xml
+        .as_ref()
+        .map(|_| ctx.alloc_rel(REL_TYPE_HEADER, "header1.xml".to_owned(), false));
+    let footer_rid = footer_xml
+        .as_ref()
+        .map(|_| ctx.alloc_rel(REL_TYPE_FOOTER, "footer1.xml".to_owned(), false));
+
+    let doc_xml = wrap_document_xml(
+        &body_inner,
+        &fmt.section,
+        header_rid.as_deref(),
+        footer_rid.as_deref(),
+    );
+    let styles_xml = build_styles_xml(fmt, ctx.warnings)?;
+    let settings_xml = format!(r#"{XML_HEADER}<w:settings xmlns:w="{WML_NS}"/>"#);
+    let numbering_xml = build_numbering_xml(fmt, ctx.warnings)?;
+    let core_xml = build_core_xml(input.meta, ctx.warnings)?;
+
+    ctx.alloc_rel(REL_TYPE_STYLES, "styles.xml".to_owned(), false);
+    ctx.alloc_rel(REL_TYPE_SETTINGS, "settings.xml".to_owned(), false);
+    if numbering_xml.is_some() {
+        ctx.alloc_rel(REL_TYPE_NUMBERING, "numbering.xml".to_owned(), false);
+    }
+    if footnotes_xml.is_some() {
+        ctx.alloc_rel(REL_TYPE_FOOTNOTES, "footnotes.xml".to_owned(), false);
+    }
+    if endnotes_xml.is_some() {
+        ctx.alloc_rel(REL_TYPE_ENDNOTES, "endnotes.xml".to_owned(), false);
+    }
+    if comments_xml.is_some() {
+        ctx.alloc_rel(REL_TYPE_COMMENTS, "comments.xml".to_owned(), false);
+    }
+
+    let doc_rels_xml = build_doc_rels_xml(&ctx.doc_rels, ctx.warnings)?;
+    let root_rels_xml = build_root_rels_xml(core_xml.is_some());
+    let ct_xml = build_content_types_xml(
+        &ctx.media_exts,
+        ContentTypesFlags {
+            has_num: numbering_xml.is_some(),
+            has_ftn: footnotes_xml.is_some(),
+            has_edn: endnotes_xml.is_some(),
+            has_cmt: comments_xml.is_some(),
+            has_hdr: header_xml.is_some(),
+            has_ftr: footer_xml.is_some(),
+            has_core: core_xml.is_some(),
+        },
+    );
+
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        ("[Content_Types].xml".to_owned(), ct_xml.into_bytes()),
+        ("_rels/.rels".to_owned(), root_rels_xml.into_bytes()),
+        (
+            "word/_rels/document.xml.rels".to_owned(),
+            doc_rels_xml.into_bytes(),
+        ),
+        ("word/document.xml".to_owned(), doc_xml.into_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.into_bytes()),
+        ("word/settings.xml".to_owned(), settings_xml.into_bytes()),
+    ];
+    if let Some(num) = numbering_xml {
+        entries.push(("word/numbering.xml".to_owned(), num.into_bytes()));
+    }
+    if let Some(ftn) = footnotes_xml {
+        entries.push(("word/footnotes.xml".to_owned(), ftn.into_bytes()));
+    }
+    if let Some(edn) = endnotes_xml {
+        entries.push(("word/endnotes.xml".to_owned(), edn.into_bytes()));
+    }
+    if let Some(cmt) = comments_xml {
+        entries.push(("word/comments.xml".to_owned(), cmt.into_bytes()));
+    }
+    if let Some(hdr) = header_xml {
+        entries.push(("word/header1.xml".to_owned(), hdr.into_bytes()));
+    }
+    if let Some(ftr) = footer_xml {
+        entries.push(("word/footer1.xml".to_owned(), ftr.into_bytes()));
+    }
+    if let Some(core) = core_xml {
+        entries.push(("docProps/core.xml".to_owned(), core.into_bytes()));
+    }
+    for (part, bytes) in ctx.media_files {
+        entries.push((part, bytes));
+    }
+
+    let borrowed: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_slice()))
+        .collect();
+    let zip_bytes = write_zip_deterministic(&borrowed)?;
+    let (pkg, store_warnings) = OoxmlPackage::from_bytes(&zip_bytes, input.limits)?;
+    for w in store_warnings {
+        ctx.warnings.push(w);
+    }
+    Ok(pkg)
+}
+
+fn extract_notes_xml(
+    ctx: &mut DocBuilderCtx<'_>,
+    fib: &WordFib,
+    table: &[u8],
+    is_endnote: bool,
+) -> Result<Option<String>, IoError> {
+    let (base_cp, len_cp, ref_lcb, txt_lcb) = if is_endnote {
+        (
+            fib.ccp_text
+                .saturating_add(fib.ccp_ftn)
+                .saturating_add(fib.ccp_hdd)
+                .saturating_add(fib.ccp_atn),
+            fib.ccp_edn,
+            fib.plcfend_ref,
+            fib.plcfend_txt,
+        )
+    } else {
+        (fib.ccp_text, fib.ccp_ftn, fib.plcffnd_ref, fib.plcffnd_txt)
+    };
+    if len_cp == 0 {
+        return Ok(None);
+    }
+    let Some(ref_slice) = fib.slice_table(table, ref_lcb) else {
+        return Ok(None);
+    };
+    let Some(txt_slice) = fib.slice_table(table, txt_lcb) else {
+        return Ok(None);
+    };
+    let Some((ref_cps, _)) = parse_plcf(ref_slice, 2) else {
+        return Ok(None);
+    };
+    let Some(txt_cps) = parse_u32_array(txt_slice) else {
+        return Ok(None);
+    };
+    let count = (ref_cps.len().saturating_sub(1)).min(txt_cps.len().saturating_sub(1));
+    if count == 0 {
+        return Ok(None);
+    }
+    let root_tag = if is_endnote { "endnotes" } else { "footnotes" };
+    let item_tag = if is_endnote { "endnote" } else { "footnote" };
+    let mut out = format!(r#"{XML_HEADER}<w:{root_tag} xmlns:w="{WML_NS}">"#);
+    for i in 0..count {
+        let ref_cp = ref_cps[i];
+        let start_cp = base_cp.saturating_add(txt_cps[i]);
+        let end_cp = base_cp.saturating_add(txt_cps[i + 1]);
+        if end_cp <= start_cp {
+            continue;
+        }
+        ctx.note_seq = ctx.note_seq.saturating_add(1);
+        let id = ctx.note_seq;
+        if is_endnote {
+            ctx.endnote_cps.insert(ref_cp, id.to_string());
+        } else {
+            ctx.footnote_cps.insert(ref_cp, id.to_string());
+        }
+        let paras = collect_story_paragraphs(ctx, start_cp, end_cp, false)?;
+        let inner = render_story_blocks(&paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
+        let _ = write!(out, r#"<w:{item_tag} w:id="{id}">{inner}</w:{item_tag}>"#);
+    }
+    let _ = write!(out, "</w:{root_tag}>");
+    Ok(Some(out))
+}
+
+fn extract_comments_xml(
+    ctx: &mut DocBuilderCtx<'_>,
+    fib: &WordFib,
+    table: &[u8],
+) -> Result<Option<String>, IoError> {
+    if fib.ccp_atn == 0 {
+        return Ok(None);
+    }
+    let base_cp = fib
+        .ccp_text
+        .saturating_add(fib.ccp_ftn)
+        .saturating_add(fib.ccp_hdd);
+    let Some(ref_slice) = fib.slice_table(table, fib.plcfand_ref) else {
+        return Ok(None);
+    };
+    let Some(txt_slice) = fib.slice_table(table, fib.plcfand_txt) else {
+        return Ok(None);
+    };
+    let Some((ref_cps, _)) = parse_plcf(ref_slice, 30) else {
+        return Ok(None);
+    };
+    let Some(txt_cps) = parse_u32_array(txt_slice) else {
+        return Ok(None);
+    };
+    let count = (ref_cps.len().saturating_sub(1)).min(txt_cps.len().saturating_sub(1));
+    if count == 0 {
+        return Ok(None);
+    }
+    let mut out = format!(r#"{XML_HEADER}<w:comments xmlns:w="{WML_NS}">"#);
+    for i in 0..count {
+        let start_cp = base_cp.saturating_add(txt_cps[i]);
+        let end_cp = base_cp.saturating_add(txt_cps[i + 1]);
+        if end_cp <= start_cp {
+            continue;
+        }
+        ctx.note_seq = ctx.note_seq.saturating_add(1);
+        let id = ctx.note_seq;
+        ctx.comment_cps.insert(ref_cps[i], id.to_string());
+        let paras = collect_story_paragraphs(ctx, start_cp, end_cp, false)?;
+        let inner = render_story_blocks(&paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
+        let _ = write!(
+            out,
+            r#"<w:comment w:id="{id}" w:author="Word User">{inner}</w:comment>"#
+        );
+    }
+    out.push_str("</w:comments>");
+    Ok(Some(out))
+}
+
+fn extract_header_footer_xml(
+    ctx: &mut DocBuilderCtx<'_>,
+    fib: &WordFib,
+    table: &[u8],
+) -> Result<(Option<String>, Option<String>), IoError> {
+    if fib.ccp_hdd == 0 {
+        return Ok((None, None));
+    }
+    let Some(hdd_slice) = fib.slice_table(table, fib.plcfhdd) else {
+        return Ok((None, None));
+    };
+    let Some(hdd_cps) = parse_u32_array(hdd_slice) else {
+        return Ok((None, None));
+    };
+    let base = fib.ccp_text.saturating_add(fib.ccp_ftn);
+    // In Plcfhdd for section 1: index 6 = odd header, index 8 = odd footer (plus even/first variants).
+    let odd_hdr = read_hdd_story(ctx, base, &hdd_cps, 6, "hdr")?;
+    let odd_ftr = read_hdd_story(ctx, base, &hdd_cps, 8, "ftr")?;
+    Ok((odd_hdr, odd_ftr))
+}
+
+fn read_hdd_story(
+    ctx: &mut DocBuilderCtx<'_>,
+    base_cp: u32,
+    hdd_cps: &[u32],
+    idx: usize,
+    tag: &str,
+) -> Result<Option<String>, IoError> {
+    let (Some(&s), Some(&e)) = (hdd_cps.get(idx), hdd_cps.get(idx + 1)) else {
+        return Ok(None);
+    };
+    if e <= s {
+        return Ok(None);
+    }
+    let paras = collect_story_paragraphs(ctx, base_cp + s, base_cp + e, false)?;
+    let has_text = paras.iter().any(|p| !p.runs.is_empty());
+    if !has_text {
+        return Ok(None);
+    }
+    let inner = render_story_blocks(&paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
+    Ok(Some(format!(
+        r#"{XML_HEADER}<w:{tag} xmlns:w="{WML_NS}">{inner}</w:{tag}>"#
+    )))
+}
+
+fn parse_u32_array(bytes: &[u8]) -> Option<Vec<u32>> {
+    if bytes.len() < 4 || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    Some(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect(),
+    )
+}
+
+#[derive(Default)]
+struct FieldState {
+    in_instr: bool,
+    instr: String,
+    display_runs: Vec<(String, DocCharProps)>,
+}
+
+fn collect_story_paragraphs(
+    ctx: &mut DocBuilderCtx<'_>,
+    start_cp: u32,
+    end_cp: u32,
+    allow_notes: bool,
+) -> Result<Vec<DocParagraph>, IoError> {
+    let mut out = Vec::new();
+    let max_cp = end_cp.min(u32::try_from(ctx.text.units.len()).unwrap_or(u32::MAX));
+    let mut para_start = start_cp;
+    let mut cp = start_cp;
+    while cp < max_cp {
+        ctx.cancel.check()?;
+        let u = ctx.text.units[cp as usize];
+        if u == 0x000D || u == 0x0007 {
+            let para = build_one_paragraph(ctx, para_start, cp, u == 0x0007, allow_notes)?;
+            out.push(para);
+            para_start = cp + 1;
+        }
+        cp += 1;
+    }
+    if para_start < max_cp {
+        out.push(build_one_paragraph(
+            ctx,
+            para_start,
+            max_cp,
+            false,
+            allow_notes,
+        )?);
+    }
+    if out.is_empty() {
+        out.push(DocParagraph {
+            para_props: DocParaProps::default(),
+            ends_cell: false,
+            runs: Vec::new(),
+        });
+    }
+    Ok(out)
+}
+
+fn build_one_paragraph(
+    ctx: &mut DocBuilderCtx<'_>,
+    start_cp: u32,
+    end_cp: u32,
+    is_cell_or_row_mark: bool,
+    allow_notes: bool,
+) -> Result<DocParagraph, IoError> {
+    let mark_fc = ctx
+        .text
+        .fc_at_cp(end_cp)
+        .or_else(|| ctx.text.fc_at_cp(start_cp));
+    let mut para_props = mark_fc
+        .and_then(|fc| ctx.fmt.papx_at_fc(fc))
+        .cloned()
+        .unwrap_or_default();
+    if is_cell_or_row_mark && !para_props.in_table {
+        para_props.in_table = true;
+    }
+
+    let mut items = Vec::new();
+    let mut field_stack: Vec<FieldState> = Vec::new();
+    let mut text_buf = String::new();
+    let mut cur_chp: Option<DocCharProps> = None;
+
+    for cp in start_cp..end_cp {
+        let u = ctx.text.units[cp as usize];
+        let chp = ctx
+            .text
+            .fc_at_cp(cp)
+            .and_then(|fc| ctx.fmt.chpx_at_fc(fc))
+            .cloned()
+            .unwrap_or_default();
+
+        match u {
+            0x0013 => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                field_stack.push(FieldState {
+                    in_instr: true,
+                    instr: String::new(),
+                    display_runs: Vec::new(),
+                });
+            }
+            0x0014 => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                if let Some(top) = field_stack.last_mut() {
+                    top.in_instr = false;
+                }
+            }
+            0x0015 => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                if let Some(finished) = field_stack.pop() {
+                    finalize_field(finished, &mut items, &mut field_stack, ctx);
+                }
+            }
+            0x0001 if chp.is_special => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                if let Some(pic_off) = chp.pic_offset
+                    && let Some(img) = extract_inline_image(
+                        ctx.data_stream,
+                        pic_off,
+                        ctx.limits,
+                        ctx.media_files.len(),
+                        ctx.cancel,
+                        ctx.warnings,
+                    )?
+                {
+                    ctx.next_img_id = ctx.next_img_id.saturating_add(1);
+                    let pic_id = ctx.next_img_id;
+                    let file = format!("img_{pic_id}.{}", img.ext);
+                    let part = format!("word/media/{file}");
+                    let rel_id = ctx.alloc_rel(REL_TYPE_IMAGE, format!("media/{file}"), false);
+                    ctx.media_exts.insert((img.ext, img.mime));
+                    ctx.media_files.push((part, img.bytes));
+                    items.push(DocInlineItem::Image {
+                        rel_id,
+                        width_emu: img.width_emu,
+                        height_emu: img.height_emu,
+                        pic_id,
+                    });
+                }
+            }
+            0x0002 if chp.is_special && allow_notes => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                if let Some(id) = ctx
+                    .footnote_cps
+                    .get(&cp)
+                    .and_then(|s| s.parse::<u32>().ok())
+                {
+                    items.push(DocInlineItem::NoteRef {
+                        is_endnote: false,
+                        id,
+                    });
+                } else if let Some(id) =
+                    ctx.endnote_cps.get(&cp).and_then(|s| s.parse::<u32>().ok())
+                {
+                    items.push(DocInlineItem::NoteRef {
+                        is_endnote: true,
+                        id,
+                    });
+                }
+            }
+            0x0005 if chp.is_special && allow_notes => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                if let Some(id) = ctx.comment_cps.get(&cp).and_then(|s| s.parse::<u32>().ok()) {
+                    items.push(DocInlineItem::CommentRef { id });
+                }
+            }
+            0x0009 => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                items.push(DocInlineItem::Tab { chp });
+            }
+            0x000B => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                items.push(DocInlineItem::Break { is_page: false });
+            }
+            0x000C => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                items.push(DocInlineItem::Break { is_page: true });
+            }
+            0x0000..=0x001F => {}
+            other => {
+                let decoded = decode_utf16_slice(&[other]);
+                if let Some(top) = field_stack.last_mut()
+                    && top.in_instr
+                {
+                    top.instr.push_str(&decoded);
+                } else {
+                    if cur_chp.as_ref() != Some(&chp) {
+                        flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                        cur_chp = Some(chp);
+                    }
+                    text_buf.push_str(&decoded);
+                }
+            }
+        }
+    }
+    flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+    while let Some(dangling) = field_stack.pop() {
+        finalize_field(dangling, &mut items, &mut field_stack, ctx);
+    }
+
+    Ok(DocParagraph {
+        para_props,
+        ends_cell: is_cell_or_row_mark,
+        runs: items,
+    })
+}
+
+fn flush_text_buf(
+    buf: &mut String,
+    cur_chp: &mut Option<DocCharProps>,
+    items: &mut Vec<DocInlineItem>,
+    field_stack: &mut [FieldState],
+) {
+    if buf.is_empty() {
+        return;
+    }
+    let chp = cur_chp.take().unwrap_or_default();
+    let text = std::mem::take(buf);
+    if let Some(top) = field_stack.last_mut() {
+        top.display_runs.push((text, chp));
+    } else {
+        items.push(DocInlineItem::Text { text, chp });
+    }
+}
+
+fn finalize_field(
+    field: FieldState,
+    items: &mut Vec<DocInlineItem>,
+    field_stack: &mut [FieldState],
+    ctx: &mut DocBuilderCtx<'_>,
+) {
+    let trimmed = field.instr.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    if upper.starts_with("DDE") || upper.starts_with("MACROBUTTON") {
+        ctx.warnings.push(ImportWarning {
+            kind: ImportWarningKind::Loss,
+            part: Some("word/document.xml".to_owned()),
+            message: "omitted active DDE/MACROBUTTON field in binary DOC".to_owned(),
+        });
+        return;
+    }
+    if upper.starts_with("HYPERLINK")
+        && let Some(raw_url) = extract_hyperlink_arg(trimmed)
+    {
+        if let Some(clean_url) = sanitize_hyperlink_url(&raw_url) {
+            let runs = if field.display_runs.is_empty() {
+                vec![(clean_url.clone(), DocCharProps::default())]
+            } else {
+                field.display_runs
+            };
+            if let Some(parent) = field_stack.last_mut() {
+                parent.display_runs.extend(runs);
+            } else {
+                let rel_id = ctx.alloc_rel(REL_TYPE_HYPERLINK, clean_url, true);
+                items.push(DocInlineItem::Hyperlink { rel_id, runs });
+            }
+            return;
+        }
+        ctx.warnings.push(ImportWarning {
+            kind: ImportWarningKind::Loss,
+            part: Some("word/document.xml".to_owned()),
+            message: format!("stripped unsafe hyperlink URL `{raw_url}` in binary DOC"),
+        });
+    }
+
+    if let Some(parent) = field_stack.last_mut() {
+        parent.display_runs.extend(field.display_runs);
+    } else {
+        for (text, chp) in field.display_runs {
+            items.push(DocInlineItem::Text { text, chp });
+        }
+    }
+}
+
+fn extract_hyperlink_arg(instr: &str) -> Option<String> {
+    let rest = instr.trim_start();
+    let after = rest
+        .strip_prefix("HYPERLINK")
+        .or_else(|| rest.get(9..))?
+        .trim_start();
+    if let Some(quoted) = after.strip_prefix('"') {
+        let end = quoted.find('"')?;
+        return Some(quoted[..end].to_owned());
+    }
+    after.split_whitespace().next().map(str::to_owned)
+}
+
+fn render_story_blocks(
+    paras: &[DocParagraph],
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    fmt: &DocFormattingCatalog,
+    warnings: &mut WarningCollector,
+) -> Result<String, IoError> {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < paras.len() {
+        if paras[i].para_props.in_table {
+            let start = i;
+            while i < paras.len() && paras[i].para_props.in_table {
+                i += 1;
+            }
+            render_table_group(&paras[start..i], styles, fmt, &mut out, warnings)?;
+        } else {
+            render_paragraph(&paras[i], styles, fmt, &mut out, warnings)?;
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn render_table_group(
+    paras: &[DocParagraph],
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    fmt: &DocFormattingCatalog,
+    out: &mut String,
+    warnings: &mut WarningCollector,
+) -> Result<(), IoError> {
+    let mut rows: Vec<Vec<Vec<&DocParagraph>>> = Vec::new();
+    let mut cur_row: Vec<Vec<&DocParagraph>> = Vec::new();
+    let mut cur_cell: Vec<&DocParagraph> = Vec::new();
+    let mut col_widths: Vec<i32> = Vec::new();
+
+    for p in paras {
+        if p.para_props.is_ttp {
+            if !cur_cell.is_empty() {
+                cur_row.push(std::mem::take(&mut cur_cell));
+            }
+            if !p.para_props.table_col_widths_twips.is_empty() {
+                col_widths = p.para_props.table_col_widths_twips.clone();
+            }
+            if !cur_row.is_empty() && rows.len() < MAX_DOC_TABLE_ROWS {
+                rows.push(std::mem::take(&mut cur_row));
+            }
+        } else {
+            cur_cell.push(p);
+            if p.ends_cell && cur_row.len() < MAX_DOC_TABLE_COLS {
+                cur_row.push(std::mem::take(&mut cur_cell));
+            }
+        }
+    }
+    if !cur_cell.is_empty() {
+        cur_row.push(cur_cell);
+    }
+    if !cur_row.is_empty() && rows.len() < MAX_DOC_TABLE_ROWS {
+        rows.push(cur_row);
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let max_cols = rows
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(1)
+        .clamp(1, MAX_DOC_TABLE_COLS);
+    out.push_str("<w:tbl><w:tblPr><w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/></w:tblBorders></w:tblPr><w:tblGrid>");
+    for c in 0..max_cols {
+        let w = col_widths.get(c).copied().unwrap_or(2400);
+        let _ = write!(out, r#"<w:gridCol w:w="{w}"/>"#);
+    }
+    out.push_str("</w:tblGrid>");
+    for row in rows {
+        out.push_str("<w:tr>");
+        for c in 0..max_cols {
+            let w = col_widths.get(c).copied().unwrap_or(2400);
+            let _ = write!(
+                out,
+                r#"<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/></w:tcPr>"#
+            );
+            if let Some(cell_paras) = row.get(c) {
+                for cp in cell_paras {
+                    render_paragraph(cp, styles, fmt, out, warnings)?;
+                }
+            } else {
+                out.push_str("<w:p/>");
+            }
+            out.push_str("</w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl>");
+    Ok(())
+}
+
+fn render_paragraph(
+    p: &DocParagraph,
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    fmt: &DocFormattingCatalog,
+    out: &mut String,
+    warnings: &mut WarningCollector,
+) -> Result<(), IoError> {
+    out.push_str("<w:p>");
+    write_ppr_xml(&p.para_props, styles, out);
+    for item in &p.runs {
+        match item {
+            DocInlineItem::Text { text, chp } => {
+                write_text_run(text, chp, fmt, out, warnings)?;
+            }
+            DocInlineItem::Break { is_page } => {
+                if *is_page {
+                    out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#);
+                } else {
+                    out.push_str("<w:r><w:br/></w:r>");
+                }
+            }
+            DocInlineItem::Tab { chp } => {
+                out.push_str("<w:r>");
+                write_rpr_xml(chp, fmt, out);
+                out.push_str("<w:tab/></w:r>");
+            }
+            DocInlineItem::Hyperlink { rel_id, runs } => {
+                let _ = write!(out, r#"<w:hyperlink r:id="{rel_id}">"#);
+                for (txt, chp) in runs {
+                    write_text_run(txt, chp, fmt, out, warnings)?;
+                }
+                out.push_str("</w:hyperlink>");
+            }
+            DocInlineItem::Image {
+                rel_id,
+                width_emu,
+                height_emu,
+                pic_id,
+            } => {
+                write_drawing_run(rel_id, *width_emu, *height_emu, *pic_id, out);
+            }
+            DocInlineItem::NoteRef { is_endnote, id } => {
+                let tag = if *is_endnote {
+                    "endnoteReference"
+                } else {
+                    "footnoteReference"
+                };
+                let _ = write!(out, r#"<w:r><w:{tag} w:id="{id}"/></w:r>"#);
+            }
+            DocInlineItem::CommentRef { id } => {
+                let _ = write!(out, r#"<w:r><w:commentReference w:id="{id}"/></w:r>"#);
+            }
+        }
+    }
+    out.push_str("</w:p>");
+    Ok(())
+}
+
+fn write_ppr_xml(
+    pp: &DocParaProps,
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    out: &mut String,
+) {
+    let style_id = styles.get(&pp.istd).map(ooxml_style_id_for);
+    let has_props = style_id.is_some()
+        || pp.jc.is_some()
+        || pp.left_indent_twips.is_some()
+        || pp.right_indent_twips.is_some()
+        || pp.first_indent_twips.is_some()
+        || pp.space_before_twips.is_some()
+        || pp.space_after_twips.is_some()
+        || pp.ilfo.is_some_and(|v| v > 0)
+        || pp.page_break_before
+        || pp.keep_next
+        || pp.keep_lines
+        || pp.outline_lvl.is_some();
+    if !has_props {
+        return;
+    }
+    out.push_str("<w:pPr>");
+    if let Some(sid) = style_id
+        && let Ok(esc) = escape_xml_attr(&sid)
+    {
+        let _ = write!(out, r#"<w:pStyle w:val="{esc}"/>"#);
+    }
+    if pp.keep_next {
+        out.push_str("<w:keepNext/>");
+    }
+    if pp.keep_lines {
+        out.push_str("<w:keepLines/>");
+    }
+    if pp.page_break_before {
+        out.push_str("<w:pageBreakBefore/>");
+    }
+    if let Some(ilfo) = pp.ilfo.filter(|&v| v > 0) {
+        let ilvl = pp.ilvl.unwrap_or(0).min(8);
+        let _ = write!(
+            out,
+            r#"<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{ilfo}"/></w:numPr>"#
+        );
+    }
+    if pp.space_before_twips.is_some() || pp.space_after_twips.is_some() {
+        out.push_str("<w:spacing");
+        if let Some(b) = pp.space_before_twips {
+            let _ = write!(out, r#" w:before="{b}""#);
+        }
+        if let Some(a) = pp.space_after_twips {
+            let _ = write!(out, r#" w:after="{a}""#);
+        }
+        out.push_str("/>");
+    }
+    if pp.left_indent_twips.is_some()
+        || pp.right_indent_twips.is_some()
+        || pp.first_indent_twips.is_some()
+    {
+        out.push_str("<w:ind");
+        if let Some(l) = pp.left_indent_twips {
+            let _ = write!(out, r#" w:left="{l}""#);
+        }
+        if let Some(r) = pp.right_indent_twips {
+            let _ = write!(out, r#" w:right="{r}""#);
+        }
+        if let Some(f) = pp.first_indent_twips {
+            if f >= 0 {
+                let _ = write!(out, r#" w:firstLine="{f}""#);
+            } else {
+                let _ = write!(out, r#" w:hanging="{}""#, -f);
+            }
+        }
+        out.push_str("/>");
+    }
+    if let Some(jc) = pp.jc {
+        let val = match jc {
+            1 => "center",
+            2 => "right",
+            3 => "both",
+            _ => "left",
+        };
+        let _ = write!(out, r#"<w:jc w:val="{val}"/>"#);
+    }
+    if let Some(lvl) = pp.outline_lvl.filter(|&l| l <= 8) {
+        let _ = write!(out, r#"<w:outlineLvl w:val="{lvl}"/>"#);
+    }
+    out.push_str("</w:pPr>");
+}
+
+fn write_text_run(
+    text: &str,
+    chp: &DocCharProps,
+    fmt: &DocFormattingCatalog,
+    out: &mut String,
+    warnings: &mut WarningCollector,
+) -> Result<(), IoError> {
+    let cleaned = sanitize_xml_chars(text, warnings);
+    if cleaned.is_empty() {
+        return Ok(());
+    }
+    out.push_str("<w:r>");
+    write_rpr_xml(chp, fmt, out);
+    let esc = escape_xml(&cleaned)?;
+    let _ = write!(out, r#"<w:t xml:space="preserve">{esc}</w:t></w:r>"#);
+    Ok(())
+}
+
+fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut String) {
+    let font = chp.ftc_ascii.and_then(|ftc| fmt.font_name(ftc));
+    let has_props = font.is_some()
+        || chp.bold.is_some()
+        || chp.italic.is_some()
+        || chp.strike.is_some()
+        || chp.dstrike.is_some()
+        || chp.underline.is_some()
+        || chp.size_hp.is_some()
+        || chp.vert_align.is_some()
+        || chp.color_hex.is_some()
+        || chp.highlight.is_some()
+        || chp.small_caps.is_some()
+        || chp.all_caps.is_some()
+        || chp.vanish.is_some();
+    if !has_props {
+        return;
+    }
+    out.push_str("<w:rPr>");
+    if let Some(name) = font
+        && let Ok(esc) = escape_xml_attr(name)
+    {
+        let _ = write!(out, r#"<w:rFonts w:ascii="{esc}" w:hAnsi="{esc}"/>"#);
+    }
+    write_bool_rpr(out, "w:b", chp.bold);
+    write_bool_rpr(out, "w:i", chp.italic);
+    write_bool_rpr(out, "w:caps", chp.all_caps);
+    write_bool_rpr(out, "w:smallCaps", chp.small_caps);
+    write_bool_rpr(out, "w:strike", chp.strike);
+    write_bool_rpr(out, "w:dstrike", chp.dstrike);
+    write_bool_rpr(out, "w:vanish", chp.vanish);
+    if let Some(hex) = &chp.color_hex {
+        let _ = write!(out, r#"<w:color w:val="{hex}"/>"#);
+    }
+    if let Some(hl) = chp.highlight {
+        let _ = write!(out, r#"<w:highlight w:val="{hl}"/>"#);
+    }
+    if let Some(sz) = chp.size_hp.filter(|&s| s > 0) {
+        let _ = write!(out, r#"<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>"#);
+    }
+    if let Some(kul) = chp.underline {
+        let val = match kul {
+            0 => "none",
+            3 => "double",
+            4 => "dotted",
+            6 => "thick",
+            7 => "dash",
+            11 => "wave",
+            _ => "single",
+        };
+        let _ = write!(out, r#"<w:u w:val="{val}"/>"#);
+    }
+    if let Some(iss) = chp.vert_align {
+        match iss {
+            1 => out.push_str(r#"<w:vertAlign w:val="superscript"/>"#),
+            2 => out.push_str(r#"<w:vertAlign w:val="subscript"/>"#),
+            _ => {}
+        }
+    }
+    out.push_str("</w:rPr>");
+}
+
+fn write_bool_rpr(out: &mut String, tag: &str, val: Option<bool>) {
+    match val {
+        Some(true) => {
+            let _ = write!(out, "<{tag}/>");
+        }
+        Some(false) => {
+            let _ = write!(out, r#"<{tag} w:val="0"/>"#);
+        }
+        None => {}
+    }
+}
+
+fn write_drawing_run(rel_id: &str, cx: i64, cy: i64, pic_id: u32, out: &mut String) {
+    let _ = write!(
+        out,
+        r#"<w:r><w:drawing><wp:inline xmlns:wp="{WP_NS}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{pic_id}" name="Picture {pic_id}"/><a:graphic xmlns:a="{DRAWINGML_NS}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="{PIC_NS}"><pic:nvPicPr><pic:cNvPr id="{pic_id}" name="Picture {pic_id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rel_id}" xmlns:r="{RELS_NS}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    );
+}
+
+fn sanitize_xml_chars(input: &str, warnings: &mut WarningCollector) -> String {
+    if is_valid_xml_text(input) {
+        return input.to_owned();
+    }
+    warnings.push(ImportWarning {
+        kind: ImportWarningKind::Repair,
+        part: Some("word/document.xml".to_owned()),
+        message: "stripped invalid XML control characters from binary DOC text".to_owned(),
+    });
+    input
+        .chars()
+        .filter(|&c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'))
+        .collect()
+}
+
+fn ooxml_style_id_for(st: &crate::doc::sprm::DocStyleEntry) -> String {
+    if (1..=9).contains(&st.sti) {
+        return format!("Heading{}", st.sti);
+    }
+    if st.sti == 0 {
+        return "Normal".to_owned();
+    }
+    let cleaned: String = st
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if cleaned.is_empty() {
+        format!("DocStyle{}", st.istd)
+    } else {
+        cleaned
+    }
+}
+
+fn wrap_document_xml(
+    body_inner: &str,
+    sec: &DocSectionProps,
+    header_rid: Option<&str>,
+    footer_rid: Option<&str>,
+) -> String {
+    let mut sect_pr = String::from("<w:sectPr>");
+    if let Some(rid) = header_rid {
+        let _ = write!(
+            sect_pr,
+            r#"<w:headerReference w:type="default" r:id="{rid}"/>"#
+        );
+    }
+    if let Some(rid) = footer_rid {
+        let _ = write!(
+            sect_pr,
+            r#"<w:footerReference w:type="default" r:id="{rid}"/>"#
+        );
+    }
+    let orient = if sec.landscape {
+        r#" w:orient="landscape""#
+    } else {
+        ""
+    };
+    let _ = write!(
+        sect_pr,
+        r#"<w:pgSz w:w="{}" w:h="{}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
+        sec.width_twips, sec.height_twips, sec.mar_top, sec.mar_right, sec.mar_bottom, sec.mar_left
+    );
+    format!(
+        r#"{XML_HEADER}<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body>{body_inner}{sect_pr}</w:body></w:document>"#
+    )
+}
+
+fn build_styles_xml(
+    fmt: &DocFormattingCatalog,
+    _warnings: &mut WarningCollector,
+) -> Result<String, IoError> {
+    let mut out = format!(
+        r#"{XML_HEADER}<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#
+    );
+    let mut seen = BTreeSet::new();
+    seen.insert("Normal".to_owned());
+    for st in fmt.styles.values() {
+        if !st.is_para {
+            continue;
+        }
+        let sid = ooxml_style_id_for(st);
+        if !seen.insert(sid.clone()) {
+            continue;
+        }
+        let esc_id = escape_xml_attr(&sid)?;
+        let disp = if st.name.is_empty() {
+            sid.clone()
+        } else {
+            st.name.clone()
+        };
+        let esc_name = escape_xml_attr(&disp)?;
+        let _ = write!(
+            out,
+            r#"<w:style w:type="paragraph" w:styleId="{esc_id}"><w:name w:val="{esc_name}"/>"#
+        );
+        if (1..=9).contains(&st.sti) {
+            let _ = write!(
+                out,
+                r#"<w:pPr><w:outlineLvl w:val="{}"/></w:pPr>"#,
+                st.sti - 1
+            );
+        }
+        write_rpr_xml(&st.chp, fmt, &mut out);
+        out.push_str("</w:style>");
+    }
+    out.push_str("</w:styles>");
+    Ok(out)
+}
+
+fn build_numbering_xml(
+    fmt: &DocFormattingCatalog,
+    _warnings: &mut WarningCollector,
+) -> Result<Option<String>, IoError> {
+    if fmt.lists.lists.is_empty() || fmt.lists.lfo_to_lsid.is_empty() {
+        return Ok(None);
+    }
+    let mut out = format!(r#"{XML_HEADER}<w:numbering xmlns:w="{WML_NS}">"#);
+    let mut lsid_to_abs = BTreeMap::new();
+    for (idx, (&lsid, levels)) in fmt.lists.lists.iter().enumerate() {
+        let abs_id = idx + 1;
+        lsid_to_abs.insert(lsid, abs_id);
+        let _ = write!(out, r#"<w:abstractNum w:abstractNumId="{abs_id}">"#);
+        for (ilvl, lvl) in levels.iter().enumerate() {
+            write_num_level(ilvl, lvl, &mut out)?;
+        }
+        out.push_str("</w:abstractNum>");
+    }
+    for (idx, lsid) in fmt.lists.lfo_to_lsid.iter().enumerate() {
+        if let Some(&abs_id) = lsid_to_abs.get(lsid) {
+            let num_id = idx + 1;
+            let _ = write!(
+                out,
+                r#"<w:num w:numId="{num_id}"><w:abstractNumId w:val="{abs_id}"/></w:num>"#
+            );
+        }
+    }
+    out.push_str("</w:numbering>");
+    Ok(Some(out))
+}
+
+fn write_num_level(ilvl: usize, lvl: &DocListLevel, out: &mut String) -> Result<(), IoError> {
+    let num_fmt = match lvl.nfc {
+        0 => "decimal",
+        1 => "upperRoman",
+        2 => "lowerRoman",
+        3 => "upperLetter",
+        4 => "lowerLetter",
+        23 => "bullet",
+        _ => "decimal",
+    };
+    let txt = if lvl.nfc == 23 {
+        "\u{2022}".to_owned()
+    } else if lvl.text.is_empty() {
+        format!("%{}.", ilvl + 1)
+    } else {
+        lvl.text
+            .chars()
+            .map(|c| {
+                let u = c as u32;
+                if u < 9 {
+                    char::from_u32('1' as u32 + u).unwrap_or('1')
+                } else {
+                    c
+                }
+            })
+            .collect()
+    };
+    let esc_txt = escape_xml_attr(&txt)?;
+    let _ = write!(
+        out,
+        r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="{}"/><w:numFmt w:val="{num_fmt}"/><w:lvlText w:val="{esc_txt}"/><w:pPr><w:ind w:left="{}" w:hanging="360"/></w:pPr></w:lvl>"#,
+        lvl.start_at.max(0),
+        (ilvl + 1) * 720
+    );
+    Ok(())
+}
+
+fn build_core_xml(
+    meta: &DocCoreMetadata,
+    warnings: &mut WarningCollector,
+) -> Result<Option<String>, IoError> {
+    if meta.title.is_none()
+        && meta.subject.is_none()
+        && meta.author.is_none()
+        && meta.keywords.is_none()
+        && meta.comments.is_none()
+    {
+        return Ok(None);
+    }
+    let mut out = format!(
+        r#"{XML_HEADER}<cp:coreProperties xmlns:cp="{CP_NS}" xmlns:dc="{DC_NS}" xmlns:xsi="{XSI_NS}">"#
+    );
+    write_core_field(&mut out, "dc:title", meta.title.as_deref(), warnings)?;
+    write_core_field(&mut out, "dc:subject", meta.subject.as_deref(), warnings)?;
+    write_core_field(&mut out, "dc:creator", meta.author.as_deref(), warnings)?;
+    write_core_field(&mut out, "cp:keywords", meta.keywords.as_deref(), warnings)?;
+    write_core_field(
+        &mut out,
+        "dc:description",
+        meta.comments.as_deref(),
+        warnings,
+    )?;
+    out.push_str("</cp:coreProperties>");
+    Ok(Some(out))
+}
+
+fn write_core_field(
+    out: &mut String,
+    tag: &str,
+    val: Option<&str>,
+    warnings: &mut WarningCollector,
+) -> Result<(), IoError> {
+    if let Some(v) = val {
+        let clean = sanitize_xml_chars(v, warnings);
+        let esc = escape_xml(&clean)?;
+        let _ = write!(out, "<{tag}>{esc}</{tag}>");
+    }
+    Ok(())
+}
+
+fn build_doc_rels_xml(
+    rels: &[(String, String, String, bool)],
+    _warnings: &mut WarningCollector,
+) -> Result<String, IoError> {
+    let mut out = format!(r#"{XML_HEADER}<Relationships xmlns="{OPC_RELS_NS}">"#);
+    for (id, ty, target, external) in rels {
+        let esc_t = escape_xml_attr(target)?;
+        let mode = if *external {
+            r#" TargetMode="External""#
+        } else {
+            ""
+        };
+        let _ = write!(
+            out,
+            r#"<Relationship Id="{id}" Type="{ty}" Target="{esc_t}"{mode}/>"#
+        );
+    }
+    out.push_str("</Relationships>");
+    Ok(out)
+}
+
+fn build_root_rels_xml(has_core: bool) -> String {
+    let mut out = format!(
+        r#"{XML_HEADER}<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/>"#
+    );
+    if has_core {
+        let _ = write!(
+            out,
+            r#"<Relationship Id="rId2" Type="{REL_TYPE_CORE_PROPERTIES}" Target="docProps/core.xml"/>"#
+        );
+    }
+    out.push_str("</Relationships>");
+    out
+}
+
+fn build_content_types_xml(
+    media_exts: &BTreeSet<(&'static str, &'static str)>,
+    flags: ContentTypesFlags,
+) -> String {
+    let mut out = format!(
+        r#"{XML_HEADER}<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="{CONTENT_TYPE_XML}"/>"#
+    );
+    for (ext, mime) in media_exts {
+        let _ = write!(out, r#"<Default Extension="{ext}" ContentType="{mime}"/>"#);
+    }
+    let _ = write!(
+        out,
+        r#"<Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/>"#
+    );
+    if flags.has_num {
+        let _ = write!(
+            out,
+            r#"<Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/>"#
+        );
+    }
+    if flags.has_ftn {
+        let _ = write!(
+            out,
+            r#"<Override PartName="/word/footnotes.xml" ContentType="{CONTENT_TYPE_FOOTNOTES}"/>"#
+        );
+    }
+    if flags.has_edn {
+        let _ = write!(
+            out,
+            r#"<Override PartName="/word/endnotes.xml" ContentType="{CONTENT_TYPE_ENDNOTES}"/>"#
+        );
+    }
+    if flags.has_cmt {
+        let _ = write!(
+            out,
+            r#"<Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/>"#
+        );
+    }
+    if flags.has_hdr {
+        let _ = write!(
+            out,
+            r#"<Override PartName="/word/header1.xml" ContentType="{CONTENT_TYPE_HEADER}"/>"#
+        );
+    }
+    if flags.has_ftr {
+        let _ = write!(
+            out,
+            r#"<Override PartName="/word/footer1.xml" ContentType="{CONTENT_TYPE_FOOTER}"/>"#
+        );
+    }
+    if flags.has_core {
+        let _ = write!(
+            out,
+            r#"<Override PartName="/docProps/core.xml" ContentType="{CONTENT_TYPE_CORE_PROPERTIES}"/>"#
+        );
+    }
+    out.push_str("</Types>");
+    out
+}

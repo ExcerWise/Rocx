@@ -1,0 +1,13 @@
+/target
+/.superpowers/
+*.pdb
+.DS_Store
+Thumbs.db
+**/testdata/*
+/docs/reviews/*
+/tools/ooxml-validator/bin/
+/tools/ooxml-validator/obj/
+/tools/word-exporter/bin/
+/tools/word-exporter/obj/
+/fixtures/*
+/docs/plan/*

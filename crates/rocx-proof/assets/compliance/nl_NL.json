@@ -1,0 +1,144 @@
+{
+  "id": "compliance.nl-NL",
+  "language": "nl-NL",
+  "version": "1.0.0",
+  "sources": [
+    "Nederlandse Taalunie — Woordenlijst Nederlandse Taal (Groene Boekje)",
+    "Taaladvies.net / Onze Taal Stijlgids",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.nl-NL.typography.smart_quotes",
+      "domain": "typography",
+      "title": "Typografische aanhalingstekens (“…”)",
+      "description": "Gebruik typografische aanhalingstekens (“…”) en de gebogen apostrof (’).",
+      "sourceRef": "Taaladvies / Onze Taal",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.nl-NL.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Gedachtestreepje (–) en beletselteken (…)",
+      "description": "Gebruik het halfkaststreepje (–) en het enkele beletselteken (…).",
+      "sourceRef": "Onze Taal / NEN",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": " – ",
+        "tripleHyphenTo": " – ",
+        "spacedHyphenTo": " – ",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.nl-NL.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Spatiëring bij leestekens",
+      "description": "Geen spatie vóór leestekens; wel een spatie na komma en puntkomma.",
+      "sourceRef": "Taaladvies",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.nl-NL.orthography.pannekoek",
+      "domain": "orthography",
+      "title": "Spelling: pannenkoek",
+      "description": "Volgens het Groene Boekje krijgt de samenstelling een tussen-n: 'pannenkoek'.",
+      "sourceRef": "Groene Boekje — Taalunie",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "pannekoek",
+        "replacement": "pannenkoek",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.nl-NL.orthography.sowieso",
+      "domain": "orthography",
+      "title": "Spelling: sowieso",
+      "description": "De juiste spelling is 'sowieso'.",
+      "sourceRef": "Groene Boekje — Taalunie",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "zowiezo",
+        "replacement": "sowieso",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.nl-NL.orthography.lowercase_months_days",
+      "domain": "orthography",
+      "title": "Kleine letter bij maanden en dagen",
+      "description": "Namen van dagen en maanden krijgen in het Nederlands een kleine letter.",
+      "sourceRef": "Taaladvies — Hoofdletters",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "capitalization",
+        "forbiddenCapitalizedWords": [
+          "Januari", "Februari", "Maart", "April", "Mei", "Juni", "Juli", "Augustus",
+          "September", "Oktober", "November", "December",
+          "Maandag", "Dinsdag", "Woensdag", "Donderdag", "Vrijdag", "Zaterdag", "Zondag"
+        ]
+      }
+    },
+    {
+      "id": "compliance.nl-NL.writing.als_zijnde",
+      "domain": "writing",
+      "title": "Stijl: als (zonder zijnde)",
+      "description": "'als zijnde' is een contaminatie; gebruik alleen 'als'.",
+      "sourceRef": "Taaladvies.net",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "als zijnde",
+        "replacement": "als",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.nl-NL.writing.ten_behoeve_van",
+      "domain": "writing",
+      "title": "Bondigheid: voor",
+      "description": "Vervang ambtelijk 'ten behoeve van' door 'voor'.",
+      "sourceRef": "Rijksoverheid Schrijfwijzer",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "ten behoeve van",
+        "replacement": "voor",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

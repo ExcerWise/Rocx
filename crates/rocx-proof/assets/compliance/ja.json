@@ -1,0 +1,109 @@
+{
+  "id": "compliance.ja",
+  "language": "ja",
+  "version": "1.0.0",
+  "sources": [
+    "W3C Requirements for Japanese Text Layout (JLReq, w3.org/TR/jlreq)",
+    "文化庁「公用文作成の考え方」",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.ja.typography.corner_brackets",
+      "domain": "typography",
+      "title": "日本語の鉤括弧（「…」）",
+      "description": "日本語文章では直線引用符の代わりに鉤括弧（「…」）を使用してください。",
+      "sourceRef": "W3C JLReq §2.1.2",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "「",
+        "closeDouble": "」",
+        "openSingle": "『",
+        "closeSingle": "』"
+      }
+    },
+    {
+      "id": "compliance.ja.typography.fullwidth_punctuation",
+      "domain": "typography",
+      "title": "全角句読点（、。？！）",
+      "description": "日本語の文脈では半角の , . ? ! ではなく全角の句読点（、。？！）を使用してください。",
+      "sourceRef": "W3C JLReq §2.1.3",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "scriptPunctuation",
+        "replacements": [
+          { "ascii": ",", "replacement": "、", "message": "Use fullwidth Japanese ideographic comma (、)" },
+          { "ascii": ".", "replacement": "。", "message": "Use fullwidth Japanese ideographic full stop (。)" },
+          { "ascii": "?", "replacement": "？", "message": "Use fullwidth question mark (？)" },
+          { "ascii": "!", "replacement": "！", "message": "Use fullwidth exclamation mark (！)" }
+        ]
+      }
+    },
+    {
+      "id": "compliance.ja.typography.two_em_ellipsis",
+      "domain": "typography",
+      "title": "二倍三点リーダー（……）",
+      "description": "日本語組版では '...' の代わりに三点リーダー2個（……）を使用します。",
+      "sourceRef": "W3C JLReq §3.1.8",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "tripleDotTo": "……",
+        "multiplicationX": false
+      }
+    },
+    {
+      "id": "compliance.ja.orthography.zutsu",
+      "domain": "orthography",
+      "title": "現代仮名遣い：ずつ",
+      "description": "現代仮名遣いの原則では「づつ」ではなく「ずつ」と書きます。",
+      "sourceRef": "内閣告示「現代仮名遣い」",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "づつ",
+        "replacement": "ずつ",
+        "caseSensitive": false,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.ja.writing.mazu_saisho_ni",
+      "domain": "writing",
+      "title": "重複表現の整理：まず",
+      "description": "「まず最初に」は意味が重複しています。「まず」または「最初に」に簡潔化してください。",
+      "sourceRef": "公用文作成の考え方",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "まず最初に",
+        "replacement": "まず",
+        "caseSensitive": false,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.ja.writing.koto_ga_dekiru",
+      "domain": "writing",
+      "title": "冗長表現の簡潔化：できる",
+      "description": "「することができる」を「できる」に簡潔化できます。",
+      "sourceRef": "公用文作成の考え方",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "することができる",
+        "replacement": "できる",
+        "caseSensitive": false,
+        "wholeWord": false
+      }
+    }
+  ]
+}
+

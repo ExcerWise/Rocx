@@ -1,0 +1,157 @@
+{
+  "id": "compliance.de-DE",
+  "language": "de-DE",
+  "version": "1.0.0",
+  "sources": [
+    "DIN 5008 (Schreib- und Gestaltungsregeln für die Text- und Informationsverarbeitung)",
+    "Rat für deutsche Rechtschreibung — Amtliche Regelung",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.de-DE.typography.german_quotes",
+      "domain": "typography",
+      "title": "Deutsche Anführungszeichen („…“)",
+      "description": "Verwenden Sie deutsche typografische Anführungszeichen („…“) und den typografischen Apostroph (’).",
+      "sourceRef": "DIN 5008 / Duden",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "„",
+        "closeDouble": "“",
+        "openSingle": "‚",
+        "closeSingle": "‘",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.de-DE.typography.gedankenstrich",
+      "domain": "typography",
+      "title": "Gedankenstrich & Auslassungspunkte",
+      "description": "Verwenden Sie den Halbgeviertstrich (–) für Gedankenstriche und Zahlenbereiche sowie das Auslassungszeichen (…).",
+      "sourceRef": "DIN 5008 §4.2",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": " – ",
+        "tripleHyphenTo": " – ",
+        "spacedHyphenTo": " – ",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.de-DE.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Satzzeichenabstand",
+      "description": "Vor Satzzeichen steht kein Leerzeichen; nach Komma und Semikolon folgt ein Leerzeichen.",
+      "sourceRef": "DIN 5008",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.de-DE.typography.number_unit_nbsp",
+      "domain": "typography",
+      "title": "Geschütztes Leerzeichen vor Einheiten & %",
+      "description": "Zwischen Zahlenwert und Einheit, Prozent- oder Währungszeichen steht ein geschütztes Leerzeichen.",
+      "sourceRef": "DIN 5008 §10",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "numberUnitSpace",
+        "units": ["%", "€", "°C", "km", "cm", "mm", "kg", "mg", "ms"],
+        "separator": "\u00A0"
+      }
+    },
+    {
+      "id": "compliance.de-DE.orthography.dass_reform",
+      "domain": "orthography",
+      "title": "Rechtschreibung: dass",
+      "description": "Nach kurzem Vokal wird 'dass' mit Doppel-s statt 'daß' geschrieben.",
+      "sourceRef": "Amtliche Rechtschreibung §25",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "daß",
+        "replacement": "dass",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.de-DE.orthography.muss_reform",
+      "domain": "orthography",
+      "title": "Rechtschreibung: muss",
+      "description": "Verwenden Sie die geltende Schreibung 'muss' statt 'muß'.",
+      "sourceRef": "Amtliche Rechtschreibung §25",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "muß",
+        "replacement": "muss",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.de-DE.orthography.zb_nbsp",
+      "domain": "orthography",
+      "title": "Abkürzung mit geschütztem Leerzeichen: z. B.",
+      "description": "Mehrteilige Abkürzungen wie 'z. B.' werden mit geschütztem Leerzeichen gesetzt.",
+      "sourceRef": "DIN 5008 §6.2",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "z.B.",
+        "replacement": "z.\u00A0B.",
+        "caseSensitive": true,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.de-DE.writing.einzigste",
+      "domain": "writing",
+      "title": "Stil: einzige statt einzigste",
+      "description": "'einzig' lässt sich nicht steigern; verwenden Sie 'einzige'.",
+      "sourceRef": "Duden Stilwörterbuch",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "einzigste",
+        "replacement": "einzige",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.de-DE.writing.aufgrund_der_tatsache",
+      "domain": "writing",
+      "title": "Prägnanz: weil",
+      "description": "Ersetzen Sie die umständliche Wendung 'aufgrund der Tatsache, dass' durch 'weil'.",
+      "sourceRef": "Duden Richtiges und gutes Deutsch",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "aufgrund der Tatsache, dass",
+        "replacement": "weil",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

@@ -1,0 +1,19 @@
+[package]
+name = "rocx-proof"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+encoding_rs = { workspace = true }
+flate2 = { workspace = true }
+rocx-contracts = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+spellbook = { workspace = true }
+thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
+
+[lints]
+workspace = true

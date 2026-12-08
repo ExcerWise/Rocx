@@ -1,0 +1,1921 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rocx_contracts::{MarkupFilter, MarkupViewMode, PartId, RevisionKind};
+use serde::{Deserialize, Serialize};
+
+use crate::errors::StoreError;
+use crate::namespaces::XmlNamespace;
+use crate::opc::{
+    CONTENT_TYPE_COMMENTS, REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_SETTINGS,
+    TargetMode,
+};
+use crate::opc_names::{part_name_key, resolve_internal_target};
+use crate::package::OoxmlPackage;
+use crate::tree::{NodeKind, OoxmlElement, OoxmlNode, OoxmlPart};
+
+const MAX_INLINE_DEPTH: usize = 32;
+const MAX_COMMENT_SCAN_PARTS: usize = 512;
+const MAX_COMMENT_SCAN_VISITED: usize = 50_000;
+const MAX_VALID_PARA_ID: u32 = 0x7FFF_FFFE;
+
+const W16CID_NS: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
+
+const PASSWORD_ATTRIBUTES: &[&str] = &[
+    "hash",
+    "salt",
+    "algorithmName",
+    "hashValue",
+    "saltValue",
+    "spinCount",
+    "cryptProviderType",
+    "cryptAlgorithmClass",
+    "cryptAlgorithmType",
+    "cryptAlgorithmSid",
+    "cryptSpinCount",
+    "cryptProvider",
+    "algIdExt",
+    "algIdExtSource",
+    "cryptProviderTypeExt",
+    "cryptProviderTypeExtSource",
+];
+
+/// Document tracking settings read from `word/settings.xml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct TrackingSettings {
+    /// `<w:trackRevisions/>` active flag.
+    pub track_revisions: bool,
+    /// `<w:documentProtection w:edit="trackedChanges" w:enforcement="1"/>`.
+    pub restricted_to_tracked_changes: bool,
+    /// `<w:documentProtection w:edit="forms" w:enforcement="1"/>`.
+    pub restricted_to_forms: bool,
+    /// `<w:documentProtection w:edit="readOnly" w:enforcement="1"/>`.
+    pub restricted_to_read_only: bool,
+    /// `<w:documentProtection w:edit="comments" w:enforcement="1"/>`.
+    pub restricted_to_comments: bool,
+    /// `<w:doNotTrackMoves/>`.
+    pub do_not_track_moves: bool,
+    /// `<w:doNotTrackFormatting/>`.
+    pub do_not_track_formatting: bool,
+}
+
+/// `ST_DocProtect` edit restriction kind from `<w:documentProtection/@w:edit>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DocumentProtectionEdit {
+    /// No protection restriction.
+    #[default]
+    None,
+    /// Document is read-only.
+    ReadOnly,
+    /// Only comments are allowed.
+    Comments,
+    /// Only tracked changes are allowed.
+    TrackedChanges,
+    /// Only form fields / unlocked SDTs may be edited.
+    Forms,
+}
+
+impl DocumentProtectionEdit {
+    fn from_wml(raw: &str) -> Self {
+        match raw {
+            "readOnly" => Self::ReadOnly,
+            "comments" => Self::Comments,
+            "trackedChanges" => Self::TrackedChanges,
+            "forms" => Self::Forms,
+            _ => Self::None,
+        }
+    }
+
+    /// Returns the OOXML `ST_DocProtect` attribute string for this mode.
+    #[must_use]
+    pub const fn as_wml_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ReadOnly => "readOnly",
+            Self::Comments => "comments",
+            Self::TrackedChanges => "trackedChanges",
+            Self::Forms => "forms",
+        }
+    }
+}
+
+/// Document protection state read from `word/settings.xml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct DocumentProtection {
+    /// Requested protection mode (`@w:edit`).
+    pub edit: DocumentProtectionEdit,
+    /// Whether `@w:enforcement` puts the restriction into force.
+    pub enforced: bool,
+    /// Whether `AG_Password` attributes are present.
+    pub password: bool,
+}
+
+/// Read-only summary of one comment in `word/comments.xml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentSummary {
+    /// Comment `w:id`.
+    pub id: String,
+    /// Author name (`w:author`).
+    pub author: String,
+    /// Author initials (`w:initials`).
+    pub initials: Option<String>,
+    /// Authored ISO timestamp (`w:date`).
+    pub date: Option<String>,
+    /// Projected plain text of the comment body.
+    pub text: String,
+    /// Uppercased `w14:paraId` of the last paragraph in the comment body.
+    pub para_id: Option<String>,
+    /// Parent comment `w:id` (`@w16cid:parentId` or `commentsExtended.xml` thread link).
+    pub parent_comment_id: Option<String>,
+    /// Whether `commentsExtended.xml` marks this thread done (`@w15:done`).
+    pub done: bool,
+    /// Story part containing the comment anchor markers, if present.
+    pub anchored_part: Option<PartId>,
+}
+
+fn settings_part_of(pkg: &OoxmlPackage) -> Option<&OoxmlPart> {
+    let main_id = pkg.main_part_id();
+    for rel in pkg.relationships().for_owner(Some(main_id)) {
+        if rel.rel_type == REL_TYPE_SETTINGS
+            && rel.target_mode == TargetMode::Internal
+            && let Some(target) = &rel.resolved_target
+            && let Some(part) = pkg.part(target)
+        {
+            return Some(part);
+        }
+    }
+    PartId::new("word/settings.xml")
+        .ok()
+        .and_then(|id| pkg.part(&id))
+}
+
+fn settings_child<'a>(root: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
+    root.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml(local))
+        .map(std::sync::Arc::as_ref)
+}
+
+fn settings_on_off(root: &OoxmlElement, local: &str) -> bool {
+    let Some(elem) = settings_child(root, local) else {
+        return false;
+    };
+    match elem.wml_attr("val") {
+        None => true,
+        Some(v) => !matches!(v, "0" | "false" | "off"),
+    }
+}
+
+fn protection_has_password(elem: &OoxmlElement) -> bool {
+    elem.attributes.iter().any(|attr| {
+        attr.namespace == XmlNamespace::Wml
+            && PASSWORD_ATTRIBUTES.contains(&attr.local_name.as_ref())
+            && !attr.value.is_empty()
+    })
+}
+
+/// Reads `<w:documentProtection>` directly from a `word/settings.xml` root element.
+#[must_use]
+pub fn read_document_protection_from_element(settings_root: &OoxmlElement) -> DocumentProtection {
+    let Some(elem) = settings_child(settings_root, "documentProtection") else {
+        return DocumentProtection::default();
+    };
+    let edit = elem.wml_attr("edit").map_or(
+        DocumentProtectionEdit::None,
+        DocumentProtectionEdit::from_wml,
+    );
+    let password = protection_has_password(elem);
+    if edit == DocumentProtectionEdit::None {
+        return DocumentProtection {
+            edit,
+            enforced: false,
+            password,
+        };
+    }
+    let enforced = elem
+        .wml_attr("enforcement")
+        .is_some_and(|v| !matches!(v, "0" | "false" | "off"));
+    DocumentProtection {
+        edit,
+        enforced,
+        password,
+    }
+}
+
+/// Reads tracking settings directly from a `word/settings.xml` root element.
+#[must_use]
+pub fn read_tracking_settings_from_element(settings_root: &OoxmlElement) -> TrackingSettings {
+    let prot = read_document_protection_from_element(settings_root);
+    TrackingSettings {
+        track_revisions: settings_on_off(settings_root, "trackRevisions"),
+        restricted_to_tracked_changes: prot.enforced
+            && prot.edit == DocumentProtectionEdit::TrackedChanges,
+        restricted_to_forms: prot.enforced && prot.edit == DocumentProtectionEdit::Forms,
+        restricted_to_read_only: prot.enforced && prot.edit == DocumentProtectionEdit::ReadOnly,
+        restricted_to_comments: prot.enforced && prot.edit == DocumentProtectionEdit::Comments,
+        do_not_track_moves: settings_on_off(settings_root, "doNotTrackMoves"),
+        do_not_track_formatting: settings_on_off(settings_root, "doNotTrackFormatting"),
+    }
+}
+
+/// Reads tracking settings from `pkg`'s `word/settings.xml`.
+#[must_use]
+pub fn read_tracking_settings(pkg: &OoxmlPackage) -> TrackingSettings {
+    settings_part_of(pkg).map_or_else(TrackingSettings::default, |part| {
+        read_tracking_settings_from_element(&part.root)
+    })
+}
+
+/// Reads `<w:documentProtection>` from `pkg`'s `word/settings.xml`.
+#[must_use]
+pub fn read_document_protection(pkg: &OoxmlPackage) -> DocumentProtection {
+    settings_part_of(pkg).map_or_else(DocumentProtection::default, |part| {
+        read_document_protection_from_element(&part.root)
+    })
+}
+
+fn is_transparent_generic_inline(elem: &OoxmlElement) -> bool {
+    elem.kind == NodeKind::Generic
+        && elem.namespace == XmlNamespace::Wml
+        && matches!(
+            elem.local_name.as_ref(),
+            "smartTag" | "dir" | "bdo" | "customXml"
+        )
+}
+
+fn is_skipped_in_final_text(elem: &OoxmlElement) -> bool {
+    matches!(
+        elem.kind,
+        NodeKind::ParagraphProperties
+            | NodeKind::RunProperties
+            | NodeKind::RevisionDelete
+            | NodeKind::RevisionMoveFrom
+            | NodeKind::DeletedText
+            | NodeKind::InstrText
+            | NodeKind::FldChar
+            | NodeKind::BookmarkStart
+            | NodeKind::BookmarkEnd
+            | NodeKind::CommentReference
+    ) || elem.kind.is_range_marker_kind()
+        || (elem.kind == NodeKind::Generic
+            && elem.namespace == XmlNamespace::Wml
+            && matches!(
+                elem.local_name.as_ref(),
+                "del" | "moveFrom" | "delText" | "delInstrText" | "instrText" | "fldChar"
+            ))
+}
+
+fn push_final_char(ch: char, out: &mut Option<&mut String>, utf16_len: &mut usize) {
+    if let Some(buf) = out.as_deref_mut() {
+        buf.push(ch);
+    }
+    *utf16_len = utf16_len.saturating_add(ch.len_utf16());
+}
+
+fn walk_final_inline_children(
+    children: &[OoxmlNode],
+    depth: usize,
+    mut out: Option<&mut String>,
+    utf16_len: &mut usize,
+) {
+    for child in children {
+        if let Some(elem) = child.as_element() {
+            walk_final_inline_elem(elem, depth + 1, out.as_deref_mut(), utf16_len);
+        }
+    }
+}
+
+fn walk_generic_final_inline(
+    elem: &OoxmlElement,
+    depth: usize,
+    mut out: Option<&mut String>,
+    utf16_len: &mut usize,
+) {
+    if elem.is_wml("noBreakHyphen") {
+        push_final_char('\u{2011}', &mut out, utf16_len);
+    } else if elem.is_wml("softHyphen") {
+        push_final_char('\u{00AD}', &mut out, utf16_len);
+    } else if elem.is_wml("sym") {
+        push_final_char('(', &mut out, utf16_len);
+    } else if elem.is_wml("r")
+        || elem.is_wml("ins")
+        || elem.is_wml("moveTo")
+        || is_transparent_generic_inline(elem)
+    {
+        walk_final_inline_children(&elem.children, depth, out, utf16_len);
+    }
+}
+
+fn walk_final_inline_elem(
+    elem: &OoxmlElement,
+    depth: usize,
+    mut out: Option<&mut String>,
+    utf16_len: &mut usize,
+) {
+    if depth > MAX_INLINE_DEPTH || is_skipped_in_final_text(elem) {
+        return;
+    }
+    match elem.kind {
+        NodeKind::Text => {
+            for child in &elem.children {
+                if let Some(t) = child.as_text() {
+                    if let Some(buf) = out.as_deref_mut() {
+                        buf.push_str(&t.value);
+                    }
+                    *utf16_len = utf16_len.saturating_add(t.value.encode_utf16().count());
+                }
+            }
+        }
+        NodeKind::Tab => push_final_char('\t', &mut out, utf16_len),
+        NodeKind::HardBreak => {
+            let ch = if elem.local_name.as_ref() != "cr" && elem.wml_attr("type") == Some("page") {
+                '\u{000C}'
+            } else {
+                '\n'
+            };
+            push_final_char(ch, &mut out, utf16_len);
+        }
+        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference => {
+            push_final_char('\u{FFFC}', &mut out, utf16_len);
+        }
+        NodeKind::ContentControl => {
+            if let Some(content) =
+                elem.children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .find(|c| {
+                        c.kind == NodeKind::ContentControlContent
+                            || (c.kind == NodeKind::Generic && c.is_wml("sdtContent"))
+                    })
+            {
+                walk_final_inline_children(&content.children, depth, out, utf16_len);
+            }
+        }
+        NodeKind::Run
+        | NodeKind::RevisionInsert
+        | NodeKind::RevisionMoveTo
+        | NodeKind::Hyperlink
+        | NodeKind::FldSimple => {
+            walk_final_inline_children(&elem.children, depth, out, utf16_len);
+        }
+        NodeKind::Generic => walk_generic_final_inline(elem, depth, out, utf16_len),
+        _ => {}
+    }
+}
+
+/// Projects Final ("No Markup") plain text for `paragraph`.
+#[must_use]
+pub fn project_final_paragraph_text(paragraph: &OoxmlElement) -> String {
+    let mut out = String::new();
+    let mut utf16_len = 0usize;
+    for child in &paragraph.children {
+        if let Some(elem) = child.as_element() {
+            walk_final_inline_elem(elem, 0, Some(&mut out), &mut utf16_len);
+        }
+    }
+    out
+}
+
+fn is_property_revision_element(elem: &OoxmlElement) -> bool {
+    elem.namespace == XmlNamespace::Wml
+        && matches!(
+            elem.local_name.as_ref(),
+            "pPrChange"
+                | "rPrChange"
+                | "tblPrChange"
+                | "trPrChange"
+                | "tcPrChange"
+                | "sectPrChange"
+                | "tblGridChange"
+        )
+}
+
+fn is_property_container(elem: &OoxmlElement) -> bool {
+    matches!(
+        elem.kind,
+        NodeKind::ParagraphProperties | NodeKind::RunProperties | NodeKind::TableProperties
+    ) || (elem.namespace == XmlNamespace::Wml
+        && matches!(
+            elem.local_name.as_ref(),
+            "pPr" | "rPr" | "tblPr" | "tblPrEx" | "trPr" | "tcPr" | "numPr" | "sectPr"
+        ))
+}
+
+fn elem_has_revision_markup(elem: &OoxmlElement, inside_props: bool, depth: usize) -> bool {
+    if depth > MAX_INLINE_DEPTH {
+        return false;
+    }
+    if elem.kind.is_content_revision_kind()
+        || matches!(
+            elem.kind,
+            NodeKind::DeletedText
+                | NodeKind::MoveFromRangeStart
+                | NodeKind::MoveFromRangeEnd
+                | NodeKind::MoveToRangeStart
+                | NodeKind::MoveToRangeEnd
+        )
+        || is_property_revision_element(elem)
+    {
+        return true;
+    }
+    if elem.namespace == XmlNamespace::Wml
+        && matches!(
+            elem.local_name.as_ref(),
+            "ins" | "del" | "moveFrom" | "moveTo" | "delText" | "delInstrText"
+        )
+    {
+        return true;
+    }
+    // Do not cross into hosted textbox stories inside a drawing.
+    if elem.is_wml("txbxContent") {
+        return false;
+    }
+    let next_in_props = inside_props || is_property_container(elem);
+    elem.children.iter().any(|child| {
+        child
+            .as_element()
+            .is_some_and(|e| elem_has_revision_markup(e, next_in_props, depth + 1))
+    })
+}
+
+/// Returns `true` when `paragraph` contains any revision markup.
+#[must_use]
+pub fn paragraph_has_revision_markup(paragraph: &OoxmlElement) -> bool {
+    paragraph.children.iter().any(|child| {
+        child
+            .as_element()
+            .is_some_and(|e| elem_has_revision_markup(e, false, 0))
+    })
+}
+
+fn utf16_len_in_final(elem: &OoxmlElement, depth: usize) -> usize {
+    let mut utf16_len = 0usize;
+    walk_final_inline_elem(elem, depth, None, &mut utf16_len);
+    utf16_len
+}
+
+fn span_intersects(q_start: usize, q_end: usize, s_start: usize, s_end: usize) -> bool {
+    if q_start == q_end {
+        s_start <= q_start && q_start <= s_end
+    } else if s_start == s_end {
+        q_start < s_start && q_end > s_start
+    } else {
+        q_start < s_end && q_end > s_start
+    }
+}
+
+fn is_inline_revision_wrapper(elem: &OoxmlElement) -> bool {
+    elem.kind.is_content_revision_kind()
+        || matches!(
+            elem.kind,
+            NodeKind::MoveFromRangeStart
+                | NodeKind::MoveFromRangeEnd
+                | NodeKind::MoveToRangeStart
+                | NodeKind::MoveToRangeEnd
+        )
+        || (elem.kind == NodeKind::Generic
+            && elem.namespace == XmlNamespace::Wml
+            && matches!(
+                elem.local_name.as_ref(),
+                "ins" | "del" | "moveFrom" | "moveTo"
+            ))
+}
+
+fn scan_revision_span_touch(
+    elem: &OoxmlElement,
+    q_start: usize,
+    q_end: usize,
+    cursor: &mut usize,
+    depth: usize,
+) -> bool {
+    if depth > MAX_INLINE_DEPTH {
+        return false;
+    }
+    if is_inline_revision_wrapper(elem) {
+        let span_start = *cursor;
+        let span_len = utf16_len_in_final(elem, depth + 1);
+        let span_end = span_start.saturating_add(span_len);
+        *cursor = span_end;
+        return span_intersects(q_start, q_end, span_start, span_end);
+    }
+    if elem.kind == NodeKind::Run || (elem.kind == NodeKind::Generic && elem.is_wml("r")) {
+        let has_rev_child = elem
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .any(|c| {
+                c.kind == NodeKind::DeletedText
+                    || (c.kind == NodeKind::Generic && c.is_wml("delText"))
+                    || (is_property_container(c) && elem_has_revision_markup(c, true, depth + 1))
+            });
+        let unit_len = utf16_len_in_final(elem, depth);
+        let start = *cursor;
+        *cursor = start.saturating_add(unit_len);
+        return has_rev_child && span_intersects(q_start, q_end, start, *cursor);
+    }
+    if elem.kind == NodeKind::Hyperlink || elem.kind == NodeKind::FldSimple {
+        for child in &elem.children {
+            if let Some(child_elem) = child.as_element()
+                && scan_revision_span_touch(child_elem, q_start, q_end, cursor, depth + 1)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    if elem.kind == NodeKind::ContentControl {
+        for child in &elem.children {
+            if let Some(content) = child.as_element()
+                && (content.kind == NodeKind::ContentControlContent
+                    || (content.kind == NodeKind::Generic && content.is_wml("sdtContent")))
+            {
+                for inner in &content.children {
+                    if let Some(inner_elem) = inner.as_element()
+                        && scan_revision_span_touch(inner_elem, q_start, q_end, cursor, depth + 1)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    if is_transparent_generic_inline(elem) {
+        for child in &elem.children {
+            if let Some(child_elem) = child.as_element()
+                && scan_revision_span_touch(child_elem, q_start, q_end, cursor, depth + 1)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    *cursor = (*cursor).saturating_add(utf16_len_in_final(elem, depth));
+    false
+}
+
+/// Returns `true` when `[start_utf16, end_utf16]` intersects any revision-wrapped span in `paragraph`.
+#[must_use]
+pub fn paragraph_touches_revision_span(
+    paragraph: &OoxmlElement,
+    start_utf16: usize,
+    end_utf16: usize,
+) -> bool {
+    let q_start = start_utf16.min(end_utf16);
+    let q_end = start_utf16.max(end_utf16);
+    let mut cursor = 0usize;
+    for child in &paragraph.children {
+        if let Some(elem) = child.as_element()
+            && scan_revision_span_touch(elem, q_start, q_end, &mut cursor, 0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_related_part<'a>(
+    pkg: &'a OoxmlPackage,
+    owner: Option<&PartId>,
+    rel_type: &str,
+    expected_content_type: Option<&str>,
+) -> Option<&'a OoxmlPart> {
+    for rel in pkg.relationships().for_owner(owner) {
+        if rel.rel_type != rel_type || rel.target_mode != TargetMode::Internal {
+            continue;
+        }
+        let Ok(target) = resolve_internal_target(owner, &rel.raw_target) else {
+            continue;
+        };
+        if let Some(part) = pkg.part(&target) {
+            if let Some(expected) = expected_content_type
+                && part.content_type != expected
+            {
+                continue;
+            }
+            return Some(part);
+        }
+    }
+    None
+}
+
+fn comments_part_of(pkg: &OoxmlPackage) -> Option<&OoxmlPart> {
+    let main_id = pkg.main_part_id();
+    if let Some(p) = find_related_part(
+        pkg,
+        Some(main_id),
+        REL_TYPE_COMMENTS,
+        Some(CONTENT_TYPE_COMMENTS),
+    ) {
+        return Some(p);
+    }
+    PartId::new("word/comments.xml")
+        .ok()
+        .and_then(|id| pkg.part(&id))
+        .filter(|p| p.content_type == CONTENT_TYPE_COMMENTS)
+}
+
+#[derive(Debug, Clone)]
+struct CommentExtThread {
+    parent_para_id: Option<String>,
+    done: bool,
+}
+
+fn read_comments_extended(
+    pkg: &OoxmlPackage,
+    comments_part_id: &PartId,
+) -> BTreeMap<String, CommentExtThread> {
+    let main_id = pkg.main_part_id();
+    let ext_part = find_related_part(pkg, Some(main_id), REL_TYPE_COMMENTS_EXTENDED, None)
+        .or_else(|| {
+            find_related_part(
+                pkg,
+                Some(comments_part_id),
+                REL_TYPE_COMMENTS_EXTENDED,
+                None,
+            )
+        })
+        .or_else(|| {
+            PartId::new("word/commentsExtended.xml")
+                .ok()
+                .and_then(|id| pkg.part(&id))
+        });
+    let mut map = BTreeMap::new();
+    let Some(part) = ext_part else {
+        return map;
+    };
+    for child in &part.root.children {
+        let Some(elem) = child.as_element() else {
+            continue;
+        };
+        if elem.namespace == XmlNamespace::W15
+            && elem.local_name.as_ref() == "commentEx"
+            && let Some(para_id) = elem.attr(&XmlNamespace::W15, "paraId")
+        {
+            let parent_para_id = elem
+                .attr(&XmlNamespace::W15, "paraIdParent")
+                .map(str::to_ascii_uppercase);
+            let done = elem
+                .attr(&XmlNamespace::W15, "done")
+                .is_some_and(|v| matches!(v, "1" | "true" | "on"));
+            map.insert(
+                para_id.to_ascii_uppercase(),
+                CommentExtThread {
+                    parent_para_id,
+                    done,
+                },
+            );
+        }
+    }
+    map
+}
+
+fn scan_comment_anchors_in_node(
+    elem: &OoxmlElement,
+    part_id: &PartId,
+    visited: &mut usize,
+    anchors: &mut BTreeMap<String, PartId>,
+) {
+    if *visited >= MAX_COMMENT_SCAN_VISITED {
+        return;
+    }
+    *visited += 1;
+    if matches!(
+        elem.kind,
+        NodeKind::CommentRangeStart | NodeKind::CommentRangeEnd | NodeKind::CommentReference
+    ) && let Some(id) = elem.wml_attr("id")
+    {
+        anchors
+            .entry(id.to_owned())
+            .or_insert_with(|| part_id.clone());
+    }
+    for child in &elem.children {
+        if let Some(child_elem) = child.as_element() {
+            scan_comment_anchors_in_node(child_elem, part_id, visited, anchors);
+            if *visited >= MAX_COMMENT_SCAN_VISITED {
+                break;
+            }
+        }
+    }
+}
+
+fn collect_comment_anchor_parts(
+    pkg: &OoxmlPackage,
+    comments_part_id: &PartId,
+) -> BTreeMap<String, PartId> {
+    let mut anchors = BTreeMap::new();
+    let mut visited = 0usize;
+    let comments_key = part_name_key(comments_part_id.as_str());
+    for (part_idx, (part_id, part)) in pkg.parts().iter().enumerate() {
+        if part_idx >= MAX_COMMENT_SCAN_PARTS || visited >= MAX_COMMENT_SCAN_VISITED {
+            break;
+        }
+        if part_name_key(part_id.as_str()) == comments_key {
+            continue;
+        }
+        scan_comment_anchors_in_node(&part.root, part_id, &mut visited, &mut anchors);
+    }
+    anchors
+}
+
+/// Lists all comments in `pkg` in authored order.
+#[must_use]
+pub fn list_comments(pkg: &OoxmlPackage) -> Vec<CommentSummary> {
+    let Some(comments_part) = comments_part_of(pkg) else {
+        return Vec::new();
+    };
+    let ext_map = read_comments_extended(pkg, &comments_part.part_id);
+    let anchor_parts = collect_comment_anchor_parts(pkg, &comments_part.part_id);
+    let w16cid_ns = XmlNamespace::from_uri(W16CID_NS);
+
+    let mut raw_comments = Vec::new();
+    let mut id_by_para_id = BTreeMap::new();
+
+    for child in &comments_part.root.children {
+        let Some(elem) = child.as_element() else {
+            continue;
+        };
+        if elem.kind != NodeKind::Comment {
+            continue;
+        }
+        let Some(id) = elem.wml_attr("id") else {
+            continue;
+        };
+        let mut texts = Vec::new();
+        let mut last_para_id = None;
+        for inner in &elem.children {
+            if let Some(para) = inner.as_element()
+                && para.kind == NodeKind::Paragraph
+            {
+                texts.push(project_final_paragraph_text(para));
+                if let Some(pid) = para.attr(&XmlNamespace::W14, "paraId") {
+                    last_para_id = Some(pid.to_ascii_uppercase());
+                }
+            }
+        }
+        if let Some(ref pid) = last_para_id {
+            id_by_para_id.insert(pid.clone(), id.to_owned());
+        }
+        let direct_parent = elem
+            .attr(&w16cid_ns, "parentId")
+            .filter(|&p| p != id)
+            .map(str::to_owned);
+
+        raw_comments.push((
+            elem,
+            id.to_owned(),
+            texts.join("\n"),
+            last_para_id,
+            direct_parent,
+        ));
+    }
+
+    raw_comments
+        .into_iter()
+        .map(|(elem, id, text, para_id, direct_parent)| {
+            let ext = para_id.as_ref().and_then(|pid| ext_map.get(pid));
+            let parent_comment_id = direct_parent.or_else(|| {
+                ext.and_then(|e| e.parent_para_id.as_ref())
+                    .and_then(|ppid| id_by_para_id.get(ppid))
+                    .filter(|&pid| pid != &id)
+                    .cloned()
+            });
+            CommentSummary {
+                anchored_part: anchor_parts.get(&id).cloned(),
+                id,
+                author: elem.wml_attr("author").unwrap_or("").to_owned(),
+                initials: elem.wml_attr("initials").map(str::to_owned),
+                date: elem.wml_attr("date").map(str::to_owned),
+                text,
+                para_id,
+                parent_comment_id,
+                done: ext.is_some_and(|e| e.done),
+            }
+        })
+        .collect()
+}
+
+/// One projected UTF-16 span within a paragraph for a [`MarkupViewMode`] and [`MarkupFilter`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkupProjectedSpan {
+    /// Start offset in UTF-16 code units within [`MarkupParagraphProjection::text`].
+    pub utf16_start: usize,
+    /// End offset in UTF-16 code units within [`MarkupParagraphProjection::text`].
+    pub utf16_end: usize,
+    /// Revision `w:id` when this span renders a tracked change in markup view.
+    pub revision_id: Option<String>,
+    /// Revision author when this span renders a tracked change in markup view.
+    pub author: Option<String>,
+    /// Revision kind when this span renders a tracked change in markup view.
+    pub kind: Option<RevisionKind>,
+    /// Active comment `w:id` values whose range encloses this span.
+    pub comment_ids: Vec<String>,
+}
+
+/// Paragraph text and span attribution projected under a [`MarkupViewMode`] and [`MarkupFilter`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkupParagraphProjection {
+    /// Projected paragraph text for the selected markup mode.
+    pub text: String,
+    /// UTF-16 spans annotating active revisions and comments inside `text`.
+    pub spans: Vec<MarkupProjectedSpan>,
+    /// `true` when the paragraph carries visible revision markup or a visible change bar signal.
+    pub has_changes: bool,
+}
+
+fn is_revision_id_carrier(elem: &OoxmlElement) -> bool {
+    elem.kind.is_content_revision_kind()
+        || matches!(
+            elem.kind,
+            NodeKind::Comment
+                | NodeKind::MoveFromRangeStart
+                | NodeKind::MoveFromRangeEnd
+                | NodeKind::MoveToRangeStart
+                | NodeKind::MoveToRangeEnd
+        )
+        || is_property_revision_element(elem)
+        || (elem.namespace == XmlNamespace::Wml
+            && matches!(
+                elem.local_name.as_ref(),
+                "ins" | "del" | "moveFrom" | "moveTo" | "comment"
+            ))
+}
+
+/// Allocates the next non-negative unused revision identifier across all story parts and `comments.xml`.
+pub fn allocate_next_revision_id(pkg: &OoxmlPackage) -> Result<i64, StoreError> {
+    let mut max_id = 0i64;
+    let mut stack = Vec::new();
+    for (part_id, part) in pkg.parts() {
+        if part_id.as_str().ends_with(".rels") {
+            continue;
+        }
+        stack.push(part.root.as_ref());
+        while let Some(elem) = stack.pop() {
+            if is_revision_id_carrier(elem)
+                && let Some(raw_id) = elem.wml_attr("id")
+                && let Ok(parsed) = raw_id.trim().parse::<i64>()
+                && parsed > max_id
+            {
+                max_id = parsed;
+            }
+            for child in &elem.children {
+                if let Some(child_elem) = child.as_element() {
+                    stack.push(child_elem.as_ref());
+                }
+            }
+        }
+    }
+    max_id
+        .checked_add(1)
+        .ok_or_else(|| StoreError::InvalidArgs("revision ID overflow at i64::MAX".to_owned()))
+}
+
+fn record_para_id_attr(val: Option<&str>, used_hex: &mut BTreeSet<String>, max_small_id: &mut u32) {
+    let Some(raw) = val else {
+        return;
+    };
+    let upper = raw.trim().to_ascii_uppercase();
+    if upper.len() == 8 && upper.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if let Ok(parsed) = u32::from_str_radix(&upper, 16)
+            && parsed <= MAX_VALID_PARA_ID
+            && parsed > *max_small_id
+        {
+            *max_small_id = parsed;
+        }
+        used_hex.insert(upper);
+    }
+}
+
+/// Allocates a deterministic unused 8-character uppercase hexadecimal `w14:paraId`.
+pub fn allocate_unique_para_id(pkg: &OoxmlPackage) -> Result<String, StoreError> {
+    let mut used_hex = BTreeSet::new();
+    let mut max_small_id = 0u32;
+    let mut stack = Vec::new();
+
+    for (part_id, part) in pkg.parts() {
+        if part_id.as_str().ends_with(".rels") {
+            continue;
+        }
+        stack.push(part.root.as_ref());
+        while let Some(elem) = stack.pop() {
+            record_para_id_attr(
+                elem.attr(&XmlNamespace::W14, "paraId"),
+                &mut used_hex,
+                &mut max_small_id,
+            );
+            record_para_id_attr(
+                elem.attr(&XmlNamespace::W15, "paraId"),
+                &mut used_hex,
+                &mut max_small_id,
+            );
+            record_para_id_attr(
+                elem.attr(&XmlNamespace::W15, "paraIdParent"),
+                &mut used_hex,
+                &mut max_small_id,
+            );
+            for child in &elem.children {
+                if let Some(child_elem) = child.as_element() {
+                    stack.push(child_elem.as_ref());
+                }
+            }
+        }
+    }
+
+    let start = if max_small_id < MAX_VALID_PARA_ID {
+        max_small_id + 1
+    } else {
+        1
+    };
+    for candidate in (start..=MAX_VALID_PARA_ID).chain(1..start) {
+        let formatted = format!("{candidate:08X}");
+        if !used_hex.contains(&formatted) {
+            return Ok(formatted);
+        }
+    }
+    Err(StoreError::InvalidArgs(
+        "no available 8-hex w14:paraId values remain".to_owned(),
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveRevisionMark {
+    revision_id: Option<String>,
+    author: Option<String>,
+    kind: RevisionKind,
+}
+
+struct ProjectionState<'a> {
+    mode: MarkupViewMode,
+    filter: &'a MarkupFilter,
+    text: String,
+    utf16_cursor: usize,
+    spans: Vec<MarkupProjectedSpan>,
+    has_changes: bool,
+    active_comments: Vec<String>,
+}
+
+impl<'a> ProjectionState<'a> {
+    fn new(mode: MarkupViewMode, filter: &'a MarkupFilter) -> Self {
+        Self {
+            mode,
+            filter,
+            text: String::new(),
+            utf16_cursor: 0,
+            spans: Vec::new(),
+            has_changes: false,
+            active_comments: Vec::new(),
+        }
+    }
+
+    fn current_comment_ids(&self) -> Vec<String> {
+        if self.filter.show_comments {
+            self.active_comments.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn push_text(&mut self, segment: &str, active_rev: Option<&ActiveRevisionMark>) {
+        let utf16_len = segment.encode_utf16().count();
+        if utf16_len == 0 {
+            return;
+        }
+        let start = self.utf16_cursor;
+        let end = start.saturating_add(utf16_len);
+        self.utf16_cursor = end;
+        self.text.push_str(segment);
+
+        let (revision_id, author, kind) = if let Some(rev) = active_rev {
+            (rev.revision_id.clone(), rev.author.clone(), Some(rev.kind))
+        } else {
+            (None, None, None)
+        };
+        let comment_ids = self.current_comment_ids();
+        if let Some(prev) = self.spans.last_mut()
+            && prev.utf16_end == start
+            && prev.revision_id == revision_id
+            && prev.author == author
+            && prev.kind == kind
+            && prev.comment_ids == comment_ids
+        {
+            prev.utf16_end = end;
+        } else {
+            self.spans.push(MarkupProjectedSpan {
+                utf16_start: start,
+                utf16_end: end,
+                revision_id,
+                author,
+                kind,
+                comment_ids,
+            });
+        }
+    }
+
+    fn push_char(&mut self, ch: char, active_rev: Option<&ActiveRevisionMark>) {
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        self.push_text(encoded, active_rev);
+    }
+
+    fn handle_comment_marker(&mut self, elem: &OoxmlElement) {
+        if !self.filter.show_comments {
+            return;
+        }
+        let Some(id) = elem.wml_attr("id") else {
+            return;
+        };
+        if elem.kind == NodeKind::CommentRangeStart
+            || (elem.kind == NodeKind::Generic && elem.is_wml("commentRangeStart"))
+        {
+            if !self.active_comments.iter().any(|existing| existing == id) {
+                self.active_comments.push(id.to_owned());
+            }
+        } else if (elem.kind == NodeKind::CommentRangeEnd
+            || (elem.kind == NodeKind::Generic && elem.is_wml("commentRangeEnd")))
+            && let Some(pos) = self
+                .active_comments
+                .iter()
+                .position(|existing| existing == id)
+        {
+            self.active_comments.remove(pos);
+        }
+    }
+}
+
+fn collect_comment_markers_only(
+    elem: &OoxmlElement,
+    depth: usize,
+    state: &mut ProjectionState<'_>,
+) {
+    if !state.filter.show_comments || depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
+        return;
+    }
+    state.handle_comment_marker(elem);
+    for child in &elem.children {
+        if let Some(child_elem) = child.as_element() {
+            collect_comment_markers_only(child_elem, depth + 1, state);
+        }
+    }
+}
+
+fn elem_is_ins(elem: &OoxmlElement) -> bool {
+    elem.kind == NodeKind::RevisionInsert || (elem.kind == NodeKind::Generic && elem.is_wml("ins"))
+}
+
+fn elem_is_move_to(elem: &OoxmlElement) -> bool {
+    elem.kind == NodeKind::RevisionMoveTo
+        || (elem.kind == NodeKind::Generic && elem.is_wml("moveTo"))
+}
+
+fn elem_is_del(elem: &OoxmlElement) -> bool {
+    elem.kind == NodeKind::RevisionDelete || (elem.kind == NodeKind::Generic && elem.is_wml("del"))
+}
+
+fn elem_is_move_from(elem: &OoxmlElement) -> bool {
+    elem.kind == NodeKind::RevisionMoveFrom
+        || (elem.kind == NodeKind::Generic && elem.is_wml("moveFrom"))
+}
+
+fn rev_author_visible(elem: &OoxmlElement, filter: &MarkupFilter) -> bool {
+    let author = elem.wml_attr("author").unwrap_or("");
+    filter.is_author_visible(author)
+}
+
+fn rev_mark_for_elem(elem: &OoxmlElement, kind: RevisionKind) -> ActiveRevisionMark {
+    ActiveRevisionMark {
+        revision_id: elem.wml_attr("id").map(str::to_owned),
+        author: elem.wml_attr("author").map(str::to_owned),
+        kind,
+    }
+}
+
+fn find_visible_rpr_change<'a>(
+    run: &'a OoxmlElement,
+    filter: &MarkupFilter,
+) -> Option<&'a OoxmlElement> {
+    if !filter.show_formatting {
+        return None;
+    }
+    let rpr = run
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|c| c.kind == NodeKind::RunProperties || c.is_wml("rPr"))?;
+    rpr.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|c| c.is_wml("rPrChange") && rev_author_visible(c, filter))
+        .map(Arc::as_ref)
+}
+
+fn scan_visible_changes_in_tree(
+    elem: &OoxmlElement,
+    inside_props: bool,
+    depth: usize,
+    filter: &MarkupFilter,
+) -> bool {
+    if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
+        return false;
+    }
+    if elem_is_del(elem) || elem_is_move_from(elem) {
+        return filter.show_insertions_deletions && rev_author_visible(elem, filter);
+    }
+    if elem_is_ins(elem) || elem_is_move_to(elem) {
+        if filter.show_insertions_deletions && rev_author_visible(elem, filter) {
+            return true;
+        }
+    } else if is_property_revision_element(elem) {
+        return filter.show_formatting && rev_author_visible(elem, filter);
+    } else if (elem.kind == NodeKind::DeletedText
+        || (elem.kind == NodeKind::Generic && elem.is_wml("delText")))
+        && filter.show_insertions_deletions
+        && !inside_props
+    {
+        return true;
+    }
+
+    let next_in_props = inside_props || is_property_container(elem);
+    elem.children.iter().any(|child| {
+        child
+            .as_element()
+            .is_some_and(|e| scan_visible_changes_in_tree(e, next_in_props, depth + 1, filter))
+    })
+}
+
+fn emit_leaf_element(
+    elem: &OoxmlElement,
+    allow_del_text: bool,
+    active_rev: Option<&ActiveRevisionMark>,
+    state: &mut ProjectionState<'_>,
+) -> bool {
+    if elem.kind == NodeKind::Text || (allow_del_text && elem.kind == NodeKind::DeletedText) {
+        for child in &elem.children {
+            if let Some(t) = child.as_text() {
+                state.push_text(&t.value, active_rev);
+            }
+        }
+        return true;
+    }
+    if elem.kind == NodeKind::Generic {
+        if elem.is_wml("t") || (allow_del_text && elem.is_wml("delText")) {
+            for child in &elem.children {
+                if let Some(t) = child.as_text() {
+                    state.push_text(&t.value, active_rev);
+                }
+            }
+            return true;
+        }
+        if elem.is_wml("noBreakHyphen") {
+            state.push_char('\u{2011}', active_rev);
+            return true;
+        }
+        if elem.is_wml("softHyphen") {
+            state.push_char('\u{00AD}', active_rev);
+            return true;
+        }
+        if elem.is_wml("sym") {
+            state.push_char('(', active_rev);
+            return true;
+        }
+        return false;
+    }
+    match elem.kind {
+        NodeKind::Tab => {
+            state.push_char('\t', active_rev);
+            true
+        }
+        NodeKind::HardBreak => {
+            let ch = if elem.local_name.as_ref() != "cr" && elem.wml_attr("type") == Some("page") {
+                '\u{000C}'
+            } else {
+                '\n'
+            };
+            state.push_char(ch, active_rev);
+            true
+        }
+        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference => {
+            state.push_char('\u{FFFC}', active_rev);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn should_suppress_skipped_elem(elem: &OoxmlElement) -> bool {
+    matches!(
+        elem.kind,
+        NodeKind::ParagraphProperties
+            | NodeKind::RunProperties
+            | NodeKind::InstrText
+            | NodeKind::FldChar
+            | NodeKind::BookmarkStart
+            | NodeKind::BookmarkEnd
+            | NodeKind::CommentReference
+            | NodeKind::MoveFromRangeStart
+            | NodeKind::MoveFromRangeEnd
+            | NodeKind::MoveToRangeStart
+            | NodeKind::MoveToRangeEnd
+            | NodeKind::CommentRangeStart
+            | NodeKind::CommentRangeEnd
+    ) || (elem.kind == NodeKind::Generic
+        && elem.namespace == XmlNamespace::Wml
+        && matches!(
+            elem.local_name.as_ref(),
+            "delInstrText" | "instrText" | "fldChar"
+        ))
+}
+
+fn project_inline_children(
+    children: &[OoxmlNode],
+    depth: usize,
+    active_rev: Option<&ActiveRevisionMark>,
+    allow_del_text: bool,
+    state: &mut ProjectionState<'_>,
+) {
+    for child in children {
+        if let Some(elem) = child.as_element() {
+            project_inline_elem(elem, depth + 1, active_rev, allow_del_text, state);
+        }
+    }
+}
+
+fn project_revision_wrapper(
+    elem: &OoxmlElement,
+    depth: usize,
+    active_rev: Option<&ActiveRevisionMark>,
+    allow_del_text: bool,
+    state: &mut ProjectionState<'_>,
+) {
+    let is_ins_like = elem_is_ins(elem) || elem_is_move_to(elem);
+    let kind = if elem_is_ins(elem) {
+        RevisionKind::Insertion
+    } else if elem_is_move_to(elem) {
+        RevisionKind::MoveTo
+    } else if elem_is_del(elem) {
+        RevisionKind::Deletion
+    } else {
+        RevisionKind::MoveFrom
+    };
+
+    match state.mode {
+        MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => {
+            if is_ins_like {
+                project_inline_children(&elem.children, depth, None, false, state);
+            } else {
+                collect_comment_markers_only(elem, depth, state);
+            }
+        }
+        MarkupViewMode::Original => {
+            if is_ins_like {
+                collect_comment_markers_only(elem, depth, state);
+            } else {
+                project_inline_children(&elem.children, depth, None, true, state);
+            }
+        }
+        MarkupViewMode::AllMarkup => {
+            let visible =
+                state.filter.show_insertions_deletions && rev_author_visible(elem, state.filter);
+            if is_ins_like {
+                let mark = if visible {
+                    state.has_changes = true;
+                    Some(rev_mark_for_elem(elem, kind))
+                } else {
+                    None
+                };
+                let effective = mark.as_ref().or(active_rev);
+                project_inline_children(&elem.children, depth, effective, allow_del_text, state);
+            } else if visible {
+                state.has_changes = true;
+                let mark = rev_mark_for_elem(elem, kind);
+                project_inline_children(&elem.children, depth, Some(&mark), true, state);
+            } else {
+                collect_comment_markers_only(elem, depth, state);
+            }
+        }
+    }
+}
+
+fn project_inline_elem(
+    elem: &OoxmlElement,
+    depth: usize,
+    active_rev: Option<&ActiveRevisionMark>,
+    allow_del_text: bool,
+    state: &mut ProjectionState<'_>,
+) {
+    if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
+        return;
+    }
+    state.handle_comment_marker(elem);
+
+    if elem_is_ins(elem) || elem_is_move_to(elem) || elem_is_del(elem) || elem_is_move_from(elem) {
+        project_revision_wrapper(elem, depth, active_rev, allow_del_text, state);
+        return;
+    }
+    if should_suppress_skipped_elem(elem) {
+        collect_comment_markers_only(elem, depth, state);
+        return;
+    }
+    if elem.kind == NodeKind::DeletedText
+        || (elem.kind == NodeKind::Generic && elem.is_wml("delText"))
+    {
+        if allow_del_text {
+            let _ = emit_leaf_element(elem, true, active_rev, state);
+        }
+        return;
+    }
+    if emit_leaf_element(elem, allow_del_text, active_rev, state) {
+        return;
+    }
+
+    if elem.kind == NodeKind::Run || (elem.kind == NodeKind::Generic && elem.is_wml("r")) {
+        let fmt_mark = if state.mode == MarkupViewMode::AllMarkup {
+            if let Some(chg) = find_visible_rpr_change(elem, state.filter) {
+                state.has_changes = true;
+                active_rev
+                    .is_none()
+                    .then(|| rev_mark_for_elem(chg, RevisionKind::FormatChange))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let effective = fmt_mark.as_ref().or(active_rev);
+        project_inline_children(&elem.children, depth, effective, allow_del_text, state);
+        return;
+    }
+
+    if elem.kind == NodeKind::ContentControl {
+        if let Some(content) = elem
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|c| {
+                c.kind == NodeKind::ContentControlContent
+                    || (c.kind == NodeKind::Generic && c.is_wml("sdtContent"))
+            })
+        {
+            project_inline_children(&content.children, depth, active_rev, allow_del_text, state);
+        }
+        return;
+    }
+
+    if matches!(elem.kind, NodeKind::Hyperlink | NodeKind::FldSimple)
+        || is_transparent_generic_inline(elem)
+    {
+        project_inline_children(&elem.children, depth, active_rev, allow_del_text, state);
+    }
+}
+
+/// Projects `paragraph` text and revision/comment spans for `mode` and `filter`.
+#[must_use]
+pub fn project_paragraph_for_markup_mode(
+    paragraph: &OoxmlElement,
+    mode: MarkupViewMode,
+    filter: &MarkupFilter,
+) -> MarkupParagraphProjection {
+    let mut state = ProjectionState::new(mode, filter);
+    for child in &paragraph.children {
+        if let Some(elem) = child.as_element() {
+            if mode == MarkupViewMode::AllMarkup
+                && (elem.kind == NodeKind::ParagraphProperties || elem.is_wml("pPr"))
+                && scan_visible_changes_in_tree(elem, true, 0, filter)
+            {
+                state.has_changes = true;
+            }
+            project_inline_elem(elem, 0, None, false, &mut state);
+        }
+    }
+    let has_changes = match mode {
+        MarkupViewMode::NoMarkup | MarkupViewMode::Original => false,
+        MarkupViewMode::AllMarkup => state.has_changes,
+        MarkupViewMode::SimpleMarkup => paragraph
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .any(|e| scan_visible_changes_in_tree(e, false, 0, filter)),
+    };
+    MarkupParagraphProjection {
+        text: state.text,
+        spans: state.spans,
+        has_changes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rocx_contracts::{PartId, ResourceLimits};
+
+    use super::{
+        DocumentProtectionEdit, list_comments, paragraph_has_revision_markup,
+        paragraph_touches_revision_span, project_final_paragraph_text, read_document_protection,
+        read_tracking_settings,
+    };
+    use crate::namespaces::{OPC_CONTENT_TYPES_NS, OPC_RELS_NS, W14_NS, W15_NS, WML_NS};
+    use crate::opc::{
+        CONTENT_TYPE_COMMENTS, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS,
+        CONTENT_TYPE_SETTINGS, REL_TYPE_COMMENTS, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+        write_zip_deterministic,
+    };
+    use crate::package::OoxmlPackage;
+    use crate::tree::{NodeKind, OoxmlNode};
+
+    #[test]
+    fn revision_view_projects_final_text_and_reads_tracking_and_protection() {
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:ins w:id="1" w:author="A"><w:r><w:t xml:space="preserve">new </w:t></w:r></w:ins><w:del w:id="2" w:author="A"><w:r><w:delText xml:space="preserve">old </w:delText></w:r></w:del><w:r><w:t>world</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:trackRevisions/><w:documentProtection w:edit="readOnly" w:enforcement="1"/></w:settings>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+        ])
+        .unwrap();
+
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let body = pkg.main_part().root.children[0].as_element().unwrap();
+        let para = body.children[0].as_element().unwrap();
+
+        assert_eq!(project_final_paragraph_text(para), "Hello new world");
+        assert!(paragraph_has_revision_markup(para));
+        assert!(paragraph_touches_revision_span(para, 6, 10));
+        assert!(!paragraph_touches_revision_span(para, 11, 15));
+        assert!(read_tracking_settings(&pkg).track_revisions);
+
+        let prot = read_document_protection(&pkg);
+        assert!(prot.enforced);
+        assert_eq!(prot.edit, DocumentProtectionEdit::ReadOnly);
+
+        // Save/reopen preserves all revision XML losslessly.
+        let saved = pkg.to_bytes().unwrap();
+        let (reopened, _) = OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).unwrap();
+        let reopened_para = reopened.main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+        assert_eq!(
+            project_final_paragraph_text(reopened_para),
+            "Hello new world"
+        );
+        assert!(paragraph_has_revision_markup(reopened_para));
+    }
+
+    #[test]
+    fn reads_onoff_disable_values_and_threaded_comments() {
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rId2" Type="{REL_TYPE_COMMENTS}" Target="comments.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/><w:commentReference w:id="2"/></w:r></w:p></w:body></w:document>"#
+        );
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:trackRevisions w:val="0"/><w:documentProtection w:edit="forms" w:enforcement="off" w:hash="abcd"/></w:settings>"#
+        );
+        let comments = format!(
+            r#"<w:comments xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}"><w:comment w:id="1" w:author="Alice" w:initials="A"><w:p w14:paraId="00000010"><w:r><w:t>Root remark</w:t></w:r></w:p></w:comment><w:comment w:id="2" w:author="Bob"><w:p w14:paraId="00000020"><w:r><w:t>Reply text</w:t></w:r></w:p></w:comment></w:comments>"#
+        );
+        let comments_ext = format!(
+            r#"<w15:commentsEx xmlns:w15="{W15_NS}"><w15:commentEx w15:paraId="00000020" w15:paraIdParent="00000010" w15:done="1"/></w15:commentsEx>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+            ("word/comments.xml".to_owned(), comments.as_bytes()),
+            (
+                "word/commentsExtended.xml".to_owned(),
+                comments_ext.as_bytes(),
+            ),
+        ])
+        .unwrap();
+
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let tracking = read_tracking_settings(&pkg);
+        assert!(!tracking.track_revisions);
+        let prot = read_document_protection(&pkg);
+        assert_eq!(prot.edit, DocumentProtectionEdit::Forms);
+        assert!(!prot.enforced);
+        assert!(prot.password);
+
+        let list = list_comments(&pkg);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "1");
+        assert_eq!(list[0].author, "Alice");
+        assert_eq!(list[0].initials.as_deref(), Some("A"));
+        assert_eq!(list[0].text, "Root remark");
+        assert!(!list[0].done);
+        assert_eq!(
+            list[0].anchored_part,
+            Some(PartId::new("word/document.xml").unwrap())
+        );
+
+        assert_eq!(list[1].id, "2");
+        assert_eq!(list[1].parent_comment_id.as_deref(), Some("1"));
+        assert!(list[1].done);
+    }
+
+    #[test]
+    fn touches_revision_span_covers_del_move_and_rpr_change() {
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        // Offsets in final ("No Markup") text:
+        // "AA" -> [0, 2)
+        // <w:del>"gone"</w:del> -> [2, 2) (collapsed in final)
+        // "BB" -> [2, 4)
+        // <w:moveFrom>"moved"</w:moveFrom> -> [4, 4) (collapsed in final)
+        // <w:moveTo>"dest"</w:moveTo> -> [4, 8)
+        // "CC" -> [8, 10)
+        // <w:r><w:rPr><w:b/><w:rPrChange w:id="9" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>DD</w:t></w:r> -> [10, 12)
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p>
+                <w:r><w:t>AA</w:t></w:r>
+                <w:del w:id="1" w:author="A"><w:r><w:delText>gone</w:delText></w:r></w:del>
+                <w:r><w:t>BB</w:t></w:r>
+                <w:moveFrom w:id="2" w:author="A"><w:r><w:delText>moved</w:delText></w:r></w:moveFrom>
+                <w:moveTo w:id="3" w:author="A"><w:r><w:t>dest</w:t></w:r></w:moveTo>
+                <w:r><w:t>CC</w:t></w:r>
+                <w:r><w:rPr><w:b/><w:rPrChange w:id="4" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>DD</w:t></w:r>
+            </w:p></w:body></w:document>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let body = pkg.main_part().root.children[0].as_element().unwrap();
+        let para = body.children[0].as_element().unwrap();
+
+        assert_eq!(project_final_paragraph_text(para), "AABBdestCCDD");
+        assert!(paragraph_has_revision_markup(para));
+
+        // Clean region "AA" [0, 1] does not touch <w:del> at cursor 2.
+        assert!(!paragraph_touches_revision_span(para, 0, 1));
+        // Collapsed cursor exactly on <w:del> (offset 2) touches it; straddling [1, 3] touches it.
+        assert!(paragraph_touches_revision_span(para, 2, 2));
+        assert!(paragraph_touches_revision_span(para, 1, 3));
+        // Clean midpoint [3, 3] inside "BB" does not touch <w:del> (2) or <w:moveFrom>/<w:moveTo> (4).
+        assert!(!paragraph_touches_revision_span(para, 3, 3));
+        // Spanning across <w:moveFrom> at 4..4 and into <w:moveTo> [4, 8) touches revision span.
+        assert!(paragraph_touches_revision_span(para, 4, 4));
+        assert!(paragraph_touches_revision_span(para, 5, 6));
+        // Strictly inside clean "CC" [8, 10): [8, 9] touches <w:moveTo> end (cursor 8? Open vs closed: 8 is s_end of moveTo!).
+        assert!(!paragraph_touches_revision_span(para, 9, 9));
+        // Run formatting revision <w:rPrChange> on "DD" [10, 12).
+        assert!(paragraph_touches_revision_span(para, 10, 12));
+        assert!(paragraph_touches_revision_span(para, 11, 11));
+    }
+
+    #[test]
+    fn final_text_and_revision_span_stay_aligned_across_note_soft_hyphen_and_demoted_run() {
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p>
+                <w:r><w:t>A</w:t><w:footnoteReference w:id="1"/><w:softHyphen/><w:t>B</w:t></w:r>
+                <w:r><w:t>C</w:t></w:r>
+                <w:ins w:id="2" w:author="A"><w:r><w:t>NEW</w:t></w:r></w:ins>
+                <w:r><w:rPr><w:b/><w:rPrChange w:id="3" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>DE</w:t></w:r>
+                <w:r><w:t>Z</w:t></w:r>
+            </w:p></w:body></w:document>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let body = pkg.main_part().root.children[0].as_element().unwrap();
+        let raw_para = body.children[0].as_element().unwrap();
+
+        // Demote the clean "C" run and the formatted "DE" run to NodeKind::Generic w:r.
+        let mut children = raw_para.children.to_vec();
+        let run_c = children[1].as_element().unwrap();
+        children[1] = OoxmlNode::Element(
+            run_c.with_kind_and_children(NodeKind::Generic, run_c.children.to_vec()),
+        );
+        let run_de = children[3].as_element().unwrap();
+        children[3] = OoxmlNode::Element(
+            run_de.with_kind_and_children(NodeKind::Generic, run_de.children.to_vec()),
+        );
+        let para = raw_para.with_children(children);
+
+        // Final text:
+        // "A" (0..1) + NoteReference \u{FFFC} (1..2) + softHyphen \u{00AD} (2..3) + "B" (3..4)
+        // + demoted w:r "C" (4..5) + <w:ins>"NEW"</w:ins> (5..8)
+        // + demoted w:r(rPrChange) "DE" (8..10) + "Z" (10..11)
+        let projected = project_final_paragraph_text(&para);
+        assert_eq!(projected, "A\u{FFFC}\u{00AD}BCNEWDEZ");
+
+        let new_start_utf16 = projected[..projected.find("NEW").unwrap()]
+            .encode_utf16()
+            .count();
+        assert_eq!(new_start_utf16, 5);
+
+        // Before <w:ins> does not shift into the clean prefix [0, 5) or [4, 4].
+        assert!(!paragraph_touches_revision_span(&para, 0, 4));
+        assert!(!paragraph_touches_revision_span(&para, 4, 4));
+        // Exact start and interior of <w:ins> [5, 8) are detected using projected offsets.
+        assert!(paragraph_touches_revision_span(
+            &para,
+            new_start_utf16,
+            new_start_utf16
+        ));
+        assert!(paragraph_touches_revision_span(&para, 6, 7));
+        // Demoted w:r with <w:rPrChange> on "DE" [8, 10) is detected; clean "Z" [10, 11] is not.
+        assert!(paragraph_touches_revision_span(&para, 8, 9));
+        assert!(!paragraph_touches_revision_span(&para, 10, 11));
+        assert!(!paragraph_touches_revision_span(&para, 11, 11));
+    }
+
+    #[test]
+    fn project_paragraph_for_markup_mode_matches_all_four_modes_and_reviewer_filter() {
+        use std::collections::BTreeSet;
+
+        use rocx_contracts::{MarkupFilter, MarkupViewMode, RevisionKind};
+
+        use super::project_paragraph_for_markup_mode;
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:commentRangeStart w:id="9"/><w:r><w:t xml:space="preserve">Hi </w:t></w:r><w:ins w:id="1" w:author="Alice"><w:r><w:t xml:space="preserve">new </w:t></w:r></w:ins><w:del w:id="2" w:author="Bob"><w:r><w:delText xml:space="preserve">old </w:delText></w:r></w:del><w:commentRangeEnd w:id="9"/><w:r><w:commentReference w:id="9"/><w:t>end</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let para = pkg.main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+
+        let show_all = MarkupFilter::default();
+        let no_markup =
+            project_paragraph_for_markup_mode(para, MarkupViewMode::NoMarkup, &show_all);
+        assert_eq!(no_markup.text, project_final_paragraph_text(para));
+        assert_eq!(no_markup.text, "Hi new end");
+        assert!(!no_markup.has_changes);
+
+        let simple =
+            project_paragraph_for_markup_mode(para, MarkupViewMode::SimpleMarkup, &show_all);
+        assert_eq!(simple.text, no_markup.text);
+        assert!(simple.has_changes);
+
+        let all_markup =
+            project_paragraph_for_markup_mode(para, MarkupViewMode::AllMarkup, &show_all);
+        assert_eq!(all_markup.text, "Hi new old end");
+        assert!(all_markup.has_changes);
+        assert!(all_markup.spans.iter().any(|s| {
+            s.kind == Some(RevisionKind::Insertion)
+                && s.author.as_deref() == Some("Alice")
+                && s.revision_id.as_deref() == Some("1")
+                && s.utf16_start == 3
+                && s.utf16_end == 7
+                && s.comment_ids == vec!["9".to_owned()]
+        }));
+        assert!(all_markup.spans.iter().any(|s| {
+            s.kind == Some(RevisionKind::Deletion)
+                && s.author.as_deref() == Some("Bob")
+                && s.revision_id.as_deref() == Some("2")
+                && s.utf16_start == 7
+                && s.utf16_end == 11
+                && s.comment_ids == vec!["9".to_owned()]
+        }));
+
+        let original = project_paragraph_for_markup_mode(para, MarkupViewMode::Original, &show_all);
+        assert_eq!(original.text, "Hi old end");
+        assert!(!original.has_changes);
+
+        let hidden_bob = MarkupFilter {
+            hidden_authors: BTreeSet::from(["Bob".to_owned()]),
+            ..Default::default()
+        };
+        let filtered =
+            project_paragraph_for_markup_mode(para, MarkupViewMode::AllMarkup, &hidden_bob);
+        assert_eq!(filtered.text, "Hi new end");
+        assert!(
+            !filtered
+                .spans
+                .iter()
+                .any(|s| s.kind == Some(RevisionKind::Deletion))
+        );
+    }
+
+    #[test]
+    fn revision_id_and_para_id_allocators_handle_malformed_and_overflow_ids() {
+        use super::{allocate_next_revision_id, allocate_unique_para_id};
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_COMMENTS}" Target="comments.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}"><w:body><w:p w14:paraId="00000001"><w:ins w:id="abc" w:author="A"><w:r><w:t>x</w:t></w:r></w:ins><w:del w:id="-5" w:author="A"><w:r><w:delText>y</w:delText></w:r></w:del><w:ins w:id="4" w:author="A"><w:r><w:t>z</w:t></w:r></w:ins></w:p></w:body></w:document>"#
+        );
+        let comments = format!(
+            r#"<w:comments xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}"><w:comment w:id="4" w:author="A"><w:p w14:paraId="00000002"><w:r><w:t>c</w:t></w:r></w:p></w:comment></w:comments>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/comments.xml".to_owned(), comments.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+
+        let next_rev = allocate_next_revision_id(&pkg).expect("allocate next rev id");
+        assert_eq!(next_rev, 5);
+        let next_para = allocate_unique_para_id(&pkg).expect("allocate unique para id");
+        assert_eq!(next_para.len(), 8);
+        assert_ne!(next_para, "00000000");
+        assert_ne!(next_para, "00000001");
+        assert_ne!(next_para, "00000002");
+
+        let max_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:ins w:id="{}" w:author="A"><w:r><w:t>x</w:t></w:r></w:ins></w:p></w:body></w:document>"#,
+            i64::MAX
+        );
+        let max_bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), max_doc.as_bytes()),
+        ])
+        .unwrap();
+        let (max_pkg, _) = OoxmlPackage::from_bytes(&max_bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert!(allocate_next_revision_id(&max_pkg).is_err());
+    }
+
+    #[test]
+    fn project_paragraph_for_markup_mode_handles_surrogates_tabs_breaks_and_moves() {
+        use rocx_contracts::{MarkupFilter, MarkupViewMode, RevisionKind};
+
+        use super::project_paragraph_for_markup_mode;
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:commentRangeStart w:id="3"/><w:r><w:t>😀</w:t><w:tab/></w:r><w:moveFrom w:id="1" w:author="A"><w:r><w:delText>old</w:delText></w:r></w:moveFrom><w:moveTo w:id="2" w:author="A"><w:r><w:t>new</w:t><w:br/></w:r></w:moveTo><w:commentRangeEnd w:id="3"/></w:p></w:body></w:document>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let para = pkg.main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+
+        let filter = MarkupFilter::default();
+        let no_markup = project_paragraph_for_markup_mode(para, MarkupViewMode::NoMarkup, &filter);
+        assert_eq!(no_markup.text, project_final_paragraph_text(para));
+        assert_eq!(no_markup.text, "😀\tnew\n");
+
+        let all = project_paragraph_for_markup_mode(para, MarkupViewMode::AllMarkup, &filter);
+        assert_eq!(all.text, "😀\toldnew\n");
+        // 😀 = 2 UTF-16 units, \t = 1 unit -> "old" starts at UTF-16 offset 3..6, "new\n" at 6..10
+        assert!(all.spans.iter().any(|s| {
+            s.kind == Some(RevisionKind::MoveFrom)
+                && s.utf16_start == 3
+                && s.utf16_end == 6
+                && s.comment_ids == vec!["3".to_owned()]
+        }));
+        assert!(all.spans.iter().any(|s| {
+            s.kind == Some(RevisionKind::MoveTo)
+                && s.utf16_start == 6
+                && s.utf16_end == 10
+                && s.comment_ids == vec!["3".to_owned()]
+        }));
+
+        let orig = project_paragraph_for_markup_mode(para, MarkupViewMode::Original, &filter);
+        assert_eq!(orig.text, "😀\told");
+    }
+
+    #[test]
+    fn simple_markup_and_all_markup_agree_false_for_hidden_author_deletions_and_moves() {
+        use std::collections::BTreeSet;
+
+        use rocx_contracts::{MarkupFilter, MarkupViewMode};
+
+        use super::project_paragraph_for_markup_mode;
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:del w:id="1" w:author="Bob"><w:r><w:delText>old</w:delText></w:r></w:del><w:moveFrom w:id="2" w:author="Bob"><w:r><w:rPr><w:rPrChange w:id="3" w:author="Alice"><w:rPr/></w:rPrChange></w:rPr><w:delText>mv</w:delText></w:r></w:moveFrom></w:p></w:body></w:document>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let para = pkg.main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+
+        let hide_bob = MarkupFilter {
+            hidden_authors: BTreeSet::from(["Bob".to_owned()]),
+            ..Default::default()
+        };
+        let simple_hidden_bob =
+            project_paragraph_for_markup_mode(para, MarkupViewMode::SimpleMarkup, &hide_bob);
+        let all_hidden_bob =
+            project_paragraph_for_markup_mode(para, MarkupViewMode::AllMarkup, &hide_bob);
+        assert!(!all_hidden_bob.has_changes);
+        assert!(!simple_hidden_bob.has_changes);
+        assert_eq!(all_hidden_bob.text, "");
+
+        let hide_ins_del = MarkupFilter {
+            show_insertions_deletions: false,
+            ..Default::default()
+        };
+        assert!(
+            !project_paragraph_for_markup_mode(para, MarkupViewMode::SimpleMarkup, &hide_ins_del)
+                .has_changes
+        );
+        assert!(
+            !project_paragraph_for_markup_mode(para, MarkupViewMode::AllMarkup, &hide_ins_del)
+                .has_changes
+        );
+    }
+}

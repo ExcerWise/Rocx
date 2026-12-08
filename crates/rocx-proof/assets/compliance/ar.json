@@ -1,0 +1,107 @@
+{
+  "id": "compliance.ar",
+  "language": "ar",
+  "version": "1.0.0",
+  "sources": [
+    "W3C Arabic Layout Requirements (w3.org/TR/alreq)",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.ar.typography.arabic_punctuation",
+      "domain": "typography",
+      "title": "علامات الترقيم العربية (، ؟ ؛)",
+      "description": "استخدم علامات الترقيم العربية (، ؟ ؛) بدلاً من العلامات اللاتينية (, ? ;) داخل النص العربي.",
+      "sourceRef": "W3C ALReq — Punctuation",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "scriptPunctuation",
+        "replacements": [
+          { "ascii": ",", "replacement": "،", "message": "Use Arabic comma (،) in Arabic text" },
+          { "ascii": "?", "replacement": "؟", "message": "Use Arabic question mark (؟) in Arabic text" },
+          { "ascii": ";", "replacement": "؛", "message": "Use Arabic semicolon (؛) in Arabic text" }
+        ]
+      }
+    },
+    {
+      "id": "compliance.ar.typography.arabic_quotes",
+      "domain": "typography",
+      "title": "علامتا التنصيص («…»)",
+      "description": "استخدم علامتي التنصيص («…») بدلاً من علامات التنصيص المستقيمة.",
+      "sourceRef": "W3C ALReq",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "«",
+        "closeDouble": "»",
+        "openSingle": "‹",
+        "closeSingle": "›"
+      }
+    },
+    {
+      "id": "compliance.ar.typography.ellipsis",
+      "domain": "typography",
+      "title": "نقاط الحذف (…)",
+      "description": "استخدم رمز الحذف الموحد (…) بدلاً من ثلاث نقاط متتالية.",
+      "sourceRef": "W3C ALReq",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "tripleDotTo": "…",
+        "multiplicationX": false
+      }
+    },
+    {
+      "id": "compliance.ar.orthography.in_shaa_allah",
+      "domain": "orthography",
+      "title": "إملاء: إن شاء الله",
+      "description": "تُكتب 'إن شاء الله' بالهمزة المكسورة.",
+      "sourceRef": "مجمع اللغة العربية",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "ان شاء الله",
+        "replacement": "إن شاء الله",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.ar.orthography.ila_hamza",
+      "domain": "orthography",
+      "title": "همزة القطع: إلى",
+      "description": "حرف الجر 'إلى' يُكتب بهمزة قطع تحت الألف.",
+      "sourceRef": "قواعد الإملاء العربي",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "الى",
+        "replacement": "إلى",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.ar.writing.fi_alwaqt_alrahin",
+      "domain": "writing",
+      "title": "أسلوب موجز: حالياً",
+      "description": "يفضل استبدال 'في الوقت الراهن' بعبارة أكثر إيجازاً مثل 'حالياً'.",
+      "sourceRef": "دليل التحرير العربي",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "في الوقت الراهن",
+        "replacement": "حالياً",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+

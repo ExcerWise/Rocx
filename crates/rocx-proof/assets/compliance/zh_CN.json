@@ -1,0 +1,112 @@
+{
+  "id": "compliance.zh-CN",
+  "language": "zh-CN",
+  "version": "1.0.0",
+  "sources": [
+    "W3C Requirements for Chinese Text Layout (CLReq, w3.org/TR/clreq)",
+    "GB/T 15834-2011 标点符号用法",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.zh-CN.typography.smart_quotes",
+      "domain": "typography",
+      "title": "中文弯引号（“…”）",
+      "description": "请使用中文弯引号（“…” / ‘…’）代替直引号。",
+      "sourceRef": "GB/T 15834-2011 §4.8",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "“",
+        "closeDouble": "”",
+        "openSingle": "‘",
+        "closeSingle": "’"
+      }
+    },
+    {
+      "id": "compliance.zh-CN.typography.fullwidth_punctuation",
+      "domain": "typography",
+      "title": "全角中文标点（，。；：？！）",
+      "description": "中文语句中应使用全角中文标点符号（，。；：？！），避免混用半角标点。",
+      "sourceRef": "W3C CLReq §2.1 / GB/T 15834",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "scriptPunctuation",
+        "replacements": [
+          { "ascii": ",", "replacement": "，", "message": "Use fullwidth Chinese comma (，)" },
+          { "ascii": ".", "replacement": "。", "message": "Use fullwidth Chinese period (。)" },
+          { "ascii": ";", "replacement": "；", "message": "Use fullwidth Chinese semicolon (；)" },
+          { "ascii": ":", "replacement": "：", "message": "Use fullwidth Chinese colon (：)" },
+          { "ascii": "?", "replacement": "？", "message": "Use fullwidth Chinese question mark (？)" },
+          { "ascii": "!", "replacement": "！", "message": "Use fullwidth Chinese exclamation mark (！)" }
+        ]
+      }
+    },
+    {
+      "id": "compliance.zh-CN.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "破折号（——）与六点省略号（……）",
+      "description": "中文破折号占两字宽（——），省略号为六点（……）。",
+      "sourceRef": "GB/T 15834-2011 §4.9–4.10",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "——",
+        "tripleHyphenTo": "——",
+        "tripleDotTo": "……",
+        "multiplicationX": false
+      }
+    },
+    {
+      "id": "compliance.zh-CN.orthography.zai_jie_zai_li",
+      "domain": "orthography",
+      "title": "规范用词：再接再厉",
+      "description": "成语规范写法为“再接再厉”（不是“再接再励”）。",
+      "sourceRef": "现代汉语词典",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "再接再励",
+        "replacement": "再接再厉",
+        "caseSensitive": false,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.zh-CN.orthography.po_bu_ji_dai",
+      "domain": "orthography",
+      "title": "规范用词：迫不及待",
+      "description": "成语规范写法为“迫不及待”（不是“迫不急待”）。",
+      "sourceRef": "现代汉语词典",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "迫不急待",
+        "replacement": "迫不及待",
+        "caseSensitive": false,
+        "wholeWord": false
+      }
+    },
+    {
+      "id": "compliance.zh-CN.writing.da_yue_zuo_you",
+      "domain": "writing",
+      "title": "语义重复：大约",
+      "description": "“大约”与“左右”语义重复，建议仅保留“大约”或“左右”。",
+      "sourceRef": "中文语法修辞规范",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "大约左右",
+        "replacement": "大约",
+        "caseSensitive": false,
+        "wholeWord": false
+      }
+    }
+  ]
+}

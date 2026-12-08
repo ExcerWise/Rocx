@@ -1,0 +1,296 @@
+#![forbid(unsafe_code)]
+
+//! Layer 1 localization catalogs, RTL metadata, and bounded message interpolation.
+
+pub mod catalog;
+pub mod desktop_keys;
+pub mod limits;
+
+pub use catalog::{Catalog, I18nError, Locale, TextDirection, catalog};
+pub use desktop_keys::{DESKTOP_EN_KEYS, desktop_key_count};
+pub use limits::{
+    MAX_CATALOG_KEYS, MAX_INTERPOLATED_BYTES, MAX_INTERPOLATION_PARAMS, MAX_KEY_BYTES,
+    MAX_LOCALE_JSON_DEPTH, MAX_PLACEHOLDER_VALUE_BYTES,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use rocx_contracts::EngineError;
+
+    use crate::{
+        DESKTOP_EN_KEYS, I18nError, Locale, MAX_INTERPOLATED_BYTES, MAX_INTERPOLATION_PARAMS,
+        MAX_PLACEHOLDER_VALUE_BYTES, TextDirection, catalog, desktop_key_count,
+    };
+
+    fn extract_placeholder_vars(template: &str) -> BTreeSet<String> {
+        let mut vars = BTreeSet::new();
+        let bytes = template.as_bytes();
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            if bytes[idx] == b'{' {
+                let mut depth = 1usize;
+                let mut end = idx + 1;
+                while end < bytes.len() && depth > 0 {
+                    match bytes[end] {
+                        b'{' => depth += 1,
+                        b'}' => depth -= 1,
+                        _ => {}
+                    }
+                    end += 1;
+                }
+                if depth == 0 {
+                    let inner = &template[idx + 1..end - 1];
+                    let var = inner.split(',').next().unwrap_or("").trim();
+                    if !var.is_empty() {
+                        vars.insert(var.to_owned());
+                    }
+                    idx = end;
+                    continue;
+                }
+            }
+            idx += 1;
+        }
+        vars
+    }
+
+    #[test]
+    fn all_fourteen_locales_parse_with_zero_missing_keys_and_matching_placeholders() {
+        assert_eq!(Locale::ALL.len(), 14);
+        assert_eq!(desktop_key_count(), DESKTOP_EN_KEYS.len());
+
+        let en = catalog(Locale::En);
+        assert_eq!(en.imported_key_count(), 1_260);
+
+        let en_keys: Vec<&str> = en.keys().collect();
+        assert_eq!(en_keys.len(), 1_260 + desktop_key_count());
+
+        for locale in Locale::ALL {
+            let cat = catalog(locale);
+            assert_eq!(cat.locale(), locale);
+            assert_eq!(cat.imported_key_count(), 1_260);
+            assert_eq!(cat.get("_lang"), None);
+            assert_eq!(cat.get("_dir"), None);
+
+            let locale_keys: Vec<&str> = cat.keys().collect();
+            assert_eq!(locale_keys, en_keys);
+
+            for key in &en_keys {
+                let value = cat
+                    .get(key)
+                    .unwrap_or_else(|| panic!("missing key `{key}` in locale {locale:?}"));
+                assert!(
+                    !value.is_empty(),
+                    "empty value for key `{key}` in locale {locale:?}"
+                );
+                let en_value = en.get(key).expect("en key exists");
+                assert_eq!(
+                    extract_placeholder_vars(value),
+                    extract_placeholder_vars(en_value),
+                    "placeholder parity mismatch for `{key}` in locale {locale:?}"
+                );
+            }
+
+            for (desk_key, _) in DESKTOP_EN_KEYS {
+                let value = cat
+                    .get(desk_key)
+                    .unwrap_or_else(|| panic!("missing desktop key `{desk_key}`"));
+                assert!(!value.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn rtl_locales_and_bcp47_normalization() {
+        for locale in Locale::ALL {
+            let expected_dir = match locale {
+                Locale::Ar | Locale::He => TextDirection::Rtl,
+                _ => TextDirection::Ltr,
+            };
+            assert_eq!(locale.direction(), expected_dir);
+            assert_eq!(catalog(locale).direction(), expected_dir);
+            assert_eq!(Locale::from_bcp47(locale.bcp47_tag()), locale);
+        }
+
+        let cases = [
+            ("pt_BR", Locale::PtBr),
+            ("pt_BR.UTF-8", Locale::PtBr),
+            ("de_DE.UTF-8@euro", Locale::De),
+            ("he_IL.ISO-8859-8@modern", Locale::He),
+            ("fr@euro", Locale::Fr),
+            ("zh-Hans-CN", Locale::ZhCn),
+            ("fr-CA", Locale::Fr),
+            ("HE-IL", Locale::He),
+            ("iw-IL", Locale::He),
+            ("in-ID", Locale::Id),
+            ("in", Locale::Id),
+            ("ar-EG", Locale::Ar),
+            ("", Locale::En),
+            ("   ", Locale::En),
+            (".UTF-8", Locale::En),
+            ("@euro", Locale::En),
+            ("fr.", Locale::En),
+            ("fr@", Locale::En),
+            ("de_DE@euro.bad", Locale::En),
+            ("xx-Unknown", Locale::En),
+            ("fr/../evil", Locale::En),
+        ];
+        for (tag, expected) in cases {
+            assert_eq!(Locale::from_bcp47(tag), expected, "tag={tag:?}");
+        }
+    }
+
+    #[test]
+    fn interpolation_is_non_recursive_and_bounded() {
+        let en = catalog(Locale::En);
+
+        let non_recursive = en
+            .format(
+                "toolbar.exportFailed",
+                &[("message", "{other}"), ("other", "MUST_NOT_EXPAND")],
+            )
+            .expect("non-recursive interpolation succeeds");
+        assert_eq!(non_recursive, "Export failed: {other}");
+
+        assert_eq!(en.get("missing.key"), None);
+        assert_eq!(en.translate("missing.key"), "??missing.key??");
+        assert_eq!(
+            en.format("missing.key", &[("message", "ignored")])
+                .expect("missing key returns sentinel"),
+            "??missing.key??"
+        );
+
+        assert_eq!(
+            en.format("toolbar.exportFailed", &[])
+                .expect("missing param stays literal"),
+            "Export failed: {message}"
+        );
+
+        let oversized_val = "x".repeat(MAX_PLACEHOLDER_VALUE_BYTES + 1);
+        assert!(matches!(
+            en.format("toolbar.exportFailed", &[("message", &oversized_val)]),
+            Err(I18nError::LimitExceeded(_))
+        ));
+
+        let too_many_params: Vec<(&str, &str)> = vec![("k", "v"); MAX_INTERPOLATION_PARAMS + 1];
+        assert!(matches!(
+            en.format("toolbar.exportFailed", &too_many_params),
+            Err(I18nError::LimitExceeded(_))
+        ));
+
+        let chunk = "a".repeat(MAX_PLACEHOLDER_VALUE_BYTES);
+        let template_output_err = crate::catalog::interpolate_template(
+            "{a}{a}{a}{a}{a}",
+            Locale::En,
+            &[("a", &chunk)],
+            MAX_INTERPOLATED_BYTES,
+        );
+        assert!(matches!(
+            template_output_err,
+            Err(I18nError::LimitExceeded(_))
+        ));
+
+        let engine_err = EngineError::from(I18nError::LimitExceeded("too big".into()));
+        assert!(matches!(engine_err, EngineError::ResourceLimitExceeded(_)));
+    }
+
+    #[test]
+    fn m7_review_compare_and_version_history_keys_are_localized() {
+        const M7_KEYS: &[&str] = &[
+            "ribbon.tabs.review",
+            "ribbon.groups.proofing",
+            "ribbon.groups.comments",
+            "ribbon.groups.tracking",
+            "ribbon.groups.changes",
+            "ribbon.groups.compare",
+            "ribbon.groups.history",
+            "classicMenu.review",
+            "classicToolbar.reviewing",
+            "review.trackChanges",
+            "review.showMarkup",
+            "review.reviewingPane",
+            "review.acceptAndNext",
+            "review.rejectAndNext",
+            "review.showComments",
+            "review.showInsertionsDeletions",
+            "review.showFormatting",
+            "review.reviewers",
+            "comments.newComment",
+            "comments.previous",
+            "comments.next",
+            "compare.title",
+            "compare.originalDocument",
+            "compare.revisedDocument",
+            "compare.runCompare",
+            "compare.identicalDocuments",
+            "versionHistory.title",
+            "versionHistory.saveNamed",
+            "versionHistory.rename",
+            "versionHistory.pin",
+            "versionHistory.unpin",
+            "versionHistory.delete",
+            "versionHistory.compareWithCurrent",
+            "versionHistory.restoreAsCopy",
+            "versionHistory.restoreIntoCurrent",
+            "versionHistory.empty",
+            "versionHistory.autoSave",
+            "versionHistory.preRestore",
+            "versionHistory.namedVersion",
+            "disabledReason.noVersionHistory",
+            "disabledReason.noComments",
+        ];
+        assert_eq!(M7_KEYS.len(), 41);
+
+        let en = catalog(Locale::En);
+        for key in M7_KEYS {
+            let en_val = en
+                .get(key)
+                .unwrap_or_else(|| panic!("missing en key `{key}`"));
+            assert!(!en_val.trim().is_empty(), "empty en key `{key}`");
+            for locale in Locale::ALL {
+                let val = catalog(locale)
+                    .get(key)
+                    .unwrap_or_else(|| panic!("missing `{key}` in {locale:?}"));
+                assert!(!val.trim().is_empty(), "empty `{key}` in {locale:?}");
+                if locale != Locale::En {
+                    assert_ne!(
+                        val, en_val,
+                        "untranslated English stub for `{key}` in {locale:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn m8_compare_and_version_dialog_keys_are_localized() {
+        const M8_KEYS: &[&str] = &[
+            "compare.compareTables",
+            "compare.compareHeadersFooters",
+            "compare.compareNotes",
+            "versionHistory.labelPlaceholder",
+            "versionHistory.labelInvalid",
+            "versionHistory.restoredNotice",
+        ];
+        let en = catalog(Locale::En);
+        for key in M8_KEYS {
+            let en_val = en
+                .get(key)
+                .unwrap_or_else(|| panic!("missing en key `{key}`"));
+            assert!(!en_val.trim().is_empty(), "empty en key `{key}`");
+            for locale in Locale::ALL {
+                let val = catalog(locale)
+                    .get(key)
+                    .unwrap_or_else(|| panic!("missing `{key}` in {locale:?}"));
+                assert!(!val.trim().is_empty(), "empty `{key}` in {locale:?}");
+                if locale != Locale::En {
+                    assert_ne!(
+                        val, en_val,
+                        "untranslated English stub for `{key}` in {locale:?}"
+                    );
+                }
+            }
+        }
+    }
+}

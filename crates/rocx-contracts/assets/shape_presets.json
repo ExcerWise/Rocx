@@ -1,0 +1,1098 @@
+[
+  {
+    "id": "line",
+    "prst": "line",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetLine",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 85 L 90 15\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "line_arrow",
+    "prst": "line",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetLineArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 85 L 88 17 M 68 18 L 88 17 L 84 37\"/></svg>",
+    "default_no_fill": true,
+    "tail_end": "triangle"
+  },
+  {
+    "id": "line_double_arrow",
+    "prst": "line",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetLineDoubleArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 83 L 88 17 M 16 63 L 12 83 L 32 82 M 68 18 L 88 17 L 84 37\"/></svg>",
+    "default_no_fill": true,
+    "head_end": "triangle",
+    "tail_end": "triangle"
+  },
+  {
+    "id": "elbow_connector",
+    "prst": "bentConnector3",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetElbowConnector",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 20 L 50 20 L 50 80 L 90 80\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "elbow_arrow",
+    "prst": "bentConnector3",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetElbowArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 20 L 50 20 L 50 80 L 88 80 M 74 68 L 88 80 L 74 92\"/></svg>",
+    "default_no_fill": true,
+    "tail_end": "triangle"
+  },
+  {
+    "id": "elbow_double_arrow",
+    "prst": "bentConnector3",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetElbowDoubleArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 20 L 50 20 L 50 80 L 88 80 M 26 8 L 12 20 L 26 32 M 74 68 L 88 80 L 74 92\"/></svg>",
+    "default_no_fill": true,
+    "head_end": "triangle",
+    "tail_end": "triangle"
+  },
+  {
+    "id": "curved_connector",
+    "prst": "curvedConnector3",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetCurvedConnector",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 20 C 55 20 45 80 90 80\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "curved_arrow",
+    "prst": "curvedConnector3",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetCurvedArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 20 C 55 20 45 80 88 80 M 74 68 L 88 80 L 74 92\"/></svg>",
+    "default_no_fill": true,
+    "tail_end": "triangle"
+  },
+  {
+    "id": "curved_double_arrow",
+    "prst": "curvedConnector3",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetCurvedDoubleArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 20 C 55 20 45 80 88 80 M 26 8 L 12 20 L 26 32 M 74 68 L 88 80 L 74 92\"/></svg>",
+    "default_no_fill": true,
+    "head_end": "triangle",
+    "tail_end": "triangle"
+  },
+  {
+    "id": "rect",
+    "prst": "rect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetRect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 15 H 92 V 85 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "roundRect",
+    "prst": "roundRect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetRoundRect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 22 15 H 78 Q 92 15 92 29 V 71 Q 92 85 78 85 H 22 Q 8 85 8 71 V 29 Q 8 15 22 15 Z\"/></svg>"
+  },
+  {
+    "id": "snip1Rect",
+    "prst": "snip1Rect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetSnip1Rect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 15 H 74 L 92 33 V 85 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "snip2SameRect",
+    "prst": "snip2SameRect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetSnip2SameRect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 26 15 H 74 L 92 33 V 85 H 8 V 33 Z\"/></svg>"
+  },
+  {
+    "id": "snip2DiagRect",
+    "prst": "snip2DiagRect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetSnip2DiagRect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 26 15 H 92 V 67 L 74 85 H 8 V 33 Z\"/></svg>"
+  },
+  {
+    "id": "snipRoundRect",
+    "prst": "snipRoundRect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetSnipRoundRect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 22 15 H 74 L 92 33 V 85 H 8 V 29 Q 8 15 22 15 Z\"/></svg>"
+  },
+  {
+    "id": "round1Rect",
+    "prst": "round1Rect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetRound1Rect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 15 H 76 Q 92 15 92 31 V 85 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "round2SameRect",
+    "prst": "round2SameRect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetRound2SameRect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 15 H 76 Q 92 15 92 31 V 85 H 8 V 31 Q 8 15 24 15 Z\"/></svg>"
+  },
+  {
+    "id": "round2DiagRect",
+    "prst": "round2DiagRect",
+    "category": "rectangles",
+    "label_key": "dialogs.insertShape.presetRound2DiagRect",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 15 H 92 V 69 Q 92 85 76 85 H 8 V 31 Q 8 15 24 15 Z\"/></svg>"
+  },
+  {
+    "id": "text_box",
+    "prst": "rect",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetTextBox",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 15 H 90 V 85 H 10 Z M 26 33 H 74 M 50 33 V 68\"/></svg>",
+    "default_no_fill": true,
+    "is_textbox": true
+  },
+  {
+    "id": "ellipse",
+    "prst": "ellipse",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetEllipse",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 10 C 78 10 92 27 92 50 C 92 73 78 90 50 90 C 22 90 8 73 8 50 C 8 27 22 10 50 10 Z\"/></svg>"
+  },
+  {
+    "id": "triangle",
+    "prst": "triangle",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetTriangle",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 10 L 92 88 L 8 88 Z\"/></svg>"
+  },
+  {
+    "id": "rtTriangle",
+    "prst": "rtTriangle",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetRtTriangle",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 10 L 90 88 L 10 88 Z\"/></svg>"
+  },
+  {
+    "id": "parallelogram",
+    "prst": "parallelogram",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetParallelogram",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 26 16 H 92 L 74 84 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "trapezoid",
+    "prst": "trapezoid",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetTrapezoid",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 26 16 H 74 L 92 84 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "diamond",
+    "prst": "diamond",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetDiamond",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 92 50 L 50 92 L 8 50 Z\"/></svg>"
+  },
+  {
+    "id": "pentagon",
+    "prst": "pentagon",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetPentagon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 91 38 L 75 88 L 25 88 L 9 38 Z\"/></svg>"
+  },
+  {
+    "id": "hexagon",
+    "prst": "hexagon",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetHexagon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 28 12 H 72 L 92 50 L 72 88 H 28 L 8 50 Z\"/></svg>"
+  },
+  {
+    "id": "heptagon",
+    "prst": "heptagon",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetHeptagon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 83 24 L 91 60 L 68 89 L 32 89 L 9 60 L 17 24 Z\"/></svg>"
+  },
+  {
+    "id": "octagon",
+    "prst": "octagon",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetOctagon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 32 8 H 68 L 92 32 V 68 L 68 92 H 32 L 8 68 V 32 Z\"/></svg>"
+  },
+  {
+    "id": "decagon",
+    "prst": "decagon",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetDecagon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 75 16 L 90 37 L 90 63 L 75 84 L 50 92 L 25 84 L 10 63 L 10 37 L 25 16 Z\"/></svg>"
+  },
+  {
+    "id": "dodecagon",
+    "prst": "dodecagon",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetDodecagon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 71 14 L 86 29 L 92 50 L 86 71 L 71 86 L 50 92 L 29 86 L 14 71 L 8 50 L 14 29 L 29 14 Z\"/></svg>"
+  },
+  {
+    "id": "pie",
+    "prst": "pie",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetPie",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 50 L 90 50 C 90 73 72 90 50 90 C 27 90 10 73 10 50 C 10 27 27 10 50 10 Z\"/></svg>"
+  },
+  {
+    "id": "chord",
+    "prst": "chord",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetChord",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 10 C 78 10 92 32 87 58 L 20 82 C 8 68 8 34 24 18 C 32 12 41 10 50 10 Z\"/></svg>"
+  },
+  {
+    "id": "teardrop",
+    "prst": "teardrop",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetTeardrop",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 12 H 88 V 50 C 88 73 71 90 50 90 C 29 90 12 73 12 50 C 12 29 29 12 50 12 Z\"/></svg>"
+  },
+  {
+    "id": "frame",
+    "prst": "frame",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetFrame",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 12 H 92 V 88 H 8 Z M 22 26 V 74 H 78 V 26 Z\"/></svg>"
+  },
+  {
+    "id": "halfFrame",
+    "prst": "halfFrame",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetHalfFrame",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 L 76 28 H 28 V 74 L 10 88 Z\"/></svg>"
+  },
+  {
+    "id": "corner",
+    "prst": "corner",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetCorner",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 34 V 66 H 90 V 88 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "diagStripe",
+    "prst": "diagStripe",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetDiagStripe",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 46 10 H 90 L 10 90 V 46 Z\"/></svg>"
+  },
+  {
+    "id": "plus",
+    "prst": "plus",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetPlus",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 36 8 H 64 V 36 H 92 V 64 H 64 V 92 H 36 V 64 H 8 V 36 H 36 Z\"/></svg>"
+  },
+  {
+    "id": "plaque",
+    "prst": "plaque",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetPlaque",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 14 H 76 Q 76 28 90 28 V 72 Q 76 72 76 86 H 24 Q 24 72 10 72 V 28 Q 24 28 24 14 Z\"/></svg>"
+  },
+  {
+    "id": "can",
+    "prst": "can",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetCan",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 16 24 C 16 14 84 14 84 24 V 76 C 84 86 16 86 16 76 Z M 16 24 C 16 34 84 34 84 24\"/></svg>"
+  },
+  {
+    "id": "cube",
+    "prst": "cube",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetCube",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 30 L 30 12 H 90 V 70 L 70 88 H 10 Z M 10 30 H 70 V 88 M 70 30 L 90 12\"/></svg>"
+  },
+  {
+    "id": "bevel",
+    "prst": "bevel",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetBevel",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 14 H 90 V 86 H 10 Z M 24 28 H 76 V 72 H 24 Z M 10 14 L 24 28 M 90 14 L 76 28 M 90 86 L 76 72 M 10 86 L 24 72\"/></svg>"
+  },
+  {
+    "id": "donut",
+    "prst": "donut",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetDonut",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 C 75 8 92 25 92 50 C 92 75 75 92 50 92 C 25 92 8 75 8 50 C 8 25 25 8 50 8 Z M 50 30 C 37 30 30 37 30 50 C 30 63 37 70 50 70 C 63 70 70 63 70 50 C 70 37 63 30 50 30 Z\"/></svg>"
+  },
+  {
+    "id": "noSmoking",
+    "prst": "noSmoking",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetNoSmoking",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 C 75 8 92 25 92 50 C 92 75 75 92 50 92 C 25 92 8 75 8 50 C 8 25 25 8 50 8 Z M 25 25 L 75 75\"/></svg>"
+  },
+  {
+    "id": "blockArc",
+    "prst": "blockArc",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetBlockArc",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 68 C 10 34 28 18 50 18 C 72 18 90 34 90 68 H 72 C 72 46 62 36 50 36 C 38 36 28 46 28 68 Z\"/></svg>"
+  },
+  {
+    "id": "foldedCorner",
+    "prst": "foldedCorner",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetFoldedCorner",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 12 H 88 V 68 L 68 88 H 12 Z M 68 88 V 68 H 88\"/></svg>"
+  },
+  {
+    "id": "smileyFace",
+    "prst": "smileyFace",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetSmileyFace",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 C 75 8 92 25 92 50 C 92 75 75 92 50 92 C 25 92 8 75 8 50 C 8 25 25 8 50 8 Z M 34 38 L 38 38 M 62 38 L 66 38 M 30 60 Q 50 78 70 60\"/></svg>"
+  },
+  {
+    "id": "heart",
+    "prst": "heart",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetHeart",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 88 C 20 68 8 48 8 30 C 8 17 18 8 30 8 C 40 8 47 14 50 22 C 53 14 60 8 70 8 C 82 8 92 17 92 30 C 92 48 80 68 50 88 Z\"/></svg>"
+  },
+  {
+    "id": "lightningBolt",
+    "prst": "lightningBolt",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetLightningBolt",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 42 8 H 76 L 54 44 H 82 L 32 92 L 46 54 H 20 Z\"/></svg>"
+  },
+  {
+    "id": "sun",
+    "prst": "sun",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetSun",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 58 26 L 76 18 L 70 36 L 92 50 L 70 64 L 76 82 L 58 74 L 50 92 L 42 74 L 24 82 L 30 64 L 8 50 L 30 36 L 24 18 L 42 26 Z\"/></svg>"
+  },
+  {
+    "id": "moon",
+    "prst": "moon",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetMoon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 68 10 C 38 12 20 30 20 50 C 20 70 38 88 68 90 C 48 78 46 64 46 50 C 46 36 48 22 68 10 Z\"/></svg>"
+  },
+  {
+    "id": "cloud",
+    "prst": "cloud",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetCloud",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 76 C 12 76 6 66 10 56 C 12 46 22 40 30 42 C 34 26 48 18 62 24 C 72 28 78 38 78 46 C 88 48 94 58 90 68 C 86 74 80 76 74 76 Z\"/></svg>"
+  },
+  {
+    "id": "arc",
+    "prst": "arc",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetArc",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 20 14 C 66 14 86 38 86 86\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "leftBracket",
+    "prst": "leftBracket",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetLeftBracket",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 68 10 Q 34 10 34 26 V 74 Q 34 90 68 90\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "rightBracket",
+    "prst": "rightBracket",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetRightBracket",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 32 10 Q 66 10 66 26 V 74 Q 66 90 32 90\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "leftBrace",
+    "prst": "leftBrace",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetLeftBrace",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 68 10 Q 48 10 48 26 V 40 L 28 50 L 48 60 V 74 Q 48 90 68 90\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "rightBrace",
+    "prst": "rightBrace",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetRightBrace",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 32 10 Q 52 10 52 26 V 40 L 72 50 L 52 60 V 74 Q 52 90 32 90\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "rightArrow",
+    "prst": "rightArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetRightArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 34 H 56 V 16 L 92 50 L 56 84 V 66 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "leftArrow",
+    "prst": "leftArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 92 34 H 44 V 16 L 8 50 L 44 84 V 66 H 92 Z\"/></svg>"
+  },
+  {
+    "id": "upArrow",
+    "prst": "upArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetUpArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 84 44 H 66 V 92 H 34 V 44 H 16 Z\"/></svg>"
+  },
+  {
+    "id": "downArrow",
+    "prst": "downArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetDownArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 34 8 H 66 V 56 H 84 L 50 92 L 16 56 H 34 Z\"/></svg>"
+  },
+  {
+    "id": "leftRightArrow",
+    "prst": "leftRightArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftRightArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 50 L 34 22 V 36 H 66 V 22 L 92 50 L 66 78 V 64 H 34 V 78 Z\"/></svg>"
+  },
+  {
+    "id": "upDownArrow",
+    "prst": "upDownArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetUpDownArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 78 34 H 64 V 66 H 78 L 50 92 L 22 66 H 36 V 34 H 22 Z\"/></svg>"
+  },
+  {
+    "id": "quadArrow",
+    "prst": "quadArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetQuadArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 66 24 H 58 V 42 H 76 V 34 L 92 50 L 76 66 V 58 H 58 V 76 H 66 L 50 92 L 34 76 H 42 V 58 H 24 V 66 L 8 50 L 24 34 V 42 H 42 V 24 H 34 Z\"/></svg>"
+  },
+  {
+    "id": "leftRightUpArrow",
+    "prst": "leftRightUpArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftRightUpArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 10 L 68 30 H 58 V 56 H 76 V 46 L 92 64 L 76 82 V 72 H 24 V 82 L 8 64 L 24 46 V 56 H 42 V 30 H 32 Z\"/></svg>"
+  },
+  {
+    "id": "bentArrow",
+    "prst": "bentArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetBentArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 18 90 V 46 Q 18 28 36 28 H 66 V 14 L 90 36 L 66 58 V 44 H 38 V 90 Z\"/></svg>"
+  },
+  {
+    "id": "uturnArrow",
+    "prst": "uturnArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetUturnArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 90 V 38 C 14 14 80 14 80 38 V 54 H 92 L 72 80 L 52 54 H 64 V 38 C 64 28 30 28 30 38 V 90 Z\"/></svg>"
+  },
+  {
+    "id": "leftUpArrow",
+    "prst": "leftUpArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftUpArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 62 10 L 84 32 H 72 V 72 H 32 V 84 L 10 62 L 32 40 V 52 H 52 V 32 H 40 Z\"/></svg>"
+  },
+  {
+    "id": "bentUpArrow",
+    "prst": "bentUpArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetBentUpArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 66 H 58 V 36 H 44 L 68 12 L 92 36 H 78 V 86 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "curvedRightArrow",
+    "prst": "curvedRightArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetCurvedRightArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 22 14 C 54 14 70 30 70 60 H 86 L 62 88 L 38 60 H 54 C 54 40 42 30 22 30 Z\"/></svg>"
+  },
+  {
+    "id": "curvedLeftArrow",
+    "prst": "curvedLeftArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetCurvedLeftArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 78 14 C 46 14 30 30 30 60 H 14 L 38 88 L 62 60 H 46 C 46 40 58 30 78 30 Z\"/></svg>"
+  },
+  {
+    "id": "curvedUpArrow",
+    "prst": "curvedUpArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetCurvedUpArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 78 C 14 46 30 30 60 30 V 14 L 88 38 L 60 62 V 46 C 40 46 30 58 30 78 Z\"/></svg>"
+  },
+  {
+    "id": "curvedDownArrow",
+    "prst": "curvedDownArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetCurvedDownArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 22 C 14 54 30 70 60 70 V 86 L 88 62 L 60 38 V 54 C 40 54 30 42 30 22 Z\"/></svg>"
+  },
+  {
+    "id": "stripedRightArrow",
+    "prst": "stripedRightArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetStripedRightArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 34 H 14 V 66 H 8 Z M 20 34 H 28 V 66 H 20 Z M 34 34 H 58 V 18 L 92 50 L 58 82 V 66 H 34 Z\"/></svg>"
+  },
+  {
+    "id": "notchedRightArrow",
+    "prst": "notchedRightArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetNotchedRightArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 34 H 56 V 18 L 92 50 L 56 82 V 66 H 8 L 22 50 Z\"/></svg>"
+  },
+  {
+    "id": "homePlate",
+    "prst": "homePlate",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetHomePlate",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 20 H 68 L 92 50 L 68 80 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "chevron",
+    "prst": "chevron",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetChevron",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 18 H 64 L 92 50 L 64 82 H 8 L 36 50 Z\"/></svg>"
+  },
+  {
+    "id": "rightArrowCallout",
+    "prst": "rightArrowCallout",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetRightArrowCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 16 H 52 V 38 H 68 V 24 L 92 50 L 68 76 V 62 H 52 V 84 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "leftArrowCallout",
+    "prst": "leftArrowCallout",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftArrowCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 48 16 H 92 V 84 H 48 V 62 H 32 V 76 L 8 50 L 32 24 V 38 H 48 Z\"/></svg>"
+  },
+  {
+    "id": "upArrowCallout",
+    "prst": "upArrowCallout",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetUpArrowCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 76 32 H 62 V 48 H 84 V 92 H 16 V 48 H 38 V 32 H 24 Z\"/></svg>"
+  },
+  {
+    "id": "downArrowCallout",
+    "prst": "downArrowCallout",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetDownArrowCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 16 8 H 84 V 52 H 62 V 68 H 76 L 50 92 L 24 68 H 38 V 52 H 16 Z\"/></svg>"
+  },
+  {
+    "id": "circularArrow",
+    "prst": "circularArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetCircularArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 12 C 74 12 88 28 88 50 C 88 72 72 88 50 88 C 30 88 18 76 14 60 H 32 C 36 68 42 72 50 72 C 64 72 72 62 72 50 C 72 38 64 28 50 28 V 42 L 24 22 L 50 4 Z\"/></svg>"
+  },
+  {
+    "id": "mathPlus",
+    "prst": "mathPlus",
+    "category": "equation_shapes",
+    "label_key": "dialogs.insertShape.presetMathPlus",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 38 14 H 62 V 38 H 86 V 62 H 62 V 86 H 38 V 62 H 14 V 38 H 38 Z\"/></svg>"
+  },
+  {
+    "id": "mathMinus",
+    "prst": "mathMinus",
+    "category": "equation_shapes",
+    "label_key": "dialogs.insertShape.presetMathMinus",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 38 H 88 V 62 H 12 Z\"/></svg>"
+  },
+  {
+    "id": "mathMultiply",
+    "prst": "mathMultiply",
+    "category": "equation_shapes",
+    "label_key": "dialogs.insertShape.presetMathMultiply",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 22 12 L 50 40 L 78 12 L 88 22 L 60 50 L 88 78 L 78 88 L 50 60 L 22 88 L 12 78 L 40 50 L 12 22 Z\"/></svg>"
+  },
+  {
+    "id": "mathDivide",
+    "prst": "mathDivide",
+    "category": "equation_shapes",
+    "label_key": "dialogs.insertShape.presetMathDivide",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 40 H 86 V 60 H 14 Z M 42 14 H 58 V 30 H 42 Z M 42 70 H 58 V 86 H 42 Z\"/></svg>"
+  },
+  {
+    "id": "mathEqual",
+    "prst": "mathEqual",
+    "category": "equation_shapes",
+    "label_key": "dialogs.insertShape.presetMathEqual",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 26 H 86 V 44 H 14 Z M 14 56 H 86 V 74 H 14 Z\"/></svg>"
+  },
+  {
+    "id": "mathNotEqual",
+    "prst": "mathNotEqual",
+    "category": "equation_shapes",
+    "label_key": "dialogs.insertShape.presetMathNotEqual",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 26 H 86 V 42 H 14 Z M 14 58 H 86 V 74 H 14 Z M 62 12 L 74 16 L 38 88 L 26 84 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartProcess",
+    "prst": "flowChartProcess",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartProcess",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 18 H 90 V 82 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartAlternateProcess",
+    "prst": "flowChartAlternateProcess",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartAlternateProcess",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 22 18 H 78 Q 90 18 90 30 V 70 Q 90 82 78 82 H 22 Q 10 82 10 70 V 30 Q 10 18 22 18 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartDecision",
+    "prst": "flowChartDecision",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartDecision",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 10 L 92 50 L 50 90 L 8 50 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartInputOutput",
+    "prst": "flowChartInputOutput",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartInputOutput",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 18 H 92 L 76 82 H 8 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartPredefinedProcess",
+    "prst": "flowChartPredefinedProcess",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartPredefinedProcess",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 18 H 90 V 82 H 10 Z M 22 18 V 82 M 78 18 V 82\"/></svg>"
+  },
+  {
+    "id": "flowChartInternalStorage",
+    "prst": "flowChartInternalStorage",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartInternalStorage",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 18 H 90 V 82 H 10 Z M 26 18 V 82 M 10 34 H 90\"/></svg>"
+  },
+  {
+    "id": "flowChartDocument",
+    "prst": "flowChartDocument",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartDocument",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 16 H 90 V 76 Q 70 64 50 78 Q 30 92 10 78 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartMultidocument",
+    "prst": "flowChartMultidocument",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartMultidocument",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 26 H 78 V 78 Q 61 68 44 80 Q 27 92 10 80 Z M 22 14 H 90 V 66\"/></svg>"
+  },
+  {
+    "id": "flowChartTerminator",
+    "prst": "flowChartTerminator",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartTerminator",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 30 22 H 70 C 86 22 92 34 92 50 C 92 66 86 78 70 78 H 30 C 14 78 8 66 8 50 C 8 34 14 22 30 22 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartPreparation",
+    "prst": "flowChartPreparation",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartPreparation",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 26 16 H 74 L 92 50 L 74 84 H 26 L 8 50 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartManualInput",
+    "prst": "flowChartManualInput",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartManualInput",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 34 L 90 16 V 84 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartManualOperation",
+    "prst": "flowChartManualOperation",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartManualOperation",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 18 H 92 L 76 82 H 24 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartConnector",
+    "prst": "flowChartConnector",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartConnector",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 12 C 74 12 88 26 88 50 C 88 74 74 88 50 88 C 26 88 12 74 12 50 C 12 26 26 12 50 12 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartOffpageConnector",
+    "prst": "flowChartOffpageConnector",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartOffpageConnector",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 14 H 86 V 64 L 50 90 L 14 64 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartDelay",
+    "prst": "flowChartDelay",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartDelay",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 18 H 56 C 80 18 90 32 90 50 C 90 68 80 82 56 82 H 12 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartMerge",
+    "prst": "flowChartMerge",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartMerge",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 18 H 90 L 50 86 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartExtract",
+    "prst": "flowChartExtract",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartExtract",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 14 L 90 82 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartMagneticDisk",
+    "prst": "flowChartMagneticDisk",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartMagneticDisk",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 16 22 C 16 12 84 12 84 22 V 78 C 84 88 16 88 16 78 Z M 16 22 C 16 30 84 30 84 22 M 16 32 C 16 40 84 40 84 32\"/></svg>"
+  },
+  {
+    "id": "flowChartDisplay",
+    "prst": "flowChartDisplay",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartDisplay",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 28 18 H 68 C 84 18 92 32 92 50 C 92 68 84 82 68 82 H 28 L 8 50 Z\"/></svg>"
+  },
+  {
+    "id": "irregularSeal1",
+    "prst": "irregularSeal1",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetIrregularSeal1",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 62 24 L 82 14 L 74 36 L 94 44 L 76 58 L 88 80 L 64 74 L 54 92 L 42 74 L 18 84 L 26 62 L 6 52 L 24 38 L 14 18 L 38 26 Z\"/></svg>"
+  },
+  {
+    "id": "irregularSeal2",
+    "prst": "irregularSeal2",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetIrregularSeal2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 52 6 L 64 26 L 88 12 L 78 38 L 94 50 L 76 62 L 90 84 L 62 76 L 50 94 L 38 74 L 14 86 L 24 60 L 6 48 L 26 36 L 16 14 L 40 26 Z\"/></svg>"
+  },
+  {
+    "id": "star4",
+    "prst": "star4",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar4",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 62 38 L 92 50 L 62 62 L 50 92 L 38 62 L 8 50 L 38 38 Z\"/></svg>"
+  },
+  {
+    "id": "star5",
+    "prst": "star5",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar5",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 62 36 L 92 38 L 68 58 L 76 88 L 50 72 L 24 88 L 32 58 L 8 38 L 38 36 Z\"/></svg>"
+  },
+  {
+    "id": "star6",
+    "prst": "star6",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar6",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 62 28 L 86 28 L 74 50 L 86 72 L 62 72 L 50 92 L 38 72 L 14 72 L 26 50 L 14 28 L 38 28 Z\"/></svg>"
+  },
+  {
+    "id": "star7",
+    "prst": "star7",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar7",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 60 28 L 82 22 L 72 44 L 91 58 L 68 64 L 68 88 L 50 74 L 32 88 L 32 64 L 9 58 L 28 44 L 18 22 L 40 28 Z\"/></svg>"
+  },
+  {
+    "id": "star8",
+    "prst": "star8",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar8",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 58 28 L 80 20 L 72 42 L 92 50 L 72 58 L 80 80 L 58 72 L 50 92 L 42 72 L 20 80 L 28 58 L 8 50 L 28 42 L 20 20 L 42 28 Z\"/></svg>"
+  },
+  {
+    "id": "star10",
+    "prst": "star10",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar10",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 58 24 L 74 16 L 68 34 L 88 38 L 72 50 L 88 62 L 68 66 L 74 84 L 58 76 L 50 92 L 42 76 L 26 84 L 32 66 L 12 62 L 28 50 L 12 38 L 32 34 L 26 16 L 42 24 Z\"/></svg>"
+  },
+  {
+    "id": "star12",
+    "prst": "star12",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar12",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 56 26 L 71 14 L 66 32 L 86 29 L 74 44 L 92 50 L 74 56 L 86 71 L 66 68 L 71 86 L 56 74 L 50 92 L 44 74 L 29 86 L 34 68 L 14 71 L 26 56 L 8 50 L 26 44 L 14 29 L 34 32 L 29 14 L 44 26 Z\"/></svg>"
+  },
+  {
+    "id": "star16",
+    "prst": "star16",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar16",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 55 24 L 66 12 L 62 28 L 79 20 L 69 34 L 88 34 L 72 44 L 92 50 L 72 56 L 88 66 L 69 66 L 79 80 L 62 72 L 66 88 L 55 76 L 50 92 L 45 76 L 34 88 L 38 72 L 21 80 L 31 66 L 12 66 L 28 56 L 8 50 L 28 44 L 12 34 L 31 34 L 21 20 L 38 28 L 34 12 L 45 24 Z\"/></svg>"
+  },
+  {
+    "id": "star24",
+    "prst": "star24",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar24",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 53.3 25.2 L 60.9 9.4 L 59.6 26.9 L 71 13.6 L 65.2 30.2 L 79.7 20.3 L 69.8 34.8 L 86.4 29 L 73.1 40.4 L 90.6 39.1 L 74.8 46.7 L 92 50 L 74.8 53.3 L 90.6 60.9 L 73.1 59.6 L 86.4 71 L 69.8 65.2 L 79.7 79.7 L 65.2 69.8 L 71 86.4 L 59.6 73.1 L 60.9 90.6 L 53.3 74.8 L 50 92 L 46.7 74.8 L 39.1 90.6 L 40.4 73.1 L 29 86.4 L 34.8 69.8 L 20.3 79.7 L 30.2 65.2 L 13.6 71 L 26.9 59.6 L 9.4 60.9 L 25.2 53.3 L 8 50 L 25.2 46.7 L 9.4 39.1 L 26.9 40.4 L 13.6 29 L 30.2 34.8 L 20.3 20.3 L 34.8 30.2 L 29 13.6 L 40.4 26.9 L 39.1 9.4 L 46.7 25.2 Z\"/></svg>"
+  },
+  {
+    "id": "star32",
+    "prst": "star32",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetStar32",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 8 L 52.7 22.1 L 58.2 8.8 L 58.1 23.2 L 66.1 11.2 L 63.2 25.3 L 73.3 15.1 L 67.8 28.4 L 79.7 20.3 L 71.6 32.2 L 84.9 26.7 L 74.7 36.8 L 88.8 33.9 L 76.8 41.9 L 91.2 41.8 L 77.9 47.3 L 92 50 L 77.9 52.7 L 91.2 58.2 L 76.8 58.1 L 88.8 66.1 L 74.7 63.2 L 84.9 73.3 L 71.6 67.8 L 79.7 79.7 L 67.8 71.6 L 73.3 84.9 L 63.2 74.7 L 66.1 88.8 L 58.1 76.8 L 58.2 91.2 L 52.7 77.9 L 50 92 L 47.3 77.9 L 41.8 91.2 L 41.9 76.8 L 33.9 88.8 L 36.8 74.7 L 26.7 84.9 L 32.2 71.6 L 20.3 79.7 L 28.4 67.8 L 15.1 73.3 L 25.3 63.2 L 11.2 66.1 L 23.2 58.1 L 8.8 58.2 L 22.1 52.7 L 8 50 L 22.1 47.3 L 8.8 41.8 L 23.2 41.9 L 11.2 33.9 L 25.3 36.8 L 15.1 26.7 L 28.4 32.2 L 20.3 20.3 L 32.2 28.4 L 26.7 15.1 L 36.8 25.3 L 33.9 11.2 L 41.9 23.2 L 41.8 8.8 L 47.3 22.1 Z\"/></svg>"
+  },
+  {
+    "id": "ribbon",
+    "prst": "ribbon",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetRibbon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 36 H 24 V 24 H 76 V 36 H 90 L 82 54 L 90 72 H 68 V 60 H 32 V 72 H 10 L 18 54 Z\"/></svg>"
+  },
+  {
+    "id": "ribbon2",
+    "prst": "ribbon2",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetRibbon2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 26 H 32 V 38 H 68 V 26 H 90 L 82 44 L 90 62 H 76 V 74 H 24 V 62 H 10 L 18 44 Z\"/></svg>"
+  },
+  {
+    "id": "ellipseRibbon",
+    "prst": "ellipseRibbon",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetEllipseRibbon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 36 Q 50 18 88 36 L 82 64 Q 50 48 18 64 Z\"/></svg>"
+  },
+  {
+    "id": "ellipseRibbon2",
+    "prst": "ellipseRibbon2",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetEllipseRibbon2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 64 Q 50 82 88 64 L 82 36 Q 50 52 18 36 Z\"/></svg>"
+  },
+  {
+    "id": "verticalScroll",
+    "prst": "verticalScroll",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetVerticalScroll",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 22 24 C 22 12 86 12 86 24 V 74 C 86 86 72 86 72 74 V 24 H 22 V 76 C 22 88 10 88 10 76 Z\"/></svg>"
+  },
+  {
+    "id": "horizontalScroll",
+    "prst": "horizontalScroll",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetHorizontalScroll",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 20 18 H 80 C 90 18 90 42 80 42 V 82 H 20 C 10 82 10 58 20 58 Z\"/></svg>"
+  },
+  {
+    "id": "wave",
+    "prst": "wave",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetWave",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 26 Q 30 12 50 26 Q 70 40 90 26 V 74 Q 70 88 50 74 Q 30 60 10 74 Z\"/></svg>"
+  },
+  {
+    "id": "doubleWave",
+    "prst": "doubleWave",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetDoubleWave",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 8 28 Q 22 14 36 28 Q 50 42 64 28 Q 78 14 92 28 V 72 Q 78 86 64 72 Q 50 58 36 72 Q 22 86 8 72 Z\"/></svg>"
+  },
+  {
+    "id": "wedgeRectCallout",
+    "prst": "wedgeRectCallout",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetWedgeRectCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 68 H 46 L 24 90 L 30 68 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "wedgeRoundRectCallout",
+    "prst": "wedgeRoundRectCallout",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetWedgeRoundRectCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 22 12 H 78 Q 90 12 90 24 V 56 Q 90 68 78 68 H 46 L 24 90 L 30 68 H 22 Q 10 68 10 56 V 24 Q 10 12 22 12 Z\"/></svg>"
+  },
+  {
+    "id": "wedgeEllipseCallout",
+    "prst": "wedgeEllipseCallout",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetWedgeEllipseCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 10 C 76 10 92 24 92 40 C 92 56 76 68 50 68 L 24 90 L 32 64 C 18 58 8 50 8 40 C 8 24 24 10 50 10 Z\"/></svg>"
+  },
+  {
+    "id": "cloudCallout",
+    "prst": "cloudCallout",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetCloudCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 64 C 12 64 6 54 10 44 C 12 34 22 28 30 30 C 34 14 48 8 62 14 C 72 18 78 26 78 34 C 88 36 94 46 90 56 C 86 62 80 64 74 64 Z M 22 72 H 32 V 82 H 22 Z M 10 84 H 18 V 92 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "borderCallout1",
+    "prst": "borderCallout1",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetBorderCallout1",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 28 14 H 90 V 62 H 28 Z M 28 38 L 10 84\"/></svg>"
+  },
+  {
+    "id": "borderCallout2",
+    "prst": "borderCallout2",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetBorderCallout2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 32 14 H 90 V 62 H 32 Z M 32 38 L 20 38 L 10 84\"/></svg>"
+  },
+  {
+    "id": "borderCallout3",
+    "prst": "borderCallout3",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetBorderCallout3",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 32 14 H 90 V 62 H 32 Z M 32 38 H 22 V 68 L 10 86\"/></svg>"
+  },
+  {
+    "id": "accentCallout1",
+    "prst": "accentCallout1",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetAccentCallout1",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 28 14 H 90 V 62 H 28 Z M 28 14 V 62 M 28 38 L 10 84\"/></svg>"
+  },
+  {
+    "id": "accentCallout2",
+    "prst": "accentCallout2",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetAccentCallout2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 32 14 H 90 V 62 H 32 Z M 32 14 V 62 M 32 38 H 20 L 10 84\"/></svg>"
+  },
+  {
+    "id": "accentCallout3",
+    "prst": "accentCallout3",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetAccentCallout3",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 32 14 H 90 V 62 H 32 Z M 32 14 V 62 M 32 38 H 22 V 68 L 10 86\"/></svg>"
+  },
+  {
+    "id": "callout1",
+    "prst": "callout1",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetCallout1",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 30 14 H 90 V 60 H 30 M 28 36 L 10 86\"/></svg>"
+  },
+  {
+    "id": "callout2",
+    "prst": "callout2",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetCallout2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 34 14 H 90 V 60 H 34 M 32 36 H 20 L 10 86\"/></svg>"
+  },
+  {
+    "id": "callout3",
+    "prst": "callout3",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetCallout3",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 34 14 H 90 V 60 H 34 M 32 36 H 22 V 68 L 10 86\"/></svg>"
+  },
+  {
+    "id": "actionButtonBackPrevious",
+    "prst": "actionButtonBackPrevious",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonBack",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 68 28 L 32 50 L 68 72 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonForwardNext",
+    "prst": "actionButtonForwardNext",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonForward",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 32 28 L 68 50 L 32 72 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonBeginning",
+    "prst": "actionButtonBeginning",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonBeginning",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 26 28 H 34 V 72 H 26 Z M 74 28 L 40 50 L 74 72 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonEnd",
+    "prst": "actionButtonEnd",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonEnd",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 26 28 L 60 50 L 26 72 Z M 66 28 H 74 V 72 H 66 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonHome",
+    "prst": "actionButtonHome",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonHome",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 50 26 L 26 48 H 34 V 72 H 66 V 48 H 74 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonInformation",
+    "prst": "actionButtonInformation",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonInformation",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 46 28 H 54 V 36 H 46 Z M 46 44 H 54 V 74 H 46 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonReturn",
+    "prst": "actionButtonReturn",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonReturn",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 68 30 V 58 H 36 V 46 L 22 62 L 36 78 V 66 H 76 V 30 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonDocument",
+    "prst": "actionButtonDocument",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonDocument",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 32 26 H 58 L 68 36 V 74 H 32 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonSound",
+    "prst": "actionButtonSound",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonSound",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 26 42 H 40 L 58 26 V 74 L 40 58 H 26 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonMovie",
+    "prst": "actionButtonMovie",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonMovie",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 26 30 H 74 V 70 H 26 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonHelp",
+    "prst": "actionButtonHelp",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonHelp",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z M 38 36 Q 50 24 62 34 Q 68 42 50 52 V 60 M 46 68 H 54 V 76 H 46 Z\"/></svg>"
+  },
+  {
+    "id": "actionButtonBlank",
+    "prst": "actionButtonBlank",
+    "category": "action_buttons",
+    "label_key": "dialogs.insertShape.presetActionButtonBlank",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z\"/></svg>"
+  }
+]

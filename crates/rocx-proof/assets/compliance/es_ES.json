@@ -1,0 +1,126 @@
+{
+  "id": "compliance.es-ES",
+  "language": "es-ES",
+  "version": "1.0.0",
+  "sources": [
+    "Real Academia Española — Ortografía de la lengua española",
+    "W3C Internationalization Language Enablement (w3.org/TR/typography)"
+  ],
+  "rules": [
+    {
+      "id": "compliance.es-ES.typography.spanish_quotes",
+      "domain": "typography",
+      "title": "Comillas españolas («…»)",
+      "description": "Utilice comillas latinas («…») en lugar de comillas rectas ASCII.",
+      "sourceRef": "RAE Ortografía §3.4.8",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "straightQuotes",
+        "openDouble": "«",
+        "closeDouble": "»",
+        "openSingle": "“",
+        "closeSingle": "”",
+        "apostrophe": "’"
+      }
+    },
+    {
+      "id": "compliance.es-ES.typography.dashes_ellipsis",
+      "domain": "typography",
+      "title": "Raya (—) y puntos suspensivos (…)",
+      "description": "Sustituya '--' por raya (—) y '...' por puntos suspensivos (…).",
+      "sourceRef": "RAE Ortografía §3.4.7",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "dashAndSymbol",
+        "doubleHyphenTo": "—",
+        "tripleHyphenTo": "—",
+        "numericRangeHyphenTo": "–",
+        "tripleDotTo": "…",
+        "multiplicationX": true
+      }
+    },
+    {
+      "id": "compliance.es-ES.typography.punctuation_spacing",
+      "domain": "typography",
+      "title": "Espaciado de puntuación",
+      "description": "No deje espacio antes de los signos de puntuación y añada espacio tras coma y punto y coma.",
+      "sourceRef": "RAE Ortografía",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "punctuationSpacing",
+        "punctuation": [",", ".", ";", ":", "!", "?"],
+        "forbidBefore": true,
+        "requireAfter": " "
+      }
+    },
+    {
+      "id": "compliance.es-ES.orthography.lowercase_months_days",
+      "domain": "orthography",
+      "title": "Minúscula en meses y días",
+      "description": "En español, los días de la semana y los meses se escriben con minúscula inicial.",
+      "sourceRef": "RAE Ortografía §4.2.4",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "capitalization",
+        "forbiddenCapitalizedWords": [
+          "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto",
+          "Septiembre", "Octubre", "Noviembre", "Diciembre",
+          "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"
+        ]
+      }
+    },
+    {
+      "id": "compliance.es-ES.orthography.a_traves",
+      "domain": "orthography",
+      "title": "Ortografía: a través",
+      "description": "La forma correcta es 'a través' con tilde.",
+      "sourceRef": "RAE DPD",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "a traves",
+        "replacement": "a través",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.es-ES.writing.mas_sin_embargo",
+      "domain": "writing",
+      "title": "Redundancia: sin embargo",
+      "description": "Evite la redundancia 'mas sin embargo'; utilice 'sin embargo'.",
+      "sourceRef": "RAE DPD",
+      "enabledByDefault": true,
+      "autoFixSafe": true,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "mas sin embargo",
+        "replacement": "sin embargo",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    },
+    {
+      "id": "compliance.es-ES.writing.en_base_a",
+      "domain": "writing",
+      "title": "Estilo: con base en",
+      "description": "Se recomienda sustituir 'en base a' por 'con base en' o 'según'.",
+      "sourceRef": "RAE DPD",
+      "enabledByDefault": true,
+      "autoFixSafe": false,
+      "matcher": {
+        "kind": "literal",
+        "pattern": "en base a",
+        "replacement": "con base en",
+        "caseSensitive": false,
+        "wholeWord": true
+      }
+    }
+  ]
+}
+
