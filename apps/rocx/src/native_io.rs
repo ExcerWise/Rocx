@@ -69,6 +69,7 @@ pub enum FileDialogKind {
     InstallDictionary,
     InstallDictionaryDic,
     InstallCompliancePack,
+    ImportEditionLicense,
 }
 
 /// Static native OS file filter entry.
@@ -353,6 +354,17 @@ const COMPLIANCE_PACK_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
     label: "Compliance Rule Package (.json)",
     extensions: &["json"],
 }];
+
+const EDITION_LICENSE_FILTERS: &[FileFilterSpec] = &[
+    FileFilterSpec {
+        label: "License Files (.rocxlic, .json)",
+        extensions: &["rocxlic", "json"],
+    },
+    FileFilterSpec {
+        label: "All Files",
+        extensions: &["*"],
+    },
+];
 
 const DICTIONARY_FILTERS: &[FileFilterSpec] = &[
     FileFilterSpec {
@@ -911,6 +923,7 @@ pub fn file_filters_for_kind(kind: FileDialogKind) -> &'static [FileFilterSpec] 
         FileDialogKind::InstallDictionary => DICTIONARY_FILTERS,
         FileDialogKind::InstallDictionaryDic => DICTIONARY_DIC_FILTERS,
         FileDialogKind::InstallCompliancePack => COMPLIANCE_PACK_FILTERS,
+        FileDialogKind::ImportEditionLicense => EDITION_LICENSE_FILTERS,
     }
 }
 

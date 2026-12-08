@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -142,12 +142,52 @@ pub struct EditionActionOutcome {
     pub updated_docx_bytes: Option<Vec<u8>>,
 }
 
+/// Optional activation prompt descriptor returned by [`EditionHooks::about_license_prompt`]
+/// when the edition supports importing a license artifact from the About dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionLicensePrompt {
+    /// Button label shown in the About dialog (for example `"I have a license..."`).
+    pub button_label: String,
+    /// Native file picker title (for example `"Select License File (.rocxlic)"`).
+    pub file_dialog_title: String,
+    /// Optional explanatory hint shown above the button (for example invalid or expired license).
+    pub status_hint: Option<String>,
+}
+
 /// Extension hooks allowing derivative editions (such as `Rocx Pro`) to customize startup,
 /// fonts, codecs, session policies, and optional desktop UI actions without forking the core app.
 pub trait EditionHooks: Send + Sync + 'static {
     /// Returns metadata describing this edition's identity and enabled capabilities.
     fn edition(&self) -> EditionInfo {
         EditionInfo::COMMUNITY
+    }
+
+    /// Returns optional edition-specific lines displayed below the version info in the About dialog
+    /// (empty for default Community builds).
+    fn about_info_lines(&self, _profile: &ProfilePaths) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Returns an optional license import prompt displayed in the About dialog when no valid
+    /// license is active (`None` for Community builds or already-licensed builds).
+    fn about_license_prompt(&self, _profile: &ProfilePaths) -> Option<EditionLicensePrompt> {
+        None
+    }
+
+    /// Validates and installs raw license file contents into the writable application profile
+    /// folder, returning a user-facing confirmation message on success.
+    fn install_license_bytes(&self, _profile: &ProfilePaths, _bytes: &[u8]) -> Result<String, String> {
+        Err("license import is not supported in this build".to_owned())
+    }
+
+    /// Reads, validates, and copies a selected license file into the writable application profile
+    /// folder, returning a user-facing confirmation message on success.
+    fn install_license_file(
+        &self,
+        _profile: &ProfilePaths,
+        _source_path: &Path,
+    ) -> Result<String, String> {
+        Err("license import is not supported in this build".to_owned())
     }
 
     /// Runs early startup validation or initialization against the resolved user profile.

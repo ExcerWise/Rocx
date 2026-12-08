@@ -2116,6 +2116,10 @@ impl AppWorkspaceView {
             dialogs::compliance_dialog::apply_picked_compliance_pack_file(self, path, window, cx);
             return;
         }
+        if kind == FileDialogKind::ImportEditionLicense {
+            dialogs::proofing_templates::apply_picked_edition_license_file(self, path, window, cx);
+            return;
+        }
         if kind == FileDialogKind::Concordance {
             match execute_apply_concordance(&mut self.state, path) {
                 Ok(()) => {
@@ -4190,6 +4194,7 @@ fn open_dialog_title(kind: FileDialogKind, cat: &rocx_i18n::Catalog) -> String {
         FileDialogKind::InstallCompliancePack => {
             "Select Compliance Rule Package (.json)".to_owned()
         }
+        FileDialogKind::ImportEditionLicense => "Select License File (.rocxlic)".to_owned(),
         _ => "Choose File".to_owned(),
     }
 }

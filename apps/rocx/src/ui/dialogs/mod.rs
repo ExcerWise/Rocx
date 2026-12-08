@@ -528,7 +528,7 @@ const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32 {
         | ActiveDialog::MarkdownSaveLossPrompt
         | ActiveDialog::OdtSaveLossPrompt
         | ActiveDialog::ExportLossPrompt => 360.0,
-        ActiveDialog::About => 400.0,
+        ActiveDialog::About => 440.0,
         ActiveDialog::TableFormula => 330.0,
         ActiveDialog::MarkTocEntry => 320.0,
         ActiveDialog::Hyperlink => 310.0,
@@ -1827,7 +1827,22 @@ fn prepare_dialog_state_and_inputs(
             Some("font_viewer.sample")
         }
         ActiveDialog::About => {
-            ws.dialog_host.about = proofing_templates::AboutDialogState::default();
+            ws.dialog_host.about = proofing_templates::AboutDialogState {
+                edition_lines: ws.state.edition_hooks.about_info_lines(&ws.state.profile),
+                license_prompt: ws
+                    .state
+                    .edition_hooks
+                    .about_license_prompt(&ws.state.profile),
+                ..proofing_templates::AboutDialogState::default()
+            };
+            sync_input_pair(
+                ws,
+                "about.license_paste",
+                "",
+                "Paste license file contents...",
+                window,
+                cx,
+            );
             None
         }
         ActiveDialog::OnboardingWizard => {
@@ -3947,6 +3962,10 @@ fn sync_input_to_dialog_state(
         "edition.field.5" => h.edition_action.set_text_slot(5, val),
         "edition.field.6" => h.edition_action.set_text_slot(6, val),
         "edition.field.7" => h.edition_action.set_text_slot(7, val),
+        "about.license_paste" => {
+            h.about.license_paste_text = val;
+            h.about.error_message = None;
+        }
         _ => {}
     }
     if refresh_font_caps {

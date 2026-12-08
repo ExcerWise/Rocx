@@ -33,7 +33,7 @@ use crate::measurement::{
     LengthUnit, MeasurementSystem, eval_integer_usize, eval_length_pt, eval_percent, format_length,
     format_percent,
 };
-use crate::native_io::{confined_templates_dir, open_folder_in_file_manager};
+use crate::native_io::{FileDialogKind, confined_templates_dir, open_folder_in_file_manager};
 use crate::profile::{
     ProfilePaths, add_and_save_custom_word, resolve_template_language_folder_exact,
 };
@@ -2690,8 +2690,82 @@ pub(crate) const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/ExcerWise/Rocx
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct AboutDialogState {
+    pub(crate) edition_lines: Vec<String>,
+    pub(crate) license_prompt: Option<crate::launcher::EditionLicensePrompt>,
+    pub(crate) show_license_import: bool,
+    pub(crate) license_paste_text: String,
     pub(crate) status_message: Option<String>,
     pub(crate) error_message: Option<String>,
+}
+
+pub(crate) fn apply_license_install_outcome(
+    state: &mut AboutDialogState,
+    hooks: &dyn crate::launcher::EditionHooks,
+    profile: &ProfilePaths,
+    outcome: Result<String, String>,
+) -> bool {
+    match outcome {
+        Ok(msg) => {
+            state.edition_lines = hooks.about_info_lines(profile);
+            state.license_prompt = hooks.about_license_prompt(profile);
+            state.show_license_import = false;
+            state.license_paste_text.clear();
+            state.error_message = None;
+            state.status_message = Some(msg);
+            true
+        }
+        Err(err) => {
+            state.status_message = None;
+            state.error_message = Some(err);
+            false
+        }
+    }
+}
+
+pub(crate) fn apply_picked_edition_license_file(
+    ws: &mut AppWorkspaceView,
+    path: &Path,
+    window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    let outcome = ws
+        .state
+        .edition_hooks
+        .install_license_file(&ws.state.profile, path);
+    if apply_license_install_outcome(
+        &mut ws.dialog_host.about,
+        ws.state.edition_hooks.as_ref(),
+        &ws.state.profile,
+        outcome,
+    ) {
+        ws.state.edition_hooks.configure_session(&mut ws.state.session);
+        ws.dialog_host
+            .set_input_text("about.license_paste", "", window, cx);
+    }
+    cx.notify();
+}
+
+fn apply_pasted_edition_license(
+    ws: &mut AppWorkspaceView,
+    window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    let raw = ws.dialog_host.about.license_paste_text.clone();
+    let outcome = ws
+        .state
+        .edition_hooks
+        .install_license_bytes(&ws.state.profile, raw.as_bytes());
+    if apply_license_install_outcome(
+        &mut ws.dialog_host.about,
+        ws.state.edition_hooks.as_ref(),
+        &ws.state.profile,
+        outcome,
+    ) {
+        ws.state.edition_hooks.configure_session(&mut ws.state.session);
+        ws.dialog_host
+            .set_input_text("about.license_paste", "", window, cx);
+    }
+    cx.notify();
 }
 
 pub(crate) fn parse_windows_ver_output(output: &str, arch: &str) -> String {
@@ -2778,10 +2852,11 @@ pub(crate) fn detect_os_info() -> String {
 }
 
 #[must_use]
-pub(crate) fn format_about_info(
+pub(crate) fn format_about_info_with_extras(
     version: &str,
     build_date: &str,
     os_info: &str,
+    extra_lines: &[String],
     cat: &Catalog,
 ) -> String {
     let ver_line = fmt_key(
@@ -2790,7 +2865,26 @@ pub(crate) fn format_about_info(
         &[("version", version), ("date", build_date)],
     );
     let os_line = fmt_key(cat, "about.osInfo", &[("os", os_info)]);
-    format!("{ver_line}\n{os_line}")
+    let mut lines = Vec::with_capacity(2 + extra_lines.len());
+    lines.push(ver_line);
+    for line in extra_lines {
+        if !line.trim().is_empty() {
+            lines.push(line.clone());
+        }
+    }
+    lines.push(os_line);
+    lines.join("\n")
+}
+
+#[cfg(test)]
+#[must_use]
+pub(crate) fn format_about_info(
+    version: &str,
+    build_date: &str,
+    os_info: &str,
+    cat: &Catalog,
+) -> String {
+    format_about_info_with_extras(version, build_date, os_info, &[], cat)
 }
 
 #[cfg(test)]
@@ -2815,7 +2909,13 @@ pub(super) fn build_about_dialog(
         &[("version", version), ("date", build_date)],
     );
     let os_line = fmt_key(cat, "about.osInfo", &[("os", &os_info)]);
-    let copy_payload = format_about_info(version, build_date, &os_info, cat);
+    let copy_payload = format_about_info_with_extras(
+        version,
+        build_date,
+        &os_info,
+        &ws.dialog_host.about.edition_lines,
+        cat,
+    );
 
     let mut items = Vec::new();
     if let Some(logo) = render_brand_logo(is_dark, 560, 224, cx) {
@@ -2841,6 +2941,19 @@ pub(super) fn build_about_dialog(
             .child(ver_line)
             .into_any_element(),
     );
+    for line in &ws.dialog_host.about.edition_lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        items.push(
+            div()
+                .text_sm()
+                .line_height(px(22.0))
+                .text_color(cx.theme().foreground)
+                .child(line.clone())
+                .into_any_element(),
+        );
+    }
     items.push(
         div()
             .text_sm()
@@ -2849,6 +2962,9 @@ pub(super) fn build_about_dialog(
             .child(os_line)
             .into_any_element(),
     );
+    if let Some(license_el) = build_about_license_section(ws, &weak, cx) {
+        items.push(license_el);
+    }
 
     let w_copy = weak.clone();
     let w_logs = weak.clone();
@@ -2942,6 +3058,154 @@ pub(super) fn build_about_dialog(
         let _ = w_close.update(app, |view, cx| close_active_modal(view, window, cx));
     });
     (body, footer)
+}
+
+fn build_about_license_section(
+    ws: &AppWorkspaceView,
+    weak: &WeakEntity<AppWorkspaceView>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let prompt = ws.dialog_host.about.license_prompt.as_ref()?;
+    let mut section = v_flex().w_full().gap_2().pt_2();
+
+    if let Some(ref hint) = prompt.status_hint {
+        section = section.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(hint.clone()),
+        );
+    }
+
+    if !ws.dialog_host.about.show_license_import {
+        let w_open = weak.clone();
+        section = section.child(
+            h_flex().child(
+                Button::new("about-have-license")
+                    .primary()
+                    .icon(lucide_15_icon(IconName::FileLock))
+                    .label(prompt.button_label.clone())
+                    .on_click(move |_, _, app| {
+                        let _ = w_open.update(app, |view, cx| {
+                            view.dialog_host.about.show_license_import = true;
+                            view.dialog_host.about.error_message = None;
+                            view.dialog_host.about.status_message = None;
+                            cx.notify();
+                        });
+                    }),
+            ),
+        );
+        return Some(section.into_any_element());
+    }
+
+    let can_save = !ws.dialog_host.about.license_paste_text.trim().is_empty();
+    let w_pick = weak.clone();
+    let w_paste = weak.clone();
+    let w_save = weak.clone();
+    let w_cancel = weak.clone();
+
+    let card = v_flex()
+        .w_full()
+        .gap_2()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Import License File or Paste Contents"),
+        )
+        .child(
+            h_flex().child(
+                Button::new("about-select-license-file")
+                    .small()
+                    .outline()
+                    .icon(lucide_15_icon(IconName::FolderOpen))
+                    .label("Select License File...")
+                    .on_click(move |_, window, app| {
+                        let _ = w_pick.update(app, |view, cx| {
+                            view.open_native_file_dialog(
+                                FileDialogKind::ImportEditionLicense,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            ),
+        )
+        .child(super::input_control_full_width(
+            &ws.dialog_host,
+            "about.license_paste",
+        ))
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    Button::new("about-paste-license-clipboard")
+                        .small()
+                        .outline()
+                        .icon(lucide_15_icon(IconName::ClipboardPaste))
+                        .label("Paste from Clipboard")
+                        .on_click(move |_, window, app| {
+                            let _ = w_paste.update(app, |view, cx| {
+                                let text = cx
+                                    .read_from_clipboard()
+                                    .and_then(|item| item.text())
+                                    .unwrap_or_default();
+                                if text.trim().is_empty() {
+                                    view.dialog_host.about.error_message =
+                                        Some("Clipboard does not contain license text.".to_owned());
+                                } else {
+                                    view.dialog_host.about.license_paste_text = text.clone();
+                                    view.dialog_host.set_input_text(
+                                        "about.license_paste",
+                                        &text,
+                                        window,
+                                        cx,
+                                    );
+                                    view.dialog_host.about.error_message = None;
+                                }
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("about-save-pasted-license")
+                        .small()
+                        .primary()
+                        .icon(lucide_15_icon(IconName::Check))
+                        .label("Save License")
+                        .disabled(!can_save)
+                        .on_click(move |_, window, app| {
+                            let _ = w_save.update(app, |view, cx| {
+                                apply_pasted_edition_license(view, window, cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::new("about-cancel-license-import")
+                        .small()
+                        .outline()
+                        .label("Cancel")
+                        .on_click(move |_, window, app| {
+                            let _ = w_cancel.update(app, |view, cx| {
+                                view.dialog_host.about.show_license_import = false;
+                                view.dialog_host.about.license_paste_text.clear();
+                                view.dialog_host.about.error_message = None;
+                                view.dialog_host
+                                    .set_input_text("about.license_paste", "", window, cx);
+                                cx.notify();
+                            });
+                        }),
+                ),
+        );
+
+    Some(section.child(card).into_any_element())
 }
 
 fn validate_bcp47_tag(raw: &str, cat: &Catalog) -> Result<LanguageTag, String> {
@@ -3868,6 +4132,97 @@ mod tests {
                 "x86_64"
             ),
             "Windows 10 (build 19045, x86_64)"
+        );
+
+        let extras = vec![
+            "License ID: ROCX-20261207-AAAA-BBBB-CCCC".to_owned(),
+            "Owner: Acme Corp".to_owned(),
+            "Expires: 2027-12-31".to_owned(),
+        ];
+        let with_extras = super::format_about_info_with_extras(
+            "0.1.0",
+            "2026-12-04",
+            "Windows 11 (x86_64)",
+            &extras,
+            catalog(Locale::En),
+        );
+        let extra_lines: Vec<&str> = with_extras.lines().collect();
+        assert_eq!(
+            extra_lines,
+            vec![
+                "Version 0.1.0 Free, 2026-12-04",
+                "License ID: ROCX-20261207-AAAA-BBBB-CCCC",
+                "Owner: Acme Corp",
+                "Expires: 2027-12-31",
+                "OS: Windows 11 (x86_64)",
+            ]
+        );
+        assert!(
+            <crate::launcher::CommunityHooks as crate::launcher::EditionHooks>::about_info_lines(
+                &crate::launcher::CommunityHooks,
+                &crate::profile::ProfilePaths::from_root("."),
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn about_license_import_hooks_and_state_transitions() {
+        let profile = crate::profile::ProfilePaths::from_root(".");
+        assert!(
+            <crate::launcher::CommunityHooks as crate::launcher::EditionHooks>::about_license_prompt(
+                &crate::launcher::CommunityHooks,
+                &profile,
+            )
+            .is_none()
+        );
+        assert!(
+            <crate::launcher::CommunityHooks as crate::launcher::EditionHooks>::install_license_bytes(
+                &crate::launcher::CommunityHooks,
+                &profile,
+                b"{}",
+            )
+            .is_err()
+        );
+        assert!(
+            <crate::launcher::CommunityHooks as crate::launcher::EditionHooks>::install_license_file(
+                &crate::launcher::CommunityHooks,
+                &profile,
+                std::path::Path::new("missing.rocxlic"),
+            )
+            .is_err()
+        );
+
+        let filters = crate::native_io::file_filters_for_kind(
+            crate::native_io::FileDialogKind::ImportEditionLicense,
+        );
+        assert!(filters.iter().any(|f| f.extensions.contains(&"rocxlic")));
+
+        let mut about_state = super::AboutDialogState {
+            show_license_import: true,
+            license_paste_text: "bad".to_owned(),
+            ..super::AboutDialogState::default()
+        };
+        assert!(!super::apply_license_install_outcome(
+            &mut about_state,
+            &crate::launcher::CommunityHooks,
+            &profile,
+            Err("Invalid license".to_owned()),
+        ));
+        assert!(about_state.show_license_import);
+        assert_eq!(about_state.error_message.as_deref(), Some("Invalid license"));
+
+        assert!(super::apply_license_install_outcome(
+            &mut about_state,
+            &crate::launcher::CommunityHooks,
+            &profile,
+            Ok("License installed.".to_owned()),
+        ));
+        assert!(!about_state.show_license_import);
+        assert!(about_state.license_paste_text.is_empty());
+        assert_eq!(
+            about_state.status_message.as_deref(),
+            Some("License installed.")
         );
     }
 }
