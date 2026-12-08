@@ -49,7 +49,6 @@ See [Document Size & Resource Limits](docs/document-limits.md) for the complete 
 
 - [Document Size & Resource Limits](docs/document-limits.md)
 - [External-Oracle Document Fidelity Testing](docs/fidelity-testing.md)
-- [Writing, Orthography, and Typography Compliance](docs/compliance.md)
 
 ## License & Trademarks
 
