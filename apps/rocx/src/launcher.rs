@@ -17,6 +17,7 @@ use rocx_commands::EditorSession;
 use rocx_contracts::EditionInfo;
 use rocx_fonts::{DiscoveryMode, FontRegistry};
 use rocx_io::FormatRegistry;
+use rocx_sandbox::SandboxedDocumentLoader;
 
 use crate::branding::RocxAssets;
 use crate::cli::{CliArgs, decode_file_uri, parse_cli_args};
@@ -201,6 +202,9 @@ pub trait EditionHooks: Send + Sync + 'static {
     /// Registers additional document importers or exporters on the session's [`FormatRegistry`].
     fn configure_formats(&self, _registry: &mut FormatRegistry) {}
 
+    /// Configures the [`SandboxedDocumentLoader`] used for out-of-process document imports.
+    fn configure_sandbox_loader(&self, _loader: &mut SandboxedDocumentLoader) {}
+
     /// Applies edition-specific runtime policies or proofing extensions to the [`EditorSession`].
     fn configure_session(&self, _session: &mut EditorSession) {}
 
@@ -309,6 +313,14 @@ pub(crate) fn build_format_registry_with_hooks(hooks: &dyn EditionHooks) -> Arc<
     Arc::new(registry)
 }
 
+pub(crate) fn build_sandbox_loader_with_hooks(
+    hooks: &dyn EditionHooks,
+) -> Arc<SandboxedDocumentLoader> {
+    let mut loader = SandboxedDocumentLoader::new();
+    hooks.configure_sandbox_loader(&mut loader);
+    Arc::new(loader)
+}
+
 /// Initializes startup session, recovery coordinator, and control bridge using [`CommunityHooks`].
 pub fn prepare_startup_with_runtime(
     cli: &CliArgs,
@@ -355,6 +367,7 @@ fn prepare_startup_with_loaded_fonts(
     hooks: &dyn EditionHooks,
 ) -> Result<(StartupLoadResult, WorkspaceRuntime), String> {
     let format_registry = build_format_registry_with_hooks(hooks);
+    let sandbox_loader = build_sandbox_loader_with_hooks(hooks);
     let recovery = init_recovery_runtime(cli, profile);
     let mut startup = match load_startup_session_with_registries(
         cli,
@@ -363,6 +376,7 @@ fn prepare_startup_with_loaded_fonts(
         recovery.as_ref().map(RecoveryCoordinator::handle),
         startup_fonts,
         Some(format_registry),
+        Some(sandbox_loader),
     ) {
         Ok(res) => res,
         Err(err) => {
@@ -462,6 +476,7 @@ fn run_headless_probe(
     let mut fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
     hooks.register_fonts(&mut fonts);
     let format_registry = build_format_registry_with_hooks(hooks.as_ref());
+    let sandbox_loader = build_sandbox_loader_with_hooks(hooks.as_ref());
     let mut startup = load_startup_session_with_registries(
         cli,
         &profile,
@@ -469,6 +484,7 @@ fn run_headless_probe(
         None,
         Arc::new(fonts),
         Some(format_registry),
+        Some(sandbox_loader),
     )
     .map_err(|err| format!("failed to open startup session: {err}"))?;
     hooks.configure_session(&mut startup.session);
@@ -724,6 +740,17 @@ mod tests {
             self.events.lock().unwrap().push("configure_formats");
         }
 
+        fn configure_sandbox_loader(
+            &self,
+            loader: &mut rocx_sandbox::SandboxedDocumentLoader,
+        ) {
+            self.events.lock().unwrap().push("configure_sandbox_loader");
+            let mut updated = rocx_sandbox::SandboxedDocumentLoader::with_worker_exe(
+                std::path::PathBuf::from("hooked-worker.exe"),
+            );
+            std::mem::swap(loader, &mut updated);
+        }
+
         fn configure_session(&self, _session: &mut EditorSession) {
             self.events.lock().unwrap().push("configure_session");
         }
@@ -840,8 +867,12 @@ mod tests {
                 "on_startup",
                 "register_fonts",
                 "configure_formats",
+                "configure_sandbox_loader",
                 "configure_session",
             ]
+        );
+        assert!(
+            format!("{:?}", startup.session.sandbox_loader()).contains("hooked-worker.exe")
         );
         let state = DocumentWindowState::from_startup(
             startup.session,
@@ -899,6 +930,7 @@ mod tests {
                 "on_startup",
                 "register_fonts",
                 "configure_formats",
+                "configure_sandbox_loader",
                 "configure_session",
             ]
         );

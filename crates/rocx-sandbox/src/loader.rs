@@ -32,6 +32,35 @@ const WORKER_BIN_NAME: &str = if cfg!(windows) {
 };
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const EXIT_STATUS_CONFINEMENT_FAILED: i32 = 78;
+const MAX_EXTRA_ARGS: usize = 16;
+const MAX_EXTRA_ARG_LEN: usize = 1024;
+
+/// Per-spawn worker capability authentication arguments and token.
+#[derive(Clone)]
+pub struct WorkerSpawnAuth {
+    /// Additional CLI flags appended after `--max-memory` and `--max-cpu`.
+    pub extra_args: Vec<String>,
+    /// Capability token attached to `WorkerRequest::ImportDocument`.
+    pub capability_token: Vec<u8>,
+}
+
+impl std::fmt::Debug for WorkerSpawnAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerSpawnAuth")
+            .field("extra_args", &self.extra_args)
+            .field("capability_token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for WorkerSpawnAuth {
+    fn drop(&mut self) {
+        self.capability_token.fill(0);
+    }
+}
+
+/// Callback supplying per-spawn worker capability credentials and extra CLI arguments.
+pub type WorkerCapabilityProvider = Arc<dyn Fn() -> Option<WorkerSpawnAuth> + Send + Sync>;
 
 /// Successful output returned by [`SandboxedDocumentLoader`].
 #[derive(Debug, Clone)]
@@ -47,9 +76,19 @@ pub struct SandboxedImportResult {
 }
 
 /// Supervises isolated document import and media sanitization inside `rocx-sandbox-worker`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SandboxedDocumentLoader {
     explicit_worker_exe: Option<PathBuf>,
+    capability_provider: Option<WorkerCapabilityProvider>,
+}
+
+impl std::fmt::Debug for SandboxedDocumentLoader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SandboxedDocumentLoader")
+            .field("explicit_worker_exe", &self.explicit_worker_exe)
+            .field("has_capability_provider", &self.capability_provider.is_some())
+            .finish()
+    }
 }
 
 impl SandboxedDocumentLoader {
@@ -58,6 +97,7 @@ impl SandboxedDocumentLoader {
     pub const fn new() -> Self {
         Self {
             explicit_worker_exe: None,
+            capability_provider: None,
         }
     }
 
@@ -66,7 +106,15 @@ impl SandboxedDocumentLoader {
     pub fn with_worker_exe(path: PathBuf) -> Self {
         Self {
             explicit_worker_exe: Some(path),
+            capability_provider: None,
         }
+    }
+
+    /// Attaches a per-spawn capability provider supplying extra worker CLI args and tokens.
+    #[must_use]
+    pub fn with_capability_provider(mut self, provider: WorkerCapabilityProvider) -> Self {
+        self.capability_provider = Some(provider);
+        self
     }
 
     /// Resolves the worker executable path or fails closed with [`SandboxFailureKind::SandboxUnavailable`].
@@ -153,7 +201,19 @@ impl SandboxedDocumentLoader {
             .and_then(Path::file_name)
             .and_then(|n| n.to_str())
             .map(ToOwned::to_owned);
-        let req = WorkerRequest::ImportDocument {
+        let auth = self
+            .capability_provider
+            .as_ref()
+            .and_then(|provider| provider());
+        let (extra_args, capability_token) = match auth {
+            Some(auth) => {
+                validate_extra_args(&auth.extra_args, policy)?;
+                (auth.extra_args.clone(), Some(auth.capability_token.clone()))
+            }
+            None => (Vec::new(), None),
+        };
+
+        let mut req = WorkerRequest::ImportDocument {
             format,
             raw_bytes: bytes.to_vec(),
             limits: opts.limits,
@@ -165,8 +225,17 @@ impl SandboxedDocumentLoader {
                 .password
                 .as_ref()
                 .map(|cred| WorkerPassword::new(cred.as_str())),
+            capability_token,
         };
-        let resp = self.run_worker_request(&req, opts, policy)?;
+        let resp_res = self.run_worker_request(&req, &extra_args, opts, policy);
+        if let WorkerRequest::ImportDocument {
+            capability_token: Some(tok),
+            ..
+        } = &mut req
+        {
+            tok.fill(0);
+        }
+        let resp = resp_res?;
         match resp {
             WorkerResponse::Ok(payload) => {
                 payload
@@ -223,7 +292,7 @@ impl SandboxedDocumentLoader {
         policy: &SandboxPolicy,
     ) -> Result<(bool, String), SandboxError> {
         let req = WorkerRequest::SelfTest(probe);
-        match self.run_worker_request(&req, opts, policy)? {
+        match self.run_worker_request(&req, &[], opts, policy)? {
             WorkerResponse::SelfTestResult { blocked, detail } => Ok((blocked, detail)),
             WorkerResponse::Err(err) => Err(SandboxError {
                 kind: SandboxFailureKind::WorkerCrashed,
@@ -245,9 +314,11 @@ impl SandboxedDocumentLoader {
     fn run_worker_request(
         &self,
         req: &WorkerRequest,
+        extra_args: &[String],
         opts: &ImportOptions,
         policy: &SandboxPolicy,
     ) -> Result<WorkerResponse, SandboxError> {
+        validate_extra_args(extra_args, policy)?;
         let exe = self.resolve_worker_exe(policy)?;
         let mut encoded_req = postcard::to_allocvec(req).map_err(|err| SandboxError {
             kind: SandboxFailureKind::ProtocolViolation,
@@ -257,11 +328,12 @@ impl SandboxedDocumentLoader {
             skip_embedded_media: policy.skip_embedded_media,
         })?;
         if encoded_req.len() > policy.max_ipc_request_bytes {
+            let len = encoded_req.len();
+            encoded_req.fill(0);
             return Err(SandboxError {
                 kind: SandboxFailureKind::ProtocolViolation,
                 detail: format!(
-                    "serialized request {} bytes exceeds limit {}",
-                    encoded_req.len(),
+                    "serialized request {len} bytes exceeds limit {}",
                     policy.max_ipc_request_bytes
                 ),
                 exit_status: None,
@@ -272,12 +344,13 @@ impl SandboxedDocumentLoader {
 
         let mem_arg = policy.os_limits.max_memory_bytes.to_string();
         let cpu_arg = policy.os_limits.max_cpu_seconds.to_string();
-        let args = [
+        let mut args = vec![
             "--max-memory",
             mem_arg.as_str(),
             "--max-cpu",
             cpu_arg.as_str(),
         ];
+        args.extend(extra_args.iter().map(String::as_str));
 
         let mut child =
             spawn_confined(&exe, &args, &policy.os_limits).map_err(|err| SandboxError {
@@ -349,6 +422,48 @@ impl SandboxedDocumentLoader {
 
         interpret_worker_outcome(exit_status, read_outcome, policy)
     }
+}
+
+fn validate_extra_args(
+    extra_args: &[String],
+    policy: &SandboxPolicy,
+) -> Result<(), SandboxError> {
+    if extra_args.len() > MAX_EXTRA_ARGS {
+        return Err(SandboxError {
+            kind: SandboxFailureKind::ProtocolViolation,
+            detail: format!(
+                "worker extra_args count {} exceeds maximum {MAX_EXTRA_ARGS}",
+                extra_args.len()
+            ),
+            exit_status: None,
+            tier: policy.tier,
+            skip_embedded_media: policy.skip_embedded_media,
+        });
+    }
+    for arg in extra_args {
+        if arg.len() > MAX_EXTRA_ARG_LEN {
+            return Err(SandboxError {
+                kind: SandboxFailureKind::ProtocolViolation,
+                detail: format!(
+                    "worker extra_arg length {} exceeds maximum {MAX_EXTRA_ARG_LEN}",
+                    arg.len()
+                ),
+                exit_status: None,
+                tier: policy.tier,
+                skip_embedded_media: policy.skip_embedded_media,
+            });
+        }
+        if arg.contains('\0') {
+            return Err(SandboxError {
+                kind: SandboxFailureKind::ProtocolViolation,
+                detail: "worker extra_arg contains interior NUL byte".to_owned(),
+                exit_status: None,
+                tier: policy.tier,
+                skip_embedded_media: policy.skip_embedded_media,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn supervise_child(
@@ -657,5 +772,118 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn worker_spawn_auth_redacts_debug_and_zeros_token_on_drop() {
+        use std::sync::Arc;
+
+        let auth = super::WorkerSpawnAuth {
+            extra_args: vec!["--parent-cap-pubkey".to_owned(), "deadbeef".to_owned()],
+            capability_token: b"super-secret-capability-token".to_vec(),
+        };
+        let dbg = format!("{auth:?}");
+        assert!(dbg.contains("WorkerSpawnAuth"));
+        assert!(dbg.contains("--parent-cap-pubkey"));
+        assert!(dbg.contains("<redacted>"));
+        assert!(!dbg.contains("super-secret-capability-token"));
+        assert!(!dbg.contains("115, 117, 112"));
+
+        // Verify Drop zeroes capability_token without panicking and Clone works.
+        let cloned = auth.clone();
+        assert_eq!(cloned.capability_token, b"super-secret-capability-token");
+        drop(auth);
+        drop(cloned);
+
+        let loader = super::SandboxedDocumentLoader::new().with_capability_provider(Arc::new(
+            || None,
+        ));
+        let loader_dbg = format!("{loader:?}");
+        assert!(loader_dbg.contains("SandboxedDocumentLoader"));
+        assert!(loader_dbg.contains("has_capability_provider: true"));
+    }
+
+    #[test]
+    fn extra_args_validation_enforces_count_length_and_nul_bounds() {
+        use super::{MAX_EXTRA_ARG_LEN, MAX_EXTRA_ARGS, SandboxFailureKind, SandboxPolicy, validate_extra_args};
+
+        let policy = SandboxPolicy::standard();
+
+        // Exactly at limits succeeds.
+        let max_valid: Vec<String> = (0..MAX_EXTRA_ARGS)
+            .map(|_| "a".repeat(MAX_EXTRA_ARG_LEN))
+            .collect();
+        assert!(validate_extra_args(&max_valid, &policy).is_ok());
+
+        // > 16 args fails with ProtocolViolation.
+        let too_many: Vec<String> = (0..=MAX_EXTRA_ARGS).map(|i| format!("--arg-{i}")).collect();
+        let err = validate_extra_args(&too_many, &policy).unwrap_err();
+        assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+
+        // > 1024 byte arg fails with ProtocolViolation.
+        let too_long = vec!["x".repeat(MAX_EXTRA_ARG_LEN + 1)];
+        let err = validate_extra_args(&too_long, &policy).unwrap_err();
+        assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+
+        // Interior NUL fails with ProtocolViolation.
+        let nul_arg = vec!["--flag=bad\0val".to_owned()];
+        let err = validate_extra_args(&nul_arg, &policy).unwrap_err();
+        assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+    }
+
+    #[test]
+    fn capability_provider_invoked_once_per_import_and_rejects_invalid_args_before_spawn() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use rocx_io::{FormatId, ImportOptions};
+
+        use super::{SandboxFailureKind, SandboxPolicy, SandboxedDocumentLoader, WorkerSpawnAuth};
+
+        let bad_calls = Arc::new(AtomicUsize::new(0));
+        let bad_calls_clone = Arc::clone(&bad_calls);
+        let bad_loader = SandboxedDocumentLoader::with_worker_exe("nonexistent-worker.exe".into())
+            .with_capability_provider(Arc::new(move || {
+                bad_calls_clone.fetch_add(1, Ordering::SeqCst);
+                Some(WorkerSpawnAuth {
+                    extra_args: vec!["bad\0arg".to_owned()],
+                    capability_token: vec![1, 2, 3],
+                })
+            }));
+        let err = bad_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"hello",
+                &ImportOptions::default(),
+                &SandboxPolicy::standard(),
+            )
+            .expect_err("invalid extra_args must fail closed");
+        assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+        assert_eq!(bad_calls.load(Ordering::SeqCst), 1);
+
+        let valid_calls = Arc::new(AtomicUsize::new(0));
+        let valid_calls_clone = Arc::clone(&valid_calls);
+        let valid_loader =
+            SandboxedDocumentLoader::with_worker_exe("nonexistent-worker.exe".into())
+                .with_capability_provider(Arc::new(move || {
+                    valid_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    Some(WorkerSpawnAuth {
+                        extra_args: vec![
+                            "--parent-cap-pubkey".to_owned(),
+                            "00".repeat(32),
+                        ],
+                        capability_token: vec![9, 8, 7],
+                    })
+                }));
+        let err = valid_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"hello",
+                &ImportOptions::default(),
+                &SandboxPolicy::standard(),
+            )
+            .expect_err("missing worker must fail closed");
+        assert_eq!(err.kind, SandboxFailureKind::SandboxUnavailable);
+        assert_eq!(valid_calls.load(Ordering::SeqCst), 1);
     }
 }

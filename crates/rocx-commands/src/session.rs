@@ -2479,6 +2479,11 @@ impl EditorSession {
         &self.sandbox_loader
     }
 
+    /// Replaces the session's shared [`SandboxedDocumentLoader`].
+    pub fn set_sandbox_loader(&mut self, loader: Arc<SandboxedDocumentLoader>) {
+        self.sandbox_loader = loader;
+    }
+
     /// Populates `opts` with any worker-verified pre-decoded media cache and strict sandbox mode.
     pub fn apply_sandbox_media_to_paint_options(&self, opts: &mut PaintOptions) {
         opts.predecoded_media = self.predecoded_media.clone();
@@ -7869,5 +7874,19 @@ mod tests {
         session
             .execute_command(CommandRequest::new(bold_id, serde_json::Value::Null))
             .expect("unblocked command executes");
+    }
+
+    #[test]
+    fn set_sandbox_loader_replaces_session_loader() {
+        use std::sync::Arc;
+
+        use rocx_sandbox::SandboxedDocumentLoader;
+
+        let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        let custom_loader = Arc::new(SandboxedDocumentLoader::with_worker_exe(
+            PathBuf::from("custom-sandbox-worker.exe"),
+        ));
+        session.set_sandbox_loader(Arc::clone(&custom_loader));
+        assert!(Arc::ptr_eq(session.sandbox_loader(), &custom_loader));
     }
 }

@@ -24,6 +24,7 @@ use rocx_proof::{
     MAX_DICTIONARY_BYTES, MAX_INSTALLED_DICTIONARIES, MAX_THESAURUS_BYTES, ProofError,
     ThesaurusIndex, validate_languagetool_endpoint,
 };
+use rocx_sandbox::SandboxedDocumentLoader;
 use rocx_store::{
     PackageKind, TemplateUpdateOutcome, TemplatesConfig, apply_attached_template_on_open,
     collect_document_font_families, embedded_default_normal_dotx_for_lang,
@@ -1933,11 +1934,19 @@ pub fn load_startup_session_with_fonts(
     recovery: Option<rocx_recovery::RecoveryHandle>,
     font_registry: Arc<FontRegistry>,
 ) -> Result<StartupLoadResult, ProfileError> {
-    load_startup_session_with_registries(cli, profile, settings, recovery, font_registry, None)
+    load_startup_session_with_registries(
+        cli,
+        profile,
+        settings,
+        recovery,
+        font_registry,
+        None,
+        None,
+    )
 }
 
-/// Initializes the startup [`EditorSession`] using caller-supplied shared [`FontRegistry`] and
-/// optional [`FormatRegistry`].
+/// Initializes the startup [`EditorSession`] using caller-supplied shared [`FontRegistry`],
+/// optional [`FormatRegistry`], and optional [`SandboxedDocumentLoader`].
 pub fn load_startup_session_with_registries(
     cli: &CliArgs,
     profile: &ProfilePaths,
@@ -1945,6 +1954,7 @@ pub fn load_startup_session_with_registries(
     recovery: Option<rocx_recovery::RecoveryHandle>,
     font_registry: Arc<FontRegistry>,
     format_registry: Option<Arc<FormatRegistry>>,
+    sandbox_loader: Option<Arc<SandboxedDocumentLoader>>,
 ) -> Result<StartupLoadResult, ProfileError> {
     let (sandbox, sandbox_active) = build_startup_sandbox(cli)?;
     let version_store = resolve_version_store(profile, &sandbox);
@@ -1954,6 +1964,7 @@ pub fn load_startup_session_with_registries(
         font_registry: Some(Arc::clone(&font_registry)),
         discovery_mode,
         format_registry,
+        sandbox_loader,
         locale: cli.locale.unwrap_or(settings.locale),
         chrome_mode: cli.chrome_mode.unwrap_or(settings.chrome_mode),
         view_mode: settings.view_mode,

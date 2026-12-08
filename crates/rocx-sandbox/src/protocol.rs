@@ -126,6 +126,9 @@ pub enum WorkerRequest {
         /// Optional password/credential passed to encrypted document importers.
         #[serde(default)]
         password: Option<WorkerPassword>,
+        /// Optional edition-supplied capability token bound to this worker spawn.
+        #[serde(default)]
+        capability_token: Option<Vec<u8>>,
     },
     /// Feature-gated confinement/crash probe for integration tests.
     #[cfg(feature = "test-probes")]

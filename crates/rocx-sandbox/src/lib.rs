@@ -11,7 +11,9 @@ pub mod protocol;
 pub use embedded::{SanitizedEmbeddedArtifacts, sanitize_embedded_elements};
 pub use error::{SandboxError, SandboxFailureKind};
 pub use limits::{RetryTier, SandboxPolicy};
-pub use loader::{SandboxedDocumentLoader, SandboxedImportResult};
+pub use loader::{
+    SandboxedDocumentLoader, SandboxedImportResult, WorkerCapabilityProvider, WorkerSpawnAuth,
+};
 pub use protocol::{
     FrameKind, ValidatedEmbeddedFont, WorkerErrorPayload, WorkerImportPayload, WorkerPassword,
     WorkerRequest, WorkerResponse, read_frame, write_frame, write_postcard_frame,
@@ -245,5 +247,37 @@ mod tests {
 
         // Sanity check that `deobfuscate_odttf` rejects truncated payloads cleanly.
         assert!(deobfuscate_odttf("{12345678-1234-5678-90AB-CDEF01234567}", b"short").is_err());
+    }
+
+    #[test]
+    fn worker_request_capability_token_roundtrips_via_postcard() {
+        use rocx_contracts::ResourceLimits;
+
+        use super::WorkerRequest;
+
+        for token in [None, Some(vec![0xCA, 0xFE, 0xBA, 0xBE])] {
+            let req = WorkerRequest::ImportDocument {
+                format: FormatId::PlainText,
+                raw_bytes: b"hello".to_vec(),
+                limits: ResourceLimits::DEFAULT,
+                template_open_mode: TemplateOpenMode::OpenAsNewDocument,
+                is_global_normal: false,
+                skip_embedded_media: false,
+                source_file_name: Some("doc.txt".to_owned()),
+                password: None,
+                capability_token: token.clone(),
+            };
+            let encoded = postcard::to_allocvec(&req).expect("serialize request");
+            let decoded: WorkerRequest =
+                postcard::from_bytes(&encoded).expect("deserialize request");
+            assert_eq!(decoded, req);
+            match decoded {
+                WorkerRequest::ImportDocument {
+                    capability_token, ..
+                } => assert_eq!(capability_token, token),
+                #[cfg(feature = "test-probes")]
+                WorkerRequest::SelfTest(_) => panic!("unexpected SelfTest"),
+            }
+        }
     }
 }

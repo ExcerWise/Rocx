@@ -51,6 +51,61 @@ where
     limits
 }
 
+struct ImportDocumentParams {
+    format: rocx_io::FormatId,
+    raw_bytes: Vec<u8>,
+    limits: rocx_contracts::ResourceLimits,
+    template_open_mode: rocx_io::TemplateOpenMode,
+    is_global_normal: bool,
+    skip_embedded_media: bool,
+    source_file_name: Option<String>,
+    password: Option<rocx_sandbox::WorkerPassword>,
+}
+
+fn import_document_with_registry(
+    params: ImportDocumentParams,
+    registry: &FormatRegistry,
+) -> WorkerResponse {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let opts = ImportOptions {
+            limits: params.limits,
+            template_open_mode: params.template_open_mode,
+            source_path: params.source_file_name.map(PathBuf::from),
+            is_global_normal: params.is_global_normal,
+            password: params
+                .password
+                .map(|pw| SecretCredential::new(pw.as_str())),
+            ..ImportOptions::default()
+        };
+        let mut imported = registry.import_bytes(&params.format, &params.raw_bytes, &opts)?;
+        let sanitized = sanitize_embedded_elements(
+            &mut imported.package,
+            params.skip_embedded_media,
+            &mut imported.warnings,
+        );
+        Ok::<_, rocx_io::IoError>(WorkerImportPayload {
+            package: imported.package,
+            format: imported.format,
+            warnings: imported.warnings,
+            lossy_source: imported.lossy_source,
+            predecoded_media: sanitized.predecoded_media,
+            preprobed_media: sanitized.preprobed_media,
+            validated_embedded_fonts: sanitized.validated_embedded_fonts,
+        })
+    }));
+    match outcome {
+        Ok(Ok(payload)) => WorkerResponse::Ok(Box::new(payload)),
+        Ok(Err(err)) => WorkerResponse::Err(WorkerErrorPayload {
+            message: err.to_string(),
+            panicked: false,
+        }),
+        Err(_) => WorkerResponse::Err(WorkerErrorPayload {
+            message: "sandbox worker panicked while decoding document".to_owned(),
+            panicked: true,
+        }),
+    }
+}
+
 /// Executes one [`WorkerRequest`] against the provided [`FormatRegistry`].
 #[must_use]
 pub fn handle_import_with_registry(
@@ -67,41 +122,68 @@ pub fn handle_import_with_registry(
             skip_embedded_media,
             source_file_name,
             password,
+            capability_token: _,
+        } => import_document_with_registry(
+            ImportDocumentParams {
+                format,
+                raw_bytes,
+                limits,
+                template_open_mode,
+                is_global_normal,
+                skip_embedded_media,
+                source_file_name,
+                password,
+            },
+            registry,
+        ),
+        #[cfg(feature = "test-probes")]
+        WorkerRequest::SelfTest(probe) => run_self_test_probe(probe),
+    }
+}
+
+/// Executes one [`WorkerRequest`], resolving the [`FormatRegistry`] from the capability token and
+/// password presence before importing.
+#[must_use]
+pub fn handle_import_with_registry_resolver<F>(
+    req: WorkerRequest,
+    resolve_registry: F,
+) -> WorkerResponse
+where
+    F: FnOnce(Option<&[u8]>, bool) -> Result<FormatRegistry, String>,
+{
+    match req {
+        WorkerRequest::ImportDocument {
+            format,
+            raw_bytes,
+            limits,
+            template_open_mode,
+            is_global_normal,
+            skip_embedded_media,
+            source_file_name,
+            password,
+            mut capability_token,
         } => {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let opts = ImportOptions {
-                    limits,
-                    template_open_mode,
-                    source_path: source_file_name.map(PathBuf::from),
-                    is_global_normal,
-                    password: password.map(|pw| SecretCredential::new(pw.as_str())),
-                    ..ImportOptions::default()
-                };
-                let mut imported = registry.import_bytes(&format, &raw_bytes, &opts)?;
-                let sanitized = sanitize_embedded_elements(
-                    &mut imported.package,
-                    skip_embedded_media,
-                    &mut imported.warnings,
-                );
-                Ok::<_, rocx_io::IoError>(WorkerImportPayload {
-                    package: imported.package,
-                    format: imported.format,
-                    warnings: imported.warnings,
-                    lossy_source: imported.lossy_source,
-                    predecoded_media: sanitized.predecoded_media,
-                    preprobed_media: sanitized.preprobed_media,
-                    validated_embedded_fonts: sanitized.validated_embedded_fonts,
-                })
-            }));
-            match outcome {
-                Ok(Ok(payload)) => WorkerResponse::Ok(Box::new(payload)),
-                Ok(Err(err)) => WorkerResponse::Err(WorkerErrorPayload {
-                    message: err.to_string(),
+            let resolved = resolve_registry(capability_token.as_deref(), password.is_some());
+            if let Some(tok) = capability_token.as_mut() {
+                tok.fill(0);
+            }
+            match resolved {
+                Ok(registry) => import_document_with_registry(
+                    ImportDocumentParams {
+                        format,
+                        raw_bytes,
+                        limits,
+                        template_open_mode,
+                        is_global_normal,
+                        skip_embedded_media,
+                        source_file_name,
+                        password,
+                    },
+                    &registry,
+                ),
+                Err(message) => WorkerResponse::Err(WorkerErrorPayload {
+                    message,
                     panicked: false,
-                }),
-                Err(_) => WorkerResponse::Err(WorkerErrorPayload {
-                    message: "sandbox worker panicked while decoding document".to_owned(),
-                    panicked: true,
                 }),
             }
         }
@@ -208,15 +290,18 @@ fn run_self_test_probe(probe: SelfTestKind) -> WorkerResponse {
     }
 }
 
-/// Enters OS sandbox confinement, decodes one framed request using `registry`, and writes the response.
-pub fn run_worker_with_registry(registry: FormatRegistry) -> ExitCode {
+/// Enters OS sandbox confinement, decodes one framed request using `resolve_registry`, and writes the response.
+pub fn run_worker_with_registry_resolver<F>(resolve_registry: F) -> ExitCode
+where
+    F: FnOnce(Option<&[u8]>, bool) -> Result<FormatRegistry, String>,
+{
     let os_limits = parse_cli_limits_from(std::env::args());
     if enter_worker_sandbox(&os_limits).is_err() {
         return ExitCode::from(EXIT_CONFINEMENT_FAILED);
     }
 
     let mut stdin_lock = stdin().lock();
-    let Ok(req_bytes) = read_frame(
+    let Ok(mut req_bytes) = read_frame(
         &mut stdin_lock,
         FrameKind::Request,
         MAX_WORKER_IPC_BYTES,
@@ -226,12 +311,14 @@ pub fn run_worker_with_registry(registry: FormatRegistry) -> ExitCode {
         return ExitCode::from(EXIT_PROTOCOL_ERROR);
     };
 
-    let Ok(req) = postcard::from_bytes::<WorkerRequest>(&req_bytes) else {
+    let req_result = postcard::from_bytes::<WorkerRequest>(&req_bytes);
+    req_bytes.fill(0);
+    let Ok(req) = req_result else {
         return ExitCode::from(EXIT_PROTOCOL_ERROR);
     };
     drop(req_bytes);
 
-    let resp = handle_import_with_registry(req, &registry);
+    let resp = handle_import_with_registry_resolver(req, resolve_registry);
 
     let mut stdout_lock = stdout().lock();
     if write_postcard_frame(
@@ -248,6 +335,11 @@ pub fn run_worker_with_registry(registry: FormatRegistry) -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// Enters OS sandbox confinement, decodes one framed request using `registry`, and writes the response.
+pub fn run_worker_with_registry(registry: FormatRegistry) -> ExitCode {
+    run_worker_with_registry_resolver(move |_capability_token, _has_password| Ok(registry))
 }
 
 /// Runs the sandbox worker using the built-in Community [`FormatRegistry`].
@@ -304,6 +396,7 @@ mod tests {
             skip_embedded_media: false,
             source_file_name: Some("note.txt".to_owned()),
             password: None,
+            capability_token: None,
         };
         match handle_import_with_registry(ok_req, &registry) {
             WorkerResponse::Ok(payload) => assert_eq!(payload.format, FormatId::PlainText),
@@ -319,6 +412,7 @@ mod tests {
             skip_embedded_media: true,
             source_file_name: Some("corrupt.docx".to_owned()),
             password: None,
+            capability_token: None,
         };
         match handle_import_with_registry(bad_req, &registry) {
             WorkerResponse::Err(err) => {
@@ -331,5 +425,57 @@ mod tests {
         let pw = rocx_sandbox::WorkerPassword::new("S3cr3t!");
         assert_eq!(format!("{pw:?}"), "WorkerPassword(<redacted>)");
         assert_eq!(pw.as_str(), "S3cr3t!");
+    }
+
+    #[test]
+    fn handle_import_with_registry_resolver_enforces_token_and_password_checks() {
+        use rocx_sandbox::WorkerPassword;
+
+        use super::handle_import_with_registry_resolver;
+
+        let req_with_token = WorkerRequest::ImportDocument {
+            format: FormatId::PlainText,
+            raw_bytes: b"Authorized body".to_vec(),
+            limits: ResourceLimits::DEFAULT,
+            template_open_mode: TemplateOpenMode::OpenAsNewDocument,
+            is_global_normal: false,
+            skip_embedded_media: false,
+            source_file_name: Some("auth.txt".to_owned()),
+            password: Some(WorkerPassword::new("pw123")),
+            capability_token: Some(vec![0x11, 0x22, 0x33]),
+        };
+        let ok_resp = handle_import_with_registry_resolver(req_with_token, |token, has_pw| {
+            assert_eq!(token, Some([0x11u8, 0x22, 0x33].as_slice()));
+            assert!(has_pw);
+            Ok(FormatRegistry::with_builtin_codecs())
+        });
+        match ok_resp {
+            WorkerResponse::Ok(payload) => assert_eq!(payload.format, FormatId::PlainText),
+            other => panic!("expected Ok payload, got {other:?}"),
+        }
+
+        let denied_req = WorkerRequest::ImportDocument {
+            format: FormatId::PlainText,
+            raw_bytes: b"Denied body".to_vec(),
+            limits: ResourceLimits::DEFAULT,
+            template_open_mode: TemplateOpenMode::OpenAsNewDocument,
+            is_global_normal: false,
+            skip_embedded_media: false,
+            source_file_name: None,
+            password: None,
+            capability_token: None,
+        };
+        let err_resp = handle_import_with_registry_resolver(denied_req, |token, has_pw| {
+            assert_eq!(token, None);
+            assert!(!has_pw);
+            Err("capability verification failed".to_owned())
+        });
+        match err_resp {
+            WorkerResponse::Err(err) => {
+                assert!(!err.panicked);
+                assert_eq!(err.message, "capability verification failed");
+            }
+            other => panic!("expected Err payload, got {other:?}"),
+        }
     }
 }
