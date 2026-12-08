@@ -12,7 +12,7 @@ Dont leave functionality dangling, always make sure a feature is implemented fro
 
 Do not use MIT as part of the product name or specification or documentation. Only in references to the License type.
 
-New or changed features must update the documentation and the help sites in the P:\source\Rocx-sites repository.
+New or changed features must update the documentation and the help sites in the ..\Rocx-sites repository.
 
 For UI elements that require scrollbars, make sure that the scrollbar is not overlaying/hiding elements, that the scrollbar size is accounted for in calculating canvas sizes. 
 
