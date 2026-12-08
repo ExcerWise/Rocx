@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use rocx_install::templates::{
     render_linux_desktop_entry, render_linux_shared_mime_xml, render_macos_info_plist,
@@ -563,22 +564,8 @@ fn package_macos(
             .arg(&app_dir)
             .status();
 
-        let dmg_stage = out_dir.join(".dmg-stage");
-        let _ = fs::remove_dir_all(&dmg_stage);
-        fs::create_dir_all(&dmg_stage).map_err(|e| e.to_string())?;
         let dmg_path = out_dir.join(format!("Rocx-{}-{arch}.dmg", identity.version));
-        let _ = fs::remove_file(&dmg_path);
-        let status = Command::new("hdiutil")
-            .args(["create", "-volname", "Rocx", "-srcfolder"])
-            .arg(&app_dir)
-            .args(["-ov", "-format", "UDZO"])
-            .arg(&dmg_path)
-            .status()
-            .map_err(|e| format!("failed to run hdiutil: {e}"))?;
-        let _ = fs::remove_dir_all(&dmg_stage);
-        if !status.success() {
-            return Err(format!("hdiutil failed with {status}"));
-        }
+        create_macos_dmg(&app_dir, &dmg_path)?;
         artifacts.push(dmg_path);
     } else {
         let bundle_zip = out_dir.join(format!("Rocx-{}-{arch}-macos-app.zip", identity.version));
@@ -586,6 +573,95 @@ fn package_macos(
         artifacts.push(bundle_zip);
     }
     Ok(artifacts)
+}
+
+const HDIUTIL_MAX_ATTEMPTS: usize = 5;
+const HDIUTIL_BASE_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+enum RetryOutcome {
+    Ok,
+    Transient(String),
+    Fatal(String),
+}
+
+fn is_transient_hdiutil_error(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("resource busy") || lower.contains("temporarily unavailable")
+}
+
+fn run_with_retry<F, S>(
+    max_attempts: usize,
+    base_delay: Duration,
+    mut op: F,
+    mut sleep_fn: S,
+) -> Result<(), String>
+where
+    F: FnMut() -> RetryOutcome,
+    S: FnMut(Duration),
+{
+    let attempts = max_attempts.max(1);
+    for attempt in 1..=attempts {
+        match op() {
+            RetryOutcome::Ok => return Ok(()),
+            RetryOutcome::Fatal(err) => return Err(err),
+            RetryOutcome::Transient(err) if attempt < attempts => {
+                let delay = base_delay.saturating_mul(u32::try_from(attempt).unwrap_or(u32::MAX));
+                eprintln!(
+                    "hdiutil transient failure (attempt {attempt}/{attempts}), retrying in {}s: {err}",
+                    delay.as_secs()
+                );
+                sleep_fn(delay);
+            }
+            RetryOutcome::Transient(err) => return Err(err),
+        }
+    }
+    unreachable!("loop always returns on final attempt")
+}
+
+fn create_macos_dmg(app_dir: &Path, dmg_path: &Path) -> Result<(), String> {
+    run_with_retry(
+        HDIUTIL_MAX_ATTEMPTS,
+        HDIUTIL_BASE_RETRY_DELAY,
+        || {
+            let _ = fs::remove_file(dmg_path);
+            let output = match Command::new("hdiutil")
+                .args(["create", "-volname", "Rocx", "-srcfolder"])
+                .arg(app_dir)
+                .args(["-ov", "-format", "UDZO"])
+                .arg(dmg_path)
+                .output()
+            {
+                Ok(output) => output,
+                Err(e) => return RetryOutcome::Fatal(format!("failed to run hdiutil: {e}")),
+            };
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let trimmed = stdout.trim();
+                if !trimmed.is_empty() {
+                    println!("{trimmed}");
+                }
+                return RetryOutcome::Ok;
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let detail = if stderr.trim().is_empty() {
+                stdout.trim()
+            } else {
+                stderr.trim()
+            };
+            let msg = if detail.is_empty() {
+                format!("hdiutil failed with {}", output.status)
+            } else {
+                format!("hdiutil failed with {}: {detail}", output.status)
+            };
+            if is_transient_hdiutil_error(detail) {
+                RetryOutcome::Transient(msg)
+            } else {
+                RetryOutcome::Fatal(msg)
+            }
+        },
+        std::thread::sleep,
+    )
 }
 
 fn zip_directory(src_dir: &Path, out_zip: &Path) -> Result<(), String> {
@@ -749,5 +825,96 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn classifies_transient_hdiutil_errors() {
+        assert!(super::is_transient_hdiutil_error(
+            "hdiutil: create failed - Resource busy"
+        ));
+        assert!(super::is_transient_hdiutil_error("RESOURCE BUSY"));
+        assert!(super::is_transient_hdiutil_error(
+            "disk image temporarily unavailable"
+        ));
+        assert!(!super::is_transient_hdiutil_error(
+            "hdiutil: create failed - No such file or directory"
+        ));
+        assert!(!super::is_transient_hdiutil_error(""));
+    }
+
+    #[test]
+    fn retries_transient_failures_with_linear_backoff_until_success() {
+        use std::time::Duration;
+
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let res = super::run_with_retry(
+            5,
+            Duration::from_secs(5),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    super::RetryOutcome::Transient(format!("busy #{attempts}"))
+                } else {
+                    super::RetryOutcome::Ok
+                }
+            },
+            |d| sleeps.push(d),
+        );
+
+        assert_eq!(res, Ok(()));
+        assert_eq!(attempts, 3);
+        assert_eq!(sleeps, vec![Duration::from_secs(5), Duration::from_secs(10)]);
+    }
+
+    #[test]
+    fn stops_immediately_on_fatal_error_and_exhausts_transient_retries() {
+        use std::time::Duration;
+
+        let mut fatal_attempts = 0usize;
+        let mut fatal_sleeps = Vec::new();
+        let fatal_res = super::run_with_retry(
+            5,
+            Duration::from_secs(5),
+            || {
+                fatal_attempts += 1;
+                super::RetryOutcome::Fatal("bad arguments".to_owned())
+            },
+            |d| fatal_sleeps.push(d),
+        );
+        assert_eq!(fatal_res, Err("bad arguments".to_owned()));
+        assert_eq!(fatal_attempts, 1);
+        assert!(fatal_sleeps.is_empty());
+
+        let mut exhausted_attempts = 0usize;
+        let mut exhausted_sleeps = Vec::new();
+        let exhausted_res = super::run_with_retry(
+            3,
+            Duration::from_secs(2),
+            || {
+                exhausted_attempts += 1;
+                super::RetryOutcome::Transient(format!("busy #{exhausted_attempts}"))
+            },
+            |d| exhausted_sleeps.push(d),
+        );
+        assert_eq!(exhausted_res, Err("busy #3".to_owned()));
+        assert_eq!(exhausted_attempts, 3);
+        assert_eq!(
+            exhausted_sleeps,
+            vec![Duration::from_secs(2), Duration::from_secs(4)]
+        );
+
+        let mut zero_max_attempts = 0usize;
+        let zero_res = super::run_with_retry(
+            0,
+            Duration::from_secs(1),
+            || {
+                zero_max_attempts += 1;
+                super::RetryOutcome::Transient("still busy".to_owned())
+            },
+            |_| panic!("must not sleep when max_attempts clamps to 1"),
+        );
+        assert_eq!(zero_res, Err("still busy".to_owned()));
+        assert_eq!(zero_max_attempts, 1);
     }
 }

@@ -32,7 +32,13 @@ Supported document-type associations (`.docx`, `.dotx`, `.doc`, `.odt`, `.fodt`,
 
 ## Releases
 
-Community installers are built manually via the **Release Installers** GitHub Actions workflow ([`.github/workflows/release-installers.yml`](.github/workflows/release-installers.yml)) using `workflow_dispatch`. It runs `cargo run --locked -p xtask -- dist` for Windows (`x86_64`), Linux (`x86_64`), and macOS (`aarch64` + `x86_64`), then creates three separate draft GitHub Releases per version (`v<version>-windows`, `v<version>-linux`, and `v<version>-macos`) with verified `SHA256SUMS.txt` checksums.
+Community installers are built manually via separate per-OS `workflow_dispatch` GitHub Actions workflows:
+
+- **Windows (`x86_64`):** [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml) (`Release Windows`) -> draft release `v<version>-windows`
+- **Linux (`x86_64`):** [`.github/workflows/release-linux.yml`](.github/workflows/release-linux.yml) (`Release Linux`) -> draft release `v<version>-linux`
+- **macOS (`aarch64` + `x86_64`):** [`.github/workflows/release-macos.yml`](.github/workflows/release-macos.yml) (`Release macOS`) -> draft release `v<version>-macos`
+
+Each workflow validates crate manifest versions, runs `cargo run --locked -p xtask -- dist` for its platform, verifies `SHA256SUMS.txt` checksums, and creates or updates its draft GitHub Release.
 
 ## Document Size & Resource Limits
 

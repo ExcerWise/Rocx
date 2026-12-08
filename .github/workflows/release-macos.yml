@@ -1,0 +1,268 @@
+name: Release macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading "v" (defaults to Cargo.toml version)'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'Mark created draft release as prerelease'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        id: resolve
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          import tomllib
+
+          manifests = [
+              "xtask/Cargo.toml",
+              "apps/rocx/Cargo.toml",
+              "apps/rocx-cli/Cargo.toml",
+              "apps/rocx-sandbox-worker/Cargo.toml",
+              "apps/rocx-installer/Cargo.toml",
+          ]
+
+          versions = {}
+          for path in manifests:
+              with open(path, "rb") as f:
+                  data = tomllib.load(f)
+              versions[path] = data["package"]["version"]
+
+          unique_versions = set(versions.values())
+          if len(unique_versions) != 1:
+              print("Manifest versions do not match:", file=sys.stderr)
+              for path, ver in versions.items():
+                  print(f"  {path}: {ver}", file=sys.stderr)
+              sys.exit(1)
+
+          cargo_version = next(iter(unique_versions))
+          requested = os.environ.get("INPUT_VERSION", "").strip()
+          if requested:
+              if requested.startswith("v"):
+                  requested = requested[1:]
+              if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", requested):
+                  print(f"Invalid version input '{requested}'. Expected semver (e.g. 0.1.0).", file=sys.stderr)
+                  sys.exit(1)
+              if requested != cargo_version:
+                  print(
+                      f"Requested version '{requested}' does not match Cargo.toml version '{cargo_version}' "
+                      "(xtask dist embeds CARGO_PKG_VERSION).",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={cargo_version}\n")
+          print(f"Resolved release version: {cargo_version}")
+          PY
+
+  build:
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+
+      - name: Build macOS installers
+        shell: bash
+        run: |
+          cargo run --locked -p xtask -- dist --target-os macos --out-dir dist-raw
+
+      - name: Stage and verify artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist-upload
+          mkdir -p dist-upload
+
+          if [ ! -f dist-raw/SHA256SUMS.txt ]; then
+            echo "Missing dist-raw/SHA256SUMS.txt" >&2
+            exit 1
+          fi
+
+          tr -d '\r' < dist-raw/SHA256SUMS.txt > dist-upload/SHA256SUMS.txt
+
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            filename="${line#*  }"
+            if [ ! -f "dist-raw/$filename" ]; then
+              echo "Missing artifact listed in SHA256SUMS.txt: $filename" >&2
+              exit 1
+            fi
+            cp "dist-raw/$filename" "dist-upload/$filename"
+          done < dist-upload/SHA256SUMS.txt
+
+          (
+            cd dist-upload
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -c SHA256SUMS.txt
+            else
+              shasum -a 256 -c SHA256SUMS.txt
+            fi
+          )
+
+          ls -la dist-upload
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: dist-upload/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-macos-*
+          path: downloaded
+          merge-multiple: false
+
+      - name: Assemble release assets and SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf release-assets
+          mkdir -p release-assets
+          : > release-assets/SHA256SUMS.txt
+
+          shopt -s nullglob
+          dirs=(downloaded/dist-macos-*)
+          if [ "${#dirs[@]}" -ne 2 ]; then
+            echo "Expected 2 artifact directories for macos, found ${#dirs[@]}" >&2
+            exit 1
+          fi
+
+          for dir in "${dirs[@]}"; do
+            if [ ! -f "$dir/SHA256SUMS.txt" ]; then
+              echo "Missing SHA256SUMS.txt in $dir" >&2
+              exit 1
+            fi
+            tr -d '\r' < "$dir/SHA256SUMS.txt" >> release-assets/SHA256SUMS.txt
+            for file in "$dir"/*; do
+              base="$(basename "$file")"
+              if [ "$base" = "SHA256SUMS.txt" ]; then
+                continue
+              fi
+              if [ -e "release-assets/$base" ]; then
+                echo "Duplicate release asset filename: $base" >&2
+                exit 1
+              fi
+              cp "$file" "release-assets/$base"
+            done
+          done
+
+          LC_ALL=C sort -k2,2 -o release-assets/SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          (
+            cd release-assets
+            sha256sum -c SHA256SUMS.txt
+          )
+          ls -la release-assets
+
+      - name: Create or update draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          TAG="v${RELEASE_VERSION}-macos"
+          TITLE="Rocx v${RELEASE_VERSION} (macOS)"
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+
+          {
+            printf 'Rocx **v%s** community installers for **macOS** (commit `%s`).\n\n' \
+              "$RELEASE_VERSION" "$SHORT_SHA"
+            printf '### Included Files\n\n'
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              filename="${line#*  }"
+              printf -- '- `%s`\n' "$filename"
+            done < release-assets/SHA256SUMS.txt
+            printf '\n### Verify Checksums\n\n'
+            printf '```sh\nshasum -a 256 -c SHA256SUMS.txt\n```\n'
+          } > release-notes.md
+
+          existing="$(
+            gh release list --limit 200 --json tagName,isDraft --jq '.[] | "\(.tagName)\t\(.isDraft)"' \
+              | awk -F '\t' -v tag="$TAG" 'BEGIN { state="none" } $1 == tag { state = ($2 == "true" ? "draft" : "published"); exit } END { print state }'
+          )"
+
+          case "$existing" in
+            published)
+              echo "::error::Release $TAG is already published; refusing to overwrite."
+              exit 1
+              ;;
+            draft)
+              gh release upload "$TAG" release-assets/* --clobber
+              if [ "$INPUT_PRERELEASE" = "true" ]; then
+                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease
+              else
+                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease=false
+              fi
+              ;;
+            none)
+              create_args=(--draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md)
+              if [ "$INPUT_PRERELEASE" = "true" ]; then
+                create_args+=(--prerelease)
+              fi
+              gh release create "$TAG" release-assets/* "${create_args[@]}"
+              ;;
+            *)
+              echo "Unexpected release state: $existing" >&2
+              exit 1
+              ;;
+          esac

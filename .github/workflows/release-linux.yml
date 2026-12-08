@@ -1,4 +1,4 @@
-name: Release Installers
+name: Release Linux
 
 on:
   workflow_dispatch:
@@ -9,23 +9,21 @@ on:
         default: ''
         type: string
       prerelease:
-        description: 'Mark created draft releases as prereleases'
+        description: 'Mark created draft release as prerelease'
         required: false
         default: false
         type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: release-installers-${{ github.ref }}
+  group: release-linux-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  prepare:
+  release:
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,6 +34,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           import os
           import re
@@ -84,31 +83,7 @@ jobs:
           print(f"Resolved release version: {cargo_version}")
           PY
 
-  build:
-    needs: prepare
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            arch: x86_64
-            runner: windows-latest
-          - platform: linux
-            arch: x86_64
-            runner: ubuntu-latest
-          - platform: macos
-            arch: aarch64
-            runner: macos-15
-          - platform: macos
-            arch: x86_64
-            runner: macos-15-intel
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Install Linux system dependencies
-        if: matrix.platform == 'linux'
         shell: bash
         run: |
           sudo apt-get update
@@ -138,28 +113,26 @@ jobs:
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.platform }}-${{ matrix.arch }}
+          key: linux-x86_64
 
-      - name: Build installers
+      - name: Build Linux installers
         shell: bash
-        env:
-          TARGET_OS: ${{ matrix.platform }}
         run: |
-          cargo run --locked -p xtask -- dist --target-os "$TARGET_OS" --out-dir dist-raw
+          cargo run --locked -p xtask -- dist --target-os linux --out-dir dist-raw
 
       - name: Stage and verify artifacts
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf dist-upload
-          mkdir -p dist-upload
+          rm -rf release-assets
+          mkdir -p release-assets
 
           if [ ! -f dist-raw/SHA256SUMS.txt ]; then
             echo "Missing dist-raw/SHA256SUMS.txt" >&2
             exit 1
           fi
 
-          tr -d '\r' < dist-raw/SHA256SUMS.txt > dist-upload/SHA256SUMS.txt
+          tr -d '\r' < dist-raw/SHA256SUMS.txt > release-assets/SHA256SUMS.txt
 
           while IFS= read -r line; do
             [ -n "$line" ] || continue
@@ -168,90 +141,8 @@ jobs:
               echo "Missing artifact listed in SHA256SUMS.txt: $filename" >&2
               exit 1
             fi
-            cp "dist-raw/$filename" "dist-upload/$filename"
-          done < dist-upload/SHA256SUMS.txt
-
-          (
-            cd dist-upload
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum -c SHA256SUMS.txt
-            else
-              shasum -a 256 -c SHA256SUMS.txt
-            fi
-          )
-
-          ls -la dist-upload
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist-${{ matrix.platform }}-${{ matrix.arch }}
-          path: dist-upload/
-          if-no-files-found: error
-          retention-days: 7
-
-  release:
-    needs: [prepare, build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            label: Windows
-          - platform: linux
-            label: Linux
-          - platform: macos
-            label: macOS
-    steps:
-      - name: Download platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: dist-${{ matrix.platform }}-*
-          path: downloaded
-          merge-multiple: false
-
-      - name: Assemble release assets and SHA256SUMS
-        shell: bash
-        env:
-          PLATFORM: ${{ matrix.platform }}
-        run: |
-          set -euo pipefail
-          rm -rf release-assets
-          mkdir -p release-assets
-          : > release-assets/SHA256SUMS.txt
-
-          shopt -s nullglob
-          dirs=(downloaded/dist-"$PLATFORM"-*)
-          expected_count=1
-          if [ "$PLATFORM" = "macos" ]; then
-            expected_count=2
-          fi
-          if [ "${#dirs[@]}" -ne "$expected_count" ]; then
-            echo "Expected $expected_count artifact directories for $PLATFORM, found ${#dirs[@]}" >&2
-            exit 1
-          fi
-
-          for dir in "${dirs[@]}"; do
-            if [ ! -f "$dir/SHA256SUMS.txt" ]; then
-              echo "Missing SHA256SUMS.txt in $dir" >&2
-              exit 1
-            fi
-            cat "$dir/SHA256SUMS.txt" >> release-assets/SHA256SUMS.txt
-            for file in "$dir"/*; do
-              base="$(basename "$file")"
-              if [ "$base" = "SHA256SUMS.txt" ]; then
-                continue
-              fi
-              if [ -e "release-assets/$base" ]; then
-                echo "Duplicate release asset filename: $base" >&2
-                exit 1
-              fi
-              cp "$file" "release-assets/$base"
-            done
-          done
+            cp "dist-raw/$filename" "release-assets/$filename"
+          done < release-assets/SHA256SUMS.txt
 
           LC_ALL=C sort -k2,2 -o release-assets/SHA256SUMS.txt release-assets/SHA256SUMS.txt
           (
@@ -265,19 +156,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          PLATFORM: ${{ matrix.platform }}
-          PLATFORM_LABEL: ${{ matrix.label }}
+          RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          TAG="v${RELEASE_VERSION}-${PLATFORM}"
-          TITLE="Rocx v${RELEASE_VERSION} (${PLATFORM_LABEL})"
+          TAG="v${RELEASE_VERSION}-linux"
+          TITLE="Rocx v${RELEASE_VERSION} (Linux)"
           SHORT_SHA="${GITHUB_SHA:0:12}"
 
           {
-            printf 'Rocx **v%s** community installers for **%s** (commit `%s`).\n\n' \
-              "$RELEASE_VERSION" "$PLATFORM_LABEL" "$SHORT_SHA"
+            printf 'Rocx **v%s** community installers for **Linux** (commit `%s`).\n\n' \
+              "$RELEASE_VERSION" "$SHORT_SHA"
             printf '### Included Files\n\n'
             while IFS= read -r line; do
               [ -n "$line" ] || continue
@@ -285,23 +174,12 @@ jobs:
               printf -- '- `%s`\n' "$filename"
             done < release-assets/SHA256SUMS.txt
             printf '\n### Verify Checksums\n\n'
-            case "$PLATFORM" in
-              windows)
-                printf '```powershell\nGet-FileHash .\\rocx-* -Algorithm SHA256\n```\n'
-                ;;
-              linux)
-                printf '```sh\nsha256sum -c SHA256SUMS.txt\n```\n'
-                ;;
-              macos)
-                printf '```sh\nshasum -a 256 -c SHA256SUMS.txt\n```\n'
-                ;;
-            esac
+            printf '```sh\nsha256sum -c SHA256SUMS.txt\n```\n'
           } > release-notes.md
 
           existing="$(
-            gh release list --limit 200 --json tagName,isDraft \
-              | jq -r --arg tag "$TAG" \
-                '[.[] | select(.tagName == $tag)] | if length == 0 then "none" elif .[0].isDraft then "draft" else "published" end'
+            gh release list --limit 200 --json tagName,isDraft --jq '.[] | "\(.tagName)\t\(.isDraft)"' \
+              | awk -F '\t' -v tag="$TAG" 'BEGIN { state="none" } $1 == tag { state = ($2 == "true" ? "draft" : "published"); exit } END { print state }'
           )"
 
           case "$existing" in
