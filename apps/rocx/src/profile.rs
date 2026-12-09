@@ -268,7 +268,7 @@ impl ProfilePaths {
 
 /// Language indicator subfolders inside `<profile>/Templates` (`Locale::ALL` + `en-GB`).
 pub const TEMPLATE_LANGUAGE_SUBFOLDERS: &[&str] = &[
-    "ar", "de", "en", "en-GB", "es", "fr", "he", "hi", "id", "ja", "pl", "pt-BR", "ru", "tr",
+    "ar", "de", "en", "en-GB", "es", "fr", "he", "hi", "id", "ja", "ko", "pl", "pt-BR", "ru", "tr",
     "zh-CN",
 ];
 
@@ -315,6 +315,8 @@ pub fn resolve_template_language_folder_exact(lang_tag: &str) -> Option<&'static
         Some("id")
     } else if primary.eq_ignore_ascii_case("ja") {
         Some("ja")
+    } else if primary.eq_ignore_ascii_case("ko") {
+        Some("ko")
     } else if primary.eq_ignore_ascii_case("pl") {
         Some("pl")
     } else if primary.eq_ignore_ascii_case("pt") {
@@ -3775,10 +3777,24 @@ mod tests {
         let root_after = std::fs::read(profile.normal_template_path()).expect("read root normal");
         assert_eq!(root_after, custom_sentinel);
 
-        assert_eq!(super::TEMPLATE_LANGUAGE_SUBFOLDERS.len(), 15);
+        assert_eq!(super::TEMPLATE_LANGUAGE_SUBFOLDERS.len(), 16);
         assert_eq!(super::template_language_folder_for_tag("en-GB"), "en-GB");
         assert_eq!(super::template_language_folder_for_tag("en-US"), "en");
         assert_eq!(super::template_language_folder_for_tag("de-DE"), "de");
+        assert_eq!(
+            super::resolve_template_language_folder_exact("ko-KR"),
+            Some("ko")
+        );
+        assert_eq!(super::template_language_folder_for_tag("ko-KR"), "ko");
+        assert_eq!(
+            profile.locale_normal_template_path(Locale::Ko.bcp47_tag()),
+            profile.templates_dir().join("ko").join("Normal.dotx")
+        );
+        assert!(
+            profile
+                .locale_normal_template_path(Locale::Ko.bcp47_tag())
+                .is_file()
+        );
 
         for tag in super::TEMPLATE_LANGUAGE_SUBFOLDERS {
             let path = profile.locale_normal_template_path(tag);

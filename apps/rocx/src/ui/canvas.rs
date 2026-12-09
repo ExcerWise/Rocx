@@ -571,6 +571,7 @@ impl RulerUnit {
             | Locale::Hi
             | Locale::Id
             | Locale::Ja
+            | Locale::Ko
             | Locale::Pl
             | Locale::PtBr
             | Locale::Ru
@@ -10422,6 +10423,7 @@ mod tests {
     fn ruler_units_ticks_and_click_tab_payload() {
         assert_eq!(RulerUnit::for_locale(Locale::En), RulerUnit::Inches);
         assert_eq!(RulerUnit::for_locale(Locale::De), RulerUnit::Centimeters);
+        assert_eq!(RulerUnit::for_locale(Locale::Ko), RulerUnit::Centimeters);
         assert!((RulerUnit::Inches.points_per_major_unit() - 72.0).abs() < 1e-9);
         assert!((RulerUnit::Centimeters.points_per_major_unit() - 72.0 / 2.54).abs() < 1e-9);
 

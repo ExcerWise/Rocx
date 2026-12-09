@@ -1763,9 +1763,9 @@ fn assert_rtl_dividers_and_balloons(state: &mut DocumentWindowState) {
 }
 
 #[test]
-fn all_14_locales_and_rtl_cover_every_m8_review_chrome_pane_and_dialog_key() {
-    assert_eq!(Locale::ALL.len(), 14);
-    let (_guard, mut state) = create_window_state("14-locales-rtl");
+fn all_15_locales_and_rtl_cover_every_m8_review_chrome_pane_and_dialog_key() {
+    assert_eq!(Locale::ALL.len(), 15);
+    let (_guard, mut state) = create_window_state("15-locales-rtl");
     state.chrome.show_classic_reviewing_toolbar = true;
     exec(
         &mut state.session,

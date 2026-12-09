@@ -692,11 +692,15 @@ mod tests {
     }
 
     #[test]
-    fn help_lang_code_and_urls_cover_all_14_locales() {
+    fn help_lang_code_and_urls_cover_all_15_locales() {
         assert_eq!(online_help_url(Locale::En), "https://help.rocx.dev/?EN");
         assert_eq!(
             how_to_help_url(Locale::En),
             "https://help.rocx.dev/how-to/?EN"
+        );
+        assert_eq!(
+            how_to_help_url(Locale::Ko),
+            "https://help.rocx.dev/how-to/?KO"
         );
         assert_eq!(
             online_help_url(Locale::PtBr),

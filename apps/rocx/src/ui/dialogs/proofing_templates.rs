@@ -1793,6 +1793,7 @@ pub(super) fn language_preset_dropdown_options_with_installed(
         ("ar-SA", "العربية"),
         ("he-IL", "עברית"),
         ("ja-JP", "日本語"),
+        ("ko-KR", "한국어"),
         ("zh-CN", "中文"),
         ("uk-UA", "Українська"),
     ]
@@ -3869,15 +3870,19 @@ mod tests {
     fn language_preset_dropdown_options_handle_presets_and_custom_tag() {
         let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
         let (presets, labels_fr, idx_fr) = super::language_preset_dropdown_options("fr-FR", cat);
-        assert_eq!(presets.len(), 10);
-        assert_eq!(labels_fr.len(), 10);
+        assert_eq!(presets.len(), 11);
+        assert_eq!(labels_fr.len(), 11);
         assert_eq!(idx_fr, 2);
         assert_eq!(presets[idx_fr].0, "fr-FR");
         assert!(super::super::dropdown_scroll_max_height(labels_fr.len()).is_some());
 
+        let (presets_ko, labels_ko, idx_ko) = super::language_preset_dropdown_options("ko-KR", cat);
+        assert_eq!(presets_ko[idx_ko].0, "ko-KR");
+        assert_eq!(labels_ko[idx_ko], "한국어");
+
         let (_, labels_custom, idx_custom) = super::language_preset_dropdown_options("pt-BR", cat);
-        assert_eq!(labels_custom.len(), 11);
-        assert_eq!(idx_custom, 10);
+        assert_eq!(labels_custom.len(), 12);
+        assert_eq!(idx_custom, 11);
         assert_eq!(
             labels_custom[idx_custom],
             cat.translate("dialogs.caption.labelOther")
@@ -3886,7 +3891,7 @@ mod tests {
         let installed = vec!["pt-BR".to_owned(), "yrl-BR".to_owned(), "gug".to_owned()];
         let (inst_presets, inst_labels, inst_idx) =
             super::language_preset_dropdown_options_with_installed("yrl-BR", &installed, cat);
-        assert_eq!(inst_presets.len(), 13);
+        assert_eq!(inst_presets.len(), 14);
         assert_eq!(inst_presets[inst_idx].0, "yrl-BR");
         assert_eq!(inst_labels[inst_idx], "Nheengatu (yrl-BR)");
         assert!(inst_labels.iter().any(|l| l == "Guaraní (gug)"));

@@ -750,4 +750,216 @@ mod tests {
             Some("ab EF")
         );
     }
+
+    #[test]
+    fn hangul_ime_composes_syllables_in_place_and_commits_cleanly() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+
+        // First syllable: ㅎ -> 하 -> 한, then commit "한".
+        DocumentImeController::replace_and_mark_text_in_range(&mut session, None, "ㅎ", Some(1..1))
+            .unwrap();
+        assert_eq!(
+            DocumentImeController::marked_text_range(&session),
+            Some(0..1)
+        );
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("ㅎ")
+        );
+
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut session,
+            Some(0..1),
+            "하",
+            Some(1..1),
+        )
+        .unwrap();
+        assert_eq!(
+            DocumentImeController::marked_text_range(&session),
+            Some(0..1)
+        );
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("하")
+        );
+
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut session,
+            Some(0..1),
+            "한",
+            Some(1..1),
+        )
+        .unwrap();
+        assert_eq!(
+            DocumentImeController::marked_text_range(&session),
+            Some(0..1)
+        );
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("한")
+        );
+
+        DocumentImeController::replace_text_in_range(&mut session, Some(0..1), "한").unwrap();
+        assert_eq!(DocumentImeController::marked_text_range(&session), None);
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("한")
+        );
+
+        // Immediately compose next syllable: ㄱ -> 그 -> 글, then commit "글".
+        DocumentImeController::replace_and_mark_text_in_range(&mut session, None, "ㄱ", Some(1..1))
+            .unwrap();
+        assert_eq!(
+            DocumentImeController::marked_text_range(&session),
+            Some(1..2)
+        );
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("한ㄱ")
+        );
+
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut session,
+            Some(1..2),
+            "그",
+            Some(1..1),
+        )
+        .unwrap();
+        assert_eq!(
+            DocumentImeController::marked_text_range(&session),
+            Some(1..2)
+        );
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("한그")
+        );
+
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut session,
+            Some(1..2),
+            "글",
+            Some(1..1),
+        )
+        .unwrap();
+        assert_eq!(
+            DocumentImeController::marked_text_range(&session),
+            Some(1..2)
+        );
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("한글")
+        );
+
+        DocumentImeController::replace_text_in_range(&mut session, Some(1..2), "글").unwrap();
+        assert_eq!(DocumentImeController::marked_text_range(&session), None);
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("한글")
+        );
+    }
+
+    #[test]
+    fn hangul_ime_cancel_on_clean_document_restores_clean_state() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        assert!(!session.snapshot().dirty);
+
+        DocumentImeController::replace_and_mark_text_in_range(&mut session, None, "ㅎ", Some(1..1))
+            .unwrap();
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut session,
+            Some(0..1),
+            "하",
+            Some(1..1),
+        )
+        .unwrap();
+        assert_eq!(
+            DocumentImeController::marked_text_range(&session),
+            Some(0..1)
+        );
+
+        DocumentImeController::unmark_text(&mut session).unwrap();
+        assert_eq!(DocumentImeController::marked_text_range(&session), None);
+        assert!(!session.snapshot().dirty);
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&session).as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn hangul_ime_track_changes_wraps_commit_in_ins_and_undo_reverts_cleanly() {
+        let mut tracked = build_ime_test_session(
+            r#"<w:p><w:r><w:t xml:space="preserve">Hi </w:t></w:r></w:p>"#,
+            "<w:trackRevisions/>",
+        );
+        assert!(DocumentImeController::set_selected_text_range(
+            &mut tracked,
+            3..3
+        ));
+
+        DocumentImeController::replace_and_mark_text_in_range(&mut tracked, None, "ㅎ", Some(1..1))
+            .unwrap();
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut tracked,
+            Some(3..4),
+            "하",
+            Some(1..1),
+        )
+        .unwrap();
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut tracked,
+            Some(3..4),
+            "한",
+            Some(1..1),
+        )
+        .unwrap();
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut tracked,
+            Some(3..4),
+            "한ㄱ",
+            Some(2..2),
+        )
+        .unwrap();
+        DocumentImeController::replace_and_mark_text_in_range(
+            &mut tracked,
+            Some(3..5),
+            "한글",
+            Some(2..2),
+        )
+        .unwrap();
+        assert!(tracked.ime().is_active());
+
+        DocumentImeController::replace_text_in_range(&mut tracked, Some(3..5), "한글").unwrap();
+        assert!(!tracked.ime().is_active());
+        assert_eq!(DocumentImeController::marked_text_range(&tracked), None);
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&tracked).as_deref(),
+            Some("Hi 한글")
+        );
+
+        let p0 = tracked.store().body().index().paragraphs()[0];
+        let para_tracked =
+            rocx_store::ops::find_element_in_part(tracked.package().main_part(), p0).unwrap();
+        let ins_el = para_tracked
+            .children
+            .iter()
+            .filter_map(rocx_store::OoxmlNode::as_element)
+            .find(|e| e.kind == rocx_store::NodeKind::RevisionInsert)
+            .expect("expected <w:ins> wrapping Hangul commit");
+        assert_eq!(rocx_store::project_final_paragraph_text(ins_el), "한글");
+
+        tracked
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.undo").unwrap(),
+                json!({}),
+            ))
+            .unwrap();
+        let para_undone =
+            rocx_store::ops::find_element_in_part(tracked.package().main_part(), p0).unwrap();
+        assert_eq!(rocx_store::project_final_paragraph_text(para_undone), "Hi ");
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&tracked).as_deref(),
+            Some("Hi ")
+        );
+    }
 }

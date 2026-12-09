@@ -2402,7 +2402,7 @@ mod tests {
     }
 
     #[test]
-    fn toggle_feature_announcements_resolve_without_missing_keys_across_all_14_locales() {
+    fn toggle_feature_announcements_resolve_without_missing_keys_across_all_15_locales() {
         use rocx_i18n::Locale;
 
         use super::{format_toggle_announcement, toggle_feature_label_key};
@@ -2422,7 +2422,7 @@ mod tests {
             "view.toggleStyleSpotlight",
         ];
 
-        assert_eq!(Locale::ALL.len(), 14);
+        assert_eq!(Locale::ALL.len(), 15);
         for slot in slots {
             let feature_key = toggle_feature_label_key(slot)
                 .unwrap_or_else(|| panic!("missing toggle_feature_label_key for slot `{slot}`"));
