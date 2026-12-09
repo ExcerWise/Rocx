@@ -951,7 +951,7 @@ fn compliance_packages_verify_multilingual_domains_and_ignore_occurrences() {
 
     let mut engine = ProofEngine::with_default_packs_and_rules();
     assert!(engine.compliance_config().enabled);
-    assert_eq!(engine.list_compliance_packs().len(), 17);
+    assert_eq!(engine.list_compliance_packs().len(), 18);
 
     let runs = [
         ProofRunInput {
