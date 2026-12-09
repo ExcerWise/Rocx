@@ -44,6 +44,8 @@ pub struct HwpxRawArchive {
     pub entries: BTreeMap<String, Vec<u8>>,
     /// Ordered section XML paths resolved from `Contents/content.hpf` or `Contents/section*.xml`.
     pub section_paths: Vec<String>,
+    /// Non-section, non-XML spine item paths skipped during section discovery (e.g., `Scripts/*.js`).
+    pub skipped_spine_items: Vec<String>,
     /// Non-root `<manifest:file-entry>` media types keyed by normalized archive path.
     pub manifest_media_types: BTreeMap<String, String>,
 }
@@ -210,10 +212,21 @@ fn opf_attr<'a>(elem: &'a RawXmlElement, local_name: &str) -> Option<&'a str> {
         .map(|attr| attr.value.as_ref())
 }
 
+struct HpfManifestItem {
+    href: String,
+    media_type: String,
+    is_embedded: bool,
+}
+
+fn is_manifest_item_embedded(elem: &RawXmlElement) -> bool {
+    let raw = opf_attr(elem, "isEmbeded").or_else(|| opf_attr(elem, "isEmbedded"));
+    !matches!(raw.map(str::trim), Some(val) if val == "0" || val.eq_ignore_ascii_case("false"))
+}
+
 fn extract_hpf_manifest(
     manifest_elem: &RawXmlElement,
     hpf_part: &PartId,
-) -> Result<BTreeMap<String, String>, IoError> {
+) -> Result<BTreeMap<String, HpfManifestItem>, IoError> {
     let mut items = BTreeMap::new();
     for child in &manifest_elem.children {
         let RawXmlNode::Element(ce) = child else {
@@ -226,14 +239,23 @@ fn extract_hpf_manifest(
             continue;
         };
         let href = opf_attr(ce, "href").unwrap_or("").trim();
-        if !href.is_empty() {
+        let media_type = opf_attr(ce, "media-type").unwrap_or("").trim();
+        let is_embedded = is_manifest_item_embedded(ce);
+        if is_embedded && !href.is_empty() {
             let cleaned = href.split('#').next().unwrap_or(href).trim();
             if !cleaned.is_empty() {
                 let _ =
                     resolve_internal_target(Some(hpf_part), cleaned).map_err(map_store_error)?;
             }
         }
-        items.insert(id.to_owned(), href.to_owned());
+        items.insert(
+            id.to_owned(),
+            HpfManifestItem {
+                href: href.to_owned(),
+                media_type: media_type.to_owned(),
+                is_embedded,
+            },
+        );
     }
     Ok(items)
 }
@@ -269,16 +291,15 @@ fn resolve_hpf_item_path(
         ));
     }
 
-    let rel = resolve_internal_target(Some(hpf_part), cleaned).map_err(map_store_error)?;
-    if let Some(entry) = zip.get_by_part_id(&rel) {
+    if let Ok(root_rel) = resolve_internal_target(None, cleaned)
+        && let Some(entry) = zip.get_by_part_id(&root_rel)
+    {
         return Ok(entry.part_id.as_str().to_owned());
     }
 
-    if cleaned.to_ascii_lowercase().starts_with("contents/") {
-        let root_rel = resolve_internal_target(None, cleaned).map_err(map_store_error)?;
-        if let Some(entry) = zip.get_by_part_id(&root_rel) {
-            return Ok(entry.part_id.as_str().to_owned());
-        }
+    let rel = resolve_internal_target(Some(hpf_part), cleaned).map_err(map_store_error)?;
+    if let Some(entry) = zip.get_by_part_id(&rel) {
+        return Ok(entry.part_id.as_str().to_owned());
     }
 
     Err(IoError::InvalidInput(format!(
@@ -287,11 +308,21 @@ fn resolve_hpf_item_path(
     )))
 }
 
+fn is_xml_spine_item(path: &str, media_type: &str) -> bool {
+    let essence = media_type.split(';').next().unwrap_or("").trim();
+    if !essence.is_empty() {
+        return essence.eq_ignore_ascii_case("application/xml")
+            || essence.eq_ignore_ascii_case("text/xml")
+            || essence.to_ascii_lowercase().ends_with("+xml");
+    }
+    path.to_ascii_lowercase().ends_with(".xml")
+}
+
 fn parse_hpf_sections(
     hpf_bytes: &[u8],
     zip: &RawZipPackage,
     limits: &ResourceLimits,
-) -> Result<Vec<String>, IoError> {
+) -> Result<(Vec<String>, Vec<String>), IoError> {
     let root = read_xml_bounded(hpf_bytes, limits).map_err(map_store_error)?;
     let hpf_part = PartId::new("Contents/content.hpf")?;
     let mut manifest = BTreeMap::new();
@@ -309,14 +340,25 @@ fn parse_hpf_sections(
     }
 
     let mut sections = Vec::new();
+    let mut skipped_spine_items = Vec::new();
     for idref in &spine_idrefs {
-        let href = manifest.get(idref).ok_or_else(|| {
+        let item = manifest.get(idref).ok_or_else(|| {
             IoError::InvalidInput(format!(
                 "HWPX spine references unknown manifest idref `{idref}`"
             ))
         })?;
-        let path = resolve_hpf_item_path(href, &hpf_part, zip)?;
-        if part_name_key(&path) == "contents/header.xml" {
+        if !item.is_embedded {
+            return Err(IoError::InvalidInput(format!(
+                "HWPX spine references non-embedded external item `{idref}`"
+            )));
+        }
+        let path = resolve_hpf_item_path(&item.href, &hpf_part, zip)?;
+        let key = part_name_key(&path);
+        if key == "contents/header.xml" || key == "settings.xml" {
+            continue;
+        }
+        if !is_xml_spine_item(&path, &item.media_type) {
+            skipped_spine_items.push(path);
             continue;
         }
         if sections.len() >= MAX_HWPX_SECTIONS {
@@ -327,7 +369,7 @@ fn parse_hpf_sections(
         sections.push(path);
     }
 
-    Ok(sections)
+    Ok((sections, skipped_spine_items))
 }
 
 fn section_sort_key(key: &str) -> ((u8, u32), &str) {
@@ -370,14 +412,23 @@ fn collect_fallback_section_paths(zip: &RawZipPackage) -> Result<Vec<String>, Io
 fn resolve_section_paths(
     zip: &RawZipPackage,
     limits: &ResourceLimits,
-) -> Result<Vec<String>, IoError> {
+) -> Result<(Vec<String>, Vec<String>), IoError> {
     if let Some(hpf_entry) = zip.get("Contents/content.hpf") {
-        let spine_sections = parse_hpf_sections(&hpf_entry.bytes, zip, limits)?;
+        let (spine_sections, skipped_spine_items) =
+            parse_hpf_sections(&hpf_entry.bytes, zip, limits)?;
         if !spine_sections.is_empty() {
-            return Ok(spine_sections);
+            return Ok((spine_sections, skipped_spine_items));
         }
+        return Ok((collect_fallback_section_paths(zip)?, skipped_spine_items));
     }
-    collect_fallback_section_paths(zip)
+    Ok((collect_fallback_section_paths(zip)?, Vec::new()))
+}
+
+fn is_hwp5_ole2_binary(bytes: &[u8]) -> bool {
+    crate::doc::ole2_first_dir_has_stream(bytes, b"FileHeader")
+        && !crate::doc::ole2_first_dir_has_stream(bytes, b"EncryptedPackage")
+        && (crate::doc::ole2_first_dir_has_stream(bytes, b"DocInfo")
+            || crate::doc::ole2_first_dir_has_stream(bytes, b"\x05HwpSummaryInformation"))
 }
 
 /// Reads and validates a bounded `.hwpx` ZIP archive into [`HwpxRawArchive`].
@@ -404,6 +455,11 @@ pub fn read_hwpx_zip_bounded(
     }
 
     if is_ole2_compound_binary(bytes) {
+        if is_hwp5_ole2_binary(bytes) {
+            return Err(IoError::UnsupportedFormat(
+                "legacy binary HWP v5 format is not supported; save as HWPX (KS X 6101) to open in Rocx".to_owned(),
+            ));
+        }
         return Err(IoError::Engine(EngineError::EncryptedDocumentUnsupported));
     }
 
@@ -433,7 +489,7 @@ pub fn read_hwpx_zip_bounded(
         ));
     }
 
-    let section_paths = resolve_section_paths(&zip, limits)?;
+    let (section_paths, skipped_spine_items) = resolve_section_paths(&zip, limits)?;
 
     let mut entries = BTreeMap::new();
     for entry in zip.entries {
@@ -443,6 +499,7 @@ pub fn read_hwpx_zip_bounded(
     Ok(HwpxRawArchive {
         entries,
         section_paths,
+        skipped_spine_items,
         manifest_media_types,
     })
 }
@@ -1111,5 +1168,135 @@ mod tests {
             read_hwpx_zip_bounded(&too_many_sec_zip, &ResourceLimits::DEFAULT, &active),
             Err(IoError::LimitExceeded(_))
         ));
+    }
+
+    fn build_minimal_ole2_cfb(stream_names: &[&[u8]]) -> Vec<u8> {
+        let mut buf = vec![0u8; 1024];
+        buf[0..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        buf[0x1A..0x1C].copy_from_slice(&3u16.to_le_bytes()); // major version 3
+        buf[0x1C..0x1E].copy_from_slice(&0xFFFEu16.to_le_bytes()); // byte order
+        buf[0x1E..0x20].copy_from_slice(&9u16.to_le_bytes()); // 512-byte sectors
+        buf[0x20..0x22].copy_from_slice(&6u16.to_le_bytes()); // 64-byte mini sectors
+        buf[0x30..0x34].copy_from_slice(&0u32.to_le_bytes()); // first_dir_sector = 0 -> offset 512
+        for (slot, name) in stream_names.iter().take(4).enumerate() {
+            let entry = &mut buf[512 + slot * 128..512 + (slot + 1) * 128];
+            for (i, &b) in name.iter().enumerate() {
+                entry[i * 2] = b;
+            }
+            let name_bytes_len = u16::try_from(name.len() * 2 + 2).expect("name len fits u16");
+            entry[64..66].copy_from_slice(&name_bytes_len.to_le_bytes());
+            entry[66] = 2; // ENTRY_TYPE_STREAM
+        }
+        buf
+    }
+
+    #[test]
+    fn skips_non_xml_spine_items_allows_unembedded_external_manifest_and_flags_hwp5() {
+        let cancel = CancellationToken::new();
+        let limits = ResourceLimits::DEFAULT;
+
+        // 1. Spine referencing Scripts/headerScripts.js alongside Contents/section0.xml
+        let hpf_with_scripts = format!(
+            "<opf:package xmlns:opf=\"{HWPX_OPF_NS}\">\
+             <opf:manifest>\
+             <opf:item id=\"header\" href=\"Contents/header.xml\" media-type=\"application/xml\"/>\
+             <opf:item id=\"section0\" href=\"Contents/section0.xml\" media-type=\"application/xml\"/>\
+             <opf:item id=\"headersc\" href=\"Scripts/headerScripts.js\" media-type=\"application/x-javascript ;charset=utf-16\"/>\
+             <opf:item id=\"settings\" href=\"settings.xml\" media-type=\"application/xml\"/>\
+             </opf:manifest>\
+             <opf:spine>\
+             <opf:itemref idref=\"header\"/>\
+             <opf:itemref idref=\"section0\" linear=\"yes\"/>\
+             <opf:itemref idref=\"headersc\"/>\
+             <opf:itemref idref=\"settings\"/>\
+             </opf:spine></opf:package>"
+        );
+        let scripts_zip = build_raw_zip(&[
+            ("mimetype", HWPX_MIME.as_bytes(), CompressionMethod::Stored),
+            ("Contents/header.xml", b"<hh:head/>", CompressionMethod::Deflated),
+            ("Contents/section0.xml", b"<hs:sec/>", CompressionMethod::Deflated),
+            ("Scripts/headerScripts.js", b"function init() {}", CompressionMethod::Deflated),
+            ("settings.xml", b"<ha:HWPApplicationSetting/>", CompressionMethod::Deflated),
+            ("Contents/content.hpf", hpf_with_scripts.as_bytes(), CompressionMethod::Deflated),
+        ]);
+        let parsed_scripts = read_hwpx_zip_bounded(&scripts_zip, &limits, &cancel)
+            .expect("scripts in spine should be skipped cleanly");
+        assert_eq!(parsed_scripts.section_paths, vec!["Contents/section0.xml"]);
+        assert_eq!(
+            parsed_scripts.skipped_spine_items,
+            vec!["Scripts/headerScripts.js"]
+        );
+
+        // 2. Non-embedded (isEmbeded="0") Windows path in manifest allowed; embedded/spine forbidden
+        let hpf_unembedded = format!(
+            "<opf:package xmlns:opf=\"{HWPX_OPF_NS}\">\
+             <opf:manifest>\
+             <opf:item id=\"image1\" href=\"C:\\Temp\\Hnc\\BinData\\EMB001.jpg\" media-type=\"image/jpg\" isEmbeded=\"0\"/>\
+             <opf:item id=\"header\" href=\"Contents/header.xml\" media-type=\"application/xml\"/>\
+             <opf:item id=\"section0\" href=\"Contents/section0.xml\" media-type=\"application/xml\"/>\
+             </opf:manifest>\
+             <opf:spine>\
+             <opf:itemref idref=\"header\"/>\
+             <opf:itemref idref=\"section0\"/>\
+             </opf:spine></opf:package>"
+        );
+        let unembedded_zip = build_raw_zip(&[
+            ("mimetype", HWPX_MIME.as_bytes(), CompressionMethod::Stored),
+            ("Contents/header.xml", b"<hh:head/>", CompressionMethod::Deflated),
+            ("Contents/section0.xml", b"<hs:sec/>", CompressionMethod::Deflated),
+            ("Contents/content.hpf", hpf_unembedded.as_bytes(), CompressionMethod::Deflated),
+        ]);
+        let parsed_unembedded = read_hwpx_zip_bounded(&unembedded_zip, &limits, &cancel)
+            .expect("isEmbeded=0 external manifest item must be ignored safely");
+        assert_eq!(parsed_unembedded.section_paths, vec!["Contents/section0.xml"]);
+
+        let hpf_unembedded_in_spine = format!(
+            "<opf:package xmlns:opf=\"{HWPX_OPF_NS}\">\
+             <opf:manifest>\
+             <opf:item id=\"ext\" href=\"C:\\Temp\\evil.xml\" media-type=\"application/xml\" isEmbeded=\"0\"/>\
+             <opf:item id=\"header\" href=\"Contents/header.xml\" media-type=\"application/xml\"/>\
+             </opf:manifest>\
+             <opf:spine><opf:itemref idref=\"header\"/><opf:itemref idref=\"ext\"/></opf:spine></opf:package>"
+        );
+        let spine_ext_zip = build_raw_zip(&[
+            ("Contents/header.xml", b"<hh:head/>", CompressionMethod::Deflated),
+            ("Contents/section0.xml", b"<hs:sec/>", CompressionMethod::Deflated),
+            ("Contents/content.hpf", hpf_unembedded_in_spine.as_bytes(), CompressionMethod::Deflated),
+        ]);
+        assert!(matches!(
+            read_hwpx_zip_bounded(&spine_ext_zip, &limits, &cancel),
+            Err(IoError::InvalidInput(_))
+        ));
+
+        let hpf_embedded_windows_path = format!(
+            "<opf:package xmlns:opf=\"{HWPX_OPF_NS}\">\
+             <opf:manifest>\
+             <opf:item id=\"evil\" href=\"C:\\Temp\\evil.jpg\" media-type=\"image/jpg\" isEmbeded=\"1\"/>\
+             <opf:item id=\"sec0\" href=\"Contents/section0.xml\" media-type=\"application/xml\"/>\
+             </opf:manifest>\
+             <opf:spine><opf:itemref idref=\"sec0\"/></opf:spine></opf:package>"
+        );
+        let embedded_win_zip = build_raw_zip(&[
+            ("Contents/header.xml", b"<hh:head/>", CompressionMethod::Deflated),
+            ("Contents/section0.xml", b"<hs:sec/>", CompressionMethod::Deflated),
+            ("Contents/content.hpf", hpf_embedded_windows_path.as_bytes(), CompressionMethod::Deflated),
+        ]);
+        assert!(matches!(
+            read_hwpx_zip_bounded(&embedded_win_zip, &limits, &cancel),
+            Err(IoError::Store(_))
+        ));
+
+        // 3. Legacy HWP v5 OLE2 vs encrypted/bare OLE2
+        let hwp5_cfb = build_minimal_ole2_cfb(&[b"FileHeader", b"DocInfo"]);
+        assert!(matches!(
+            read_hwpx_zip_bounded(&hwp5_cfb, &limits, &cancel),
+            Err(IoError::UnsupportedFormat(_))
+        ));
+
+        let encrypted_cfb = build_minimal_ole2_cfb(&[b"FileHeader", b"DocInfo", b"EncryptedPackage"]);
+        assert_eq!(
+            read_hwpx_zip_bounded(&encrypted_cfb, &limits, &cancel).unwrap_err(),
+            IoError::Engine(EngineError::EncryptedDocumentUnsupported)
+        );
     }
 }

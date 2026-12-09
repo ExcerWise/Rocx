@@ -1985,6 +1985,129 @@ fn smoke_real_corpus_doc_fodt_wpd_fixtures() {
     assert!(checked > 0, "expected at least one corpus file");
 }
 
+fn digest_nonempty_paragraph_texts(package: &OoxmlPackage) -> Vec<String> {
+    semantic_digest(package)
+        .stories
+        .into_iter()
+        .flat_map(|story| story.paragraphs)
+        .map(|p| p.text)
+        .filter(|t| !t.trim().is_empty())
+        .collect()
+}
+
+#[test]
+#[ignore = "requires local testdata/korean fixtures"]
+fn smoke_real_corpus_korean_hwpx_fixtures() {
+    let corpus = std::path::Path::new("../../testdata/korean");
+    if !corpus.is_dir() {
+        return;
+    }
+
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(corpus)
+        .expect("read testdata/korean")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx"))
+        })
+        .collect();
+    paths.sort();
+
+    let registry = FormatRegistry::with_builtin_codecs();
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let mut valid_hwpx_count = 0usize;
+    let mut hwp5_count = 0usize;
+    let mut other_rejected_count = 0usize;
+
+    for path in &paths {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let bytes = std::fs::read(path).expect("read fixture");
+
+        if sniff_hwpx_zip_magic(&bytes) {
+            assert_eq!(
+                registry.detect_format(&bytes, Some("hwpx"), None),
+                Some(FormatId::Hwpx),
+                "expected HWPX detection for {name}"
+            );
+            let imported = registry
+                .import_with_auto_detect(&bytes, Some("hwpx"), None, &ImportOptions::default())
+                .unwrap_or_else(|err| panic!("failed importing HWPX `{name}`: {err}"));
+            validate_package_invariants(&imported.package)
+                .unwrap_or_else(|err| panic!("invalid OOXML invariants for `{name}`: {err}"));
+
+            let imported_paras = digest_nonempty_paragraph_texts(&imported.package);
+            assert!(
+                !imported_paras.is_empty(),
+                "expected non-empty extracted text for `{name}`"
+            );
+
+            if name.contains("1657108256218_205056") {
+                assert!(
+                    imported.warnings.iter().any(|w| {
+                        w.kind == ImportWarningKind::Loss && w.message.contains("headerScripts.js")
+                    }),
+                    "expected Loss warning for skipped script spine item in `{name}`: {:?}",
+                    imported.warnings
+                );
+            }
+            if name.contains("중급현장지휘관") {
+                let joined = imported_paras.join("\n");
+                assert!(
+                    joined.contains("평가개요") && joined.contains("주의사항"),
+                    "expected shape drawText headings preserved for `{name}`"
+                );
+            }
+
+            let exported = registry
+                .export_bytes(
+                    &FormatId::Hwpx,
+                    &ExportContext {
+                        package: &imported.package,
+                        layout: None,
+                        fonts: Some(&fonts),
+                    },
+                    &ExportOptions::default(),
+                )
+                .unwrap_or_else(|err| panic!("failed exporting HWPX `{name}`: {err}"));
+            let reloaded = registry
+                .import_bytes(&FormatId::Hwpx, &exported.bytes, &ImportOptions::default())
+                .unwrap_or_else(|err| panic!("failed reloading exported HWPX `{name}`: {err}"));
+            validate_package_invariants(&reloaded.package)
+                .unwrap_or_else(|err| panic!("invalid reloaded invariants for `{name}`: {err}"));
+
+            let reloaded_paras = digest_nonempty_paragraph_texts(&reloaded.package);
+            assert_eq!(
+                reloaded_paras, imported_paras,
+                "round-trip text mismatch for `{name}`"
+            );
+            valid_hwpx_count += 1;
+        } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+            let err = registry
+                .import_with_auto_detect(&bytes, Some("hwpx"), None, &ImportOptions::default())
+                .expect_err("misnamed HWP v5 OLE2 must fail cleanly");
+            assert!(
+                matches!(err, rocx_io::IoError::UnsupportedFormat(ref msg) if msg.contains("HWP v5")),
+                "expected UnsupportedFormat mentioning HWP v5 for `{name}`, got: {err}"
+            );
+            hwp5_count += 1;
+        } else {
+            let err = registry
+                .import_with_auto_detect(&bytes, Some("hwpx"), None, &ImportOptions::default())
+                .expect_err("misnamed non-HWPX file must fail cleanly");
+            let _ = err;
+            other_rejected_count += 1;
+        }
+    }
+
+    assert_eq!(valid_hwpx_count, 6, "expected 6 valid HWPX files");
+    assert_eq!(hwp5_count, 2, "expected 2 misnamed HWP v5 files");
+    assert_eq!(other_rejected_count, 2, "expected 2 misnamed HTML files");
+}
+
 fn build_hwpx_roundtrip_source_docx(png_bytes: &[u8]) -> OoxmlPackage {
     let styles_xml = format!(
         r#"<w:styles xmlns:w="{WML_NS}">

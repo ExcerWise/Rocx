@@ -42,9 +42,10 @@ pub(crate) struct CfbFile<'a> {
     streams: BTreeMap<String, CfbDirEntry>,
 }
 
-/// Returns `true` when `bytes` is an OLE2 container whose initial directory sector lists `"WordDocument"`.
+/// Returns `true` when `bytes` is an OLE2 container whose initial directory sector lists
+/// stream `ascii_name`.
 #[must_use]
-pub fn sniff_doc_ole2_magic(bytes: &[u8]) -> bool {
+pub(crate) fn ole2_first_dir_has_stream(bytes: &[u8], ascii_name: &[u8]) -> bool {
     if bytes.len() < CFB_HEADER_SIZE + DIR_ENTRY_SIZE || !bytes.starts_with(&OLE2_MAGIC) {
         return false;
     }
@@ -62,9 +63,13 @@ pub fn sniff_doc_ole2_magic(bytes: &[u8]) -> bool {
         .as_chunks::<DIR_ENTRY_SIZE>()
         .0
         .iter()
-        .any(|raw| {
-            matches!(raw[66], ENTRY_TYPE_STREAM) && dir_entry_name_eq_ascii(raw, b"WordDocument")
-        })
+        .any(|raw| matches!(raw[66], ENTRY_TYPE_STREAM) && dir_entry_name_eq_ascii(raw, ascii_name))
+}
+
+/// Returns `true` when `bytes` is an OLE2 container whose initial directory sector lists `"WordDocument"`.
+#[must_use]
+pub fn sniff_doc_ole2_magic(bytes: &[u8]) -> bool {
+    ole2_first_dir_has_stream(bytes, b"WordDocument")
 }
 
 struct CfbHeader {

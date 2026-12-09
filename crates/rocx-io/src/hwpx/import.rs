@@ -260,6 +260,14 @@ pub fn import_hwpx_to_package(bytes: &[u8], opts: &ImportOptions) -> Result<Impo
         current_part: "Contents/header.xml".to_owned(),
     };
 
+    for skipped in &archive.skipped_spine_items {
+        ctx.warnings.push(ImportWarning {
+            kind: ImportWarningKind::Loss,
+            part: Some("Contents/content.hpf".to_owned()),
+            message: format!("omitted unsupported HWPX spine item `{skipped}`"),
+        });
+    }
+
     let mut body_inner = String::new();
     let total_sections = archive.section_paths.len();
     for (idx, sec_path) in archive.section_paths.iter().enumerate() {
@@ -1477,8 +1485,34 @@ fn translate_run_child(
                 ImportWarningKind::Loss,
                 format!("omitted unsupported HWPX `<hp:{other}>` element"),
             );
+            extract_shape_draw_text(pb, child, pb.depth)?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn extract_shape_draw_text(
+    pb: &mut ParaBuilder<'_, '_>,
+    elem: &RawXmlElement,
+    depth: usize,
+) -> Result<(), IoError> {
+    if depth > MAX_HWPX_NESTING_DEPTH {
+        return Err(IoError::LimitExceeded(format!(
+            "HWPX nesting depth exceeds MAX_HWPX_NESTING_DEPTH {MAX_HWPX_NESTING_DEPTH}"
+        )));
+    }
+    if let Some(sub) = find_child(elem, "drawText").and_then(|dt| find_child(dt, "subList")) {
+        pb.flush_open_paragraph(false)?;
+        translate_block_container(pb.ctx, sub, pb.scope, depth + 1, None, &mut pb.blocks_out)?;
+        pb.has_block_output = true;
+    }
+    if elem.local_name.as_ref() == "container" {
+        for child in child_elements(elem) {
+            if is_hwpx_ns(&child.namespace) {
+                extract_shape_draw_text(pb, child, depth + 1)?;
+            }
+        }
     }
     Ok(())
 }
@@ -3241,6 +3275,73 @@ mod tests {
         assert!(
             doc_xml.contains(r#"<w:pStyle w:val="Body"/>"#),
             "paragraph style 1 should still emit pStyle Body: {doc_xml}"
+        );
+    }
+
+    #[test]
+    fn extracts_rect_draw_text_and_warns_on_script_spine_items() {
+        let sec0 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"
+        xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p paraPrIDRef="0">
+    <hp:run charPrIDRef="0">
+      <hp:rect id="1"><hp:drawText><hp:subList><hp:p paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>Ⅰ. 평가개요</hp:t></hp:run></hp:p></hp:subList></hp:drawText></hp:rect>
+    </hp:run>
+  </hp:p>
+  <hp:p paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>본문 문단</hp:t></hp:run></hp:p>
+</hs:sec>"#;
+
+        let hpf = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<opf:package xmlns:opf="{HWPX_OPF_NS}">
+  <opf:manifest>
+    <opf:item id="header" href="Contents/header.xml" media-type="application/xml"/>
+    <opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>
+    <opf:item id="headersc" href="Scripts/headerScripts.js" media-type="application/x-javascript ;charset=utf-16"/>
+  </opf:manifest>
+  <opf:spine>
+    <opf:itemref idref="header"/>
+    <opf:itemref idref="section0" linear="yes"/>
+    <opf:itemref idref="headersc"/>
+  </opf:spine>
+</opf:package>"#
+        );
+
+        let hwpx = make_hwpx(
+            SAMPLE_HEADER,
+            &[("Contents/section0.xml", sec0)],
+            &[
+                HwpxWriteEntry {
+                    path: "Scripts/headerScripts.js",
+                    bytes: b"var x = 1;",
+                    media_type: "application/x-javascript ;charset=utf-16",
+                },
+                HwpxWriteEntry {
+                    path: "Contents/content.hpf",
+                    bytes: hpf.as_bytes(),
+                    media_type: "application/xml",
+                },
+            ],
+        );
+
+        let res = import_hwpx_to_package(&hwpx, &ImportOptions::default()).expect("import hwpx");
+        res.package.validate_invariants().expect("valid invariants");
+
+        let doc_xml = part_xml(&res.package, "word/document.xml");
+        assert!(
+            doc_xml.contains("Ⅰ. 평가개요"),
+            "expected shape drawText extracted: {doc_xml}"
+        );
+        assert!(doc_xml.contains("본문 문단"));
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("rect"))
+        );
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("headerScripts.js"))
         );
     }
 }
