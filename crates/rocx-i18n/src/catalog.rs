@@ -76,7 +76,7 @@ impl TextDirection {
     }
 }
 
-/// Supported UI localization catalog identifier (14 Apache-2.0 locales).
+/// Supported UI localization catalog identifier (15 Apache-2.0 locales).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
@@ -101,6 +101,8 @@ pub enum Locale {
     Id,
     /// Japanese (`ja`, LTR).
     Ja,
+    /// Korean (`ko`, LTR).
+    Ko,
     /// Polish (`pl`, LTR).
     Pl,
     /// Portuguese (Brazil) (`pt-BR`, LTR).
@@ -115,7 +117,7 @@ pub enum Locale {
 
 impl Locale {
     /// Every shipped locale in deterministic enum order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Ar,
         Self::De,
         Self::En,
@@ -125,6 +127,7 @@ impl Locale {
         Self::Hi,
         Self::Id,
         Self::Ja,
+        Self::Ko,
         Self::Pl,
         Self::PtBr,
         Self::Ru,
@@ -145,6 +148,7 @@ impl Locale {
             Self::Hi => "hi",
             Self::Id => "id",
             Self::Ja => "ja",
+            Self::Ko => "ko",
             Self::Pl => "pl",
             Self::PtBr => "pt-BR",
             Self::Ru => "ru",
@@ -154,7 +158,7 @@ impl Locale {
     }
 
     /// Normalizes a BCP-47 or POSIX locale tag (supporting optional `.codeset` and `@modifier`
-    /// suffixes) into one of the 14 shipped locales, falling back to [`Locale::En`] for empty,
+    /// suffixes) into one of the 15 shipped locales, falling back to [`Locale::En`] for empty,
     /// malformed, or unsupported tags.
     #[must_use]
     pub fn from_bcp47(tag: &str) -> Self {
@@ -245,6 +249,8 @@ fn match_primary_language(lang: &str) -> Locale {
         Locale::Id
     } else if lang.eq_ignore_ascii_case("ja") {
         Locale::Ja
+    } else if lang.eq_ignore_ascii_case("ko") {
+        Locale::Ko
     } else if lang.eq_ignore_ascii_case("pl") {
         Locale::Pl
     } else if lang.eq_ignore_ascii_case("pt") {
@@ -488,7 +494,7 @@ impl Catalog {
     pub fn for_locale(locale: Locale) -> &'static Self {
         CATALOGS
             .get(&locale)
-            .expect("all 14 Locale::ALL entries are initialized in CATALOGS")
+            .expect("all 15 Locale::ALL entries are initialized in CATALOGS")
     }
 
     pub(crate) fn from_json_str(locale: Locale, json_src: &str) -> Result<Self, I18nError> {
@@ -905,7 +911,7 @@ fn cldr_plural_category(locale: Locale, count: i64) -> &'static str {
                 "other"
             }
         }
-        Locale::Id | Locale::Ja | Locale::ZhCn => "other",
+        Locale::Id | Locale::Ja | Locale::Ko | Locale::ZhCn => "other",
         Locale::De | Locale::En | Locale::Es | Locale::Tr => {
             if n == 1 {
                 "one"
@@ -1071,6 +1077,7 @@ const fn raw_locale_json(locale: Locale) -> &'static str {
         Locale::Hi => include_str!("../locales/hi.json"),
         Locale::Id => include_str!("../locales/id.json"),
         Locale::Ja => include_str!("../locales/ja.json"),
+        Locale::Ko => include_str!("../locales/ko.json"),
         Locale::Pl => include_str!("../locales/pl.json"),
         Locale::PtBr => include_str!("../locales/pt-BR.json"),
         Locale::Ru => include_str!("../locales/ru.json"),
@@ -1225,6 +1232,20 @@ mod tests {
                 "25",
                 "25 совпадений",
             ),
+            (
+                Locale::Ko,
+                "navigation.find.total",
+                "total",
+                "1",
+                "1개 결과",
+            ),
+            (
+                Locale::Ko,
+                "navigation.find.total",
+                "total",
+                "5",
+                "5개 결과",
+            ),
         ];
         for (locale, key, var, count, expected) in catalog_cases {
             let formatted = catalog(locale)
@@ -1251,6 +1272,9 @@ mod tests {
             (Locale::Hi, 2, "other"),
             (Locale::Tr, 1, "one"),
             (Locale::Tr, 2, "other"),
+            (Locale::Ko, 0, "other"),
+            (Locale::Ko, 1, "other"),
+            (Locale::Ko, 5, "other"),
         ];
         for (locale, count, expected_cat) in category_cases {
             assert_eq!(cldr_plural_category(locale, count), expected_cat);
