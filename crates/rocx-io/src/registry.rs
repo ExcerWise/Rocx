@@ -39,6 +39,7 @@ const PLAIN_TEXT_MIME: &str = "text/plain";
 const HTML_MIME: &str = "text/html";
 const XHTML_MIME: &str = "application/xhtml+xml";
 const EPUB_MIME: &str = "application/epub+zip";
+const HWPX_MIME: &str = crate::hwpx::package::HWPX_MIME;
 const WPD_MIME: &str = "application/vnd.wordperfect";
 const WPD_MIME_LEGACY: &str = "application/wordperfect";
 const WPD_MIME_X: &str = "application/x-wordperfect";
@@ -74,6 +75,8 @@ pub enum FormatId {
     Epub,
     /// WordPerfect document (`.wpd`).
     Wpd,
+    /// Hancom HWPX document (`.hwpx`).
+    Hwpx,
     /// Format provided by a third-party codec.
     Custom(Arc<str>),
 }
@@ -95,6 +98,7 @@ impl FormatId {
             Self::Html => "html",
             Self::Epub => "epub",
             Self::Wpd => "wpd",
+            Self::Hwpx => "hwpx",
             Self::Custom(id) => id,
         }
     }
@@ -115,6 +119,7 @@ impl FormatId {
             Self::Html => "html",
             Self::Epub => "epub",
             Self::Wpd => "wpd",
+            Self::Hwpx => "hwpx",
             Self::Custom(id) => id,
         }
     }
@@ -135,6 +140,7 @@ impl FormatId {
             Self::Html => HTML_MIME,
             Self::Epub => EPUB_MIME,
             Self::Wpd => WPD_MIME,
+            Self::Hwpx => HWPX_MIME,
             Self::Custom(_) => OCTET_STREAM_MIME,
         }
     }
@@ -451,8 +457,9 @@ impl FormatRegistry {
     ///   `.pdf`/`application/pdf` hint, is PDF.
     /// - `PK\x03\x04` (ZIP) is `.odt` when entry 0 is an uncompressed `mimetype` matching
     ///   `application/vnd.oasis.opendocument.text`, `.epub` when entry 0 is an uncompressed
-    ///   `mimetype` matching `application/epub+zip`; otherwise `.docx`, unless the hint names
-    ///   `.dotx`, `.odt`, `.epub`, or a registered custom format.
+    ///   `mimetype` matching `application/epub+zip`, `.hwpx` when entry 0 is an uncompressed
+    ///   `mimetype` matching `application/hwp+zip`; otherwise `.docx`, unless the hint names
+    ///   `.dotx`, `.odt`, `.epub`, `.hwpx`, or a registered custom format.
     /// - OLE2 compound files (`D0 CF 11 E0 A1 B1 1A E1`) map to the hinted `.docx`/`.dotx`/`.odt`
     ///   format (those importers reject them as encrypted) or to the hinted registered custom format,
     ///   and to `None` otherwise.
@@ -495,6 +502,9 @@ impl FormatRegistry {
             }
             if crate::epub::sniff_epub_zip_magic(bytes) {
                 return Some(FormatId::Epub);
+            }
+            if crate::hwpx::package::sniff_hwpx_zip_magic(bytes) {
+                return Some(FormatId::Hwpx);
             }
             return Some(zip_format(hint));
         }
@@ -646,6 +656,10 @@ impl FormatRegistry {
             return Some(FormatId::Epub);
         }
 
+        if ext.eq_ignore_ascii_case("hwpx") {
+            return Some(FormatId::Hwpx);
+        }
+
         if ext.eq_ignore_ascii_case("wpd")
             || ext.eq_ignore_ascii_case("wp")
             || ext.eq_ignore_ascii_case("wp5")
@@ -719,6 +733,7 @@ fn builtin_format_for_mime(essence: &str) -> Option<FormatId> {
         (HTML_MIME, FormatId::Html),
         (XHTML_MIME, FormatId::Html),
         (EPUB_MIME, FormatId::Epub),
+        (HWPX_MIME, FormatId::Hwpx),
         (WPD_MIME, FormatId::Wpd),
         (WPD_MIME_LEGACY, FormatId::Wpd),
         (WPD_MIME_X, FormatId::Wpd),
@@ -741,6 +756,7 @@ fn zip_format(hint: Option<FormatId>) -> FormatId {
         Some(FormatId::Dotx) => FormatId::Dotx,
         Some(FormatId::Odt) => FormatId::Odt,
         Some(FormatId::Epub) => FormatId::Epub,
+        Some(FormatId::Hwpx) => FormatId::Hwpx,
         Some(custom @ FormatId::Custom(_)) => custom,
         _ => FormatId::Docx,
     }
@@ -1083,6 +1099,90 @@ mod tests {
             registry.detect_format(b"plain text", Some("odt"), None),
             None,
             "non-ZIP payload is never ODT"
+        );
+    }
+
+    #[test]
+    fn hwpx_format_id_metadata_is_stable() {
+        assert_eq!(FormatId::Hwpx.as_str(), "hwpx");
+        assert_eq!(FormatId::Hwpx.default_extension(), "hwpx");
+        assert_eq!(FormatId::Hwpx.mime_type(), "application/hwp+zip");
+    }
+
+    #[test]
+    fn builtin_hwpx_detection_sniffs_zip_magic_and_falls_back_to_hints() {
+        use std::io::{Cursor, Write as _};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let registry = FormatRegistry::new();
+        let hwpx_zip = crate::hwpx::package::write_hwpx_zip(
+            &[
+                crate::hwpx::package::HwpxWriteEntry {
+                    path: "Contents/header.xml",
+                    bytes: b"<hh:head/>",
+                    media_type: "application/xml",
+                },
+                crate::hwpx::package::HwpxWriteEntry {
+                    path: "Contents/section0.xml",
+                    bytes: b"<hs:sec/>",
+                    media_type: "application/xml",
+                },
+            ],
+            &ResourceLimits::DEFAULT,
+            &CancellationToken::new(),
+        )
+        .expect("write hwpx zip");
+
+        assert_eq!(
+            registry.detect_format(&hwpx_zip, None, None),
+            Some(FormatId::Hwpx),
+            "entry-0 uncompressed mimetype identifies HWPX without hints"
+        );
+        assert_eq!(
+            registry.detect_format(&hwpx_zip, Some("docx"), None),
+            Some(FormatId::Hwpx),
+            "HWPX magic signature wins over a docx extension hint"
+        );
+
+        // Deflated mimetype HWPX with .hwpx extension or MIME hint detects as Hwpx
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer.start_file("mimetype", opts).expect("start_file");
+            writer
+                .write_all(crate::hwpx::package::HWPX_MIME.as_bytes())
+                .expect("write_all");
+            writer
+                .start_file("Contents/header.xml", opts)
+                .expect("start_file");
+            writer.write_all(b"<hh:head/>").expect("write_all");
+            writer.finish().expect("finish");
+        }
+        let deflated_hwpx = cursor.into_inner();
+
+        assert_eq!(
+            registry.detect_format(&deflated_hwpx, Some(".HWPX"), None),
+            Some(FormatId::Hwpx)
+        );
+        assert_eq!(
+            registry.detect_format(
+                &deflated_hwpx,
+                None,
+                Some("Application/Hwp+Zip; charset=utf-8")
+            ),
+            Some(FormatId::Hwpx)
+        );
+        assert_eq!(
+            registry.detect_format(&deflated_hwpx, None, None),
+            Some(FormatId::Docx),
+            "ZIP with deflated mimetype and no HWPX hint falls back to Docx"
+        );
+        assert_eq!(
+            registry.detect_format(b"plain text", Some("hwpx"), None),
+            None,
+            "non-ZIP payload is never HWPX"
         );
     }
 

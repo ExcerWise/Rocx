@@ -44,6 +44,9 @@ pub enum IoError {
     /// WordPerfect (`.wpd`) import failed.
     #[error("WordPerfect error: {0}")]
     Wpd(String),
+    /// Hancom HWPX (`.hwpx`) import or export failed.
+    #[error("HWPX error: {0}")]
+    Hwpx(String),
     /// PDF export failed.
     #[error("PDF export error: {0}")]
     PdfExport(String),
@@ -99,5 +102,9 @@ mod tests {
                 .is_encrypted_document()
         );
         assert!(!IoError::Cancelled.is_encrypted_document());
+        assert_eq!(
+            IoError::Hwpx("bad section".to_owned()).to_string(),
+            "HWPX error: bad section"
+        );
     }
 }

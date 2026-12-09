@@ -141,6 +141,7 @@ pub fn inspect_format_export_loss(pkg: &OoxmlPackage, format: &FormatId) -> Expo
         | FormatId::Doc
         | FormatId::Wpd
         | FormatId::Pdf
+        | FormatId::Hwpx
         | FormatId::Custom(_) => ExportLossReport {
             format: format.clone(),
             categories: Vec::new(),
