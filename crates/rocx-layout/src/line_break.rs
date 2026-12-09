@@ -3610,6 +3610,16 @@ pub(crate) fn extract_hyphenatable_word(slice: &str) -> Option<(usize, &str)> {
     Some((start, core))
 }
 
+pub(crate) fn is_mid_hangul_word_break(text: &str, byte_idx: usize) -> bool {
+    let Some(prev) = text[..byte_idx].chars().next_back() else {
+        return false;
+    };
+    let Some(next) = text[byte_idx..].chars().next() else {
+        return false;
+    };
+    prev.script() == Script::Hangul && next.script() == Script::Hangul
+}
+
 fn scan_linebreaks_for_split(
     ctx: &LineBuildCtx<'_>,
     txt: &TextAtom,
@@ -3617,11 +3627,15 @@ fn scan_linebreaks_for_split(
 ) -> Result<(Option<usize>, Option<usize>), LayoutError> {
     let mut best_fit: Option<usize> = None;
     let mut overflow_end: Option<usize> = None;
+    let word_wrap = ctx.para_style.word_wrap();
     for (byte_idx, kind) in linebreaks(&txt.text) {
         if byte_idx == 0 || byte_idx >= txt.text.len() {
             continue;
         }
         if kind == BreakOpportunity::Mandatory && txt.text[..byte_idx].ends_with('\n') {
+            continue;
+        }
+        if word_wrap && is_mid_hangul_word_break(&txt.text, byte_idx) {
             continue;
         }
         let cand = txt.text[..byte_idx].trim_end_matches(' ');
@@ -6662,16 +6676,7 @@ pub(crate) fn measure_pieces_min_max_width(
             LineAtom::Text(txt) => {
                 let w = measure_text_advance(&ctx, &txt.text, &txt.style)?;
                 cur_line_w += w;
-                let mut prev_b = 0usize;
-                for (b_idx, _) in linebreaks(&txt.text) {
-                    if b_idx > prev_b && b_idx <= txt.text.len() {
-                        let word = txt.text[prev_b..b_idx].trim();
-                        if !word.is_empty() {
-                            min_w = min_w.max(measure_text_advance(&ctx, word, &txt.style)?);
-                        }
-                    }
-                    prev_b = b_idx;
-                }
+                min_w = min_w.max(measure_text_atom_min_word_w(&ctx, txt)?);
             }
             LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => {}
         }
@@ -6679,6 +6684,28 @@ pub(crate) fn measure_pieces_min_max_width(
     max_w = max_w.max(cur_line_w) + indent_extra;
     min_w = (min_w + indent_extra).min(max_w);
     Ok((min_w, max_w))
+}
+
+fn measure_text_atom_min_word_w(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+) -> Result<f64, LayoutError> {
+    let word_wrap = ctx.para_style.word_wrap();
+    let mut min_w = 0.0_f64;
+    let mut prev_b = 0usize;
+    for (b_idx, _) in linebreaks(&txt.text) {
+        if word_wrap && b_idx < txt.text.len() && is_mid_hangul_word_break(&txt.text, b_idx) {
+            continue;
+        }
+        if b_idx > prev_b && b_idx <= txt.text.len() {
+            let word = txt.text[prev_b..b_idx].trim();
+            if !word.is_empty() {
+                min_w = min_w.max(measure_text_advance(ctx, word, &txt.style)?);
+            }
+        }
+        prev_b = b_idx;
+    }
+    Ok(min_w)
 }
 
 fn line_horizontal_bounds(
@@ -12073,7 +12100,12 @@ fn next_atom_min_width(ctx: &LineBuildCtx<'_>, atom: &LineAtom) -> Result<f64, L
             }
         }
         LineAtom::Text(txt) => {
+            let word_wrap = ctx.para_style.word_wrap();
             for (b_idx, _) in linebreaks(&txt.text) {
+                if word_wrap && b_idx < txt.text.len() && is_mid_hangul_word_break(&txt.text, b_idx)
+                {
+                    continue;
+                }
                 if b_idx > 0 && b_idx <= txt.text.len() {
                     let word = txt.text[..b_idx].trim();
                     if !word.is_empty() {
@@ -16541,5 +16573,86 @@ mod tests {
             })
             .expect("locked SubDocumentBox");
         assert!(sub_locked.locked);
+    }
+
+    #[test]
+    fn korean_hangul_eojeol_word_wrap_breaks_at_spaces_not_mid_word() {
+        let text = "대한민국 헌법은 자유민주적 기본질서를 존중합니다.";
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:wordWrap w:val="1"/></w:pPr>
+                    <w:r><w:t>{text}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="3000" w:h="4000"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+
+        for mode in [
+            rocx_contracts::ParagraphComposerMode::Greedy,
+            rocx_contracts::ParagraphComposerMode::MultiLine,
+        ] {
+            let opts = LayoutOptions {
+                paragraph_composer: Some(mode),
+                ..LayoutOptions::default()
+            };
+            let layout = layout_document_full(&pkg, &measurer, None, &opts).expect("layout");
+            let BlockBox::Paragraph(para) = &layout.pages[0].columns[0].blocks[0] else {
+                panic!("expected paragraph");
+            };
+            assert!(
+                para.lines.len() >= 2,
+                "expected multiple wrapped lines in {mode:?}"
+            );
+            let chars: Vec<char> = text.chars().collect();
+            for line in para.lines.iter().take(para.lines.len() - 1) {
+                let end = line.utf16_end as usize;
+                assert!(end > 0 && end < chars.len(), "unexpected line end {end}");
+                let left = chars[end - 1];
+                let right = chars[end];
+                assert!(
+                    left == ' ' || right == ' ',
+                    "Hangul word split mid-word in {mode:?} at {end} between '{left}' and '{right}' in lines: {:?}",
+                    para.lines
+                        .iter()
+                        .map(|l| chars[l.utf16_start as usize..l.utf16_end as usize]
+                            .iter()
+                            .collect::<String>())
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+
+        // With wordWrap explicitly disabled, syllable-level breaking is permitted.
+        let char_wrap_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:wordWrap w:val="0"/></w:pPr>
+                    <w:r><w:t>{text}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="3000" w:h="4000"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let char_wrap_pkg =
+            crate::tests::build_test_pkg(&char_wrap_doc, &styles, &settings, None, None);
+        let char_layout =
+            layout_document_full(&char_wrap_pkg, &measurer, None, &LayoutOptions::default())
+                .expect("char wrap layout");
+        let BlockBox::Paragraph(char_para) = &char_layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(char_para.lines.len() >= 2);
+        let first_end = char_para.lines[0].utf16_end as usize;
+        let chars: Vec<char> = text.chars().collect();
+        assert!(
+            chars[first_end - 1] != ' ' && chars[first_end] != ' ',
+            "expected syllable-level break when wordWrap=0"
+        );
     }
 }
