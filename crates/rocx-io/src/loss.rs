@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use rocx_store::{OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace, part_name_key};
 
-use crate::{FormatId, inspect_markdown_save_loss, inspect_odt_save_loss};
+use crate::{FormatId, inspect_hwpx_save_loss, inspect_markdown_save_loss, inspect_odt_save_loss};
 
 const MAX_LOSS_SCAN_DEPTH: usize = 64;
 const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
@@ -127,6 +127,22 @@ pub fn inspect_format_export_loss(pkg: &OoxmlPackage, format: &FormatId) -> Expo
                     .collect(),
             }
         }
+        FormatId::Hwpx => {
+            let hwpx = inspect_hwpx_save_loss(pkg);
+            ExportLossReport {
+                format: format.clone(),
+                categories: hwpx
+                    .categories
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect(),
+                i18n_keys: hwpx
+                    .categories
+                    .iter()
+                    .map(|c| c.i18n_key().to_owned())
+                    .collect(),
+            }
+        }
         FormatId::PlainText | FormatId::Rtf | FormatId::Html | FormatId::Epub => {
             let signals = collect_package_signals(pkg);
             let cats = classify_loss_for_format(&signals, format);
@@ -141,7 +157,6 @@ pub fn inspect_format_export_loss(pkg: &OoxmlPackage, format: &FormatId) -> Expo
         | FormatId::Doc
         | FormatId::Wpd
         | FormatId::Pdf
-        | FormatId::Hwpx
         | FormatId::Custom(_) => ExportLossReport {
             format: format.clone(),
             categories: Vec::new(),
@@ -638,6 +653,7 @@ mod tests {
             FormatId::Dotx,
             FormatId::Markdown,
             FormatId::Odt,
+            FormatId::Hwpx,
             FormatId::PlainText,
             FormatId::Rtf,
             FormatId::Html,
@@ -850,5 +866,20 @@ mod tests {
                 fmt.as_str()
             );
         }
+    }
+
+    #[test]
+    fn hwpx_format_loss_wires_into_unified_export_loss_report() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:m="{OMML_NS}"><w:body><w:p><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p></w:body></w:document>"#
+        );
+        let pkg = package_with_doc_xml(&doc, None);
+        let hwpx_loss = inspect_format_export_loss(&pkg, &FormatId::Hwpx);
+        assert!(hwpx_loss.has_loss());
+        assert_eq!(hwpx_loss.categories, vec!["mathEquations".to_owned()]);
+        assert_eq!(
+            hwpx_loss.i18n_keys,
+            vec!["exportLoss.loss.mathEquations".to_owned()]
+        );
     }
 }

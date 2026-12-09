@@ -26,6 +26,10 @@ pub use doc::{DocImporter, import_doc_to_package};
 pub use epub::{EpubCodec, export_document_to_epub, import_epub_to_package};
 pub use error::IoError;
 pub use html::{HtmlCodec, export_document_to_html, import_html_to_package};
+pub use hwpx::{
+    HwpxCodec, HwpxLossCategory, HwpxSaveInspection, export_document_to_hwpx,
+    import_hwpx_to_package, inspect_hwpx_save_loss,
+};
 pub use limits::{
     MAX_DOC_BYTES, MAX_DOC_DIR_ENTRIES, MAX_DOC_IMAGES, MAX_DOC_PIECES, MAX_DOC_SECTORS,
     MAX_DOC_STYLES, MAX_DOC_TABLE_COLS, MAX_DOC_TABLE_ROWS, MAX_EPUB_BYTES, MAX_EPUB_CHAPTERS,

@@ -12,9 +12,9 @@ use rocx_store::OoxmlPackage;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CancellationToken, DocImporter, DocxCodec, DotxCodec, EpubCodec, FodtCodec, HtmlCodec, IoError,
-    MarkdownExportOptions, MarkdownExporter, MarkdownImporter, OdtCodec, PdfExportOptions,
-    PdfExporter, PdfImporter, PlainTextCodec, RtfCodec, WpdImporter,
+    CancellationToken, DocImporter, DocxCodec, DotxCodec, EpubCodec, FodtCodec, HtmlCodec,
+    HwpxCodec, IoError, MarkdownExportOptions, MarkdownExporter, MarkdownImporter, OdtCodec,
+    PdfExportOptions, PdfExporter, PdfImporter, PlainTextCodec, RtfCodec, WpdImporter,
 };
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
@@ -379,7 +379,7 @@ impl FormatRegistry {
 
     /// Creates a registry with every built-in codec registered.
     ///
-    /// Built-in codecs (docx/dotx, DOC, ODT, FODT, Markdown, PDF, PlainText, RTF, HTML, EPUB,
+    /// Built-in codecs (docx/dotx, DOC, ODT, FODT, HWPX, Markdown, PDF, PlainText, RTF, HTML, EPUB,
     /// WordPerfect) register here.
     #[must_use]
     pub fn with_builtin_codecs() -> Self {
@@ -393,6 +393,8 @@ impl FormatRegistry {
         registry.register_exporter(Box::new(OdtCodec));
         registry.register_importer(Box::new(FodtCodec));
         registry.register_exporter(Box::new(FodtCodec));
+        registry.register_importer(Box::new(HwpxCodec));
+        registry.register_exporter(Box::new(HwpxCodec));
         registry.register_importer(Box::new(MarkdownImporter));
         registry.register_exporter(Box::new(MarkdownExporter));
         registry.register_importer(Box::new(PdfImporter));
@@ -460,9 +462,9 @@ impl FormatRegistry {
     ///   `mimetype` matching `application/epub+zip`, `.hwpx` when entry 0 is an uncompressed
     ///   `mimetype` matching `application/hwp+zip`; otherwise `.docx`, unless the hint names
     ///   `.dotx`, `.odt`, `.epub`, `.hwpx`, or a registered custom format.
-    /// - OLE2 compound files (`D0 CF 11 E0 A1 B1 1A E1`) map to the hinted `.docx`/`.dotx`/`.odt`
-    ///   format (those importers reject them as encrypted) or to the hinted registered custom format,
-    ///   and to `None` otherwise.
+    /// - OLE2 compound files (`D0 CF 11 E0 A1 B1 1A E1`) map to the hinted
+    ///   `.docx`/`.dotx`/`.odt`/`.hwpx` format (those importers reject them as encrypted) or to the
+    ///   hinted registered custom format, and to `None` otherwise.
     /// - `{\rtf` (ignoring leading ASCII whitespace) is RTF.
     /// - Other bytes are Markdown only with a Markdown hint and valid UTF-8, PlainText only with a
     ///   `.txt`/`text/plain` hint and plausible UTF-8, UTF-16, or legacy-encoded text bytes, HTML
@@ -744,7 +746,9 @@ fn builtin_format_for_mime(essence: &str) -> Option<FormatId> {
 
 fn detect_ole2_format(bytes: &[u8], hint: Option<FormatId>) -> Option<FormatId> {
     match hint {
-        Some(FormatId::Docx | FormatId::Dotx | FormatId::Odt | FormatId::Doc) => hint,
+        Some(FormatId::Docx | FormatId::Dotx | FormatId::Odt | FormatId::Hwpx | FormatId::Doc) => {
+            hint
+        }
         Some(custom @ FormatId::Custom(_)) => Some(custom),
         None if crate::doc::sniff_doc_ole2_magic(bytes) => Some(FormatId::Doc),
         _ => None,
@@ -1184,6 +1188,15 @@ mod tests {
             None,
             "non-ZIP payload is never HWPX"
         );
+        assert_eq!(
+            registry.detect_format(OLE2_MAGIC, Some("hwpx"), None),
+            Some(FormatId::Hwpx),
+            "OLE2 with an hwpx hint routes to the Hwpx importer for encrypted rejection"
+        );
+        assert_eq!(
+            registry.detect_format(OLE2_MAGIC, None, Some(super::HWPX_MIME)),
+            Some(FormatId::Hwpx)
+        );
     }
 
     #[test]
@@ -1513,6 +1526,40 @@ mod tests {
             .import_bytes(&FormatId::Odt, &artifact.bytes, &ImportOptions::default())
             .expect("registry import odt");
         assert_eq!(imported.format, FormatId::Odt);
+        assert!(imported.lossy_source);
+    }
+
+    #[test]
+    fn builtin_registry_exports_and_imports_hwpx_package() {
+        let registry = FormatRegistry::with_builtin_codecs();
+        let caps = registry.capabilities(&FormatId::Hwpx);
+        assert!(caps.can_import);
+        assert!(caps.can_export);
+        assert!(caps.lossy_import);
+        assert!(caps.lossy_export);
+
+        let pkg = OoxmlPackage::new_blank();
+        let artifact = registry
+            .export_bytes(
+                &FormatId::Hwpx,
+                &ExportContext {
+                    package: &pkg,
+                    layout: None,
+                    fonts: None,
+                },
+                &ExportOptions::default(),
+            )
+            .expect("registry export hwpx");
+        assert_eq!(artifact.format, FormatId::Hwpx);
+        assert_eq!(
+            registry.detect_format(&artifact.bytes, None, None),
+            Some(FormatId::Hwpx)
+        );
+
+        let imported = registry
+            .import_bytes(&FormatId::Hwpx, &artifact.bytes, &ImportOptions::default())
+            .expect("registry import hwpx");
+        assert_eq!(imported.format, FormatId::Hwpx);
         assert!(imported.lossy_source);
     }
 
