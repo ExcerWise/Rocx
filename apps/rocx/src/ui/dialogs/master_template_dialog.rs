@@ -122,8 +122,11 @@ impl MasterApplyTemplateDialogState {
     #[must_use]
     pub fn from_session_and_profile(session: &EditorSession, profile: &ProfilePaths) -> Self {
         let (writable_subdoc_count, locked_subdoc_count) = count_subdoc_writability(session);
-        let personal_templates =
-            crate::native_io::scan_personal_templates(profile, session.sandbox());
+        let personal_templates = crate::native_io::scan_personal_templates_for_language(
+            profile,
+            session.sandbox(),
+            session.locale().bcp47_tag(),
+        );
         Self {
             personal_templates,
             writable_subdoc_count,
@@ -999,5 +1002,28 @@ mod tests {
                 .any(|s| s.style_id == "BrandStyle")
         );
         assert_eq!(std::fs::read(&ch2_path).unwrap(), ch2_before);
+    }
+
+    #[test]
+    fn master_apply_template_dialog_scans_active_locale_templates() {
+        let guard = TempDirGuard::new("rocx-master-tpl-locale");
+        let profile = ProfilePaths::from_root(guard.path().join("profile"));
+        let _ = profile.ensure_initialized().unwrap();
+
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        session.set_locale(Locale::De);
+
+        let dlg = MasterApplyTemplateDialogState::from_session_and_profile(&session, &profile);
+        let de_resume = profile
+            .locale_templates_dir("de")
+            .join("Moderner-Lebenslauf.dotx");
+        assert!(
+            dlg.personal_templates.contains(&de_resume),
+            "expected active-locale template {} in {:?}",
+            de_resume.display(),
+            dlg.personal_templates
+        );
+        let en_resume = profile.locale_templates_dir("en").join("Modern-Resume.dotx");
+        assert!(!dlg.personal_templates.contains(&en_resume));
     }
 }

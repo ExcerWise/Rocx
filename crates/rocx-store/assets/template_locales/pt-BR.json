@@ -1,0 +1,322 @@
+{
+  "locale": "pt-BR",
+  "ooxml_lang": "pt-BR",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Paisagem"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "Curriculo-Moderno",
+      "title": "Currículo Moderno",
+      "category": "Carreira",
+      "description": "Currículo moderno em A4 com duas colunas, barra lateral sombreada e linha do tempo.",
+      "full_name": "Mariana Costa",
+      "headline": "Designer de Produto Sênior",
+      "contact_heading": "Contato",
+      "email": "mariana.costa@exemplo.com.br",
+      "phone": "+55 11 95555-0142",
+      "location": "São Paulo, SP",
+      "website": "portfolio.exemplo.com.br",
+      "skills_heading": "Competências",
+      "skills": [
+        "Estratégia de produto e roadmap",
+        "Design systems e tipografia",
+        "Pesquisa com usuários e protótipos",
+        "Liderança multidisciplinar"
+      ],
+      "languages_heading": "Idiomas",
+      "languages": [
+        "Português (Nativo)",
+        "Inglês (Fluente)"
+      ],
+      "certifications_heading": "Certificações",
+      "certifications": [
+        "Especialista em Usabilidade UX",
+        "Acessibilidade Digital (CPACC)"
+      ],
+      "summary_heading": "Resumo profissional",
+      "summary_body": "Designer de produto com mais de 8 anos conduzindo suítes de produtividade multiplataforma da concepção ao lançamento global.",
+      "experience_heading": "Experiência",
+      "exp1_role": "Lead Product Designer — Estrela Sul Software",
+      "exp1_period": "2022 – Atual",
+      "exp1_bullets": [
+        "Redesenhamos a área principal de edição, reduzindo o tempo de tarefa em 28%.",
+        "Criamos biblioteca unificada de design tokens para desktop e web."
+      ],
+      "exp2_role": "Product Designer — Laboratório Meridiano",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Parceria com engenharia para lançar ferramentas acessíveis em múltiplas colunas.",
+        "Condução de mais de 40 testes moderados de usabilidade."
+      ],
+      "education_heading": "Formação",
+      "education_degree": "Bacharelado em Design de Interação — Universidade Paulista",
+      "education_period": "2014 – 2018"
+    },
+    "business_letter": {
+      "file_stem": "Carta-Comercial",
+      "title": "Carta Comercial",
+      "category": "Correspondência",
+      "description": "Carta comercial formal em A4 com faixa superior verde, assunto e assinatura.",
+      "sender_company": "Grupo Consultivo Araucária",
+      "sender_tagline": "Operações Estratégicas & Atendimento",
+      "sender_address": "Av. Paulista 1450, Conj. 802, São Paulo - SP",
+      "sender_contact": "contato@araucaria.exemplo.com.br  |  +55 11 5555-0190",
+      "date_line": "14 de outubro de 2026",
+      "recipient_name": "Sra. Camila Almeida",
+      "recipient_title": "Diretora de Suprimentos",
+      "recipient_company": "Atlântico Logística S.A.",
+      "recipient_address": "Rua da Quitanda 86, Rio de Janeiro - RJ",
+      "subject": "Assunto: Proposta de renovação do contrato anual de consultoria",
+      "salutation": "Prezada Sra. Almeida,",
+      "body_paragraphs": [
+        "Agradecemos pela parceria contínua ao longo do último exercício fiscal. Segue anexa a atualização do escopo de serviços para o próximo ciclo anual, refletindo os marcos revisados na semana passada.",
+        "O cronograma proposto mantém nossas reuniões semanais de acompanhamento e inclui relatórios trimestrais automatizados sem custo adicional.",
+        "Informe-nos até 1º de novembro caso sua equipe deseje ajustar alguma entrega. Será uma satisfação seguir trabalhando juntos."
+      ],
+      "closing": "Atenciosamente,",
+      "signer_name": "Rafael Nogueira",
+      "signer_role": "Sócio-Diretor, Grupo Consultivo Araucária",
+      "footer_note": "Grupo Consultivo Araucária  •  Av. Paulista 1450, São Paulo  •  www.araucaria.exemplo.com.br"
+    },
+    "executive_report": {
+      "file_stem": "Relatorio-Executivo",
+      "title": "Relatório Executivo",
+      "category": "Negócios",
+      "description": "Relatório A4 com capa, tabela de indicadores, caixa de destaque e paginação automática.",
+      "cover_kicker": "BOLETIM ANUAL DE OPERAÇÕES",
+      "cover_title": "Balanço do 4º Trimestre: Prontidão & Crescimento",
+      "cover_subtitle": "Indicadores de desempenho, expansão regional e prioridades para o próximo ano",
+      "meta_prepared_for_label": "Preparado para",
+      "meta_prepared_for_val": "Comitê Executivo",
+      "meta_author_label": "Autoria",
+      "meta_author_val": "Escritório de Estratégia e Análise",
+      "meta_date_label": "Data",
+      "meta_date_val": "14 de outubro de 2026",
+      "meta_version_label": "Situação",
+      "meta_version_val": "Versão final v1.0",
+      "header_text": "Balanço do 4º Trimestre: Prontidão & Crescimento",
+      "footer_label": "Confidencial — Circulação interna",
+      "page_label": "Página",
+      "of_label": "de",
+      "exec_summary_heading": "1. Sumário executivo",
+      "callout_title": "Destaque principal",
+      "callout_body": "A margem operacional cresceu 4,2 pontos percentuais na comparação anual, enquanto o tempo de integração de clientes caiu para menos de 48 horas.",
+      "analysis_heading": "2. Panorama trimestral",
+      "analysis_body": "Investimentos contínuos em automação de modelos e núcleos regionais garantiram nível de serviço uniforme nos quatro territórios.",
+      "kpi_heading": "2.1 Indicadores centrais",
+      "kpi_headers": ["Indicador", "Meta", "Realizado", "Variação"],
+      "kpi_rows": [
+        ["Retenção líquida", "108%", "112%", "+4%"],
+        ["Tempo médio de ativação", "72 h", "44 h", "-39%"],
+        ["Satisfação do cliente", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. Prioridades recomendadas",
+      "findings": [
+        "Expandir modelos localizados para as equipes regionais.",
+        "Padronizar painéis mensais de SLA para contas corporativas.",
+        "Concluir a revisão de capacidade do 1º trimestre antes das contratações."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Fatura-De-Servicos",
+      "title": "Fatura de Serviços",
+      "category": "Finanças",
+      "description": "Demonstrativo A4 com cabeçalho escuro, tabela de itens e resumo financeiro em reais.",
+      "company_name": "Estúdio Cedro Ltda.",
+      "company_address": "Rua XV de Novembro 310, Curitiba - PR",
+      "company_contact": "cobranca@cedro.exemplo.com.br  |  CNPJ: 12.345.678/0001-90",
+      "invoice_badge": "FATURA",
+      "bill_to_heading": "Cobrar de",
+      "client_name": "Horizonte Varejo S.A.",
+      "client_address": "Av. Afonso Pena 900, Belo Horizonte - MG",
+      "client_email": "financeiro@horizonte.exemplo.com.br",
+      "meta_heading": "Dados da fatura",
+      "invoice_no_label": "Fatura nº",
+      "invoice_no_val": "FAT-2026-0418",
+      "issue_date_label": "Emissão",
+      "issue_date_val": "14/10/2026",
+      "due_date_label": "Vencimento",
+      "due_date_val": "13/11/2026",
+      "po_label": "Pedido ref.",
+      "po_val": "PC-8831",
+      "table_headers": ["Descrição", "Qtd.", "Valor unit.", "Subtotal"],
+      "line_items": [
+        ["Consultoria em arquitetura documental", "18 h", "R$ 320,00", "R$ 5.760,00"],
+        ["Implantação de modelos e estilos", "1 pac.", "R$ 2.800,00", "R$ 2.800,00"],
+        ["Treinamento remoto da equipe", "4 h", "R$ 260,00", "R$ 1.040,00"]
+      ],
+      "subtotal_label": "Subtotal",
+      "subtotal_val": "R$ 9.600,00",
+      "tax_label": "Tributos (5%)",
+      "tax_val": "R$ 480,00",
+      "total_label": "Total a pagar",
+      "total_val": "R$ 10.080,00",
+      "terms_heading": "Condições de pagamento",
+      "terms_body": "Vencimento em 30 dias via TED ou PIX para Estúdio Cedro Ltda. mencionando a referência FAT-2026-0418."
+    },
+    "newsletter": {
+      "file_stem": "Boletim-Duas-Colunas",
+      "title": "Boletim em Duas Colunas",
+      "category": "Editorial",
+      "description": "Boletim informativo A4 com cabeçalho amplo e corpo editorial em duas colunas.",
+      "masthead_title": "JORNAL MERIDIANO",
+      "masthead_subtitle": "Novidades da comunidade, dicas editoriais & destaques",
+      "issue_line": "Edição 42  •  Primavera 2026  •  Publicação trimestral",
+      "lead_heading": "Fluxos documentais consistentes",
+      "lead_paragraphs": [
+        "Em equipes enxutas e órgãos públicos, padrões claros de documento economizam horas de formatação toda semana. Nesta edição destacamos times que adotaram modelos unificados.",
+        "Ao separar a estrutura visual da escrita diária, cada colaborador foca na clareza do conteúdo."
+      ],
+      "spotlight_title": "Destaque editorial",
+      "spotlight_body": "\"Um modelo bem planejado transforma regras complexas em um ponto de partida simples para qualquer pessoa da equipe.\"",
+      "side_heading": "Próximas oficinas abertas",
+      "side_paragraphs": [
+        "Participe da oficina aberta em 5 de novembro sobre tipografia prática, tabelas acessíveis e publicações multilíngues.",
+        "A inscrição é gratuita para educadores, coletivos e autores independentes."
+      ],
+      "footer_note": "Jornal Meridiano  •  Edição trimestral  •  redacao@meridiano.exemplo.com.br"
+    },
+    "meeting_minutes": {
+      "file_stem": "Ata-De-Reuniao",
+      "title": "Ata de Reunião",
+      "category": "Equipe",
+      "description": "Ata estruturada em A4 com quadro de participantes, pauta numerada e plano de ação.",
+      "header_kicker": "ALINHAMENTO & GOVERNANÇA",
+      "doc_title": "Ata do Comitê de Produto",
+      "meta_date_label": "Data",
+      "meta_date_val": "14 de outubro de 2026",
+      "meta_time_label": "Horário",
+      "meta_time_val": "10h00 – 11h00",
+      "meta_location_label": "Local",
+      "meta_location_val": "Sala B / Videoconferência",
+      "meta_chair_label": "Coordenação",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Relatoria",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Participantes",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Pauta & Discussão",
+      "agenda_items": [
+        "Revisar marcos do 4º trimestre e critérios de qualidade.",
+        "Aprovar lista de verificação de localização para 16 idiomas.",
+        "Definir responsáveis pela atualização dos guias de ajuda."
+      ],
+      "decisions_heading": "Decisões",
+      "decisions_body": "Aprovado por unanimidade o congelamento de escopo em 30 de outubro, mantendo auditorias quinzenais de acessibilidade.",
+      "actions_heading": "Plano de ação",
+      "actions_headers": ["Atividade", "Responsável", "Prazo", "Status"],
+      "actions_rows": [
+        ["Concluir revisão dos modelos", "M. Chen", "21 out", "Em andamento"],
+        ["Publicar checklist de lançamento", "S. Patel", "23 out", "Pendente"],
+        ["Agendar demonstração interna", "L. Novak", "25 out", "Agendado"]
+      ],
+      "next_meeting_note": "Próxima reunião: 28 de outubro de 2026 às 10h00"
+    },
+    "academic_paper": {
+      "file_stem": "Artigo-Academico",
+      "title": "Artigo Acadêmico",
+      "category": "Pesquisa",
+      "description": "Artigo científico em A4 com resumo em destaque, tabela de resultados e referências.",
+      "running_header": "LEGIBILIDADE TIPOGRÁFICA EM DOCUMENTOS MULTILÍNGUES",
+      "paper_title": "Avaliação da legibilidade tipográfica em fluxos digitais multilíngues",
+      "authors": "Dra. Elena Vance  •  Marcus Thorne, M.Sc.",
+      "affiliation": "Departamento de Design da Informação, Universidade Ponte Norte",
+      "abstract_heading": "Resumo",
+      "abstract_body": "Este estudo analisa como hierarquias de estilos, entrelinhamento e combinação de fontes influenciam a compreensão de leitura em modelos latinos, da direita para a esquerda e do Leste Asiático. Ensaios controlados indicam redução de 22% no tempo de varredura.",
+      "keywords_line": "Palavras-chave: tipografia, modelos de documento, legibilidade, layout multilíngue",
+      "sec1_heading": "1. Introdução",
+      "sec1_body": "A produção digital abrange diversos sistemas de escrita e formatos de papel. A marcação estrutural consistente garante paginação previsível e acessibilidade.",
+      "sec2_heading": "2. Metodologia e observações",
+      "sec2_body": "Participantes avaliaram manuscritos padronizados em três razões de entrelinhamento enquanto eram medidos tempo de leitura e compreensão.",
+      "table_caption": "Tabela 1. Síntese dos índices de compreensão por entrelinhamento",
+      "table_headers": ["Condição", "Média", "Tempo (s)"],
+      "table_rows": [
+        ["Espaçamento simples (1,0x)", "78,4%", "46,2"],
+        ["Espaçamento 1,5x", "89,1%", "35,8"],
+        ["Espaçamento duplo (2,0x)", "86,5%", "39,0"]
+      ],
+      "sec3_heading": "3. Conclusão",
+      "sec3_body": "Adotar entrelinhamento 1,5x aliado a tipografia serifada equilibrada oferece excelente balanço entre densidade e conforto visual.",
+      "references_heading": "Referências",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4ª ed.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Panfleto-Evento",
+      "title": "Panfleto de Evento",
+      "category": "Marketing",
+      "description": "Folheto A5 com faixa de destaque, grade de horário/local e chamada de inscrição.",
+      "kicker": "ENCONTRO DE DESIGN ABERTO",
+      "headline": "Dia de Edição Aberta & Tipografia",
+      "subheadline": "Oficinas práticas, demonstrações ao vivo e palestras rápidas para criadores e educadores",
+      "when_label": "QUANDO",
+      "when_value": "Sábado, 14 nov. 2026\n09h30 – 16h30",
+      "where_label": "ONDE",
+      "where_value": "Centro Cultural Sala B\nRua das Flores 200, Curitiba",
+      "highlights_heading": "Destaques da programação",
+      "highlights": [
+        "Abertura: Modelos globais prontos para impressão",
+        "Oficina prática: Boletins em colunas e estilos próprios",
+        "Painel: Acessibilidade e padrões abertos"
+      ],
+      "cta_text": "Entrada gratuita  •  Inscreva-se em events.exemplo.com.br/dia-aberto"
+    },
+    "award_certificate": {
+      "file_stem": "Certificado-Reconhecimento",
+      "title": "Certificado de Reconhecimento",
+      "category": "Premiação",
+      "description": "Certificado A4 paisagem com borda dupla ornamental e bloco de assinaturas.",
+      "org_name": "FUNDAÇÃO MERIDIANO DE EXCELÊNCIA",
+      "title_text": "CERTIFICADO DE CONQUISTA",
+      "subtitle_text": "Em reconhecimento à contribuição de destaque",
+      "presented_to_label": "Este certificado é concedido com honra a",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "Pela liderança exemplar, dedicação e excelência contínua no avanço dos padrões de documentação comunitária durante o ano de 2026.",
+      "date_label": "Data da emissão",
+      "date_val": "14 de outubro de 2026",
+      "signature_label": "Diretoria do programa",
+      "signature_val": "Dra. Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Proposta-Projeto",
+      "title": "Proposta de Projeto",
+      "category": "Estratégia",
+      "description": "Proposta em tamanho B5 com títulos marcados, marcos de entrega e tabela orçamentária.",
+      "kicker": "TERMO & PROPOSTA DE PROJETO",
+      "doc_title": "Modernização Unificada de Modelos",
+      "subtitle": "Escopo, etapas de entrega e estimativa de orçamento para o 4º trimestre",
+      "meta_client_label": "Patrocinador / Cliente",
+      "meta_client_val": "Operações Ponte Norte",
+      "meta_ref_label": "Código",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Líder do projeto",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Entrega prevista",
+      "meta_date_val": "1º de dezembro de 2026",
+      "sec_overview_heading": "1. Visão geral do projeto",
+      "sec_overview_body": "Esta iniciativa estabelece uma biblioteca central de modelos padronizados para todas as equipes regionais, garantindo identidade visual coerente.",
+      "sec_objectives_heading": "2. Objetivos principais",
+      "objectives": [
+        "Entregar dez modelos específicos adequados aos padrões locais de papel.",
+        "Suportar nativamente idiomas RTL e do Leste Asiático.",
+        "Concluir validação piloto sem falhas de esquema ou impressão."
+      ],
+      "sec_milestones_heading": "3. Marcos & Orçamento",
+      "milestone_headers": ["Código", "Entregável", "Previsão", "Orçamento"],
+      "milestone_rows": [
+        ["M1", "Arquitetura e especificações", "25 out", "R$ 7.500"],
+        ["M2", "Produção e localização", "10 nov", "R$ 15.800"],
+        ["M3", "Validação QA e implantação", "01 dez", "R$ 5.900"]
+      ],
+      "sec_signoff_heading": "4. Aprovação executiva",
+      "signoff_note": "A assinatura deste documento autoriza o início da fase M1 e a liberação do orçamento listado.",
+      "footer_note": "PRP-2026-104  •  Modernização de Modelos"
+    }
+  }
+}

@@ -3699,6 +3699,7 @@ fn render_backstage_template_card(
                     .child(
                         div()
                             .text_sm()
+                            .line_height(gpui_kit::relative(1.35))
                             .font_weight(FontWeight::MEDIUM)
                             .truncate()
                             .child(card.title.clone()),
@@ -3706,6 +3707,7 @@ fn render_backstage_template_card(
                     .child(
                         div()
                             .text_xs()
+                            .line_height(gpui_kit::relative(1.35))
                             .text_color(cx.theme().muted_foreground)
                             .truncate()
                             .child(card.subtitle.clone()),

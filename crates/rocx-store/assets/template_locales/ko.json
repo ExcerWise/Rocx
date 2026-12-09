@@ -1,0 +1,322 @@
+{
+  "locale": "ko",
+  "ooxml_lang": "ko-KR",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 가로"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "모던-이력서",
+      "title": "모던 이력서",
+      "category": "커리어",
+      "description": "음영 사이드바와 깔끔한 경력 타임라인이 돋보이는 2단 A4 이력서 서식.",
+      "full_name": "김서연",
+      "headline": "시니어 프로덕트 디자이너",
+      "contact_heading": "연락처",
+      "email": "seoyeon.kim@example.kr",
+      "phone": "02-555-0148",
+      "location": "대한민국 서울특별시",
+      "website": "portfolio.example.kr",
+      "skills_heading": "핵심 역량",
+      "skills": [
+        "제품 전략 및 로드맵 수립",
+        "디자인 시스템 및 타이포그래피",
+        "사용자 리서치 및 프로토타이핑",
+        "협업 리더십"
+      ],
+      "languages_heading": "언어",
+      "languages": [
+        "한국어 (원어민)",
+        "영어 (비즈니스 회화)"
+      ],
+      "certifications_heading": "자격 및 인증",
+      "certifications": [
+        "UX 사용성 전문가 인증",
+        "웹 접근성 전문가 (CPACC)"
+      ],
+      "summary_heading": "직무 요약",
+      "summary_body": "기획 단계부터 글로벌 출시까지 크로스 플랫폼 문서 작업 도구를 8년 이상 주도해 온 프로덕트 디자이너입니다.",
+      "experience_heading": "경력 사항",
+      "exp1_role": "리드 프로덕트 디자이너 — 북극성 소프트웨어",
+      "exp1_period": "2022년 – 현재",
+      "exp1_bullets": [
+        "핵심 문서 편집 작업 공간을 재설계하여 작업 완료 시간을 28% 단축.",
+        "데스크톱과 웹 앱을 아우르는 통합 디자인 토큰 라이브러리 구축."
+      ],
+      "exp2_role": "프로덕트 디자이너 — 메리디안 랩스",
+      "exp2_period": "2019년 – 2022년",
+      "exp2_bullets": [
+        "개발팀과 협업하여 접근성이 보장된 다단 레이아웃 도구 출시.",
+        "탐색 구조 검증을 위해 40회 이상의 사용성 테스트 수행."
+      ],
+      "education_heading": "학력",
+      "education_degree": "인터랙션 디자인 학사 — 서울디자인대학교",
+      "education_period": "2014년 – 2018년"
+    },
+    "business_letter": {
+      "file_stem": "공식-비즈니스-서한",
+      "title": "공식 비즈니스 서한",
+      "category": "서신",
+      "description": "녹색 레터헤드 배너, 구분선이 있는 제목, 서명 블록이 포함된 A4 공식 서한.",
+      "sender_company": "청록 자문 그룹",
+      "sender_tagline": "전략 운영 및 고객 서비스",
+      "sender_address": "서울특별시 중구 세종대로 110, 9층",
+      "sender_contact": "contact@cheongrok.example.kr  |  02-555-0190",
+      "date_line": "2026년 10월 14일",
+      "recipient_name": "박지현 부장님",
+      "recipient_title": "구매본부장",
+      "recipient_company": "한빛 물류 주식회사",
+      "recipient_address": "부산광역시 해운대구 센텀중앙로 78",
+      "subject": "제목: 연간 자문 계약 갱신 제안서 송부의 건",
+      "salutation": "박지현 부장님 귀하,",
+      "body_paragraphs": [
+        "지난 회계연도 동안 보내주신 변함없는 신뢰와 협력에 깊이 감사드립니다. 지난주 함께 검토한 주요 마일스톤을 반영한 차기 연도 서비스 범위안을 동봉합니다.",
+        "제안된 일정은 기존의 주간 점검 회의를 그대로 유지하면서 별도 비용 없이 자동화된 분기별 요약 보고서를 제공합니다.",
+        "11월 1일까지 조정이 필요한 산출물이 있다면 언제든 알려주시기 바랍니다. 다가오는 한 해에도 뜻깊은 협력을 이어가길 기대합니다."
+      ],
+      "closing": "감사합니다.",
+      "signer_name": "이도현",
+      "signer_role": "대표 파트너, 청록 자문 그룹",
+      "footer_note": "청록 자문 그룹  •  서울특별시 중구 세종대로 110  •  www.cheongrok.example.kr"
+    },
+    "executive_report": {
+      "file_stem": "경영진-보고서",
+      "title": "경영진 보고서",
+      "category": "비즈니스",
+      "description": "표지, 핵심 지표(KPI) 요약표, 강조 상자 및 머리글/바닥글 페이지 번호가 포함된 A4 보고서.",
+      "cover_kicker": "연간 운영 브리핑",
+      "cover_title": "4분기 운영 준비도 및 성장 검토 보고서",
+      "cover_subtitle": "성과 벤치마크, 지역 확장 지표 및 차년도 우선 과제",
+      "meta_prepared_for_label": "수신",
+      "meta_prepared_for_val": "경영진 운영위원회",
+      "meta_author_label": "작성",
+      "meta_author_val": "전략 및 분석실",
+      "meta_date_label": "작성일",
+      "meta_date_val": "2026년 10월 14일",
+      "meta_version_label": "상태",
+      "meta_version_val": "최종본 v1.0",
+      "header_text": "4분기 운영 준비도 및 성장 검토 보고서",
+      "footer_label": "대외비 — 사내 배포용",
+      "page_label": "페이지",
+      "of_label": "/",
+      "exec_summary_heading": "1. 핵심 요약",
+      "callout_title": "주요 시사점",
+      "callout_body": "영업이익률이 전년 대비 4.2%p 개선되었으며, 고객 온보딩 소요 시간은 48시간 미만으로 단축되었습니다.",
+      "analysis_heading": "2. 분기 성과 개요",
+      "analysis_body": "서식 자동화와 지역 지원 거점에 대한 지속적인 투자를 통해 4개 권역 모두에서 일관된 서비스 품질을 유지했습니다.",
+      "kpi_heading": "2.1 핵심 성과 지표",
+      "kpi_headers": ["지표", "목표", "실적", "편차"],
+      "kpi_rows": [
+        ["순 유지율", "108%", "112%", "+4%"],
+        ["평균 온보딩 시간", "72시간", "44시간", "-39%"],
+        ["고객 만족도", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. 권고 우선 과제",
+      "findings": [
+        "현지화된 온보딩 서식을 모든 지역 팀으로 확대 적용.",
+        "기업 고객용 월간 SLA 대시보드 표준화.",
+        "지역 채용 전 1분기 인력 및 용량 검토 완료."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "서비스-청구서",
+      "title": "서비스 청구서",
+      "category": "재무",
+      "description": "어두운 상단 배너, 세부 항목 표, 원화 합계 요약이 포함된 A4 청구서 서식.",
+      "company_name": "주식회사 레드우드 스튜디오",
+      "company_address": "서울특별시 강남구 테헤란로 152",
+      "company_contact": "billing@redwood.example.kr  |  사업자번호: 211-88-12345",
+      "invoice_badge": "청구서",
+      "bill_to_heading": "청구 대상",
+      "client_name": "호라이즌 리테일 파트너스",
+      "client_address": "경기도 성남시 분당구 판교역로 235",
+      "client_email": "accounts@horizon.example.kr",
+      "meta_heading": "청구 정보",
+      "invoice_no_label": "청구서 번호",
+      "invoice_no_val": "INV-2026-0418",
+      "issue_date_label": "발행일",
+      "issue_date_val": "2026-10-14",
+      "due_date_label": "납부 기한",
+      "due_date_val": "2026-11-13",
+      "po_label": "발주 번호",
+      "po_val": "PO-8831",
+      "table_headers": ["항목 설명", "수량", "단가", "금액"],
+      "line_items": [
+        ["문서 워크플로 아키텍처 자문", "18시간", "₩150,000", "₩2,700,000"],
+        ["맞춤 서식 및 스타일 체계 구축", "1식", "₩1,200,000", "₩1,200,000"],
+        ["팀 교육 워크숍 (온라인)", "4시간", "₩125,000", "₩500,000"]
+      ],
+      "subtotal_label": "공급가액",
+      "subtotal_val": "₩4,400,000",
+      "tax_label": "부가세 (10%)",
+      "tax_val": "₩440,000",
+      "total_label": "총 청구 금액",
+      "total_val": "₩4,840,000",
+      "terms_heading": "결제 조건 및 안내",
+      "terms_body": "발행일로부터 30일 이내 납부. 입금 시 참조번호 INV-2026-0418을 기재하여 주식회사 레드우드 스튜디오 계좌로 송금해 주시기 바랍니다."
+    },
+    "newsletter": {
+      "file_stem": "2단-뉴스레터",
+      "title": "2단 뉴스레터",
+      "category": "편집",
+      "description": "전체 폭 제호 배너와 세로 구분선이 있는 2단 편집 본문으로 구성된 A4 뉴스레터.",
+      "masthead_title": "메리디안 소식지",
+      "masthead_subtitle": "커뮤니티 소식, 편집 디자인 노트 및 계절 하이라이트",
+      "issue_line": "제42호  •  2026년 가을  •  계간 발행",
+      "lead_heading": "일관된 문서 워크플로 구축하기",
+      "lead_paragraphs": [
+        "소규모 팀과 공공기관 모두에서 명확한 문서 표준은 매주 반복되는 서식 작업 시간을 크게 줄여 줍니다. 이번 호에서는 통합 서식을 도입한 팀들의 사례를 소개합니다.",
+        "레이아웃 구조와 일상적인 글쓰기를 분리하면 작성자가 내용의 완성도에 더욱 집중할 수 있습니다."
+      ],
+      "spotlight_title": "편집자 스포트라이트",
+      "spotlight_body": "\"잘 설계된 서식은 복잡한 지침을 모든 구성원이 바로 활용할 수 있는 손쉬운 출발점으로 바꿔 줍니다.\"",
+      "side_heading": "예정된 오픈 워크숍",
+      "side_paragraphs": [
+        "11월 5일에 열리는 공개 클리닉에서 한글 타이포그래피 기초, 접근성 높은 표 설계, 다국어 출판 요령을 익혀 보세요.",
+        "교육자, 시민 단체 및 독립 저자는 무료로 참가할 수 있습니다."
+      ],
+      "footer_note": "메리디안 소식지  •  계간 발행  •  news@meridian.example.kr"
+    },
+    "meeting_minutes": {
+      "file_stem": "회의록",
+      "title": "회의록",
+      "category": "팀",
+      "description": "회의 정보 표, 번호 매김 안건, 실행 과제 표가 갖춰진 A4 회의록 서식.",
+      "header_kicker": "팀 싱크 및 거버넌스",
+      "doc_title": "제품 운영위원회 회의록",
+      "meta_date_label": "일자",
+      "meta_date_val": "2026년 10월 14일",
+      "meta_time_label": "시간",
+      "meta_time_val": "10:00 – 11:00",
+      "meta_location_label": "장소",
+      "meta_location_val": "회의실 B / 화상 회의",
+      "meta_chair_label": "진행자",
+      "meta_chair_val": "알렉스 리베라",
+      "meta_recorder_label": "기록자",
+      "meta_recorder_val": "사미라 파텔",
+      "meta_attendees_label": "참석자",
+      "meta_attendees_val": "A. 리베라, S. 파텔, M. 첸, L. 노박",
+      "agenda_heading": "안건 및 논의 내용",
+      "agenda_items": [
+        "4분기 출시 마일스톤 및 품질 기준 점검.",
+        "16개 지원 언어 현지화 체크리스트 승인.",
+        "사용자 도움말 문서 업데이트 담당자 지정."
+      ],
+      "decisions_heading": "주요 결정 사항",
+      "decisions_body": "10월 30일 기능 동결을 만장일치로 승인하였으며, 출시 전까지 격주 접근성 점검을 진행하기로 확정했습니다.",
+      "actions_heading": "실행 과제",
+      "actions_headers": ["과제", "담당자", "기한", "상태"],
+      "actions_rows": [
+        ["서식 현지화 검토 마무리", "M. 첸", "10월 21일", "진행 중"],
+        ["최신 출시 체크리스트 게시", "S. 파텔", "10월 23일", "대기"],
+        ["이해관계자 시연 일정 확정", "L. 노박", "10월 25일", "예정"]
+      ],
+      "next_meeting_note": "다음 회의: 2026년 10월 28일 오전 10:00"
+    },
+    "academic_paper": {
+      "file_stem": "학술-논문",
+      "title": "학술 논문",
+      "category": "연구",
+      "description": "초록 상자, 3선 데이터 표, 내어쓰기 참고문헌이 포함된 단일 단 A4 논문 서식.",
+      "running_header": "다국어 문서에서의 타이포그래피 가독성",
+      "paper_title": "다국어 디지털 워크플로에서의 타이포그래피 가독성 평가",
+      "authors": "엘레나 밴스 박사  •  마커스 손 석사",
+      "affiliation": "노스브리지 대학교 정보디자인학과",
+      "abstract_heading": "초록",
+      "abstract_body": "본 연구는 일관된 스타일 계층, 줄 간격 및 문자 체계에 맞는 글꼴 조합이 라틴, 오른쪽-왼쪽(RTL), 동아시아 문서 서식의 읽기 이해도에 미치는 영향을 분석한다. 실험 결과 탐색 시간이 22% 단축되었다.",
+      "keywords_line": "주제어: 타이포그래피, 문서 서식, 가독성, 다국어 레이아웃",
+      "sec1_heading": "1. 서론",
+      "sec1_body": "디지털 문서 작성은 다양한 문자 체계와 용지 규격을 포괄한다. 일관된 구조 마크업은 예측 가능한 페이지 매김과 접근성을 보장한다.",
+      "sec2_heading": "2. 연구 방법 및 관찰",
+      "sec2_body": "참가자들은 세 가지 줄 간격 비율로 작성된 표준 원고를 읽으며 시선 추적 및 이해도 점수를 측정받았다.",
+      "table_caption": "표 1. 줄 간격별 독해 점수 요약",
+      "table_headers": ["조건", "평균 점수", "탐색 시간(초)"],
+      "table_rows": [
+        ["단일 간격 (1.0배)", "78.4%", "46.2"],
+        ["1.5배 줄 간격", "89.1%", "35.8"],
+        ["이중 간격 (2.0배)", "86.5%", "39.0"]
+      ],
+      "sec3_heading": "3. 결론",
+      "sec3_body": "절제된 명조/세리프 서체와 1.5배 줄 간격의 조합은 정보 밀도와 읽기 편의성 사이에서 최적의 균형을 제공한다.",
+      "references_heading": "참고문헌",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4th ed.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "행사-안내지",
+      "title": "행사 안내지",
+      "category": "마케팅",
+      "description": "강렬한 상단 배너, 일시/장소 카드, 프로그램 목록이 포함된 소형 A5 안내지.",
+      "kicker": "커뮤니티 디자인 서밋",
+      "headline": "오픈 퍼블리싱 & 타이포그래피 데이",
+      "subheadline": "창작자와 교육자를 위한 실습 워크숍, 라이브 데모 및 짧은 강연",
+      "when_label": "일시",
+      "when_value": "2026년 11월 14일 (토)\n09:30 – 16:30",
+      "where_label": "장소",
+      "where_value": "시민회관 B홀\n서울시 종로구 세종대로 20",
+      "highlights_heading": "주요 프로그램",
+      "highlights": [
+        "기조 강연: 글로벌 확장성을 갖춘 문서 설계",
+        "실습 클리닉: 2단 뉴스레터와 사용자 지정 스타일",
+        "패널 토크: 접근성과 개방형 표준"
+      ],
+      "cta_text": "무료 참가  •  등록: events.example.kr/open-day"
+    },
+    "award_certificate": {
+      "file_stem": "상장-수료증",
+      "title": "상장 / 인증서",
+      "category": "표창",
+      "description": "이중 장식 테두리와 이중 서명 블록을 갖춘 가로형 A4 상장 서식.",
+      "org_name": "메리디안 우수성 재단",
+      "title_text": "공로 및 성취 인증서",
+      "subtitle_text": "탁월한 기여와 성취를 기리며",
+      "presented_to_label": "아래의 분께 이 인증서를 자랑스럽게 수여합니다",
+      "recipient_name": "모건 엘리스",
+      "citation_body": "2026년도 커뮤니티 문서 표준 발전을 위해 보여준 모범적인 리더십과 헌신, 지속적인 탁월함에 깊은 감사를 담아 이 증서를 드립니다.",
+      "date_label": "수여일",
+      "date_val": "2026년 10월 14일",
+      "signature_label": "프로그램 총괄",
+      "signature_val": "한나 스털링 박사"
+    },
+    "project_proposal": {
+      "file_stem": "프로젝트-제안서",
+      "title": "프로젝트 제안서",
+      "category": "전략",
+      "description": "왼쪽 강조선 제목, 단계별 마일스톤, 예산 표가 포함된 B5 핸드북 제안서.",
+      "kicker": "프로젝트 헌장 및 제안서",
+      "doc_title": "통합 문서 서식 및 브랜드 현대화",
+      "subtitle": "4분기 전개를 위한 범위, 추진 단계 및 예산 산출 내역",
+      "meta_client_label": "발주처 / 스폰서",
+      "meta_client_val": "노스브리지 오퍼레이션",
+      "meta_ref_label": "제안 번호",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "프로젝트 총괄",
+      "meta_lead_val": "테일러 모건",
+      "meta_date_label": "목표 출시일",
+      "meta_date_val": "2026년 12월 1일",
+      "sec_overview_heading": "1. 프로젝트 개요",
+      "sec_overview_body": "본 과제는 모든 지역 팀을 위한 표준 문서 서식 라이브러리를 중앙 구축하여 비정형 서식을 없애고 일관된 시각 정체성을 확립합니다.",
+      "sec_objectives_heading": "2. 핵심 목표",
+      "objectives": [
+        "지역 용지 규격에 맞춘 10종의 직무별 맞춤 서식 제공.",
+        "RTL 및 동아시아 타이포그래피 기본값을 즉시 지원.",
+        "스키마 및 인쇄 결함 제로로 파일럿 검증 완료."
+      ],
+      "sec_milestones_heading": "3. 마일스톤 및 예산",
+      "milestone_headers": ["코드", "산출물", "목표일", "예산"],
+      "milestone_rows": [
+        ["M1", "정보 구조 및 명세 확정", "10월 25일", "₩3,800,000"],
+        ["M2", "서식 제작 및 현지화", "11월 10일", "₩8,200,000"],
+        ["M3", "품질 검증 및 배포", "12월 01일", "₩3,000,000"]
+      ],
+      "sec_signoff_heading": "4. 최종 승인",
+      "signoff_note": "본 헌장의 승인은 M1 단계 착수 및 명시된 예산 배정을 공식 인가합니다.",
+      "footer_note": "PRP-2026-104  •  통합 문서 서식 현대화"
+    }
+  }
+}

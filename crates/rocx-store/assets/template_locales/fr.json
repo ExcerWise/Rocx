@@ -1,0 +1,322 @@
+{
+  "locale": "fr",
+  "ooxml_lang": "fr-FR",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Paysage"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "CV-Moderne",
+      "title": "CV Moderne",
+      "category": "Carrière",
+      "description": "CV moderne à deux colonnes au format A4 avec barre latérale teintée et parcours clair.",
+      "full_name": "Camille Laurent",
+      "headline": "Designer Produit Senior",
+      "contact_heading": "Contact",
+      "email": "camille.laurent@exemple.fr",
+      "phone": "+33 1 42 68 55 10",
+      "location": "Lyon, France",
+      "website": "portfolio.exemple.fr",
+      "skills_heading": "Compétences clés",
+      "skills": [
+        "Stratégie produit & feuille de route",
+        "Systèmes de design & typographie",
+        "Recherche utilisateur & prototypage",
+        "Animation d'équipes transverses"
+      ],
+      "languages_heading": "Langues",
+      "languages": [
+        "Français (Langue maternelle)",
+        "Anglais (Courant)"
+      ],
+      "certifications_heading": "Certifications",
+      "certifications": [
+        "Certification Ergonomie & UX",
+        "Spécialiste Accessibilité (CPACC)"
+      ],
+      "summary_heading": "Profil professionnel",
+      "summary_body": "Designer produit forte de plus de 8 ans d'expérience dans la conception d'outils bureautiques multiplateformes, de l'idéation au lancement international.",
+      "experience_heading": "Expérience professionnelle",
+      "exp1_role": "Lead Designer Produit — Étoile Logiciels SAS",
+      "exp1_period": "2022 – Présent",
+      "exp1_bullets": [
+        "Refonte de l'espace de rédaction principal, réduisant le temps d'exécution de 28 %.",
+        "Déploiement d'une bibliothèque de jetons de design unifiée sur bureau et web."
+      ],
+      "exp2_role": "Designer Produit — Atelier Méridien",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Conception d'outils de mise en page multicolonnes accessibles avec l'équipe technique.",
+        "Animation de plus de 40 tests utilisateurs pour valider la navigation."
+      ],
+      "education_heading": "Formation",
+      "education_degree": "Licence en Design d'Interaction — Université de Lyon",
+      "education_period": "2014 – 2017"
+    },
+    "business_letter": {
+      "file_stem": "Lettre-Professionnelle",
+      "title": "Lettre Professionnelle",
+      "category": "Correspondance",
+      "description": "Lettre commerciale formelle A4 avec bandeau d'en-tête vert et bloc de signature.",
+      "sender_company": "Groupe Conseil Valmont",
+      "sender_tagline": "Opérations Stratégiques & Services Clients",
+      "sender_address": "32 rue du Faubourg Saint-Honoré, 75008 Paris",
+      "sender_contact": "contact@valmont.exemple.fr  |  +33 1 53 00 41 20",
+      "date_line": "Paris, le 14 octobre 2026",
+      "recipient_name": "Madame Claire Bernard",
+      "recipient_title": "Directrice des Achats",
+      "recipient_company": "Logistique Atlantique SAS",
+      "recipient_address": "14 cours de l'Intendance, 33000 Bordeaux",
+      "subject": "Objet : Proposition de renouvellement du contrat annuel de conseil",
+      "salutation": "Madame la Directrice,",
+      "body_paragraphs": [
+        "Nous vous remercions pour votre confiance tout au long de l'exercice écoulé. Vous trouverez ci-joint notre périmètre de services actualisé pour le prochain cycle annuel, intégrant les jalons examinés la semaine dernière.",
+        "Le calendrier proposé maintient nos points hebdomadaires dédiés tout en ajoutant des bilans trimestriels automatisés sans frais supplémentaires.",
+        "N'hésitez pas à nous indiquer avant le 1er novembre si votre équipe souhaite ajuster certains livrables. Nous nous réjouissons de poursuivre notre collaboration."
+      ],
+      "closing": "Veuillez agréer, Madame, l'expression de nos salutations distinguées.",
+      "signer_name": "Marc Delacroix",
+      "signer_role": "Associé gérant, Groupe Conseil Valmont",
+      "footer_note": "Groupe Conseil Valmont  •  32 rue du Faubourg Saint-Honoré, 75008 Paris  •  SAS au capital de 100 000 €"
+    },
+    "executive_report": {
+      "file_stem": "Rapport-De-Direction",
+      "title": "Rapport de Direction",
+      "category": "Entreprise",
+      "description": "Rapport A4 avec page de garde, tableau d'indicateurs, encadré et pagination automatique.",
+      "cover_kicker": "SYNTHÈSE OPÉRATIONNELLE ANNUELLE",
+      "cover_title": "Bilan T4 : Préparation Opérationnelle & Croissance",
+      "cover_subtitle": "Indicateurs de performance, déploiement régional et priorités de l'exercice à venir",
+      "meta_prepared_for_label": "Destinataire",
+      "meta_prepared_for_val": "Comité de Direction",
+      "meta_author_label": "Auteur",
+      "meta_author_val": "Direction Stratégie & Analyse",
+      "meta_date_label": "Date",
+      "meta_date_val": "14 octobre 2026",
+      "meta_version_label": "Statut",
+      "meta_version_val": "Version finale v1.0",
+      "header_text": "Bilan T4 : Préparation Opérationnelle & Croissance",
+      "footer_label": "Confidentiel — Diffusion interne",
+      "page_label": "Page",
+      "of_label": "sur",
+      "exec_summary_heading": "1. Synthèse exécutive",
+      "callout_title": "Point clé",
+      "callout_body": "La marge opérationnelle a progressé de 4,2 points sur un an tandis que le délai d'intégration client est passé sous la barre des 48 heures.",
+      "analysis_heading": "2. Vue d'ensemble trimestrielle",
+      "analysis_body": "Les investissements ciblés dans l'automatisation des modèles et les pôles d'assistance régionaux ont garanti une qualité de service homogène sur les quatre territoires.",
+      "kpi_heading": "2.1 Indicateurs clés",
+      "kpi_headers": ["Indicateur", "Objectif", "Réalisé", "Écart"],
+      "kpi_rows": [
+        ["Taux de rétention nette", "108 %", "112 %", "+4 %"],
+        ["Délai moyen d'accueil", "72 h", "44 h", "-39 %"],
+        ["Satisfaction client", "92 %", "95 %", "+3 %"]
+      ],
+      "findings_heading": "3. Priorités recommandées",
+      "findings": [
+        "Déployer les modèles localisés auprès des équipes européennes et asiatiques.",
+        "Standardiser les tableaux de bord mensuels pour les grands comptes.",
+        "Finaliser la revue de capacité du T1 avant les recrutements régionaux."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Facture-De-Prestation",
+      "title": "Facture de Prestation",
+      "category": "Finance",
+      "description": "Facture A4 structurée avec bandeau sombre, tableau détaillé et récapitulatif TVA.",
+      "company_name": "Studio Séquoia SARL",
+      "company_address": "19 rue de la République, 69002 Lyon",
+      "company_contact": "facturation@sequoia.exemple.fr  |  TVA : FR 42 812345678",
+      "invoice_badge": "FACTURE",
+      "bill_to_heading": "Facturer à",
+      "client_name": "Horizon Distribution SAS",
+      "client_address": "88 avenue Jean Jaurès, 31000 Toulouse",
+      "client_email": "comptabilite@horizon.exemple.fr",
+      "meta_heading": "Détails de facture",
+      "invoice_no_label": "Facture n°",
+      "invoice_no_val": "FAC-2026-0418",
+      "issue_date_label": "Date d'émission",
+      "issue_date_val": "14/10/2026",
+      "due_date_label": "Échéance",
+      "due_date_val": "13/11/2026",
+      "po_label": "Bon de commande",
+      "po_val": "BC-8831",
+      "table_headers": ["Désignation", "Qté", "Prix unitaire", "Montant HT"],
+      "line_items": [
+        ["Conseil en architecture documentaire", "18 h", "130,00 €", "2 340,00 €"],
+        ["Création du système de modèles et styles", "1 forfait", "1 050,00 €", "1 050,00 €"],
+        ["Atelier de formation équipe (à distance)", "4 h", "110,00 €", "440,00 €"]
+      ],
+      "subtotal_label": "Total HT",
+      "subtotal_val": "3 830,00 €",
+      "tax_label": "TVA (20 %)",
+      "tax_val": "766,00 €",
+      "total_label": "Total TTC",
+      "total_val": "4 596,00 €",
+      "terms_heading": "Conditions de règlement",
+      "terms_body": "Règlement à 30 jours par virement bancaire à l'ordre de Studio Séquoia SARL en mentionnant la référence FAC-2026-0418."
+    },
+    "newsletter": {
+      "file_stem": "Bulletin-Deux-Colonnes",
+      "title": "Bulletin Deux Colonnes",
+      "category": "Éditorial",
+      "description": "Bulletin A4 avec manchette pleine largeur et corps éditorial sur deux colonnes.",
+      "masthead_title": "LA CHRONIQUE MÉRIDIEN",
+      "masthead_subtitle": "Actualités de la communauté, notes de métier & temps forts",
+      "issue_line": "Numéro 42  •  Automne 2026  •  Édition trimestrielle",
+      "lead_heading": "Bâtir des flux documentaires durables",
+      "lead_paragraphs": [
+        "Dans les petites équipes comme dans les institutions publiques, des normes documentaires claires économisent chaque semaine des heures de mise en page répétitive. Ce trimestre, nous mettons à l'honneur les équipes ayant adopté des modèles unifiés.",
+        "En séparant la structure graphique de la rédaction quotidienne, chaque auteur se concentre sur la clarté du propos."
+      ],
+      "spotlight_title": "Coup de projecteur",
+      "spotlight_body": "« Un modèle bien conçu transforme des règles complexes en un point de départ naturel pour chaque rédacteur. »",
+      "side_heading": "Prochains ateliers ouverts",
+      "side_paragraphs": [
+        "Participez à notre clinique ouverte le 5 novembre pour découvrir les bases de la typographie, des tableaux accessibles et de l'édition bilingue.",
+        "L'inscription est gratuite pour les enseignants, associations et auteurs indépendants."
+      ],
+      "footer_note": "La Chronique Méridien  •  Publication trimestrielle  •  redaction@meridien.exemple.fr"
+    },
+    "meeting_minutes": {
+      "file_stem": "Compte-Rendu-Reunion",
+      "title": "Compte-Rendu de Réunion",
+      "category": "Équipe",
+      "description": "Compte-rendu A4 avec fiche de séance, ordre du jour numéroté et tableau d'actions.",
+      "header_kicker": "SYNCHRONISATION & GOUVERNANCE",
+      "doc_title": "Compte-rendu du Comité Produit",
+      "meta_date_label": "Date",
+      "meta_date_val": "14 octobre 2026",
+      "meta_time_label": "Horaire",
+      "meta_time_val": "10h00 – 11h00",
+      "meta_location_label": "Lieu",
+      "meta_location_val": "Salle B / Visioconférence",
+      "meta_chair_label": "Animation",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Secrétariat",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Participants",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Ordre du jour & Échanges",
+      "agenda_items": [
+        "Revue des jalons du T4 et des critères de qualité.",
+        "Validation de la grille de localisation pour 16 langues.",
+        "Répartition de la mise à jour des guides utilisateurs."
+      ],
+      "decisions_heading": "Décisions actées",
+      "decisions_body": "Gel fonctionnel approuvé à l'unanimité pour le 30 octobre et maintien des audits d'accessibilité bimensuels avant mise en production.",
+      "actions_heading": "Plan d'actions",
+      "actions_headers": ["Action", "Responsable", "Échéance", "Statut"],
+      "actions_rows": [
+        ["Finaliser la relecture des modèles", "M. Chen", "21 oct.", "En cours"],
+        ["Publier la liste de contrôle qualité", "S. Patel", "23 oct.", "À faire"],
+        ["Planifier la démonstration interne", "L. Novak", "25 oct.", "Planifié"]
+      ],
+      "next_meeting_note": "Prochaine réunion : 28 octobre 2026 à 10h00"
+    },
+    "academic_paper": {
+      "file_stem": "Article-Academique",
+      "title": "Article Académique",
+      "category": "Recherche",
+      "description": "Manuscrit académique A4 avec résumé encadré, tableau sobre et bibliographie.",
+      "running_header": "LISIBILITÉ TYPOGRAPHIQUE DES DOCUMENTS MULTILINGUES",
+      "paper_title": "Évaluation de la lisibilité typographique dans les flux numériques multilingues",
+      "authors": "Elena Vance, Ph.D.  •  Marcus Thorne, M.Sc.",
+      "affiliation": "Département de Design de l'Information, Université de Nordpont",
+      "abstract_heading": "Résumé",
+      "abstract_body": "Cette étude examine l'impact des hiérarchies de styles, de l'interlignage et des associations de polices sur la compréhension de lecture dans des modèles latins, droite-à-gauche et est-asiatiques. Les essais montrent une baisse de 22 % du temps de repérage.",
+      "keywords_line": "Mots-clés : typographie, modèles de documents, lisibilité, mise en page multilingue",
+      "sec1_heading": "1. Introduction",
+      "sec1_body": "La rédaction numérique couvre de nombreux systèmes d'écriture et formats de papier. Un balisage structurel cohérent assure une pagination fiable et une lecture accessible.",
+      "sec2_heading": "2. Méthodologie & Observations",
+      "sec2_body": "Les participants ont évalué des manuscrits standardisés selon trois ratios d'interlignage tout en mesurant le parcours oculaire et la compréhension.",
+      "table_caption": "Tableau 1. Synthèse des scores de compréhension selon l'interlignage",
+      "table_headers": ["Condition", "Score moyen", "Temps (s)"],
+      "table_rows": [
+        ["Interligne simple (1,0x)", "78,4 %", "46,2"],
+        ["Interligne 1,5x", "89,1 %", "35,8"],
+        ["Interligne double (2,0x)", "86,5 %", "39,0"]
+      ],
+      "sec3_heading": "3. Conclusion",
+      "sec3_body": "L'adoption d'un interlignage à 1,5x associé à une police serif équilibrée offre un compromis optimal entre densité et confort de lecture.",
+      "references_heading": "Références",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4e éd.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Affiche-Evenement",
+      "title": "Affiche Événement",
+      "category": "Marketing",
+      "description": "Dépliant A5 avec bannière d'accroche, fiche pratique et programme à puces.",
+      "kicker": "RENCONTRE DESIGN COMMUNAUTAIRE",
+      "headline": "Journée Édition Ouverte & Typographie",
+      "subheadline": "Ateliers pratiques, démonstrations en direct et conférences courtes pour créateurs et enseignants",
+      "when_label": "QUAND",
+      "when_value": "Samedi 14 nov. 2026\n09h30 – 16h30",
+      "where_label": "OÙ",
+      "where_value": "Espace Civique Salle B\n18 place Bellecour, Lyon",
+      "highlights_heading": "Temps forts du programme",
+      "highlights": [
+        "Conférence d'ouverture : Concevoir des documents durables",
+        "Atelier pratique : Bulletins multicolonnes & feuilles de styles",
+        "Table ronde : Accessibilité et formats ouverts"
+      ],
+      "cta_text": "Entrée libre  •  Inscription sur events.exemple.fr/edition-ouverte"
+    },
+    "award_certificate": {
+      "file_stem": "Certificat-Honneur",
+      "title": "Certificat d'Honneur",
+      "category": "Distinction",
+      "description": "Certificat A4 paysage avec double bordure ornementale et bloc de signatures.",
+      "org_name": "FONDATION MÉRIDIEN POUR L'EXCELLENCE",
+      "title_text": "CERTIFICAT DE RÉUSSITE",
+      "subtitle_text": "En reconnaissance d'une contribution remarquable",
+      "presented_to_label": "Ce certificat est décerné avec distinction à",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "Pour son leadership exemplaire, son engagement et son excellence constante dans la promotion des standards documentaires au cours de l'année 2026.",
+      "date_label": "Date de remise",
+      "date_val": "14 octobre 2026",
+      "signature_label": "Direction du programme",
+      "signature_val": "Dre Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Proposition-Projet",
+      "title": "Proposition de Projet",
+      "category": "Stratégie",
+      "description": "Dossier projet au format B5 avec titres bordés, jalons et tableau budgétaire.",
+      "kicker": "CHARTE & PROPOSITION DE PROJET",
+      "doc_title": "Modernisation des Modèles Documentaires",
+      "subtitle": "Périmètre, phases de livraison et budget prévisionnel pour le T4",
+      "meta_client_label": "Commanditaire",
+      "meta_client_val": "Opérations Nordpont",
+      "meta_ref_label": "Référence",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Chef de projet",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Mise en service",
+      "meta_date_val": "1er décembre 2026",
+      "sec_overview_heading": "1. Présentation du projet",
+      "sec_overview_body": "Cette initiative déploie une bibliothèque centralisée de modèles normalisés pour l'ensemble des équipes régionales afin d'assurer une cohérence visuelle immédiate.",
+      "sec_objectives_heading": "2. Objectifs clés",
+      "objectives": [
+        "Livrer dix modèles métiers adaptés aux formats de papier locaux.",
+        "Prendre en charge les écritures droite-à-gauche et est-asiatiques nativement.",
+        "Valider le pilote sans aucune anomalie de schéma ou d'impression."
+      ],
+      "sec_milestones_heading": "3. Jalons & Budget",
+      "milestone_headers": ["Code", "Livrable", "Échéance", "Budget"],
+      "milestone_rows": [
+        ["M1", "Architecture & spécifications", "25 oct.", "2 900 €"],
+        ["M2", "Rédaction & localisation", "10 nov.", "6 100 €"],
+        ["M3", "Recette & déploiement", "01 déc.", "2 300 €"]
+      ],
+      "sec_signoff_heading": "4. Validation exécutive",
+      "signoff_note": "L'approbation de cette charte autorise le lancement de la phase M1 et l'engagement du budget indiqué.",
+      "footer_note": "PRP-2026-104  •  Modernisation des Modèles Documentaires"
+    }
+  }
+}

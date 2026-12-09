@@ -30,7 +30,7 @@ use crate::tile_cache::rgba_tile_into_render_image;
 pub const MAX_TEMPLATE_PREVIEWS: usize = 32;
 
 /// Maximum cached first-page PNG thumbnails retained on disk per profile.
-pub const MAX_CACHED_THUMBNAIL_FILES: usize = 64;
+pub const MAX_CACHED_THUMBNAIL_FILES: usize = 128;
 
 /// Maximum PNG cache file byte length read or written (`2 MiB`).
 const MAX_CACHED_THUMBNAIL_PNG_BYTES: usize = 2 * 1024 * 1024;
@@ -536,6 +536,33 @@ pub(crate) fn read_cached_thumbnail_png(
         height_px: TEMPLATE_THUMBNAIL_HEIGHT_PX,
         pixels: rgba.into_raw(),
     })
+}
+
+/// Loads a cached `.dotx` template PNG thumbnail or reads, renders, and caches it under its fresh file key.
+pub(crate) fn load_or_render_template_thumbnail(
+    path: &Path,
+    bg_key: &TemplatePreviewKey,
+    cache_dir: &Path,
+    sandbox: &PathSandbox,
+    fonts: &FontRegistry,
+) -> Result<(TemplatePreviewKey, TemplateThumbnailRgba), String> {
+    if let Some(cached) = read_cached_thumbnail_png(cache_dir, bg_key) {
+        return Ok((bg_key.clone(), cached));
+    }
+    let (fresh_key, bytes) = read_template_preview_bytes_sandboxed(path, sandbox)?;
+    if fresh_key != *bg_key
+        && let Some(cached) = read_cached_thumbnail_png(cache_dir, &fresh_key)
+    {
+        return Ok((fresh_key, cached));
+    }
+    let rendered = render_template_first_page_rgba(
+        &bytes,
+        fonts,
+        TEMPLATE_THUMBNAIL_WIDTH_PX,
+        TEMPLATE_THUMBNAIL_HEIGHT_PX,
+    )?;
+    let _ = write_cached_thumbnail_png(cache_dir, &fresh_key, &rendered);
+    Ok((fresh_key, rendered))
 }
 
 /// Loads a cached recent-document PNG thumbnail or reads, renders, and caches it under its fresh file key.
@@ -1232,6 +1259,71 @@ mod tests {
         .expect("reuse fresh_key disk cache");
         assert_eq!(reused_key, expected_fresh_key);
         assert_eq!(reused_thumb, rendered);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn template_preview_rasterizes_all_10_gallery_archetypes_across_scripts() {
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        for lang in ["en", "de", "ar", "ja", "hi", "ko"] {
+            for id in rocx_store::GalleryTemplateId::ALL {
+                let bytes = rocx_store::build_gallery_template_dotx_bytes(id, lang)
+                    .expect("gallery template bytes");
+                let rgba = render_template_first_page_rgba(
+                    &bytes,
+                    &fonts,
+                    TEMPLATE_THUMBNAIL_WIDTH_PX,
+                    TEMPLATE_THUMBNAIL_HEIGHT_PX,
+                )
+                .unwrap_or_else(|err| panic!("failed to rasterize `{lang}/{}`: {err}", id.slug()));
+                assert_eq!(rgba.width_px, TEMPLATE_THUMBNAIL_WIDTH_PX);
+                assert_eq!(rgba.height_px, TEMPLATE_THUMBNAIL_HEIGHT_PX);
+                let distinct_pixels: BTreeSet<[u8; 4]> =
+                    rgba.pixels.as_chunks::<4>().0.iter().copied().collect();
+                assert!(
+                    distinct_pixels.len() > 2,
+                    "expected non-trivial rendered pixels for `{lang}/{}`",
+                    id.slug()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn template_thumbnail_load_writes_and_reuses_disk_cache() {
+        let base = std::env::temp_dir().join(format!(
+            "rocx-tpl-thumb-disk-cache-{}",
+            std::process::id()
+        ));
+        let tpl_dir = base.join("templates");
+        let cache_dir = base.join("cache").join("thumbnails");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&tpl_dir).expect("tpl dir");
+
+        let tpl_path = tpl_dir.join("Executive-Report.dotx");
+        let bytes = rocx_store::build_gallery_template_dotx_bytes(
+            rocx_store::GalleryTemplateId::ExecutiveReport,
+            "en",
+        )
+        .expect("report bytes");
+        std::fs::write(&tpl_path, &bytes).expect("write dotx");
+
+        let sandbox = PathSandbox::confined(vec![tpl_dir], Vec::new());
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let key = probe_template_preview_key(&tpl_path, &sandbox).expect("probe key");
+
+        let (k1, first) =
+            super::load_or_render_template_thumbnail(&tpl_path, &key, &cache_dir, &sandbox, &fonts)
+                .expect("render and cache template thumb");
+        assert_eq!(k1, key);
+        assert!(read_cached_thumbnail_png(&cache_dir, &key).is_some());
+
+        let (k2, second) =
+            super::load_or_render_template_thumbnail(&tpl_path, &key, &cache_dir, &sandbox, &fonts)
+                .expect("load cached template thumb");
+        assert_eq!(k2, key);
+        assert_eq!(first, second);
 
         let _ = std::fs::remove_dir_all(&base);
     }

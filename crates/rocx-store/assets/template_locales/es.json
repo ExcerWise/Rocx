@@ -1,0 +1,322 @@
+{
+  "locale": "es",
+  "ooxml_lang": "es-ES",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Horizontal"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "Curriculum-Moderno",
+      "title": "Currículum Moderno",
+      "category": "Carrera",
+      "description": "Currículum en A4 de dos columnas con barra lateral sombreada y trayectoria clara.",
+      "full_name": "Lucía Navarro",
+      "headline": "Diseñadora de Producto Sénior",
+      "contact_heading": "Contacto",
+      "email": "lucia.navarro@ejemplo.es",
+      "phone": "+34 91 555 01 84",
+      "location": "Madrid, España",
+      "website": "portafolio.ejemplo.es",
+      "skills_heading": "Competencias clave",
+      "skills": [
+        "Estrategia de producto y hoja de ruta",
+        "Sistemas de diseño y tipografía",
+        "Investigación de usuarios y prototipado",
+        "Liderazgo multidisciplinar"
+      ],
+      "languages_heading": "Idiomas",
+      "languages": [
+        "Español (Nativo)",
+        "Inglés (Fluido)"
+      ],
+      "certifications_heading": "Certificaciones",
+      "certifications": [
+        "Especialista en Usabilidad UX",
+        "Accesibilidad Digital (CPACC)"
+      ],
+      "summary_heading": "Perfil profesional",
+      "summary_body": "Diseñadora de producto con más de 8 años de experiencia liderando herramientas de productividad multiplataforma desde la fase conceptual hasta el lanzamiento global.",
+      "experience_heading": "Experiencia laboral",
+      "exp1_role": "Lead Product Designer — Software Estrella S.L.",
+      "exp1_period": "2022 – Actualidad",
+      "exp1_bullets": [
+        "Rediseño del espacio principal de edición, reduciendo el tiempo de tarea en un 28 %.",
+        "Creación de una biblioteca unificada de tokens de diseño para escritorio y web."
+      ],
+      "exp2_role": "Diseñadora de Producto — Laboratorio Meridiano",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Colaboración con ingeniería para lanzar herramientas accesibles de varias columnas.",
+        "Realización de más de 40 pruebas de usabilidad para validar la navegación."
+      ],
+      "education_heading": "Formación",
+      "education_degree": "Grado en Diseño de Interacción — Universidad Politécnica de Madrid",
+      "education_period": "2014 – 2018"
+    },
+    "business_letter": {
+      "file_stem": "Carta-Comercial",
+      "title": "Carta Comercial",
+      "category": "Correspondencia",
+      "description": "Carta comercial formal en A4 con banda superior verde, asunto y firma.",
+      "sender_company": "Grupo Asesor Roble",
+      "sender_tagline": "Operaciones Estratégicas y Atención al Cliente",
+      "sender_address": "Paseo de la Castellana 95, 28046 Madrid",
+      "sender_contact": "contacto@roble.ejemplo.es  |  +34 91 555 01 40",
+      "date_line": "14 de octubre de 2026",
+      "recipient_name": "D.ª Carmen Soler",
+      "recipient_title": "Directora de Compras",
+      "recipient_company": "Logística Ibérica S.A.",
+      "recipient_address": "Avenida Diagonal 410, 08037 Barcelona",
+      "subject": "Asunto: Propuesta de renovación del acuerdo anual de consultoría",
+      "salutation": "Estimada Sra. Soler:",
+      "body_paragraphs": [
+        "Le agradecemos su confianza durante el último ejercicio fiscal. Adjuntamos el alcance de servicios actualizado para el próximo ciclo anual, conforme a los hitos revisados la semana pasada.",
+        "El calendario propuesto mantiene nuestras sesiones semanales de seguimiento e incorpora informes trimestrales automatizados sin coste adicional.",
+        "Le rogamos nos indique antes del 1 de noviembre si su equipo desea ajustar algún entregable. Será un placer seguir colaborando un año más."
+      ],
+      "closing": "Atentamente,",
+      "signer_name": "Javier Morales",
+      "signer_role": "Socio Director, Grupo Asesor Roble",
+      "footer_note": "Grupo Asesor Roble  •  Paseo de la Castellana 95, Madrid  •  www.roble.ejemplo.es"
+    },
+    "executive_report": {
+      "file_stem": "Informe-Ejecutivo",
+      "title": "Informe Ejecutivo",
+      "category": "Empresa",
+      "description": "Informe A4 con portada, tabla de indicadores clave, recuadro destacado y numeración de páginas.",
+      "cover_kicker": "RESUMEN ANUAL DE OPERACIONES",
+      "cover_title": "Revisión T4 de Preparación Operativa y Crecimiento",
+      "cover_subtitle": "Indicadores de rendimiento, expansión regional y prioridades del próximo ejercicio",
+      "meta_prepared_for_label": "Dirigido a",
+      "meta_prepared_for_val": "Comité de Dirección",
+      "meta_author_label": "Autor",
+      "meta_author_val": "Oficina de Estrategia y Análisis",
+      "meta_date_label": "Fecha",
+      "meta_date_val": "14 de octubre de 2026",
+      "meta_version_label": "Estado",
+      "meta_version_val": "Versión final v1.0",
+      "header_text": "Revisión T4 de Preparación Operativa y Crecimiento",
+      "footer_label": "Confidencial — Distribución interna",
+      "page_label": "Página",
+      "of_label": "de",
+      "exec_summary_heading": "1. Resumen ejecutivo",
+      "callout_title": "Conclusión clave",
+      "callout_body": "El margen operativo mejoró 4,2 puntos porcentuales interanuales mientras el tiempo de incorporación de clientes bajó de 48 horas.",
+      "analysis_heading": "2. Panorama trimestral",
+      "analysis_body": "La inversión sostenida en automatización de flujos y centros regionales garantizó niveles de servicio uniformes en los cuatro territorios.",
+      "kpi_heading": "2.1 Indicadores principales",
+      "kpi_headers": ["Indicador", "Objetivo", "Real", "Variación"],
+      "kpi_rows": [
+        ["Retención neta", "108 %", "112 %", "+4 %"],
+        ["Tiempo medio de alta", "72 h", "44 h", "-39 %"],
+        ["Satisfacción del cliente", "92 %", "95 %", "+3 %"]
+      ],
+      "findings_heading": "3. Prioridades recomendadas",
+      "findings": [
+        "Ampliar las plantillas localizadas a los equipos de Europa y América.",
+        "Estandarizar los paneles mensuales de SLA para cuentas corporativas.",
+        "Completar la revisión de capacidad del T1 antes de nuevas contrataciones."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Factura-De-Servicios",
+      "title": "Factura de Servicios",
+      "category": "Finanzas",
+      "description": "Factura A4 clara con cabecera oscura, tabla de conceptos y desglose de IVA.",
+      "company_name": "Estudio Secuoya S.L.",
+      "company_address": "Calle Mayor 28, 46001 Valencia",
+      "company_contact": "facturacion@secuoya.ejemplo.es  |  NIF: B-98765432",
+      "invoice_badge": "FACTURA",
+      "bill_to_heading": "Facturar a",
+      "client_name": "Comercial Horizonte S.A.",
+      "client_address": "Calle Sierpes 44, 41004 Sevilla",
+      "client_email": "pagos@horizonte.ejemplo.es",
+      "meta_heading": "Datos de factura",
+      "invoice_no_label": "Factura n.º",
+      "invoice_no_val": "FAC-2026-0418",
+      "issue_date_label": "Fecha emisión",
+      "issue_date_val": "14/10/2026",
+      "due_date_label": "Vencimiento",
+      "due_date_val": "13/11/2026",
+      "po_label": "Ref. pedido",
+      "po_val": "OC-8831",
+      "table_headers": ["Concepto", "Cant.", "Precio unit.", "Importe"],
+      "line_items": [
+        ["Consultoría de arquitectura documental", "18 h", "125,00 €", "2.250,00 €"],
+        ["Configuración de plantillas y estilos", "1 paq.", "980,00 €", "980,00 €"],
+        ["Taller formativo para equipos (en línea)", "4 h", "105,00 €", "420,00 €"]
+      ],
+      "subtotal_label": "Base imponible",
+      "subtotal_val": "3.650,00 €",
+      "tax_label": "IVA (21 %)",
+      "tax_val": "766,50 €",
+      "total_label": "Total a pagar",
+      "total_val": "4.416,50 €",
+      "terms_heading": "Condiciones de pago",
+      "terms_body": "Pago a 30 días mediante transferencia bancaria a favor de Estudio Secuoya S.L. indicando la referencia FAC-2026-0418."
+    },
+    "newsletter": {
+      "file_stem": "Boletin-Dos-Columnas",
+      "title": "Boletín en Dos Columnas",
+      "category": "Editorial",
+      "description": "Boletín A4 con cabecera principal y cuerpo editorial en dos columnas con separador.",
+      "masthead_title": "CRÓNICA MERIDIANO",
+      "masthead_subtitle": "Novedades de la comunidad, notas de oficio y agenda trimestral",
+      "issue_line": "Número 42  •  Otoño 2026  •  Edición trimestral",
+      "lead_heading": "Flujos documentales sólidos en el día a día",
+      "lead_paragraphs": [
+        "Tanto en equipos pequeños como en instituciones públicas, unas normas claras de maquetación ahorran horas de trabajo repetitivo cada semana. Este trimestre destacamos equipos que unificaron sus plantillas.",
+        "Al separar el diseño de la redacción diaria, cada autor dedica más energía a la claridad de sus ideas."
+      ],
+      "spotlight_title": "Nota de edición",
+      "spotlight_body": "«Una plantilla bien cuidada convierte pautas complejas en un punto de partida natural para todo el equipo.»",
+      "side_heading": "Próximos talleres abiertos",
+      "side_paragraphs": [
+        "Únete a nuestra sesión abierta el 5 de noviembre sobre fundamentos tipográficos, tablas accesibles y edición multilingüe.",
+        "La inscripción es gratuita para docentes, asociaciones y autores independientes."
+      ],
+      "footer_note": "Crónica Meridiano  •  Publicación trimestral  •  prensa@meridiano.ejemplo.es"
+    },
+    "meeting_minutes": {
+      "file_stem": "Acta-De-Reunion",
+      "title": "Acta de Reunión",
+      "category": "Equipo",
+      "description": "Acta de reunión en A4 con cuadro de datos, orden del día numerado y tabla de acciones.",
+      "header_kicker": "SEGUIMIENTO Y GOBERNANZA",
+      "doc_title": "Acta del Comité de Producto",
+      "meta_date_label": "Fecha",
+      "meta_date_val": "14 de octubre de 2026",
+      "meta_time_label": "Hora",
+      "meta_time_val": "10:00 – 11:00",
+      "meta_location_label": "Lugar",
+      "meta_location_val": "Sala B / Videollamada",
+      "meta_chair_label": "Coordinación",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Secretaría",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Asistentes",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Orden del día y debate",
+      "agenda_items": [
+        "Revisar hitos de lanzamiento del T4 y criterios de calidad.",
+        "Aprobar la lista de verificación para los 16 idiomas.",
+        "Asignar responsables para actualizar los manuales de usuario."
+      ],
+      "decisions_heading": "Acuerdos principales",
+      "decisions_body": "Se aprobó por unanimidad el cierre de funcionalidades para el 30 de octubre y las auditorías quincenales de accesibilidad.",
+      "actions_heading": "Compromisos y tareas",
+      "actions_headers": ["Tarea", "Responsable", "Fecha límite", "Estado"],
+      "actions_rows": [
+        ["Cerrar revisión de plantillas", "M. Chen", "21 oct", "En curso"],
+        ["Publicar lista de lanzamiento", "S. Patel", "23 oct", "Pendiente"],
+        ["Convocar demostración interna", "L. Novak", "25 oct", "Programado"]
+      ],
+      "next_meeting_note": "Próxima reunión: 28 de octubre de 2026 a las 10:00"
+    },
+    "academic_paper": {
+      "file_stem": "Articulo-Academico",
+      "title": "Artículo Académico",
+      "category": "Investigación",
+      "description": "Artículo académico en A4 con resumen sombreado, tabla de datos y referencias.",
+      "running_header": "LEGIBILIDAD TIPOGRÁFICA EN DOCUMENTOS MULTILINGÜES",
+      "paper_title": "Evaluación de la legibilidad tipográfica en flujos digitales multilingües",
+      "authors": "Dra. Elena Vance  •  Marcus Thorne, M.Sc.",
+      "affiliation": "Departamento de Diseño de la Información, Universidad Puente Norte",
+      "abstract_heading": "Resumen",
+      "abstract_body": "Este estudio analiza cómo las jerarquías de estilos, el interlineado y la combinación de fuentes influyen en la comprensión lectora en plantillas latinas, de derecha a izquierda y de Asia oriental. Los ensayos muestran una mejora del 22 % en tiempo de lectura.",
+      "keywords_line": "Palabras clave: tipografía, plantillas, legibilidad, diseño multilingüe",
+      "sec1_heading": "1. Introducción",
+      "sec1_body": "La creación documental abarca sistemas de escritura y formatos de papel diversos. Un marcado estructural coherente garantiza paginación predecible y accesibilidad.",
+      "sec2_heading": "2. Metodología y resultados",
+      "sec2_body": "Los participantes evaluaron manuscritos estandarizados con tres relaciones de interlineado mientras se registraban tiempos de lectura y comprensión.",
+      "table_caption": "Tabla 1. Resumen de comprensión según el interlineado",
+      "table_headers": ["Condición", "Puntuación", "Tiempo (s)"],
+      "table_rows": [
+        ["Interlineado sencillo (1,0x)", "78,4 %", "46,2"],
+        ["Interlineado 1,5x", "89,1 %", "35,8"],
+        ["Interlineado doble (2,0x)", "86,5 %", "39,0"]
+      ],
+      "sec3_heading": "3. Conclusión",
+      "sec3_body": "El interlineado de 1,5x combinado con tipografía serif equilibrada logra un balance óptimo entre densidad visual y comodidad lectora.",
+      "references_heading": "Referencias",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4.ª ed.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Folleto-Evento",
+      "title": "Folleto de Evento",
+      "category": "Marketing",
+      "description": "Folleto compacto A5 con banda principal, cuadro de horario y llamada a la acción.",
+      "kicker": "ENCUENTRO DE DISEÑO ABIERTO",
+      "headline": "Jornada de Edición y Tipografía",
+      "subheadline": "Talleres prácticos, demostraciones en vivo y charlas breves para autores y docentes",
+      "when_label": "CUÁNDO",
+      "when_value": "Sábado, 14 nov. 2026\n09:30 – 16:30",
+      "where_label": "DÓNDE",
+      "where_value": "Centro Cívico Sala B\nPlaza Mayor 20, Bilbao",
+      "highlights_heading": "Programa destacado",
+      "highlights": [
+        "Ponencia inicial: Plantillas globales listas para imprimir",
+        "Taller práctico: Boletines en columnas y estilos propios",
+        "Mesa redonda: Accesibilidad y estándares abiertos"
+      ],
+      "cta_text": "Entrada gratuita  •  Registro en events.ejemplo.es/jornada"
+    },
+    "award_certificate": {
+      "file_stem": "Certificado-Reconocimiento",
+      "title": "Certificado de Reconocimiento",
+      "category": "Reconocimiento",
+      "description": "Diploma A4 horizontal con doble marco ornamental y firmas.",
+      "org_name": "FUNDACIÓN MERIDIANO DE EXCELENCIA",
+      "title_text": "CERTIFICADO DE LOGRO",
+      "subtitle_text": "En reconocimiento a una contribución destacada",
+      "presented_to_label": "Se otorga con orgullo el presente certificado a",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "Por su liderazgo ejemplar, dedicación y excelencia sostenida en el impulso de estándares documentales durante el año 2026.",
+      "date_label": "Fecha de entrega",
+      "date_val": "14 de octubre de 2026",
+      "signature_label": "Dirección del programa",
+      "signature_val": "Dra. Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Propuesta-Proyecto",
+      "title": "Propuesta de Proyecto",
+      "category": "Estrategia",
+      "description": "Propuesta en tamaño B5 con encabezados acentuados, hitos y tabla presupuestaria.",
+      "kicker": "ACTA Y PROPUESTA DE PROYECTO",
+      "doc_title": "Modernización de Plantillas Corporativas",
+      "subtitle": "Alcance, fases de entrega y estimación presupuestaria para el T4",
+      "meta_client_label": "Cliente / Patrocinador",
+      "meta_client_val": "Operaciones Puente Norte",
+      "meta_ref_label": "ID de propuesta",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Responsable",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Lanzamiento previsto",
+      "meta_date_val": "1 de diciembre de 2026",
+      "sec_overview_heading": "1. Resumen del proyecto",
+      "sec_overview_body": "Esta iniciativa crea una biblioteca central de plantillas normalizadas para todos los equipos regionales, eliminando el formato manual dispar.",
+      "sec_objectives_heading": "2. Objetivos clave",
+      "objectives": [
+        "Entregar diez plantillas adaptadas a los estándares de papel locales.",
+        "Compatibilidad nativa con escritura de derecha a izquierda y Asia oriental.",
+        "Validar el piloto sin errores de esquema ni de impresión."
+      ],
+      "sec_milestones_heading": "3. Hitos y presupuesto",
+      "milestone_headers": ["Código", "Entregable", "Fecha", "Presupuesto"],
+      "milestone_rows": [
+        ["M1", "Arquitectura y especificaciones", "25 oct", "2.900 €"],
+        ["M2", "Autoría y localización", "10 nov", "6.100 €"],
+        ["M3", "Validación QA y despliegue", "01 dic", "2.300 €"]
+      ],
+      "sec_signoff_heading": "4. Aprobación ejecutiva",
+      "signoff_note": "La aprobación de esta propuesta autoriza el inicio de la fase M1 y la asignación del presupuesto indicado.",
+      "footer_note": "PRP-2026-104  •  Modernización de Plantillas"
+    }
+  }
+}

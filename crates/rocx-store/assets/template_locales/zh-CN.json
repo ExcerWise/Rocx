@@ -1,0 +1,322 @@
+{
+  "locale": "zh-CN",
+  "ooxml_lang": "zh-CN",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 横向"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "现代个人简历",
+      "title": "现代个人简历",
+      "category": "求职",
+      "description": "双栏A4现代简历模板，含浅色侧边栏与清晰的工作经历时间线。",
+      "full_name": "林若曦",
+      "headline": "高级产品设计师",
+      "contact_heading": "联系方式",
+      "email": "ruoxi.lin@example.cn",
+      "phone": "010-5550-1842",
+      "location": "中国上海市",
+      "website": "portfolio.example.cn",
+      "skills_heading": "核心技能",
+      "skills": [
+        "产品战略与路线规划",
+        "设计系统与版式排版",
+        "用户研究与原型设计",
+        "跨团队协作领导力"
+      ],
+      "languages_heading": "语言能力",
+      "languages": [
+        "简体中文（母语）",
+        "英语（流利）"
+      ],
+      "certifications_heading": "专业认证",
+      "certifications": [
+        "注册用户体验分析师",
+        "无障碍设计专家 (CPACC)"
+      ],
+      "summary_heading": "个人简介",
+      "summary_body": "拥有8年以上跨平台办公软件设计经验，擅长带领团队从概念规划推进至全球化发布。",
+      "experience_heading": "工作经历",
+      "exp1_role": "首席产品设计师 — 北星软件有限公司",
+      "exp1_period": "2022年 – 至今",
+      "exp1_bullets": [
+        "重构核心文档编辑工作区，使任务完成时间缩短28%。",
+        "建立覆盖桌面端与网页端的统一设计令牌规范库。"
+      ],
+      "exp2_role": "产品设计师 — 经纬数字实验室",
+      "exp2_period": "2019年 – 2022年",
+      "exp2_bullets": [
+        "与研发团队合作交付无障碍多栏排版工具。",
+        "主导40余场可用性测试，持续优化产品导航体验。"
+      ],
+      "education_heading": "教育背景",
+      "education_degree": "交互设计学士 — 华东设计学院",
+      "education_period": "2014年 – 2018年"
+    },
+    "business_letter": {
+      "file_stem": "正式商务信函",
+      "title": "正式商务信函",
+      "category": "公文信函",
+      "description": "带有深绿信头横幅、下划线主题栏与落款签名的标准A4商务信函。",
+      "sender_company": "青松咨询顾问有限公司",
+      "sender_tagline": "战略运营与客户服务",
+      "sender_address": "上海市静安区南京西路1266号18楼",
+      "sender_contact": "contact@qingsong.example.cn  |  021-5550-0190",
+      "date_line": "2026年10月14日",
+      "recipient_name": "陈静 女士",
+      "recipient_title": "采购总监",
+      "recipient_company": "远洋物流股份有限公司",
+      "recipient_address": "深圳市南山区深南大道9988号",
+      "subject": "主题：年度咨询服务协议续约方案",
+      "salutation": "尊敬的陈总监：",
+      "body_paragraphs": [
+        "衷心感谢贵司在过去一个财年中的大力支持。随函附上根据上周评审里程碑更新的新年度服务范围方案，请您审阅。",
+        "拟议日程在保留每周例行沟通的基础上，免费新增季度运营自动简报功能，助力团队高效跟踪进展。",
+        "如贵团队需在11月1日前调整任何交付内容，请随时告知。期待与贵司在新的一年继续深化合作。"
+      ],
+      "closing": "此致\n敬礼！",
+      "signer_name": "周明远",
+      "signer_role": "管理合伙人，青松咨询顾问有限公司",
+      "footer_note": "青松咨询顾问有限公司  •  上海市静安区南京西路1266号  •  www.qingsong.example.cn"
+    },
+    "executive_report": {
+      "file_stem": "管理层工作报告",
+      "title": "管理层工作报告",
+      "category": "商务报告",
+      "description": "含封面页、KPI指标表、重点提示框及页码页眉页脚的A4管理报告模板。",
+      "cover_kicker": "年度运营简报",
+      "cover_title": "第四季度运营准备度与增长评估",
+      "cover_subtitle": "核心绩效基准、区域拓展数据与下年度重点规划",
+      "meta_prepared_for_label": "呈报对象",
+      "meta_prepared_for_val": "执行管理委员会",
+      "meta_author_label": "编写部门",
+      "meta_author_val": "战略与分析办公室",
+      "meta_date_label": "报告日期",
+      "meta_date_val": "2026年10月14日",
+      "meta_version_label": "文档状态",
+      "meta_version_val": "终稿 v1.0",
+      "header_text": "第四季度运营准备度与增长评估",
+      "footer_label": "内部机密 — 仅限内部传阅",
+      "page_label": "第",
+      "of_label": "页 / 共",
+      "exec_summary_heading": "1. 执行摘要",
+      "callout_title": "核心结论",
+      "callout_body": "营业利润率同比提升4.2个百分点，同时新客户上线周期缩短至48小时以内。",
+      "analysis_heading": "2. 季度运营概览",
+      "analysis_body": "持续投入模板自动化与区域支持中心建设，确保四大业务区域保持一致的服务水准。",
+      "kpi_heading": "2.1 关键绩效指标",
+      "kpi_headers": ["指标名称", "目标值", "实际值", "差异"],
+      "kpi_rows": [
+        ["净留存率", "108%", "112%", "+4%"],
+        ["平均上线耗时", "72小时", "44小时", "-39%"],
+        ["客户满意度", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. 建议优先事项",
+      "findings": [
+        "向各区域团队全面推广本地化文档模板库。",
+        "为企业级客户统一月度SLA服务看板规范。",
+        "在启动区域招聘前完成第一季度产能评估。"
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "服务费用发票",
+      "title": "服务费用发票",
+      "category": "财务",
+      "description": "深色页眉横幅、明细服务表格与人民币税费汇总的A4账单模板。",
+      "company_name": "红杉设计工作室",
+      "company_address": "北京市朝阳区建国门外大街1号",
+      "company_contact": "billing@hongshan.example.cn  |  税号: 91110105MA0012345X",
+      "invoice_badge": "账单凭证",
+      "bill_to_heading": "付款方信息",
+      "client_name": "地平线零售集团有限公司",
+      "client_address": "杭州市西湖区文三路398号",
+      "client_email": "finance@horizon.example.cn",
+      "meta_heading": "账单详情",
+      "invoice_no_label": "账单编号",
+      "invoice_no_val": "INV-2026-0418",
+      "issue_date_label": "开具日期",
+      "issue_date_val": "2026-10-14",
+      "due_date_label": "付款截止",
+      "due_date_val": "2026-11-13",
+      "po_label": "采购单号",
+      "po_val": "PO-8831",
+      "table_headers": ["服务项目", "数量", "单价", "金额"],
+      "line_items": [
+        ["文档工作流架构咨询", "18小时", "¥900.00", "¥16,200.00"],
+        ["定制模板与样式体系搭建", "1套", "¥7,500.00", "¥7,500.00"],
+        ["团队远程培训工作坊", "4小时", "¥800.00", "¥3,200.00"]
+      ],
+      "subtotal_label": "小计金额",
+      "subtotal_val": "¥26,900.00",
+      "tax_label": "增值税 (6%)",
+      "tax_val": "¥1,614.00",
+      "total_label": "应付总额",
+      "total_val": "¥28,514.00",
+      "terms_heading": "付款条款与说明",
+      "terms_body": "账期30天。请通过银行转账汇至红杉设计工作室账户，并备注账单编号 INV-2026-0418。"
+    },
+    "newsletter": {
+      "file_stem": "双栏新闻简报",
+      "title": "双栏新闻简报",
+      "category": "编辑出版",
+      "description": "通栏报头与带竖向分割线的双栏正文A4电子简报模板。",
+      "masthead_title": "经纬季刊简报",
+      "masthead_subtitle": "社区动态、排版心得与季度精选",
+      "issue_line": "第42期  •  2026年秋季  •  季度专刊",
+      "lead_heading": "打造稳健高效的文档工作流",
+      "lead_paragraphs": [
+        "无论是小型团队还是公共机构，清晰的文档规范每周都能节省大量重复排版时间。本期聚焦率先启用统一模板体系的优秀团队。",
+        "将版式结构与日常撰写分离，让创作者把更多精力投入到核心内容打磨中。"
+      ],
+      "spotlight_title": "编者按语",
+      "spotlight_body": "“一套精心设计的模板，能把繁琐的格式要求转化为每位作者轻松上手的起点。”",
+      "side_heading": "近期公开工作坊预告",
+      "side_paragraphs": [
+        "欢迎参加11月5日举办的开放排版沙龙，共同探讨中西文混排、无障碍表格设计及多语言出版技巧。",
+        "教师、公益组织及独立作者均可免费报名参与。"
+      ],
+      "footer_note": "经纬季刊简报  •  季度出版  •  news@meridian.example.cn"
+    },
+    "meeting_minutes": {
+      "file_stem": "会议纪要",
+      "title": "会议纪要",
+      "category": "团队协作",
+      "description": "含会议信息表、编号议程与行动事项跟踪表的A4会议纪要模板。",
+      "header_kicker": "团队协同与治理",
+      "doc_title": "产品指导委员会会议纪要",
+      "meta_date_label": "日期",
+      "meta_date_val": "2026年10月14日",
+      "meta_time_label": "时间",
+      "meta_time_val": "10:00 – 11:00",
+      "meta_location_label": "地点",
+      "meta_location_val": "B会议室 / 视频会议",
+      "meta_chair_label": "主持人",
+      "meta_chair_val": "亚历克斯·里维拉",
+      "meta_recorder_label": "记录人",
+      "meta_recorder_val": "萨米拉·帕特尔",
+      "meta_attendees_label": "参会人员",
+      "meta_attendees_val": "A. 里维拉、S. 帕特尔、M. 陈、L. 诺瓦克",
+      "agenda_heading": "会议议程与讨论",
+      "agenda_items": [
+        "复盘第四季度发布里程碑与质量门禁标准。",
+        "审议并批准16种支持语言的本地化核查清单。",
+        "明确用户帮助文档更新的责任分工。"
+      ],
+      "decisions_heading": "关键决议",
+      "decisions_body": "全票通过10月30日功能冻结节点，并确认在正式发布前保持每两周一次的无障碍合规检查。",
+      "actions_heading": "行动项清单",
+      "actions_headers": ["事项", "负责人", "截止日期", "状态"],
+      "actions_rows": [
+        ["完成模板本地化复核", "M. 陈", "10月21日", "进行中"],
+        ["发布新版上线检查表", "S. 帕特尔", "10月23日", "待处理"],
+        ["预约干系人演示会", "L. 诺瓦克", "10月25日", "已排期"]
+      ],
+      "next_meeting_note": "下次会议时间：2026年10月28日 上午10:00"
+    },
+    "academic_paper": {
+      "file_stem": "学术论文",
+      "title": "学术论文",
+      "category": "学术研究",
+      "description": "含摘要框、三线数据表与悬挂缩进参考文献的单栏A4学术论文模板。",
+      "running_header": "多语言数字文档中的版式可读性研究",
+      "paper_title": "多语言数字工作流中版式排版可读性的评估研究",
+      "authors": "埃琳娜·万斯 博士  •  马库斯·索恩 硕士",
+      "affiliation": "北桥大学 信息设计系",
+      "abstract_heading": "摘要",
+      "abstract_body": "本研究探讨了一致的样式层级、行距设置及字体搭配对拉丁文、从右向左文字与东亚文字模板阅读理解效率的影响。对照实验表明，规范标题结构可使信息检索耗时降低22%。",
+      "keywords_line": "关键词：版式排版；文档模板；可读性；多语言布局",
+      "sec1_heading": "1. 引言",
+      "sec1_body": "数字文档编排涵盖多样化的书写系统与纸张规范。统一的结构化标记可保障可预期的分页效果与无障碍阅读体验。",
+      "sec2_heading": "2. 研究方法与观察",
+      "sec2_body": "受试者在三种行距比例下阅读标准化单栏文稿，同时记录眼动轨迹与阅读理解得分。",
+      "table_caption": "表1. 不同行距条件下的阅读理解得分汇总",
+      "table_headers": ["实验条件", "平均得分", "浏览耗时 (秒)"],
+      "table_rows": [
+        ["单倍行距 (1.0x)", "78.4%", "46.2"],
+        ["1.5倍行距", "89.1%", "35.8"],
+        ["双倍行距 (2.0x)", "86.5%", "39.0"]
+      ],
+      "sec3_heading": "3. 结论",
+      "sec3_body": "采用1.5倍正文行距配合均衡的衬线字体，可在版面密度与阅读舒适度之间取得理想平衡。",
+      "references_heading": "参考文献",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4th ed.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "活动宣传单",
+      "title": "活动宣传单",
+      "category": "市场推广",
+      "description": "配有醒目主视觉横幅、时间地点信息栏与日程要点的紧凑A5宣传单。",
+      "kicker": "社区设计峰会",
+      "headline": "开放出版与字体排版日",
+      "subheadline": "面向创作者与教育工作者的实战工作坊、现场演示与闪电演讲",
+      "when_label": "活动时间",
+      "when_value": "2026年11月14日（周六）\n09:30 – 16:30",
+      "where_label": "活动地点",
+      "where_value": "市民文化中心 B厅\n南京市鼓楼区中山路20号",
+      "highlights_heading": "日程亮点",
+      "highlights": [
+        "开幕主题演讲：面向全球化扩展的文档模板设计",
+        "实战工坊：多栏新闻简报与自定义样式库",
+        "圆桌论坛：无障碍阅读与开放文档标准"
+      ],
+      "cta_text": "免费入场  •  报名通道: events.example.cn/open-day"
+    },
+    "award_certificate": {
+      "file_stem": "荣誉证书",
+      "title": "荣誉证书",
+      "category": "荣誉表彰",
+      "description": "带双线装饰边框与双栏签章区的横向A4荣誉证书模板。",
+      "org_name": "经纬卓越发展基金会",
+      "title_text": "卓越成就荣誉证书",
+      "subtitle_text": "谨以此证表彰杰出贡献",
+      "presented_to_label": "特此隆重授予",
+      "recipient_name": "摩根·埃利斯",
+      "citation_body": "表彰您在2026年度推进社区文档标准化建设中所展现的卓越领导力、敬业精神与持续优异表现。",
+      "date_label": "颁发日期",
+      "date_val": "2026年10月14日",
+      "signature_label": "项目总监",
+      "signature_val": "汉娜·斯特林 博士"
+    },
+    "project_proposal": {
+      "file_stem": "项目立项书",
+      "title": "项目立项书",
+      "category": "战略规划",
+      "description": "带左侧装饰线标题、阶段里程碑与预算表的B5手册规格项目建议书。",
+      "kicker": "项目章程与立项建议书",
+      "doc_title": "统一文档模板与品牌升级计划",
+      "subtitle": "第四季度全员推广的工作范围、交付阶段与资源预算",
+      "meta_client_label": "发起方 / 客户",
+      "meta_client_val": "北桥运营中心",
+      "meta_ref_label": "项目编号",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "项目负责人",
+      "meta_lead_val": "泰勒·摩根",
+      "meta_date_label": "目标上线日",
+      "meta_date_val": "2026年12月1日",
+      "sec_overview_heading": "1. 项目概述",
+      "sec_overview_body": "本项目旨在为各区域团队建立集中式标准文档模板库，消除零散排版问题，确保对外输出保持统一视觉形象。",
+      "sec_objectives_heading": "2. 核心目标",
+      "objectives": [
+        "交付十套契合本地纸张标准的专项文档模板。",
+        "开箱即用支持从右向左书写及东亚文字排版默认规则。",
+        "完成试点验证，实现零架构错误与零打印缺陷。"
+      ],
+      "sec_milestones_heading": "3. 里程碑与预算",
+      "milestone_headers": ["编号", "交付成果", "目标日期", "预算"],
+      "milestone_rows": [
+        ["M1", "信息架构与技术规范", "10月25日", "¥22,000"],
+        ["M2", "模板制作与多语本地化", "11月10日", "¥46,000"],
+        ["M3", "质量验证与团队上线", "12月01日", "¥18,000"]
+      ],
+      "sec_signoff_heading": "4. 管理层审批",
+      "signoff_note": "签署批准本建议书即授权启动M1阶段工作并核拨所列项目预算。",
+      "footer_note": "PRP-2026-104  •  统一文档模板升级计划"
+    }
+  }
+}

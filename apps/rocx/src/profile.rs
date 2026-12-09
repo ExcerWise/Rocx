@@ -27,7 +27,8 @@ use rocx_proof::{
 use rocx_sandbox::SandboxedDocumentLoader;
 use rocx_store::{
     PackageKind, TemplateUpdateOutcome, TemplatesConfig, apply_attached_template_on_open,
-    collect_document_font_families, embedded_default_normal_dotx_for_lang,
+    build_gallery_template_dotx_bytes, collect_document_font_families,
+    embedded_default_normal_dotx_for_lang, gallery_templates_for_lang,
     load_or_default_normal_template_for_lang, new_document_from_template,
 };
 use rocx_versioning::{VersionStore, VersionStoreConfig};
@@ -234,6 +235,7 @@ impl ProfilePaths {
 
         self.seed_normal_dotx_if_absent()?;
         self.seed_all_locale_normal_dotx_if_absent()?;
+        self.seed_all_locale_gallery_templates_if_absent()?;
 
         let settings_path = self.settings_path();
         reject_if_symlink(&settings_path)?;
@@ -261,6 +263,32 @@ impl ProfilePaths {
             let dir = self.templates_dir().join(tag);
             ensure_dir_no_symlink(&dir)?;
             seed_dotx_if_absent(&dir.join("Normal.dotx"), tag)?;
+        }
+        Ok(())
+    }
+
+    /// Seeds the 10 localized starter `.dotx` templates into `<profile>/Templates/<lang_folder>`
+    /// when absent, preserving any existing user-customized template files.
+    pub fn seed_locale_gallery_templates_if_absent(
+        &self,
+        lang_tag: &str,
+    ) -> Result<(), ProfileError> {
+        let dir = self.locale_templates_dir(lang_tag);
+        ensure_dir_no_symlink(&dir)?;
+        for spec in gallery_templates_for_lang(lang_tag) {
+            let path = dir.join(&spec.file_name);
+            seed_dotx_bytes_if_absent(&path, || {
+                build_gallery_template_dotx_bytes(spec.id, spec.lang_folder)
+                    .map_err(|e| ProfileError::Engine(e.to_string()))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Seeds all 10 localized starter `.dotx` templates across all 16 language subfolders.
+    pub fn seed_all_locale_gallery_templates_if_absent(&self) -> Result<(), ProfileError> {
+        for tag in TEMPLATE_LANGUAGE_SUBFOLDERS {
+            self.seed_locale_gallery_templates_if_absent(tag)?;
         }
         Ok(())
     }
@@ -378,23 +406,31 @@ where
     "en"
 }
 
-fn seed_dotx_if_absent(path: &Path, lang_tag: &str) -> Result<(), ProfileError> {
+fn seed_dotx_bytes_if_absent<F>(path: &Path, build_bytes: F) -> Result<(), ProfileError>
+where
+    F: FnOnce() -> Result<Vec<u8>, ProfileError>,
+{
     reject_if_symlink(path)?;
     if std::fs::symlink_metadata(path).is_ok() {
         return Ok(());
     }
-    let bytes = embedded_default_normal_dotx_for_lang(lang_tag)
-        .to_bytes()
-        .map_err(|e| ProfileError::Engine(e.to_string()))?;
+    let bytes = build_bytes()?;
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut file) => {
             file.write_all(&bytes)?;
-            file.sync_all()?;
             Ok(())
         }
         Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(()),
         Err(err) => Err(ProfileError::Io(err)),
     }
+}
+
+fn seed_dotx_if_absent(path: &Path, lang_tag: &str) -> Result<(), ProfileError> {
+    seed_dotx_bytes_if_absent(path, || {
+        embedded_default_normal_dotx_for_lang(lang_tag)
+            .to_bytes()
+            .map_err(|e| ProfileError::Engine(e.to_string()))
+    })
 }
 
 /// Returns the default 5 core Quick Access Toolbar slot identifiers.
@@ -3995,5 +4031,70 @@ mod tests {
         .expect("remove bundle");
         assert_eq!(removed_count, 1);
         assert!(!profile.dictionaries_dir().join("gug.aff").exists());
+    }
+
+    #[test]
+    fn seed_all_locale_gallery_templates_seeds_160_files_and_preserves_custom_edits() {
+        let temp = TempDirGuard::new("seed_gallery_templates");
+        let profile = ProfilePaths::from_root(temp.path().join("profile"));
+        let en_dir = profile.locale_templates_dir("en");
+        std::fs::create_dir_all(&en_dir).expect("mkdir en templates");
+
+        let custom_path = en_dir.join("Modern-Resume.dotx");
+        let sentinel = b"CUSTOM-USER-TEMPLATE-DO-NOT-OVERWRITE";
+        std::fs::write(&custom_path, sentinel).expect("write sentinel");
+
+        let _settings = profile.ensure_initialized().expect("ensure initialized");
+
+        assert_eq!(
+            std::fs::read(&custom_path).expect("read sentinel"),
+            sentinel,
+            "existing customized template must never be overwritten"
+        );
+
+        let mut total_seeded = 0usize;
+        for tag in super::TEMPLATE_LANGUAGE_SUBFOLDERS {
+            let dir = profile.locale_templates_dir(tag);
+            assert!(dir.join("Normal.dotx").is_file());
+            let specs = rocx_store::gallery_templates_for_lang(tag);
+            assert_eq!(specs.len(), 10);
+            for spec in specs {
+                let path = dir.join(&spec.file_name);
+                assert!(
+                    path.is_file(),
+                    "missing seeded gallery template {}",
+                    path.display()
+                );
+                total_seeded += 1;
+            }
+        }
+        assert_eq!(total_seeded, 160);
+    }
+
+    #[test]
+    fn seed_locale_gallery_templates_rejects_symlink_target() {
+        let temp = TempDirGuard::new("seed_gallery_symlink");
+        let profile = ProfilePaths::from_root(temp.path().join("profile"));
+        let en_dir = profile.locale_templates_dir("en");
+        std::fs::create_dir_all(&en_dir).expect("mkdir en");
+        let target = temp.path().join("outside.dotx");
+        std::fs::write(&target, b"outside").expect("write outside");
+
+        let specs = rocx_store::gallery_templates_for_lang("en");
+        let link_path = en_dir.join(&specs[0].file_name);
+
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &link_path).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &link_path).is_ok();
+        #[cfg(not(any(windows, unix)))]
+        let linked = false;
+
+        if linked {
+            let err = profile
+                .seed_locale_gallery_templates_if_absent("en")
+                .expect_err("symlinked template path must be rejected");
+            assert!(matches!(err, super::ProfileError::UnsafePath { .. }));
+        }
     }
 }
