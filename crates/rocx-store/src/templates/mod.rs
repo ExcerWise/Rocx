@@ -1,6 +1,7 @@
 //! Microsoft Word `.dotx` template workflow and `<w:attachedTemplate>` trust enforcement.
 
 pub mod default_normal;
+pub mod gallery;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -37,6 +38,11 @@ pub use default_normal::{
     PAPER_FORMATS, PaperFormatSpec, default_page_size_twips_for_lang,
     default_paper_format_id_for_lang, detect_paper_format_id, embedded_default_normal_dotx,
     embedded_default_normal_dotx_for_lang, paper_format_by_id,
+};
+pub use gallery::{
+    GALLERY_LANGUAGE_TAGS, GalleryTemplateId, GalleryTemplateSpec, build_gallery_template_dotx,
+    build_gallery_template_dotx_bytes, gallery_template_metadata_by_filename,
+    gallery_templates_for_lang, normalize_gallery_lang_folder,
 };
 
 /// Configuration for resolving `Normal.dotx` and trusted template updates.

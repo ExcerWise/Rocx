@@ -72,8 +72,8 @@ use rocx_review::{CommentService, CommentThread, RevisionInventory};
 use rocx_store::{
     HistoryGroup, NodeKind, OoxmlNode, OoxmlPackage, OoxmlProperty, StoryScope,
     TemplateUpdateOutcome, TransactionOptions, TreeDocOp, embedded_default_normal_dotx_for_lang,
-    ops::find_element_in_part, project_final_paragraph_text, read_tracking_settings,
-    settings_part_id,
+    gallery_template_metadata_by_filename, ops::find_element_in_part,
+    project_final_paragraph_text, read_tracking_settings, settings_part_id,
 };
 use serde_json::{Value, json};
 
@@ -219,8 +219,8 @@ use crate::ui::table_pane::{TablePaneProps, TableSidebarModel, active_table_node
 use crate::ui::template_previews::{
     MAX_TEMPLATE_PREVIEWS, TEMPLATE_THUMBNAIL_HEIGHT_PX, TEMPLATE_THUMBNAIL_WIDTH_PX,
     TemplatePreviewCache, TemplatePreviewEntry, TemplatePreviewKey,
-    load_or_render_recent_thumbnail, probe_template_preview_key,
-    read_template_preview_bytes_sandboxed, render_template_first_page_rgba,
+    load_or_render_recent_thumbnail, load_or_render_template_thumbnail,
+    probe_template_preview_key, render_template_first_page_rgba,
     template_thumbnail_into_render_image,
 };
 use crate::ui::theme::{ChromeUiTokens, DocumentSurfaceTokens};
@@ -5927,35 +5927,64 @@ impl AppWorkspaceView {
         }
         let sandbox = self.state.session.sandbox().clone();
         let fonts = self.state.session.fonts_arc().clone();
+        let cache_dir = self.state.profile.recent_thumbnails_dir();
         let weak = cx.entity().downgrade();
+        let bg_key = key.clone();
+        let bg_disk_path = disk_path.clone();
 
         cx.spawn(async move |_, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = match disk_path {
-                        Some(path) => read_template_preview_bytes_sandboxed(&path, &sandbox)?.1,
-                        None => embedded_default_normal_dotx_for_lang(lang_tag)
-                            .to_bytes()
-                            .map_err(|e| e.to_string())?,
-                    };
-                    let rgba = render_template_first_page_rgba(
-                        &bytes,
-                        &fonts,
-                        TEMPLATE_THUMBNAIL_WIDTH_PX,
-                        TEMPLATE_THUMBNAIL_HEIGHT_PX,
-                    )?;
-                    template_thumbnail_into_render_image(rgba)
+                    match bg_disk_path {
+                        Some(path) => {
+                            let (fresh_key, rgba) = load_or_render_template_thumbnail(
+                                &path, &bg_key, &cache_dir, &sandbox, &fonts,
+                            )?;
+                            let img = template_thumbnail_into_render_image(rgba)?;
+                            Ok::<_, String>((fresh_key, img))
+                        }
+                        None => {
+                            let bytes = embedded_default_normal_dotx_for_lang(lang_tag)
+                                .to_bytes()
+                                .map_err(|e| e.to_string())?;
+                            let rgba = render_template_first_page_rgba(
+                                &bytes,
+                                &fonts,
+                                TEMPLATE_THUMBNAIL_WIDTH_PX,
+                                TEMPLATE_THUMBNAIL_HEIGHT_PX,
+                            )?;
+                            let img = template_thumbnail_into_render_image(rgba)?;
+                            Ok::<_, String>((bg_key, img))
+                        }
+                    }
                 })
                 .await;
 
             cx.update(|app| {
                 let _ = weak.update(app, |view, cx| {
-                    let entry = match result {
-                        Ok(img) => TemplatePreviewEntry::Ready(img),
-                        Err(_) => TemplatePreviewEntry::Failed,
-                    };
-                    view.template_preview_cache.insert(key, entry);
+                    match result {
+                        Ok((fresh_key, img)) => {
+                            if fresh_key != key {
+                                view.template_preview_cache.clear_in_flight(&key);
+                                if let Some(ref path) = disk_path
+                                    && matches!(
+                                        view.backstage_template_keys.get(path),
+                                        Some(Ok(cur)) if cur == &key
+                                    )
+                                {
+                                    view.backstage_template_keys
+                                        .insert(path.clone(), Ok(fresh_key.clone()));
+                                }
+                            }
+                            view.template_preview_cache
+                                .insert(fresh_key, TemplatePreviewEntry::Ready(img));
+                        }
+                        Err(_) => {
+                            view.template_preview_cache
+                                .insert(key, TemplatePreviewEntry::Failed);
+                        }
+                    }
                     cx.notify();
                 });
             });
@@ -6067,6 +6096,7 @@ impl AppWorkspaceView {
     }
 
     fn build_backstage_template_cards(&self) -> Vec<BackstageTemplateCard> {
+        let lang_tag = self.state.effective_template_lang_tag();
         let normal_subtitle = catalog(self.state.session.locale()).translate("desktop.fileNew");
         self.ordered_backstage_template_paths()
             .into_iter()
@@ -6077,7 +6107,7 @@ impl AppWorkspaceView {
                         .and_then(|s| s.to_str())
                         .unwrap_or("Template")
                         .to_owned();
-                    let subtitle = path.display().to_string();
+                    let subtitle = backstage_template_card_subtitle(&path, lang_tag);
                     let preview = match self.backstage_template_keys.get(&path) {
                         Some(Ok(key)) => self.template_preview_cache.peek(key),
                         Some(Err(_)) => Some(TemplatePreviewEntry::Failed),
@@ -11493,6 +11523,15 @@ pub(crate) fn resolve_document_paper_color(pkg: &OoxmlPackage) -> Rgba8 {
     Rgba8::rgb(r, g, b)
 }
 
+pub(crate) fn backstage_template_card_subtitle(path: &Path, lang_tag: &str) -> String {
+    if let Some(file_name) = path.file_name().and_then(|s| s.to_str())
+        && let Some(meta) = gallery_template_metadata_by_filename(lang_tag, file_name)
+    {
+        return format!("{} · {}", meta.category, meta.format_label);
+    }
+    path.display().to_string()
+}
+
 pub(crate) fn order_backstage_template_paths(templates: &[PathBuf]) -> Vec<Option<PathBuf>> {
     let mut out = Vec::new();
     let mut normal_disk: Option<PathBuf> = None;
@@ -15710,6 +15749,35 @@ mod tests {
                 Some(PathBuf::from("Alpha.dotx")),
                 Some(PathBuf::from("Zeta.dotx")),
             ]
+        );
+    }
+
+    #[test]
+    fn backstage_template_card_subtitle_formats_builtin_gallery_metadata_and_preserves_custom_paths() {
+        use std::path::PathBuf;
+
+        let en_resume = PathBuf::from(r"C:\Profile\Templates\en\Modern-Resume.dotx");
+        assert_eq!(
+            super::backstage_template_card_subtitle(&en_resume, "en"),
+            "Career · Letter"
+        );
+
+        let de_resume = PathBuf::from(r"C:\Profile\Templates\de\Moderner-Lebenslauf.dotx");
+        assert_eq!(
+            super::backstage_template_card_subtitle(&de_resume, "de"),
+            "Karriere · A4"
+        );
+
+        let ja_cert = PathBuf::from(r"C:\Profile\Templates\ja\表彰状.dotx");
+        assert_eq!(
+            super::backstage_template_card_subtitle(&ja_cert, "ja"),
+            "表彰 · A4 横"
+        );
+
+        let custom = PathBuf::from(r"C:\Profile\Templates\en\MyCustom.dotx");
+        assert_eq!(
+            super::backstage_template_card_subtitle(&custom, "en"),
+            custom.display().to_string()
         );
     }
 

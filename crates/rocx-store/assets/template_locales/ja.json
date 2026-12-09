@@ -1,0 +1,322 @@
+{
+  "locale": "ja",
+  "ooxml_lang": "ja-JP",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 横"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "モダン履歴書",
+      "title": "モダン履歴書",
+      "category": "キャリア",
+      "description": "淡色サイドバーと整理された職務経歴を備えた2カラムA4履歴書テンプレート。",
+      "full_name": "佐藤 美咲",
+      "headline": "シニアプロダクトデザイナー",
+      "contact_heading": "連絡先",
+      "email": "misaki.sato@example.jp",
+      "phone": "03-5550-0148",
+      "location": "東京都渋谷区",
+      "website": "portfolio.example.jp",
+      "skills_heading": "主なスキル",
+      "skills": [
+        "プロダクト戦略・ロードマップ策定",
+        "デザインシステムとタイポグラフィ",
+        "ユーザー調査・プロトタイピング",
+        "部門横断チームのリード"
+      ],
+      "languages_heading": "言語",
+      "languages": [
+        "日本語（ネイティブ）",
+        "英語（ビジネスレベル）"
+      ],
+      "certifications_heading": "資格",
+      "certifications": [
+        "人間中心設計スペシャリスト",
+        "アクセシビリティ認定 (CPACC)"
+      ],
+      "summary_heading": "職務要約",
+      "summary_body": "構想立案からグローバル展開まで、マルチプラットフォーム業務アプリの設計を8年以上リードしてきたプロダクトデザイナー。",
+      "experience_heading": "職務経歴",
+      "exp1_role": "リードプロダクトデザイナー — 北星ソフトウェア株式会社",
+      "exp1_period": "2022年 – 現在",
+      "exp1_bullets": [
+        "主要編集ワークスペースを再設計し、作業完了時間を28%短縮。",
+        "デスクトップとWeb共通のデザイントークンライブラリを構築。"
+      ],
+      "exp2_role": "プロダクトデザイナー — メリディアン研究所",
+      "exp2_period": "2019年 – 2022年",
+      "exp2_bullets": [
+        "開発チームと協働しアクセシブルな段組レイアウト機能を実装。",
+        "ナビゲーション改善のため40回以上のユーザビリティ調査を実施。"
+      ],
+      "education_heading": "学歴",
+      "education_degree": "インタラクションデザイン学士 — 東京デザイン大学",
+      "education_period": "2014年 – 2018年"
+    },
+    "business_letter": {
+      "file_stem": "ビジネス書簡",
+      "title": "ビジネス書簡",
+      "category": "文書・連絡",
+      "description": "落ち着いたグリーンのレターヘッドと署名欄を備えたA4ビジネス文書テンプレート。",
+      "sender_company": "常磐アドバイザリー株式会社",
+      "sender_tagline": "戦略オペレーション・顧客支援部門",
+      "sender_address": "〒100-0005 東京都千代田区丸の内2-4-1",
+      "sender_contact": "contact@tokiwa.example.jp  |  03-5550-0190",
+      "date_line": "2026年10月14日",
+      "recipient_name": "高橋 恵子 様",
+      "recipient_title": "購買部長",
+      "recipient_company": "港湾ロジスティクス株式会社",
+      "recipient_address": "〒220-0012 神奈川県横浜市西区みなとみらい3-1",
+      "subject": "件名：年間コンサルティング契約の更新に関するご提案",
+      "salutation": "高橋 恵子 様",
+      "body_paragraphs": [
+        "平素は格別のご高配を賜り、厚く御礼申し上げます。先週ご確認いただきましたマイルストーンを反映し、次期年間契約の業務範囲案を添付にてお送りいたします。",
+        "ご提案のスケジュールでは、従来の週次定例会を維持しつつ、追加費用なしで四半期レポートの自動生成を導入いたします。",
+        "成果物について調整のご希望がございましたら、11月1日までにお知らせください。引き続き実りある協働ができますことを楽しみにしております。"
+      ],
+      "closing": "敬具",
+      "signer_name": "鈴木 健一",
+      "signer_role": "代表取締役パートナー / 常磐アドバイザリー株式会社",
+      "footer_note": "常磐アドバイザリー株式会社  •  東京都千代田区丸の内2-4-1  •  www.tokiwa.example.jp"
+    },
+    "executive_report": {
+      "file_stem": "エグゼクティブレポート",
+      "title": "エグゼクティブレポート",
+      "category": "ビジネス",
+      "description": "表紙、KPIサマリー表、強調ボックス、ページ番号を備えたA4経営報告書。",
+      "cover_kicker": "年次オペレーション報告",
+      "cover_title": "第4四半期 運用体制および成長レビュー",
+      "cover_subtitle": "主要指標ベンチマーク、地域展開実績、来期の重点施策",
+      "meta_prepared_for_label": "提出先",
+      "meta_prepared_for_val": "経営執行委員会",
+      "meta_author_label": "作成部署",
+      "meta_author_val": "戦略・分析室",
+      "meta_date_label": "作成日",
+      "meta_date_val": "2026年10月14日",
+      "meta_version_label": "版数",
+      "meta_version_val": "確定版 v1.0",
+      "header_text": "第4四半期 運用体制および成長レビュー",
+      "footer_label": "社外秘 — 社内限定配布",
+      "page_label": "ページ",
+      "of_label": "/",
+      "exec_summary_heading": "1. エグゼクティブサマリー",
+      "callout_title": "最重要ポイント",
+      "callout_body": "営業利益率は前年同期比で4.2ポイント改善し、顧客導入リードタイムは48時間未満に短縮されました。",
+      "analysis_heading": "2. 四半期業績の概要",
+      "analysis_body": "テンプレート自動化および地域サポート拠点への継続投資により、全4地域で安定したサービス品質を達成しました。",
+      "kpi_heading": "2.1 主要指標",
+      "kpi_headers": ["指標", "目標", "実績", "差異"],
+      "kpi_rows": [
+        ["純売上維持率", "108%", "112%", "+4%"],
+        ["平均導入時間", "72時間", "44時間", "-39%"],
+        ["顧客満足度", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. 今後の推奨施策",
+      "findings": [
+        "ローカライズ済み導入テンプレートを全地域チームへ展開する。",
+        "法人顧客向けの月次SLAダッシュボードを標準化する。",
+        "地域採用開始前に第1四半期のキャパシティ計画を完了する。"
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "業務請求書",
+      "title": "業務請求書",
+      "category": "経理・財務",
+      "description": "濃色ヘッダー、明細テーブル、消費税サマリーを備えたA4請求書テンプレート。",
+      "company_name": "レッドウッド・スタジオ合同会社",
+      "company_address": "〒530-0001 大阪府大阪市北区梅田1-12-12",
+      "company_contact": "billing@redwood.example.jp  |  登録番号: T1234567890123",
+      "invoice_badge": "請求書",
+      "bill_to_heading": "ご請求先",
+      "client_name": "ホライズン小売株式会社",
+      "client_address": "〒460-0008 愛知県名古屋市中区栄3-15",
+      "client_email": "keiri@horizon.example.jp",
+      "meta_heading": "請求情報",
+      "invoice_no_label": "請求書番号",
+      "invoice_no_val": "INV-2026-0418",
+      "issue_date_label": "発行日",
+      "issue_date_val": "2026/10/14",
+      "due_date_label": "お支払期限",
+      "due_date_val": "2026/11/13",
+      "po_label": "注文番号",
+      "po_val": "PO-8831",
+      "table_headers": ["品目・業務内容", "数量", "単価", "金額"],
+      "line_items": [
+        ["文書ワークフロー設計コンサルティング", "18時間", "¥15,000", "¥270,000"],
+        ["テンプレート・スタイル体系構築", "1式", "¥120,000", "¥120,000"],
+        ["チーム向け操作研修（オンライン）", "4時間", "¥12,500", "¥50,000"]
+      ],
+      "subtotal_label": "小計（税抜）",
+      "subtotal_val": "¥440,000",
+      "tax_label": "消費税（10%）",
+      "tax_val": "¥44,000",
+      "total_label": "ご請求合計金額",
+      "total_val": "¥484,000",
+      "terms_heading": "お支払い条件",
+      "terms_body": "発行日より30日以内に、請求番号 INV-2026-0418 を明記の上、レッドウッド・スタジオ合同会社指定口座へお振込みください。"
+    },
+    "newsletter": {
+      "file_stem": "2段組ニュースレター",
+      "title": "2段組ニュースレター",
+      "category": "編集・広報",
+      "description": "全幅マストヘッドと区切り線付き2段組本文で構成されたA4ニュースレター。",
+      "masthead_title": "メリディアン通信",
+      "masthead_subtitle": "コミュニティ最新情報・組版ノート・季節の特集",
+      "issue_line": "第42号  •  2026年秋号  •  季刊発行",
+      "lead_heading": "持続可能なドキュメント標準の構築",
+      "lead_paragraphs": [
+        "小規模チームから公的機関まで、明確な文書標準は毎週何時間もの繰り返し書式設定を削減します。今号では統一テンプレートを導入したチームの事例を紹介します。",
+        "レイアウト構造と日々の執筆作業を分離することで、執筆者は内容の洗練に集中できます。"
+      ],
+      "spotlight_title": "編集長スポットライト",
+      "spotlight_body": "「丁寧に設計されたテンプレートは、複雑な指針を誰にとっても使いやすい出発点へと変えてくれます。」",
+      "side_heading": "開催予定のオープンワークショップ",
+      "side_paragraphs": [
+        "11月5日開催の公開講座では、和文・欧文混植のタイポグラフィ、アクセシブルな表組み、多言語組版のコツを解説します。",
+        "教育関係者、地域団体、個人執筆者の方は無料でご参加いただけます。"
+      ],
+      "footer_note": "メリディアン通信  •  季刊発行  •  news@meridian.example.jp"
+    },
+    "meeting_minutes": {
+      "file_stem": "会議議事録",
+      "title": "会議議事録",
+      "category": "チーム",
+      "description": "会議情報表、番号付き議題、アクションアイテム一覧を備えたA4議事録テンプレート。",
+      "header_kicker": "チーム連携・ガバナンス",
+      "doc_title": "プロダクト推進委員会議事録",
+      "meta_date_label": "開催日",
+      "meta_date_val": "2026年10月14日",
+      "meta_time_label": "時間",
+      "meta_time_val": "10:00 – 11:00",
+      "meta_location_label": "場所",
+      "meta_location_val": "会議室B / オンライン会議",
+      "meta_chair_label": "議長",
+      "meta_chair_val": "アレックス・リベラ",
+      "meta_recorder_label": "書記",
+      "meta_recorder_val": "サミラ・パテル",
+      "meta_attendees_label": "出席者",
+      "meta_attendees_val": "A. リベラ、S. パテル、M. チェン、L. ノヴァク",
+      "agenda_heading": "議題および討議内容",
+      "agenda_items": [
+        "第4四半期リリースのマイルストーンと品質基準の確認。",
+        "16言語向けローカライズチェックリストの承認。",
+        "ユーザー向けヘルプ文書更新の担当者割り当て。"
+      ],
+      "decisions_heading": "決定事項",
+      "decisions_body": "10月30日の機能フリーズを全会一致で承認し、公開まで隔週でアクセシビリティ監査を実施することを決定しました。",
+      "actions_heading": "アクションアイテム",
+      "actions_headers": ["対応項目", "担当者", "期限", "状態"],
+      "actions_rows": [
+        ["テンプレート翻訳レビュー完了", "M. チェン", "10/21", "進行中"],
+        ["リリースチェックリスト公開", "S. パテル", "10/23", "未着手"],
+        ["関係者向けデモ日程調整", "L. ノヴァク", "10/25", "予定済"]
+      ],
+      "next_meeting_note": "次回会議：2026年10月28日 10:00"
+    },
+    "academic_paper": {
+      "file_stem": "学術論文",
+      "title": "学術論文",
+      "category": "研究",
+      "description": "要旨ボックス、三本線データ表、ぶら下げインデント参考文献付きのA4学術論文。",
+      "running_header": "多言語デジタル文書におけるタイポグラフィの可読性",
+      "paper_title": "多言語デジタルワークフローにおけるタイポグラフィ可読性の評価",
+      "authors": "エレナ・ヴァンス（博士）  •  マーカス・ソーン（修士）",
+      "affiliation": "北橋大学 情報デザイン学部",
+      "abstract_heading": "要旨",
+      "abstract_body": "本研究では、一貫したスタイル階層、行間設定、および文字体系に適した書体ペアが、ラテン文字・右横書き・東アジア言語テンプレートの読解速度に与える影響を検証する。実験により探索時間が22%短縮された。",
+      "keywords_line": "キーワード：タイポグラフィ、文書テンプレート、可読性、多言語レイアウト",
+      "sec1_heading": "1. はじめに",
+      "sec1_body": "デジタル文書作成は多様な文字体系と用紙規格にまたがる。一貫した構造マークアップにより、予測可能な改ページと高いアクセシビリティが保証される。",
+      "sec2_heading": "2. 研究方法と観察結果",
+      "sec2_body": "被験者は3種類の行間比率で統一された単段組原稿を閲覧し、視線計測と読解スコアを記録した。",
+      "table_caption": "表1. 行間設定別の読解スコア概要",
+      "table_headers": ["条件", "平均スコア", "走査時間 (秒)"],
+      "table_rows": [
+        ["1行間隔 (1.0倍)", "78.4%", "46.2"],
+        ["1.5行間隔 (1.5倍)", "89.1%", "35.8"],
+        ["2行間隔 (2.0倍)", "86.5%", "39.0"]
+      ],
+      "sec3_heading": "3. 結論",
+      "sec3_body": "1.5倍の行間と落ち着いた明朝系書体の組み合わせは、情報密度と読みやすさのバランスに優れている。",
+      "references_heading": "参考文献",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4th ed.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "イベントチラシ",
+      "title": "イベントチラシ",
+      "category": "広報",
+      "description": "大胆なヒーローバナーと日時・会場カード、箇条書きプログラムを備えたA5チラシ。",
+      "kicker": "コミュニティデザインサミット",
+      "headline": "オープンパブリッシング＆組版デー",
+      "subheadline": "執筆者と教育者のための実践ワークショップ、ライブデモ、ショートトーク",
+      "when_label": "開催日時",
+      "when_value": "2026年11月14日（土）\n09:30 – 16:30",
+      "where_label": "会場",
+      "where_value": "市民ホール B\n京都市中京区御池通20",
+      "highlights_heading": "プログラム見どころ",
+      "highlights": [
+        "基調講演：世界標準に対応するドキュメント設計",
+        "実践講座：2段組ニュースレターとカスタムスタイル",
+        "パネル討論：アクセシビリティとオープン規格"
+      ],
+      "cta_text": "参加無料  •  申込先: events.example.jp/open-day"
+    },
+    "award_certificate": {
+      "file_stem": "表彰状",
+      "title": "表彰状",
+      "category": "表彰",
+      "description": "二重装飾枠と署名欄を備えた横向きA4表彰状テンプレート。",
+      "org_name": "メリディアン優秀功績財団",
+      "title_text": "表彰状・功績認定証",
+      "subtitle_text": "卓越した貢献と功績を称えて",
+      "presented_to_label": "下記の通り栄誉を称え謹んで表彰いたします",
+      "recipient_name": "モーガン・エリス 殿",
+      "citation_body": "あなたは2026年度におけるコミュニティ文書標準の発展において、模範的なリーダーシップと継続的な卓越性を発揮されました。よってここに表彰いたします。",
+      "date_label": "授与日",
+      "date_val": "2026年10月14日",
+      "signature_label": "プログラム代表",
+      "signature_val": "ハンナ・スターリング 博士"
+    },
+    "project_proposal": {
+      "file_stem": "プロジェクト企画書",
+      "title": "プロジェクト企画書",
+      "category": "戦略",
+      "description": "左線付き見出し、マイルストーン表、予算計画を備えたB5ハンドブック企画書。",
+      "kicker": "プロジェクト憲章・企画書",
+      "doc_title": "統一テンプレート・ブランド刷新計画",
+      "subtitle": "第4四半期展開に向けた対象範囲、実施フェーズ、予算見積り",
+      "meta_client_label": "発注元 / スポンサー",
+      "meta_client_val": "北橋オペレーションズ",
+      "meta_ref_label": "企画ID",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "責任者",
+      "meta_lead_val": "テイラー・モーガン",
+      "meta_date_label": "公開予定日",
+      "meta_date_val": "2026年12月1日",
+      "sec_overview_heading": "1. プロジェクト概要",
+      "sec_overview_body": "本施策では全地域チーム向けの標準文書テンプレート集を一元整備し、属人的な書式崩れを解消して一貫したブランド表現を実現します。",
+      "sec_objectives_heading": "2. 主要目標",
+      "objectives": [
+        "各地域の用紙規格に適合した10種類の用途別テンプレートを提供する。",
+        "RTLおよび東アジア文字組版の既定値を標準サポートする。",
+        "スキーマおよび印刷検証をエラーゼロで完了する。"
+      ],
+      "sec_milestones_heading": "3. マイルストーン・予算",
+      "milestone_headers": ["コード", "成果物", "目標日", "予算"],
+      "milestone_rows": [
+        ["M1", "情報設計・仕様策定", "10月25日", "¥350,000"],
+        ["M2", "テンプレート制作・翻訳", "11月10日", "¥740,000"],
+        ["M3", "品質検証・全社展開", "12月01日", "¥280,000"]
+      ],
+      "sec_signoff_heading": "4. 最終承認",
+      "signoff_note": "本憲章の承認をもってフェーズM1の開始および上記予算の執行を許可します。",
+      "footer_note": "PRP-2026-104  •  統一テンプレート刷新計画"
+    }
+  }
+}

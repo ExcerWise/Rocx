@@ -170,14 +170,17 @@ pub use table_formula::{
     is_allowed_formula_instruction, strip_formula_picture,
 };
 pub use templates::{
-    AttachedTemplateStatus, PAPER_FORMATS, PaperFormatSpec, TemplateApplyOptions,
-    TemplateUpdateOutcome, TemplatesConfig, apply_attached_template_on_open,
-    apply_template_package_with_options, apply_template_styles_and_page_setup, convert_to_template,
-    default_page_size_twips_for_lang, default_paper_format_id_for_lang, default_templates_dir,
-    detect_paper_format_id, embedded_default_normal_dotx, embedded_default_normal_dotx_for_lang,
-    inspect_attached_template, load_or_default_normal_template,
-    load_or_default_normal_template_for_lang, new_document_from_template,
-    open_template_for_editing, paper_format_by_id,
+    AttachedTemplateStatus, GALLERY_LANGUAGE_TAGS, GalleryTemplateId, GalleryTemplateSpec,
+    PAPER_FORMATS, PaperFormatSpec, TemplateApplyOptions, TemplateUpdateOutcome, TemplatesConfig,
+    apply_attached_template_on_open, apply_template_package_with_options,
+    apply_template_styles_and_page_setup, build_gallery_template_dotx,
+    build_gallery_template_dotx_bytes, convert_to_template, default_page_size_twips_for_lang,
+    default_paper_format_id_for_lang, default_templates_dir, detect_paper_format_id,
+    embedded_default_normal_dotx, embedded_default_normal_dotx_for_lang,
+    gallery_template_metadata_by_filename, gallery_templates_for_lang, inspect_attached_template,
+    load_or_default_normal_template, load_or_default_normal_template_for_lang,
+    new_document_from_template, normalize_gallery_lang_folder, open_template_for_editing,
+    paper_format_by_id,
 };
 pub use tree::{
     ElementMeta, NodeIdAllocator, NodeKind, NodeLocation, OoxmlAttribute, OoxmlAttributeKind,

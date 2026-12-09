@@ -1,0 +1,322 @@
+{
+  "locale": "en",
+  "ooxml_lang": "en-US",
+  "format_labels": {
+    "standard_portrait": "Letter",
+    "compact_portrait": "Statement",
+    "handbook_portrait": "Executive",
+    "landscape": "Letter Landscape"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "Modern-Resume",
+      "title": "Modern Resume",
+      "category": "Career",
+      "description": "Two-column modern resume with shaded sidebar and clean experience timeline.",
+      "full_name": "Jordan Mercer",
+      "headline": "Senior Product Designer",
+      "contact_heading": "Contact",
+      "email": "jordan.mercer@example.com",
+      "phone": "(555) 234-8910",
+      "location": "Austin, TX",
+      "website": "portfolio.example.com",
+      "skills_heading": "Core Skills",
+      "skills": [
+        "Product Strategy & Roadmapping",
+        "Design Systems & Typography",
+        "User Research & Prototyping",
+        "Cross-Functional Leadership"
+      ],
+      "languages_heading": "Languages",
+      "languages": [
+        "English (Native)",
+        "Spanish (Conversational)"
+      ],
+      "certifications_heading": "Certifications",
+      "certifications": [
+        "Certified Usability Analyst",
+        "Accessibility Specialist (CPACC)"
+      ],
+      "summary_heading": "Professional Summary",
+      "summary_body": "Human-centered product designer with 8+ years leading cross-platform workflow suites from concept to global launch.",
+      "experience_heading": "Experience",
+      "exp1_role": "Lead Product Designer — Northstar Software",
+      "exp1_period": "2022 – Present",
+      "exp1_bullets": [
+        "Redesigned the core authoring workspace, cutting task completion time by 28%.",
+        "Established a unified design token library shared across desktop and web apps."
+      ],
+      "exp2_role": "Product Designer — Meridian Labs",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Partnered with engineering to ship accessible multi-column layout tools.",
+        "Conducted 40+ moderated usability studies to validate navigation patterns."
+      ],
+      "education_heading": "Education",
+      "education_degree": "B.S. in Interaction Design — Pacific Ridge University",
+      "education_period": "2014 – 2018"
+    },
+    "business_letter": {
+      "file_stem": "Business-Letter",
+      "title": "Business Letter",
+      "category": "Correspondence",
+      "description": "Formal business correspondence template with green letterhead band and signature block.",
+      "sender_company": "Evergreen Advisory Group",
+      "sender_tagline": "Strategic Operations & Client Services",
+      "sender_address": "420 Market Street, Suite 900, San Francisco, CA 94105",
+      "sender_contact": "contact@evergreen.example.com  |  (415) 555-0148",
+      "date_line": "October 14, 2026",
+      "recipient_name": "Ms. Claire Bennett",
+      "recipient_title": "Director of Procurement",
+      "recipient_company": "Summit Logistics Inc.",
+      "recipient_address": "780 Harbor Boulevard, Seattle, WA 98101",
+      "subject": "Subject: Renewal Proposal for Annual Consulting Retainer",
+      "salutation": "Dear Ms. Bennett,",
+      "body_paragraphs": [
+        "Thank you for your continued partnership over the past fiscal year. Enclosed is our updated service scope for the upcoming annual cycle, reflecting the workflow milestones we reviewed last week.",
+        "Our proposed schedule maintains dedicated weekly review sessions while introducing automated quarterly reporting at no additional fee.",
+        "Please let us know if your team would like to adjust any deliverables before November 1. We look forward to another productive year together."
+      ],
+      "closing": "Sincerely,",
+      "signer_name": "Daniel Brooks",
+      "signer_role": "Managing Partner, Evergreen Advisory Group",
+      "footer_note": "Evergreen Advisory Group  •  420 Market Street, San Francisco, CA  •  www.evergreen.example.com"
+    },
+    "executive_report": {
+      "file_stem": "Executive-Report",
+      "title": "Executive Report",
+      "category": "Business",
+      "description": "Cover-page executive report with KPI summary table, callout box, and running page numbers.",
+      "cover_kicker": "ANNUAL OPERATIONS BRIEF",
+      "cover_title": "Q4 Operational Readiness & Growth Review",
+      "cover_subtitle": "Performance benchmarks, regional expansion metrics, and next-year priorities",
+      "meta_prepared_for_label": "Prepared For",
+      "meta_prepared_for_val": "Executive Leadership Committee",
+      "meta_author_label": "Author",
+      "meta_author_val": "Strategy & Analytics Office",
+      "meta_date_label": "Date",
+      "meta_date_val": "October 2026",
+      "meta_version_label": "Status",
+      "meta_version_val": "Final Draft v1.0",
+      "header_text": "Q4 Operational Readiness & Growth Review",
+      "footer_label": "Confidential — Internal Distribution",
+      "page_label": "Page",
+      "of_label": "of",
+      "exec_summary_heading": "1. Executive Summary",
+      "callout_title": "Key Takeaway",
+      "callout_body": "Operating margin improved by 4.2 percentage points year-over-year while customer onboarding time dropped below 48 hours.",
+      "analysis_heading": "2. Quarterly Performance Overview",
+      "analysis_body": "Sustained investment in workflow automation and regional support hubs enabled consistent service levels across all four territories.",
+      "kpi_heading": "2.1 Core Metrics",
+      "kpi_headers": ["Metric", "Target", "Actual", "Variance"],
+      "kpi_rows": [
+        ["Net Retention Rate", "108%", "112%", "+4%"],
+        ["Avg. Onboarding Time", "72 hrs", "44 hrs", "-39%"],
+        ["Customer Satisfaction", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. Recommended Priorities",
+      "findings": [
+        "Expand localized onboarding templates across EMEA and APAC teams.",
+        "Standardize monthly SLA dashboards for enterprise accounts.",
+        "Complete Q1 capacity review prior to regional hiring."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Service-Invoice",
+      "title": "Service Invoice",
+      "category": "Finance",
+      "description": "Clean billing statement with dark header bar, itemized line table, and totals summary.",
+      "company_name": "Redwood Studio LLC",
+      "company_address": "115 Cedar Avenue, Portland, OR 97204",
+      "company_contact": "billing@redwood.example.com  |  Tax ID: 94-0001234",
+      "invoice_badge": "INVOICE",
+      "bill_to_heading": "Bill To",
+      "client_name": "Horizon Retail Partners",
+      "client_address": "902 Oak Street, Denver, CO 80202",
+      "client_email": "accounts@horizon.example.com",
+      "meta_heading": "Invoice Details",
+      "invoice_no_label": "Invoice #",
+      "invoice_no_val": "INV-2026-0418",
+      "issue_date_label": "Issue Date",
+      "issue_date_val": "Oct 14, 2026",
+      "due_date_label": "Due Date",
+      "due_date_val": "Nov 13, 2026",
+      "po_label": "PO Reference",
+      "po_val": "PO-8831",
+      "table_headers": ["Description", "Qty", "Unit Rate", "Amount"],
+      "line_items": [
+        ["Document Workflow Architecture Consulting", "18 hrs", "$150.00", "$2,700.00"],
+        ["Custom Template & Style System Setup", "1 pkg", "$1,200.00", "$1,200.00"],
+        ["Team Training Workshop (Remote)", "4 hrs", "$125.00", "$500.00"]
+      ],
+      "subtotal_label": "Subtotal",
+      "subtotal_val": "$4,400.00",
+      "tax_label": "Sales Tax (0%)",
+      "tax_val": "$0.00",
+      "total_label": "Total Due",
+      "total_val": "$4,400.00",
+      "terms_heading": "Payment Terms & Instructions",
+      "terms_body": "Net 30 days. Please remit payment via ACH or check payable to Redwood Studio LLC referencing INV-2026-0418."
+    },
+    "newsletter": {
+      "file_stem": "Two-Column-Newsletter",
+      "title": "Two-Column Newsletter",
+      "category": "Editorial",
+      "description": "Masthead banner with continuous break into a two-column editorial newsletter.",
+      "masthead_title": "THE MERIDIAN DISPATCH",
+      "masthead_subtitle": "Community Updates, Craft Notes & Seasonal Highlights",
+      "issue_line": "Issue 42  •  Autumn 2026  •  Quarterly Edition",
+      "lead_heading": "Building Resilient Local Workflows",
+      "lead_paragraphs": [
+        "Across small teams and public institutions alike, clear document standards save hours of repetitive formatting every week. This quarter we spotlight teams adopting unified templates for reports, notices, and public briefings.",
+        "By separating layout structure from day-to-day writing, contributors spend more time refining ideas and less time fixing spacing."
+      ],
+      "spotlight_title": "Editor's Spotlight",
+      "spotlight_body": "\"A well-crafted template turns complex guidelines into an effortless starting point for every contributor.\"",
+      "side_heading": "Upcoming Community Workshops",
+      "side_paragraphs": [
+        "Join our open documentation clinic on November 5 to learn typography fundamentals, accessible table design, and bilingual publishing tips.",
+        "Registration is free for educators, civic groups, and independent authors."
+      ],
+      "footer_note": "The Meridian Dispatch  •  Published Quarterly  •  news@meridian.example.com"
+    },
+    "meeting_minutes": {
+      "file_stem": "Meeting-Minutes",
+      "title": "Meeting Minutes",
+      "category": "Team",
+      "description": "Structured meeting notes with metadata grid, numbered agenda, and action items table.",
+      "header_kicker": "TEAM SYNC & GOVERNANCE",
+      "doc_title": "Product Steering Committee Minutes",
+      "meta_date_label": "Date",
+      "meta_date_val": "October 14, 2026",
+      "meta_time_label": "Time",
+      "meta_time_val": "10:00 AM – 11:00 AM",
+      "meta_location_label": "Location",
+      "meta_location_val": "Conference Room B / Video Call",
+      "meta_chair_label": "Facilitator",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Note Taker",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Attendees",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Agenda & Discussion",
+      "agenda_items": [
+        "Review Q4 release milestones and quality gates.",
+        "Approve localization checklist for 16 supported languages.",
+        "Assign owners for customer documentation updates."
+      ],
+      "decisions_heading": "Key Decisions",
+      "decisions_body": "Unanimously approved the October 30 feature freeze and confirmed bi-weekly accessibility audits prior to launch.",
+      "actions_heading": "Action Items",
+      "actions_headers": ["Action Item", "Owner", "Due Date", "Status"],
+      "actions_rows": [
+        ["Finalize template localization review", "M. Chen", "Oct 21", "In Progress"],
+        ["Publish updated release checklist", "S. Patel", "Oct 23", "Pending"],
+        ["Schedule stakeholder demo", "L. Novak", "Oct 25", "Scheduled"]
+      ],
+      "next_meeting_note": "Next Meeting: October 28, 2026 at 10:00 AM"
+    },
+    "academic_paper": {
+      "file_stem": "Academic-Paper",
+      "title": "Academic Paper",
+      "category": "Research",
+      "description": "Single-column academic manuscript with abstract box, 3-line table, and hanging references.",
+      "running_header": "TYPOGRAPHIC LEGIBILITY IN MULTILINGUAL DOCUMENTS",
+      "paper_title": "Evaluating Typographic Legibility Across Multilingual Digital Workflows",
+      "authors": "Elena Vance, Ph.D.  •  Marcus Thorne, M.Sc.",
+      "affiliation": "Department of Information Design, Northbridge University",
+      "abstract_heading": "Abstract",
+      "abstract_body": "This study examines how consistent style hierarchies, line spacing, and script-aware font pairing influence reading comprehension across Latin, RTL, and East Asian document templates. Controlled trials show structured headings reduce scanning latency by 22%.",
+      "keywords_line": "Keywords: typography, document templates, legibility, multilingual layout",
+      "sec1_heading": "1. Introduction",
+      "sec1_body": "Digital document authoring spans diverse writing systems and paper standards. Consistent structural markup ensures predictable pagination and accessible navigation across screen readers and print media.",
+      "sec2_heading": "2. Methodology & Observations",
+      "sec2_body": "Participants reviewed standardized single-column manuscripts across three line-spacing ratios while eye-tracking and comprehension scores were recorded.",
+      "table_caption": "Table 1. Summary of Comprehension Scores by Line Spacing",
+      "table_headers": ["Condition", "Mean Score", "Scan Time (s)"],
+      "table_rows": [
+        ["Single Spacing (1.0x)", "78.4%", "46.2"],
+        ["1.5x Line Spacing", "89.1%", "35.8"],
+        ["Double Spacing (2.0x)", "86.5%", "39.0"]
+      ],
+      "sec3_heading": "3. Conclusion",
+      "sec3_body": "Adopting 1.5x body spacing paired with restrained serif typography offers a strong balance between visual density and reading comfort.",
+      "references_heading": "References",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4th ed.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Event-Flyer",
+      "title": "Event Flyer",
+      "category": "Marketing",
+      "description": "Compact half-page event flyer with hero banner, schedule grid, and call-to-action strip.",
+      "kicker": "COMMUNITY DESIGN SUMMIT",
+      "headline": "Open Publishing & Typography Day",
+      "subheadline": "Hands-on workshops, live demos, and lightning talks for creators and educators",
+      "when_label": "WHEN",
+      "when_value": "Saturday, Nov 14, 2026\n9:30 AM – 4:30 PM",
+      "where_label": "WHERE",
+      "where_value": "Civic Center Hall B\n200 Main Plaza, Portland",
+      "highlights_heading": "Program Highlights",
+      "highlights": [
+        "Morning Keynote: Designing Documents That Scale Globally",
+        "Live Clinic: Multi-Column Newsletters & Custom Styles",
+        "Afternoon Panel: Accessibility & Open Standards"
+      ],
+      "cta_text": "Free Admission  •  Register at events.example.org/open-day"
+    },
+    "award_certificate": {
+      "file_stem": "Award-Certificate",
+      "title": "Award Certificate",
+      "category": "Recognition",
+      "description": "Landscape recognition certificate with double page border and dual signature block.",
+      "org_name": "MERIDIAN EXCELLENCE FOUNDATION",
+      "title_text": "CERTIFICATE OF ACHIEVEMENT",
+      "subtitle_text": "In Recognition of Outstanding Contribution",
+      "presented_to_label": "This certificate is proudly presented to",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "For exemplary leadership, dedication, and sustained excellence in advancing community documentation standards during the 2026 program year.",
+      "date_label": "Date Awarded",
+      "date_val": "October 14, 2026",
+      "signature_label": "Program Director",
+      "signature_val": "Dr. Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Project-Proposal",
+      "title": "Project Proposal",
+      "category": "Strategy",
+      "description": "Handbook-sized project charter with left-accented headings, milestones, and budget table.",
+      "kicker": "PROJECT CHARTER & PROPOSAL",
+      "doc_title": "Unified Template & Brand Modernization",
+      "subtitle": "Scope, delivery phases, and resource estimates for Q4 rollout",
+      "meta_client_label": "Sponsor / Client",
+      "meta_client_val": "Northbridge Operations",
+      "meta_ref_label": "Proposal ID",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Project Lead",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Target Launch",
+      "meta_date_val": "December 1, 2026",
+      "sec_overview_heading": "1. Project Overview",
+      "sec_overview_body": "This initiative establishes a centralized library of standardized document templates across regional teams, eliminating ad-hoc formatting and ensuring consistent visual identity.",
+      "sec_objectives_heading": "2. Key Objectives",
+      "objectives": [
+        "Deliver ten role-specific templates tailored to local paper standards.",
+        "Support full RTL and East Asian typographic defaults out of the box.",
+        "Complete pilot validation with zero schema or print defects."
+      ],
+      "sec_milestones_heading": "3. Milestones & Budget",
+      "milestone_headers": ["Code", "Deliverable", "Target Date", "Budget"],
+      "milestone_rows": [
+        ["M1", "Information Architecture & Specs", "Oct 25", "$3,200"],
+        ["M2", "Template Authoring & Localization", "Nov 10", "$6,800"],
+        ["M3", "QA Validation & Team Rollout", "Dec 01", "$2,500"]
+      ],
+      "sec_signoff_heading": "4. Executive Approval",
+      "signoff_note": "Approval of this charter authorizes Phase M1 kickoff and allocation of the listed team budget.",
+      "footer_note": "PRP-2026-104  •  Unified Template Modernization"
+    }
+  }
+}

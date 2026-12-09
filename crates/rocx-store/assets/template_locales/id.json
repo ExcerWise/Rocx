@@ -1,0 +1,322 @@
+{
+  "locale": "id",
+  "ooxml_lang": "id-ID",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Lanskap"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "CV-Modern",
+      "title": "CV Modern",
+      "category": "Karier",
+      "description": "Daftar riwayat hidup A4 dua kolom dengan bilah samping bernuansa dan linimasa pengalaman.",
+      "full_name": "Nadia Kusuma",
+      "headline": "Desainer Produk Senior",
+      "contact_heading": "Kontak",
+      "email": "nadia.kusuma@contoh.id",
+      "phone": "+62 21 5550 1842",
+      "location": "Jakarta, Indonesia",
+      "website": "portofolio.contoh.id",
+      "skills_heading": "Keahlian Inti",
+      "skills": [
+        "Strategi Produk & Peta Jalan",
+        "Sistem Desain & Tipografi",
+        "Riset Pengguna & Purwarupa",
+        "Kepemimpinan Lintas Tim"
+      ],
+      "languages_heading": "Bahasa",
+      "languages": [
+        "Bahasa Indonesia (Penutur Asli)",
+        "Bahasa Inggris (Fasih)"
+      ],
+      "certifications_heading": "Sertifikasi",
+      "certifications": [
+        "Spesialis Kegunaan UX",
+        "Aksesibilitas Digital (CPACC)"
+      ],
+      "summary_heading": "Ringkasan Profesional",
+      "summary_body": "Desainer produk dengan lebih dari 8 tahun pengalaman memimpin perangkat alur kerja lintas platform dari konsep hingga peluncuran global.",
+      "experience_heading": "Pengalaman Kerja",
+      "exp1_role": "Lead Product Designer — Nusantara Perangkat Lunak",
+      "exp1_period": "2022 – Sekarang",
+      "exp1_bullets": [
+        "Merancang ulang ruang penyuntingan utama sehingga memangkas waktu tugas sebesar 28%.",
+        "Membangun pustaka token desain terpadu untuk aplikasi desktop dan web."
+      ],
+      "exp2_role": "Desainer Produk — Laboratorium Meridian",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Bermitra dengan tim teknik untuk merilis tata letak multikolom yang aksesibel.",
+        "Menjalankan lebih dari 40 sesi uji kegunaan untuk menyempurnakan navigasi."
+      ],
+      "education_heading": "Pendidikan",
+      "education_degree": "S.Ds. Desain Interaksi — Institut Teknologi Bandung",
+      "education_period": "2014 – 2018"
+    },
+    "business_letter": {
+      "file_stem": "Surat-Resmi-Bisnis",
+      "title": "Surat Resmi Bisnis",
+      "category": "Korespondensi",
+      "description": "Surat bisnis formal A4 dengan kop surat hijau, perihal bergaris, dan blok tanda tangan.",
+      "sender_company": "Grup Konsultan Cendana",
+      "sender_tagline": "Operasional Strategis & Layanan Klien",
+      "sender_address": "Jl. Jenderal Sudirman Kav. 52, Jakarta 12190",
+      "sender_contact": "kontak@cendana.contoh.id  |  +62 21 5550 1400",
+      "date_line": "14 Oktober 2026",
+      "recipient_name": "Ibu Ratna Wijaya",
+      "recipient_title": "Direktur Pengadaan",
+      "recipient_company": "PT Logistik Samudra",
+      "recipient_address": "Jl. Pemuda No. 88, Surabaya 60271",
+      "subject": "Perihal: Proposal Pembaruan Kontrak Konsultasi Tahunan",
+      "salutation": "Dengan hormat, Ibu Ratna Wijaya,",
+      "body_paragraphs": [
+        "Terima kasih atas kerja sama yang baik sepanjang tahun buku lalu. Terlampir kami sampaikan cakupan layanan terbaru untuk siklus tahunan mendatang sesuai tonggak yang kita tinjau minggu lalu.",
+        "Jadwal yang diusulkan tetap mempertahankan rapat evaluasi mingguan serta menambahkan laporan kuartalan otomatis tanpa biaya tambahan.",
+        "Mohon kabari kami sebelum 1 November apabila tim Ibu ingin menyesuaikan hasil kerja. Kami menantikan kelanjutan kolaborasi yang produktif."
+      ],
+      "closing": "Hormat kami,",
+      "signer_name": "Budi Santoso",
+      "signer_role": "Mitra Pengelola, Grup Konsultan Cendana",
+      "footer_note": "Grup Konsultan Cendana  •  Jl. Jenderal Sudirman Kav. 52, Jakarta  •  www.cendana.contoh.id"
+    },
+    "executive_report": {
+      "file_stem": "Laporan-Eksekutif",
+      "title": "Laporan Eksekutif",
+      "category": "Bisnis",
+      "description": "Laporan A4 dengan halaman sampul, tabel KPI, kotak sorotan, dan nomor halaman.",
+      "cover_kicker": "RINGKASAN OPERASIONAL TAHUNAN",
+      "cover_title": "Tinjauan Kesiapan Operasional & Pertumbuhan Q4",
+      "cover_subtitle": "Tolok ukur kinerja, ekspansi regional, dan prioritas tahun mendatang",
+      "meta_prepared_for_label": "Disusun Untuk",
+      "meta_prepared_for_val": "Komite Pimpinan Eksekutif",
+      "meta_author_label": "Penyusun",
+      "meta_author_val": "Divisi Strategi & Analitik",
+      "meta_date_label": "Tanggal",
+      "meta_date_val": "14 Oktober 2026",
+      "meta_version_label": "Status",
+      "meta_version_val": "Naskah Final v1.0",
+      "header_text": "Tinjauan Kesiapan Operasional & Pertumbuhan Q4",
+      "footer_label": "Rahasia — Distribusi Internal",
+      "page_label": "Halaman",
+      "of_label": "dari",
+      "exec_summary_heading": "1. Ringkasan Eksekutif",
+      "callout_title": "Temuan Utama",
+      "callout_body": "Margin operasional meningkat 4,2 poin persentase dibanding tahun lalu sementara waktu orientasi pelanggan turun di bawah 48 jam.",
+      "analysis_heading": "2. Gambaran Kinerja Kuartalan",
+      "analysis_body": "Investasi berkelanjutan pada otomasi templat dan pusat dukungan regional menjaga mutu layanan yang konsisten di keempat wilayah.",
+      "kpi_heading": "2.1 Indikator Utama",
+      "kpi_headers": ["Metrik", "Target", "Realisasi", "Selisih"],
+      "kpi_rows": [
+        ["Retensi Bersih", "108%", "112%", "+4%"],
+        ["Rata-rata Orientasi", "72 jam", "44 jam", "-39%"],
+        ["Kepuasan Pelanggan", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. Prioritas yang Disarankan",
+      "findings": [
+        "Memperluas templat terlokalisasi ke seluruh tim regional.",
+        "Menyeragamkan dasbor SLA bulanan bagi akun korporat.",
+        "Menyelesaikan tinjauan kapasitas Q1 sebelum perekrutan wilayah."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Faktur-Layanan",
+      "title": "Faktur Layanan",
+      "category": "Keuangan",
+      "description": "Faktur tagihan A4 dengan kepala gelap, tabel rincian layanan, dan total rupiah.",
+      "company_name": "Studio Kayu Merah",
+      "company_address": "Jl. Braga No. 42, Bandung 40111",
+      "company_contact": "tagihan@kayumerah.contoh.id  |  NPWP: 01.234.567.8-422.000",
+      "invoice_badge": "FAKTUR",
+      "bill_to_heading": "Ditagihkan Kepada",
+      "client_name": "PT Cakrawala Ritel",
+      "client_address": "Jl. Thamrin No. 18, Medan 20111",
+      "client_email": "keuangan@cakrawala.contoh.id",
+      "meta_heading": "Rincian Faktur",
+      "invoice_no_label": "No. Faktur",
+      "invoice_no_val": "INV-2026-0418",
+      "issue_date_label": "Tanggal Terbit",
+      "issue_date_val": "14/10/2026",
+      "due_date_label": "Jatuh Tempo",
+      "due_date_val": "13/11/2026",
+      "po_label": "Ref. PO",
+      "po_val": "PO-8831",
+      "table_headers": ["Deskripsi", "Jumlah", "Tarif Satuan", "Total"],
+      "line_items": [
+        ["Konsultasi Arsitektur Alur Dokumen", "18 jam", "Rp 650.000", "Rp 11.700.000"],
+        ["Penyiapan Sistem Templat & Gaya", "1 paket", "Rp 5.500.000", "Rp 5.500.000"],
+        ["Lokakarya Pelatihan Tim (Daring)", "4 jam", "Rp 500.000", "Rp 2.000.000"]
+      ],
+      "subtotal_label": "Subtotal",
+      "subtotal_val": "Rp 19.200.000",
+      "tax_label": "PPN (11%)",
+      "tax_val": "Rp 2.112.000",
+      "total_label": "Total Tagihan",
+      "total_val": "Rp 21.312.000",
+      "terms_heading": "Ketentuan Pembayaran",
+      "terms_body": "Pembayaran maksimal 30 hari melalui transfer bank ke Studio Kayu Merah dengan mencantumkan referensi INV-2026-0418."
+    },
+    "newsletter": {
+      "file_stem": "Buletin-Dua-Kolom",
+      "title": "Buletin Dua Kolom",
+      "category": "Editorial",
+      "description": "Buletin A4 dengan kepala berita penuh dan isi editorial dua kolom bergaris pemisah.",
+      "masthead_title": "WARTA MERIDIAN",
+      "masthead_subtitle": "Kabar Komunitas, Catatan Desain & Sorotan Musiman",
+      "issue_line": "Edisi 42  •  Kuartal IV 2026  •  Terbitan Triwulan",
+      "lead_heading": "Membangun Alur Dokumen yang Andal",
+      "lead_paragraphs": [
+        "Bagi tim kecil maupun lembaga publik, standar dokumen yang rapi menghemat berjam-jam pemformatan berulang setiap minggu. Edisi ini menyoroti tim yang memakai templat terpadu.",
+        "Dengan memisahkan struktur tata letak dari penulisan harian, penulis dapat berfokus penuh pada kejelasan gagasan."
+      ],
+      "spotlight_title": "Sorotan Redaksi",
+      "spotlight_body": "\"Templat yang dirancang cermat mengubah panduan yang rumit menjadi titik awal yang mudah bagi setiap penulis.\"",
+      "side_heading": "Lokakarya Terbuka Mendatang",
+      "side_paragraphs": [
+        "Ikuti klinik penerbitan terbuka pada 5 November untuk mempelajari dasar tipografi, tabel aksesibel, dan penerbitan multibahasa.",
+        "Pendaftaran gratis bagi pendidik, komunitas warga, dan penulis independen."
+      ],
+      "footer_note": "Warta Meridian  •  Terbit Triwulan  •  redaksi@meridian.contoh.id"
+    },
+    "meeting_minutes": {
+      "file_stem": "Notulen-Rapat",
+      "title": "Notulen Rapat",
+      "category": "Tim",
+      "description": "Catatan rapat A4 terstruktur dengan tabel info, agenda bernomor, dan daftar tindak lanjut.",
+      "header_kicker": "SINKRONISASI TIM & TATA KELOLA",
+      "doc_title": "Notulen Komite Pengarah Produk",
+      "meta_date_label": "Tanggal",
+      "meta_date_val": "14 Oktober 2026",
+      "meta_time_label": "Waktu",
+      "meta_time_val": "10.00 – 11.00 WIB",
+      "meta_location_label": "Lokasi",
+      "meta_location_val": "Ruang Rapat B / Daring",
+      "meta_chair_label": "Pemimpin Rapat",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Notulis",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Peserta",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Agenda & Pembahasan",
+      "agenda_items": [
+        "Meninjau tonggak rilis Q4 dan kriteria mutu.",
+        "Menyetujui daftar periksa lokalisasi untuk 16 bahasa.",
+        "Menetapkan penanggung jawab pembaruan panduan pengguna."
+      ],
+      "decisions_heading": "Keputusan Utama",
+      "decisions_body": "Menyetujui secara bulat pembekuan fitur pada 30 Oktober serta audit aksesibilitas dua mingguan menjelang peluncuran.",
+      "actions_heading": "Daftar Tindak Lanjut",
+      "actions_headers": ["Tindakan", "Penanggung Jawab", "Batas Waktu", "Status"],
+      "actions_rows": [
+        ["Finalisasi tinjauan lokalisasi templat", "M. Chen", "21 Okt", "Berjalan"],
+        ["Terbitkan daftar periksa rilis", "S. Patel", "23 Okt", "Menunggu"],
+        ["Jadwalkan demo pemangku kepentingan", "L. Novak", "25 Okt", "Terjadwal"]
+      ],
+      "next_meeting_note": "Rapat Berikutnya: 28 Oktober 2026 pukul 10.00 WIB"
+    },
+    "academic_paper": {
+      "file_stem": "Makalah-Akademik",
+      "title": "Makalah Akademik",
+      "category": "Riset",
+      "description": "Naskah akademik A4 dengan kotak abstrak, tabel tiga garis, dan daftar pustaka.",
+      "running_header": "KETERBACAAN TIPOGRAFI DALAM DOKUMEN MULTIBAHASA",
+      "paper_title": "Evaluasi Keterbacaan Tipografi pada Alur Kerja Digital Multibahasa",
+      "authors": "Dr. Elena Vance  •  Marcus Thorne, M.Sc.",
+      "affiliation": "Departemen Desain Informasi, Universitas Jembatan Utara",
+      "abstract_heading": "Abstrak",
+      "abstract_body": "Studi ini meneliti bagaimana hierarki gaya yang konsisten, jarak baris, dan pasangan fon sesuai aksara memengaruhi pemahaman baca pada templat Latin, RTL, dan Asia Timur. Uji terkendali menunjukkan penurunan waktu pindai sebesar 22%.",
+      "keywords_line": "Kata kunci: tipografi, templat dokumen, keterbacaan, tata letak multibahasa",
+      "sec1_heading": "1. Pendahuluan",
+      "sec1_body": "Penulisan dokumen digital mencakup beragam sistem aksara dan standar kertas. Penandaan struktur yang konsisten menjamin penomoran halaman yang terprediksi.",
+      "sec2_heading": "2. Metodologi & Pengamatan",
+      "sec2_body": "Peserta meninjau naskah satu kolom standar pada tiga rasio spasi baris sambil mengukur waktu pindai dan skor pemahaman.",
+      "table_caption": "Tabel 1. Ringkasan Skor Pemahaman Berdasarkan Spasi Baris",
+      "table_headers": ["Kondisi", "Skor Rata-rata", "Waktu (d)"],
+      "table_rows": [
+        ["Spasi Tunggal (1,0x)", "78,4%", "46,2"],
+        ["Spasi 1,5x", "89,1%", "35,8"],
+        ["Spasi Ganda (2,0x)", "86,5%", "39,0"]
+      ],
+      "sec3_heading": "3. Kesimpulan",
+      "sec3_body": "Penggunaan spasi baris 1,5x yang dipadukan dengan tipografi serif seimbang memberikan keseimbangan optimal antara kepadatan dan kenyamanan membaca.",
+      "references_heading": "Daftar Pustaka",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (Ed. ke-4). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Selebaran-Acara",
+      "title": "Selebaran Acara",
+      "category": "Pemasaran",
+      "description": "Selebaran ringkas A5 dengan spanduk utama, info waktu & tempat, dan sorotan acara.",
+      "kicker": "TEMU DESAIN KOMUNITAS",
+      "headline": "Hari Penerbitan Terbuka & Tipografi",
+      "subheadline": "Lokakarya praktik, demo langsung, dan diskusi singkat bagi penulis dan pendidik",
+      "when_label": "KAPAN",
+      "when_value": "Sabtu, 14 Nov 2026\n09.30 – 16.30 WIB",
+      "where_label": "DI MANA",
+      "where_value": "Balai Budaya Ruang B\nJl. Asia Afrika 20, Bandung",
+      "highlights_heading": "Sorotan Program",
+      "highlights": [
+        "Sesi Pembuka: Merancang Templat untuk Skala Global",
+        "Klinik Langsung: Buletin Multikolom & Gaya Kustom",
+        "Panel Diskusi: Aksesibilitas & Standar Terbuka"
+      ],
+      "cta_text": "Gratis  •  Daftar di events.contoh.id/hari-terbuka"
+    },
+    "award_certificate": {
+      "file_stem": "Sertifikat-Penghargaan",
+      "title": "Sertifikat Penghargaan",
+      "category": "Penghargaan",
+      "description": "Sertifikat lanskap A4 dengan bingkai ganda ornamental dan blok tanda tangan.",
+      "org_name": "YAYASAN KEUNGGULAN MERIDIAN",
+      "title_text": "SERTIFIKAT PENGHARGAAN",
+      "subtitle_text": "Atas Kontribusi dan Prestasi Luar Biasa",
+      "presented_to_label": "Sertifikat ini dengan bangga diberikan kepada",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "Atas kepemimpinan teladan, dedikasi, dan keunggulan berkelanjutan dalam memajukan standar dokumentasi komunitas selama tahun 2026.",
+      "date_label": "Tanggal Diberikan",
+      "date_val": "14 Oktober 2026",
+      "signature_label": "Direktur Program",
+      "signature_val": "Dr. Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Proposal-Proyek",
+      "title": "Proposal Proyek",
+      "category": "Strategi",
+      "description": "Proposal proyek ukuran B5 dengan judul beraksen kiri, tonggak kerja, dan anggaran.",
+      "kicker": "PIAGAM & PROPOSAL PROYEK",
+      "doc_title": "Modernisasi Templat & Identitas Dokumen",
+      "subtitle": "Ruang lingkup, fase pelaksanaan, dan estimasi anggaran Q4",
+      "meta_client_label": "Klien / Sponsor",
+      "meta_client_val": "Operasional Jembatan Utara",
+      "meta_ref_label": "ID Proposal",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Ketua Proyek",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Target Rilis",
+      "meta_date_val": "1 Desember 2026",
+      "sec_overview_heading": "1. Ringkasan Proyek",
+      "sec_overview_body": "Inisiatif ini membangun pustaka terpusat templat dokumen standar bagi seluruh tim regional untuk menjaga konsistensi tampilan.",
+      "sec_objectives_heading": "2. Tujuan Utama",
+      "objectives": [
+        "Menyediakan sepuluh templat khusus sesuai standar kertas lokal.",
+        "Mendukung penuh tata letak RTL dan aksara Asia Timur sejak awal.",
+        "Menyelesaikan uji coba tanpa galat skema maupun cetak."
+      ],
+      "sec_milestones_heading": "3. Tonggak & Anggaran",
+      "milestone_headers": ["Kode", "Hasil Kerja", "Target", "Anggaran"],
+      "milestone_rows": [
+        ["M1", "Arsitektur Informasi & Spesifikasi", "25 Okt", "Rp 18.000.000"],
+        ["M2", "Pembuatan & Lokalisasi Templat", "10 Nov", "Rp 38.500.000"],
+        ["M3", "Validasi QA & Peluncuran Tim", "01 Des", "Rp 14.000.000"]
+      ],
+      "sec_signoff_heading": "4. Persetujuan Eksekutif",
+      "signoff_note": "Persetujuan piagam ini mengesahkan dimulainya Fase M1 beserta alokasi anggaran yang tercantum.",
+      "footer_note": "PRP-2026-104  •  Modernisasi Templat Dokumen"
+    }
+  }
+}

@@ -1,0 +1,322 @@
+{
+  "locale": "de",
+  "ooxml_lang": "de-DE",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Querformat"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "Moderner-Lebenslauf",
+      "title": "Moderner Lebenslauf",
+      "category": "Karriere",
+      "description": "Zweispaltiger Lebenslauf im A4-Format mit getönter Seitenleiste und klarer Struktur.",
+      "full_name": "Lukas Weber",
+      "headline": "Senior Produktdesigner",
+      "contact_heading": "Kontakt",
+      "email": "lukas.weber@beispiel.de",
+      "phone": "+49 30 90182044",
+      "location": "Berlin, Deutschland",
+      "website": "portfolio.beispiel.de",
+      "skills_heading": "Kernkompetenzen",
+      "skills": [
+        "Produktstrategie & Konzeption",
+        "Designsysteme & Typografie",
+        "Nutzerforschung & Prototyping",
+        "Interdisziplinäre Teamleitung"
+      ],
+      "languages_heading": "Sprachen",
+      "languages": [
+        "Deutsch (Muttersprache)",
+        "Englisch (Verhandlungssicher)"
+      ],
+      "certifications_heading": "Zertifikate",
+      "certifications": [
+        "CPUX-F Usability Specialist",
+        "Barrierefreiheit (IAAP CPACC)"
+      ],
+      "summary_heading": "Kurzprofil",
+      "summary_body": "Produktdesigner mit über acht Jahren Erfahrung in der Gestaltung plattformübergreifender Büro- und Redaktionssoftware vom Entwurf bis zur Markteinführung.",
+      "experience_heading": "Berufserfahrung",
+      "exp1_role": "Lead Product Designer — Nordstern Software GmbH",
+      "exp1_period": "2022 – heute",
+      "exp1_bullets": [
+        "Neugestaltung des Dokument-Editors mit 28 % schnellerer Aufgabenbearbeitung.",
+        "Aufbau einer einheitlichen Design-Token-Bibliothek für Desktop und Web."
+      ],
+      "exp2_role": "Produktdesigner — Meridian Digital AG",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Entwicklung barrierefreier Mehrspalten-Werkzeuge in enger Abstimmung mit dem Engineering.",
+        "Durchführung von über 40 Usability-Tests zur Optimierung der Navigation."
+      ],
+      "education_heading": "Ausbildung",
+      "education_degree": "B.Sc. Interaktionsdesign — Hochschule RheinMain",
+      "education_period": "2014 – 2018"
+    },
+    "business_letter": {
+      "file_stem": "Geschaeftsbrief",
+      "title": "Geschäftsbrief",
+      "category": "Korrespondenz",
+      "description": "Formeller DIN-5008-orientierter Geschäftsbrief im A4-Format mit Briefkopf und Signatur.",
+      "sender_company": "Elbe Beratung GmbH",
+      "sender_tagline": "Strategische Prozesse & Mandantenservice",
+      "sender_address": "Neuer Wall 48, 20354 Hamburg",
+      "sender_contact": "kontakt@elbe-beratung.beispiel.de  |  +49 40 5550192",
+      "date_line": "14. Oktober 2026",
+      "recipient_name": "Frau Katrin Hoffmann",
+      "recipient_title": "Leiterin Einkauf",
+      "recipient_company": "Südwest Logistik GmbH",
+      "recipient_address": "Königstraße 82, 70173 Stuttgart",
+      "subject": "Betreff: Verlängerungsangebot für unseren jährlichen Beratungsvertrag",
+      "salutation": "Sehr geehrte Frau Hoffmann,",
+      "body_paragraphs": [
+        "vielen Dank für die vertrauensvolle Zusammenarbeit im vergangenen Geschäftsjahr. Anbei erhalten Sie unseren aktualisierten Leistungsumfang für das kommende Vertragsjahr auf Basis unseres Gesprächs der letzten Woche.",
+        "Der Zeitplan sieht weiterhin wöchentliche Abstimmungstermine vor und ergänzt automatisierte Quartalsberichte ohne zusätzliche Kosten.",
+        "Bitte teilen Sie uns bis zum 1. November mit, ob Sie einzelne Arbeitspakete anpassen möchten. Wir freuen uns auf die weitere Zusammenarbeit."
+      ],
+      "closing": "Mit freundlichen Grüßen",
+      "signer_name": "Stefan Richter",
+      "signer_role": "Geschäftsführer, Elbe Beratung GmbH",
+      "footer_note": "Elbe Beratung GmbH  •  Neuer Wall 48, 20354 Hamburg  •  Amtsgericht Hamburg HRB 104820"
+    },
+    "executive_report": {
+      "file_stem": "Management-Bericht",
+      "title": "Management-Bericht",
+      "category": "Wirtschaft",
+      "description": "A4-Bericht mit Deckblatt, Kennzahlentabelle, Hervorhebungsbox und Seitennummerierung.",
+      "cover_kicker": "JAHRESÜBERSICHT BETRIEB",
+      "cover_title": "Q4 Betriebsbereitschaft & Wachstumsbericht",
+      "cover_subtitle": "Leistungskennzahlen, regionale Expansion und Prioritäten für das nächste Jahr",
+      "meta_prepared_for_label": "Erstellt für",
+      "meta_prepared_for_val": "Geschäftsleitung",
+      "meta_author_label": "Verfasser",
+      "meta_author_val": "Abteilung Strategie & Analyse",
+      "meta_date_label": "Datum",
+      "meta_date_val": "14. Oktober 2026",
+      "meta_version_label": "Status",
+      "meta_version_val": "Endfassung v1.0",
+      "header_text": "Q4 Betriebsbereitschaft & Wachstumsbericht",
+      "footer_label": "Vertraulich — Nur für den internen Gebrauch",
+      "page_label": "Seite",
+      "of_label": "von",
+      "exec_summary_heading": "1. Zusammenfassung",
+      "callout_title": "Zentrale Erkenntnis",
+      "callout_body": "Die operative Marge stieg im Jahresvergleich um 4,2 Prozentpunkte, während die Einarbeitungszeit neuer Kunden unter 48 Stunden sank.",
+      "analysis_heading": "2. Quartalsentwicklung im Überblick",
+      "analysis_body": "Gezielte Investitionen in automatisierte Vorlagenprozesse und regionale Supportteams sicherten einheitliche Qualitätsstandards in allen vier Regionen.",
+      "kpi_heading": "2.1 Kernkennzahlen",
+      "kpi_headers": ["Kennzahl", "Zielwert", "Istwert", "Abweichung"],
+      "kpi_rows": [
+        ["Netto-Kundenbindung", "108 %", "112 %", "+4 %"],
+        ["Ø Onboarding-Dauer", "72 Std.", "44 Std.", "-39 %"],
+        ["Kundenzufriedenheit", "92 %", "95 %", "+3 %"]
+      ],
+      "findings_heading": "3. Empfohlene Schwerpunkte",
+      "findings": [
+        "Ausbau lokalisierter Dokumentvorlagen für Teams in Europa und Asien.",
+        "Vereinheitlichung monatlicher SLA-Übersichten für Großkunden.",
+        "Abschluss der Kapazitätsplanung für Q1 vor den regionalen Neueinstellungen."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Dienstleistungsrechnung",
+      "title": "Dienstleistungsrechnung",
+      "category": "Finanzen",
+      "description": "Übersichtliche A4-Rechnung mit dunkler Kopfzeile, Positionstabelle und Summenblock.",
+      "company_name": "Rheinwerk Studio GmbH",
+      "company_address": "Kaiserstraße 74, 60329 Frankfurt am Main",
+      "company_contact": "abrechnung@rheinwerk.beispiel.de  |  USt-IdNr.: DE 298 441 710",
+      "invoice_badge": "RECHNUNG",
+      "bill_to_heading": "Rechnungsempfänger",
+      "client_name": "Alpen Handelshaus AG",
+      "client_address": "Leopoldstraße 55, 80802 München",
+      "client_email": "kreditoren@alpen.beispiel.de",
+      "meta_heading": "Rechnungsdaten",
+      "invoice_no_label": "Rechnungs-Nr.",
+      "invoice_no_val": "RE-2026-0418",
+      "issue_date_label": "Rechnungsdatum",
+      "issue_date_val": "14.10.2026",
+      "due_date_label": "Fällig bis",
+      "due_date_val": "13.11.2026",
+      "po_label": "Bestellzeichen",
+      "po_val": "BE-8831",
+      "table_headers": ["Leistungsbeschreibung", "Menge", "Einzelpreis", "Gesamt"],
+      "line_items": [
+        ["Beratung Dokumenten-Workflow-Architektur", "18 Std.", "130,00 €", "2.340,00 €"],
+        ["Einrichtung individueller Formatvorlagen", "1 Pausch.", "1.050,00 €", "1.050,00 €"],
+        ["Team-Schulung (Online-Workshop)", "4 Std.", "110,00 €", "440,00 €"]
+      ],
+      "subtotal_label": "Nettobetrag",
+      "subtotal_val": "3.830,00 €",
+      "tax_label": "Umsatzsteuer (19 %)",
+      "tax_val": "727,70 €",
+      "total_label": "Gesamtbetrag",
+      "total_val": "4.557,70 €",
+      "terms_heading": "Zahlungsbedingungen",
+      "terms_body": "Zahlbar innerhalb von 30 Tagen ohne Abzug per Überweisung an Rheinwerk Studio GmbH unter Angabe von RE-2026-0418."
+    },
+    "newsletter": {
+      "file_stem": "Zweispaltiger-Newsletter",
+      "title": "Zweispaltiger Newsletter",
+      "category": "Redaktion",
+      "description": "A4-Newsletter mit Titelbanner und zweispaltigem Redaktionsteil mit Trennlinie.",
+      "masthead_title": "DER MERIDIAN KURIER",
+      "masthead_subtitle": "Neuigkeiten, Praxisberichte & Termine aus der Redaktion",
+      "issue_line": "Ausgabe 42  •  Herbst 2026  •  Quartalsmagazin",
+      "lead_heading": "Verlässliche Vorlagen im Teamalltag",
+      "lead_paragraphs": [
+        "Klare Dokumentstandards sparen kleinen Teams und öffentlichen Einrichtungen jede Woche wertvolle Stunden bei der Formatierung. In dieser Ausgabe stellen wir Gruppen vor, die einheitliche Vorlagen für Berichte und Mitteilungen einsetzen.",
+        "Durch die Trennung von Layout und Textarbeit konzentrieren sich Autorinnen und Autoren ganz auf präzise Inhalte."
+      ],
+      "spotlight_title": "Zitat der Redaktion",
+      "spotlight_body": "„Eine durchdachte Vorlage verwandelt komplexe Gestaltungsregeln in einen mühelosen Einstieg für jedes Teammitglied.“",
+      "side_heading": "Kommende Praxis-Workshops",
+      "side_paragraphs": [
+        "Besuchen Sie unsere offene Sprechstunde am 5. November zu Typografie, barrierefreien Tabellen und mehrsprachigen Publikationen.",
+        "Die Teilnahme ist für Lehrkräfte, Vereine und freie Autorinnen kostenfrei."
+      ],
+      "footer_note": "Der Meridian Kurier  •  Erscheint vierteljährlich  •  redaktion@meridian.beispiel.de"
+    },
+    "meeting_minutes": {
+      "file_stem": "Sitzungsprotokoll",
+      "title": "Sitzungsprotokoll",
+      "category": "Team",
+      "description": "Strukturiertes A4-Protokoll mit Teilnehmerblock, nummerierter Agenda und Maßnahmentabelle.",
+      "header_kicker": "TEAM-ABSTIMMUNG & GREMIEN",
+      "doc_title": "Protokoll des Produkt-Lenkungskreises",
+      "meta_date_label": "Datum",
+      "meta_date_val": "14.10.2026",
+      "meta_time_label": "Uhrzeit",
+      "meta_time_val": "10:00 – 11:00 Uhr",
+      "meta_location_label": "Ort",
+      "meta_location_val": "Besprechungsraum B / Videokonferenz",
+      "meta_chair_label": "Leitung",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Protokoll",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Teilnehmende",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Tagesordnung & Beratung",
+      "agenda_items": [
+        "Prüfung der Meilensteine und Qualitätsziele für Q4.",
+        "Freigabe der Lokalisierungs-Checkliste für 16 Sprachen.",
+        "Festlegung der Verantwortlichkeiten für das Handbuch-Update."
+      ],
+      "decisions_heading": "Beschlüsse",
+      "decisions_body": "Der Feature-Freeze am 30. Oktober wurde einstimmig beschlossen; vierzehntägige Barrierefreiheits-Prüfungen bleiben bis zum Release verpflichtend.",
+      "actions_heading": "Aufgaben & Maßnahmen",
+      "actions_headers": ["Aufgabe", "Verantwortlich", "Fällig am", "Status"],
+      "actions_rows": [
+        ["Vorlagen-Lokalisierung abschließen", "M. Chen", "21.10.", "In Arbeit"],
+        ["Release-Checkliste veröffentlichen", "S. Patel", "23.10.", "Offen"],
+        ["Vorstellungstermin vereinbaren", "L. Novak", "25.10.", "Geplant"]
+      ],
+      "next_meeting_note": "Nächster Termin: 28. Oktober 2026 um 10:00 Uhr"
+    },
+    "academic_paper": {
+      "file_stem": "Wissenschaftliche-Arbeit",
+      "title": "Wissenschaftliche Arbeit",
+      "category": "Forschung",
+      "description": "Einspaltiger A4-Aufsatz mit Abstract-Box, klassischer Dreilinientabelle und Literaturverzeichnis.",
+      "running_header": "TYPOGRAFISCHE LESBARKEIT IN MEHRSPRACHIGEN DOKUMENTEN",
+      "paper_title": "Bewertung typografischer Lesbarkeit in mehrsprachigen digitalen Arbeitsabläufen",
+      "authors": "Dr. Elena Vance  •  Marcus Thorne, M.Sc.",
+      "affiliation": "Institut für Informationsdesign, Universität Nordbrück",
+      "abstract_heading": "Zusammenfassung",
+      "abstract_body": "Diese Studie untersucht den Einfluss konsistenter Absatzhierarchien, Zeilenabstände und schriftgerechter Font-Paarungen auf das Leseverständnis in lateinischen, rechtsläufigen und ostasiatischen Dokumentvorlagen. Kontrollierte Versuche zeigen eine um 22 % schnellere Orientierung.",
+      "keywords_line": "Schlagwörter: Typografie, Dokumentvorlagen, Lesbarkeit, Mehrsprachigkeit",
+      "sec1_heading": "1. Einleitung",
+      "sec1_body": "Digitale Dokumentenerstellung umfasst vielfältige Schriftsysteme und Papiernormen. Saubere Strukturauszeichnung gewährleistet verlässlichen Seitenumbruch und Barrierefreiheit.",
+      "sec2_heading": "2. Methodik & Ergebnisse",
+      "sec2_body": "Teilnehmende bewerteten standardisierte Manuskripte bei drei Zeilenabständen, während Blickverlauf und Verständniswerte erfasst wurden.",
+      "table_caption": "Tabelle 1. Verständniswerte nach Zeilenabstand",
+      "table_headers": ["Bedingung", "Mittelwert", "Lesezeit (s)"],
+      "table_rows": [
+        ["Einfacher Abstand (1,0x)", "78,4 %", "46,2"],
+        ["1,5-facher Zeilenabstand", "89,1 %", "35,8"],
+        ["Doppelter Abstand (2,0x)", "86,5 %", "39,0"]
+      ],
+      "sec3_heading": "3. Fazit",
+      "sec3_body": "Ein 1,5-facher Zeilenabstand kombiniert mit ausgewogener Serifenschrift bietet ein optimales Gleichgewicht aus Informationsdichte und Lesekomfort.",
+      "references_heading": "Literaturverzeichnis",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4. Aufl.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Veranstaltungs-Flyer",
+      "title": "Veranstaltungs-Flyer",
+      "category": "Marketing",
+      "description": "Kompakter A5-Flyer mit Titelbanner, Terminbox, Programmpunkten und Anmeldezeile.",
+      "kicker": "FORUM FÜR DOKUMENTKULTUR",
+      "headline": "Tag der Offenen Typografie",
+      "subheadline": "Praxis-Workshops, Live-Demonstrationen und Kurzvorträge für Redaktionen und Lehrende",
+      "when_label": "WANN",
+      "when_value": "Samstag, 14. Nov. 2026\n09:30 – 16:30 Uhr",
+      "where_label": "WO",
+      "where_value": "Bürgerhaus Saal B\nRathausplatz 12, Köln",
+      "highlights_heading": "Programm-Highlights",
+      "highlights": [
+        "Eröffnungsvortrag: Globale Dokumentvorlagen sauber gestalten",
+        "Praxis-Werkstatt: Mehrspaltige Newsletter & Formatvorlagen",
+        "Podium: Barrierefreie PDF-Ausgabe und offene Standards"
+      ],
+      "cta_text": "Eintritt frei  •  Anmeldung unter events.beispiel.de/offener-tag"
+    },
+    "award_certificate": {
+      "file_stem": "Anerkennungsurkunde",
+      "title": "Anerkennungsurkunde",
+      "category": "Auszeichnung",
+      "description": "A4-Urkunde im Querformat mit doppeltem Rahmen und Unterschriftenblock.",
+      "org_name": "MERIDIAN STIFTUNG FÜR QUALITÄT",
+      "title_text": "ANERKENNUNGSURKUNDE",
+      "subtitle_text": "Für herausragende Leistungen und Engagement",
+      "presented_to_label": "Diese Urkunde wird feierlich verliehen an",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "Für vorbildliche Initiative, fachliche Exzellenz und nachhaltigen Beitrag zur Weiterentwicklung offener Dokumentstandards im Jahr 2026.",
+      "date_label": "Ausstellungsdatum",
+      "date_val": "14. Oktober 2026",
+      "signature_label": "Programmleitung",
+      "signature_val": "Dr. Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Projektvorschlag",
+      "title": "Projektvorschlag",
+      "category": "Strategie",
+      "description": "B5-Projektantrag mit akzentuierten Überschriften, Meilensteinplan und Budgettabelle.",
+      "kicker": "PROJEKTAUFTRAG & ANGEBOT",
+      "doc_title": "Modernisierung der Dokumentvorlagen",
+      "subtitle": "Umfang, Lieferphasen und Budgetplanung für die Einführung im Q4",
+      "meta_client_label": "Auftraggeber",
+      "meta_client_val": "Nordbrück Betriebe GmbH",
+      "meta_ref_label": "Projekt-Kennung",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Projektleitung",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Zieltermin",
+      "meta_date_val": "1. Dezember 2026",
+      "sec_overview_heading": "1. Projektübersicht",
+      "sec_overview_body": "Dieses Vorhaben schafft eine zentrale Bibliothek standardisierter Vorlagen für alle regionalen Teams und ersetzt uneinheitliche Einzelformatierungen.",
+      "sec_objectives_heading": "2. Kernziele",
+      "objectives": [
+        "Bereitstellung von zehn praxisnahen Vorlagen nach lokalen Papiernormen.",
+        "Volle Unterstützung für rechtsläufige und ostasiatische Schriftsysteme.",
+        "Abnahme im Pilotbetrieb ohne Schema- oder Druckfehler."
+      ],
+      "sec_milestones_heading": "3. Meilensteine & Budget",
+      "milestone_headers": ["Code", "Liefergegenstand", "Zieldatum", "Budget"],
+      "milestone_rows": [
+        ["M1", "Informationsarchitektur & Spezifikation", "25.10.", "2.900 €"],
+        ["M2", "Vorlagenerstellung & Lokalisierung", "10.11.", "6.100 €"],
+        ["M3", "Qualitätssicherung & Einführung", "01.12.", "2.300 €"]
+      ],
+      "sec_signoff_heading": "4. Freigabe",
+      "signoff_note": "Mit Unterzeichnung dieses Projektauftrags werden Phase M1 und das aufgeführte Budget freigegeben.",
+      "footer_note": "PRP-2026-104  •  Modernisierung der Dokumentvorlagen"
+    }
+  }
+}

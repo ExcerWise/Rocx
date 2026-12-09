@@ -1,0 +1,322 @@
+{
+  "locale": "en-GB",
+  "ooxml_lang": "en-GB",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Landscape"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "Modern-CV",
+      "title": "Modern CV",
+      "category": "Career",
+      "description": "Two-column modern curriculum vitae on A4 with shaded sidebar and career timeline.",
+      "full_name": "Oliver Bennett",
+      "headline": "Senior Product Designer",
+      "contact_heading": "Contact",
+      "email": "oliver.bennett@example.co.uk",
+      "phone": "+44 20 7946 0192",
+      "location": "Manchester, UK",
+      "website": "portfolio.example.co.uk",
+      "skills_heading": "Core Skills",
+      "skills": [
+        "Product Strategy & Roadmapping",
+        "Design Systems & Typography",
+        "User Research & Prototyping",
+        "Cross-Functional Leadership"
+      ],
+      "languages_heading": "Languages",
+      "languages": [
+        "English (Native)",
+        "French (Conversational)"
+      ],
+      "certifications_heading": "Certifications",
+      "certifications": [
+        "BCS Foundation in User Experience",
+        "Accessibility Specialist (CPACC)"
+      ],
+      "summary_heading": "Personal Profile",
+      "summary_body": "Human-centred product designer with over 8 years of experience guiding digital publishing suites from discovery to international release.",
+      "experience_heading": "Experience",
+      "exp1_role": "Lead Product Designer — Pennine Software Ltd",
+      "exp1_period": "2022 – Present",
+      "exp1_bullets": [
+        "Redesigned the primary authoring workspace, reducing task completion time by 28%.",
+        "Built a shared design token library across desktop and web applications."
+      ],
+      "exp2_role": "Product Designer — Albion Digital",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Collaborated with engineers to deliver accessible multi-column layout tools.",
+        "Ran 40+ moderated usability sessions to refine navigation workflows."
+      ],
+      "education_heading": "Education",
+      "education_degree": "BSc (Hons) Interaction Design — University of Leeds",
+      "education_period": "2014 – 2017"
+    },
+    "business_letter": {
+      "file_stem": "Business-Letter",
+      "title": "Business Letter",
+      "category": "Correspondence",
+      "description": "Formal UK A4 business letter with letterhead band, reference subject, and signature.",
+      "sender_company": "Thames Advisory Partners",
+      "sender_tagline": "Operational Strategy & Client Services",
+      "sender_address": "24 Bishopsgate, London EC2N 4BQ",
+      "sender_contact": "enquiries@thames.example.co.uk  |  +44 20 7946 0840",
+      "date_line": "14 October 2026",
+      "recipient_name": "Ms Charlotte Hughes",
+      "recipient_title": "Head of Procurement",
+      "recipient_company": "Severn Logistics Ltd",
+      "recipient_address": "18 Colmore Row, Birmingham B3 2QD",
+      "subject": "Subject: Renewal Proposal for Annual Consultancy Retainer",
+      "salutation": "Dear Ms Hughes,",
+      "body_paragraphs": [
+        "Thank you for your continued collaboration throughout the past financial year. Please find enclosed our updated scope of services for the forthcoming annual cycle, incorporating the milestones we reviewed last week.",
+        "Our proposed programme maintains weekly review briefings while introducing automated quarterly summaries at no additional charge.",
+        "Do let us know if your team would like to refine any deliverables prior to 1 November. We look forward to working with you in the year ahead."
+      ],
+      "closing": "Yours sincerely,",
+      "signer_name": "Arthur Pendelton",
+      "signer_role": "Managing Partner, Thames Advisory Partners",
+      "footer_note": "Thames Advisory Partners  •  24 Bishopsgate, London EC2N 4BQ  •  Registered in England & Wales"
+    },
+    "executive_report": {
+      "file_stem": "Executive-Report",
+      "title": "Executive Report",
+      "category": "Business",
+      "description": "A4 executive report with cover page, KPI summary table, callout box, and running page numbers.",
+      "cover_kicker": "ANNUAL OPERATIONS BRIEFING",
+      "cover_title": "Q4 Operational Readiness & Growth Review",
+      "cover_subtitle": "Performance benchmarks, regional delivery metrics, and next-year priorities",
+      "meta_prepared_for_label": "Prepared For",
+      "meta_prepared_for_val": "Executive Leadership Board",
+      "meta_author_label": "Author",
+      "meta_author_val": "Strategy & Analytics Office",
+      "meta_date_label": "Date",
+      "meta_date_val": "14 October 2026",
+      "meta_version_label": "Status",
+      "meta_version_val": "Final Issue v1.0",
+      "header_text": "Q4 Operational Readiness & Growth Review",
+      "footer_label": "Confidential — Internal Circulation",
+      "page_label": "Page",
+      "of_label": "of",
+      "exec_summary_heading": "1. Executive Summary",
+      "callout_title": "Key Finding",
+      "callout_body": "Operating margin rose by 4.2 percentage points year-on-year while client onboarding time fell below 48 hours.",
+      "analysis_heading": "2. Quarterly Performance Overview",
+      "analysis_body": "Focused investment in workflow automation and regional support hubs sustained consistent service standards across all four territories.",
+      "kpi_heading": "2.1 Core Metrics",
+      "kpi_headers": ["Metric", "Target", "Actual", "Variance"],
+      "kpi_rows": [
+        ["Net Retention Rate", "108%", "112%", "+4%"],
+        ["Avg. Onboarding Time", "72 hrs", "44 hrs", "-39%"],
+        ["Client Satisfaction", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. Recommended Priorities",
+      "findings": [
+        "Extend localised onboarding templates across UK and European teams.",
+        "Standardise monthly SLA dashboards for enterprise accounts.",
+        "Complete Q1 capacity planning prior to regional recruitment."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Service-Invoice",
+      "title": "Service Invoice",
+      "category": "Finance",
+      "description": "A4 VAT-ready invoice with dark header bar, itemized table, and sterling totals.",
+      "company_name": "Cotswold Studio Ltd",
+      "company_address": "12 Castle Street, Bristol BS1 3AA",
+      "company_contact": "accounts@cotswold.example.co.uk  |  VAT Reg: GB 123 4567 89",
+      "invoice_badge": "INVOICE",
+      "bill_to_heading": "Bill To",
+      "client_name": "Mercia Retail Group",
+      "client_address": "85 Deansgate, Manchester M3 2BW",
+      "client_email": "payables@mercia.example.co.uk",
+      "meta_heading": "Invoice Details",
+      "invoice_no_label": "Invoice No.",
+      "invoice_no_val": "INV-2026-0418",
+      "issue_date_label": "Issue Date",
+      "issue_date_val": "14 Oct 2026",
+      "due_date_label": "Due Date",
+      "due_date_val": "13 Nov 2026",
+      "po_label": "PO Reference",
+      "po_val": "PO-8831",
+      "table_headers": ["Description", "Qty", "Unit Rate", "Amount"],
+      "line_items": [
+        ["Document Workflow Architecture Consultancy", "18 hrs", "£120.00", "£2,160.00"],
+        ["Custom Template & Style System Setup", "1 pkg", "£950.00", "£950.00"],
+        ["Team Training Workshop (Remote)", "4 hrs", "£100.00", "£400.00"]
+      ],
+      "subtotal_label": "Subtotal",
+      "subtotal_val": "£3,510.00",
+      "tax_label": "VAT (20%)",
+      "tax_val": "£702.00",
+      "total_label": "Total Due",
+      "total_val": "£4,212.00",
+      "terms_heading": "Payment Terms & Bank Details",
+      "terms_body": "Payment due within 30 days by BACS transfer to Cotswold Studio Ltd quoting reference INV-2026-0418."
+    },
+    "newsletter": {
+      "file_stem": "Two-Column-Newsletter",
+      "title": "Two-Column Newsletter",
+      "category": "Editorial",
+      "description": "A4 broadsheet newsletter with masthead banner and two-column editorial layout.",
+      "masthead_title": "THE ALBION DISPATCH",
+      "masthead_subtitle": "Community Updates, Craft Notes & Seasonal Highlights",
+      "issue_line": "Issue 42  •  Autumn 2026  •  Quarterly Edition",
+      "lead_heading": "Building Resilient Local Workflows",
+      "lead_paragraphs": [
+        "Across small teams and civic organisations alike, clear document standards save hours of repetitive formatting each week. This quarter we highlight groups adopting shared templates for briefings and reports.",
+        "By separating layout structure from daily writing, contributors spend more time refining ideas and less time adjusting margins."
+      ],
+      "spotlight_title": "Editor's Spotlight",
+      "spotlight_body": "\"A well-crafted template turns complex house rules into an effortless starting point for every writer.\"",
+      "side_heading": "Upcoming Community Workshops",
+      "side_paragraphs": [
+        "Join our open publishing clinic on 5 November to explore typography basics, accessible table design, and multilingual layout tips.",
+        "Attendance is free for educators, community charities, and independent authors."
+      ],
+      "footer_note": "The Albion Dispatch  •  Published Quarterly  •  news@albion.example.co.uk"
+    },
+    "meeting_minutes": {
+      "file_stem": "Meeting-Minutes",
+      "title": "Meeting Minutes",
+      "category": "Team",
+      "description": "A4 meeting minutes with attendance grid, numbered agenda, and action tracker.",
+      "header_kicker": "TEAM SYNC & GOVERNANCE",
+      "doc_title": "Product Steering Committee Minutes",
+      "meta_date_label": "Date",
+      "meta_date_val": "14 October 2026",
+      "meta_time_label": "Time",
+      "meta_time_val": "10:00 – 11:00 BST",
+      "meta_location_label": "Location",
+      "meta_location_val": "Committee Room B / Video Call",
+      "meta_chair_label": "Chair",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Minutes By",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Attendees",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Agenda & Discussion",
+      "agenda_items": [
+        "Review Q4 release milestones and quality gates.",
+        "Sign off on the localisation checklist for all 16 languages.",
+        "Assign owners for updated user documentation."
+      ],
+      "decisions_heading": "Key Decisions",
+      "decisions_body": "Unanimously approved the 30 October feature freeze and confirmed fortnightly accessibility reviews prior to launch.",
+      "actions_heading": "Action Items",
+      "actions_headers": ["Action Item", "Owner", "Due Date", "Status"],
+      "actions_rows": [
+        ["Finalise template localisation review", "M. Chen", "21 Oct", "In Progress"],
+        ["Publish updated release checklist", "S. Patel", "23 Oct", "Pending"],
+        ["Schedule stakeholder demonstration", "L. Novak", "25 Oct", "Scheduled"]
+      ],
+      "next_meeting_note": "Next Meeting: 28 October 2026 at 10:00"
+    },
+    "academic_paper": {
+      "file_stem": "Academic-Paper",
+      "title": "Academic Paper",
+      "category": "Research",
+      "description": "A4 single-column academic paper with abstract, 3-line results table, and references.",
+      "running_header": "TYPOGRAPHIC LEGIBILITY IN MULTILINGUAL DOCUMENTS",
+      "paper_title": "Evaluating Typographic Legibility Across Multilingual Digital Workflows",
+      "authors": "Dr Elena Vance  •  Marcus Thorne, MSc",
+      "affiliation": "Department of Information Design, Northbridge University",
+      "abstract_heading": "Abstract",
+      "abstract_body": "This paper investigates how consistent style hierarchies, line spacing, and script-aware font pairings affect reading comprehension across Latin, RTL, and East Asian document templates. Controlled trials show structured headings reduce scanning latency by 22%.",
+      "keywords_line": "Keywords: typography, document templates, legibility, multilingual layout",
+      "sec1_heading": "1. Introduction",
+      "sec1_body": "Modern document authoring spans diverse writing systems and paper conventions. Consistent structural markup ensures predictable pagination and accessible navigation across assistive readers and print.",
+      "sec2_heading": "2. Methodology & Findings",
+      "sec2_body": "Participants evaluated standardised single-column manuscripts across three line-spacing ratios whilst eye-tracking and comprehension metrics were captured.",
+      "table_caption": "Table 1. Summary of Comprehension Scores by Line Spacing",
+      "table_headers": ["Condition", "Mean Score", "Scan Time (s)"],
+      "table_rows": [
+        ["Single Spacing (1.0x)", "78.4%", "46.2"],
+        ["1.5x Line Spacing", "89.1%", "35.8"],
+        ["Double Spacing (2.0x)", "86.5%", "39.0"]
+      ],
+      "sec3_heading": "3. Conclusion",
+      "sec3_body": "Adopting 1.5x body spacing alongside restrained serif typography strikes a practical balance between page density and reading comfort.",
+      "references_heading": "References",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4th ed.). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Event-Flyer",
+      "title": "Event Flyer",
+      "category": "Marketing",
+      "description": "A5 portrait event flyer with bold hero banner, programme highlights, and registration strip.",
+      "kicker": "COMMUNITY DESIGN SUMMIT",
+      "headline": "Open Publishing & Typography Day",
+      "subheadline": "Practical workshops, live demonstrations, and short talks for writers and educators",
+      "when_label": "WHEN",
+      "when_value": "Saturday, 14 Nov 2026\n09:30 – 16:30",
+      "where_label": "WHERE",
+      "where_value": "Civic Hall B\n20 King's Square, York",
+      "highlights_heading": "Programme Highlights",
+      "highlights": [
+        "Morning Keynote: Designing Documents That Scale Globally",
+        "Live Clinic: Multi-Column Newsletters & House Styles",
+        "Afternoon Panel: Accessibility & Open Standards"
+      ],
+      "cta_text": "Free Entry  •  Register at events.example.co.uk/open-day"
+    },
+    "award_certificate": {
+      "file_stem": "Award-Certificate",
+      "title": "Award Certificate",
+      "category": "Recognition",
+      "description": "A4 landscape recognition certificate with double border and signature block.",
+      "org_name": "MERIDIAN EXCELLENCE TRUST",
+      "title_text": "CERTIFICATE OF ACHIEVEMENT",
+      "subtitle_text": "In Recognition of Outstanding Contribution",
+      "presented_to_label": "This certificate is proudly presented to",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "For exemplary leadership, dedication, and sustained excellence in advancing community documentation standards throughout 2026.",
+      "date_label": "Date Awarded",
+      "date_val": "14 October 2026",
+      "signature_label": "Programme Director",
+      "signature_val": "Dr Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Project-Proposal",
+      "title": "Project Proposal",
+      "category": "Strategy",
+      "description": "B5 handbook project proposal with left-accented headings, milestones, and budget table.",
+      "kicker": "PROJECT CHARTER & PROPOSAL",
+      "doc_title": "Unified Template & Brand Modernisation",
+      "subtitle": "Scope, delivery phases, and resource estimates for Q4 rollout",
+      "meta_client_label": "Sponsor / Client",
+      "meta_client_val": "Northbridge Operations",
+      "meta_ref_label": "Proposal Ref",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Project Lead",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Target Launch",
+      "meta_date_val": "1 December 2026",
+      "sec_overview_heading": "1. Project Overview",
+      "sec_overview_body": "This initiative establishes a central library of standardised document templates across regional teams, removing ad-hoc formatting and ensuring a coherent visual identity.",
+      "sec_objectives_heading": "2. Key Objectives",
+      "objectives": [
+        "Deliver ten role-specific templates matched to local paper standards.",
+        "Support full RTL and East Asian typographic defaults from first launch.",
+        "Complete pilot verification with zero schema or print defects."
+      ],
+      "sec_milestones_heading": "3. Milestones & Budget",
+      "milestone_headers": ["Code", "Deliverable", "Target Date", "Budget"],
+      "milestone_rows": [
+        ["M1", "Information Architecture & Specs", "25 Oct", "£2,600"],
+        ["M2", "Template Authoring & Localisation", "10 Nov", "£5,400"],
+        ["M3", "QA Validation & Team Rollout", "01 Dec", "£2,000"]
+      ],
+      "sec_signoff_heading": "4. Executive Sign-off",
+      "signoff_note": "Approval of this charter authorises Phase M1 commencement and release of the allocated budget.",
+      "footer_note": "PRP-2026-104  •  Unified Template Modernisation"
+    }
+  }
+}

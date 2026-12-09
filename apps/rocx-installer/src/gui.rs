@@ -13,11 +13,11 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AssetSource, Bounds, Context, DevicePixels, FontWeight,
-    ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render,
-    RenderImage, Result as GpuiResult, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, SvgRenderer, SvgSize, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, img, px, size,
+    AnyElement, App, AppContext as _, AssetSource, Bounds, Context, DevicePixels, Div, FontWeight,
+    Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    Pixels, Render, RenderImage, Result as GpuiResult, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, SvgRenderer, SvgSize,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, px, size,
 };
 use rocx_install::{
     ASSOCIATION_CATALOG, AssociationGroup, AssociationPreset, AssociationSelection, InstallEngine,
@@ -36,6 +36,9 @@ const ICON_SVG: &[u8] = include_bytes!("../../../docs/assets/icon.svg");
 
 const WIZARD_WIDTH_PX: f32 = 760.0;
 const WIZARD_HEIGHT_PX: f32 = 590.0;
+const WIZARD_MIN_WIDTH_PX: f32 = 640.0;
+const WIZARD_MIN_HEIGHT_PX: f32 = 480.0;
+const WIZARD_SCROLLBAR_GUTTER_PX: f32 = 18.0;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct InstallerAssets;
@@ -327,6 +330,7 @@ impl InstallerWizardView {
 
         h_flex()
             .w_full()
+            .flex_shrink_0()
             .items_center()
             .justify_between()
             .pb_3()
@@ -371,7 +375,7 @@ impl InstallerWizardView {
             "Rocx is not currently installed for this scope.".to_owned()
         };
 
-        v_flex()
+        let content = v_flex()
             .gap_3()
             .child(
                 div()
@@ -415,8 +419,9 @@ impl InstallerWizardView {
                     cx.notify();
                 }),
                 cx,
-            ))
-            .into_any_element()
+            ));
+
+        scrollable_step_body("installer-welcome-scroll", content).into_any_element()
     }
 
     fn render_options_step(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -471,6 +476,8 @@ impl InstallerWizardView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .px_3()
                             .py_2()
                             .rounded_md()
@@ -527,13 +534,14 @@ impl InstallerWizardView {
                         })),
                 );
         }
-        body.into_any_element()
+        scrollable_step_body("installer-options-scroll", body).into_any_element()
     }
 
     fn render_associations_step(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let active_preset = self.state.associations.matching_preset();
         let presets = h_flex()
+            .flex_shrink_0()
             .gap_2()
             .flex_wrap()
             .child(
@@ -619,42 +627,40 @@ impl InstallerWizardView {
         }
 
         v_flex()
-            .gap_3()
             .flex_1()
             .min_h(px(0.0))
+            .w_full()
+            .min_w_0()
+            .gap_3()
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("Select optional document types to open with Rocx (can be changed anytime in Settings):"),
             )
             .child(presets)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scrollbar()
-                    .pr_2()
-                    .child(list),
-            )
+            .child(associations_list_frame(
+                associations_list_viewport(list),
+                theme.border,
+                theme.background,
+            ))
             .into_any_element()
     }
 
     fn render_result_step(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         if let Some(ref err) = self.state.last_error {
-            return v_flex()
-                .gap_3()
-                .child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.danger)
-                        .text_sm()
-                        .child(format!("Setup failed: {err}")),
-                )
-                .into_any_element();
+            let err_col = v_flex().gap_3().child(
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.danger)
+                    .text_sm()
+                    .child(format!("Setup failed: {err}")),
+            );
+            return scrollable_step_body("installer-result-error-scroll", err_col).into_any_element();
         }
 
         let Some(ref report) = self.state.last_report else {
@@ -695,7 +701,7 @@ impl InstallerWizardView {
             );
         }
 
-        let mut actions = h_flex().gap_2().pt_2();
+        let mut actions = h_flex().flex_shrink_0().gap_2().pt_2();
         if self.state.action != WizardAction::Uninstall {
             let exe = self
                 .engine
@@ -725,7 +731,15 @@ impl InstallerWizardView {
                     })),
             );
         }
-        col.child(actions).into_any_element()
+        v_flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .child(scrollable_step_body("installer-result-scroll", col))
+            .child(actions)
+            .into_any_element()
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -738,6 +752,7 @@ impl InstallerWizardView {
 
         let mut row = h_flex()
             .w_full()
+            .flex_shrink_0()
             .pt_3()
             .border_t_1()
             .border_color(theme.border)
@@ -811,8 +826,76 @@ impl Render for InstallerWizardView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(header)
-            .child(div().flex_1().min_h(px(0.0)).child(body))
+            .child(wizard_body_slot(body))
             .child(footer)
+    }
+}
+
+fn wizard_body_slot(body: AnyElement) -> Div {
+    v_flex()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .child(body)
+}
+
+fn scrollable_step_body(
+    id: &'static str,
+    content: impl IntoElement,
+) -> impl gpui_kit::ParentElement + gpui_kit::Styled + IntoElement {
+    v_flex()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .min_w_0()
+        .pr(px(WIZARD_SCROLLBAR_GUTTER_PX))
+        .pb_1()
+        .child(content)
+        .overflow_y_scrollbar()
+        .id(id)
+}
+
+fn associations_list_viewport(
+    list: impl IntoElement,
+) -> impl gpui_kit::ParentElement + gpui_kit::Styled + IntoElement {
+    v_flex()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .min_w_0()
+        .p_3()
+        .pr(px(WIZARD_SCROLLBAR_GUTTER_PX))
+        .child(list)
+        .overflow_y_scrollbar()
+        .id("installer-assoc-list-scroll")
+}
+
+fn associations_list_frame(viewport: impl IntoElement, border: Hsla, bg: Hsla) -> Div {
+    v_flex()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .min_w_0()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .overflow_hidden()
+        .child(viewport)
+}
+
+fn wizard_window_options(title: String, bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        is_resizable: true,
+        window_min_size: Some(size(px(WIZARD_MIN_WIDTH_PX), px(WIZARD_MIN_HEIGHT_PX))),
+        ..Default::default()
     }
 }
 
@@ -909,15 +992,7 @@ pub fn run_installer_gui_with_identity(identity: InstallIdentity) {
 
             let bounds =
                 Bounds::centered(None, size(px(WIZARD_WIDTH_PX), px(WIZARD_HEIGHT_PX)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.clone().into()),
-                    ..Default::default()
-                }),
-                is_resizable: false,
-                ..Default::default()
-            };
+            let options = wizard_window_options(title.clone(), bounds);
             let view_identity = identity.clone();
             if let Err(err) = gpui_kit::open_window(options, cx, move |_, cx| {
                 cx.new(|cx| InstallerWizardView::new(view_identity, cx))
@@ -940,6 +1015,10 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use gpui_kit::{
+        Bounds, Display, FlexDirection, Hsla, IntoElement as _, Length, Overflow, Styled as _, div,
+        point, px, size,
+    };
     use rocx_install::platform::mock::MockBackend;
     use rocx_install::{
         AssociationPreset, InstallEngine, InstallIdentity, InstallScope, PayloadSource,
@@ -947,7 +1026,12 @@ mod tests {
     };
     use rocx_io::FormatId;
 
-    use super::{InstallerWizardState, WizardAction, WizardStep};
+    use super::{
+        InstallerWizardState, WIZARD_HEIGHT_PX, WIZARD_MIN_HEIGHT_PX, WIZARD_MIN_WIDTH_PX,
+        WIZARD_SCROLLBAR_GUTTER_PX, WIZARD_WIDTH_PX, WizardAction, WizardStep,
+        associations_list_frame, associations_list_viewport, scrollable_step_body,
+        wizard_body_slot, wizard_window_options,
+    };
 
     #[test]
     fn wizard_state_navigates_and_executes_install_modify_uninstall() {
@@ -1006,5 +1090,92 @@ mod tests {
         assert!(uninst_state.effective_install_dir() != &PathBuf::from("Rocx"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wizard_body_slot_is_clipped_flex_column() {
+        let mut slot = wizard_body_slot(div().into_any_element());
+        let style = slot.style();
+        assert_eq!(style.display, Some(Display::Flex));
+        assert_eq!(style.flex_direction, Some(FlexDirection::Column));
+        assert_eq!(style.flex_grow, Some(1.0));
+        assert_eq!(style.min_size.height, Some(Length::from(px(0.0))));
+        assert_eq!(style.min_size.width, Some(Length::from(px(0.0))));
+        assert_eq!(style.overflow.y, Some(Overflow::Hidden));
+    }
+
+    #[test]
+    fn associations_list_frame_owns_border_and_viewport_reserves_scrollbar_gutter() {
+        let mut viewport = associations_list_viewport(div());
+        let vp_style = viewport.style();
+        assert!(
+            vp_style.border_widths.top.is_none()
+                && vp_style.border_widths.right.is_none()
+                && vp_style.border_widths.bottom.is_none()
+                && vp_style.border_widths.left.is_none(),
+            "scrolling associations viewport must not carry borders that scroll with contents"
+        );
+        assert_eq!(vp_style.flex_grow, Some(1.0));
+        assert_eq!(vp_style.min_size.height, Some(Length::from(px(0.0))));
+        assert_eq!(
+            vp_style.padding.right,
+            Some(px(WIZARD_SCROLLBAR_GUTTER_PX).into()),
+            "scrolling associations viewport must reserve right scrollbar gutter after p_3()"
+        );
+
+        let mut frame =
+            associations_list_frame(viewport, Hsla::default(), Hsla::default());
+        let frame_style = frame.style();
+        assert_eq!(frame_style.flex_direction, Some(FlexDirection::Column));
+        assert_eq!(frame_style.flex_grow, Some(1.0));
+        assert_eq!(frame_style.min_size.height, Some(Length::from(px(0.0))));
+        assert_eq!(frame_style.overflow.y, Some(Overflow::Hidden));
+        assert!(
+            frame_style.border_widths.top.is_some()
+                && frame_style.border_widths.right.is_some()
+                && frame_style.border_widths.bottom.is_some()
+                && frame_style.border_widths.left.is_some(),
+            "outer non-scrolling wrapper must own the border"
+        );
+    }
+
+    #[test]
+    fn scrollable_step_body_reserves_scrollbar_gutter_and_shrinks_within_slot() {
+        let mut body = scrollable_step_body("test-step-scroll", div());
+        let style = body.style();
+        assert_eq!(style.flex_grow, Some(1.0));
+        assert_eq!(style.min_size.height, Some(Length::from(px(0.0))));
+        assert_eq!(
+            style.padding.right,
+            Some(px(WIZARD_SCROLLBAR_GUTTER_PX).into()),
+            "scrollable step body must reserve right scrollbar gutter"
+        );
+        assert!(
+            style.border_widths.top.is_none()
+                && style.border_widths.right.is_none()
+                && style.border_widths.bottom.is_none()
+                && style.border_widths.left.is_none(),
+            "scrollable step body must not carry borders"
+        );
+    }
+
+    #[test]
+    fn wizard_window_options_enables_resize_with_sane_minimum_bounds() {
+        let bounds = Bounds::new(
+            point(px(10.0), px(20.0)),
+            size(px(WIZARD_WIDTH_PX), px(WIZARD_HEIGHT_PX)),
+        );
+        let opts = wizard_window_options("Rocx Setup".to_owned(), bounds);
+        assert!(opts.is_resizable);
+        assert_eq!(
+            opts.window_min_size,
+            Some(size(px(WIZARD_MIN_WIDTH_PX), px(WIZARD_MIN_HEIGHT_PX)))
+        );
+        assert!(WIZARD_MIN_WIDTH_PX <= WIZARD_WIDTH_PX);
+        assert!(WIZARD_MIN_HEIGHT_PX <= WIZARD_HEIGHT_PX);
+        assert_eq!(
+            opts.titlebar.and_then(|tb| tb.title),
+            Some("Rocx Setup".into())
+        );
     }
 }

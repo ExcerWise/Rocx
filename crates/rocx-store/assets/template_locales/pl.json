@@ -1,0 +1,322 @@
+{
+  "locale": "pl",
+  "ooxml_lang": "pl-PL",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Poziomo"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "Nowoczesne-CV",
+      "title": "Nowoczesne CV",
+      "category": "Kariera",
+      "description": "Dwukolumnowe CV w formacie A4 z przyciemnionym panelem bocznym i osią doświadczenia.",
+      "full_name": "Katarzyna Zielińska",
+      "headline": "Starsza Projektantka Produktu",
+      "contact_heading": "Kontakt",
+      "email": "k.zielinska@przyklad.pl",
+      "phone": "+48 22 555 01 64",
+      "location": "Warszawa, Polska",
+      "website": "portfolio.przyklad.pl",
+      "skills_heading": "Kluczowe kompetencje",
+      "skills": [
+        "Strategia produktu i planowanie",
+        "Systemy projektowe i typografia",
+        "Badania użytkowników i prototypowanie",
+        "Współpraca międzyzespołowa"
+      ],
+      "languages_heading": "Języki",
+      "languages": [
+        "Polski (Ojczysty)",
+        "Angielski (Biegły)"
+      ],
+      "certifications_heading": "Certyfikaty",
+      "certifications": [
+        "Certyfikowany Specjalista UX",
+        "Dostępność Cyfrowa (CPACC)"
+      ],
+      "summary_heading": "Podsumowanie zawodowe",
+      "summary_body": "Projektantka produktu z ponad 8-letnim doświadczeniem w tworzeniu wieloplatformowych narzędzi biurowych od koncepcji po wdrożenie.",
+      "experience_heading": "Doświadczenie",
+      "exp1_role": "Lead Product Designer — Gwiazda Północy Sp. z o.o.",
+      "exp1_period": "2022 – obecnie",
+      "exp1_bullets": [
+        "Przeprojektowanie głównego edytora dokumentów, skracające czas pracy o 28%.",
+        "Wdrożenie spójnej biblioteki tokenów projektowych dla aplikacji desktop i web."
+      ],
+      "exp2_role": "Projektantka Produktu — Laboratorium Meridian",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Stworzenie dostępnych narzędzi układu wielokolumnowego z zespołem inżynierskim.",
+        "Przeprowadzenie ponad 40 testów użyteczności nawigacji."
+      ],
+      "education_heading": "Wykształcenie",
+      "education_degree": "Licencjat, Projektowanie Interakcji — Politechnika Warszawska",
+      "education_period": "2014 – 2018"
+    },
+    "business_letter": {
+      "file_stem": "Pismo-Biznesowe",
+      "title": "Pismo Biznesowe",
+      "category": "Korespondencja",
+      "description": "Formalny list biznesowy A4 z zielonym paskiem nagłówkowym i blokiem podpisu.",
+      "sender_company": "Grupa Doradcza Wisła",
+      "sender_tagline": "Operacje Strategiczne i Obsługa Klienta",
+      "sender_address": "ul. Mokotowska 49, 00-542 Warszawa",
+      "sender_contact": "kontakt@wisla.przyklad.pl  |  +48 22 555 01 20",
+      "date_line": "14 października 2026 r.",
+      "recipient_name": "Pani Anna Kowalczyk",
+      "recipient_title": "Dyrektor ds. Zakupów",
+      "recipient_company": "Bałtyk Logistyka S.A.",
+      "recipient_address": "al. Grunwaldzka 102, 80-244 Gdańsk",
+      "subject": "Dotyczy: Propozycja przedłużenia rocznej umowy doradczej",
+      "salutation": "Szanowna Pani Dyrektor,",
+      "body_paragraphs": [
+        "dziękujemy za dotychczasową współpracę w minionym roku obrotowym. W załączeniu przesyłamy zaktualizowany zakres usług na kolejny okres roczny, uwzględniający uzgodnione w ubiegłym tygodniu etapy.",
+        "Proponowany harmonogram zachowuje cotygodniowe spotkania przeglądowe oraz dodaje automatyczne raporty kwartalne bez dodatkowych opłat.",
+        "Prosimy o informację do 1 listopada, czy zespół chciałby wprowadzić zmiany w liście produktów. Cieszymy się na dalszą współpracę."
+      ],
+      "closing": "Z poważaniem,",
+      "signer_name": "Marek Nowicki",
+      "signer_role": "Partner Zarządzający, Grupa Doradcza Wisła",
+      "footer_note": "Grupa Doradcza Wisła  •  ul. Mokotowska 49, Warszawa  •  www.wisla.przyklad.pl"
+    },
+    "executive_report": {
+      "file_stem": "Raport-Zarzadczy",
+      "title": "Raport Zarządczy",
+      "category": "Biznes",
+      "description": "Raport A4 ze stroną tytułową, tabelą wskaźników KPI, wyróżnionym boksem i numeracją stron.",
+      "cover_kicker": "ROCZNY PRZEGLĄD OPERACYJNY",
+      "cover_title": "Raport Q4: Gotowość Operacyjna i Wzrost",
+      "cover_subtitle": "Wskaźniki efektywności, ekspansja regionalna i priorytety na kolejny rok",
+      "meta_prepared_for_label": "Przygotowano dla",
+      "meta_prepared_for_val": "Zarządu Spółki",
+      "meta_author_label": "Autor",
+      "meta_author_val": "Dział Strategii i Analiz",
+      "meta_date_label": "Data",
+      "meta_date_val": "14 października 2026",
+      "meta_version_label": "Status",
+      "meta_version_val": "Wersja końcowa v1.0",
+      "header_text": "Raport Q4: Gotowość Operacyjna i Wzrost",
+      "footer_label": "Poufne — Wyłącznie do użytku wewnętrznego",
+      "page_label": "Strona",
+      "of_label": "z",
+      "exec_summary_heading": "1. Streszczenie zarządcze",
+      "callout_title": "Kluczowy wniosek",
+      "callout_body": "Marża operacyjna wzrosła o 4,2 punktu procentowego rok do roku, a czas wdrożenia klienta spadł poniżej 48 godzin.",
+      "analysis_heading": "2. Przegląd kwartalny",
+      "analysis_body": "Konsekwentne inwestycje w automatyzację obiegu dokumentów i lokalne zespoły wsparcia zapewniły równy poziom usług we wszystkich czterech regionach.",
+      "kpi_heading": "2.1 Główne wskaźniki",
+      "kpi_headers": ["Wskaźnik", "Cel", "Realizacja", "Odchylenie"],
+      "kpi_rows": [
+        ["Utrzymanie netto", "108%", "112%", "+4%"],
+        ["Średni czas wdrożenia", "72 godz.", "44 godz.", "-39%"],
+        ["Satysfakcja klientów", "92%", "95%", "+3%"]
+      ],
+      "findings_heading": "3. Zalecane priorytety",
+      "findings": [
+        "Udostępnienie zlokalizowanych szablonów wszystkim oddziałom regionalnym.",
+        "Standaryzacja miesięcznych raportów SLA dla klientów kluczowych.",
+        "Zakończenie planowania mocy na Q1 przed nowymi rekrutacjami."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Faktura-Uslugowa",
+      "title": "Faktura Usługowa",
+      "category": "Finanse",
+      "description": "Przejrzysta faktura A4 z ciemnym nagłówkiem, tabelą pozycji i podsumowaniem VAT.",
+      "company_name": "Studio Jawor Sp. z o.o.",
+      "company_address": "ul. Floriańska 18, 31-021 Kraków",
+      "company_contact": "faktury@jawor.przyklad.pl  |  NIP: 676-000-12-34",
+      "invoice_badge": "FAKTURA",
+      "bill_to_heading": "Nabywca",
+      "client_name": "Horyzont Handel S.A.",
+      "client_address": "ul. Święty Marcin 40, 61-807 Poznań",
+      "client_email": "ksiegowosc@horyzont.przyklad.pl",
+      "meta_heading": "Szczegóły faktury",
+      "invoice_no_label": "Nr faktury",
+      "invoice_no_val": "FV/2026/0418",
+      "issue_date_label": "Data wystawienia",
+      "issue_date_val": "14.10.2026",
+      "due_date_label": "Termin płatności",
+      "due_date_val": "13.11.2026",
+      "po_label": "Nr zamówienia",
+      "po_val": "ZAM-8831",
+      "table_headers": ["Nazwa usługi", "Ilość", "Cena jedn.", "Wartość netto"],
+      "line_items": [
+        ["Konsultacje architektury dokumentów", "18 godz.", "450,00 zł", "8 100,00 zł"],
+        ["Wdrożenie systemu szablonów i stylów", "1 pak.", "3 600,00 zł", "3 600,00 zł"],
+        ["Szkolenie zespołu (zdalne)", "4 godz.", "380,00 zł", "1 520,00 zł"]
+      ],
+      "subtotal_label": "Razem netto",
+      "subtotal_val": "13 220,00 zł",
+      "tax_label": "VAT (23%)",
+      "tax_val": "3 040,60 zł",
+      "total_label": "Do zapłaty brutto",
+      "total_val": "16 260,60 zł",
+      "terms_heading": "Warunki płatności",
+      "terms_body": "Płatność przelewem w terminie 30 dni na konto Studio Jawor Sp. z o.o. z podaniem numeru FV/2026/0418."
+    },
+    "newsletter": {
+      "file_stem": "Biuletyn-Dwukolumnowy",
+      "title": "Biuletyn Dwukolumnowy",
+      "category": "Redakcja",
+      "description": "Biuletyn A4 z winietą tytułową i dwukolumnowym układem redakcyjnym.",
+      "masthead_title": "KURIER MERIDIAN",
+      "masthead_subtitle": "Aktualności społeczności, porady redakcyjne i wydarzenia",
+      "issue_line": "Numer 42  •  Jesień 2026  •  Wydanie kwartalne",
+      "lead_heading": "Spójne standardy w codziennej pracy",
+      "lead_paragraphs": [
+        "Zarówno w małych zespołach, jak i w instytucjach publicznych przejrzyste szablony dokumentów oszczędzają co tydzień wiele godzin ręcznego formatowania.",
+        "Oddzielenie układu graficznego od codziennego pisania pozwala autorom skupić się na jasności przekazu."
+      ],
+      "spotlight_title": "Wyróżnienie redakcji",
+      "spotlight_body": "„Dobrze zaprojektowany szablon zamienia złożone wytyczne w wygodny punkt wyjścia dla każdego autora.”",
+      "side_heading": "Nadchodzące warsztaty otwarte",
+      "side_paragraphs": [
+        "Zapraszamy 5 listopada na otwarte spotkanie o podstawach typografii, dostępnych tabelach i publikacjach wielojęzycznych.",
+        "Udział jest bezpłatny dla nauczycieli, stowarzyszeń i niezależnych autorów."
+      ],
+      "footer_note": "Kurier Meridian  •  Kwartalnik  •  redakcja@meridian.przyklad.pl"
+    },
+    "meeting_minutes": {
+      "file_stem": "Notatka-Ze-Spotkania",
+      "title": "Notatka ze Spotkania",
+      "category": "Zespół",
+      "description": "Protokół spotkania A4 z tabelą organizacyjną, numerowaną agendą i listą zadań.",
+      "header_kicker": "SYNCHRONIZACJA ZESPOŁU",
+      "doc_title": "Protokół Komitetu Produktowego",
+      "meta_date_label": "Data",
+      "meta_date_val": "14 października 2026",
+      "meta_time_label": "Godzina",
+      "meta_time_val": "10:00 – 11:00",
+      "meta_location_label": "Miejsce",
+      "meta_location_val": "Sala B / Wideokonferencja",
+      "meta_chair_label": "Prowadzący",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Protokolant",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Uczestnicy",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Porządek obrad i dyskusja",
+      "agenda_items": [
+        "Przegląd kamieni milowych Q4 i kryteriów jakości.",
+        "Zatwierdzenie listy kontrolnej lokalizacji dla 16 języków.",
+        "Przydział zadań przy aktualizacji dokumentacji."
+      ],
+      "decisions_heading": "Kluczowe decyzje",
+      "decisions_body": "Jednomyślnie zatwierdzono zamrożenie zakresu funkcji na 30 października oraz dwutygodniowe audyty dostępności przed premierą.",
+      "actions_heading": "Lista działań",
+      "actions_headers": ["Zadanie", "Osoba", "Termin", "Status"],
+      "actions_rows": [
+        ["Zakończyć przegląd szablonów", "M. Chen", "21 paź", "W toku"],
+        ["Opublikować listę wydania", "S. Patel", "23 paź", "Oczekuje"],
+        ["Umówić pokaz wewnętrzny", "L. Novak", "25 paź", "Zaplanowane"]
+      ],
+      "next_meeting_note": "Kolejne spotkanie: 28 października 2026 o godz. 10:00"
+    },
+    "academic_paper": {
+      "file_stem": "Artykul-Naukowy",
+      "title": "Artykuł Naukowy",
+      "category": "Badania",
+      "description": "Artykuł naukowy A4 ze streszczeniem, trzywierszową tabelą wyników i bibliografią.",
+      "running_header": "CZYTELNOŚĆ TYPOGRAFICZNA W DOKUMENTACH WIELOJĘZYCZNYCH",
+      "paper_title": "Ocena czytelności typograficznej w wielojęzycznych obiegach cyfrowych",
+      "authors": "dr Elena Vance  •  mgr Marcus Thorne",
+      "affiliation": "Katedra Projektowania Informacji, Uniwersytet Północny",
+      "abstract_heading": "Streszczenie",
+      "abstract_body": "Artykuł bada wpływ spójnych hierarchii stylów, interlinii oraz doboru krojów pisma na zrozumienie tekstu w szablonach łacińskich, prawostronnych i wschodnioazjatyckich. Próby kontrolne wykazują skrócenie czasu skanowania o 22%.",
+      "keywords_line": "Słowa kluczowe: typografia, szablony dokumentów, czytelność, układ wielojęzyczny",
+      "sec1_heading": "1. Wstęp",
+      "sec1_body": "Cyfrowe tworzenie dokumentów obejmuje różnorodne systemy pisma i normy papieru. Spójne znaczniki struktury zapewniają przewidywalną paginację oraz dostępność.",
+      "sec2_heading": "2. Metodologia i obserwacje",
+      "sec2_body": "Uczestnicy oceniali ustandaryzowane maszynopisy w trzech wariantach interlinii przy jednoczesnym pomiarze czasu czytania i zrozumienia.",
+      "table_caption": "Tabela 1. Zestawienie wyników zrozumienia tekstu według interlinii",
+      "table_headers": ["Wariant", "Średni wynik", "Czas (s)"],
+      "table_rows": [
+        ["Interlinia pojedyncza (1,0x)", "78,4%", "46,2"],
+        ["Interlinia 1,5x", "89,1%", "35,8"],
+        ["Interlinia podwójna (2,0x)", "86,5%", "39,0"]
+      ],
+      "sec3_heading": "3. Wnioski",
+      "sec3_body": "Zastosowanie interlinii 1,5x wraz z wyważonym pismem szeryfowym zapewnia optymalną równowagę między gęstością strony a komfortem lektury.",
+      "references_heading": "Bibliografia",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (wyd. 4). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Ulotka-Wydarzenia",
+      "title": "Ulotka Wydarzenia",
+      "category": "Marketing",
+      "description": "Poręczna ulotka A5 z banerem tytułowym, siatką czasu i miejsca oraz programem.",
+      "kicker": "SPOTKANIE PROJEKTOWE",
+      "headline": "Dzień Otwartego Wydawnictwa i Typografii",
+      "subheadline": "Praktyczne warsztaty, pokazy na żywo i krótkie prelekcje dla twórców i nauczycieli",
+      "when_label": "KIEDY",
+      "when_value": "Sobota, 14 list. 2026\n09:30 – 16:30",
+      "where_label": "GDZIE",
+      "where_value": "Centrum Kultury Sala B\nul. Długa 20, Gdańsk",
+      "highlights_heading": "Program wydarzenia",
+      "highlights": [
+        "Wykład otwarcia: Szablony gotowe na wiele języków",
+        "Warsztat: Biuletyny kolumnowe i własne style",
+        "Panel: Dostępność cyfrowa i otwarte formaty"
+      ],
+      "cta_text": "Wstęp wolny  •  Rejestracja: events.przyklad.pl/dzien-otwarty"
+    },
+    "award_certificate": {
+      "file_stem": "Certyfikat-Uznania",
+      "title": "Certyfikat Uznania",
+      "category": "Wyróżnienie",
+      "description": "Dyplom A4 poziomy z podwójną ramką ozdobną i blokiem podpisów.",
+      "org_name": "FUNDACJA MERIDIAN NA RZECZ DOSKONAŁOŚCI",
+      "title_text": "CERTYFIKAT OSIĄGNIĘCIA",
+      "subtitle_text": "W uznaniu wybitnego wkładu i zaangażowania",
+      "presented_to_label": "Niniejszy certyfikat zostaje uroczyście przyznany",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "Za wzorowe przywództwo, oddanie i nieustanną doskonałość w rozwijaniu standardów dokumentacji w roku 2026.",
+      "date_label": "Data wręczenia",
+      "date_val": "14 października 2026",
+      "signature_label": "Dyrektor programu",
+      "signature_val": "dr Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Propozycja-Projektu",
+      "title": "Propozycja Projektu",
+      "category": "Strategia",
+      "description": "Wniosek projektowy w formacie B5 z akcentowanymi nagłówkami, harmonogramem i budżetem.",
+      "kicker": "KARTA I PROPOZYCJA PROJEKTU",
+      "doc_title": "Modernizacja Systemu Szablonów",
+      "subtitle": "Zakres, etapy realizacji i kosztorys wdrożenia na IV kwartał",
+      "meta_client_label": "Zleceniodawca",
+      "meta_client_val": "Operacje Północ",
+      "meta_ref_label": "ID projektu",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Kierownik",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Planowany start",
+      "meta_date_val": "1 grudnia 2026",
+      "sec_overview_heading": "1. Przegląd projektu",
+      "sec_overview_body": "Inicjatywa tworzy centralną bibliotekę ujednoliconych szablonów dla oddziałów regionalnych, eliminując ręczne poprawki formatowania.",
+      "sec_objectives_heading": "2. Główne cele",
+      "objectives": [
+        "Dostarczenie dziesięciu szablonów dopasowanych do lokalnych norm papieru.",
+        "Pełne wsparcie dla języków RTL oraz pism wschodnioazjatyckich.",
+        "Zakończenie pilotażu bez błędów schematu i wydruku."
+      ],
+      "sec_milestones_heading": "3. Kamienie milowe i budżet",
+      "milestone_headers": ["Kod", "Produkt", "Termin", "Budżet"],
+      "milestone_rows": [
+        ["M1", "Architektura i specyfikacja", "25 paź", "11 500 zł"],
+        ["M2", "Tworzenie i lokalizacja", "10 lis", "24 800 zł"],
+        ["M3", "Testy QA i wdrożenie", "01 gru", "9 200 zł"]
+      ],
+      "sec_signoff_heading": "4. Zatwierdzenie zarządcze",
+      "signoff_note": "Zatwierdzenie niniejszej karty uruchamia fazę M1 oraz przypisany budżet.",
+      "footer_note": "PRP-2026-104  •  Modernizacja Systemu Szablonów"
+    }
+  }
+}

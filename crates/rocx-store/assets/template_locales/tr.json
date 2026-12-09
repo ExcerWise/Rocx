@@ -1,0 +1,322 @@
+{
+  "locale": "tr",
+  "ooxml_lang": "tr-TR",
+  "format_labels": {
+    "standard_portrait": "A4",
+    "compact_portrait": "A5",
+    "handbook_portrait": "B5",
+    "landscape": "A4 Yatay"
+  },
+  "templates": {
+    "modern_resume": {
+      "file_stem": "Modern-Ozgecmis",
+      "title": "Modern Özgeçmiş",
+      "category": "Kariyer",
+      "description": "Gölgeli kenar çubuklu, iki sütunlu ve düzenli iş geçmişi sunan A4 özgeçmiş şablonu.",
+      "full_name": "Elif Yılmaz",
+      "headline": "Kıdemli Ürün Tasarımcısı",
+      "contact_heading": "İletişim",
+      "email": "elif.yilmaz@ornek.com.tr",
+      "phone": "+90 212 555 01 48",
+      "location": "İstanbul, Türkiye",
+      "website": "portfolyo.ornek.com.tr",
+      "skills_heading": "Temel Yetkinlikler",
+      "skills": [
+        "Ürün Stratejisi ve Yol Haritası",
+        "Tasarım Sistemleri ve Tipografi",
+        "Kullanıcı Araştırması ve Prototipleme",
+        "Çapraz Ekip Liderliği"
+      ],
+      "languages_heading": "Diller",
+      "languages": [
+        "Türkçe (Ana Dil)",
+        "İngilizce (İleri Düzey)"
+      ],
+      "certifications_heading": "Sertifikalar",
+      "certifications": [
+        "UX Kullanılabilirlik Uzmanı",
+        "Erişilebilirlik Uzmanı (CPACC)"
+      ],
+      "summary_heading": "Profesyonel Özet",
+      "summary_body": "Kavram aşamasından küresel sürüme kadar çok platformlu üretkenlik uygulamalarını yöneten 8+ yıl deneyimli ürün tasarımcısı.",
+      "experience_heading": "İş Deneyimi",
+      "exp1_role": "Baş Ürün Tasarımcısı — Kuzeyyıldızı Yazılım A.Ş.",
+      "exp1_period": "2022 – Günümüz",
+      "exp1_bullets": [
+        "Ana belge düzenleme alanını yenileyerek görev tamamlama süresini %28 kısalttı.",
+        "Masaüstü ve web için ortak tasarım belirteç kütüphanesini oluşturdu."
+      ],
+      "exp2_role": "Ürün Tasarımcısı — Meridyen Laboratuvarları",
+      "exp2_period": "2019 – 2022",
+      "exp2_bullets": [
+        "Mühendislik ekibiyle erişilebilir çok sütunlu sayfa araçlarını geliştirdi.",
+        "Gezinme akışlarını doğrulamak için 40'tan fazla kullanılabilirlik testi yönetti."
+      ],
+      "education_heading": "Eğitim",
+      "education_degree": "Etkileşim Tasarımı Lisans — İstanbul Teknik Üniversitesi",
+      "education_period": "2014 – 2018"
+    },
+    "business_letter": {
+      "file_stem": "Resmi-Is-Mektubu",
+      "title": "Resmî İş Mektubu",
+      "category": "Yazışma",
+      "description": "Yeşil antet şeritli, konu çizgili ve imza bloklu resmi A4 iş mektubu şablonu.",
+      "sender_company": "Boğaziçi Danışmanlık Grubu",
+      "sender_tagline": "Stratejik Operasyonlar ve Müşteri Hizmetleri",
+      "sender_address": "Büyükdere Cad. No: 120, 34394 Şişli / İstanbul",
+      "sender_contact": "iletisim@bogazici.ornek.com.tr  |  +90 212 555 01 90",
+      "date_line": "14 Ekim 2026",
+      "recipient_name": "Sayın Zeynep Demir",
+      "recipient_title": "Satın Alma Müdürü",
+      "recipient_company": "Anadolu Lojistik A.Ş.",
+      "recipient_address": "Atatürk Bulvarı No: 84, 06440 Çankaya / Ankara",
+      "subject": "Konu: Yıllık Danışmanlık Sözleşmesi Yenileme Teklifi",
+      "salutation": "Sayın Zeynep Hanım,",
+      "body_paragraphs": [
+        "Geride bıraktığımız mali yıl boyunca sürdürdüğünüz değerli iş birliği için teşekkür ederiz. Geçen hafta gözden geçirdiğimiz teslimat hedeflerini içeren yeni dönem hizmet kapsamımız ekte sunulmuştur.",
+        "Önerilen takvim, haftalık değerlendirme toplantılarını korurken ek ücret olmaksızın otomatik üç aylık özet raporlarını da kapsamaktadır.",
+        "Teslimat planında değişiklik talep etmeniz halinde 1 Kasım tarihine kadar bize bilgi vermenizi rica eder, verimli bir yıl dileriz."
+      ],
+      "closing": "Saygılarımızla,",
+      "signer_name": "Kerem Aydın",
+      "signer_role": "Yönetici Ortak, Boğaziçi Danışmanlık Grubu",
+      "footer_note": "Boğaziçi Danışmanlık Grubu  •  Büyükdere Cad. No: 120, İstanbul  •  www.bogazici.ornek.com.tr"
+    },
+    "executive_report": {
+      "file_stem": "Yonetici-Raporu",
+      "title": "Yönetici Raporu",
+      "category": "İş Dünyası",
+      "description": "Kapak sayfalı, KPI özet tablolu, vurgu kutulu ve sayfa numaralı A4 yönetici raporu.",
+      "cover_kicker": "YILLIK OPERASYON ÖZETİ",
+      "cover_title": "4. Çeyrek Operasyonel Hazırlık ve Büyüme Raporu",
+      "cover_subtitle": "Performans ölçütleri, bölgesel genişleme verileri ve gelecek yıl öncelikleri",
+      "meta_prepared_for_label": "Sunulan Makam",
+      "meta_prepared_for_val": "Üst Yönetim Kurulu",
+      "meta_author_label": "Hazırlayan",
+      "meta_author_val": "Strateji ve Analiz Ofisi",
+      "meta_date_label": "Tarih",
+      "meta_date_val": "14 Ekim 2026",
+      "meta_version_label": "Durum",
+      "meta_version_val": "Nihai Sürüm v1.0",
+      "header_text": "4. Çeyrek Operasyonel Hazırlık ve Büyüme Raporu",
+      "footer_label": "Gizli — Kurum İçi Dağıtım",
+      "page_label": "Sayfa",
+      "of_label": "/",
+      "exec_summary_heading": "1. Yönetici Özeti",
+      "callout_title": "Temel Çıkarım",
+      "callout_body": "Faaliyet kâr marjı yıllık bazda 4,2 puan artarken müşteri uyum süresi 48 saatin altına geriledi.",
+      "analysis_heading": "2. Çeyreklik Performans Görünümü",
+      "analysis_body": "Şablon otomasyonuna ve bölgesel destek merkezlerine yapılan sürekli yatırımlar dört bölgede de tutarlı hizmet kalitesi sağladı.",
+      "kpi_heading": "2.1 Temel Göstergeler",
+      "kpi_headers": ["Gösterge", "Hedef", "Gerçekleşen", "Sapma"],
+      "kpi_rows": [
+        ["Net Müşteri Tutma", "%108", "%112", "+%4"],
+        ["Ort. Başlangıç Süresi", "72 saat", "44 saat", "-%39"],
+        ["Müşteri Memnuniyeti", "%92", "%95", "+%3"]
+      ],
+      "findings_heading": "3. Önerilen Öncelikler",
+      "findings": [
+        "Yerelleştirilmiş başlangıç şablonlarını tüm bölge ekiplerine yaymak.",
+        "Kurumsal hesaplar için aylık SLA panolarını standartlaştırmak.",
+        "Bölgesel işe alımlar öncesinde 1. çeyrek kapasite planını tamamlamak."
+      ]
+    },
+    "service_invoice": {
+      "file_stem": "Hizmet-Faturasi",
+      "title": "Hizmet Faturası",
+      "category": "Finans",
+      "description": "Koyu başlık şeritli, kalem tablolu ve KDV toplam özetli A4 fatura şablonu.",
+      "company_name": "Sedir Stüdyo Ltd. Şti.",
+      "company_address": "Kıbrıs Şehitleri Cad. No: 45, 35220 Konak / İzmir",
+      "company_contact": "fatura@sedir.ornek.com.tr  |  VKN: 7580012345",
+      "invoice_badge": "FATURA",
+      "bill_to_heading": "Sayın / Alıcı",
+      "client_name": "Ufuk Perakende A.Ş.",
+      "client_address": "Bağdat Cad. No: 210, 34728 Kadıköy / İstanbul",
+      "client_email": "muhasebe@ufuk.ornek.com.tr",
+      "meta_heading": "Fatura Bilgileri",
+      "invoice_no_label": "Fatura No",
+      "invoice_no_val": "FTR-2026-0418",
+      "issue_date_label": "Düzenleme Tarihi",
+      "issue_date_val": "14.10.2026",
+      "due_date_label": "Son Ödeme",
+      "due_date_val": "13.11.2026",
+      "po_label": "Sipariş Ref.",
+      "po_val": "SIP-8831",
+      "table_headers": ["Hizmet Açıklaması", "Miktar", "Birim Fiyat", "Tutar"],
+      "line_items": [
+        ["Belge İş Akışı Mimarisi Danışmanlığı", "18 saat", "3.200,00 ₺", "57.600,00 ₺"],
+        ["Özel Şablon ve Stil Sistemi Kurulumu", "1 paket", "24.000,00 ₺", "24.000,00 ₺"],
+        ["Ekip Eğitimi Atölyesi (Çevrimiçi)", "4 saat", "2.600,00 ₺", "10.400,00 ₺"]
+      ],
+      "subtotal_label": "Ara Toplam",
+      "subtotal_val": "92.000,00 ₺",
+      "tax_label": "KDV (%20)",
+      "tax_val": "18.400,00 ₺",
+      "total_label": "Genel Toplam",
+      "total_val": "110.400,00 ₺",
+      "terms_heading": "Ödeme Koşulları",
+      "terms_body": "Fatura tutarının 30 gün içinde FTR-2026-0418 açıklaması ile Sedir Stüdyo Ltd. Şti. hesabına havale edilmesi rica olunur."
+    },
+    "newsletter": {
+      "file_stem": "Iki-Sutunlu-Bulten",
+      "title": "İki Sütunlu Bülten",
+      "category": "Editoryal",
+      "description": "Tam genişlikte manşet bandı ve ayırıcı çizgili iki sütunlu A4 bülten şablonu.",
+      "masthead_title": "MERİDYEN BÜLTENİ",
+      "masthead_subtitle": "Topluluk Haberleri, Tasarım Notları ve Mevsimlik Öne Çıkanlar",
+      "issue_line": "Sayı 42  •  Sonbahar 2026  •  Üç Aylık Yayın",
+      "lead_heading": "Günlük İşlerde Kalıcı Belge Düzeni",
+      "lead_paragraphs": [
+        "Küçük ekiplerden kamu kurumlarına kadar net belge standartları her hafta saatlerce süren biçimlendirme işini ortadan kaldırır. Bu sayıda ortak şablonlara geçen ekipleri inceliyoruz.",
+        "Sayfa düzeni ile metin yazımını ayırarak yazarların doğrudan içeriğe odaklanmasını sağlayabilirsiniz."
+      ],
+      "spotlight_title": "Editörden Not",
+      "spotlight_body": "\"İyi hazırlanmış bir şablon, karmaşık kurumsal kuralları her ekip üyesi için zahmetsiz bir başlangıca dönüştürür.\"",
+      "side_heading": "Yaklaşan Açık Atölyeler",
+      "side_paragraphs": [
+        "5 Kasım'daki açık yayın kliniğimize katılarak temel tipografi, erişilebilir tablo tasarımı ve çok dilli sayfa düzenini öğrenin.",
+        "Eğitmenler, sivil gruplar ve bağımsız yazarlar için katılım ücretsizdir."
+      ],
+      "footer_note": "Meridyen Bülteni  •  Üç Aylık Yayın  •  bulten@meridyen.ornek.com.tr"
+    },
+    "meeting_minutes": {
+      "file_stem": "Toplanti-Tutanagi",
+      "title": "Toplantı Tutanağı",
+      "category": "Ekip",
+      "description": "Katılımcı tablosu, numaralı gündem maddeleri ve eylem planı içeren A4 tutanak şablonu.",
+      "header_kicker": "EKİP EŞGÜDÜM VE YÖNETİŞİM",
+      "doc_title": "Ürün Yönlendirme Kurulu Tutanağı",
+      "meta_date_label": "Tarih",
+      "meta_date_val": "14 Ekim 2026",
+      "meta_time_label": "Saat",
+      "meta_time_val": "10:00 – 11:00",
+      "meta_location_label": "Yer",
+      "meta_location_val": "Toplantı Odası B / Çevrimiçi",
+      "meta_chair_label": "Yönetici",
+      "meta_chair_val": "Alex Rivera",
+      "meta_recorder_label": "Raportör",
+      "meta_recorder_val": "Samira Patel",
+      "meta_attendees_label": "Katılımcılar",
+      "meta_attendees_val": "A. Rivera, S. Patel, M. Chen, L. Novak",
+      "agenda_heading": "Gündem ve Görüşmeler",
+      "agenda_items": [
+        "4. çeyrek sürüm hedefleri ve kalite kapılarının gözden geçirilmesi.",
+        "16 desteklenen dil için yerelleştirme kontrol listesinin onaylanması.",
+        "Kullanıcı kılavuzu güncellemeleri için sorumluların atanması."
+      ],
+      "decisions_heading": "Alınan Kararlar",
+      "decisions_body": "30 Ekim özellik dondurma tarihi oybirliğiyle kabul edildi ve sürüm öncesi iki haftalık erişilebilirlik denetimleri onaylandı.",
+      "actions_heading": "Eylem Maddeleri",
+      "actions_headers": ["Görev", "Sorumlu", "Termin", "Durum"],
+      "actions_rows": [
+        ["Şablon yerelleştirme incelemesi", "M. Chen", "21 Eki", "Devam Ediyor"],
+        ["Sürüm kontrol listesini yayınla", "S. Patel", "23 Eki", "Beklemede"],
+        ["Paydaş sunumunu planla", "L. Novak", "25 Eki", "Planlandı"]
+      ],
+      "next_meeting_note": "Sonraki Toplantı: 28 Ekim 2026 saat 10:00"
+    },
+    "academic_paper": {
+      "file_stem": "Akademik-Makale",
+      "title": "Akademik Makale",
+      "category": "Araştırma",
+      "description": "Özet kutulu, üç çizgili veri tablolu ve asılı girintili kaynakçalı A4 makale şablonu.",
+      "running_header": "ÇOK DİLLİ BELGELERDE TİPOGRAFİK OKUNAKLILIK",
+      "paper_title": "Çok Dilli Dijital İş Akışlarında Tipografik Okunaklılığın Değerlendirilmesi",
+      "authors": "Dr. Elena Vance  •  Marcus Thorne, Y. Lisans",
+      "affiliation": "Bilgi Tasarımı Bölümü, Kuzeyköprü Üniversitesi",
+      "abstract_heading": "Özet",
+      "abstract_body": "Bu çalışma, tutarlı stil hiyerarşilerinin, satır aralığının ve alfabe uyumlu yazı tipi eşleştirmelerinin Latin, sağdan sola ve Doğu Asya şablonlarında okuma anlaşılırlığına etkisini incelemektedir. Deneyler tarama süresinin %22 azaldığını göstermektedir.",
+      "keywords_line": "Anahtar Kelimeler: tipografi, belge şablonları, okunaklılık, çok dilli düzen",
+      "sec1_heading": "1. Giriş",
+      "sec1_body": "Dijital belge üretimi farklı yazı sistemlerini ve kağıt standartlarını kapsar. Tutarlı yapısal işaretleme öngörülebilir sayfalama ve erişilebilirlik sağlar.",
+      "sec2_heading": "2. Yöntem ve Bulgular",
+      "sec2_body": "Katılımcılar üç farklı satır aralığı oranında standartlaştırılmış metinleri değerlendirirken okuma süresi ve anlama puanları kaydedildi.",
+      "table_caption": "Tablo 1. Satır Aralığına Göre Anlama Puanları",
+      "table_headers": ["Koşul", "Ortalama Puan", "Süre (sn)"],
+      "table_rows": [
+        ["Tek Satır Aralığı (1,0x)", "%78,4", "46,2"],
+        ["1,5 Satır Aralığı", "%89,1", "35,8"],
+        ["Çift Satır Aralığı (2,0x)", "%86,5", "39,0"]
+      ],
+      "sec3_heading": "3. Sonuç",
+      "sec3_body": "Dengeli tırnaklı yazı tipiyle birlikte 1,5x satır aralığı kullanımı, bilgi yoğunluğu ve okuma konforu arasında ideal denge sunar.",
+      "references_heading": "Kaynakça",
+      "references": [
+        "Bringhurst, R. (2019). The Elements of Typographic Style (4. basım). Hartley & Marks.",
+        "Carter, M., & Lee, H. (2024). Cross-Script Document Layout Standards. Journal of Digital Publishing, 18(2), 44–59."
+      ]
+    },
+    "event_flyer": {
+      "file_stem": "Etkinlik-Brosuru",
+      "title": "Etkinlik Broşürü",
+      "category": "Pazarlama",
+      "description": "Çarpıcı üst banner, tarih-konum kutusu ve program listesi içeren kompakt A5 broşür.",
+      "kicker": "TOPLULUK TASARIM BULUŞMASI",
+      "headline": "Açık Yayıncılık ve Tipografi Günü",
+      "subheadline": "Yazarlar ve eğitimciler için uygulamalı atölyeler, canlı gösteriler ve kısa konuşmalar",
+      "when_label": "NE ZAMAN",
+      "when_value": "Cumartesi, 14 Kas 2026\n09:30 – 16:30",
+      "where_label": "NEREDE",
+      "where_value": "Kültür Merkezi Salon B\nCumhuriyet Meydanı No: 20, İzmir",
+      "highlights_heading": "Programda Öne Çıkanlar",
+      "highlights": [
+        "Açılış Konuşması: Küresel Ölçekte Belge Tasarımı",
+        "Uygulama Atölyesi: Çok Sütunlu Bültenler ve Stiller",
+        "Panel: Erişilebilirlik ve Açık Standartlar"
+      ],
+      "cta_text": "Katılım Ücretsizdir  •  Kayıt: events.ornek.com.tr/acik-gun"
+    },
+    "award_certificate": {
+      "file_stem": "Basari-Sertifikasi",
+      "title": "Başarı Sertifikası",
+      "category": "Ödül",
+      "description": "Çift süslü kenarlıklı ve çift imzalı yatay A4 takdir ve başarı sertifikası.",
+      "org_name": "MERİDYEN MÜKEMMELLİK VAKFI",
+      "title_text": "BAŞARI SERTİFİKASI",
+      "subtitle_text": "Üstün Katkı ve Başarı Takdiri",
+      "presented_to_label": "Bu sertifika onurla takdim edilir",
+      "recipient_name": "Morgan Ellis",
+      "citation_body": "2026 yılı boyunca topluluk belge standartlarının geliştirilmesinde sergilediği örnek liderlik, özveri ve sürekli mükemmellik için.",
+      "date_label": "Veriliş Tarihi",
+      "date_val": "14 Ekim 2026",
+      "signature_label": "Program Direktörü",
+      "signature_val": "Dr. Hannah Sterling"
+    },
+    "project_proposal": {
+      "file_stem": "Proje-Teklifi",
+      "title": "Proje Teklifi",
+      "category": "Strateji",
+      "description": "Sol kenarlıklı başlıklar, kilometre taşları ve bütçe tablosu içeren B5 proje teklifi.",
+      "kicker": "PROJE BERATI VE TEKLİFİ",
+      "doc_title": "Birleşik Şablon ve Marka Yenilemesi",
+      "subtitle": "4. çeyrek yayılımı için kapsam, teslimat aşamaları ve kaynak tahmini",
+      "meta_client_label": "Kurum / Müşteri",
+      "meta_client_val": "Kuzeyköprü Operasyon",
+      "meta_ref_label": "Teklif Kodu",
+      "meta_ref_val": "PRP-2026-104",
+      "meta_lead_label": "Proje Lideri",
+      "meta_lead_val": "Taylor Morgan",
+      "meta_date_label": "Hedef Tarih",
+      "meta_date_val": "1 Aralık 2026",
+      "sec_overview_heading": "1. Proje Özeti",
+      "sec_overview_body": "Bu girişim, tüm bölgesel ekipler için standartlaştırılmış bir şablon kütüphanesi kurarak dağınık biçimlendirmeyi ortadan kaldırır.",
+      "sec_objectives_heading": "2. Temel Hedefler",
+      "objectives": [
+        "Yerel kağıt standartlarına uygun on farklı amaçlı şablon sunmak.",
+        "Sağdan sola ve Doğu Asya dillerini kutudan çıktığı gibi desteklemek.",
+        "Pilot doğrulamayı sıfır şema veya baskı hatasıyla tamamlamak."
+      ],
+      "sec_milestones_heading": "3. Aşamalar ve Bütçe",
+      "milestone_headers": ["Kod", "Teslimat", "Hedef", "Bütçe"],
+      "milestone_rows": [
+        ["M1", "Bilgi Mimarisi ve Şartname", "25 Eki", "85.000 ₺"],
+        ["M2", "Şablon Üretimi ve Yerelleştirme", "10 Kas", "180.000 ₺"],
+        ["M3", "Kalite Testi ve Yayılım", "01 Ara", "68.000 ₺"]
+      ],
+      "sec_signoff_heading": "4. Yönetici Onayı",
+      "signoff_note": "Bu belgenin onaylanması M1 aşamasının başlatılmasına ve belirtilen bütçenin tahsisine yetki verir.",
+      "footer_note": "PRP-2026-104  •  Birleşik Şablon Yenilemesi"
+    }
+  }
+}
