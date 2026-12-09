@@ -459,6 +459,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
 enum CodePage {
     #[default]
     Cp1252,
+    Cp949,
     Utf8,
 }
 
@@ -565,6 +566,8 @@ struct RtfParser<'a> {
     warnings: &'a mut WarningCollector,
     ast: RtfDocAst,
     codepage: CodePage,
+    default_font_idx: Option<i32>,
+    font_codepages: BTreeMap<i32, CodePage>,
     stack: Vec<GroupFrame>,
     destinations_seen: usize,
     ast_nodes_seen: usize,
@@ -610,6 +613,8 @@ impl<'a> RtfParser<'a> {
             warnings,
             ast: RtfDocAst::default(),
             codepage: CodePage::Cp1252,
+            default_font_idx: None,
+            font_codepages: BTreeMap::new(),
             stack: Vec::new(),
             destinations_seen: 0,
             ast_nodes_seen: 0,
@@ -1025,6 +1030,11 @@ impl<'a> RtfParser<'a> {
             && matches!(top.dest, DestKind::FontEntry(None) | DestKind::FontTbl)
         {
             top.dest = DestKind::FontEntry(Some(id));
+        } else if name == "fcharset"
+            && param == Some(129)
+            && let DestKind::FontEntry(Some(id)) = self.current_dest()
+        {
+            self.font_codepages.insert(id, CodePage::Cp949);
         }
     }
 
@@ -1118,12 +1128,13 @@ impl<'a> RtfParser<'a> {
         match name {
             "ansi" => self.codepage = CodePage::Cp1252,
             "ansicpg" => {
-                self.codepage = if param == Some(65001) {
-                    CodePage::Utf8
-                } else {
-                    CodePage::Cp1252
+                self.codepage = match param {
+                    Some(65001) => CodePage::Utf8,
+                    Some(949) => CodePage::Cp949,
+                    _ => CodePage::Cp1252,
                 };
             }
+            "deff" => self.default_font_idx = param,
             "uc" => {
                 if let Some(top) = self.stack.last_mut() {
                     top.uc = usize::try_from(param.unwrap_or(1).clamp(0, 255)).unwrap_or(1);
@@ -1420,13 +1431,32 @@ impl<'a> RtfParser<'a> {
         self.flush_pending_surrogate()
     }
 
+    fn effective_codepage(&self) -> CodePage {
+        if self.codepage != CodePage::Cp1252 {
+            return self.codepage;
+        }
+        let font_id = match self.current_dest() {
+            DestKind::FontEntry(Some(id)) => Some(id),
+            _ => self
+                .stack
+                .last()
+                .and_then(|f| f.run_props.font_idx)
+                .or(self.default_font_idx),
+        };
+        font_id
+            .and_then(|id| self.font_codepages.get(&id).copied())
+            .unwrap_or(self.codepage)
+    }
+
     fn flush_hex_bytes(&mut self) -> Result<(), IoError> {
         if self.pending_hex_bytes.is_empty() {
             return Ok(());
         }
+        let codepage = self.effective_codepage();
         let raw = mem::take(&mut self.pending_hex_bytes);
-        let decoded = match self.codepage {
+        let decoded = match codepage {
             CodePage::Utf8 => String::from_utf8_lossy(&raw).into_owned(),
+            CodePage::Cp949 => encoding_rs::EUC_KR.decode(&raw).0.into_owned(),
             CodePage::Cp1252 => raw
                 .into_iter()
                 .map(|b| decode_single_byte(b, CodePage::Cp1252))
@@ -1860,7 +1890,7 @@ fn decode_single_byte(byte: u8, cp: CodePage) -> char {
                 char::from(byte)
             }
         }
-        CodePage::Utf8 => '\u{FFFD}',
+        CodePage::Utf8 | CodePage::Cp949 => '\u{FFFD}',
     }
 }
 
@@ -4120,6 +4150,19 @@ mod tests {
             .expect("ansicpg65001")
             .package;
         assert_eq!(collect_para_texts(&cpg_pkg), vec!["Caf\u{00E9}"]);
+
+        let cp949_rtf = br"{\rtf1\ansi\ansicpg949\deff0 \'c7\'d1\'b1\'db}";
+        let cp949_pkg = import_rtf_to_package(cp949_rtf, &ImportOptions::default())
+            .expect("ansicpg949")
+            .package;
+        assert_eq!(collect_para_texts(&cp949_pkg), vec!["한글"]);
+
+        let fcharset_rtf =
+            br"{\rtf1\ansi\deff0 {\fonttbl{\f0\fcharset129 Batang;}}\f0 \'c7\'d1\'b1\'db}";
+        let fcharset_pkg = import_rtf_to_package(fcharset_rtf, &ImportOptions::default())
+            .expect("fcharset129")
+            .package;
+        assert_eq!(collect_para_texts(&fcharset_pkg), vec!["한글"]);
     }
 
     #[test]

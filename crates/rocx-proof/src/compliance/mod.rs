@@ -25,10 +25,10 @@ use crate::packs::{
 };
 use crate::rules::{FlattenedParagraph, ProofSpan};
 
-/// Canonical BCP-47 language tags for all 17 bundled compliance rule packages.
-pub const BUNDLED_COMPLIANCE_LOCALES: [&str; 17] = [
+/// Canonical BCP-47 language tags for all 18 bundled compliance rule packages.
+pub const BUNDLED_COMPLIANCE_LOCALES: [&str; 18] = [
     "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "pt-BR", "nl-NL", "pl-PL", "ru-RU",
-    "tr-TR", "id-ID", "ar", "he", "hi", "ja", "zh-CN",
+    "tr-TR", "id-ID", "ar", "he", "hi", "ja", "ko", "zh-CN",
 ];
 
 const BUNDLED_EN_US_JSON: &str = include_str!("../../assets/compliance/en_US.json");
@@ -47,6 +47,7 @@ const BUNDLED_AR_JSON: &str = include_str!("../../assets/compliance/ar.json");
 const BUNDLED_HE_JSON: &str = include_str!("../../assets/compliance/he.json");
 const BUNDLED_HI_JSON: &str = include_str!("../../assets/compliance/hi.json");
 const BUNDLED_JA_JSON: &str = include_str!("../../assets/compliance/ja.json");
+const BUNDLED_KO_JSON: &str = include_str!("../../assets/compliance/ko.json");
 const BUNDLED_ZH_CN_JSON: &str = include_str!("../../assets/compliance/zh_CN.json");
 
 static BUNDLED_PACKS_CACHE: OnceLock<BTreeMap<String, Arc<ComplianceRulePack>>> = OnceLock::new();
@@ -69,6 +70,7 @@ fn init_bundled_packs() -> BTreeMap<String, Arc<ComplianceRulePack>> {
         ("he", BUNDLED_HE_JSON),
         ("hi", BUNDLED_HI_JSON),
         ("ja", BUNDLED_JA_JSON),
+        ("ko", BUNDLED_KO_JSON),
         ("zh-CN", BUNDLED_ZH_CN_JSON),
     ];
     let mut map = BTreeMap::new();
@@ -96,7 +98,7 @@ impl ComplianceRegistry {
         Self::default()
     }
 
-    /// Creates a registry preloaded with all 17 cached bundled rule packages.
+    /// Creates a registry preloaded with all 18 cached bundled rule packages.
     #[must_use]
     pub fn with_bundled_packs() -> Self {
         let bundled = BUNDLED_PACKS_CACHE.get_or_init(init_bundled_packs).clone();
@@ -422,11 +424,11 @@ mod tests {
     }
 
     #[test]
-    fn all_seventeen_bundled_packs_load_and_cover_all_three_domains() {
+    fn all_eighteen_bundled_packs_load_and_cover_all_three_domains() {
         let reg = ComplianceRegistry::with_bundled_packs();
         assert_eq!(reg.len(), BUNDLED_COMPLIANCE_LOCALES.len());
         let packs = reg.list_packs();
-        assert_eq!(packs.len(), 17);
+        assert_eq!(packs.len(), 18);
 
         for locale in BUNDLED_COMPLIANCE_LOCALES {
             let pack = reg
@@ -472,6 +474,67 @@ mod tests {
                 .language,
             "ja"
         );
+        assert_eq!(
+            reg.resolve(&LanguageTag::parse("ko-KR"))
+                .expect("ko-KR -> ko")
+                .language,
+            "ko"
+        );
+    }
+
+    #[test]
+    fn korean_compliance_pack_flags_orthography_typography_and_writing() {
+        let mut engine = ProofEngine::with_default_packs_and_rules();
+        engine.set_rule_config(rocx_contracts::ProofRuleConfig {
+            check_spelling: false,
+            check_grammar: false,
+            check_style: false,
+            ..Default::default()
+        });
+
+        let spans = engine
+            .check_paragraph(
+                NodeId(106),
+                &[ProofRunInput {
+                    text: "\"한글\"... 안되요 되서 몇일 금새 어떻해 미리 예방 역전앞",
+                    lang: Some("ko-KR"),
+                    no_proof: false,
+                }],
+            )
+            .expect("ko-KR compliance check");
+
+        assert!(spans.iter().any(|s| {
+            s.compliance
+                .as_ref()
+                .is_some_and(|m| m.domain == ComplianceDomain::Typography && m.language == "ko")
+        }));
+        assert!(spans.iter().any(|s| {
+            s.compliance
+                .as_ref()
+                .is_some_and(|m| m.domain == ComplianceDomain::Orthography && m.language == "ko")
+        }));
+        assert!(spans.iter().any(|s| {
+            s.compliance
+                .as_ref()
+                .is_some_and(|m| m.domain == ComplianceDomain::Writing && m.language == "ko")
+        }));
+        for expected in [
+            "안 돼요",
+            "돼서",
+            "며칠",
+            "금세",
+            "어떡해",
+            "예방",
+            "역전",
+            "……",
+        ] {
+            assert!(
+                spans
+                    .iter()
+                    .any(|s| s.suggestions.iter().any(|g| g == expected)),
+                "missing expected suggestion `{expected}` in {spans:?}"
+            );
+        }
     }
 
     #[test]

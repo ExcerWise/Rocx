@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use rocx_contracts::{EngineError, ImportWarningKind, ResourceLimits};
+use rocx_io::hwpx::package::{HWPX_MIME, HWPX_ODF_MANIFEST_NS, HwpxWriteEntry, write_hwpx_zip};
 use rocx_io::limits::{
     MAX_EPUB_CHAPTERS, MAX_MARKDOWN_BYTES, MAX_ODT_REPEAT_COUNT, MAX_ODT_SPACE_COUNT,
     MAX_PDF_FORM_DEPTH, MAX_RTF_NESTING_DEPTH,
@@ -15,9 +16,10 @@ use rocx_io::odt::package::{
 };
 use rocx_io::{
     CancellationToken, DocumentExporter, DocumentImporter, DocxCodec, DotxCodec, ExportContext,
-    ExportOptions, FormatId, FormatRegistry, ImportOptions, IoError, MarkdownExporter,
-    MarkdownImporter, OdtCodec, PdfExporter, PdfImporter, export_document_to_markdown,
-    export_document_to_odt, export_document_to_pdf, import_epub_to_package, import_html_to_package,
+    ExportOptions, FormatId, FormatRegistry, HwpxCodec, ImportOptions, IoError, MarkdownExporter,
+    MarkdownImporter, OdtCodec, PdfExporter, PdfImporter, export_document_to_hwpx,
+    export_document_to_markdown, export_document_to_odt, export_document_to_pdf,
+    import_epub_to_package, import_html_to_package, import_hwpx_to_package,
     import_markdown_to_package, import_odt_to_package, import_pdf_to_docx, import_rtf_to_package,
 };
 use rocx_paint_ir::{MAX_IMAGE_DIMENSION_PX, MAX_RASTER_PIXELS};
@@ -486,6 +488,16 @@ fn cancellation_token_aborts_every_builtin_codec_import_and_export() {
     )
     .expect("blank odt")
     .bytes;
+    let hwpx_bytes = export_document_to_hwpx(
+        &ExportContext {
+            package: &doc,
+            layout: None,
+            fonts: None,
+        },
+        &ExportOptions::default(),
+    )
+    .expect("blank hwpx")
+    .bytes;
 
     let cancelled = CancellationToken::new();
     cancelled.cancel();
@@ -565,6 +577,22 @@ fn cancellation_token_aborts_every_builtin_codec_import_and_export() {
         import_odt_to_package(&odt_bytes, &import_opts).unwrap_err(),
         IoError::Cancelled
     );
+    assert_eq!(
+        DocumentExporter::export(&HwpxCodec, &doc_ctx, &export_opts).unwrap_err(),
+        IoError::Cancelled
+    );
+    assert_eq!(
+        export_document_to_hwpx(&doc_ctx, &export_opts).unwrap_err(),
+        IoError::Cancelled
+    );
+    assert_eq!(
+        DocumentImporter::import(&HwpxCodec, &hwpx_bytes, &import_opts).unwrap_err(),
+        IoError::Cancelled
+    );
+    assert_eq!(
+        import_hwpx_to_package(&hwpx_bytes, &import_opts).unwrap_err(),
+        IoError::Cancelled
+    );
 
     // Confirm data URL base64 import helper also does not leak or hang when cancelled
     let png_b64 = BASE64_STANDARD.encode([0x89, 0x50, 0x4E, 0x47]);
@@ -583,6 +611,7 @@ fn cancellation_token_aborts_every_builtin_codec_import_and_export() {
         FormatId::Pdf,
         FormatId::Odt,
         FormatId::Fodt,
+        FormatId::Hwpx,
         FormatId::Rtf,
         FormatId::PlainText,
         FormatId::Html,
@@ -1261,5 +1290,183 @@ fn m20_malformed_odt_drop_cap_line_numbering_hyphenation_and_borders_clamp_safel
     assert!(
         combined.contains("MalformedDropCapText"),
         "expected full text across drop-cap and body paragraphs, got `{combined}`"
+    );
+}
+
+#[test]
+fn m20_hostile_hwpx_rejects_encrypted_ole2_traversal_zip_bomb_and_malformed_inputs() {
+    let started = Instant::now();
+
+    // 1. Encrypted HWPX manifest (`manifest:encryption-data`) -> EncryptedDocumentUnsupported
+    let enc_manifest = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="{HWPX_ODF_MANIFEST_NS}"><manifest:file-entry manifest:full-path="/" manifest:media-type="{HWPX_MIME}"/><manifest:file-entry manifest:full-path="Contents/section0.xml" manifest:media-type="application/xml"><manifest:encryption-data manifest:checksum-type="SHA256" manifest:checksum="abc"/></manifest:file-entry></manifest:manifest>"#
+    );
+    let enc_hwpx = build_raw_odt_zip(&[
+        (
+            "mimetype",
+            HWPX_MIME.as_bytes(),
+            zip::CompressionMethod::Stored,
+        ),
+        (
+            "Contents/header.xml",
+            b"<hh:head/>",
+            zip::CompressionMethod::Deflated,
+        ),
+        (
+            "Contents/section0.xml",
+            b"<hs:sec/>",
+            zip::CompressionMethod::Deflated,
+        ),
+        (
+            "META-INF/manifest.xml",
+            enc_manifest.as_bytes(),
+            zip::CompressionMethod::Deflated,
+        ),
+    ]);
+    let enc_err =
+        import_hwpx_to_package(&enc_hwpx, &ImportOptions::default()).expect_err("encrypted hwpx");
+    assert_eq!(
+        enc_err,
+        IoError::Engine(EngineError::EncryptedDocumentUnsupported)
+    );
+
+    // 2. OLE2-wrapped .hwpx rejected directly and via auto-detect
+    let ole2_err =
+        import_hwpx_to_package(OLE2_MAGIC, &ImportOptions::default()).expect_err("ole2 as hwpx");
+    assert_eq!(
+        ole2_err,
+        IoError::Engine(EngineError::EncryptedDocumentUnsupported)
+    );
+    let auto_ole2_err = FormatRegistry::with_builtin_codecs()
+        .import_with_auto_detect(OLE2_MAGIC, Some("hwpx"), None, &ImportOptions::default())
+        .expect_err("auto-detect ole2 with hwpx extension");
+    assert_eq!(
+        auto_ole2_err,
+        IoError::Engine(EngineError::EncryptedDocumentUnsupported)
+    );
+
+    // 3. ZIP path traversal (`../secret.xml`)
+    let traversal_hwpx = build_raw_odt_zip(&[
+        (
+            "mimetype",
+            HWPX_MIME.as_bytes(),
+            zip::CompressionMethod::Stored,
+        ),
+        (
+            "Contents/header.xml",
+            b"<hh:head/>",
+            zip::CompressionMethod::Deflated,
+        ),
+        (
+            "Contents/section0.xml",
+            b"<hs:sec/>",
+            zip::CompressionMethod::Deflated,
+        ),
+        (
+            "../secret.xml",
+            b"<secret/>",
+            zip::CompressionMethod::Deflated,
+        ),
+    ]);
+    assert!(
+        import_hwpx_to_package(&traversal_hwpx, &ImportOptions::default()).is_err(),
+        "HWPX ZIP path traversal must be rejected"
+    );
+
+    // 4. Uncompressed ZIP bomb exceeding max_package_bytes
+    let pad = vec![b' '; 64 * 1024];
+    let bomb_hwpx = write_hwpx_zip(
+        &[
+            HwpxWriteEntry {
+                path: "Contents/header.xml",
+                bytes: b"<hh:head/>",
+                media_type: "application/xml",
+            },
+            HwpxWriteEntry {
+                path: "Contents/section0.xml",
+                bytes: b"<hs:sec/>",
+                media_type: "application/xml",
+            },
+            HwpxWriteEntry {
+                path: "BinData/BIN0001.png",
+                bytes: &pad,
+                media_type: "image/png",
+            },
+        ],
+        &ResourceLimits::DEFAULT,
+        &CancellationToken::new(),
+    )
+    .expect("build hwpx bomb");
+    let tight = ImportOptions {
+        limits: ResourceLimits {
+            max_package_bytes: 4096,
+            ..ResourceLimits::DEFAULT
+        },
+        ..ImportOptions::default()
+    };
+    assert!(matches!(
+        import_hwpx_to_package(&bomb_hwpx, &tight),
+        Err(IoError::LimitExceeded(_))
+    ));
+
+    // 5. Missing header.xml, wrong mimetype, and malformed section XML fail cleanly
+    let no_header = build_raw_odt_zip(&[
+        (
+            "mimetype",
+            HWPX_MIME.as_bytes(),
+            zip::CompressionMethod::Stored,
+        ),
+        (
+            "Contents/section0.xml",
+            b"<hs:sec/>",
+            zip::CompressionMethod::Deflated,
+        ),
+    ]);
+    assert!(import_hwpx_to_package(&no_header, &ImportOptions::default()).is_err());
+
+    let bad_mime = build_raw_odt_zip(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+            zip::CompressionMethod::Stored,
+        ),
+        (
+            "Contents/header.xml",
+            b"<hh:head/>",
+            zip::CompressionMethod::Deflated,
+        ),
+        (
+            "Contents/section0.xml",
+            b"<hs:sec/>",
+            zip::CompressionMethod::Deflated,
+        ),
+    ]);
+    assert!(matches!(
+        import_hwpx_to_package(&bad_mime, &ImportOptions::default()),
+        Err(IoError::UnsupportedFormat(_))
+    ));
+
+    let bad_sec_xml = write_hwpx_zip(
+        &[
+            HwpxWriteEntry {
+                path: "Contents/header.xml",
+                bytes: b"<hh:head xmlns:hh=\"http://www.hancom.co.kr/hwpml/2011/head\"/>",
+                media_type: "application/xml",
+            },
+            HwpxWriteEntry {
+                path: "Contents/section0.xml",
+                bytes: b"<hs:sec><broken>",
+                media_type: "application/xml",
+            },
+        ],
+        &ResourceLimits::DEFAULT,
+        &CancellationToken::new(),
+    )
+    .expect("write malformed xml hwpx");
+    assert!(import_hwpx_to_package(&bad_sec_xml, &ImportOptions::default()).is_err());
+
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "hostile HWPX checks exceeded time budget"
     );
 }

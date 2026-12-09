@@ -38,6 +38,12 @@ pub enum NumberFormat {
     NumberInDash = 11,
     Bullet = 12,
     None = 13,
+    Ganada = 14,
+    Chosung = 15,
+    KoreanDigital = 16,
+    KoreanDigital2 = 17,
+    KoreanCounting = 18,
+    KoreanLegal = 19,
 }
 
 impl NumberFormat {
@@ -59,6 +65,12 @@ impl NumberFormat {
             "numberInDash" => Self::NumberInDash,
             "bullet" => Self::Bullet,
             "none" => Self::None,
+            "ganada" => Self::Ganada,
+            "chosung" => Self::Chosung,
+            "koreanDigital" => Self::KoreanDigital,
+            "koreanDigital2" => Self::KoreanDigital2,
+            "koreanCounting" => Self::KoreanCounting,
+            "koreanLegal" => Self::KoreanLegal,
             _ => Self::Decimal,
         }
     }
@@ -87,6 +99,12 @@ impl NumberFormat {
             Self::Chicago => format_chicago(n),
             Self::NumberInDash => format!("- {n} -"),
             Self::Bullet | Self::None => String::new(),
+            Self::Ganada => format_ganada(n),
+            Self::Chosung => format_chosung(n),
+            Self::KoreanDigital => format_korean_digits(n, &HANGUL_DIGITS),
+            Self::KoreanDigital2 => format_korean_digits(n, &HANJA_DIGITS),
+            Self::KoreanCounting => format_korean_counting(n),
+            Self::KoreanLegal => format_korean_legal(n),
         }
     }
 }
@@ -1101,6 +1119,108 @@ fn capitalize(s: &str) -> String {
     }
 }
 
+const HANGUL_DIGITS: [&str; 10] = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+const HANJA_DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+const SINO_DIGITS: [&str; 10] = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+
+fn format_ganada(value: u32) -> String {
+    if value == 0 {
+        return String::new();
+    }
+    const L_INDICES: [u32; 14] = [0, 2, 3, 5, 6, 7, 9, 11, 12, 14, 15, 16, 17, 18];
+    const V_INDICES: [u32; 6] = [0, 4, 8, 13, 18, 20];
+    let zero_based = (value - 1) as usize;
+    let l = L_INDICES[zero_based % L_INDICES.len()];
+    let v = V_INDICES[(zero_based / L_INDICES.len()) % V_INDICES.len()];
+    let code = 0xAC00 + (l * 21 + v) * 28;
+    char::from_u32(code).map_or_else(String::new, |ch| ch.to_string())
+}
+
+fn format_chosung(value: u32) -> String {
+    if value == 0 {
+        return String::new();
+    }
+    const JAMO: [&str; 14] = [
+        "ㄱ", "ㄴ", "ㄷ", "ㄹ", "ㅁ", "ㅂ", "ㅅ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
+    ];
+    let zero_based = (value - 1) as usize;
+    let glyph = JAMO[zero_based % JAMO.len()];
+    let repeat = ((zero_based / JAMO.len()) + 1).min(MAX_MARKER_TEXT_LENGTH);
+    glyph.repeat(repeat)
+}
+
+fn format_korean_digits(value: u32, table: &[&str; 10]) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() * 3);
+    for b in digits.bytes() {
+        out.push_str(table[usize::from(b - b'0')]);
+    }
+    out
+}
+
+fn format_korean_under_10000(n: u32) -> String {
+    const PLACES: [(u32, &str); 4] = [(1000, "천"), (100, "백"), (10, "십"), (1, "")];
+    let mut rem = n;
+    let mut out = String::new();
+    for (divisor, unit) in PLACES {
+        let digit = rem / divisor;
+        rem %= divisor;
+        if digit == 0 {
+            continue;
+        }
+        if digit > 1 || divisor == 1 {
+            out.push_str(SINO_DIGITS[digit as usize]);
+        }
+        out.push_str(unit);
+    }
+    out
+}
+
+fn format_korean_counting(value: u32) -> String {
+    if value == 0 {
+        return "영".to_owned();
+    }
+    const MYRIAD_UNITS: [&str; 3] = ["", "만", "억"];
+    let mut rem = value;
+    let mut parts: Vec<String> = Vec::new();
+    for (idx, unit) in MYRIAD_UNITS.iter().enumerate() {
+        if rem == 0 {
+            break;
+        }
+        let chunk = rem % 10_000;
+        rem /= 10_000;
+        if chunk == 0 {
+            continue;
+        }
+        let mut part = if idx == 1 && chunk == 1 {
+            String::new()
+        } else {
+            format_korean_under_10000(chunk)
+        };
+        part.push_str(unit);
+        parts.push(part);
+    }
+    parts.into_iter().rev().collect()
+}
+
+fn format_korean_legal(value: u32) -> String {
+    const NATIVE_ONES: [&str; 10] = [
+        "", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉",
+    ];
+    const NATIVE_TENS: [&str; 10] = [
+        "", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔",
+    ];
+    if value == 0 {
+        return "영".to_owned();
+    }
+    if value >= 100 {
+        return format_korean_counting(value);
+    }
+    let tens = (value / 10) as usize;
+    let ones = (value % 10) as usize;
+    format!("{}{}", NATIVE_TENS[tens], NATIVE_ONES[ones])
+}
+
 #[cfg(test)]
 mod tests {
     use rocx_store::WML_NS;
@@ -1134,6 +1254,113 @@ mod tests {
         assert_eq!(NumberFormat::Bullet.format_value(1), "");
         assert_eq!(NumberFormat::None.format_value(1), "");
         assert!(!NumberFormat::Decimal.format_value(u32::MAX).is_empty());
+    }
+
+    fn assert_format_cases(fmt: NumberFormat, cases: &[(u32, &str)]) {
+        for &(val, expected) in cases {
+            assert_eq!(fmt.format_value(val), expected, "{fmt:?}({val})");
+        }
+        assert!(!fmt.format_value(u32::MAX).is_empty());
+    }
+
+    #[test]
+    fn korean_number_formats_wml_and_hangul_sequences() {
+        for (wml, expected) in [
+            ("ganada", NumberFormat::Ganada),
+            ("chosung", NumberFormat::Chosung),
+            ("koreanDigital", NumberFormat::KoreanDigital),
+            ("koreanDigital2", NumberFormat::KoreanDigital2),
+            ("koreanCounting", NumberFormat::KoreanCounting),
+            ("koreanLegal", NumberFormat::KoreanLegal),
+        ] {
+            assert_eq!(NumberFormat::from_wml(wml), expected);
+        }
+
+        assert_eq!(NumberFormat::Ganada.format_value(0), "");
+        assert_format_cases(
+            NumberFormat::Ganada,
+            &[
+                (1, "가"),
+                (14, "하"),
+                (15, "거"),
+                (23, "저"),
+                (29, "고"),
+                (43, "구"),
+                (57, "그"),
+                (71, "기"),
+                (84, "히"),
+                (85, "가"),
+            ],
+        );
+
+        assert_eq!(NumberFormat::Chosung.format_value(0), "");
+        assert_format_cases(
+            NumberFormat::Chosung,
+            &[(1, "ㄱ"), (14, "ㅎ"), (15, "ㄱㄱ"), (23, "ㅈㅈ"), (29, "ㄱㄱㄱ")],
+        );
+    }
+
+    #[test]
+    fn korean_number_formats_digital_counting_and_legal() {
+        assert_format_cases(
+            NumberFormat::KoreanDigital,
+            &[
+                (0, "영"),
+                (1, "일"),
+                (10, "일영"),
+                (14, "일사"),
+                (23, "이삼"),
+                (99, "구구"),
+                (100, "일영영"),
+                (10000, "일영영영영"),
+            ],
+        );
+        assert_format_cases(
+            NumberFormat::KoreanDigital2,
+            &[
+                (0, "零"),
+                (1, "一"),
+                (10, "一零"),
+                (14, "一四"),
+                (23, "二三"),
+                (99, "九九"),
+                (100, "一零零"),
+                (10000, "一零零零零"),
+            ],
+        );
+        assert_format_cases(
+            NumberFormat::KoreanCounting,
+            &[
+                (0, "영"),
+                (1, "일"),
+                (10, "십"),
+                (14, "십사"),
+                (15, "십오"),
+                (23, "이십삼"),
+                (99, "구십구"),
+                (100, "백"),
+                (1000, "천"),
+                (10000, "만"),
+                (10001, "만일"),
+                (12345, "만이천삼백사십오"),
+                (u32::MAX, "구십구만구천구백구십구"),
+            ],
+        );
+        assert_format_cases(
+            NumberFormat::KoreanLegal,
+            &[
+                (0, "영"),
+                (1, "하나"),
+                (10, "열"),
+                (14, "열넷"),
+                (15, "열다섯"),
+                (23, "스물셋"),
+                (99, "아흔아홉"),
+                (100, "백"),
+                (10000, "만"),
+            ],
+        );
+        assert_eq!(super::format_korean_counting(100_000_000), "일억");
     }
 
     #[test]

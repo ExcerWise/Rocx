@@ -460,6 +460,17 @@ pub const EXTENDED_PACK_CATALOG: &[DownloadablePackSpec] = &[
         "8ae1f19d4840d957728ad90555d5a8dff6cc5c046279c95ff0c00fc0a0136c7b",
         "53096689870246a78fa408b1e7a8c49bc140bd466a84a384cfb509445fff7173"
     ),
+    wooorm_dict_pack!(
+        "dict-ko-KR",
+        "ko-KR",
+        "Korean",
+        "hunspell-dict-ko",
+        "GPL-2.0 / LGPL-2.1 / MPL-1.1",
+        13632,
+        "ko",
+        "7b8930ce1357691591a3c38afc9cba787ec6dce0e30d0438bd156c4b4c94dbdf",
+        "ea275b5fe256925a95f9192a173f7c3d3c2480fa748371c64b89d7e0cc531b1d"
+    ),
     // Multi-Language Dictionary Bundles
     DownloadablePackSpec {
         id: "pack-br-indigenous",
@@ -620,6 +631,7 @@ pub fn catalog_language_display_name(tag: &str) -> Option<&'static str> {
         "it-IT" => return Some("Italiano"),
         "pt-BR" => return Some("Português (Brasil)"),
         "nl-NL" => return Some("Nederlands"),
+        "ko-KR" => return Some("한국어"),
         _ => {}
     }
     for spec in EXTENDED_PACK_CATALOG {
@@ -788,7 +800,7 @@ mod tests {
 
     #[test]
     fn extended_catalog_entries_have_unique_ids_valid_tags_and_pinned_urls() {
-        assert_eq!(EXTENDED_PACK_CATALOG.len(), 24);
+        assert_eq!(EXTENDED_PACK_CATALOG.len(), 25);
         let mut seen_ids = BTreeSet::new();
         for spec in EXTENDED_PACK_CATALOG {
             assert!(
@@ -800,11 +812,13 @@ mod tests {
         }
 
         assert!(find_catalog_pack("dict-de-DE").is_some());
+        assert!(find_catalog_pack("dict-ko-KR").is_some());
         assert!(find_catalog_pack("pack-br-indigenous").is_some());
         assert!(find_catalog_pack("pack-na-indigenous").is_some());
         assert!(find_catalog_pack("thes-de").is_some());
         assert!(find_catalog_pack("does-not-exist").is_none());
         assert_eq!(catalog_language_display_name("pt-BR"), Some("Português (Brasil)"));
+        assert_eq!(catalog_language_display_name("ko-KR"), Some("한국어"));
         assert_eq!(catalog_language_display_name("yrl-BR"), Some("Nheengatu"));
         assert_eq!(catalog_language_display_name("gug"), Some("Guaraní"));
         assert_eq!(catalog_language_display_name("nv-US"), Some("Navajo"));

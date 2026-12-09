@@ -622,6 +622,7 @@ pub fn feature_group_for_slot(slot_id: &str) -> Option<FeatureGroup> {
         "file.exportMarkdown"
         | "file.exportOdt"
         | "file.exportFodt"
+        | "file.exportHwpx"
         | "file.exportRtf"
         | "file.exportTxt"
         | "file.exportHtml"
@@ -1136,6 +1137,7 @@ mod tests {
             "file.exportMarkdown",
             "file.exportOdt",
             "file.exportFodt",
+            "file.exportHwpx",
             "file.exportRtf",
             "file.exportTxt",
             "file.exportHtml",

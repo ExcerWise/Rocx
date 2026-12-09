@@ -61,8 +61,8 @@ mod tests {
     }
 
     #[test]
-    fn all_fourteen_locales_parse_with_zero_missing_keys_and_matching_placeholders() {
-        assert_eq!(Locale::ALL.len(), 14);
+    fn all_fifteen_locales_parse_with_zero_missing_keys_and_matching_placeholders() {
+        assert_eq!(Locale::ALL.len(), 15);
         assert_eq!(desktop_key_count(), DESKTOP_EN_KEYS.len());
 
         let en = catalog(Locale::En);
@@ -104,6 +104,12 @@ mod tests {
                 assert!(!value.is_empty());
             }
         }
+
+        assert_eq!(catalog(Locale::Ko).get("toolbar.save"), Some("저장"));
+        assert_eq!(
+            catalog(Locale::Ko).get("desktop.masterDocument"),
+            Some("마스터 문서")
+        );
     }
 
     #[test]
@@ -131,6 +137,10 @@ mod tests {
             ("in-ID", Locale::Id),
             ("in", Locale::Id),
             ("ar-EG", Locale::Ar),
+            ("ko", Locale::Ko),
+            ("ko-KR", Locale::Ko),
+            ("ko_KR.UTF-8", Locale::Ko),
+            ("ko-Hang-KR", Locale::Ko),
             ("", Locale::En),
             ("   ", Locale::En),
             (".UTF-8", Locale::En),

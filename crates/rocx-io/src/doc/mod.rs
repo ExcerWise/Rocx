@@ -7,6 +7,7 @@ pub mod media;
 pub mod sprm;
 pub mod text;
 
+pub(crate) use cfb::ole2_first_dir_has_stream;
 pub use cfb::sniff_doc_ole2_magic;
 
 use rocx_contracts::ImportWarningKind;

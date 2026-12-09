@@ -8289,9 +8289,9 @@ mod tests {
         let mut cfg = SettingsDialogState::default();
         cfg.refresh_dictionary_packs(&session);
 
-        assert_eq!(cfg.filtered_catalog_packs().len(), 24);
+        assert_eq!(cfg.filtered_catalog_packs().len(), 25);
         cfg.pack_catalog_filter = super::PackCatalogFilter::Dictionaries;
-        assert_eq!(cfg.filtered_catalog_packs().len(), 14);
+        assert_eq!(cfg.filtered_catalog_packs().len(), 15);
         cfg.pack_catalog_filter = super::PackCatalogFilter::Thesauri;
         assert_eq!(cfg.filtered_catalog_packs().len(), 10);
         cfg.pack_catalog_filter = super::PackCatalogFilter::All;

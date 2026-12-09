@@ -255,6 +255,7 @@ fn normalize_ooxml_lang_tag(lang_tag: &str) -> String {
         "hi" => "hi-IN".to_owned(),
         "id" => "id-ID".to_owned(),
         "ja" => "ja-JP".to_owned(),
+        "ko" => "ko-KR".to_owned(),
         "pl" => "pl-PL".to_owned(),
         "pt" => "pt-BR".to_owned(),
         "ru" => "ru-RU".to_owned(),
@@ -280,7 +281,7 @@ pub fn embedded_default_normal_dotx_for_lang(lang_tag: &str) -> OoxmlPackage {
     let primary = norm_lang
         .split_once('-')
         .map_or(norm_lang.as_str(), |(p, _)| p);
-    let is_east_asia = matches!(primary, "ja" | "zh");
+    let is_east_asia = matches!(primary, "ja" | "zh" | "ko");
     let is_rtl = matches!(primary, "ar" | "he");
     let escaped_lang = escape_xml_attr(&norm_lang).unwrap_or(std::borrow::Cow::Borrowed("en-US"));
 
@@ -702,5 +703,31 @@ mod tests {
                 true
             )
         );
+    }
+
+    #[test]
+    fn embedded_normal_dotx_for_korean_sets_a4_and_east_asia_lang() {
+        assert_eq!(default_page_size_twips_for_lang("ko"), (11_906, 16_838));
+        assert_eq!(default_page_size_twips_for_lang("ko-KR"), (11_906, 16_838));
+
+        for tag in ["ko", "ko-KR"] {
+            let pkg = embedded_default_normal_dotx_for_lang(tag);
+            pkg.validate_invariants().expect("ko pkg valid");
+            assert_eq!(
+                read_pg_sz_twips(&pkg),
+                ("11906".to_owned(), "16838".to_owned()),
+                "expected A4 for `{tag}`"
+            );
+            assert_eq!(
+                read_doc_defaults_lang(&pkg),
+                (
+                    Some("ko-KR".to_owned()),
+                    Some("ko-KR".to_owned()),
+                    None,
+                    false
+                ),
+                "expected ko-KR eastAsia defaults for `{tag}`"
+            );
+        }
     }
 }

@@ -12,9 +12,9 @@ use rocx_store::OoxmlPackage;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CancellationToken, DocImporter, DocxCodec, DotxCodec, EpubCodec, FodtCodec, HtmlCodec, IoError,
-    MarkdownExportOptions, MarkdownExporter, MarkdownImporter, OdtCodec, PdfExportOptions,
-    PdfExporter, PdfImporter, PlainTextCodec, RtfCodec, WpdImporter,
+    CancellationToken, DocImporter, DocxCodec, DotxCodec, EpubCodec, FodtCodec, HtmlCodec,
+    HwpxCodec, IoError, MarkdownExportOptions, MarkdownExporter, MarkdownImporter, OdtCodec,
+    PdfExportOptions, PdfExporter, PdfImporter, PlainTextCodec, RtfCodec, WpdImporter,
 };
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
@@ -39,6 +39,7 @@ const PLAIN_TEXT_MIME: &str = "text/plain";
 const HTML_MIME: &str = "text/html";
 const XHTML_MIME: &str = "application/xhtml+xml";
 const EPUB_MIME: &str = "application/epub+zip";
+const HWPX_MIME: &str = crate::hwpx::package::HWPX_MIME;
 const WPD_MIME: &str = "application/vnd.wordperfect";
 const WPD_MIME_LEGACY: &str = "application/wordperfect";
 const WPD_MIME_X: &str = "application/x-wordperfect";
@@ -74,6 +75,8 @@ pub enum FormatId {
     Epub,
     /// WordPerfect document (`.wpd`).
     Wpd,
+    /// Hancom HWPX document (`.hwpx`).
+    Hwpx,
     /// Format provided by a third-party codec.
     Custom(Arc<str>),
 }
@@ -95,6 +98,7 @@ impl FormatId {
             Self::Html => "html",
             Self::Epub => "epub",
             Self::Wpd => "wpd",
+            Self::Hwpx => "hwpx",
             Self::Custom(id) => id,
         }
     }
@@ -115,6 +119,7 @@ impl FormatId {
             Self::Html => "html",
             Self::Epub => "epub",
             Self::Wpd => "wpd",
+            Self::Hwpx => "hwpx",
             Self::Custom(id) => id,
         }
     }
@@ -135,6 +140,7 @@ impl FormatId {
             Self::Html => HTML_MIME,
             Self::Epub => EPUB_MIME,
             Self::Wpd => WPD_MIME,
+            Self::Hwpx => HWPX_MIME,
             Self::Custom(_) => OCTET_STREAM_MIME,
         }
     }
@@ -373,7 +379,7 @@ impl FormatRegistry {
 
     /// Creates a registry with every built-in codec registered.
     ///
-    /// Built-in codecs (docx/dotx, DOC, ODT, FODT, Markdown, PDF, PlainText, RTF, HTML, EPUB,
+    /// Built-in codecs (docx/dotx, DOC, ODT, FODT, HWPX, Markdown, PDF, PlainText, RTF, HTML, EPUB,
     /// WordPerfect) register here.
     #[must_use]
     pub fn with_builtin_codecs() -> Self {
@@ -387,6 +393,8 @@ impl FormatRegistry {
         registry.register_exporter(Box::new(OdtCodec));
         registry.register_importer(Box::new(FodtCodec));
         registry.register_exporter(Box::new(FodtCodec));
+        registry.register_importer(Box::new(HwpxCodec));
+        registry.register_exporter(Box::new(HwpxCodec));
         registry.register_importer(Box::new(MarkdownImporter));
         registry.register_exporter(Box::new(MarkdownExporter));
         registry.register_importer(Box::new(PdfImporter));
@@ -451,11 +459,12 @@ impl FormatRegistry {
     ///   `.pdf`/`application/pdf` hint, is PDF.
     /// - `PK\x03\x04` (ZIP) is `.odt` when entry 0 is an uncompressed `mimetype` matching
     ///   `application/vnd.oasis.opendocument.text`, `.epub` when entry 0 is an uncompressed
-    ///   `mimetype` matching `application/epub+zip`; otherwise `.docx`, unless the hint names
-    ///   `.dotx`, `.odt`, `.epub`, or a registered custom format.
-    /// - OLE2 compound files (`D0 CF 11 E0 A1 B1 1A E1`) map to the hinted `.docx`/`.dotx`/`.odt`
-    ///   format (those importers reject them as encrypted) or to the hinted registered custom format,
-    ///   and to `None` otherwise.
+    ///   `mimetype` matching `application/epub+zip`, `.hwpx` when entry 0 is an uncompressed
+    ///   `mimetype` matching `application/hwp+zip`; otherwise `.docx`, unless the hint names
+    ///   `.dotx`, `.odt`, `.epub`, `.hwpx`, or a registered custom format.
+    /// - OLE2 compound files (`D0 CF 11 E0 A1 B1 1A E1`) map to the hinted
+    ///   `.docx`/`.dotx`/`.odt`/`.hwpx` format (those importers reject them as encrypted) or to the
+    ///   hinted registered custom format, and to `None` otherwise.
     /// - `{\rtf` (ignoring leading ASCII whitespace) is RTF.
     /// - Other bytes are Markdown only with a Markdown hint and valid UTF-8, PlainText only with a
     ///   `.txt`/`text/plain` hint and plausible UTF-8, UTF-16, or legacy-encoded text bytes, HTML
@@ -495,6 +504,9 @@ impl FormatRegistry {
             }
             if crate::epub::sniff_epub_zip_magic(bytes) {
                 return Some(FormatId::Epub);
+            }
+            if crate::hwpx::package::sniff_hwpx_zip_magic(bytes) {
+                return Some(FormatId::Hwpx);
             }
             return Some(zip_format(hint));
         }
@@ -646,6 +658,10 @@ impl FormatRegistry {
             return Some(FormatId::Epub);
         }
 
+        if ext.eq_ignore_ascii_case("hwpx") {
+            return Some(FormatId::Hwpx);
+        }
+
         if ext.eq_ignore_ascii_case("wpd")
             || ext.eq_ignore_ascii_case("wp")
             || ext.eq_ignore_ascii_case("wp5")
@@ -719,6 +735,7 @@ fn builtin_format_for_mime(essence: &str) -> Option<FormatId> {
         (HTML_MIME, FormatId::Html),
         (XHTML_MIME, FormatId::Html),
         (EPUB_MIME, FormatId::Epub),
+        (HWPX_MIME, FormatId::Hwpx),
         (WPD_MIME, FormatId::Wpd),
         (WPD_MIME_LEGACY, FormatId::Wpd),
         (WPD_MIME_X, FormatId::Wpd),
@@ -729,7 +746,9 @@ fn builtin_format_for_mime(essence: &str) -> Option<FormatId> {
 
 fn detect_ole2_format(bytes: &[u8], hint: Option<FormatId>) -> Option<FormatId> {
     match hint {
-        Some(FormatId::Docx | FormatId::Dotx | FormatId::Odt | FormatId::Doc) => hint,
+        Some(FormatId::Docx | FormatId::Dotx | FormatId::Odt | FormatId::Hwpx | FormatId::Doc) => {
+            hint
+        }
         Some(custom @ FormatId::Custom(_)) => Some(custom),
         None if crate::doc::sniff_doc_ole2_magic(bytes) => Some(FormatId::Doc),
         _ => None,
@@ -741,6 +760,7 @@ fn zip_format(hint: Option<FormatId>) -> FormatId {
         Some(FormatId::Dotx) => FormatId::Dotx,
         Some(FormatId::Odt) => FormatId::Odt,
         Some(FormatId::Epub) => FormatId::Epub,
+        Some(FormatId::Hwpx) => FormatId::Hwpx,
         Some(custom @ FormatId::Custom(_)) => custom,
         _ => FormatId::Docx,
     }
@@ -1087,6 +1107,99 @@ mod tests {
     }
 
     #[test]
+    fn hwpx_format_id_metadata_is_stable() {
+        assert_eq!(FormatId::Hwpx.as_str(), "hwpx");
+        assert_eq!(FormatId::Hwpx.default_extension(), "hwpx");
+        assert_eq!(FormatId::Hwpx.mime_type(), "application/hwp+zip");
+    }
+
+    #[test]
+    fn builtin_hwpx_detection_sniffs_zip_magic_and_falls_back_to_hints() {
+        use std::io::{Cursor, Write as _};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let registry = FormatRegistry::new();
+        let hwpx_zip = crate::hwpx::package::write_hwpx_zip(
+            &[
+                crate::hwpx::package::HwpxWriteEntry {
+                    path: "Contents/header.xml",
+                    bytes: b"<hh:head/>",
+                    media_type: "application/xml",
+                },
+                crate::hwpx::package::HwpxWriteEntry {
+                    path: "Contents/section0.xml",
+                    bytes: b"<hs:sec/>",
+                    media_type: "application/xml",
+                },
+            ],
+            &ResourceLimits::DEFAULT,
+            &CancellationToken::new(),
+        )
+        .expect("write hwpx zip");
+
+        assert_eq!(
+            registry.detect_format(&hwpx_zip, None, None),
+            Some(FormatId::Hwpx),
+            "entry-0 uncompressed mimetype identifies HWPX without hints"
+        );
+        assert_eq!(
+            registry.detect_format(&hwpx_zip, Some("docx"), None),
+            Some(FormatId::Hwpx),
+            "HWPX magic signature wins over a docx extension hint"
+        );
+
+        // Deflated mimetype HWPX with .hwpx extension or MIME hint detects as Hwpx
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer.start_file("mimetype", opts).expect("start_file");
+            writer
+                .write_all(crate::hwpx::package::HWPX_MIME.as_bytes())
+                .expect("write_all");
+            writer
+                .start_file("Contents/header.xml", opts)
+                .expect("start_file");
+            writer.write_all(b"<hh:head/>").expect("write_all");
+            writer.finish().expect("finish");
+        }
+        let deflated_hwpx = cursor.into_inner();
+
+        assert_eq!(
+            registry.detect_format(&deflated_hwpx, Some(".HWPX"), None),
+            Some(FormatId::Hwpx)
+        );
+        assert_eq!(
+            registry.detect_format(
+                &deflated_hwpx,
+                None,
+                Some("Application/Hwp+Zip; charset=utf-8")
+            ),
+            Some(FormatId::Hwpx)
+        );
+        assert_eq!(
+            registry.detect_format(&deflated_hwpx, None, None),
+            Some(FormatId::Docx),
+            "ZIP with deflated mimetype and no HWPX hint falls back to Docx"
+        );
+        assert_eq!(
+            registry.detect_format(b"plain text", Some("hwpx"), None),
+            None,
+            "non-ZIP payload is never HWPX"
+        );
+        assert_eq!(
+            registry.detect_format(OLE2_MAGIC, Some("hwpx"), None),
+            Some(FormatId::Hwpx),
+            "OLE2 with an hwpx hint routes to the Hwpx importer for encrypted rejection"
+        );
+        assert_eq!(
+            registry.detect_format(OLE2_MAGIC, None, Some(super::HWPX_MIME)),
+            Some(FormatId::Hwpx)
+        );
+    }
+
+    #[test]
     fn cancellation_token_aborts_cleanly() {
         let token = CancellationToken::new();
         let shared = token.clone();
@@ -1413,6 +1526,40 @@ mod tests {
             .import_bytes(&FormatId::Odt, &artifact.bytes, &ImportOptions::default())
             .expect("registry import odt");
         assert_eq!(imported.format, FormatId::Odt);
+        assert!(imported.lossy_source);
+    }
+
+    #[test]
+    fn builtin_registry_exports_and_imports_hwpx_package() {
+        let registry = FormatRegistry::with_builtin_codecs();
+        let caps = registry.capabilities(&FormatId::Hwpx);
+        assert!(caps.can_import);
+        assert!(caps.can_export);
+        assert!(caps.lossy_import);
+        assert!(caps.lossy_export);
+
+        let pkg = OoxmlPackage::new_blank();
+        let artifact = registry
+            .export_bytes(
+                &FormatId::Hwpx,
+                &ExportContext {
+                    package: &pkg,
+                    layout: None,
+                    fonts: None,
+                },
+                &ExportOptions::default(),
+            )
+            .expect("registry export hwpx");
+        assert_eq!(artifact.format, FormatId::Hwpx);
+        assert_eq!(
+            registry.detect_format(&artifact.bytes, None, None),
+            Some(FormatId::Hwpx)
+        );
+
+        let imported = registry
+            .import_bytes(&FormatId::Hwpx, &artifact.bytes, &ImportOptions::default())
+            .expect("registry import hwpx");
+        assert_eq!(imported.format, FormatId::Hwpx);
         assert!(imported.lossy_source);
     }
 

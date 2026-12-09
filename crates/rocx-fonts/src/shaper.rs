@@ -55,6 +55,17 @@ const SYSTEM_EA_FALLBACKS: &[&str] = &[
     "Hiragino Sans",
     "PingFang SC",
 ];
+const SYSTEM_HANGUL_FALLBACKS: &[&str] = &[
+    "Malgun Gothic",
+    "Apple SD Gothic Neo",
+    "Noto Sans CJK KR",
+    "Noto Sans KR",
+    "NanumGothic",
+    "Batang",
+    "Gulim",
+    "Dotum",
+    "UnDotum",
+];
 
 /// Synthetic font styling flags applied when a font family lacks native bold or italic faces.
 #[derive(
@@ -448,7 +459,8 @@ fn system_fallbacks_for(
     match script {
         Script::Arabic => SYSTEM_ARABIC_FALLBACKS,
         Script::Hebrew => SYSTEM_HEBREW_FALLBACKS,
-        Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul => SYSTEM_EA_FALLBACKS,
+        Script::Han | Script::Hiragana | Script::Katakana => SYSTEM_EA_FALLBACKS,
+        Script::Hangul => SYSTEM_HANGUL_FALLBACKS,
         Script::Common => SYSTEM_SYMBOL_FALLBACKS,
         _ => &[],
     }
@@ -956,8 +968,9 @@ mod tests {
     use unicode_script::Script;
 
     use super::{
-        FontFallbackSpec, FontRegistry, GlyphSynthesis, ShapingOptions, build_opentype_features,
-        shape_run,
+        FontFallbackSpec, FontRegistry, GlyphSynthesis, SYSTEM_EA_FALLBACKS,
+        SYSTEM_HANGUL_FALLBACKS, SYSTEM_SYMBOL_FALLBACKS, ShapingOptions, build_opentype_features,
+        shape_run, system_fallbacks_for,
     };
     use crate::{
         DiscoveryMode, FontCapabilities, FontResolveQuery, FontWeight, NamedFontInstance,
@@ -1564,5 +1577,104 @@ mod tests {
         assert_eq!(first, second);
         assert!(first.glyphs.len() >= 10);
         assert!(!first.font_spans.is_empty());
+    }
+
+    #[test]
+    fn hangul_system_fallbacks_route_to_korean_font_chain() {
+        let expected = [
+            "Malgun Gothic",
+            "Apple SD Gothic Neo",
+            "Noto Sans CJK KR",
+            "Noto Sans KR",
+            "NanumGothic",
+            "Batang",
+            "Gulim",
+            "Dotum",
+            "UnDotum",
+        ];
+        let fallbacks = system_fallbacks_for(Script::Hangul, None);
+        assert_eq!(fallbacks, SYSTEM_HANGUL_FALLBACKS);
+        assert_eq!(fallbacks, &expected);
+        assert!(fallbacks.contains(&"Malgun Gothic"));
+        assert!(fallbacks.contains(&"Apple SD Gothic Neo"));
+        assert!(fallbacks.contains(&"Noto Sans CJK KR"));
+
+        assert_eq!(system_fallbacks_for(Script::Han, None), SYSTEM_EA_FALLBACKS);
+        assert_eq!(
+            system_fallbacks_for(Script::Hiragana, None),
+            SYSTEM_EA_FALLBACKS
+        );
+        assert_eq!(
+            system_fallbacks_for(Script::Katakana, None),
+            SYSTEM_EA_FALLBACKS
+        );
+        assert_eq!(
+            system_fallbacks_for(
+                Script::Hangul,
+                Some(crate::symbol::SymbolEncoding::Wingdings)
+            ),
+            SYSTEM_SYMBOL_FALLBACKS
+        );
+    }
+
+    #[test]
+    fn hangul_shape_text_resolves_system_glyphs_and_bundled_fallback_is_deterministic() {
+        let spec = FontFallbackSpec::default();
+        let opts = ShapingOptions {
+            font_size_pt: 11.0,
+            ..ShapingOptions::default()
+        };
+        let text = "한글 테스트";
+
+        let bundled_reg = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let bundled_run = shape_run(&bundled_reg, text, &spec, false, Script::Hangul, &opts)
+            .expect("bundled-only Hangul shape_run should not panic or fail");
+        let bundled_measurer = ShapedTextMeasurer::new(Arc::new(bundled_reg));
+        let bundled_first = bundled_measurer
+            .shape_text(text, &spec, false, Script::Hangul, &opts)
+            .expect("bundled-only Hangul shape_text should succeed");
+        let bundled_second = bundled_measurer
+            .shape_text(text, &spec, false, Script::Hangul, &opts)
+            .expect("bundled-only Hangul cached shape_text should succeed");
+        assert_eq!(bundled_run, bundled_first);
+        assert_eq!(bundled_first, bundled_second);
+        assert_eq!(bundled_first.glyphs.len(), text.chars().count());
+
+        let sys_reg = FontRegistry::new(DiscoveryMode::BundledAndSystem);
+        let has_system_korean_font = [
+            "Malgun Gothic",
+            "Apple SD Gothic Neo",
+            "Noto Sans CJK KR",
+            "Noto Sans KR",
+            "NanumGothic",
+        ]
+        .iter()
+        .any(|&family| {
+            sys_reg
+                .resolve(&FontResolveQuery {
+                    family,
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .is_some()
+        });
+
+        let sys_run = shape_run(&sys_reg, text, &spec, false, Script::Hangul, &opts)
+            .expect("system Hangul shape_run should succeed");
+        let sys_measurer = ShapedTextMeasurer::new(Arc::new(sys_reg));
+        let sys_measured = sys_measurer
+            .shape_text(text, &spec, false, Script::Hangul, &opts)
+            .expect("system Hangul shape_text should succeed");
+        assert_eq!(sys_run, sys_measured);
+        assert_eq!(sys_run.glyphs.len(), text.chars().count());
+
+        if has_system_korean_font {
+            assert!(
+                sys_run.glyphs.iter().all(|g| g.glyph_id != 0),
+                "expected non-zero glyph IDs for Hangul when system Korean font is installed, got {:?}",
+                sys_run.glyphs
+            );
+        }
     }
 }

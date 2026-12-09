@@ -576,7 +576,7 @@ fn exec_save(session: &mut EditorSession, params: &Value) -> Result<(bool, Value
     ))
 }
 
-/// R7 sandbox-gated Save As binding to `.docx` / `.dotx` / `.md` / `.odt`.
+/// R7 sandbox-gated Save As binding to `.docx` / `.dotx` / `.md` / `.odt` / `.fodt` / `.hwpx`.
 fn exec_save_as(
     session: &mut EditorSession,
     params: &Value,
@@ -589,6 +589,7 @@ fn exec_save_as(
         Some("md" | "markdown") => FormatId::Markdown,
         Some("odt") => FormatId::Odt,
         Some("fodt") => FormatId::Fodt,
+        Some("hwpx") => FormatId::Hwpx,
         Some("docx") => FormatId::Docx,
         None => match early_path
             .extension()
@@ -600,11 +601,12 @@ fn exec_save_as(
             Some("md" | "markdown") => FormatId::Markdown,
             Some("odt") => FormatId::Odt,
             Some("fodt") => FormatId::Fodt,
+            Some("hwpx") => FormatId::Hwpx,
             _ => FormatId::Docx,
         },
         Some(other) => {
             return Err(CommandError::BadRequest(format!(
-                "file.saveAs supports only `docx`, `dotx`, `markdown`, `odt`, or `fodt`, got `{other}`; use `file.export` for other formats"
+                "file.saveAs supports only `docx`, `dotx`, `markdown`, `odt`, `fodt`, or `hwpx`, got `{other}`; use `file.export` for other formats"
             )));
         }
     };
@@ -2381,6 +2383,7 @@ fn parse_import_format(raw: &str) -> Result<FormatId, CommandError> {
         "md" | "markdown" => Ok(FormatId::Markdown),
         "odt" => Ok(FormatId::Odt),
         "fodt" => Ok(FormatId::Fodt),
+        "hwpx" => Ok(FormatId::Hwpx),
         "pdf" => Ok(FormatId::Pdf),
         "rtf" => Ok(FormatId::Rtf),
         "txt" | "plaintext" | "plain_text" | "plain-text" => Ok(FormatId::PlainText),
@@ -2398,6 +2401,7 @@ fn parse_export_format(raw: &str) -> Result<FormatId, CommandError> {
         "md" | "markdown" => Ok(FormatId::Markdown),
         "odt" => Ok(FormatId::Odt),
         "fodt" => Ok(FormatId::Fodt),
+        "hwpx" => Ok(FormatId::Hwpx),
         "pdf" => Ok(FormatId::Pdf),
         "docx" => Ok(FormatId::Docx),
         "dotx" => Ok(FormatId::Dotx),
@@ -3818,5 +3822,76 @@ mod tests {
             ))
             .expect("elevated tier must apply ResourceLimits::ELEVATED.max_xml_nodes");
         assert!(ok.changed);
+    }
+
+    #[test]
+    fn hwpx_save_as_export_open_and_loss_commands_round_trip() {
+        assert_eq!(
+            EditorSession::infer_format_from_path(Path::new("report.hwpx")),
+            Some(FormatId::Hwpx)
+        );
+        assert_eq!(
+            super::parse_import_format("HWPX").unwrap(),
+            FormatId::Hwpx
+        );
+        assert_eq!(
+            super::parse_export_format("hwpx").unwrap(),
+            FormatId::Hwpx
+        );
+
+        let dir = TempDirGuard::new("hwpx_io_ops");
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir_all(&work_dir).expect("create work dir");
+
+        let mut session = EditorSession::new_blank(SessionConfig {
+            sandbox: PathSandbox::confined(vec![work_dir.clone()], vec![work_dir.clone()]),
+            ..SessionConfig::default()
+        })
+        .expect("sandboxed session");
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                json!({ "text": "한컴 한글 HWPX 테스트" }),
+            ))
+            .expect("insert Korean text");
+
+        let exported_path = work_dir.join("export.hwpx");
+        let exp = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("file.export").unwrap(),
+                json!({ "path": exported_path.to_string_lossy() }),
+            ))
+            .expect("file.export hwpx");
+        assert!(exp.data["bytes"].as_u64().unwrap_or(0) > 0);
+        assert!(exported_path.exists());
+
+        let loss = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("file.inspectExportLoss").unwrap(),
+                json!({ "format": "hwpx" }),
+            ))
+            .expect("file.inspectExportLoss hwpx");
+        assert_eq!(loss.data["format"], "hwpx");
+
+        let saved_path = work_dir.join("saved.hwpx");
+        let saved = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("file.saveAs").unwrap(),
+                json!({ "path": saved_path.to_string_lossy() }),
+            ))
+            .expect("file.saveAs hwpx");
+        assert!(saved.data["path"].as_str().is_some_and(|p| p.ends_with("saved.hwpx")));
+        assert!(saved_path.exists());
+        assert!(!session.requires_save_as());
+        assert_eq!(session.lifecycle().opened_format, FormatId::Hwpx);
+
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("file.open").unwrap(),
+                json!({ "path": exported_path.to_string_lossy() }),
+            ))
+            .expect("file.open hwpx");
+        assert_eq!(session.lifecycle().opened_format, FormatId::Hwpx);
+        assert!(!session.requires_save_as());
     }
 }

@@ -9,14 +9,15 @@ use std::sync::Arc;
 
 use rocx_contracts::{ImportWarningKind, PartId, ResourceLimits};
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+use rocx_io::hwpx::package::{HWPX_MIME, sniff_hwpx_zip_magic};
 use rocx_io::odt::package::sniff_odt_zip_magic;
 use rocx_io::{
     ExportContext, ExportOptions, FormatId, FormatRegistry, ImportOptions, PdfImporter,
-    TemplateOpenMode, export_document_to_epub, export_document_to_html,
+    TemplateOpenMode, export_document_to_epub, export_document_to_html, export_document_to_hwpx,
     export_document_to_markdown, export_document_to_odt, export_document_to_pdf,
     export_document_to_plain_text, export_document_to_rtf, import_epub_to_package,
-    import_html_to_package, import_odt_to_package, import_plain_text_to_package,
-    inspect_format_export_loss,
+    import_html_to_package, import_hwpx_to_package, import_odt_to_package,
+    import_plain_text_to_package, inspect_format_export_loss,
 };
 use rocx_layout::{LayoutOptions, PackageMetadata, layout_document_full};
 use rocx_store::{
@@ -1982,4 +1983,376 @@ fn smoke_real_corpus_doc_fodt_wpd_fixtures() {
         }
     }
     assert!(checked > 0, "expected at least one corpus file");
+}
+
+fn digest_nonempty_paragraph_texts(package: &OoxmlPackage) -> Vec<String> {
+    semantic_digest(package)
+        .stories
+        .into_iter()
+        .flat_map(|story| story.paragraphs)
+        .map(|p| p.text)
+        .filter(|t| !t.trim().is_empty())
+        .collect()
+}
+
+#[test]
+#[ignore = "requires local testdata/korean fixtures"]
+fn smoke_real_corpus_korean_hwpx_fixtures() {
+    let corpus = std::path::Path::new("../../testdata/korean");
+    if !corpus.is_dir() {
+        return;
+    }
+
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(corpus)
+        .expect("read testdata/korean")
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx"))
+        })
+        .collect();
+    paths.sort();
+
+    let registry = FormatRegistry::with_builtin_codecs();
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let mut valid_hwpx_count = 0usize;
+    let mut hwp5_count = 0usize;
+    let mut other_rejected_count = 0usize;
+
+    for path in &paths {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let bytes = std::fs::read(path).expect("read fixture");
+
+        if sniff_hwpx_zip_magic(&bytes) {
+            assert_eq!(
+                registry.detect_format(&bytes, Some("hwpx"), None),
+                Some(FormatId::Hwpx),
+                "expected HWPX detection for {name}"
+            );
+            let imported = registry
+                .import_with_auto_detect(&bytes, Some("hwpx"), None, &ImportOptions::default())
+                .unwrap_or_else(|err| panic!("failed importing HWPX `{name}`: {err}"));
+            validate_package_invariants(&imported.package)
+                .unwrap_or_else(|err| panic!("invalid OOXML invariants for `{name}`: {err}"));
+
+            let imported_paras = digest_nonempty_paragraph_texts(&imported.package);
+            assert!(
+                !imported_paras.is_empty(),
+                "expected non-empty extracted text for `{name}`"
+            );
+
+            if name.contains("1657108256218_205056") {
+                assert!(
+                    imported.warnings.iter().any(|w| {
+                        w.kind == ImportWarningKind::Loss && w.message.contains("headerScripts.js")
+                    }),
+                    "expected Loss warning for skipped script spine item in `{name}`: {:?}",
+                    imported.warnings
+                );
+            }
+            if name.contains("중급현장지휘관") {
+                let joined = imported_paras.join("\n");
+                assert!(
+                    joined.contains("평가개요") && joined.contains("주의사항"),
+                    "expected shape drawText headings preserved for `{name}`"
+                );
+            }
+
+            let exported = registry
+                .export_bytes(
+                    &FormatId::Hwpx,
+                    &ExportContext {
+                        package: &imported.package,
+                        layout: None,
+                        fonts: Some(&fonts),
+                    },
+                    &ExportOptions::default(),
+                )
+                .unwrap_or_else(|err| panic!("failed exporting HWPX `{name}`: {err}"));
+            let reloaded = registry
+                .import_bytes(&FormatId::Hwpx, &exported.bytes, &ImportOptions::default())
+                .unwrap_or_else(|err| panic!("failed reloading exported HWPX `{name}`: {err}"));
+            validate_package_invariants(&reloaded.package)
+                .unwrap_or_else(|err| panic!("invalid reloaded invariants for `{name}`: {err}"));
+
+            let reloaded_paras = digest_nonempty_paragraph_texts(&reloaded.package);
+            assert_eq!(
+                reloaded_paras, imported_paras,
+                "round-trip text mismatch for `{name}`"
+            );
+            valid_hwpx_count += 1;
+        } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+            let err = registry
+                .import_with_auto_detect(&bytes, Some("hwpx"), None, &ImportOptions::default())
+                .expect_err("misnamed HWP v5 OLE2 must fail cleanly");
+            assert!(
+                matches!(err, rocx_io::IoError::UnsupportedFormat(ref msg) if msg.contains("HWP v5")),
+                "expected UnsupportedFormat mentioning HWP v5 for `{name}`, got: {err}"
+            );
+            hwp5_count += 1;
+        } else {
+            let err = registry
+                .import_with_auto_detect(&bytes, Some("hwpx"), None, &ImportOptions::default())
+                .expect_err("misnamed non-HWPX file must fail cleanly");
+            let _ = err;
+            other_rejected_count += 1;
+        }
+    }
+
+    assert_eq!(valid_hwpx_count, 6, "expected 6 valid HWPX files");
+    assert_eq!(hwp5_count, 2, "expected 2 misnamed HWP v5 files");
+    assert_eq!(other_rejected_count, 2, "expected 2 misnamed HTML files");
+}
+
+fn build_hwpx_roundtrip_source_docx(png_bytes: &[u8]) -> OoxmlPackage {
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+                <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Malgun Gothic"/><w:sz w:val="22"/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="Heading1">
+                <w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
+                <w:pPr><w:outlineLvl w:val="0"/><w:spacing w:before="200" w:after="100"/></w:pPr>
+                <w:rPr><w:b/><w:sz w:val="32"/></w:rPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let numbering_xml = format!(
+        r#"<w:numbering xmlns:w="{WML_NS}">
+            <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl>
+            </w:abstractNum>
+            <w:abstractNum w:abstractNumId="2">
+                <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+            </w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+            <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+        </w:numbering>"#
+    );
+    let header_xml = format!(
+        r#"<w:hdr xmlns:w="{WML_NS}"><w:p><w:r><w:t>HWPX Header</w:t></w:r></w:p></w:hdr>"#
+    );
+    let footer_xml = format!(
+        r#"<w:ftr xmlns:w="{WML_NS}"><w:p><w:r><w:t>HWPX Footer</w:t></w:r></w:p></w:ftr>"#
+    );
+    let footnotes_xml = format!(
+        r#"<w:footnotes xmlns:w="{WML_NS}">
+            <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+            <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t>각주 내용 Footnote</w:t></w:r></w:p></w:footnote>
+        </w:footnotes>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:pic="{PIC_NS}">
+          <w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>한글 문서 Hangul Heading</w:t></w:r></w:p>
+            <w:p>
+              <w:pPr><w:jc w:val="center"/><w:ind w:left="360" w:firstLine="240"/><w:spacing w:before="120" w:after="160"/></w:pPr>
+              <w:r><w:rPr><w:b/><w:i/><w:u w:val="single"/><w:color w:val="1F4E79"/></w:rPr><w:t>서식 텍스트 StyledRun</w:t></w:r>
+              <w:r><w:t xml:space="preserve"> </w:t></w:r>
+              <w:hyperlink r:id="rIdLink"><w:r><w:t>HancomDocs</w:t></w:r></w:hyperlink>
+              <w:r><w:footnoteReference w:id="1"/></w:r>
+              <w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="685800"/><wp:docPr id="1" name="PngPic"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="PngPic"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="685800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>
+            </w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Bullet Alpha</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Number One</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tblPr>
+                <w:tblW w:w="7200" w:type="dxa"/>
+                <w:tblBorders>
+                  <w:top w:val="single" w:sz="4" w:space="0" w:color="222222"/>
+                  <w:left w:val="single" w:sz="4" w:space="0" w:color="222222"/>
+                  <w:bottom w:val="single" w:sz="4" w:space="0" w:color="222222"/>
+                  <w:right w:val="single" w:sz="4" w:space="0" w:color="222222"/>
+                  <w:insideH w:val="single" w:sz="4" w:space="0" w:color="222222"/>
+                  <w:insideV w:val="single" w:sz="4" w:space="0" w:color="222222"/>
+                </w:tblBorders>
+              </w:tblPr>
+              <w:tblGrid><w:gridCol w:w="3600"/><w:gridCol w:w="3600"/></w:tblGrid>
+              <w:tr>
+                <w:tc><w:tcPr><w:tcW w:w="7200" w:type="dxa"/><w:gridSpan w:val="2"/><w:shd w:val="clear" w:fill="E8EEF5"/></w:tcPr><w:p><w:r><w:t>MergedHdr</w:t></w:r></w:p></w:tc>
+              </w:tr>
+              <w:tr>
+                <w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>SpanRow</w:t></w:r></w:p></w:tc>
+                <w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>CellR1C2</w:t></w:r></w:p></w:tc>
+              </w:tr>
+              <w:tr>
+                <w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/><w:vMerge/></w:tcPr><w:p/></w:tc>
+                <w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>CellR2C2</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+            <w:sectPr>
+              <w:headerReference w:type="default" r:id="rIdHdr"/>
+              <w:footerReference w:type="default" r:id="rIdFtr"/>
+              <w:pgSz w:w="11906" w:h="16838"/>
+              <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+            </w:sectPr>
+          </w:body>
+        </w:document>"#
+    );
+    let extra_rels = format!(
+        r#"<Relationship Id="rIdNum" Type="{REL_TYPE_NUMBERING}" Target="numbering.xml"/><Relationship Id="rIdHdr" Type="{REL_TYPE_HEADER}" Target="header1.xml"/><Relationship Id="rIdFtr" Type="{REL_TYPE_FOOTER}" Target="footer1.xml"/><Relationship Id="rIdFn" Type="{REL_TYPE_FOOTNOTES}" Target="footnotes.xml"/><Relationship Id="rIdImg" Type="{REL_TYPE_IMAGE}" Target="media/pic1.png"/><Relationship Id="rIdLink" Type="{REL_TYPE_HYPERLINK}" Target="https://example.org/hwpx" TargetMode="External"/>"#
+    );
+    build_package_with_parts(
+        &doc_xml,
+        &styles_xml,
+        &extra_rels,
+        &[
+            ExtraPart {
+                path: "word/numbering.xml",
+                content_type: CONTENT_TYPE_NUMBERING,
+                bytes: numbering_xml.as_bytes(),
+            },
+            ExtraPart {
+                path: "word/header1.xml",
+                content_type: CONTENT_TYPE_HEADER,
+                bytes: header_xml.as_bytes(),
+            },
+            ExtraPart {
+                path: "word/footer1.xml",
+                content_type: CONTENT_TYPE_FOOTER,
+                bytes: footer_xml.as_bytes(),
+            },
+            ExtraPart {
+                path: "word/footnotes.xml",
+                content_type: CONTENT_TYPE_FOOTNOTES,
+                bytes: footnotes_xml.as_bytes(),
+            },
+            ExtraPart {
+                path: "word/media/pic1.png",
+                content_type: "",
+                bytes: png_bytes,
+            },
+        ],
+    )
+}
+
+fn assert_hwpx_roundtrip_contents(pkg: &OoxmlPackage, png_bytes: &[u8]) {
+    let texts = body_direct_paragraph_texts(&pkg.main_part().root);
+    assert!(texts.iter().any(|t| t.contains("한글 문서 Hangul Heading")));
+    assert!(texts.iter().any(|t| t.contains("서식 텍스트 StyledRun")));
+    assert!(texts.iter().any(|t| t.contains("Bullet Alpha")));
+    assert!(texts.iter().any(|t| t.contains("Number One")));
+
+    let mut tables = Vec::new();
+    collect_kind(&pkg.main_part().root, NodeKind::Table, &mut tables);
+    assert_eq!(tables.len(), 1);
+    let rows = table_rows(tables[0]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(cell_text(row_cells(rows[0])[0]), "MergedHdr");
+    assert_eq!(cell_text(row_cells(rows[1])[0]), "SpanRow");
+    assert_eq!(cell_text(row_cells(rows[2])[1]), "CellR2C2");
+
+    let mut num_prs = Vec::new();
+    collect_elements(&pkg.main_part().root, "numPr", &mut num_prs);
+    assert!(num_prs.len() >= 2, "expected list numbering preserved");
+
+    let mut links = Vec::new();
+    collect_kind(&pkg.main_part().root, NodeKind::Hyperlink, &mut links);
+    assert_eq!(links.len(), 1);
+    assert!(
+        pkg.relationships()
+            .external_targets()
+            .iter()
+            .any(|t| t.raw_target == "https://example.org/hwpx")
+    );
+    assert!(
+        pkg.raw_parts()
+            .iter()
+            .any(|(id, bytes)| id.as_str().starts_with("word/media/") && bytes == png_bytes),
+        "expected PNG image bytes preserved across HWPX round-trip"
+    );
+
+    let has_hdr = pkg.parts().iter().any(|(id, p)| {
+        id.as_str().starts_with("word/header")
+            && String::from_utf8(serialize_ooxml_part(p).unwrap_or_default())
+                .unwrap_or_default()
+                .contains("HWPX Header")
+    });
+    let has_ftr = pkg.parts().iter().any(|(id, p)| {
+        id.as_str().starts_with("word/footer")
+            && String::from_utf8(serialize_ooxml_part(p).unwrap_or_default())
+                .unwrap_or_default()
+                .contains("HWPX Footer")
+    });
+    let fn_part = pkg
+        .part(&PartId::new("word/footnotes.xml").unwrap())
+        .expect("footnotes preserved");
+    let fn_xml = String::from_utf8(serialize_ooxml_part(fn_part).unwrap()).unwrap();
+    assert!(has_hdr, "expected header preserved");
+    assert!(has_ftr, "expected footer preserved");
+    assert!(fn_xml.contains("각주 내용 Footnote"));
+}
+
+#[test]
+fn hwpx_rich_docx_roundtrip_determinism_and_auto_detect() {
+    let png_bytes = sample_png_bytes(8, 6);
+    let pkg = build_hwpx_roundtrip_source_docx(&png_bytes);
+
+    let loss = inspect_format_export_loss(&pkg, &FormatId::Hwpx);
+    assert!(
+        !loss.has_loss(),
+        "clean rich document must report no HWPX loss, got {:?}",
+        loss.categories
+    );
+
+    let registry = FormatRegistry::with_builtin_codecs();
+    let ctx = ExportContext {
+        package: &pkg,
+        layout: None,
+        fonts: None,
+    };
+    let hwpx_a = export_document_to_hwpx(&ctx, &ExportOptions::default()).expect("export hwpx A");
+    let hwpx_b = export_document_to_hwpx(&ctx, &ExportOptions::default()).expect("export hwpx B");
+    assert_eq!(hwpx_a.bytes, hwpx_b.bytes, "HWPX export must be deterministic");
+    assert!(sniff_hwpx_zip_magic(&hwpx_a.bytes));
+
+    {
+        let mut zip = zip::ZipArchive::new(Cursor::new(&hwpx_a.bytes)).expect("open hwpx zip");
+        let mut mime = String::new();
+        use std::io::Read as _;
+        zip.by_name("mimetype")
+            .expect("mimetype entry")
+            .read_to_string(&mut mime)
+            .expect("read mimetype");
+        assert_eq!(mime, HWPX_MIME);
+        assert!(zip.by_name("Contents/header.xml").is_ok());
+        assert!(zip.by_name("Contents/section0.xml").is_ok());
+        assert!(zip.by_name("Contents/content.hpf").is_ok());
+    }
+
+    assert_eq!(
+        registry.detect_format(&hwpx_a.bytes, Some("docx"), None),
+        Some(FormatId::Hwpx),
+        "HWPX entry-0 mimetype must override wrong .docx extension hint"
+    );
+
+    let re = registry
+        .import_with_auto_detect(&hwpx_a.bytes, Some("docx"), None, &ImportOptions::default())
+        .expect("auto-detect and re-import HWPX");
+    assert_eq!(re.format, FormatId::Hwpx);
+    validate_package_invariants(&re.package).expect("valid HWPX re-import invariants");
+
+    let direct =
+        import_hwpx_to_package(&hwpx_a.bytes, &ImportOptions::default()).expect("direct import");
+    assert_hwpx_roundtrip_contents(&direct.package, &png_bytes);
+
+    let docx_out = registry
+        .export_bytes(
+            &FormatId::Docx,
+            &ExportContext {
+                package: &re.package,
+                layout: None,
+                fonts: None,
+            },
+            &ExportOptions::default(),
+        )
+        .expect("re-export HWPX package to docx");
+    let (reopened, _) =
+        OoxmlPackage::from_bytes(&docx_out.bytes, &ResourceLimits::DEFAULT).expect("reopen docx");
+    validate_package_invariants(&reopened).expect("reopened docx invariants");
 }

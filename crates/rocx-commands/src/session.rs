@@ -23,7 +23,7 @@ use rocx_io::{
     CancellationToken, ExportContext, ExportLossReport, ExportOptions, FlattenedPageBitmap,
     FormatId, FormatRegistry, ImportOptions, ImportResult, MarkdownSaveInspection,
     OdtSaveInspection, export_flattened_redacted_pdf, inspect_format_export_loss,
-    inspect_markdown_save_loss, inspect_odt_save_loss,
+    inspect_hwpx_save_loss, inspect_markdown_save_loss, inspect_odt_save_loss,
 };
 use rocx_layout::{
     BlockBox, CaretPosition, CaretRect, CompatibilityProfile, DocumentLayout, FieldDateTime,
@@ -205,7 +205,12 @@ pub struct DocumentLifecycleState {
 pub(crate) const fn is_native_editable_format(fmt: &FormatId) -> bool {
     matches!(
         fmt,
-        FormatId::Docx | FormatId::Dotx | FormatId::Markdown | FormatId::Odt | FormatId::Fodt
+        FormatId::Docx
+            | FormatId::Dotx
+            | FormatId::Markdown
+            | FormatId::Odt
+            | FormatId::Fodt
+            | FormatId::Hwpx
     )
 }
 
@@ -3502,7 +3507,8 @@ impl EditorSession {
     ///
     /// Versioning errors (such as `LockHeld` or `QuotaExceeded`) are recorded non-fatally and
     /// never fail saving or embed custom parts into the user `.docx`.
-    /// Saves the current document to `path` inferring format from extension (`.dotx`, `.md`, `.odt`, or `.docx`).
+    /// Saves the current document to `path` inferring format from extension (`.dotx`, `.md`,
+    /// `.odt`, `.fodt`, `.hwpx`, or `.docx`).
     pub fn save_to_path(&mut self, path: &Path) -> Result<PathBuf, CommandError> {
         let fmt = match path
             .extension()
@@ -3514,13 +3520,14 @@ impl EditorSession {
             Some("md" | "markdown") => FormatId::Markdown,
             Some("odt") => FormatId::Odt,
             Some("fodt") => FormatId::Fodt,
+            Some("hwpx") => FormatId::Hwpx,
             _ => FormatId::Docx,
         };
         self.save_to_path_with_format(path, fmt, true)
     }
 
     /// Infers a built-in [`FormatId`] from `path`'s file extension (`.docx`, `.dotx`, `.md`,
-    /// `.markdown`, `.odt`, `.pdf`, `.rtf`, `.txt`, `.html`, `.htm`, or `.epub`).
+    /// `.markdown`, `.odt`, `.fodt`, `.hwpx`, `.pdf`, `.rtf`, `.txt`, `.html`, `.htm`, or `.epub`).
     #[must_use]
     pub fn infer_format_from_path(path: &Path) -> Option<FormatId> {
         let ext = path
@@ -3534,6 +3541,7 @@ impl EditorSession {
             "md" | "markdown" => Some(FormatId::Markdown),
             "odt" => Some(FormatId::Odt),
             "fodt" => Some(FormatId::Fodt),
+            "hwpx" => Some(FormatId::Hwpx),
             "pdf" => Some(FormatId::Pdf),
             "rtf" => Some(FormatId::Rtf),
             "txt" => Some(FormatId::PlainText),
@@ -3879,7 +3887,10 @@ impl EditorSession {
         let written_path =
             crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &artifact.bytes)?;
         let saved_fmt = fmt.clone();
-        let is_lossy_sync_fmt = matches!(fmt, FormatId::Markdown | FormatId::Odt | FormatId::Fodt);
+        let is_lossy_sync_fmt = matches!(
+            fmt,
+            FormatId::Markdown | FormatId::Odt | FormatId::Fodt | FormatId::Hwpx
+        );
         // Capture canonical .docx bytes before any lossy re-import so auto-save never stores .md or .odt bytes.
         let version_bytes = is_lossy_sync_fmt.then(|| self.store.package().to_bytes());
         let (synced_from_markdown, synced_from_odt) =
@@ -5118,6 +5129,11 @@ fn inspect_save_loss_categories(fmt: &FormatId, pkg: &OoxmlPackage) -> Vec<Strin
             .map(|cat| cat.as_str().to_owned())
             .collect(),
         FormatId::Odt | FormatId::Fodt => inspect_odt_save_loss(pkg)
+            .categories
+            .into_iter()
+            .map(|cat| cat.as_str().to_owned())
+            .collect(),
+        FormatId::Hwpx => inspect_hwpx_save_loss(pkg)
             .categories
             .into_iter()
             .map(|cat| cat.as_str().to_owned())
@@ -6815,6 +6831,34 @@ mod tests {
             EditorSession::from_import_result(odt_untitled, None, SessionConfig::default())
                 .unwrap();
         assert!(odt_untitled_session.requires_save_as());
+
+        assert!(super::is_native_editable_format(&FormatId::Hwpx));
+        assert_eq!(
+            EditorSession::infer_format_from_path(std::path::Path::new("report.hwpx")),
+            Some(FormatId::Hwpx)
+        );
+        let hwpx_art = registry
+            .export_bytes(
+                &FormatId::Hwpx,
+                &rocx_io::ExportContext {
+                    package: &seed_odt_pkg,
+                    layout: None,
+                    fonts: None,
+                },
+                &rocx_io::ExportOptions::default(),
+            )
+            .expect("export minimal hwpx");
+        let hwpx_import = registry
+            .import_bytes(&FormatId::Hwpx, &hwpx_art.bytes, &ImportOptions::default())
+            .unwrap();
+        let hwpx_session = EditorSession::from_import_result(
+            hwpx_import,
+            Some(PathBuf::from("report.hwpx")),
+            SessionConfig::default(),
+        )
+        .unwrap();
+        assert!(!hwpx_session.requires_save_as());
+        assert_eq!(hwpx_session.lifecycle().opened_format, FormatId::Hwpx);
 
         let md_untitled = registry
             .import_bytes(

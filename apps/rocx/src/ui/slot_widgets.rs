@@ -574,6 +574,7 @@ pub const fn locale_display_name(locale: Locale) -> &'static str {
         Locale::Hi => "हिन्दी",
         Locale::Id => "Bahasa Indonesia",
         Locale::Ja => "日本語",
+        Locale::Ko => "한국어",
         Locale::Pl => "Polski",
         Locale::PtBr => "Português (Brasil)",
         Locale::Ru => "Русский",
@@ -768,6 +769,7 @@ pub fn slot_icon(slot_id: &str) -> IconName {
         "file.exportMarkdown" | "file.exportTxt" => IconName::FileText,
         "file.exportOdt" => IconName::FileOutput,
         "file.exportFodt" => IconName::FileBraces,
+        "file.exportHwpx" => IconName::FileOutput,
         "file.exportPdf" => IconName::FileDown,
         "file.exportRtf" => IconName::FileType,
         "file.exportHtml" => IconName::FileCodeCorner,
@@ -3428,6 +3430,7 @@ mod tests {
             }
             assert!(!locale_display_name(loc).is_empty());
         }
+        assert_eq!(locale_display_name(Locale::Ko), "한국어");
         for tab in RIBBON_TABS {
             for group in tab.groups {
                 for slot_id in group.slots {
@@ -3458,6 +3461,7 @@ mod tests {
             "review.inspectPrivacy",
             "review.redact",
             "file.exportFodt",
+            "file.exportHwpx",
             "file.exportRtf",
             "file.exportTxt",
             "file.exportHtml",

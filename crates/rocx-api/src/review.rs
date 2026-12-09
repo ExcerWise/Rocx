@@ -731,6 +731,7 @@ fn parse_format_id_str(raw: &str) -> FormatId {
         "doc" => FormatId::Doc,
         "odt" => FormatId::Odt,
         "fodt" => FormatId::Fodt,
+        "hwpx" => FormatId::Hwpx,
         "markdown" | "md" => FormatId::Markdown,
         "pdf" => FormatId::Pdf,
         "rtf" => FormatId::Rtf,
@@ -1516,6 +1517,9 @@ mod tests {
         assert_eq!(parse_format_id_str("docx"), FormatId::Docx);
         assert_eq!(parse_format_id_str("dotx"), FormatId::Dotx);
         assert_eq!(parse_format_id_str("odt"), FormatId::Odt);
+        assert_eq!(parse_format_id_str("fodt"), FormatId::Fodt);
+        assert_eq!(parse_format_id_str("hwpx"), FormatId::Hwpx);
+        assert_eq!(parse_format_id_str(" HWPX "), FormatId::Hwpx);
         assert_eq!(parse_format_id_str("markdown"), FormatId::Markdown);
         assert_eq!(parse_format_id_str("md"), FormatId::Markdown);
         assert_eq!(parse_format_id_str("pdf"), FormatId::Pdf);

@@ -42,10 +42,12 @@ pub enum FileDialogKind {
     SaveAsMarkdown,
     SaveAsOdt,
     SaveAsFodt,
+    SaveAsHwpx,
     SaveAsTemplate,
     ExportMarkdown,
     ExportOdt,
     ExportFodt,
+    ExportHwpx,
     ExportPdf,
     ExportRedactedPdf,
     ExportRtf,
@@ -83,8 +85,8 @@ const OPEN_FILTERS: &[FileFilterSpec] = &[
     FileFilterSpec {
         label: "Supported Documents",
         extensions: &[
-            "docx", "dotx", "doc", "md", "markdown", "odt", "fodt", "rtf", "txt", "html", "htm",
-            "epub", "wpd", "wp", "pdf",
+            "docx", "dotx", "doc", "md", "markdown", "odt", "fodt", "hwpx", "rtf", "txt", "html",
+            "htm", "epub", "wpd", "wp", "pdf",
         ],
     },
     FileFilterSpec {
@@ -106,6 +108,10 @@ const OPEN_FILTERS: &[FileFilterSpec] = &[
     FileFilterSpec {
         label: "Flat OpenDocument Text",
         extensions: &["fodt"],
+    },
+    FileFilterSpec {
+        label: "Hancom Hangul",
+        extensions: &["hwpx"],
     },
     FileFilterSpec {
         label: "Rich Text Format",
@@ -151,6 +157,10 @@ const SAVE_AS_FILTERS: &[FileFilterSpec] = &[
         extensions: &["fodt"],
     },
     FileFilterSpec {
+        label: "Hancom Hangul",
+        extensions: &["hwpx"],
+    },
+    FileFilterSpec {
         label: "Markdown Document",
         extensions: &["md", "markdown"],
     },
@@ -178,6 +188,10 @@ const SAVE_AS_MD_FILTERS: &[FileFilterSpec] = &[
         extensions: &["fodt"],
     },
     FileFilterSpec {
+        label: "Hancom Hangul",
+        extensions: &["hwpx"],
+    },
+    FileFilterSpec {
         label: "Word Template",
         extensions: &["dotx"],
     },
@@ -191,6 +205,10 @@ const SAVE_AS_ODT_FILTERS: &[FileFilterSpec] = &[
     FileFilterSpec {
         label: "Flat OpenDocument Text",
         extensions: &["fodt"],
+    },
+    FileFilterSpec {
+        label: "Hancom Hangul",
+        extensions: &["hwpx"],
     },
     FileFilterSpec {
         label: "Word Document",
@@ -216,8 +234,39 @@ const SAVE_AS_FODT_FILTERS: &[FileFilterSpec] = &[
         extensions: &["odt"],
     },
     FileFilterSpec {
+        label: "Hancom Hangul",
+        extensions: &["hwpx"],
+    },
+    FileFilterSpec {
         label: "Word Document",
         extensions: &["docx"],
+    },
+    FileFilterSpec {
+        label: "Markdown Document",
+        extensions: &["md", "markdown"],
+    },
+    FileFilterSpec {
+        label: "Word Template",
+        extensions: &["dotx"],
+    },
+];
+
+const SAVE_AS_HWPX_FILTERS: &[FileFilterSpec] = &[
+    FileFilterSpec {
+        label: "Hancom Hangul",
+        extensions: &["hwpx"],
+    },
+    FileFilterSpec {
+        label: "Word Document",
+        extensions: &["docx"],
+    },
+    FileFilterSpec {
+        label: "OpenDocument Text",
+        extensions: &["odt"],
+    },
+    FileFilterSpec {
+        label: "Flat OpenDocument Text",
+        extensions: &["fodt"],
     },
     FileFilterSpec {
         label: "Markdown Document",
@@ -247,6 +296,11 @@ const EXPORT_ODT_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
 const EXPORT_FODT_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
     label: "Flat OpenDocument Text",
     extensions: &["fodt"],
+}];
+
+const EXPORT_HWPX_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
+    label: "Hancom Hangul",
+    extensions: &["hwpx"],
 }];
 
 const EXPORT_PDF_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
@@ -900,10 +954,12 @@ pub fn file_filters_for_kind(kind: FileDialogKind) -> &'static [FileFilterSpec] 
         FileDialogKind::SaveAsMarkdown => SAVE_AS_MD_FILTERS,
         FileDialogKind::SaveAsOdt => SAVE_AS_ODT_FILTERS,
         FileDialogKind::SaveAsFodt => SAVE_AS_FODT_FILTERS,
+        FileDialogKind::SaveAsHwpx => SAVE_AS_HWPX_FILTERS,
         FileDialogKind::SaveAsTemplate | FileDialogKind::NewFromTemplate => TEMPLATE_FILTERS,
         FileDialogKind::ExportMarkdown => EXPORT_MD_FILTERS,
         FileDialogKind::ExportOdt => EXPORT_ODT_FILTERS,
         FileDialogKind::ExportFodt => EXPORT_FODT_FILTERS,
+        FileDialogKind::ExportHwpx => EXPORT_HWPX_FILTERS,
         FileDialogKind::ExportPdf | FileDialogKind::ExportRedactedPdf => EXPORT_PDF_FILTERS,
         FileDialogKind::ExportRtf => EXPORT_RTF_FILTERS,
         FileDialogKind::ExportTxt => EXPORT_TXT_FILTERS,
@@ -949,6 +1005,14 @@ pub fn is_fodt_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("fodt"))
+}
+
+/// Returns `true` when `path` ends with a Hancom Hangul file extension (`.hwpx`).
+#[must_use]
+pub fn is_hwpx_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("hwpx"))
 }
 
 /// Computes a default `.docx` Save As target derived from `session`'s active document stem/folder.
@@ -1001,7 +1065,12 @@ pub fn default_save_target_for_session(
         || lifecycle.source_path.is_none()
         || !matches!(
             lifecycle.opened_format,
-            FormatId::Docx | FormatId::Dotx | FormatId::Markdown | FormatId::Odt | FormatId::Fodt
+            FormatId::Docx
+                | FormatId::Dotx
+                | FormatId::Markdown
+                | FormatId::Odt
+                | FormatId::Fodt
+                | FormatId::Hwpx
         ) {
         ("docx", FileDialogKind::SaveAs)
     } else if lifecycle.opened_format == FormatId::Markdown {
@@ -1010,6 +1079,8 @@ pub fn default_save_target_for_session(
         ("odt", FileDialogKind::SaveAsOdt)
     } else if lifecycle.opened_format == FormatId::Fodt {
         ("fodt", FileDialogKind::SaveAsFodt)
+    } else if lifecycle.opened_format == FormatId::Hwpx {
+        ("hwpx", FileDialogKind::SaveAsHwpx)
     } else if lifecycle.opened_format == FormatId::Dotx {
         ("dotx", FileDialogKind::SaveAs)
     } else {
@@ -1044,6 +1115,7 @@ pub fn default_export_target(session: &EditorSession, ext: &str) -> DefaultSaveT
         "pdf" => FileDialogKind::ExportPdf,
         "odt" => FileDialogKind::ExportOdt,
         "fodt" => FileDialogKind::ExportFodt,
+        "hwpx" => FileDialogKind::ExportHwpx,
         "rtf" => FileDialogKind::ExportRtf,
         "txt" => FileDialogKind::ExportTxt,
         "html" | "htm" => FileDialogKind::ExportHtml,
@@ -1421,6 +1493,8 @@ pub fn execute_save_as_detailed(
         "odt"
     } else if is_fodt_path(&resolved) {
         "fodt"
+    } else if is_hwpx_path(&resolved) {
+        "hwpx"
     } else {
         "docx"
     };
@@ -1504,6 +1578,11 @@ pub const BATCH_EXPORT_FORMATS: &[BatchExportFormat] = &[
         id: "fodt",
         ext: "fodt",
         label_key: "toolbar.exportFodt",
+    },
+    BatchExportFormat {
+        id: "hwpx",
+        ext: "hwpx",
+        label_key: "toolbar.exportHwpx",
     },
     BatchExportFormat {
         id: "rtf",
@@ -2616,11 +2695,13 @@ mod tests {
             FileDialogKind::SaveAsMarkdown,
             FileDialogKind::SaveAsOdt,
             FileDialogKind::SaveAsFodt,
+            FileDialogKind::SaveAsHwpx,
             FileDialogKind::SaveAsTemplate,
             FileDialogKind::NewFromTemplate,
             FileDialogKind::ExportMarkdown,
             FileDialogKind::ExportOdt,
             FileDialogKind::ExportFodt,
+            FileDialogKind::ExportHwpx,
             FileDialogKind::ExportPdf,
             FileDialogKind::InsertImage,
             FileDialogKind::ReplaceImage,
@@ -2665,6 +2746,20 @@ mod tests {
     }
 
     #[test]
+    fn hwpx_path_detection_and_export_targets() {
+        assert!(super::is_hwpx_path(std::path::Path::new("report.hwpx")));
+        assert!(super::is_hwpx_path(std::path::Path::new("REPORT.HWPX")));
+        assert!(!super::is_hwpx_path(std::path::Path::new("doc.docx")));
+
+        let s = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let hwpx_exp = super::default_export_target(&s, "hwpx");
+        assert_eq!(hwpx_exp.kind, FileDialogKind::ExportHwpx);
+        assert!(hwpx_exp.file_name.ends_with(".hwpx"));
+        assert!(!file_filters_for_kind(FileDialogKind::SaveAsHwpx).is_empty());
+        assert!(!file_filters_for_kind(FileDialogKind::ExportHwpx).is_empty());
+    }
+
+    #[test]
     fn m20_open_and_export_filters_cover_rtf_txt_html_epub_merge_and_redact() {
         for kind in [
             FileDialogKind::ExportRedactedPdf,
@@ -2681,7 +2776,7 @@ mod tests {
             .iter()
             .flat_map(|spec| spec.extensions.iter().copied())
             .collect();
-        for ext in ["rtf", "txt", "html", "htm", "epub"] {
+        for ext in ["hwpx", "rtf", "txt", "html", "htm", "epub"] {
             assert!(open_exts.contains(&ext), "open filters missing .{ext}");
         }
 

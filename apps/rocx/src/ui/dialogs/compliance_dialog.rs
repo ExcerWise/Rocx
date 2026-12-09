@@ -1548,7 +1548,7 @@ mod tests {
             .unwrap();
 
         let mut st = ComplianceDialogState::from_session(&mut session);
-        assert_eq!(st.packs.len(), 17);
+        assert_eq!(st.packs.len(), 18);
         assert!(!st.rules.is_empty());
 
         st.domain_filter = Some(ComplianceDomain::Writing);

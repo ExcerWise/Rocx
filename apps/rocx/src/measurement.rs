@@ -41,6 +41,7 @@ impl MeasurementSystem {
             | Locale::Hi
             | Locale::Id
             | Locale::Ja
+            | Locale::Ko
             | Locale::Pl
             | Locale::PtBr
             | Locale::Ru
@@ -771,6 +772,8 @@ mod tests {
             "zh-Hans-CN",
             "es-419",
             "ja-JP",
+            "ko",
+            "ko-KR",
             "ar-SA",
             "pt-BR",
             "C",
@@ -790,6 +793,10 @@ mod tests {
         );
         assert_eq!(
             MeasurementSystem::from_locale(Locale::De),
+            MeasurementSystem::Metric
+        );
+        assert_eq!(
+            MeasurementSystem::from_locale(Locale::Ko),
             MeasurementSystem::Metric
         );
         assert_eq!(

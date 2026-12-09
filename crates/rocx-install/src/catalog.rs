@@ -182,6 +182,19 @@ pub const ASSOCIATION_CATALOG: &[DocumentAssociationSpec] = &[
         import_only: false,
     },
     DocumentAssociationSpec {
+        format: FormatId::Hwpx,
+        id: "hwpx",
+        display_name: "Hancom Hangul Document",
+        group: AssociationGroup::OfficeAndRichText,
+        extensions: &["hwpx"],
+        mime_types: &["application/hwp+zip"],
+        macos_utis: &["com.hancom.hwpx"],
+        macos_role: MacosTypeRole::Editor,
+        windows_prog_id_suffix: "hwpx",
+        is_template: false,
+        import_only: false,
+    },
+    DocumentAssociationSpec {
         format: FormatId::Rtf,
         id: "rtf",
         display_name: "Rich Text Format",
@@ -308,6 +321,13 @@ pub const MACOS_IMPORTED_UTIS: &[MacosImportedUtiSpec] = &[
         conforms_to: &["public.xml"],
         extensions: &["fodt"],
         mime_types: &["application/vnd.oasis.opendocument.text-flat-xml"],
+    },
+    MacosImportedUtiSpec {
+        identifier: "com.hancom.hwpx",
+        description: "Hancom Hangul Document",
+        conforms_to: &["public.data", "public.composite-content"],
+        extensions: &["hwpx"],
+        mime_types: &["application/hwp+zip"],
     },
     MacosImportedUtiSpec {
         identifier: "com.corel.wordperfect.doc",
@@ -666,7 +686,7 @@ mod tests {
             .collect();
 
         assert_eq!(catalog_formats, builtin_importers);
-        assert_eq!(ASSOCIATION_CATALOG.len(), 12);
+        assert_eq!(ASSOCIATION_CATALOG.len(), 13);
 
         let mut seen_ids = BTreeSet::new();
         let mut seen_exts = BTreeSet::new();
@@ -684,7 +704,7 @@ mod tests {
             assert_eq!(spec_for_format(&spec.format).map(|s| s.id), Some(spec.id));
             assert_eq!(spec_for_token(spec.id).map(|s| s.id), Some(spec.id));
         }
-        assert_eq!(seen_exts.len(), 17);
+        assert_eq!(seen_exts.len(), 18);
     }
 
     #[test]
@@ -698,11 +718,11 @@ mod tests {
         assert_eq!(rec.matching_preset(), Some(AssociationPreset::Recommended));
 
         let office = AssociationSelection::from_preset(AssociationPreset::Office);
-        assert_eq!(office.len(), 7);
+        assert_eq!(office.len(), 8);
         assert_eq!(office.matching_preset(), Some(AssociationPreset::Office));
 
         let all = AssociationSelection::from_preset(AssociationPreset::All);
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 13);
         assert_eq!(all.matching_preset(), Some(AssociationPreset::All));
 
         let custom = AssociationSelection::parse_cli_spec(".docx, md, wp6").expect("parse csv");

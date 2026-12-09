@@ -2708,6 +2708,7 @@ pub fn locale_table_formula_formats(lang_tag: &str) -> Vec<(String, String)> {
         Locale::Tr => ["#.##0,00", "₺#.##0,00", "0%"],
         Locale::Id => ["#.##0,00", "Rp#.##0,00", "0%"],
         Locale::Ja => ["#,##0.00", "¥#,##0", "0%"],
+        Locale::Ko => ["#,##0.00", "₩#,##0", "0%"],
         Locale::ZhCn => ["#,##0.00", "¥#,##0.00", "0%"],
         Locale::Ar => ["#,##0.00", "#,##0.00 ر.س", "0%"],
         Locale::He => ["#,##0.00", "₪#,##0.00", "0%"],
@@ -24415,6 +24416,7 @@ mod tests {
             ("tr-TR", "₺#.##0,00"),
             ("id-ID", "Rp#.##0,00"),
             ("ja-JP", "¥#,##0"),
+            ("ko-KR", "₩#,##0"),
             ("zh-CN", "¥#,##0.00"),
             ("ar-SA", "#,##0.00 ر.س"),
             ("he-IL", "₪#,##0.00"),
@@ -27454,8 +27456,8 @@ mod tests {
             "letter"
         );
         for lang in [
-            "en-GB", "ar", "de-DE", "es-ES", "fr-FR", "he-IL", "hi-IN", "id-ID", "ja-JP", "pl-PL",
-            "pt-BR", "ru-RU", "tr-TR", "zh-CN",
+            "en-GB", "ar", "de-DE", "es-ES", "fr-FR", "he-IL", "hi-IN", "id-ID", "ja-JP", "ko-KR",
+            "pl-PL", "pt-BR", "ru-RU", "tr-TR", "zh-CN",
         ] {
             let st = PageSetupDialogState::default_for_lang(lang, MeasurementSystem::Metric);
             assert_eq!(st.preset, "a4", "expected A4 default for {lang}");

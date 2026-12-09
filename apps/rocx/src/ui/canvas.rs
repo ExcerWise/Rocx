@@ -571,6 +571,7 @@ impl RulerUnit {
             | Locale::Hi
             | Locale::Id
             | Locale::Ja
+            | Locale::Ko
             | Locale::Pl
             | Locale::PtBr
             | Locale::Ru
@@ -3015,8 +3016,8 @@ fn classify_extension_kind(resolved: &Path) -> Option<bool> {
         "png" | "jpg" | "jpeg" | "webp" | "jxl" | "gif" | "bmp" | "tif" | "tiff" | "svg" => {
             Some(true)
         }
-        "docx" | "dotx" | "doc" | "md" | "markdown" | "odt" | "fodt" | "rtf" | "txt" | "html"
-        | "htm" | "epub" | "wpd" | "wp" | "pdf" => Some(false),
+        "docx" | "dotx" | "doc" | "md" | "markdown" | "odt" | "fodt" | "hwpx" | "rtf" | "txt"
+        | "html" | "htm" | "epub" | "wpd" | "wp" | "pdf" => Some(false),
         _ => None,
     }
 }
@@ -10422,6 +10423,7 @@ mod tests {
     fn ruler_units_ticks_and_click_tab_payload() {
         assert_eq!(RulerUnit::for_locale(Locale::En), RulerUnit::Inches);
         assert_eq!(RulerUnit::for_locale(Locale::De), RulerUnit::Centimeters);
+        assert_eq!(RulerUnit::for_locale(Locale::Ko), RulerUnit::Centimeters);
         assert!((RulerUnit::Inches.points_per_major_unit() - 72.0).abs() < 1e-9);
         assert!((RulerUnit::Centimeters.points_per_major_unit() - 72.0 / 2.54).abs() < 1e-9);
 

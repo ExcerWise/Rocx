@@ -298,7 +298,7 @@ fn tokenize_segment(
         }));
     }
 
-    let breaks = collect_break_boundaries(&scan_str);
+    let breaks = collect_break_boundaries(&scan_str, ctx.para_style.word_wrap());
     if breaks.len() > MAX_COMPOSER_ITEMS {
         return Ok(None);
     }
@@ -420,7 +420,7 @@ fn push_atom_to_scan(
     }
 }
 
-fn collect_break_boundaries(scan_str: &str) -> Vec<usize> {
+fn collect_break_boundaries(scan_str: &str, word_wrap: bool) -> Vec<usize> {
     let mut out = Vec::new();
     let mut prev = 0usize;
     for (byte_idx, kind) in linebreaks(scan_str) {
@@ -430,6 +430,12 @@ fn collect_break_boundaries(scan_str: &str) -> Vec<usize> {
         if byte_idx < scan_str.len()
             && kind == BreakOpportunity::Mandatory
             && scan_str[..byte_idx].ends_with('\n')
+        {
+            continue;
+        }
+        if word_wrap
+            && byte_idx < scan_str.len()
+            && crate::line_break::is_mid_hangul_word_break(scan_str, byte_idx)
         {
             continue;
         }

@@ -1,4 +1,4 @@
-//! Hard resource caps for Markdown, ODT, PDF, TXT, RTF, HTML, and EPUB codecs.
+//! Hard resource caps for Markdown, ODT, HWPX, PDF, TXT, RTF, HTML, and EPUB codecs.
 //!
 //! Every value is a fixed upper bound applied at the import/export trust boundary. File-supplied
 //! numbers never raise these caps.
@@ -91,3 +91,17 @@ pub const MAX_WPD_DEPTH: usize = 64;
 pub const MAX_WPD_TABLE_COLS: usize = 63;
 /// Maximum rows permitted in one WordPerfect table (`10_000`).
 pub const MAX_WPD_TABLE_ROWS: usize = 10_000;
+/// Maximum Hancom HWPX (`.hwpx`) archive or uncompressed package size (`128 MiB`).
+pub const MAX_HWPX_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum section XML parts processed in one HWPX document (`256`).
+pub const MAX_HWPX_SECTIONS: usize = 256;
+/// Maximum style/character/paragraph property definitions parsed from one HWPX package (`4_096`).
+pub const MAX_HWPX_STYLES: usize = 4_096;
+/// Maximum embedded images processed in one HWPX package (`1_024`).
+pub const MAX_HWPX_IMAGES: usize = 1_024;
+/// Maximum columns permitted in one HWPX table (`63`).
+pub const MAX_HWPX_TABLE_COLS: usize = 63;
+/// Maximum rows permitted in one HWPX table (`10_000`).
+pub const MAX_HWPX_TABLE_ROWS: usize = 10_000;
+/// Maximum XML/structural nesting depth permitted during HWPX translation (`32`).
+pub const MAX_HWPX_NESTING_DEPTH: usize = 32;
