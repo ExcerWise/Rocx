@@ -115,6 +115,12 @@ fn is_scannable_story_part(key: &str) -> bool {
         || key.starts_with("word/footer")
 }
 
+fn is_supported_raster_media_key(key: &str) -> bool {
+    let filename = key.rsplit('/').next().unwrap_or(key);
+    let ext = filename.rsplit_once('.').map(|(_, ext)| ext);
+    matches!(ext, Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp"))
+}
+
 fn inspect_package_parts_and_rels(pkg: &OoxmlPackage, cats: &mut BTreeSet<HwpxLossCategory>) {
     for part_id in pkg.raw_parts().keys().chain(pkg.parts().keys()) {
         let key = part_name_key(part_id.as_str());
@@ -125,7 +131,10 @@ fn inspect_package_parts_and_rels(pkg: &OoxmlPackage, cats: &mut BTreeSet<HwpxLo
         {
             cats.insert(HwpxLossCategory::EmbeddedObjectsAndMacros);
         }
-        if key.starts_with("word/charts/") || key.starts_with("word/diagrams/") {
+        if key.starts_with("word/charts/")
+            || key.starts_with("word/diagrams/")
+            || (key.starts_with("word/media/") && !is_supported_raster_media_key(&key))
+        {
             cats.insert(HwpxLossCategory::DrawingsAndShapes);
         }
     }
@@ -641,5 +650,44 @@ mod tests {
             );
             assert!(!cat.as_str().is_empty());
         }
+    }
+
+    #[test]
+    fn non_raster_media_parts_flag_drawings_and_shapes_while_raster_media_does_not() {
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Media test</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        for (path, mime) in [
+            ("word/media/diagram.svg", "image/svg+xml"),
+            ("word/media/vector.emf", "image/x-emf"),
+            ("word/media/meta.wmf", "image/x-wmf"),
+            ("word/media/scan.tiff", "image/tiff"),
+        ] {
+            let mut pkg = package_with_parts(&doc_xml, "", &[]);
+            ensure_raw_part(
+                &mut pkg,
+                PartId::new(path).expect("media part"),
+                mime,
+                b"dummy".to_vec(),
+            )
+            .expect("attach non-raster media");
+            let insp = inspect_hwpx_save_loss(&pkg);
+            assert_eq!(
+                insp.categories,
+                vec![HwpxLossCategory::DrawingsAndShapes],
+                "expected DrawingsAndShapes for {path}"
+            );
+        }
+
+        let mut raster_pkg = package_with_parts(&doc_xml, "", &[]);
+        ensure_raw_part(
+            &mut raster_pkg,
+            PartId::new("word/media/photo.png").expect("png part"),
+            "image/png",
+            vec![0x89, b'P', b'N', b'G'],
+        )
+        .expect("attach png");
+        let raster_insp = inspect_hwpx_save_loss(&raster_pkg);
+        assert!(raster_insp.categories.is_empty());
     }
 }

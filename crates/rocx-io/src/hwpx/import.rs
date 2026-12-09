@@ -452,7 +452,9 @@ fn build_styles_xml(
     style_id_map: &BTreeMap<u32, String>,
 ) -> Result<String, IoError> {
     let mut out = format!(r#"{XML_HEADER}<w:styles xmlns:w="{WML_NS}">"#);
-    let has_default_normal = header.style(0).is_some();
+    let has_default_normal = header
+        .style(0)
+        .is_some_and(|st| !st.style_type.eq_ignore_ascii_case("CHAR"));
     if !has_default_normal {
         out.push_str(
             r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
@@ -883,16 +885,18 @@ fn write_ppr_for_paragraph(
     page_break_attr: bool,
     out: &mut String,
 ) -> Result<(), IoError> {
-    let style_val = ctx.style_id_map.get(&style_id).map(String::as_str);
+    let para_style = ctx
+        .header
+        .style(style_id)
+        .filter(|st| !st.style_type.eq_ignore_ascii_case("CHAR"));
+    let style_val = para_style
+        .and_then(|_| ctx.style_id_map.get(&style_id))
+        .map(String::as_str);
     let fallback_pp = HwpxParaPr::default();
     let pp = ctx
         .header
         .para_pr(para_pr_id)
-        .or_else(|| {
-            ctx.header
-                .style(style_id)
-                .and_then(|st| ctx.header.para_pr(st.para_pr_id_ref))
-        })
+        .or_else(|| para_style.and_then(|st| ctx.header.para_pr(st.para_pr_id_ref)))
         .unwrap_or(&fallback_pp);
 
     write_para_pr_inner(
@@ -3179,6 +3183,64 @@ mod tests {
                 .iter()
                 .any(|w| w.kind == ImportWarningKind::UnreadablePart
                     && w.message.contains("missing_img"))
+        );
+    }
+
+    #[test]
+    fn style_zero_char_type_still_emits_normal_and_skips_paragraph_pstyle() {
+        let header = r##"<?xml version="1.0" encoding="UTF-8"?>
+<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" version="1.4" secCnt="1">
+  <hh:refList>
+    <hh:fontfaces itemCnt="1">
+      <hh:fontface lang="HANGUL" fontCnt="1"><hh:font id="0" face="함초롬바탕" type="TTF" isEmbedded="0"/></hh:fontface>
+    </hh:fontfaces>
+    <hh:borderFills itemCnt="1">
+      <hh:borderFill id="1"/>
+    </hh:borderFills>
+    <hh:charProperties itemCnt="1">
+      <hh:charPr id="0" height="1000" textColor="#000000" shadeColor="none"><hh:fontRef hangul="0"/></hh:charPr>
+    </hh:charProperties>
+    <hh:paraProperties itemCnt="1">
+      <hh:paraPr id="0" align="JUSTIFY"/>
+    </hh:paraProperties>
+    <hh:styles itemCnt="2">
+      <hh:style id="0" type="CHAR" name="강조" engName="Normal" paraPrIDRef="0" charPrIDRef="0" nextStyleIDRef="0"/>
+      <hh:style id="1" type="PARA" name="본문" engName="Body" paraPrIDRef="0" charPrIDRef="0" nextStyleIDRef="1"/>
+    </hh:styles>
+  </hh:refList>
+</hh:head>"##;
+
+        let sec0 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"
+        xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p paraPrIDRef="0" styleIDRef="0"><hp:run charPrIDRef="0"><hp:t>CharStyledPara</hp:t></hp:run></hp:p>
+  <hp:p paraPrIDRef="0" styleIDRef="1"><hp:run charPrIDRef="0"><hp:t>ParaStyledPara</hp:t></hp:run></hp:p>
+</hs:sec>"#;
+
+        let hwpx = make_hwpx(header, &[("Contents/section0.xml", sec0)], &[]);
+        let res = import_hwpx_to_package(&hwpx, &ImportOptions::default()).expect("import");
+        res.package.validate_invariants().expect("valid invariants");
+
+        let styles_xml = part_xml(&res.package, "word/styles.xml");
+        assert!(
+            styles_xml.contains(
+                r#"<w:style w:default="1" w:styleId="Normal" w:type="paragraph"><w:name w:val="Normal"/></w:style>"#
+            ),
+            "expected synthetic default Normal paragraph style in {styles_xml}"
+        );
+        assert!(
+            styles_xml.contains(r#"<w:style w:styleId="Normal_1" w:type="character">"#),
+            "expected character style 0 mapped without colliding with Normal in {styles_xml}"
+        );
+
+        let doc_xml = part_xml(&res.package, "word/document.xml");
+        assert!(
+            !doc_xml.contains(r#"<w:pStyle w:val="Normal_1"/>"#),
+            "paragraph must not emit pStyle pointing to character style: {doc_xml}"
+        );
+        assert!(
+            doc_xml.contains(r#"<w:pStyle w:val="Body"/>"#),
+            "paragraph style 1 should still emit pStyle Body: {doc_xml}"
         );
     }
 }

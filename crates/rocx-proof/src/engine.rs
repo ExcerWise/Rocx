@@ -114,7 +114,7 @@ impl ProofEngine {
     }
 
     /// Creates a proofing engine preloaded with all 8 cached bundled offline Hunspell and hyphenation packs
-    /// and all 17 compliance rule packages (compliance disabled until enabled via [`Self::set_compliance_config`]).
+    /// and all 18 compliance rule packages (compliance disabled until enabled via [`Self::set_compliance_config`]).
     #[must_use]
     pub fn with_bundled_packs() -> Self {
         let mut engine = Self::empty_with_registries(
@@ -128,7 +128,7 @@ impl ProofEngine {
         engine
     }
 
-    /// Creates a proofing engine preloaded with all 8 bundled Hunspell packs, 17 compliance packages,
+    /// Creates a proofing engine preloaded with all 8 bundled Hunspell packs, 18 compliance packages,
     /// and all 14 built-in grammar/style rules.
     #[must_use]
     pub fn with_default_packs_and_rules() -> Self {

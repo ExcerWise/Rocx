@@ -326,7 +326,9 @@ pub fn export_document_to_hwpx(
         section_xmls.push((format!("Contents/section{idx}.xml"), sec_xml));
     }
 
-    let header_xml = export_ctx.header.to_xml()?;
+    let header_xml = export_ctx
+        .header
+        .to_xml_with_section_count(sections.len().max(1))?;
     let hpf_xml = build_content_hpf_xml(&section_xmls, &export_ctx.media.entries)?;
 
     let mut entries: Vec<HwpxWriteEntry<'_>> = vec![
@@ -1201,10 +1203,8 @@ fn render_section_xml(
             let leading = prefix_pending.take();
             export_paragraph(ctx, &doc_part, block, None, leading.as_deref(), &mut xml)?;
         } else if block.is_wml("tbl") {
-            if let Some(leading) = prefix_pending.take() {
-                emit_empty_sec_anchor_para(ctx, &leading, &mut xml);
-            }
-            export_table(ctx, &doc_part, block, &mut xml)?;
+            let leading = prefix_pending.take();
+            export_table_paragraph(ctx, &doc_part, block, leading.as_deref(), &mut xml)?;
         } else if block.is_wml("sdt")
             && let Some(content) = find_wml_child(block, "sdtContent")
         {
@@ -1238,10 +1238,8 @@ fn export_block_container_with_prefix(
             let leading = prefix_pending.take();
             export_paragraph(ctx, owner_part, child, None, leading.as_deref(), out)?;
         } else if child.is_wml("tbl") {
-            if let Some(leading) = prefix_pending.take() {
-                emit_empty_sec_anchor_para(ctx, &leading, out);
-            }
-            export_table(ctx, owner_part, child, out)?;
+            let leading = prefix_pending.take();
+            export_table_paragraph(ctx, owner_part, child, leading.as_deref(), out)?;
         }
     }
     Ok(())
@@ -1348,7 +1346,7 @@ fn export_story_children(
             export_paragraph(ctx, owner_part, child, None, None, out)?;
             wrote_any = true;
         } else if child.is_wml("tbl") {
-            export_table(ctx, owner_part, child, out)?;
+            export_table_paragraph(ctx, owner_part, child, None, out)?;
             wrote_any = true;
         } else if child.is_wml("sdt")
             && let Some(content) = find_wml_child(child, "sdtContent")
@@ -1495,6 +1493,12 @@ fn export_hyperlink(
                 &mut ctx.warnings,
                 Some(owner_part.as_str()),
                 "stripped unsafe hyperlink URL during HWPX export",
+            );
+        } else if hl_elem.wml_attr("anchor").is_some() {
+            warn_loss(
+                &mut ctx.warnings,
+                Some(owner_part.as_str()),
+                "stripped internal anchor hyperlink to plain text during HWPX export",
             );
         }
         for child in child_elements(hl_elem) {
@@ -1743,6 +1747,11 @@ fn export_w_drawing(
     out: &mut String,
 ) -> Result<(), IoError> {
     let Some(blip) = find_descendant(drawing, &XmlNamespace::DrawingMl, "blip") else {
+        warn_loss(
+            &mut ctx.warnings,
+            Some(owner_part.as_str()),
+            "omitted non-raster drawing or shape during HWPX export",
+        );
         return Ok(());
     };
     let Some(embed_rid) = blip.attr(&XmlNamespace::Rels, "embed") else {
@@ -1757,9 +1766,19 @@ fn export_w_drawing(
     };
     let Some((TargetMode::Internal, target)) = resolve_rel_target(ctx.pkg, owner_part, embed_rid)
     else {
+        warn_loss(
+            &mut ctx.warnings,
+            Some(owner_part.as_str()),
+            "omitted drawing with unresolved image relationship during HWPX export",
+        );
         return Ok(());
     };
     let Ok(part_id) = resolve_internal_target(Some(owner_part), &target) else {
+        warn_loss(
+            &mut ctx.warnings,
+            Some(owner_part.as_str()),
+            "omitted drawing with invalid internal image target during HWPX export",
+        );
         return Ok(());
     };
     let reg_args = MediaRegisterArgs {
@@ -1876,6 +1895,7 @@ struct PlannedCell<'a> {
     grid_span: usize,
     row_span: usize,
     is_covered_vmerge: bool,
+    last_extended_row: Option<usize>,
 }
 
 struct PlannedRow<'a> {
@@ -1892,6 +1912,27 @@ struct TableBorderBox {
     right: HwpxBorderSide,
     inside_h: HwpxBorderSide,
     inside_v: HwpxBorderSide,
+}
+
+fn export_table_paragraph(
+    ctx: &mut HwpxExportCtx<'_>,
+    owner_part: &PartId,
+    tbl: &OoxmlElement,
+    leading_run_xml: Option<&str>,
+    out: &mut String,
+) -> Result<(), IoError> {
+    let pid = ctx.next_para_id();
+    let _ = write!(
+        out,
+        "<hp:p id=\"{pid}\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\">"
+    );
+    if let Some(leading) = leading_run_xml {
+        out.push_str(leading);
+    }
+    out.push_str("<hp:run charPrIDRef=\"0\">");
+    export_table(ctx, owner_part, tbl, out)?;
+    out.push_str("</hp:run></hp:p>\n");
+    Ok(())
 }
 
 fn export_table(
@@ -1985,7 +2026,7 @@ fn export_table(
     ctx.table_depth -= 1;
     render_res?;
 
-    out.push_str("</hp:tbl>\n");
+    out.push_str("</hp:tbl>");
     Ok(())
 }
 
@@ -2014,7 +2055,12 @@ fn emit_table_rows(
             if cell.is_covered_vmerge {
                 continue;
             }
-            emit_table_cell(ctx, r_idx, row.height_hu, cell, args, out)?;
+            let row_end = (r_idx + cell.row_span).min(planned_rows.len());
+            let span_height_hu: i64 = planned_rows[r_idx..row_end]
+                .iter()
+                .map(|r| r.height_hu)
+                .sum();
+            emit_table_cell(ctx, r_idx, span_height_hu, cell, args, out)?;
         }
         out.push_str("</hp:tr>");
     }
@@ -2024,7 +2070,7 @@ fn emit_table_rows(
 fn emit_table_cell(
     ctx: &mut HwpxExportCtx<'_>,
     r_idx: usize,
-    row_height_hu: i64,
+    span_height_hu: i64,
     cell: &PlannedCell<'_>,
     args: &TableRenderArgs<'_>,
     out: &mut String,
@@ -2072,7 +2118,7 @@ fn emit_table_cell(
         "</hp:subList>\
          <hp:cellAddr colAddr=\"{}\" rowAddr=\"{r_idx}\"/>\
          <hp:cellSpan colSpan=\"{}\" rowSpan=\"{}\"/>\
-         <hp:cellSz width=\"{tc_w_hu}\" height=\"{row_height_hu}\"/>\
+         <hp:cellSz width=\"{tc_w_hu}\" height=\"{span_height_hu}\"/>\
          <hp:cellMargin left=\"{m_left}\" right=\"{m_right}\" top=\"{m_top}\" bottom=\"{m_bottom}\"/>\
          </hp:tc>",
         cell.col_start, cell.grid_span, cell.row_span,
@@ -2093,7 +2139,7 @@ fn emit_cell_blocks(
             export_paragraph(ctx, owner_part, child, Some(cell_style_ctx), None, out)?;
             wrote = true;
         } else if child.is_wml("tbl") {
-            export_table(ctx, owner_part, child, out)?;
+            export_table_paragraph(ctx, owner_part, child, None, out)?;
             wrote = true;
         } else if child.is_wml("sdt")
             && let Some(content) = find_wml_child(child, "sdtContent")
@@ -2163,30 +2209,14 @@ fn plan_table_rows<'a>(
                 active_vmerge.resize(col_cursor, None);
             }
 
-            let is_covered = match vmerge {
-                VMergeKind::Continue => {
-                    if let Some((origin_r, origin_idx)) = active_vmerge[col_start] {
-                        let origin = &mut planned[origin_r].cells[origin_idx];
-                        origin.row_span = origin.row_span.saturating_add(1);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                VMergeKind::Restart => {
-                    let idx = cells.len();
-                    for slot in active_vmerge.iter_mut().take(col_cursor).skip(col_start) {
-                        *slot = Some((r_idx, idx));
-                    }
-                    false
-                }
-                VMergeKind::None => {
-                    for slot in active_vmerge.iter_mut().take(col_cursor).skip(col_start) {
-                        *slot = None;
-                    }
-                    false
-                }
-            };
+            let is_covered = apply_vmerge_step(
+                vmerge,
+                r_idx,
+                cells.len(),
+                col_start..col_cursor,
+                &mut planned,
+                &mut active_vmerge,
+            );
 
             cells.push(PlannedCell {
                 elem: tc,
@@ -2194,6 +2224,7 @@ fn plan_table_rows<'a>(
                 grid_span,
                 row_span: 1,
                 is_covered_vmerge: is_covered,
+                last_extended_row: None,
             });
         }
 
@@ -2204,6 +2235,44 @@ fn plan_table_rows<'a>(
         });
     }
     Ok(planned)
+}
+
+fn apply_vmerge_step(
+    vmerge: VMergeKind,
+    r_idx: usize,
+    cell_idx: usize,
+    cols: std::ops::Range<usize>,
+    planned: &mut [PlannedRow<'_>],
+    active_vmerge: &mut [Option<(usize, usize)>],
+) -> bool {
+    match vmerge {
+        VMergeKind::Continue => {
+            let origin_match = active_vmerge[cols.start].filter(|&origin_ref| {
+                active_vmerge[cols.clone()]
+                    .iter()
+                    .all(|slot| *slot == Some(origin_ref))
+            });
+            if let Some((origin_r, origin_idx)) = origin_match {
+                let origin = &mut planned[origin_r].cells[origin_idx];
+                if origin.last_extended_row != Some(r_idx) {
+                    origin.row_span = origin.row_span.saturating_add(1);
+                    origin.last_extended_row = Some(r_idx);
+                }
+                true
+            } else {
+                active_vmerge[cols].fill(None);
+                false
+            }
+        }
+        VMergeKind::Restart => {
+            active_vmerge[cols].fill(Some((r_idx, cell_idx)));
+            false
+        }
+        VMergeKind::None => {
+            active_vmerge[cols].fill(None);
+            false
+        }
+    }
 }
 
 fn parse_vmerge(tc_pr: Option<&OoxmlElement>) -> VMergeKind {
@@ -2686,6 +2755,16 @@ mod tests {
         assert!(zip_out.by_name("Contents/section0.xml").is_ok());
         assert!(zip_out.by_name("Contents/section1.xml").is_ok());
         assert!(zip_out.by_name("BinData/BIN0001.svg").is_err());
+        let mut hdr_xml = String::new();
+        zip_out
+            .by_name("Contents/header.xml")
+            .expect("header.xml")
+            .read_to_string(&mut hdr_xml)
+            .expect("read header.xml");
+        assert!(
+            hdr_xml.contains(r#"secCnt="2""#),
+            "expected secCnt=\"2\" in multi-section header.xml: {hdr_xml}"
+        );
 
         let re = import_hwpx_to_package(&art.bytes, &ImportOptions::default()).expect("reimport");
         re.package.validate_invariants().expect("valid invariants");
@@ -2694,5 +2773,205 @@ mod tests {
                 .part(&rocx_contracts::PartId::new("word/endnotes.xml").unwrap())
                 .is_some()
         );
+    }
+
+    fn minimal_docx_from_body(body_inner: &str) -> OoxmlPackage {
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                <w:body>
+                    {body_inner}
+                    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="{CONTENT_TYPE_XML}"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("open")
+            .0
+    }
+
+    fn export_section0_xml(pkg: &OoxmlPackage) -> (crate::ExportArtifact, String) {
+        let art = export_document_to_hwpx(
+            &ExportContext {
+                package: pkg,
+                layout: None,
+                fonts: None,
+            },
+            &ExportOptions::default(),
+        )
+        .expect("export");
+        let mut zip_out = zip::ZipArchive::new(Cursor::new(&art.bytes)).expect("zip");
+        let mut sec0 = String::new();
+        zip_out
+            .by_name("Contents/section0.xml")
+            .expect("section0.xml")
+            .read_to_string(&mut sec0)
+            .expect("read section0.xml");
+        (art, sec0)
+    }
+
+    #[test]
+    fn leading_and_nested_tables_wrap_in_paragraph_runs_and_roundtrip() {
+        let pkg = minimal_docx_from_body(
+            r#"<w:tbl>
+                <w:tblGrid><w:gridCol w:w="4800"/></w:tblGrid>
+                <w:tr>
+                    <w:tc>
+                        <w:tbl>
+                            <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
+                            <w:tr><w:tc><w:p><w:r><w:t>NestedCell</w:t></w:r></w:p></w:tc></w:tr>
+                        </w:tbl>
+                        <w:p><w:r><w:t>OuterAfter</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>"#,
+        );
+        let (art, sec0) = export_section0_xml(&pkg);
+
+        // Leading table shares the section-prefix paragraph rather than emitting a separate anchor <hp:p>.
+        assert!(
+            sec0.contains(r#"</hp:ctrl></hp:run><hp:run charPrIDRef="0"><hp:tbl "#),
+            "expected leading <hp:tbl> wrapped in <hp:run> inside section-prefix <hp:p>: {sec0}"
+        );
+        // Every <hp:tbl> (outer and nested inside <hp:subList>) must appear directly inside <hp:run charPrIDRef="0">.
+        let tbl_count = sec0.matches("<hp:tbl ").count();
+        let wrapped_count = sec0.matches(r#"<hp:run charPrIDRef="0"><hp:tbl "#).count();
+        assert_eq!(tbl_count, 2);
+        assert_eq!(wrapped_count, 2);
+        assert!(sec0.contains("</hp:tbl></hp:run></hp:p>"));
+
+        let re = import_hwpx_to_package(&art.bytes, &ImportOptions::default()).expect("reimport");
+        re.package.validate_invariants().expect("valid invariants");
+        let re_doc =
+            rocx_store::serialize_ooxml_element(&re.package.main_part().root).expect("serialize doc");
+        assert!(re_doc.contains("NestedCell"));
+        assert!(re_doc.contains("OuterAfter"));
+    }
+
+    #[test]
+    fn vmerge_emits_cumulative_cell_height_and_handles_asymmetric_and_oversized_continue() {
+        let pkg = minimal_docx_from_body(
+            r#"<w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="600"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Tall</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>R0C1</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="900"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                    <w:tc><w:p><w:r><w:t>R1C1</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>AsymOrigin</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                </w:tr>
+            </w:tbl>
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>LeftOnly</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>RightNormal</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p><w:r><w:t>OversizedCont</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#,
+        );
+        let (art, sec0) = export_section0_xml(&pkg);
+
+        // Table 1: 600 twips = 3000 hu, 900 twips = 4500 hu -> merged cellSz height="7500"
+        assert!(
+            sec0.contains(r#"<hp:cellSpan colSpan="1" rowSpan="2"/><hp:cellSz width="12000" height="7500"/>"#),
+            "expected merged 2-row cellSz height=7500 in {sec0}"
+        );
+        // Table 2: asymmetric gridSpan=2 origin + two vMerge Continue cells -> rowSpan="2" (not 3)
+        assert!(
+            sec0.contains(r#"<hp:cellSpan colSpan="2" rowSpan="2"/>"#),
+            "expected asymmetric vMerge origin rowSpan=2 in {sec0}"
+        );
+        assert!(
+            !sec0.contains(r#"rowSpan="3""#),
+            "asymmetric vMerge must not double-increment rowSpan: {sec0}"
+        );
+        // Table 3: oversized Continue cell spanning non-matching col 1 must not be silently dropped as covered
+        assert!(
+            sec0.contains("OversizedCont"),
+            "oversized Continue cell covering non-matching column must remain emitted: {sec0}"
+        );
+
+        let re = import_hwpx_to_package(&art.bytes, &ImportOptions::default()).expect("reimport");
+        re.package.validate_invariants().expect("valid invariants");
+    }
+
+    #[test]
+    fn shape_only_drawing_unresolved_embed_and_anchor_hyperlink_emit_loss_warnings() {
+        let pkg = minimal_docx_from_body(
+            r#"<w:p>
+                <w:r>
+                    <w:drawing>
+                        <wp:inline>
+                            <wp:extent cx="914400" cy="457200"/>
+                            <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"/></a:graphic>
+                        </wp:inline>
+                    </w:drawing>
+                </w:r>
+                <w:r>
+                    <w:drawing>
+                        <wp:inline>
+                            <wp:extent cx="914400" cy="457200"/>
+                            <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdMissing"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>
+                        </wp:inline>
+                    </w:drawing>
+                </w:r>
+                <w:hyperlink w:anchor="section_bm"><w:r><w:t>InternalJump</w:t></w:r></w:hyperlink>
+            </w:p>"#,
+        );
+        let (art, sec0) = export_section0_xml(&pkg);
+        let loss_msgs: Vec<&str> = art
+            .warnings
+            .iter()
+            .filter(|w| w.kind == rocx_contracts::ImportWarningKind::Loss)
+            .map(|w| w.message.as_str())
+            .collect();
+        assert!(
+            loss_msgs.iter().any(|m| m.contains("non-raster drawing")),
+            "expected Loss warning for shape/chart without blip: {loss_msgs:?}"
+        );
+        assert!(
+            loss_msgs.iter().any(|m| m.contains("unresolved image")),
+            "expected Loss warning for unresolved r:embed: {loss_msgs:?}"
+        );
+        assert!(
+            loss_msgs.iter().any(|m| m.contains("internal anchor hyperlink")),
+            "expected Loss warning for w:anchor hyperlink: {loss_msgs:?}"
+        );
+        assert!(sec0.contains("InternalJump"));
     }
 }

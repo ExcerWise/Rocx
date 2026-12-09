@@ -1299,17 +1299,27 @@ impl HwpxHeaderBuilder {
         )
     }
 
-    /// Serializes all header tables into deterministic KS X 6101 `<hh:head>` XML.
+    /// Serializes all header tables into deterministic KS X 6101 `<hh:head>` XML with `secCnt="1"`.
     ///
     /// # Errors
     ///
     /// Returns [`IoError::Store`] if any attribute or text string contains invalid XML 1.0 characters.
     pub fn to_xml(&self) -> Result<String, IoError> {
+        self.to_xml_with_section_count(1)
+    }
+
+    /// Serializes all header tables into deterministic KS X 6101 `<hh:head>` XML with the given section count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IoError::Store`] if any attribute or text string contains invalid XML 1.0 characters.
+    pub fn to_xml_with_section_count(&self, sec_cnt: usize) -> Result<String, IoError> {
+        let sec_cnt = sec_cnt.max(1);
         let mut xml = String::with_capacity(4096);
         xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         let _ = writeln!(
             xml,
-            "<hh:head xmlns:hh=\"{HWPX_HH_NS}\" xmlns:hc=\"{HWPX_HC_NS}\" xmlns:hp=\"{HWPX_HP_NS}\" xmlns:hs=\"{HWPX_HS_NS}\" version=\"1.4\" secCnt=\"1\">"
+            "<hh:head xmlns:hh=\"{HWPX_HH_NS}\" xmlns:hc=\"{HWPX_HC_NS}\" xmlns:hp=\"{HWPX_HP_NS}\" xmlns:hs=\"{HWPX_HS_NS}\" version=\"1.4\" secCnt=\"{sec_cnt}\">"
         );
         xml.push_str("  <hh:beginNum page=\"1\" footnote=\"1\" endnote=\"1\" pic=\"1\" tbl=\"1\" equation=\"1\"/>\n");
         xml.push_str("  <hh:refList>\n");
@@ -2182,6 +2192,15 @@ mod tests {
         let xml_a = builder.to_xml().expect("to_xml");
         let xml_b = builder.to_xml().expect("to_xml deterministic");
         assert_eq!(xml_a, xml_b);
+        assert!(xml_a.contains(r#"secCnt="1""#));
+        let xml_two = builder
+            .to_xml_with_section_count(2)
+            .expect("to_xml_with_section_count(2)");
+        assert!(xml_two.contains(r#"secCnt="2""#));
+        let xml_zero = builder
+            .to_xml_with_section_count(0)
+            .expect("to_xml_with_section_count(0)");
+        assert!(xml_zero.contains(r#"secCnt="1""#));
 
         let reparsed = parse_hwpx_header(
             xml_a.as_bytes(),

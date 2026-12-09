@@ -10,7 +10,7 @@
     {
       "id": "compliance.ko.typography.smart_quotes",
       "domain": "typography",
-      "title": "한국어 겹낫표/둥근 따옴표 (“…”)",
+      "title": "한국어 둥근 따옴표 (“…” / ‘…’)",
       "description": "한국어 문장에서는 직선 따옴표 대신 둥근 큰따옴표(“…”)와 작은따옴표(‘…’)를 사용합니다.",
       "sourceRef": "한글 맞춤법 문장 부호 / W3C KLReq",
       "enabledByDefault": true,
@@ -92,7 +92,7 @@
       "description": "'금시에'가 줄어든 부사는 '금새'가 아니라 '금세'로 적습니다.",
       "sourceRef": "국립국어원 표준어 규정",
       "enabledByDefault": true,
-      "autoFixSafe": true,
+      "autoFixSafe": false,
       "matcher": {
         "kind": "literal",
         "pattern": "금새",
