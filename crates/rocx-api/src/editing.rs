@@ -929,7 +929,7 @@ mod tests {
         assert!(comp_report.summary.total >= 3);
         assert_eq!(
             comp_client.list_compliance_packs().expect("packs").len(),
-            17
+            18
         );
         let cfg_info = comp_client
             .get_compliance_config(Some("en-US"))

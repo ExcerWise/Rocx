@@ -3472,6 +3472,7 @@ fn render_backstage_rail(props: &BackstageProps<'_>, cat: &Catalog, cx: &App) ->
             rail.child(slot_btn("file.exportMarkdown", "toolbar.exportMarkdown"))
                 .child(slot_btn("file.exportOdt", "toolbar.exportOdt"))
                 .child(slot_btn("file.exportFodt", "toolbar.exportFodt"))
+                .child(slot_btn("file.exportHwpx", "toolbar.exportHwpx"))
                 .child(slot_btn("file.exportRtf", "toolbar.exportRtf"))
                 .child(slot_btn("file.exportTxt", "toolbar.exportTxt"))
                 .child(slot_btn("file.exportHtml", "toolbar.exportHtml"))
@@ -6213,6 +6214,7 @@ mod tests {
             "toolbar.exportMarkdown",
             "toolbar.exportOdt",
             "toolbar.exportFodt",
+            "toolbar.exportHwpx",
             "toolbar.exportRtf",
             "toolbar.exportTxt",
             "toolbar.exportHtml",

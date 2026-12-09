@@ -35,6 +35,7 @@ pub enum HostRequestedAction {
     OpenOnlineHelp = 16,
     OpenHowToHelp = 17,
     InsertMasterSubDocument = 18,
+    ExportHwpx = 19,
 }
 
 /// Outcome returned by [`HostChromeRouter::activate_slot`] (`<= 128` bytes).
@@ -1098,6 +1099,7 @@ fn try_host_action(
         "file.exportMarkdown" => HostRequestedAction::ExportMarkdown,
         "file.exportOdt" => HostRequestedAction::ExportOdt,
         "file.exportFodt" => HostRequestedAction::ExportFodt,
+        "file.exportHwpx" => HostRequestedAction::ExportHwpx,
         "file.exportRtf" => HostRequestedAction::ExportRtf,
         "file.exportTxt" => HostRequestedAction::ExportTxt,
         "file.exportHtml" => HostRequestedAction::ExportHtml,
@@ -1178,6 +1180,7 @@ pub fn slot_opens_dialog_in_menu(slot_id: &str) -> bool {
                 | "file.exportMarkdown"
                 | "file.exportOdt"
                 | "file.exportFodt"
+                | "file.exportHwpx"
                 | "file.exportRtf"
                 | "file.exportTxt"
                 | "file.exportHtml"
@@ -2228,6 +2231,7 @@ mod tests {
             ("file.exportMarkdown", HostRequestedAction::ExportMarkdown),
             ("file.exportOdt", HostRequestedAction::ExportOdt),
             ("file.exportFodt", HostRequestedAction::ExportFodt),
+            ("file.exportHwpx", HostRequestedAction::ExportHwpx),
             ("file.exportRtf", HostRequestedAction::ExportRtf),
             ("file.exportTxt", HostRequestedAction::ExportTxt),
             ("file.exportHtml", HostRequestedAction::ExportHtml),
@@ -2249,6 +2253,7 @@ mod tests {
                 ("file.exportMarkdown", HostRequestedAction::ExportMarkdown),
                 ("file.exportOdt", HostRequestedAction::ExportOdt),
                 ("file.exportFodt", HostRequestedAction::ExportFodt),
+                ("file.exportHwpx", HostRequestedAction::ExportHwpx),
                 ("file.exportRtf", HostRequestedAction::ExportRtf),
                 ("file.exportTxt", HostRequestedAction::ExportTxt),
                 ("file.exportHtml", HostRequestedAction::ExportHtml),

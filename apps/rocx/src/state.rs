@@ -187,7 +187,16 @@ pub struct PendingOdtSave {
     pub target_display_name: String,
 }
 
-/// Staged non-DOCX export waiting on user confirmation when features will be simplified or lost.
+/// Operation mode for a staged [`PendingExportLoss`] confirmation prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportLossMode {
+    DirectSave,
+    SaveAs,
+    #[default]
+    Export,
+}
+
+/// Staged non-DOCX export or lossy save waiting on user confirmation when features will be simplified or lost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingExportLoss {
     pub path: PathBuf,
@@ -195,6 +204,7 @@ pub struct PendingExportLoss {
     pub format_label: String,
     pub i18n_keys: Vec<String>,
     pub target_display_name: String,
+    pub mode: ExportLossMode,
 }
 
 /// User-recoverable sandbox document open failure awaiting a retry or dismissal action.
@@ -741,8 +751,19 @@ impl DocumentWindowState {
     }
 
     /// Inspects the active document against `format` and stages `ActiveDialog::ExportLossPrompt`
-    /// when exporting to `.rtf`, `.txt`, `.html`, or `.epub` would strip or degrade features.
+    /// when exporting to `.fodt`, `.hwpx`, `.rtf`, `.txt`, `.html`, or `.epub` would strip or degrade features.
     pub fn stage_export_loss_if_lossy(&mut self, path: &Path, format: &str) -> bool {
+        self.stage_lossy_export_with_mode(Some(path), format, ExportLossMode::Export)
+    }
+
+    /// Inspects the active document against `format` and stages `ActiveDialog::ExportLossPrompt`
+    /// for direct save, save-as, or export when unsupported features will be stripped or simplified.
+    pub fn stage_lossy_export_with_mode(
+        &mut self,
+        path: Option<&Path>,
+        format: &str,
+        mode: ExportLossMode,
+    ) -> bool {
         let normalized = format.to_ascii_lowercase();
         let cat = rocx_i18n::catalog(self.session.locale());
         let (fmt_id, format_key, fallback_name) = match normalized.as_str() {
@@ -750,6 +771,11 @@ impl DocumentWindowState {
                 rocx_io::FormatId::Fodt,
                 "exportLoss.format.fodt",
                 "document.fodt",
+            ),
+            "hwpx" => (
+                rocx_io::FormatId::Hwpx,
+                "exportLoss.format.hwpx",
+                "document.hwpx",
             ),
             "rtf" => (
                 rocx_io::FormatId::Rtf,
@@ -779,15 +805,16 @@ impl DocumentWindowState {
             return false;
         }
         let target_display_name =
-            save_target_display_name(&self.session, Some(path), fallback_name);
+            save_target_display_name(&self.session, path, fallback_name);
         self.pending_markdown_save = None;
         self.pending_odt_save = None;
         self.pending_export_loss = Some(PendingExportLoss {
-            path: path.to_path_buf(),
+            path: path.map_or_else(PathBuf::new, Path::to_path_buf),
             format: normalized,
             format_label,
             i18n_keys: report.i18n_keys,
             target_display_name,
+            mode,
         });
         self.chrome.active_dialog = ActiveDialog::ExportLossPrompt;
         true
@@ -1754,6 +1781,32 @@ mod tests {
         state.cancel_pending_export_loss();
         assert_eq!(state.chrome.active_dialog, ActiveDialog::None);
         assert!(state.pending_export_loss.is_none());
+
+        let hwpx_path = root.join("out.hwpx");
+        assert!(state.stage_export_loss_if_lossy(&hwpx_path, "hwpx"));
+        assert_eq!(state.chrome.active_dialog, ActiveDialog::ExportLossPrompt);
+        let hwpx_pending = state.pending_export_loss.as_ref().expect("staged hwpx export");
+        assert_eq!(hwpx_pending.format, "hwpx");
+        assert_eq!(hwpx_pending.mode, super::ExportLossMode::Export);
+        assert_eq!(hwpx_pending.target_display_name, "out.hwpx");
+        assert!(
+            hwpx_pending
+                .i18n_keys
+                .iter()
+                .any(|k| k == "exportLoss.loss.mathEquations")
+        );
+        state.cancel_pending_export_loss();
+
+        assert!(state.stage_lossy_export_with_mode(
+            Some(&hwpx_path),
+            "hwpx",
+            super::ExportLossMode::SaveAs,
+        ));
+        assert_eq!(
+            state.pending_export_loss.as_ref().map(|p| p.mode),
+            Some(super::ExportLossMode::SaveAs)
+        );
+        state.cancel_pending_export_loss();
         let _ = std::fs::remove_dir_all(&root);
     }
 

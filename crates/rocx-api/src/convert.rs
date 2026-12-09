@@ -309,6 +309,7 @@ fn resolve_input_format_with_registry(
         Some(FormatId::Markdown) => Ok(ConvertFormat::Markdown),
         Some(FormatId::Odt) => Ok(ConvertFormat::Odt),
         Some(FormatId::Fodt) => Ok(ConvertFormat::Fodt),
+        Some(FormatId::Hwpx) => Ok(ConvertFormat::Hwpx),
         Some(FormatId::Pdf) => Ok(ConvertFormat::Pdf),
         Some(FormatId::Rtf) => Ok(ConvertFormat::Rtf),
         Some(FormatId::PlainText) => Ok(ConvertFormat::PlainText),
@@ -1145,6 +1146,7 @@ mod tests {
         for (ext, expected_fmt, expected_str) in [
             ("doc", ConvertFormat::Doc, "doc"),
             ("fodt", ConvertFormat::Fodt, "fodt"),
+            ("hwpx", ConvertFormat::Hwpx, "hwpx"),
             ("wpd", ConvertFormat::Wpd, "wpd"),
             (".WP", ConvertFormat::Wpd, "wpd"),
             ("rtf", ConvertFormat::Rtf, "rtf"),
@@ -1160,6 +1162,7 @@ mod tests {
         }
         assert_eq!(ConvertFormat::Doc.to_format_id(), FormatId::Doc);
         assert_eq!(ConvertFormat::Fodt.to_format_id(), FormatId::Fodt);
+        assert_eq!(ConvertFormat::Hwpx.to_format_id(), FormatId::Hwpx);
         assert_eq!(ConvertFormat::Wpd.to_format_id(), FormatId::Wpd);
         assert_eq!(ConvertFormat::Rtf.to_format_id(), FormatId::Rtf);
         assert_eq!(ConvertFormat::PlainText.to_format_id(), FormatId::PlainText);
@@ -1188,6 +1191,7 @@ mod tests {
 
         for (fmt, ext) in [
             (ConvertFormat::Fodt, "fodt"),
+            (ConvertFormat::Hwpx, "hwpx"),
             (ConvertFormat::Rtf, "rtf"),
             (ConvertFormat::PlainText, "txt"),
             (ConvertFormat::Html, "html"),

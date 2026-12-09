@@ -361,6 +361,8 @@ pub enum ConvertFormat {
     Doc,
     /// Flat OpenDocument Text (`.fodt`).
     Fodt,
+    /// Hancom Hangul OWPML document (`.hwpx`).
+    Hwpx,
     /// WordPerfect document (`.wpd`, import-only).
     #[serde(alias = "wp", alias = "wp5", alias = "wp6", alias = "wordperfect")]
     Wpd,
@@ -387,6 +389,8 @@ impl ConvertFormat {
             Some(Self::Odt)
         } else if normalized.eq_ignore_ascii_case("fodt") {
             Some(Self::Fodt)
+        } else if normalized.eq_ignore_ascii_case("hwpx") {
+            Some(Self::Hwpx)
         } else if normalized.eq_ignore_ascii_case("pdf") {
             Some(Self::Pdf)
         } else if normalized.eq_ignore_ascii_case("rtf") {
@@ -427,6 +431,7 @@ impl ConvertFormat {
             Self::Markdown => FormatId::Markdown,
             Self::Odt => FormatId::Odt,
             Self::Fodt => FormatId::Fodt,
+            Self::Hwpx => FormatId::Hwpx,
             Self::Pdf => FormatId::Pdf,
             Self::Rtf => FormatId::Rtf,
             Self::PlainText => FormatId::PlainText,
@@ -437,8 +442,8 @@ impl ConvertFormat {
     }
 
     /// Returns the canonical lowercase format string accepted by `file.export` (`"docx"`,
-    /// `"dotx"`, `"doc"`, `"markdown"`, `"odt"`, `"fodt"`, `"pdf"`, `"rtf"`, `"txt"`, `"html"`,
-    /// `"epub"`, `"wpd"`).
+    /// `"dotx"`, `"doc"`, `"markdown"`, `"odt"`, `"fodt"`, `"hwpx"`, `"pdf"`, `"rtf"`, `"txt"`,
+    /// `"html"`, `"epub"`, `"wpd"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -448,6 +453,7 @@ impl ConvertFormat {
             Self::Markdown => "markdown",
             Self::Odt => "odt",
             Self::Fodt => "fodt",
+            Self::Hwpx => "hwpx",
             Self::Pdf => "pdf",
             Self::Rtf => "rtf",
             Self::PlainText => "txt",
@@ -458,7 +464,8 @@ impl ConvertFormat {
     }
 
     /// Returns the canonical lowercase file extension without a leading dot (`"docx"`, `"dotx"`,
-    /// `"doc"`, `"md"`, `"odt"`, `"fodt"`, `"pdf"`, `"rtf"`, `"txt"`, `"html"`, `"epub"`, `"wpd"`).
+    /// `"doc"`, `"md"`, `"odt"`, `"fodt"`, `"hwpx"`, `"pdf"`, `"rtf"`, `"txt"`, `"html"`, `"epub"`,
+    /// `"wpd"`).
     #[must_use]
     pub const fn extension(self) -> &'static str {
         match self {
@@ -468,6 +475,7 @@ impl ConvertFormat {
             Self::Markdown => "md",
             Self::Odt => "odt",
             Self::Fodt => "fodt",
+            Self::Hwpx => "hwpx",
             Self::Pdf => "pdf",
             Self::Rtf => "rtf",
             Self::PlainText => "txt",
@@ -1977,6 +1985,33 @@ mod tests {
         let deserialized: ConvertFormat =
             serde_json::from_value(json!("odt")).expect("deserialize ConvertFormat");
         assert_eq!(deserialized, ConvertFormat::Odt);
+    }
+
+    #[test]
+    fn convert_format_supports_hwpx_variants_and_round_trip() {
+        assert_eq!(
+            ConvertFormat::from_extension("hwpx"),
+            Some(ConvertFormat::Hwpx)
+        );
+        assert_eq!(
+            ConvertFormat::from_extension(" .HWPX "),
+            Some(ConvertFormat::Hwpx)
+        );
+        assert_eq!(ConvertFormat::from_extension("..hwpx"), None);
+        assert_eq!(
+            ConvertFormat::from_path(Path::new("report.hwpx")),
+            Some(ConvertFormat::Hwpx)
+        );
+        assert_eq!(ConvertFormat::Hwpx.to_format_id(), FormatId::Hwpx);
+        assert_eq!(ConvertFormat::Hwpx.as_str(), "hwpx");
+        assert_eq!(ConvertFormat::Hwpx.extension(), "hwpx");
+        assert_eq!(ConvertFormat::Hwpx.to_string(), "hwpx");
+
+        let serialized = serde_json::to_value(ConvertFormat::Hwpx).expect("serialize Hwpx");
+        assert_eq!(serialized, json!("hwpx"));
+        let deserialized: ConvertFormat =
+            serde_json::from_value(json!("hwpx")).expect("deserialize Hwpx");
+        assert_eq!(deserialized, ConvertFormat::Hwpx);
     }
 
     #[test]

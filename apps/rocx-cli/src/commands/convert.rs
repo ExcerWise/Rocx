@@ -250,6 +250,7 @@ mod tests {
         assert!(!blocked_out.exists());
 
         verify_odt_convert_roundtrip(&work_dir, &docx_out);
+        verify_hwpx_convert_roundtrip(&work_dir, &docx_out);
     }
 
     fn verify_odt_convert_roundtrip(work_dir: &Path, docx_in: &Path) {
@@ -298,6 +299,56 @@ mod tests {
         assert!(err.is_empty());
         let rep: ConvertReport = serde_json::from_slice(&out).expect("odt->docx JSON report");
         assert_eq!(rep.input_format, ConvertFormat::Odt);
+        assert_eq!(rep.output_format, ConvertFormat::Docx);
+        assert!(rep.bytes_written > 0);
+    }
+
+    fn verify_hwpx_convert_roundtrip(work_dir: &Path, docx_in: &Path) {
+        let hwpx_out = work_dir.join("notes.hwpx");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let to_hwpx_code = run_args_with_io(
+            args(&[
+                "rocx-cli",
+                "convert",
+                &docx_in.to_string_lossy(),
+                &hwpx_out.to_string_lossy(),
+                "--from",
+                "docx",
+                "--to",
+                "hwpx",
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(to_hwpx_code, ExitCode::Success);
+        assert!(err.is_empty());
+        assert!(String::from_utf8_lossy(&out).contains("converted docx -> hwpx"));
+        let hwpx_bytes = std::fs::read(&hwpx_out).expect("read notes.hwpx");
+        assert!(rocx_io::hwpx::package::sniff_hwpx_zip_magic(&hwpx_bytes));
+
+        let docx_rt = work_dir.join("roundtrip_hwpx.docx");
+        out.clear();
+        err.clear();
+        let to_docx_code = run_args_with_io(
+            args(&[
+                "rocx-cli",
+                "convert",
+                &hwpx_out.to_string_lossy(),
+                &docx_rt.to_string_lossy(),
+                "--from",
+                "hwpx",
+                "--to",
+                "docx",
+                "--json",
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(to_docx_code, ExitCode::Success);
+        assert!(err.is_empty());
+        let rep: ConvertReport = serde_json::from_slice(&out).expect("hwpx->docx JSON report");
+        assert_eq!(rep.input_format, ConvertFormat::Hwpx);
         assert_eq!(rep.output_format, ConvertFormat::Docx);
         assert!(rep.bytes_written > 0);
     }

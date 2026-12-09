@@ -144,6 +144,10 @@ const FILE_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         target: "file.exportFodt",
     },
     KeyTipEntry {
+        code: "EW",
+        target: "file.exportHwpx",
+    },
+    KeyTipEntry {
         code: "ER",
         target: "file.exportRtf",
     },

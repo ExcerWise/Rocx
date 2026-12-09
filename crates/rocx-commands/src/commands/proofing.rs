@@ -3022,7 +3022,7 @@ mod tests {
         let cfg =
             exec(&mut s, "proof.getComplianceConfig", json!({})).expect("getComplianceConfig");
         assert_eq!(cfg.data["config"]["enabled"], true);
-        assert_eq!(cfg.data["packs"].as_array().unwrap().len(), 17);
+        assert_eq!(cfg.data["packs"].as_array().unwrap().len(), 18);
 
         exec(
             &mut s,
@@ -3148,6 +3148,6 @@ mod tests {
         assert!(typo_only.data["summary"]["typography"].as_u64().unwrap() >= 1);
 
         let packs = exec(&mut s, "proof.listCompliancePacks", json!({})).unwrap();
-        assert_eq!(packs.data["packs"].as_array().unwrap().len(), 17);
+        assert_eq!(packs.data["packs"].as_array().unwrap().len(), 18);
     }
 }

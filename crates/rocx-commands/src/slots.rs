@@ -363,6 +363,15 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         None,
     ),
     slot(
+        "file.exportHwpx",
+        SlotDispatchKind::Export,
+        SlotShape::Icon,
+        "toolbar.exportHwpx",
+        None,
+        Some("file.export"),
+        None,
+    ),
+    slot(
         "file.exportRtf",
         SlotDispatchKind::Export,
         SlotShape::Icon,
@@ -2820,6 +2829,7 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                 "file.exportMarkdown",
                 "file.exportOdt",
                 "file.exportFodt",
+                "file.exportHwpx",
                 "file.exportRtf",
                 "file.exportTxt",
                 "file.exportHtml",
@@ -3451,6 +3461,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
                     ClassicMenuItem::Slot("file.exportMarkdown"),
                     ClassicMenuItem::Slot("file.exportOdt"),
                     ClassicMenuItem::Slot("file.exportFodt"),
+                    ClassicMenuItem::Slot("file.exportHwpx"),
                     ClassicMenuItem::Slot("file.exportRtf"),
                     ClassicMenuItem::Slot("file.exportTxt"),
                     ClassicMenuItem::Slot("file.exportHtml"),
@@ -4827,6 +4838,7 @@ fn build_slot_params(
         "file.exportMarkdown" => export_params(slot_id, "md", value),
         "file.exportOdt" => export_params(slot_id, "odt", value),
         "file.exportFodt" => export_params(slot_id, "fodt", value),
+        "file.exportHwpx" => export_params(slot_id, "hwpx", value),
         "file.exportRtf" => export_params(slot_id, "rtf", value),
         "file.exportTxt" => export_params(slot_id, "txt", value),
         "file.exportHtml" => export_params(slot_id, "html", value),
@@ -7541,6 +7553,7 @@ mod tests {
         let registry = CommandRegistry::default_builtin();
         let new_slots = [
             ("file.exportFodt", true),
+            ("file.exportHwpx", true),
             ("file.exportRtf", true),
             ("file.exportTxt", true),
             ("file.exportHtml", true),

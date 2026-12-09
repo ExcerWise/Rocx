@@ -98,8 +98,8 @@ use crate::native_io::{
     execute_apply_concordance, execute_export, execute_import_styles, execute_insert_image,
     execute_new_blank_document, execute_new_from_template, execute_open_file,
     execute_open_file_with_retry, execute_replace_image, execute_save_as_detailed,
-    execute_save_direct_detailed, is_markdown_path, is_odt_path, resolve_master_subdoc_target,
-    sdi_spec_from_state, spawn_sdi_window,
+    execute_save_direct_detailed, is_hwpx_path, is_markdown_path, is_odt_path,
+    resolve_master_subdoc_target, sdi_spec_from_state, spawn_sdi_window,
 };
 use crate::profile::{
     sync_profile_custom_dictionary, sync_profile_proofing_settings, sync_profile_user_dictionaries,
@@ -109,8 +109,8 @@ use crate::recovery_bridge::{
     restore_draft_as_untitled_in_sandbox, scan_recoverable_drafts_in_sandbox,
 };
 use crate::state::{
-    ActiveDialog, ActivePanel, DesktopChromeState, DocumentWindowState, MarkdownSaveMode,
-    OdtSaveMode, PendingLifecycleAction, SplitPaneFocus,
+    ActiveDialog, ActivePanel, DesktopChromeState, DocumentWindowState, ExportLossMode,
+    MarkdownSaveMode, OdtSaveMode, PendingLifecycleAction, SplitPaneFocus,
 };
 use crate::tile_cache::{
     PagePaintCache, PlannerPageBounds, RenderOrTileError, ScheduledTile, ThumbnailCache,
@@ -1325,6 +1325,7 @@ impl AppWorkspaceView {
             HostRequestedAction::ExportMarkdown => self.open_native_export_dialog("md", window, cx),
             HostRequestedAction::ExportOdt => self.open_native_export_dialog("odt", window, cx),
             HostRequestedAction::ExportFodt => self.open_native_export_dialog("fodt", window, cx),
+            HostRequestedAction::ExportHwpx => self.open_native_export_dialog("hwpx", window, cx),
             HostRequestedAction::ExportRtf => self.open_native_export_dialog("rtf", window, cx),
             HostRequestedAction::ExportTxt => self.open_native_export_dialog("txt", window, cx),
             HostRequestedAction::ExportHtml => self.open_native_export_dialog("html", window, cx),
@@ -1397,6 +1398,10 @@ impl AppWorkspaceView {
             FormatId::Odt | FormatId::Fodt => {
                 self.state.stage_odt_save_if_lossy(OdtSaveMode::DirectSave)
             }
+            FormatId::Hwpx => {
+                self.state
+                    .stage_lossy_export_with_mode(None, "hwpx", ExportLossMode::DirectSave)
+            }
             _ => false,
         };
         if staged {
@@ -1419,12 +1424,18 @@ impl AppWorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let synced_hwpx = !outcome.stripped_categories.is_empty() && is_hwpx_path(&outcome.path);
         if let Some(banner_key) = post_save_status_banner_key(outcome) {
             self.reset_document_switch_caches();
             self.canvas_view
                 .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
             self.state.chrome.last_status_banner =
                 Some(catalog(self.state.session.locale()).translate(banner_key));
+        } else if synced_hwpx {
+            self.reset_document_switch_caches();
+            self.canvas_view
+                .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+            self.state.chrome.last_status_banner = None;
         } else {
             self.state.chrome.last_status_banner = None;
         }
@@ -1533,12 +1544,20 @@ impl AppWorkspaceView {
 
     pub(crate) fn confirm_pending_export_loss(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.state.chrome.active_dialog = ActiveDialog::None;
         if let Some(pending) = self.state.pending_export_loss.take() {
-            self.commit_exported_file(&pending.path, &pending.format, cx);
+            match pending.mode {
+                ExportLossMode::DirectSave => self.commit_direct_save(window, cx),
+                ExportLossMode::SaveAs => {
+                    self.commit_save_as_file(&pending.path, false, window, cx);
+                }
+                ExportLossMode::Export => {
+                    self.commit_exported_file(&pending.path, &pending.format, cx);
+                }
+            }
         } else {
             cx.notify();
         }
@@ -1559,7 +1578,15 @@ impl AppWorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let clears_lifecycle = self
+            .state
+            .pending_export_loss
+            .as_ref()
+            .is_some_and(|p| p.mode != ExportLossMode::Export);
         self.state.cancel_pending_export_loss();
+        if clears_lifecycle {
+            self.state.pending_lifecycle_action = None;
+        }
         cx.notify();
     }
 
@@ -1934,6 +1961,7 @@ impl AppWorkspaceView {
             "pdf" => "nativeDialog.exportPdf",
             "odt" => "nativeDialog.exportOdt",
             "fodt" => "nativeDialog.exportFodt",
+            "hwpx" => "nativeDialog.exportHwpx",
             "rtf" => "nativeDialog.exportRtf",
             "txt" => "nativeDialog.exportTxt",
             "html" | "htm" => "nativeDialog.exportHtml",
@@ -2340,6 +2368,12 @@ impl AppWorkspaceView {
                 self.state.stage_odt_save_if_lossy(OdtSaveMode::SaveAs {
                     path: path.to_path_buf(),
                 })
+            } else if is_hwpx_path(path) {
+                self.state.stage_lossy_export_with_mode(
+                    Some(path),
+                    "hwpx",
+                    ExportLossMode::SaveAs,
+                )
             } else {
                 false
             };

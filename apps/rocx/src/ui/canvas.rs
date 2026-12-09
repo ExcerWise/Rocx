@@ -3016,8 +3016,8 @@ fn classify_extension_kind(resolved: &Path) -> Option<bool> {
         "png" | "jpg" | "jpeg" | "webp" | "jxl" | "gif" | "bmp" | "tif" | "tiff" | "svg" => {
             Some(true)
         }
-        "docx" | "dotx" | "doc" | "md" | "markdown" | "odt" | "fodt" | "rtf" | "txt" | "html"
-        | "htm" | "epub" | "wpd" | "wp" | "pdf" => Some(false),
+        "docx" | "dotx" | "doc" | "md" | "markdown" | "odt" | "fodt" | "hwpx" | "rtf" | "txt"
+        | "html" | "htm" | "epub" | "wpd" | "wp" | "pdf" => Some(false),
         _ => None,
     }
 }

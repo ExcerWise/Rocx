@@ -25,7 +25,7 @@ USAGE:
   rocx-cli --version | -V
 
 SUBCOMMANDS:
-  convert   Convert between .docx, .dotx, .md, .odt, .rtf, .txt, .html, .epub, and .pdf
+  convert   Convert between .docx, .dotx, .md, .odt, .fodt, .hwpx, .rtf, .txt, .html, .epub, and .pdf
   inspect   Inspect document summary, text, paragraphs, tables, outline, or selection
   run       Execute a bounded JSON command script";
 
@@ -34,8 +34,8 @@ USAGE:
   rocx-cli convert <input> <output> [OPTIONS]
 
 OPTIONS:
-  --from <docx|dotx|doc|md|odt|fodt|rtf|txt|html|epub|wpd|pdf>  Explicit input format
-  --to <docx|dotx|md|odt|fodt|rtf|txt|html|epub|pdf>            Explicit output format
+  --from <docx|dotx|doc|md|odt|fodt|hwpx|rtf|txt|html|epub|wpd|pdf>  Explicit input format
+  --to <docx|dotx|md|odt|fodt|hwpx|rtf|txt|html|epub|pdf>            Explicit output format
   --markup-mode <all|simple|none|original>  Revision display mode
   --template-mode <new|edit>            How .dotx templates open
   --bundled-fonts-only                  Restrict font lookup to bundled fonts
@@ -991,6 +991,7 @@ fn parse_convert_format(flag: &'static str, raw: &str) -> Result<ConvertFormat, 
         "md" | "markdown" => Ok(ConvertFormat::Markdown),
         "odt" => Ok(ConvertFormat::Odt),
         "fodt" => Ok(ConvertFormat::Fodt),
+        "hwpx" => Ok(ConvertFormat::Hwpx),
         "rtf" => Ok(ConvertFormat::Rtf),
         "txt" | "plaintext" | "plain_text" | "plain-text" => Ok(ConvertFormat::PlainText),
         "html" | "htm" => Ok(ConvertFormat::Html),
@@ -1000,7 +1001,7 @@ fn parse_convert_format(flag: &'static str, raw: &str) -> Result<ConvertFormat, 
         _ => Err(CliError::InvalidValue {
             flag,
             reason: format!(
-                "expected docx|dotx|doc|md|odt|fodt|rtf|txt|html|epub|wpd|pdf, got `{raw}`"
+                "expected docx|dotx|doc|md|odt|fodt|hwpx|rtf|txt|html|epub|wpd|pdf, got `{raw}`"
             ),
         }),
     }
@@ -1143,9 +1144,10 @@ mod tests {
         }
         assert!(!help_text(HelpTopic::Global).is_empty());
         assert!(help_text(HelpTopic::Global).contains(".odt"));
+        assert!(help_text(HelpTopic::Global).contains(".hwpx"));
         assert!(
             help_text(HelpTopic::Convert)
-                .contains("docx|dotx|doc|md|odt|fodt|rtf|txt|html|epub|wpd|pdf")
+                .contains("docx|dotx|doc|md|odt|fodt|hwpx|rtf|txt|html|epub|wpd|pdf")
         );
     }
 
@@ -1552,11 +1554,12 @@ mod tests {
         assert!(std::mem::size_of::<CliError>() <= 128);
         assert!(
             help_text(HelpTopic::Convert)
-                .contains("docx|dotx|doc|md|odt|fodt|rtf|txt|html|epub|wpd|pdf")
+                .contains("docx|dotx|doc|md|odt|fodt|hwpx|rtf|txt|html|epub|wpd|pdf")
         );
 
         for (raw, expected) in [
             ("fodt", ConvertFormat::Fodt),
+            ("hwpx", ConvertFormat::Hwpx),
             ("rtf", ConvertFormat::Rtf),
             ("txt", ConvertFormat::PlainText),
             ("html", ConvertFormat::Html),
