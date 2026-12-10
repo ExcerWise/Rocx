@@ -1,0 +1,1549 @@
+{
+    "environment":  {
+                        "capturedAtUtc":  "2026-12-10T10:12:43Z",
+                        "os":  "Microsoft Windows 11 Pro Insider Preview (10.0.26220)",
+                        "cpu":  "Intel(R) Core(TM) i7-14700",
+                        "logicalCores":  28,
+                        "ramGb":  63.7,
+                        "rustc":  "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+                        "rocxCliVersion":  "rocx-cli 0.2.0",
+                        "libreOfficeVersion":  "LibreOffice 26.8.3.1 861effc5289d539f15c4c18d1ba8579ffd78728b"
+                    },
+    "footprint":  [
+                      {
+                          "name":  "rocx-cli.exe",
+                          "category":  "Rocx Headless CLI",
+                          "bytes":  66432512,
+                          "mb":  63.35
+                      },
+                      {
+                          "name":  "rocx-sandbox-worker.exe",
+                          "category":  "Rocx Sandbox Worker",
+                          "bytes":  35154944,
+                          "mb":  33.53
+                      },
+                      {
+                          "name":  "rocx-cli + rocx-sandbox-worker",
+                          "category":  "Rocx Headless Total",
+                          "bytes":  101587456,
+                          "mb":  96.88
+                      },
+                      {
+                          "name":  "rocx.exe",
+                          "category":  "Rocx Desktop Editor",
+                          "bytes":  111673344,
+                          "mb":  106.5
+                      },
+                      {
+                          "name":  "LibreOffice (installed)",
+                          "category":  "Reference Suite",
+                          "bytes":  774949741,
+                          "mb":  739
+                      },
+                      {
+                          "name":  "Euro-Office (installed)",
+                          "category":  "Reference Suite",
+                          "bytes":  1821870767,
+                          "mb":  1737.5
+                      }
+                  ],
+    "cliBenchmarks":  [
+                          {
+                              "id":  "version",
+                              "label":  "Cold-start --version",
+                              "engine":  "rocx-cli",
+                              "iterations":  5,
+                              "minMs":  23.54,
+                              "medianMs":  24.05,
+                              "avgMs":  25.57,
+                              "p95Ms":  31.74,
+                              "maxMs":  31.74,
+                              "peakRamMb":  2.6
+                          },
+                          {
+                              "id":  "version",
+                              "label":  "Cold-start --version",
+                              "engine":  "LibreOffice",
+                              "iterations":  5,
+                              "minMs":  143.35,
+                              "medianMs":  160.33,
+                              "avgMs":  165.5,
+                              "p95Ms":  184.79,
+                              "maxMs":  184.79,
+                              "peakRamMb":  44.5
+                          },
+                          {
+                              "id":  "small-pdf",
+                              "label":  "Small tables DOCX -\u003e PDF (1 page)",
+                              "engine":  "rocx-cli",
+                              "iterations":  5,
+                              "minMs":  92.42,
+                              "medianMs":  109.46,
+                              "avgMs":  108.19,
+                              "p95Ms":  122.68,
+                              "maxMs":  122.68,
+                              "peakRamMb":  39.5
+                          },
+                          {
+                              "id":  "small-pdf",
+                              "label":  "Small tables DOCX -\u003e PDF (1 page)",
+                              "engine":  "LibreOffice",
+                              "iterations":  5,
+                              "minMs":  2785.38,
+                              "medianMs":  2970.75,
+                              "avgMs":  3017.17,
+                              "p95Ms":  3311.31,
+                              "maxMs":  3311.31,
+                              "peakRamMb":  318.9
+                          },
+                          {
+                              "id":  "multi-pdf",
+                              "label":  "Multi-page DOCX -\u003e PDF (headers/footers)",
+                              "engine":  "rocx-cli",
+                              "iterations":  5,
+                              "minMs":  97.32,
+                              "medianMs":  107.86,
+                              "avgMs":  107.55,
+                              "p95Ms":  124.15,
+                              "maxMs":  124.15,
+                              "peakRamMb":  39.3
+                          },
+                          {
+                              "id":  "multi-pdf",
+                              "label":  "Multi-page DOCX -\u003e PDF (headers/footers)",
+                              "engine":  "LibreOffice",
+                              "iterations":  5,
+                              "minMs":  2788.4,
+                              "medianMs":  2881.24,
+                              "avgMs":  2955.42,
+                              "p95Ms":  3342.8,
+                              "maxMs":  3342.8,
+                              "peakRamMb":  319.1
+                          },
+                          {
+                              "id":  "large-pdf",
+                              "label":  "182-page OOXML Spec DOCX -\u003e PDF (35,983 words)",
+                              "engine":  "rocx-cli",
+                              "iterations":  3,
+                              "minMs":  4609.13,
+                              "medianMs":  4638.83,
+                              "avgMs":  4624.01,
+                              "p95Ms":  4638.83,
+                              "maxMs":  4638.83,
+                              "peakRamMb":  291.6
+                          },
+                          {
+                              "id":  "large-pdf",
+                              "label":  "182-page OOXML Spec DOCX -\u003e PDF (35,983 words)",
+                              "engine":  "LibreOffice",
+                              "iterations":  3,
+                              "minMs":  5643.61,
+                              "medianMs":  5798.69,
+                              "avgMs":  5723.8,
+                              "p95Ms":  5798.69,
+                              "maxMs":  5798.69,
+                              "peakRamMb":  421.4
+                          },
+                          {
+                              "id":  "large-html",
+                              "label":  "182-page OOXML Spec DOCX -\u003e HTML",
+                              "engine":  "rocx-cli",
+                              "iterations":  3,
+                              "minMs":  348.87,
+                              "medianMs":  370.53,
+                              "avgMs":  358.25,
+                              "p95Ms":  370.53,
+                              "maxMs":  370.53,
+                              "peakRamMb":  77.2
+                          },
+                          {
+                              "id":  "large-html",
+                              "label":  "182-page OOXML Spec DOCX -\u003e HTML",
+                              "engine":  "LibreOffice",
+                              "iterations":  3,
+                              "minMs":  3788.77,
+                              "medianMs":  5221.23,
+                              "avgMs":  4342.26,
+                              "p95Ms":  5221.23,
+                              "maxMs":  5221.23,
+                              "peakRamMb":  345.6
+                          },
+                          {
+                              "id":  "large-md",
+                              "label":  "182-page OOXML Spec DOCX -\u003e Markdown",
+                              "engine":  "rocx-cli",
+                              "iterations":  3,
+                              "minMs":  326.91,
+                              "medianMs":  360.49,
+                              "avgMs":  348.71,
+                              "p95Ms":  360.49,
+                              "maxMs":  360.49,
+                              "peakRamMb":  77.1
+                          },
+                          {
+                              "id":  "large-inspect",
+                              "label":  "182-page OOXML Spec inspect --summary --json",
+                              "engine":  "rocx-cli",
+                              "iterations":  5,
+                              "minMs":  725.82,
+                              "medianMs":  744.23,
+                              "avgMs":  743.5,
+                              "p95Ms":  756.63,
+                              "maxMs":  756.63,
+                              "peakRamMb":  256.6
+                          }
+                      ],
+    "fidelity":  {
+                     "totalCases":  48,
+                     "passed":  45,
+                     "skipped":  3,
+                     "failed":  0,
+                     "regressed":  0,
+                     "cases":  [
+                                   {
+                                       "key":  "01-typography-paragraphs.docx::word::noop",
+                                       "fixture":  "01-typography-paragraphs.docx",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  736,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "01-typography-paragraphs.docx::word::dirty",
+                                       "fixture":  "01-typography-paragraphs.docx",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1099,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "01-typography-paragraphs.docx::libreoffice::noop",
+                                       "fixture":  "01-typography-paragraphs.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  2795,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "01-typography-paragraphs.docx::libreoffice::dirty",
+                                       "fixture":  "01-typography-paragraphs.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  3178,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "01-typography-paragraphs.docx::eurooffice::noop",
+                                       "fixture":  "01-typography-paragraphs.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  1234,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "01-typography-paragraphs.docx::eurooffice::dirty",
+                                       "fixture":  "01-typography-paragraphs.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1658,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "02-tables-merges-borders.docx::word::noop",
+                                       "fixture":  "02-tables-merges-borders.docx",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  673,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "02-tables-merges-borders.docx::word::dirty",
+                                       "fixture":  "02-tables-merges-borders.docx",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1053,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "02-tables-merges-borders.docx::libreoffice::noop",
+                                       "fixture":  "02-tables-merges-borders.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  2895,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "02-tables-merges-borders.docx::libreoffice::dirty",
+                                       "fixture":  "02-tables-merges-borders.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  3225,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "02-tables-merges-borders.docx::eurooffice::noop",
+                                       "fixture":  "02-tables-merges-borders.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  1248,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "02-tables-merges-borders.docx::eurooffice::dirty",
+                                       "fixture":  "02-tables-merges-borders.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1606,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "03-lists-numbering.docx::word::noop",
+                                       "fixture":  "03-lists-numbering.docx",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  624,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "03-lists-numbering.docx::word::dirty",
+                                       "fixture":  "03-lists-numbering.docx",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  996,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "03-lists-numbering.docx::libreoffice::noop",
+                                       "fixture":  "03-lists-numbering.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  2772,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "03-lists-numbering.docx::libreoffice::dirty",
+                                       "fixture":  "03-lists-numbering.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  3199,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "03-lists-numbering.docx::eurooffice::noop",
+                                       "fixture":  "03-lists-numbering.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  1272,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "03-lists-numbering.docx::eurooffice::dirty",
+                                       "fixture":  "03-lists-numbering.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1602,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "04-headers-footers-multipage.docx::word::noop",
+                                       "fixture":  "04-headers-footers-multipage.docx",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  707,
+                                       "pagesBase":  2,
+                                       "pagesRt":  2,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "04-headers-footers-multipage.docx::word::dirty",
+                                       "fixture":  "04-headers-footers-multipage.docx",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1056,
+                                       "pagesBase":  2,
+                                       "pagesRt":  2,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "04-headers-footers-multipage.docx::libreoffice::noop",
+                                       "fixture":  "04-headers-footers-multipage.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  2878,
+                                       "pagesBase":  2,
+                                       "pagesRt":  2,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "04-headers-footers-multipage.docx::libreoffice::dirty",
+                                       "fixture":  "04-headers-footers-multipage.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  3287,
+                                       "pagesBase":  2,
+                                       "pagesRt":  2,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "04-headers-footers-multipage.docx::eurooffice::noop",
+                                       "fixture":  "04-headers-footers-multipage.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  1233,
+                                       "pagesBase":  2,
+                                       "pagesRt":  2,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "04-headers-footers-multipage.docx::eurooffice::dirty",
+                                       "fixture":  "04-headers-footers-multipage.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1715,
+                                       "pagesBase":  2,
+                                       "pagesRt":  2,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "05-footnotes-hyperlinks.docx::word::noop",
+                                       "fixture":  "05-footnotes-hyperlinks.docx",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  690,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "05-footnotes-hyperlinks.docx::word::dirty",
+                                       "fixture":  "05-footnotes-hyperlinks.docx",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1018,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "05-footnotes-hyperlinks.docx::libreoffice::noop",
+                                       "fixture":  "05-footnotes-hyperlinks.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  2841,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "05-footnotes-hyperlinks.docx::libreoffice::dirty",
+                                       "fixture":  "05-footnotes-hyperlinks.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  3198,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "05-footnotes-hyperlinks.docx::eurooffice::noop",
+                                       "fixture":  "05-footnotes-hyperlinks.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  1195,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "05-footnotes-hyperlinks.docx::eurooffice::dirty",
+                                       "fixture":  "05-footnotes-hyperlinks.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1575,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "06-libreoffice-authored.docx::word::noop",
+                                       "fixture":  "06-libreoffice-authored.docx",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  852,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "06-libreoffice-authored.docx::word::dirty",
+                                       "fixture":  "06-libreoffice-authored.docx",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1211,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "06-libreoffice-authored.docx::libreoffice::noop",
+                                       "fixture":  "06-libreoffice-authored.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  3027,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "06-libreoffice-authored.docx::libreoffice::dirty",
+                                       "fixture":  "06-libreoffice-authored.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  3433,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "06-libreoffice-authored.docx::eurooffice::noop",
+                                       "fixture":  "06-libreoffice-authored.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  1429,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "06-libreoffice-authored.docx::eurooffice::dirty",
+                                       "fixture":  "06-libreoffice-authored.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1791,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "07-libreoffice-native.odt::word::noop",
+                                       "fixture":  "07-libreoffice-native.odt",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  246,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  0.999996,
+                                       "maxPixelDiffPct":  0.0018,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  null
+                                   },
+                                   {
+                                       "key":  "07-libreoffice-native.odt::word::dirty",
+                                       "fixture":  "07-libreoffice-native.odt",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "skipped",
+                                       "durationMs":  0,
+                                       "pagesBase":  null,
+                                       "pagesRt":  null,
+                                       "minSsim":  null,
+                                       "maxPixelDiffPct":  null,
+                                       "minTextSim":  null,
+                                       "newSchemaErrors":  null,
+                                       "missingParts":  null,
+                                       "semanticDiffs":  null
+                                   },
+                                   {
+                                       "key":  "07-libreoffice-native.odt::libreoffice::noop",
+                                       "fixture":  "07-libreoffice-native.odt",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  2230,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  0.993863,
+                                       "maxPixelDiffPct":  0.325,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  null
+                                   },
+                                   {
+                                       "key":  "07-libreoffice-native.odt::libreoffice::dirty",
+                                       "fixture":  "07-libreoffice-native.odt",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "skipped",
+                                       "durationMs":  0,
+                                       "pagesBase":  null,
+                                       "pagesRt":  null,
+                                       "minSsim":  null,
+                                       "maxPixelDiffPct":  null,
+                                       "minTextSim":  null,
+                                       "newSchemaErrors":  null,
+                                       "missingParts":  null,
+                                       "semanticDiffs":  null
+                                   },
+                                   {
+                                       "key":  "07-libreoffice-native.odt::eurooffice::noop",
+                                       "fixture":  "07-libreoffice-native.odt",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  865,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  0.999826,
+                                       "maxPixelDiffPct":  0.0034,
+                                       "minTextSim":  0.944444,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  null
+                                   },
+                                   {
+                                       "key":  "07-libreoffice-native.odt::eurooffice::dirty",
+                                       "fixture":  "07-libreoffice-native.odt",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "skipped",
+                                       "durationMs":  0,
+                                       "pagesBase":  null,
+                                       "pagesRt":  null,
+                                       "minSsim":  null,
+                                       "maxPixelDiffPct":  null,
+                                       "minTextSim":  null,
+                                       "newSchemaErrors":  null,
+                                       "missingParts":  null,
+                                       "semanticDiffs":  null
+                                   },
+                                   {
+                                       "key":  "08-eurooffice-authored.docx::word::noop",
+                                       "fixture":  "08-eurooffice-authored.docx",
+                                       "engine":  "word",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  681,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "08-eurooffice-authored.docx::word::dirty",
+                                       "fixture":  "08-eurooffice-authored.docx",
+                                       "engine":  "word",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1985,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "08-eurooffice-authored.docx::libreoffice::noop",
+                                       "fixture":  "08-eurooffice-authored.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  2947,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "08-eurooffice-authored.docx::libreoffice::dirty",
+                                       "fixture":  "08-eurooffice-authored.docx",
+                                       "engine":  "libreoffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  3561,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "08-eurooffice-authored.docx::eurooffice::noop",
+                                       "fixture":  "08-eurooffice-authored.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "noop",
+                                       "verdict":  "pass",
+                                       "durationMs":  1353,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   },
+                                   {
+                                       "key":  "08-eurooffice-authored.docx::eurooffice::dirty",
+                                       "fixture":  "08-eurooffice-authored.docx",
+                                       "engine":  "eurooffice",
+                                       "mode":  "dirty",
+                                       "verdict":  "pass",
+                                       "durationMs":  1684,
+                                       "pagesBase":  1,
+                                       "pagesRt":  1,
+                                       "minSsim":  1,
+                                       "maxPixelDiffPct":  0,
+                                       "minTextSim":  1,
+                                       "newSchemaErrors":  0,
+                                       "missingParts":  0,
+                                       "semanticDiffs":  0
+                                   }
+                               ]
+                 },
+    "corpus":  {
+                   "generated_utc_epoch_s":  1796149795,
+                   "git_branch":  "fix/document-language-perf",
+                   "git_commit":  "3089faa56",
+                   "cpu_count":  28,
+                   "jobs":  12,
+                   "timeout_secs":  45,
+                   "testdata_dir":  "p:\\source\\Rocx\\testdata",
+                   "total_files_scanned":  15886,
+                   "skipped_unsupported_files":  382,
+                   "supported_files_tested":  15504,
+                   "wall_elapsed_secs":  200.4423796,
+                   "overall":  {
+                                   "format":  "ALL",
+                                   "total_files":  15504,
+                                   "succeeded":  15221,
+                                   "load_errors":  283,
+                                   "load_timeouts":  0,
+                                   "process_errors":  0,
+                                   "process_panics":  0,
+                                   "timeouts":  0,
+                                   "crashes":  0,
+                                   "extension_mismatches":  5,
+                                   "total_bytes":  1156164930,
+                                   "total_pages":  234450,
+                                   "load_stats":  {
+                                                      "min_ms":  24.246,
+                                                      "avg_ms":  76.73232028119035,
+                                                      "p50_ms":  48.6484,
+                                                      "p95_ms":  188.9246,
+                                                      "max_ms":  4632.0455
+                                                  },
+                                   "process_stats":  {
+                                                         "min_ms":  0.2242,
+                                                         "avg_ms":  71.07174526640827,
+                                                         "p50_ms":  7.4287,
+                                                         "p95_ms":  277.1208,
+                                                         "max_ms":  41240.409
+                                                     },
+                                   "total_stats":  {
+                                                       "min_ms":  24.8726,
+                                                       "avg_ms":  147.80406554759836,
+                                                       "p50_ms":  70.3827,
+                                                       "p95_ms":  475.9497,
+                                                       "max_ms":  41329.6622
+                                                   },
+                                   "top_errors":  [
+                                                      {
+                                                          "message":  "WorkerIoError: encrypted or password-protected documents are not supported",
+                                                          "count":  217
+                                                      },
+                                                      {
+                                                          "message":  "WorkerCrashed: sandbox worker crashed or was terminated by OS (terminated by signal -1073740791)",
+                                                          "count":  33
+                                                      },
+                                                      {
+                                                          "message":  "unrecognized document format",
+                                                          "count":  10
+                                                      },
+                                                      {
+                                                          "message":  "WorkerIoError: PDF import error: invalid or corrupted PDF container",
+                                                          "count":  6
+                                                      },
+                                                      {
+                                                          "message":  "WorkerIoError: binary DOC error: WW8 Clx piece table out of table stream bounds",
+                                                          "count":  4
+                                                      },
+                                                      {
+                                                          "message":  "WorkerIoError: resource limit exceeded: plain text line count 500001 exceeds XML node budget",
+                                                          "count":  3
+                                                      },
+                                                      {
+                                                          "message":  "MemoryLimitExceeded: sandbox worker memory usage (540274688 bytes) exceeded 536870912 byte cap and was killed",
+                                                          "count":  1
+                                                      },
+                                                      {
+                                                          "message":  "MemoryLimitExceeded: sandbox worker memory usage (540327936 bytes) exceeded 536870912 byte cap and was killed",
+                                                          "count":  1
+                                                      },
+                                                      {
+                                                          "message":  "MemoryLimitExceeded: sandbox worker memory usage (543334400 bytes) exceeded 536870912 byte cap and was killed",
+                                                          "count":  1
+                                                      },
+                                                      {
+                                                          "message":  "ProtocolViolation: serialized request 175101455 bytes exceeds limit 134217728",
+                                                          "count":  1
+                                                      }
+                                                  ]
+                               },
+                   "formats":  [
+                                   {
+                                       "format":  "doc",
+                                       "total_files":  327,
+                                       "succeeded":  319,
+                                       "load_errors":  8,
+                                       "load_timeouts":  0,
+                                       "process_errors":  0,
+                                       "process_panics":  0,
+                                       "timeouts":  0,
+                                       "crashes":  0,
+                                       "extension_mismatches":  0,
+                                       "total_bytes":  45361751,
+                                       "total_pages":  1692,
+                                       "load_stats":  {
+                                                          "min_ms":  26.6595,
+                                                          "avg_ms":  75.24485297805643,
+                                                          "p50_ms":  56.1313,
+                                                          "p95_ms":  191.97829999999996,
+                                                          "max_ms":  762.5403
+                                                      },
+                                       "process_stats":  {
+                                                             "min_ms":  0.2242,
+                                                             "avg_ms":  101.84407774294671,
+                                                             "p50_ms":  1.1649,
+                                                             "p95_ms":  326.7015499999993,
+                                                             "max_ms":  16547.3629
+                                                         },
+                                       "total_stats":  {
+                                                           "min_ms":  27.4989,
+                                                           "avg_ms":  177.08893072100312,
+                                                           "p50_ms":  69.7699,
+                                                           "p95_ms":  465.4287599999989,
+                                                           "max_ms":  17309.9032
+                                                       },
+                                       "top_errors":  [
+                                                          {
+                                                              "message":  "WorkerIoError: binary DOC error: WW8 Clx piece table out of table stream bounds",
+                                                              "count":  4
+                                                          },
+                                                          {
+                                                              "message":  "unrecognized document format",
+                                                              "count":  2
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: binary DOC error: unexpected Clxt tag 0x00 in WW8 Clx",
+                                                              "count":  1
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: encrypted or password-protected documents are not supported",
+                                                              "count":  1
+                                                          }
+                                                      ]
+                                   },
+                                   {
+                                       "format":  "docx",
+                                       "total_files":  1865,
+                                       "succeeded":  1854,
+                                       "load_errors":  11,
+                                       "load_timeouts":  0,
+                                       "process_errors":  0,
+                                       "process_panics":  0,
+                                       "timeouts":  0,
+                                       "crashes":  0,
+                                       "extension_mismatches":  1,
+                                       "total_bytes":  60342387,
+                                       "total_pages":  2917,
+                                       "load_stats":  {
+                                                          "min_ms":  24.705,
+                                                          "avg_ms":  76.26106245954703,
+                                                          "p50_ms":  63.000699999999995,
+                                                          "p95_ms":  186.58659999999998,
+                                                          "max_ms":  467.8201
+                                                      },
+                                       "process_stats":  {
+                                                             "min_ms":  0.3416,
+                                                             "avg_ms":  9.162549029126215,
+                                                             "p50_ms":  1.4313,
+                                                             "p95_ms":  24.058164999999974,
+                                                             "max_ms":  1368.474
+                                                         },
+                                       "total_stats":  {
+                                                           "min_ms":  25.2907,
+                                                           "avg_ms":  85.4236114886731,
+                                                           "p50_ms":  67.98724999999999,
+                                                           "p95_ms":  203.85270499999996,
+                                                           "max_ms":  1650.6654
+                                                       },
+                                       "top_errors":  [
+                                                          {
+                                                              "message":  "WorkerIoError: encrypted or password-protected documents are not supported",
+                                                              "count":  7
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: I/O error: Invalid checksum",
+                                                              "count":  1
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: XML error: ill-formed document: expected `\u003c/m:t\u003e`, but `\u003c/m:sPre\u003e` was found",
+                                                              "count":  1
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: XML error: malformed XML attribute: position 20: duplicated attribute, previous declaration at position 5",
+                                                              "count":  1
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: ZIP archive error: invalid Zip archive: Could not find EOCD",
+                                                              "count":  1
+                                                          }
+                                                      ]
+                                   },
+                                   {
+                                       "format":  "odt",
+                                       "total_files":  4,
+                                       "succeeded":  4,
+                                       "load_errors":  0,
+                                       "load_timeouts":  0,
+                                       "process_errors":  0,
+                                       "process_panics":  0,
+                                       "timeouts":  0,
+                                       "crashes":  0,
+                                       "extension_mismatches":  4,
+                                       "total_bytes":  44991,
+                                       "total_pages":  8,
+                                       "load_stats":  {
+                                                          "min_ms":  31.649700000000003,
+                                                          "avg_ms":  36.67637500000001,
+                                                          "p50_ms":  36.1806,
+                                                          "p95_ms":  41.855215,
+                                                          "max_ms":  42.6946
+                                                      },
+                                       "process_stats":  {
+                                                             "min_ms":  1.0534,
+                                                             "avg_ms":  1.267,
+                                                             "p50_ms":  1.18475,
+                                                             "p95_ms":  1.58489,
+                                                             "max_ms":  1.6451
+                                                         },
+                                       "total_stats":  {
+                                                           "min_ms":  32.7755,
+                                                           "avg_ms":  37.943375,
+                                                           "p50_ms":  37.625,
+                                                           "p95_ms":  42.93716,
+                                                           "max_ms":  43.748000000000005
+                                                       },
+                                       "top_errors":  [
+
+                                                      ]
+                                   },
+                                   {
+                                       "format":  "pdf",
+                                       "total_files":  6464,
+                                       "succeeded":  6206,
+                                       "load_errors":  258,
+                                       "load_timeouts":  0,
+                                       "process_errors":  0,
+                                       "process_panics":  0,
+                                       "timeouts":  0,
+                                       "crashes":  0,
+                                       "extension_mismatches":  0,
+                                       "total_bytes":  701052473,
+                                       "total_pages":  42031,
+                                       "load_stats":  {
+                                                          "min_ms":  24.7274,
+                                                          "avg_ms":  100.78630681598457,
+                                                          "p50_ms":  55.024550000000005,
+                                                          "p95_ms":  349.66615,
+                                                          "max_ms":  4632.0455
+                                                      },
+                                       "process_stats":  {
+                                                             "min_ms":  0.2684,
+                                                             "avg_ms":  94.61630665485013,
+                                                             "p50_ms":  4.177950000000001,
+                                                             "p95_ms":  442.9645,
+                                                             "max_ms":  10823.5766
+                                                         },
+                                       "total_stats":  {
+                                                           "min_ms":  25.1074,
+                                                           "avg_ms":  195.40261347083492,
+                                                           "p50_ms":  68.7485,
+                                                           "p95_ms":  794.5309749999999,
+                                                           "max_ms":  12508.300499999998
+                                                       },
+                                       "top_errors":  [
+                                                          {
+                                                              "message":  "WorkerIoError: encrypted or password-protected documents are not supported",
+                                                              "count":  209
+                                                          },
+                                                          {
+                                                              "message":  "WorkerCrashed: sandbox worker crashed or was terminated by OS (terminated by signal -1073740791)",
+                                                              "count":  31
+                                                          },
+                                                          {
+                                                              "message":  "unrecognized document format",
+                                                              "count":  8
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: PDF import error: invalid or corrupted PDF container",
+                                                              "count":  6
+                                                          },
+                                                          {
+                                                              "message":  "MemoryLimitExceeded: sandbox worker memory usage (540274688 bytes) exceeded 536870912 byte cap and was killed",
+                                                              "count":  1
+                                                          },
+                                                          {
+                                                              "message":  "MemoryLimitExceeded: sandbox worker memory usage (540327936 bytes) exceeded 536870912 byte cap and was killed",
+                                                              "count":  1
+                                                          },
+                                                          {
+                                                              "message":  "MemoryLimitExceeded: sandbox worker memory usage (543334400 bytes) exceeded 536870912 byte cap and was killed",
+                                                              "count":  1
+                                                          },
+                                                          {
+                                                              "message":  "WorkerIoError: resource limit exceeded: PDF image pixel count 93372928 exceeds 16777216",
+                                                              "count":  1
+                                                          }
+                                                      ]
+                                   },
+                                   {
+                                       "format":  "rtf",
+                                       "total_files":  606,
+                                       "succeeded":  606,
+                                       "load_errors":  0,
+                                       "load_timeouts":  0,
+                                       "process_errors":  0,
+                                       "process_panics":  0,
+                                       "timeouts":  0,
+                                       "crashes":  0,
+                                       "extension_mismatches":  0,
+                                       "total_bytes":  11743751,
+                                       "total_pages":  962,
+                                       "load_stats":  {
+                                                          "min_ms":  24.246,
+                                                          "avg_ms":  74.23089224422442,
+                                                          "p50_ms":  62.956199999999995,
+                                                          "p95_ms":  186.005925,
+                                                          "max_ms":  415.8313
+                                                      },
+                                       "process_stats":  {
+                                                             "min_ms":  0.3292,
+                                                             "avg_ms":  22.075864521452147,
+                                                             "p50_ms":  0.70655,
+                                                             "p95_ms":  4.7105999999999995,
+                                                             "max_ms":  9016.6298
+                                                         },
+                                       "total_stats":  {
+                                                           "min_ms":  24.8726,
+                                                           "avg_ms":  96.30675676567661,
+                                                           "p50_ms":  64.4486,
+                                                           "p95_ms":  192.229525,
+                                                           "max_ms":  9054.1193
+                                                       },
+                                       "top_errors":  [
+
+                                                      ]
+                                   },
+                                   {
+                                       "format":  "txt",
+                                       "total_files":  6235,
+                                       "succeeded":  6229,
+                                       "load_errors":  6,
+                                       "load_timeouts":  0,
+                                       "process_errors":  0,
+                                       "process_panics":  0,
+                                       "timeouts":  0,
+                                       "crashes":  0,
+                                       "extension_mismatches":  0,
+                                       "total_bytes":  337589321,
+                                       "total_pages":  186835,
+                                       "load_stats":  {
+                                                          "min_ms":  25.5525,
+                                                          "avg_ms":  53.27484414833846,
+                                                          "p50_ms":  41.3507,
+                                                          "p95_ms":  101.9858199999999,
+                                                          "max_ms":  1498.9076
+                                                      },
+                                       "process_stats":  {
+                                                             "min_ms":  0.3018,
+                                                             "avg_ms":  69.29127930646982,
+                                                             "p50_ms":  19.1899,
+                                                             "p95_ms":  210.3917199999997,
+                                                             "max_ms":  41240.409
+                                                         },
+                                       "total_stats":  {
+                                                           "min_ms":  28.4559,
+                                                           "avg_ms":  122.56612345480805,
+                                                           "p50_ms":  73.5378,
+                                                           "p95_ms":  297.1593599999999,
+                                                           "max_ms":  41329.6622
+                                                       },
+                                       "top_errors":  [
+                                                          {
+                                                              "message":  "WorkerIoError: resource limit exceeded: plain text line count 500001 exceeds XML node budget",
+                                                              "count":  3
+                                                          },
+                                                          {
+                                                              "message":  "WorkerCrashed: sandbox worker crashed or was terminated by OS (terminated by signal -1073740791)",
+                                                              "count":  2
+                                                          },
+                                                          {
+                                                              "message":  "ProtocolViolation: serialized request 175101455 bytes exceeds limit 134217728",
+                                                              "count":  1
+                                                          }
+                                                      ]
+                                   },
+                                   {
+                                       "format":  "wpd",
+                                       "total_files":  3,
+                                       "succeeded":  3,
+                                       "load_errors":  0,
+                                       "load_timeouts":  0,
+                                       "process_errors":  0,
+                                       "process_panics":  0,
+                                       "timeouts":  0,
+                                       "crashes":  0,
+                                       "extension_mismatches":  0,
+                                       "total_bytes":  30256,
+                                       "total_pages":  5,
+                                       "load_stats":  {
+                                                          "min_ms":  30.4449,
+                                                          "avg_ms":  30.692866666666664,
+                                                          "p50_ms":  30.6271,
+                                                          "p95_ms":  30.96865,
+                                                          "max_ms":  31.0066
+                                                      },
+                                       "process_stats":  {
+                                                             "min_ms":  1.0409,
+                                                             "avg_ms":  40.062733333333334,
+                                                             "p50_ms":  26.5772,
+                                                             "p95_ms":  85.97080999999999,
+                                                             "max_ms":  92.5701
+                                                         },
+                                       "total_stats":  {
+                                                           "min_ms":  31.4858,
+                                                           "avg_ms":  70.7556,
+                                                           "p50_ms":  57.2043,
+                                                           "p95_ms":  116.93946,
+                                                           "max_ms":  123.5767
+                                                       },
+                                       "top_errors":  [
+
+                                                      ]
+                                   }
+                               ],
+                   "slowest_succeeded":  [
+                                             {
+                                                 "path":  "test-corpus/long-doc.txt",
+                                                 "extension":  "txt",
+                                                 "detected_format":  "txt",
+                                                 "canonical_format":  "txt",
+                                                 "bytes":  114103,
+                                                 "status":  "ok",
+                                                 "load_ms":  89.2532,
+                                                 "process_ms":  41240.409,
+                                                 "total_ms":  41329.6622,
+                                                 "pages":  26,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/167086.doc",
+                                                 "extension":  "doc",
+                                                 "detected_format":  "doc",
+                                                 "canonical_format":  "doc",
+                                                 "bytes":  2512384,
+                                                 "status":  "ok",
+                                                 "load_ms":  762.5403,
+                                                 "process_ms":  16547.3629,
+                                                 "total_ms":  17309.9032,
+                                                 "pages":  550,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/06_object_id__object_len_485080_iqr_cleaned_with_2_column_477104_validationset_11927_shuffle_ii.txt",
+                                                 "extension":  "txt",
+                                                 "detected_format":  "txt",
+                                                 "canonical_format":  "txt",
+                                                 "bytes":  1561949,
+                                                 "status":  "ok",
+                                                 "load_ms":  1498.9076,
+                                                 "process_ms":  11704.2754,
+                                                 "total_ms":  13203.183,
+                                                 "pages":  3931,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/106794.pdf",
+                                                 "extension":  "pdf",
+                                                 "detected_format":  "pdf",
+                                                 "canonical_format":  "pdf",
+                                                 "bytes":  4179446,
+                                                 "status":  "ok",
+                                                 "load_ms":  1684.7239,
+                                                 "process_ms":  10823.5766,
+                                                 "total_ms":  12508.300499999998,
+                                                 "pages":  359,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/008148.txt",
+                                                 "extension":  "txt",
+                                                 "detected_format":  "txt",
+                                                 "canonical_format":  "txt",
+                                                 "bytes":  542332,
+                                                 "status":  "ok",
+                                                 "load_ms":  142.42659999999998,
+                                                 "process_ms":  10055.1991,
+                                                 "total_ms":  10197.6257,
+                                                 "pages":  260,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/tdf124722.rtf",
+                                                 "extension":  "rtf",
+                                                 "detected_format":  "rtf",
+                                                 "canonical_format":  "rtf",
+                                                 "bytes":  125738,
+                                                 "status":  "ok",
+                                                 "load_ms":  37.4895,
+                                                 "process_ms":  9016.6298,
+                                                 "total_ms":  9054.1193,
+                                                 "pages":  24,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/903806.pdf",
+                                                 "extension":  "pdf",
+                                                 "detected_format":  "pdf",
+                                                 "canonical_format":  "pdf",
+                                                 "bytes":  2473668,
+                                                 "status":  "ok",
+                                                 "load_ms":  2350.4296,
+                                                 "process_ms":  6166.8692,
+                                                 "total_ms":  8517.2988,
+                                                 "pages":  472,
+                                                 "warnings":  1,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/pdftc_mozilla_0337.pdf_920_obj.txt",
+                                                 "extension":  "txt",
+                                                 "detected_format":  "txt",
+                                                 "canonical_format":  "txt",
+                                                 "bytes":  1992317,
+                                                 "status":  "ok",
+                                                 "load_ms":  1147.3205,
+                                                 "process_ms":  6514.1425,
+                                                 "total_ms":  7661.463,
+                                                 "pages":  3084,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/pdftc_900k_0950.pdf",
+                                                 "extension":  "pdf",
+                                                 "detected_format":  "pdf",
+                                                 "canonical_format":  "pdf",
+                                                 "bytes":  744883,
+                                                 "status":  "ok",
+                                                 "load_ms":  1020.561,
+                                                 "process_ms":  5993.03,
+                                                 "total_ms":  7013.590999999999,
+                                                 "pages":  86,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             },
+                                             {
+                                                 "path":  "test-corpus/pdftc_900k_0822.PDF",
+                                                 "extension":  "pdf",
+                                                 "detected_format":  "pdf",
+                                                 "canonical_format":  "pdf",
+                                                 "bytes":  563148,
+                                                 "status":  "ok",
+                                                 "load_ms":  3898.4836,
+                                                 "process_ms":  3074.9478,
+                                                 "total_ms":  6973.4313999999995,
+                                                 "pages":  180,
+                                                 "warnings":  0,
+                                                 "error":  null
+                                             }
+                                         ]
+               }
+}

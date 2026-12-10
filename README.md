@@ -15,6 +15,7 @@
     <a href="https://rocx.dev">Website</a> &middot;
     <a href="https://github.com/ExcerWise/Rocx/releases">Downloads</a> &middot;
     <a href="https://rocx.pro">Commercial / Pro</a> &middot;
+    <a href="docs/benchmarks/README.md">Benchmarks</a> &middot;
     <a href="docs/fidelity-testing.md">Fidelity Testing</a> &middot;
     <a href="docs/document-limits.md">Resource Limits</a>
   </p>
@@ -120,8 +121,15 @@ See [Document Size &amp; Resource Limits](docs/document-limits.md) for the compl
 
 ## Documentation
 
+- [Fidelity &amp; Benchmark Dashboard](docs/benchmarks/README.md) (interactive local view: [`docs/benchmarks/index.html`](docs/benchmarks/index.html))
 - [Document Size &amp; Resource Limits](docs/document-limits.md)
 - [External-Oracle Document Fidelity Testing](docs/fidelity-testing.md)
+
+### Engineering Articles
+
+- [How Rocx Tests `.docx` Fidelity Against Microsoft Word with a Four-Layer Visual &amp; Schema Oracle](docs/articles/four-layer-word-fidelity-oracle.md)
+- [Sandboxing Untrusted Office Documents in Pure Rust](docs/articles/sandboxing-untrusted-office-documents.md)
+- [Replacing Headless LibreOffice in Document Pipelines with a Native Rust CLI](docs/articles/replacing-headless-libreoffice-with-rocx-cli.md)
 
 ## License &amp; Trademarks
 
