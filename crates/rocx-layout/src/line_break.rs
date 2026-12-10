@@ -1133,6 +1133,7 @@ pub(crate) struct BuiltParagraphLines {
     pub(crate) heading_level: Option<u8>,
     pub(crate) visible_text: String,
     pub(crate) marker_text: Option<String>,
+    pub(crate) toc_marker_text: Option<String>,
     pub(crate) bookmarks: Vec<(String, u32, u32)>,
     pub(crate) bookmark_texts: BTreeMap<String, String>,
     pub(crate) bookmark_starts: Vec<(String, String)>,
@@ -1654,8 +1655,13 @@ pub(crate) fn run_layout_pass(
                 if let Some(PrewalkedBlock::Paragraph(anchor_para)) = sec.blocks.get(b_idx)
                     && pass.is_pass_two
                 {
+                    let region_end = toc_reg.end_para_idx.min(sec.blocks.len().saturating_sub(1));
+                    let cached_tabs = collect_cached_toc_tab_stops(
+                        &sec.blocks[toc_reg.start_para_idx..=region_end],
+                    );
                     let synths = build_synthesized_toc_paragraphs(
                         anchor_para,
+                        &cached_tabs,
                         &toc_reg.spec,
                         sec_col_width,
                         sec.spec.grid_pitch_pt,
@@ -1669,6 +1675,7 @@ pub(crate) fn run_layout_pass(
                                 col_width: sec_col_width,
                                 grid_pitch_pt: sec.spec.grid_pitch_pt,
                                 anchor_para,
+                                cached_tabs: &cached_tabs,
                                 toc_spec: &toc_reg.spec,
                                 pass: &pass,
                                 built: &s_arc,
@@ -1743,7 +1750,9 @@ pub(crate) fn advance_paragraph_marker(
 
 struct SynthTocRowArgs<'a> {
     anchor: &'a PrewalkedParagraph,
+    cached_tabs: &'a BTreeMap<String, Arc<[ResolvedTabStop]>>,
     style_id: &'a str,
+    number_prefix: Option<&'a str>,
     title: String,
     page_number: &'a str,
     bookmark: Option<&'a String>,
@@ -1752,6 +1761,22 @@ struct SynthTocRowArgs<'a> {
     col_width: f64,
     grid_pitch_pt: Option<f64>,
     pass: &'a LayoutPassContext<'a>,
+}
+
+fn collect_cached_toc_tab_stops(
+    region_blocks: &[PrewalkedBlock],
+) -> BTreeMap<String, Arc<[ResolvedTabStop]>> {
+    let mut out = BTreeMap::new();
+    for blk in region_blocks {
+        if let PrewalkedBlock::Paragraph(p) = blk
+            && let Some(ref sid) = p.para_style.style_id
+            && !p.para_style.tab_stops.is_empty()
+        {
+            out.entry(sid.to_ascii_lowercase())
+                .or_insert_with(|| Arc::clone(&p.para_style.tab_stops));
+        }
+    }
+    out
 }
 
 /// Strips a case-insensitive caption label, optional chapter/sequence number, and separator
@@ -1817,22 +1842,84 @@ fn build_synthesized_toc_row(
         .cascade
         .resolve_paragraph(style_lookup, None, None);
 
-    if !args.omit_pg && !has_right_tab_stop(&p_style.tab_stops) {
-        let mut stops = p_style.tab_stops.to_vec();
+    if let Some(cached_stops) = args.cached_tabs.get(&args.style_id.to_ascii_lowercase())
+        && !cached_stops.is_empty()
+    {
+        p_style.tab_stops = Arc::clone(cached_stops);
+    }
+
+    let max_right = (args.col_width - p_style.indent_right_pt).max(72.0);
+    let mut stops = p_style.tab_stops.to_vec();
+    for stop in &mut stops {
+        if stop.alignment == TabStopAlignment::Right {
+            stop.position_pt = stop.position_pt.min(max_right);
+        }
+    }
+    if !args.omit_pg && !has_right_tab_stop(&stops) {
         stops.push(ResolvedTabStop {
-            position_pt: (args.col_width - p_style.indent_right_pt).max(72.0),
+            position_pt: max_right,
             alignment: TabStopAlignment::Right,
             leader: TabStopLeader::Dot,
         });
-        p_style.tab_stops = Arc::from(stops);
     }
+    let number_prefix = args.number_prefix.filter(|s| !s.is_empty());
+    if number_prefix.is_some() {
+        let has_leading_left = stops.iter().any(|s| {
+            matches!(s.alignment, TabStopAlignment::Left | TabStopAlignment::Num)
+                && s.position_pt < max_right - 1.0
+        });
+        if !has_leading_left {
+            let pos = if p_style.indent_hanging_pt > 0.0 {
+                p_style.indent_left_pt
+            } else {
+                (p_style.indent_left_pt + 24.0)
+                    .min((max_right - 24.0).max(p_style.indent_left_pt + 6.0))
+            };
+            stops.push(ResolvedTabStop {
+                position_pt: pos,
+                alignment: TabStopAlignment::Left,
+                leader: TabStopLeader::None,
+            });
+        }
+    } else if !args.omit_pg {
+        stops.retain(|s| {
+            matches!(
+                s.alignment,
+                TabStopAlignment::Right | TabStopAlignment::Bar | TabStopAlignment::Clear
+            )
+        });
+    }
+    stops.sort_by(|a, b| a.position_pt.total_cmp(&b.position_pt));
+    p_style.tab_stops = Arc::from(stops);
 
     let link = if args.hyperlinked {
         args.bookmark.map(|bm| Arc::from(format!("#{bm}")))
     } else {
         None
     };
-    let mut pieces = vec![ResolvedInlinePiece::Text {
+    let mut pieces = Vec::with_capacity(5);
+    if let Some(num) = number_prefix {
+        pieces.push(ResolvedInlinePiece::Text {
+            node_id: args.anchor.story.element.id,
+            text: num.to_owned(),
+            utf16_start: 0,
+            utf16_len: 0,
+            style: p_style.default_run_style.clone(),
+            hyperlink: link.clone(),
+            kind: PositionedRunKind::FieldResult,
+            no_proof: true,
+            revision_decoration: None,
+        });
+        pieces.push(ResolvedInlinePiece::Tab {
+            node_id: args.anchor.story.element.id,
+            utf16_start: 0,
+            utf16_len: 0,
+            style: p_style.default_run_style.clone(),
+            hyperlink: link.clone(),
+            revision_decoration: None,
+        });
+    }
+    pieces.push(ResolvedInlinePiece::Text {
         node_id: args.anchor.story.element.id,
         text: args.title,
         utf16_start: 0,
@@ -1842,7 +1929,7 @@ fn build_synthesized_toc_row(
         kind: PositionedRunKind::FieldResult,
         no_proof: true,
         revision_decoration: None,
-    }];
+    });
     if !args.omit_pg {
         pieces.push(ResolvedInlinePiece::Tab {
             node_id: args.anchor.story.element.id,
@@ -1911,6 +1998,7 @@ fn build_synthesized_toc_row(
 
 fn build_synthesized_toc_paragraphs(
     anchor: &PrewalkedParagraph,
+    cached_tabs: &BTreeMap<String, Arc<[ResolvedTabStop]>>,
     spec: &TocSpec,
     col_width: f64,
     grid_pitch_pt: Option<f64>,
@@ -1932,7 +2020,9 @@ fn build_synthesized_toc_paragraphs(
             };
             out.push(build_synthesized_toc_row(SynthTocRowArgs {
                 anchor,
+                cached_tabs,
                 style_id: "TableOfFigures",
+                number_prefix: None,
                 title,
                 page_number: &entry.page_number,
                 bookmark: entry.bookmark.as_ref(),
@@ -1956,7 +2046,9 @@ fn build_synthesized_toc_paragraphs(
             .is_some_and(|(lo, hi)| entry.level >= lo && entry.level <= hi);
         out.push(build_synthesized_toc_row(SynthTocRowArgs {
             anchor,
+            cached_tabs,
             style_id: &toc_style_id,
+            number_prefix: entry.number_prefix.as_deref(),
             title: entry.title.clone(),
             page_number: &entry.page_number,
             bookmark: entry.bookmark.as_ref(),
@@ -2449,6 +2541,10 @@ pub(crate) fn build_paragraph_lines(
                 .to_owned()
         })
         .filter(|s| !s.is_empty());
+    let toc_marker_text = marker
+        .filter(|m| !matches!(m.num_fmt, NumberFormat::Bullet | NumberFormat::None))
+        .map(|m| m.marker_text.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let bookmark_texts = compute_bookmark_texts(
         &pre.walked.bookmark_spans,
         pieces,
@@ -2497,6 +2593,7 @@ pub(crate) fn build_paragraph_lines(
         heading_level,
         visible_text,
         marker_text,
+        toc_marker_text,
         bookmarks: pre.walked.bookmark_spans.clone(),
         bookmark_texts,
         bookmark_starts,
@@ -3346,6 +3443,7 @@ fn consume_next_line_atoms(
                     ctx,
                     line_idx,
                     cur_w,
+                    avail,
                     &work[*atom_idx + 1..],
                     line_start_override,
                 )?;
@@ -3478,29 +3576,36 @@ fn advance_cur_w_for_tab(
     ctx: &LineBuildCtx<'_>,
     line_idx: usize,
     cur_w: f64,
+    avail: f64,
     following_atoms: &[LineAtom],
     line_start_override: Option<f64>,
 ) -> Result<f64, LayoutError> {
     let line_start = line_start_override.unwrap_or_else(|| line_start_rel(ctx, line_idx));
+    let line_end = line_start + avail;
     let pen_abs = cur_w + line_start;
     let stop = find_effective_tab_stop(pen_abs, ctx.para_style, ctx.default_tab_stop_pt);
+    let stop_pos = if stop.alignment == TabStopAlignment::Right {
+        stop.position_pt.min(line_end)
+    } else {
+        stop.position_pt
+    };
     let seg_start_abs = match stop.alignment {
         TabStopAlignment::Left
         | TabStopAlignment::Num
         | TabStopAlignment::Clear
-        | TabStopAlignment::Bar => stop.position_pt.max(pen_abs),
+        | TabStopAlignment::Bar => stop_pos.max(pen_abs),
         TabStopAlignment::Center => {
             let (seg_w, _) = measure_following_tab_segment(ctx, following_atoms, false)?;
-            (stop.position_pt - seg_w * 0.5).max(pen_abs)
+            (stop_pos - seg_w * 0.5).max(pen_abs)
         }
         TabStopAlignment::Right => {
             let (seg_w, _) = measure_following_tab_segment(ctx, following_atoms, false)?;
-            (stop.position_pt - seg_w).max(pen_abs)
+            (stop_pos - seg_w).max(pen_abs)
         }
         TabStopAlignment::Decimal => {
             let (seg_w, dec_off) = measure_following_tab_segment(ctx, following_atoms, true)?;
             let offset = dec_off.unwrap_or(seg_w);
-            (stop.position_pt - offset).max(pen_abs)
+            (stop_pos - offset).max(pen_abs)
         }
     };
     Ok((seg_start_abs - line_start).max(cur_w))
@@ -4063,6 +4168,7 @@ fn shape_slice(
         bold: style.is_bold(),
         italic: style.is_italic(),
         small_caps: style.is_small_caps(),
+        all_caps: style.is_caps(),
         opentype: style.opentype(),
         ..ShapingOptions::default()
     };
@@ -4385,6 +4491,11 @@ fn build_single_line_box_in_bounds(
     for (seg_idx, (tab_opt, seg_atoms)) in segments.iter().enumerate() {
         if let Some(tab) = tab_opt {
             let stop = find_effective_tab_stop(pen_rel, ctx.para_style, ctx.default_tab_stop_pt);
+            let stop_pos = if stop.alignment == TabStopAlignment::Right {
+                stop.position_pt.min(end_rel)
+            } else {
+                stop.position_pt
+            };
             let mut seg_runs = Vec::new();
             let mut seg_spacers = Vec::new();
             let mut seg_shadings = Vec::new();
@@ -4407,13 +4518,8 @@ fn build_single_line_box_in_bounds(
                     first_decimal_x_pt: &mut seg_decimal_x,
                 },
             )?;
-            let seg_start_rel = align_tab_segment(
-                pen_rel,
-                stop.position_pt,
-                stop.alignment,
-                seg_w,
-                seg_decimal_x,
-            );
+            let seg_start_rel =
+                align_tab_segment(pen_rel, stop_pos, stop.alignment, seg_w, seg_decimal_x);
             let shift = seg_start_rel;
             for r in &mut seg_runs {
                 shift_run_x(r, shift);
@@ -13449,6 +13555,7 @@ pub(crate) fn record_settled_para_metadata(
             let bm = p.bookmarks.first().map(|(n, _, _)| n.clone());
             settlement.toc_entries.push(CollectedTocEntry {
                 level: lvl,
+                number_prefix: p.toc_marker_text.clone(),
                 title,
                 bookmark: bm,
                 page_index: ap.page_index,
@@ -13477,6 +13584,7 @@ pub(crate) fn record_settled_para_metadata(
         for (text, level, ident) in &p.tc_entries {
             settlement.toc_entries.push(CollectedTocEntry {
                 level: *level,
+                number_prefix: None,
                 title: text.clone(),
                 bookmark: None,
                 page_index: ap.page_index,

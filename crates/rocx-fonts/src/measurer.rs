@@ -404,7 +404,8 @@ fn build_shape_cache_key(
     let flags = u8::from(opts.optional_ligatures)
         | (u8::from(opts.bold) << 1)
         | (u8::from(opts.italic) << 2)
-        | (u8::from(opts.small_caps) << 3);
+        | (u8::from(opts.small_caps) << 3)
+        | (u8::from(opts.all_caps) << 4);
     hasher.update([flags]);
     hash_opentype_settings(&mut hasher, &opts.opentype);
     let active_vars = opts.active_variations();

@@ -1139,6 +1139,7 @@ mod tests {
         empty_layout.toc_entries = Arc::from([
             CollectedTocEntry {
                 level: 1,
+                number_prefix: None,
                 title: "   ".to_owned(),
                 bookmark: None,
                 page_index: 0,
@@ -1148,6 +1149,7 @@ mod tests {
             },
             CollectedTocEntry {
                 level: 2,
+                number_prefix: None,
                 title: "Offpage".to_owned(),
                 bookmark: None,
                 page_index: 99,
@@ -1161,6 +1163,7 @@ mod tests {
         layout.toc_entries = Arc::from([
             CollectedTocEntry {
                 level: 0,
+                number_prefix: None,
                 title: "Zero Clamped".to_owned(),
                 bookmark: None,
                 page_index: 0,
@@ -1170,6 +1173,7 @@ mod tests {
             },
             CollectedTocEntry {
                 level: 2,
+                number_prefix: None,
                 title: "Child L2".to_owned(),
                 bookmark: None,
                 page_index: 0,
@@ -1179,6 +1183,7 @@ mod tests {
             },
             CollectedTocEntry {
                 level: 20,
+                number_prefix: None,
                 title: "Deep Clamped".to_owned(),
                 bookmark: None,
                 page_index: 0,
@@ -1188,6 +1193,7 @@ mod tests {
             },
             CollectedTocEntry {
                 level: 1,
+                number_prefix: None,
                 title: "Sibling L1".to_owned(),
                 bookmark: None,
                 page_index: 0,

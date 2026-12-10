@@ -102,6 +102,8 @@ pub struct ShapingOptions {
     pub italic: bool,
     /// Enable OpenType `smcp` or synthetic `0.8x` uppercase small-caps fallback.
     pub small_caps: bool,
+    /// Transform characters to uppercase (`w:caps`) while preserving source UTF-16 clusters.
+    pub all_caps: bool,
     /// Word `w14:` OpenType typography settings (ligatures, figures, contextual alternates, stylistic sets).
     pub opentype: OpenTypeFeatureSettings,
     /// Inline variable-font axis coordinates (`0..variation_count`).
@@ -121,6 +123,7 @@ impl Default for ShapingOptions {
             bold: false,
             italic: false,
             small_caps: false,
+            all_caps: false,
             opentype: OpenTypeFeatureSettings::default(),
             variations: [ZERO_VARIATION; MAX_VARIATION_AXES],
             variation_count: 0,
@@ -257,7 +260,7 @@ pub fn shape_run(
 
     let primary = &candidates[0];
     let remap_enc = symbol_encoding.filter(|_| !primary.is_native_symbol);
-    let mut sub_runs = build_sub_runs(registry, &candidates, text, remap_enc);
+    let mut sub_runs = build_sub_runs(registry, &candidates, text, remap_enc, opts.all_caps);
 
     let primary_idx = sub_runs.first().map_or(0, |sr| sr.cand_idx);
     let run_face = &candidates[primary_idx];
@@ -579,11 +582,33 @@ fn font_supports_smcp(font_ref: &FontRef<'_>) -> bool {
         .any(|rec| rec.feature_tag() == skrifa::Tag::new(b"smcp"))
 }
 
+fn push_sub_run_char(
+    charmaps: &[Option<skrifa::charmap::Charmap<'_>>],
+    sub_runs: &mut Vec<SubRun>,
+    utf16_offset: u32,
+    eff_ch: char,
+) {
+    let current_idx = sub_runs.last().map(|sr| sr.cand_idx);
+    let cand_idx = select_candidate_for_char(charmaps, eff_ch, current_idx);
+
+    if let Some(last) = sub_runs.last_mut()
+        && last.cand_idx == cand_idx
+    {
+        last.chars.push((utf16_offset, eff_ch));
+    } else {
+        sub_runs.push(SubRun {
+            cand_idx,
+            chars: vec![(utf16_offset, eff_ch)],
+        });
+    }
+}
+
 fn build_sub_runs(
     registry: &FontRegistry,
     candidates: &[CandidateFace],
     text: &str,
     remap_enc: Option<SymbolEncoding>,
+    all_caps: bool,
 ) -> Vec<SubRun> {
     let loaded: Vec<Option<(FontData, u32)>> = candidates
         .iter()
@@ -602,23 +627,16 @@ fn build_sub_runs(
     let mut utf16_offset: u32 = 0;
 
     for ch in text.chars() {
-        let eff_ch = match remap_enc {
-            Some(enc) => remap_symbol_char(enc, ch),
-            None => ch,
-        };
         let char_utf16 = ch.len_utf16() as u32;
-        let current_idx = sub_runs.last().map(|sr| sr.cand_idx);
-        let cand_idx = select_candidate_for_char(&charmaps, eff_ch, current_idx);
-
-        if let Some(last) = sub_runs.last_mut()
-            && last.cand_idx == cand_idx
-        {
-            last.chars.push((utf16_offset, eff_ch));
+        if let Some(enc) = remap_enc {
+            let eff_ch = remap_symbol_char(enc, ch);
+            push_sub_run_char(&charmaps, &mut sub_runs, utf16_offset, eff_ch);
+        } else if all_caps {
+            for upper in ch.to_uppercase() {
+                push_sub_run_char(&charmaps, &mut sub_runs, utf16_offset, upper);
+            }
         } else {
-            sub_runs.push(SubRun {
-                cand_idx,
-                chars: vec![(utf16_offset, eff_ch)],
-            });
+            push_sub_run_char(&charmaps, &mut sub_runs, utf16_offset, ch);
         }
         utf16_offset = utf16_offset.saturating_add(char_utf16);
     }
@@ -695,7 +713,9 @@ fn shape_sub_run_into(
         opts,
     };
 
-    if opts.small_caps && !cand.supports_smcp {
+    if opts.all_caps {
+        shape_chunk(&ctx, &sub.chars, opts.font_size_pt, false, out)
+    } else if opts.small_caps && !cand.supports_smcp {
         shape_synthetic_small_caps(&ctx, &sub.chars, out)
     } else {
         let use_smcp = opts.small_caps && cand.supports_smcp;

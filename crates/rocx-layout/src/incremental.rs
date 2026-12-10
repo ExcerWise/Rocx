@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use unicode_script::Script;
 
 use crate::LayoutError;
-use crate::cascade::{ResolvedBorderEdge, StyleCascade, effective_p_pr_for_mode};
+use crate::cascade::{ResolvedBorderEdge, ResolvedTabStop, StyleCascade, effective_p_pr_for_mode};
 use crate::compat::CompatibilityProfile;
 use crate::fields::{FieldSettlementState, PackageMetadata, TocSpec};
 use crate::header_footer::{HeaderFooterCatalog, HfLayoutCache, build_hf_catalog};
@@ -351,6 +351,7 @@ pub(crate) struct TocSynthRecordArgs<'a> {
     pub(crate) col_width: f64,
     pub(crate) grid_pitch_pt: Option<f64>,
     pub(crate) anchor_para: &'a PrewalkedParagraph,
+    pub(crate) cached_tabs: &'a BTreeMap<String, Arc<[ResolvedTabStop]>>,
     pub(crate) toc_spec: &'a TocSpec,
     pub(crate) pass: &'a LayoutPassContext<'a>,
     pub(crate) built: &'a Arc<BuiltParagraphLines>,
@@ -704,6 +705,7 @@ impl<'a> IncrementalRunHooks<'a> {
             col_width,
             grid_pitch_pt,
             anchor_para,
+            cached_tabs,
             toc_spec,
             pass,
             built,
@@ -711,8 +713,17 @@ impl<'a> IncrementalRunHooks<'a> {
         let (anchor_digest, _) =
             element_digest_cached(self.element_digests, &anchor_para.story.element);
         let mut h = Sha256::new();
-        h.update(b"toc_synth_v1");
+        h.update(b"toc_synth_v2");
         h.update(anchor_digest);
+        h.update((cached_tabs.len() as u64).to_le_bytes());
+        for (sid, stops) in cached_tabs {
+            hash_str(&mut h, sid);
+            h.update((stops.len() as u64).to_le_bytes());
+            for stop in stops.iter() {
+                h.update(stop.position_pt.to_bits().to_le_bytes());
+                h.update([stop.alignment as u8, stop.leader as u8]);
+            }
+        }
         hash_toc_spec(&mut h, toc_spec);
         h.update(col_width.to_bits().to_le_bytes());
         hash_opt_f64(&mut h, grid_pitch_pt);
@@ -4418,6 +4429,7 @@ fn hash_toc_spec(h: &mut Sha256, spec: &TocSpec) {
 
 fn hash_toc_entry(h: &mut Sha256, e: &CollectedTocEntry) {
     h.update([e.level]);
+    hash_opt_str(h, e.number_prefix.as_deref());
     hash_str(h, &e.title);
     hash_opt_str(h, e.bookmark.as_deref());
     h.update((e.page_index as u64).to_le_bytes());

@@ -202,6 +202,7 @@ impl DocumentLayout {
         h.write_u64(self.toc_entries.len() as u64);
         for toc in self.toc_entries.iter() {
             h.write_u8(toc.level);
+            h.write_str(toc.number_prefix.as_deref().unwrap_or(""));
             h.write_str(&toc.title);
             h.write_str(toc.bookmark.as_deref().unwrap_or(""));
             h.write_u64(toc.page_index as u64);
@@ -961,6 +962,8 @@ pub struct BookmarkPageLocation {
 pub struct CollectedTocEntry {
     /// One-based outline/TOC level (`1..=9`).
     pub level: u8,
+    /// Optional heading list numbering prefix (e.g. `"1"`, `"1.1"`), omitted for unnumbered or bulleted headings.
+    pub number_prefix: Option<String>,
     /// Visible entry title.
     pub title: String,
     /// Target bookmark anchor if available.
