@@ -1,12 +1,91 @@
-# Rocx (Free / Community Edition)
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/darkmode-basic-logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/basic-logo.svg">
+    <img alt="Rocx Logo" src="docs/assets/basic-logo.svg" width="280">
+  </picture>
 
-Rocx is a native Rust document editor, headless CLI, and programmatic API with lossless OOXML (`.docx`/`.dotx`) fidelity, offline proofing, and sandboxed document loading.
+  <h1>Rocx</h1>
 
-- **Website:** <https://rocx.dev>
-- **Commercial / Pro Edition:** <https://rocx.pro>
-- **Repository:** <https://github.com/Hefaistos68/Rocx>
+  <p>
+    <strong>A native Rust document editor, headless CLI, and programmatic API with lossless OOXML fidelity, sandboxed document loading, and offline proofing.</strong>
+  </p>
 
-## Build & Test
+  <p>
+    <a href="https://rocx.dev">Website</a> &middot;
+    <a href="https://github.com/ExcerWise/Rocx/releases">Downloads</a> &middot;
+    <a href="https://rocx.pro">Commercial / Pro</a> &middot;
+    <a href="docs/fidelity-testing.md">Fidelity Testing</a> &middot;
+    <a href="docs/document-limits.md">Resource Limits</a>
+  </p>
+</div>
+
+---
+
+## See Rocx in Action
+
+<div align="center">
+  <img src="docs/assets/rocx-demo.gif" alt="Rocx Demo — Opening Office Open XML Part 1, creating a Master Document, and switching views" width="820">
+</div>
+
+*Opening the 182-page ECMA Office Open XML Part 1 specification, accepting Rocx's automatic Master Document wizard to split it into 21 chapter subdocuments, inspecting expanded chapters in the Navigation pane, switching to Multi-Page Spread with Style Spotlight, toggling Dark Document Canvas, and switching live to Classic Menus &amp; Toolbars.*
+
+---
+
+## Why Rocx
+
+- **Lossless OOXML &amp; 13 Document Formats:** Native `.docx`/`.dotx` editing with unknown-tag passthrough, plus `.doc`, `.odt`, `.fodt`, `.hwpx`, `.rtf`, `.wpd`, `.md`, `.txt`, `.html`, `.epub`, and vector/tagged `.pdf`.
+- **Sandboxed Document Loading &amp; Memory Safety:** Untrusted files are parsed inside an OS-isolated `rocx-sandbox-worker` enforcing strict package, XML, media, time, and RAM budgets, built with workspace-wide `#![forbid(unsafe_code)]`.
+- **Verifiable Microsoft Word Fidelity:** Validated by a four-layer external-oracle harness (`xtask fidelity`) checking schema validity, ZIP part retention, visual SSIM, and extracted text against Microsoft Word, LibreOffice, and Euro-Office.
+- **Dual Switchable UI &amp; Long-Document Publishing:** Switch live between Modern Ribbon and Classic Menus &amp; Toolbars, work comfortably in Dark UI &amp; Dark Document Canvas, use Multi-Page/Book/Split views, and split large manuscripts into Master Documents (`w:subDoc`).
+- **Offline Proofing &amp; Multilingual Compliance:** Bundled Hunspell, Liang hyphenation, and MyThes packs, 18 offline orthography/typography compliance rule packs, and 15 live-switchable UI locales with RTL mirroring.
+- **Headless CLI &amp; Rust API:** Automate document inspection, conversion, and batch scripts in CI or backend pipelines using `rocx-cli` and `rocx-api` without running a heavyweight office suite.
+
+---
+
+## Download &amp; Install
+
+Prebuilt Community installers and archives are published on [GitHub Releases](https://github.com/ExcerWise/Rocx/releases) and [rocx.dev/download](https://rocx.dev/download/):
+
+| Platform | Artifacts |
+| --- | --- |
+| **Windows (`x86_64`)** | Setup installer (`-setup.exe`) · Portable archive (`-portable.zip`) |
+| **Linux (`x86_64`)** | Debian/Ubuntu package (`.deb`) · Tarball (`.tar.gz`) |
+| **macOS (`aarch64` &amp; `x86_64`)** | Apple Silicon &amp; Intel disk images (`.dmg`) |
+
+### Installer &amp; Document Associations
+
+`rocx-installer` provides both a native GUI setup wizard and scriptable CLI commands across Windows, Linux, and macOS:
+
+```sh
+cargo run -p rocx-installer -- status --json
+cargo run -p rocx-installer -- install --scope user --associate recommended --add-to-path
+cargo run -p rocx-installer -- associations --set all
+```
+
+Supported document-type associations (`.docx`, `.dotx`, `.doc`, `.odt`, `.fodt`, `.rtf`, `.wpd`, `.md`, `.txt`, `.html`, `.epub`, `.pdf`) are optional and can also be updated anytime inside Rocx via **Settings -&gt; File Associations**.
+
+---
+
+## Community vs. Pro
+
+Standard `.docx` files authored in both editions remain 100% ISO/IEC 29500 OOXML compliant.
+
+| Capability | Community ([rocx.dev](https://rocx.dev)) | Pro Individual ([rocx.pro](https://rocx.pro)) | Pro Enterprise ([rocx.pro](https://rocx.pro)) |
+| --- | --- | --- | --- |
+| **Pricing** | **&euro;0** forever | **&euro;29** one-time (perpetual updates) | **&euro;89 / seat** one-time (perpetual updates) |
+| **Desktop editor, `rocx-cli` &amp; `rocx-api`** | Included | Included | Included |
+| **Lossless OOXML, 13 formats, Master Docs, 3-way merge &amp; redaction** | Included | Included | Included |
+| **Native stdio MCP server (`rocx-pro-cli mcp`)** | &mdash; | Included | Included |
+| **EV-signed Windows MSI/EXE &amp; notarized macOS PKG/DMG** | &mdash; | Included | Included |
+| **GPO `.admx`, macOS `.mobileconfig` MDM &amp; air-gapped bundles** | &mdash; | &mdash; | Included |
+| **Compliance pack (PDF/A-2b, PDF/UA-1, X.509 signing, AES-256, audit logs)** | &mdash; | &mdash; | Included |
+| **24-month LTS branch, GDPR DPA, VPAT &amp; SLA** | Community (GitHub) | Email (2 business days) | Dedicated SLA + EU VAT / PO invoicing |
+| **License** | MIT License | Commercial EULA + SHA-256 SBOM | Commercial EULA + SHA-256 SBOM |
+
+---
+
+## Build &amp; Test
 
 Requires Rust 1.95+ (edition 2024):
 
@@ -18,29 +97,17 @@ cargo run -p xtask -- dist
 cargo run --release -p xtask -- fidelity
 ```
 
-## Installer & Document Associations
-
-`rocx-installer` provides both a native GUI setup wizard and scriptable CLI commands across Windows, Linux, and macOS:
-
-```sh
-cargo run -p rocx-installer -- status --json
-cargo run -p rocx-installer -- install --scope user --associate recommended --add-to-path
-cargo run -p rocx-installer -- associations --set all
-```
-
-Supported document-type associations (`.docx`, `.dotx`, `.doc`, `.odt`, `.fodt`, `.rtf`, `.wpd`, `.md`, `.txt`, `.html`, `.epub`, `.pdf`) are optional and can also be updated anytime inside Rocx via **Settings -> File Associations**.
-
 ## Releases
 
 Community installers are built manually via separate per-OS `workflow_dispatch` GitHub Actions workflows:
 
-- **Windows (`x86_64`):** [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml) (`Release Windows`) -> draft release `v<version>-windows`
-- **Linux (`x86_64`):** [`.github/workflows/release-linux.yml`](.github/workflows/release-linux.yml) (`Release Linux`) -> draft release `v<version>-linux`
-- **macOS (`aarch64` + `x86_64`):** [`.github/workflows/release-macos.yml`](.github/workflows/release-macos.yml) (`Release macOS`) -> draft release `v<version>-macos`
+- **Windows (`x86_64`):** [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml) (`Release Windows`) -&gt; draft release `v<version>-windows`
+- **Linux (`x86_64`):** [`.github/workflows/release-linux.yml`](.github/workflows/release-linux.yml) (`Release Linux`) -&gt; draft release `v<version>-linux`
+- **macOS (`aarch64` + `x86_64`):** [`.github/workflows/release-macos.yml`](.github/workflows/release-macos.yml) (`Release macOS`) -&gt; draft release `v<version>-macos`
 
 Each workflow validates crate manifest versions, runs `cargo run --locked -p xtask -- dist` for its platform, verifies `SHA256SUMS.txt` checksums, and creates or updates its draft GitHub Release.
 
-## Document Size & Resource Limits
+## Document Size &amp; Resource Limits
 
 Rocx enforces bounded package, structural, media, and sandbox worker budgets so oversized or malformed files cannot exhaust memory:
 
@@ -49,14 +116,14 @@ Rocx enforces bounded package, structural, media, and sandbox worker budgets so 
 - **Embedded assets:** `64 MiB` / `16,384 × 16,384 px` (`16,777,216` px) per raster image, `8 MiB` / `50,000` XML nodes per SVG, `128 MiB` pre-decoded display cache per open, `32 MiB` per embedded font, and `16 MiB` per OLE object.
 - **Sandbox loader tiers:** `Standard` (`15 s`, `512 MiB` RAM) by default, with `Elevated` (`60 s`, `1.5 GiB` RAM, `--sandbox-tier elevated`) and Safe Recovery (`--skip-embedded-media`) available for large files.
 
-See [Document Size & Resource Limits](docs/document-limits.md) for the complete table covering layout, versioning, AutoRecover, and automation limits.
+See [Document Size &amp; Resource Limits](docs/document-limits.md) for the complete table covering layout, versioning, AutoRecover, and automation limits.
 
 ## Documentation
 
-- [Document Size & Resource Limits](docs/document-limits.md)
+- [Document Size &amp; Resource Limits](docs/document-limits.md)
 - [External-Oracle Document Fidelity Testing](docs/fidelity-testing.md)
 
-## License & Trademarks
+## License &amp; Trademarks
 
 The source code in this repository is licensed under the [MIT License](LICENSE).
 Third-party font and proofing dictionary notices are located in `crates/rocx-fonts/NOTICE.md` and `crates/rocx-proof/NOTICE.md`.
