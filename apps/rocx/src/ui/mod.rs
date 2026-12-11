@@ -12657,7 +12657,7 @@ mod tests {
     use crate::chrome_router::{
         ChromeActivationResult, HostChromeRouter, NoopChromeCallbacks, localized_command_error,
     };
-    use crate::profile::{DesktopSettings, ProfilePaths};
+    use crate::profile::{DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::{ActiveDialog, DesktopChromeState, DocumentWindowState};
     use crate::tile_cache::{
         MAX_CACHED_THUMBNAILS, PagePaintCache, ThumbnailCache, ThumbnailKey,

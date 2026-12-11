@@ -1,6 +1,6 @@
 # Document Size & Resource Limits
 
-Rocx enforces deterministic size, structural, and sandbox limits to protect memory, keep layout responsive, and guard against malformed or adversarial files. Limits apply per opened or converted document across desktop, `rocx-cli`, and `rocx-api`.
+Rocx enforces deterministic size, structural, and sandbox limits to protect memory, keep layout responsive, and guard against malformed or adversarial files. Limits apply per opened or converted document across desktop, Android 13+ tablets, `rocx-cli`, and `rocx-api`.
 
 ## OOXML Package & Structure (`.docx` / `.dotx`)
 
@@ -97,6 +97,18 @@ All untrusted files are parsed inside an isolated `rocx-sandbox-worker` process 
 | `Standard` (default) | `15 s` | `512 MiB` | `2,000,000` (`ResourceLimits::DEFAULT`) | `128 MiB` / `256 MiB` | Default on desktop and `rocx-cli` |
 | `Elevated` | `60 s` | `1.5 GiB` | `5,000,000` (`ResourceLimits::ELEVATED`) | `256 MiB` / `512 MiB` | User-confirmed desktop retry prompt or `--sandbox-tier elevated` |
 | Safe recovery | Tier-dependent | Tier-dependent | Tier-dependent | Tier-dependent | Desktop recovery prompt or `--skip-embedded-media` (skips image/SVG/font decoding) |
+
+### Android 13+ Tablet Resource & Sandbox Limits
+
+On Android 13+ tablets and large screens (`smallestScreenWidthDp >= 600`, ChromeOS, Samsung DeX, and foldables), untrusted files are decoded inside `dev.rocx.sandbox.IsolatedSandboxService` (`android:isolatedProcess="true"`) over bounded `RXSB` v1 pipe / `SharedMemory` IPC (`IIsolatedSandbox`), while page rasterization uses a bounded `AndroidBitmap` LRU tile cache:
+
+| Policy / Subsystem | Limit / Budget | Constant / Implementation | Notes |
+| --- | --- | --- | --- |
+| `SandboxPolicy::tablet_standard()` | `384 MiB` RAM, `15 s` wall &amp; CPU timeout, `96 MiB` IPC request / `192 MiB` IPC response, `16` open files | `rocx_sandbox::SandboxPolicy::tablet_standard` | Default isolated import budget for Android tablets |
+| `SandboxPolicy::tablet_elevated()` | `768 MiB` RAM, `45 s` wall &amp; CPU timeout, `192 MiB` IPC request / `384 MiB` IPC response, `16` open files | `rocx_sandbox::SandboxPolicy::tablet_elevated` | User-confirmed retry tier for large or complex documents |
+| `AndroidBitmap` LRU tile cache | `64 MiB` (`512 × 512 px` `ARGB_8888` tiles) | `TilePlanner::DEFAULT_CACHE_BUDGET_BYTES` / `TileManager` | Evicts least-recently-used page tiles once aggregate bitmap allocation reaches `64 MiB` |
+| `onTrimMemory` cache eviction | Halves budget on `TRIM_MEMORY_RUNNING_MODERATE`, `RUNNING_LOW`, `BACKGROUND`, `MODERATE`; trims to `0 B` on `TRIM_MEMORY_UI_HIDDEN`, `RUNNING_CRITICAL`, `COMPLETE` | `TileManager::onTrimMemory` / `TilePlanner::targetBytesForTrimLevel` | Simultaneously trims the Kotlin `Bitmap` LRU cache and the native CPU tile cache via `trimTileCache` |
+| `isolatedProcess` confinement | Zero storage/network permissions; `RXSB` v1 framed `ParcelFileDescriptor` pipe or `SharedMemory` (`> 1 MiB`) | `IsolatedSandboxService` (`android:isolatedProcess="true"`) | No filesystem, SAF URI, or outbound socket access from the parser worker process |
 
 ## Handling Very Large Documents
 

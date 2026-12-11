@@ -829,7 +829,16 @@ fn match_sensitive_abs_path(bytes: &[u8], i: usize) -> Option<usize> {
     if is_win_drive {
         return Some(i + scan_path_until_delim(&bytes[i..]));
     }
-    const UNIX_ROOTS: [&[u8]; 5] = [b"/Users/", b"/home/", b"/tmp/", b"/var/", b"/private/"];
+    const UNIX_ROOTS: [&[u8]; 8] = [
+        b"/Users/",
+        b"/home/",
+        b"/tmp/",
+        b"/var/",
+        b"/private/",
+        b"/data/user/",
+        b"/data/data/",
+        b"/storage/emulated/",
+    ];
     if UNIX_ROOTS.iter().any(|p| bytes[i..].starts_with(p)) {
         return Some(i + scan_path_until_delim(&bytes[i..]));
     }
@@ -941,6 +950,28 @@ failed for Alice on WORKSTATION-07: cannot open "C:\Users\Alice\Documents\secret
         assert!(scrubbed.contains("<PATH>"));
         assert!(scrubbed.contains("<HOST>"));
         assert!(scrubbed.contains("bob_helper"));
+    }
+
+    #[test]
+    fn scrubber_redacts_android_app_and_emulated_storage_paths() {
+        let scrubber = PiiScrubber::from_values(&[], &[], &[]);
+        let raw = concat!(
+            "failed opening /data/user/0/dev.rocx.app/files/secret.docx, ",
+            "cache=\"/data/data/pro.rocx.app/cache/tmp.docx\", ",
+            "and /storage/emulated/0/Documents/confidential.docx"
+        );
+
+        let scrubbed = scrubber.scrub_pii(raw);
+
+        assert!(!scrubbed.contains("/data/user/"));
+        assert!(!scrubbed.contains("dev.rocx.app"));
+        assert!(!scrubbed.contains("secret.docx"));
+        assert!(!scrubbed.contains("/data/data/"));
+        assert!(!scrubbed.contains("pro.rocx.app"));
+        assert!(!scrubbed.contains("tmp.docx"));
+        assert!(!scrubbed.contains("/storage/emulated/"));
+        assert!(!scrubbed.contains("confidential.docx"));
+        assert_eq!(scrubbed.matches("<PATH>").count(), 3);
     }
 
     #[test]

@@ -3588,6 +3588,82 @@ impl EditorSession {
             },
             policy,
         )?;
+        let display_name = resolved
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(ToOwned::to_owned);
+        self.finish_sandboxed_open(fmt, sandboxed, Some(resolved), display_name)
+    }
+
+    /// Imports `bytes` inside [`Self::sandbox`] using [`SandboxPolicy::standard()`] without
+    /// binding a filesystem `source_path` (for Android SAF content URIs or memory buffers).
+    pub fn open_bytes(
+        &mut self,
+        bytes: &[u8],
+        display_name: Option<&str>,
+        extension_hint: Option<&str>,
+    ) -> Result<Vec<ImportWarning>, CommandError> {
+        self.open_bytes_with_policy(
+            bytes,
+            display_name,
+            extension_hint,
+            &SandboxPolicy::standard(),
+        )
+    }
+
+    /// Imports `bytes` inside [`Self::sandbox`] under an explicit [`SandboxPolicy`] without
+    /// binding a filesystem `source_path`.
+    pub fn open_bytes_with_policy(
+        &mut self,
+        bytes: &[u8],
+        display_name: Option<&str>,
+        extension_hint: Option<&str>,
+        policy: &SandboxPolicy,
+    ) -> Result<Vec<ImportWarning>, CommandError> {
+        let limits = self.resource_limits;
+        if bytes.len() > limits.max_package_bytes {
+            return Err(CommandError::Engine(EngineError::ResourceLimitExceeded(
+                format!(
+                    "document payload ({} bytes) exceeds {} byte limit",
+                    bytes.len(),
+                    limits.max_package_bytes
+                ),
+            )));
+        }
+        let ext = resolve_extension_hint(extension_hint, display_name);
+        let fmt = self
+            .format_registry
+            .detect_format(bytes, ext, None)
+            .ok_or_else(|| {
+                let label = display_name.unwrap_or("<bytes>");
+                CommandError::BadRequest(format!(
+                    "unable to recognize document format for `{label}`"
+                ))
+            })?;
+        let sandboxed = self.import_via_sandbox_or_custom(
+            &fmt,
+            bytes,
+            &ImportOptions {
+                limits,
+                source_path: None,
+                ..ImportOptions::default()
+            },
+            policy,
+        )?;
+        let owned_name = display_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        self.finish_sandboxed_open(fmt, sandboxed, None, owned_name)
+    }
+
+    fn finish_sandboxed_open(
+        &mut self,
+        fmt: FormatId,
+        sandboxed: SandboxedImportResult,
+        candidate_source_path: Option<PathBuf>,
+        candidate_display_name: Option<String>,
+    ) -> Result<Vec<ImportWarning>, CommandError> {
         let predecoded = Arc::clone(&sandboxed.predecoded_media);
         let preprobed = Arc::clone(&sandboxed.preprobed_media);
         let embedded_fonts = sandboxed.validated_embedded_fonts;
@@ -3601,15 +3677,16 @@ impl EditorSession {
         };
         let lossy = !is_native_editable_format(&opened_format)
             || (outcome.lossy_source && matches!(opened_format, FormatId::Docx | FormatId::Dotx));
-        let source_path = (!lossy && !converted_dotx_to_doc).then(|| resolved.clone());
-        let display_name = (!converted_dotx_to_doc)
-            .then(|| {
-                resolved
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(ToOwned::to_owned)
-            })
-            .flatten();
+        let source_path = if !lossy && !converted_dotx_to_doc {
+            candidate_source_path
+        } else {
+            None
+        };
+        let display_name = if converted_dotx_to_doc {
+            None
+        } else {
+            candidate_display_name
+        };
         let warnings = outcome.warnings.clone();
         self.replace_loaded_document(
             outcome.package,
@@ -3634,21 +3711,23 @@ impl EditorSession {
         Ok(self.export_to_path_with_format_bytes(path, fmt)?.0)
     }
 
-    pub(crate) fn export_to_path_with_format_bytes(
-        &mut self,
-        path: &Path,
-        fmt: FormatId,
-    ) -> Result<(PathBuf, usize), CommandError> {
-        let (written, bytes, _, _) = self.export_to_path_with_format_diagnostics(path, fmt)?;
-        Ok((written, bytes))
+    /// Non-destructively exports the active package to an in-memory byte buffer using `fmt`,
+    /// enforcing [`SessionPolicy::is_export_format_blocked`] and [`SessionPolicy::require_audit_logging`].
+    pub fn export_to_bytes(&mut self, fmt: FormatId) -> Result<Vec<u8>, CommandError> {
+        Ok(self.export_to_bytes_with_diagnostics(fmt)?.0)
     }
 
-    pub(crate) fn export_to_path_with_format_diagnostics(
+    fn export_to_bytes_with_diagnostics(
         &mut self,
-        path: &Path,
         fmt: FormatId,
-    ) -> Result<(PathBuf, usize, usize, rocx_contracts::FidelityDiagnostics), CommandError> {
-        let _ = self.sandbox.resolve_write_path(path)?;
+    ) -> Result<(Vec<u8>, usize, rocx_contracts::FidelityDiagnostics), CommandError> {
+        if self.policy.is_export_format_blocked(fmt.as_str()) {
+            self.emit_audit_event(AuditEventKind::PolicyBlockedCommand, fmt.as_str());
+            return Err(CommandError::Engine(EngineError::SecurityViolation(format!(
+                "export format `{}` blocked by session policy",
+                fmt.as_str()
+            ))));
+        }
         let layout_snapshot = if fmt == FormatId::Pdf {
             Some(self.ensure_print_layout_arc()?)
         } else {
@@ -3664,9 +3743,31 @@ impl EditorSession {
             };
             registry.export_bytes(&fmt, &ctx, &ExportOptions::default())?
         };
+        if self.policy.require_audit_logging {
+            self.emit_audit_event(AuditEventKind::DocumentExported, fmt.as_str());
+        }
+        Ok((artifact.bytes, page_count, artifact.diagnostics))
+    }
+
+    pub(crate) fn export_to_path_with_format_bytes(
+        &mut self,
+        path: &Path,
+        fmt: FormatId,
+    ) -> Result<(PathBuf, usize), CommandError> {
+        let (written, bytes, _, _) = self.export_to_path_with_format_diagnostics(path, fmt)?;
+        Ok((written, bytes))
+    }
+
+    pub(crate) fn export_to_path_with_format_diagnostics(
+        &mut self,
+        path: &Path,
+        fmt: FormatId,
+    ) -> Result<(PathBuf, usize, usize, rocx_contracts::FidelityDiagnostics), CommandError> {
+        let _ = self.sandbox.resolve_write_path(path)?;
+        let (bytes, page_count, diagnostics) = self.export_to_bytes_with_diagnostics(fmt)?;
         let written_path =
-            crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &artifact.bytes)?;
-        Ok((written_path, artifact.bytes.len(), page_count, artifact.diagnostics))
+            crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &bytes)?;
+        Ok((written_path, bytes.len(), page_count, diagnostics))
     }
 
     /// Inspects pre-export feature compatibility loss for `format` without mutating the document.
@@ -3829,6 +3930,44 @@ impl EditorSession {
             .map_err(CommandError::from)
     }
 
+    /// Serializes the active document in an editable format (`Docx`, `Dotx`, `Markdown`, `Odt`,
+    /// `Fodt`, `Hwpx`), clears the dirty marker and advances the saved revision without touching
+    /// `source_path`, and returns the serialized bytes.
+    pub fn save_to_bytes(&mut self, fmt: FormatId) -> Result<Vec<u8>, CommandError> {
+        if !is_native_editable_format(&fmt) {
+            return Err(CommandError::BadRequest(format!(
+                "save_to_bytes supports only `docx`, `dotx`, `markdown`, `odt`, `fodt`, or `hwpx`, got `{}`; use `export_to_bytes` for other formats",
+                fmt.as_str()
+            )));
+        }
+        let collapsed_master_pkg = if self.is_master_expanded()
+            && matches!(fmt, FormatId::Docx | FormatId::Dotx)
+        {
+            let projections = self.master_expansion.projections();
+            Some(collapse_expanded_master_package(
+                self.store.package(),
+                &projections,
+            )?)
+        } else {
+            None
+        };
+        let pkg_for_save = collapsed_master_pkg
+            .as_ref()
+            .unwrap_or_else(|| self.store.package());
+        let stripped_categories = inspect_save_loss_categories(&fmt, pkg_for_save);
+        let artifact = {
+            let ctx = ExportContext {
+                package: pkg_for_save,
+                layout: None,
+                fonts: Some(&self.fonts),
+            };
+            self.format_registry
+                .export_bytes(&fmt, &ctx, &ExportOptions::default())?
+        };
+        let _ = self.finalize_save_state(fmt, artifact.bytes.clone(), &stripped_categories, None)?;
+        Ok(artifact.bytes)
+    }
+
     pub(crate) fn save_to_path_with_format(
         &mut self,
         path: &Path,
@@ -3896,6 +4035,27 @@ impl EditorSession {
         }
         let written_path =
             crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &artifact.bytes)?;
+        let (synced_from_markdown, synced_from_odt) = self.finalize_save_state(
+            fmt,
+            artifact.bytes,
+            &stripped_categories,
+            Some((&written_path, bind_source)),
+        )?;
+        Ok(SavePathOutcome {
+            path: written_path,
+            stripped_categories,
+            synced_from_markdown,
+            synced_from_odt,
+        })
+    }
+
+    fn finalize_save_state(
+        &mut self,
+        fmt: FormatId,
+        artifact_bytes: Vec<u8>,
+        stripped_categories: &[String],
+        write_target: Option<(&Path, bool)>,
+    ) -> Result<(bool, bool), CommandError> {
         let saved_fmt = fmt.clone();
         let is_lossy_sync_fmt = matches!(
             fmt,
@@ -3905,58 +4065,62 @@ impl EditorSession {
         let version_bytes = is_lossy_sync_fmt.then(|| self.store.package().to_bytes());
         let (synced_from_markdown, synced_from_odt) =
             if is_lossy_sync_fmt && !stripped_categories.is_empty() {
-                self.sync_reimported_after_lossy_save(
-                    &fmt,
-                    &artifact.bytes,
-                    &written_path,
-                    bind_source,
-                )?;
+                self.sync_reimported_after_lossy_save(&fmt, &artifact_bytes, write_target)?;
                 (
                     fmt == FormatId::Markdown,
                     matches!(fmt, FormatId::Odt | FormatId::Fodt),
                 )
             } else {
-                self.mark_explicit_save(bind_source.then(|| (written_path.clone(), fmt)))?;
+                let new_source = write_target.and_then(|(written_path, bind_source)| {
+                    bind_source.then(|| (written_path.to_path_buf(), fmt))
+                });
+                self.mark_explicit_save(new_source)?;
                 (false, false)
             };
-        self.finalize_original_backup_after_save(artifact.bytes.clone(), saved_fmt);
-        self.record_auto_save_after_write(version_bytes, &artifact.bytes);
-        Ok(SavePathOutcome {
-            path: written_path,
-            stripped_categories,
-            synced_from_markdown,
-            synced_from_odt,
-        })
+        self.finalize_original_backup_after_save(artifact_bytes.clone(), saved_fmt);
+        self.record_auto_save_after_write(version_bytes, &artifact_bytes);
+        Ok((synced_from_markdown, synced_from_odt))
     }
 
     fn sync_reimported_after_lossy_save(
         &mut self,
         fmt: &FormatId,
         exported_bytes: &[u8],
-        written_path: &Path,
-        bind_source: bool,
+        write_target: Option<(&Path, bool)>,
     ) -> Result<(), CommandError> {
+        let import_source_path = write_target
+            .map(|(written_path, _)| written_path.to_path_buf())
+            .or_else(|| self.lifecycle.source_path.clone());
         let reimported = self.format_registry.import_bytes(
             fmt,
             exported_bytes,
             &ImportOptions {
                 limits: self.resource_limits,
-                source_path: Some(written_path.to_path_buf()),
+                source_path: import_source_path,
                 ..ImportOptions::default()
             },
         )?;
-        let bound_path = if bind_source {
-            written_path.to_path_buf()
-        } else {
-            self.lifecycle
-                .source_path
-                .clone()
-                .unwrap_or_else(|| written_path.to_path_buf())
+        let (bound_path, display_name) = match write_target {
+            Some((written_path, bind_source)) => {
+                let bound = if bind_source {
+                    written_path.to_path_buf()
+                } else {
+                    self.lifecycle
+                        .source_path
+                        .clone()
+                        .unwrap_or_else(|| written_path.to_path_buf())
+                };
+                let name = extract_display_name(Some(&bound));
+                (Some(bound), name)
+            }
+            None => (
+                self.lifecycle.source_path.clone(),
+                self.lifecycle.display_name.clone(),
+            ),
         };
-        let display_name = extract_display_name(Some(&bound_path));
         self.replace_loaded_document(
             reimported.package,
-            Some(bound_path),
+            bound_path,
             display_name,
             fmt.clone(),
             false,
@@ -5532,6 +5696,19 @@ fn build_sibling_backup_path(source_path: &Path) -> Option<PathBuf> {
 fn extract_display_name(path: Option<&Path>) -> Option<String> {
     path.and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned())
+}
+
+fn resolve_extension_hint<'a>(
+    extension_hint: Option<&'a str>,
+    display_name: Option<&'a str>,
+) -> Option<&'a str> {
+    if let Some(hint) = extension_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(hint);
+    }
+    display_name
+        .and_then(|name| Path::new(name.trim()).extension())
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
 }
 
 fn validate_zoom(zoom: f64) -> Result<f64, CommandError> {
@@ -7942,5 +8119,344 @@ mod tests {
         ));
         session.set_sandbox_loader(Arc::clone(&custom_loader));
         assert!(Arc::ptr_eq(session.sandbox_loader(), &custom_loader));
+    }
+
+    #[test]
+    fn open_bytes_with_policy_loads_builtin_formats_without_binding_source_path() {
+        use rocx_contracts::CommandId;
+        use rocx_sandbox::SandboxPolicy;
+
+        use crate::CommandRequest;
+
+        let mut source = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        source
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").expect("cmd"),
+                serde_json::json!({ "text": "Android SAF payload" }),
+            ))
+            .expect("insert text");
+
+        let docx_bytes = source.save_to_bytes(FormatId::Docx).expect("save docx bytes");
+        let md_bytes = source
+            .save_to_bytes(FormatId::Markdown)
+            .expect("save md bytes");
+        let odt_bytes = source.save_to_bytes(FormatId::Odt).expect("save odt bytes");
+        let txt_bytes = source
+            .export_to_bytes(FormatId::PlainText)
+            .expect("export txt bytes");
+
+        let mut target = EditorSession::new_blank(SessionConfig::default()).expect("target session");
+
+        // .docx detected via magic bytes with display_name preserved and no source_path.
+        target
+            .open_bytes(&docx_bytes, Some("contract.docx"), None)
+            .expect("open docx bytes");
+        assert!(target.lifecycle().source_path.is_none());
+        assert_eq!(target.lifecycle().display_name.as_deref(), Some("contract.docx"));
+        assert_eq!(target.lifecycle().opened_format, FormatId::Docx);
+        assert!(!target.lifecycle().lossy_source);
+        assert!(!target.lifecycle().dirty);
+        assert!(target.requires_save_as());
+
+        // .md resolved from display_name extension when extension_hint is omitted.
+        target
+            .open_bytes_with_policy(
+                &md_bytes,
+                Some("notes.md"),
+                None,
+                &SandboxPolicy::standard(),
+            )
+            .expect("open md bytes");
+        assert!(target.lifecycle().source_path.is_none());
+        assert_eq!(target.lifecycle().display_name.as_deref(), Some("notes.md"));
+        assert_eq!(target.lifecycle().opened_format, FormatId::Markdown);
+        assert!(!target.lifecycle().lossy_source);
+
+        // .odt detected via magic bytes with explicit extension_hint.
+        target
+            .open_bytes_with_policy(&odt_bytes, None, Some("odt"), &SandboxPolicy::standard())
+            .expect("open odt bytes");
+        assert!(target.lifecycle().source_path.is_none());
+        assert!(target.lifecycle().display_name.is_none());
+        assert_eq!(target.lifecycle().opened_format, FormatId::Odt);
+        assert!(!target.lifecycle().lossy_source);
+
+        // .txt detected via extension_hint is marked lossy.
+        target
+            .open_bytes_with_policy(
+                &txt_bytes,
+                Some("readme"),
+                Some(".txt"),
+                &SandboxPolicy::standard(),
+            )
+            .expect("open txt bytes");
+        assert!(target.lifecycle().source_path.is_none());
+        assert_eq!(target.lifecycle().display_name.as_deref(), Some("readme"));
+        assert_eq!(target.lifecycle().opened_format, FormatId::PlainText);
+        assert!(target.lifecycle().lossy_source);
+    }
+
+    #[test]
+    fn open_bytes_with_policy_converts_dotx_and_supports_custom_format() {
+        use std::sync::Arc;
+
+        use rocx_io::{DocumentImporter, ImportResult, IoError};
+        use rocx_sandbox::SandboxPolicy;
+
+        struct CustomNoteImporter;
+        impl DocumentImporter for CustomNoteImporter {
+            fn format(&self) -> FormatId {
+                FormatId::Custom(Arc::from("xnote"))
+            }
+
+            fn is_lossy(&self) -> bool {
+                true
+            }
+
+            fn extensions(&self) -> &[&str] {
+                &["xnote"]
+            }
+
+            fn import(&self, bytes: &[u8], _opts: &ImportOptions) -> Result<ImportResult, IoError> {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|e| IoError::InvalidInput(e.to_string()))?;
+                let mut store = rocx_store::TreePackageStore::new(OoxmlPackage::new_blank());
+                let p0 = store.body().index().paragraphs()[0];
+                store
+                    .transact_story(
+                        StoryScope::Body,
+                        &[TreeDocOp::InsertText {
+                            paragraph_id: p0,
+                            offset: 0,
+                            text: text.to_owned(),
+                        }],
+                        TransactionOptions::default(),
+                    )
+                    .map_err(|e| IoError::InvalidInput(e.to_string()))?;
+                Ok(ImportResult {
+                    package: store.package().clone(),
+                    format: self.format(),
+                    warnings: Vec::new(),
+                    lossy_source: true,
+                })
+            }
+        }
+
+        let dotx_bytes = OoxmlPackage::new_blank_template()
+            .to_bytes()
+            .expect("template bytes");
+        let mut registry = FormatRegistry::with_builtin_codecs();
+        registry.register_importer(Box::new(CustomNoteImporter));
+        let mut target = EditorSession::new_blank(SessionConfig {
+            format_registry: Some(Arc::new(registry)),
+            ..SessionConfig::default()
+        })
+        .expect("target session");
+
+        // .dotx template converts to untitled .docx document (clearing display_name).
+        target
+            .open_bytes_with_policy(
+                &dotx_bytes,
+                Some("Template.dotx"),
+                None,
+                &SandboxPolicy::standard(),
+            )
+            .expect("open dotx bytes");
+        assert!(target.lifecycle().source_path.is_none());
+        assert!(target.lifecycle().display_name.is_none());
+        assert_eq!(target.lifecycle().opened_format, FormatId::Docx);
+        assert!(!target.lifecycle().lossy_source);
+
+        // Custom codec imports directly without worker spawn.
+        target
+            .open_bytes_with_policy(
+                b"Custom note body",
+                Some("memo.xnote"),
+                None,
+                &SandboxPolicy::standard(),
+            )
+            .expect("open custom bytes");
+        assert!(target.lifecycle().source_path.is_none());
+        assert_eq!(target.lifecycle().display_name.as_deref(), Some("memo.xnote"));
+        assert_eq!(
+            target.lifecycle().opened_format,
+            FormatId::Custom(Arc::from("xnote"))
+        );
+        assert!(target.lifecycle().lossy_source);
+    }
+
+    #[test]
+    fn open_bytes_with_policy_rejects_oversized_and_unrecognized_payloads() {
+        use rocx_contracts::EngineError;
+        use rocx_sandbox::SandboxPolicy;
+
+        use crate::error::CommandError;
+
+        let mut bounded = EditorSession::new_blank(SessionConfig {
+            resource_limits: ResourceLimits {
+                max_package_bytes: 32,
+                ..ResourceLimits::DEFAULT
+            },
+            ..SessionConfig::default()
+        })
+        .expect("bounded session");
+
+        let oversized = vec![b'a'; 33];
+        let size_err = bounded
+            .open_bytes_with_policy(
+                &oversized,
+                Some("too_big.txt"),
+                None,
+                &SandboxPolicy::standard(),
+            )
+            .expect_err("oversized payload must fail");
+        assert!(matches!(
+            size_err,
+            CommandError::Engine(EngineError::ResourceLimitExceeded(_))
+        ));
+
+        let bad_err = bounded
+            .open_bytes_with_policy(
+                b"\x00\x01\x02\x03",
+                Some("mystery.bin"),
+                None,
+                &SandboxPolicy::standard(),
+            )
+            .expect_err("unrecognized format must fail");
+        assert!(matches!(bad_err, CommandError::BadRequest(_)));
+    }
+
+    #[test]
+    fn save_to_bytes_clears_dirty_and_preserves_source_path() {
+        use rocx_contracts::CommandId;
+
+        use crate::CommandRequest;
+        use crate::error::CommandError;
+
+        let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").expect("cmd"),
+                serde_json::json!({ "text": "Byte save body" }),
+            ))
+            .expect("insert text");
+        assert!(session.lifecycle().dirty);
+        assert!(session.lifecycle().source_path.is_none());
+
+        let docx_bytes = session
+            .save_to_bytes(FormatId::Docx)
+            .expect("save_to_bytes docx");
+        assert!(docx_bytes.starts_with(b"PK\x03\x04"));
+        assert!(!session.lifecycle().dirty);
+        assert_eq!(session.lifecycle().saved_revision, session.store().revision());
+        assert!(session.lifecycle().source_path.is_none());
+
+        // Non-editable format must be rejected.
+        let non_editable = session
+            .save_to_bytes(FormatId::Pdf)
+            .expect_err("pdf is not editable for save_to_bytes");
+        assert!(matches!(non_editable, CommandError::BadRequest(_)));
+
+        // Lossy-sync save_to_bytes with equation clears dirty without setting source_path.
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("insert.equation").expect("cmd"),
+                serde_json::json!({ "linearText": "x+y=z" }),
+            ))
+            .expect("insert equation");
+        assert!(session.lifecycle().dirty);
+        let odt_bytes = session
+            .save_to_bytes(FormatId::Odt)
+            .expect("save_to_bytes odt");
+        assert!(odt_bytes.starts_with(b"PK\x03\x04"));
+        assert!(!session.lifecycle().dirty);
+        assert!(session.lifecycle().source_path.is_none());
+    }
+
+    #[test]
+    fn export_to_bytes_supports_formats_and_enforces_policy_with_audit_events() {
+        use std::sync::{Arc, Mutex};
+
+        use rocx_contracts::{CommandId, EngineError};
+
+        use crate::CommandRequest;
+        use crate::error::CommandError;
+        use crate::policy::{AuditEvent, AuditEventKind, AuditSink, SessionPolicy};
+
+        struct RecordingSink(Mutex<Vec<AuditEvent>>);
+        impl AuditSink for RecordingSink {
+            fn record(&self, event: &AuditEvent) {
+                self.0.lock().expect("lock sink").push(event.clone());
+            }
+        }
+
+        let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").expect("cmd"),
+                serde_json::json!({ "text": "Export byte stream test" }),
+            ))
+            .expect("insert text");
+        assert!(session.lifecycle().dirty);
+
+        let pdf_bytes = session
+            .export_to_bytes(FormatId::Pdf)
+            .expect("export pdf bytes");
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+
+        let docx_bytes = session
+            .export_to_bytes(FormatId::Docx)
+            .expect("export docx bytes");
+        assert!(docx_bytes.starts_with(b"PK\x03\x04"));
+
+        let md_bytes = session
+            .export_to_bytes(FormatId::Markdown)
+            .expect("export md bytes");
+        assert!(
+            std::str::from_utf8(&md_bytes)
+                .expect("utf8 md")
+                .contains("Export byte stream test")
+        );
+
+        let html_bytes = session
+            .export_to_bytes(FormatId::Html)
+            .expect("export html bytes");
+        assert!(
+            std::str::from_utf8(&html_bytes)
+                .expect("utf8 html")
+                .contains("Export byte stream test")
+        );
+        // Non-destructive export keeps dirty state unchanged.
+        assert!(session.lifecycle().dirty);
+
+        let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
+        session.set_audit_sink(Some(Arc::clone(&sink) as Arc<dyn AuditSink>));
+        let mut policy = SessionPolicy {
+            require_audit_logging: true,
+            ..SessionPolicy::default()
+        };
+        policy.disabled_export_formats.insert("PDF".to_owned());
+        session.set_policy(policy);
+
+        let blocked = session
+            .export_to_bytes(FormatId::Pdf)
+            .expect_err("policy must block pdf export");
+        assert!(matches!(
+            blocked,
+            CommandError::Engine(EngineError::SecurityViolation(_))
+        ));
+
+        let _ = session
+            .export_to_bytes(FormatId::Html)
+            .expect("unblocked html export succeeds");
+
+        let events = sink.0.lock().expect("read sink");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, AuditEventKind::PolicyBlockedCommand);
+        assert_eq!(events[0].detail, "pdf");
+        assert_eq!(events[0].document_id, session.document_id().as_str());
+        assert_eq!(events[1].kind, AuditEventKind::DocumentExported);
+        assert_eq!(events[1].detail, "html");
+        assert_eq!(events[1].document_id, session.document_id().as_str());
     }
 }

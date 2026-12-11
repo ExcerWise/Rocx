@@ -2900,7 +2900,7 @@ mod tests {
         PreviewViewMode, evaluate_master_conversion_offer,
     };
     use crate::feature_groups::FeatureGroup;
-    use crate::profile::ProfilePaths;
+    use crate::profile::{ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::{ActiveDialog, DocumentWindowState};
 
     fn dummy_render_image(seed: u8) -> Arc<RenderImage> {

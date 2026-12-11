@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <restriction
+        android:key="disabled_commands"
+        android:title="@string/mdm_disabled_commands_title"
+        android:description="@string/mdm_disabled_commands_description"
+        android:restrictionType="string" />
+
+    <restriction
+        android:key="disabled_export_formats"
+        android:title="@string/mdm_disabled_export_formats_title"
+        android:description="@string/mdm_disabled_export_formats_description"
+        android:restrictionType="string" />
+
+    <restriction
+        android:key="block_external_network"
+        android:title="@string/mdm_block_external_network_title"
+        android:description="@string/mdm_block_external_network_description"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+
+    <restriction
+        android:key="locked_watermark"
+        android:title="@string/mdm_locked_watermark_title"
+        android:description="@string/mdm_locked_watermark_description"
+        android:restrictionType="string" />
+
+    <restriction
+        android:key="mandatory_template_uri"
+        android:title="@string/mdm_mandatory_template_uri_title"
+        android:description="@string/mdm_mandatory_template_uri_description"
+        android:restrictionType="string" />
+
+    <restriction
+        android:key="require_audit_logging"
+        android:title="@string/mdm_require_audit_logging_title"
+        android:description="@string/mdm_require_audit_logging_description"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+</restrictions>

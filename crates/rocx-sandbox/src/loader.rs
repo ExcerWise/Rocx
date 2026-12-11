@@ -62,6 +62,18 @@ impl Drop for WorkerSpawnAuth {
 /// Callback supplying per-spawn worker capability credentials and extra CLI arguments.
 pub type WorkerCapabilityProvider = Arc<dyn Fn() -> Option<WorkerSpawnAuth> + Send + Sync>;
 
+/// Pluggable IPC transport executing a serialized worker request without spawning a desktop subprocess.
+pub trait SandboxWorkerTransport: Send + Sync {
+    /// Executes one serialized [`WorkerRequest`] and returns serialized [`WorkerResponse`] bytes.
+    fn execute_request(
+        &self,
+        encoded_request: &[u8],
+        extra_args: &[String],
+        opts: &ImportOptions,
+        policy: &SandboxPolicy,
+    ) -> Result<Vec<u8>, SandboxError>;
+}
+
 /// Successful output returned by [`SandboxedDocumentLoader`].
 #[derive(Debug, Clone)]
 pub struct SandboxedImportResult {
@@ -80,6 +92,7 @@ pub struct SandboxedImportResult {
 pub struct SandboxedDocumentLoader {
     explicit_worker_exe: Option<PathBuf>,
     capability_provider: Option<WorkerCapabilityProvider>,
+    transport: Option<Arc<dyn SandboxWorkerTransport>>,
 }
 
 impl std::fmt::Debug for SandboxedDocumentLoader {
@@ -87,6 +100,7 @@ impl std::fmt::Debug for SandboxedDocumentLoader {
         f.debug_struct("SandboxedDocumentLoader")
             .field("explicit_worker_exe", &self.explicit_worker_exe)
             .field("has_capability_provider", &self.capability_provider.is_some())
+            .field("has_transport", &self.transport.is_some())
             .finish()
     }
 }
@@ -98,6 +112,7 @@ impl SandboxedDocumentLoader {
         Self {
             explicit_worker_exe: None,
             capability_provider: None,
+            transport: None,
         }
     }
 
@@ -107,6 +122,17 @@ impl SandboxedDocumentLoader {
         Self {
             explicit_worker_exe: Some(path),
             capability_provider: None,
+            transport: None,
+        }
+    }
+
+    /// Creates a loader that dispatches requests over a custom [`SandboxWorkerTransport`].
+    #[must_use]
+    pub fn with_transport(transport: Arc<dyn SandboxWorkerTransport>) -> Self {
+        Self {
+            explicit_worker_exe: None,
+            capability_provider: None,
+            transport: Some(transport),
         }
     }
 
@@ -114,6 +140,13 @@ impl SandboxedDocumentLoader {
     #[must_use]
     pub fn with_capability_provider(mut self, provider: WorkerCapabilityProvider) -> Self {
         self.capability_provider = Some(provider);
+        self
+    }
+
+    /// Attaches a custom [`SandboxWorkerTransport`] to this loader configuration.
+    #[must_use]
+    pub fn with_custom_transport(mut self, transport: Arc<dyn SandboxWorkerTransport>) -> Self {
+        self.transport = Some(transport);
         self
     }
 
@@ -319,7 +352,6 @@ impl SandboxedDocumentLoader {
         policy: &SandboxPolicy,
     ) -> Result<WorkerResponse, SandboxError> {
         validate_extra_args(extra_args, policy)?;
-        let exe = self.resolve_worker_exe(policy)?;
         let mut encoded_req = postcard::to_allocvec(req).map_err(|err| SandboxError {
             kind: SandboxFailureKind::ProtocolViolation,
             detail: format!("failed to serialize worker request: {err}"),
@@ -342,39 +374,34 @@ impl SandboxedDocumentLoader {
             });
         }
 
-        let mem_arg = policy.os_limits.max_memory_bytes.to_string();
-        let cpu_arg = policy.os_limits.max_cpu_seconds.to_string();
-        let mut args = vec![
-            "--max-memory",
-            mem_arg.as_str(),
-            "--max-cpu",
-            cpu_arg.as_str(),
-        ];
-        args.extend(extra_args.iter().map(String::as_str));
+        if let Some(transport) = &self.transport {
+            return run_transport_request(
+                transport.as_ref(),
+                &mut encoded_req,
+                extra_args,
+                opts,
+                policy,
+            );
+        }
 
-        let mut child =
-            spawn_confined(&exe, &args, &policy.os_limits).map_err(|err| SandboxError {
-                kind: SandboxFailureKind::SandboxUnavailable,
-                detail: err.to_string(),
-                exit_status: None,
-                tier: policy.tier,
-                skip_embedded_media: policy.skip_embedded_media,
-            })?;
+        self.run_process_request(encoded_req, extra_args, opts, policy)
+    }
 
-        let mut stdin_pipe = child.take_stdin().ok_or_else(|| SandboxError {
-            kind: SandboxFailureKind::SandboxUnavailable,
-            detail: "confined child missing stdin pipe".to_owned(),
-            exit_status: None,
-            tier: policy.tier,
-            skip_embedded_media: policy.skip_embedded_media,
-        })?;
-        let mut stdout_pipe = child.take_stdout().ok_or_else(|| SandboxError {
-            kind: SandboxFailureKind::SandboxUnavailable,
-            detail: "confined child missing stdout pipe".to_owned(),
-            exit_status: None,
-            tier: policy.tier,
-            skip_embedded_media: policy.skip_embedded_media,
-        })?;
+    fn run_process_request(
+        &self,
+        mut encoded_req: Vec<u8>,
+        extra_args: &[String],
+        opts: &ImportOptions,
+        policy: &SandboxPolicy,
+    ) -> Result<WorkerResponse, SandboxError> {
+        let (mut child, mut stdin_pipe, mut stdout_pipe) =
+            match self.spawn_confined_with_pipes(extra_args, policy) {
+                Ok(parts) => parts,
+                Err(err) => {
+                    encoded_req.fill(0);
+                    return Err(err);
+                }
+            };
 
         let max_req = policy.max_ipc_request_bytes;
         let max_resp = policy.max_ipc_response_bytes;
@@ -422,6 +449,81 @@ impl SandboxedDocumentLoader {
 
         interpret_worker_outcome(exit_status, read_outcome, policy)
     }
+
+    fn spawn_confined_with_pipes(
+        &self,
+        extra_args: &[String],
+        policy: &SandboxPolicy,
+    ) -> Result<(ConfinedChild, std::fs::File, std::fs::File), SandboxError> {
+        let exe = self.resolve_worker_exe(policy)?;
+        let mem_arg = policy.os_limits.max_memory_bytes.to_string();
+        let cpu_arg = policy.os_limits.max_cpu_seconds.to_string();
+        let mut args = vec![
+            "--max-memory",
+            mem_arg.as_str(),
+            "--max-cpu",
+            cpu_arg.as_str(),
+        ];
+        args.extend(extra_args.iter().map(String::as_str));
+
+        let mut child =
+            spawn_confined(&exe, &args, &policy.os_limits).map_err(|err| SandboxError {
+                kind: SandboxFailureKind::SandboxUnavailable,
+                detail: err.to_string(),
+                exit_status: None,
+                tier: policy.tier,
+                skip_embedded_media: policy.skip_embedded_media,
+            })?;
+
+        let stdin_pipe = child.take_stdin().ok_or_else(|| SandboxError {
+            kind: SandboxFailureKind::SandboxUnavailable,
+            detail: "confined child missing stdin pipe".to_owned(),
+            exit_status: None,
+            tier: policy.tier,
+            skip_embedded_media: policy.skip_embedded_media,
+        })?;
+        let stdout_pipe = child.take_stdout().ok_or_else(|| SandboxError {
+            kind: SandboxFailureKind::SandboxUnavailable,
+            detail: "confined child missing stdout pipe".to_owned(),
+            exit_status: None,
+            tier: policy.tier,
+            skip_embedded_media: policy.skip_embedded_media,
+        })?;
+
+        Ok((child, stdin_pipe, stdout_pipe))
+    }
+}
+
+fn run_transport_request(
+    transport: &dyn SandboxWorkerTransport,
+    encoded_req: &mut [u8],
+    extra_args: &[String],
+    opts: &ImportOptions,
+    policy: &SandboxPolicy,
+) -> Result<WorkerResponse, SandboxError> {
+    let resp_res = transport.execute_request(encoded_req, extra_args, opts, policy);
+    encoded_req.fill(0);
+    let resp_bytes = resp_res?;
+    if resp_bytes.len() > policy.max_ipc_response_bytes {
+        return Err(SandboxError {
+            kind: SandboxFailureKind::ProtocolViolation,
+            detail: format!(
+                "transport response {} bytes exceeds limit {}",
+                resp_bytes.len(),
+                policy.max_ipc_response_bytes
+            ),
+            exit_status: None,
+            tier: policy.tier,
+            skip_embedded_media: policy.skip_embedded_media,
+        });
+    }
+    postcard::from_bytes::<WorkerResponse>(&resp_bytes).map_err(|err| SandboxError {
+        kind: SandboxFailureKind::ProtocolViolation,
+        detail: format!("failed to deserialize worker response: {err}"),
+        exit_status: None,
+        tier: policy.tier,
+        skip_embedded_media: policy.skip_embedded_media,
+    })
 }
 
 fn validate_extra_args(
@@ -885,5 +987,273 @@ mod tests {
             .expect_err("missing worker must fail closed");
         assert_eq!(err.kind, SandboxFailureKind::SandboxUnavailable);
         assert_eq!(valid_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn custom_transport_roundtrips_with_worker_dispatch() {
+        use std::sync::Arc;
+
+        use rocx_io::{FormatId, FormatRegistry, ImportOptions};
+
+        use super::{SandboxFailureKind, SandboxPolicy, SandboxWorkerTransport, SandboxedDocumentLoader};
+        use crate::protocol::{WorkerRequest, WorkerResponse};
+        use crate::worker_dispatch::handle_import_with_registry;
+
+        struct DispatchTransport;
+
+        impl SandboxWorkerTransport for DispatchTransport {
+            fn execute_request(
+                &self,
+                encoded_request: &[u8],
+                _extra_args: &[String],
+                _opts: &ImportOptions,
+                _policy: &SandboxPolicy,
+            ) -> Result<Vec<u8>, super::SandboxError> {
+                let req: WorkerRequest =
+                    postcard::from_bytes(encoded_request).expect("valid encoded WorkerRequest");
+                let resp: WorkerResponse =
+                    handle_import_with_registry(req, &FormatRegistry::with_builtin_codecs());
+                Ok(postcard::to_allocvec(&resp).expect("serialize WorkerResponse"))
+            }
+        }
+
+        let transport: Arc<dyn SandboxWorkerTransport> = Arc::new(DispatchTransport);
+        let loaders = [
+            SandboxedDocumentLoader::with_transport(Arc::clone(&transport)),
+            SandboxedDocumentLoader::with_worker_exe("nonexistent-worker.exe".into())
+                .with_custom_transport(Arc::clone(&transport)),
+        ];
+
+        for loader in loaders {
+            let dbg = format!("{loader:?}");
+            assert!(dbg.contains("has_transport: true"));
+
+            let imported = loader
+                .import_bytes(
+                    FormatId::PlainText,
+                    b"Hello tablet transport",
+                    &ImportOptions::default(),
+                    &SandboxPolicy::tablet_standard(),
+                )
+                .expect("custom transport import should succeed");
+            assert_eq!(imported.import.format, FormatId::PlainText);
+
+            let io_err = loader
+                .import_bytes(
+                    FormatId::Docx,
+                    b"not-a-docx",
+                    &ImportOptions::default(),
+                    &SandboxPolicy::tablet_standard(),
+                )
+                .expect_err("corrupt docx should return WorkerIoError");
+            assert_eq!(io_err.kind, SandboxFailureKind::WorkerIoError);
+        }
+    }
+
+    #[test]
+    fn custom_transport_enforces_size_bounds_and_rejects_corrupt_response() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use rocx_io::{FormatId, ImportOptions};
+
+        use super::{
+            SandboxError, SandboxFailureKind, SandboxPolicy, SandboxWorkerTransport,
+            SandboxedDocumentLoader,
+        };
+
+        struct CannedTransport {
+            response_bytes: Vec<u8>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl SandboxWorkerTransport for CannedTransport {
+            fn execute_request(
+                &self,
+                _encoded_request: &[u8],
+                _extra_args: &[String],
+                _opts: &ImportOptions,
+                _policy: &SandboxPolicy,
+            ) -> Result<Vec<u8>, SandboxError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(self.response_bytes.clone())
+            }
+        }
+
+        // Oversized response -> ProtocolViolation.
+        let resp_calls = Arc::new(AtomicUsize::new(0));
+        let oversized_loader = SandboxedDocumentLoader::with_transport(Arc::new(CannedTransport {
+            response_bytes: vec![0xAA; 128],
+            calls: Arc::clone(&resp_calls),
+        }));
+        let mut small_resp_policy = SandboxPolicy::tablet_standard();
+        small_resp_policy.max_ipc_response_bytes = 64;
+        let err = oversized_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"hello",
+                &ImportOptions::default(),
+                &small_resp_policy,
+            )
+            .expect_err("oversized response must fail");
+        assert_eq!(err.kind, SandboxFailureKind::ProtocolViolation);
+        assert_eq!(err.tier, small_resp_policy.tier);
+        assert_eq!(resp_calls.load(Ordering::SeqCst), 1);
+
+        // Oversized request -> ProtocolViolation before calling transport.
+        let req_calls = Arc::new(AtomicUsize::new(0));
+        let req_loader = SandboxedDocumentLoader::with_transport(Arc::new(CannedTransport {
+            response_bytes: Vec::new(),
+            calls: Arc::clone(&req_calls),
+        }));
+        let mut small_req_policy = SandboxPolicy::tablet_standard();
+        small_req_policy.max_ipc_request_bytes = 8;
+        let req_err = req_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"payload-larger-than-8-bytes",
+                &ImportOptions::default(),
+                &small_req_policy,
+            )
+            .expect_err("oversized request must fail");
+        assert_eq!(req_err.kind, SandboxFailureKind::ProtocolViolation);
+        assert_eq!(req_calls.load(Ordering::SeqCst), 0);
+
+        // Corrupted response bytes -> ProtocolViolation.
+        let corrupt_calls = Arc::new(AtomicUsize::new(0));
+        let corrupt_loader = SandboxedDocumentLoader::with_transport(Arc::new(CannedTransport {
+            response_bytes: vec![0xFF, 0xFF, 0xFF, 0x01],
+            calls: Arc::clone(&corrupt_calls),
+        }));
+        let corrupt_err = corrupt_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"hello",
+                &ImportOptions::default(),
+                &SandboxPolicy::tablet_standard(),
+            )
+            .expect_err("corrupt response bytes must fail");
+        assert_eq!(corrupt_err.kind, SandboxFailureKind::ProtocolViolation);
+        assert_eq!(corrupt_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn custom_transport_passes_through_errors_timeouts_and_capability_auth() {
+        use std::sync::Arc;
+
+        use rocx_io::{FormatId, FormatRegistry, ImportOptions, SecretCredential};
+
+        use super::{
+            SandboxError, SandboxFailureKind, SandboxPolicy, SandboxWorkerTransport,
+            SandboxedDocumentLoader, WorkerSpawnAuth,
+        };
+        use crate::protocol::{WorkerErrorPayload, WorkerRequest, WorkerResponse};
+        use crate::worker_dispatch::handle_import_with_registry_resolver;
+
+        struct FailingTransport(SandboxFailureKind, &'static str);
+
+        impl SandboxWorkerTransport for FailingTransport {
+            fn execute_request(
+                &self,
+                _encoded_request: &[u8],
+                _extra_args: &[String],
+                _opts: &ImportOptions,
+                policy: &SandboxPolicy,
+            ) -> Result<Vec<u8>, SandboxError> {
+                Err(SandboxError {
+                    kind: self.0,
+                    detail: self.1.to_owned(),
+                    exit_status: None,
+                    tier: policy.tier,
+                    skip_embedded_media: policy.skip_embedded_media,
+                })
+            }
+        }
+
+        let timeout_loader = SandboxedDocumentLoader::with_transport(Arc::new(FailingTransport(
+            SandboxFailureKind::TimedOut,
+            "tablet worker timed out",
+        )));
+        let timeout_err = timeout_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"hello",
+                &ImportOptions::default(),
+                &SandboxPolicy::tablet_elevated(),
+            )
+            .expect_err("timeout must propagate");
+        assert_eq!(timeout_err.kind, SandboxFailureKind::TimedOut);
+        assert_eq!(timeout_err.detail, "tablet worker timed out");
+        assert_eq!(timeout_err.tier, crate::limits::RetryTier::Elevated);
+
+        // WorkerResponse::Err with panicked=true maps to WorkerCrashed.
+        struct PanicResponseTransport;
+        impl SandboxWorkerTransport for PanicResponseTransport {
+            fn execute_request(
+                &self,
+                _encoded_request: &[u8],
+                _extra_args: &[String],
+                _opts: &ImportOptions,
+                _policy: &SandboxPolicy,
+            ) -> Result<Vec<u8>, SandboxError> {
+                let resp = WorkerResponse::Err(WorkerErrorPayload {
+                    message: "worker panicked".to_owned(),
+                    panicked: true,
+                });
+                Ok(postcard::to_allocvec(&resp).expect("serialize err response"))
+            }
+        }
+        let panic_loader = SandboxedDocumentLoader::with_transport(Arc::new(PanicResponseTransport));
+        let panic_err = panic_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"hello",
+                &ImportOptions::default(),
+                &SandboxPolicy::tablet_standard(),
+            )
+            .expect_err("panicked response must map to WorkerCrashed");
+        assert_eq!(panic_err.kind, SandboxFailureKind::WorkerCrashed);
+
+        // Capability provider extra_args and token flow end-to-end through custom transport.
+        struct AuthCheckingTransport;
+        impl SandboxWorkerTransport for AuthCheckingTransport {
+            fn execute_request(
+                &self,
+                encoded_request: &[u8],
+                extra_args: &[String],
+                _opts: &ImportOptions,
+                _policy: &SandboxPolicy,
+            ) -> Result<Vec<u8>, SandboxError> {
+                assert_eq!(extra_args, &["--cap-flag".to_owned(), "v1".to_owned()]);
+                let req: WorkerRequest = postcard::from_bytes(encoded_request).expect("decode req");
+                let resp = handle_import_with_registry_resolver(req, |token, has_pw| {
+                    assert_eq!(token, Some([0xAAu8, 0xBB, 0xCC].as_slice()));
+                    assert!(has_pw);
+                    Ok(FormatRegistry::with_builtin_codecs())
+                });
+                Ok(postcard::to_allocvec(&resp).expect("serialize resp"))
+            }
+        }
+
+        let auth_loader = SandboxedDocumentLoader::with_transport(Arc::new(AuthCheckingTransport))
+            .with_capability_provider(Arc::new(|| {
+                Some(WorkerSpawnAuth {
+                    extra_args: vec!["--cap-flag".to_owned(), "v1".to_owned()],
+                    capability_token: vec![0xAA, 0xBB, 0xCC],
+                })
+            }));
+        let opts = ImportOptions {
+            password: Some(SecretCredential::new("pw-secret")),
+            ..ImportOptions::default()
+        };
+        let auth_ok = auth_loader
+            .import_bytes(
+                FormatId::PlainText,
+                b"hello auth",
+                &opts,
+                &SandboxPolicy::tablet_standard(),
+            )
+            .expect("authenticated transport import should succeed");
+        assert_eq!(auth_ok.import.format, FormatId::PlainText);
     }
 }

@@ -11,3 +11,7 @@ Thumbs.db
 /tools/word-exporter/obj/
 /fixtures/*
 /docs/plan/*
+/apps/rocx-android/.gradle/
+/apps/rocx-android/**/build/
+/apps/rocx-android/local.properties
+/apps/rocx-android/app/src/*/jniLibs/

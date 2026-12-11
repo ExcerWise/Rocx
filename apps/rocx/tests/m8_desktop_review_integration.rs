@@ -21,7 +21,10 @@ use rocx::chrome_router::{
 use rocx::cli::{CliArgs, parse_cli_args};
 use rocx::control_bridge::ControlBridge;
 use rocx::native_io::execute_save_direct;
-use rocx::profile::{DesktopSettings, ProfilePaths, load_startup_session, resolve_version_store};
+use rocx::profile::{
+    DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _, load_startup_session,
+    resolve_version_store,
+};
 use rocx::state::{ActiveDialog, ActivePanel, DocumentWindowState};
 use rocx::tile_cache::PagePaintCache;
 use rocx::ui::banners::{BannerKind, collect_document_banners};

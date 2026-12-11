@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "xtask",
     "crates/rocx-api",
+    "crates/rocx-app-core",
     "crates/rocx-commands",
     "crates/rocx-contracts",
     "crates/rocx-control-key",
@@ -25,6 +26,7 @@ members = [
     "apps/rocx-cli",
     "apps/rocx-installer",
     "apps/rocx-sandbox-worker",
+    "crates/rocx-android-ffi",
 ]
 
 [workspace.package]
@@ -34,6 +36,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 rocx-api = { path = "crates/rocx-api" }
+rocx-app-core = { path = "crates/rocx-app-core" }
 rocx-commands = { path = "crates/rocx-commands" }
 rocx-contracts = { path = "crates/rocx-contracts" }
 rocx-control-key = { path = "crates/rocx-control-key" }
@@ -95,6 +98,8 @@ encoding_rs = "0.8.44"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rfd = "0.18.0"
 arboard = "3.7.0"
+jni = "0.22.4"
+uniffi = "0.33.0"
 sys-locale = "0.3.2"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3.0", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"] }

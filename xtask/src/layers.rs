@@ -13,7 +13,6 @@ pub enum Layer {
     L3 = 3,
     L4 = 4,
     L5 = 5,
-    #[allow(dead_code)] // Reserved for Layer 6 integration crates (e.g., commercial MCP).
     L6 = 6,
     L7 = 7,
 }
@@ -101,12 +100,15 @@ pub const WORKSPACE_LAYERS: &[(&str, Layer)] = &[
     ("rocx-install", Layer::L4),
     // L5
     ("rocx-api", Layer::L5),
+    // L6
+    ("rocx-app-core", Layer::L6),
     // L7
     ("rocx", Layer::L7),
     ("m0-gpui-spike", Layer::L7),
     ("rocx-cli", Layer::L7),
     ("rocx-installer", Layer::L7),
     ("rocx-sandbox-worker", Layer::L7),
+    ("rocx-android-ffi", Layer::L7),
     ("xtask", Layer::L7),
 ];
 
@@ -346,6 +348,7 @@ mod tests {
 
         assert_eq!(layer_of("rocx-commands"), Layer::L4);
         assert_eq!(layer_of("rocx-api"), Layer::L5);
+        assert_eq!(layer_of("rocx-app-core"), Layer::L6);
         assert_eq!(layer_of("rocx"), Layer::L7);
         assert_eq!(layer_of("rocx-cli"), Layer::L7);
         assert_eq!(layer_of("m0-gpui-spike"), Layer::L7);
@@ -371,6 +374,7 @@ mod tests {
 
         for (from, to, expected_from_layer, expected_to_layer) in [
             ("rocx-commands", "rocx-api", Layer::L4, Layer::L5),
+            ("rocx-api", "rocx-app-core", Layer::L5, Layer::L6),
             ("rocx-api", "rocx-cli", Layer::L5, Layer::L7),
             ("rocx", "xtask", Layer::L7, Layer::L7),
             ("rocx-api", "rocx-api", Layer::L5, Layer::L5),

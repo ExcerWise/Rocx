@@ -1,0 +1,52 @@
+[package]
+name = "rocx-android-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "rocx_android"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+default = []
+pro = []
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+postcard = { workspace = true }
+rocx-app-core = { workspace = true }
+rocx-commands = { workspace = true }
+rocx-contracts = { workspace = true }
+rocx-fonts = { workspace = true }
+rocx-i18n = { workspace = true }
+rocx-io = { workspace = true }
+rocx-layout = { workspace = true }
+rocx-paint-ir = { workspace = true }
+rocx-proof = { workspace = true }
+rocx-recovery = { workspace = true }
+rocx-render = { workspace = true }
+rocx-review = { workspace = true }
+rocx-sandbox = { workspace = true }
+rocx-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uniffi = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { workspace = true }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
