@@ -333,6 +333,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
             hyperlink_target: None,
             glyphs: Arc::from(glyphs),
             variation_coords: None,
+            synthetic_text: None,
         };
 
     // Run 0: ligature "fi" (2 UTF-16 units) + surrogate emoji "😀" (2 UTF-16 units)
@@ -483,9 +484,11 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
             note_separators: Arc::from([]),
             floating_anchors: Arc::from([]),
             page_borders: Arc::from([]),
+            page_borders_in_front: true,
             watermarks: Arc::from([]),
             comment_highlights: Vec::new(),
             comment_anchors: Vec::new(),
+            comment_balloons: Vec::new(),
             author_colors: BTreeMap::new(),
             line_numbers: Arc::from([]),
         })]),
@@ -502,6 +505,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
         view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
         viewport_width_pt: None,
         paragraph_composer: rocx_contracts::ParagraphComposerMode::Greedy,
+        page_background: None,
         query_index: Default::default(),
     };
 

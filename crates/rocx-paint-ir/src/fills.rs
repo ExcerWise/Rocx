@@ -1,0 +1,437 @@
+#![forbid(unsafe_code)]
+
+//! Deterministic CPU rasterizers for gradients, OOXML/VML pattern fills, and
+//! page background bitmaps. Outputs bounded [`RasterImageData`] payloads so
+//! desktop (`rocx-render`), print (`rocx-print`), and PDF (`rocx-io`) stay
+//! bit-identical without expanding `DisplayCommand`.
+
+use std::sync::Arc;
+
+use kurbo::{PathEl, Point, Rect, Shape as _};
+use rocx_layout::{GradientStop, RgbColor, ShadingPattern, ShadingPatternSpec};
+
+use crate::{RasterImageData, Rgba8};
+
+const MAX_FILL_RASTER_DIM_PX: u32 = 1024;
+const FILL_PIXELS_PER_PT: f64 = 2.0;
+
+fn fnv1a_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    const PRIME: u64 = 0x0100_0000_01b3;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(PRIME);
+    }
+    h
+}
+
+fn fill_id_hash(tag: u8, w_px: u32, h_px: u32, extra: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    h = fnv1a_bytes(h, &[tag]);
+    h = fnv1a_bytes(h, &w_px.to_le_bytes());
+    h = fnv1a_bytes(h, &h_px.to_le_bytes());
+    h = fnv1a_bytes(h, extra);
+    if h == 0 { 1 } else { h }
+}
+
+pub(crate) fn target_raster_dims(width_pt: f64, height_pt: f64) -> Option<(u32, u32)> {
+    if !width_pt.is_finite() || !height_pt.is_finite() || width_pt <= 0.1 || height_pt <= 0.1 {
+        return None;
+    }
+    let scale = (FILL_PIXELS_PER_PT)
+        .min(f64::from(MAX_FILL_RASTER_DIM_PX) / width_pt)
+        .min(f64::from(MAX_FILL_RASTER_DIM_PX) / height_pt);
+    let w_px = ((width_pt * scale).round() as u32).clamp(2, MAX_FILL_RASTER_DIM_PX);
+    let h_px = ((height_pt * scale).round() as u32).clamp(2, MAX_FILL_RASTER_DIM_PX);
+    Some((w_px, h_px))
+}
+
+#[inline]
+fn to_rgba8(rgb: RgbColor, alpha: f32) -> [u8; 4] {
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [rgb.r, rgb.g, rgb.b, a]
+}
+
+fn sample_stops(stops: &[GradientStop], t_raw: f64) -> [u8; 4] {
+    if stops.is_empty() {
+        return [0, 0, 0, 255];
+    }
+    let t = t_raw.clamp(0.0, 1.0);
+    if t <= stops[0].pos || stops.len() == 1 {
+        return to_rgba8(stops[0].color, stops[0].alpha);
+    }
+    let last = &stops[stops.len() - 1];
+    if t >= last.pos {
+        return to_rgba8(last.color, last.alpha);
+    }
+    for win in stops.windows(2) {
+        let a = &win[0];
+        let b = &win[1];
+        if t <= b.pos {
+            let span = (b.pos - a.pos).max(1e-9);
+            let f = ((t - a.pos) / span).clamp(0.0, 1.0);
+            let lerp = |u: u8, v: u8| -> u8 {
+                (f64::from(u) * (1.0 - f) + f64::from(v) * f)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            let alpha = f64::from(a.alpha) * (1.0 - f) + f64::from(b.alpha) * f;
+            return [
+                lerp(a.color.r, b.color.r),
+                lerp(a.color.g, b.color.g),
+                lerp(a.color.b, b.color.b),
+                (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ];
+        }
+    }
+    to_rgba8(last.color, last.alpha)
+}
+
+fn local_clip_mask_contains(mask: Option<&kurbo::BezPath>, rect: Rect, u: f64, v: f64) -> bool {
+    let Some(path) = mask else {
+        return true;
+    };
+    let pt = Point::new(rect.x0 + u * rect.width(), rect.y0 + v * rect.height());
+    path.winding(pt) != 0
+}
+
+fn hash_stops(extra: &mut Vec<u8>, stops: &[GradientStop]) {
+    for st in stops {
+        extra.extend_from_slice(&st.pos.to_bits().to_le_bytes());
+        extra.extend_from_slice(&[st.color.r, st.color.g, st.color.b]);
+        extra.extend_from_slice(&st.alpha.to_bits().to_le_bytes());
+    }
+}
+
+fn hash_opt_path(extra: &mut Vec<u8>, path: Option<&kurbo::BezPath>) {
+    let Some(p) = path else {
+        extra.push(0);
+        return;
+    };
+    extra.push(1);
+    for el in p.elements() {
+        match *el {
+            PathEl::MoveTo(pt) => {
+                extra.push(1);
+                extra.extend_from_slice(&pt.x.to_bits().to_le_bytes());
+                extra.extend_from_slice(&pt.y.to_bits().to_le_bytes());
+            }
+            PathEl::LineTo(pt) => {
+                extra.push(2);
+                extra.extend_from_slice(&pt.x.to_bits().to_le_bytes());
+                extra.extend_from_slice(&pt.y.to_bits().to_le_bytes());
+            }
+            PathEl::QuadTo(p1, p2) => {
+                extra.push(3);
+                extra.extend_from_slice(&p1.x.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p1.y.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p2.x.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p2.y.to_bits().to_le_bytes());
+            }
+            PathEl::CurveTo(p1, p2, p3) => {
+                extra.push(4);
+                extra.extend_from_slice(&p1.x.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p1.y.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p2.x.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p2.y.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p3.x.to_bits().to_le_bytes());
+                extra.extend_from_slice(&p3.y.to_bits().to_le_bytes());
+            }
+            PathEl::ClosePath => extra.push(5),
+        }
+    }
+}
+
+pub(crate) fn rasterize_linear_gradient(
+    rect: Rect,
+    angle_deg: f64,
+    vml_angle: bool,
+    stops: &[GradientStop],
+    clip_mask: Option<&kurbo::BezPath>,
+) -> Option<Arc<RasterImageData>> {
+    let (w_px, h_px) = target_raster_dims(rect.width(), rect.height())?;
+    let rad = angle_deg.to_radians();
+    let (dx, dy) = if vml_angle {
+        (-rad.sin(), rad.cos())
+    } else {
+        (rad.cos(), rad.sin())
+    };
+    let half_span = (0.5 * (dx.abs() + dy.abs())).max(1e-6);
+
+    let mut extra = Vec::with_capacity(64);
+    extra.push(u8::from(vml_angle));
+    extra.extend_from_slice(&angle_deg.to_bits().to_le_bytes());
+    hash_stops(&mut extra, stops);
+    hash_opt_path(&mut extra, clip_mask);
+    let id = fill_id_hash(0x11, w_px, h_px, &extra);
+
+    let mut rgba = vec![0_u8; (w_px as usize) * (h_px as usize) * 4];
+    for py in 0..h_px {
+        let v = (f64::from(py) + 0.5) / f64::from(h_px);
+        for px in 0..w_px {
+            let u = (f64::from(px) + 0.5) / f64::from(w_px);
+            let idx = ((py as usize) * (w_px as usize) + (px as usize)) * 4;
+            if !local_clip_mask_contains(clip_mask, rect, u, v) {
+                continue;
+            }
+            let proj = (u - 0.5) * dx + (v - 0.5) * dy;
+            let t = 0.5 + proj / (2.0 * half_span);
+            let c = sample_stops(stops, t);
+            rgba[idx..idx + 4].copy_from_slice(&c);
+        }
+    }
+
+    Some(Arc::new(RasterImageData {
+        id,
+        width_px: w_px,
+        height_px: h_px,
+        rgba8: Arc::from(rgba),
+    }))
+}
+
+pub(crate) fn rasterize_radial_gradient(
+    rect: Rect,
+    center_x: f64,
+    center_y: f64,
+    stops: &[GradientStop],
+    clip_mask: Option<&kurbo::BezPath>,
+) -> Option<Arc<RasterImageData>> {
+    let (w_px, h_px) = target_raster_dims(rect.width(), rect.height())?;
+    let cx = center_x.clamp(0.0, 1.0);
+    let cy = center_y.clamp(0.0, 1.0);
+    let corner_dist = |x: f64, y: f64| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    let max_r = corner_dist(0.0, 0.0)
+        .max(corner_dist(1.0, 0.0))
+        .max(corner_dist(0.0, 1.0))
+        .max(corner_dist(1.0, 1.0))
+        .max(1e-6);
+
+    let mut extra = Vec::with_capacity(64);
+    extra.extend_from_slice(&cx.to_bits().to_le_bytes());
+    extra.extend_from_slice(&cy.to_bits().to_le_bytes());
+    hash_stops(&mut extra, stops);
+    hash_opt_path(&mut extra, clip_mask);
+    let id = fill_id_hash(0x12, w_px, h_px, &extra);
+
+    let mut rgba = vec![0_u8; (w_px as usize) * (h_px as usize) * 4];
+    for py in 0..h_px {
+        let v = (f64::from(py) + 0.5) / f64::from(h_px);
+        for px in 0..w_px {
+            let u = (f64::from(px) + 0.5) / f64::from(w_px);
+            let idx = ((py as usize) * (w_px as usize) + (px as usize)) * 4;
+            if !local_clip_mask_contains(clip_mask, rect, u, v) {
+                continue;
+            }
+            let d = ((u - cx).powi(2) + (v - cy).powi(2)).sqrt() / max_r;
+            let c = sample_stops(stops, d);
+            rgba[idx..idx + 4].copy_from_slice(&c);
+        }
+    }
+
+    Some(Arc::new(RasterImageData {
+        id,
+        width_px: w_px,
+        height_px: h_px,
+        rgba8: Arc::from(rgba),
+    }))
+}
+
+pub(crate) fn rasterize_vml_pattern_page(
+    page_w_pt: f64,
+    page_h_pt: f64,
+    tile: &RasterImageData,
+    fg: Rgba8,
+    bg: Rgba8,
+) -> Option<Arc<RasterImageData>> {
+    let (w_px, h_px) = target_raster_dims(page_w_pt, page_h_pt)?;
+    let tw = tile.width_px.max(1) as usize;
+    let th = tile.height_px.max(1) as usize;
+    if tile.rgba8.len() < tw * th * 4 {
+        return None;
+    }
+
+    let mut extra = Vec::with_capacity(24);
+    extra.extend_from_slice(&tile.id.to_le_bytes());
+    extra.extend_from_slice(&[fg.r, fg.g, fg.b, fg.a, bg.r, bg.g, bg.b, bg.a]);
+    let id = fill_id_hash(0x13, w_px, h_px, &extra);
+
+    // Word VML `type="pattern"` treats white/light bits (1) as foreground (`fillcolor`)
+    // and black/dark bits (0) as background (`color2`).
+    let mut remapped_tile = vec![0_u8; tw * th * 4];
+    let mut has_fg = false;
+    let mut has_bg = false;
+    for i in 0..(tw * th) {
+        let p = &tile.rgba8[i * 4..i * 4 + 4];
+        let luma = (u16::from(p[0]) * 77 + u16::from(p[1]) * 150 + u16::from(p[2]) * 29) >> 8;
+        let is_fg = luma >= 128 && p[3] >= 128;
+        if is_fg {
+            has_fg = true;
+            remapped_tile[i * 4..i * 4 + 4].copy_from_slice(&[fg.r, fg.g, fg.b, fg.a]);
+        } else {
+            has_bg = true;
+            remapped_tile[i * 4..i * 4 + 4].copy_from_slice(&[bg.r, bg.g, bg.b, bg.a]);
+        }
+    }
+    if !has_fg && !has_bg {
+        return None;
+    }
+
+    // Word scales 96-DPI VML pattern bitmaps (1 tile pixel = 0.75 pt), which at 2 px/pt is ~1.5x.
+    let mut rgba = vec![0_u8; (w_px as usize) * (h_px as usize) * 4];
+    for py in 0..(h_px as usize) {
+        let ty = ((py * 2) / 3) % th;
+        for px in 0..(w_px as usize) {
+            let tx = ((px * 2) / 3) % tw;
+            let src = (ty * tw + tx) * 4;
+            let dst = (py * (w_px as usize) + px) * 4;
+            rgba[dst..dst + 4].copy_from_slice(&remapped_tile[src..src + 4]);
+        }
+    }
+
+    Some(Arc::new(RasterImageData {
+        id,
+        width_px: w_px,
+        height_px: h_px,
+        rgba8: Arc::from(rgba),
+    }))
+}
+
+pub(crate) fn rasterize_tile_image(
+    rect: Rect,
+    tile: &RasterImageData,
+    opacity: f32,
+    clip_mask: Option<&kurbo::BezPath>,
+) -> Option<Arc<RasterImageData>> {
+    let (w_px, h_px) = target_raster_dims(rect.width(), rect.height())?;
+    let tw = tile.width_px.max(1) as usize;
+    let th = tile.height_px.max(1) as usize;
+    if tile.rgba8.len() < tw * th * 4 {
+        return None;
+    }
+    let alpha_scale = opacity.clamp(0.0, 1.0);
+    let mut extra = Vec::with_capacity(32);
+    extra.extend_from_slice(&tile.id.to_le_bytes());
+    extra.extend_from_slice(&alpha_scale.to_bits().to_le_bytes());
+    hash_opt_path(&mut extra, clip_mask);
+    let id = fill_id_hash(0x14, w_px, h_px, &extra);
+
+    let mut rgba = vec![0_u8; (w_px as usize) * (h_px as usize) * 4];
+    for py in 0..h_px {
+        let v = (f64::from(py) + 0.5) / f64::from(h_px);
+        let ty = (py as usize) % th;
+        for px in 0..w_px {
+            let u = (f64::from(px) + 0.5) / f64::from(w_px);
+            let dst = ((py as usize) * (w_px as usize) + (px as usize)) * 4;
+            if !local_clip_mask_contains(clip_mask, rect, u, v) {
+                continue;
+            }
+            let src = (ty * tw + ((px as usize) % tw)) * 4;
+            rgba[dst] = tile.rgba8[src];
+            rgba[dst + 1] = tile.rgba8[src + 1];
+            rgba[dst + 2] = tile.rgba8[src + 2];
+            rgba[dst + 3] = (f32::from(tile.rgba8[src + 3]) * alpha_scale).round() as u8;
+        }
+    }
+
+    Some(Arc::new(RasterImageData {
+        id,
+        width_px: w_px,
+        height_px: h_px,
+        rgba8: Arc::from(rgba),
+    }))
+}
+
+pub(crate) fn rasterize_wml_shading_pattern(
+    rect: Rect,
+    spec: ShadingPatternSpec,
+    fg: Rgba8,
+    bg: Rgba8,
+) -> Option<Arc<RasterImageData>> {
+    let preset = match spec.pattern {
+        ShadingPattern::HorzStripe => "horz",
+        ShadingPattern::VertStripe => "vert",
+        ShadingPattern::DiagStripe => "upDiag",
+        ShadingPattern::ReverseDiagStripe => "dnDiag",
+        ShadingPattern::HorzCross => "cross",
+        ShadingPattern::DiagCross => "diagCross",
+        ShadingPattern::ThinHorzStripe => "ltHorz",
+        ShadingPattern::ThinVertStripe => "ltVert",
+        ShadingPattern::ThinDiagStripe => "ltUpDiag",
+        ShadingPattern::ThinReverseDiagStripe => "ltDnDiag",
+        ShadingPattern::ThinHorzCross => "smGrid",
+        ShadingPattern::ThinDiagCross => "openDmnd",
+    };
+    rasterize_ooxml_pattern(rect, preset, fg, bg, None)
+}
+
+pub(crate) fn rasterize_ooxml_pattern(
+    rect: Rect,
+    preset: &str,
+    fg: Rgba8,
+    bg: Rgba8,
+    clip_mask: Option<&kurbo::BezPath>,
+) -> Option<Arc<RasterImageData>> {
+    let (w_px, h_px) = target_raster_dims(rect.width(), rect.height())?;
+    let mut extra = Vec::with_capacity(64);
+    extra.extend_from_slice(preset.as_bytes());
+    extra.extend_from_slice(&[fg.r, fg.g, fg.b, fg.a, bg.r, bg.g, bg.b, bg.a]);
+    hash_opt_path(&mut extra, clip_mask);
+    let id = fill_id_hash(0x15, w_px, h_px, &extra);
+
+    let tile_rows = pattern_tile_8x8(preset);
+    let mut rgba = vec![0_u8; (w_px as usize) * (h_px as usize) * 4];
+    for py in 0..h_px {
+        let v = (f64::from(py) + 0.5) / f64::from(h_px);
+        let row_bits = tile_rows[(py as usize) & 7];
+        for px in 0..w_px {
+            let u = (f64::from(px) + 0.5) / f64::from(w_px);
+            let dst = ((py as usize) * (w_px as usize) + (px as usize)) * 4;
+            if !local_clip_mask_contains(clip_mask, rect, u, v) {
+                continue;
+            }
+            let bit = (row_bits >> (7 - ((px as usize) & 7))) & 1;
+            let c = if bit != 0 { fg } else { bg };
+            rgba[dst..dst + 4].copy_from_slice(&[c.r, c.g, c.b, c.a]);
+        }
+    }
+
+    Some(Arc::new(RasterImageData {
+        id,
+        width_px: w_px,
+        height_px: h_px,
+        rgba8: Arc::from(rgba),
+    }))
+}
+
+fn pattern_tile_8x8(preset: &str) -> [u8; 8] {
+    match preset {
+        "ltHorz" | "narHorz" => [0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00],
+        "horz" => [0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00],
+        "dkHorz" => [0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00],
+        "dashHorz" => [0xF0, 0x00, 0x00, 0x00, 0x0F, 0x00, 0x00, 0x00],
+        "ltVert" | "narVert" => [0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88],
+        "vert" => [0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC],
+        "dkVert" => [0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE],
+        "dashVert" => [0x80, 0x80, 0x80, 0x80, 0x08, 0x08, 0x08, 0x08],
+        "ltDnDiag" | "wdDnDiag" => [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01],
+        "dnDiag" => [0xC0, 0x60, 0x30, 0x18, 0x0C, 0x06, 0x03, 0x81],
+        "dkDnDiag" => [0xE0, 0x70, 0x38, 0x1C, 0x0E, 0x07, 0x83, 0xC1],
+        "ltUpDiag" | "wdUpDiag" => [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80],
+        "upDiag" => [0x81, 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0],
+        "dkUpDiag" => [0xC1, 0x83, 0x07, 0x0E, 0x1C, 0x38, 0x70, 0xE0],
+        "cross" => [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        "smGrid" => [0xFF, 0x88, 0x88, 0x88, 0xFF, 0x88, 0x88, 0x88],
+        "lgGrid" => [0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+        "diagCross" | "trellis" => [0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81],
+        "openDmnd" => [0x10, 0x28, 0x44, 0x82, 0x44, 0x28, 0x10, 0x00],
+        "solidDmnd" => [0x10, 0x38, 0x7C, 0xFE, 0x7C, 0x38, 0x10, 0x00],
+        "smCheck" => [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+        "lgCheck" => [0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F],
+        "dotGrid" => [0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00],
+        "pct5" | "pct10" => [0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00],
+        "pct20" | "pct25" => [0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00],
+        "pct30" | "pct40" | "pct50" => [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+        "pct60" | "pct70" | "pct75" => [0xFF, 0x55, 0xFF, 0x55, 0xFF, 0x55, 0xFF, 0x55],
+        "pct80" | "pct90" => [0xFF, 0xDD, 0xFF, 0x77, 0xFF, 0xDD, 0xFF, 0x77],
+        _ => [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55],
+    }
+}

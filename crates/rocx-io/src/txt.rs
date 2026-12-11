@@ -139,6 +139,7 @@ pub fn export_document_to_plain_text(
         bytes: out.into_bytes(),
         format: FormatId::PlainText,
         warnings: Vec::new(),
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }

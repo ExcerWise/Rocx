@@ -56,6 +56,7 @@ fn finalize_ooxml_export(
         bytes,
         format,
         warnings: Vec::new(),
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }

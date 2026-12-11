@@ -70,9 +70,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 const EXPECTED_PDF_PAGE_COUNT: usize = 5;
-const EXPECTED_PDF_BYTES_LEN: usize = 2_483_247;
+const EXPECTED_PDF_BYTES_LEN: usize = 2_481_199;
 const EXPECTED_PDF_SHA256: &str =
-    "1bdd4f779417b632c2123538e1259d61578585a4b5fec20998363192b3cd7a75";
+    "38f4b56904cb582a70ec69b420d51d5aee79e1c1116b534368784adf9a9fd0e6";
 
 #[test]
 fn m2_corpus_pdf_export_is_deterministic_and_excludes_squiggles() {

@@ -547,15 +547,27 @@ fn is_image_part(part_id: &PartId, content_type: Option<&str>, bytes: &[u8]) -> 
         || lower.ends_with(".webp")
         || lower.ends_with(".jxl")
         || lower.ends_with(".svg")
+        || lower.ends_with(".wmf")
+        || lower.ends_with(".emf")
     {
         return true;
     }
+    let is_wmf = bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A])
+        || (bytes.len() >= 18
+            && (bytes[0..2] == [1, 0] || bytes[0..2] == [2, 0])
+            && bytes[2..4] == [9, 0]
+            && (bytes[4..6] == [0x00, 0x01] || bytes[4..6] == [0x00, 0x03]));
+    let is_emf = bytes.len() >= 44
+        && bytes[0..4] == [1, 0, 0, 0]
+        && bytes[40..44] == *b" EMF";
     bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || bytes.starts_with(b"\xFF\xD8\xFF")
         || bytes.starts_with(&[0xFF, 0x0A])
         || bytes.starts_with(&[
             0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
         ])
+        || is_wmf
+        || is_emf
 }
 
 fn is_svg_part(path: &str, content_type: Option<&str>, bytes: &[u8]) -> bool {

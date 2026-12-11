@@ -1517,6 +1517,7 @@ fn shape_math_text_box(
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
         variation_coords: None,
+        synthetic_text: None,
     };
 
     SubMathBox {

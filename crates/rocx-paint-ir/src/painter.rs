@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    AuthorColorIndex, DocumentViewMode, FontVariationCoord, GridConfig, MarkupViewMode, NodeId,
-    PartId, RedactionStyle, RevisionDecoration, RevisionKind, ShapeStrokeDash,
+    AuthorColorIndex, DocumentViewMode, FidelityDiagnosticKind, FidelityDiagnostics,
+    FontVariationCoord, GridConfig, MarkupViewMode, NodeId, PartId, RedactionStyle,
+    RevisionDecoration, RevisionKind, ShapeStrokeDash,
 };
 use rocx_fonts::{
     FontFallbackSpec, FontRegistry, ShapingOptions, segment_paragraph_runs, shape_run,
@@ -13,9 +14,10 @@ use rocx_fonts::{
 use rocx_layout::{
     AnchorPlacement, AttachmentCardKind, BlockBox, BorderBox, BorderEdgeKind, CompatibilityProfile,
     CropRectFraction, DiagramShapeBox, DocumentLayout, DrawingBox, FormattingMarkBox,
-    FormattingMarkKind, InlineAttachmentCard, LineBox, MathLayoutBox, PageLayout, ParagraphBox,
-    PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, SdtControlBox, SelectionRect,
-    StyleCascade, SubDocumentBox, TabLeaderBox, TableBox, ThemeCatalog, UnderlineStyle,
+    FormattingMarkKind, InlineAttachmentCard, LineBox, MathLayoutBox, PageBackground, PageLayout,
+    ParagraphBox, PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, SdtControlBox,
+    SelectionRect, ShadingBox, ShadingKind, ShadingPatternSpec, ShapeFill, StyleCascade,
+    SubDocumentBox, TabLeaderBox, TableBox, ThemeCatalog, UnderlineStyle, VmlBackgroundFill,
     WatermarkBox,
 };
 use rocx_proof::ProofSeverity;
@@ -144,6 +146,11 @@ pub struct PaintOptions {
     ///
     /// Suppressed automatically in [`MarkupViewMode::NoMarkup`] and [`MarkupViewMode::Original`].
     pub show_comment_highlights: bool,
+    /// Scales pages to make room for right-margin comment balloons with dashed connectors when `true`.
+    ///
+    /// Defaults to `false` for interactive canvas rendering (where a desktop side pane is used)
+    /// and is enabled during `AllMarkup` PDF/print export when comments exist on the page.
+    pub show_comment_balloons: bool,
     /// Optional active comment identifier (`w:id`) highlighted with stronger opacity.
     pub active_comment_id: Option<String>,
     /// Emits non-printing formatting mark vector glyphs when `true`.
@@ -226,6 +233,7 @@ impl Default for PaintOptions {
             paper_color: Rgba8::WHITE,
             markup_mode: MarkupViewMode::NoMarkup,
             show_comment_highlights: false,
+            show_comment_balloons: false,
             active_comment_id: None,
             show_formatting_marks: false,
             dark_canvas: false,
@@ -257,11 +265,21 @@ struct PaintCtx<'a> {
     fonts: &'a FontRegistry,
     options: &'a PaintOptions,
     view_mode: DocumentViewMode,
+    page_background: Option<&'a PageBackground>,
     media_cache: BTreeMap<(String, String), CachedMedia>,
     filtered_raster_cache: BTreeMap<(String, String, u64), Arc<RasterImageData>>,
     semantics: Option<SemanticCollector<'a>>,
+    diagnostics: Option<FidelityDiagnostics>,
     style_spotlight_indices: BTreeMap<String, usize>,
     line_number_color: Rgba8,
+}
+
+impl PaintCtx<'_> {
+    fn record_diag(&mut self, kind: FidelityDiagnosticKind, code: &'static str) {
+        if let Some(diag) = self.diagnostics.as_mut() {
+            diag.record(kind, code);
+        }
+    }
 }
 
 fn resolve_line_number_color(
@@ -310,9 +328,11 @@ pub fn paint_document_layout(
         fonts,
         options,
         view_mode: layout.view_mode,
+        page_background: layout.page_background.as_ref(),
         media_cache: BTreeMap::new(),
         filtered_raster_cache: BTreeMap::new(),
         semantics: None,
+        diagnostics: None,
         style_spotlight_indices,
         line_number_color,
     };
@@ -348,9 +368,11 @@ pub fn paint_single_page_layout(
         fonts,
         options,
         view_mode: layout.view_mode,
+        page_background: layout.page_background.as_ref(),
         media_cache: BTreeMap::new(),
         filtered_raster_cache: BTreeMap::new(),
         semantics: None,
+        diagnostics: None,
         style_spotlight_indices,
         line_number_color,
     };
@@ -364,6 +386,29 @@ pub fn paint_document_layout_with_semantics(
     fonts: &FontRegistry,
     options: &PaintOptions,
 ) -> Result<(Vec<PageDisplayList>, Vec<PagePdfSemantics>), PaintError> {
+    let (pages, semantics, _) =
+        paint_document_layout_with_semantics_inner(layout, pkg, fonts, options, false)?;
+    Ok((pages, semantics))
+}
+
+/// Converts a laid-out [`DocumentLayout`] into per-page [`PageDisplayList`]s, [`PagePdfSemantics`]
+/// sidecars, and PII-free [`FidelityDiagnostics`] counters.
+pub fn paint_document_layout_with_diagnostics(
+    layout: &DocumentLayout,
+    pkg: &OoxmlPackage,
+    fonts: &FontRegistry,
+    options: &PaintOptions,
+) -> Result<(Vec<PageDisplayList>, Vec<PagePdfSemantics>, FidelityDiagnostics), PaintError> {
+    paint_document_layout_with_semantics_inner(layout, pkg, fonts, options, true)
+}
+
+fn paint_document_layout_with_semantics_inner(
+    layout: &DocumentLayout,
+    pkg: &OoxmlPackage,
+    fonts: &FontRegistry,
+    options: &PaintOptions,
+    collect_diagnostics: bool,
+) -> Result<(Vec<PageDisplayList>, Vec<PagePdfSemantics>, FidelityDiagnostics), PaintError> {
     let style_spotlight_indices = if options.visual_aids.show_style_spotlight {
         collect_document_style_spotlight_indices(layout)
     } else {
@@ -375,9 +420,11 @@ pub fn paint_document_layout_with_semantics(
         fonts,
         options,
         view_mode: layout.view_mode,
+        page_background: layout.page_background.as_ref(),
         media_cache: BTreeMap::new(),
         filtered_raster_cache: BTreeMap::new(),
         semantics: Some(SemanticCollector::new(layout, pkg)),
+        diagnostics: collect_diagnostics.then(FidelityDiagnostics::new),
         style_spotlight_indices,
         line_number_color,
     };
@@ -392,7 +439,7 @@ pub fn paint_document_layout_with_semantics(
             semantics.push(sem.finish_page());
         }
     }
-    Ok((pages, semantics))
+    Ok((pages, semantics, ctx.diagnostics.unwrap_or_default()))
 }
 
 fn paint_single_page(
@@ -401,6 +448,35 @@ fn paint_single_page(
 ) -> Result<PageDisplayList, PaintError> {
     let mut list = PageDisplayList::new(page.page_index, page.width_pt, page.height_pt)?;
     let suppress_chrome = suppresses_page_chrome(ctx.view_mode);
+    let has_balloons = !suppress_chrome
+        && ctx.options.show_comment_balloons
+        && ctx.options.markup_mode == MarkupViewMode::AllMarkup
+        && !page.comment_balloons.is_empty();
+    let markup_w = if has_balloons {
+        (page.width_pt * 0.24).clamp(130.0, 185.0)
+    } else {
+        0.0
+    };
+    let content_scale = if has_balloons {
+        (page.width_pt - markup_w) / page.width_pt
+    } else {
+        1.0
+    };
+
+    if has_balloons {
+        let outer_start = list.commands.len();
+        let page_rect = kurbo::Rect::new(0.0, 0.0, page.width_pt, page.height_pt);
+        list.push(DisplayCommand::FillRect {
+            rect: page_rect,
+            color: adapt_paper_color_for_dark_canvas(ctx.options.paper_color, ctx.options.dark_canvas),
+        });
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.record_artifact_span(outer_start, list.commands.len());
+        }
+        list.push(DisplayCommand::PushTransform(kurbo::Affine::scale(
+            content_scale,
+        )));
+    }
 
     paint_page_backdrop_and_chrome(ctx, page, suppress_chrome, &mut list)?;
     paint_floating_anchors(ctx, &page.floating_anchors, true, &mut list)?;
@@ -413,7 +489,7 @@ fn paint_single_page(
     let dark_canvas = ctx.options.dark_canvas;
     let csep_start = list.commands.len();
     for sep in page.column_separators.iter() {
-        paint_border_box(sep, suppress_chrome, dark_canvas, &mut list);
+        paint_border_box(sep, suppress_chrome, dark_canvas, ctx.diagnostics.as_mut(), &mut list);
     }
     if let Some(sem) = ctx.semantics.as_mut() {
         sem.record_artifact_span(csep_start, list.commands.len());
@@ -425,7 +501,7 @@ fn paint_single_page(
     // 6. Footnote/endnote separators and note blocks.
     let nsep_start = list.commands.len();
     for sep in page.note_separators.iter() {
-        paint_border_box(sep, suppress_chrome, dark_canvas, &mut list);
+        paint_border_box(sep, suppress_chrome, dark_canvas, ctx.diagnostics.as_mut(), &mut list);
     }
     if let Some(sem) = ctx.semantics.as_mut() {
         sem.record_artifact_span(nsep_start, list.commands.len());
@@ -436,10 +512,134 @@ fn paint_single_page(
     // 7. In-front floating anchors.
     paint_floating_anchors(ctx, &page.floating_anchors, false, &mut list)?;
 
+    // 7b. Page-level borders when `zOrder="front"` (OOXML default).
+    if !suppress_chrome && page.page_borders_in_front && !page.page_borders.is_empty() {
+        let pborder_start = list.commands.len();
+        for border in page.page_borders.iter() {
+            paint_page_border_box(
+                border,
+                page.width_pt,
+                page.height_pt,
+                dark_canvas,
+                ctx.diagnostics.as_mut(),
+                &mut list,
+            );
+        }
+        if let Some(sem) = ctx.semantics.as_mut() {
+            sem.record_artifact_span(pborder_start, list.commands.len());
+        }
+    }
+
     // 8. Selection highlights, margin change bars, proofing squiggles, and formatting/break overlays.
     paint_page_overlays(ctx, page, suppress_chrome, &mut list);
 
+    if has_balloons {
+        list.push(DisplayCommand::PopTransform);
+        paint_comment_balloons_margin(ctx, page, markup_w, content_scale, &mut list);
+    }
+
     Ok(list)
+}
+
+fn paint_comment_balloons_margin(
+    ctx: &mut PaintCtx<'_>,
+    page: &PageLayout,
+    markup_w: f64,
+    scale: f64,
+    list: &mut PageDisplayList,
+) {
+    let start_idx = list.commands.len();
+    let dark = ctx.options.dark_canvas;
+    let divider_x = (page.width_pt - markup_w).max(0.0);
+    let divider_color = adapt_color_for_dark_canvas(Rgba8::rgb(0xCC, 0xCC, 0xCC), dark);
+    list.push(DisplayCommand::FillRect {
+        rect: kurbo::Rect::new(divider_x, 0.0, divider_x + 0.5, page.height_pt),
+        color: divider_color,
+    });
+
+    let card_x0 = (divider_x + 8.0).min(page.width_pt - 24.0);
+    let card_x1 = (page.width_pt - 8.0).max(card_x0 + 24.0);
+    let mut ordered: Vec<&rocx_layout::CommentBalloonBox> = page.comment_balloons.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.anchor_y_pt
+            .total_cmp(&b.anchor_y_pt)
+            .then_with(|| a.comment_id.cmp(&b.comment_id))
+    });
+
+    let mut cursor_y = (18.0 * scale).max(12.0);
+    for balloon in ordered {
+        let card_h = (balloon.content_height_pt + 10.0).max(24.0);
+        let anchor_y_scaled = (balloon.anchor_y_pt * scale).clamp(12.0, page.height_pt - card_h - 6.0);
+        let card_y0 = anchor_y_scaled.max(cursor_y);
+        let card_y1 = (card_y0 + card_h).min(page.height_pt - 6.0);
+        if card_y1 <= card_y0 + 12.0 {
+            continue;
+        }
+        cursor_y = card_y1 + 6.0;
+
+        let accent = author_markup_color(balloon.author_color);
+        let tint = Rgba8::rgba(accent.r, accent.g, accent.b, if dark { 42 } else { 22 });
+        let card_rect = kurbo::Rect::new(card_x0, card_y0, card_x1, card_y1);
+
+        // Dashed connector line from anchor position on scaled page to balloon left edge.
+        let src_x = (balloon.anchor_x_pt * scale).clamp(0.0, divider_x);
+        let src_y = (balloon.anchor_y_pt * scale).clamp(0.0, page.height_pt);
+        let elbow_x = (divider_x + 2.0).min(card_x0);
+        let mut conn = kurbo::BezPath::new();
+        conn.move_to((src_x, src_y));
+        conn.line_to((elbow_x, src_y));
+        conn.line_to((card_x0, (card_y0 + 10.0).min(card_y1)));
+        list.push(DisplayCommand::StrokePathStyled {
+            path: conn,
+            color: accent,
+            width_pt: 0.75,
+            dash: StrokeDash::Dashed,
+        });
+
+        list.push(DisplayCommand::FillRect {
+            rect: card_rect,
+            color: tint,
+        });
+        list.push(DisplayCommand::StrokeRect {
+            rect: card_rect,
+            color: accent,
+            width_pt: 0.75,
+        });
+
+        let text_dx = (card_x0 + 5.0) as f32;
+        let text_dy = (card_y0 + 5.0) as f32;
+        for run in balloon.runs.iter() {
+            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(run.color), dark);
+            let flags = pack_synthesis_flags(run.synthesis);
+            let glyphs: Vec<PositionedGlyph> = run
+                .glyphs
+                .iter()
+                .map(|g| PositionedGlyph {
+                    glyph_id: g.glyph_id,
+                    x: g.x_pt + text_dx,
+                    y: g.y_pt + text_dy,
+                })
+                .collect();
+            let glyph_cmd_idx = list.commands.len();
+            push_glyph_run(
+                run.font_key.0,
+                run.font_size_pt,
+                color,
+                flags,
+                run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
+                glyphs,
+                list,
+            );
+            if list.commands.len() > glyph_cmd_idx
+                && let Some(sem) = ctx.semantics.as_mut()
+            {
+                sem.record_glyph_run(run, glyph_cmd_idx);
+            }
+        }
+    }
+    if let Some(sem) = ctx.semantics.as_mut() {
+        sem.record_artifact_span(start_idx, list.commands.len());
+    }
 }
 
 fn paint_page_backdrop_and_chrome(
@@ -449,20 +649,31 @@ fn paint_page_backdrop_and_chrome(
     list: &mut PageDisplayList,
 ) -> Result<(), PaintError> {
     let dark_canvas = ctx.options.dark_canvas;
-    // 1. Paper backdrop.
+    // 1. Paper backdrop (and document `<w:background>` / `<v:background>` when active).
     let backdrop_start = list.commands.len();
+    let page_rect = kurbo::Rect::new(0.0, 0.0, page.width_pt, page.height_pt);
     list.push(DisplayCommand::FillRect {
-        rect: kurbo::Rect::new(0.0, 0.0, page.width_pt, page.height_pt),
+        rect: page_rect,
         color: adapt_paper_color_for_dark_canvas(ctx.options.paper_color, dark_canvas),
     });
+    if !suppress_chrome && !dark_canvas && let Some(bg) = ctx.page_background {
+        paint_page_background(ctx, page_rect, bg, list)?;
+    }
     if let Some(sem) = ctx.semantics.as_mut() {
         sem.record_artifact_span(backdrop_start, list.commands.len());
     }
-    if !suppress_chrome {
-        // 2. Page-level borders.
+    if !suppress_chrome && !page.page_borders_in_front && !page.page_borders.is_empty() {
+        // 2. Back page-level borders (`w:pgBorders/@w:zOrder="back"`).
         let pborder_start = list.commands.len();
         for border in page.page_borders.iter() {
-            paint_border_box(border, false, dark_canvas, list);
+            paint_page_border_box(
+                border,
+                page.width_pt,
+                page.height_pt,
+                dark_canvas,
+                ctx.diagnostics.as_mut(),
+                list,
+            );
         }
         if let Some(sem) = ctx.semantics.as_mut() {
             sem.record_artifact_span(pborder_start, list.commands.len());
@@ -1815,6 +2026,12 @@ fn emit_shaped_watermark_run(
     }
 }
 
+fn find_para_shading(para: &ParagraphBox) -> Option<&ShadingBox> {
+    para.shadings
+        .iter()
+        .find(|s| s.kind == ShadingKind::Paragraph && s.rect.width() > 0.0 && s.rect.height() > 0.0)
+}
+
 fn paint_blocks(
     ctx: &mut PaintCtx<'_>,
     blocks: &[BlockBox],
@@ -1824,12 +2041,60 @@ fn paint_blocks(
     if depth >= MAX_BLOCK_DEPTH {
         return Ok(());
     }
-    for block in blocks {
-        match block {
-            BlockBox::Paragraph(para) => paint_paragraph(ctx, para, depth, list)?,
+    let mut idx = 0usize;
+    while idx < blocks.len() {
+        if let BlockBox::Paragraph(first_para) = &blocks[idx]
+            && let Some(first_sh) = find_para_shading(first_para)
+        {
+            let mut cur_y0 = first_sh.rect.y0;
+            let mut cur_y1 = first_sh.rect.y1;
+            let mut end = idx + 1;
+            while end < blocks.len() {
+                let BlockBox::Paragraph(next_para) = &blocks[end] else {
+                    break;
+                };
+                let Some(next_sh) = find_para_shading(next_para) else {
+                    break;
+                };
+                if next_sh.color != first_sh.color
+                    || next_sh.pattern != first_sh.pattern
+                    || (next_sh.rect.x0 - first_sh.rect.x0).abs() > 0.05
+                    || (next_sh.rect.x1 - first_sh.rect.x1).abs() > 0.05
+                    || next_sh.rect.y0 < cur_y0 - 0.05
+                    || next_sh.rect.y0 > cur_y1 + 0.05
+                {
+                    break;
+                }
+                cur_y0 = cur_y0.min(next_sh.rect.y0);
+                cur_y1 = cur_y1.max(next_sh.rect.y1);
+                end += 1;
+            }
+            if end - idx >= 2 {
+                let merged_rect =
+                    kurbo::Rect::new(first_sh.rect.x0, cur_y0, first_sh.rect.x1, cur_y1);
+                paint_shading_box(
+                    merged_rect,
+                    first_sh.color,
+                    first_sh.pattern,
+                    ctx.options.dark_canvas,
+                    ctx.diagnostics.as_mut(),
+                    list,
+                );
+                for blk in &blocks[idx..end] {
+                    if let BlockBox::Paragraph(para) = blk {
+                        paint_paragraph(ctx, para, depth, true, list)?;
+                    }
+                }
+                idx = end;
+                continue;
+            }
+        }
+        match &blocks[idx] {
+            BlockBox::Paragraph(para) => paint_paragraph(ctx, para, depth, false, list)?,
             BlockBox::Table(table) => paint_table(ctx, table, depth, list)?,
             BlockBox::SubDocument(subdoc) => paint_subdocument(ctx, subdoc, list),
         }
+        idx += 1;
     }
     Ok(())
 }
@@ -1929,11 +2194,7 @@ fn paint_table(
     }
     let dark_canvas = ctx.options.dark_canvas;
     for sh in table.shadings.iter() {
-        fill_positive_rect(
-            sh.rect,
-            adapt_shading_for_dark_canvas(rgb_to_rgba8(sh.color), dark_canvas),
-            list,
-        );
+        paint_shading_box(sh.rect, sh.color, sh.pattern, dark_canvas, ctx.diagnostics.as_mut(), list);
     }
     for row in table.rows.iter() {
         let row_start = list.commands.len();
@@ -1961,7 +2222,7 @@ fn paint_table(
     }
     let suppress_shadow = suppresses_page_chrome(ctx.view_mode);
     for border in table.borders.iter() {
-        paint_border_box(border, suppress_shadow, dark_canvas, list);
+        paint_border_box(border, suppress_shadow, dark_canvas, ctx.diagnostics.as_mut(), list);
     }
     if let Some(sem) = ctx.semantics.as_mut() {
         sem.end_scope(PdfBlockRole::Table, list.commands.len());
@@ -2000,6 +2261,7 @@ fn paint_paragraph(
     ctx: &mut PaintCtx<'_>,
     para: &ParagraphBox,
     depth: usize,
+    skip_para_shading: bool,
     list: &mut PageDisplayList,
 ) -> Result<(), PaintError> {
     let suppress_shadow = suppresses_page_chrome(ctx.view_mode);
@@ -2014,14 +2276,13 @@ fn paint_paragraph(
         sem.begin_scope(role, para_start, None);
     }
     for sh in para.shadings.iter() {
-        fill_positive_rect(
-            sh.rect,
-            adapt_shading_for_dark_canvas(rgb_to_rgba8(sh.color), dark_canvas),
-            list,
-        );
+        if skip_para_shading && sh.kind == ShadingKind::Paragraph {
+            continue;
+        }
+        paint_shading_box(sh.rect, sh.color, sh.pattern, dark_canvas, ctx.diagnostics.as_mut(), list);
     }
     for border in para.borders.iter() {
-        paint_border_box(border, suppress_shadow, dark_canvas, list);
+        paint_border_box(border, suppress_shadow, dark_canvas, ctx.diagnostics.as_mut(), list);
     }
     for line in para.lines.iter() {
         paint_paragraph_line(ctx, para, line, has_block_form, depth, list)?;
@@ -2047,11 +2308,7 @@ fn paint_paragraph_line(
     let suppress_shadow = suppresses_page_chrome(ctx.view_mode);
     let dark_canvas = ctx.options.dark_canvas;
     for sh in line.shadings.iter() {
-        fill_positive_rect(
-            sh.rect,
-            adapt_shading_for_dark_canvas(rgb_to_rgba8(sh.color), dark_canvas),
-            list,
-        );
+        paint_shading_box(sh.rect, sh.color, sh.pattern, dark_canvas, ctx.diagnostics.as_mut(), list);
     }
     let line_link_floor = ctx
         .semantics
@@ -2079,7 +2336,7 @@ fn paint_paragraph_line(
         }
     }
     for ib in line.inline_borders.iter() {
-        paint_border_box(ib, suppress_shadow, dark_canvas, list);
+        paint_border_box(ib, suppress_shadow, dark_canvas, ctx.diagnostics.as_mut(), list);
     }
     for tl in line.tab_leaders.iter() {
         paint_tab_leader(tl, dark_canvas, list);
@@ -2189,7 +2446,7 @@ fn paint_run_inner(
             run.font_size_pt,
             color,
             flags,
-            run.variation_coords.as_deref().unwrap_or(&[]),
+            run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
             glyphs,
             list,
         );
@@ -2669,10 +2926,100 @@ fn paint_tab_leader(tl: &TabLeaderBox, dark_canvas: bool, list: &mut PageDisplay
     );
 }
 
+fn paint_page_border_box(
+    border: &BorderBox,
+    page_w: f64,
+    page_h: f64,
+    dark_canvas: bool,
+    diagnostics: Option<&mut FidelityDiagnostics>,
+    list: &mut PageDisplayList,
+) {
+    let cast_shadow = is_page_border_shadow_side(border, page_w, page_h);
+    paint_border_box_inner(border, !cast_shadow, dark_canvas, diagnostics, list);
+}
+
+fn is_page_border_shadow_side(border: &BorderBox, page_w: f64, page_h: f64) -> bool {
+    let r = border.rect;
+    let is_horizontal = if (r.width() - r.height()).abs() > 1e-6 && border.width_pt > 0.0 {
+        let h_err = (r.height() - border.width_pt).abs();
+        let v_err = (r.width() - border.width_pt).abs();
+        if (h_err - v_err).abs() > 1e-6 {
+            h_err < v_err
+        } else {
+            r.width() >= r.height()
+        }
+    } else {
+        r.width() >= r.height()
+    };
+    if is_horizontal {
+        (r.y0 + r.y1) * 0.5 >= page_h * 0.5
+    } else {
+        (r.x0 + r.x1) * 0.5 >= page_w * 0.5
+    }
+}
+
 fn paint_border_box(
     border: &BorderBox,
     suppress_shadow: bool,
     dark_canvas: bool,
+    diagnostics: Option<&mut FidelityDiagnostics>,
+    list: &mut PageDisplayList,
+) {
+    let side_suppress = match border.edge {
+        BorderEdgeKind::Top
+        | BorderEdgeKind::Left
+        | BorderEdgeKind::Between
+        | BorderEdgeKind::Bar
+        | BorderEdgeKind::ColumnSeparator
+        | BorderEdgeKind::NoteSeparator => true,
+        BorderEdgeKind::Bottom
+        | BorderEdgeKind::Right
+        | BorderEdgeKind::PageBorder
+        | BorderEdgeKind::InlineRun
+        | BorderEdgeKind::TableCell => false,
+    };
+    paint_border_box_inner(
+        border,
+        suppress_shadow || side_suppress,
+        dark_canvas,
+        diagnostics,
+        list,
+    );
+}
+
+fn is_supported_border_style(style_lc: &str) -> bool {
+    matches!(
+        style_lc,
+        "single"
+            | "dotted"
+            | "dashed"
+            | "dashsmallgap"
+            | "dotdash"
+            | "dashdotstroked"
+            | "dotdotdash"
+            | "double"
+            | "triple"
+            | "thinthicksmallgap"
+            | "thinthickmediumgap"
+            | "thinthicklargegap"
+            | "thickthinsmallgap"
+            | "thickthinmediumgap"
+            | "thickthinlargegap"
+            | "thinthickthinsmallgap"
+            | "thinthickthinmediumgap"
+            | "thinthickthinlargegap"
+            | "inset"
+            | "outset"
+            | "wave"
+            | "doublewave"
+    )
+}
+
+fn paint_border_box_inner(
+    border: &BorderBox,
+    suppress_shadow: bool,
+    dark_canvas: bool,
+    diagnostics: Option<&mut FidelityDiagnostics>,
     list: &mut PageDisplayList,
 ) {
     if border.width_pt <= 0.0 || !border.width_pt.is_finite() {
@@ -2682,17 +3029,287 @@ fn paint_border_box(
     if val.eq_ignore_ascii_case("none") || val.eq_ignore_ascii_case("nil") {
         return;
     }
+    if let Some(diag) = diagnostics
+        && !is_supported_border_style(&val.to_ascii_lowercase())
+    {
+        diag.record(
+            FidelityDiagnosticKind::UnsupportedBorderStyle,
+            "border_fallback_solid",
+        );
+    }
 
-    let dash = border_style_to_dash(val);
     let path = border_rect_to_path(border);
     let color = adapt_color_for_dark_canvas(rgb_to_rgba8(border.color), dark_canvas);
 
     if border.shadow && !suppress_shadow {
         let shadow_color = Rgba8::rgba(0, 0, 0, 96);
-        let shifted = kurbo::Affine::translate((1.0, 1.0)) * path.clone();
-        emit_border_stroke(shifted, shadow_color, border.width_pt, dash, list);
+        let shadow_w = border.width_pt.clamp(0.75, 2.5);
+        let offset = border.width_pt.clamp(1.0, 2.5);
+        let shadow_path = if border.edge == BorderEdgeKind::InlineRun {
+            let r = border.rect;
+            let mut sp = kurbo::BezPath::new();
+            sp.move_to((r.x0 + offset, r.y1 + offset));
+            sp.line_to((r.x1 + offset, r.y1 + offset));
+            sp.line_to((r.x1 + offset, r.y0 + offset));
+            sp
+        } else {
+            kurbo::Affine::translate((offset, offset)) * path.clone()
+        };
+        emit_border_stroke(
+            shadow_path,
+            shadow_color,
+            shadow_w,
+            border_style_to_dash(val),
+            list,
+        );
     }
-    emit_border_stroke(path, color, border.width_pt, dash, list);
+    emit_styled_border_geometry(val, &path, color, border.width_pt, list);
+}
+
+fn linear_segment_endpoints(path: &kurbo::BezPath) -> Option<(kurbo::Point, kurbo::Point)> {
+    let els = path.elements();
+    if els.len() == 2
+        && let (kurbo::PathEl::MoveTo(p0), kurbo::PathEl::LineTo(p1)) = (els[0], els[1])
+    {
+        return Some((p0, p1));
+    }
+    None
+}
+
+fn offset_segment_path(
+    p0: kurbo::Point,
+    p1: kurbo::Point,
+    nx: f64,
+    ny: f64,
+    off: f64,
+) -> kurbo::BezPath {
+    let mut bp = kurbo::BezPath::new();
+    bp.move_to((p0.x + nx * off, p0.y + ny * off));
+    bp.line_to((p1.x + nx * off, p1.y + ny * off));
+    bp
+}
+
+fn tint_border_color(c: Rgba8, lighten: bool) -> Rgba8 {
+    if lighten {
+        Rgba8::rgba(
+            c.r.saturating_add(((255 - c.r) as f32 * 0.55) as u8),
+            c.g.saturating_add(((255 - c.g) as f32 * 0.55) as u8),
+            c.b.saturating_add(((255 - c.b) as f32 * 0.55) as u8),
+            c.a,
+        )
+    } else {
+        Rgba8::rgba(
+            (c.r as f32 * 0.55) as u8,
+            (c.g as f32 * 0.55) as u8,
+            (c.b as f32 * 0.55) as u8,
+            c.a,
+        )
+    }
+}
+
+fn build_wave_segment_path(
+    p0: kurbo::Point,
+    p1: kurbo::Point,
+    nx: f64,
+    ny: f64,
+    amp: f64,
+    half_period: f64,
+    offset: f64,
+) -> kurbo::BezPath {
+    let dx = p1.x - p0.x;
+    let dy = p1.y - p0.y;
+    let len = dx.hypot(dy);
+    let mut bp = kurbo::BezPath::new();
+    if len <= 1e-3 || half_period <= 1e-3 {
+        bp.move_to((p0.x + nx * offset, p0.y + ny * offset));
+        bp.line_to((p1.x + nx * offset, p1.y + ny * offset));
+        return bp;
+    }
+    let ux = dx / len;
+    let uy = dy / len;
+    let steps = ((len / half_period).ceil() as usize).clamp(2, 512);
+    let step = len / steps as f64;
+    bp.move_to((p0.x + nx * offset, p0.y + ny * offset));
+    for i in 1..=steps {
+        let t = i as f64 * step;
+        let peak = if i == steps {
+            0.0
+        } else if i % 2 == 1 {
+            amp
+        } else {
+            -amp
+        };
+        let off = offset + peak;
+        bp.line_to((p0.x + ux * t + nx * off, p0.y + uy * t + ny * off));
+    }
+    bp
+}
+
+fn emit_styled_border_geometry(
+    val: &str,
+    path: &kurbo::BezPath,
+    color: Rgba8,
+    w: f64,
+    list: &mut PageDisplayList,
+) {
+    let style_lc = val.to_ascii_lowercase();
+    if let Some((p0, p1)) = linear_segment_endpoints(path) {
+        let dx = p1.x - p0.x;
+        let dy = p1.y - p0.y;
+        let len = dx.hypot(dy);
+        let (nx, ny) = if len > 1e-6 {
+            if dy.abs() < dx.abs() {
+                (0.0, 1.0)
+            } else {
+                (1.0, 0.0)
+            }
+        } else {
+            (0.0, 1.0)
+        };
+        match style_lc.as_str() {
+            "triple" => {
+                let sw = (w * 0.45).max(0.45);
+                let step = (w * 0.9).max(sw * 1.6);
+                for off in [-step, 0.0, step] {
+                    let seg = offset_segment_path(p0, p1, nx, ny, off);
+                    emit_border_stroke(seg, color, sw, StrokeDash::Solid, list);
+                }
+                return;
+            }
+            "thinthicksmallgap" | "thinthickmediumgap" | "thinthicklargegap" => {
+                let w_thin = (w * 0.35).max(0.45);
+                let w_thick = w.max(0.9);
+                let gap_mult = if style_lc.contains("large") {
+                    2.4
+                } else if style_lc.contains("medium") {
+                    1.5
+                } else {
+                    0.8
+                };
+                let sep = 0.5 * (w_thin + w_thick) + gap_mult * w_thin;
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, -0.5 * sep),
+                    color,
+                    w_thin,
+                    StrokeDash::Solid,
+                    list,
+                );
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, 0.5 * sep),
+                    color,
+                    w_thick,
+                    StrokeDash::Solid,
+                    list,
+                );
+                return;
+            }
+            "thickthinsmallgap" | "thickthinmediumgap" | "thickthinlargegap" => {
+                let w_thin = (w * 0.35).max(0.45);
+                let w_thick = w.max(0.9);
+                let gap_mult = if style_lc.contains("large") {
+                    2.4
+                } else if style_lc.contains("medium") {
+                    1.5
+                } else {
+                    0.8
+                };
+                let sep = 0.5 * (w_thin + w_thick) + gap_mult * w_thin;
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, -0.5 * sep),
+                    color,
+                    w_thick,
+                    StrokeDash::Solid,
+                    list,
+                );
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, 0.5 * sep),
+                    color,
+                    w_thin,
+                    StrokeDash::Solid,
+                    list,
+                );
+                return;
+            }
+            "thinthickthinsmallgap" | "thinthickthinmediumgap" | "thinthickthinlargegap" => {
+                let w_thin = (w * 0.3).max(0.4);
+                let w_thick = (w * 0.85).max(0.8);
+                let gap_mult = if style_lc.contains("large") {
+                    1.8
+                } else if style_lc.contains("medium") {
+                    1.2
+                } else {
+                    0.7
+                };
+                let sep = 0.5 * (w_thin + w_thick) + gap_mult * w_thin;
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, -sep),
+                    color,
+                    w_thin,
+                    StrokeDash::Solid,
+                    list,
+                );
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, 0.0),
+                    color,
+                    w_thick,
+                    StrokeDash::Solid,
+                    list,
+                );
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, sep),
+                    color,
+                    w_thin,
+                    StrokeDash::Solid,
+                    list,
+                );
+                return;
+            }
+            "inset" | "outset" => {
+                let sw = (w * 0.55).max(0.5);
+                let (c0, c1) = if style_lc == "inset" {
+                    (tint_border_color(color, false), tint_border_color(color, true))
+                } else {
+                    (tint_border_color(color, true), tint_border_color(color, false))
+                };
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, -0.5 * sw),
+                    c0,
+                    sw,
+                    StrokeDash::Solid,
+                    list,
+                );
+                emit_border_stroke(
+                    offset_segment_path(p0, p1, nx, ny, 0.5 * sw),
+                    c1,
+                    sw,
+                    StrokeDash::Solid,
+                    list,
+                );
+                return;
+            }
+            "wave" => {
+                let amp = (w * 0.6).clamp(0.75, 2.2);
+                let half_p = (w * 1.5).clamp(1.8, 4.5);
+                let sw = (w * 0.55).max(0.5);
+                let wp = build_wave_segment_path(p0, p1, nx, ny, amp, half_p, 0.0);
+                emit_border_stroke(wp, color, sw, StrokeDash::Solid, list);
+                return;
+            }
+            "doublewave" => {
+                let amp = (w * 0.45).clamp(0.6, 1.8);
+                let half_p = (w * 1.4).clamp(1.6, 4.0);
+                let sw = (w * 0.45).max(0.45);
+                for off in [-amp * 1.1, amp * 1.1] {
+                    let wp = build_wave_segment_path(p0, p1, nx, ny, amp, half_p, off);
+                    emit_border_stroke(wp, color, sw, StrokeDash::Solid, list);
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    let dash = border_style_to_dash(val);
+    emit_border_stroke(path.clone(), color, w, dash, list);
 }
 
 fn emit_border_stroke(
@@ -2800,15 +3417,23 @@ fn paint_drawing_box(
     if let Some(sem) = ctx.semantics.as_mut() {
         sem.begin_scope(drawing_role, fig_start, alt_text);
     }
-    if let Some(rel_id) = drawing.embed_rel_id.as_deref() {
+    let blip_handled_by_fill = matches!(drawing.shape_fill.as_deref(), Some(ShapeFill::Blip { .. }));
+    if !blip_handled_by_fill
+        && let Some(rel_id) = drawing.embed_rel_id.as_deref()
+    {
         paint_embedded_drawing_media(ctx, drawing, rel_id, list)?;
     }
 
     // `DrawingBox::vector_path` already includes `rotation_deg`, `flip_h`, and `flip_v`
     // applied by `rocx-layout`; do not double-transform or emit empty transform wrappers.
     let dark_canvas = ctx.options.dark_canvas;
+    if let Some(fill) = drawing.shape_fill.as_deref() {
+        paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
+    }
     if let Some(vpath) = &drawing.vector_path {
-        if let Some(fill) = drawing.fill_color {
+        if drawing.shape_fill.is_none()
+            && let Some(fill) = drawing.fill_color
+        {
             list.push(DisplayCommand::FillPath {
                 path: vpath.clone(),
                 color: adapt_shading_for_dark_canvas(rgb_to_rgba8(fill), dark_canvas),
@@ -2849,7 +3474,7 @@ fn paint_drawing_box(
     }
 
     if !drawing.diagram_shapes.is_empty() {
-        paint_diagram_shape_slice(&drawing.diagram_shapes, dark_canvas, list);
+        paint_diagram_shapes_for_drawing(ctx, drawing, list)?;
     }
 
     if let Some(card) = &drawing.attachment_card {
@@ -2894,6 +3519,7 @@ fn paint_diagram_run(
     run: &PositionedRun,
     effective_fill: Option<Rgba8>,
     dark_canvas: bool,
+    semantics: Option<&mut SemanticCollector<'_>>,
     list: &mut PageDisplayList,
 ) {
     if run.kind == PositionedRunKind::Hidden || run.glyphs.is_empty() {
@@ -2910,15 +3536,156 @@ fn paint_diagram_run(
             y: g.y_pt,
         })
         .collect();
+    let glyph_cmd_idx = list.commands.len();
     push_glyph_run(
         run.font_key.0,
         run.font_size_pt,
         color,
         flags,
-        run.variation_coords.as_deref().unwrap_or(&[]),
+        run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
         glyphs,
         list,
     );
+    if list.commands.len() > glyph_cmd_idx
+        && let Some(sem) = semantics
+    {
+        sem.record_glyph_run(run, glyph_cmd_idx);
+    }
+}
+
+fn shape_stroke_dash_to_ir(dash: ShapeStrokeDash) -> StrokeDash {
+    match dash {
+        ShapeStrokeDash::Solid => StrokeDash::Solid,
+        ShapeStrokeDash::Dash => StrokeDash::Dashed,
+        ShapeStrokeDash::Dot => StrokeDash::Dotted,
+        ShapeStrokeDash::DashDot => StrokeDash::DashDot,
+    }
+}
+
+fn rect_to_closed_path(r: kurbo::Rect) -> kurbo::BezPath {
+    let mut bp = kurbo::BezPath::new();
+    bp.move_to((r.x0, r.y0));
+    bp.line_to((r.x1, r.y0));
+    bp.line_to((r.x1, r.y1));
+    bp.line_to((r.x0, r.y1));
+    bp.close_path();
+    bp
+}
+
+fn paint_single_diagram_shape(
+    shape: &DiagramShapeBox,
+    dark_canvas: bool,
+    mut semantics: Option<&mut SemanticCollector<'_>>,
+    list: &mut PageDisplayList,
+) {
+    let effective_fill = shape
+        .fill_color
+        .map(|c| adapt_shading_for_dark_canvas(rgb_to_rgba8(c), dark_canvas));
+    if let Some(vpath) = &shape.vector_path {
+        if let Some(fill_color) = effective_fill {
+            list.push(DisplayCommand::FillPath {
+                path: vpath.clone(),
+                color: fill_color,
+            });
+        }
+        if let Some(stroke) = shape.stroke_color
+            && shape.stroke_width_pt > 0.0
+            && shape.stroke_width_pt.is_finite()
+        {
+            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
+            if shape.stroke_dash == ShapeStrokeDash::Solid {
+                list.push(DisplayCommand::StrokePath {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: shape.stroke_width_pt,
+                });
+            } else {
+                list.push(DisplayCommand::StrokePathStyled {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: shape.stroke_width_pt as f32,
+                    dash: shape_stroke_dash_to_ir(shape.stroke_dash),
+                });
+            }
+        }
+    } else {
+        if let Some(fill_color) = effective_fill {
+            fill_positive_rect(shape.rect, fill_color, list);
+        }
+        if let Some(stroke) = shape.stroke_color
+            && shape.stroke_width_pt > 0.0
+            && shape.stroke_width_pt.is_finite()
+            && shape.rect.width() > 0.0
+            && shape.rect.height() > 0.0
+        {
+            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
+            if shape.stroke_dash == ShapeStrokeDash::Solid {
+                list.push(DisplayCommand::StrokeRect {
+                    rect: shape.rect,
+                    color,
+                    width_pt: shape.stroke_width_pt,
+                });
+            } else {
+                list.push(DisplayCommand::StrokePathStyled {
+                    path: rect_to_closed_path(shape.rect),
+                    color,
+                    width_pt: shape.stroke_width_pt as f32,
+                    dash: shape_stroke_dash_to_ir(shape.stroke_dash),
+                });
+            }
+        }
+    }
+    for run in &shape.runs {
+        paint_diagram_run(run, effective_fill, dark_canvas, semantics.as_deref_mut(), list);
+    }
+}
+
+fn paint_diagram_shapes_for_drawing(
+    ctx: &mut PaintCtx<'_>,
+    drawing: &DrawingBox,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    let dark_canvas = ctx.options.dark_canvas;
+    for shape in drawing.diagram_shapes.iter() {
+        if let Some(img) = &shape.image {
+            let pic_drawing = DrawingBox {
+                node_id: drawing.node_id,
+                part_id: drawing.part_id.clone(),
+                embed_rel_id: Some(img.embed_rel_id.clone()),
+                rect: shape.rect,
+                rotation_deg: img.rotation_deg,
+                flip_h: img.flip_h,
+                flip_v: img.flip_v,
+                opacity: img.opacity,
+                crop: img.crop,
+                vector_path: None,
+                fill_color: None,
+                stroke_color: None,
+                stroke_width_pt: 0.0,
+                textbox_blocks: Arc::from([]),
+                image_effects: img.image_effects,
+                stroke_dash: ShapeStrokeDash::Solid,
+                linked_txbx_id: None,
+                linked_txbx_seq: None,
+                has_overflow: false,
+                diagram_shapes: Arc::from([]),
+                attachment_card: None,
+                shape_fill: None,
+            };
+            paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
+        }
+        if let Some(shape_fill) = shape.shape_fill.as_deref() {
+            paint_shape_fill(
+                ctx,
+                shape.rect,
+                shape.vector_path.as_ref(),
+                shape_fill,
+                list,
+            )?;
+        }
+        paint_single_diagram_shape(shape, dark_canvas, ctx.semantics.as_mut(), list);
+    }
+    Ok(())
 }
 
 fn paint_diagram_shape_slice(
@@ -2927,46 +3694,10 @@ fn paint_diagram_shape_slice(
     list: &mut PageDisplayList,
 ) {
     for shape in shapes {
-        let effective_fill = shape
-            .fill_color
-            .map(|c| adapt_shading_for_dark_canvas(rgb_to_rgba8(c), dark_canvas));
-        if let Some(vpath) = &shape.vector_path {
-            if let Some(fill_color) = effective_fill {
-                list.push(DisplayCommand::FillPath {
-                    path: vpath.clone(),
-                    color: fill_color,
-                });
-            }
-            if let Some(stroke) = shape.stroke_color
-                && shape.stroke_width_pt > 0.0
-                && shape.stroke_width_pt.is_finite()
-            {
-                list.push(DisplayCommand::StrokePath {
-                    path: vpath.clone(),
-                    color: adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas),
-                    width_pt: shape.stroke_width_pt,
-                });
-            }
-        } else {
-            if let Some(fill_color) = effective_fill {
-                fill_positive_rect(shape.rect, fill_color, list);
-            }
-            if let Some(stroke) = shape.stroke_color
-                && shape.stroke_width_pt > 0.0
-                && shape.stroke_width_pt.is_finite()
-                && shape.rect.width() > 0.0
-                && shape.rect.height() > 0.0
-            {
-                list.push(DisplayCommand::StrokeRect {
-                    rect: shape.rect,
-                    color: adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas),
-                    width_pt: shape.stroke_width_pt,
-                });
-            }
+        if let Some(shape_fill) = shape.shape_fill.as_deref() {
+            paint_procedural_shape_fill(shape.rect, shape.vector_path.as_ref(), shape_fill, list);
         }
-        for run in &shape.runs {
-            paint_diagram_run(run, effective_fill, dark_canvas, list);
-        }
+        paint_single_diagram_shape(shape, dark_canvas, None, list);
     }
 }
 
@@ -3174,9 +3905,9 @@ fn paint_attachment_card(
                 path: rounded_card_path(pill_rect, 3.0),
                 color: accent,
             });
-            paint_diagram_run(run, Some(accent), false, list);
+            paint_diagram_run(run, Some(accent), false, None, list);
         } else {
-            paint_diagram_run(run, Some(run_bg), effective_dark, list);
+            paint_diagram_run(run, Some(run_bg), effective_dark, None, list);
         }
     }
 }
@@ -3195,21 +3926,47 @@ fn lookup_predecoded_media<'a>(
         .map(|(_, v)| v)
 }
 
-fn load_cached_media(
-    options: &PaintOptions,
-    pkg: &OoxmlPackage,
-    drawing: &DrawingBox,
+fn load_cached_media_part_rel(
+    ctx: &mut PaintCtx<'_>,
+    part_id: &PartId,
     rel_id: &str,
 ) -> Result<Option<CachedMedia>, PaintError> {
-    let Some(rel) = pkg
-        .relationships()
-        .find_by_id(Some(&drawing.part_id), rel_id)
-    else {
+    let key = (part_id.as_str().to_owned(), rel_id.to_owned());
+    if !ctx.media_cache.contains_key(&key) {
+        let Some(media) = load_media_from_package(ctx.options, ctx.pkg, part_id, rel_id)? else {
+            if ctx.pkg.relationships().find_by_id(Some(part_id), rel_id).is_none() {
+                ctx.record_diag(
+                    FidelityDiagnosticKind::MissingMediaRelationship,
+                    "unresolved_rel_id",
+                );
+            } else if ctx.options.strict_predecoded_media {
+                ctx.record_diag(
+                    FidelityDiagnosticKind::UnsupportedEmbeddedMedia,
+                    "skipped_strict_predecoded",
+                );
+            }
+            return Ok(None);
+        };
+        if ctx.media_cache.len() >= MAX_PAINT_MEDIA_CACHE_ENTRIES {
+            ctx.media_cache.pop_first();
+        }
+        ctx.media_cache.insert(key.clone(), media);
+    }
+    Ok(ctx.media_cache.get(&key).cloned())
+}
+
+fn load_media_from_package(
+    options: &PaintOptions,
+    pkg: &OoxmlPackage,
+    part_id: &PartId,
+    rel_id: &str,
+) -> Result<Option<CachedMedia>, PaintError> {
+    let Some(rel) = pkg.relationships().find_by_id(Some(part_id), rel_id) else {
         return Ok(None);
     };
     if rel.target_mode != TargetMode::Internal {
         return Err(PaintError::ExternalRelationshipRejected {
-            part: drawing.part_id.as_str().to_owned(),
+            part: part_id.as_str().to_owned(),
             rel_id: rel_id.to_owned(),
             target: rel.raw_target.clone(),
         });
@@ -3255,24 +4012,315 @@ fn load_cached_media(
     Ok(Some(media))
 }
 
+fn paint_shading_box(
+    rect: kurbo::Rect,
+    color: RgbColor,
+    pattern: Option<ShadingPatternSpec>,
+    dark_canvas: bool,
+    diagnostics: Option<&mut FidelityDiagnostics>,
+    list: &mut PageDisplayList,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    if let Some(pat) = pattern
+        && !dark_canvas
+    {
+        if let Some(image) = crate::fills::rasterize_wml_shading_pattern(
+            rect,
+            pat,
+            rgb_to_rgba8(pat.fg_color),
+            rgb_to_rgba8(color),
+        ) {
+            list.push(DisplayCommand::DrawImage {
+                rect,
+                image,
+                opacity: 1.0,
+            });
+            return;
+        }
+        if let Some(diag) = diagnostics {
+            diag.record(
+                FidelityDiagnosticKind::UnsupportedFillPattern,
+                "shading_pattern_fallback",
+            );
+        }
+    }
+    fill_positive_rect(
+        rect,
+        adapt_shading_for_dark_canvas(rgb_to_rgba8(color), dark_canvas),
+        list,
+    );
+}
+
+fn paint_page_background(
+    ctx: &mut PaintCtx<'_>,
+    page_rect: kurbo::Rect,
+    bg: &PageBackground,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    fill_positive_rect(page_rect, rgb_to_rgba8(bg.base_color), list);
+    let Some(fill) = &bg.fill else {
+        return Ok(());
+    };
+    match fill {
+        VmlBackgroundFill::PatternImage {
+            part_id,
+            rel_id,
+            fg_color,
+            bg_color,
+        } => {
+            if let Some(CachedMedia::Raster(tile)) =
+                load_cached_media_part_rel(ctx, part_id, rel_id)?
+                && let Some(image) = crate::fills::rasterize_vml_pattern_page(
+                    page_rect.width(),
+                    page_rect.height(),
+                    &tile,
+                    rgb_to_rgba8(*fg_color),
+                    rgb_to_rgba8(*bg_color),
+                )
+            {
+                list.push(DisplayCommand::DrawImage {
+                    rect: page_rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+        VmlBackgroundFill::FrameImage { part_id, rel_id } => {
+            if let Some(CachedMedia::Raster(image)) =
+                load_cached_media_part_rel(ctx, part_id, rel_id)?
+            {
+                list.push(DisplayCommand::DrawImage {
+                    rect: page_rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+        VmlBackgroundFill::TileImage { part_id, rel_id } => {
+            if let Some(CachedMedia::Raster(tile)) =
+                load_cached_media_part_rel(ctx, part_id, rel_id)?
+                && let Some(image) = crate::fills::rasterize_tile_image(page_rect, &tile, 1.0, None)
+            {
+                list.push(DisplayCommand::DrawImage {
+                    rect: page_rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+        VmlBackgroundFill::LinearGradient {
+            angle_deg, stops, ..
+        } => {
+            if let Some(image) = crate::fills::rasterize_linear_gradient(
+                page_rect,
+                *angle_deg,
+                true,
+                stops,
+                None,
+            ) {
+                list.push(DisplayCommand::DrawImage {
+                    rect: page_rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+        VmlBackgroundFill::RadialGradient {
+            center_x,
+            center_y,
+            stops,
+        } => {
+            if let Some(image) = crate::fills::rasterize_radial_gradient(
+                page_rect,
+                *center_x,
+                *center_y,
+                stops,
+                None,
+            ) {
+                list.push(DisplayCommand::DrawImage {
+                    rect: page_rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn paint_procedural_shape_fill(
+    rect: kurbo::Rect,
+    vector_path: Option<&kurbo::BezPath>,
+    fill: &ShapeFill,
+    list: &mut PageDisplayList,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    match fill {
+        ShapeFill::LinearGradient { angle_deg, stops } => {
+            if let Some(image) = crate::fills::rasterize_linear_gradient(
+                rect,
+                *angle_deg,
+                false,
+                stops,
+                vector_path,
+            ) {
+                list.push(DisplayCommand::DrawImage {
+                    rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+        ShapeFill::RadialGradient {
+            center_x,
+            center_y,
+            stops,
+        } => {
+            if let Some(image) = crate::fills::rasterize_radial_gradient(
+                rect,
+                *center_x,
+                *center_y,
+                stops,
+                vector_path,
+            ) {
+                list.push(DisplayCommand::DrawImage {
+                    rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+        ShapeFill::Pattern {
+            preset,
+            fg_color,
+            fg_alpha,
+            bg_color,
+            bg_alpha,
+        } => {
+            let fg = Rgba8::rgba(
+                fg_color.r,
+                fg_color.g,
+                fg_color.b,
+                (fg_alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            );
+            let bg = Rgba8::rgba(
+                bg_color.r,
+                bg_color.g,
+                bg_color.b,
+                (bg_alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            );
+            if let Some(image) =
+                crate::fills::rasterize_ooxml_pattern(rect, preset, fg, bg, vector_path)
+            {
+                list.push(DisplayCommand::DrawImage {
+                    rect,
+                    image,
+                    opacity: 1.0,
+                });
+            }
+        }
+        ShapeFill::Blip { .. } => {}
+    }
+}
+
+fn paint_shape_fill(
+    ctx: &mut PaintCtx<'_>,
+    rect: kurbo::Rect,
+    vector_path: Option<&kurbo::BezPath>,
+    fill: &ShapeFill,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return Ok(());
+    }
+    match fill {
+        ShapeFill::LinearGradient { .. }
+        | ShapeFill::RadialGradient { .. }
+        | ShapeFill::Pattern { .. } => {
+            paint_procedural_shape_fill(rect, vector_path, fill, list);
+        }
+        ShapeFill::Blip {
+            part_id,
+            rel_id,
+            stretch_fill_rect,
+            crop,
+            opacity,
+            tile,
+        } => {
+            let alpha = opacity.clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                return Ok(());
+            }
+            let Some(media) = load_cached_media_part_rel(ctx, part_id, rel_id)? else {
+                return Ok(());
+            };
+            if *tile {
+                if let CachedMedia::Raster(tile_img) = media
+                    && let Some(image) =
+                        crate::fills::rasterize_tile_image(rect, &tile_img, alpha, vector_path)
+                {
+                    list.push(DisplayCommand::DrawImage {
+                        rect,
+                        image,
+                        opacity: 1.0,
+                    });
+                }
+                return Ok(());
+            }
+            let target_rect = match stretch_fill_rect {
+                Some([l, t, r, b]) => {
+                    let x0 = rect.x0 + rect.width() * *l;
+                    let y0 = rect.y0 + rect.height() * *t;
+                    let x1 = rect.x1 - rect.width() * *r;
+                    let y1 = rect.y1 - rect.height() * *b;
+                    kurbo::Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+                }
+                None => rect,
+            };
+            let has_crop = crop.left > 1e-6
+                || crop.top > 1e-6
+                || crop.right > 1e-6
+                || crop.bottom > 1e-6;
+            let paint_rect = if has_crop {
+                expanded_cropped_rect(target_rect, *crop)
+            } else {
+                target_rect
+            };
+            let needs_clip = has_crop || stretch_fill_rect.is_some();
+            if needs_clip {
+                list.push(DisplayCommand::PushClip(rect));
+            }
+            if let CachedMedia::Raster(image) = media {
+                list.push(DisplayCommand::DrawImage {
+                    rect: paint_rect,
+                    image,
+                    opacity: alpha,
+                });
+            } else {
+                ctx.record_diag(
+                    FidelityDiagnosticKind::UnsupportedFillPattern,
+                    "non_raster_blip_fill",
+                );
+            }
+            if needs_clip {
+                list.push(DisplayCommand::PopClip);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn paint_embedded_drawing_media(
     ctx: &mut PaintCtx<'_>,
     drawing: &DrawingBox,
     rel_id: &str,
     list: &mut PageDisplayList,
 ) -> Result<(), PaintError> {
-    let key = (drawing.part_id.as_str().to_owned(), rel_id.to_owned());
-    if !ctx.media_cache.contains_key(&key) {
-        let Some(media) = load_cached_media(ctx.options, ctx.pkg, drawing, rel_id)? else {
-            return Ok(());
-        };
-        if ctx.media_cache.len() >= MAX_PAINT_MEDIA_CACHE_ENTRIES {
-            ctx.media_cache.pop_first();
-        }
-        ctx.media_cache.insert(key.clone(), media);
-    }
-
-    let Some(cached) = ctx.media_cache.get(&key).cloned() else {
+    let Some(cached) = load_cached_media_part_rel(ctx, &drawing.part_id, rel_id)? else {
         return Ok(());
     };
     let opacity = if drawing.opacity.is_finite() {
@@ -4801,9 +5849,11 @@ mod tests {
             fonts: &fonts,
             options: &options,
             view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
+            page_background: None,
             media_cache: BTreeMap::new(),
             filtered_raster_cache: BTreeMap::new(),
             semantics: None,
+            diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
             line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
         };
@@ -4831,6 +5881,7 @@ mod tests {
             has_overflow: false,
             diagram_shapes: Arc::from([]),
             attachment_card: None,
+            shape_fill: None,
         };
 
         let d1 = make_drawing(kurbo::Rect::new(72.0, 72.0, 152.0, 112.0), 0.0, false);
@@ -6821,9 +7872,11 @@ mod tests {
             fonts: &fonts,
             options: &opts,
             view_mode: DocumentViewMode::PrintLayout,
+            page_background: None,
             media_cache: std::collections::BTreeMap::new(),
             filtered_raster_cache: std::collections::BTreeMap::new(),
             semantics: None,
+            diagnostics: None,
             style_spotlight_indices: std::collections::BTreeMap::new(),
             line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
         };
@@ -6860,9 +7913,10 @@ mod tests {
                 advance_pt: 8.0,
                 utf16_len: 1,
             }]),
-            variation_coords: Some(Arc::from([
+            variation_coords: Some(Arc::new(vec![
                 FontVariationCoord::new(*b"wght", 625.0).unwrap()
             ])),
+            synthetic_text: None,
         };
         super::paint_run(&mut ctx, &run, 0, &mut page);
         assert!(matches!(
@@ -7272,6 +8326,7 @@ mod tests {
             has_overflow: false,
             diagram_shapes: Arc::from([]),
             attachment_card: None,
+            shape_fill: None,
         };
         let rel_id = layout_fx.pages[0]
             .columns
@@ -7296,9 +8351,11 @@ mod tests {
             fonts: &fonts,
             options: &opts,
             view_mode: DocumentViewMode::PrintLayout,
+            page_background: None,
             media_cache: std::collections::BTreeMap::new(),
             filtered_raster_cache: std::collections::BTreeMap::new(),
             semantics: None,
+            diagnostics: None,
             style_spotlight_indices: std::collections::BTreeMap::new(),
             line_number_color: crate::Rgba8::BLACK,
         };
@@ -7374,9 +8431,11 @@ mod tests {
             fonts: &fonts,
             options: &opts,
             view_mode: DocumentViewMode::PrintLayout,
+            page_background: None,
             media_cache: BTreeMap::new(),
             filtered_raster_cache: BTreeMap::new(),
             semantics: None,
+            diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
             line_number_color: crate::Rgba8::BLACK,
         };
@@ -7403,6 +8462,7 @@ mod tests {
             has_overflow: false,
             diagram_shapes: Arc::from([]),
             attachment_card: None,
+            shape_fill: None,
         };
 
         let mut list_solid = PageDisplayList::new(0, 612.0, 792.0).unwrap();
@@ -7997,9 +9057,11 @@ mod tests {
             fonts: &fonts,
             options: &opts,
             view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
+            page_background: None,
             media_cache: BTreeMap::new(),
             filtered_raster_cache: BTreeMap::new(),
             semantics: None,
+            diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
             line_number_color: Rgba8::BLACK,
         };
@@ -8025,6 +9087,7 @@ mod tests {
             has_overflow: false,
             diagram_shapes: Arc::from([]),
             attachment_card: None,
+            shape_fill: None,
         };
         let mut list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
         paint_embedded_drawing_media(&mut ctx, &drawing, &rid, &mut list)
@@ -8046,9 +9109,11 @@ mod tests {
             fonts: &fonts,
             options: &strict_empty,
             view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
+            page_background: None,
             media_cache: BTreeMap::new(),
             filtered_raster_cache: BTreeMap::new(),
             semantics: None,
+            diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
             line_number_color: Rgba8::BLACK,
         };
@@ -8079,5 +9144,70 @@ mod tests {
         assert_eq!(single.content_hash(), full[0].content_hash());
         assert_eq!(single, full[0]);
         assert!(super::paint_single_page_layout(&layout, 99, &pkg, &fonts, &opts).is_err());
+    }
+
+    #[test]
+    fn paint_document_layout_with_diagnostics_captures_border_and_media_fallbacks() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, DRAWINGML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            PIC_NS, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, RELS_NS, WML_NS,
+            WP_NS, write_zip_deterministic,
+        };
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}" xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}"><w:body>
+                <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Missing"/><a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Missing"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rMissing"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+                <w:sectPr><w:pgBorders><w:top w:val="apples" w:sz="12" w:space="4" w:color="000000"/></w:pgBorders><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly);
+        let measurer = rocx_fonts::ShapedTextMeasurer::new(std::sync::Arc::new(
+            rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly),
+        ));
+        let layout = rocx_layout::layout_document_full(
+            &pkg,
+            &measurer,
+            None,
+            &rocx_layout::LayoutOptions::default(),
+        )
+        .expect("layout");
+        let opts = crate::PaintOptions::default();
+        let (_pages, _sem, diag) =
+            super::paint_document_layout_with_diagnostics(&layout, &pkg, &fonts, &opts)
+                .expect("paint with diagnostics");
+        let entries = diag.entries();
+        assert!(entries.iter().any(|e| {
+            e.kind == rocx_contracts::FidelityDiagnosticKind::UnsupportedBorderStyle
+                && e.code == "border_fallback_solid"
+        }));
+        assert!(entries.iter().any(|e| {
+            e.kind == rocx_contracts::FidelityDiagnosticKind::MissingMediaRelationship
+                && e.code == "unresolved_rel_id"
+        }));
     }
 }

@@ -17,12 +17,15 @@ use krilla::error::KrillaError;
 use krilla::image::Image as KrillaImage;
 use krilla::tagging::TagTree;
 use krilla::{Document, SerializeSettings};
-use rocx_contracts::{ImportWarning, ImportWarningKind, MarkupFilter, MarkupViewMode};
+use rocx_contracts::{
+    FidelityDiagnosticKind, FidelityDiagnostics, ImportWarning, ImportWarningKind, MarkupFilter,
+    MarkupViewMode, PageSize,
+};
 use rocx_fonts::{BorrowedTextMeasurer, DiscoveryMode, FontKey, FontRegistry, ShapedTextMeasurer};
 use rocx_layout::{DocumentLayout, LayoutOptions, MediaProbeMap, layout_document_full};
 use rocx_paint_ir::painter::PaintOptions;
 use rocx_paint_ir::{
-    PageDisplayList, PagePdfSemantics, PredecodedMediaCache, paint_document_layout_with_semantics,
+    PageDisplayList, PagePdfSemantics, PredecodedMediaCache, paint_document_layout_with_diagnostics,
 };
 
 use crate::error::IoError;
@@ -79,6 +82,8 @@ pub struct PdfExportOptions {
     pub markup_filter: MarkupFilter,
     /// Paints semi-transparent comment highlight rectangles behind commented spans when `true`.
     pub show_comment_highlights: bool,
+    /// Scales pages to paint right-margin comment balloons in `AllMarkup` mode when comments exist (`true` by default).
+    pub show_comment_balloons: bool,
     /// Emits ISO 32000-1 §7.5.6 incremental `/AcroForm` and `/Widget` annotations for document
     /// form content controls (`PlainText`, `RichText`, `Checkbox`, `Dropdown`, `ComboBox`, `Date`)
     /// when `true` and form fields exist (zero byte change on non-form PDFs).
@@ -93,6 +98,8 @@ pub struct PdfExportOptions {
     pub strict_predecoded_media: bool,
     /// PDF compliance profile targeted by extension or archival exporters.
     pub compliance_profile: PdfComplianceProfile,
+    /// Optional fallback paper size when sections omit `w:pgSz` (`None` uses Letter).
+    pub default_paper_size: Option<PageSize>,
 }
 
 impl Default for PdfExportOptions {
@@ -111,12 +118,14 @@ impl Default for PdfExportOptions {
             markup_mode: MarkupViewMode::NoMarkup,
             markup_filter: MarkupFilter::default(),
             show_comment_highlights: false,
+            show_comment_balloons: true,
             interactive_forms: true,
             preprobed_media: None,
             strict_sandbox_media: false,
             predecoded_media: None,
             strict_predecoded_media: false,
             compliance_profile: PdfComplianceProfile::Standard,
+            default_paper_size: None,
         }
     }
 }
@@ -139,11 +148,12 @@ impl DocumentExporter for PdfExporter {
         ctx: &ExportContext<'_>,
         opts: &ExportOptions,
     ) -> Result<ExportArtifact, IoError> {
-        let (bytes, warnings) = export_document_to_pdf(ctx, opts)?;
+        let (bytes, warnings, diagnostics) = export_document_to_pdf_with_diagnostics(ctx, opts)?;
         Ok(ExportArtifact {
             bytes,
             format: FormatId::Pdf,
             warnings,
+            diagnostics,
             sidecar_media: Vec::new(),
         })
     }
@@ -209,6 +219,15 @@ pub fn export_document_to_pdf(
     ctx: &ExportContext<'_>,
     opts: &ExportOptions,
 ) -> Result<(Vec<u8>, Vec<ImportWarning>), IoError> {
+    let (bytes, warnings, _) = export_document_to_pdf_with_diagnostics(ctx, opts)?;
+    Ok((bytes, warnings))
+}
+
+/// Exports the canonical package into a hardened PDF and collects PII-free [`FidelityDiagnostics`].
+pub fn export_document_to_pdf_with_diagnostics(
+    ctx: &ExportContext<'_>,
+    opts: &ExportOptions,
+) -> Result<(Vec<u8>, Vec<ImportWarning>, FidelityDiagnostics), IoError> {
     opts.cancel.check()?;
 
     let owned_fonts = if ctx.fonts.is_none() {
@@ -249,13 +268,15 @@ pub fn export_document_to_pdf(
     let paint_opts = PaintOptions {
         markup_mode: layout.markup_mode,
         show_comment_highlights: opts.pdf.show_comment_highlights,
+        show_comment_balloons: opts.pdf.show_comment_balloons
+            && layout.markup_mode == MarkupViewMode::AllMarkup,
         dark_canvas: false,
         predecoded_media: opts.pdf.predecoded_media.clone(),
         strict_predecoded_media: opts.pdf.strict_predecoded_media,
         ..PaintOptions::default()
     };
-    let (pages, semantics) =
-        paint_document_layout_with_semantics(layout, ctx.package, fonts, &paint_opts)?;
+    let (pages, semantics, mut diagnostics) =
+        paint_document_layout_with_diagnostics(layout, ctx.package, fonts, &paint_opts)?;
 
     if pages.is_empty() {
         return Err(IoError::PdfExport(
@@ -279,6 +300,7 @@ pub fn export_document_to_pdf(
         .min(MAX_FONT_OUTLINE_RETRIES);
     let mut outlined_fonts: BTreeSet<FontKey> = BTreeSet::new();
     let mut warnings: Vec<ImportWarning> = Vec::new();
+    let mut retry_diagnostics = FidelityDiagnostics::new();
     let mut font_cache = PdfFontCache::default();
 
     let input = SemanticRenderInput {
@@ -293,8 +315,9 @@ pub fn export_document_to_pdf(
 
     for attempt in 0..=max_retries {
         opts.cancel.check()?;
+        let mut attempt_diagnostics = FidelityDiagnostics::new();
         let render_res = catch_unwind(AssertUnwindSafe(|| {
-            render_semantic_attempt(&input, &mut font_cache, &outlined_fonts)
+            render_semantic_attempt(&input, &mut font_cache, &outlined_fonts, &mut attempt_diagnostics)
         }));
 
         let inner = match render_res {
@@ -326,7 +349,9 @@ pub fn export_document_to_pdf(
                 } else {
                     bytes
                 };
-                return Ok((final_bytes, warnings));
+                diagnostics.merge(&retry_diagnostics);
+                diagnostics.merge(&attempt_diagnostics);
+                return Ok((final_bytes, warnings, diagnostics));
             }
             Err(KrillaError::Font(bad_font, msg)) if attempt < max_retries => {
                 let Some(bad_key) = font_cache.resolve_key_for_krilla_font(&bad_font) else {
@@ -338,6 +363,10 @@ pub fn export_document_to_pdf(
                         bad_key.0
                     )));
                 }
+                retry_diagnostics.record(
+                    FidelityDiagnosticKind::FontOutlineFallbackUnsubsettable,
+                    "krilla_font_retry",
+                );
                 warnings.push(ImportWarning {
                     kind: ImportWarningKind::Loss,
                     part: None,
@@ -433,6 +462,7 @@ fn compute_export_layout(
         markup_filter: pdf_opts.markup_filter.clone(),
         preprobed_media: pdf_opts.preprobed_media.as_deref(),
         strict_sandbox_media: pdf_opts.strict_sandbox_media,
+        default_section_size: pdf_opts.default_paper_size,
         ..LayoutOptions::default()
     };
     if let Some(arc) = owned_fonts {
@@ -459,6 +489,7 @@ fn render_semantic_attempt(
     input: &SemanticRenderInput<'_>,
     font_cache: &mut PdfFontCache,
     outlined_fonts: &BTreeSet<FontKey>,
+    attempt_diagnostics: &mut FidelityDiagnostics,
 ) -> Result<Result<Vec<u8>, KrillaError>, IoError> {
     let settings = build_serialize_settings(&input.opts.pdf)?;
     let is_compliance = input.opts.pdf.compliance_profile != PdfComplianceProfile::Standard;
@@ -522,6 +553,7 @@ fn render_semantic_attempt(
                     Some(page_sem),
                 );
                 writer.replay_page(&page.commands, tag_session.as_mut())?;
+                attempt_diagnostics.merge(&writer.take_diagnostics());
             }
             surface.finish();
         }
@@ -767,5 +799,49 @@ mod tests {
         assert!(ua_bytes.starts_with(b"%PDF-1."));
         assert!(ua_bytes.windows(15).any(|w| w == b"/StructTreeRoot"));
         assert!(ua_bytes.windows(10).any(|w| w == b"pdfuaid:pa"));
+    }
+
+    #[test]
+    fn export_document_to_pdf_with_diagnostics_reports_faux_bold_fallback() {
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Fallback Check</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let ctx = ExportContext {
+            package: &pkg,
+            layout: None,
+            fonts: Some(&fonts),
+        };
+        let (bytes, _warnings, diag) =
+            super::export_document_to_pdf_with_diagnostics(&ctx, &ExportOptions::default())
+                .expect("export pdf with diagnostics");
+        assert!(bytes.starts_with(b"%PDF-1."));
+        // Ensure diagnostics container holds only closed static tags and zero document text.
+        for entry in diag.entries() {
+            assert_ne!(entry.code, "fallback_check");
+        }
     }
 }

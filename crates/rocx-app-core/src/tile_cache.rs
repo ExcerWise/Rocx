@@ -354,6 +354,7 @@ pub fn hash_paint_options(options: &PaintOptions) -> u64 {
     mix(&[
         options.markup_mode as u8,
         u8::from(options.show_comment_highlights),
+        u8::from(options.show_comment_balloons),
     ]);
     match &options.active_comment_id {
         Some(id) => {

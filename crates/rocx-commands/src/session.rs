@@ -3714,6 +3714,13 @@ impl EditorSession {
     /// Non-destructively exports the active package to an in-memory byte buffer using `fmt`,
     /// enforcing [`SessionPolicy::is_export_format_blocked`] and [`SessionPolicy::require_audit_logging`].
     pub fn export_to_bytes(&mut self, fmt: FormatId) -> Result<Vec<u8>, CommandError> {
+        Ok(self.export_to_bytes_with_diagnostics(fmt)?.0)
+    }
+
+    fn export_to_bytes_with_diagnostics(
+        &mut self,
+        fmt: FormatId,
+    ) -> Result<(Vec<u8>, usize, rocx_contracts::FidelityDiagnostics), CommandError> {
         if self.policy.is_export_format_blocked(fmt.as_str()) {
             self.emit_audit_event(AuditEventKind::PolicyBlockedCommand, fmt.as_str());
             return Err(CommandError::Engine(EngineError::SecurityViolation(format!(
@@ -3726,6 +3733,7 @@ impl EditorSession {
         } else {
             None
         };
+        let page_count = layout_snapshot.as_ref().map_or(0, |l| l.pages.len());
         let artifact = {
             let registry = self.format_registry_arc();
             let ctx = ExportContext {
@@ -3738,7 +3746,7 @@ impl EditorSession {
         if self.policy.require_audit_logging {
             self.emit_audit_event(AuditEventKind::DocumentExported, fmt.as_str());
         }
-        Ok(artifact.bytes)
+        Ok((artifact.bytes, page_count, artifact.diagnostics))
     }
 
     pub(crate) fn export_to_path_with_format_bytes(
@@ -3746,11 +3754,20 @@ impl EditorSession {
         path: &Path,
         fmt: FormatId,
     ) -> Result<(PathBuf, usize), CommandError> {
+        let (written, bytes, _, _) = self.export_to_path_with_format_diagnostics(path, fmt)?;
+        Ok((written, bytes))
+    }
+
+    pub(crate) fn export_to_path_with_format_diagnostics(
+        &mut self,
+        path: &Path,
+        fmt: FormatId,
+    ) -> Result<(PathBuf, usize, usize, rocx_contracts::FidelityDiagnostics), CommandError> {
         let _ = self.sandbox.resolve_write_path(path)?;
-        let bytes = self.export_to_bytes(fmt)?;
+        let (bytes, page_count, diagnostics) = self.export_to_bytes_with_diagnostics(fmt)?;
         let written_path =
             crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &bytes)?;
-        Ok((written_path, bytes.len()))
+        Ok((written_path, bytes.len(), page_count, diagnostics))
     }
 
     /// Inspects pre-export feature compatibility loss for `format` without mutating the document.

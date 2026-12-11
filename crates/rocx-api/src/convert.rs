@@ -7,13 +7,16 @@ use rocx_commands::CommandError;
 use rocx_commands::sandbox::{
     ensure_safe_read_leaf, ensure_safe_write_leaf, read_bounded_regular_file, write_atomic_bytes,
 };
-use rocx_contracts::{EngineError, MarkupViewMode};
+use rocx_contracts::{EngineError, MarkupViewMode, TelemetryLogRecord, TelemetryOperation};
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_io::{
     ExportContext, ExportOptions, FormatId, FormatRegistry, ImportOptions, PdfExportOptions,
 };
 use rocx_layout::{IncrementalLayoutCache, LayoutOptions, layout_document_incremental};
+use rocx_recovery::{append_telemetry_record, resolve_telemetry_log_dir};
 use rocx_sandbox::{SandboxPolicy, SandboxedDocumentLoader};
+
+use crate::backend::default_profile_dir;
 
 use crate::error::ApiError;
 pub use crate::types::{ConvertFormat, ConvertOptions, ConvertReport};
@@ -146,6 +149,7 @@ pub fn convert_bytes_with_registry(
             markup_filter: opts.markup_filter.clone(),
             preprobed_media: Some(sandboxed.preprobed_media.as_ref()),
             strict_sandbox_media: true,
+            default_section_size: opts.default_paper_size,
             ..LayoutOptions::default()
         };
         let mut cache = IncrementalLayoutCache::new();
@@ -188,14 +192,48 @@ pub fn convert_bytes_with_registry(
     warnings.extend(artifact.warnings.into_iter().take(remaining));
 
     let bytes_written = artifact.bytes.len();
+    let diagnostics = artifact.diagnostics;
+    if output_format == ConvertFormat::Pdf || !diagnostics.is_empty() {
+        record_convert_telemetry(
+            input_format.to_format_id().as_str(),
+            output_format.to_format_id().as_str(),
+            page_count.unwrap_or(0),
+            &diagnostics,
+        );
+    }
     let report = ConvertReport {
         input_format,
         output_format,
         bytes_written,
         page_count,
         warnings,
+        diagnostics,
     };
     Ok((artifact.bytes, report))
+}
+
+fn record_convert_telemetry(
+    source_format: &str,
+    target_format: &str,
+    page_count: usize,
+    diagnostics: &rocx_contracts::FidelityDiagnostics,
+) {
+    let profile_dir = if cfg!(test) {
+        None
+    } else {
+        default_profile_dir().ok()
+    };
+    let Some(log_dir) = resolve_telemetry_log_dir(profile_dir.as_deref()) else {
+        return;
+    };
+    let record = TelemetryLogRecord::new(
+        TelemetryOperation::Convert,
+        source_format,
+        target_format,
+        page_count,
+        diagnostics,
+    );
+    let _ = append_telemetry_record(&log_dir, &record);
 }
 
 /// Converts a document on disk from `input_path` to `output_path` within `opts.sandbox`.
@@ -271,6 +309,7 @@ fn build_export_options(opts: &ConvertOptions) -> ExportOptions {
             markup_mode: opts.markup_mode,
             markup_filter: opts.markup_filter.clone(),
             show_comment_highlights,
+            default_paper_size: opts.default_paper_size,
             ..PdfExportOptions::default()
         },
         ..ExportOptions::default()
@@ -1267,5 +1306,40 @@ mod tests {
         assert!(called.load(AtomicOrdering::SeqCst));
         assert!(pdf_bytes.starts_with(b"%PDF-1."));
         assert_eq!(report.output_format, ConvertFormat::Pdf);
+        let serialized = serde_json::to_string(&report).expect("serialize ConvertReport");
+        assert!(!serialized.contains("Hook Test"));
+    }
+
+    #[test]
+    fn convert_telemetry_writes_clean_jsonl_when_log_dir_resolved() {
+        use rocx_contracts::{FidelityDiagnosticKind, FidelityDiagnostics};
+
+        let dir = std::env::temp_dir().join(format!(
+            "rocx-api-telemetry-test-{}",
+            std::process::id()
+        ));
+        let log_dir = dir.join("logs");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut diag = FidelityDiagnostics::new();
+        diag.record(
+            FidelityDiagnosticKind::UnsupportedBorderStyle,
+            "border_fallback_solid",
+        );
+        let record = super::TelemetryLogRecord::new(
+            super::TelemetryOperation::Convert,
+            "docx",
+            "pdf",
+            2,
+            &diag,
+        );
+        let written = super::append_telemetry_record(&log_dir, &record).expect("write log");
+        let raw = std::fs::read_to_string(&written).expect("read telemetry");
+        let parsed: super::TelemetryLogRecord = serde_json::from_str(raw.trim()).expect("parse");
+        assert_eq!(parsed.source_format, "docx");
+        assert_eq!(parsed.target_format, "pdf");
+        assert_eq!(parsed.page_count, 2);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

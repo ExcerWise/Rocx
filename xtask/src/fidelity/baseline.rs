@@ -11,6 +11,30 @@ use super::visual::VisualComparison;
 /// Schema version for `fixtures/fidelity/baseline.json`.
 pub const BASELINE_VERSION: u32 = 1;
 
+/// Threshold and tolerance settings controlling fresh passes and baseline regression checks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThresholdConfig {
+    pub ssim_tolerance: f64,
+    pub ssim_floor: f64,
+    pub text_floor: f64,
+    pub worst_tile_ssim_floor: f64,
+    pub max_pixel_diff_pct: f64,
+    pub ignore_page_size_mismatch: bool,
+}
+
+impl Default for ThresholdConfig {
+    fn default() -> Self {
+        Self {
+            ssim_tolerance: 0.005,
+            ssim_floor: 0.98,
+            text_floor: 0.95,
+            worst_tile_ssim_floor: 0.70,
+            max_pixel_diff_pct: 15.0,
+            ignore_page_size_mismatch: false,
+        }
+    }
+}
+
 /// Tracked ratchet baseline file mapping `"{fixture}::{engine}::{mode}"` to expected bounds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BaselineFile {
@@ -31,7 +55,13 @@ impl Default for BaselineFile {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BaselineEntry {
     pub page_count_match: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_sizes_match: Option<bool>,
     pub min_ssim: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_worst_tile_ssim: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_pixel_diff_pct: Option<f64>,
     pub all_text_match: bool,
     pub min_text_similarity: f64,
     pub new_schema_errors: usize,
@@ -76,6 +106,8 @@ pub struct CaseResult {
     pub verdict: CaseVerdict,
     pub reasons: Vec<String>,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub features: Vec<String>,
     pub visual: Option<VisualComparison>,
     pub schema: Option<SchemaCheckResult>,
     pub structural: Option<StructuralComparison>,
@@ -120,7 +152,10 @@ pub fn entry_from_case(case: &CaseResult) -> Option<BaselineEntry> {
     let (new_schema_errors, missing_parts, changed_media_parts) = extract_counts(case);
     Some(BaselineEntry {
         page_count_match: visual.page_count_match,
+        page_sizes_match: Some(visual.page_sizes_match),
         min_ssim: visual.min_ssim,
+        min_worst_tile_ssim: Some(visual.min_worst_tile_ssim),
+        max_pixel_diff_pct: Some(visual.max_pixel_diff_pct),
         all_text_match: visual.all_text_match,
         min_text_similarity: visual.min_text_similarity,
         new_schema_errors,
@@ -148,14 +183,13 @@ pub fn evaluate_metrics(
     schema: Option<&SchemaCheckResult>,
     structural: Option<&StructuralComparison>,
     baseline: Option<&BaselineEntry>,
-    ssim_tolerance: f64,
-    ssim_floor: f64,
+    thresholds: &ThresholdConfig,
 ) -> (CaseVerdict, Vec<String>) {
     let mut reasons = Vec::new();
     check_hard_invariants(visual, structural, &mut reasons);
 
     if let Some(entry) = baseline {
-        check_regression(visual, schema, structural, entry, ssim_tolerance, &mut reasons);
+        check_regression(visual, schema, structural, entry, thresholds, &mut reasons);
         let verdict = if reasons.is_empty() {
             CaseVerdict::Pass
         } else {
@@ -164,7 +198,7 @@ pub fn evaluate_metrics(
         return (verdict, reasons);
     }
 
-    check_fresh_thresholds(visual, schema, structural, ssim_floor, &mut reasons);
+    check_fresh_thresholds(visual, schema, structural, thresholds, &mut reasons);
     let verdict = if reasons.is_empty() {
         CaseVerdict::Pass
     } else {
@@ -197,7 +231,7 @@ fn check_regression(
     schema: Option<&SchemaCheckResult>,
     structural: Option<&StructuralComparison>,
     entry: &BaselineEntry,
-    ssim_tolerance: f64,
+    thresholds: &ThresholdConfig,
     reasons: &mut Vec<String>,
 ) {
     if entry.page_count_match && !visual.page_count_match {
@@ -206,11 +240,41 @@ fn check_regression(
             visual.baseline_pages, visual.roundtrip_pages
         ));
     }
-    let min_allowed = (entry.min_ssim - ssim_tolerance).max(0.0);
+    if !thresholds.ignore_page_size_mismatch
+        && entry.page_sizes_match == Some(true)
+        && !visual.page_sizes_match
+    {
+        reasons.push("page size/orientation regressed beyond +/-2 pt tolerance".to_owned());
+    }
+    let min_allowed = (entry.min_ssim - thresholds.ssim_tolerance).max(-1.0);
     if visual.min_ssim < min_allowed {
         reasons.push(format!(
             "SSIM regressed: {:.4} < {:.4} (baseline {:.4} - tol {:.4})",
-            visual.min_ssim, min_allowed, entry.min_ssim, ssim_tolerance
+            visual.min_ssim, min_allowed, entry.min_ssim, thresholds.ssim_tolerance
+        ));
+    }
+    if let Some(base_tile) = entry.min_worst_tile_ssim {
+        let tile_allowed = (base_tile - thresholds.ssim_tolerance).max(-1.0);
+        if visual.min_worst_tile_ssim < tile_allowed {
+            reasons.push(format!(
+                "worst-tile SSIM regressed: {:.4} < {:.4} (baseline {:.4} - tol {:.4})",
+                visual.min_worst_tile_ssim, tile_allowed, base_tile, thresholds.ssim_tolerance
+            ));
+        }
+    }
+    if let Some(base_pdiff) = entry.max_pixel_diff_pct
+        && visual.max_pixel_diff_pct > base_pdiff + 0.5
+    {
+        reasons.push(format!(
+            "pixel diff regressed: {:.3}% > {:.3}%",
+            visual.max_pixel_diff_pct,
+            base_pdiff + 0.5
+        ));
+    }
+    if visual.zero_text_pages > 0 && entry.min_text_similarity > 0.0 {
+        reasons.push(format!(
+            "{} page(s) extracted empty text despite non-empty baseline",
+            visual.zero_text_pages
         ));
     }
     if entry.all_text_match && !visual.all_text_match {
@@ -250,7 +314,7 @@ fn check_fresh_thresholds(
     visual: &VisualComparison,
     schema: Option<&SchemaCheckResult>,
     structural: Option<&StructuralComparison>,
-    ssim_floor: f64,
+    thresholds: &ThresholdConfig,
     reasons: &mut Vec<String>,
 ) {
     if !visual.page_count_match {
@@ -259,10 +323,37 @@ fn check_fresh_thresholds(
             visual.baseline_pages, visual.roundtrip_pages
         ));
     }
-    if visual.min_ssim < ssim_floor {
+    if !thresholds.ignore_page_size_mismatch && !visual.page_sizes_match {
+        reasons.push("page size mismatch exceeds +/-2 pt tolerance".to_owned());
+    }
+    if visual.min_ssim < thresholds.ssim_floor {
         reasons.push(format!(
             "min SSIM {:.4} below floor {:.4}",
-            visual.min_ssim, ssim_floor
+            visual.min_ssim, thresholds.ssim_floor
+        ));
+    }
+    if visual.min_worst_tile_ssim < thresholds.worst_tile_ssim_floor {
+        reasons.push(format!(
+            "worst-tile SSIM {:.4} below floor {:.4}",
+            visual.min_worst_tile_ssim, thresholds.worst_tile_ssim_floor
+        ));
+    }
+    if visual.max_pixel_diff_pct > thresholds.max_pixel_diff_pct {
+        reasons.push(format!(
+            "max pixel diff {:.3}% exceeds limit {:.3}%",
+            visual.max_pixel_diff_pct, thresholds.max_pixel_diff_pct
+        ));
+    }
+    if visual.zero_text_pages > 0 {
+        reasons.push(format!(
+            "{} page(s) have empty extracted text against non-empty baseline",
+            visual.zero_text_pages
+        ));
+    }
+    if visual.min_text_similarity < thresholds.text_floor {
+        reasons.push(format!(
+            "min text similarity {:.4} below floor {:.4}",
+            visual.min_text_similarity, thresholds.text_floor
         ));
     }
     if let Some(s) = schema

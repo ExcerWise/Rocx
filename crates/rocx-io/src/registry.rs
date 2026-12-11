@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rocx_contracts::{ImportWarning, ResourceLimits};
+use rocx_contracts::{FidelityDiagnostics, ImportWarning, ResourceLimits};
 use rocx_fonts::FontRegistry;
 use rocx_layout::DocumentLayout;
 use rocx_store::OoxmlPackage;
@@ -288,6 +288,8 @@ pub struct ExportArtifact {
     pub format: FormatId,
     /// Non-fatal fidelity diagnostics.
     pub warnings: Vec<ImportWarning>,
+    /// PII-free structured fallback/drop counters emitted during export.
+    pub diagnostics: FidelityDiagnostics,
     /// Media files that belong next to `bytes`.
     pub sidecar_media: Vec<ExportedMedia>,
 }
@@ -1269,6 +1271,7 @@ mod tests {
                 bytes,
                 format: DocumentExporter::format(self),
                 warnings: Vec::new(),
+                diagnostics: rocx_contracts::FidelityDiagnostics::new(),
                 sidecar_media: Vec::new(),
             })
         }

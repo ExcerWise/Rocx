@@ -14854,6 +14854,7 @@ mod tests {
             has_overflow: true,
             diagram_shapes: std::sync::Arc::from([]),
             attachment_card: None,
+            shape_fill: None,
         };
         let _ = ShapePresetKind::Rect;
         let _ = compute_textbox_badge_geometry(0, &box_sample, rect, 1.0);

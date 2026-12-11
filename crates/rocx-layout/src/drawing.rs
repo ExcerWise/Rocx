@@ -25,17 +25,24 @@ use crate::limits::{
     MAX_THEME_SEARCH_NODES,
 };
 use crate::model::{
-    AnchorPlacement, AttachmentCardKind, BlockBox, DrawingBox, GlyphPositionSlot,
-    InlineAttachmentCard, PositionedRun, PositionedRunKind,
+    AnchorPlacement, AttachmentCardKind, BlockBox, DrawingBox, GlyphPositionSlot, GradientStop,
+    InlineAttachmentCard, PositionedRun, PositionedRunKind, ShapeFill,
 };
-use crate::smartart::{DiagramShapeBox, resolve_smartart_diagram_shapes, shift_diagram_shapes};
-use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade};
+use crate::header_footer::{any_rel_attr, parse_css_length_pt, parse_css_props};
+use crate::section::parse_vml_color;
+use crate::smartart::{
+    DiagramShapeBox, DiagramShapeImage, resolve_smartart_diagram_shapes, shift_diagram_shapes,
+};
+use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade, hsl_to_rgb, rgb_to_hsl};
 
 const SVG_WRAP_DIVISOR: f64 = 21_600.0;
 const ASVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 const DEFAULT_TBX_LR_INSET_PT: f64 = 7.2;
 const DEFAULT_TBX_TB_INSET_PT: f64 = 3.6;
 const PX_TO_PT: f64 = 72.0 / 96.0;
+const EMU_PER_PT: f64 = 12_700.0;
+const MAX_COMPOSITE_SHAPES: usize = 512;
+const MAX_COMPOSITE_DEPTH: usize = 8;
 
 /// Result of offline SVG dimension probing via `usvg`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -205,6 +212,7 @@ pub(crate) struct ParsedAnchoredDrawing {
     pub coord_v: AnchorPosCoordV,
     pub behind_doc: bool,
     pub allow_overlap: bool,
+    pub layout_in_cell: bool,
     pub wrap_kind: DrawingWrapKind,
     pub wrap_text: DrawingWrapText,
     pub wrap_dist: DrawingWrapPaddingPt,
@@ -237,6 +245,7 @@ pub(crate) struct AnchorResolveCtx {
     pub anchor_char_x_pt: f64,
     pub page_index: usize,
     pub mirror_margins: bool,
+    pub in_header_footer: bool,
 }
 
 /// Callback interface for laying out nested `w:txbxContent` stories without circular imports.
@@ -304,6 +313,17 @@ pub fn probe_raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
     if is_jxl_signature(bytes) {
         return probe_jxl_dimensions(bytes);
+    }
+    if let Some((w_pt, h_pt)) = probe_metafile_natural_size_pt(bytes) {
+        let raw_w = (w_pt * (DEFAULT_DPI / 72.0)).max(1.0);
+        let raw_h = (h_pt * (DEFAULT_DPI / 72.0)).max(1.0);
+        let cap = 1024.0_f64;
+        let max_side = raw_w.max(raw_h);
+        let scale = if max_side > cap { cap / max_side } else { 1.0 };
+        return Some((
+            (raw_w * scale).round().clamp(1.0, cap) as u32,
+            (raw_h * scale).round().clamp(1.0, cap) as u32,
+        ));
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -482,7 +502,7 @@ pub fn probe_raster_dpi(bytes: &[u8]) -> (f64, f64) {
         .unwrap_or((DEFAULT_DPI, DEFAULT_DPI))
 }
 
-/// Probes natural physical `(width_pt, height_pt)` from raster pixels+DPI or SVG intrinsic dimensions.
+/// Probes natural physical `(width_pt, height_pt)` from raster pixels+DPI, SVG, or WMF/EMF headers.
 #[must_use]
 pub fn probe_image_natural_size_pt(bytes: &[u8], content_type: Option<&str>) -> Option<(f64, f64)> {
     let is_svg = content_type.is_some_and(|ct| ct.trim().eq_ignore_ascii_case("image/svg+xml"));
@@ -495,11 +515,65 @@ pub fn probe_image_natural_size_pt(bytes: &[u8], content_type: Option<&str>) -> 
     {
         return Some((probed.width_pt, probed.height_pt));
     }
+    if let Some((w_pt, h_pt)) = probe_metafile_natural_size_pt(bytes) {
+        return Some((w_pt, h_pt));
+    }
     let (w_px, h_px) = probe_raster_dimensions(bytes)?;
     let (dpi_x, dpi_y) = probe_raster_dpi(bytes);
     let w_pt = (f64::from(w_px) * 72.0 / dpi_x).clamp(0.1, MAX_DRAWING_EXTENT_PT);
     let h_pt = (f64::from(h_px) * 72.0 / dpi_y).clamp(0.1, MAX_DRAWING_EXTENT_PT);
     Some((w_pt, h_pt))
+}
+
+fn probe_metafile_natural_size_pt(bytes: &[u8]) -> Option<(f64, f64)> {
+    if bytes.len() >= 22 && read_le_u32(bytes, 0) == Some(0x9AC6_CDD7) {
+        let left = f64::from(i16::from_le_bytes([bytes[6], bytes[7]]));
+        let top = f64::from(i16::from_le_bytes([bytes[8], bytes[9]]));
+        let right = f64::from(i16::from_le_bytes([bytes[10], bytes[11]]));
+        let bottom = f64::from(i16::from_le_bytes([bytes[12], bytes[13]]));
+        let inch = f64::from(u16::from_le_bytes([bytes[14], bytes[15]]).max(1));
+        let lw = (right - left).abs();
+        let lh = (bottom - top).abs();
+        if lw > 0.0 && lh > 0.0 {
+            return Some((
+                (lw * 72.0 / inch).clamp(0.1, MAX_DRAWING_EXTENT_PT),
+                (lh * 72.0 / inch).clamp(0.1, MAX_DRAWING_EXTENT_PT),
+            ));
+        }
+        return Some((240.0, 180.0));
+    }
+    if bytes.len() >= 44
+        && read_le_u32(bytes, 0) == Some(1)
+        && read_le_u32(bytes, 4).is_some_and(|sz| sz >= 88)
+        && read_le_u32(bytes, 40) == Some(0x464D_4520)
+    {
+        let fl = f64::from(read_le_i32(bytes, 24)?);
+        let ft = f64::from(read_le_i32(bytes, 28)?);
+        let fr = f64::from(read_le_i32(bytes, 32)?);
+        let fb = f64::from(read_le_i32(bytes, 36)?);
+        let fw = (fr - fl).abs();
+        let fh = (fb - ft).abs();
+        if fw > 0.0 && fh > 0.0 {
+            return Some((
+                (fw * 72.0 / 2540.0).clamp(0.1, MAX_DRAWING_EXTENT_PT),
+                (fh * 72.0 / 2540.0).clamp(0.1, MAX_DRAWING_EXTENT_PT),
+            ));
+        }
+        let bl = f64::from(read_le_i32(bytes, 8)?);
+        let bt = f64::from(read_le_i32(bytes, 12)?);
+        let br = f64::from(read_le_i32(bytes, 16)?);
+        let bb = f64::from(read_le_i32(bytes, 20)?);
+        let bw = (br - bl).abs();
+        let bh = (bb - bt).abs();
+        if bw > 0.0 && bh > 0.0 {
+            return Some((
+                (bw * 0.75).clamp(0.1, MAX_DRAWING_EXTENT_PT),
+                (bh * 0.75).clamp(0.1, MAX_DRAWING_EXTENT_PT),
+            ));
+        }
+        return Some((240.0, 180.0));
+    }
+    None
 }
 
 /// Fits `(natural_w_pt, natural_h_pt)` proportionally into `(max_w_pt, max_h_pt)`.
@@ -880,6 +954,7 @@ pub(crate) fn resolve_inline_drawing(
         has_overflow: resolved.has_overflow,
         diagram_shapes: resolved.diagram_shapes,
         attachment_card: resolved.attachment_card,
+        shape_fill: resolved.shape_fill,
     };
 
     Some(ResolvedInlineDrawing {
@@ -904,6 +979,7 @@ pub(crate) fn parse_anchored_drawing(
 
     let behind_doc = attr_bool(anchor_el, "behindDoc");
     let allow_overlap = attr_bool(anchor_el, "allowOverlap");
+    let layout_in_cell = attr_bool(anchor_el, "layoutInCell");
     let wrap_dist = DrawingWrapPaddingPt {
         top: attr_emu_pt(anchor_el, "distT"),
         right: attr_emu_pt(anchor_el, "distR"),
@@ -955,6 +1031,7 @@ pub(crate) fn parse_anchored_drawing(
         has_overflow: resolved.has_overflow,
         diagram_shapes: resolved.diagram_shapes,
         attachment_card: resolved.attachment_card,
+        shape_fill: resolved.shape_fill,
     };
 
     Some(ParsedAnchoredDrawing {
@@ -965,6 +1042,7 @@ pub(crate) fn parse_anchored_drawing(
         coord_v,
         behind_doc,
         allow_overlap,
+        layout_in_cell,
         wrap_kind,
         wrap_text,
         wrap_dist,
@@ -986,7 +1064,12 @@ pub(crate) fn resolve_anchor_placement(
     let x0 = resolve_coord_h(parsed, &ctx);
     let mut y0 = resolve_coord_v(parsed, &ctx);
 
-    if parsed.wrap_kind != DrawingWrapKind::None {
+    let clamp_to_body_margins = !ctx.in_header_footer
+        && !matches!(
+            parsed.rel_v,
+            DrawingAnchorRelV::TopMargin | DrawingAnchorRelV::BottomMargin | DrawingAnchorRelV::Page
+        );
+    if parsed.wrap_kind != DrawingWrapKind::None && clamp_to_body_margins {
         if compat.applies(CompatibilityRule::WrappedAnchorsStayBelowTopMargin) {
             y0 = y0.max(ctx.margin_rect.y0);
         }
@@ -1265,6 +1348,7 @@ struct CommonDrawingSpec<'a> {
     embed_rel_id: Option<Arc<str>>,
     shape_spec: Option<ShapeSpec<'a>>,
     fill_color: Option<RgbColor>,
+    shape_fill: Option<Box<ShapeFill>>,
     stroke_color: Option<RgbColor>,
     stroke_width_pt: f64,
     stroke_dash: ShapeStrokeDash,
@@ -1297,10 +1381,27 @@ fn resolve_common_drawing<'a>(
     let (eff_left, eff_top, eff_right, eff_bottom) =
         parse_effect_extent(find_child_local(container, "effectExtent"));
 
-    let sp_pr = find_descendant_named(container, "spPr");
+    let wpc_el = find_descendant_named(container, "wpc");
+    let wgp_el = if wpc_el.is_none() {
+        find_descendant_named(container, "wgp")
+    } else {
+        None
+    };
+    let is_composite = wpc_el.is_some() || wgp_el.is_some();
+
+    let sp_pr = if is_composite {
+        None
+    } else {
+        find_descendant_named(container, "spPr")
+    };
     let xfrm = sp_pr.and_then(|sp| find_child_local(sp, "xfrm"));
     if cx_emu.is_none() || cy_emu.is_none() {
-        let ext = xfrm.and_then(|x| find_child_local(x, "ext"));
+        let ext = xfrm.and_then(|x| find_child_local(x, "ext")).or_else(|| {
+            wgp_el
+                .and_then(|g| find_child_local(g, "grpSpPr"))
+                .and_then(|gp| find_child_local(gp, "xfrm"))
+                .and_then(|x| find_child_local(x, "ext"))
+        });
         if cx_emu.is_none() {
             cx_emu = attr_opt_i64(ext, "cx");
         }
@@ -1318,7 +1419,11 @@ fn resolve_common_drawing<'a>(
     let flip_h = xfrm.is_some_and(|x| attr_bool(x, "flipH"));
     let flip_v = xfrm.is_some_and(|x| attr_bool(x, "flipV"));
 
-    let blip_fill = find_descendant_named(container, "blipFill");
+    let blip_fill = if is_composite {
+        None
+    } else {
+        find_descendant_named(container, "blipFill")
+    };
     let blip = blip_fill.and_then(|bf| find_child_local(bf, "blip"));
     let src_rect = blip_fill.and_then(|bf| find_child_local(bf, "srcRect"));
     let crop = parse_src_rect(src_rect);
@@ -1338,29 +1443,64 @@ fn resolve_common_drawing<'a>(
     let (unrotated_w, unrotated_h) =
         resolve_extent_dimensions(cx_emu, cy_emu, natural_media_pt, crop);
 
-    let (fill_color, stroke_color, stroke_width_pt, stroke_dash) = sp_pr
-        .map_or((None, None, 0.0, ShapeStrokeDash::Solid), |sp| {
-            resolve_fill_and_stroke(sp, theme)
-        });
+    let style_el = if is_composite {
+        None
+    } else {
+        find_descendant_named(container, "wsp").and_then(|wsp| find_child_local(wsp, "style"))
+    };
+    let (fill_color, shape_fill, stroke_color, stroke_width_pt, stroke_dash) = sp_pr.map_or(
+        (None, None, None, 0.0, ShapeStrokeDash::Solid),
+        |sp| resolve_fill_and_stroke_styled(sp, style_el, part_id, theme),
+    );
 
     let shape_spec = sp_pr.and_then(parse_shape_spec);
     let (linked_txbx_id, linked_txbx_seq) = resolve_linked_textbox_meta(container, part_id, pkg);
 
-    let (textbox_blocks, has_overflow) = resolve_textbox_blocks(
-        container,
-        unrotated_w,
-        unrotated_h,
-        opts.textbox_depth,
-        opts.layout_tbx,
-    );
-    let diagram_shapes = resolve_smartart_diagram_shapes(
-        pkg,
-        part_id,
-        drawing_id,
-        Rect::new(0.0, 0.0, unrotated_w, unrotated_h),
-        theme,
-        opts.measurer,
-    );
+    let (textbox_blocks, has_overflow) = if is_composite {
+        (Arc::from([]), false)
+    } else {
+        resolve_textbox_blocks(
+            container,
+            unrotated_w,
+            unrotated_h,
+            opts.textbox_depth,
+            opts.layout_tbx,
+        )
+    };
+    let diagram_shapes = if is_composite {
+        resolve_composite_vector_shapes(
+            wpc_el,
+            wgp_el,
+            CompositeCtx {
+                part_id,
+                theme,
+                measurer: opts.measurer,
+            },
+            unrotated_w,
+            unrotated_h,
+        )
+    } else if let (Some(pkg_ref), Some(chart_el)) =
+        (pkg, find_descendant_named(container, "chart"))
+    {
+        crate::chart::resolve_chart_diagram_shapes(
+            pkg_ref,
+            part_id,
+            drawing_id,
+            chart_el,
+            Rect::new(0.0, 0.0, unrotated_w, unrotated_h),
+            theme,
+            opts.measurer,
+        )
+    } else {
+        resolve_smartart_diagram_shapes(
+            pkg,
+            part_id,
+            drawing_id,
+            Rect::new(0.0, 0.0, unrotated_w, unrotated_h),
+            theme,
+            opts.measurer,
+        )
+    };
     let attachment_card = resolve_drawing_attachment_card(
         pkg,
         part_id,
@@ -1384,6 +1524,7 @@ fn resolve_common_drawing<'a>(
         embed_rel_id,
         shape_spec,
         fill_color,
+        shape_fill,
         stroke_color,
         stroke_width_pt,
         stroke_dash,
@@ -1395,6 +1536,697 @@ fn resolve_common_drawing<'a>(
         diagram_shapes,
         attachment_card,
     })
+}
+
+#[derive(Clone, Copy)]
+struct CompositeTransform {
+    off_x: f64,
+    off_y: f64,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+impl Default for CompositeTransform {
+    fn default() -> Self {
+        Self {
+            off_x: 0.0,
+            off_y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CompositeCtx<'a> {
+    part_id: &'a PartId,
+    theme: &'a ThemeCatalog,
+    measurer: Option<&'a dyn TextMeasurer>,
+}
+
+fn resolve_composite_vector_shapes(
+    wpc_el: Option<&OoxmlElement>,
+    wgp_el: Option<&OoxmlElement>,
+    ctx: CompositeCtx<'_>,
+    canvas_w_pt: f64,
+    canvas_h_pt: f64,
+) -> Arc<[DiagramShapeBox]> {
+    let mut out = Vec::new();
+    let root_tx = CompositeTransform::default();
+
+    if let Some(wpc) = wpc_el {
+        let bg_fill = find_child_local(wpc, "bg").and_then(|bg| {
+            if find_child_local(bg, "noFill").is_some() {
+                None
+            } else {
+                find_child_local(bg, "solidFill").and_then(|sf| resolve_drawingml_color(sf, ctx.theme))
+            }
+        });
+        let (_, _, whole_stroke, whole_stroke_w, whole_dash) = find_child_local(wpc, "whole").map_or(
+            (None, None, None, 0.0, ShapeStrokeDash::Solid),
+            |whole| resolve_fill_and_stroke_full(whole, ctx.part_id, ctx.theme),
+        );
+        if bg_fill.is_some() || (whole_stroke.is_some() && whole_stroke_w > 0.0) {
+            out.push(DiagramShapeBox {
+                rect: Rect::new(0.0, 0.0, canvas_w_pt.max(0.0), canvas_h_pt.max(0.0)),
+                vector_path: None,
+                fill_color: bg_fill,
+                stroke_color: whole_stroke,
+                stroke_width_pt: whole_stroke_w,
+                stroke_dash: whole_dash,
+                runs: Vec::new(),
+                image: None,
+                shape_fill: None,
+            });
+        }
+        collect_composite_child_shapes(wpc, root_tx, 0, ctx, &mut out);
+    } else if let Some(wgp) = wgp_el {
+        collect_wgp_shapes(wgp, root_tx, true, 0, ctx, &mut out);
+    }
+
+    Arc::from(out)
+}
+
+fn collect_composite_child_shapes(
+    parent: &OoxmlElement,
+    tx: CompositeTransform,
+    depth: usize,
+    ctx: CompositeCtx<'_>,
+    out: &mut Vec<DiagramShapeBox>,
+) {
+    if depth >= MAX_COMPOSITE_DEPTH || out.len() >= MAX_COMPOSITE_SHAPES {
+        return;
+    }
+    for child in &parent.children {
+        if out.len() >= MAX_COMPOSITE_SHAPES {
+            break;
+        }
+        let OoxmlNode::Element(ce) = child else {
+            continue;
+        };
+        match ce.local_name.as_ref() {
+            "wsp" => {
+                resolve_composite_wsp_into(ce, tx, ctx, out);
+            }
+            "pic" => {
+                if let Some(pic_shape) = resolve_composite_pic(ce, ctx.part_id, tx, ctx.theme) {
+                    out.push(pic_shape);
+                }
+            }
+            "wgp" => {
+                collect_wgp_shapes(ce, tx, false, depth + 1, ctx, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_wgp_shapes(
+    wgp: &OoxmlElement,
+    parent: CompositeTransform,
+    is_root_group: bool,
+    depth: usize,
+    ctx: CompositeCtx<'_>,
+    out: &mut Vec<DiagramShapeBox>,
+) {
+    if depth >= MAX_COMPOSITE_DEPTH || out.len() >= MAX_COMPOSITE_SHAPES {
+        return;
+    }
+    let xfrm = find_child_local(wgp, "grpSpPr").and_then(|gp| find_child_local(gp, "xfrm"));
+    let off = xfrm.and_then(|x| find_child_local(x, "off"));
+    let ext = xfrm.and_then(|x| find_child_local(x, "ext"));
+    let ch_off = xfrm.and_then(|x| find_child_local(x, "chOff"));
+    let ch_ext = xfrm.and_then(|x| find_child_local(x, "chExt"));
+
+    let x = attr_opt_i64(off, "x").unwrap_or(0) as f64;
+    let y = attr_opt_i64(off, "y").unwrap_or(0) as f64;
+    let cx = attr_opt_i64(ext, "cx").unwrap_or(0);
+    let cy = attr_opt_i64(ext, "cy").unwrap_or(0);
+    let chx = attr_opt_i64(ch_off, "x").unwrap_or(0) as f64;
+    let chy = attr_opt_i64(ch_off, "y").unwrap_or(0) as f64;
+    let chcx = attr_opt_i64(ch_ext, "cx").unwrap_or(0);
+    let chcy = attr_opt_i64(ch_ext, "cy").unwrap_or(0);
+
+    let gx = if is_root_group {
+        parent.off_x
+    } else {
+        parent.off_x + x * parent.scale_x
+    };
+    let gy = if is_root_group {
+        parent.off_y
+    } else {
+        parent.off_y + y * parent.scale_y
+    };
+    let gsx = if cx > 0 && chcx > 0 {
+        (cx as f64 / chcx as f64) * parent.scale_x
+    } else {
+        parent.scale_x
+    };
+    let gsy = if cy > 0 && chcy > 0 {
+        (cy as f64 / chcy as f64) * parent.scale_y
+    } else {
+        parent.scale_y
+    };
+    let child_tx = CompositeTransform {
+        off_x: gx - chx * gsx,
+        off_y: gy - chy * gsy,
+        scale_x: gsx,
+        scale_y: gsy,
+    };
+
+    collect_composite_child_shapes(wgp, child_tx, depth, ctx, out);
+}
+
+fn resolve_composite_pic(
+    pic: &OoxmlElement,
+    part_id: &PartId,
+    tx: CompositeTransform,
+    theme: &ThemeCatalog,
+) -> Option<DiagramShapeBox> {
+    let sp_pr = find_child_local(pic, "spPr")?;
+    let xfrm = find_child_local(sp_pr, "xfrm")?;
+    let off = find_child_local(xfrm, "off")?;
+    let ext = find_child_local(xfrm, "ext")?;
+
+    let x = attr_opt_i64(Some(off), "x")? as f64;
+    let y = attr_opt_i64(Some(off), "y")? as f64;
+    let cx = attr_opt_i64(Some(ext), "cx")?.max(0) as f64;
+    let cy = attr_opt_i64(Some(ext), "cy")?.max(0) as f64;
+
+    let x_pt = (tx.off_x + x * tx.scale_x) / EMU_PER_PT;
+    let y_pt = (tx.off_y + y * tx.scale_y) / EMU_PER_PT;
+    let w_pt = (cx * tx.scale_x) / EMU_PER_PT;
+    let h_pt = (cy * tx.scale_y) / EMU_PER_PT;
+    if !x_pt.is_finite() || !y_pt.is_finite() || w_pt <= 0.0 || h_pt <= 0.0 {
+        return None;
+    }
+
+    let blip_fill = find_child_local(pic, "blipFill")?;
+    let blip = find_child_local(blip_fill, "blip")?;
+    let embed_rel_id = find_svg_blip_rel_id(blip)
+        .map(Arc::<str>::from)
+        .or_else(|| attr_str(blip, "embed").map(Arc::<str>::from))?;
+    let crop = parse_src_rect(find_child_local(blip_fill, "srcRect"));
+    let opacity = parse_blip_opacity(Some(blip));
+    let image_effects = {
+        let parsed = read_drawing_effects(blip);
+        (!parsed.is_identity()).then_some(parsed)
+    };
+
+    let rotation_deg = attr_opt_i64(Some(xfrm), "rot").map_or(0.0, |v| {
+        let deg = Angle60k(v as i32).to_degrees();
+        if deg.is_finite() { deg } else { 0.0 }
+    });
+    let flip_h = attr_bool(xfrm, "flipH");
+    let flip_v = attr_bool(xfrm, "flipV");
+    let (fill_color, shape_fill, stroke_color, stroke_width_pt, stroke_dash) =
+        resolve_fill_and_stroke_styled(sp_pr, find_child_local(pic, "style"), part_id, theme);
+
+    Some(DiagramShapeBox {
+        rect: Rect::new(x_pt, y_pt, x_pt + w_pt, y_pt + h_pt),
+        vector_path: None,
+        fill_color,
+        stroke_color,
+        stroke_width_pt,
+        stroke_dash,
+        runs: Vec::new(),
+        image: Some(Box::new(DiagramShapeImage {
+            embed_rel_id,
+            crop,
+            opacity,
+            rotation_deg,
+            flip_h,
+            flip_v,
+            image_effects,
+        })),
+        shape_fill,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct LineEndArrowSpec<'a> {
+    kind: &'a str,
+    width_mult: f64,
+    len_mult: f64,
+}
+
+fn parse_line_end_arrow<'a>(ln: &'a OoxmlElement, local: &str) -> Option<LineEndArrowSpec<'a>> {
+    let el = find_child_local(ln, local)?;
+    let kind = attr_str(el, "type")?;
+    if kind.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let mult = |attr: &str| match attr_str(el, attr) {
+        Some("sm") => 2.5,
+        Some("lg") => 5.0,
+        _ => 3.5,
+    };
+    Some(LineEndArrowSpec {
+        kind,
+        width_mult: mult("w"),
+        len_mult: mult("len"),
+    })
+}
+
+fn build_line_end_arrow_shape(
+    tip: Point,
+    dir_x: f64,
+    dir_y: f64,
+    spec: LineEndArrowSpec<'_>,
+    stroke_color: RgbColor,
+    stroke_width_pt: f64,
+) -> (f64, DiagramShapeBox) {
+    let base_sz = stroke_width_pt.max(1.2);
+    let head_len = (base_sz * spec.len_mult).clamp(4.0, 18.0);
+    let head_half_w = 0.5 * (base_sz * spec.width_mult).clamp(3.6, 18.0);
+    let px = -dir_y * head_half_w;
+    let py = dir_x * head_half_w;
+    let base = Point::new(tip.x - dir_x * head_len, tip.y - dir_y * head_len);
+
+    if spec.kind.eq_ignore_ascii_case("open") {
+        let mut path = BezPath::new();
+        path.move_to(Point::new(base.x + px, base.y + py));
+        path.line_to(tip);
+        path.line_to(Point::new(base.x - px, base.y - py));
+        return (
+            0.0,
+            DiagramShapeBox {
+                rect: path.bounding_box(),
+                vector_path: Some(path),
+                fill_color: None,
+                stroke_color: Some(stroke_color),
+                stroke_width_pt,
+                stroke_dash: ShapeStrokeDash::Solid,
+                runs: Vec::new(),
+                image: None,
+                shape_fill: None,
+            },
+        );
+    }
+
+    if spec.kind.eq_ignore_ascii_case("oval") {
+        let r = 0.5 * head_len.min(head_half_w * 2.0);
+        let path = Ellipse::new(tip, (r, r), 0.0).to_path(0.25);
+        return (
+            0.0,
+            DiagramShapeBox {
+                rect: path.bounding_box(),
+                vector_path: Some(path),
+                fill_color: Some(stroke_color),
+                stroke_color: None,
+                stroke_width_pt: 0.0,
+                stroke_dash: ShapeStrokeDash::Solid,
+                runs: Vec::new(),
+                image: None,
+                shape_fill: None,
+            },
+        );
+    }
+
+    let mut path = BezPath::new();
+    if spec.kind.eq_ignore_ascii_case("diamond") {
+        let mid = Point::new(tip.x - dir_x * head_len * 0.5, tip.y - dir_y * head_len * 0.5);
+        path.move_to(tip);
+        path.line_to(Point::new(mid.x + px, mid.y + py));
+        path.line_to(base);
+        path.line_to(Point::new(mid.x - px, mid.y - py));
+        path.close_path();
+        return (
+            0.0,
+            DiagramShapeBox {
+                rect: path.bounding_box(),
+                vector_path: Some(path),
+                fill_color: Some(stroke_color),
+                stroke_color: None,
+                stroke_width_pt: 0.0,
+                stroke_dash: ShapeStrokeDash::Solid,
+                runs: Vec::new(),
+                image: None,
+                shape_fill: None,
+            },
+        );
+    }
+
+    // "triangle", "stealth", "arrow", or any other filled arrowhead.
+    path.move_to(tip);
+    path.line_to(Point::new(base.x + px, base.y + py));
+    if spec.kind.eq_ignore_ascii_case("stealth") {
+        let notch = Point::new(tip.x - dir_x * head_len * 0.72, tip.y - dir_y * head_len * 0.72);
+        path.line_to(notch);
+    }
+    path.line_to(Point::new(base.x - px, base.y - py));
+    path.close_path();
+    (
+        head_len * 0.65,
+        DiagramShapeBox {
+            rect: path.bounding_box(),
+            vector_path: Some(path),
+            fill_color: Some(stroke_color),
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            stroke_dash: ShapeStrokeDash::Solid,
+            runs: Vec::new(),
+            image: None,
+            shape_fill: None,
+        },
+    )
+}
+
+fn resolve_composite_wsp_into(
+    wsp: &OoxmlElement,
+    tx: CompositeTransform,
+    ctx: CompositeCtx<'_>,
+    out: &mut Vec<DiagramShapeBox>,
+) {
+    let Some(sp_pr) = find_child_local(wsp, "spPr") else {
+        return;
+    };
+    let Some(xfrm) = find_child_local(sp_pr, "xfrm") else {
+        return;
+    };
+    let Some(off) = find_child_local(xfrm, "off") else {
+        return;
+    };
+    let Some(ext) = find_child_local(xfrm, "ext") else {
+        return;
+    };
+
+    let (Some(x), Some(y), Some(cx), Some(cy)) = (
+        attr_opt_i64(Some(off), "x").map(|v| v as f64),
+        attr_opt_i64(Some(off), "y").map(|v| v as f64),
+        attr_opt_i64(Some(ext), "cx").map(|v| v.max(0) as f64),
+        attr_opt_i64(Some(ext), "cy").map(|v| v.max(0) as f64),
+    ) else {
+        return;
+    };
+
+    let x_pt = (tx.off_x + x * tx.scale_x) / EMU_PER_PT;
+    let y_pt = (tx.off_y + y * tx.scale_y) / EMU_PER_PT;
+    let w_pt = (cx * tx.scale_x) / EMU_PER_PT;
+    let h_pt = (cy * tx.scale_y) / EMU_PER_PT;
+    if !x_pt.is_finite() || !y_pt.is_finite() || w_pt <= 0.0 || h_pt <= 0.0 {
+        return;
+    }
+
+    let child_rect = Rect::new(x_pt, y_pt, x_pt + w_pt, y_pt + h_pt);
+    let rot_deg = attr_opt_i64(Some(xfrm), "rot").map_or(0.0, |v| {
+        let deg = Angle60k(v as i32).to_degrees();
+        if deg.is_finite() { deg } else { 0.0 }
+    });
+    let flip_h = attr_bool(xfrm, "flipH");
+    let flip_v = attr_bool(xfrm, "flipV");
+
+    let (fill_color, shape_fill, stroke_color, stroke_width_pt, stroke_dash) =
+        resolve_fill_and_stroke_styled(sp_pr, find_child_local(wsp, "style"), ctx.part_id, ctx.theme);
+    let txbx_content = find_child_local(wsp, "txbx")
+        .and_then(|t| find_child_local(t, "txbxContent"));
+    if fill_color.is_none()
+        && shape_fill.is_none()
+        && (stroke_color.is_none() || stroke_width_pt <= 0.0)
+        && txbx_content.is_none()
+    {
+        return;
+    }
+
+    let shape_spec = parse_shape_spec(sp_pr);
+    let is_line_connector = shape_spec
+        .as_ref()
+        .and_then(|s| s.preset.as_deref())
+        .is_some_and(|p| matches!(p, "line" | "straightConnector1"));
+    let mut vector_path = shape_spec
+        .as_ref()
+        .and_then(|spec| build_shape_bez_path(spec, child_rect, rot_deg, flip_h, flip_v));
+
+    let mut arrow_heads = Vec::new();
+    if is_line_connector
+        && let (Some(sc), Some(ln), Some(vp)) = (
+            stroke_color,
+            find_child_local(sp_pr, "ln"),
+            vector_path.as_ref(),
+        )
+        && stroke_width_pt > 0.0
+    {
+        let els = vp.elements();
+        if let (Some(kurbo::PathEl::MoveTo(mut p0)), Some(kurbo::PathEl::LineTo(mut p1))) =
+            (els.first().copied(), els.get(1).copied())
+        {
+            let dx = p1.x - p0.x;
+            let dy = p1.y - p0.y;
+            let len = (dx * dx + dy * dy).sqrt();
+            if len.is_finite() && len > 1e-3 {
+                let ux = dx / len;
+                let uy = dy / len;
+                if let Some(head_spec) = parse_line_end_arrow(ln, "headEnd") {
+                    let (trim, arrow_box) = build_line_end_arrow_shape(
+                        p0,
+                        -ux,
+                        -uy,
+                        head_spec,
+                        sc,
+                        stroke_width_pt,
+                    );
+                    if trim > 0.0 && trim < len * 0.45 {
+                        p0 = Point::new(p0.x + ux * trim, p0.y + uy * trim);
+                    }
+                    arrow_heads.push(arrow_box);
+                }
+                if let Some(tail_spec) = parse_line_end_arrow(ln, "tailEnd") {
+                    let (trim, arrow_box) = build_line_end_arrow_shape(
+                        p1,
+                        ux,
+                        uy,
+                        tail_spec,
+                        sc,
+                        stroke_width_pt,
+                    );
+                    if trim > 0.0 && trim < len * 0.45 {
+                        p1 = Point::new(p1.x - ux * trim, p1.y - uy * trim);
+                    }
+                    arrow_heads.push(arrow_box);
+                }
+                let mut trimmed = BezPath::new();
+                trimmed.move_to(p0);
+                trimmed.line_to(p1);
+                vector_path = Some(trimmed);
+            }
+        }
+    }
+
+    let runs = match (txbx_content, ctx.measurer) {
+        (Some(content), Some(measurer)) => {
+            extract_wsp_txbx_runs(wsp, content, child_rect, ctx.part_id, measurer)
+        }
+        _ => Vec::new(),
+    };
+
+    out.push(DiagramShapeBox {
+        rect: child_rect,
+        vector_path,
+        fill_color,
+        stroke_color,
+        stroke_width_pt,
+        stroke_dash,
+        runs,
+        image: None,
+        shape_fill,
+    });
+    for head in arrow_heads {
+        if out.len() >= MAX_COMPOSITE_SHAPES {
+            break;
+        }
+        out.push(head);
+    }
+}
+
+fn extract_wsp_txbx_runs(
+    wsp: &OoxmlElement,
+    content: &OoxmlElement,
+    box_rect: Rect,
+    part_id: &PartId,
+    measurer: &dyn TextMeasurer,
+) -> Vec<PositionedRun> {
+    let body_pr = find_child_local(wsp, "bodyPr");
+    let ins_l = attr_opt_i64(body_pr, "lIns").map_or(7.2, |v| (v.max(0) as f64) / EMU_PER_PT);
+    let ins_r = attr_opt_i64(body_pr, "rIns").map_or(7.2, |v| (v.max(0) as f64) / EMU_PER_PT);
+    let ins_t = attr_opt_i64(body_pr, "tIns").map_or(3.6, |v| (v.max(0) as f64) / EMU_PER_PT);
+    let ins_b = attr_opt_i64(body_pr, "bIns").map_or(3.6, |v| (v.max(0) as f64) / EMU_PER_PT);
+    let v_anchor = attr_str(body_pr.unwrap_or(wsp), "anchor").unwrap_or("t");
+    let wrap_w = (box_rect.width() - ins_l - ins_r).max(12.0);
+    let avail_h = (box_rect.height() - ins_t - ins_b).max(8.0);
+
+    let mut paras = Vec::new();
+    collect_wsp_paragraphs(content, 0, &mut paras);
+    let mut laid_lines = Vec::new();
+    for para in paras.into_iter().take(64) {
+        let (text, font_size_pt, bold, color, align) = extract_wsp_para_text_and_style(para);
+        if text.is_empty() {
+            continue;
+        }
+        for line_str in wrap_wsp_text_lines(measurer, &text, f64::from(font_size_pt), bold, wrap_w) {
+            if let Some(shaped) = crate::smartart::shape_text_line(
+                measurer,
+                &line_str,
+                f64::from(font_size_pt),
+                bold,
+            ) {
+                laid_lines.push((line_str, shaped, font_size_pt, color, align));
+            }
+        }
+    }
+    if laid_lines.is_empty() {
+        return Vec::new();
+    }
+
+    let total_h: f64 = laid_lines
+        .iter()
+        .map(|(_, _, sz, _, _)| f64::from(*sz) * 1.2)
+        .sum();
+    let mut y = match v_anchor {
+        "ctr" => box_rect.y0 + ins_t + ((avail_h - total_h) * 0.5).max(0.0),
+        "b" => box_rect.y1 - ins_b - total_h.min(avail_h),
+        _ => box_rect.y0 + ins_t,
+    };
+    let mut out = Vec::with_capacity(laid_lines.len());
+    for (line_str, shaped, sz, color, align) in laid_lines {
+        let line_h = f64::from(sz) * 1.2;
+        if y + f64::from(sz) * 0.5 > box_rect.y1 + 2.0 {
+            break;
+        }
+        let baseline_y = y + f64::from(sz) * 0.85;
+        let x0 = match align {
+            'c' => box_rect.x0 + ins_l + ((wrap_w - shaped.width_pt) * 0.5).max(0.0),
+            'r' => (box_rect.x1 - ins_r - shaped.width_pt).max(box_rect.x0 + ins_l),
+            _ => box_rect.x0 + ins_l,
+        };
+        out.push(build_card_positioned_run(
+            &CardTextRunSpec {
+                part_id,
+                node_id: wsp.id,
+                text: &line_str,
+                x_pt: x0,
+                baseline_y_pt: baseline_y,
+                font_size_pt: sz,
+                bold: false,
+                color,
+            },
+            &shaped,
+        ));
+        y += line_h;
+    }
+    out
+}
+
+fn collect_wsp_paragraphs<'a>(parent: &'a OoxmlElement, depth: usize, out: &mut Vec<&'a OoxmlElement>) {
+    if depth > 16 || out.len() >= 128 {
+        return;
+    }
+    for child in &parent.children {
+        let Some(el) = child.as_element() else {
+            continue;
+        };
+        if el.is_wml("p") {
+            out.push(el);
+        } else if el.is_wml("sdt") || el.is_wml("sdtContent") {
+            collect_wsp_paragraphs(el, depth + 1, out);
+        }
+    }
+}
+
+fn extract_wsp_para_text_and_style(para: &OoxmlElement) -> (String, f32, bool, RgbColor, char) {
+    let p_pr = find_child_local(para, "pPr");
+    let align = p_pr
+        .and_then(|p| find_child_local(p, "jc"))
+        .and_then(|jc| attr_str(jc, "val"))
+        .map_or('l', |v| match v {
+            "center" => 'c',
+            "right" | "end" => 'r',
+            _ => 'l',
+        });
+    let mut size_pt = p_pr
+        .and_then(|p| find_child_local(p, "rPr"))
+        .and_then(|r| find_child_local(r, "sz"))
+        .and_then(|s| attr_opt_i64(Some(s), "val"))
+        .filter(|&v| v > 0)
+        .map_or(11.0_f32, |v| (v as f32) * 0.5);
+    let mut bold = false;
+    let mut color = RgbColor::new(0, 0, 0);
+    let mut text = String::new();
+    let mut styled = false;
+
+    for child in &para.children {
+        let Some(el) = child.as_element() else {
+            continue;
+        };
+        let run_el = if el.is_wml("r") {
+            Some(el.as_ref())
+        } else {
+            None
+        };
+        if let Some(r) = run_el {
+            if !styled {
+                styled = true;
+                if let Some(rpr) = find_child_local(r, "rPr") {
+                    if let Some(v) = find_child_local(rpr, "sz")
+                        .and_then(|s| attr_opt_i64(Some(s), "val"))
+                        .filter(|&v| v > 0)
+                    {
+                        size_pt = (v as f32) * 0.5;
+                    }
+                    bold = find_child_local(rpr, "b")
+                        .is_some_and(|b| attr_str(b, "val") != Some("0") && attr_str(b, "val") != Some("false"));
+                    if let Some(hex) = find_child_local(rpr, "color").and_then(|c| attr_str(c, "val"))
+                        && let Some(rgb) = RgbColor::from_hex(hex)
+                    {
+                        color = rgb;
+                    }
+                }
+            }
+            for rc in &r.children {
+                if let Some(re) = rc.as_element() {
+                    if re.is_wml("t") {
+                        for n in &re.children {
+                            if let OoxmlNode::Text(t) = n {
+                                text.push_str(&t.value);
+                            }
+                        }
+                    } else if re.is_wml("tab") || re.is_wml("br") {
+                        text.push(' ');
+                    }
+                }
+            }
+        }
+    }
+    (text.trim().to_owned(), size_pt.clamp(6.0, 72.0), bold, color, align)
+}
+
+fn wrap_wsp_text_lines(
+    measurer: &dyn TextMeasurer,
+    text: &str,
+    size_pt: f64,
+    bold: bool,
+    max_width_pt: f64,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let cand = if cur.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{cur} {word}")
+        };
+        let fits = crate::smartart::shape_text_line(measurer, &cand, size_pt, bold)
+            .is_some_and(|s| s.width_pt <= max_width_pt);
+        if fits || cur.is_empty() {
+            cur = cand;
+        } else {
+            lines.push(cur);
+            cur = word.to_owned();
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 struct CardTextRunSpec<'a> {
@@ -1487,6 +2319,7 @@ fn build_card_positioned_run(
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
         variation_coords: None,
+        synthetic_text: (!spec.text.is_empty()).then(|| Arc::new(spec.text.to_owned())),
     }
 }
 
@@ -1774,6 +2607,119 @@ fn fallback_ole_summary(obj_el: &OoxmlElement, part_id: &PartId) -> EmbeddedObje
     }
 }
 
+/// Resolves an inline `<w:object>` preview image (`<v:shape><v:imagedata r:id="..."/></v:shape>`)
+/// into a [`ResolvedInlineDrawing`] when a valid target image part exists in `pkg`.
+pub(crate) fn resolve_inline_embedded_object_preview(
+    obj_el: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+    preprobed_media: Option<&MediaProbeMap>,
+    strict_sandbox_media: bool,
+) -> Option<ResolvedInlineDrawing> {
+    let package = pkg?;
+    let shape = find_vml_preview_shape(obj_el)?;
+    let img_data = find_descendant_named(shape, "imagedata")?;
+    let rel_id = any_rel_attr(img_data)?;
+    let target = resolve_rel_target(package, part_id, rel_id)?;
+
+    let probed_pt = if let Some(probed_map) = preprobed_media
+        && let Some(info) = lookup_preprobed(probed_map, target)
+    {
+        Some(preprobed_natural_pt(info))
+    } else if !strict_sandbox_media {
+        package
+            .raw_part(target)
+            .and_then(|bytes| probe_image_natural_size_pt(bytes, None))
+    } else {
+        None
+    };
+
+    if probed_pt.is_none() && package.raw_part(target).is_none() {
+        return None;
+    }
+
+    let css = shape
+        .attributes
+        .iter()
+        .find(|a| a.local_name.as_ref() == "style")
+        .map(|a| a.value.as_ref())
+        .unwrap_or("");
+    let props = parse_css_props(css);
+    let css_w = props.get("width").and_then(|v| parse_css_length_pt(v));
+    let css_h = props.get("height").and_then(|v| parse_css_length_pt(v));
+    let orig_w = attr_opt_i64(Some(obj_el), "dxaOrig")
+        .filter(|&v| v > 0)
+        .map(|v| v as f64 / 20.0);
+    let orig_h = attr_opt_i64(Some(obj_el), "dyaOrig")
+        .filter(|&v| v > 0)
+        .map(|v| v as f64 / 20.0);
+
+    let (nat_w, nat_h) = probed_pt.unwrap_or((120.0, 48.0));
+    let w_pt = css_w
+        .or(orig_w)
+        .unwrap_or(nat_w)
+        .clamp(1.0, MAX_DRAWING_EXTENT_PT);
+    let h_pt = css_h
+        .or(orig_h)
+        .unwrap_or(nat_h)
+        .clamp(1.0, MAX_DRAWING_EXTENT_PT);
+
+    let rect = Rect::new(0.0, 0.0, w_pt, h_pt);
+    Some(ResolvedInlineDrawing {
+        occupied_w_pt: w_pt,
+        occupied_h_pt: h_pt,
+        box_offset_x_pt: 0.0,
+        box_offset_y_pt: 0.0,
+        drawing: DrawingBox {
+            node_id: obj_el.id,
+            part_id: part_id.clone(),
+            embed_rel_id: Some(Arc::from(rel_id)),
+            rect,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            opacity: 1.0,
+            crop: CropRectFraction::default(),
+            vector_path: None,
+            fill_color: None,
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            textbox_blocks: Arc::from([]),
+            image_effects: None,
+            stroke_dash: ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow: false,
+            diagram_shapes: Arc::from([]),
+            attachment_card: None,
+            shape_fill: None,
+        },
+    })
+}
+
+fn find_vml_preview_shape(obj_el: &OoxmlElement) -> Option<&OoxmlElement> {
+    let mut stack = vec![obj_el];
+    let mut visited = 0usize;
+    while let Some(el) = stack.pop() {
+        visited += 1;
+        if visited > MAX_THEME_SEARCH_NODES {
+            break;
+        }
+        let name = el.local_name.as_ref();
+        if matches!(name, "shape" | "rect" | "oval" | "roundrect")
+            && find_descendant_named(el, "imagedata").is_some()
+        {
+            return Some(el);
+        }
+        for child in el.children.iter().rev() {
+            if let OoxmlNode::Element(ce) = child {
+                stack.push(ce);
+            }
+        }
+    }
+    None
+}
+
 /// Resolves an inline `<w:object>` element into an inert [`InlineAttachmentCard`].
 pub(crate) fn resolve_inline_embedded_object(
     obj_el: &OoxmlElement,
@@ -1931,7 +2877,7 @@ fn resolve_blip_and_media(
     (raster_rid, None)
 }
 
-fn resolve_rel_target<'a>(
+pub(crate) fn resolve_rel_target<'a>(
     pkg: &'a OoxmlPackage,
     part_id: &PartId,
     rel_id: &str,
@@ -2036,15 +2982,69 @@ fn parse_effect_extent(el: Option<&OoxmlElement>) -> (f64, f64, f64, f64) {
     )
 }
 
+#[allow(dead_code)]
 fn resolve_fill_and_stroke(
     sp_pr: &OoxmlElement,
     theme: &ThemeCatalog,
 ) -> (Option<RgbColor>, Option<RgbColor>, f64, ShapeStrokeDash) {
-    let fill_color = if find_child_local(sp_pr, "noFill").is_some() {
-        None
+    let dummy_part = PartId::new("word/document.xml").expect("valid part id");
+    let (fill, _, stroke, w, dash) = resolve_fill_and_stroke_full(sp_pr, &dummy_part, theme);
+    (fill, stroke, w, dash)
+}
+
+pub(crate) fn resolve_fill_and_stroke_full(
+    sp_pr: &OoxmlElement,
+    part_id: &PartId,
+    theme: &ThemeCatalog,
+) -> (
+    Option<RgbColor>,
+    Option<Box<ShapeFill>>,
+    Option<RgbColor>,
+    f64,
+    ShapeStrokeDash,
+) {
+    resolve_fill_and_stroke_styled(sp_pr, None, part_id, theme)
+}
+
+fn resolve_fill_and_stroke_styled(
+    sp_pr: &OoxmlElement,
+    style_el: Option<&OoxmlElement>,
+    part_id: &PartId,
+    theme: &ThemeCatalog,
+) -> (
+    Option<RgbColor>,
+    Option<Box<ShapeFill>>,
+    Option<RgbColor>,
+    f64,
+    ShapeStrokeDash,
+) {
+    let has_explicit_fill = find_child_local(sp_pr, "noFill").is_some()
+        || find_child_local(sp_pr, "solidFill").is_some()
+        || find_child_local(sp_pr, "gradFill").is_some()
+        || find_child_local(sp_pr, "pattFill").is_some()
+        || find_child_local(sp_pr, "blipFill").is_some();
+
+    let (mut fill_color, shape_fill) = if find_child_local(sp_pr, "noFill").is_some() {
+        (None, None)
+    } else if let Some(sf) = find_child_local(sp_pr, "solidFill") {
+        (resolve_drawingml_color(sf, theme), None)
+    } else if let Some(gf) = find_child_local(sp_pr, "gradFill") {
+        (None, parse_grad_fill(gf, theme).map(Box::new))
+    } else if let Some(pf) = find_child_local(sp_pr, "pattFill") {
+        (None, parse_patt_fill(pf, theme).map(Box::new))
+    } else if let Some(bf) = find_child_local(sp_pr, "blipFill") {
+        (None, parse_sp_blip_fill(bf, part_id).map(Box::new))
     } else {
-        find_child_local(sp_pr, "solidFill").and_then(|sf| resolve_drawingml_color(sf, theme))
+        (None, None)
     };
+
+    if !has_explicit_fill
+        && let Some(st) = style_el
+        && let Some(fill_ref) = find_child_local(st, "fillRef")
+        && attr_opt_i64(Some(fill_ref), "idx").unwrap_or(0) > 0
+    {
+        fill_color = resolve_drawingml_color(fill_ref, theme);
+    }
 
     let (stroke_color, stroke_width_pt, stroke_dash) =
         if let Some(ln) = find_child_local(sp_pr, "ln") {
@@ -2063,30 +3063,171 @@ fn resolve_fill_and_stroke(
                 );
                 (color, w_pt, dash)
             }
+        } else if let Some(st) = style_el
+            && let Some(ln_ref) = find_child_local(st, "lnRef")
+            && let Some(idx) = attr_opt_i64(Some(ln_ref), "idx").filter(|&i| i > 0)
+            && let Some(color) = resolve_drawingml_color(ln_ref, theme)
+        {
+            let w_pt = match idx {
+                1 => 0.75,
+                2 => 1.0,
+                _ => 1.5,
+            };
+            (Some(color), w_pt, ShapeStrokeDash::Solid)
         } else {
             (None, 0.0, ShapeStrokeDash::Solid)
         };
 
-    (fill_color, stroke_color, stroke_width_pt, stroke_dash)
+    (
+        fill_color,
+        shape_fill,
+        stroke_color,
+        stroke_width_pt,
+        stroke_dash,
+    )
 }
 
-fn resolve_drawingml_color(container: &OoxmlElement, theme: &ThemeCatalog) -> Option<RgbColor> {
+fn parse_grad_fill(gf: &OoxmlElement, theme: &ThemeCatalog) -> Option<ShapeFill> {
+    let gs_lst = find_child_local(gf, "gsLst")?;
+    let mut stops = Vec::new();
+    for ch in &gs_lst.children {
+        let OoxmlNode::Element(gs) = ch else {
+            continue;
+        };
+        if gs.local_name.as_ref() != "gs" {
+            continue;
+        }
+        let pos = attr_opt_i64(Some(gs), "pos")
+            .map_or(0.0, |v| (v as f64 / 100_000.0).clamp(0.0, 1.0));
+        if let Some((color, alpha)) = resolve_drawingml_color_rgba(gs, theme) {
+            stops.push(GradientStop { pos, color, alpha });
+        }
+    }
+    if stops.is_empty() {
+        return None;
+    }
+    stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    if let Some(path_el) = find_child_local(gf, "path") {
+        let (cx, cy) = find_child_local(path_el, "fillToRect").map_or((0.5, 0.5), |r| {
+            let l = attr_opt_i64(Some(r), "l").unwrap_or(50_000) as f64 / 100_000.0;
+            let t = attr_opt_i64(Some(r), "t").unwrap_or(50_000) as f64 / 100_000.0;
+            let rr = attr_opt_i64(Some(r), "r").unwrap_or(50_000) as f64 / 100_000.0;
+            let b = attr_opt_i64(Some(r), "b").unwrap_or(50_000) as f64 / 100_000.0;
+            (
+                (0.5 * (l + (1.0 - rr))).clamp(0.0, 1.0),
+                (0.5 * (t + (1.0 - b))).clamp(0.0, 1.0),
+            )
+        });
+        return Some(ShapeFill::RadialGradient {
+            center_x: cx,
+            center_y: cy,
+            stops: Arc::from(stops),
+        });
+    }
+    let angle_deg = find_child_local(gf, "lin")
+        .and_then(|lin| attr_opt_i64(Some(lin), "ang"))
+        .map_or(0.0, |v| Angle60k(v as i32).to_degrees());
+    Some(ShapeFill::LinearGradient {
+        angle_deg,
+        stops: Arc::from(stops),
+    })
+}
+
+fn parse_patt_fill(pf: &OoxmlElement, theme: &ThemeCatalog) -> Option<ShapeFill> {
+    let preset = attr_str(pf, "prst").unwrap_or("pct50");
+    let (fg_color, fg_alpha) = find_child_local(pf, "fgClr")
+        .and_then(|c| resolve_drawingml_color_rgba(c, theme))
+        .unwrap_or((RgbColor::new(0, 0, 0), 1.0));
+    let (bg_color, bg_alpha) = find_child_local(pf, "bgClr")
+        .and_then(|c| resolve_drawingml_color_rgba(c, theme))
+        .unwrap_or((RgbColor::new(255, 255, 255), 1.0));
+    Some(ShapeFill::Pattern {
+        preset: Arc::from(preset),
+        fg_color,
+        fg_alpha,
+        bg_color,
+        bg_alpha,
+    })
+}
+
+fn parse_sp_blip_fill(bf: &OoxmlElement, part_id: &PartId) -> Option<ShapeFill> {
+    let blip = find_child_local(bf, "blip")?;
+    let rel_id = find_svg_blip_rel_id(blip)
+        .map(Arc::<str>::from)
+        .or_else(|| attr_str(blip, "embed").map(Arc::<str>::from))?;
+    let crop = parse_src_rect(find_child_local(bf, "srcRect"));
+    let opacity = parse_blip_opacity(Some(blip));
+    let tile = find_child_local(bf, "tile").is_some();
+    let stretch_fill_rect = find_child_local(bf, "stretch")
+        .and_then(|st| find_child_local(st, "fillRect"))
+        .and_then(|fr| {
+            let l = attr_opt_i64(Some(fr), "l").unwrap_or(0) as f64 / 100_000.0;
+            let t = attr_opt_i64(Some(fr), "t").unwrap_or(0) as f64 / 100_000.0;
+            let r = attr_opt_i64(Some(fr), "r").unwrap_or(0) as f64 / 100_000.0;
+            let b = attr_opt_i64(Some(fr), "b").unwrap_or(0) as f64 / 100_000.0;
+            (l != 0.0 || t != 0.0 || r != 0.0 || b != 0.0).then_some([
+                l.clamp(-1.0, 0.99),
+                t.clamp(-1.0, 0.99),
+                r.clamp(-1.0, 0.99),
+                b.clamp(-1.0, 0.99),
+            ])
+        });
+    Some(ShapeFill::Blip {
+        part_id: part_id.clone(),
+        rel_id,
+        stretch_fill_rect,
+        crop,
+        opacity,
+        tile,
+    })
+}
+
+pub(crate) fn resolve_drawingml_color(container: &OoxmlElement, theme: &ThemeCatalog) -> Option<RgbColor> {
+    resolve_drawingml_color_rgba(container, theme).map(|(rgb, _)| rgb)
+}
+
+fn resolve_drawingml_color_rgba(
+    container: &OoxmlElement,
+    theme: &ThemeCatalog,
+) -> Option<(RgbColor, f32)> {
     if let Some(srgb) = find_child_local(container, "srgbClr")
         && let Some(hex) = attr_str(srgb, "val")
         && let Some(base) = RgbColor::from_hex(hex)
     {
-        return Some(apply_drawingml_color_mods(base, srgb));
+        return Some(apply_drawingml_color_mods_rgba(base, srgb));
     }
     if let Some(scheme) = find_child_local(container, "schemeClr")
         && let Some(slot) = attr_str(scheme, "val")
         && let Some(base) = theme.resolve_color(slot)
     {
-        return Some(apply_drawingml_color_mods(base, scheme));
+        return Some(apply_drawingml_color_mods_rgba(base, scheme));
+    }
+    if let Some(prst) = find_child_local(container, "prstClr")
+        && let Some(name) = attr_str(prst, "val")
+        && let Some(base) = parse_prst_color(name)
+    {
+        return Some(apply_drawingml_color_mods_rgba(base, prst));
+    }
+    if let Some(scrgb) = find_child_local(container, "scrgbClr") {
+        let ch = |attr_name: &str| -> u8 {
+            let v = attr_opt_i64(Some(scrgb), attr_name).unwrap_or(0);
+            ((v as f64 / 100_000.0).clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        let base = RgbColor::new(ch("r"), ch("g"), ch("b"));
+        return Some(apply_drawingml_color_mods_rgba(base, scrgb));
     }
     None
 }
 
-fn apply_drawingml_color_mods(mut color: RgbColor, clr_el: &OoxmlElement) -> RgbColor {
+fn parse_prst_color(name: &str) -> Option<RgbColor> {
+    match name.to_ascii_lowercase().as_str() {
+        "dkgray" | "darkgrey" | "darkgray" => Some(RgbColor::new(0xA9, 0xA9, 0xA9)),
+        "ltgray" | "lightgrey" | "lightgray" => Some(RgbColor::new(0xD3, 0xD3, 0xD3)),
+        other => parse_vml_color(other),
+    }
+}
+
+fn apply_drawingml_color_mods_rgba(mut color: RgbColor, clr_el: &OoxmlElement) -> (RgbColor, f32) {
     if let Some(tint_el) = find_child_local(clr_el, "tint")
         && let Some(v) = attr_opt_i64(Some(tint_el), "val")
     {
@@ -2103,7 +3244,33 @@ fn apply_drawingml_color_mods(mut color: RgbColor, clr_el: &OoxmlElement) -> Rgb
         let hex = format!("{pct:02X}");
         color = apply_theme_tint_shade(color, None, Some(&hex));
     }
-    color
+    let lum_mod = find_child_local(clr_el, "lumMod")
+        .and_then(|e| attr_opt_i64(Some(e), "val"))
+        .map(|v| (v as f64 / 100_000.0).clamp(0.0, 10.0));
+    let lum_off = find_child_local(clr_el, "lumOff")
+        .and_then(|e| attr_opt_i64(Some(e), "val"))
+        .map(|v| (v as f64 / 100_000.0).clamp(-1.0, 1.0));
+    if lum_mod.is_some() || lum_off.is_some() {
+        let (h, s, mut l) = rgb_to_hsl(color);
+        if let Some(m) = lum_mod {
+            l *= m;
+        }
+        if let Some(o) = lum_off {
+            l += o;
+        }
+        color = hsl_to_rgb(h, s, l.clamp(0.0, 1.0));
+    }
+    let sat_mod = find_child_local(clr_el, "satMod")
+        .and_then(|e| attr_opt_i64(Some(e), "val"))
+        .map(|v| (v as f64 / 100_000.0).clamp(0.0, 10.0));
+    if let Some(sm) = sat_mod {
+        let (h, s, l) = rgb_to_hsl(color);
+        color = hsl_to_rgb(h, (s * sm).clamp(0.0, 1.0), l);
+    }
+    let alpha = find_child_local(clr_el, "alpha")
+        .and_then(|e| attr_opt_i64(Some(e), "val"))
+        .map_or(1.0_f32, |v| (v as f32 / 100_000.0).clamp(0.0, 1.0));
+    (color, alpha)
 }
 
 fn parse_shape_spec(sp_pr: &OoxmlElement) -> Option<ShapeSpec<'_>> {
@@ -2996,7 +4163,7 @@ fn elem_text(el: &OoxmlElement) -> String {
     s
 }
 
-fn find_child_local<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
+pub(crate) fn find_child_local<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
     el.children.iter().find_map(|c| match c {
         OoxmlNode::Element(ce) if ce.local_name.as_ref() == local => Some(ce.as_ref()),
         _ => None,
@@ -3669,6 +4836,7 @@ mod tests {
             anchor_char_x_pt: 80.0,
             page_index: 0,
             mirror_margins: true,
+            in_header_footer: false,
         };
         let (placement, obstacle) =
             resolve_anchor_placement(&parsed, ctx, &CompatibilityProfile::default());
@@ -3730,6 +4898,7 @@ mod tests {
             coord_v: AnchorPosCoordV::Align(AnchorAlignV::Bottom),
             behind_doc: false,
             allow_overlap: true,
+            layout_in_cell: false,
             wrap_kind: DrawingWrapKind::None,
             wrap_text: DrawingWrapText::BothSides,
             wrap_dist: DrawingWrapPaddingPt::default(),
@@ -3760,6 +4929,7 @@ mod tests {
                 has_overflow: false,
                 diagram_shapes: Arc::from([]),
                 attachment_card: None,
+                shape_fill: None,
             },
         };
         let (alt_even, alt_obs) = resolve_anchor_placement(
@@ -4083,5 +5253,135 @@ mod tests {
             true,
         );
         assert_eq!(missing_dims, None);
+    }
+
+    #[test]
+    fn modern_compat_header_footer_and_explicit_margin_anchors_are_not_clamped_into_body() {
+        let settings_pkg = crate::tests::build_test_pkg(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p/></w:body></w:document>"#,
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+            r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:compat>
+                    <w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>
+                </w:compat>
+            </w:settings>"#,
+            None,
+            None,
+        );
+        let compat = CompatibilityProfile::from_package(&settings_pkg);
+
+        let make_parsed = |rel_v: DrawingAnchorRelV, coord_v: AnchorPosCoordV, wrap_kind: DrawingWrapKind| {
+            ParsedAnchoredDrawing {
+                node_id: NodeId(42),
+                rel_h: DrawingAnchorRelH::Margin,
+                coord_h: AnchorPosCoordH::OffsetPt(10.0),
+                rel_v,
+                coord_v,
+                behind_doc: false,
+                allow_overlap: true,
+                layout_in_cell: true,
+                wrap_kind,
+                wrap_text: DrawingWrapText::BothSides,
+                wrap_dist: DrawingWrapPaddingPt::default(),
+                norm_polygon: Vec::new(),
+                unrotated_w_pt: 80.0,
+                unrotated_h_pt: 60.0,
+                aabb_w_pt: 80.0,
+                aabb_h_pt: 60.0,
+                drawing: DrawingBox {
+                    node_id: NodeId(42),
+                    part_id: PartId::new("word/header1.xml").unwrap(),
+                    embed_rel_id: None,
+                    rect: Rect::new(0.0, 0.0, 80.0, 60.0),
+                    rotation_deg: 0.0,
+                    flip_h: false,
+                    flip_v: false,
+                    opacity: 1.0,
+                    crop: CropRectFraction::default(),
+                    vector_path: None,
+                    fill_color: None,
+                    stroke_color: None,
+                    stroke_width_pt: 0.0,
+                    textbox_blocks: Arc::from([]),
+                    image_effects: None,
+                    stroke_dash: rocx_contracts::ShapeStrokeDash::Solid,
+                    linked_txbx_id: None,
+                    linked_txbx_seq: None,
+                    has_overflow: false,
+                    diagram_shapes: Arc::from([]),
+                    attachment_card: None,
+                    shape_fill: None,
+                },
+            }
+        };
+
+        let base_ctx = AnchorResolveCtx {
+            page_rect: Rect::new(0.0, 0.0, 595.3, 841.9),
+            margin_rect: Rect::new(56.7, 85.05, 538.6, 778.1),
+            col_rect: Rect::new(56.7, 85.05, 538.6, 778.1),
+            anchor_para_y_pt: 100.0,
+            anchor_line_y_pt: 100.0,
+            anchor_char_x_pt: 56.7,
+            page_index: 0,
+            mirror_margins: false,
+            in_header_footer: true,
+        };
+
+        // Header anchor aligned to bottom of topMargin stays inside top margin (y = 25.05..85.05).
+        let hdr_anchor = make_parsed(
+            DrawingAnchorRelV::TopMargin,
+            AnchorPosCoordV::Align(AnchorAlignV::Bottom),
+            DrawingWrapKind::Through,
+        );
+        let (hdr_place, _) = resolve_anchor_placement(&hdr_anchor, base_ctx, &compat);
+        assert!(
+            (hdr_place.rect.y0 - 25.05).abs() < 1e-4,
+            "expected header anchor y0=25.05, got {}",
+            hdr_place.rect.y0
+        );
+        assert!((hdr_place.rect.y1 - 85.05).abs() < 1e-4);
+
+        // Footer anchor aligned to bottom of bottomMargin stays inside bottom margin.
+        let ftr_anchor = make_parsed(
+            DrawingAnchorRelV::BottomMargin,
+            AnchorPosCoordV::Align(AnchorAlignV::Bottom),
+            DrawingWrapKind::Square,
+        );
+        let (ftr_place, _) = resolve_anchor_placement(&ftr_anchor, base_ctx, &compat);
+        assert!(
+            (ftr_place.rect.y1 - 841.9).abs() < 1e-4,
+            "expected footer anchor y1=841.9, got {}",
+            ftr_place.rect.y1
+        );
+
+        // Body anchor with explicit TopMargin / BottomMargin / Page is not clamped into body margins.
+        let body_top_ctx = AnchorResolveCtx {
+            in_header_footer: false,
+            ..base_ctx
+        };
+        let (body_top_place, _) = resolve_anchor_placement(&hdr_anchor, body_top_ctx, &compat);
+        assert!((body_top_place.rect.y0 - 25.05).abs() < 1e-4);
+
+        let body_page_anchor = make_parsed(
+            DrawingAnchorRelV::Page,
+            AnchorPosCoordV::OffsetPt(10.0),
+            DrawingWrapKind::Square,
+        );
+        let (body_page_place, _) =
+            resolve_anchor_placement(&body_page_anchor, body_top_ctx, &compat);
+        assert!((body_page_place.rect.y0 - 10.0).abs() < 1e-4);
+
+        // Body paragraph-relative wrapped anchor with negative offset STILL clamps to top margin.
+        let body_para_anchor = make_parsed(
+            DrawingAnchorRelV::Paragraph,
+            AnchorPosCoordV::OffsetPt(-40.0),
+            DrawingWrapKind::Square,
+        );
+        let (body_para_place, _) =
+            resolve_anchor_placement(&body_para_anchor, body_top_ctx, &compat);
+        assert!(
+            (body_para_place.rect.y0 - 85.05).abs() < 1e-4,
+            "paragraph-relative wrapped anchor must still clamp to margin_rect.y0"
+        );
     }
 }

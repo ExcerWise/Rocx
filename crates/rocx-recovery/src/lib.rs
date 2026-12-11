@@ -7,6 +7,7 @@ pub mod error;
 pub mod limits;
 pub mod lock;
 pub mod store;
+pub mod telemetry_log;
 pub mod worker;
 
 pub use crash_report::{
@@ -26,5 +27,11 @@ pub use lock::{DocumentId, DocumentLock};
 pub use store::{
     OriginalBackupMeta, RecoverableDraft, RecoveryConfig, RecoveryRestoreResult, RecoveryStore,
     RestoredOriginalBackup, SnapshotMeta,
+};
+pub use telemetry_log::{
+    DEFAULT_MAX_TELEMETRY_FILE_BYTES, DEFAULT_MAX_TELEMETRY_ROTATED_FILES,
+    MAX_TELEMETRY_LINE_BYTES, TELEMETRY_LOG_FILE_NAME, TelemetryLogConfig,
+    append_telemetry_record, append_telemetry_record_with_config, resolve_telemetry_log_dir,
+    resolve_telemetry_log_dir_with_env, serialize_scrubbed_telemetry_line,
 };
 pub use worker::{RecoveryHandle, RecoveryWorker};

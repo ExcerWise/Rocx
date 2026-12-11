@@ -665,7 +665,7 @@ fn parse_hex_byte(raw: &str) -> Option<u8> {
     u8::from_str_radix(trimmed, 16).ok()
 }
 
-fn rgb_to_hsl(rgb: RgbColor) -> (f64, f64, f64) {
+pub(crate) fn rgb_to_hsl(rgb: RgbColor) -> (f64, f64, f64) {
     let r = f64::from(rgb.r) / 255.0;
     let g = f64::from(rgb.g) / 255.0;
     let b = f64::from(rgb.b) / 255.0;
@@ -691,7 +691,7 @@ fn rgb_to_hsl(rgb: RgbColor) -> (f64, f64, f64) {
     (h_raw / 6.0, s, l)
 }
 
-fn hsl_to_rgb(h: f64, s: f64, l: f64) -> RgbColor {
+pub(crate) fn hsl_to_rgb(h: f64, s: f64, l: f64) -> RgbColor {
     if s <= f64::EPSILON {
         let v = (l.clamp(0.0, 1.0) * 255.0).round() as u8;
         return RgbColor::new(v, v, v);

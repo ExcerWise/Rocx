@@ -1551,7 +1551,39 @@ pub fn execute_export(
     let written = outcome.data["path"]
         .as_str()
         .map_or(resolved, PathBuf::from);
+    record_desktop_export_telemetry(state, format, &outcome.data);
     Ok(written)
+}
+
+fn record_desktop_export_telemetry(
+    state: &DocumentWindowState,
+    target_format: &str,
+    data: &Value,
+) {
+    let diagnostics: rocx_contracts::FidelityDiagnostics = data
+        .get("diagnostics")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if !target_format.eq_ignore_ascii_case("pdf") && diagnostics.is_empty() {
+        return;
+    }
+    let page_count = data
+        .get("pageCount")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
+    let source_format = state.session.lifecycle().opened_format.as_str();
+    let Some(log_dir) = rocx_recovery::resolve_telemetry_log_dir(Some(state.profile.root())) else {
+        return;
+    };
+    let record = rocx_contracts::TelemetryLogRecord::new(
+        rocx_contracts::TelemetryOperation::PdfExport,
+        source_format,
+        target_format,
+        page_count,
+        &diagnostics,
+    );
+    let _ = rocx_recovery::append_telemetry_record(&log_dir, &record);
 }
 
 /// Export format metadata entry for the multi-format Batch Export dialog.

@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use rocx_contracts::TelemetryLogRecord;
 use serde::Serialize;
 
 use super::baseline::{CaseResult, CaseVerdict};
+use super::features::{FeatureClusterSummary, aggregate_feature_clusters};
 
 /// Top-level JSON report emitted to `<output>/report.json`.
 #[derive(Debug, Serialize)]
@@ -13,15 +16,30 @@ pub struct FidelityReport {
     pub skipped: usize,
     pub failed: usize,
     pub regressed: usize,
+    #[serde(default)]
+    pub feature_clusters: Vec<FeatureClusterSummary>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub telemetry_summary: BTreeMap<String, u64>,
     pub cases: Vec<CaseResult>,
 }
 
 /// Writes `report.json`, `report.tsv`, and `index.html` under `output_dir`.
+#[cfg(test)]
 pub fn write_reports(output_dir: &Path, cases: &[CaseResult]) -> Result<(), String> {
+    write_reports_with_telemetry(output_dir, cases, &BTreeMap::new())
+}
+
+/// Writes `report.json`, `report.tsv`, and `index.html` with PII-free telemetry counts.
+pub fn write_reports_with_telemetry(
+    output_dir: &Path,
+    cases: &[CaseResult],
+    telemetry_summary: &BTreeMap<String, u64>,
+) -> Result<(), String> {
     fs::create_dir_all(output_dir)
         .map_err(|err| format!("create report dir `{}`: {err}", output_dir.display()))?;
 
-    let summary = build_summary(cases);
+    let mut summary = build_summary(cases);
+    summary.telemetry_summary = telemetry_summary.clone();
     let json_path = output_dir.join("report.json");
     let mut json = serde_json::to_string_pretty(&summary)
         .map_err(|err| format!("serialize report.json: {err}"))?;
@@ -61,25 +79,63 @@ fn build_summary(cases: &[CaseResult]) -> FidelityReport {
         skipped,
         failed,
         regressed,
+        feature_clusters: aggregate_feature_clusters(cases),
+        telemetry_summary: BTreeMap::new(),
         cases: cases.to_vec(),
     }
+}
+
+/// Aggregates PII-free counts by `"{kind}:{code}"` from `<log_dir>/fidelity-telemetry.jsonl`.
+pub fn collect_telemetry_summary(log_dir: &Path) -> Result<BTreeMap<String, u64>, String> {
+    let path = log_dir.join("fidelity-telemetry.jsonl");
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|err| format!("read telemetry log `{}`: {err}", path.display()))?;
+    let mut summary: BTreeMap<String, u64> = BTreeMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<TelemetryLogRecord>(trimmed) else {
+            continue;
+        };
+        for entry in record.diagnostics {
+            let bucket = format!("{}:{}", entry.kind.as_str(), entry.code);
+            let total = summary.entry(bucket).or_insert(0);
+            *total = total.saturating_add(u64::from(entry.count));
+        }
+        if record.overflow_count > 0 {
+            let overflow = summary.entry("overflow".to_owned()).or_insert(0);
+            *overflow = overflow.saturating_add(u64::from(record.overflow_count));
+        }
+    }
+    Ok(summary)
 }
 
 /// Formats tabular TSV results matching `corpus_roundtrip.rs` conventions.
 pub fn render_tsv(cases: &[CaseResult]) -> String {
     let mut out = String::from(
-        "fixture\tengine\tmode\tstatus\tpages_base\tpages_rt\tmin_ssim\tmax_pixel_diff_pct\tmin_text_sim\tnew_schema_errs\tsemantic_diffs\tmissing_parts\tduration_ms\treason\n",
+        "fixture\tengine\tmode\tstatus\tpages_base\tpages_rt\tsize_match\tmin_ssim\tworst_tile_ssim\tmax_pixel_diff_pct\tmin_text_sim\tzero_text_pages\tnew_schema_errs\tsemantic_diffs\tmissing_parts\tduration_ms\treason\n",
     );
     for case in cases {
-        let (pb, pr, ssim, pdiff, tsim) = match &case.visual {
+        let (pb, pr, smatch, ssim, tile_ssim, pdiff, tsim, ztext) = match &case.visual {
             Some(v) => (
                 v.baseline_pages.to_string(),
                 v.roundtrip_pages.to_string(),
+                v.page_sizes_match.to_string(),
                 format!("{:.4}", v.min_ssim),
+                format!("{:.4}", v.min_worst_tile_ssim),
                 format!("{:.3}", v.max_pixel_diff_pct),
                 format!("{:.4}", v.min_text_similarity),
+                v.zero_text_pages.to_string(),
             ),
             None => (
+                "-".to_owned(),
+                "-".to_owned(),
+                "-".to_owned(),
                 "-".to_owned(),
                 "-".to_owned(),
                 "-".to_owned(),
@@ -102,16 +158,19 @@ pub fn render_tsv(cases: &[CaseResult]) -> String {
             .map_or("-".to_owned(), |s| s.retention.missing_parts.len().to_string());
         let reason = sanitize_tsv_cell(&case.reasons.join("; "));
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             sanitize_tsv_cell(&case.fixture),
             sanitize_tsv_cell(&case.engine),
             sanitize_tsv_cell(&case.mode),
             case.verdict.as_str(),
             pb,
             pr,
+            smatch,
             ssim,
+            tile_ssim,
             pdiff,
             tsim,
+            ztext,
             schema_errs,
             sem_diffs,
             missing,
@@ -132,6 +191,8 @@ pub fn render_html(report: &FidelityReport) -> String {
     for case in &report.cases {
         rows.push_str(&render_html_row(case));
     }
+    let cluster_section = render_feature_clusters_html(&report.feature_clusters);
+    let telemetry_section = render_telemetry_summary_html(&report.telemetry_summary);
 
     format!(
         r#"<!DOCTYPE html>
@@ -142,13 +203,15 @@ pub fn render_html(report: &FidelityReport) -> String {
 <style>
   body {{ font-family: system-ui, -apple-system, Segoe UI, sans-serif; margin: 24px; color: #1f2937; background: #f8fafc; }}
   h1 {{ margin: 0 0 12px 0; font-size: 22px; }}
+  h2 {{ margin: 18px 0 8px 0; font-size: 16px; }}
   .summary {{ display: flex; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }}
   .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px 14px; min-width: 110px; }}
   .card strong {{ display: block; font-size: 20px; }}
-  table {{ width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e8f0; font-size: 13px; }}
+  table {{ width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e8f0; font-size: 13px; margin-bottom: 18px; }}
   th, td {{ padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: top; }}
   th {{ background: #f1f5f9; font-weight: 600; }}
   .badge {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 12px; }}
+  .tag {{ display: inline-block; padding: 1px 6px; border-radius: 4px; background: #e2e8f0; color: #334155; font-size: 11px; margin: 1px 2px 1px 0; }}
   .pass {{ background: #dcfce7; color: #166534; }}
   .skipped {{ background: #e2e8f0; color: #334155; }}
   .fail {{ background: #fee2e2; color: #991b1b; }}
@@ -166,11 +229,14 @@ pub fn render_html(report: &FidelityReport) -> String {
   <div class="card"><span>Failed</span><strong>{}</strong></div>
   <div class="card"><span>Regressed</span><strong>{}</strong></div>
 </div>
+{}
+{}
+<h2>Fixture Cases</h2>
 <table>
   <thead>
     <tr>
       <th>Fixture</th><th>Engine</th><th>Mode</th><th>Status</th>
-      <th>Pages</th><th>Min SSIM</th><th>Max Pixel Diff</th><th>Text Sim</th>
+      <th>Pages</th><th>Size</th><th>Min SSIM</th><th>Worst Tile</th><th>Max Pixel Diff</th><th>Text Sim</th>
       <th>Schema +Err</th><th>Details &amp; Visual Diff</th>
     </tr>
   </thead>
@@ -186,7 +252,47 @@ pub fn render_html(report: &FidelityReport) -> String {
         report.skipped,
         report.failed,
         report.regressed,
+        cluster_section,
+        telemetry_section,
         rows
+    )
+}
+
+fn render_telemetry_summary_html(telemetry: &BTreeMap<String, u64>) -> String {
+    if telemetry.is_empty() {
+        return String::new();
+    }
+    let mut rows = String::new();
+    for (bucket, count) in telemetry {
+        rows.push_str(&format!(
+            "    <tr><td><span class=\"tag\">{}</span></td><td>{}</td></tr>\n",
+            escape_html(bucket),
+            count
+        ));
+    }
+    format!(
+        "<h2>Fidelity Telemetry (PII-Clean)</h2>\n<table>\n  <thead><tr><th>Diagnostic Bucket</th><th>Events</th></tr></thead>\n  <tbody>\n{rows}  </tbody>\n</table>"
+    )
+}
+
+fn render_feature_clusters_html(clusters: &[FeatureClusterSummary]) -> String {
+    if clusters.is_empty() {
+        return String::new();
+    }
+    let mut rows = String::new();
+    for c in clusters {
+        rows.push_str(&format!(
+            "    <tr><td><span class=\"tag\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{:.1}%</td><td>{:.4}</td></tr>\n",
+            escape_html(&c.feature),
+            c.total,
+            c.passed,
+            c.failed + c.regressed,
+            c.pass_rate_pct,
+            c.mean_min_ssim
+        ));
+    }
+    format!(
+        "<h2>Failure Clustering by OOXML Feature</h2>\n<table>\n  <thead><tr><th>Feature</th><th>Total</th><th>Passed</th><th>Failed/Regressed</th><th>Pass Rate</th><th>Mean Min SSIM</th></tr></thead>\n  <tbody>\n{rows}  </tbody>\n</table>"
     )
 }
 
@@ -195,17 +301,31 @@ fn render_html_row(case: &CaseResult) -> String {
         || "-".to_owned(),
         |v| format!("{} / {}", v.baseline_pages, v.roundtrip_pages),
     );
+    let size_ok = case.visual.as_ref().map_or_else(
+        || "-".to_owned(),
+        |v| if v.page_sizes_match { "ok".to_owned() } else { "mismatch".to_owned() },
+    );
     let ssim = case
         .visual
         .as_ref()
         .map_or_else(|| "-".to_owned(), |v| format!("{:.4}", v.min_ssim));
+    let tile_ssim = case
+        .visual
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), |v| format!("{:.4}", v.min_worst_tile_ssim));
     let pdiff = case.visual.as_ref().map_or_else(
         || "-".to_owned(),
         |v| format!("{:.3}%", v.max_pixel_diff_pct),
     );
     let tsim = case.visual.as_ref().map_or_else(
         || "-".to_owned(),
-        |v| format!("{:.4}", v.min_text_similarity),
+        |v| {
+            if v.zero_text_pages > 0 {
+                format!("{:.4} ({} empty)", v.min_text_similarity, v.zero_text_pages)
+            } else {
+                format!("{:.4}", v.min_text_similarity)
+            }
+        },
     );
     let schema = case
         .schema
@@ -213,6 +333,13 @@ fn render_html_row(case: &CaseResult) -> String {
         .map_or_else(|| "-".to_owned(), |s| s.new_errors.to_string());
 
     let mut details = String::new();
+    if !case.features.is_empty() {
+        details.push_str("<div>");
+        for feat in &case.features {
+            details.push_str(&format!("<span class=\"tag\">{}</span>", escape_html(feat)));
+        }
+        details.push_str("</div>");
+    }
     if !case.reasons.is_empty() {
         details.push_str(&escape_html(&case.reasons.join("; ")));
     }
@@ -221,9 +348,10 @@ fn render_html_row(case: &CaseResult) -> String {
             if let Some(rel) = &page.diff_image_rel {
                 let esc_rel = escape_html(rel);
                 details.push_str(&format!(
-                    "<details><summary>Page {} diff (SSIM {:.4})</summary><img class=\"diff\" src=\"{esc_rel}\" alt=\"Page {} diff\"></details>",
+                    "<details><summary>Page {} diff (SSIM {:.4}, tile {:.4})</summary><img class=\"diff\" src=\"{esc_rel}\" alt=\"Page {} diff\"></details>",
                     page.page_index + 1,
                     page.ssim,
+                    page.worst_tile_ssim,
                     page.page_index + 1
                 ));
             }
@@ -231,14 +359,16 @@ fn render_html_row(case: &CaseResult) -> String {
     }
 
     format!(
-        "    <tr><td>{}</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+        "    <tr><td>{}</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
         escape_html(&case.fixture),
         escape_html(&case.engine),
         escape_html(&case.mode),
         case.verdict.as_str(),
         case.verdict.as_str(),
         escape_html(&pages),
+        escape_html(&size_ok),
         escape_html(&ssim),
+        escape_html(&tile_ssim),
         escape_html(&pdiff),
         escape_html(&tsim),
         escape_html(&schema),

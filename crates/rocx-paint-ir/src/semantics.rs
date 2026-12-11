@@ -356,8 +356,10 @@ impl<'a> SemanticCollector<'a> {
     }
 
     pub(crate) fn record_glyph_run(&mut self, run: &PositionedRun, command_index: usize) {
-        let sem = if run.kind == PositionedRunKind::Text {
+        let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text.is_none() {
             self.extract_text_run_semantics(run, command_index)
+        } else if let Some(text) = run.synthetic_text.as_deref().filter(|s| !s.is_empty()) {
+            build_synthetic_run_semantics(command_index, text, run.glyphs.len(), run.paragraph_id)
         } else {
             empty_run_semantics(command_index, run.glyphs.len(), Some(run.paragraph_id))
         };
@@ -502,6 +504,38 @@ impl<'a> SemanticCollector<'a> {
             glyph_byte_ranges: glyph_byte_ranges.into_boxed_slice(),
             paragraph_id: Some(run.paragraph_id),
         }
+    }
+}
+
+fn build_synthetic_run_semantics(
+    command_index: usize,
+    text: &str,
+    glyph_count: usize,
+    paragraph_id: NodeId,
+) -> GlyphRunSemantics {
+    let para_opt = (paragraph_id.0 != 0).then_some(paragraph_id);
+    if glyph_count == 0 || text.is_empty() {
+        return empty_run_semantics(command_index, glyph_count, para_opt);
+    }
+    let char_ranges: Vec<Range<usize>> = text
+        .char_indices()
+        .map(|(idx, ch)| idx..(idx + ch.len_utf8()))
+        .collect();
+    let ranges = if char_ranges.len() == glyph_count {
+        char_ranges
+    } else {
+        let mut r = Vec::with_capacity(glyph_count);
+        r.push(0..text.len());
+        for _ in 1..glyph_count {
+            r.push(text.len()..text.len());
+        }
+        r
+    };
+    GlyphRunSemantics {
+        command_index,
+        text: Arc::from(text),
+        glyph_byte_ranges: ranges.into_boxed_slice(),
+        paragraph_id: para_opt,
     }
 }
 

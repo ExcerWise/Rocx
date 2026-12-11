@@ -907,3 +907,84 @@ fn shape_run_slot_alignment_custom_fallback_cap_and_small_caps_combining_marks()
         assert_eq!(a.y_offset_pt.to_bits(), b.y_offset_pt.to_bits());
     }
 }
+
+#[test]
+fn all_caps_shaping_matches_uppercase_preserves_clusters_and_caches_distinctly() {
+    let mut registry = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let regular_bytes = include_bytes!("../assets/Carlito-Regular.ttf").to_vec();
+    registry
+        .register_font_bytes(Some("TestCarlito"), regular_bytes, 0)
+        .expect("register Carlito");
+
+    let spec = FontFallbackSpec {
+        ascii: Some("TestCarlito"),
+        h_ansi: Some("TestCarlito"),
+        ..Default::default()
+    };
+
+    let measurer = ShapedTextMeasurer::new(Arc::new(registry));
+    let normal_opts = ShapingOptions {
+        font_size_pt: 12.0,
+        ..Default::default()
+    };
+    let all_caps_opts = ShapingOptions {
+        font_size_pt: 12.0,
+        all_caps: true,
+        ..Default::default()
+    };
+
+    let mixed_normal = measurer
+        .shape_text("Introduction", &spec, false, Script::Latin, &normal_opts)
+        .expect("shape normal mixed case");
+    let mixed_caps = measurer
+        .shape_text("Introduction", &spec, false, Script::Latin, &all_caps_opts)
+        .expect("shape all_caps mixed case");
+    let explicit_upper = measurer
+        .shape_text("INTRODUCTION", &spec, false, Script::Latin, &normal_opts)
+        .expect("shape explicit uppercase");
+
+    assert_ne!(
+        mixed_normal.glyphs[1].glyph_id,
+        mixed_caps.glyphs[1].glyph_id
+    );
+    assert_eq!(mixed_caps.glyphs.len(), explicit_upper.glyphs.len());
+    assert!((mixed_caps.width_pt - explicit_upper.width_pt).abs() < 1e-9);
+    for (a, b) in mixed_caps.glyphs.iter().zip(explicit_upper.glyphs.iter()) {
+        assert_eq!(a.glyph_id, b.glyph_id);
+        assert_eq!(a.x_advance_pt.to_bits(), b.x_advance_pt.to_bits());
+    }
+
+    // Multi-char uppercase expansion ("ß" -> "SS") stays within source UTF-16 clusters 0..6.
+    let eszett = measurer
+        .shape_text("straße", &spec, false, Script::Latin, &all_caps_opts)
+        .expect("shape eszett all_caps");
+    assert_eq!(eszett.glyphs.len(), 7);
+    let mut prev_cluster = 0u32;
+    for g in &eszett.glyphs {
+        assert!(g.cluster_utf16 >= prev_cluster);
+        assert!(g.cluster_utf16 < 6);
+        prev_cluster = g.cluster_utf16;
+    }
+
+    // `all_caps` takes precedence over `small_caps`.
+    let both_caps = measurer
+        .shape_text(
+            "Introduction",
+            &spec,
+            false,
+            Script::Latin,
+            &ShapingOptions {
+                font_size_pt: 12.0,
+                small_caps: true,
+                all_caps: true,
+                ..Default::default()
+            },
+        )
+        .expect("shape both small_caps and all_caps");
+    assert!((both_caps.width_pt - explicit_upper.width_pt).abs() < 1e-9);
+    assert_eq!(both_caps.glyphs.len(), explicit_upper.glyphs.len());
+    for (a, b) in both_caps.glyphs.iter().zip(explicit_upper.glyphs.iter()) {
+        assert_eq!(a.glyph_id, b.glyph_id);
+        assert_eq!(a.x_advance_pt.to_bits(), b.x_advance_pt.to_bits());
+    }
+}

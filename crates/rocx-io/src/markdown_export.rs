@@ -119,6 +119,7 @@ impl DocumentExporter for MarkdownExporter {
             bytes: output.markdown.into_bytes(),
             format: FormatId::Markdown,
             warnings: output.warnings,
+            diagnostics: rocx_contracts::FidelityDiagnostics::new(),
             sidecar_media: output.media,
         })
     }

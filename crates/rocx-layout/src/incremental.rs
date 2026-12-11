@@ -44,7 +44,7 @@ use crate::notes::{
 use crate::numbering::{NumberingCounterSnapshot, NumberingResolver};
 use crate::section::{
     PageBordersSpec, PageVerticalAlign, RawNotePr, SectionBreakType, SectionSpec,
-    group_blocks_into_sections, is_section_continuous_balanced, read_mirror_margins_setting,
+    group_blocks_into_sections, is_section_continuous_balanced, read_section_settings,
 };
 use crate::theme::ThemeCatalog;
 use crate::walker::{
@@ -257,6 +257,7 @@ struct CachedSharedCatalogs {
     raw_parts_len: usize,
     rels_len: usize,
     mirror_margins: bool,
+    gutter_at_top: bool,
     options_base_digest: [u8; 32],
     compat: CompatibilityProfile,
     theme: ThemeCatalog,
@@ -351,6 +352,7 @@ pub(crate) struct TocSynthRecordArgs<'a> {
     pub(crate) col_width: f64,
     pub(crate) grid_pitch_pt: Option<f64>,
     pub(crate) anchor_para: &'a PrewalkedParagraph,
+    pub(crate) cached_styles: &'a BTreeMap<String, crate::line_break::CachedTocStyleOverride>,
     pub(crate) toc_spec: &'a TocSpec,
     pub(crate) pass: &'a LayoutPassContext<'a>,
     pub(crate) built: &'a Arc<BuiltParagraphLines>,
@@ -704,6 +706,7 @@ impl<'a> IncrementalRunHooks<'a> {
             col_width,
             grid_pitch_pt,
             anchor_para,
+            cached_styles,
             toc_spec,
             pass,
             built,
@@ -711,8 +714,35 @@ impl<'a> IncrementalRunHooks<'a> {
         let (anchor_digest, _) =
             element_digest_cached(self.element_digests, &anchor_para.story.element);
         let mut h = Sha256::new();
-        h.update(b"toc_synth_v1");
+        h.update(b"toc_synth_v3");
         h.update(anchor_digest);
+        h.update((cached_styles.len() as u64).to_le_bytes());
+        for (sid, ov) in cached_styles {
+            hash_str(&mut h, sid);
+            match ov.tab_stops.as_deref() {
+                Some(stops) => {
+                    h.update([1]);
+                    h.update((stops.len() as u64).to_le_bytes());
+                    for stop in stops {
+                        h.update(stop.position_pt.to_bits().to_le_bytes());
+                        h.update([stop.alignment as u8, stop.leader as u8]);
+                    }
+                }
+                None => h.update([0]),
+            }
+            h.update(ov.default_run_style.font_size_pt.to_bits().to_le_bytes());
+            let style_bits = u8::from(ov.default_run_style.is_bold())
+                | (u8::from(ov.default_run_style.is_italic()) << 1)
+                | (u8::from(ov.default_run_style.is_caps()) << 2)
+                | (u8::from(ov.default_run_style.is_small_caps()) << 3);
+            h.update([style_bits]);
+            hash_opt_str(&mut h, ov.default_run_style.font_family.as_deref());
+            hash_opt_str(
+                &mut h,
+                ov.default_run_style.font_family_east_asia.as_deref(),
+            );
+            hash_opt_str(&mut h, ov.default_run_style.font_family_cs());
+        }
         hash_toc_spec(&mut h, toc_spec);
         h.update(col_width.to_bits().to_le_bytes());
         hash_opt_f64(&mut h, grid_pitch_pt);
@@ -1352,11 +1382,13 @@ impl<'a> IncrementalRunHooks<'a> {
             return false;
         }
         if let PendingSectionItem::Paragraph { para, .. } = item
-            && para.para_style.drop_cap.is_some()
+            && (para.para_style.drop_cap.is_some() || para.para_style.frame_pr().is_some())
         {
             return false;
         }
-        if next_para_opt.is_some_and(|np| np.para_style.drop_cap.is_some()) {
+        if next_para_opt
+            .is_some_and(|np| np.para_style.drop_cap.is_some() || np.para_style.frame_pr().is_some())
+        {
             return false;
         }
         let Some(ap) = pages_in_prog.last_mut() else {
@@ -1803,7 +1835,7 @@ pub fn layout_document_incremental(
         &options.markup_filter,
     );
     let custom_mark_refs = collect_custom_mark_note_refs(&blocks);
-    let mirror_margins = read_mirror_margins_setting(pkg);
+    let (mirror_margins, gutter_at_top) = read_section_settings(pkg);
 
     let shared = resolve_shared_catalogs(
         SharedCatalogInputs {
@@ -1812,6 +1844,7 @@ pub fn layout_document_incremental(
             blocks: &blocks,
             trailing_sect_pr: trailing_sect_pr.as_deref(),
             mirror_margins,
+            gutter_at_top,
             custom_mark_refs: &custom_mark_refs,
             options,
             measurer,
@@ -2096,6 +2129,7 @@ pub fn layout_document_incremental(
         paragraph_composer: options
             .paragraph_composer
             .unwrap_or_else(|| shared.compat.paragraph_composer()),
+        page_background: crate::section::parse_page_background(pkg),
         query_index: crate::model::LayoutQueryIndex::default(),
     })
 }
@@ -2173,6 +2207,7 @@ fn try_noop_cached_layout(
         paragraph_composer: options
             .paragraph_composer
             .unwrap_or_else(|| shared.compat.paragraph_composer()),
+        page_background: crate::section::parse_page_background(pkg),
         query_index: crate::model::LayoutQueryIndex::default(),
     })
 }
@@ -2209,6 +2244,7 @@ struct SharedCatalogInputs<'a> {
     blocks: &'a [StoryBlock],
     trailing_sect_pr: Option<&'a OoxmlElement>,
     mirror_margins: bool,
+    gutter_at_top: bool,
     custom_mark_refs: &'a BTreeSet<(bool, i32)>,
     options: &'a LayoutOptions<'a>,
     measurer: &'a dyn TextMeasurer,
@@ -2225,6 +2261,7 @@ fn resolve_shared_catalogs(
         blocks,
         trailing_sect_pr,
         mirror_margins,
+        gutter_at_top,
         custom_mark_refs,
         options,
         measurer,
@@ -2246,6 +2283,7 @@ fn resolve_shared_catalogs(
     if main_only_change
         && let Some(shared) = cache.shared_catalogs.as_ref()
         && shared.mirror_margins == mirror_margins
+        && shared.gutter_at_top == gutter_at_top
         && shared.options_base_digest == options_base_digest
         && shared.custom_mark_refs == *custom_mark_refs
         && shared.markup_catalog == markup_catalog
@@ -2256,6 +2294,7 @@ fn resolve_shared_catalogs(
             blocks,
             trailing_sect_pr,
             mirror_margins,
+            gutter_at_top,
             &shared.theme,
             options,
         )?;
@@ -2273,8 +2312,14 @@ fn resolve_shared_catalogs(
     let cascade = StyleCascade::from_package(pkg, &theme, &compat);
     let metadata = PackageMetadata::from_package(pkg);
     let bibliography = read_bibliography_from_package(pkg);
-    let sections =
-        group_blocks_into_sections(blocks, trailing_sect_pr, mirror_margins, &theme, options)?;
+    let sections = group_blocks_into_sections(
+        blocks,
+        trailing_sect_pr,
+        mirror_margins,
+        gutter_at_top,
+        &theme,
+        options,
+    )?;
     let section_specs: Vec<SectionSpec> = sections.iter().map(|s| s.spec.clone()).collect();
     let hf_catalog = build_hf_catalog(pkg, &section_specs, &theme, options)?;
     let note_catalog = NoteCatalog::from_package(pkg, options.markup_mode, &options.markup_filter)?;
@@ -2308,6 +2353,7 @@ fn resolve_shared_catalogs(
         raw_parts_len: pkg.raw_parts().len(),
         rels_len: pkg.relationships().len(),
         mirror_margins,
+        gutter_at_top,
         options_base_digest,
         compat,
         theme,
@@ -2359,6 +2405,7 @@ fn build_sections_and_env<'a>(
         blocks,
         trailing_sect_pr,
         shared.mirror_margins,
+        shared.gutter_at_top,
         &shared.theme,
         options,
     )?;
@@ -3653,13 +3700,16 @@ fn build_single_block_reuse(
     if pre_ck.drop_cap_state_active
         || ap.drop_cap_min_clear_y.is_some()
         || ap.drop_cap_pair_active
-        || next_para_opt.is_some_and(|np| np.para_style.drop_cap.is_some())
+        || next_para_opt
+            .is_some_and(|np| np.para_style.drop_cap.is_some() || np.para_style.frame_pr().is_some())
     {
         return None;
     }
     if let PendingSectionItem::Paragraph { para, .. } = item {
         if para.only_page_break
             || para.para_style.drop_cap.is_some()
+            || para.para_style.frame_pr().is_some()
+            || para.reflow.has_section_break
             || para.para_style.page_break_before()
             || !para.floating_anchors.is_empty()
             || para.lines.iter().any(|l| {
@@ -3942,6 +3992,33 @@ fn compute_para_neighbor_sig(p: &BuiltParagraphLines) -> u64 {
     if let Some(dc) = p.para_style.drop_cap.as_deref() {
         mix(&mut h, &[1, dc.mode as u8, dc.lines]);
         mix(&mut h, &dc.distance_pt.to_bits().to_le_bytes());
+    } else {
+        mix(&mut h, &[0]);
+    }
+    if let Some(fp) = p.para_style.frame_pr() {
+        mix(
+            &mut h,
+            &[
+                1,
+                fp.h_rule as u8,
+                fp.wrap as u8,
+                fp.h_anchor as u8,
+                fp.v_anchor as u8,
+                u8::from(fp.lock_anchor),
+                fp.x_align.map_or(255, |a| a as u8),
+                fp.y_align.map_or(255, |a| a as u8),
+            ],
+        );
+        for v in [
+            fp.width_pt.unwrap_or(-1.0),
+            fp.height_pt.unwrap_or(-1.0),
+            fp.h_space_pt,
+            fp.v_space_pt,
+            fp.x_pt.unwrap_or(f64::NAN),
+            fp.y_pt.unwrap_or(f64::NAN),
+        ] {
+            mix(&mut h, &v.to_bits().to_le_bytes());
+        }
     } else {
         mix(&mut h, &[0]);
     }
@@ -4277,6 +4354,7 @@ fn hash_section_spec(spec: &SectionSpec) -> [u8; 32] {
     }
     h.update([
         u8::from(spec.rtl_gutter),
+        u8::from(spec.gutter_at_top),
         u8::from(spec.mirror_margins),
         u8::from(spec.title_pg),
         u8::from(spec.no_endnote),
@@ -4418,6 +4496,7 @@ fn hash_toc_spec(h: &mut Sha256, spec: &TocSpec) {
 
 fn hash_toc_entry(h: &mut Sha256, e: &CollectedTocEntry) {
     h.update([e.level]);
+    hash_opt_str(h, e.number_prefix.as_deref());
     hash_str(h, &e.title);
     hash_opt_str(h, e.bookmark.as_deref());
     h.update((e.page_index as u64).to_le_bytes());

@@ -199,6 +199,7 @@ pub fn export_document_to_epub(
         bytes,
         format: FormatId::Epub,
         warnings: warnings.into_warnings(),
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }

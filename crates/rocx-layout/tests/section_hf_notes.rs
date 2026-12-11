@@ -911,6 +911,48 @@ fn negative_exact_margins_page_borders_and_valign() {
 }
 
 #[test]
+fn page_borders_offset_from_page_accounts_for_gutter() {
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:r><w:t>Left gutter page border test</w:t></w:r></w:p>
+            <w:sectPr>
+                <w:pgSz w:w="12240" w:h="15840"/>
+                <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:gutter="720"/>
+                <w:pgBorders w:offsetFrom="page" w:zOrder="back">
+                    <w:top w:val="single" w:sz="12" w:space="24" w:color="111111"/>
+                    <w:left w:val="single" w:sz="12" w:space="24" w:color="222222"/>
+                    <w:right w:val="single" w:sz="12" w:space="24" w:color="333333"/>
+                </w:pgBorders>
+            </w:sectPr>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg_with_extras(&doc_xml, &default_styles(), &default_settings(""), &[]);
+    let layout = layout_pkg(&pkg);
+    let p0 = &layout.pages[0];
+    let left_edge = p0
+        .page_borders
+        .iter()
+        .find(|b| b.color == RgbColor::new(0x22, 0x22, 0x22))
+        .expect("left border");
+    let right_edge = p0
+        .page_borders
+        .iter()
+        .find(|b| b.color == RgbColor::new(0x33, 0x33, 0x33))
+        .expect("right border");
+    // Left gutter (720 twips = 36pt) + left border space (24pt) => mid_x == 60pt.
+    let left_mid_x = (left_edge.rect.x0 + left_edge.rect.x1) * 0.5;
+    let right_mid_x = (right_edge.rect.x0 + right_edge.rect.x1) * 0.5;
+    assert!(
+        (left_mid_x - 60.0).abs() < 0.5,
+        "left page border with 36pt gutter + 24pt space expected ~60.0, got {left_mid_x}"
+    );
+    assert!(
+        (right_mid_x - (612.0 - 24.0)).abs() < 0.5,
+        "right page border expected ~588.0, got {right_mid_x}"
+    );
+}
+
+#[test]
 fn footnote_restarts_custom_mark_beneath_text_and_endnotes() {
     let footnotes_xml = format!(
         r#"<w:footnotes xmlns:w="{WML_NS}">
@@ -2321,4 +2363,89 @@ fn line_numbers_handle_restart_modes_suppression_rtl_and_d12_parity() {
         assert_eq!(inc.pages, full.pages, "{restart_attr} D12 page parity");
         assert!(inc.pages[2].line_numbers[0].number > 3);
     }
+}
+
+#[test]
+fn pg_num_type_start_zero_preserves_zero_for_title_pg_and_non_title_pg() {
+    let first_ftr = wrap_ftr(&simple_para("Cover"));
+    let default_ftr = wrap_ftr(
+        r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>99</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+    );
+    let extras = vec![
+        ExtraPart {
+            part_path: "word/footer1.xml",
+            rel_id: Some("rIdFFirst"),
+            rel_type: Some(REL_TYPE_FOOTER),
+            target: Some("footer1.xml"),
+            content_type: CONTENT_TYPE_FOOTER,
+            bytes: first_ftr.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/footer2.xml",
+            rel_id: Some("rIdFDef"),
+            rel_type: Some(REL_TYPE_FOOTER),
+            target: Some("footer2.xml"),
+            content_type: CONTENT_TYPE_FOOTER,
+            bytes: default_ftr.clone().into_bytes(),
+        },
+    ];
+
+    let doc_title_pg = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+            <w:p><w:r><w:t>Cover</w:t><w:br w:type="page"/></w:r></w:p>
+            <w:p><w:r><w:t>Introduction</w:t><w:br w:type="page"/></w:r></w:p>
+            <w:p><w:r><w:t>System</w:t></w:r></w:p>
+            <w:sectPr>
+                <w:footerReference w:type="first" r:id="rIdFFirst"/>
+                <w:footerReference w:type="default" r:id="rIdFDef"/>
+                <w:pgSz w:w="12240" w:h="15840"/>
+                <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/>
+                <w:pgNumType w:start="0"/>
+                <w:titlePg/>
+            </w:sectPr>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg_with_extras(&doc_title_pg, &default_styles(), &default_settings(""), &extras);
+    let layout = layout_pkg(&pkg);
+    assert_eq!(layout.pages.len(), 3);
+    assert_eq!(layout.pages[0].display_page_number, 0);
+    assert_eq!(layout.pages[1].display_page_number, 1);
+    assert_eq!(layout.pages[2].display_page_number, 2);
+    assert!(blocks_contain_text(&layout.pages[0].footers[0].blocks, "Cover"));
+    assert!(blocks_contain_text(&layout.pages[1].footers[0].blocks, "Page 1"));
+    assert!(blocks_contain_text(&layout.pages[2].footers[0].blocks, "Page 2"));
+
+    // Without titlePg: page 1 evaluates PAGE as "0", page 2 as "1".
+    let doc_no_title = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+            <w:p><w:r><w:t>First</w:t><w:br w:type="page"/></w:r></w:p>
+            <w:p><w:r><w:t>Second</w:t></w:r></w:p>
+            <w:sectPr>
+                <w:footerReference w:type="default" r:id="rIdFDef"/>
+                <w:pgSz w:w="12240" w:h="15840"/>
+                <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/>
+                <w:pgNumType w:start="0"/>
+            </w:sectPr>
+        </w:body></w:document>"#
+    );
+    let extras_no_title = vec![ExtraPart {
+        part_path: "word/footer2.xml",
+        rel_id: Some("rIdFDef"),
+        rel_type: Some(REL_TYPE_FOOTER),
+        target: Some("footer2.xml"),
+        content_type: CONTENT_TYPE_FOOTER,
+        bytes: default_ftr.into_bytes(),
+    }];
+    let pkg2 = build_pkg_with_extras(
+        &doc_no_title,
+        &default_styles(),
+        &default_settings(""),
+        &extras_no_title,
+    );
+    let layout2 = layout_pkg(&pkg2);
+    assert_eq!(layout2.pages.len(), 2);
+    assert_eq!(layout2.pages[0].display_page_number, 0);
+    assert_eq!(layout2.pages[1].display_page_number, 1);
+    assert!(blocks_contain_text(&layout2.pages[0].footers[0].blocks, "Page 0"));
+    assert!(blocks_contain_text(&layout2.pages[1].footers[0].blocks, "Page 1"));
 }

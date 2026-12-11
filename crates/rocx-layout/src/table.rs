@@ -184,7 +184,11 @@ mod grid {
         pub(super) x_pt: f64,
         pub(super) y_spec: Option<FloatYSpec>,
         pub(super) y_pt: f64,
+        pub(super) left_from_text_pt: f64,
+        pub(super) right_from_text_pt: f64,
+        pub(super) top_from_text_pt: f64,
         pub(super) bottom_from_text_pt: f64,
+        pub(super) overlap_never: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -201,6 +205,7 @@ mod grid {
         pub(super) regions: Vec<TableStyleRegion>,
         pub(super) margins: CellMargins,
         pub(super) shading: Option<RgbColor>,
+        pub(super) shading_pattern: Option<crate::model::ShadingPatternSpec>,
         pub(super) v_align: CellVAlign,
         pub(super) no_wrap: bool,
         pub(super) borders: super::borders::CellBorderBox,
@@ -343,7 +348,7 @@ mod grid {
     struct RowBuildCtx<'a> {
         tbl_look: TableLookFlags,
         base_margins: CellMargins,
-        table_shd: Option<RgbColor>,
+        table_shd: (Option<RgbColor>, Option<crate::model::ShadingPatternSpec>),
         table_borders: &'a super::borders::TableBorderBox,
         style_chain: &'a [(
             &'a rocx_store::StyleDefinition,
@@ -908,7 +913,8 @@ mod grid {
                 .map(parse_margin_container);
             let row_ex_shd = tbl_pr_ex
                 .and_then(|ex| find_wml_child(ex, "shd"))
-                .and_then(|s| super::cell_style::resolve_shd_elem(s, ctx.cascade.theme()));
+                .map(|s| super::cell_style::resolve_shd_elem_full(s, ctx.cascade.theme()))
+                .unwrap_or((None, None));
 
             let mut col_cursor = read_grid_skip(tr_pr, "gridBefore").min(col_count);
             let mut cells = Vec::with_capacity(raw.cells.len());
@@ -942,16 +948,18 @@ mod grid {
         parsed_rows
     }
 
+    type RowStyleTuple<'a> = (
+        Option<&'a OoxmlElement>,
+        Option<PartialMarginsPt>,
+        (Option<RgbColor>, Option<crate::model::ShadingPatternSpec>),
+    );
+
     fn build_parsed_cell(
         part_id: &PartId,
         raw_tc: &RawCell,
         raw_row: &RawRow,
         pos: (usize, usize, usize, usize, usize),
-        row_style: (
-            Option<&OoxmlElement>,
-            Option<PartialMarginsPt>,
-            Option<RgbColor>,
-        ),
+        row_style: RowStyleTuple<'_>,
         ctx: &RowBuildCtx<'_>,
     ) -> ParsedCell {
         let (r_idx, row_count, col_cursor, col_count, rem) = pos;
@@ -978,7 +986,7 @@ mod grid {
             &regions,
             ctx.style_chain,
         );
-        let shading = super::cell_style::resolve_cell_shading(
+        let (shading, shading_pattern) = super::cell_style::resolve_cell_shading_full(
             ctx.table_shd,
             row_ex_shd,
             tc_pr,
@@ -1029,6 +1037,7 @@ mod grid {
             regions,
             margins,
             shading,
+            shading_pattern,
             v_align,
             no_wrap,
             borders,
@@ -1532,29 +1541,22 @@ mod grid {
         }
     }
 
+    fn parse_pct_width(raw: &str) -> TblWidth {
+        let frac = if let Some(pct_s) = raw.trim().strip_suffix('%') {
+            pct_s.trim().parse::<f64>().ok().map(|p| p / 100.0)
+        } else {
+            raw.trim().parse::<f64>().ok().map(|p| p / 5000.0)
+        };
+        match frac.filter(|f| f.is_finite() && *f > 0.0) {
+            Some(f) => TblWidth::Pct(f.clamp(0.0, 5.0)),
+            None => TblWidth::Auto,
+        }
+    }
+
     fn parse_width_elem(el: &OoxmlElement) -> TblWidth {
         let ty = wml_attr(el, "type").unwrap_or("dxa");
         let raw = wml_attr(el, "w").unwrap_or("");
-        match ty {
-            "nil" | "auto" => TblWidth::Auto,
-            "pct" => {
-                let frac = if let Some(pct_s) = raw.trim().strip_suffix('%') {
-                    pct_s.trim().parse::<f64>().ok().map(|p| p / 100.0)
-                } else {
-                    raw.trim().parse::<f64>().ok().map(|p| p / 5000.0)
-                };
-                match frac.filter(|f| f.is_finite() && *f > 0.0) {
-                    Some(f) => TblWidth::Pct(f.clamp(0.0, 5.0)),
-                    None => TblWidth::Auto,
-                }
-            }
-            _ => match parse_twips_measure(raw) {
-                Some(tw) if tw > 0 => {
-                    TblWidth::Dxa(Twips(tw).to_points().value().min(MAX_PARAGRAPH_SPACING_PT))
-                }
-                _ => TblWidth::Auto,
-            },
-        }
+        parse_width_attrs(ty, raw)
     }
 
     fn read_table_width(
@@ -1587,13 +1589,7 @@ mod grid {
     fn parse_width_attrs(ty: &str, raw: &str) -> TblWidth {
         match ty {
             "nil" | "auto" => TblWidth::Auto,
-            "pct" => raw
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .map(|v| v / 5000.0)
-                .filter(|f| f.is_finite() && *f > 0.0)
-                .map_or(TblWidth::Auto, |f| TblWidth::Pct(f.clamp(0.0, 5.0))),
+            "pct" => parse_pct_width(raw),
             _ => parse_twips_measure(raw)
                 .filter(|&tw| tw > 0)
                 .map_or(TblWidth::Auto, |tw| {
@@ -1706,9 +1702,14 @@ mod grid {
         };
         let x_pt = attr_twips_f64(fp, "tblpX").unwrap_or(0.0);
         let y_pt = attr_twips_f64(fp, "tblpY").unwrap_or(0.0);
-        let bottom_from_text_pt = attr_twips_f64(fp, "bottomFromText")
-            .filter(|v| *v > 0.0)
-            .unwrap_or(0.0);
+        let nonneg_pad = |name| {
+            attr_twips_f64(fp, name)
+                .filter(|v| *v > 0.0)
+                .unwrap_or(0.0)
+        };
+        let overlap_never = find_wml_child(tbl_pr, "tblOverlap")
+            .and_then(|el| wml_attr(el, "val"))
+            .is_some_and(|v| matches!(v.trim(), "never" | "0" | "false"));
         Some(TableFloatSpec {
             horz_anchor,
             vert_anchor,
@@ -1716,7 +1717,11 @@ mod grid {
             x_pt,
             y_spec,
             y_pt,
-            bottom_from_text_pt,
+            left_from_text_pt: nonneg_pad("leftFromText"),
+            right_from_text_pt: nonneg_pad("rightFromText"),
+            top_from_text_pt: nonneg_pad("topFromText"),
+            bottom_from_text_pt: nonneg_pad("bottomFromText"),
+            overlap_never,
         })
     }
 }
@@ -1730,9 +1735,10 @@ mod cell_style {
     use super::grid::{CellMargins, CellVAlign};
     use crate::cascade::{
         PartialMarginsPt, StyleCascade, StyleTableMargins, TableLookFlags, on_off_str,
-        parse_margin_container, resolve_shading_attrs,
+        parse_margin_container, resolve_shading_full,
     };
     use crate::line_break::{find_wml_child, wml_attr};
+    use crate::model::ShadingPatternSpec;
     use crate::theme::{RgbColor, ThemeCatalog};
 
     pub(super) struct ConditionInput<'a> {
@@ -1936,34 +1942,34 @@ mod cell_style {
         tbl_pr: Option<&OoxmlElement>,
         style_chain: &[(&StyleDefinition, &StyleTableMargins)],
         cascade: &StyleCascade,
-    ) -> Option<RgbColor> {
-        let mut color = None;
+    ) -> (Option<RgbColor>, Option<ShadingPatternSpec>) {
+        let mut shd = (None, None);
         for (def, _) in style_chain {
             for prop in &def.tbl_pr {
                 if prop.local_name == "shd" {
-                    color = resolve_shading_attrs(&prop.attributes, Some(cascade.theme()));
+                    shd = resolve_shading_full(&prop.attributes, Some(cascade.theme()));
                 }
             }
         }
-        if let Some(shd) = tbl_pr.and_then(|p| find_wml_child(p, "shd")) {
-            color = resolve_shd_elem(shd, cascade.theme());
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "shd")) {
+            shd = resolve_shd_elem_full(el, cascade.theme());
         }
-        color
+        shd
     }
 
-    pub(super) fn resolve_cell_shading(
-        table_shd: Option<RgbColor>,
-        row_ex_shd: Option<RgbColor>,
+    pub(super) fn resolve_cell_shading_full(
+        table_shd: (Option<RgbColor>, Option<ShadingPatternSpec>),
+        row_ex_shd: (Option<RgbColor>, Option<ShadingPatternSpec>),
         tc_pr: Option<&OoxmlElement>,
         regions: &[TableStyleRegion],
         style_chain: &[(&StyleDefinition, &StyleTableMargins)],
         theme: &ThemeCatalog,
-    ) -> Option<RgbColor> {
-        let mut color = table_shd;
+    ) -> (Option<RgbColor>, Option<ShadingPatternSpec>) {
+        let mut shd = table_shd;
         for (def, _) in style_chain {
             for prop in &def.tc_pr {
                 if prop.local_name == "shd" {
-                    color = resolve_shading_attrs(&prop.attributes, Some(theme));
+                    shd = resolve_shading_full(&prop.attributes, Some(theme));
                 }
             }
         }
@@ -1973,23 +1979,26 @@ mod cell_style {
                     if cond.region == reg {
                         for prop in &cond.tc_pr {
                             if prop.local_name == "shd" {
-                                color = resolve_shading_attrs(&prop.attributes, Some(theme));
+                                shd = resolve_shading_full(&prop.attributes, Some(theme));
                             }
                         }
                     }
                 }
             }
         }
-        if let Some(ex) = row_ex_shd {
-            color = Some(ex);
+        if row_ex_shd.0.is_some() || row_ex_shd.1.is_some() {
+            shd = row_ex_shd;
         }
-        if let Some(shd) = tc_pr.and_then(|p| find_wml_child(p, "shd")) {
-            color = resolve_shd_elem(shd, theme);
+        if let Some(el) = tc_pr.and_then(|p| find_wml_child(p, "shd")) {
+            shd = resolve_shd_elem_full(el, theme);
         }
-        color
+        shd
     }
 
-    pub(super) fn resolve_shd_elem(shd: &OoxmlElement, theme: &ThemeCatalog) -> Option<RgbColor> {
+    pub(super) fn resolve_shd_elem_full(
+        shd: &OoxmlElement,
+        theme: &ThemeCatalog,
+    ) -> (Option<RgbColor>, Option<ShadingPatternSpec>) {
         let mut attrs = BTreeMap::new();
         for a in &shd.attributes {
             attrs.insert(
@@ -1997,7 +2006,7 @@ mod cell_style {
                 a.value.as_ref().to_owned(),
             );
         }
-        resolve_shading_attrs(&attrs, Some(theme))
+        resolve_shading_full(&attrs, Some(theme))
     }
 
     pub(super) fn resolve_cell_valign(
@@ -2821,6 +2830,7 @@ mod row_pagination {
     use crate::LayoutError;
     use crate::cascade::effective_p_pr_for_mode;
     use crate::compat::{CompatibilityProfile, CompatibilityRule};
+    use crate::drawing::{DrawingWrapKind, DrawingWrapPaddingPt, DrawingWrapText, WrapObstacle};
     use crate::fields::{
         FieldEvalCtx, FieldSettlementState, ResolvedInlinePiece,
         resolve_paragraph_tokens_with_citation_positions,
@@ -3504,7 +3514,7 @@ mod row_pagination {
             ap.last_para_in_col = None;
         }
 
-        // Handle floating table (`w:tblpPr`) + `DoNotBreakWrappedTables`.
+        // Handle floating table (`w:tblpPr`) + `DoNotBreakWrappedTables` + wrap obstacles.
         if let Some(fp) = table.parsed.float_spec {
             let usable_page_h = {
                 let ap = pages.last().expect("active page");
@@ -3519,7 +3529,15 @@ mod row_pagination {
                 } else {
                     let ap = pages.last().expect("active page");
                     let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
-                    let start_y = compute_float_y(ap, fp, total_h);
+                    let x0 = compute_float_x(ap, fp, table.table_width_pt);
+                    let start_y = avoid_float_overlap_y(
+                        ap,
+                        fp,
+                        x0,
+                        compute_float_y(ap, fp, total_h),
+                        table.table_width_pt,
+                        total_h,
+                    );
                     start_y + total_h <= col_bottom + 0.5
                 };
                 if !fits_here && !at_column_top(pages.last()) {
@@ -3527,7 +3545,15 @@ mod row_pagination {
                 }
                 let ap = pages.last_mut().expect("active page");
                 let x0 = compute_float_x(ap, fp, table.table_width_pt);
-                let y0 = compute_float_y(ap, fp, total_h);
+                let raw_y0 = compute_float_y(ap, fp, total_h);
+                let y0 = avoid_float_overlap_y(
+                    ap,
+                    fp,
+                    x0,
+                    raw_y0,
+                    table.table_width_pt,
+                    total_h,
+                );
                 emit_whole_table_on_page(
                     ap,
                     table,
@@ -3537,15 +3563,15 @@ mod row_pagination {
                     cursor.collect_tc,
                     settlement,
                 );
-                if fp.vert_anchor == FloatVertAnchor::Text || y0 + total_h > ap.cursor_y {
-                    ap.cursor_y = y0 + total_h + fp.bottom_from_text_pt;
-                }
+                let rect = Rect::new(x0, y0, x0 + table.table_width_pt, y0 + total_h);
+                register_float_table_obstacle_and_cursor(ap, fp, rect);
                 ap.last_para_in_col = None;
                 return Ok(());
             }
+            return paginate_table_fragments(pages, &mut cursor, table, Some(fp), settlement);
         }
 
-        paginate_flowing_table(pages, &mut cursor, table, settlement)
+        paginate_table_fragments(pages, &mut cursor, table, None, settlement)
     }
 
     fn compute_float_x(ap: &ActiveColumnPage, fp: TableFloatSpec, table_w: f64) -> f64 {
@@ -3583,7 +3609,87 @@ mod row_pagination {
             Some(FloatYSpec::Top) => ay0,
             Some(FloatYSpec::Center) => ay0 + ((ay1 - ay0) - table_h) * 0.5,
             Some(FloatYSpec::Bottom) => ay1 - table_h,
-            None => (ay0 + fp.y_pt).max(ap.cursor_y),
+            None => {
+                let y = ay0 + fp.y_pt;
+                match fp.vert_anchor {
+                    FloatVertAnchor::Page | FloatVertAnchor::Margin => {
+                        y.clamp(0.0, (ap.spec.height_pt - 12.0).max(0.0))
+                    }
+                    FloatVertAnchor::Text => y.max(0.0),
+                }
+            }
+        }
+    }
+
+    fn avoid_float_overlap_y(
+        ap: &ActiveColumnPage,
+        fp: TableFloatSpec,
+        x0: f64,
+        mut y0: f64,
+        table_w: f64,
+        est_h: f64,
+    ) -> f64 {
+        if !fp.overlap_never {
+            return y0;
+        }
+        let fx0 = x0 - fp.left_from_text_pt;
+        let fx1 = x0 + table_w + fp.right_from_text_pt;
+        for _ in 0..ap.wrap_obstacles.len().max(1) {
+            let fy0 = y0 - fp.top_from_text_pt;
+            let fy1 = y0 + est_h + fp.bottom_from_text_pt;
+            let mut pushed = false;
+            for obs in &ap.wrap_obstacles {
+                if obs.wrap_kind == DrawingWrapKind::None {
+                    continue;
+                }
+                if fx1 > obs.outer_rect.x0 + 0.5
+                    && fx0 < obs.outer_rect.x1 - 0.5
+                    && fy1 > obs.outer_rect.y0 + 0.5
+                    && fy0 < obs.outer_rect.y1 - 0.5
+                {
+                    let next_y = obs.outer_rect.y1 + fp.top_from_text_pt;
+                    if next_y > y0 + 0.1 {
+                        y0 = next_y;
+                        pushed = true;
+                    }
+                }
+            }
+            if !pushed {
+                break;
+            }
+        }
+        y0
+    }
+
+    fn register_float_table_obstacle_and_cursor(
+        ap: &mut ActiveColumnPage,
+        fp: TableFloatSpec,
+        rect: Rect,
+    ) {
+        let obs_rect = Rect::new(
+            rect.x0 - fp.left_from_text_pt,
+            rect.y0 - fp.top_from_text_pt,
+            rect.x1 + fp.right_from_text_pt,
+            rect.y1 + fp.bottom_from_text_pt,
+        );
+        ap.wrap_obstacles.push(WrapObstacle {
+            outer_rect: obs_rect,
+            wrap_kind: DrawingWrapKind::Square,
+            wrap_text: DrawingWrapText::BothSides,
+            dist: DrawingWrapPaddingPt {
+                left: fp.left_from_text_pt,
+                top: fp.top_from_text_pt,
+                right: fp.right_from_text_pt,
+                bottom: fp.bottom_from_text_pt,
+            },
+            polygon_pt: Arc::from([]),
+        });
+        let col = &ap.spec.columns[ap.cur_col_idx];
+        let col_x0 = ap.spec.margin_left_pt + col.x_offset_pt;
+        let col_x1 = col_x0 + col.width_pt;
+        let side_room = (obs_rect.x0 - col_x0).max(col_x1 - obs_rect.x1);
+        if fp.y_spec == Some(FloatYSpec::Inline) || side_room < 36.0 {
+            ap.cursor_y = ap.cursor_y.max(rect.y1 + fp.bottom_from_text_pt);
         }
     }
 
@@ -3643,10 +3749,11 @@ mod row_pagination {
         content_height_pt: f64,
     }
 
-    fn paginate_flowing_table(
+    fn paginate_table_fragments(
         pages: &mut Vec<ActiveColumnPage>,
         cursor: &mut PaginationCursor<'_>,
         table: &PreparedTable,
+        float_spec: Option<TableFloatSpec>,
         settlement: &mut FieldSettlementState,
     ) -> Result<(), LayoutError> {
         let total_rows = table.parsed.rows.len();
@@ -3666,7 +3773,30 @@ mod row_pagination {
         while row_idx < total_rows {
             let mut frag_rows: Vec<RowFragBuild> = Vec::new();
             let col_top_initial = at_column_top(pages.last());
-            let mut cur_y = pages.last().expect("active page").cursor_y;
+            let (page_x0, mut cur_y) = {
+                let ap = pages.last().expect("active page");
+                if let Some(fp) = float_spec {
+                    let fx0 = compute_float_x(ap, fp, table.table_width_pt);
+                    let fy0 = if !placed_any_table_frag {
+                        let raw_y0 = compute_float_y(ap, fp, table.total_height_pt());
+                        avoid_float_overlap_y(
+                            ap,
+                            fp,
+                            fx0,
+                            raw_y0,
+                            table.table_width_pt,
+                            table.row_heights_pt.get(row_idx).copied().unwrap_or(14.0),
+                        )
+                    } else {
+                        ap.col_top_pt()
+                    };
+                    (fx0, fy0)
+                } else {
+                    let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[ap.cur_col_idx].x_offset_pt;
+                    (col_x0 + table.table_x0_offset_pt, ap.cursor_y)
+                }
+            };
+            let frag_y0 = cur_y;
             let col_bottom = if cursor.virtual_unbounded {
                 f64::INFINITY
             } else {
@@ -3824,25 +3954,26 @@ mod row_pagination {
 
             if placed_body_on_this_page {
                 let ap = pages.last_mut().expect("active page");
-                let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[ap.cur_col_idx].x_offset_pt;
-                let table_x0 = col_x0 + table.table_x0_offset_pt;
-                let table_y0 = ap.cursor_y;
                 let table_box = materialize_table_box(
                     ap,
                     table,
                     &frag_rows,
                     MaterializePos {
-                        x0: table_x0,
-                        y0: table_y0,
+                        x0: page_x0,
+                        y0: frag_y0,
                         fixed_spacing: cursor.fixed_spacing,
                         collect_tc: cursor.collect_tc,
                     },
                     Some(&mut vmerge_carries),
                     settlement,
                 );
-                let new_y = table_box.rect.y1;
+                let rect = table_box.rect;
                 ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
-                ap.cursor_y = new_y;
+                if let Some(fp) = float_spec {
+                    register_float_table_obstacle_and_cursor(ap, fp, rect);
+                } else {
+                    ap.cursor_y = rect.y1;
+                }
                 ap.last_para_in_col = None;
                 placed_any_table_frag = true;
             }
@@ -4182,6 +4313,7 @@ mod row_pagination {
                 rect: crect,
                 color: shd,
                 kind: ShadingKind::TableCell,
+                pattern: cell.shading_pattern,
             });
         }
 
@@ -4351,6 +4483,7 @@ mod row_pagination {
                 rect: crect,
                 color: shd,
                 kind: ShadingKind::TableCell,
+                pattern: cell.shading.map_or(anchor_cell.shading_pattern, |_| cell.shading_pattern),
             });
         }
         let laid_blocks = take_and_layout_carried_vmerge(

@@ -150,6 +150,7 @@ pub fn export_document_to_html(
         bytes,
         format: FormatId::Html,
         warnings: warnings.into_warnings(),
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }

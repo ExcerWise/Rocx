@@ -1,5 +1,19 @@
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Default manifest path for `--suite smoke`.
+pub const SMOKE_SUITE_MANIFEST: &str = "fixtures/fidelity/smoke-suite.json";
+/// Default parity baseline path used with `--suite smoke --modes parity`.
+pub const PARITY_BASELINE_PATH: &str = "fixtures/fidelity/parity-baseline.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuiteManifest {
+    pub version: u32,
+    pub fixtures: Vec<String>,
+}
 
 /// External reference engine supported by the fidelity harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -63,10 +77,34 @@ impl TestMode {
     }
 }
 
+/// Fixture suite preset for `--suite`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureSuite {
+    Core,
+    Smoke,
+    All,
+}
+
+impl FixtureSuite {
+    /// Parses a suite preset name from CLI flags.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "core" => Ok(Self::Core),
+            "smoke" => Ok(Self::Smoke),
+            "all" => Ok(Self::All),
+            other => Err(format!(
+                "unknown suite `{other}`; expected one of: core, smoke, all"
+            )),
+        }
+    }
+}
+
 /// Parsed options for `cargo xtask fidelity`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FidelityOptions {
     pub inputs: Vec<PathBuf>,
+    pub inputs_explicit: bool,
+    pub suite: Option<FixtureSuite>,
     pub output_dir: PathBuf,
     pub engines: Vec<EngineKind>,
     pub auto_engines: bool,
@@ -83,13 +121,19 @@ pub struct FidelityOptions {
     pub timeout_secs: u64,
     pub ssim_tolerance: f64,
     pub ssim_floor: f64,
+    pub text_floor: f64,
+    pub worst_tile_ssim_floor: f64,
+    pub max_pixel_diff_pct: f64,
+    pub ignore_page_size_mismatch: bool,
     pub help: bool,
 }
 
 impl Default for FidelityOptions {
     fn default() -> Self {
         Self {
-            inputs: vec![PathBuf::from("fixtures/fidelity")],
+            inputs: vec![PathBuf::from("fixtures/fidelity"), PathBuf::from("testdata")],
+            inputs_explicit: false,
+            suite: None,
             output_dir: PathBuf::from("target/fidelity-report"),
             engines: vec![
                 EngineKind::Word,
@@ -110,6 +154,10 @@ impl Default for FidelityOptions {
             timeout_secs: 60,
             ssim_tolerance: 0.005,
             ssim_floor: 0.98,
+            text_floor: 0.95,
+            worst_tile_ssim_floor: 0.70,
+            max_pixel_diff_pct: 15.0,
+            ignore_page_size_mismatch: false,
             help: false,
         }
     }
@@ -123,22 +171,27 @@ USAGE:
   cargo run -p xtask -- fidelity [OPTIONS]
 
 OPTIONS:
-  --input <path>            Fixture file or directory (repeatable; default: fixtures/fidelity)
-  --output <dir>            Report output directory (default: target/fidelity-report)
-  --engines <csv|auto>      Reference engines: word,libreoffice,eurooffice or auto (default: auto)
-  --modes <csv>             Modes: noop,dirty,parity (default: noop,dirty)
-  --dpi <72..=300>          PDF rasterization DPI (default: 150)
-  --baseline <path>         Baseline JSON path (default: fixtures/fidelity/baseline.json)
-  --update-baseline         Write/update baseline JSON from this run
-  --filter <substr>         Only run fixtures whose relative path contains <substr>
-  --limit <n>               Run at most <n> discovered fixtures
-  --rocx-cli <path>         Explicit path to rocx-cli executable
-  --no-schema-check         Skip OOXML/ODF schema validation
-  --save-all-diffs          Save side-by-side diff PNGs even for passing cases
-  --timeout-secs <n>        Per-process engine timeout in seconds (default: 60)
-  --ssim-tolerance <f>      Allowed SSIM drop below baseline (default: 0.005)
-  --ssim-floor <f>          Minimum SSIM required when no baseline exists (default: 0.98)
-  --help | -h               Show this help text";
+  --input <path>                Fixture file or directory (repeatable; default: fixtures/fidelity, testdata when present)
+  --suite <core|smoke|all>      Select named fixture suite preset (core, smoke, all)
+  --output <dir>                Report output directory (default: target/fidelity-report)
+  --engines <csv|auto>          Reference engines: word,libreoffice,eurooffice or auto (default: auto)
+  --modes <csv>                 Modes: noop,dirty,parity (default: noop,dirty)
+  --dpi <72..=300>              PDF rasterization DPI (default: 150)
+  --baseline <path>             Baseline JSON path (default: fixtures/fidelity/baseline.json; smoke parity defaults to parity-baseline.json)
+  --update-baseline             Write/update baseline JSON from this run
+  --filter <substr>             Only run fixtures whose relative path contains <substr>
+  --limit <n>                   Run at most <n> discovered fixtures
+  --rocx-cli <path>             Explicit path to rocx-cli executable
+  --no-schema-check             Skip OOXML/ODF schema validation
+  --save-all-diffs              Save side-by-side diff PNGs even for passing cases
+  --timeout-secs <n>            Per-process engine timeout in seconds (default: 60)
+  --ssim-tolerance <f>          Allowed SSIM drop below baseline (default: 0.005)
+  --ssim-floor <f>              Minimum SSIM required when no baseline exists (default: 0.98)
+  --text-floor <f>              Minimum extracted text similarity required (default: 0.95)
+  --worst-tile-ssim-floor <f>   Minimum non-uniform 64x64 tile SSIM required (default: 0.70)
+  --max-pixel-diff-pct <f>      Maximum changed-pixel percentage allowed (default: 15.0)
+  --ignore-page-size-mismatch   Do not fail on +/-2 pt page dimension/orientation mismatches
+  --help | -h                   Show this help text";
 
 /// Parses CLI arguments following `fidelity`.
 pub fn parse_fidelity_args<'a>(
@@ -157,6 +210,10 @@ pub fn parse_fidelity_args<'a>(
             "--input" => {
                 let val = next_flag_value(&mut iter, "--input")?;
                 explicit_inputs.push(PathBuf::from(val));
+            }
+            "--suite" => {
+                let val = next_flag_value(&mut iter, "--suite")?;
+                opts.suite = Some(FixtureSuite::parse(val)?);
             }
             "--output" => {
                 opts.output_dir = PathBuf::from(next_flag_value(&mut iter, "--output")?);
@@ -222,6 +279,20 @@ pub fn parse_fidelity_args<'a>(
                 let floor = parse_unit_float(val, "--ssim-floor")?;
                 opts.ssim_floor = floor;
             }
+            "--text-floor" => {
+                let val = next_flag_value(&mut iter, "--text-floor")?;
+                opts.text_floor = parse_unit_float(val, "--text-floor")?;
+            }
+            "--worst-tile-ssim-floor" => {
+                let val = next_flag_value(&mut iter, "--worst-tile-ssim-floor")?;
+                opts.worst_tile_ssim_floor = parse_unit_float(val, "--worst-tile-ssim-floor")?;
+            }
+            "--max-pixel-diff-pct" => {
+                let val = next_flag_value(&mut iter, "--max-pixel-diff-pct")?;
+                opts.max_pixel_diff_pct =
+                    parse_ranged_float(val, "--max-pixel-diff-pct", 0.0, 100.0)?;
+            }
+            "--ignore-page-size-mismatch" => opts.ignore_page_size_mismatch = true,
             other => {
                 return Err(format!("unknown fidelity argument `{other}`"));
             }
@@ -230,6 +301,14 @@ pub fn parse_fidelity_args<'a>(
 
     if !explicit_inputs.is_empty() {
         opts.inputs = explicit_inputs;
+        opts.inputs_explicit = true;
+    }
+
+    if opts.suite == Some(FixtureSuite::Smoke)
+        && !opts.baseline_explicit
+        && opts.modes == vec![TestMode::Parity]
+    {
+        opts.baseline_path = PathBuf::from(PARITY_BASELINE_PATH);
     }
 
     Ok(opts)
@@ -244,11 +323,15 @@ fn next_flag_value<'a>(
 }
 
 fn parse_unit_float(val: &str, flag: &str) -> Result<f64, String> {
+    parse_ranged_float(val, flag, 0.0, 1.0)
+}
+
+fn parse_ranged_float(val: &str, flag: &str, min: f64, max: f64) -> Result<f64, String> {
     let parsed: f64 = val
         .parse()
         .map_err(|_| format!("invalid {flag} value `{val}`"))?;
-    if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
-        return Err(format!("{flag} `{val}` must be within 0.0..=1.0"));
+    if !parsed.is_finite() || !(min..=max).contains(&parsed) {
+        return Err(format!("{flag} `{val}` must be within {min}..={max}"));
     }
     Ok(parsed)
 }
@@ -305,6 +388,157 @@ pub struct DiscoveredFixture {
     pub id: String,
     pub path: PathBuf,
     pub extension: String,
+}
+
+/// Discovers fixtures according to `opts`, skipping absent default directories when `--input`
+/// was not explicitly specified.
+pub fn discover_fixtures_for_options(
+    opts: &FidelityOptions,
+) -> Result<Vec<DiscoveredFixture>, String> {
+    if opts.inputs_explicit {
+        return discover_fixtures(&opts.inputs, opts.filter.as_deref(), opts.limit);
+    }
+
+    match opts.suite {
+        Some(FixtureSuite::Smoke) => {
+            let mut found = load_suite_manifest(Path::new(SMOKE_SUITE_MANIFEST), Path::new("."))?;
+            apply_filter_and_limit(&mut found, opts.filter.as_deref(), opts.limit);
+            return Ok(found);
+        }
+        Some(FixtureSuite::Core) => {
+            return discover_core_fixtures(
+                Path::new("fixtures/fidelity"),
+                opts.filter.as_deref(),
+                opts.limit,
+            );
+        }
+        Some(FixtureSuite::All) | None => {}
+    }
+
+    let existing: Vec<PathBuf> = opts
+        .inputs
+        .iter()
+        .filter(|path| path.exists())
+        .cloned()
+        .collect();
+    if existing.is_empty() {
+        let joined = opts
+            .inputs
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("none of the default fixture inputs exist: {joined}"));
+    }
+
+    discover_fixtures(&existing, opts.filter.as_deref(), opts.limit)
+}
+
+/// Loads a curated JSON suite manifest, enforcing safe repo-relative `.docx`/`.odt` paths.
+pub fn load_suite_manifest(
+    manifest_path: &Path,
+    repo_root: &Path,
+) -> Result<Vec<DiscoveredFixture>, String> {
+    let bytes = fs::read(manifest_path)
+        .map_err(|err| format!("read suite manifest `{}`: {err}", manifest_path.display()))?;
+    let manifest: SuiteManifest = serde_json::from_slice(&bytes)
+        .map_err(|err| format!("parse suite manifest `{}`: {err}", manifest_path.display()))?;
+    if manifest.version != 1 {
+        return Err(format!(
+            "unsupported suite manifest version {} in `{}` (expected 1)",
+            manifest.version,
+            manifest_path.display()
+        ));
+    }
+
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::with_capacity(manifest.fixtures.len());
+    for raw_rel in &manifest.fixtures {
+        let normalized = validate_manifest_rel_path(raw_rel)?;
+        if !seen.insert(normalized.clone()) {
+            continue;
+        }
+        let full_path = repo_root.join(&normalized);
+        if !full_path.is_file() {
+            return Err(format!(
+                "suite manifest `{}` references missing fixture `{}`",
+                manifest_path.display(),
+                full_path.display()
+            ));
+        }
+        let ext = full_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .filter(|e| e == "docx" || e == "odt")
+            .ok_or_else(|| {
+                format!(
+                    "suite manifest fixture `{normalized}` must end with .docx or .odt"
+                )
+            })?;
+        out.push(DiscoveredFixture {
+            id: normalized,
+            path: full_path,
+            extension: ext,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_manifest_rel_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("suite manifest contains empty fixture path".to_owned());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return Err(format!(
+            "suite manifest fixture `{trimmed}` must be a repo-relative path"
+        ));
+    }
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(format!(
+                    "suite manifest fixture `{trimmed}` contains disallowed path component"
+                ));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+/// Discovers only the core numbered `01-*..08-*` baseline fixtures in `dir`.
+pub fn discover_core_fixtures(
+    dir: &Path,
+    filter: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Vec<DiscoveredFixture>, String> {
+    let mut found = discover_fixtures(std::slice::from_ref(&dir.to_path_buf()), None, None)?;
+    found.retain(|f| {
+        !f.id.contains('/')
+            && matches!(
+                f.id.as_bytes(),
+                [b'0', b'1'..=b'8', b'-', ..]
+            )
+    });
+    apply_filter_and_limit(&mut found, filter, limit);
+    Ok(found)
+}
+
+fn apply_filter_and_limit(
+    found: &mut Vec<DiscoveredFixture>,
+    filter: Option<&str>,
+    limit: Option<usize>,
+) {
+    if let Some(substr) = filter {
+        let needle = substr.to_ascii_lowercase();
+        found.retain(|f| f.id.to_ascii_lowercase().contains(&needle));
+    }
+    if let Some(max) = limit {
+        found.truncate(max);
+    }
 }
 
 /// Recursively collects `.docx` and `.odt` files from `inputs` in sorted deterministic order.

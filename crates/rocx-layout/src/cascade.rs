@@ -22,6 +22,7 @@ use crate::limits::{
     MAX_BORDER_SPACE_PT, MAX_BORDER_WIDTH_PT, MAX_PARAGRAPH_SPACING_PT, MAX_STYLE_DEFINITIONS,
     MAX_STYLE_ID_LEN, MAX_TABS_PER_LINE,
 };
+use crate::model::{ShadingPattern, ShadingPatternSpec};
 use crate::theme::{RgbColor, ThemeCatalog};
 
 const TOGGLE_BIT_B: u16 = 1 << 0;
@@ -65,6 +66,9 @@ const PARA_FLAG_MIRROR_INDENTS: u32 = 1 << 14;
 const PARA_FLAG_EXPLICIT_JC: u32 = 1 << 15;
 const PARA_FLAG_SNAP_TO_GRID: u32 = 1 << 16;
 const PARA_FLAG_SUPPRESS_LINE_NUMBERS: u32 = 1 << 17;
+const PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM: u32 = 1 << 18;
+const PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM: u32 = 1 << 19;
+const PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM: u32 = 1 << 20;
 
 const DEFAULT_TAB_STOP_TWIPS: i32 = 720;
 const AUTO_SPACING_PT: f64 = 14.0;
@@ -352,6 +356,7 @@ pub struct ResolvedRunStyle {
     pub kerning_min_pt: f32,
     pub color: Option<RgbColor>,
     pub shading_color: Option<RgbColor>,
+    pub shading_pattern: Option<ShadingPatternSpec>,
     pub horizontal_scale_pct: u16,
     toggle_values: u16,
     toggle_forced: u16,
@@ -374,6 +379,7 @@ impl Default for ResolvedRunStyle {
             kerning_min_pt: 0.0,
             color: None,
             shading_color: None,
+            shading_pattern: None,
             horizontal_scale_pct: 100,
             toggle_values: 0,
             toggle_forced: 0,
@@ -556,6 +562,87 @@ impl ResolvedRunStyle {
 }
 
 /// Fully cascaded paragraph formatting (`<= 256` bytes on 64-bit).
+/// Vertical sizing rule for `<w:framePr w:hRule="..."/>` (`ST_HeightRule`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FrameHeightRule {
+    #[default]
+    Auto = 0,
+    AtLeast = 1,
+    Exact = 2,
+}
+
+/// Text wrapping behavior around `<w:framePr>` (`ST_Wrap`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FrameWrap {
+    #[default]
+    Auto = 0,
+    Around = 1,
+    NotBeside = 2,
+    None = 3,
+    Through = 4,
+    Tight = 5,
+}
+
+/// Horizontal anchor basis for `<w:framePr w:hAnchor="..."/>` (`ST_HAnchor`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FrameHAnchor {
+    #[default]
+    Text = 0,
+    Margin = 1,
+    Page = 2,
+}
+
+/// Vertical anchor basis for `<w:framePr w:vAnchor="..."/>` (`ST_VAnchor`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FrameVAnchor {
+    #[default]
+    Text = 0,
+    Margin = 1,
+    Page = 2,
+}
+
+/// Horizontal/vertical alignment keyword for `<w:framePr>` (`ST_XAlign`/`ST_YAlign`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FrameAlign {
+    Left = 0,
+    Center = 1,
+    Right = 2,
+    Top = 3,
+    Bottom = 4,
+    Inside = 5,
+    Outside = 6,
+    Inline = 7,
+}
+
+/// Resolved OOXML positioned frame specification (`<w:framePr>` excluding drop caps).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ResolvedFramePr {
+    pub width_pt: Option<f64>,
+    pub height_pt: Option<f64>,
+    pub h_rule: FrameHeightRule,
+    pub h_space_pt: f64,
+    pub v_space_pt: f64,
+    pub wrap: FrameWrap,
+    pub h_anchor: FrameHAnchor,
+    pub v_anchor: FrameVAnchor,
+    pub x_pt: Option<f64>,
+    pub x_align: Option<FrameAlign>,
+    pub y_pt: Option<f64>,
+    pub y_align: Option<FrameAlign>,
+    pub lock_anchor: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct ParagraphStyleExtra {
+    mark_run_style: Option<ResolvedRunStyle>,
+    frame_pr: Option<ResolvedFramePr>,
+}
+
 /// Resolved OOXML `<w:framePr w:dropCap="..."/>` drop-cap specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DropCapLayoutSpec {
@@ -577,13 +664,14 @@ pub struct ResolvedParagraphStyle {
     pub space_after_pt: f64,
     pub line_spacing: LineSpacing,
     pub shading_color: Option<RgbColor>,
+    pub shading_pattern: Option<ShadingPatternSpec>,
     flags: u32,
     pub borders: Option<Arc<ResolvedParagraphBorders>>,
     pub tab_stops: Arc<[ResolvedTabStop]>,
     pub num_id: Option<Arc<str>>,
     pub ilvl: Option<u8>,
     pub default_run_style: ResolvedRunStyle,
-    mark_run_style: Option<Arc<ResolvedRunStyle>>,
+    extra: Option<Arc<ParagraphStyleExtra>>,
     pub drop_cap: Option<Arc<DropCapLayoutSpec>>,
 }
 
@@ -601,6 +689,7 @@ impl Default for ResolvedParagraphStyle {
             space_after_pt: 0.0,
             line_spacing: LineSpacing::default(),
             shading_color: None,
+            shading_pattern: None,
             flags: PARA_FLAG_WIDOW_CONTROL
                 | PARA_FLAG_KINSOKU
                 | PARA_FLAG_OVERFLOW_PUNCT
@@ -613,7 +702,7 @@ impl Default for ResolvedParagraphStyle {
             num_id: None,
             ilvl: None,
             default_run_style: ResolvedRunStyle::default(),
-            mark_run_style: None,
+            extra: None,
             drop_cap: None,
         }
     }
@@ -691,6 +780,21 @@ impl ResolvedParagraphStyle {
     }
 
     #[must_use]
+    pub const fn indent_left_overrides_num(&self) -> bool {
+        (self.flags & PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM) != 0
+    }
+
+    #[must_use]
+    pub const fn indent_right_overrides_num(&self) -> bool {
+        (self.flags & PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM) != 0
+    }
+
+    #[must_use]
+    pub const fn indent_first_line_overrides_num(&self) -> bool {
+        (self.flags & PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM) != 0
+    }
+
+    #[must_use]
     pub const fn suppress_line_numbers(&self) -> bool {
         (self.flags & PARA_FLAG_SUPPRESS_LINE_NUMBERS) != 0
     }
@@ -703,9 +807,34 @@ impl ResolvedParagraphStyle {
 
     #[must_use]
     pub fn mark_run_style(&self) -> &ResolvedRunStyle {
-        self.mark_run_style
+        self.extra
             .as_deref()
+            .and_then(|e| e.mark_run_style.as_ref())
             .unwrap_or(&self.default_run_style)
+    }
+
+    #[must_use]
+    pub fn frame_pr(&self) -> Option<&ResolvedFramePr> {
+        self.extra.as_deref().and_then(|e| e.frame_pr.as_ref())
+    }
+
+    fn set_frame_pr(&mut self, frame: Option<ResolvedFramePr>) {
+        match (&mut self.extra, frame) {
+            (Some(arc), f) => {
+                let extra = Arc::make_mut(arc);
+                extra.frame_pr = f;
+                if extra.mark_run_style.is_none() && extra.frame_pr.is_none() {
+                    self.extra = None;
+                }
+            }
+            (None, Some(f)) => {
+                self.extra = Some(Arc::new(ParagraphStyleExtra {
+                    mark_run_style: None,
+                    frame_pr: Some(f),
+                }));
+            }
+            (None, None) => {}
+        }
     }
 }
 
@@ -1603,7 +1732,9 @@ impl RunAccumulator {
                 self.style.highlight = HighlightColor::from_wml(val);
             }
             "shd" => {
-                self.style.shading_color = resolve_shading_attrs(&prop.attributes, Some(theme));
+                let (color, pattern) = resolve_shading_full(&prop.attributes, Some(theme));
+                self.style.shading_color = color;
+                self.style.shading_pattern = pattern;
             }
             "vertAlign" => match prop.attributes.get("val").map(String::as_str) {
                 Some("superscript") => self.style.vertical_align = VerticalAlign::Superscript,
@@ -1891,10 +2022,13 @@ impl<'a> ParagraphAccumulator<'a> {
         self.apply_border_writes(&layers.p_borders);
     }
 
+    fn clear_num_indent_overrides(&mut self) {
+        self.style.flags &= !(PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM
+            | PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM
+            | PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM);
+    }
+
     fn apply_style_entry(&mut self, entry: &StyleEntry, filter_legacy_default: bool) {
-        self.apply_props(&entry.def.p_pr, filter_legacy_default);
-        self.apply_border_writes(&entry.def.p_borders);
-        self.apply_tabs(&entry.tabs);
         if let Some(ref num_id) = entry.num_id {
             if num_id == "0" {
                 self.style.num_id = None;
@@ -1904,24 +2038,20 @@ impl<'a> ParagraphAccumulator<'a> {
                 self.style.num_id = Some(Arc::from(num_id.as_str()));
                 self.style.ilvl = Some(entry.ilvl.unwrap_or(0));
                 self.has_num_pr = true;
+                self.clear_num_indent_overrides();
             }
         } else if let Some(ilvl) = entry.ilvl
             && self.has_num_pr
         {
             self.style.ilvl = Some(ilvl);
+            self.clear_num_indent_overrides();
         }
+        self.apply_props(&entry.def.p_pr, filter_legacy_default);
+        self.apply_border_writes(&entry.def.p_borders);
+        self.apply_tabs(&entry.tabs);
     }
 
     fn apply_direct_element(&mut self, direct_p_pr: &OoxmlElement, props: &[OoxmlProperty]) {
-        self.apply_props(props, false);
-        if let Some(pbdr) = find_wml_child(direct_p_pr, "pBdr") {
-            let parsed = parse_p_bdr_element(pbdr);
-            self.apply_border_writes(&parsed);
-        }
-        if let Some(tabs_el) = find_wml_child(direct_p_pr, "tabs") {
-            let parsed = parse_tabs_element(tabs_el);
-            self.apply_tabs(&parsed);
-        }
         if let Some(num_pr) = find_wml_child(direct_p_pr, "numPr") {
             let (num_id, ilvl) = parse_num_pr_element(num_pr);
             if let Some(id) = num_id {
@@ -1933,12 +2063,23 @@ impl<'a> ParagraphAccumulator<'a> {
                     self.style.num_id = Some(Arc::from(id.as_str()));
                     self.style.ilvl = Some(ilvl.unwrap_or(0));
                     self.has_num_pr = true;
+                    self.clear_num_indent_overrides();
                 }
             } else if let Some(level) = ilvl
                 && self.has_num_pr
             {
                 self.style.ilvl = Some(level);
+                self.clear_num_indent_overrides();
             }
+        }
+        self.apply_props(props, false);
+        if let Some(pbdr) = find_wml_child(direct_p_pr, "pBdr") {
+            let parsed = parse_p_bdr_element(pbdr);
+            self.apply_border_writes(&parsed);
+        }
+        if let Some(tabs_el) = find_wml_child(direct_p_pr, "tabs") {
+            let parsed = parse_tabs_element(tabs_el);
+            self.apply_tabs(&parsed);
         }
     }
 
@@ -1957,7 +2098,16 @@ impl<'a> ParagraphAccumulator<'a> {
     fn apply_single_p_prop(&mut self, prop: &OoxmlProperty) {
         match prop.local_name.as_str() {
             "framePr" => {
-                self.style.drop_cap = parse_frame_pr_drop_cap(prop).map(Arc::new);
+                if let Some(dc) = parse_frame_pr_drop_cap(prop) {
+                    self.style.drop_cap = Some(Arc::new(dc));
+                    self.style.set_frame_pr(None);
+                } else {
+                    if prop.attributes.get("dropCap").map(String::as_str) == Some("none") {
+                        self.style.drop_cap = None;
+                    }
+                    let merged = merge_frame_pr_props(self.style.frame_pr(), prop);
+                    self.style.set_frame_pr(merged);
+                }
             }
             "jc" => {
                 if let Some(val) = prop.attributes.get("val")
@@ -1975,8 +2125,9 @@ impl<'a> ParagraphAccumulator<'a> {
                 }
             }
             "shd" => {
-                self.style.shading_color =
-                    resolve_shading_attrs(&prop.attributes, Some(self.theme));
+                let (color, pattern) = resolve_shading_full(&prop.attributes, Some(self.theme));
+                self.style.shading_color = color;
+                self.style.shading_pattern = pattern;
             }
             _ => self.apply_p_flag_prop(prop),
         }
@@ -2059,11 +2210,13 @@ impl<'a> ParagraphAccumulator<'a> {
             && let Some(tw) = parse_twips_measure(raw)
         {
             self.style.indent_left_pt = clamp_signed_pt(Twips(tw).to_points().value());
+            self.style.flags |= PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM;
         }
         if let Some(raw) = attrs.get("right").or_else(|| attrs.get("end"))
             && let Some(tw) = parse_twips_measure(raw)
         {
             self.style.indent_right_pt = clamp_signed_pt(Twips(tw).to_points().value());
+            self.style.flags |= PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM;
         }
         if attrs.contains_key("hanging") || attrs.contains_key("firstLine") {
             let hanging = attrs
@@ -2078,6 +2231,7 @@ impl<'a> ParagraphAccumulator<'a> {
                 .unwrap_or(0.0);
             self.style.indent_hanging_pt = hanging;
             self.style.indent_first_line_pt = first_line;
+            self.style.flags |= PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM;
         }
     }
 
@@ -2172,7 +2326,14 @@ impl<'a> ParagraphAccumulator<'a> {
         }
         self.style.style_id = style_id;
         self.style.default_run_style = default_run_style;
-        self.style.mark_run_style = mark_run_style;
+        if let Some(mrs) = mark_run_style {
+            let extra = Arc::make_mut(
+                self.style
+                    .extra
+                    .get_or_insert_with(|| Arc::new(ParagraphStyleExtra::default())),
+            );
+            extra.mark_run_style = Some((*mrs).clone());
+        }
         if self.has_any_border {
             self.style.borders = Some(Arc::new(self.borders));
         }
@@ -2380,6 +2541,108 @@ fn parse_frame_pr_drop_cap(prop: &OoxmlProperty) -> Option<DropCapLayoutSpec> {
     })
 }
 
+fn parse_frame_align(raw: &str) -> Option<FrameAlign> {
+    match raw {
+        "left" => Some(FrameAlign::Left),
+        "center" => Some(FrameAlign::Center),
+        "right" => Some(FrameAlign::Right),
+        "top" => Some(FrameAlign::Top),
+        "bottom" => Some(FrameAlign::Bottom),
+        "inside" => Some(FrameAlign::Inside),
+        "outside" => Some(FrameAlign::Outside),
+        "inline" => Some(FrameAlign::Inline),
+        _ => None,
+    }
+}
+
+fn merge_frame_pr_props(
+    base: Option<&ResolvedFramePr>,
+    prop: &OoxmlProperty,
+) -> Option<ResolvedFramePr> {
+    let has_non_dropcap_attr = prop.attributes.keys().any(|k| k != "dropCap");
+    if base.is_none() && !has_non_dropcap_attr {
+        return None;
+    }
+    let mut out = base.cloned().unwrap_or_default();
+    if let Some(w_raw) = prop.attributes.get("w")
+        && let Some(tw) = parse_twips_measure(w_raw)
+    {
+        out.width_pt = (tw > 0).then(|| (f64::from(tw) / 20.0).min(2000.0));
+    }
+    if let Some(h_raw) = prop.attributes.get("h")
+        && let Some(tw) = parse_twips_measure(h_raw)
+    {
+        out.height_pt = (tw > 0).then(|| (f64::from(tw) / 20.0).min(2000.0));
+    }
+    if let Some(rule) = prop.attributes.get("hRule").map(String::as_str) {
+        out.h_rule = match rule {
+            "atLeast" => FrameHeightRule::AtLeast,
+            "exact" => FrameHeightRule::Exact,
+            _ => FrameHeightRule::Auto,
+        };
+    }
+    if let Some(hs) = prop.attributes.get("hSpace").and_then(|v| parse_twips_measure(v)) {
+        out.h_space_pt = (f64::from(hs) / 20.0).clamp(0.0, 288.0);
+    }
+    if let Some(vs) = prop.attributes.get("vSpace").and_then(|v| parse_twips_measure(v)) {
+        out.v_space_pt = (f64::from(vs) / 20.0).clamp(0.0, 288.0);
+    }
+    if let Some(wrap) = prop.attributes.get("wrap").map(String::as_str) {
+        out.wrap = match wrap {
+            "around" => FrameWrap::Around,
+            "notBeside" => FrameWrap::NotBeside,
+            "none" => FrameWrap::None,
+            "through" => FrameWrap::Through,
+            "tight" => FrameWrap::Tight,
+            _ => FrameWrap::Auto,
+        };
+    }
+    if let Some(ha) = prop.attributes.get("hAnchor").map(String::as_str) {
+        out.h_anchor = match ha {
+            "page" => FrameHAnchor::Page,
+            "margin" => FrameHAnchor::Margin,
+            _ => FrameHAnchor::Text,
+        };
+    }
+    if let Some(va) = prop.attributes.get("vAnchor").map(String::as_str) {
+        out.v_anchor = match va {
+            "page" => FrameVAnchor::Page,
+            "margin" => FrameVAnchor::Margin,
+            _ => FrameVAnchor::Text,
+        };
+    }
+    if let Some(x_raw) = prop.attributes.get("x")
+        && let Some(tw) = parse_twips_measure(x_raw)
+    {
+        out.x_pt = Some((f64::from(tw) / 20.0).clamp(-2000.0, 2000.0));
+        out.x_align = None;
+    }
+    if let Some(xa) = prop
+        .attributes
+        .get("xAlign")
+        .and_then(|v| parse_frame_align(v))
+    {
+        out.x_align = Some(xa);
+    }
+    if let Some(y_raw) = prop.attributes.get("y")
+        && let Some(tw) = parse_twips_measure(y_raw)
+    {
+        out.y_pt = Some((f64::from(tw) / 20.0).clamp(-2000.0, 2000.0));
+        out.y_align = None;
+    }
+    if let Some(ya) = prop
+        .attributes
+        .get("yAlign")
+        .and_then(|v| parse_frame_align(v))
+    {
+        out.y_align = Some(ya);
+    }
+    if let Some(lock) = prop.attributes.get("anchorLock").map(String::as_str) {
+        out.lock_anchor = !matches!(lock, "0" | "false" | "off");
+    }
+    Some(out)
+}
+
 pub(crate) fn extract_simple_wml_props(
     container: &OoxmlElement,
     skip: &[&str],
@@ -2554,23 +2817,106 @@ fn resolve_wml_color_attr(prop: &OoxmlProperty, theme: &ThemeCatalog) -> Option<
         .and_then(|v| RgbColor::from_hex(v))
 }
 
-pub(crate) fn resolve_shading_attrs(
+pub(crate) fn resolve_shading_full(
     attrs: &BTreeMap<String, String>,
     theme: Option<&ThemeCatalog>,
-) -> Option<RgbColor> {
-    if attrs.get("val").map(String::as_str) == Some("nil") {
-        return None;
+) -> (Option<RgbColor>, Option<ShadingPatternSpec>) {
+    let val = attrs.get("val").map(String::as_str).unwrap_or("clear");
+    if val == "nil" || val == "none" {
+        return (None, None);
     }
-    let theme_fill = attrs.get("themeFill").and_then(|slot| {
-        theme.and_then(|t| {
-            t.resolve_color_with_modifiers(
-                slot,
-                attrs.get("themeFillTint").map(String::as_str),
-                attrs.get("themeFillShade").map(String::as_str),
-            )
+
+    let bg = attrs
+        .get("themeFill")
+        .and_then(|slot| {
+            theme.and_then(|t| {
+                t.resolve_color_with_modifiers(
+                    slot,
+                    attrs.get("themeFillTint").map(String::as_str),
+                    attrs.get("themeFillShade").map(String::as_str),
+                )
+            })
         })
-    });
-    theme_fill.or_else(|| attrs.get("fill").and_then(|f| RgbColor::from_hex(f)))
+        .or_else(|| attrs.get("fill").and_then(|f| RgbColor::from_hex(f)));
+
+    let fg = attrs
+        .get("themeColor")
+        .and_then(|slot| {
+            theme.and_then(|t| {
+                t.resolve_color_with_modifiers(
+                    slot,
+                    attrs.get("themeTint").map(String::as_str),
+                    attrs.get("themeShade").map(String::as_str),
+                )
+            })
+        })
+        .or_else(|| attrs.get("color").and_then(|c| RgbColor::from_hex(c)));
+
+    if val == "clear" {
+        return (bg, None);
+    }
+    if val == "solid" {
+        return (Some(fg.unwrap_or(RgbColor::new(0, 0, 0))), None);
+    }
+    if let Some(pct_frac) = parse_shd_pct_fraction(val) {
+        let bg_rgb = bg.unwrap_or(RgbColor::new(255, 255, 255));
+        let fg_rgb = fg.unwrap_or(RgbColor::new(0, 0, 0));
+        let blend = |a: u8, b: u8| -> u8 {
+            ((f64::from(a) * (1.0 - pct_frac) + f64::from(b) * pct_frac)
+                .round()
+                .clamp(0.0, 255.0)) as u8
+        };
+        return (
+            Some(RgbColor::new(
+                blend(bg_rgb.r, fg_rgb.r),
+                blend(bg_rgb.g, fg_rgb.g),
+                blend(bg_rgb.b, fg_rgb.b),
+            )),
+            None,
+        );
+    }
+    if let Some(pat) = parse_shading_pattern(val) {
+        let bg_rgb = bg.unwrap_or(RgbColor::new(255, 255, 255));
+        let fg_rgb = fg.unwrap_or(RgbColor::new(0, 0, 0));
+        return (
+            Some(bg_rgb),
+            Some(ShadingPatternSpec {
+                pattern: pat,
+                fg_color: fg_rgb,
+            }),
+        );
+    }
+    (bg, None)
+}
+
+fn parse_shd_pct_fraction(val: &str) -> Option<f64> {
+    let raw = val.strip_prefix("pct")?;
+    let frac = match raw {
+        "12" => 0.125,
+        "37" => 0.375,
+        "62" => 0.625,
+        "87" => 0.875,
+        _ => (raw.parse::<f64>().ok()? / 100.0).clamp(0.0, 1.0),
+    };
+    Some(frac)
+}
+
+fn parse_shading_pattern(val: &str) -> Option<ShadingPattern> {
+    match val {
+        "horzStripe" => Some(ShadingPattern::HorzStripe),
+        "vertStripe" => Some(ShadingPattern::VertStripe),
+        "diagStripe" => Some(ShadingPattern::DiagStripe),
+        "reverseDiagStripe" => Some(ShadingPattern::ReverseDiagStripe),
+        "horzCross" => Some(ShadingPattern::HorzCross),
+        "diagCross" => Some(ShadingPattern::DiagCross),
+        "thinHorzStripe" => Some(ShadingPattern::ThinHorzStripe),
+        "thinVertStripe" => Some(ShadingPattern::ThinVertStripe),
+        "thinDiagStripe" => Some(ShadingPattern::ThinDiagStripe),
+        "thinReverseDiagStripe" => Some(ShadingPattern::ThinReverseDiagStripe),
+        "thinHorzCross" => Some(ShadingPattern::ThinHorzCross),
+        "thinDiagCross" => Some(ShadingPattern::ThinDiagCross),
+        _ => None,
+    }
 }
 
 fn should_drop_legacy_default_run_prop(prop: &OoxmlProperty, filter: LegacyTableFilter) -> bool {

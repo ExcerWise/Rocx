@@ -6866,6 +6866,27 @@ impl AppWorkspaceView {
         }
     }
 
+    pub(crate) fn resolve_selection_scroll_target(
+        session: &mut EditorSession,
+    ) -> Option<(Arc<DocumentLayout>, usize, f64)> {
+        let _ = session.ensure_layout();
+        let layout = session.cached_layout().cloned()?;
+        if let Ok(rects) = session.selection_rects()
+            && let Some(first) = rects.into_iter().next()
+        {
+            return Some((layout, first.page_index, first.rect.y0));
+        }
+        let caret = session.caret_rect().ok().flatten()?;
+        Some((layout, caret.page_index, caret.top_pt))
+    }
+
+    pub(crate) fn scroll_to_selection_after_navigation(&mut self) -> Option<usize> {
+        let (layout, page_index, y_pt) =
+            Self::resolve_selection_scroll_target(&mut self.state.session)?;
+        self.scroll_to_page_anchor_y(&layout, page_index, y_pt);
+        Some(page_index)
+    }
+
     fn scroll_to_caret_after_navigation(&mut self) {
         let _ = self.state.session.ensure_layout();
         let Some(layout) = self.state.session.cached_layout().cloned() else {
@@ -11584,6 +11605,7 @@ pub(crate) fn canvas_paint_options_for_package(
         paper_color,
         markup_mode: state.session.markup_mode(),
         show_comment_highlights: state.session.markup_filter().show_comments,
+        show_comment_balloons: false,
         active_comment_id: state.session.active_comment_id().map(str::to_owned),
         show_formatting_marks: state.chrome.show_paragraph_marks,
         dark_canvas: state.session.dark_canvas(),

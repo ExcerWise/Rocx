@@ -373,6 +373,7 @@ pub fn export_document_to_hwpx(
         bytes,
         format: FormatId::Hwpx,
         warnings: export_ctx.warnings.into_warnings(),
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }

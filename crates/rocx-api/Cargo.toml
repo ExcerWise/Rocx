@@ -1,6 +1,6 @@
 [package]
 name = "rocx-api"
-version = "0.2.1"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
@@ -13,6 +13,7 @@ rocx-fonts = { workspace = true }
 rocx-i18n = { workspace = true }
 rocx-io = { workspace = true }
 rocx-layout = { workspace = true }
+rocx-recovery = { workspace = true }
 rocx-review = { workspace = true }
 rocx-sandbox = { workspace = true }
 rocx-store = { workspace = true }

@@ -20,8 +20,9 @@ use crate::line_break::{
     LayoutOptions, MAX_VIEWPORT_WIDTH_PT, MIN_VIEWPORT_WIDTH_PT, quantize_viewport_width_pt,
 };
 use crate::model::{
-    BlockBox, BorderBox, BorderEdgeKind, DrawingBox, HeaderFooterRole, InlineSpacerKind, LineBox,
-    ParagraphBox, SectionColumnBox, TableBox,
+    BlockBox, BorderBox, BorderEdgeKind, DrawingBox, GradientStop, HeaderFooterRole,
+    InlineSpacerKind, LineBox, PageBackground, ParagraphBox, SectionColumnBox, TableBox,
+    VmlBackgroundFill,
 };
 use crate::numbering::NumberFormat;
 use crate::theme::{RgbColor, ThemeCatalog};
@@ -176,15 +177,17 @@ pub fn resolve_section_content_size_pt(
                     .map(Arc::as_ref)
             })
     });
-    let mirror = read_mirror_margins_setting(pkg);
+    let (mirror, gutter_at_top) = read_section_settings(pkg);
     let spec = parse_section_spec(
         sect_pr,
         mirror,
+        gutter_at_top,
         &ThemeCatalog::default(),
         &LayoutOptions::default(),
     );
+    let horiz_gutter = if spec.gutter_at_top { 0.0 } else { spec.gutter_pt };
     let margin_width_pt =
-        (spec.width_pt - spec.margin_left_pt - spec.margin_right_pt - spec.gutter_pt).max(36.0);
+        (spec.width_pt - spec.margin_left_pt - spec.margin_right_pt - horiz_gutter).max(36.0);
     let margin_height_pt = (spec.height_pt - spec.margin_top_pt - spec.margin_bottom_pt).max(36.0);
     let column_width_pt = spec
         .columns
@@ -209,6 +212,7 @@ pub(crate) struct SectionSpec {
     pub(crate) margin_left_pt: f64,
     pub(crate) margin_right_pt: f64,
     pub(crate) gutter_pt: f64,
+    pub(crate) gutter_at_top: bool,
     pub(crate) rtl_gutter: bool,
     pub(crate) bidi: bool,
     pub(crate) mirror_margins: bool,
@@ -242,6 +246,7 @@ impl SectionSpec {
             margin_left_pt: 0.0,
             margin_right_pt: 0.0,
             gutter_pt: 0.0,
+            gutter_at_top: false,
             rtl_gutter: false,
             bidi: false,
             mirror_margins: false,
@@ -305,22 +310,34 @@ pub(crate) fn on_off_str(raw: &str) -> bool {
     )
 }
 
-pub(crate) fn read_mirror_margins_setting(pkg: &OoxmlPackage) -> bool {
+pub(crate) fn read_section_settings(pkg: &OoxmlPackage) -> (bool, bool) {
     let Some(settings_id) = settings_part_id(pkg) else {
-        return false;
+        return (false, false);
     };
     let Some(part) = pkg.part(&settings_id) else {
-        return false;
+        return (false, false);
     };
+    let mut mirror_margins = false;
+    let mut gutter_at_top = false;
     for child in &part.root.children {
         let OoxmlNode::Element(el) = child else {
             continue;
         };
-        if el.namespace == XmlNamespace::Wml && el.local_name.as_ref() == "mirrorMargins" {
-            return wml_attr(el, "val").is_none_or(on_off_str);
+        if el.namespace != XmlNamespace::Wml {
+            continue;
+        }
+        match el.local_name.as_ref() {
+            "mirrorMargins" => mirror_margins = wml_attr(el, "val").is_none_or(on_off_str),
+            "gutterAtTop" => gutter_at_top = wml_attr(el, "val").is_none_or(on_off_str),
+            _ => {}
         }
     }
-    false
+    (mirror_margins, gutter_at_top)
+}
+
+#[allow(dead_code)]
+pub(crate) fn read_mirror_margins_setting(pkg: &OoxmlPackage) -> bool {
+    read_section_settings(pkg).0
 }
 
 /// Splits body story blocks into sections delimited by `w:pPr/w:sectPr` and trailing `w:body/w:sectPr`.
@@ -328,6 +345,7 @@ pub(crate) fn group_blocks_into_sections<'a>(
     blocks: &'a [StoryBlock],
     trailing_sect_pr: Option<&'a OoxmlElement>,
     mirror_margins_setting: bool,
+    gutter_at_top_setting: bool,
     theme: &ThemeCatalog,
     options: &LayoutOptions<'_>,
 ) -> Result<Vec<SectionStorySlice<'a>>, LayoutError> {
@@ -346,6 +364,7 @@ pub(crate) fn group_blocks_into_sections<'a>(
                 spec: parse_section_spec(
                     Some(sect_pr.as_ref()),
                     mirror_margins_setting,
+                    gutter_at_top_setting,
                     theme,
                     options,
                 ),
@@ -363,7 +382,13 @@ pub(crate) fn group_blocks_into_sections<'a>(
         }
         let is_trailing_empty = start >= blocks.len() && !sections.is_empty();
         sections.push(SectionStorySlice {
-            spec: parse_section_spec(trailing_sect_pr, mirror_margins_setting, theme, options),
+            spec: parse_section_spec(
+                trailing_sect_pr,
+                mirror_margins_setting,
+                gutter_at_top_setting,
+                theme,
+                options,
+            ),
             blocks: &blocks[start..],
             is_trailing_empty,
         });
@@ -410,6 +435,7 @@ pub(crate) fn parse_raw_note_pr(el: &OoxmlElement) -> RawNotePr {
 pub(crate) fn parse_section_spec(
     sect_pr: Option<&OoxmlElement>,
     mirror_margins_setting: bool,
+    gutter_at_top: bool,
     theme: &ThemeCatalog,
     options: &LayoutOptions<'_>,
 ) -> SectionSpec {
@@ -485,7 +511,7 @@ pub(crate) fn parse_section_spec(
                 "type" => break_type = parse_break_type(wml_attr(el, "val")),
                 "pgNumType" => {
                     if let Some(s) = wml_attr(el, "start").and_then(|v| v.parse::<u32>().ok()) {
-                        pg_num_start = Some(s.max(1));
+                        pg_num_start = Some(s);
                     }
                     if let Some(fmt_raw) = wml_attr(el, "fmt") {
                         pg_num_fmt = NumberFormat::from_wml(fmt_raw);
@@ -532,9 +558,11 @@ pub(crate) fn parse_section_spec(
         }
     }
 
-    let margin_top_pt = margin_top_signed_pt.abs();
+    let top_gutter = if gutter_at_top { gutter_pt } else { 0.0 };
+    let horiz_gutter = if gutter_at_top { 0.0 } else { gutter_pt };
+    let margin_top_pt = margin_top_signed_pt.abs() + top_gutter;
     let margin_bottom_pt = margin_bottom_signed_pt.abs();
-    let content_width = (width_pt - margin_left_pt - margin_right_pt - gutter_pt).max(36.0);
+    let content_width = (width_pt - margin_left_pt - margin_right_pt - horiz_gutter).max(36.0);
     let (columns, has_column_sep) = parse_section_columns(cols_elem, content_width, sec_bidi);
 
     let mut spec = SectionSpec {
@@ -547,6 +575,7 @@ pub(crate) fn parse_section_spec(
         margin_left_pt,
         margin_right_pt,
         gutter_pt,
+        gutter_at_top,
         rtl_gutter,
         bidi: sec_bidi,
         mirror_margins,
@@ -830,18 +859,23 @@ pub(crate) fn effective_page_lr_margins(
 ) -> (f64, f64) {
     let is_even = display_page_number.is_multiple_of(2);
     let flipped = spec.mirror_margins && is_even;
+    let horiz_gutter = if spec.gutter_at_top {
+        0.0
+    } else {
+        spec.gutter_pt
+    };
     if !flipped {
         if spec.rtl_gutter {
-            (spec.margin_left_pt, spec.margin_right_pt + spec.gutter_pt)
+            (spec.margin_left_pt, spec.margin_right_pt + horiz_gutter)
         } else {
-            (spec.margin_left_pt + spec.gutter_pt, spec.margin_right_pt)
+            (spec.margin_left_pt + horiz_gutter, spec.margin_right_pt)
         }
     } else if spec.rtl_gutter {
         // Inside = margin_left_pt (right edge in RTL? flipped inside sits on left side of even RTL page)
-        (spec.margin_right_pt + spec.gutter_pt, spec.margin_left_pt)
+        (spec.margin_right_pt + horiz_gutter, spec.margin_left_pt)
     } else {
         // Flipped LTR facing pages: inside (`left` + `gutter`) sits on the RIGHT edge of even pages
-        (spec.margin_right_pt, spec.margin_left_pt + spec.gutter_pt)
+        (spec.margin_right_pt, spec.margin_left_pt + horiz_gutter)
     }
 }
 
@@ -906,6 +940,7 @@ pub(crate) fn emit_page_borders(
     spec: &SectionSpec,
     eff_content_rect: Rect,
     section_page_index: usize,
+    display_page_number: u32,
 ) -> Vec<BorderBox> {
     let Some(pb) = &spec.page_borders else {
         return Vec::new();
@@ -923,12 +958,31 @@ pub(crate) fn emit_page_borders(
             .map_or(0.0, |e| e.space_pt.clamp(0.0, MAX_BORDER_SPACE_PT))
     };
     let (frame_x0, frame_y0, frame_x1, frame_y1) = match pb.offset_from {
-        PageBordersOffset::Page => (
-            inset_space(&pb.left).min(spec.width_pt * 0.45),
-            inset_space(&pb.top).min(spec.height_pt * 0.45),
-            (spec.width_pt - inset_space(&pb.right)).max(spec.width_pt * 0.55),
-            (spec.height_pt - inset_space(&pb.bottom)).max(spec.height_pt * 0.55),
-        ),
+        PageBordersOffset::Page => {
+            let mut gx0 = 0.0;
+            let mut gy0 = 0.0;
+            let mut gx1 = 0.0;
+            if spec.gutter_pt > 0.0 {
+                if spec.gutter_at_top {
+                    gy0 = spec.gutter_pt;
+                } else {
+                    let is_even = display_page_number.is_multiple_of(2);
+                    let flipped = spec.mirror_margins && is_even;
+                    let gutter_left = (!flipped && !spec.rtl_gutter) || (flipped && spec.rtl_gutter);
+                    if gutter_left {
+                        gx0 = spec.gutter_pt;
+                    } else {
+                        gx1 = spec.gutter_pt;
+                    }
+                }
+            }
+            (
+                (gx0 + inset_space(&pb.left)).min(spec.width_pt * 0.45),
+                (gy0 + inset_space(&pb.top)).min(spec.height_pt * 0.45),
+                (spec.width_pt - gx1 - inset_space(&pb.right)).max(spec.width_pt * 0.55),
+                (spec.height_pt - inset_space(&pb.bottom)).max(spec.height_pt * 0.55),
+            )
+        }
         PageBordersOffset::Text => (
             (eff_content_rect.x0 - inset_space(&pb.left)).max(0.0),
             (eff_content_rect.y0 - inset_space(&pb.top)).max(0.0),
@@ -1185,6 +1239,266 @@ pub(crate) fn shift_drawing_box(db: &mut DrawingBox, dx: f64, dy: f64) {
     }
     if let Some(card) = &mut db.attachment_card {
         crate::drawing::shift_attachment_card(Arc::make_mut(card), dx, dy);
+    }
+}
+
+/// Parses document-level `<w:background>` / `<v:background>` / `<v:fill>`.
+pub(crate) fn parse_page_background(pkg: &OoxmlPackage) -> Option<PageBackground> {
+    let main_part = pkg.main_part();
+    let w_bg = main_part
+        .root
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("background"))?;
+
+    let v_bg = w_bg
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.local_name.as_ref() == "background");
+
+    if let Some(vb) = v_bg
+        && attr_local(vb, "filled")
+            .is_some_and(|v| v.eq_ignore_ascii_case("f") || v.eq_ignore_ascii_case("false"))
+    {
+        return None;
+    }
+
+    let w_color = w_bg.wml_attr("color").and_then(parse_vml_color);
+    let v_fillcolor = v_bg
+        .and_then(|vb| attr_local(vb, "fillcolor"))
+        .and_then(parse_vml_color);
+
+    // Word omits page fill when neither <w:background w:color> nor <v:background fillcolor> is set.
+    let base_color = w_color.or(v_fillcolor)?;
+
+    let v_fill = v_bg.and_then(|vb| {
+        vb.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.local_name.as_ref() == "fill")
+    });
+
+    let fill = v_fill.and_then(|vf| {
+        let ftype = attr_local(vf, "type").unwrap_or("solid");
+        let fg_color = v_fillcolor.unwrap_or(base_color);
+        let color2 = attr_local(vf, "color2")
+            .and_then(parse_vml_color)
+            .unwrap_or(RgbColor::new(255, 255, 255));
+        let rel_id = attr_local(vf, "id").map(Arc::<str>::from);
+        let part_id = pkg.main_part_id().clone();
+
+        match ftype {
+            "pattern" => rel_id.map(|rel_id| VmlBackgroundFill::PatternImage {
+                part_id,
+                rel_id,
+                fg_color,
+                bg_color: color2,
+            }),
+            "frame" => rel_id.map(|rel_id| VmlBackgroundFill::FrameImage { part_id, rel_id }),
+            "tile" => rel_id.map(|rel_id| VmlBackgroundFill::TileImage { part_id, rel_id }),
+            "gradient" => {
+                let angle_deg = attr_local(vf, "angle")
+                    .and_then(|s| fast_float2::parse::<f64, _>(s.trim()).ok())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let focus = parse_vml_pct(attr_local(vf, "focus").unwrap_or("0")).unwrap_or(0.0);
+                let stops = parse_vml_gradient_stops(vf, fg_color, color2, focus, false);
+                Some(VmlBackgroundFill::LinearGradient {
+                    angle_deg,
+                    focus,
+                    stops: Arc::from(stops),
+                })
+            }
+            "gradientRadial" => {
+                let focus = parse_vml_pct(attr_local(vf, "focus").unwrap_or("0")).unwrap_or(0.0);
+                let has_center = vf
+                    .children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .any(|e| {
+                        e.local_name.as_ref() == "fill"
+                            && attr_local(e, "type") == Some("gradientCenter")
+                    });
+                let (cx, cy) = parse_vml_focus_position(attr_local(vf, "focusposition"))
+                    .unwrap_or(if has_center { (0.5, 0.5) } else { (0.0, 0.0) });
+                let stops = parse_vml_gradient_stops(vf, fg_color, color2, focus, true);
+                Some(VmlBackgroundFill::RadialGradient {
+                    center_x: cx,
+                    center_y: cy,
+                    stops: Arc::from(stops),
+                })
+            }
+            _ => None,
+        }
+    });
+
+    Some(PageBackground { base_color, fill })
+}
+
+fn attr_local<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a str> {
+    el.attributes
+        .iter()
+        .find(|a| a.local_name.as_ref() == local)
+        .map(|a| a.value.as_ref())
+}
+
+fn parse_vml_pct(raw: &str) -> Option<f64> {
+    let t = raw.trim();
+    if let Some(pct) = t.strip_suffix('%') {
+        fast_float2::parse::<f64, _>(pct.trim())
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| (v / 100.0).clamp(-1.0, 1.0))
+    } else {
+        fast_float2::parse::<f64, _>(t)
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-1.0, 1.0))
+    }
+}
+
+fn parse_vml_focus_position(raw: Option<&str>) -> Option<(f64, f64)> {
+    let raw = raw?.trim();
+    let (a, b) = raw.split_once(',')?;
+    let parse_coord = |s: &str| -> Option<f64> {
+        let t = s.trim();
+        let val = if let Some(p) = t.strip_suffix('%') {
+            fast_float2::parse::<f64, _>(p.trim()).ok()? / 100.0
+        } else {
+            fast_float2::parse::<f64, _>(t).ok()?
+        };
+        val.is_finite().then_some(val.clamp(0.0, 1.0))
+    };
+    Some((parse_coord(a)?, parse_coord(b)?))
+}
+
+fn parse_vml_gradient_stops(
+    vf: &OoxmlElement,
+    c1: RgbColor,
+    c2: RgbColor,
+    focus: f64,
+    is_radial: bool,
+) -> Vec<GradientStop> {
+    if let Some(raw_colors) = attr_local(vf, "colors") {
+        let mut stops = Vec::new();
+        for entry in raw_colors.split(';') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let Some((pos_raw, col_raw)) = entry.split_once(char::is_whitespace) else {
+                continue;
+            };
+            let pos = if let Some(fixed) = pos_raw.trim().strip_suffix('f') {
+                fast_float2::parse::<f64, _>(fixed)
+                    .ok()
+                    .map(|v| (v / 65536.0).clamp(0.0, 1.0))
+            } else {
+                fast_float2::parse::<f64, _>(pos_raw.trim())
+                    .ok()
+                    .map(|v| v.clamp(0.0, 1.0))
+            };
+            if let (Some(pos), Some(color)) = (pos, parse_vml_color(col_raw)) {
+                stops.push(GradientStop {
+                    pos,
+                    color,
+                    alpha: 1.0,
+                });
+            }
+        }
+        if stops.len() >= 2 {
+            if is_radial && focus >= 0.99 {
+                for st in &mut stops {
+                    st.pos = 1.0 - st.pos;
+                }
+            }
+            stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+            return stops;
+        }
+    }
+    if !is_radial && (focus - 0.5).abs() < 0.05 {
+        return vec![
+            GradientStop {
+                pos: 0.0,
+                color: c1,
+                alpha: 1.0,
+            },
+            GradientStop {
+                pos: 0.5,
+                color: c2,
+                alpha: 1.0,
+            },
+            GradientStop {
+                pos: 1.0,
+                color: c1,
+                alpha: 1.0,
+            },
+        ];
+    }
+    if focus >= 0.99 {
+        vec![
+            GradientStop {
+                pos: 0.0,
+                color: c2,
+                alpha: 1.0,
+            },
+            GradientStop {
+                pos: 1.0,
+                color: c1,
+                alpha: 1.0,
+            },
+        ]
+    } else {
+        vec![
+            GradientStop {
+                pos: 0.0,
+                color: c1,
+                alpha: 1.0,
+            },
+            GradientStop {
+                pos: 1.0,
+                color: c2,
+                alpha: 1.0,
+            },
+        ]
+    }
+}
+
+pub(crate) fn parse_vml_color(raw: &str) -> Option<RgbColor> {
+    let base = raw.split_whitespace().next()?;
+    if let Some(hex) = base.strip_prefix('#') {
+        if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+            return Some(RgbColor::new(r, g, b));
+        }
+        return RgbColor::from_hex(hex);
+    }
+    if let Some(rgb) = RgbColor::from_hex(base) {
+        return Some(rgb);
+    }
+    match base.to_ascii_lowercase().as_str() {
+        "black" => Some(RgbColor::new(0x00, 0x00, 0x00)),
+        "silver" => Some(RgbColor::new(0xC0, 0xC0, 0xC0)),
+        "gray" | "grey" => Some(RgbColor::new(0x80, 0x80, 0x80)),
+        "white" => Some(RgbColor::new(0xFF, 0xFF, 0xFF)),
+        "maroon" => Some(RgbColor::new(0x80, 0x00, 0x00)),
+        "red" => Some(RgbColor::new(0xFF, 0x00, 0x00)),
+        "purple" => Some(RgbColor::new(0x80, 0x00, 0x80)),
+        "fuchsia" | "magenta" => Some(RgbColor::new(0xFF, 0x00, 0xFF)),
+        "green" => Some(RgbColor::new(0x00, 0x80, 0x00)),
+        "lime" => Some(RgbColor::new(0x00, 0xFF, 0x00)),
+        "olive" => Some(RgbColor::new(0x80, 0x80, 0x00)),
+        "yellow" => Some(RgbColor::new(0xFF, 0xFF, 0x00)),
+        "navy" => Some(RgbColor::new(0x00, 0x00, 0x80)),
+        "blue" => Some(RgbColor::new(0x00, 0x00, 0xFF)),
+        "teal" => Some(RgbColor::new(0x00, 0x80, 0x80)),
+        "aqua" | "cyan" => Some(RgbColor::new(0x00, 0xFF, 0xFF)),
+        "orange" => Some(RgbColor::new(0xFF, 0xA5, 0x00)),
+        _ => None,
     }
 }
 

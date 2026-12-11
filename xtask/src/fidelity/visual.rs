@@ -17,6 +17,14 @@ use serde::{Deserialize, Serialize};
 const SSIM_C1: f64 = (0.01 * 255.0) * (0.01 * 255.0);
 const SSIM_C2: f64 = (0.03 * 255.0) * (0.03 * 255.0);
 const PIXEL_DELTA_THRESHOLD: i16 = 12;
+pub const TILE_SIZE_PX: u32 = 64;
+const TILE_MIN_VARIANCE: f64 = 1e-4;
+pub const PAGE_SIZE_TOLERANCE_PT: f64 = 2.0;
+const MIN_NONEMPTY_BASELINE_CHARS: usize = 5;
+
+const fn default_true() -> bool {
+    true
+}
 
 /// Per-page visual and text comparison metrics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,10 +35,16 @@ pub struct PageComparison {
     pub roundtrip_width: u32,
     pub roundtrip_height: u32,
     pub dimension_mismatch: bool,
+    #[serde(default)]
+    pub size_mismatch: bool,
     pub ssim: f64,
+    #[serde(default)]
+    pub worst_tile_ssim: f64,
     pub pixel_diff_pct: f64,
     pub text_similarity: f64,
     pub text_match: bool,
+    #[serde(default)]
+    pub zero_text_on_nonempty_baseline: bool,
     pub diff_image_rel: Option<String>,
 }
 
@@ -40,10 +54,16 @@ pub struct VisualComparison {
     pub baseline_pages: usize,
     pub roundtrip_pages: usize,
     pub page_count_match: bool,
+    #[serde(default = "default_true")]
+    pub page_sizes_match: bool,
     pub min_ssim: f64,
+    #[serde(default)]
+    pub min_worst_tile_ssim: f64,
     pub max_pixel_diff_pct: f64,
     pub min_text_similarity: f64,
     pub all_text_match: bool,
+    #[serde(default)]
+    pub zero_text_pages: usize,
     pub baseline_has_blank_page: bool,
     pub baseline_render_suspect: bool,
     pub pages: Vec<PageComparison>,
@@ -53,6 +73,7 @@ pub struct VisualComparison {
 pub struct VisualCompareOptions<'a> {
     pub dpi: u32,
     pub ssim_floor: f64,
+    pub worst_tile_ssim_floor: f64,
     pub save_all_diffs: bool,
     pub diff_dir: &'a Path,
     pub report_root: &'a Path,
@@ -216,31 +237,59 @@ pub fn compare_rendered_pages(
 
     let mut pages = Vec::with_capacity(common);
     let mut min_ssim: f64 = if common == 0 { 0.0 } else { 1.0 };
+    let mut min_worst_tile_ssim: f64 = if common == 0 { 0.0 } else { 1.0 };
     let mut max_pixel_diff_pct: f64 = 0.0;
     let mut min_text_similarity: f64 = if common == 0 { 0.0 } else { 1.0 };
     let mut all_text_match = page_count_match;
+    let mut page_sizes_match = page_count_match;
+    let mut zero_text_pages = 0usize;
 
     for idx in 0..common {
         let base_img = &base_pages[idx];
         let rt_img = &rt_pages[idx];
         let dimension_mismatch = base_img.dimensions() != rt_img.dimensions();
+        let size_mismatch = is_page_size_mismatch(
+            base_img.width(),
+            base_img.height(),
+            rt_img.width(),
+            rt_img.height(),
+            opts.dpi,
+        );
         let (padded_a, padded_b) = pad_to_union(base_img, rt_img);
-        let ssim = compute_ssim(&padded_a, &padded_b);
+        let (ssim, worst_tile_ssim) =
+            compute_ssim_and_worst_tile(&padded_a, &padded_b, TILE_SIZE_PX);
         let pixel_diff_pct = compute_pixel_diff_pct(&padded_a, &padded_b);
 
         let text_a = base_texts.get(idx).map(String::as_str).unwrap_or("");
         let text_b = rt_texts.get(idx).map(String::as_str).unwrap_or("");
+        let norm_a = normalize_text(text_a);
+        let norm_b = normalize_text(text_b);
         let text_similarity = compute_text_similarity(text_a, text_b);
         let text_match = text_a == text_b;
+        let zero_text_on_nonempty_baseline = norm_a.chars().filter(|c| !c.is_whitespace()).count()
+            >= MIN_NONEMPTY_BASELINE_CHARS
+            && norm_b.trim().is_empty();
 
         min_ssim = min_ssim.min(ssim);
+        min_worst_tile_ssim = min_worst_tile_ssim.min(worst_tile_ssim);
         max_pixel_diff_pct = max_pixel_diff_pct.max(pixel_diff_pct);
         min_text_similarity = min_text_similarity.min(text_similarity);
         if !text_match {
             all_text_match = false;
         }
+        if size_mismatch {
+            page_sizes_match = false;
+        }
+        if zero_text_on_nonempty_baseline {
+            zero_text_pages += 1;
+        }
 
-        let need_diff_img = opts.save_all_diffs || dimension_mismatch || ssim < opts.ssim_floor;
+        let need_diff_img = opts.save_all_diffs
+            || dimension_mismatch
+            || size_mismatch
+            || ssim < opts.ssim_floor
+            || worst_tile_ssim < opts.worst_tile_ssim_floor
+            || zero_text_on_nonempty_baseline;
         let diff_image_rel = if need_diff_img {
             Some(write_diff_png(
                 &padded_a,
@@ -260,10 +309,13 @@ pub fn compare_rendered_pages(
             roundtrip_width: rt_img.width(),
             roundtrip_height: rt_img.height(),
             dimension_mismatch,
+            size_mismatch,
             ssim,
+            worst_tile_ssim,
             pixel_diff_pct,
             text_similarity,
             text_match,
+            zero_text_on_nonempty_baseline,
             diff_image_rel,
         });
     }
@@ -272,10 +324,13 @@ pub fn compare_rendered_pages(
         baseline_pages: base_pages.len(),
         roundtrip_pages: rt_pages.len(),
         page_count_match,
+        page_sizes_match,
         min_ssim,
+        min_worst_tile_ssim,
         max_pixel_diff_pct,
         min_text_similarity,
         all_text_match,
+        zero_text_pages,
         baseline_has_blank_page,
         baseline_render_suspect,
         pages,
@@ -308,16 +363,52 @@ fn pad_single(src: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     out
 }
 
+/// Returns `true` when rasterized page dimensions differ by more than ±2 pt at `dpi`.
+pub fn is_page_size_mismatch(
+    base_w: u32,
+    base_h: u32,
+    rt_w: u32,
+    rt_h: u32,
+    dpi: u32,
+) -> bool {
+    let max_px_delta = ((PAGE_SIZE_TOLERANCE_PT / 72.0) * f64::from(dpi.max(1))).ceil() as u32;
+    base_w.abs_diff(rt_w) > max_px_delta || base_h.abs_diff(rt_h) > max_px_delta
+}
+
 /// Computes mean luminance SSIM over 8x8 blocks (`1.0` for identical images).
+#[cfg(test)]
 pub fn compute_ssim(a: &RgbaImage, b: &RgbaImage) -> f64 {
+    compute_ssim_and_worst_tile(a, b, TILE_SIZE_PX).0
+}
+
+/// Computes worst luminance SSIM across non-uniform `tile_size x tile_size` tiles.
+///
+/// Returns `None` when dimensions mismatch, images are empty, or every tile is uniform.
+#[cfg(test)]
+pub fn compute_worst_tile_ssim(a: &RgbaImage, b: &RgbaImage, tile_size: u32) -> Option<f64> {
+    let (w, h) = a.dimensions();
+    if w == 0 || h == 0 || b.dimensions() != (w, h) || tile_size == 0 {
+        return None;
+    }
+    let lum_a = to_luma(a);
+    let lum_b = to_luma(b);
+    worst_tile_ssim_from_luma(&lum_a, &lum_b, w, h, tile_size)
+}
+
+fn compute_ssim_and_worst_tile(a: &RgbaImage, b: &RgbaImage, tile_size: u32) -> (f64, f64) {
     let (w, h) = a.dimensions();
     if w == 0 || h == 0 || b.dimensions() != (w, h) {
-        return 0.0;
+        return (0.0, 0.0);
     }
 
     let lum_a = to_luma(a);
     let lum_b = to_luma(b);
+    let ssim = compute_ssim_from_luma(&lum_a, &lum_b, w, h);
+    let worst_tile = worst_tile_ssim_from_luma(&lum_a, &lum_b, w, h, tile_size).unwrap_or(ssim);
+    (ssim, worst_tile)
+}
 
+fn compute_ssim_from_luma(lum_a: &[f64], lum_b: &[f64], w: u32, h: u32) -> f64 {
     let bx_count = w.div_ceil(8);
     let by_count = h.div_ceil(8);
     let mut sum_ssim = 0.0;
@@ -329,7 +420,7 @@ pub fn compute_ssim(a: &RgbaImage, b: &RgbaImage) -> f64 {
             let y0 = by * 8;
             let x1 = (x0 + 8).min(w);
             let y1 = (y0 + 8).min(h);
-            sum_ssim += block_ssim(&lum_a, &lum_b, w, x0, y0, x1, y1);
+            sum_ssim += block_ssim(lum_a, lum_b, w, x0, y0, x1, y1).2;
             blocks += 1;
         }
     }
@@ -339,6 +430,36 @@ pub fn compute_ssim(a: &RgbaImage, b: &RgbaImage) -> f64 {
     } else {
         (sum_ssim / (blocks as f64)).clamp(-1.0, 1.0)
     }
+}
+
+fn worst_tile_ssim_from_luma(
+    lum_a: &[f64],
+    lum_b: &[f64],
+    w: u32,
+    h: u32,
+    tile_size: u32,
+) -> Option<f64> {
+    if tile_size == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    let tx_count = w.div_ceil(tile_size);
+    let ty_count = h.div_ceil(tile_size);
+    let mut worst: Option<f64> = None;
+
+    for ty in 0..ty_count {
+        for tx in 0..tx_count {
+            let x0 = tx * tile_size;
+            let y0 = ty * tile_size;
+            let x1 = (x0 + tile_size).min(w);
+            let y1 = (y0 + tile_size).min(h);
+            let (var_a, var_b, ssim) = block_ssim(lum_a, lum_b, w, x0, y0, x1, y1);
+            if var_a >= TILE_MIN_VARIANCE || var_b >= TILE_MIN_VARIANCE {
+                worst = Some(worst.map_or(ssim, |cur| cur.min(ssim)));
+            }
+        }
+    }
+
+    worst.map(|v| v.clamp(-1.0, 1.0))
 }
 
 fn to_luma(img: &RgbaImage) -> Vec<f64> {
@@ -355,7 +476,7 @@ fn block_ssim(
     y0: u32,
     x1: u32,
     y1: u32,
-) -> f64 {
+) -> (f64, f64, f64) {
     let mut n = 0.0;
     let mut sum_a = 0.0;
     let mut sum_b = 0.0;
@@ -369,7 +490,7 @@ fn block_ssim(
         }
     }
     if n == 0.0 {
-        return 1.0;
+        return (0.0, 0.0, 1.0);
     }
     let mu_a = sum_a / n;
     let mu_b = sum_b / n;
@@ -397,7 +518,8 @@ fn block_ssim(
 
     let num = (2.0 * mu_a * mu_b + SSIM_C1) * (2.0 * cov_ab + SSIM_C2);
     let den = (mu_a * mu_a + mu_b * mu_b + SSIM_C1) * (var_a + var_b + SSIM_C2);
-    if den == 0.0 { 1.0 } else { num / den }
+    let ssim = if den == 0.0 { 1.0 } else { num / den };
+    (var_a, var_b, ssim)
 }
 
 /// Computes the percentage (`0.0..=100.0`) of pixels differing by more than `PIXEL_DELTA_THRESHOLD`.

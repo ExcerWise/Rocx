@@ -142,6 +142,7 @@ pub fn export_document_to_rtf(
         bytes,
         format: FormatId::Rtf,
         warnings: warnings.into_warnings(),
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }

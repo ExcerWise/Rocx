@@ -57,11 +57,25 @@ jobs:
               "apps/rocx-installer/Cargo.toml",
           ]
 
-          versions = {}
+          with open("Cargo.toml", "rb") as f:
+              root_data = tomllib.load(f)
+          workspace_version = root_data["workspace"]["package"]["version"]
+          if not isinstance(workspace_version, str):
+              print("Root Cargo.toml [workspace.package].version must be a string.", file=sys.stderr)
+              sys.exit(1)
+
+          versions = {"Cargo.toml": workspace_version}
           for path in manifests:
               with open(path, "rb") as f:
                   data = tomllib.load(f)
-              versions[path] = data["package"]["version"]
+              raw_ver = data["package"]["version"]
+              if isinstance(raw_ver, dict) and raw_ver.get("workspace") is True:
+                  versions[path] = workspace_version
+              elif isinstance(raw_ver, str):
+                  versions[path] = raw_ver
+              else:
+                  print(f"Unsupported package.version in {path}: {raw_ver!r}", file=sys.stderr)
+                  sys.exit(1)
 
           unique_versions = set(versions.values())
           if len(unique_versions) != 1:
