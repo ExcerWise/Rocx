@@ -9,8 +9,8 @@ use kurbo::Rect;
 use rocx_contracts::{
     AuthorColorIndex, DocumentViewMode, DropCapMode, HyphenationAcrossPageRule,
     HyphenationSettings, LineNumberRestart, LineNumberingSpec, MarkupFilter, MarkupViewMode,
-    NodeId, PageMargins, PageSize, ParagraphComposerMode, PartId, RevisionDecoration, Twips,
-    WordSpacingControl,
+    NodeId, PageMargins, PageSize, ParagraphComposerMode, PartId, RevisionDecoration,
+    ShapeStrokeDash, Twips, WordSpacingControl,
 };
 use rocx_fonts::script::FontFallbackSpec;
 use rocx_fonts::{
@@ -29,17 +29,19 @@ use unicode_script::{Script, UnicodeScript};
 
 use crate::LayoutError;
 use crate::cascade::{
-    DropCapLayoutSpec, HighlightColor, LineSpacing, LineSpacingRule, ParagraphAlignment,
-    ResolvedBorderEdge, ResolvedParagraphStyle, ResolvedRunStyle, ResolvedTabStop, StyleCascade,
+    DropCapLayoutSpec, FrameAlign, FrameHAnchor, FrameHeightRule, FrameVAnchor, FrameWrap,
+    HighlightColor, LineSpacing, LineSpacingRule, ParagraphAlignment, ResolvedBorderEdge,
+    ResolvedFramePr, ResolvedParagraphStyle, ResolvedRunStyle, ResolvedTabStop, StyleCascade,
     TabStopAlignment, TabStopLeader, UnderlineStyle, VerticalAlign, effective_p_pr_for_mode,
 };
 use crate::compat::{CompatibilityProfile, CompatibilityRule};
 use crate::drawing::{
-    AnchorResolveCtx, DrawingWrapKind, DrawingWrapPaddingPt, DrawingWrapText,
+    AnchorResolveCtx, CropRectFraction, DrawingWrapKind, DrawingWrapPaddingPt, DrawingWrapText,
     ParsedAnchoredDrawing, ResolvedInlineDrawing, TextboxVAlign, WrapObstacle,
     available_segments_for_band, drawing_is_anchored, next_obstacle_clear_y,
     parse_anchored_drawing, parse_textbox_body_layout_props, resolve_anchor_placement,
-    resolve_inline_drawing, resolve_inline_embedded_object, shift_attachment_card,
+    resolve_inline_drawing, resolve_inline_embedded_object, resolve_inline_embedded_object_preview,
+    shift_attachment_card,
 };
 use crate::fields::{
     FieldDateTime, FieldEvalCtx, FieldSettlementState, PackageMetadata, ParagraphPageInfo,
@@ -77,10 +79,10 @@ use crate::numbering::{
 use crate::omml::{OmmlLayoutContext, OmmlParaAlign, layout_omml_root, shift_math_layout_box};
 pub(crate) use crate::section::SectionSpec;
 use crate::section::{
-    PageVerticalAlign, SectionBreakType, SectionStorySlice, apply_band_vertical_alignment,
-    emit_column_separators, emit_page_borders, group_blocks_into_sections,
-    is_section_continuous_balanced, parse_section_spec, read_mirror_margins_setting,
-    shift_blocks_xy, shift_drawing_box, shift_line_contents_xy,
+    PageBordersZOrder, PageVerticalAlign, SectionBreakType, SectionStorySlice,
+    apply_band_vertical_alignment, emit_column_separators, emit_page_borders,
+    group_blocks_into_sections, is_section_continuous_balanced, parse_section_spec,
+    read_section_settings, shift_blocks_xy, shift_drawing_box, shift_line_contents_xy,
 };
 use crate::table::{
     PreparedTable, TablePassServices, collect_table_cells_for_scan, paginate_table_across_pages,
@@ -496,7 +498,7 @@ fn layout_document_internal<'a>(
     let cascade = StyleCascade::from_package(pkg, &theme, &compat);
     let metadata = PackageMetadata::from_package(pkg);
     let bibliography = read_bibliography_from_package(pkg);
-    let mirror_margins = read_mirror_margins_setting(pkg);
+    let (mirror_margins, gutter_at_top) = read_section_settings(pkg);
     let hyphenation = read_hyphenation_settings(pkg);
     let hyphenators = match proof.as_ref() {
         Some(engine) => engine.hyphenators(),
@@ -522,6 +524,7 @@ fn layout_document_internal<'a>(
         &blocks,
         trailing_sect_pr.as_deref(),
         mirror_margins,
+        gutter_at_top,
         &theme,
         options,
     )?;
@@ -652,6 +655,7 @@ fn layout_document_internal<'a>(
         paragraph_composer: options
             .paragraph_composer
             .unwrap_or_else(|| compat.paragraph_composer()),
+        page_background: crate::section::parse_page_background(pkg),
         query_index: crate::model::LayoutQueryIndex::default(),
     };
     let meta = SettledFieldMeta {
@@ -1401,6 +1405,7 @@ fn layout_story_blocks_unbounded_with_depth(
                     },
                     p,
                     next_p,
+                    false,
                     &mut local_settlement,
                 )?;
             }
@@ -1537,6 +1542,11 @@ fn build_single_pass_block(
                 pass.read.measurer,
                 sec.spec.grid_pitch_pt,
             );
+            let para_col_width = pre
+                .para_style
+                .frame_pr()
+                .and_then(|fp| fp.width_pt)
+                .map_or(sec_col_width, |w| w.clamp(18.0, 2000.0));
             let built = Arc::new(build_paragraph_lines(BuildParagraphInput {
                 pre,
                 pieces: &pieces,
@@ -1545,7 +1555,7 @@ fn build_single_pass_block(
                 xe_entries: extra_xe,
                 seq_entries: extra_seq,
                 citation_positions,
-                col_width: sec_col_width,
+                col_width: para_col_width,
                 cascade: pass.read.cascade,
                 compat: pass.read.compat,
                 measurer: pass.read.measurer,
@@ -1656,12 +1666,12 @@ pub(crate) fn run_layout_pass(
                     && pass.is_pass_two
                 {
                     let region_end = toc_reg.end_para_idx.min(sec.blocks.len().saturating_sub(1));
-                    let cached_tabs = collect_cached_toc_tab_stops(
+                    let cached_styles = collect_cached_toc_style_overrides(
                         &sec.blocks[toc_reg.start_para_idx..=region_end],
                     );
                     let synths = build_synthesized_toc_paragraphs(
                         anchor_para,
-                        &cached_tabs,
+                        &cached_styles,
                         &toc_reg.spec,
                         sec_col_width,
                         sec.spec.grid_pitch_pt,
@@ -1675,7 +1685,7 @@ pub(crate) fn run_layout_pass(
                                 col_width: sec_col_width,
                                 grid_pitch_pt: sec.spec.grid_pitch_pt,
                                 anchor_para,
-                                cached_tabs: &cached_tabs,
+                                cached_styles: &cached_styles,
                                 toc_spec: &toc_reg.spec,
                                 pass: &pass,
                                 built: &s_arc,
@@ -1748,9 +1758,15 @@ pub(crate) fn advance_paragraph_marker(
     numbering.advance_with_inherited(num_id, ilvl, &para_style.default_run_style)
 }
 
+#[derive(Clone)]
+pub(crate) struct CachedTocStyleOverride {
+    pub(crate) tab_stops: Option<Arc<[ResolvedTabStop]>>,
+    pub(crate) default_run_style: ResolvedRunStyle,
+}
+
 struct SynthTocRowArgs<'a> {
     anchor: &'a PrewalkedParagraph,
-    cached_tabs: &'a BTreeMap<String, Arc<[ResolvedTabStop]>>,
+    cached_styles: &'a BTreeMap<String, CachedTocStyleOverride>,
     style_id: &'a str,
     number_prefix: Option<&'a str>,
     title: String,
@@ -1763,17 +1779,27 @@ struct SynthTocRowArgs<'a> {
     pass: &'a LayoutPassContext<'a>,
 }
 
-fn collect_cached_toc_tab_stops(
+fn collect_cached_toc_style_overrides(
     region_blocks: &[PrewalkedBlock],
-) -> BTreeMap<String, Arc<[ResolvedTabStop]>> {
-    let mut out = BTreeMap::new();
+) -> BTreeMap<String, CachedTocStyleOverride> {
+    let mut out: BTreeMap<String, CachedTocStyleOverride> = BTreeMap::new();
     for blk in region_blocks {
         if let PrewalkedBlock::Paragraph(p) = blk
             && let Some(ref sid) = p.para_style.style_id
-            && !p.para_style.tab_stops.is_empty()
         {
-            out.entry(sid.to_ascii_lowercase())
-                .or_insert_with(|| Arc::clone(&p.para_style.tab_stops));
+            let key = sid.to_ascii_lowercase();
+            let tabs = (!p.para_style.tab_stops.is_empty())
+                .then(|| Arc::clone(&p.para_style.tab_stops));
+            out.entry(key)
+                .and_modify(|existing| {
+                    if existing.tab_stops.is_none() && tabs.is_some() {
+                        existing.tab_stops = tabs.clone();
+                    }
+                })
+                .or_insert_with(|| CachedTocStyleOverride {
+                    tab_stops: tabs,
+                    default_run_style: p.para_style.mark_run_style().clone(),
+                });
         }
     }
     out
@@ -1842,10 +1868,11 @@ fn build_synthesized_toc_row(
         .cascade
         .resolve_paragraph(style_lookup, None, None);
 
-    if let Some(cached_stops) = args.cached_tabs.get(&args.style_id.to_ascii_lowercase())
-        && !cached_stops.is_empty()
-    {
-        p_style.tab_stops = Arc::clone(cached_stops);
+    if let Some(cached) = args.cached_styles.get(&args.style_id.to_ascii_lowercase()) {
+        if let Some(ref cached_stops) = cached.tab_stops {
+            p_style.tab_stops = Arc::clone(cached_stops);
+        }
+        p_style.default_run_style = cached.default_run_style.clone();
     }
 
     let max_right = (args.col_width - p_style.indent_right_pt).max(72.0);
@@ -1998,7 +2025,7 @@ fn build_synthesized_toc_row(
 
 fn build_synthesized_toc_paragraphs(
     anchor: &PrewalkedParagraph,
-    cached_tabs: &BTreeMap<String, Arc<[ResolvedTabStop]>>,
+    cached_styles: &BTreeMap<String, CachedTocStyleOverride>,
     spec: &TocSpec,
     col_width: f64,
     grid_pitch_pt: Option<f64>,
@@ -2020,7 +2047,7 @@ fn build_synthesized_toc_paragraphs(
             };
             out.push(build_synthesized_toc_row(SynthTocRowArgs {
                 anchor,
-                cached_tabs,
+                cached_styles,
                 style_id: "TableOfFigures",
                 number_prefix: None,
                 title,
@@ -2046,7 +2073,7 @@ fn build_synthesized_toc_paragraphs(
             .is_some_and(|(lo, hi)| entry.level >= lo && entry.level <= hi);
         out.push(build_synthesized_toc_row(SynthTocRowArgs {
             anchor,
-            cached_tabs,
+            cached_styles,
             style_id: &toc_style_id,
             number_prefix: entry.number_prefix.as_deref(),
             title: entry.title.clone(),
@@ -2264,6 +2291,7 @@ fn normalize_drop_cap_style(
     out.ilvl = None;
     out.borders = None;
     out.shading_color = None;
+    out.shading_pattern = None;
     let fam = out
         .default_run_style
         .font_family
@@ -2735,14 +2763,15 @@ fn effective_para_style_with_marker(
 ) -> ResolvedParagraphStyle {
     let mut out = base.clone();
     if let Some(m) = marker {
-        if base.indent_left_pt == 0.0 && m.indent.left_pt != 0.0 {
+        if m.indent.stated_left && !base.indent_left_overrides_num() {
             out.indent_left_pt = m.indent.left_pt;
         }
-        if base.indent_first_line_pt == 0.0 && m.indent.first_line_pt != 0.0 {
-            out.indent_first_line_pt = m.indent.first_line_pt;
+        if m.indent.stated_right && !base.indent_right_overrides_num() {
+            out.indent_right_pt = m.indent.right_pt;
         }
-        if base.indent_hanging_pt == 0.0 && m.indent.hanging_pt != 0.0 {
+        if m.indent.stated_first_line_offset && !base.indent_first_line_overrides_num() {
             out.indent_hanging_pt = m.indent.hanging_pt;
+            out.indent_first_line_pt = m.indent.first_line_pt;
         }
     }
     out
@@ -2965,13 +2994,32 @@ fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>
             ..
         } => {
             let pkg_opt = ctx.read_env.map(|r| r.pkg);
-            let card = resolve_inline_embedded_object(element, ctx.part_id, pkg_opt, ctx.measurer);
-            ctx.atoms.push(LineAtom::AttachmentCard(AttachmentCardAtom {
-                node_id: *node_id,
-                utf16_start: *utf16_start,
-                utf16_len: *utf16_len,
-                card,
-            }));
+            let preprobed_media = ctx.read_env.and_then(|r| r.options.preprobed_media);
+            let strict_sandbox_media = ctx.read_env.is_some_and(|r| r.options.strict_sandbox_media);
+            if let Some(resolved) = resolve_inline_embedded_object_preview(
+                element,
+                ctx.part_id,
+                pkg_opt,
+                preprobed_media,
+                strict_sandbox_media,
+            ) {
+                ctx.atoms.push(LineAtom::Drawing(DrawingAtom {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: *utf16_len,
+                    width_pt: resolved.occupied_w_pt,
+                    height_pt: resolved.occupied_h_pt,
+                    resolved: Some(resolved),
+                }));
+            } else {
+                let card = resolve_inline_embedded_object(element, ctx.part_id, pkg_opt, ctx.measurer);
+                ctx.atoms.push(LineAtom::AttachmentCard(AttachmentCardAtom {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: *utf16_len,
+                    card,
+                }));
+            }
         }
         ResolvedInlinePiece::Math {
             node_id,
@@ -4963,16 +5011,19 @@ fn compute_list_marker_metrics(
     let after_marker = x_pt + w;
     let pen_next = match marker.suffix {
         NumberingSuffix::Tab => {
-            if let Some(num_tab) = marker.numbering_tab_stop_pt
-                && num_tab > after_marker + 1e-6
-            {
-                num_tab
-            } else if marker.uses_indent_tab_stop
-                && ctx.para_style.indent_left_pt > after_marker + 1e-6
-            {
-                ctx.para_style.indent_left_pt
-            } else {
-                next_tab_stop_rel(after_marker, ctx.para_style, ctx.default_tab_stop_pt)
+            let explicit_tab = marker
+                .explicit_numbering_tab_stop_pt
+                .filter(|&pos| pos > after_marker + 1e-6);
+            let indent_tab = (marker.uses_indent_tab_stop
+                && ctx.para_style.indent_left_pt > after_marker + 1e-6)
+                .then_some(ctx.para_style.indent_left_pt);
+            match (explicit_tab, indent_tab) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => {
+                    next_tab_stop_rel(after_marker, ctx.para_style, ctx.default_tab_stop_pt)
+                }
             }
         }
         NumberingSuffix::Space => {
@@ -5421,6 +5472,7 @@ fn layout_visual_segment(
             hyperlink_target: None,
             glyphs: Arc::from(Vec::new()),
             variation_coords: None,
+            synthetic_text: None,
         });
         out.spacers.push(InlineSpacerBox {
             part_id: ctx.part_id.clone(),
@@ -5966,6 +6018,7 @@ fn emit_shaped_subruns(
                 rect: Rect::new(cur_x, 0.0, cur_x + span_w, 0.0),
                 color: bg,
                 kind: ShadingKind::Run,
+                pattern: spec.style.shading_pattern,
             });
         }
         if let Some(hl) = highlight_color_to_rgb(spec.style.highlight) {
@@ -5973,6 +6026,7 @@ fn emit_shaped_subruns(
                 rect: Rect::new(cur_x, 0.0, cur_x + span_w, 0.0),
                 color: hl,
                 kind: ShadingKind::Highlight,
+                pattern: None,
             });
         }
         if let Some(bdr) = spec.style.border() {
@@ -5985,6 +6039,23 @@ fn emit_shaped_subruns(
                 shadow: bdr.shadow,
             });
         }
+
+        let synthetic_text = if matches!(
+            spec.kind,
+            PositionedRunKind::ListMarker
+                | PositionedRunKind::FieldResult
+                | PositionedRunKind::SdtControl
+        ) && !spec.text.is_empty()
+        {
+            Some(Arc::new(slice_text_for_glyphs(
+                spec.text,
+                &shaped.glyphs[gs..ge],
+                span_idx,
+                span_count,
+            )))
+        } else {
+            None
+        };
 
         out.runs.push(PositionedRun {
             part_id: spec.part_id.clone(),
@@ -6015,7 +6086,8 @@ fn emit_shaped_subruns(
             revision_decoration: spec.revision_decoration,
             hyperlink_target: spec.hyperlink.map(|s| Arc::new(s.as_ref().to_owned())),
             glyphs: Arc::from(span_glyphs),
-            variation_coords: spec.style.variations().cloned(),
+            variation_coords: spec.style.variations().map(|v| Arc::new(v.to_vec())),
+            synthetic_text,
         });
         cur_x += span_w;
     }
@@ -6037,6 +6109,37 @@ struct TextMarkOffsets {
     spaces: Vec<u32>,
     nbsps: Vec<u32>,
     bidis: Vec<u32>,
+}
+
+fn slice_text_for_glyphs(
+    text: &str,
+    glyphs: &[rocx_fonts::ShapedGlyph],
+    span_idx: usize,
+    span_count: usize,
+) -> String {
+    if span_count <= 1 || glyphs.is_empty() {
+        return text.to_owned();
+    }
+    let min_u16 = glyphs.iter().map(|g| g.cluster_utf16).min().unwrap_or(0);
+    let max_u16 = glyphs.iter().map(|g| g.cluster_utf16).max().unwrap_or(0);
+    let mut byte_start = text.len();
+    let mut byte_end = 0usize;
+    let mut u16_pos = 0u32;
+    for (b_idx, ch) in text.char_indices() {
+        let ch_end = b_idx + ch.len_utf8();
+        if u16_pos >= min_u16 && u16_pos <= max_u16 {
+            byte_start = byte_start.min(b_idx);
+            byte_end = byte_end.max(ch_end);
+        }
+        u16_pos += ch.len_utf16() as u32;
+    }
+    if byte_start < byte_end {
+        text[byte_start..byte_end].to_owned()
+    } else if span_idx == 0 {
+        text.to_owned()
+    } else {
+        String::new()
+    }
 }
 
 fn collect_text_mark_offsets(text: &str, kind: PositionedRunKind) -> TextMarkOffsets {
@@ -7144,6 +7247,7 @@ fn paginate_and_settle(
             parse_section_spec(
                 None,
                 false,
+                false,
                 &ThemeCatalog::default(),
                 &LayoutOptions::default(),
             )
@@ -7287,6 +7391,13 @@ fn paginate_and_settle(
         }
 
         let start_page_before_sec = pages_in_prog.len().saturating_sub(1);
+        let next_section_starts_new_page = pass.sections.get(sec_idx + 1).is_some_and(|next_s| {
+            !next_s.is_trailing_empty
+                && !is_continuous
+                && (next_s.spec.break_type != SectionBreakType::Continuous
+                    || (next_s.spec.width_pt - sec_spec.width_pt).abs() > 1.0
+                    || (next_s.spec.height_pt - sec_spec.height_pt).abs() > 1.0)
+        });
         let spliced = paginate_section_items(
             &mut pages_in_prog,
             SectionPaginateEnv {
@@ -7294,6 +7405,7 @@ fn paginate_and_settle(
                 base_global_idx,
                 start_page_for_sec: start_page_before_sec,
                 pg_brk_next,
+                next_section_starts_new_page,
                 compat: pass.read.compat,
                 custom_mark_refs: pass.custom_mark_refs,
             },
@@ -7616,8 +7728,21 @@ struct SectionPaginateEnv<'a> {
     base_global_idx: usize,
     start_page_for_sec: usize,
     pg_brk_next: bool,
+    next_section_starts_new_page: bool,
     compat: &'a CompatibilityProfile,
     custom_mark_refs: &'a BTreeSet<(bool, i32)>,
+}
+
+fn is_empty_section_terminator(p: &BuiltParagraphLines) -> bool {
+    p.reflow.has_section_break
+        && p.lines.is_empty()
+        && p.floating_anchors.is_empty()
+        && p.marker_text.is_none()
+        && p.sdt_controls.is_empty()
+        && p.para_style.borders.is_none()
+        && p.para_style.shading_color.is_none()
+        && p.para_style.frame_pr().is_none()
+        && !p.para_style.page_break_before()
 }
 
 fn paginate_section_items(
@@ -7628,8 +7753,46 @@ fn paginate_section_items(
     endnotes: &mut EndnoteTracking,
     mut hooks: Option<&mut crate::incremental::IncrementalRunHooks<'_>>,
 ) -> Result<bool, LayoutError> {
-    for idx in 0..env.sec_items.len() {
+    let mut idx = 0usize;
+    while idx < env.sec_items.len() {
         let global_idx = env.base_global_idx + idx;
+        if let PendingSectionItem::Paragraph { para: first_p, .. } = &env.sec_items[idx]
+            && first_p.para_style.drop_cap.is_none()
+            && let Some(fp) = first_p.para_style.frame_pr()
+        {
+            let mut group_end = idx + 1;
+            while group_end < env.sec_items.len() {
+                if let PendingSectionItem::Paragraph { para: np, .. } = &env.sec_items[group_end]
+                    && np.para_style.drop_cap.is_none()
+                    && !np.para_style.page_break_before()
+                    && np.para_style.frame_pr() == Some(fp)
+                {
+                    group_end += 1;
+                } else {
+                    break;
+                }
+            }
+            paginate_frame_pr_group(
+                pages_in_prog,
+                PaginationCursor {
+                    sec_spec: cursor.sec_spec,
+                    sec_idx: cursor.sec_idx,
+                    sec_page_idx: cursor.sec_page_idx,
+                    page_num_counter: cursor.page_num_counter,
+                    fixed_spacing: cursor.fixed_spacing,
+                    collect_tc: cursor.collect_tc,
+                    oracle: cursor.oracle,
+                    virtual_unbounded: cursor.virtual_unbounded,
+                },
+                &env.sec_items[idx..group_end],
+                fp,
+                env.compat,
+                settlement,
+            )?;
+            idx = group_end;
+            continue;
+        }
+
         let next_para_opt = env.sec_items.get(idx + 1).and_then(|n| match n {
             PendingSectionItem::Paragraph { para, .. } => Some(para.as_ref()),
             PendingSectionItem::Table { .. } | PendingSectionItem::SubDocument { .. } => None,
@@ -7680,6 +7843,7 @@ fn paginate_section_items(
                     &ck,
                     settlement,
                 );
+                idx += 1;
                 continue;
             }
             pre_ck = Some(ck);
@@ -7687,6 +7851,20 @@ fn paginate_section_items(
 
         match &env.sec_items[idx] {
             PendingSectionItem::Paragraph { para: p, .. } => {
+                let next_is_empty_sec_term = idx + 2 == env.sec_items.len()
+                    && matches!(
+                        &env.sec_items[idx + 1],
+                        PendingSectionItem::Paragraph { para: np, .. }
+                            if is_empty_section_terminator(np)
+                    );
+                let end_behavior = ParaSecEndBehavior {
+                    suppress_trailing_page_break: env.next_section_starts_new_page
+                        && ((idx + 1 == env.sec_items.len() && p.reflow.has_section_break)
+                            || next_is_empty_sec_term),
+                    absorb_empty_sec_term_overflow: env.next_section_starts_new_page
+                        && idx + 1 == env.sec_items.len()
+                        && is_empty_section_terminator(p),
+                };
                 paginate_paragraph_item(
                     pages_in_prog,
                     PaginationCursor {
@@ -7702,6 +7880,7 @@ fn paginate_section_items(
                     p,
                     next_para_opt,
                     env.pg_brk_next,
+                    end_behavior,
                     settlement,
                 )?;
             }
@@ -7758,6 +7937,7 @@ fn paginate_section_items(
                 settlement,
             );
         }
+        idx += 1;
     }
     Ok(false)
 }
@@ -7878,6 +8058,7 @@ fn try_pack_band_columns(
                     cursor,
                     p,
                     next_p,
+                    false,
                     &mut dummy_settlement,
                 )
                 .is_err()
@@ -9526,6 +9707,18 @@ fn finalize_pages_hf_and_borders(
         (Arc::from("Calibri"), 9.0)
     };
     let mut ln_state = LineNumberCounterState::default();
+    let comments_by_id: BTreeMap<String, rocx_store::CommentSummary> = if pass.read.options.markup_mode
+        == MarkupViewMode::AllMarkup
+        && pass.read.options.markup_filter.show_comments
+        && !pass.read.markup_catalog.comment_authors.is_empty()
+    {
+        rocx_store::list_comments(pass.read.pkg)
+            .into_iter()
+            .map(|c| (c.id.clone(), c))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
 
     for (p_idx, mut ap) in pages_in_prog.drain(..).enumerate() {
         let sec_count = section_page_counts
@@ -9721,8 +9914,18 @@ fn finalize_pages_hf_and_borders(
         let page_borders = if ap.is_blank_filler || is_continuous {
             Vec::new()
         } else {
-            emit_page_borders(&ap.raw_spec, content_rect, ap.section_page_index)
+            emit_page_borders(
+                &ap.raw_spec,
+                content_rect,
+                ap.section_page_index,
+                ap.display_page_number,
+            )
         };
+        let page_borders_in_front = ap
+            .raw_spec
+            .page_borders
+            .as_ref()
+            .is_none_or(|pb| pb.z_order == PageBordersZOrder::Front);
 
         let mut combined_anchors = hf_out.watermark_anchors;
         combined_anchors.extend(ap.floating_anchors);
@@ -9747,9 +9950,11 @@ fn finalize_pages_hf_and_borders(
             endnotes: Arc::from(ap.endnotes),
             note_separators: Arc::from(ap.note_separators),
             page_borders: Arc::from(page_borders),
+            page_borders_in_front,
             floating_anchors: Arc::from(combined_anchors),
             comment_highlights: Vec::new(),
             comment_anchors: Vec::new(),
+            comment_balloons: Vec::new(),
             author_colors: BTreeMap::new(),
             line_numbers: Arc::from(line_numbers),
         };
@@ -9760,6 +9965,13 @@ fn finalize_pages_hf_and_borders(
             pass.read.markup_catalog,
             &final_out.comment_spans,
             &hf_out.comment_spans,
+        );
+        populate_page_comment_balloons(
+            &mut page,
+            pass.read.options.markup_mode,
+            pass.read.markup_catalog,
+            &comments_by_id,
+            pass.read.measurer,
         );
         pages.push(Arc::new(page));
     }
@@ -10173,6 +10385,171 @@ fn populate_page_markup(
     }
     page.comment_highlights = out.highlights;
     page.comment_anchors = out.anchors;
+}
+
+const BALLOON_FONT_SIZE_PT: f32 = 7.5;
+const BALLOON_LINE_STEP_PT: f64 = 9.5;
+const BALLOON_TEXT_WRAP_PT: f64 = 112.0;
+
+fn populate_page_comment_balloons(
+    page: &mut PageLayout,
+    mode: MarkupViewMode,
+    catalog: &MarkupCatalog,
+    comments_by_id: &BTreeMap<String, rocx_store::CommentSummary>,
+    measurer: &dyn TextMeasurer,
+) {
+    if mode != MarkupViewMode::AllMarkup
+        || page.comment_anchors.is_empty()
+        || comments_by_id.is_empty()
+    {
+        return;
+    }
+    let mut balloons = Vec::with_capacity(page.comment_anchors.len());
+    for anchor in &page.comment_anchors {
+        let Some(summary) = comments_by_id.get(&anchor.comment_id) else {
+            continue;
+        };
+        let author = if summary.author.trim().is_empty() {
+            catalog
+                .comment_authors
+                .get(&anchor.comment_id)
+                .cloned()
+                .unwrap_or_else(|| "Reviewer".to_owned())
+        } else {
+            summary.author.clone()
+        };
+        let author_color = catalog
+            .author_colors
+            .get(&author)
+            .copied()
+            .unwrap_or(rocx_contracts::AuthorColorIndex(0));
+        let anchor_x_pt = page
+            .comment_highlights
+            .iter()
+            .filter(|hl| hl.comment_id == anchor.comment_id)
+            .map(|hl| hl.x_pt + hl.width_pt)
+            .max_by(|a, b| a.total_cmp(b))
+            .unwrap_or(page.content_rect.x1);
+        let tag = summary
+            .initials
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(author.as_str());
+        let header_line = format!("Commented [{tag}]:");
+        let (runs, content_height_pt) = shape_comment_balloon_runs(
+            measurer,
+            &anchor.part_id,
+            &header_line,
+            &summary.text,
+            BALLOON_TEXT_WRAP_PT,
+        );
+        balloons.push(crate::model::CommentBalloonBox {
+            comment_id: anchor.comment_id.clone(),
+            author,
+            author_color,
+            anchor_x_pt,
+            anchor_y_pt: anchor.anchor_y_pt,
+            content_height_pt,
+            runs,
+        });
+    }
+    page.comment_balloons = balloons;
+}
+
+fn shape_comment_balloon_runs(
+    measurer: &dyn TextMeasurer,
+    part_id: &PartId,
+    header_line: &str,
+    body_text: &str,
+    max_width_pt: f64,
+) -> (Arc<[PositionedRun]>, f64) {
+    let mut runs = Vec::new();
+    let mut y_offset = 0.0_f64;
+    let size = f64::from(BALLOON_FONT_SIZE_PT);
+    let mut push_line = |text: &str, bold: bool, color: RgbColor, y: f64| {
+        if let Some(shaped) = crate::smartart::shape_text_line(measurer, text, size, bold) {
+            let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+            let mut pen_x = 0.0_f64;
+            let baseline_y = y + f64::from(BALLOON_FONT_SIZE_PT) * 0.85;
+            for g in &shaped.glyphs {
+                glyphs.push(GlyphPositionSlot {
+                    glyph_id: g.glyph_id,
+                    cluster_utf16: 0,
+                    x_pt: (pen_x + g.x_offset_pt) as f32,
+                    y_pt: (baseline_y + g.y_offset_pt) as f32,
+                    advance_pt: g.x_advance_pt as f32,
+                    utf16_len: 0,
+                });
+                pen_x += g.x_advance_pt;
+            }
+            runs.push(PositionedRun {
+                part_id: part_id.clone(),
+                paragraph_id: NodeId(0),
+                utf16_start: 0,
+                utf16_len: 0,
+                is_rtl: false,
+                x_pt: 0.0,
+                baseline_y_pt: baseline_y,
+                width_pt: pen_x.max(shaped.width_pt),
+                ascent_pt: shaped.ascent_pt,
+                descent_pt: shaped.descent_pt,
+                font_key: shaped.font_key,
+                font_size_pt: BALLOON_FONT_SIZE_PT,
+                synthesis: shaped.synthesis,
+                color,
+                underline: UnderlineStyle::None,
+                underline_color: None,
+                strike: false,
+                double_strike: false,
+                baseline_shift_pt: 0.0,
+                vertical_align: VerticalAlign::Baseline,
+                kind: PositionedRunKind::Text,
+                revision_decoration: None,
+                hyperlink_target: None,
+                glyphs: Arc::from(glyphs),
+                variation_coords: None,
+                synthetic_text: (!text.is_empty()).then(|| Arc::new(text.to_owned())),
+            });
+        }
+    };
+
+    push_line(header_line, true, RgbColor::new(40, 40, 40), y_offset);
+    y_offset += BALLOON_LINE_STEP_PT;
+
+    for para_line in wrap_balloon_text_lines(measurer, body_text, size, max_width_pt).into_iter().take(12) {
+        push_line(&para_line, false, RgbColor::new(24, 24, 24), y_offset);
+        y_offset += BALLOON_LINE_STEP_PT;
+    }
+    (Arc::from(runs), y_offset.max(BALLOON_LINE_STEP_PT))
+}
+
+fn wrap_balloon_text_lines(
+    measurer: &dyn TextMeasurer,
+    text: &str,
+    font_size_pt: f64,
+    max_width_pt: f64,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if cur.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{cur} {word}")
+        };
+        let fits = crate::smartart::shape_text_line(measurer, &candidate, font_size_pt, false)
+            .is_some_and(|s| s.width_pt <= max_width_pt);
+        if fits || cur.is_empty() {
+            cur = candidate;
+        } else {
+            lines.push(cur);
+            cur = word.to_owned();
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 fn collect_blocks_comments(
@@ -10661,12 +11038,342 @@ fn paginate_subdocument_item(
     Ok(())
 }
 
+#[derive(Clone, Copy, Default)]
+struct ParaSecEndBehavior {
+    suppress_trailing_page_break: bool,
+    absorb_empty_sec_term_overflow: bool,
+}
+
+fn frame_group_natural_width_pt(p: &BuiltParagraphLines) -> f64 {
+    let mut max_w = 0.0_f64;
+    for line in &p.lines {
+        let mut line_max_x = 0.0_f64;
+        for r in line.runs.iter() {
+            line_max_x = line_max_x.max(r.x_pt + r.width_pt);
+        }
+        for sp in line.spacers.iter() {
+            line_max_x = line_max_x.max(sp.x_pt + sp.width_pt);
+        }
+        max_w = max_w.max(line_max_x);
+    }
+    max_w + p.para_style.indent_left_pt + p.para_style.indent_right_pt
+}
+
+fn paginate_frame_pr_group(
+    pages_in_prog: &mut Vec<ActiveColumnPage>,
+    mut cursor: PaginationCursor<'_>,
+    group: &[PendingSectionItem],
+    fp: &ResolvedFramePr,
+    compat: &CompatibilityProfile,
+    settlement: &mut FieldSettlementState,
+) -> Result<(), LayoutError> {
+    if let Some(ap) = pages_in_prog.last_mut() {
+        ap.drop_cap_pair_active = false;
+        if let Some(clear_y) = ap.drop_cap_min_clear_y.take() {
+            ap.cursor_y = ap.cursor_y.max(clear_y);
+        }
+    }
+    if !cursor.virtual_unbounded
+        && let Some(first_p) = group.first().and_then(|item| match item {
+            PendingSectionItem::Paragraph { para, .. } => Some(para),
+            _ => None,
+        })
+        && first_p.para_style.page_break_before()
+        && !at_column_top(pages_in_prog.last())
+    {
+        *cursor.page_num_counter += 1;
+        *cursor.sec_page_idx += 1;
+        start_new_page_with_oracle(
+            pages_in_prog,
+            cursor.sec_spec,
+            cursor.sec_idx,
+            *cursor.sec_page_idx,
+            *cursor.page_num_counter,
+            false,
+            cursor.oracle,
+        )?;
+    }
+
+    let Some(ap0) = pages_in_prog.last() else {
+        return Ok(());
+    };
+    let col_idx = ap0.cur_col_idx;
+    let col_w = ap0.spec.columns[col_idx].width_pt;
+    let frame_w = fp.width_pt.unwrap_or_else(|| {
+        let nat = group
+            .iter()
+            .filter_map(|item| match item {
+                PendingSectionItem::Paragraph { para, .. } => Some(frame_group_natural_width_pt(para)),
+                _ => None,
+            })
+            .fold(0.0_f64, f64::max);
+        if nat > 1.0 {
+            nat.clamp(18.0, col_w)
+        } else {
+            col_w
+        }
+    });
+
+    let mut local_blocks: Vec<BlockBox> = Vec::with_capacity(group.len());
+    let mut local_y = 0.0_f64;
+    let mut prev_p: Option<&BuiltParagraphLines> = None;
+    for (g_idx, item) in group.iter().enumerate() {
+        let PendingSectionItem::Paragraph { para: p, .. } = item else {
+            continue;
+        };
+        let (gap, sb_col, ctx_applied) =
+            compute_inter_paragraph_gap(prev_p, p, g_idx == 0, cursor.fixed_spacing);
+        let y0 = local_y + gap;
+        let next_p = group.get(g_idx + 1).and_then(|n| match n {
+            PendingSectionItem::Paragraph { para, .. } => Some(para.as_ref()),
+            _ => None,
+        });
+        let (lines_vec, content_rect, end_y) = if p.lines.is_empty() {
+            let h = p.empty_line_height_pt;
+            (Vec::new(), Rect::new(0.0, y0, frame_w, y0 + h), y0 + h)
+        } else {
+            let mut shifted = Vec::with_capacity(p.lines.len());
+            let mut cy = y0;
+            for src in &p.lines {
+                let lh = src.rect.height();
+                let mut lb = src.clone();
+                translate_line_box(&mut lb, 0.0, cy);
+                shifted.push(lb);
+                cy += lh;
+            }
+            (shifted, Rect::new(0.0, y0, frame_w, cy), cy)
+        };
+        let (borders, shadings, outer_rect) = build_paragraph_decorations(
+            prev_p,
+            p,
+            content_rect,
+            local_blocks.last_mut(),
+        );
+        let ctx_after = next_p.is_some_and(|np| should_collapse_contextual(p, np));
+        let sa_col = if ctx_after {
+            0.0
+        } else {
+            p.para_style.space_after_pt
+        };
+        let lines_arc: Arc<[LineBox]> = Arc::from(lines_vec);
+        let sdt_controls = resolve_sdt_controls_for_fragment(
+            &p.sdt_controls,
+            &lines_arc,
+            content_rect,
+            p.empty_caret_x_rel,
+            y0 + p.empty_baseline_y_pt,
+            p.empty_line_height_pt,
+        );
+        local_blocks.push(BlockBox::Paragraph(Arc::new(ParagraphBox {
+            part_id: p.part_id.clone(),
+            paragraph_id: p.paragraph_id,
+            style_id: p.style_id.clone(),
+            rect: outer_rect,
+            content_rect,
+            utf16_len: p.utf16_len,
+            is_rtl: p.is_rtl,
+            empty_line_height_pt: p.empty_line_height_pt,
+            empty_baseline_y_pt: y0 + p.empty_baseline_y_pt,
+            empty_caret_x_pt: p.empty_caret_x_rel,
+            lines: lines_arc,
+            borders: Arc::from(borders),
+            shadings: Arc::from(shadings),
+            proof_spans: Arc::from(Vec::new()),
+            proof_squiggles: Arc::from(Vec::new()),
+            space_before_collapsed_pt: sb_col,
+            space_after_collapsed_pt: sa_col,
+            contextual_spacing_applied: ctx_applied,
+            keep_next: p.para_style.keep_next(),
+            keep_lines: p.para_style.keep_lines(),
+            page_break_before: p.para_style.page_break_before(),
+            sdt_controls,
+        })));
+        local_y = end_y;
+        prev_p = Some(p.as_ref());
+    }
+    let content_h = local_y.max(12.0);
+    let frame_h = match fp.h_rule {
+        FrameHeightRule::Exact => fp.height_pt.unwrap_or(content_h),
+        FrameHeightRule::AtLeast => content_h.max(fp.height_pt.unwrap_or(0.0)),
+        FrameHeightRule::Auto => content_h,
+    };
+
+    if !cursor.virtual_unbounded
+        && fp.v_anchor == FrameVAnchor::Text
+        && let Some(ap_ro) = pages_in_prog.last()
+    {
+        let usable_h =
+            (ap_ro.spec.height_pt - ap_ro.spec.margin_bottom_pt) - ap_ro.raw_eff_top_pt;
+        let col_bottom = ap_ro.spec.height_pt - ap_ro.spec.margin_bottom_pt;
+        let y_rel = fp.y_pt.unwrap_or(0.0);
+        if !at_column_top(Some(ap_ro))
+            && ap_ro.cursor_y + y_rel + frame_h > col_bottom + 0.5
+            && frame_h <= usable_h + 0.5
+        {
+            advance_column_or_page_cursor(pages_in_prog, &mut cursor)?;
+        }
+    }
+
+    let Some(ap) = pages_in_prog.last_mut() else {
+        return Ok(());
+    };
+    let col_idx = ap.cur_col_idx;
+    let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
+    let col_x1 = col_x0 + ap.spec.columns[col_idx].width_pt;
+    let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+    let is_even = ap.display_page_number.is_multiple_of(2);
+
+    let (hx0, hx1) = match fp.h_anchor {
+        FrameHAnchor::Page => (0.0, ap.spec.width_pt),
+        FrameHAnchor::Margin => (ap.spec.margin_left_pt, ap.spec.width_pt - ap.spec.margin_right_pt),
+        FrameHAnchor::Text => (col_x0, col_x1),
+    };
+    let frame_x = match fp.x_align {
+        Some(FrameAlign::Left) => hx0,
+        Some(FrameAlign::Center) => hx0 + ((hx1 - hx0) - frame_w) * 0.5,
+        Some(FrameAlign::Right) => hx1 - frame_w,
+        Some(FrameAlign::Inside) => {
+            if is_even {
+                hx1 - frame_w
+            } else {
+                hx0
+            }
+        }
+        Some(FrameAlign::Outside) => {
+            if is_even {
+                hx0
+            } else {
+                hx1 - frame_w
+            }
+        }
+        _ => hx0 + fp.x_pt.unwrap_or(0.0),
+    };
+
+    let (vy0, vy1) = match fp.v_anchor {
+        FrameVAnchor::Page => (0.0, ap.spec.height_pt),
+        FrameVAnchor::Margin => (ap.raw_eff_top_pt, ap.raw_eff_bottom_pt),
+        FrameVAnchor::Text => {
+            let base_y = if cursor.virtual_unbounded {
+                ap.cursor_y
+            } else {
+                advance_y_past_full_width_obstacles(
+                    col_x0,
+                    col_x1 - col_x0,
+                    ap.cursor_y,
+                    frame_h,
+                    &ap.wrap_obstacles,
+                    compat,
+                )
+            };
+            (base_y, col_bottom)
+        }
+    };
+    let frame_y = match fp.y_align {
+        Some(FrameAlign::Top) => vy0,
+        Some(FrameAlign::Center) => vy0 + ((vy1 - vy0) - frame_h) * 0.5,
+        Some(FrameAlign::Bottom) => vy1 - frame_h,
+        _ => vy0 + fp.y_pt.unwrap_or(0.0),
+    };
+
+    shift_blocks_xy(&mut local_blocks, frame_x, frame_y);
+    let frame_rect = Rect::new(frame_x, frame_y, frame_x + frame_w, frame_y + frame_h);
+    let Some(PendingSectionItem::Paragraph { para: first_p, .. }) = group.first() else {
+        return Ok(());
+    };
+    let drawing = Arc::new(DrawingBox {
+        node_id: first_p.paragraph_id,
+        part_id: first_p.part_id.clone(),
+        embed_rel_id: None,
+        rect: frame_rect,
+        rotation_deg: 0.0,
+        flip_h: false,
+        flip_v: false,
+        opacity: 1.0,
+        crop: CropRectFraction::default(),
+        vector_path: None,
+        fill_color: None,
+        stroke_color: None,
+        stroke_width_pt: 0.0,
+        textbox_blocks: Arc::from(local_blocks),
+        image_effects: None,
+        stroke_dash: ShapeStrokeDash::default(),
+        linked_txbx_id: None,
+        linked_txbx_seq: None,
+        has_overflow: false,
+        diagram_shapes: Arc::from([]),
+        attachment_card: None,
+        shape_fill: None,
+    });
+    ap.floating_anchors.push(AnchorPlacement {
+        node_id: first_p.paragraph_id,
+        rect: frame_rect,
+        behind_doc: false,
+        allow_overlap: fp.wrap == FrameWrap::None,
+        wrap_polygon_pt: Arc::from([]),
+        drawing: Some(drawing),
+    });
+
+    match fp.wrap {
+        FrameWrap::None => {}
+        FrameWrap::NotBeside => {
+            ap.wrap_obstacles.push(WrapObstacle {
+                outer_rect: Rect::new(
+                    col_x0,
+                    frame_rect.y0 - fp.v_space_pt,
+                    col_x1,
+                    frame_rect.y1 + fp.v_space_pt,
+                ),
+                wrap_kind: DrawingWrapKind::TopAndBottom,
+                wrap_text: DrawingWrapText::BothSides,
+                dist: DrawingWrapPaddingPt {
+                    left: 0.0,
+                    top: fp.v_space_pt,
+                    right: 0.0,
+                    bottom: fp.v_space_pt,
+                },
+                polygon_pt: Arc::from([]),
+            });
+            if fp.v_anchor == FrameVAnchor::Text {
+                ap.cursor_y = ap.cursor_y.max(frame_rect.y1 + fp.v_space_pt);
+                ap.last_para_in_col = None;
+            }
+        }
+        FrameWrap::Auto | FrameWrap::Around | FrameWrap::Tight | FrameWrap::Through => {
+            ap.wrap_obstacles.push(WrapObstacle {
+                outer_rect: Rect::new(
+                    frame_rect.x0 - fp.h_space_pt,
+                    frame_rect.y0 - fp.v_space_pt,
+                    frame_rect.x1 + fp.h_space_pt,
+                    frame_rect.y1 + fp.v_space_pt,
+                ),
+                wrap_kind: DrawingWrapKind::Square,
+                wrap_text: DrawingWrapText::BothSides,
+                dist: DrawingWrapPaddingPt {
+                    left: fp.h_space_pt,
+                    top: fp.v_space_pt,
+                    right: fp.h_space_pt,
+                    bottom: fp.v_space_pt,
+                },
+                polygon_pt: Arc::from([]),
+            });
+        }
+    }
+
+    for item in group {
+        if let PendingSectionItem::Paragraph { para: p, .. } = item {
+            record_settled_para_metadata(pages_in_prog.last(), p, cursor.collect_tc, settlement);
+        }
+    }
+    Ok(())
+}
+
 fn paginate_paragraph_item(
     pages_in_prog: &mut Vec<ActiveColumnPage>,
     mut cursor: PaginationCursor<'_>,
     p: &Arc<BuiltParagraphLines>,
     next_para_opt: Option<&BuiltParagraphLines>,
     pg_brk_next: bool,
+    end_behavior: ParaSecEndBehavior,
     settlement: &mut FieldSettlementState,
 ) -> Result<(), LayoutError> {
     if let Some(dc) = p.para_style.drop_cap.as_deref() {
@@ -10716,11 +11423,24 @@ fn paginate_paragraph_item(
     }
 
     if !cursor.virtual_unbounded && p.only_page_break {
+        let default_compat = CompatibilityProfile::default();
+        let compat = cursor.oracle.map_or(&default_compat, |o| o.read.compat);
+        if end_behavior.suppress_trailing_page_break {
+            emit_empty_or_single_para_on_current_col(
+                pages_in_prog.last_mut(),
+                p,
+                cursor.fixed_spacing,
+                compat,
+            );
+            record_settled_para_metadata(pages_in_prog.last(), p, cursor.collect_tc, settlement);
+            return Ok(());
+        }
         if !pg_brk_next {
             emit_empty_or_single_para_on_current_col(
                 pages_in_prog.last_mut(),
                 p,
                 cursor.fixed_spacing,
+                compat,
             );
         }
         *cursor.page_num_counter += 1;
@@ -10739,6 +11459,7 @@ fn paginate_paragraph_item(
                 pages_in_prog.last_mut(),
                 p,
                 cursor.fixed_spacing,
+                compat,
             );
         }
         record_settled_para_metadata(pages_in_prog.last(), p, cursor.collect_tc, settlement);
@@ -10759,6 +11480,7 @@ fn paginate_paragraph_item(
         },
         p,
         next_para_opt,
+        end_behavior.absorb_empty_sec_term_overflow,
         settlement,
     )?;
 
@@ -10773,7 +11495,9 @@ fn paginate_paragraph_item(
     }
 
     if !cursor.virtual_unbounded {
-        if p.lines.last().is_some_and(|l| l.ended_by_page_break) {
+        if !end_behavior.suppress_trailing_page_break
+            && p.lines.last().is_some_and(|l| l.ended_by_page_break)
+        {
             *cursor.page_num_counter += 1;
             *cursor.sec_page_idx += 1;
             start_new_page_with_oracle(
@@ -10932,6 +11656,7 @@ fn emit_empty_or_single_para_on_current_col(
     page: Option<&mut ActiveColumnPage>,
     p: &Arc<BuiltParagraphLines>,
     fixed_spacing: bool,
+    compat: &CompatibilityProfile,
 ) {
     let Some(ap) = page else {
         return;
@@ -10945,6 +11670,9 @@ fn emit_empty_or_single_para_on_current_col(
         at_column_or_drop_cap_pair_top(Some(ap)),
         fixed_spacing,
     );
+    if !p.floating_anchors.is_empty() {
+        resolve_paragraph_floating_anchors(ap, p, gap, compat);
+    }
     let y0 = ap.cursor_y + gap;
     let h = p.empty_line_height_pt;
     let rect = Rect::new(col_x0, y0, col_x0 + col_w, y0 + h);
@@ -11313,13 +12041,22 @@ fn place_paragraph_across_pages(
     mut cursor: PaginationCursor<'_>,
     p: &Arc<BuiltParagraphLines>,
     next_para: Option<&BuiltParagraphLines>,
+    absorb_empty_sec_term_overflow: bool,
     settlement: &mut FieldSettlementState,
 ) -> Result<(), LayoutError> {
     let default_compat = CompatibilityProfile::default();
     let compat = cursor.oracle.map_or(&default_compat, |o| o.read.compat);
 
     if p.lines.is_empty() {
-        return place_empty_paragraph_across_pages(pages, cursor, p, next_para, settlement, compat);
+        return place_empty_paragraph_across_pages(
+            pages,
+            cursor,
+            p,
+            next_para,
+            absorb_empty_sec_term_overflow,
+            settlement,
+            compat,
+        );
     }
 
     let across_page_rule = cursor.oracle.map_or(HyphenationAcrossPageRule::Allow, |o| {
@@ -11961,11 +12698,12 @@ fn place_empty_paragraph_across_pages(
     cursor: PaginationCursor<'_>,
     p: &Arc<BuiltParagraphLines>,
     next_para: Option<&BuiltParagraphLines>,
+    absorb_empty_sec_term_overflow: bool,
     settlement: &mut FieldSettlementState,
     compat: &CompatibilityProfile,
 ) -> Result<(), LayoutError> {
     for _ in 0..MAX_LAYOUT_PAGES {
-        let (is_top, col_idx, col_x0, col_w, col_bottom, sb_col, ctx_applied, y0, ck) = {
+        let (is_top, col_idx, col_x0, col_w, col_bottom, sb_col, ctx_applied, mut y0, ck) = {
             let ap = pages.last_mut().expect("active page");
             let is_top = at_column_or_drop_cap_pair_top(Some(ap));
             let (gap, sb_col, ctx_applied) = compute_inter_paragraph_gap(
@@ -12028,18 +12766,23 @@ fn place_empty_paragraph_across_pages(
             });
         if !cursor.virtual_unbounded && !is_top && (y0 + h > col_bottom + 0.5 || keep_next_overflow)
         {
-            if let Some(ck) = ck {
-                rollback_page_anchors(pages.last_mut().expect("active page"), ck);
+            if absorb_empty_sec_term_overflow && !keep_next_overflow {
+                let band_top = pages.last().map_or(0.0, |ap| ap.band_top_pt);
+                y0 = y0.min((col_bottom - h).max(band_top));
+            } else {
+                if let Some(ck) = ck {
+                    rollback_page_anchors(pages.last_mut().expect("active page"), ck);
+                }
+                advance_column_or_page_with_oracle(
+                    pages,
+                    cursor.sec_spec,
+                    cursor.sec_idx,
+                    cursor.sec_page_idx,
+                    cursor.page_num_counter,
+                    cursor.oracle,
+                )?;
+                continue;
             }
-            advance_column_or_page_with_oracle(
-                pages,
-                cursor.sec_spec,
-                cursor.sec_idx,
-                cursor.sec_page_idx,
-                cursor.page_num_counter,
-                cursor.oracle,
-            )?;
-            continue;
         }
         let ap = pages.last_mut().expect("active page");
         let content_rect = Rect::new(col_x0, y0, col_x0 + col_w, y0 + h);
@@ -12168,6 +12911,7 @@ fn resolve_paragraph_floating_anchors(
         anchor_char_x_pt: col_x0 + p.para_style.indent_left_pt,
         page_index: ap.page_index,
         mirror_margins: ap.spec.mirror_margins,
+        in_header_footer: false,
     };
     for parsed in &p.floating_anchors {
         let (placement, obs_opt) = resolve_anchor_placement(parsed, ctx, compat);
@@ -13305,15 +14049,33 @@ pub(crate) fn build_paragraph_decorations(
             prev_mut.contextual_spacing_applied = true;
         }
         if prev_same_group {
-            let filtered: Vec<BorderBox> = prev_mut
+            let prev_bottom = prev_mut.content_rect.y1;
+            let mut borders_vec: Vec<BorderBox> = prev_mut
                 .borders
                 .iter()
                 .filter(|edge| edge.edge != BorderEdgeKind::Bottom)
                 .cloned()
                 .collect();
-            if filtered.len() != prev_mut.borders.len() {
-                prev_mut.borders = Arc::from(filtered);
-                prev_mut.rect.y1 = prev_mut.content_rect.y1;
+            for edge in &mut borders_vec {
+                if matches!(
+                    edge.edge,
+                    BorderEdgeKind::Left | BorderEdgeKind::Right | BorderEdgeKind::Bar
+                ) {
+                    edge.rect.y1 = prev_bottom;
+                }
+            }
+            prev_mut.borders = Arc::from(borders_vec);
+            prev_mut.rect.y1 = prev_bottom;
+            let mut shd_vec: Vec<ShadingBox> = prev_mut.shadings.to_vec();
+            let mut shd_changed = false;
+            for sh in &mut shd_vec {
+                if sh.kind == ShadingKind::Paragraph && (sh.rect.y1 - prev_bottom).abs() > 1e-6 {
+                    sh.rect.y1 = prev_bottom;
+                    shd_changed = true;
+                }
+            }
+            if shd_changed {
+                prev_mut.shadings = Arc::from(shd_vec);
             }
         }
     }
@@ -13323,6 +14085,7 @@ pub(crate) fn build_paragraph_decorations(
     let y0 = content_rect.y0;
     let y1 = content_rect.y1;
     let mut outer = content_rect;
+    let mut shd_rect = Rect::new(x0, y0, x1, y1);
 
     if let Some(b) = curr.para_style.borders.as_deref() {
         let pad_l = b.left.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
@@ -13342,6 +14105,21 @@ pub(crate) fn build_paragraph_decorations(
 
         let bx0 = x0 - b.left.as_ref().map_or(0.0, |e| e.space_pt);
         let bx1 = x1 + b.right.as_ref().map_or(0.0, |e| e.space_pt);
+        let sy0 = if !prev_same_group {
+            b.top
+                .as_ref()
+                .filter(|e| is_visible_border(e))
+                .map_or(y0, |e| y0 - e.space_pt)
+        } else {
+            y0
+        };
+        let sy1 = b
+            .bottom
+            .as_ref()
+            .filter(|e| is_visible_border(e))
+            .map_or(y1, |e| y1 + e.space_pt);
+        shd_rect = Rect::new(bx0, sy0, bx1, sy1);
+
         if !prev_same_group
             && let Some(ref top) = b.top
             && is_visible_border(top)
@@ -13379,7 +14157,7 @@ pub(crate) fn build_paragraph_decorations(
             borders.push(make_border_box(
                 BorderEdgeKind::Left,
                 left,
-                Rect::new(bx0 - left.width_pt, y0, bx0, y1),
+                Rect::new(bx0 - left.width_pt, sy0, bx0, sy1),
             ));
         }
         if let Some(ref right) = b.right
@@ -13388,7 +14166,7 @@ pub(crate) fn build_paragraph_decorations(
             borders.push(make_border_box(
                 BorderEdgeKind::Right,
                 right,
-                Rect::new(bx1, y0, bx1 + right.width_pt, y1),
+                Rect::new(bx1, sy0, bx1 + right.width_pt, sy1),
             ));
         }
         if let Some(ref bar) = b.bar
@@ -13397,16 +14175,17 @@ pub(crate) fn build_paragraph_decorations(
             borders.push(make_border_box(
                 BorderEdgeKind::Bar,
                 bar,
-                Rect::new(bx0, y0, bx0 + bar.width_pt, y1),
+                Rect::new(bx0, sy0, bx0 + bar.width_pt, sy1),
             ));
         }
     }
 
     if let Some(shd_color) = curr.para_style.shading_color {
         shadings.push(ShadingBox {
-            rect: Rect::new(x0, y0, x1, y1),
+            rect: shd_rect,
             color: shd_color,
             kind: ShadingKind::Paragraph,
+            pattern: curr.para_style.shading_pattern,
         });
     }
 

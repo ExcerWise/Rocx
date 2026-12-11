@@ -10,7 +10,7 @@ use krilla::num::NormalizedF32;
 use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, Stroke, StrokeDash as KrillaStrokeDash};
 use krilla::surface::Surface;
-use rocx_contracts::{FontVariationCoord, Points};
+use rocx_contracts::{FidelityDiagnosticKind, FidelityDiagnostics, FontVariationCoord, Points};
 use rocx_fonts::{FontKey, FontRegistry};
 use rocx_paint_ir::{
     DisplayCommand, MAX_IMAGE_DIMENSION_PX, MAX_RASTER_PIXELS, PageDisplayList, PagePdfSemantics,
@@ -23,7 +23,9 @@ use crate::limits::{
     MAX_PDF_CACHED_IMAGES, MAX_PDF_EXPORT_STROKE_WIDTH_PT, MAX_PDF_GLYPHS_PER_PAGE,
     MAX_PDF_PATHS_PER_PAGE, MAX_PDF_STATE_DEPTH,
 };
-use crate::pdf_export::fonts::{CidEmbedContext, CidRunInput, try_draw_glyph_run_cid};
+use crate::pdf_export::fonts::{
+    CidEmbedContext, CidRunInput, try_draw_glyph_run_cid, try_draw_invisible_searchable_cid,
+};
 use crate::pdf_export::semantic::PageTagSession;
 
 const SQUIGGLE_HALF_PERIOD_PT: f64 = 2.0;
@@ -125,6 +127,7 @@ pub(crate) struct PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
     image_cache: &'c mut BTreeMap<u64, KrillaImage>,
     cid_ctx: Option<CidEmbedContext<'e>>,
     semantics: Option<&'s PagePdfSemantics>,
+    diagnostics: FidelityDiagnostics,
     active_surface_tag: bool,
 }
 
@@ -159,8 +162,13 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
             image_cache,
             cid_ctx,
             semantics,
+            diagnostics: FidelityDiagnostics::new(),
             active_surface_tag: false,
         }
+    }
+
+    pub(crate) fn take_diagnostics(&mut self) -> FidelityDiagnostics {
+        std::mem::take(&mut self.diagnostics)
     }
 
     pub(crate) fn replay_page(
@@ -227,7 +235,7 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
                 *synthesis_flags,
                 glyphs,
             ),
-            DisplayCommand::DrawGlyphRunVariable(run) => self.draw_glyph_run_variable(run),
+            DisplayCommand::DrawGlyphRunVariable(run) => self.draw_glyph_run_variable(cmd_idx, run),
             DisplayCommand::PushClip(rect) => self.push_clip(*rect),
             DisplayCommand::PopClip => self.pop_kind(PdfPushKind::Clip),
             DisplayCommand::PushTransform(affine) => self.push_transform(*affine),
@@ -348,11 +356,41 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
             if try_draw_glyph_run_cid(self.surface, self.fonts, cid_ctx, &input) {
                 return;
             }
+            if synthesis_flags != 0 {
+                self.diagnostics.record(
+                    FidelityDiagnosticKind::FontOutlineFallbackSynthesized,
+                    "synthesized_style",
+                );
+            } else if cid_ctx.outlined_fonts.contains(&FontKey(font_key)) {
+                self.diagnostics.record(
+                    FidelityDiagnosticKind::FontOutlineFallbackUnsubsettable,
+                    "subset_retry_outlined",
+                );
+            } else {
+                self.diagnostics.record(
+                    FidelityDiagnosticKind::FontOutlineFallbackUnsubsettable,
+                    "cid_fallback_outline",
+                );
+            }
         }
         self.draw_glyph_run_outlined(font_key, size_pt, color, synthesis_flags, glyphs);
+        if synthesis_flags != 0
+            && let Some(cid_ctx) = self.cid_ctx.as_mut()
+        {
+            let run_sem = self.semantics.and_then(|sem| sem.run_texts.get(&cmd_idx));
+            let input = CidRunInput {
+                font_key,
+                size_pt,
+                color,
+                synthesis_flags,
+                glyphs,
+                semantics: run_sem,
+            };
+            let _ = try_draw_invisible_searchable_cid(self.surface, self.fonts, cid_ctx, &input);
+        }
     }
 
-    fn draw_glyph_run_variable(&mut self, run: &VariableGlyphRun) {
+    fn draw_glyph_run_variable(&mut self, cmd_idx: usize, run: &VariableGlyphRun) {
         if run.color.a == 0
             || !run.size_pt.is_finite()
             || run.size_pt <= 0.0
@@ -365,6 +403,12 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
             .iter()
             .filter_map(|&(tag, value)| FontVariationCoord::new(tag.to_be_bytes(), value).ok())
             .collect();
+        if self.cid_ctx.is_some() {
+            self.diagnostics.record(
+                FidelityDiagnosticKind::FontOutlineFallbackVariable,
+                "variable_font",
+            );
+        }
         self.draw_glyph_run_outlined_inner(
             run.font_key,
             run.size_pt,
@@ -373,6 +417,18 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
             &coords,
             &run.glyphs,
         );
+        if let Some(cid_ctx) = self.cid_ctx.as_mut() {
+            let run_sem = self.semantics.and_then(|sem| sem.run_texts.get(&cmd_idx));
+            let input = CidRunInput {
+                font_key: run.font_key,
+                size_pt: run.size_pt,
+                color: run.color,
+                synthesis_flags: run.synthesis_flags,
+                glyphs: &run.glyphs,
+                semantics: run_sem,
+            };
+            let _ = try_draw_invisible_searchable_cid(self.surface, self.fonts, cid_ctx, &input);
+        }
     }
 
     fn draw_glyph_run_outlined(
@@ -383,6 +439,12 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
         synthesis_flags: u8,
         glyphs: &[PositionedGlyph],
     ) {
+        if self.cid_ctx.is_some() {
+            self.diagnostics.record(
+                FidelityDiagnosticKind::FontOutlineFallbackVariable,
+                "variable_font",
+            );
+        }
         self.draw_glyph_run_outlined_inner(font_key, size_pt, color, synthesis_flags, &[], glyphs);
     }
 

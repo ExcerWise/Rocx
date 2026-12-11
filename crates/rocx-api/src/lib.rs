@@ -32,9 +32,9 @@ pub use rocx_commands::{
 };
 pub use rocx_contracts::{
     AuthorIdentity, CommandId, ControlErrorCode, ImportWarning, ImportWarningKind, MarkupFilter,
-    MarkupViewMode, MergeConflictPolicy, NodeId, PartId, PrivacyAuditReport, PrivacyScrubOptions,
-    PrivacyScrubReport, RedactionMark, RedactionPdfOptions, RedactionStyle, RedactionTarget,
-    ResourceLimits, RevisionChangeId, RevisionId, RevisionKind,
+    MarkupViewMode, MergeConflictPolicy, NodeId, PageSize, PartId, PrivacyAuditReport,
+    PrivacyScrubOptions, PrivacyScrubReport, RedactionMark, RedactionPdfOptions, RedactionStyle,
+    RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId, RevisionKind,
 };
 pub use rocx_control_key::ControlKeyError;
 pub use rocx_fonts::FontRegistry;

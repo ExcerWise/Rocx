@@ -59,6 +59,9 @@ fn build_convert_options(args: &ConvertArgs) -> ConvertOptions {
     if let Some(tpl_mode) = args.template_mode {
         opts.template_open_mode = tpl_mode;
     }
+    if let Some(paper) = args.default_paper_size {
+        opts.default_paper_size = Some(paper);
+    }
     opts
 }
 

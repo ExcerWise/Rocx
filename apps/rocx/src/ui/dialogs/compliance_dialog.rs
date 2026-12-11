@@ -72,6 +72,9 @@ pub struct ComplianceIssueItem {
     pub context_before: String,
     pub context_after: String,
     pub suggestions: Vec<String>,
+    /// Resolved 1-based page number where the finding is laid out.
+    #[serde(default)]
+    pub page_number: Option<usize>,
 }
 
 /// State backing [`ActiveDialog::ComplianceCorrect`].
@@ -275,7 +278,10 @@ impl ComplianceDialogState {
     /// Re-runs `proof.checkCompliance` and `proof.getComplianceConfig`.
     pub fn refresh_from_session(&mut self, session: &mut EditorSession) {
         if let Ok(report) = session.execute_command(cmd_req("proof.checkCompliance", json!({}))) {
-            self.issues = serde_json::from_value(report.data["issues"].clone()).unwrap_or_default();
+            let mut issues: Vec<ComplianceIssueItem> =
+                serde_json::from_value(report.data["issues"].clone()).unwrap_or_default();
+            populate_issue_page_numbers(session, &mut issues);
+            self.issues = issues;
             self.detected_languages =
                 serde_json::from_value(report.data["detectedLanguages"].clone())
                     .unwrap_or_default();
@@ -933,6 +939,46 @@ fn build_overview_tab(
             let w_jump = weak.clone();
             let w_ign = weak.clone();
 
+            let mut header_row = h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .flex_wrap()
+                .gap_1p5()
+                .child(domain_badge(issue.domain, cat, cx))
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(gpui_kit::relative(1.4))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().foreground)
+                        .child(issue.rule_title.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(gpui_kit::relative(1.35))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("[{}] {}", issue.language, issue.source_ref)),
+                );
+            if let Some(page) = issue.page_number {
+                let page_label = fmt_key(
+                    cat,
+                    "dialogs.convertMaster.pageBadge",
+                    &[("page", &page.to_string())],
+                );
+                header_row = header_row.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(cx.theme().muted)
+                        .text_xs()
+                        .line_height(gpui_kit::relative(1.35))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(page_label),
+                );
+            }
+
             let row = v_flex()
                 .w_full()
                 .min_w_0()
@@ -942,29 +988,7 @@ fn build_overview_tab(
                 .border_1()
                 .border_color(cx.theme().border.opacity(0.6))
                 .bg(cx.theme().secondary.opacity(0.35))
-                .child(
-                    h_flex()
-                        .flex_row_dir(cx)
-                        .items_center()
-                        .flex_wrap()
-                        .gap_1p5()
-                        .child(domain_badge(issue.domain, cat, cx))
-                        .child(
-                            div()
-                                .text_xs()
-                                .line_height(gpui_kit::relative(1.4))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().foreground)
-                                .child(issue.rule_title.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .line_height(gpui_kit::relative(1.35))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("[{}] {}", issue.language, issue.source_ref)),
-                        ),
-                )
+                .child(header_row)
                 .child(
                     div()
                         .w_full()
@@ -988,14 +1012,21 @@ fn build_overview_tab(
                             .small()
                             .outline()
                             .label(cat.translate("compliance.correctDialog.jumpTo"))
-                            .on_click(move |_, _, app| {
+                            .on_click(move |_, window, app| {
                                 let _ = w_jump.update(app, |view, cx| {
-                                    if let Err(err) = view
+                                    match view
                                         .dialog_host
                                         .compliance
                                         .jump_to_issue(&mut view.state.session, &issue_jump)
                                     {
-                                        view.dialog_host.compliance.error_message = Some(err);
+                                        Ok(()) => {
+                                            view.dialog_host.compliance.error_message = None;
+                                            view.state.sync_chrome_from_session();
+                                            reveal_selection_in_workspace(view, window, cx);
+                                        }
+                                        Err(err) => {
+                                            view.dialog_host.compliance.error_message = Some(err);
+                                        }
                                     }
                                     cx.notify();
                                 });
@@ -1274,6 +1305,51 @@ fn build_settings_tab(
 }
 
 /// Builds body + footer for [`ActiveDialog::Compliance`].
+fn populate_issue_page_numbers(session: &mut EditorSession, issues: &mut [ComplianceIssueItem]) {
+    let _ = session.ensure_layout();
+    let Some(layout) = session.cached_layout().cloned() else {
+        return;
+    };
+    let main_part = session.package().main_part_id().clone();
+    for issue in issues {
+        let node_id = rocx_contracts::NodeId(issue.paragraph_id);
+        let page_idx = rocx_layout::caret_at(
+            &layout,
+            &rocx_layout::CaretPosition {
+                part_id: main_part.clone(),
+                paragraph_id: node_id,
+                utf16_offset: issue.utf16_start,
+            },
+        )
+        .map(|caret| caret.page_index)
+        .or_else(|| layout.page_indices_for_paragraph(node_id).first().copied());
+        issue.page_number = page_idx.map(|idx| idx + 1);
+    }
+}
+
+fn reveal_selection_in_workspace(
+    view: &mut AppWorkspaceView,
+    window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    let _ = view.scroll_to_selection_after_navigation();
+    if let Some(ws_handle) = view.dialog_host.workspace_window_handle
+        && ws_handle != window.window_handle()
+    {
+        super::run_on_workspace_window(view, cx, |ws, ws_win, ws_cx| {
+            let _ = ws.scroll_to_selection_after_navigation();
+            ws.canvas_view
+                .update(ws_cx, |cv, cv_cx| cv.notify_ime_and_selection(ws_win, cv_cx));
+            ws_win.refresh();
+            ws_cx.notify();
+        });
+    } else {
+        view.canvas_view
+            .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+        window.refresh();
+    }
+}
+
 #[must_use]
 pub(super) fn compliance_domain_filter_options(
     st: &ComplianceDialogState,
@@ -1522,6 +1598,7 @@ mod tests {
             context_before: String::new(),
             context_after: String::new(),
             suggestions: vec!["y".to_owned()],
+            page_number: None,
         };
         let picked = select_safe_batch_fixes(&[
             mk(1, 2, 6, true),
@@ -1628,5 +1705,62 @@ mod tests {
         let (empty_labels, empty_sel) = super::compliance_rule_pack_dropdown_options(&[], None);
         assert!(empty_labels.is_empty());
         assert_eq!(empty_sel, None);
+    }
+
+    #[test]
+    fn jump_to_issue_resolves_page_number_and_scroll_target_across_pages() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                json!({ "text": "The colour on page one." }),
+            ))
+            .unwrap();
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertPageBreak").unwrap(),
+                json!({}),
+            ))
+            .unwrap();
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                json!({ "text": "Another centre on page two." }),
+            ))
+            .unwrap();
+
+        let state = ComplianceDialogState::from_session(&mut session);
+        let p1_issue = state
+            .issues
+            .iter()
+            .find(|i| i.current_text.eq_ignore_ascii_case("colour"))
+            .expect("page 1 compliance issue")
+            .clone();
+        let p2_issue = state
+            .issues
+            .iter()
+            .find(|i| i.current_text.eq_ignore_ascii_case("centre"))
+            .expect("page 2 compliance issue")
+            .clone();
+        assert_eq!(p1_issue.page_number, Some(1));
+        assert_eq!(p2_issue.page_number, Some(2));
+
+        state
+            .jump_to_issue(&mut session, &p2_issue)
+            .expect("jump to page 2 issue");
+        let (_, page2_idx, y2) =
+            crate::ui::AppWorkspaceView::resolve_selection_scroll_target(&mut session)
+                .expect("scroll target page 2");
+        assert_eq!(page2_idx, 1);
+        assert!(y2.is_finite() && y2 >= 0.0);
+
+        state
+            .jump_to_issue(&mut session, &p1_issue)
+            .expect("jump to page 1 issue");
+        let (_, page1_idx, y1) =
+            crate::ui::AppWorkspaceView::resolve_selection_scroll_target(&mut session)
+                .expect("scroll target page 1");
+        assert_eq!(page1_idx, 0);
+        assert!(y1.is_finite() && y1 >= 0.0);
     }
 }

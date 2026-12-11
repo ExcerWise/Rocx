@@ -22,10 +22,11 @@ use serde_json::Value;
 pub use rocx_commands::{FindMatch, ReplaceReport, WordCountStats};
 pub use rocx_contracts::{
     ComplianceConfig, ComplianceDomain, CompliancePackInfo, ComplianceRuleSummary,
-    DictionaryPackInfo, DictionaryPackSource, HyphenationAcrossPageRule, HyphenationSettings,
-    LanguageToolConfig, PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport,
-    ProofRuleConfig, RedactionMark, RedactionPdfOptions, RedactionStyle, RedactionTarget,
-    ThesaurusEntry, ThesaurusSense, WordSpacingControl,
+    DictionaryPackInfo, DictionaryPackSource, FidelityDiagnosticEntry, FidelityDiagnosticKind,
+    FidelityDiagnostics, HyphenationAcrossPageRule, HyphenationSettings, LanguageToolConfig,
+    PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport, ProofRuleConfig, RedactionMark,
+    RedactionPdfOptions, RedactionStyle, RedactionTarget, ThesaurusEntry, ThesaurusSense,
+    WordSpacingControl,
 };
 pub use rocx_io::ExportLossReport;
 pub use rocx_store::StyleKind;
@@ -519,6 +520,8 @@ pub struct ConvertOptions {
     pub sandbox_tier: RetryTier,
     /// When `true`, skips decoding/loading embedded images, SVGs, and fonts inside the sandbox worker.
     pub skip_embedded_media: bool,
+    /// Optional fallback page size when document sections omit `w:pgSz` (`None` uses Letter).
+    pub default_paper_size: Option<rocx_contracts::PageSize>,
 }
 
 impl Default for ConvertOptions {
@@ -535,6 +538,7 @@ impl Default for ConvertOptions {
             pdf_title: None,
             sandbox_tier: RetryTier::Standard,
             skip_embedded_media: false,
+            default_paper_size: None,
         }
     }
 }
@@ -554,6 +558,9 @@ pub struct ConvertReport {
     pub page_count: Option<usize>,
     /// Non-fatal diagnostics collected during import and export.
     pub warnings: Vec<ImportWarning>,
+    /// PII-free fallback/downgrade diagnostic counters collected during conversion.
+    #[serde(default, skip_serializing_if = "FidelityDiagnostics::is_empty")]
+    pub diagnostics: FidelityDiagnostics,
 }
 
 /// Parameters accepted by [`crate::DocxClient::get_text`] (`doc.getText`).

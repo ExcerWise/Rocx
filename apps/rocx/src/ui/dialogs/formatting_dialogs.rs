@@ -25972,6 +25972,7 @@ mod tests {
             has_overflow: false,
             diagram_shapes: Arc::from([]),
             attachment_card: None,
+            shape_fill: None,
         };
         assert!(compute_textbox_badge_geometry(0, &plain_box, rect, 1.0).is_none());
 

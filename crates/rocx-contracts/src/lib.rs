@@ -9,6 +9,7 @@ pub mod ids;
 pub mod review;
 pub mod security;
 pub mod shape_templates;
+pub mod telemetry;
 pub mod units;
 
 use std::collections::BTreeSet;
@@ -31,6 +32,10 @@ pub use security::{
 pub use shape_templates::{
     ShapeTemplateCatalog, ShapeTemplateCategory, ShapeTemplateEntry, parse_svg_to_bez_path,
     shape_template_catalog,
+};
+pub use telemetry::{
+    FidelityDiagnosticEntry, FidelityDiagnosticKind, FidelityDiagnostics, MAX_DIAGNOSTIC_KEYS,
+    TELEMETRY_SCHEMA_VERSION, TelemetryLogRecord, TelemetryOperation,
 };
 pub use units::{Angle60k, Emu, HalfPoints, PageMargins, PageSize, Percentage1000, Points, Twips};
 
@@ -2090,9 +2095,11 @@ impl ShapeStrokeDash {
     pub fn from_prst_str(val: &str) -> Option<Self> {
         match val {
             "solid" => Some(Self::Solid),
-            "dash" => Some(Self::Dash),
-            "dot" => Some(Self::Dot),
-            "dashDot" => Some(Self::DashDot),
+            "dash" | "sysDash" | "lgDash" => Some(Self::Dash),
+            "dot" | "sysDot" => Some(Self::Dot),
+            "dashDot" | "lgDashDot" | "sysDashDot" | "lgDashDotDot" | "sysDashDotDot" => {
+                Some(Self::DashDot)
+            }
             _ => None,
         }
     }

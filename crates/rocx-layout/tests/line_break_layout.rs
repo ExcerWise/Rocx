@@ -2171,3 +2171,134 @@ fn hyphenation_across_page_move_line_and_move_word_and_word_spacing() {
     );
     assert_ne!(just_default.layout_hash(), just_ws_a.layout_hash());
 }
+
+#[test]
+fn list_indentation_precedence_and_codeblock_shading_joining() {
+    let ct = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rId3" Type="{REL_TYPE_NUMBERING}" Target="numbering.xml"/></Relationships>"#
+    );
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+                <w:pPr><w:spacing w:after="120" w:line="240" w:lineRule="auto"/></w:pPr>
+                <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="ListParagraph">
+                <w:name w:val="List Paragraph"/>
+                <w:basedOn w:val="Normal"/>
+                <w:pPr><w:ind w:left="720"/><w:contextualSpacing/></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="Code">
+                <w:name w:val="Code"/>
+                <w:basedOn w:val="ListParagraph"/>
+                <w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="itemList">
+                <w:name w:val="item List"/>
+                <w:basedOn w:val="Code"/>
+                <w:pPr><w:tabs><w:tab w:val="left" w:pos="4820"/></w:tabs><w:jc w:val="left"/></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="Codeblock">
+                <w:name w:val="Codeblock"/>
+                <w:basedOn w:val="Code"/>
+                <w:pPr>
+                    <w:numPr><w:numId w:val="0"/></w:numPr>
+                    <w:pBdr>
+                        <w:top w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                        <w:left w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                        <w:bottom w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                        <w:right w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                    </w:pBdr>
+                    <w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>
+                    <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+                </w:pPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let num_xml = format!(
+        r#"<w:numbering xmlns:w="{WML_NS}">
+            <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0">
+                    <w:start w:val="1"/>
+                    <w:numFmt w:val="bullet"/>
+                    <w:pStyle w:val="Code"/>
+                    <w:lvlText w:val="•"/>
+                    <w:lvlJc w:val="left"/>
+                    <w:pPr><w:ind w:left="1098" w:hanging="360"/></w:pPr>
+                </w:lvl>
+            </w:abstractNum>
+            <w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num>
+        </w:numbering>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:pPr><w:pStyle w:val="itemList"/></w:pPr><w:r><w:t>Inherited numbering indent item</w:t></w:r></w:p>
+            <w:p>
+                <w:pPr><w:pStyle w:val="itemList"/><w:ind w:left="709"/></w:pPr>
+                <w:r><w:t>Direct left override wraps cleanly to the same left indent across multiple words in a narrow column test paragraph</w:t></w:r>
+            </w:p>
+            <w:p>
+                <w:pPr><w:pStyle w:val="itemList"/><w:ind w:left="0" w:hanging="0"/></w:pPr>
+                <w:r><w:t>Zero override</w:t></w:r>
+            </w:p>
+            <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>line 1</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>line 2</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>line 3</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="5040" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+        ("word/settings.xml".to_owned(), settings.as_bytes()),
+        ("word/numbering.xml".to_owned(), num_xml.as_bytes()),
+    ])
+    .expect("zip");
+    let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+    let measurer = ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let paras = page_paragraphs(&layout, 0);
+    assert_eq!(paras.len(), 6);
+
+    let margin_x0 = 36.0;
+    // P0: Normal -> ListParagraph(720) -> Code(numId=3 -> left=1098=54.9pt, hanging=360=18pt) -> itemList
+    let p0_marker_x = paras[0].lines[0].runs[0].x_pt - margin_x0;
+    let p0_text_x = paras[0].lines[0].runs[1].x_pt - margin_x0;
+    assert!((p0_marker_x - 36.9).abs() < 0.2, "marker_x={p0_marker_x}");
+    assert!((p0_text_x - 54.9).abs() < 0.2, "text_x={p0_text_x}");
+
+    // P1: Direct w:ind left=709 (35.45pt), hanging inherited from numbering (18pt) -> marker=17.45, line 0 & line 1 text=35.45
+    assert!(paras[1].lines.len() >= 2);
+    let p1_marker_x = paras[1].lines[0].runs[0].x_pt - margin_x0;
+    let p1_line0_text_x = paras[1].lines[0].runs[1].x_pt - margin_x0;
+    let p1_line1_text_x = paras[1].lines[1].runs[0].x_pt - margin_x0;
+    assert!((p1_marker_x - 17.45).abs() < 0.2, "p1_marker_x={p1_marker_x}");
+    assert!((p1_line0_text_x - 35.45).abs() < 0.2, "p1_line0_text_x={p1_line0_text_x}");
+    assert!((p1_line1_text_x - 35.45).abs() < 0.2, "p1_line1_text_x={p1_line1_text_x}");
+
+    // P2: Direct w:ind left=0, hanging=0 explicitly overrides numbering to 0.
+    let p2_marker_x = paras[2].lines[0].runs[0].x_pt - margin_x0;
+    assert!(p2_marker_x.abs() < 0.2, "p2_marker_x={p2_marker_x}");
+
+    // P3..P5: Codeblock suppresses numbering (keeps ListParagraph left=36pt) and merges borders & shadings seamlessly.
+    let p3_text_x = paras[3].lines[0].runs[0].x_pt - margin_x0;
+    assert!((p3_text_x - 36.0).abs() < 0.2, "p3_text_x={p3_text_x}");
+    assert!((paras[3].shadings[0].rect.y1 - paras[4].shadings[0].rect.y0).abs() < 1e-6);
+    assert!((paras[4].shadings[0].rect.y1 - paras[5].shadings[0].rect.y0).abs() < 1e-6);
+    assert!(paras[3].shadings[0].rect.y0 < paras[3].content_rect.y0 - 1.5);
+    assert!(paras[5].shadings[0].rect.y1 > paras[5].content_rect.y1 + 1.5);
+    assert!(!paras[3].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!(!paras[4].borders.iter().any(|b| b.edge == BorderEdgeKind::Top || b.edge == BorderEdgeKind::Bottom));
+    assert!(paras[5].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+}

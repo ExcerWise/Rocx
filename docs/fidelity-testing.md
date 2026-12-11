@@ -23,15 +23,19 @@ Closed-loop self-roundtrip testing (`Rocx load -> Rocx save -> Rocx reload`) ver
    - Runs `rocx-store` package invariants, `semantic_digest`, and `canonical_ooxml_hash` on `.docx` files.
 3. **Visual & Pagination Diff:**
    - Rasterizes `baseline.pdf` and `roundtrip.pdf` in pure Rust (`hayro`) at the configured DPI (`150` by default).
-   - Checks page count equality, non-blank baseline rendering, per-page 8x8 luminance SSIM, and pixel-delta percentage, writing 3-panel side-by-side PNG overlays (`Baseline | Roundtrip | Diff`) for failing or flagged pages.
+   - Checks page count equality, `±2 pt` page dimension/orientation parity (`page_sizes_match`, unless `--ignore-page-size-mismatch` is set), non-blank baseline rendering, per-page 8x8 luminance SSIM (`--ssim-floor`), non-uniform `64x64` localized `worst_tile_ssim` (`--worst-tile-ssim-floor`), and pixel-delta percentage (`--max-pixel-diff-pct`), writing 3-panel side-by-side PNG overlays (`Baseline | Roundtrip | Diff`) for failing or flagged pages.
 4. **Extracted PDF Text Diff:**
-   - Extracts normalized Unicode text per page via `hayro-interpret` and computes token Dice similarity to separate dropped/reordered text from minor glyph-rasterization drift.
+   - Extracts normalized Unicode text per page via `hayro-interpret` and computes token Dice similarity against `--text-floor` (`0.95` default), failing immediately if any page extracts empty text despite a non-empty baseline.
+5. **OOXML Feature Tagging & Failure Clustering:**
+   - Scans `.docx` parts within bounded ZIP limits for 16 OOXML feature categories (`chart`, `framePr`, `floatingTable`, `pageBorders`, `pageBackground`, `comments`, `groupShape`, `oleObject`, `wmfEmf`, `gutterAtTop`, `sdt`, `bidi`, `oMath`, `footnotesEndnotes`, `shadingPattern`, `textbox`) and ranks failure clusters in `report.json` and `index.html`.
 
 ## Local Engine Setup
 
 - **LibreOffice:** Auto-detected at `C:\Program Files\LibreOffice\program\soffice.com` (Windows), `/usr/bin/soffice` (Linux), or `ROCX_LIBREOFFICE_BIN`. Each invocation uses an isolated temporary `-env:UserInstallation` profile.
 - **Euro-Office:** Auto-detected at `C:\Program Files\Euro-Office\DesktopEditors\converter\x2t.exe`, `/opt/euro-office/desktopeditors/converter/x2t`, or `ROCX_EUROOFFICE_X2T`.
 - **Microsoft Word (Windows Desktop — primary reference oracle):** Auto-detected via `WINWORD.EXE` / `Word.Application` COM ProgID and `.NET` (`dotnet`). Exports run through a persistent STA COM worker (`tools/word-exporter`, `Documents.OpenNoRepairDialog` + `SaveAs2(..., wdFormatPDF)`) with alerts suppressed, tracked `WINWORD.EXE` PID teardown, and per-document timeout recovery. Set `ROCX_WORD_COM=0` to disable Word COM probing.
+
+- **Four-Layer Coverage Note:** In `parity` mode, `xtask` invokes `rocx-cli convert --to pdf` with `--markup-mode all` and `--default-paper` matching host locale (A4 on metric locales, Letter otherwise) so Rocx matches Word's `SaveAs2(..., wdFormatPDF)` defaults across charts (`<c:chart>`), embedded WMF/EMF previews, `w:framePr` frames & `gutterAtTop`, page backgrounds & shading patterns, multi-page floating tables, page/paragraph border compound/shadow/z-order rules, right-margin comment balloons, and searchable CID text extraction.
 
 ## CLI Reference
 
@@ -44,20 +48,38 @@ cargo run --release -p xtask -- fidelity
 
 Common options:
 
-- `--input <path>`: Fixture file or directory (repeatable; default `fixtures/fidelity`). Use `--input testdata/test-corpus --limit 50` for corpus sweeps.
+- `--input <path>`: Fixture file or directory (repeatable; default `fixtures/fidelity` and `testdata` when present). Use `--input testdata --limit 50` for bounded corpus sweeps.
+- `--suite <core|smoke|all>`: Select a preset fixture set (`core` = `01-*..08-*`, `smoke` = curated multi-feature manifest `fixtures/fidelity/smoke-suite.json`, `all` = full default roots). When `--suite smoke --modes parity` runs without `--baseline`, `fixtures/fidelity/parity-baseline.json` is selected automatically.
 - `--engines <csv|auto>`: Comma-separated `word,libreoffice,eurooffice` or `auto` (default `auto`).
 - `--modes <csv>`: Comma-separated `noop,dirty,parity` (default `noop,dirty`).
 - `--dpi <72..=300>`: Rasterization DPI (default `150`).
 - `--baseline <path>` / `--update-baseline`: Ratchet baseline file (default `fixtures/fidelity/baseline.json`).
+- `--ssim-floor <f>` / `--ssim-tolerance <f>`: Minimum fresh SSIM (default `0.98`) and allowed regression delta (`0.005`).
+- `--worst-tile-ssim-floor <f>`: Minimum `64x64` non-uniform tile SSIM for localized glitch detection (default `0.70`).
+- `--text-floor <f>`: Minimum extracted text Dice similarity required for fresh passes (default `0.95`).
+- `--max-pixel-diff-pct <f>`: Maximum changed-pixel percentage allowed for fresh passes (default `15.0`).
+- `--ignore-page-size-mismatch`: Do not fail on `±2 pt` page size or orientation differences.
 - `--save-all-diffs`: Emit side-by-side diff PNGs even for passing cases.
 - `--output <dir>`: Report output directory (default `target/fidelity-report`).
 
-## Reports and Ratchet Baselines
+### Local Pre-Publish Word Gating Workflow
+
+Before publishing, run the curated smoke suite against local Microsoft Word COM:
+
+```sh
+cargo build --release -p rocx-cli -p rocx-sandbox-worker
+cargo run --release -p xtask -- fidelity --suite smoke --engines word --modes parity
+```
+
+If intentional rendering improvements shift metrics upward, re-seed the parity baseline explicitly with `--update-baseline` and re-run without `--update-baseline` to confirm zero regressions.
+
+## Reports, Ratchet Baselines, and PII-Clean Telemetry
 
 Each run writes:
 
-- `target/fidelity-report/report.tsv`: Machine-readable per-case metrics (`pages_base`, `pages_rt`, `min_ssim`, `max_pixel_diff_pct`, `min_text_sim`, `new_schema_errs`, `semantic_diffs`, `missing_parts`).
-- `target/fidelity-report/report.json`: Full structured metrics including schema error samples and per-page stats.
-- `target/fidelity-report/index.html`: Self-contained HTML report with expandable side-by-side visual diff PNGs.
+- `target/fidelity-report/report.tsv`: Machine-readable per-case metrics (`pages_base`, `pages_rt`, `size_match`, `min_ssim`, `worst_tile_ssim`, `max_pixel_diff_pct`, `min_text_sim`, `zero_text_pages`, `new_schema_errs`, `semantic_diffs`, `missing_parts`).
+- `target/fidelity-report/report.json`: Full structured metrics, `feature_clusters`, schema error samples, `telemetry_summary`, and per-page stats.
+- `target/fidelity-report/index.html`: Self-contained HTML report with OOXML feature-clustering summary, PII-clean telemetry summary, and expandable side-by-side visual diff PNGs.
+- `<log_dir>/fidelity-telemetry.jsonl`: Bounded rotating (`2 MiB` × `5` files) JSONL stream of **PII-free** fallback/unsupported-feature counters written to `<profile>/logs/fidelity-telemetry.jsonl` by desktop/CLI exports (or `ROCX_LOG_DIR`, which `xtask fidelity` redirects to `<output>/logs/`). Telemetry records contain only schema-fixed enum tags (`FidelityDiagnosticKind`), sanitized ASCII codes (`[a-z0-9_-]`), format names, and page counts—never file paths, filenames, usernames, hostnames, emails, URLs, or document text—and pass through `PiiScrubber` before flushing.
 
-When `fixtures/fidelity/baseline.json` exists, cases are evaluated as a **ratchet**: CI fails with status `regressed` if page counts diverge, SSIM drops beyond `--ssim-tolerance` (`0.005`), text fidelity drops, new schema errors appear, or ZIP/media retention worsens relative to the recorded baseline.
+When `fixtures/fidelity/baseline.json` (or `fixtures/fidelity/parity-baseline.json`) exists, cases are evaluated as a **ratchet**: the harness fails with status `regressed` if page counts or page sizes diverge, global or worst-tile SSIM drops beyond `--ssim-tolerance`, pixel diffs grow, text fidelity drops or goes empty, new schema errors appear, or ZIP/media retention worsens relative to the recorded baseline.

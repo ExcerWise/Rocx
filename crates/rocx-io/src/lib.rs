@@ -51,7 +51,8 @@ pub use odt::{
 pub use ooxml::{DocxCodec, DotxCodec};
 pub use pdf_export::{
     FlattenedPageBitmap, PdfComplianceProfile, PdfExportOptions, PdfExporter,
-    export_display_lists_to_pdf, export_document_to_pdf, export_flattened_redacted_pdf,
+    export_display_lists_to_pdf, export_document_to_pdf, export_document_to_pdf_with_diagnostics,
+    export_flattened_redacted_pdf,
 };
 pub use pdf_import::{PdfImporter, import_pdf_to_docx};
 pub use registry::{

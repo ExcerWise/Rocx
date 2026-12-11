@@ -3639,12 +3639,22 @@ impl EditorSession {
         path: &Path,
         fmt: FormatId,
     ) -> Result<(PathBuf, usize), CommandError> {
+        let (written, bytes, _, _) = self.export_to_path_with_format_diagnostics(path, fmt)?;
+        Ok((written, bytes))
+    }
+
+    pub(crate) fn export_to_path_with_format_diagnostics(
+        &mut self,
+        path: &Path,
+        fmt: FormatId,
+    ) -> Result<(PathBuf, usize, usize, rocx_contracts::FidelityDiagnostics), CommandError> {
         let _ = self.sandbox.resolve_write_path(path)?;
         let layout_snapshot = if fmt == FormatId::Pdf {
             Some(self.ensure_print_layout_arc()?)
         } else {
             None
         };
+        let page_count = layout_snapshot.as_ref().map_or(0, |l| l.pages.len());
         let artifact = {
             let registry = self.format_registry_arc();
             let ctx = ExportContext {
@@ -3656,7 +3666,7 @@ impl EditorSession {
         };
         let written_path =
             crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &artifact.bytes)?;
-        Ok((written_path, artifact.bytes.len()))
+        Ok((written_path, artifact.bytes.len(), page_count, artifact.diagnostics))
     }
 
     /// Inspects pre-export feature compatibility loss for `format` without mutating the document.

@@ -2,6 +2,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -62,49 +63,48 @@ fn check_sandbox_worker(cli_path: PathBuf) -> Result<PathBuf, String> {
     Ok(cli_path)
 }
 
-/// Executes the Rocx pass (`noop`, `dirty`, or `parity`) for `input`.
-pub fn execute_rocx_pass(
-    rocx_cli: &Path,
-    input: &Path,
-    ext: &str,
-    mode: TestMode,
-    work_dir: &Path,
-    timeout: Duration,
-) -> RocxPassOutcome {
-    if let Err(err) = fs::create_dir_all(work_dir) {
+/// Parameters for invoking `rocx-cli` during a roundtrip or parity step.
+pub struct RocxPassRequest<'a> {
+    pub rocx_cli: &'a Path,
+    pub input: &'a Path,
+    pub ext: &'a str,
+    pub mode: TestMode,
+    pub work_dir: &'a Path,
+    pub log_dir: &'a Path,
+    pub timeout: Duration,
+}
+
+/// Executes the Rocx pass (`noop`, `dirty`, or `parity`) for `req`.
+pub fn execute_rocx_pass(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
+    if let Err(err) = fs::create_dir_all(req.work_dir) {
         return RocxPassOutcome::Failed(format!("create rocx work dir: {err}"));
     }
 
-    match mode {
-        TestMode::Noop => run_noop_convert(rocx_cli, input, ext, work_dir, timeout),
-        TestMode::Dirty => run_dirty_script(rocx_cli, input, ext, work_dir, timeout),
-        TestMode::Parity => run_pdf_export(rocx_cli, input, ext, work_dir, timeout),
+    match req.mode {
+        TestMode::Noop => run_noop_convert(req),
+        TestMode::Dirty => run_dirty_script(req),
+        TestMode::Parity => run_pdf_export(req),
     }
 }
 
-fn run_noop_convert(
-    rocx_cli: &Path,
-    input: &Path,
-    ext: &str,
-    work_dir: &Path,
-    timeout: Duration,
-) -> RocxPassOutcome {
-    let out_file = work_dir.join(format!("roundtrip.{ext}"));
-    let abs_in = absolutize(input);
+fn run_noop_convert(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
+    let out_file = req.work_dir.join(format!("roundtrip.{}", req.ext));
+    let abs_in = absolutize(req.input);
     let abs_out = absolutize(&out_file);
 
-    let mut cmd = Command::new(rocx_cli);
-    cmd.arg("convert")
+    let mut cmd = Command::new(req.rocx_cli);
+    cmd.env("ROCX_LOG_DIR", absolutize(req.log_dir))
+        .arg("convert")
         .arg(&abs_in)
         .arg(&abs_out)
         .arg("--from")
-        .arg(ext)
+        .arg(req.ext)
         .arg("--to")
-        .arg(ext)
+        .arg(req.ext)
         .arg("--json");
     attach_confinement(&mut cmd, &abs_in, &abs_out, None);
 
-    match run_with_timeout(&mut cmd, timeout) {
+    match run_with_timeout(&mut cmd, req.timeout) {
         Ok(out) if out.exit_code == 0 && abs_out.is_file() => RocxPassOutcome::Produced(abs_out),
         Ok(out) => RocxPassOutcome::Failed(format!(
             "rocx-cli convert failed (exit {}): {}",
@@ -115,20 +115,15 @@ fn run_noop_convert(
     }
 }
 
-fn run_dirty_script(
-    rocx_cli: &Path,
-    input: &Path,
-    ext: &str,
-    work_dir: &Path,
-    timeout: Duration,
-) -> RocxPassOutcome {
-    if ext != "docx" {
+fn run_dirty_script(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
+    if req.ext != "docx" {
         return RocxPassOutcome::Skipped(format!(
-            "dirty script roundtrip only supports .docx (got .{ext})"
+            "dirty script roundtrip only supports .docx (got .{})",
+            req.ext
         ));
     }
 
-    let script_path = absolutize(&work_dir.join("dirty_noop.json"));
+    let script_path = absolutize(&req.work_dir.join("dirty_noop.json"));
     let script_json = r#"{
   "version": 1,
   "steps": [
@@ -141,11 +136,12 @@ fn run_dirty_script(
         return RocxPassOutcome::Failed(format!("write dirty script: {err}"));
     }
 
-    let out_file = absolutize(&work_dir.join("dirty_roundtrip.docx"));
-    let abs_in = absolutize(input);
+    let out_file = absolutize(&req.work_dir.join("dirty_roundtrip.docx"));
+    let abs_in = absolutize(req.input);
 
-    let mut cmd = Command::new(rocx_cli);
-    cmd.arg("run")
+    let mut cmd = Command::new(req.rocx_cli);
+    cmd.env("ROCX_LOG_DIR", absolutize(req.log_dir))
+        .arg("run")
         .arg("--script")
         .arg(&script_path)
         .arg(&abs_in)
@@ -154,7 +150,7 @@ fn run_dirty_script(
         .arg("--json");
     attach_confinement(&mut cmd, &abs_in, &out_file, Some(&script_path));
 
-    match run_with_timeout(&mut cmd, timeout) {
+    match run_with_timeout(&mut cmd, req.timeout) {
         Ok(out) if out.exit_code == 0 && out_file.is_file() => RocxPassOutcome::Produced(out_file),
         Ok(out) => {
             if let Some(skip_reason) = classify_dirty_rejection_stdout(&out.stdout) {
@@ -213,28 +209,27 @@ pub fn classify_dirty_rejection_stdout(stdout: &str) -> Option<String> {
     }
 }
 
-fn run_pdf_export(
-    rocx_cli: &Path,
-    input: &Path,
-    ext: &str,
-    work_dir: &Path,
-    timeout: Duration,
-) -> RocxPassOutcome {
-    let out_pdf = absolutize(&work_dir.join("rocx_parity.pdf"));
-    let abs_in = absolutize(input);
+fn run_pdf_export(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
+    let out_pdf = absolutize(&req.work_dir.join("rocx_parity.pdf"));
+    let abs_in = absolutize(req.input);
 
-    let mut cmd = Command::new(rocx_cli);
-    cmd.arg("convert")
+    let mut cmd = Command::new(req.rocx_cli);
+    cmd.env("ROCX_LOG_DIR", absolutize(req.log_dir))
+        .arg("convert")
         .arg(&abs_in)
         .arg(&out_pdf)
         .arg("--from")
-        .arg(ext)
+        .arg(req.ext)
         .arg("--to")
         .arg("pdf")
+        .arg("--markup-mode")
+        .arg("all")
+        .arg("--default-paper")
+        .arg(host_default_paper())
         .arg("--json");
     attach_confinement(&mut cmd, &abs_in, &out_pdf, None);
 
-    match run_with_timeout(&mut cmd, timeout) {
+    match run_with_timeout(&mut cmd, req.timeout) {
         Ok(out) if out.exit_code == 0 && out_pdf.is_file() => RocxPassOutcome::Produced(out_pdf),
         Ok(out) => RocxPassOutcome::Failed(format!(
             "rocx-cli pdf export failed (exit {}): {}",
@@ -278,4 +273,80 @@ fn absolutize(path: &Path) -> PathBuf {
     env::current_dir()
         .map(|cwd| cwd.join(path))
         .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn host_default_paper() -> &'static str {
+    static PAPER: OnceLock<&'static str> = OnceLock::new();
+    PAPER.get_or_init(detect_host_default_paper)
+}
+
+fn detect_host_default_paper() -> &'static str {
+    if cfg!(windows) {
+        if let Ok(out) = Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Control Panel\International",
+                "/v",
+                "iMeasure",
+            ])
+            .output()
+            && out.status.success()
+            && let Some(paper) = parse_windows_imeasure(&String::from_utf8_lossy(&out.stdout))
+        {
+            return paper;
+        }
+        return "letter";
+    }
+    let locale = env::var("LC_PAPER")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| env::var("LC_MEASUREMENT").ok().filter(|v| !v.is_empty()))
+        .or_else(|| env::var("LANG").ok())
+        .unwrap_or_default();
+    paper_from_unix_locale(&locale)
+}
+
+fn parse_windows_imeasure(stdout: &str) -> Option<&'static str> {
+    for line in stdout.lines() {
+        if line.contains("iMeasure") {
+            let val = line.split_whitespace().last()?;
+            return match val {
+                "0" => Some("a4"),
+                "1" => Some("letter"),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+fn paper_from_unix_locale(locale: &str) -> &'static str {
+    let lower = locale.trim().to_ascii_lowercase();
+    if lower.starts_with("en_us") || lower.starts_with("en_ca") {
+        "letter"
+    } else {
+        "a4"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{paper_from_unix_locale, parse_windows_imeasure};
+
+    #[test]
+    fn windows_imeasure_maps_metric_to_a4_and_imperial_to_letter() {
+        let metric = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    iMeasure    REG_SZ    0\r\n";
+        let imperial = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    iMeasure    REG_SZ    1\r\n";
+        assert_eq!(parse_windows_imeasure(metric), Some("a4"));
+        assert_eq!(parse_windows_imeasure(imperial), Some("letter"));
+        assert_eq!(parse_windows_imeasure("unrelated output"), None);
+    }
+
+    #[test]
+    fn unix_locale_maps_us_ca_to_letter_and_others_to_a4() {
+        assert_eq!(paper_from_unix_locale("en_US.UTF-8"), "letter");
+        assert_eq!(paper_from_unix_locale("en_CA"), "letter");
+        assert_eq!(paper_from_unix_locale("de_DE.UTF-8"), "a4");
+        assert_eq!(paper_from_unix_locale(""), "a4");
+    }
 }

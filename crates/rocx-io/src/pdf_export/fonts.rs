@@ -110,7 +110,28 @@ pub(crate) fn try_draw_glyph_run_cid(
     cid_ctx: &mut CidEmbedContext<'_>,
     run: &CidRunInput<'_>,
 ) -> bool {
-    let Some(sem) = eligible_cid_semantics(cid_ctx, run) else {
+    try_draw_cid_inner(surface, fonts, cid_ctx, run, false)
+}
+
+/// Emits a zero-opacity searchable CID text overlay for outlined glyph runs
+/// (faux-bold, faux-italic, or variable-font runs) without altering visible strokes/fills.
+pub(crate) fn try_draw_invisible_searchable_cid(
+    surface: &mut Surface<'_>,
+    fonts: &FontRegistry,
+    cid_ctx: &mut CidEmbedContext<'_>,
+    run: &CidRunInput<'_>,
+) -> bool {
+    try_draw_cid_inner(surface, fonts, cid_ctx, run, true)
+}
+
+fn try_draw_cid_inner(
+    surface: &mut Surface<'_>,
+    fonts: &FontRegistry,
+    cid_ctx: &mut CidEmbedContext<'_>,
+    run: &CidRunInput<'_>,
+    searchable_invisible: bool,
+) -> bool {
+    let Some(sem) = eligible_cid_semantics(cid_ctx, run, searchable_invisible) else {
         return false;
     };
     let key = FontKey(run.font_key);
@@ -135,8 +156,13 @@ pub(crate) fn try_draw_glyph_run_cid(
         slice_start = slice_end;
     }
 
+    let fill_color = if searchable_invisible {
+        Rgba8::rgba(0, 0, 0, 0)
+    } else {
+        run.color
+    };
     surface.set_stroke(None);
-    surface.set_fill(Some(make_cid_fill(run.color)));
+    surface.set_fill(Some(make_cid_fill(fill_color)));
     for (start_pt, adapted) in planned_slices {
         surface.draw_glyphs(
             start_pt,
@@ -154,9 +180,10 @@ pub(crate) fn try_draw_glyph_run_cid(
 fn eligible_cid_semantics<'a>(
     cid_ctx: &CidEmbedContext<'_>,
     run: &'a CidRunInput<'_>,
+    allow_synthesized: bool,
 ) -> Option<&'a GlyphRunSemantics> {
     if !cid_ctx.embed_subset_fonts
-        || run.synthesis_flags != 0
+        || (!allow_synthesized && run.synthesis_flags != 0)
         || cid_ctx.outlined_fonts.contains(&FontKey(run.font_key))
         || !run.size_pt.is_finite()
         || run.size_pt <= 0.0
@@ -395,5 +422,163 @@ mod tests {
         let pdf_valid = render_with_cid(true, &sem_valid);
         let ascii = String::from_utf8_lossy(&pdf_valid);
         assert!(ascii.contains("/Subtype/Type0") || ascii.contains("/Subtype /Type0"));
+    }
+
+    #[test]
+    fn invisible_searchable_cid_emits_extractable_text_for_synthesized_and_variable_runs() {
+        use hayro_interpret::hayro_cmap::BfString;
+        use hayro_interpret::hayro_syntax::Pdf;
+        use hayro_interpret::{
+            BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+            InterpreterSettings, SoftMask, interpret_page,
+        };
+        use rocx_paint_ir::VariableGlyphRun;
+
+        #[derive(Default)]
+        struct Collector {
+            text: String,
+        }
+        impl<'a> Device<'a> for Collector {
+            fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+            fn push_clip_path(&mut self, _: &ClipPath) {}
+            fn push_transparency_group(
+                &mut self,
+                _: f32,
+                _: Option<SoftMask<'a>>,
+                _: BlendMode,
+            ) {
+            }
+            fn pop_clip(&mut self) {}
+            fn pop_transparency_group(&mut self) {}
+            fn draw_path(
+                &mut self,
+                _: &hayro_interpret::kurbo::BezPath,
+                _: DrawProps<'a>,
+                _: &DrawMode,
+            ) {
+            }
+            fn draw_glyph_run(
+                &mut self,
+                glyph_run: &hayro_interpret::font::GlyphRun<'_, 'a>,
+                _: DrawProps<'a>,
+                draw_mode: &DrawMode,
+            ) {
+                if matches!(draw_mode, DrawMode::Invisible) {
+                    return;
+                }
+                for glyph in glyph_run.glyphs() {
+                    match glyph.as_unicode() {
+                        Some(BfString::Char(ch)) if ch != '\0' => self.text.push(ch),
+                        Some(BfString::String(s)) => self.text.push_str(&s),
+                        _ => {}
+                    }
+                }
+                self.text.push(' ');
+            }
+        }
+
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let key = fonts
+            .resolve(&FontResolveQuery {
+                family: "Carlito",
+                weight: FontWeight::NORMAL,
+                italic: false,
+                fallback_chain: &[],
+            })
+            .expect("Carlito")
+            .key;
+
+        let mut page = PageDisplayList::new(0, 400.0, 400.0).unwrap();
+        let make_glyphs = |base: u32, y: f32| {
+            vec![
+                PositionedGlyph { glyph_id: base, x: 40.0, y },
+                PositionedGlyph { glyph_id: base + 1, x: 50.0, y },
+            ]
+        };
+        // Cmd 0: faux bold (0b01)
+        page.push(DisplayCommand::DrawGlyphRunStyled {
+            font_key: key.0,
+            size_pt: 12.0,
+            color: Rgba8::BLACK,
+            synthesis_flags: 0b01,
+            glyphs: make_glyphs(36, 100.0),
+        });
+        // Cmd 1: faux italic (0b10)
+        page.push(DisplayCommand::DrawGlyphRunStyled {
+            font_key: key.0,
+            size_pt: 12.0,
+            color: Rgba8::BLACK,
+            synthesis_flags: 0b10,
+            glyphs: make_glyphs(38, 120.0),
+        });
+        // Cmd 2: variable run
+        page.push(DisplayCommand::DrawGlyphRunVariable(Box::new(
+            VariableGlyphRun {
+                font_key: key.0,
+                size_pt: 12.0,
+                color: Rgba8::BLACK,
+                synthesis_flags: 0,
+                variations: vec![(u32::from_be_bytes(*b"wght"), 600.0)],
+                glyphs: make_glyphs(40, 140.0),
+            },
+        )));
+
+        let mut sem = PagePdfSemantics::default();
+        for (idx, word) in [(0usize, "AB"), (1usize, "CD"), (2usize, "EF")] {
+            sem.run_texts.insert(
+                idx,
+                GlyphRunSemantics {
+                    command_index: idx,
+                    text: Arc::from(word),
+                    glyph_byte_ranges: vec![0..1, 1..2].into_boxed_slice(),
+                    paragraph_id: None,
+                },
+            );
+        }
+
+        let mut doc = Document::new_with(SerializeSettings {
+            compress_content_streams: false,
+            enable_tagging: false,
+            ..SerializeSettings::default()
+        });
+        let mut cache = PdfFontCache::default();
+        let outlined = BTreeSet::new();
+        let mut image_cache: BTreeMap<u64, KrillaImage> = BTreeMap::new();
+        let mut pdf_page = doc.start_page_with(krilla::page::PageSettings::from_wh(400.0, 400.0).unwrap());
+        {
+            let mut surface = pdf_page.surface();
+            let cid_ctx = CidEmbedContext {
+                font_cache: &mut cache,
+                outlined_fonts: &outlined,
+                embed_subset_fonts: true,
+            };
+            let mut writer = PdfPageWriter::new(
+                &mut surface,
+                &fonts,
+                &page,
+                (400.0, 400.0),
+                &mut image_cache,
+                Some(cid_ctx),
+                Some(&sem),
+            );
+            writer.replay_page(&page.commands, None).unwrap();
+        }
+        pdf_page.finish();
+        let pdf_bytes = doc.finish().unwrap();
+
+        let pdf = Pdf::new(Arc::new(pdf_bytes)).unwrap();
+        let pg = &pdf.pages()[0];
+        let mut ctx = Context::new(
+            hayro_interpret::kurbo::Affine::new(pg.initial_transform(true).as_coeffs()),
+            hayro_interpret::kurbo::Rect::new(0.0, 0.0, 400.0, 400.0),
+            &hayro_interpret::InterpreterCache::new(),
+            pdf.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut collector = Collector::default();
+        interpret_page(pg, &mut ctx, &mut collector);
+        assert!(collector.text.contains("AB"), "missing faux-bold text: {:?}", collector.text);
+        assert!(collector.text.contains("CD"), "missing faux-italic text: {:?}", collector.text);
+        assert!(collector.text.contains("EF"), "missing variable-font text: {:?}", collector.text);
     }
 }

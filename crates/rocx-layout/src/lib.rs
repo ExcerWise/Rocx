@@ -7,6 +7,7 @@ use rocx_contracts::EngineError;
 use thiserror::Error;
 
 pub mod cascade;
+pub(crate) mod chart;
 pub mod compat;
 pub mod composer;
 pub mod drawing;
@@ -63,13 +64,15 @@ pub use line_break::{
 };
 pub use model::{
     AnchorPlacement, AttachmentCardKind, BlockBox, BookmarkPageLocation, BorderBox, BorderEdgeKind,
-    CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry, DocumentLayout, DrawingBox,
-    FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, HeaderFooterBox, HeaderFooterRole,
-    InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox, MathLayoutBox,
-    PageCommentAnchor, PageLayout, ParagraphBox, PositionedCommentHighlight, PositionedLineNumber,
-    PositionedProofSpan, PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox,
-    ShadingBox, ShadingKind, SubDocumentBox, TabLeaderBox, TableBox, TableCellBox, TableRowBox,
-    WatermarkBox,
+    CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry, CommentBalloonBox,
+    DocumentLayout, DrawingBox,
+    FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, GradientStop, HeaderFooterBox,
+    HeaderFooterRole, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
+    MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
+    PositionedCommentHighlight, PositionedLineNumber, PositionedProofSpan, PositionedRun,
+    PositionedRunKind, SdtControlBox, SectionColumnBox, ShadingBox, ShadingKind, ShadingPattern,
+    ShadingPatternSpec, ShapeFill, SubDocumentBox, TabLeaderBox, TableBox, TableCellBox,
+    TableRowBox, VmlBackgroundFill, WatermarkBox,
 };
 pub use numbering::{
     ListMarkerAlign, NumberFormat, NumberingCounterSnapshot, NumberingLevel, NumberingLevelIndent,
@@ -80,7 +83,7 @@ pub use query::{
     hit_test, selection_rects,
 };
 pub use section::{SectionContentBoundsPt, resolve_section_content_size_pt};
-pub use smartart::DiagramShapeBox;
+pub use smartart::{DiagramShapeBox, DiagramShapeImage};
 pub use theme::{RgbColor, ThemeCatalog, ThemeColorSlot, ThemeFonts, apply_theme_tint_shade};
 pub use walker::{
     MarkupCatalog, MarkupWalkOptions, ParaChangeMarker, ParaCommentSpan, SdtKind, StoryBlock,
@@ -993,7 +996,7 @@ pub(crate) mod tests {
         let typo_paras = collect_paragraphs(&layout_typo, 0);
         let first_run = &typo_paras[0].lines[0].runs[0];
         assert_eq!(
-            first_run.variation_coords.as_deref(),
+            first_run.variation_coords.as_deref().map(Vec::as_slice),
             Some(&[expected_var][..])
         );
     }
@@ -1616,6 +1619,58 @@ pub(crate) mod tests {
             assert_eq!(row.lines[0].tab_leaders.len(), 1);
             let pg = &row.lines[0].runs[1];
             assert!((pg.x_pt + pg.width_pt - col.rect.x1).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn cached_toc_preserves_direct_ppr_rpr_font_size() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr>
+                        <w:pStyle w:val="TOC1"/>
+                        <w:rPr><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>
+                    </w:pPr>
+                    <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                    <w:r><w:instrText xml:space="preserve"> TOC \o "1-1" \h \z \u </w:instrText></w:r>
+                    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                    <w:r><w:t>stale</w:t><w:fldChar w:fldCharType="end"/></w:r>
+                </w:p>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Alpha</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="24"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="Heading1">
+                    <w:name w:val="heading 1"/>
+                    <w:basedOn w:val="Normal"/>
+                    <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+                    <w:rPr><w:b/><w:sz w:val="28"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="TOC1">
+                    <w:name w:val="toc 1"/>
+                    <w:basedOn w:val="Normal"/>
+                </w:style>
+            </w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            crate::layout_document_full(&pkg, &measurer, None, &crate::LayoutOptions::default())
+                .expect("cached toc rPr size");
+        let ps = collect_paragraphs(&layout, 0);
+        assert!(!ps.is_empty());
+        assert!(!ps[0].lines.is_empty());
+        for run in ps[0].lines[0].runs.iter() {
+            assert!(
+                (run.font_size_pt - 11.0).abs() < 1e-4,
+                "expected cached TOC1 pPr/rPr 11pt, got {}",
+                run.font_size_pt
+            );
         }
     }
 }

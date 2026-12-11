@@ -177,7 +177,19 @@ fn font_line_metrics_for_registry(
         );
     }
 
-    let fallback = ["Carlito", "Liberation Sans"];
+    let classified = crate::shaper::classified_fallback_families(family, registry.mode());
+    let mut fallback: Vec<&str> = Vec::with_capacity(crate::limits::MAX_FALLBACK_CHAIN);
+    for &cand in classified
+        .iter()
+        .chain(["Carlito", "Liberation Sans"].iter())
+    {
+        if fallback.len() >= crate::limits::MAX_FALLBACK_CHAIN {
+            break;
+        }
+        if !fallback.iter().any(|ex| ex.eq_ignore_ascii_case(cand)) {
+            fallback.push(cand);
+        }
+    }
     let Some(face) = registry.resolve(&FontResolveQuery {
         family,
         weight,
@@ -539,5 +551,27 @@ mod tests {
             borrowed.space_width_pt("Calibri", 12.0),
             measurer.space_width_pt("Calibri", 12.0)
         );
+
+        // Missing sans/serif/mono families agree between font_line_metrics and shape_text.
+        for missing in ["Vestas Sans Standard", "Custom Serif Pro", "Unknown Mono"] {
+            let (m_asc, m_desc, m_gap) = measurer.font_line_metrics(missing, 12.0, false);
+            let shaped = measurer
+                .shape_text(
+                    "Sample",
+                    &FontFallbackSpec {
+                        ascii: Some(missing),
+                        h_ansi: Some(missing),
+                        cs: Some("Times New Roman"),
+                        ..Default::default()
+                    },
+                    false,
+                    Script::Latin,
+                    &opts,
+                )
+                .expect("missing family shape");
+            assert!((m_asc - shaped.ascent_pt).abs() < 1e-6);
+            assert!((m_desc - shaped.descent_pt).abs() < 1e-6);
+            assert!((m_gap - shaped.line_gap_pt).abs() < 1e-6);
+        }
     }
 }

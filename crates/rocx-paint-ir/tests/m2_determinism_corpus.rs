@@ -479,15 +479,15 @@ fn assert_corpus_capabilities(
 }
 
 const EXPECTED_DISPLAY_LIST_HASHES_WITH_SQUIGGLES: [u64; 5] = [
-    0x1a98_1673_32bf_e506,
-    0x0a62_f228_8d7e_09b5,
-    0x0947_aee1_8ec5_f5b6,
-    0x233c_62d5_4195_01a8,
-    0x701d_1ab0_d3f8_2541,
+    0x9e20_bb04_37e6_c4dc,
+    0xc710_c7b2_7b6f_964d,
+    0xd4b1_f623_1267_5b01,
+    0xed29_9555_25ea_4e87,
+    0x3c41_b570_9b76_6546,
 ];
 
 const EXPECTED_DISPLAY_LIST_HASHES_NO_SQUIGGLES: [u64; 5] = [
-    0xd561_e380_ae60_4975,
+    0xc5b2_f6d8_6f94_53d2,
     0xe19c_7591_8bd7_dd7a,
     0x2b98_d973_b920_2d57,
     0x690e_605e_ec63_8658,

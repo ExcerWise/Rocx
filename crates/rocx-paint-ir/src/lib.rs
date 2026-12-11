@@ -19,7 +19,9 @@ pub use peniko;
 pub use rocx_layout::MAX_IMAGE_DIMENSION_PX;
 use thiserror::Error;
 
+mod fills;
 pub mod images;
+mod metafile;
 pub mod painter;
 pub mod semantics;
 
@@ -27,8 +29,9 @@ pub use painter::{
     AUTHOR_MARKUP_PALETTE, DARK_CANVAS_PAPER_RGBA, PaintOptions, STYLE_SPOTLIGHT_PALETTE,
     VisualAidPaintConfig, adapt_color_for_dark_canvas, adapt_paper_color_for_dark_canvas,
     author_markup_color, comment_highlight_fill, paint_diagram_shapes_preview,
-    paint_document_layout, paint_document_layout_with_semantics, paint_math_box_preview,
-    paint_single_page_layout, style_spotlight_color,
+    paint_document_layout, paint_document_layout_with_diagnostics,
+    paint_document_layout_with_semantics, paint_math_box_preview, paint_single_page_layout,
+    style_spotlight_color,
 };
 pub use semantics::{
     GlyphRunSemantics, PagePdfSemantics, PdfBlockRole, PdfLinkTarget, PdfSemanticNode,

@@ -244,6 +244,7 @@ pub struct ResolvedListItem {
     pub indent: NumberingLevelIndent,
     pub uses_indent_tab_stop: bool,
     pub numbering_tab_stop_pt: Option<f64>,
+    pub explicit_numbering_tab_stop_pt: Option<f64>,
     pub marker_run_style: ResolvedRunStyle,
     pub counters: [u32; 9],
     pub p_style: Option<String>,
@@ -457,6 +458,7 @@ impl NumberingResolver {
             && !self
                 .compat
                 .applies(CompatibilityRule::IgnoreIndentAsNumberingTabStop);
+        let explicit_numbering_tab_stop_pt = compute_explicit_numbering_tab_stop(&level);
         let numbering_tab_stop_pt = compute_numbering_tab_stop(&level, uses_indent_tab_stop);
 
         Some(ResolvedListItem {
@@ -472,6 +474,7 @@ impl NumberingResolver {
             indent: level.indent,
             uses_indent_tab_stop,
             numbering_tab_stop_pt,
+            explicit_numbering_tab_stop_pt,
             marker_run_style,
             counters: counters_snapshot,
             p_style: level.p_style,
@@ -933,6 +936,26 @@ fn expand_lvl_text(lvl_text: &str, counters: &[u32; 9], formats: &[NumberFormat;
         out.push(ch);
     }
     out
+}
+
+fn compute_explicit_numbering_tab_stop(level: &NumberingLevel) -> Option<f64> {
+    if level.suff != NumberingSuffix::Tab {
+        return None;
+    }
+    let explicit_stops = level
+        .tabs
+        .iter()
+        .filter(|t| !matches!(t.alignment, TabStopAlignment::Clear | TabStopAlignment::Bar))
+        .map(|t| t.position_pt);
+
+    if level.indent.hanging_pt > 0.0 {
+        let slot_start = level.indent.left_pt - level.indent.hanging_pt;
+        explicit_stops
+            .filter(|&pos| pos > slot_start)
+            .min_by(f64::total_cmp)
+    } else {
+        explicit_stops.min_by(f64::total_cmp)
+    }
 }
 
 fn compute_numbering_tab_stop(level: &NumberingLevel, uses_indent_tab_stop: bool) -> Option<f64> {

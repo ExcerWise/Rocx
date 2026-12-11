@@ -3,14 +3,35 @@
 use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, Shape};
-use rocx_contracts::{NodeId, PartId, SmartArtColorPalette, SmartArtLayoutKind};
+use rocx_contracts::{
+    ImageEffectsSpec, NodeId, PartId, ShapeStrokeDash, SmartArtColorPalette, SmartArtLayoutKind,
+};
 use rocx_fonts::{FontFallbackSpec, ShapingOptions, TextMeasurer};
 use rocx_store::{OoxmlPackage, SmartArtNode, SmartArtSpec, read_smartart_spec};
 use unicode_script::Script;
 
 use crate::cascade::{UnderlineStyle, VerticalAlign};
-use crate::model::{GlyphPositionSlot, PositionedRun, PositionedRunKind};
+use crate::model::{GlyphPositionSlot, PositionedRun, PositionedRunKind, ShapeFill};
 use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade};
+
+/// Embedded image metadata for a `<pic:pic>` child inside a composite `<wpg:wgp>` / `<wpc:wpc>` drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiagramShapeImage {
+    /// Relationship identifier (`r:embed`) referencing the image media part.
+    pub embed_rel_id: Arc<str>,
+    /// Source crop fractions (`a:srcRect`).
+    pub crop: crate::drawing::CropRectFraction,
+    /// Opacity in `0.0..=1.0`.
+    pub opacity: f32,
+    /// Clockwise rotation in degrees.
+    pub rotation_deg: f64,
+    /// Horizontal flip (`a:xfrm/@flipH`).
+    pub flip_h: bool,
+    /// Vertical flip (`a:xfrm/@flipV`).
+    pub flip_v: bool,
+    /// Optional DrawingML image effects.
+    pub image_effects: Option<ImageEffectsSpec>,
+}
 
 /// One synthesized vector node or connector shape inside a SmartArt [`crate::model::DrawingBox`].
 #[derive(Debug, Clone, PartialEq)]
@@ -25,8 +46,14 @@ pub struct DiagramShapeBox {
     pub stroke_color: Option<RgbColor>,
     /// Stroke width in points.
     pub stroke_width_pt: f64,
+    /// Stroke dash pattern (`Solid` by default).
+    pub stroke_dash: ShapeStrokeDash,
     /// Fitted text runs positioned inside this shape.
     pub runs: Vec<PositionedRun>,
+    /// Optional embedded picture payload for composite `<pic:pic>` children.
+    pub image: Option<Box<DiagramShapeImage>>,
+    /// Optional non-solid gradient, pattern, or bitmap fill.
+    pub shape_fill: Option<Box<ShapeFill>>,
 }
 
 /// Shifts a slice of [`DiagramShapeBox`]es by `(dx, dy)` in page points.
@@ -195,7 +222,7 @@ impl SynthCtx<'_> {
     }
 }
 
-fn shape_text_line(
+pub(crate) fn shape_text_line(
     measurer: &dyn TextMeasurer,
     text: &str,
     font_size_pt: f64,
@@ -226,12 +253,13 @@ fn shape_text_line(
 
 fn build_positioned_line(
     ctx: &SynthCtx<'_>,
+    text: &str,
     shaped: &rocx_fonts::ShapedRun,
-    x_pt: f64,
-    baseline_y_pt: f64,
+    pos: (f64, f64),
     font_size_pt: f32,
     color: RgbColor,
 ) -> PositionedRun {
+    let (x_pt, baseline_y_pt) = pos;
     let mut pen_x = 0.0_f64;
     let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
     for g in &shaped.glyphs {
@@ -278,6 +306,7 @@ fn build_positioned_line(
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
         variation_coords: None,
+        synthetic_text: (!text.is_empty()).then(|| Arc::new(text.to_owned())),
     }
 }
 
@@ -362,11 +391,11 @@ fn fit_label_runs(
     chosen
         .into_iter()
         .enumerate()
-        .map(|(i, (_, shaped))| {
+        .map(|(i, (line_text, shaped))| {
             let line_w = shaped.width_pt;
             let x_pt = cx - 0.5 * line_w;
             let baseline_y_pt = start_y + (i as f64) * line_h;
-            build_positioned_line(ctx, &shaped, x_pt, baseline_y_pt, size_pt as f32, color)
+            build_positioned_line(ctx, &line_text, &shaped, (x_pt, baseline_y_pt), size_pt as f32, color)
         })
         .collect()
 }
@@ -401,7 +430,10 @@ fn rounded_card_box(
         fill_color: Some(fill),
         stroke_color: Some(stroke),
         stroke_width_pt: ctx.colors.stroke_width_pt,
+        stroke_dash: ShapeStrokeDash::Solid,
         runs,
+        image: None,
+        shape_fill: None,
     }
 }
 
@@ -438,7 +470,10 @@ fn build_arrow_shapes(from: Point, to: Point, color: RgbColor) -> Vec<DiagramSha
             fill_color: None,
             stroke_color: Some(color),
             stroke_width_pt: 1.5,
+            stroke_dash: ShapeStrokeDash::Solid,
             runs: Vec::new(),
+            image: None,
+            shape_fill: None,
         },
         DiagramShapeBox {
             rect: head.bounding_box(),
@@ -446,7 +481,10 @@ fn build_arrow_shapes(from: Point, to: Point, color: RgbColor) -> Vec<DiagramSha
             fill_color: Some(color),
             stroke_color: None,
             stroke_width_pt: 0.0,
+            stroke_dash: ShapeStrokeDash::Solid,
             runs: Vec::new(),
+            image: None,
+            shape_fill: None,
         },
     ]
 }
@@ -691,7 +729,10 @@ fn collect_hier_shapes(
             fill_color: None,
             stroke_color: Some(ctx.colors.connector),
             stroke_width_pt: 1.25,
+            stroke_dash: ShapeStrokeDash::Solid,
             runs: Vec::new(),
+            image: None,
+            shape_fill: None,
         });
         collect_hier_shapes(child, ctx, connectors, cards);
     }
@@ -768,7 +809,10 @@ fn synthesize_matrix(
             fill_color: None,
             stroke_color: Some(ctx.colors.connector),
             stroke_width_pt: 0.75,
+            stroke_dash: ShapeStrokeDash::Solid,
             runs: Vec::new(),
+            image: None,
+            shape_fill: None,
         });
     }
 
@@ -836,7 +880,10 @@ fn synthesize_pyramid(
             fill_color: Some(fill),
             stroke_color: Some(stroke),
             stroke_width_pt: ctx.colors.stroke_width_pt,
+            stroke_dash: ShapeStrokeDash::Solid,
             runs,
+            image: None,
+            shape_fill: None,
         });
     }
     out

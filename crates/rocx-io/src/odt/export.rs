@@ -144,6 +144,7 @@ pub fn export_document_to_odt(
         bytes,
         format: FormatId::Odt,
         warnings: rendered.warnings,
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }
@@ -191,6 +192,7 @@ pub(crate) fn export_document_to_fodt_impl(
         bytes,
         format: FormatId::Fodt,
         warnings: rendered.warnings,
+        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
         sidecar_media: Vec::new(),
     })
 }

@@ -727,6 +727,11 @@ impl<'a> BlockWalkCtx<'a> {
             NodeKind::ContentControl => {
                 self.walk_content_control_block(elem, depth, block_rev, allow_del_text);
             }
+            NodeKind::Generic if is_alternate_content(elem) => {
+                if let Some(branch) = select_alternate_content_branch(elem) {
+                    self.walk_children(&branch.children, depth + 1, block_rev, allow_del_text);
+                }
+            }
             NodeKind::Generic if is_transparent_block_wrapper(elem) => {
                 self.walk_children(&elem.children, depth + 1, block_rev, allow_del_text);
             }
@@ -1244,9 +1249,69 @@ fn collect_plain_text_walk(
     }
 }
 
+fn is_alternate_content(elem: &OoxmlElement) -> bool {
+    elem.namespace == XmlNamespace::Mc && elem.local_name.as_ref() == "AlternateContent"
+}
+
+fn is_supported_mc_requires_token(token: &str) -> bool {
+    matches!(
+        token,
+        "wps"
+            | "wpg"
+            | "wpc"
+            | "w14"
+            | "w15"
+            | "w16"
+            | "w16se"
+            | "w16cid"
+            | "w16cex"
+            | "a14"
+            | "asvg"
+            | "wp14"
+            | "cx"
+    )
+}
+
+fn select_alternate_content_branch(ac: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
+    let mut fallback: Option<&Arc<OoxmlElement>> = None;
+    for child in &ac.children {
+        let OoxmlNode::Element(ce) = child else {
+            continue;
+        };
+        if ce.namespace != XmlNamespace::Mc {
+            continue;
+        }
+        match ce.local_name.as_ref() {
+            "Choice" => {
+                let requires = ce
+                    .attributes
+                    .iter()
+                    .find(|a| a.local_name.as_ref() == "Requires")
+                    .map(|a| a.value.as_ref());
+                let supported = requires.is_none_or(|raw| {
+                    raw.split_whitespace()
+                        .all(is_supported_mc_requires_token)
+                });
+                if supported {
+                    return Some(ce);
+                }
+            }
+            "Fallback" if fallback.is_none() => {
+                fallback = Some(ce);
+            }
+            _ => {}
+        }
+    }
+    fallback
+}
+
 fn sdt_content_has_drawing(elem: &OoxmlElement, depth: usize) -> bool {
     if depth > MAX_INLINE_DEPTH {
         return false;
+    }
+    if is_alternate_content(elem) {
+        return select_alternate_content_branch(elem)
+            .is_some_and(|branch| sdt_content_has_drawing(branch, depth + 1));
     }
     if matches!(
         elem.kind,
@@ -1768,6 +1833,12 @@ impl<'a> ParaBookmarkRefScan<'a> {
         if crate::omml::is_omml_root(elem) || elem.is_wml("drawing") {
             return;
         }
+        if is_alternate_content(elem) {
+            if let Some(branch) = select_alternate_content_branch(elem) {
+                self.walk_children(&branch.children, depth, allow_del);
+            }
+            return;
+        }
         if elem.is_wml("r") {
             self.walk_run(elem, allow_del);
         } else if elem.is_wml("bookmarkStart") {
@@ -1915,6 +1986,12 @@ impl<'a> InlineWalkContext<'a> {
 
     fn collect_comment_markers_only(&mut self, elem: &OoxmlElement, depth: usize) {
         if !self.collect_comments || depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
+            return;
+        }
+        if is_alternate_content(elem) {
+            if let Some(branch) = select_alternate_content_branch(elem) {
+                self.collect_comment_markers_only(branch, depth + 1);
+            }
             return;
         }
         for child in &elem.children {
@@ -2150,6 +2227,12 @@ impl<'a> InlineWalkContext<'a> {
         depth: usize,
         state: InlineInheritedState<'_>,
     ) {
+        if is_alternate_content(elem) {
+            if let Some(branch) = select_alternate_content_branch(elem) {
+                self.walk_children(&branch.children, depth, state);
+            }
+            return;
+        }
         if crate::omml::is_omml_root(elem) {
             self.push_math_token(elem, self.default_run_style, false, state.active_rev);
             return;
@@ -2332,7 +2415,7 @@ impl<'a> InlineWalkContext<'a> {
             NodeKind::NoteRef => self.push_note_ref_marker_token(ce, run_style, vanish, state),
             NodeKind::FldChar => self.push_fld_char_token(ce, run_style),
             NodeKind::InstrText => self.push_instr_text_token(ce, run_style),
-            NodeKind::Generic => self.walk_generic_run_child(ce, run_style, vanish, state),
+            NodeKind::Generic => self.walk_generic_run_child(ce, depth, run_style, vanish, state),
             _ => {}
         }
     }
@@ -2340,10 +2423,21 @@ impl<'a> InlineWalkContext<'a> {
     fn walk_generic_run_child(
         &mut self,
         ce: &Arc<OoxmlElement>,
+        depth: usize,
         run_style: &ResolvedRunStyle,
         vanish: bool,
         state: InlineInheritedState<'_>,
     ) {
+        if is_alternate_content(ce) {
+            if let Some(branch) = select_alternate_content_branch(ce) {
+                for child in &branch.children {
+                    if let OoxmlNode::Element(bce) = child {
+                        self.walk_run_child(bce, depth + 1, run_style, vanish, state);
+                    }
+                }
+            }
+            return;
+        }
         if ce.is_wml("delText") {
             if state.allow_del_text {
                 self.push_text_elem(ce, run_style, vanish, state);
@@ -3102,13 +3196,14 @@ mod tests {
         let w14_ns = rocx_store::W14_NS;
         let wps_ns = rocx_store::WPS_NS;
         let doc = format!(
-            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{mc_ns}" xmlns:w14="{w14_ns}" xmlns:wps="{wps_ns}"><w:body>
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{mc_ns}" xmlns:w14="{w14_ns}" xmlns:wps="{wps_ns}" xmlns:unknownNs="urn:example:unsupported"><w:body>
                 <w:p>
                     <w:hyperlink w:anchor="BmTarget"><w:r><w:t>GoBm</w:t></w:r></w:hyperlink>
                     <w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent><w:r><w:t>☑</w:t></w:r></w:sdtContent></w:sdt>
                     <w:fldSimple w:instr="DATE"><w:r><w:t>2026</w:t></w:r></w:fldSimple>
                     <w:r><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>1</w:t><w:fldChar w:fldCharType="end"/></w:r>
                     <mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:t>Choice</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>Fallback</w:t></w:r></mc:Fallback></mc:AlternateContent>
+                    <mc:AlternateContent><mc:Choice Requires="unknownNs"><w:r><w:t>HiddenChoice</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>AltUsed</w:t></w:r></mc:Fallback></mc:AlternateContent>
                     <w:moveFrom w:id="20" w:author="Alice"><w:r><w:t>MovedOut</w:t></w:r></w:moveFrom>
                     <w:moveTo w:id="21" w:author="Alice"><w:r><w:t>MovedIn</w:t></w:r></w:moveTo>
                     <w:r><w:noBreakHyphen/><w:softHyphen/><w:sym w:font="Symbol" w:char="F061"/></w:r>
@@ -3138,6 +3233,42 @@ mod tests {
             .expect("walk layout");
             assert!(!layout.pages.is_empty());
         }
+        let body = pkg.main_part().root.as_ref();
+        let para_el = body
+            .children
+            .iter()
+            .filter_map(rocx_store::OoxmlNode::as_element)
+            .find(|e| e.is_wml("body"))
+            .and_then(|b| {
+                b.children
+                    .iter()
+                    .filter_map(rocx_store::OoxmlNode::as_element)
+                    .find(|e| e.is_wml("p"))
+            })
+            .expect("paragraph");
+        let theme = crate::theme::ThemeCatalog::default();
+        let compat = crate::compat::CompatibilityProfile::default();
+        let cascade = crate::cascade::StyleCascade::from_package(&pkg, &theme, &compat);
+        let para_style = cascade.resolve_paragraph(None, None, None);
+        let walked = super::walk_paragraph_inlines(
+            &pkg,
+            pkg.main_part_id(),
+            &cascade,
+            &para_style,
+            para_el,
+        );
+        let texts: String = walked
+            .tokens
+            .iter()
+            .filter_map(|tok| match tok {
+                super::InlineToken::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains("Choice"), "expected Choice in {texts:?}");
+        assert!(!texts.contains("Fallback"), "unexpected Fallback in {texts:?}");
+        assert!(!texts.contains("HiddenChoice"), "unexpected HiddenChoice in {texts:?}");
+        assert!(texts.contains("AltUsed"), "expected AltUsed in {texts:?}");
     }
 
     fn build_pkg_with_subdoc_rels(body_xml: &str, rels: &[(&str, &str)]) -> rocx_store::OoxmlPackage {

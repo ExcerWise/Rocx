@@ -5975,6 +5975,7 @@ dependencies = [
  "rocx-i18n",
  "rocx-io",
  "rocx-layout",
+ "rocx-recovery",
  "rocx-review",
  "rocx-sandbox",
  "rocx-store",

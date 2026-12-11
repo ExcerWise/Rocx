@@ -379,6 +379,130 @@ fn validate_shape_inputs(text: &str, opts: &ShapingOptions) -> Result<(), FontEr
     Ok(())
 }
 
+fn has_latin_slot(font_spec: &FontFallbackSpec<'_>) -> bool {
+    font_spec
+        .ascii
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+        || font_spec
+            .h_ansi
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Returns ordered fallback family names matching the typographic classification of `requested`.
+///
+/// Checks sans-serif before serif so names like `"Vestas Sans Standard"` or `"sans-serif"` do not
+/// falsely match `"serif"`.
+pub(crate) fn classified_fallback_families(
+    requested: &str,
+    mode: DiscoveryMode,
+) -> &'static [&'static str] {
+    const MONO_SYS: &[&str] = &["Courier New", "Consolas", "Liberation Mono"];
+    const MONO_BUNDLED: &[&str] = &["Liberation Mono"];
+    const SANS_SYS: &[&str] = &["Calibri", "Arial", "Carlito", "Liberation Sans"];
+    const SANS_BUNDLED: &[&str] = &["Carlito", "Liberation Sans"];
+    const SERIF_SYS: &[&str] = &["Times New Roman", "Cambria", "Liberation Serif", "Caladea"];
+    const SERIF_BUNDLED: &[&str] = &["Liberation Serif", "Caladea"];
+
+    const MONO_TOKENS: &[&str] = &[
+        "mono",
+        "courier",
+        "consolas",
+        "console",
+        "code",
+        "menlo",
+        "inconsolata",
+        "fixed",
+        "typewriter",
+    ];
+    const SANS_TOKENS: &[&str] = &[
+        "sans",
+        "gothic",
+        "grotesk",
+        "grotesque",
+        "helvetica",
+        "arial",
+        "calibri",
+        "segoe",
+        "tahoma",
+        "verdana",
+        "trebuchet",
+        "roboto",
+        "inter",
+        "lato",
+        "montserrat",
+        "futura",
+        "avenir",
+        "frutiger",
+        "myriad",
+        "gill",
+        "din",
+        "aptos",
+        "carlito",
+        "selawik",
+    ];
+    const SERIF_TOKENS: &[&str] = &[
+        "serif",
+        "roman",
+        "times",
+        "georgia",
+        "cambria",
+        "garamond",
+        "palatino",
+        "baskerville",
+        "caslon",
+        "minion",
+        "century",
+        "didot",
+        "bodoni",
+        "caladea",
+        "book antiqua",
+        "bookman",
+    ];
+
+    if MONO_TOKENS
+        .iter()
+        .any(|tok| contains_ascii_ci(requested, tok))
+    {
+        return if mode == DiscoveryMode::BundledAndSystem {
+            MONO_SYS
+        } else {
+            MONO_BUNDLED
+        };
+    }
+    if SANS_TOKENS
+        .iter()
+        .any(|tok| contains_ascii_ci(requested, tok))
+    {
+        return if mode == DiscoveryMode::BundledAndSystem {
+            SANS_SYS
+        } else {
+            SANS_BUNDLED
+        };
+    }
+    if SERIF_TOKENS
+        .iter()
+        .any(|tok| contains_ascii_ci(requested, tok))
+    {
+        return if mode == DiscoveryMode::BundledAndSystem {
+            SERIF_SYS
+        } else {
+            SERIF_BUNDLED
+        };
+    }
+    &[]
+}
+
 fn resolve_candidates(
     registry: &FontRegistry,
     font_spec: &FontFallbackSpec<'_>,
@@ -387,10 +511,36 @@ fn resolve_candidates(
     symbol_encoding: Option<SymbolEncoding>,
     opts: &ShapingOptions,
 ) -> Result<Vec<CandidateFace>, FontError> {
+    use crate::script::WordFontSlot;
+
     let custom_families = registry.registered_custom_families();
-    let mut family_names = font_spec.candidate_families(primary_slot);
     let fallback_tail = build_fallback_tail(registry.mode(), script, symbol_encoding);
-    push_unique_families(&mut family_names, &fallback_tail, MAX_FALLBACK_CHAIN);
+    let mut family_names: Vec<&str> = Vec::new();
+    if matches!(primary_slot, WordFontSlot::Ascii | WordFontSlot::HighAnsi)
+        && has_latin_slot(font_spec)
+    {
+        let latin_order = match primary_slot {
+            WordFontSlot::Ascii => [font_spec.ascii, font_spec.h_ansi],
+            _ => [font_spec.h_ansi, font_spec.ascii],
+        };
+        for cand in latin_order {
+            if let Some(name) = cand.map(str::trim).filter(|s| !s.is_empty()) {
+                push_unique_families(&mut family_names, &[name], MAX_FALLBACK_CHAIN);
+            }
+        }
+        let primary_requested = font_spec.family_for_slot(primary_slot);
+        let classified = classified_fallback_families(primary_requested, registry.mode());
+        push_unique_families(&mut family_names, classified, MAX_FALLBACK_CHAIN);
+        push_unique_families(&mut family_names, &fallback_tail, MAX_FALLBACK_CHAIN);
+        for cand in [font_spec.east_asia, font_spec.cs] {
+            if let Some(name) = cand.map(str::trim).filter(|s| !s.is_empty()) {
+                push_unique_families(&mut family_names, &[name], MAX_FALLBACK_CHAIN);
+            }
+        }
+    } else {
+        family_names = font_spec.candidate_families(primary_slot);
+        push_unique_families(&mut family_names, &fallback_tail, MAX_FALLBACK_CHAIN);
+    }
     let custom_refs: Vec<&str> = custom_families.iter().map(Arc::as_ref).collect();
     push_unique_families(&mut family_names, &custom_refs, MAX_FALLBACK_CHAIN);
 
@@ -1695,6 +1845,189 @@ mod tests {
                 "expected non-zero glyph IDs for Hangul when system Korean font is installed, got {:?}",
                 sys_run.glyphs
             );
+        }
+    }
+
+    #[test]
+    fn missing_latin_font_uses_classified_substitute_instead_of_cs_hijack() {
+        for mode in [DiscoveryMode::BundledOnly, DiscoveryMode::BundledAndSystem] {
+            let reg = FontRegistry::new(mode);
+            let sans_spec = FontFallbackSpec {
+                ascii: Some("Vestas Sans Standard"),
+                h_ansi: Some("Vestas Sans Standard"),
+                east_asia: Some("Calibri"),
+                cs: Some("Times New Roman"),
+                hint: None,
+            };
+            let run = shape_run(
+                &reg,
+                "Hello world",
+                &sans_spec,
+                false,
+                Script::Latin,
+                &ShapingOptions {
+                    font_size_pt: 12.0,
+                    ..ShapingOptions::default()
+                },
+            )
+            .expect("missing sans shape");
+            let expected_sans = if mode == DiscoveryMode::BundledOnly {
+                reg.resolve(&FontResolveQuery {
+                    family: "Carlito",
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Carlito")
+                .key
+            } else {
+                reg.resolve(&FontResolveQuery {
+                    family: "Calibri",
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Calibri")
+                .key
+            };
+            assert_eq!(
+                run.font_key, expected_sans,
+                "missing Vestas Sans Standard must resolve to sans substitute in {mode:?}, not Times New Roman"
+            );
+
+            // Missing serif with sans w:cs still resolves to serif substitute.
+            let serif_spec = FontFallbackSpec {
+                ascii: Some("Custom Serif Pro"),
+                h_ansi: Some("Custom Serif Pro"),
+                east_asia: None,
+                cs: Some("Arial"),
+                hint: None,
+            };
+            let serif_run = shape_run(
+                &reg,
+                "Serif text",
+                &serif_spec,
+                false,
+                Script::Latin,
+                &ShapingOptions::default(),
+            )
+            .expect("missing serif shape");
+            let serif_expected = if mode == DiscoveryMode::BundledOnly {
+                reg.resolve(&FontResolveQuery {
+                    family: "Liberation Serif",
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Liberation Serif")
+                .key
+            } else {
+                reg.resolve(&FontResolveQuery {
+                    family: "Times New Roman",
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Times New Roman")
+                .key
+            };
+            assert_eq!(serif_run.font_key, serif_expected);
+
+            // Missing monospace resolves to monospace substitute.
+            let mono_spec = FontFallbackSpec {
+                ascii: Some("Unknown Mono"),
+                h_ansi: Some("Unknown Mono"),
+                east_asia: None,
+                cs: Some("Times New Roman"),
+                hint: None,
+            };
+            let mono_run = shape_run(
+                &reg,
+                "code()",
+                &mono_spec,
+                false,
+                Script::Latin,
+                &ShapingOptions::default(),
+            )
+            .expect("missing mono shape");
+            let mono_expected = if mode == DiscoveryMode::BundledOnly {
+                reg.resolve(&FontResolveQuery {
+                    family: "Liberation Mono",
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Liberation Mono")
+                .key
+            } else {
+                reg.resolve(&FontResolveQuery {
+                    family: "Courier New",
+                    weight: FontWeight::NORMAL,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Courier New")
+                .key
+            };
+            assert_eq!(mono_run.font_key, mono_expected);
+
+            // Missing bold sans resolves bold sans face.
+            let bold_spec = FontFallbackSpec {
+                ascii: Some("Vestas Sans Bold"),
+                h_ansi: Some("Vestas Sans Bold"),
+                cs: Some("Times New Roman"),
+                ..Default::default()
+            };
+            let bold_run = shape_run(
+                &reg,
+                "Heading",
+                &bold_spec,
+                false,
+                Script::Latin,
+                &ShapingOptions {
+                    font_size_pt: 14.0,
+                    bold: true,
+                    ..ShapingOptions::default()
+                },
+            )
+            .expect("missing bold sans shape");
+            let expected_bold_sans = if mode == DiscoveryMode::BundledOnly {
+                reg.resolve(&FontResolveQuery {
+                    family: "Carlito",
+                    weight: FontWeight::BOLD,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Carlito bold")
+                .key
+            } else {
+                reg.resolve(&FontResolveQuery {
+                    family: "Calibri",
+                    weight: FontWeight::BOLD,
+                    italic: false,
+                    fallback_chain: &[],
+                })
+                .expect("Calibri bold")
+                .key
+            };
+            assert_eq!(bold_run.font_key, expected_bold_sans);
+
+            // ComplexScript still prioritizes w:cs.
+            let cs_run = shape_run(
+                &reg,
+                "שלום",
+                &FontFallbackSpec {
+                    ascii: Some("Vestas Sans Standard"),
+                    h_ansi: Some("Vestas Sans Standard"),
+                    cs: Some("Times New Roman"),
+                    ..Default::default()
+                },
+                true,
+                Script::Hebrew,
+                &ShapingOptions::default(),
+            )
+            .expect("CS shape");
+            assert_ne!(cs_run.font_key, expected_sans);
         }
     }
 }

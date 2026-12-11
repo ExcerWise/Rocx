@@ -1,6 +1,7 @@
 pub mod args;
 pub mod baseline;
 pub mod engines;
+pub mod features;
 pub mod report;
 pub mod rocx_pass;
 pub mod schema;
@@ -18,16 +19,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use args::{
-    DiscoveredFixture, EngineKind, FIDELITY_HELP, FidelityOptions, TestMode, discover_fixtures,
-    parse_fidelity_args,
+    DiscoveredFixture, EngineKind, FIDELITY_HELP, FidelityOptions, TestMode,
+    discover_fixtures_for_options, parse_fidelity_args,
 };
 use baseline::{
-    BaselineFile, CaseResult, CaseVerdict, entry_from_case, evaluate_metrics, load_baseline,
-    save_baseline,
+    BaselineFile, CaseResult, CaseVerdict, ThresholdConfig, entry_from_case, evaluate_metrics,
+    load_baseline, save_baseline,
 };
 use engines::{EngineAvailability, EngineHandle, EngineRuntime, detect_engine};
-use report::write_reports;
-use rocx_pass::{RocxPassOutcome, execute_rocx_pass, locate_rocx_cli};
+use features::detect_docx_features;
+use report::{collect_telemetry_summary, write_reports_with_telemetry};
+use rocx_pass::{RocxPassOutcome, RocxPassRequest, execute_rocx_pass, locate_rocx_cli};
 use schema::validate_schema_pair;
 use structural::compare_structure;
 use visual::{VisualCompareOptions, compare_pdfs};
@@ -42,20 +44,38 @@ pub fn run_fidelity_cli<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<(
 
     let rocx_cli = locate_rocx_cli(opts.rocx_cli.as_deref())?;
     let engines = resolve_engines(&opts)?;
-    let fixtures = discover_fixtures(&opts.inputs, opts.filter.as_deref(), opts.limit)?;
+    let fixtures = discover_fixtures_for_options(&opts)?;
     if fixtures.is_empty() {
         return Err("no .docx or .odt fixtures discovered".to_owned());
     }
 
-    let mut baseline = load_baseline(&opts.baseline_path, opts.baseline_explicit)?;
+    let mut baseline = load_baseline(
+        &opts.baseline_path,
+        opts.baseline_explicit && !opts.update_baseline,
+    )?;
     let timeout = Duration::from_secs(opts.timeout_secs);
     let work_root = opts.output_dir.join("_work");
     let mut runtime = EngineRuntime::default();
     let mut baseline_pdfs: BTreeMap<(String, EngineKind), Result<PathBuf, String>> = BTreeMap::new();
+    let log_dir = opts.output_dir.join("logs");
+    let _ = fs::create_dir_all(&log_dir);
+    let telemetry_summary = {
+        // Pre-clear stale active telemetry file inside this report output_dir so aggregation reflects this run only.
+        let active_log = log_dir.join("fidelity-telemetry.jsonl");
+        if active_log.is_file() {
+            let _ = fs::remove_file(&active_log);
+        }
+        BTreeMap::new()
+    };
     let mut cases = Vec::new();
 
     for fixture in &fixtures {
         let encrypted_ole2 = is_encrypted_ole2_file(&fixture.path);
+        let features = if encrypted_ole2 {
+            Vec::new()
+        } else {
+            detect_docx_features(&fixture.path)
+        };
         for engine in &engines {
             let base_key = (fixture.id.clone(), engine.kind);
             let base_pdf = if encrypted_ole2 {
@@ -70,7 +90,7 @@ pub fn run_fidelity_cli<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<(
             };
 
             for &mode in &opts.modes {
-                let case = if encrypted_ole2 {
+                let mut case = if encrypted_ole2 {
                     skipped_case(
                         fixture,
                         engine,
@@ -86,6 +106,7 @@ pub fn run_fidelity_cli<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<(
                             engine,
                             mode,
                             rocx_cli: &rocx_cli,
+                            log_dir: &log_dir,
                             base_pdf: &base_pdf,
                             work_root: &work_root,
                             opts: &opts,
@@ -94,6 +115,7 @@ pub fn run_fidelity_cli<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<(
                         },
                     )
                 };
+                case.features = features.clone();
                 print_case_line(&case);
                 if opts.update_baseline
                     && let Some(entry) = entry_from_case(&case)
@@ -109,7 +131,8 @@ pub fn run_fidelity_cli<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<(
         }
     }
 
-    write_reports(&opts.output_dir, &cases)?;
+    let telemetry_summary = collect_telemetry_summary(&log_dir).unwrap_or(telemetry_summary);
+    write_reports_with_telemetry(&opts.output_dir, &cases, &telemetry_summary)?;
     if opts.update_baseline {
         save_baseline(&opts.baseline_path, &baseline)?;
         println!("updated baseline: {}", opts.baseline_path.display());
@@ -123,6 +146,7 @@ struct CaseContext<'a> {
     engine: &'a EngineHandle,
     mode: TestMode,
     rocx_cli: &'a Path,
+    log_dir: &'a Path,
     base_pdf: &'a Result<PathBuf, String>,
     work_root: &'a Path,
     opts: &'a FidelityOptions,
@@ -272,6 +296,7 @@ fn skipped_case(
         verdict: CaseVerdict::Skipped,
         reasons: vec![reason],
         duration_ms: 0,
+        features: Vec::new(),
         visual: None,
         schema: None,
         structural: None,
@@ -310,6 +335,7 @@ fn run_single_case(
                     "source fixture rejected by reference engine as corrupted/unopenable: {err}"
                 )],
                 duration_ms: start.elapsed().as_millis() as u64,
+                features: Vec::new(),
                 visual: None,
                 schema: None,
                 structural: None,
@@ -320,14 +346,16 @@ fn run_single_case(
         }
     };
 
-    let rocx_out = match execute_rocx_pass(
-        ctx.rocx_cli,
-        &ctx.fixture.path,
-        &ctx.fixture.extension,
-        ctx.mode,
-        &case_dir.join("rocx"),
-        ctx.timeout,
-    ) {
+    let case_rocx_dir = case_dir.join("rocx");
+    let rocx_out = match execute_rocx_pass(&RocxPassRequest {
+        rocx_cli: ctx.rocx_cli,
+        input: &ctx.fixture.path,
+        ext: &ctx.fixture.extension,
+        mode: ctx.mode,
+        work_dir: &case_rocx_dir,
+        log_dir: ctx.log_dir,
+        timeout: ctx.timeout,
+    }) {
         RocxPassOutcome::Produced(path) => path,
         RocxPassOutcome::Skipped(reason) => {
             return CaseResult {
@@ -338,6 +366,7 @@ fn run_single_case(
                 verdict: CaseVerdict::Skipped,
                 reasons: vec![reason],
                 duration_ms: start.elapsed().as_millis() as u64,
+                features: Vec::new(),
                 visual: None,
                 schema: None,
                 structural: None,
@@ -446,6 +475,7 @@ fn evaluate_visual_and_build(
     let vis_opts = VisualCompareOptions {
         dpi: ctx.opts.dpi,
         ssim_floor: ctx.opts.ssim_floor,
+        worst_tile_ssim_floor: ctx.opts.worst_tile_ssim_floor,
         save_all_diffs: ctx.opts.save_all_diffs,
         diff_dir: &diff_dir,
         report_root: &ctx.opts.output_dir,
@@ -488,13 +518,20 @@ fn evaluate_visual_and_build(
         };
         (v, r)
     } else {
+        let thresholds = ThresholdConfig {
+            ssim_tolerance: ctx.opts.ssim_tolerance,
+            ssim_floor: ctx.opts.ssim_floor,
+            text_floor: ctx.opts.text_floor,
+            worst_tile_ssim_floor: ctx.opts.worst_tile_ssim_floor,
+            max_pixel_diff_pct: ctx.opts.max_pixel_diff_pct,
+            ignore_page_size_mismatch: ctx.opts.ignore_page_size_mismatch,
+        };
         evaluate_metrics(
             &visual,
             schema.as_ref(),
             structural.as_ref(),
             ctx.baseline.entries.get(key),
-            ctx.opts.ssim_tolerance,
-            ctx.opts.ssim_floor,
+            &thresholds,
         )
     };
 
@@ -506,6 +543,7 @@ fn evaluate_visual_and_build(
         verdict,
         reasons,
         duration_ms: start.elapsed().as_millis() as u64,
+        features: Vec::new(),
         visual: Some(visual),
         schema,
         structural,
@@ -521,6 +559,7 @@ fn failed_case(ctx: &CaseContext<'_>, key: &str, start: Instant, reason: String)
         verdict: CaseVerdict::Fail,
         reasons: vec![reason],
         duration_ms: start.elapsed().as_millis() as u64,
+        features: Vec::new(),
         visual: None,
         schema: None,
         structural: None,

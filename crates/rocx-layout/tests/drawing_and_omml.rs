@@ -2961,3 +2961,442 @@ fn header_table_cell_anchored_wpc_canvas_resolves_in_cell_and_deduplicates_alter
         "child shape must be shifted to page coordinates"
     );
 }
+
+#[test]
+fn body_alternate_content_wpg_with_pic_and_arrow_connector_places_on_page_before_break() {
+    const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    const WGP_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+
+    let png_bytes = png_header_bytes(40, 20);
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wpg="{WGP_NS}" xmlns:pic="{PIC_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <mc:AlternateContent>
+                            <mc:Choice Requires="wpg">
+                                <w:drawing>
+                                    <wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251671040" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+                                        <wp:simplePos x="0" y="0"/>
+                                        <wp:positionH relativeFrom="column"><wp:posOffset>280035</wp:posOffset></wp:positionH>
+                                        <wp:positionV relativeFrom="paragraph"><wp:posOffset>320675</wp:posOffset></wp:positionV>
+                                        <wp:extent cx="6332220" cy="3604260"/>
+                                        <wp:wrapNone/>
+                                        <wp:docPr id="11" name="Group 4"/>
+                                        <a:graphic>
+                                            <a:graphicData uri="{WGP_NS}">
+                                                <wpg:wgp>
+                                                    <wpg:cNvGrpSpPr/>
+                                                    <wpg:grpSpPr>
+                                                        <a:xfrm>
+                                                            <a:off x="0" y="0"/><a:ext cx="6332220" cy="3604260"/>
+                                                            <a:chOff x="0" y="0"/><a:chExt cx="6332220" cy="3604260"/>
+                                                        </a:xfrm>
+                                                    </wpg:grpSpPr>
+                                                    <pic:pic>
+                                                        <pic:nvPicPr><pic:cNvPr id="12" name="Pic12"/><pic:cNvPicPr/></pic:nvPicPr>
+                                                        <pic:blipFill><a:blip r:embed="rIdPic"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                                                        <pic:spPr>
+                                                            <a:xfrm><a:off x="0" y="0"/><a:ext cx="6332220" cy="3604260"/></a:xfrm>
+                                                            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                        </pic:spPr>
+                                                    </pic:pic>
+                                                    <wps:wsp>
+                                                        <wps:cNvPr id="13" name="Connector 13"/>
+                                                        <wps:spPr>
+                                                            <a:xfrm><a:off x="1704975" y="1352550"/><a:ext cx="585087" cy="1144463"/></a:xfrm>
+                                                            <a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>
+                                                            <a:ln><a:solidFill><a:srgbClr val="4372C4"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>
+                                                        </wps:spPr>
+                                                    </wps:wsp>
+                                                </wpg:wgp>
+                                            </a:graphicData>
+                                        </a:graphic>
+                                    </wp:anchor>
+                                </w:drawing>
+                            </mc:Choice>
+                            <mc:Fallback><w:r><w:t>Fallback</w:t></w:r></mc:Fallback>
+                        </mc:AlternateContent>
+                    </w:r>
+                    <w:r><w:br w:type="page"/></w:r>
+                </w:p>
+                <w:p><w:r><w:t>Next Page</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:pgSz w:w="11906" w:h="16838"/>
+                    <w:pgMar w:top="1701" w:right="1134" w:bottom="1276" w:left="1134"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let extras = [ExtraPart {
+        part_path: "word/media/pic.png",
+        rel_id: Some("rIdPic"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/pic.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png_bytes,
+    }];
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    assert_eq!(layout.pages.len(), 2);
+    assert_eq!(
+        layout.pages[0].floating_anchors.len(),
+        1,
+        "anchored wpg drawing must land on page 0 before page break"
+    );
+    assert!(layout.pages[1].floating_anchors.is_empty());
+
+    let drawing = layout.pages[0].floating_anchors[0]
+        .drawing
+        .as_ref()
+        .expect("wpg drawing");
+    // Expect 3 DiagramShapeBox items: <pic:pic>, connector shaft, and triangle arrowhead.
+    assert_eq!(drawing.diagram_shapes.len(), 3);
+    let pic_img = drawing.diagram_shapes[0]
+        .image
+        .as_ref()
+        .expect("pic child must populate DiagramShapeImage");
+    assert_eq!(pic_img.embed_rel_id.as_ref(), "rIdPic");
+    assert_eq!(
+        drawing.diagram_shapes[1].stroke_color,
+        Some(RgbColor::new(0x43, 0x72, 0xC4))
+    );
+    assert_eq!(
+        drawing.diagram_shapes[2].fill_color,
+        Some(RgbColor::new(0x43, 0x72, 0xC4))
+    );
+    assert!(drawing.diagram_shapes[2].vector_path.is_some());
+}
+
+#[test]
+fn shd_solid_pct_and_stripe_resolve_accurately() {
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+            <w:body>
+                <w:p>
+                    <w:pPr><w:shd w:val="solid" w:color="FFFFFF" w:fill="auto"/></w:pPr>
+                    <w:r><w:t>White solid</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:shd w:val="solid" w:color="auto" w:fill="000000"/></w:pPr>
+                    <w:r><w:t>Black solid auto</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:shd w:val="pct25" w:color="000000" w:fill="FFFFFF"/></w:pPr>
+                    <w:r><w:t>Pct25 gray</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:shd w:val="horzStripe" w:color="FF0000" w:fill="FFFF00"/></w:pPr>
+                    <w:r><w:t>Stripe</w:t></w:r>
+                </w:p>
+                <w:sectPr>
+                    <w:pgSz w:w="12240" w:h="15840"/>
+                    <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &[]);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let blocks = &layout.pages[0].columns[0].blocks;
+    assert_eq!(blocks.len(), 4);
+
+    let BlockBox::Paragraph(p0) = &blocks[0] else {
+        panic!("expected para 0");
+    };
+    assert_eq!(p0.shadings.len(), 1);
+    assert_eq!(p0.shadings[0].color, RgbColor::new(255, 255, 255));
+    assert!(p0.shadings[0].pattern.is_none());
+
+    let BlockBox::Paragraph(p1) = &blocks[1] else {
+        panic!("expected para 1");
+    };
+    assert_eq!(p1.shadings.len(), 1);
+    assert_eq!(p1.shadings[0].color, RgbColor::new(0, 0, 0));
+
+    let BlockBox::Paragraph(p2) = &blocks[2] else {
+        panic!("expected para 2");
+    };
+    assert_eq!(p2.shadings.len(), 1);
+    assert_eq!(p2.shadings[0].color, RgbColor::new(191, 191, 191));
+    assert!(p2.shadings[0].pattern.is_none());
+
+    let BlockBox::Paragraph(p3) = &blocks[3] else {
+        panic!("expected para 3");
+    };
+    assert_eq!(p3.shadings.len(), 1);
+    assert_eq!(p3.shadings[0].color, RgbColor::new(255, 255, 0));
+    let pat = p3.shadings[0].pattern.expect("expected horzStripe pattern");
+    assert_eq!(pat.pattern, rocx_layout::ShadingPattern::HorzStripe);
+    assert_eq!(pat.fg_color, RgbColor::new(255, 0, 0));
+}
+
+#[test]
+fn page_background_parses_solid_gradient_pattern_and_ignores_unfilled() {
+    let gradient_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+            <w:background w:color="000082">
+                <v:background id="_x0000_s1025" fillcolor="silver">
+                    <v:fill color2="red" angle="-135" colors="0 #000082;32768f #800040;1 #ff0000" focus="100%" type="gradientRadial"/>
+                </v:background>
+            </w:background>
+            <w:body>
+                <w:p><w:r><w:t>Bg</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg_grad = build_pkg(
+        &gradient_doc,
+        &default_styles(),
+        &settings_with_mode(15),
+        &[],
+    );
+    let measurer = bundled_measurer();
+    let layout_grad = layout_document_full(&pkg_grad, &measurer, None, &LayoutOptions::default())
+        .expect("layout grad");
+    let bg = layout_grad
+        .page_background
+        .as_ref()
+        .expect("page_background must be parsed");
+    assert_eq!(bg.base_color, RgbColor::new(0x00, 0x00, 0x82));
+    match bg.fill.as_ref().expect("radial gradient fill") {
+        rocx_layout::VmlBackgroundFill::RadialGradient { stops, .. } => {
+            assert_eq!(stops.len(), 3);
+            assert!((stops[1].pos - 0.5).abs() < 0.01);
+        }
+        other => panic!("expected RadialGradient, got {other:?}"),
+    }
+
+    // tdf126533_noPageBitmap pattern: <w:background> without w:color and without v:background/@fillcolor => None
+    let unfilled_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="{R_NS}">
+            <w:background>
+                <v:background id="_x0000_s1025">
+                    <v:fill r:id="rIdImg" color2="black" type="frame"/>
+                </v:background>
+            </w:background>
+            <w:body>
+                <w:p><w:r><w:t>NoBg</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg_unfilled = build_pkg(
+        &unfilled_doc,
+        &default_styles(),
+        &settings_with_mode(15),
+        &[],
+    );
+    let layout_unfilled =
+        layout_document_full(&pkg_unfilled, &measurer, None, &LayoutOptions::default())
+            .expect("layout unfilled");
+    assert!(
+        layout_unfilled.page_background.is_none(),
+        "background without w:color or fillcolor must remain None"
+    );
+}
+
+#[test]
+fn drawing_parses_grad_fill_patt_fill_and_blip_fill_rect() {
+    let png_bytes = png_header_bytes(40, 20);
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="914400"/>
+                                <wp:docPr id="1" name="GradShape"/>
+                                <a:graphic>
+                                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                                        <wps:wsp>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+                                                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                <a:gradFill>
+                                                    <a:gsLst>
+                                                        <a:gs pos="0"><a:srgbClr val="112233"/></a:gs>
+                                                        <a:gs pos="100000"><a:srgbClr val="AABBCC"/></a:gs>
+                                                    </a:gsLst>
+                                                    <a:lin ang="5400000" scaled="1"/>
+                                                </a:gradFill>
+                                            </wps:spPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="914400"/>
+                                <wp:docPr id="2" name="PattShape"/>
+                                <a:graphic>
+                                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                                        <wps:wsp>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+                                                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                <a:pattFill prst="ltHorz">
+                                                    <a:fgClr><a:srgbClr val="99FF66"/></a:fgClr>
+                                                    <a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr>
+                                                </a:pattFill>
+                                            </wps:spPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="914400"/>
+                                <wp:docPr id="3" name="BlipRectShape"/>
+                                <a:graphic>
+                                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                                        <wps:wsp>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+                                                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                <a:blipFill>
+                                                    <a:blip r:embed="rIdPic"/>
+                                                    <a:srcRect/>
+                                                    <a:stretch><a:fillRect l="10000" t="-10000" r="10000" b="-10000"/></a:stretch>
+                                                </a:blipFill>
+                                            </wps:spPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let extras = [ExtraPart {
+        part_path: "word/media/pic.png",
+        rel_id: Some("rIdPic"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/pic.png"),
+        owner_part_rels: None,
+        content_type: None,
+        bytes: png_bytes,
+    }];
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[0] else {
+        panic!("expected para");
+    };
+    let drawings: Vec<_> = p.lines[0]
+        .spacers
+        .iter()
+        .filter_map(|s| match &s.kind {
+            rocx_layout::InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drawings.len(), 3);
+    assert!(matches!(
+        drawings[0].shape_fill.as_deref(),
+        Some(rocx_layout::ShapeFill::LinearGradient { .. })
+    ));
+    assert!(matches!(
+        drawings[1].shape_fill.as_deref(),
+        Some(rocx_layout::ShapeFill::Pattern { .. })
+    ));
+    assert!(matches!(
+        drawings[2].shape_fill.as_deref(),
+        Some(rocx_layout::ShapeFill::Blip { stretch_fill_rect: Some(_), .. })
+    ));
+}
+
+#[test]
+fn inline_embedded_object_with_wmf_preview_resolves_as_drawing_and_falls_back_when_missing() {
+    let mut wmf = Vec::new();
+    wmf.extend_from_slice(&0x9AC6_CDD7_u32.to_le_bytes());
+    wmf.extend_from_slice(&0_u16.to_le_bytes());
+    wmf.extend_from_slice(&0_i16.to_le_bytes());
+    wmf.extend_from_slice(&0_i16.to_le_bytes());
+    wmf.extend_from_slice(&2880_i16.to_le_bytes()); // 2 in = 144pt
+    wmf.extend_from_slice(&1440_i16.to_le_bytes()); // 1 in = 72pt
+    wmf.extend_from_slice(&1440_u16.to_le_bytes());
+    wmf.extend_from_slice(&0_u32.to_le_bytes());
+    let mut csum = 0_u16;
+    for chunk in wmf.as_chunks::<2>().0 {
+        csum ^= u16::from_le_bytes(*chunk);
+    }
+    wmf.extend_from_slice(&csum.to_le_bytes());
+    wmf.extend_from_slice(&1_u16.to_le_bytes());
+    wmf.extend_from_slice(&9_u16.to_le_bytes());
+    wmf.extend_from_slice(&0x0300_u16.to_le_bytes());
+    wmf.extend_from_slice(&12_u32.to_le_bytes());
+    wmf.extend_from_slice(&0_u16.to_le_bytes());
+    wmf.extend_from_slice(&3_u32.to_le_bytes());
+    wmf.extend_from_slice(&0_u16.to_le_bytes());
+    wmf.extend_from_slice(&3_u32.to_le_bytes());
+    wmf.extend_from_slice(&0_u16.to_le_bytes());
+
+    let (wmf_w, wmf_h) =
+        rocx_layout::probe_image_natural_size_pt(&wmf, Some("image/x-wmf")).expect("wmf probe");
+    assert!((wmf_w - 144.0).abs() < 0.2, "expected 144pt, got {wmf_w}");
+    assert!((wmf_h - 72.0).abs() < 0.2, "expected 72pt, got {wmf_h}");
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:object w:dxaOrig="3856" w:dyaOrig="1081">
+                            <v:shape id="Obj1" style="width:192.75pt;height:54pt"><v:imagedata r:id="rIdWmf"/></v:shape>
+                            <o:OLEObject Type="Embed" ProgID="Equation.3" r:id="rIdMissingOle"/>
+                        </w:object>
+                        <w:object w:dxaOrig="2880" w:dyaOrig="1440">
+                            <v:shape id="ObjMissing"><v:imagedata r:id="rIdNoMedia"/></v:shape>
+                        </w:object>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let extras = [ExtraPart {
+        part_path: "word/media/image1.wmf",
+        rel_id: Some("rIdWmf"),
+        rel_type: Some(REL_TYPE_IMAGE),
+        target: Some("media/image1.wmf"),
+        owner_part_rels: None,
+        content_type: Some("image/x-wmf"),
+        bytes: wmf,
+    }];
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[0] else {
+        panic!("expected para");
+    };
+    let mut drawings = Vec::new();
+    let mut cards = Vec::new();
+    for s in p.lines[0].spacers.iter() {
+        match &s.kind {
+            rocx_layout::InlineSpacerKind::InlineDrawing(Some(d)) => drawings.push(d),
+            rocx_layout::InlineSpacerKind::AttachmentCard(c) => cards.push(c),
+            _ => {}
+        }
+    }
+    assert_eq!(drawings.len(), 1, "expected WMF object preview as InlineDrawing");
+    assert_eq!(drawings[0].embed_rel_id.as_deref(), Some("rIdWmf"));
+    assert!((drawings[0].rect.width() - 192.75).abs() < 0.2);
+    assert!((drawings[0].rect.height() - 54.0).abs() < 0.2);
+    assert_eq!(cards.len(), 1, "missing image target should still fall back to AttachmentCard");
+}

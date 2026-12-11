@@ -633,11 +633,20 @@ fn exec_export(session: &mut EditorSession, params: &Value) -> Result<(bool, Val
         None => infer_export_format(&early_path)?,
     };
     let raw_target = Path::new(raw_path.trim());
-    let (written_path, byte_len) = session.export_to_path_with_format_bytes(raw_target, fmt)?;
-    Ok((
-        true,
-        json!({ "path": written_path.to_string_lossy(), "bytes": byte_len }),
-    ))
+    let (written_path, byte_len, page_count, diagnostics) =
+        session.export_to_path_with_format_diagnostics(raw_target, fmt)?;
+    let mut payload = json!({
+        "path": written_path.to_string_lossy(),
+        "bytes": byte_len,
+        "pageCount": page_count,
+    });
+    if !diagnostics.is_empty()
+        && let Ok(diag_val) = serde_json::to_value(&diagnostics)
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("diagnostics".to_owned(), diag_val);
+    }
+    Ok((true, payload))
 }
 
 fn exec_inspect_export_loss(

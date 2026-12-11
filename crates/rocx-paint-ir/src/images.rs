@@ -43,6 +43,9 @@ pub fn decode_raster_image(bytes: &[u8]) -> Result<RasterImageData, PaintError> 
     if is_jxl_signature(bytes) {
         return decode_jxl_image(bytes);
     }
+    if crate::metafile::is_wmf_signature(bytes) || crate::metafile::is_emf_signature(bytes) {
+        return crate::metafile::decode_metafile_to_raster(bytes);
+    }
 
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -201,7 +204,7 @@ fn validate_raster_dimensions(width_px: u32, height_px: u32) -> Result<(), Paint
     Ok(())
 }
 
-fn compute_raster_id(width_px: u32, height_px: u32, rgba8: &[u8]) -> u64 {
+pub(crate) fn compute_raster_id(width_px: u32, height_px: u32, rgba8: &[u8]) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update(b"DOCX_RASTER_V1");
     hasher.update(width_px.to_le_bytes());

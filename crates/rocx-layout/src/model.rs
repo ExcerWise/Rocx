@@ -17,6 +17,152 @@ use crate::drawing::CropRectFraction;
 use crate::smartart::DiagramShapeBox;
 use crate::theme::RgbColor;
 
+/// Pattern preset parsed from `<w:shd w:val="..."/>` for non-solid hatches and stripes.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ShadingPattern {
+    HorzStripe = 1,
+    VertStripe = 2,
+    DiagStripe = 3,
+    ReverseDiagStripe = 4,
+    HorzCross = 5,
+    DiagCross = 6,
+    ThinHorzStripe = 7,
+    ThinVertStripe = 8,
+    ThinDiagStripe = 9,
+    ThinReverseDiagStripe = 10,
+    ThinHorzCross = 11,
+    ThinDiagCross = 12,
+}
+
+/// Compact pattern overlay specification attached to a [`ShadingBox`].
+///
+/// Non-zero [`ShadingPattern`] discriminants let `Option<ShadingPatternSpec>` fit in 4 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ShadingPatternSpec {
+    /// Hatch / stripe pattern geometry.
+    pub pattern: ShadingPattern,
+    /// Foreground pattern stroke color (`w:shd/@w:color`).
+    pub fg_color: RgbColor,
+}
+
+/// Normalized color stop for OOXML / VML gradients.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GradientStop {
+    /// Stop position in `0.0..=1.0`.
+    pub pos: f64,
+    /// Resolved sRGB color.
+    pub color: RgbColor,
+    /// Alpha opacity in `0.0..=1.0`.
+    pub alpha: f32,
+}
+
+/// Non-solid or textured fill attached to a DrawingML shape (`a:gradFill`, `a:pattFill`, `a:blipFill`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapeFill {
+    /// Linear gradient (`a:lin`).
+    LinearGradient {
+        /// Gradient direction in degrees (`a:lin/@ang / 60000`).
+        angle_deg: f64,
+        /// Ordered gradient stops.
+        stops: Arc<[GradientStop]>,
+    },
+    /// Path / radial gradient (`a:path`).
+    RadialGradient {
+        /// Normalized horizontal center in `0.0..=1.0`.
+        center_x: f64,
+        /// Normalized vertical center in `0.0..=1.0`.
+        center_y: f64,
+        /// Ordered gradient stops.
+        stops: Arc<[GradientStop]>,
+    },
+    /// Preset OOXML DrawingML pattern fill (`a:pattFill`).
+    Pattern {
+        /// Preset name (`ltHorz`, `horz`, `dkVert`, `pct25`, ...).
+        preset: Arc<str>,
+        /// Foreground pattern color (`a:fgClr`).
+        fg_color: RgbColor,
+        /// Foreground alpha in `0.0..=1.0`.
+        fg_alpha: f32,
+        /// Background pattern color (`a:bgClr`).
+        bg_color: RgbColor,
+        /// Background alpha in `0.0..=1.0`.
+        bg_alpha: f32,
+    },
+    /// Bitmap shape fill (`a:blipFill`) with optional `<a:stretch><a:fillRect>` or `<a:tile>`.
+    Blip {
+        /// Owning OPC part.
+        part_id: PartId,
+        /// Image relationship ID (`a:blip/@r:embed`).
+        rel_id: Arc<str>,
+        /// Signed `<a:stretch><a:fillRect>` fractions `(left, top, right, bottom)`.
+        stretch_fill_rect: Option<[f64; 4]>,
+        /// Source `<a:srcRect>` crop fractions.
+        crop: CropRectFraction,
+        /// Opacity in `0.0..=1.0`.
+        opacity: f32,
+        /// True when `<a:tile>` is specified rather than `<a:stretch>`.
+        tile: bool,
+    },
+}
+
+/// Optional VML/image background fill attached to `<w:background>` / `<v:background>`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VmlBackgroundFill {
+    /// Two-color 1-bit pattern image (`<v:fill type="pattern" r:id="..." color2="..."/>`).
+    PatternImage {
+        /// Owning OPC part (`word/document.xml`).
+        part_id: PartId,
+        /// Image relationship ID.
+        rel_id: Arc<str>,
+        /// Foreground pattern tint color (`fillcolor`).
+        fg_color: RgbColor,
+        /// Background pattern tint color (`color2`).
+        bg_color: RgbColor,
+    },
+    /// Stretched page backdrop bitmap (`<v:fill type="frame" r:id="..."/>`).
+    FrameImage {
+        /// Owning OPC part.
+        part_id: PartId,
+        /// Image relationship ID.
+        rel_id: Arc<str>,
+    },
+    /// Tiled page backdrop bitmap (`<v:fill type="tile" r:id="..."/>`).
+    TileImage {
+        /// Owning OPC part.
+        part_id: PartId,
+        /// Image relationship ID.
+        rel_id: Arc<str>,
+    },
+    /// Linear VML background gradient (`<v:fill type="gradient"/>`).
+    LinearGradient {
+        /// VML gradient angle in degrees.
+        angle_deg: f64,
+        /// Gradient focus shift in `-1.0..=1.0` (parsed from `focus`).
+        focus: f64,
+        /// Gradient stops.
+        stops: Arc<[GradientStop]>,
+    },
+    /// Radial VML background gradient (`<v:fill type="gradientRadial"/>`).
+    RadialGradient {
+        /// Normalized center X (`0.0..=1.0`).
+        center_x: f64,
+        /// Normalized center Y (`0.0..=1.0`).
+        center_y: f64,
+        /// Gradient stops.
+        stops: Arc<[GradientStop]>,
+    },
+}
+
+/// Document-level `<w:background>` / `<v:background>` backdrop specification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageBackground {
+    /// Solid base page color (`w:background/@w:color` or `v:background/@fillcolor`).
+    pub base_color: RgbColor,
+    /// Optional gradient, pattern, or picture fill layered over the sheet.
+    pub fill: Option<VmlBackgroundFill>,
+}
+
 /// Complete laid-out document produced by full or incremental layout passes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocumentLayout {
@@ -48,6 +194,8 @@ pub struct DocumentLayout {
     pub viewport_width_pt: Option<u32>,
     /// Effective paragraph line-breaking composer active when this document layout was computed.
     pub paragraph_composer: ParagraphComposerMode,
+    /// Optional document background (`<w:background>` / `<v:background>`).
+    pub page_background: Option<PageBackground>,
     /// Lazy memoized paragraph-to-page and table-presence query index derived solely from `pages`.
     #[doc(hidden)]
     pub query_index: LayoutQueryIndex,
@@ -240,6 +388,10 @@ impl DocumentLayout {
             h.write_u64(tag.len() as u64);
             h.write_str(tag);
         }
+        if let Some(bg) = &self.page_background {
+            h.write_u8(0xE7);
+            hash_page_background(&mut h, bg);
+        }
         h.finish()
     }
 }
@@ -285,12 +437,16 @@ pub struct PageLayout {
     pub note_separators: Arc<[BorderBox]>,
     /// Page-level border edges (`w:pgBorders`).
     pub page_borders: Arc<[BorderBox]>,
+    /// True when `w:pgBorders/@w:zOrder` is `"front"` (default) rather than `"back"`.
+    pub page_borders_in_front: bool,
     /// Anchored drawings active on this page.
     pub floating_anchors: Arc<[AnchorPlacement]>,
     /// Positioned comment highlight bands rendered behind commented spans on this page.
     pub comment_highlights: Vec<PositionedCommentHighlight>,
     /// Comment anchor points on this page for margin card alignment.
     pub comment_anchors: Vec<PageCommentAnchor>,
+    /// Pre-shaped right-margin comment balloons populated in `AllMarkup` mode.
+    pub comment_balloons: Vec<CommentBalloonBox>,
     /// Deterministic document-wide author name to palette slot mapping.
     pub author_colors: BTreeMap<String, AuthorColorIndex>,
     /// Margin line numbers emitted for this page (`w:sectPr/w:lnNumType`).
@@ -344,6 +500,25 @@ pub struct PageCommentAnchor {
     pub anchor_y_pt: f64,
 }
 
+/// Pre-shaped comment balloon card positioned relative to its local box origin for margin rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommentBalloonBox {
+    /// Comment id (`w:id` string).
+    pub comment_id: String,
+    /// Comment author display name.
+    pub author: String,
+    /// Deterministic author color slot.
+    pub author_color: AuthorColorIndex,
+    /// Anchor X coordinate on the unscaled page in points.
+    pub anchor_x_pt: f64,
+    /// Anchor Y coordinate on the unscaled page in points.
+    pub anchor_y_pt: f64,
+    /// Total height of shaped header + wrapped body text in points.
+    pub content_height_pt: f64,
+    /// Locally positioned text runs (header + wrapped body lines).
+    pub runs: Arc<[PositionedRun]>,
+}
+
 impl PageLayout {
     /// Computes a deterministic 64-bit hash of all geometry and glyphs on this page.
     #[must_use]
@@ -371,9 +546,28 @@ impl PageLayout {
         hash_blocks(&mut h, &self.endnotes);
         hash_borders(&mut h, &self.note_separators);
         hash_borders(&mut h, &self.page_borders);
+        if !self.page_borders.is_empty() && !self.page_borders_in_front {
+            h.write_u8(0xE9);
+        }
         hash_anchors(&mut h, &self.floating_anchors);
         hash_comment_highlights(&mut h, &self.comment_highlights);
         hash_comment_anchors(&mut h, &self.comment_anchors);
+        if !self.comment_balloons.is_empty() {
+            h.write_u8(0xEB);
+            h.write_u64(self.comment_balloons.len() as u64);
+            for cb in &self.comment_balloons {
+                h.write_str(&cb.comment_id);
+                h.write_str(&cb.author);
+                h.write_u8(cb.author_color.0);
+                h.write_f64(cb.anchor_x_pt);
+                h.write_f64(cb.anchor_y_pt);
+                h.write_f64(cb.content_height_pt);
+                h.write_u64(cb.runs.len() as u64);
+                for run in cb.runs.iter() {
+                    hash_run(&mut h, run);
+                }
+            }
+        }
         h.write_u64(self.author_colors.len() as u64);
         for (author, color) in &self.author_colors {
             h.write_str(author);
@@ -674,7 +868,9 @@ pub struct PositionedRun {
     /// Visual left-to-right positioned glyph slots.
     pub glyphs: Arc<[GlyphPositionSlot]>,
     /// Active variable-font axis coordinates for outline rendering (`None` for static runs).
-    pub variation_coords: Option<Arc<[FontVariationCoord]>>,
+    pub variation_coords: Option<Arc<Vec<FontVariationCoord>>>,
+    /// Literal UTF-8 text backing synthetic, field, list marker, chart, diagram, and balloon runs.
+    pub synthetic_text: Option<Arc<String>>,
 }
 
 /// Compact positioned glyph slot (`<= 32` bytes on 64-bit).
@@ -867,6 +1063,8 @@ pub struct ShadingBox {
     pub color: RgbColor,
     /// Shading source role.
     pub kind: ShadingKind,
+    /// Optional non-solid stripe/hatch pattern overlay.
+    pub pattern: Option<ShadingPatternSpec>,
 }
 
 /// Proofing diagnostic mapped onto a single visual line X interval.
@@ -1162,6 +1360,8 @@ pub struct DrawingBox {
     pub diagram_shapes: Arc<[DiagramShapeBox]>,
     /// Optional media poster card overlay metadata (`<a:videoFile>`, `<a:audioFile>`, `<rocx:media>`).
     pub attachment_card: Option<Arc<InlineAttachmentCard>>,
+    /// Optional gradient, pattern, or bitmap shape fill (`a:gradFill`, `a:pattFill`, `a:blipFill`).
+    pub shape_fill: Option<Box<ShapeFill>>,
 }
 
 /// OMML equation layout box (Task 8).
@@ -1516,6 +1716,130 @@ fn hash_shadings(h: &mut LayoutHasher, shadings: &[ShadingBox]) {
         h.write_u8(s.kind as u8);
         h.write_rect(s.rect);
         h.write_rgb(s.color);
+        if let Some(pat) = s.pattern {
+            h.write_u8(0xE8);
+            h.write_u8(pat.pattern as u8);
+            h.write_rgb(pat.fg_color);
+        }
+    }
+}
+
+fn hash_gradient_stops(h: &mut LayoutHasher, stops: &[GradientStop]) {
+    h.write_u64(stops.len() as u64);
+    for st in stops {
+        h.write_f64(st.pos);
+        h.write_rgb(st.color);
+        h.write_f32(st.alpha);
+    }
+}
+
+fn hash_shape_fill(h: &mut LayoutHasher, fill: &ShapeFill) {
+    match fill {
+        ShapeFill::LinearGradient { angle_deg, stops } => {
+            h.write_u8(1);
+            h.write_f64(*angle_deg);
+            hash_gradient_stops(h, stops);
+        }
+        ShapeFill::RadialGradient {
+            center_x,
+            center_y,
+            stops,
+        } => {
+            h.write_u8(2);
+            h.write_f64(*center_x);
+            h.write_f64(*center_y);
+            hash_gradient_stops(h, stops);
+        }
+        ShapeFill::Pattern {
+            preset,
+            fg_color,
+            fg_alpha,
+            bg_color,
+            bg_alpha,
+        } => {
+            h.write_u8(3);
+            h.write_str(preset);
+            h.write_rgb(*fg_color);
+            h.write_f32(*fg_alpha);
+            h.write_rgb(*bg_color);
+            h.write_f32(*bg_alpha);
+        }
+        ShapeFill::Blip {
+            part_id,
+            rel_id,
+            stretch_fill_rect,
+            crop,
+            opacity,
+            tile,
+        } => {
+            h.write_u8(4);
+            h.write_str(part_id.as_str());
+            h.write_str(rel_id);
+            match stretch_fill_rect {
+                None => h.write_u8(0),
+                Some(fr) => {
+                    h.write_u8(1);
+                    for v in fr {
+                        h.write_f64(*v);
+                    }
+                }
+            }
+            h.write_f64(crop.left);
+            h.write_f64(crop.top);
+            h.write_f64(crop.right);
+            h.write_f64(crop.bottom);
+            h.write_f32(*opacity);
+            h.write_u8(u8::from(*tile));
+        }
+    }
+}
+
+fn hash_page_background(h: &mut LayoutHasher, bg: &PageBackground) {
+    h.write_rgb(bg.base_color);
+    match &bg.fill {
+        None => h.write_u8(0),
+        Some(VmlBackgroundFill::PatternImage {
+            part_id,
+            rel_id,
+            fg_color,
+            bg_color,
+        }) => {
+            h.write_u8(1);
+            h.write_str(part_id.as_str());
+            h.write_str(rel_id);
+            h.write_rgb(*fg_color);
+            h.write_rgb(*bg_color);
+        }
+        Some(VmlBackgroundFill::FrameImage { part_id, rel_id }) => {
+            h.write_u8(2);
+            h.write_str(part_id.as_str());
+            h.write_str(rel_id);
+        }
+        Some(VmlBackgroundFill::TileImage { part_id, rel_id }) => {
+            h.write_u8(3);
+            h.write_str(part_id.as_str());
+            h.write_str(rel_id);
+        }
+        Some(VmlBackgroundFill::LinearGradient {
+            angle_deg,
+            focus,
+            stops,
+        }) => {
+            h.write_u8(4);
+            h.write_f64(*angle_deg);
+            h.write_f64(*focus);
+            hash_gradient_stops(h, stops);
+        }
+        Some(VmlBackgroundFill::RadialGradient {
+            center_x,
+            center_y,
+            stops,
+        }) => {
+            h.write_u8(5);
+            h.write_f64(*center_x);
+            h.write_f64(*center_y);
+            hash_gradient_stops(h, stops);
+        }
     }
 }
 
@@ -1773,12 +2097,24 @@ fn hash_drawing_box(h: &mut LayoutHasher, d: &DrawingBox) {
             for run in &shape.runs {
                 hash_run(h, run);
             }
+            if let Some(fill) = &shape.shape_fill {
+                h.write_u8(0xE6);
+                hash_shape_fill(h, fill);
+            }
+            if shape.stroke_dash != ShapeStrokeDash::Solid {
+                h.write_u8(0xEA);
+                h.write_u8(shape.stroke_dash as u8);
+            }
         }
     }
     // Hash `attachment_card` ONLY when `Some` so non-media golden hashes stay bit-identical.
     if let Some(card) = &d.attachment_card {
         h.write_u8(0xE5);
         hash_attachment_card(h, card);
+    }
+    if let Some(fill) = &d.shape_fill {
+        h.write_u8(0xE6);
+        hash_shape_fill(h, fill);
     }
 }
 
@@ -1930,9 +2266,11 @@ mod tests {
             endnotes: Arc::from([]),
             note_separators: Arc::from([]),
             page_borders: Arc::from([]),
+            page_borders_in_front: true,
             floating_anchors: Arc::from([]),
             comment_highlights: Vec::new(),
             comment_anchors: Vec::new(),
+            comment_balloons: Vec::new(),
             author_colors: BTreeMap::new(),
             line_numbers: Arc::from([]),
         }
@@ -1966,6 +2304,7 @@ mod tests {
             hyperlink_target: None,
             glyphs: Arc::from([]),
             variation_coords: None,
+            synthetic_text: None,
         };
         let tl = TabLeaderBox {
             rect: kurbo::Rect::new(96.0, 72.0, 200.0, 86.0),
@@ -2127,7 +2466,7 @@ mod tests {
             mutate_line(p, |l| {
                 let mut runs = l.runs.to_vec();
                 runs[0].variation_coords =
-                    Some(Arc::from([rocx_contracts::FontVariationCoord::new(
+                    Some(Arc::new(vec![rocx_contracts::FontVariationCoord::new(
                         *b"wght", 700.0,
                     )
                     .expect("valid coord")]));
@@ -2214,6 +2553,7 @@ mod tests {
             view_mode: DocumentViewMode::PrintLayout,
             viewport_width_pt: None,
             paragraph_composer: super::ParagraphComposerMode::Greedy,
+            page_background: None,
             query_index: super::LayoutQueryIndex::default(),
         };
         let mut diff_mode_doc = base_doc.clone();
@@ -2305,6 +2645,7 @@ mod tests {
             has_overflow: false,
             diagram_shapes: Arc::from([]),
             attachment_card: None,
+            shape_fill: None,
         };
         let make_page = |db: DrawingBox| {
             let mut page = sample_page(base_paragraph());

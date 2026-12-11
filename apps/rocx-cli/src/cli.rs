@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use rocx_api::{
-    AuthorIdentity, ConnectOptions, ConvertFormat, Locale, MarkupViewMode, PathSandbox, RetryTier,
-    TemplateOpenMode,
+    AuthorIdentity, ConnectOptions, ConvertFormat, Locale, MarkupViewMode, PageSize, PathSandbox,
+    RetryTier, TemplateOpenMode,
 };
 use thiserror::Error;
 
@@ -38,6 +38,7 @@ OPTIONS:
   --to <docx|dotx|md|odt|fodt|hwpx|rtf|txt|html|epub|pdf>            Explicit output format
   --markup-mode <all|simple|none|original>  Revision display mode
   --template-mode <new|edit>            How .dotx templates open
+  --default-paper <letter|a4>           Fallback paper size when sections omit pgSz
   --bundled-fonts-only                  Restrict font lookup to bundled fonts
   --sandbox-tier <standard|elevated>    OS sandbox resource tier (default: standard)
   --skip-embedded-media                 Skip decoding embedded images, SVGs, and fonts
@@ -207,6 +208,8 @@ pub struct ConvertArgs {
     pub markup_mode: Option<MarkupViewMode>,
     /// Optional `.dotx` template open policy.
     pub template_mode: Option<TemplateOpenMode>,
+    /// Optional fallback paper size when sections omit `pgSz`.
+    pub default_paper_size: Option<PageSize>,
     /// Restrict font lookup to bundled fonts only.
     pub bundled_fonts_only: bool,
     /// Path confinement configuration.
@@ -478,6 +481,7 @@ struct ConvertBuilder {
     to: Option<ConvertFormat>,
     markup_mode: Option<MarkupViewMode>,
     template_mode: Option<TemplateOpenMode>,
+    default_paper_size: Option<PageSize>,
     bundled_fonts_only: bool,
     sandbox: SandboxParseState,
     json: bool,
@@ -518,6 +522,7 @@ fn parse_convert(tokens: &[String]) -> Result<CliCommand, CliError> {
         to: b.to,
         markup_mode: b.markup_mode,
         template_mode: b.template_mode,
+        default_paper_size: b.default_paper_size,
         bundled_fonts_only: b.bundled_fonts_only,
         sandbox: b.sandbox.flags,
         json: b.json,
@@ -550,6 +555,10 @@ fn apply_convert_flag(
             let val = parse_template_mode(next_flag_value(tokens, idx, "--template-mode")?)?;
             set_once_opt(&mut b.template_mode, "--template-mode", val)?;
         }
+        "--default-paper" => {
+            let val = parse_default_paper(next_flag_value(tokens, idx, "--default-paper")?)?;
+            set_once_opt(&mut b.default_paper_size, "--default-paper", val)?;
+        }
         "--bundled-fonts-only" => set_once_flag(&mut b.bundled_fonts_only, "--bundled-fonts-only")?,
         "--json" => set_once_flag(&mut b.json, "--json")?,
         unknown => {
@@ -559,6 +568,16 @@ fn apply_convert_flag(
         }
     }
     Ok(())
+}
+
+fn parse_default_paper(raw: &str) -> Result<PageSize, CliError> {
+    match raw.to_ascii_lowercase().as_str() {
+        "letter" => Ok(PageSize::LETTER),
+        "a4" => Ok(PageSize::A4),
+        _ => Err(CliError::InvalidArgument(format!(
+            "invalid `--default-paper` value `{raw}` (expected `letter` or `a4`)"
+        ))),
+    }
 }
 
 fn assign_convert_positional(b: &mut ConvertBuilder, raw: &str) -> Result<(), CliError> {
@@ -1182,6 +1201,7 @@ mod tests {
                 to: Some(ConvertFormat::Pdf),
                 markup_mode: Some(MarkupViewMode::AllMarkup),
                 template_mode: Some(TemplateOpenMode::EditTemplate),
+                default_paper_size: None,
                 bundled_fonts_only: true,
                 sandbox: SandboxFlags {
                     read_roots: vec![PathBuf::from("C:\\ro")],
@@ -1195,6 +1215,29 @@ mod tests {
         if let CliCommand::Convert(cfg) = &converted {
             assert!(cfg.sandbox.to_sandbox().is_confined());
         }
+
+        let a4_cmd = parse_cli_args(args(&[
+            "rocx-cli",
+            "convert",
+            "in.docx",
+            "out.pdf",
+            "--default-paper",
+            "a4",
+        ]))
+        .expect("default paper a4");
+        assert!(matches!(
+            a4_cmd,
+            CliCommand::Convert(ref c) if c.default_paper_size == Some(rocx_api::PageSize::A4)
+        ));
+        assert!(parse_cli_args(args(&[
+            "rocx-cli",
+            "convert",
+            "in.docx",
+            "out.pdf",
+            "--default-paper",
+            "legal",
+        ]))
+        .is_err());
 
         let dash_paths = parse_cli_args(args(&[
             "rocx-cli",

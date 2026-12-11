@@ -824,9 +824,11 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         endnotes: Arc::from([]),
         note_separators: Arc::from([]),
         page_borders: Arc::from([]),
+        page_borders_in_front: true,
         floating_anchors: Arc::from([]),
         comment_highlights: Vec::new(),
         comment_anchors: Vec::new(),
+        comment_balloons: Vec::new(),
         author_colors: BTreeMap::new(),
         line_numbers: Arc::from([]),
     };
@@ -845,6 +847,7 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         view_mode: DocumentViewMode::PrintLayout,
         viewport_width_pt: None,
         paragraph_composer: rocx_contracts::ParagraphComposerMode::Greedy,
+        page_background: None,
         query_index: Default::default(),
     };
     let empty_doc = format!(
@@ -1586,4 +1589,192 @@ fn header_table_wpc_canvas_emits_fill_path_commands_with_expected_colors() {
         .collect();
     assert!(fill_colors.contains(&Rgba8::rgba(0xFF, 0xFF, 0xFF, 0xFF)));
     assert!(fill_colors.contains(&Rgba8::rgba(0x06, 0x37, 0x6C, 0xFF)));
+}
+
+#[test]
+fn body_alternate_content_wpg_paints_embedded_pic_and_connector_overlay() {
+    const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    const WGP_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wpg="{WGP_NS}" xmlns:pic="{PIC_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <mc:AlternateContent>
+                            <mc:Choice Requires="wpg">
+                                <w:drawing>
+                                    <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+                                        <wp:simplePos x="0" y="0"/>
+                                        <wp:positionH relativeFrom="column"><wp:posOffset>127000</wp:posOffset></wp:positionH>
+                                        <wp:positionV relativeFrom="paragraph"><wp:posOffset>127000</wp:posOffset></wp:positionV>
+                                        <wp:extent cx="1270000" cy="635000"/>
+                                        <wp:wrapNone/>
+                                        <wp:docPr id="1" name="GroupPic"/>
+                                        <a:graphic>
+                                            <a:graphicData uri="{WGP_NS}">
+                                                <wpg:wgp>
+                                                    <wpg:cNvGrpSpPr/>
+                                                    <wpg:grpSpPr>
+                                                        <a:xfrm>
+                                                            <a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/>
+                                                            <a:chOff x="0" y="0"/><a:chExt cx="1270000" cy="635000"/>
+                                                        </a:xfrm>
+                                                    </wpg:grpSpPr>
+                                                    <pic:pic>
+                                                        <pic:nvPicPr><pic:cNvPr id="2" name="Img"/><pic:cNvPicPr/></pic:nvPicPr>
+                                                        <pic:blipFill><a:blip r:embed="rIdPng"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                                                        <pic:spPr>
+                                                            <a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/></a:xfrm>
+                                                            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                        </pic:spPr>
+                                                    </pic:pic>
+                                                    <wps:wsp>
+                                                        <wps:cNvPr id="3" name="Arrow"/>
+                                                        <wps:spPr>
+                                                            <a:xfrm><a:off x="127000" y="127000"/><a:ext cx="381000" cy="254000"/></a:xfrm>
+                                                            <a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>
+                                                            <a:ln><a:solidFill><a:srgbClr val="4372C4"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>
+                                                        </wps:spPr>
+                                                    </wps:wsp>
+                                                </wpg:wgp>
+                                            </a:graphicData>
+                                        </a:graphic>
+                                    </wp:anchor>
+                                </w:drawing>
+                            </mc:Choice>
+                            <mc:Fallback/>
+                        </mc:AlternateContent>
+                    </w:r>
+                </w:p>
+                <w:sectPr>
+                    <w:pgSz w:w="11906" w:h="16838"/>
+                    <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let hdr_xml = format!(r#"<w:hdr xmlns:w="{WML_NS}"><w:p/></w:hdr>"#);
+    let pkg = build_test_pkg(
+        &doc_xml,
+        &hdr_xml,
+        solid_png_bytes(4, 4, [10, 120, 200, 255]),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#.to_vec(),
+    );
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let lists =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+
+    let img_idx = lists[0]
+        .commands
+        .iter()
+        .position(|cmd| matches!(cmd, DisplayCommand::DrawImage { .. }))
+        .expect("DrawImage command for wpg pic child");
+    let stroke_idx = lists[0]
+        .commands
+        .iter()
+        .position(|cmd| {
+            matches!(
+                cmd,
+                DisplayCommand::StrokePath { color, .. }
+                    if *color == Rgba8::rgba(0x43, 0x72, 0xC4, 0xFF)
+            )
+        })
+        .expect("StrokePath command for connector");
+    let fill_idx = lists[0]
+        .commands
+        .iter()
+        .position(|cmd| {
+            matches!(
+                cmd,
+                DisplayCommand::FillPath { color, .. }
+                    if *color == Rgba8::rgba(0x43, 0x72, 0xC4, 0xFF)
+            )
+        })
+        .expect("FillPath command for triangle arrowhead");
+    assert!(img_idx < stroke_idx && stroke_idx < fill_idx);
+}
+
+#[test]
+fn consecutive_codeblock_paragraphs_emit_single_merged_shading_fill_rect() {
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+                <w:pPr><w:spacing w:after="120" w:line="240" w:lineRule="auto"/></w:pPr>
+                <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="Codeblock">
+                <w:name w:val="Codeblock"/>
+                <w:basedOn w:val="Normal"/>
+                <w:pPr>
+                    <w:pBdr>
+                        <w:top w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                        <w:left w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                        <w:bottom w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                        <w:right w:val="single" w:sz="4" w:space="2" w:color="auto"/>
+                    </w:pBdr>
+                    <w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>
+                    <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+                </w:pPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+            <w:body>
+                <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>line 1</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>line 2</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>line 3</w:t></w:r></w:p>
+                <w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/><w:spacing w:after="120"/></w:pPr><w:r><w:t>spaced 1</w:t></w:r></w:p>
+                <w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/></w:pPr><w:r><w:t>spaced 2</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:pgSz w:w="11906" w:h="16838"/>
+                    <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let ct = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+    );
+    let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+        ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+    ])
+    .expect("zip");
+    let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let lists =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+
+    let gray = Rgba8::rgba(0xD9, 0xD9, 0xD9, 0xFF);
+    let gray_rects: Vec<_> = lists[0]
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DisplayCommand::FillRect { rect, color } if *color == gray => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    // 1 merged rect for the 3 contiguous Codeblock lines + 2 separate rects for the 2 spaced paragraphs.
+    assert_eq!(gray_rects.len(), 3, "gray_rects={gray_rects:?}");
+    assert!(gray_rects[0].height() > gray_rects[1].height() * 2.5);
 }

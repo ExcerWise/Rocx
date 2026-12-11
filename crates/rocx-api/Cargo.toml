@@ -13,6 +13,7 @@ rocx-fonts = { workspace = true }
 rocx-i18n = { workspace = true }
 rocx-io = { workspace = true }
 rocx-layout = { workspace = true }
+rocx-recovery = { workspace = true }
 rocx-review = { workspace = true }
 rocx-sandbox = { workspace = true }
 rocx-store = { workspace = true }

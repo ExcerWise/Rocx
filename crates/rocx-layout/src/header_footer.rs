@@ -416,12 +416,17 @@ pub(crate) fn resolve_page_header_footer(
     let footer_present = !ftr_blocks_raw.is_empty();
     let max_push_cap = (args.spec.height_pt * 0.45).max(args.spec.margin_top_pt);
 
+    let top_gutter = if args.spec.gutter_at_top {
+        args.spec.gutter_pt
+    } else {
+        0.0
+    };
     let effective_top_pt = if args.spec.margin_top_signed_pt < 0.0 {
         args.spec.margin_top_pt
     } else if header_present {
         args.spec
             .margin_top_pt
-            .max((args.spec.header_distance_pt + hdr_h).min(max_push_cap))
+            .max((args.spec.header_distance_pt + top_gutter + hdr_h).min(max_push_cap))
     } else {
         args.spec.margin_top_pt
     };
@@ -440,7 +445,7 @@ pub(crate) fn resolve_page_header_footer(
         (args.spec.height_pt - effective_bottom_margin).max(effective_top_pt + 18.0);
 
     let mut headers = Vec::new();
-    let hdr_y0 = args.spec.header_distance_pt.max(0.0);
+    let hdr_y0 = (args.spec.header_distance_pt + top_gutter).max(0.0);
     if let Some(part) = hdr_part
         && header_present
     {
@@ -542,6 +547,7 @@ pub(crate) fn resolve_page_header_footer(
                                 has_overflow: false,
                                 diagram_shapes: Arc::from([]),
                                 attachment_card: None,
+                                shape_fill: None,
                             })),
                         });
                     }
@@ -568,6 +574,7 @@ pub(crate) fn resolve_page_header_footer(
                             anchor_char_x_pt: para_rect.x0,
                             page_index: args.page_info.page_index,
                             mirror_margins: args.spec.mirror_margins,
+                            in_header_footer: true,
                         }
                     }
                     Some((para_rect, _)) => AnchorResolveCtx {
@@ -579,6 +586,7 @@ pub(crate) fn resolve_page_header_footer(
                         anchor_char_x_pt: para_rect.x0,
                         page_index: args.page_info.page_index,
                         mirror_margins: args.spec.mirror_margins,
+                        in_header_footer: true,
                     },
                     None => AnchorResolveCtx {
                         page_rect,
@@ -589,6 +597,7 @@ pub(crate) fn resolve_page_header_footer(
                         anchor_char_x_pt: eff_left,
                         page_index: args.page_info.page_index,
                         mirror_margins: args.spec.mirror_margins,
+                        in_header_footer: true,
                     },
                 };
                 let (placement, obs_opt) =
@@ -1130,19 +1139,20 @@ fn any_attr<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a str> {
         .map(|a| a.value.as_ref())
 }
 
-fn any_rel_attr(el: &OoxmlElement) -> Option<&str> {
+pub(crate) fn any_rel_attr(el: &OoxmlElement) -> Option<&str> {
     el.attributes
         .iter()
         .find(|a| {
             (a.namespace == XmlNamespace::Rels
                 || a.namespace == XmlNamespace::Vml
-                || a.namespace == XmlNamespace::None)
-                && a.local_name.as_ref() == "id"
+                || a.namespace == XmlNamespace::None
+                || a.namespace.as_str() == rocx_store::OLE_OFFICE_NS)
+                && (a.local_name.as_ref() == "id" || a.local_name.as_ref() == "relid")
         })
         .map(|a| a.value.as_ref())
 }
 
-fn parse_css_props(style: &str) -> BTreeMap<String, String> {
+pub(crate) fn parse_css_props(style: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for decl in style.split(';') {
         if let Some((k, v)) = decl.split_once(':') {
@@ -1156,7 +1166,7 @@ fn parse_css_props(style: &str) -> BTreeMap<String, String> {
     out
 }
 
-fn parse_css_length_pt(raw: &str) -> Option<f64> {
+pub(crate) fn parse_css_length_pt(raw: &str) -> Option<f64> {
     let s = raw.trim().to_ascii_lowercase();
     if let Some(v) = s.strip_suffix("pt") {
         v.trim().parse::<f64>().ok().filter(|n| n.is_finite())
