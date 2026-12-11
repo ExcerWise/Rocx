@@ -1495,3 +1495,95 @@ fn word_authored_washout_image_renders_non_white_washed_pixels() {
     );
     assert_eq!(px[3], 255);
 }
+
+#[test]
+fn header_table_wpc_canvas_emits_fill_path_commands_with_expected_colors() {
+    const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    const WPC_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+
+    let hdr_xml = format!(
+        r#"<w:hdr xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wpc="{WPC_NS}" xmlns:wps="{WPS_NS}">
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2552"/></w:tblGrid>
+                <w:tr><w:tc><w:p><w:r>
+                    <mc:AlternateContent>
+                        <mc:Choice Requires="wpc">
+                            <w:drawing>
+                                <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+                                    <wp:simplePos x="0" y="0"/>
+                                    <wp:positionH relativeFrom="column"><wp:posOffset>127000</wp:posOffset></wp:positionH>
+                                    <wp:positionV relativeFrom="paragraph"><wp:posOffset>25400</wp:posOffset></wp:positionV>
+                                    <wp:extent cx="635000" cy="190500"/>
+                                    <wp:wrapNone/>
+                                    <wp:docPr id="1" name="HeaderLogo"/>
+                                    <a:graphic>
+                                        <a:graphicData uri="{WPC_NS}">
+                                            <wpc:wpc>
+                                                <wpc:bg><a:noFill/></wpc:bg>
+                                                <wpc:whole><a:ln><a:noFill/></a:ln></wpc:whole>
+                                                <wps:wsp>
+                                                    <wps:cNvPr id="2" name="WhitePart"/>
+                                                    <wps:spPr>
+                                                        <a:xfrm><a:off x="0" y="0"/><a:ext cx="127000" cy="127000"/></a:xfrm>
+                                                        <a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="10" y="10"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>
+                                                        <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+                                                        <a:ln><a:noFill/></a:ln>
+                                                    </wps:spPr>
+                                                </wps:wsp>
+                                                <wps:wsp>
+                                                    <wps:cNvPr id="3" name="BluePart"/>
+                                                    <wps:spPr>
+                                                        <a:xfrm><a:off x="127000" y="0"/><a:ext cx="254000" cy="127000"/></a:xfrm>
+                                                        <a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="5" y="10"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>
+                                                        <a:solidFill><a:srgbClr val="06376C"/></a:solidFill>
+                                                        <a:ln><a:noFill/></a:ln>
+                                                    </wps:spPr>
+                                                </wps:wsp>
+                                            </wpc:wpc>
+                                        </a:graphicData>
+                                    </a:graphic>
+                                </wp:anchor>
+                            </w:drawing>
+                        </mc:Choice>
+                        <mc:Fallback/>
+                    </mc:AlternateContent>
+                </w:r></w:p></w:tc></w:tr>
+            </w:tbl>
+        </w:hdr>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}">
+            <w:body>
+                <w:p><w:r><w:t>Hello</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:headerReference w:type="default" r:id="rIdHdr"/>
+                    <w:pgSz w:w="11906" w:h="16838"/>
+                    <w:pgMar w:top="1701" w:right="1134" w:bottom="1701" w:left="1134" w:header="708" w:footer="427" w:gutter="0"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg = build_test_pkg(
+        &doc_xml,
+        &hdr_xml,
+        solid_png_bytes(2, 2, [0, 0, 0, 255]),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#.to_vec(),
+    );
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let lists =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+
+    let fill_colors: Vec<Rgba8> = lists[0]
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DisplayCommand::FillPath { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert!(fill_colors.contains(&Rgba8::rgba(0xFF, 0xFF, 0xFF, 0xFF)));
+    assert!(fill_colors.contains(&Rgba8::rgba(0x06, 0x37, 0x6C, 0xFF)));
+}

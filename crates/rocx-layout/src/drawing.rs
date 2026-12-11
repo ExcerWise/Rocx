@@ -36,6 +36,9 @@ const ASVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main
 const DEFAULT_TBX_LR_INSET_PT: f64 = 7.2;
 const DEFAULT_TBX_TB_INSET_PT: f64 = 3.6;
 const PX_TO_PT: f64 = 72.0 / 96.0;
+const EMU_PER_PT: f64 = 12_700.0;
+const MAX_COMPOSITE_SHAPES: usize = 512;
+const MAX_COMPOSITE_DEPTH: usize = 8;
 
 /// Result of offline SVG dimension probing via `usvg`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -205,6 +208,7 @@ pub(crate) struct ParsedAnchoredDrawing {
     pub coord_v: AnchorPosCoordV,
     pub behind_doc: bool,
     pub allow_overlap: bool,
+    pub layout_in_cell: bool,
     pub wrap_kind: DrawingWrapKind,
     pub wrap_text: DrawingWrapText,
     pub wrap_dist: DrawingWrapPaddingPt,
@@ -904,6 +908,7 @@ pub(crate) fn parse_anchored_drawing(
 
     let behind_doc = attr_bool(anchor_el, "behindDoc");
     let allow_overlap = attr_bool(anchor_el, "allowOverlap");
+    let layout_in_cell = attr_bool(anchor_el, "layoutInCell");
     let wrap_dist = DrawingWrapPaddingPt {
         top: attr_emu_pt(anchor_el, "distT"),
         right: attr_emu_pt(anchor_el, "distR"),
@@ -965,6 +970,7 @@ pub(crate) fn parse_anchored_drawing(
         coord_v,
         behind_doc,
         allow_overlap,
+        layout_in_cell,
         wrap_kind,
         wrap_text,
         wrap_dist,
@@ -1297,10 +1303,27 @@ fn resolve_common_drawing<'a>(
     let (eff_left, eff_top, eff_right, eff_bottom) =
         parse_effect_extent(find_child_local(container, "effectExtent"));
 
-    let sp_pr = find_descendant_named(container, "spPr");
+    let wpc_el = find_descendant_named(container, "wpc");
+    let wgp_el = if wpc_el.is_none() {
+        find_descendant_named(container, "wgp")
+    } else {
+        None
+    };
+    let is_composite = wpc_el.is_some() || wgp_el.is_some();
+
+    let sp_pr = if is_composite {
+        None
+    } else {
+        find_descendant_named(container, "spPr")
+    };
     let xfrm = sp_pr.and_then(|sp| find_child_local(sp, "xfrm"));
     if cx_emu.is_none() || cy_emu.is_none() {
-        let ext = xfrm.and_then(|x| find_child_local(x, "ext"));
+        let ext = xfrm.and_then(|x| find_child_local(x, "ext")).or_else(|| {
+            wgp_el
+                .and_then(|g| find_child_local(g, "grpSpPr"))
+                .and_then(|gp| find_child_local(gp, "xfrm"))
+                .and_then(|x| find_child_local(x, "ext"))
+        });
         if cx_emu.is_none() {
             cx_emu = attr_opt_i64(ext, "cx");
         }
@@ -1318,7 +1341,11 @@ fn resolve_common_drawing<'a>(
     let flip_h = xfrm.is_some_and(|x| attr_bool(x, "flipH"));
     let flip_v = xfrm.is_some_and(|x| attr_bool(x, "flipV"));
 
-    let blip_fill = find_descendant_named(container, "blipFill");
+    let blip_fill = if is_composite {
+        None
+    } else {
+        find_descendant_named(container, "blipFill")
+    };
     let blip = blip_fill.and_then(|bf| find_child_local(bf, "blip"));
     let src_rect = blip_fill.and_then(|bf| find_child_local(bf, "srcRect"));
     let crop = parse_src_rect(src_rect);
@@ -1346,21 +1373,29 @@ fn resolve_common_drawing<'a>(
     let shape_spec = sp_pr.and_then(parse_shape_spec);
     let (linked_txbx_id, linked_txbx_seq) = resolve_linked_textbox_meta(container, part_id, pkg);
 
-    let (textbox_blocks, has_overflow) = resolve_textbox_blocks(
-        container,
-        unrotated_w,
-        unrotated_h,
-        opts.textbox_depth,
-        opts.layout_tbx,
-    );
-    let diagram_shapes = resolve_smartart_diagram_shapes(
-        pkg,
-        part_id,
-        drawing_id,
-        Rect::new(0.0, 0.0, unrotated_w, unrotated_h),
-        theme,
-        opts.measurer,
-    );
+    let (textbox_blocks, has_overflow) = if is_composite {
+        (Arc::from([]), false)
+    } else {
+        resolve_textbox_blocks(
+            container,
+            unrotated_w,
+            unrotated_h,
+            opts.textbox_depth,
+            opts.layout_tbx,
+        )
+    };
+    let diagram_shapes = if is_composite {
+        resolve_composite_vector_shapes(wpc_el, wgp_el, unrotated_w, unrotated_h, theme)
+    } else {
+        resolve_smartart_diagram_shapes(
+            pkg,
+            part_id,
+            drawing_id,
+            Rect::new(0.0, 0.0, unrotated_w, unrotated_h),
+            theme,
+            opts.measurer,
+        )
+    };
     let attachment_card = resolve_drawing_attachment_card(
         pkg,
         part_id,
@@ -1394,6 +1429,201 @@ fn resolve_common_drawing<'a>(
         image_effects,
         diagram_shapes,
         attachment_card,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct CompositeTransform {
+    off_x: f64,
+    off_y: f64,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+impl Default for CompositeTransform {
+    fn default() -> Self {
+        Self {
+            off_x: 0.0,
+            off_y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        }
+    }
+}
+
+fn resolve_composite_vector_shapes(
+    wpc_el: Option<&OoxmlElement>,
+    wgp_el: Option<&OoxmlElement>,
+    canvas_w_pt: f64,
+    canvas_h_pt: f64,
+    theme: &ThemeCatalog,
+) -> Arc<[DiagramShapeBox]> {
+    let mut out = Vec::new();
+    let root_tx = CompositeTransform::default();
+
+    if let Some(wpc) = wpc_el {
+        let bg_fill = find_child_local(wpc, "bg").and_then(|bg| {
+            if find_child_local(bg, "noFill").is_some() {
+                None
+            } else {
+                find_child_local(bg, "solidFill").and_then(|sf| resolve_drawingml_color(sf, theme))
+            }
+        });
+        let (_, whole_stroke, whole_stroke_w, _) = find_child_local(wpc, "whole")
+            .map_or((None, None, 0.0, ShapeStrokeDash::Solid), |whole| {
+                resolve_fill_and_stroke(whole, theme)
+            });
+        if bg_fill.is_some() || (whole_stroke.is_some() && whole_stroke_w > 0.0) {
+            out.push(DiagramShapeBox {
+                rect: Rect::new(0.0, 0.0, canvas_w_pt.max(0.0), canvas_h_pt.max(0.0)),
+                vector_path: None,
+                fill_color: bg_fill,
+                stroke_color: whole_stroke,
+                stroke_width_pt: whole_stroke_w,
+                runs: Vec::new(),
+            });
+        }
+        collect_composite_child_shapes(wpc, root_tx, 0, theme, &mut out);
+    } else if let Some(wgp) = wgp_el {
+        collect_wgp_shapes(wgp, root_tx, true, 0, theme, &mut out);
+    }
+
+    Arc::from(out)
+}
+
+fn collect_composite_child_shapes(
+    parent: &OoxmlElement,
+    tx: CompositeTransform,
+    depth: usize,
+    theme: &ThemeCatalog,
+    out: &mut Vec<DiagramShapeBox>,
+) {
+    if depth >= MAX_COMPOSITE_DEPTH || out.len() >= MAX_COMPOSITE_SHAPES {
+        return;
+    }
+    for child in &parent.children {
+        if out.len() >= MAX_COMPOSITE_SHAPES {
+            break;
+        }
+        let OoxmlNode::Element(ce) = child else {
+            continue;
+        };
+        match ce.local_name.as_ref() {
+            "wsp" => {
+                if let Some(shape) = resolve_composite_wsp(ce, tx, theme) {
+                    out.push(shape);
+                }
+            }
+            "wgp" => {
+                collect_wgp_shapes(ce, tx, false, depth + 1, theme, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_wgp_shapes(
+    wgp: &OoxmlElement,
+    parent: CompositeTransform,
+    is_root_group: bool,
+    depth: usize,
+    theme: &ThemeCatalog,
+    out: &mut Vec<DiagramShapeBox>,
+) {
+    if depth >= MAX_COMPOSITE_DEPTH || out.len() >= MAX_COMPOSITE_SHAPES {
+        return;
+    }
+    let xfrm = find_child_local(wgp, "grpSpPr").and_then(|gp| find_child_local(gp, "xfrm"));
+    let off = xfrm.and_then(|x| find_child_local(x, "off"));
+    let ext = xfrm.and_then(|x| find_child_local(x, "ext"));
+    let ch_off = xfrm.and_then(|x| find_child_local(x, "chOff"));
+    let ch_ext = xfrm.and_then(|x| find_child_local(x, "chExt"));
+
+    let x = attr_opt_i64(off, "x").unwrap_or(0) as f64;
+    let y = attr_opt_i64(off, "y").unwrap_or(0) as f64;
+    let cx = attr_opt_i64(ext, "cx").unwrap_or(0);
+    let cy = attr_opt_i64(ext, "cy").unwrap_or(0);
+    let chx = attr_opt_i64(ch_off, "x").unwrap_or(0) as f64;
+    let chy = attr_opt_i64(ch_off, "y").unwrap_or(0) as f64;
+    let chcx = attr_opt_i64(ch_ext, "cx").unwrap_or(0);
+    let chcy = attr_opt_i64(ch_ext, "cy").unwrap_or(0);
+
+    let gx = if is_root_group {
+        parent.off_x
+    } else {
+        parent.off_x + x * parent.scale_x
+    };
+    let gy = if is_root_group {
+        parent.off_y
+    } else {
+        parent.off_y + y * parent.scale_y
+    };
+    let gsx = if cx > 0 && chcx > 0 {
+        (cx as f64 / chcx as f64) * parent.scale_x
+    } else {
+        parent.scale_x
+    };
+    let gsy = if cy > 0 && chcy > 0 {
+        (cy as f64 / chcy as f64) * parent.scale_y
+    } else {
+        parent.scale_y
+    };
+    let child_tx = CompositeTransform {
+        off_x: gx - chx * gsx,
+        off_y: gy - chy * gsy,
+        scale_x: gsx,
+        scale_y: gsy,
+    };
+
+    collect_composite_child_shapes(wgp, child_tx, depth, theme, out);
+}
+
+fn resolve_composite_wsp(
+    wsp: &OoxmlElement,
+    tx: CompositeTransform,
+    theme: &ThemeCatalog,
+) -> Option<DiagramShapeBox> {
+    let sp_pr = find_child_local(wsp, "spPr")?;
+    let xfrm = find_child_local(sp_pr, "xfrm")?;
+    let off = find_child_local(xfrm, "off")?;
+    let ext = find_child_local(xfrm, "ext")?;
+
+    let x = attr_opt_i64(Some(off), "x")? as f64;
+    let y = attr_opt_i64(Some(off), "y")? as f64;
+    let cx = attr_opt_i64(Some(ext), "cx")?.max(0) as f64;
+    let cy = attr_opt_i64(Some(ext), "cy")?.max(0) as f64;
+
+    let x_pt = (tx.off_x + x * tx.scale_x) / EMU_PER_PT;
+    let y_pt = (tx.off_y + y * tx.scale_y) / EMU_PER_PT;
+    let w_pt = (cx * tx.scale_x) / EMU_PER_PT;
+    let h_pt = (cy * tx.scale_y) / EMU_PER_PT;
+    if !x_pt.is_finite() || !y_pt.is_finite() || w_pt <= 0.0 || h_pt <= 0.0 {
+        return None;
+    }
+
+    let child_rect = Rect::new(x_pt, y_pt, x_pt + w_pt, y_pt + h_pt);
+    let rot_deg = attr_opt_i64(Some(xfrm), "rot").map_or(0.0, |v| {
+        let deg = Angle60k(v as i32).to_degrees();
+        if deg.is_finite() { deg } else { 0.0 }
+    });
+    let flip_h = attr_bool(xfrm, "flipH");
+    let flip_v = attr_bool(xfrm, "flipV");
+
+    let (fill_color, stroke_color, stroke_width_pt, _) = resolve_fill_and_stroke(sp_pr, theme);
+    if fill_color.is_none() && (stroke_color.is_none() || stroke_width_pt <= 0.0) {
+        return None;
+    }
+
+    let vector_path = parse_shape_spec(sp_pr)
+        .and_then(|spec| build_shape_bez_path(&spec, child_rect, rot_deg, flip_h, flip_v));
+
+    Some(DiagramShapeBox {
+        rect: child_rect,
+        vector_path,
+        fill_color,
+        stroke_color,
+        stroke_width_pt,
+        runs: Vec::new(),
     })
 }
 
@@ -3730,6 +3960,7 @@ mod tests {
             coord_v: AnchorPosCoordV::Align(AnchorAlignV::Bottom),
             behind_doc: false,
             allow_overlap: true,
+            layout_in_cell: false,
             wrap_kind: DrawingWrapKind::None,
             wrap_text: DrawingWrapText::BothSides,
             wrap_dist: DrawingWrapPaddingPt::default(),

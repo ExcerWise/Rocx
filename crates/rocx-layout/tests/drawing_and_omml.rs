@@ -2681,3 +2681,283 @@ fn ole_and_media_cards_lay_out_and_paint_deterministically() {
         "D12 full vs incremental parity must hold with OLE & media cards"
     );
 }
+
+#[test]
+fn wpc_canvas_and_wgp_group_resolve_all_child_vector_shapes_in_z_order() {
+    const WPC_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+    const WGP_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wpc="{WPC_NS}" xmlns:wgp="{WGP_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline>
+                                <wp:extent cx="1080135" cy="207645"/>
+                                <wp:docPr id="1" name="CanvasLogo"/>
+                                <a:graphic>
+                                    <a:graphicData uri="{WPC_NS}">
+                                        <wpc:wpc>
+                                            <wpc:bg><a:noFill/></wpc:bg>
+                                            <wpc:whole><a:ln><a:noFill/></a:ln></wpc:whole>
+                                            <wps:wsp>
+                                                <wps:cNvPr id="2" name="BackWhite"/>
+                                                <wps:spPr>
+                                                    <a:xfrm><a:off x="127000" y="25400"/><a:ext cx="254000" cy="127000"/></a:xfrm>
+                                                    <a:custGeom>
+                                                        <a:pathLst><a:path w="100" h="100">
+                                                            <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+                                                            <a:lnTo><a:pt x="100" y="0"/></a:lnTo>
+                                                            <a:lnTo><a:pt x="100" y="100"/></a:lnTo>
+                                                            <a:close/>
+                                                        </a:path></a:pathLst>
+                                                    </a:custGeom>
+                                                    <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+                                                    <a:ln><a:noFill/></a:ln>
+                                                </wps:spPr>
+                                            </wps:wsp>
+                                            <wps:wsp>
+                                                <wps:cNvPr id="3" name="FrontBlue"/>
+                                                <wps:spPr>
+                                                    <a:xfrm><a:off x="0" y="0"/><a:ext cx="190500" cy="190500"/></a:xfrm>
+                                                    <a:custGeom>
+                                                        <a:pathLst><a:path w="200" h="200">
+                                                            <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+                                                            <a:lnTo><a:pt x="200" y="0"/></a:lnTo>
+                                                            <a:lnTo><a:pt x="100" y="200"/></a:lnTo>
+                                                            <a:close/>
+                                                        </a:path></a:pathLst>
+                                                    </a:custGeom>
+                                                    <a:solidFill><a:srgbClr val="06376C"/></a:solidFill>
+                                                    <a:ln><a:noFill/></a:ln>
+                                                </wps:spPr>
+                                            </wps:wsp>
+                                            <wgp:wgp>
+                                                <wgp:cNvGrpSpPr/>
+                                                <wgp:grpSpPr>
+                                                    <a:xfrm>
+                                                        <a:off x="254000" y="0"/>
+                                                        <a:ext cx="254000" cy="127000"/>
+                                                        <a:chOff x="100" y="50"/>
+                                                        <a:chExt cx="200" cy="100"/>
+                                                    </a:xfrm>
+                                                </wgp:grpSpPr>
+                                                <wps:wsp>
+                                                    <wps:cNvPr id="4" name="GroupedShape"/>
+                                                    <wps:spPr>
+                                                        <a:xfrm><a:off x="150" y="75"/><a:ext cx="100" cy="50"/></a:xfrm>
+                                                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                        <a:solidFill><a:srgbClr val="112233"/></a:solidFill>
+                                                    </wps:spPr>
+                                                </wps:wsp>
+                                            </wgp:wgp>
+                                        </wpc:wpc>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+            </w:body>
+        </w:document>"#
+    );
+
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &[]);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let p0 = match &layout.pages[0].columns[0].blocks[0] {
+        BlockBox::Paragraph(p) => p,
+        _ => panic!("expected paragraph"),
+    };
+    let db = p0.lines[0]
+        .spacers
+        .iter()
+        .find_map(|sp| match &sp.kind {
+            InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+            _ => None,
+        })
+        .expect("inline canvas drawing");
+
+    assert!(
+        db.vector_path.is_none(),
+        "composite canvas must not duplicate child 0 onto outer vector_path"
+    );
+    assert_eq!(db.diagram_shapes.len(), 3);
+    assert_eq!(
+        db.diagram_shapes[0].fill_color,
+        Some(RgbColor::new(0xFF, 0xFF, 0xFF))
+    );
+    assert_eq!(
+        db.diagram_shapes[1].fill_color,
+        Some(RgbColor::new(0x06, 0x37, 0x6C))
+    );
+    assert_eq!(
+        db.diagram_shapes[2].fill_color,
+        Some(RgbColor::new(0x11, 0x22, 0x33))
+    );
+    assert!(db.diagram_shapes[0].vector_path.is_some());
+    assert!(db.diagram_shapes[1].vector_path.is_some());
+
+    // Group maps chOff=(100,50), chExt=(200,100) into off=(254000,0)=20pt, ext=(254000,127000)=(20pt,10pt).
+    // Child at (150,75) size (100,50) -> offset (+5pt, +2.5pt) inside group = (25pt, 2.5pt), size (10pt, 5pt).
+    let g_shape = &db.diagram_shapes[2];
+    assert!(((g_shape.rect.x0 - db.rect.x0) - 25.0).abs() < 1e-3);
+    assert!(((g_shape.rect.y0 - db.rect.y0) - 2.5).abs() < 1e-3);
+    assert!((g_shape.rect.width() - 10.0).abs() < 1e-3);
+    assert!((g_shape.rect.height() - 5.0).abs() < 1e-3);
+}
+
+#[test]
+fn header_table_cell_anchored_wpc_canvas_resolves_in_cell_and_deduplicates_alternate_content() {
+    const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    const WPC_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+
+    let hdr_xml = format!(
+        r#"<w:hdr xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wpc="{WPC_NS}" xmlns:wps="{WPS_NS}">
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="0" w:type="auto"/>
+                    <w:tblInd w:w="108" w:type="dxa"/>
+                    <w:tblLayout w:type="fixed"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2552"/><w:gridCol w:w="3402"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="460"/></w:trPr>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="2552" w:type="dxa"/></w:tcPr>
+                        <w:p>
+                            <w:r>
+                                <mc:AlternateContent>
+                                    <mc:Choice Requires="wpc">
+                                        <w:drawing>
+                                            <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+                                                <wp:simplePos x="0" y="0"/>
+                                                <wp:positionH relativeFrom="column"><wp:posOffset>234950</wp:posOffset></wp:positionH>
+                                                <wp:positionV relativeFrom="paragraph"><wp:posOffset>52070</wp:posOffset></wp:positionV>
+                                                <wp:extent cx="1080135" cy="207645"/>
+                                                <wp:wrapNone/>
+                                                <wp:docPr id="16" name="CanvasLogo"/>
+                                                <a:graphic>
+                                                    <a:graphicData uri="{WPC_NS}">
+                                                        <wpc:wpc>
+                                                            <wpc:bg><a:noFill/></wpc:bg>
+                                                            <wpc:whole><a:ln><a:noFill/></a:ln></wpc:whole>
+                                                            <wps:wsp>
+                                                                <wps:cNvPr id="6" name="LogoPart1"/>
+                                                                <wps:spPr>
+                                                                    <a:xfrm><a:off x="0" y="0"/><a:ext cx="254000" cy="190500"/></a:xfrm>
+                                                                    <a:custGeom>
+                                                                        <a:pathLst><a:path w="100" h="100">
+                                                                            <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+                                                                            <a:lnTo><a:pt x="100" y="0"/></a:lnTo>
+                                                                            <a:lnTo><a:pt x="50" y="100"/></a:lnTo>
+                                                                            <a:close/>
+                                                                        </a:path></a:pathLst>
+                                                                    </a:custGeom>
+                                                                    <a:solidFill><a:srgbClr val="06376C"/></a:solidFill>
+                                                                    <a:ln><a:noFill/></a:ln>
+                                                                </wps:spPr>
+                                                            </wps:wsp>
+                                                        </wpc:wpc>
+                                                    </a:graphicData>
+                                                </a:graphic>
+                                            </wp:anchor>
+                                        </w:drawing>
+                                    </mc:Choice>
+                                    <mc:Fallback>
+                                        <w:drawing>
+                                            <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+                                                <wp:simplePos x="0" y="0"/>
+                                                <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                                                <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                                                <wp:extent cx="127000" cy="127000"/>
+                                                <wp:wrapNone/>
+                                                <wp:docPr id="17" name="FallbackDuplicate"/>
+                                            </wp:anchor>
+                                        </w:drawing>
+                                    </mc:Fallback>
+                                </mc:AlternateContent>
+                            </w:r>
+                        </w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="3402" w:type="dxa"/></w:tcPr>
+                        <w:p><w:r><w:t>Design Description</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>
+        </w:hdr>"#
+    );
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}">
+            <w:body>
+                <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:headerReference w:type="default" r:id="rIdHdr"/>
+                    <w:pgSz w:w="11906" w:h="16838"/>
+                    <w:pgMar w:top="1701" w:right="1134" w:bottom="1701" w:left="1134" w:header="708" w:footer="427" w:gutter="0"/>
+                </w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let extras = [ExtraPart {
+        part_path: "word/header1.xml",
+        rel_id: Some("rIdHdr"),
+        rel_type: Some(REL_TYPE_HEADER),
+        target: Some("header1.xml"),
+        owner_part_rels: None,
+        content_type: Some(CONTENT_TYPE_HEADER),
+        bytes: hdr_xml.into_bytes(),
+    }];
+    let pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras,
+    );
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let page = &layout.pages[0];
+
+    // Exactly 1 anchor (AlternateContent Choice only, Fallback ignored).
+    assert_eq!(page.floating_anchors.len(), 1);
+    let anchor = &page.floating_anchors[0];
+    let drawing = anchor.drawing.as_ref().expect("header canvas drawing");
+    assert_eq!(drawing.diagram_shapes.len(), 1);
+    assert_eq!(
+        drawing.diagram_shapes[0].fill_color,
+        Some(RgbColor::new(0x06, 0x37, 0x6C))
+    );
+
+    // Find cell (0,0)'s paragraph in laid-out header table and verify relative positioning.
+    let hdr_tbl = match &page.headers[0].blocks[0] {
+        BlockBox::Table(t) => t,
+        _ => panic!("expected header table"),
+    };
+    let cell0 = &hdr_tbl.rows[0].cells[0];
+    let cell_para = match &cell0.blocks[0] {
+        BlockBox::Paragraph(p) => p,
+        _ => panic!("expected cell paragraph"),
+    };
+    let expected_x0 = cell_para.content_rect.x0 + 234_950.0 / 12_700.0;
+    let expected_y0 = cell_para.content_rect.y0 + 52_070.0 / 12_700.0;
+    assert!(
+        (drawing.rect.x0 - expected_x0).abs() < 1e-2,
+        "expected x0={expected_x0}, got {}",
+        drawing.rect.x0
+    );
+    assert!(
+        (drawing.rect.y0 - expected_y0).abs() < 1e-2,
+        "expected y0={expected_y0}, got {}",
+        drawing.rect.y0
+    );
+    assert!(
+        (drawing.diagram_shapes[0].rect.x0 - expected_x0).abs() < 1e-2,
+        "child shape must be shifted to page coordinates"
+    );
+}

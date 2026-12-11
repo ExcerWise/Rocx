@@ -86,13 +86,21 @@ pub(crate) enum ExtractedWatermark {
     Picture(ExtractedPictureWatermark),
 }
 
+/// Floating anchor extracted from a header/footer paragraph or table cell.
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedHfAnchor {
+    pub(crate) para_id: NodeId,
+    pub(crate) in_table_cell: bool,
+    pub(crate) parsed: ParsedAnchoredDrawing,
+}
+
 /// Parsed single header or footer part with watermark blocks separated out of `flow_blocks`.
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedHfPart {
     pub(crate) part_id: PartId,
     pub(crate) flow_blocks: Vec<StoryBlock>,
     pub(crate) watermarks: Vec<ExtractedWatermark>,
-    pub(crate) floating_anchors: Vec<ParsedAnchoredDrawing>,
+    pub(crate) floating_anchors: Vec<ParsedHfAnchor>,
     pub(crate) has_dynamic_fields: bool,
 }
 
@@ -235,6 +243,8 @@ pub(crate) fn build_hf_catalog(
                         pkg,
                         &part_id,
                         sp.element.as_ref(),
+                        sp.element.id,
+                        false,
                         theme,
                         options,
                         &mut floating_anchors,
@@ -243,7 +253,17 @@ pub(crate) fn build_hf_catalog(
                         flow_blocks.push(StoryBlock::Paragraph(sp));
                     }
                 }
-                StoryBlock::Table(tbl) => flow_blocks.push(StoryBlock::Table(tbl)),
+                StoryBlock::Table(tbl) => {
+                    collect_hf_table_anchored_drawings(
+                        pkg,
+                        &part_id,
+                        tbl.element.as_ref(),
+                        theme,
+                        options,
+                        &mut floating_anchors,
+                    );
+                    flow_blocks.push(StoryBlock::Table(tbl));
+                }
                 StoryBlock::SubDocument { .. } => {}
             }
         }
@@ -462,9 +482,17 @@ pub(crate) fn resolve_page_header_footer(
     let hf_anchors_wrap = read
         .compat
         .applies(CompatibilityRule::HeaderFooterAnchorsWrapText);
-    for (slot_pid, anchor_y) in [
-        (slots[hdr_role as usize].as_ref(), hdr_y0),
-        (slots[ftr_role as usize].as_ref(), ftr_y0),
+    for (slot_pid, anchor_y, slot_blocks) in [
+        (
+            slots[hdr_role as usize].as_ref(),
+            hdr_y0,
+            headers.first().map(|h| h.blocks.as_ref()),
+        ),
+        (
+            slots[ftr_role as usize].as_ref(),
+            ftr_y0,
+            footers.first().map(|f| f.blocks.as_ref()),
+        ),
     ] {
         let Some(pid) = slot_pid else {
             continue;
@@ -519,18 +547,52 @@ pub(crate) fn resolve_page_header_footer(
                     }
                 }
             }
-            let ctx = AnchorResolveCtx {
-                page_rect,
-                margin_rect,
-                col_rect: margin_rect,
-                anchor_para_y_pt: anchor_y,
-                anchor_line_y_pt: anchor_y,
-                anchor_char_x_pt: eff_left,
-                page_index: args.page_info.page_index,
-                mirror_margins: args.spec.mirror_margins,
-            };
-            for parsed in &part.floating_anchors {
-                let (placement, obs_opt) = resolve_anchor_placement(parsed, ctx, read.compat);
+            for hf_anchor in &part.floating_anchors {
+                let origin =
+                    slot_blocks.and_then(|bs| find_hf_anchor_origin(bs, hf_anchor.para_id, None));
+                let ctx = match origin {
+                    Some((para_rect, Some(cell_rect)))
+                        if hf_anchor.in_table_cell && hf_anchor.parsed.layout_in_cell =>
+                    {
+                        AnchorResolveCtx {
+                            page_rect,
+                            margin_rect,
+                            col_rect: Rect::new(
+                                para_rect.x0,
+                                cell_rect.y0,
+                                para_rect.x1,
+                                cell_rect.y1,
+                            ),
+                            anchor_para_y_pt: para_rect.y0,
+                            anchor_line_y_pt: para_rect.y0,
+                            anchor_char_x_pt: para_rect.x0,
+                            page_index: args.page_info.page_index,
+                            mirror_margins: args.spec.mirror_margins,
+                        }
+                    }
+                    Some((para_rect, _)) => AnchorResolveCtx {
+                        page_rect,
+                        margin_rect,
+                        col_rect: margin_rect,
+                        anchor_para_y_pt: para_rect.y0,
+                        anchor_line_y_pt: para_rect.y0,
+                        anchor_char_x_pt: para_rect.x0,
+                        page_index: args.page_info.page_index,
+                        mirror_margins: args.spec.mirror_margins,
+                    },
+                    None => AnchorResolveCtx {
+                        page_rect,
+                        margin_rect,
+                        col_rect: margin_rect,
+                        anchor_para_y_pt: anchor_y,
+                        anchor_line_y_pt: anchor_y,
+                        anchor_char_x_pt: eff_left,
+                        page_index: args.page_info.page_index,
+                        mirror_margins: args.spec.mirror_margins,
+                    },
+                };
+                let (placement, obs_opt) =
+                    resolve_anchor_placement(&hf_anchor.parsed, ctx, read.compat);
                 watermark_anchors.push(placement);
                 if hf_anchors_wrap && let Some(obs) = obs_opt {
                     wrap_obstacles.push(obs);
@@ -553,13 +615,72 @@ pub(crate) fn resolve_page_header_footer(
     })
 }
 
+fn find_hf_anchor_origin(
+    blocks: &[BlockBox],
+    target_para_id: NodeId,
+    enclosing_cell: Option<Rect>,
+) -> Option<(Rect, Option<Rect>)> {
+    for blk in blocks {
+        match blk {
+            BlockBox::Paragraph(p) => {
+                if p.paragraph_id == target_para_id {
+                    return Some((p.content_rect, enclosing_cell));
+                }
+            }
+            BlockBox::Table(t) => {
+                for row in t.rows.iter() {
+                    for cell in row.cells.iter() {
+                        if let Some(found) =
+                            find_hf_anchor_origin(&cell.blocks, target_para_id, Some(cell.rect))
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+    None
+}
+
+fn collect_hf_table_anchored_drawings(
+    pkg: &OoxmlPackage,
+    part_id: &PartId,
+    tbl: &OoxmlElement,
+    theme: &ThemeCatalog,
+    options: &LayoutOptions<'_>,
+    out: &mut Vec<ParsedHfAnchor>,
+) {
+    let mut stack = vec![tbl];
+    let mut visited = 0_usize;
+    while let Some(el) = stack.pop() {
+        visited += 1;
+        if visited > 16_384 {
+            break;
+        }
+        if el.is_wml("p") {
+            collect_hf_anchored_drawings(pkg, part_id, el, el.id, true, theme, options, out);
+            continue;
+        }
+        for child in el.children.iter().rev() {
+            if let OoxmlNode::Element(ce) = child {
+                stack.push(ce);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect_hf_anchored_drawings(
     pkg: &OoxmlPackage,
     part_id: &PartId,
     para: &OoxmlElement,
+    para_id: NodeId,
+    in_table_cell: bool,
     theme: &ThemeCatalog,
     options: &LayoutOptions<'_>,
-    out: &mut Vec<ParsedAnchoredDrawing>,
+    out: &mut Vec<ParsedHfAnchor>,
 ) {
     let mut stack = vec![para];
     let mut visited = 0_usize;
@@ -567,6 +688,23 @@ fn collect_hf_anchored_drawings(
         visited += 1;
         if visited > 4_096 {
             break;
+        }
+        if el.local_name.as_ref() == "AlternateContent" {
+            let chosen = el
+                .children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .find(|c| c.local_name.as_ref() == "Choice")
+                .or_else(|| {
+                    el.children
+                        .iter()
+                        .filter_map(OoxmlNode::as_element)
+                        .find(|c| c.local_name.as_ref() == "Fallback")
+                });
+            if let Some(branch) = chosen {
+                stack.push(branch);
+            }
+            continue;
         }
         if el.is_wml("drawing") && drawing_is_anchored(el) {
             if let Some(parsed) = parse_anchored_drawing(
@@ -580,11 +718,15 @@ fn collect_hf_anchored_drawings(
                     ..crate::drawing::DrawingResolveOptions::default()
                 },
             ) {
-                out.push(parsed);
+                out.push(ParsedHfAnchor {
+                    para_id,
+                    in_table_cell,
+                    parsed,
+                });
             }
             continue;
         }
-        for child in &el.children {
+        for child in el.children.iter().rev() {
             if let OoxmlNode::Element(ce) = child {
                 stack.push(ce);
             }
