@@ -19,3 +19,5 @@ For UI elements that require scrollbars, make sure that the scrollbar is not ove
 List containers, must not scroll their borders with the contents.
 
 All text labels must be high enough to contain typography ascenders and descenders.
+
+Workspace version is defined once in root Cargo.toml under [workspace.package]. All member crates must inherit it via version.workspace = true, and apps/rocx/assets/macos/Info.plist must stay aligned on releases.
