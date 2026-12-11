@@ -2302,3 +2302,194 @@ fn list_indentation_precedence_and_codeblock_shading_joining() {
     assert!(!paras[4].borders.iter().any(|b| b.edge == BorderEdgeKind::Top || b.edge == BorderEdgeKind::Bottom));
     assert!(paras[5].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
 }
+
+fn layout_codeblock_border_doc(body_paras: &str, page_h_twips: u32) -> rocx_layout::DocumentLayout {
+    let ct = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+        r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+        r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+        r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#,
+        r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
+        r#"<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#,
+        r#"</Types>"#,
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+    );
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+                <w:pPr><w:spacing w:after="120" w:line="240" w:lineRule="auto"/></w:pPr>
+                <w:rPr><w:rFonts w:ascii="Carlito" w:hAnsi="Carlito"/><w:sz w:val="22"/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="Codeblock">
+                <w:name w:val="Codeblock"/>
+                <w:basedOn w:val="Normal"/>
+                <w:pPr>
+                    <w:pBdr>
+                        <w:top w:val="single" w:sz="4" w:space="2" w:color="000000"/>
+                        <w:left w:val="single" w:sz="4" w:space="2" w:color="000000"/>
+                        <w:bottom w:val="single" w:sz="4" w:space="2" w:color="000000"/>
+                        <w:right w:val="single" w:sz="4" w:space="2" w:color="000000"/>
+                    </w:pBdr>
+                    <w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>
+                    <w:spacing w:after="0" w:line="240" w:lineRule="auto"/>
+                </w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="Tight">
+                <w:name w:val="Tight"/>
+                <w:basedOn w:val="Normal"/>
+                <w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            {body_paras}
+            <w:sectPr><w:pgSz w:w="8640" w:h="{page_h_twips}"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+        ("word/settings.xml".to_owned(), settings.as_bytes()),
+    ])
+    .expect("zip");
+    let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+    let measurer = ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+    layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout")
+}
+
+#[test]
+fn codeblock_group_across_page_break_suppresses_split_borders_and_preserves_following_spacing() {
+    use std::fmt::Write as _;
+    let mut body = String::new();
+    for idx in 0..14 {
+        let _ = writeln!(
+            &mut body,
+            r#"<w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>line {idx}</w:t></w:r></w:p>"#
+        );
+    }
+    body.push_str(
+        r#"<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t>Note: GUIDs are defined by drone provider.</w:t></w:r></w:p>"#,
+    );
+    // Page height 3240 twips = 162pt, top/bottom margins = 36pt -> 90pt printable height (~6-7 lines/page).
+    let layout = layout_codeblock_border_doc(&body, 3240);
+    assert!(layout.pages.len() >= 2, "expected multi-page split, got {} pages", layout.pages.len());
+
+    let p0 = page_paragraphs(&layout, 0);
+    let p1 = page_paragraphs(&layout, 1);
+    assert!(!p0.is_empty() && !p1.is_empty());
+
+    // First paragraph on page 0 keeps Top border and has no Bottom border.
+    assert!(p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Top));
+    assert!(!p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+
+    // Last Codeblock on page 0 must suppress Bottom border across automatic page break.
+    let p0_last = p0.last().expect("page 0 last");
+    assert!(!p0_last.borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!((p0_last.shadings[0].rect.y1 - p0_last.content_rect.y1).abs() < 1e-6);
+
+    // First Codeblock on page 1 must suppress Top & Between borders.
+    assert_eq!(p1[0].style_id.as_deref(), Some("Codeblock"));
+    assert!(!p1[0].borders.iter().any(|b| matches!(b.edge, BorderEdgeKind::Top | BorderEdgeKind::Between)));
+    assert!((p1[0].shadings[0].rect.y0 - p1[0].content_rect.y0).abs() < 1e-6);
+
+    // Find Note paragraph across remaining pages and ensure it starts below final Codeblock bottom border.
+    let mut prev_cb: Option<&rocx_layout::ParagraphBox> = None;
+    let mut note_para: Option<&rocx_layout::ParagraphBox> = None;
+    for page_idx in 0..layout.pages.len() {
+        for para in page_paragraphs(&layout, page_idx) {
+            if para.style_id.as_deref() == Some("Codeblock") {
+                prev_cb = Some(para);
+            } else if note_para.is_none() {
+                note_para = Some(para);
+            }
+        }
+    }
+    let last_cb = prev_cb.expect("last Codeblock");
+    let note = note_para.expect("Note paragraph");
+    assert!(last_cb.borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    let bot_border = last_cb.borders.iter().find(|b| b.edge == BorderEdgeKind::Bottom).unwrap();
+    assert!(
+        note.content_rect.y0 >= bot_border.rect.y1 - 1e-6,
+        "Note content_rect.y0={} overlaps bottom border y1={}",
+        note.content_rect.y0,
+        bot_border.rect.y1
+    );
+}
+
+#[test]
+fn single_bordered_paragraph_split_across_page_suppresses_inner_top_bottom_borders() {
+    let words = "alpha beta gamma delta epsilon zeta eta theta ".repeat(35);
+    let body = format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>{words}</w:t></w:r></w:p>"#
+    );
+    let layout = layout_codeblock_border_doc(&body, 3240);
+    assert!(layout.pages.len() >= 2, "expected single bordered paragraph to split");
+
+    let p0 = page_paragraphs(&layout, 0);
+    let p1 = page_paragraphs(&layout, 1);
+    assert!(p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Top));
+    assert!(!p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!(!p1[0].borders.iter().any(|b| matches!(b.edge, BorderEdgeKind::Top | BorderEdgeKind::Between)));
+    if layout.pages.len() == 2 {
+        assert!(p1[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    }
+}
+
+#[test]
+fn bordered_paragraph_reserves_top_border_extent_at_page_top_and_after_zero_space() {
+    let body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Tight"/></w:pPr><w:r><w:t>Before block</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>Inside box</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Tight"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Next page</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Codeblock"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Top of page 3</w:t></w:r></w:p>
+    "#;
+    let layout = layout_codeblock_border_doc(body, 15840);
+    assert_eq!(layout.pages.len(), 3);
+
+    let p0 = page_paragraphs(&layout, 0);
+    let tight_before = p0[0];
+    let cb = p0[1];
+    let cb_top = cb.borders.iter().find(|b| b.edge == BorderEdgeKind::Top).expect("top border");
+    assert!(
+        cb_top.rect.y0 >= tight_before.content_rect.y1 - 1e-6,
+        "cb_top.rect.y0={} < prev content_rect.y1={}",
+        cb_top.rect.y0,
+        tight_before.content_rect.y1
+    );
+
+    let p2 = page_paragraphs(&layout, 2);
+    let top_cb = p2[0];
+    let page2_top_bdr = top_cb.borders.iter().find(|b| b.edge == BorderEdgeKind::Top).expect("page2 top border");
+    assert!(
+        page2_top_bdr.rect.y0 >= 36.0 - 1e-6,
+        "top border y0={} intruded into top margin",
+        page2_top_bdr.rect.y0
+    );
+}
+
+#[test]
+fn explicit_page_break_preserves_bottom_and_top_borders_for_same_group() {
+    let body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>Page 1 code</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Codeblock"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Page 2 code</w:t></w:r></w:p>
+    "#;
+    let layout = layout_codeblock_border_doc(body, 15840);
+    assert_eq!(layout.pages.len(), 2);
+
+    let p0 = page_paragraphs(&layout, 0);
+    let p1 = page_paragraphs(&layout, 1);
+    assert!(p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
+    assert!(p1[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Top));
+}

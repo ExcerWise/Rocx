@@ -2838,10 +2838,12 @@ mod row_pagination {
     use crate::limits::MAX_TABLE_DEPTH;
     use crate::line_break::{
         ActiveColumnPage, BuildParagraphInput, BuiltParagraphLines, NoteMarkContext,
-        PaginationCursor, PrewalkedParagraph, advance_column_or_page_cursor,
-        advance_paragraph_marker, at_column_top, build_paragraph_decorations,
-        build_paragraph_lines, compute_inter_paragraph_gap, count_fitting_lines, default_page_info,
-        extract_outline_level, find_wml_child, measure_pieces_min_max_width,
+        PaginationCursor, ParagraphBorderSuppression, PrewalkedParagraph,
+        advance_column_or_page_cursor, advance_paragraph_marker, at_column_top,
+        border_group_matches, build_paragraph_decorations_with_suppression,
+        build_paragraph_lines, compute_inter_paragraph_gap, count_fitting_lines,
+        default_page_info, extract_outline_level, find_wml_child, measure_pieces_min_max_width,
+        next_para_continues_border_group, para_bottom_border_pad_pt, para_top_border_pad_pt,
         record_settled_para_metadata, translate_line_box, wml_attr,
     };
     use crate::model::{
@@ -3397,7 +3399,7 @@ mod row_pagination {
     fn measure_cell_blocks_height(blocks: &[CellBuiltBlock], fixed_spacing: bool) -> f64 {
         let mut y = 0.0_f64;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
-        for blk in blocks {
+        for (idx, blk) in blocks.iter().enumerate() {
             match blk {
                 CellBuiltBlock::Paragraph(p) => {
                     let (gap, _, _) = compute_inter_paragraph_gap(
@@ -3406,7 +3408,15 @@ mod row_pagination {
                         prev_para.is_none(),
                         fixed_spacing,
                     );
-                    y += gap + paragraph_natural_height(p);
+                    let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
+                    let next_para = blocks.get(idx + 1).and_then(|n| match n {
+                        CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
+                        CellBuiltBlock::NestedTable(_) => None,
+                    });
+                    let next_same = next_para_continues_border_group(p, next_para);
+                    let pad_t = para_top_border_pad_pt(p, prev_same);
+                    let pad_b = para_bottom_border_pad_pt(p, next_same);
+                    y += gap + pad_t + paragraph_natural_height(p) + pad_b;
                     prev_para = Some(p);
                 }
                 CellBuiltBlock::NestedTable(tbl) => {
@@ -3512,6 +3522,7 @@ mod row_pagination {
                 ap.cursor_y += prev_p.para_style.space_after_pt;
             }
             ap.last_para_in_col = None;
+            ap.continued_border_para = None;
         }
 
         // Handle floating table (`w:tblpPr`) + `DoNotBreakWrappedTables` + wrap obstacles.
@@ -3566,6 +3577,7 @@ mod row_pagination {
                 let rect = Rect::new(x0, y0, x0 + table.table_width_pt, y0 + total_h);
                 register_float_table_obstacle_and_cursor(ap, fp, rect);
                 ap.last_para_in_col = None;
+                ap.continued_border_para = None;
                 return Ok(());
             }
             return paginate_table_fragments(pages, &mut cursor, table, Some(fp), settlement);
@@ -3975,6 +3987,7 @@ mod row_pagination {
                     ap.cursor_y = rect.y1;
                 }
                 ap.last_para_in_col = None;
+                ap.continued_border_para = None;
                 placed_any_table_frag = true;
             }
 
@@ -4118,7 +4131,8 @@ mod row_pagination {
         while b_idx < blocks.len() {
             match &blocks[b_idx] {
                 CellBuiltBlock::Paragraph(p) => {
-                    let (gap, _, _) = if l_idx == 0 {
+                    let is_first = l_idx == 0;
+                    let (gap, _, _) = if is_first {
                         compute_inter_paragraph_gap(
                             prev_para,
                             p,
@@ -4128,22 +4142,37 @@ mod row_pagination {
                     } else {
                         (0.0, 0.0, false)
                     };
-                    let rem = (avail_inner - cur_y - gap).max(0.0);
+                    let suppress_top = !is_first || prev_para.is_some_and(|pr| border_group_matches(pr, p));
+                    let pad_t = para_top_border_pad_pt(p, suppress_top);
+                    let next_para = blocks.get(b_idx + 1).and_then(|n| match n {
+                        CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
+                        CellBuiltBlock::NestedTable(_) => None,
+                    });
+                    let suppress_bottom_at_end = next_para_continues_border_group(p, next_para);
+                    let final_pad_b = para_bottom_border_pad_pt(p, suppress_bottom_at_end);
+                    let rem = (avail_inner - cur_y - gap - pad_t).max(0.0);
                     if p.lines.is_empty() {
                         let eh = p.empty_line_height_pt;
-                        if cur_y + gap + eh > avail_inner + 0.5
+                        if cur_y + gap + pad_t + eh + final_pad_b > avail_inner + 0.5
                             && !(force_progress && out.is_empty())
                         {
                             break;
                         }
                         out.push(CellBuiltBlock::Paragraph(p.clone()));
-                        cur_y += gap + eh;
+                        cur_y += gap + pad_t + eh + final_pad_b;
                         prev_para = Some(p);
                         b_idx += 1;
                         l_idx = 0;
                         continue;
                     }
-                    let fitting = count_fitting_lines(&p.lines[l_idx..], rem);
+                    let rem_len = p.lines.len() - l_idx;
+                    let mut fitting = count_fitting_lines(&p.lines[l_idx..], rem);
+                    if fitting == rem_len && final_pad_b > 0.0 {
+                        let rem_h: f64 = p.lines[l_idx..].iter().map(|l| l.rect.height()).sum();
+                        if rem_h + final_pad_b > rem + 0.5 {
+                            fitting = fitting.saturating_sub(1);
+                        }
+                    }
                     let take = if fitting > 0 {
                         fitting
                     } else if force_progress && out.is_empty() {
@@ -4154,8 +4183,13 @@ mod row_pagination {
                     let mut frag_p = (**p).clone();
                     frag_p.lines = p.lines[l_idx..l_idx + take].to_vec();
                     let frag_h: f64 = frag_p.lines.iter().map(|l| l.rect.height()).sum();
+                    let pad_b = if l_idx + take >= p.lines.len() {
+                        final_pad_b
+                    } else {
+                        0.0
+                    };
                     out.push(CellBuiltBlock::Paragraph(Box::new(frag_p)));
-                    cur_y += gap + frag_h;
+                    cur_y += gap + pad_t + frag_h + pad_b;
                     prev_para = Some(p);
                     l_idx += take;
                     if l_idx >= p.lines.len() {
@@ -4597,7 +4631,7 @@ mod row_pagination {
         let mut cur_y = origin.y0;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
 
-        for blk in blocks {
+        for (idx, blk) in blocks.iter().enumerate() {
             match blk {
                 CellBuiltBlock::Paragraph(p) => {
                     let (gap, space_before_col, ctx_applied) = compute_inter_paragraph_gap(
@@ -4606,7 +4640,14 @@ mod row_pagination {
                         prev_para.is_none(),
                         flags.fixed_spacing,
                     );
-                    let frag_y0 = cur_y + gap;
+                    let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
+                    let next_para = blocks.get(idx + 1).and_then(|n| match n {
+                        CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
+                        CellBuiltBlock::NestedTable(_) => None,
+                    });
+                    let suppress_bottom = next_para_continues_border_group(p, next_para);
+                    let pad_t = para_top_border_pad_pt(p, prev_same);
+                    let frag_y0 = cur_y + gap + pad_t;
                     let para_box = materialize_cell_paragraph(
                         p,
                         prev_para,
@@ -4617,9 +4658,14 @@ mod row_pagination {
                             y0: frag_y0,
                             space_before_col,
                             ctx_applied,
+                            suppression: ParagraphBorderSuppression {
+                                suppress_top: prev_same,
+                                suppress_bottom,
+                                allow_between: prev_same,
+                            },
                         },
                     );
-                    let next_y = para_box.content_rect.y1;
+                    let next_y = para_box.rect.y1;
                     let emitted = !flags.clip_exact || frag_y0 < origin.max_y1;
                     if emitted {
                         out.push(BlockBox::Paragraph(Arc::new(para_box)));
@@ -4674,6 +4720,7 @@ mod row_pagination {
         y0: f64,
         space_before_col: f64,
         ctx_applied: bool,
+        suppression: ParagraphBorderSuppression,
     }
 
     fn materialize_cell_paragraph(
@@ -4684,8 +4731,13 @@ mod row_pagination {
     ) -> ParagraphBox {
         if p.lines.is_empty() {
             let content_rect = Rect::new(pos.x0, pos.y0, pos.x1, pos.y0 + p.empty_line_height_pt);
-            let (borders, shadings, outer_rect) =
-                build_paragraph_decorations(prev_para, p, content_rect, prev_block);
+            let (borders, shadings, outer_rect) = build_paragraph_decorations_with_suppression(
+                prev_para,
+                p,
+                content_rect,
+                prev_block,
+                pos.suppression,
+            );
             let sdt_controls = crate::line_break::resolve_sdt_controls_for_fragment(
                 &p.sdt_controls,
                 &[],
@@ -4730,8 +4782,13 @@ mod row_pagination {
             cur_y += lh;
         }
         let content_rect = Rect::new(pos.x0, pos.y0, pos.x1, cur_y);
-        let (borders, shadings, outer_rect) =
-            build_paragraph_decorations(prev_para, p, content_rect, prev_block);
+        let (borders, shadings, outer_rect) = build_paragraph_decorations_with_suppression(
+            prev_para,
+            p,
+            content_rect,
+            prev_block,
+            pos.suppression,
+        );
         let lines_arc: Arc<[crate::model::LineBox]> = Arc::from(shifted_lines);
         let sdt_controls = crate::line_break::resolve_sdt_controls_for_fragment(
             &p.sdt_controls,

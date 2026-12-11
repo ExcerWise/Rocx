@@ -7052,6 +7052,7 @@ pub(crate) struct ActiveColumnPage {
     pub(crate) col_blocks: Vec<Vec<BlockBox>>,
     pub(crate) committed_bands: Vec<CommittedColumnBand>,
     pub(crate) last_para_in_col: Option<Arc<BuiltParagraphLines>>,
+    pub(crate) continued_border_para: Option<Arc<BuiltParagraphLines>>,
     pub(crate) footnotes: Vec<BlockBox>,
     pub(crate) endnotes: Vec<BlockBox>,
     pub(crate) note_separators: Vec<BorderBox>,
@@ -7091,6 +7092,7 @@ impl ActiveColumnPage {
             col_blocks,
             committed_bands: Vec::new(),
             last_para_in_col: None,
+            continued_border_para: None,
             footnotes: Vec::new(),
             endnotes: Vec::new(),
             note_separators: Vec::new(),
@@ -7192,6 +7194,7 @@ fn transition_continuous_stream_section(
     last_ap.cur_col_idx = 0;
     last_ap.col_blocks = vec![Vec::new(); num_cols];
     last_ap.last_para_in_col = None;
+    last_ap.continued_border_para = None;
 }
 
 fn paginate_and_settle(
@@ -7595,6 +7598,7 @@ fn transition_section_page(
                     last_ap.cur_col_idx = 0;
                     last_ap.col_blocks = vec![Vec::new(); num_cols];
                     last_ap.last_para_in_col = None;
+                    last_ap.continued_border_para = None;
                     return Ok(());
                 }
             }
@@ -8548,7 +8552,26 @@ fn pack_note_queue_into_height(
     let mut prev_p: Option<Arc<BuiltParagraphLines>> = None;
     let mut placed_any = false;
 
-    while let Some(front) = queue.front_mut() {
+    while !queue.is_empty() {
+        let (next_after_front_is_border_match, next_contextual_collapse) = {
+            let Some(front) = queue.front() else {
+                break;
+            };
+            let next_p = queue.get(1).and_then(|n| match &n.item {
+                PendingSectionItem::Paragraph { para: np, .. } => Some(np.as_ref()),
+                _ => None,
+            });
+            match &front.item {
+                PendingSectionItem::Paragraph { para, .. } => (
+                    next_para_continues_border_group(para, next_p),
+                    next_p.is_some_and(|np| should_collapse_contextual(para, np)),
+                ),
+                _ => (false, false),
+            }
+        };
+        let Some(front) = queue.front_mut() else {
+            break;
+        };
         match &front.item {
             PendingSectionItem::Paragraph { para, .. } => {
                 let (gap, sb_col, ctx_a) = if front.line_start == 0 {
@@ -8556,17 +8579,40 @@ fn pack_note_queue_into_height(
                 } else {
                     (0.0, 0.0, false)
                 };
+                let is_first = front.line_start == 0;
+                let prev_same = is_first
+                    && prev_p
+                        .as_deref()
+                        .is_some_and(|pr| border_group_matches(pr, para));
+                let suppress_top = !is_first || prev_same;
+                let pad_t = para_top_border_pad_pt(para, suppress_top);
+                let final_pad_b =
+                    para_bottom_border_pad_pt(para, next_after_front_is_border_match);
                 if para.lines.is_empty() {
                     let h = para.empty_line_height_pt;
-                    if cur_y + gap + h > avail_h + 0.5 && (placed_any || !force_one_unit) {
+                    if cur_y + gap + pad_t + h + final_pad_b > avail_h + 0.5
+                        && (placed_any || !force_one_unit)
+                    {
                         break;
                     }
-                    let y0 = cur_y + gap;
-                    let rect = Rect::new(x0, y0, x0 + col_width, y0 + h);
+                    let y0 = cur_y + gap + pad_t;
+                    let content_rect = Rect::new(x0, y0, x0 + col_width, y0 + h);
+                    let (borders, shadings, outer_rect) =
+                        build_paragraph_decorations_with_suppression(
+                            prev_p.as_deref(),
+                            para,
+                            content_rect,
+                            out.last_mut(),
+                            ParagraphBorderSuppression {
+                                suppress_top,
+                                suppress_bottom: next_after_front_is_border_match,
+                                allow_between: prev_same,
+                            },
+                        );
                     let sdt_controls = resolve_sdt_controls_for_fragment(
                         &para.sdt_controls,
                         &[],
-                        rect,
+                        content_rect,
                         x0 + para.empty_caret_x_rel,
                         y0 + para.empty_baseline_y_pt,
                         h,
@@ -8575,38 +8621,49 @@ fn pack_note_queue_into_height(
                         part_id: para.part_id.clone(),
                         paragraph_id: para.paragraph_id,
                         style_id: para.style_id.clone(),
-                        rect,
-                        content_rect: rect,
+                        rect: outer_rect,
+                        content_rect,
                         utf16_len: para.utf16_len,
                         is_rtl: para.is_rtl,
                         empty_line_height_pt: h,
                         empty_baseline_y_pt: y0 + para.empty_baseline_y_pt,
                         empty_caret_x_pt: x0 + para.empty_caret_x_rel,
                         lines: Arc::from(Vec::new()),
-                        borders: Arc::from(Vec::new()),
-                        shadings: Arc::from(Vec::new()),
+                        borders: Arc::from(borders),
+                        shadings: Arc::from(shadings),
                         proof_spans: Arc::from(Vec::new()),
                         proof_squiggles: Arc::from(Vec::new()),
                         space_before_collapsed_pt: sb_col,
-                        space_after_collapsed_pt: para.para_style.space_after_pt,
-                        contextual_spacing_applied: ctx_a,
+                        space_after_collapsed_pt: if next_contextual_collapse {
+                            0.0
+                        } else {
+                            para.para_style.space_after_pt
+                        },
+                        contextual_spacing_applied: ctx_a || next_contextual_collapse,
                         keep_next: para.para_style.keep_next(),
                         keep_lines: para.para_style.keep_lines(),
                         page_break_before: false,
                         sdt_controls,
                     })));
                     record_note_cited_tags(sink, &para.citation_tags);
-                    cur_y = y0 + h;
+                    cur_y = outer_rect.y1;
                     prev_p = Some(Arc::clone(para));
                     placed_any = true;
                     queue.pop_front();
                     continue;
                 }
                 let rem = para.lines.len() - front.line_start;
-                let mut take = count_fitting_lines(
-                    &para.lines[front.line_start..],
-                    (avail_h - cur_y - gap).max(0.0),
-                );
+                let note_avail = (avail_h - cur_y - gap - pad_t).max(0.0);
+                let mut take = count_fitting_lines(&para.lines[front.line_start..], note_avail);
+                if take == rem && final_pad_b > 0.0 {
+                    let rem_h: f64 = para.lines[front.line_start..]
+                        .iter()
+                        .map(|l| l.rect.height())
+                        .sum();
+                    if rem_h + final_pad_b > note_avail + 0.5 && take > 1 {
+                        take -= 1;
+                    }
+                }
                 if take == 0 {
                     if !placed_any && force_one_unit {
                         take = 1;
@@ -8615,7 +8672,7 @@ fn pack_note_queue_into_height(
                     }
                 }
                 let take = take.min(rem);
-                let y0 = cur_y + gap;
+                let y0 = cur_y + gap + pad_t;
                 let mut frag_lines = Vec::with_capacity(take);
                 let mut y = y0;
                 for src in &para.lines[front.line_start..front.line_start + take] {
@@ -8626,13 +8683,19 @@ fn pack_note_queue_into_height(
                     y += lh;
                 }
                 let content_rect = Rect::new(x0, y0, x0 + col_width, y);
-                let (borders, shadings, outer_rect) = build_paragraph_decorations(
+                let is_final = front.line_start + take == para.lines.len();
+                let suppress_bottom = !is_final || next_after_front_is_border_match;
+                let (borders, shadings, outer_rect) = build_paragraph_decorations_with_suppression(
                     prev_p.as_deref(),
                     para,
                     content_rect,
                     out.last_mut(),
+                    ParagraphBorderSuppression {
+                        suppress_top,
+                        suppress_bottom,
+                        allow_between: prev_same,
+                    },
                 );
-                let is_final = front.line_start + take == para.lines.len();
                 let lines_arc: Arc<[LineBox]> = Arc::from(frag_lines);
                 let sdt_controls = resolve_sdt_controls_for_fragment(
                     &para.sdt_controls,
@@ -8671,7 +8734,7 @@ fn pack_note_queue_into_height(
                     sdt_controls,
                 })));
                 record_note_cited_tags(sink, &para.citation_tags);
-                cur_y = y;
+                cur_y = outer_rect.y1;
                 placed_any = true;
                 prev_p = Some(Arc::clone(para));
                 front.line_start += take;
@@ -10992,6 +11055,7 @@ fn paginate_subdocument_item(
             ap.cursor_y += prev_p.para_style.space_after_pt;
         }
         ap.last_para_in_col = None;
+        ap.continued_border_para = None;
     }
 
     for _ in 0..MAX_LAYOUT_PAGES {
@@ -11032,6 +11096,7 @@ fn paginate_subdocument_item(
             })));
             ap.cursor_y = rect.y1;
             ap.last_para_in_col = None;
+            ap.continued_border_para = None;
         }
         return Ok(());
     }
@@ -11123,12 +11188,15 @@ fn paginate_frame_pr_group(
         };
         let (gap, sb_col, ctx_applied) =
             compute_inter_paragraph_gap(prev_p, p, g_idx == 0, cursor.fixed_spacing);
-        let y0 = local_y + gap;
+        let prev_same = prev_p.is_some_and(|pr| border_group_matches(pr, p));
+        let pad_t = para_top_border_pad_pt(p, prev_same);
+        let y0 = local_y + gap + pad_t;
         let next_p = group.get(g_idx + 1).and_then(|n| match n {
             PendingSectionItem::Paragraph { para, .. } => Some(para.as_ref()),
             _ => None,
         });
-        let (lines_vec, content_rect, end_y) = if p.lines.is_empty() {
+        let suppress_bottom = next_para_continues_border_group(p, next_p);
+        let (lines_vec, content_rect, _) = if p.lines.is_empty() {
             let h = p.empty_line_height_pt;
             (Vec::new(), Rect::new(0.0, y0, frame_w, y0 + h), y0 + h)
         } else {
@@ -11143,11 +11211,16 @@ fn paginate_frame_pr_group(
             }
             (shifted, Rect::new(0.0, y0, frame_w, cy), cy)
         };
-        let (borders, shadings, outer_rect) = build_paragraph_decorations(
+        let (borders, shadings, outer_rect) = build_paragraph_decorations_with_suppression(
             prev_p,
             p,
             content_rect,
             local_blocks.last_mut(),
+            ParagraphBorderSuppression {
+                suppress_top: prev_same,
+                suppress_bottom,
+                allow_between: prev_same,
+            },
         );
         let ctx_after = next_p.is_some_and(|np| should_collapse_contextual(p, np));
         let sa_col = if ctx_after {
@@ -11188,7 +11261,7 @@ fn paginate_frame_pr_group(
             page_break_before: p.para_style.page_break_before(),
             sdt_controls,
         })));
-        local_y = end_y;
+        local_y = outer_rect.y1;
         prev_p = Some(p.as_ref());
     }
     let content_h = local_y.max(12.0);
@@ -11336,6 +11409,7 @@ fn paginate_frame_pr_group(
             if fp.v_anchor == FrameVAnchor::Text {
                 ap.cursor_y = ap.cursor_y.max(frame_rect.y1 + fp.v_space_pt);
                 ap.last_para_in_col = None;
+                ap.continued_border_para = None;
             }
         }
         FrameWrap::Auto | FrameWrap::Around | FrameWrap::Tight | FrameWrap::Through => {
@@ -11584,6 +11658,7 @@ pub(crate) fn start_new_page_with_oracle(
         col_blocks,
         committed_bands: Vec::new(),
         last_para_in_col: None,
+        continued_border_para: None,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
         note_separators: Vec::new(),
@@ -11604,12 +11679,22 @@ pub(crate) fn advance_column_or_page_with_oracle(
     page_num_counter: &mut u32,
     oracle: Option<PageMarginOracle<'_>>,
 ) -> Result<(), LayoutError> {
+    let carried_border_para = pages.last().and_then(|ap| {
+        ap.last_para_in_col.clone().or_else(|| {
+            ap.col_blocks
+                .get(ap.cur_col_idx)
+                .is_some_and(Vec::is_empty)
+                .then(|| ap.continued_border_para.clone())
+                .flatten()
+        })
+    });
     if let Some(cur) = pages.last_mut()
         && cur.cur_col_idx + 1 < cur.spec.columns.len()
     {
         cur.cur_col_idx += 1;
         cur.cursor_y = cur.band_top_pt;
         cur.last_para_in_col = None;
+        cur.continued_border_para = carried_border_para;
         cur.drop_cap_min_clear_y = None;
         cur.drop_cap_pair_active = false;
         cur.active_band_section_index = section_index;
@@ -11628,7 +11713,11 @@ pub(crate) fn advance_column_or_page_with_oracle(
         *page_num_counter,
         false,
         oracle,
-    )
+    )?;
+    if let Some(new_ap) = pages.last_mut() {
+        new_ap.continued_border_para = carried_border_para;
+    }
+    Ok(())
 }
 
 pub(crate) fn advance_column_or_page_cursor(
@@ -11710,6 +11799,7 @@ fn emit_empty_or_single_para_on_current_col(
     })));
     ap.cursor_y = y0 + h;
     ap.last_para_in_col = Some(Arc::clone(p));
+    ap.continued_border_para = None;
 }
 
 fn union_opt_rect(acc: Option<Rect>, next: Rect) -> Option<Rect> {
@@ -12004,7 +12094,7 @@ fn run_across_page_step(
         }
     }
 
-    let (frag_lines, content_rect, cur_y) = build_shifted_frag_lines(
+    let (frag_lines, content_rect, _) = build_shifted_frag_lines(
         active_page(pages)?,
         &st.cur_lines[st.line_start..st.line_start + take],
         plan.frag_y0,
@@ -12017,7 +12107,6 @@ fn run_across_page_step(
             p,
             next_para,
             content_rect,
-            cur_y,
             is_first_frag,
             is_final_frag,
             space_before_col: plan.space_before_col,
@@ -12233,13 +12322,23 @@ fn compute_across_page_frag_plan(
     } else {
         (0.0, 0.0, false)
     };
-    let frag_y0 = ap.cursor_y + gap;
+    let (suppress_top, _) = frag_suppress_top(ap, p, is_first_frag);
+    let pad_t = para_top_border_pad_pt(p, suppress_top);
+    let frag_y0 = ap.cursor_y + gap + pad_t;
     let avail_h = (ap.spec.height_pt - ap.spec.margin_bottom_pt - frag_y0).max(0.0);
     let remaining = rem_lines.len();
+    let suppress_bottom_at_end = next_para_continues_border_group(p, next_para);
+    let final_pad_b = para_bottom_border_pad_pt(p, suppress_bottom_at_end);
     let (fitting, explicit_break_before_end) = if cursor.virtual_unbounded {
         (remaining, None)
     } else {
-        let fit = count_fitting_lines(rem_lines, avail_h);
+        let mut fit = count_fitting_lines(rem_lines, avail_h);
+        if fit == remaining && final_pad_b > 0.0 {
+            let total_rem_h: f64 = rem_lines.iter().map(|l| l.rect.height()).sum();
+            if total_rem_h + final_pad_b > avail_h + 0.5 {
+                fit = fit.saturating_sub(1);
+            }
+        }
         let brk = find_explicit_break_split(&rem_lines[..fit.max(1).min(remaining)]);
         (fit, brk)
     };
@@ -12295,7 +12394,6 @@ struct ParagraphFragEmitParams<'a> {
     p: &'a Arc<BuiltParagraphLines>,
     next_para: Option<&'a BuiltParagraphLines>,
     content_rect: Rect,
-    cur_y: f64,
     is_first_frag: bool,
     is_final_frag: bool,
     space_before_col: f64,
@@ -12313,7 +12411,10 @@ fn emit_paragraph_fragment_box(
     let ap = active_page_mut(pages)?;
     let col_idx = ap.cur_col_idx;
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
-    let (borders, shadings, outer_rect) = build_paragraph_decorations(
+    let (suppress_top, allow_between) = frag_suppress_top(ap, params.p, params.is_first_frag);
+    let suppress_bottom =
+        !params.is_final_frag || next_para_continues_border_group(params.p, params.next_para);
+    let (borders, shadings, outer_rect) = build_paragraph_decorations_with_suppression(
         if params.is_first_frag {
             ap.last_para_in_col.as_deref()
         } else {
@@ -12325,6 +12426,11 @@ fn emit_paragraph_fragment_box(
             ap.col_blocks[col_idx].last_mut()
         } else {
             None
+        },
+        ParagraphBorderSuppression {
+            suppress_top,
+            suppress_bottom,
+            allow_between,
         },
     );
     let contextual_applied_after = params
@@ -12377,8 +12483,9 @@ fn emit_paragraph_fragment_box(
         page_break_before: params.p.para_style.page_break_before(),
         sdt_controls,
     })));
-    ap.cursor_y = params.cur_y;
+    ap.cursor_y = outer_rect.y1;
     ap.last_para_in_col = Some(Arc::clone(params.p));
+    ap.continued_border_para = None;
 
     if !*recorded_start {
         *recorded_start = true;
@@ -12703,7 +12810,7 @@ fn place_empty_paragraph_across_pages(
     compat: &CompatibilityProfile,
 ) -> Result<(), LayoutError> {
     for _ in 0..MAX_LAYOUT_PAGES {
-        let (is_top, col_idx, col_x0, col_w, col_bottom, sb_col, ctx_applied, mut y0, ck) = {
+        let (is_top, suppress_top, allow_between, suppress_bottom, pad_b, col_idx, col_x0, col_w, col_bottom, sb_col, ctx_applied, mut y0, ck) = {
             let ap = pages.last_mut().expect("active page");
             let is_top = at_column_or_drop_cap_pair_top(Some(ap));
             let (gap, sb_col, ctx_applied) = compute_inter_paragraph_gap(
@@ -12712,8 +12819,12 @@ fn place_empty_paragraph_across_pages(
                 is_top,
                 cursor.fixed_spacing,
             );
+            let (suppress_top, allow_between) = frag_suppress_top(ap, p, true);
+            let suppress_bottom = next_para_continues_border_group(p, next_para);
+            let pad_t = para_top_border_pad_pt(p, suppress_top);
+            let pad_b = para_bottom_border_pad_pt(p, suppress_bottom);
             let ck = if !cursor.virtual_unbounded && !p.floating_anchors.is_empty() {
-                Some(resolve_p_anchors_with_checkpoint(ap, p, gap, compat))
+                Some(resolve_p_anchors_with_checkpoint(ap, p, gap + pad_t, compat))
             } else {
                 None
             };
@@ -12721,13 +12832,14 @@ fn place_empty_paragraph_across_pages(
             let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
             let col_w = ap.spec.columns[col_idx].width_pt;
             let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+            let raw_y0 = ap.cursor_y + gap + pad_t;
             let y0 = if cursor.virtual_unbounded {
-                ap.cursor_y + gap
+                raw_y0
             } else {
                 advance_y_past_full_width_obstacles(
                     col_x0,
                     col_w,
-                    ap.cursor_y + gap,
+                    raw_y0,
                     p.empty_line_height_pt,
                     &ap.wrap_obstacles,
                     compat,
@@ -12735,6 +12847,10 @@ fn place_empty_paragraph_across_pages(
             };
             (
                 is_top,
+                suppress_top,
+                allow_between,
+                suppress_bottom,
+                pad_b,
                 col_idx,
                 col_x0,
                 col_w,
@@ -12757,18 +12873,20 @@ fn place_empty_paragraph_across_pages(
                 let ny = advance_y_past_full_width_obstacles(
                     col_x0,
                     col_w,
-                    y0 + h + ng,
+                    y0 + h + pad_b + ng,
                     np_h,
                     obstacles,
                     compat,
                 );
                 ny + np_h > col_bottom + 0.5
             });
-        if !cursor.virtual_unbounded && !is_top && (y0 + h > col_bottom + 0.5 || keep_next_overflow)
+        if !cursor.virtual_unbounded
+            && !is_top
+            && (y0 + h + pad_b > col_bottom + 0.5 || keep_next_overflow)
         {
             if absorb_empty_sec_term_overflow && !keep_next_overflow {
                 let band_top = pages.last().map_or(0.0, |ap| ap.band_top_pt);
-                y0 = y0.min((col_bottom - h).max(band_top));
+                y0 = y0.min((col_bottom - h - pad_b).max(band_top));
             } else {
                 if let Some(ck) = ck {
                     rollback_page_anchors(pages.last_mut().expect("active page"), ck);
@@ -12786,11 +12904,16 @@ fn place_empty_paragraph_across_pages(
         }
         let ap = pages.last_mut().expect("active page");
         let content_rect = Rect::new(col_x0, y0, col_x0 + col_w, y0 + h);
-        let (borders, shadings, outer_rect) = build_paragraph_decorations(
+        let (borders, shadings, outer_rect) = build_paragraph_decorations_with_suppression(
             ap.last_para_in_col.as_deref(),
             p,
             content_rect,
             ap.col_blocks[col_idx].last_mut(),
+            ParagraphBorderSuppression {
+                suppress_top,
+                suppress_bottom,
+                allow_between,
+            },
         );
         let sdt_controls = resolve_sdt_controls_for_fragment(
             &p.sdt_controls,
@@ -12824,8 +12947,9 @@ fn place_empty_paragraph_across_pages(
             page_break_before: p.para_style.page_break_before(),
             sdt_controls,
         })));
-        ap.cursor_y = y0 + h;
+        ap.cursor_y = outer_rect.y1;
         ap.last_para_in_col = Some(Arc::clone(p));
+        ap.continued_border_para = None;
         record_settled_para_metadata(pages.last(), p, cursor.collect_tc, settlement);
         return Ok(());
     }
@@ -13631,7 +13755,6 @@ fn emit_wrap_reflow_frag_box(
             p,
             next_para,
             content_rect,
-            cur_y: bufs.cur_y,
             is_first_frag: meta.is_first_frag,
             is_final_frag,
             space_before_col: if meta.is_first_frag {
@@ -13675,6 +13798,7 @@ fn read_wrap_reflow_col_geom(
     } else {
         (0.0, 0.0, false)
     };
+    let pad_t = para_top_border_pad_pt(p, frag_suppress_top(ap, p, is_first_frag).0);
     WrapReflowColGeom {
         col_x0,
         col_w,
@@ -13682,7 +13806,7 @@ fn read_wrap_reflow_col_geom(
         is_top,
         sb_col,
         ctx_a,
-        start_y: ap.cursor_y + gap,
+        start_y: ap.cursor_y + gap + pad_t,
     }
 }
 
@@ -14029,11 +14153,94 @@ fn find_explicit_break_split(slice: &[LineBox]) -> Option<(usize, bool)> {
     None
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ParagraphBorderSuppression {
+    pub(crate) suppress_top: bool,
+    pub(crate) suppress_bottom: bool,
+    pub(crate) allow_between: bool,
+}
+
+pub(crate) fn para_ends_with_explicit_break(p: &BuiltParagraphLines) -> bool {
+    p.only_page_break
+        || p.lines
+            .last()
+            .is_some_and(|l| l.ended_by_page_break || line_has_column_break(l))
+}
+
+pub(crate) fn next_para_continues_border_group(
+    curr: &BuiltParagraphLines,
+    next: Option<&BuiltParagraphLines>,
+) -> bool {
+    !para_ends_with_explicit_break(curr)
+        && next.is_some_and(|np| !np.para_style.page_break_before() && border_group_matches(curr, np))
+}
+
+pub(crate) fn para_top_border_pad_pt(p: &BuiltParagraphLines, suppress_top: bool) -> f64 {
+    if suppress_top {
+        return 0.0;
+    }
+    p.para_style
+        .borders
+        .as_deref()
+        .and_then(|b| b.top.as_ref())
+        .map_or(0.0, |e| e.space_pt + e.width_pt)
+}
+
+pub(crate) fn para_bottom_border_pad_pt(p: &BuiltParagraphLines, suppress_bottom: bool) -> f64 {
+    if suppress_bottom {
+        return 0.0;
+    }
+    p.para_style
+        .borders
+        .as_deref()
+        .and_then(|b| b.bottom.as_ref())
+        .map_or(0.0, |e| e.space_pt + e.width_pt)
+}
+
+fn frag_suppress_top(
+    ap: &ActiveColumnPage,
+    p: &BuiltParagraphLines,
+    is_first_frag: bool,
+) -> (bool, bool) {
+    if !is_first_frag {
+        return (true, false);
+    }
+    if let Some(pr) = ap.last_para_in_col.as_deref() {
+        let same = border_group_matches(pr, p);
+        (same, same)
+    } else if let Some(pr) = ap.continued_border_para.as_deref() {
+        (border_group_matches(pr, p), false)
+    } else {
+        (false, false)
+    }
+}
+
 pub(crate) fn build_paragraph_decorations(
     prev: Option<&BuiltParagraphLines>,
     curr: &BuiltParagraphLines,
     content_rect: Rect,
     prev_block_opt: Option<&mut BlockBox>,
+) -> (Vec<BorderBox>, Vec<ShadingBox>, Rect) {
+    let prev_same_group = prev.is_some_and(|pr| border_group_matches(pr, curr));
+    build_paragraph_decorations_with_suppression(
+        prev,
+        curr,
+        content_rect,
+        prev_block_opt,
+        ParagraphBorderSuppression {
+            suppress_top: prev_same_group,
+            suppress_bottom: false,
+            allow_between: prev_same_group,
+        },
+    )
+}
+
+pub(crate) fn build_paragraph_decorations_with_suppression(
+    prev: Option<&BuiltParagraphLines>,
+    curr: &BuiltParagraphLines,
+    content_rect: Rect,
+    prev_block_opt: Option<&mut BlockBox>,
+    suppression: ParagraphBorderSuppression,
 ) -> (Vec<BorderBox>, Vec<ShadingBox>, Rect) {
     let mut borders = Vec::new();
     let mut shadings = Vec::new();
@@ -14088,14 +14295,21 @@ pub(crate) fn build_paragraph_decorations(
     let mut shd_rect = Rect::new(x0, y0, x1, y1);
 
     if let Some(b) = curr.para_style.borders.as_deref() {
+        let draw_top = !suppression.suppress_top && b.top.as_ref().is_some_and(is_visible_border);
+        let draw_bottom =
+            !suppression.suppress_bottom && b.bottom.as_ref().is_some_and(is_visible_border);
         let pad_l = b.left.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
         let pad_r = b.right.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
-        let pad_t = if !prev_same_group {
+        let pad_t = if !suppression.suppress_top {
             b.top.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt)
         } else {
             0.0
         };
-        let pad_b = b.bottom.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
+        let pad_b = if !suppression.suppress_bottom {
+            b.bottom.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt)
+        } else {
+            0.0
+        };
         outer = Rect::new(
             (content_rect.x0 - pad_l).min(x0 - pad_l),
             content_rect.y0 - pad_t,
@@ -14103,27 +14317,29 @@ pub(crate) fn build_paragraph_decorations(
             content_rect.y1 + pad_b,
         );
 
-        let bx0 = x0 - b.left.as_ref().map_or(0.0, |e| e.space_pt);
-        let bx1 = x1 + b.right.as_ref().map_or(0.0, |e| e.space_pt);
-        let sy0 = if !prev_same_group {
-            b.top
+        let bx0 = x0
+            - b.left
                 .as_ref()
                 .filter(|e| is_visible_border(e))
-                .map_or(y0, |e| y0 - e.space_pt)
+                .map_or(0.0, |e| e.space_pt);
+        let bx1 = x1
+            + b.right
+                .as_ref()
+                .filter(|e| is_visible_border(e))
+                .map_or(0.0, |e| e.space_pt);
+        let sy0 = if draw_top {
+            b.top.as_ref().map_or(y0, |e| y0 - e.space_pt)
         } else {
             y0
         };
-        let sy1 = b
-            .bottom
-            .as_ref()
-            .filter(|e| is_visible_border(e))
-            .map_or(y1, |e| y1 + e.space_pt);
+        let sy1 = if draw_bottom {
+            b.bottom.as_ref().map_or(y1, |e| y1 + e.space_pt)
+        } else {
+            y1
+        };
         shd_rect = Rect::new(bx0, sy0, bx1, sy1);
 
-        if !prev_same_group
-            && let Some(ref top) = b.top
-            && is_visible_border(top)
-        {
+        if draw_top && let Some(ref top) = b.top {
             let by = y0 - top.space_pt;
             borders.push(make_border_box(
                 BorderEdgeKind::Top,
@@ -14131,7 +14347,7 @@ pub(crate) fn build_paragraph_decorations(
                 Rect::new(bx0, by - top.width_pt, bx1, by),
             ));
         }
-        if prev_same_group
+        if suppression.allow_between
             && let Some(ref btw) = b.between
             && is_visible_border(btw)
         {
@@ -14141,9 +14357,7 @@ pub(crate) fn build_paragraph_decorations(
                 Rect::new(bx0, y0 - btw.width_pt * 0.5, bx1, y0 + btw.width_pt * 0.5),
             ));
         }
-        if let Some(ref bot) = b.bottom
-            && is_visible_border(bot)
-        {
+        if draw_bottom && let Some(ref bot) = b.bottom {
             let by = y1 + bot.space_pt;
             borders.push(make_border_box(
                 BorderEdgeKind::Bottom,

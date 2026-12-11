@@ -697,17 +697,30 @@ pub(crate) fn compute_line_metrics(
     }
 
     let scale = font_size_pt / f64::from(upem);
-    if let Ok(hhea) = font_ref.hhea() {
+    let hhea_metrics = font_ref.hhea().ok().and_then(|hhea| {
         let asc = f64::from(hhea.ascender().to_i16());
         let desc = f64::from(hhea.descender().to_i16());
         let gap = f64::from(hhea.line_gap().to_i16());
-        if asc != 0.0 || desc != 0.0 {
-            return (
-                (asc * scale).max(0.0),
-                ((-desc) * scale).max(0.0),
-                (gap * scale).max(0.0),
-            );
+        (asc != 0.0 || desc != 0.0).then_some((asc.max(0.0), (-desc).max(0.0), gap.max(0.0)))
+    });
+
+    // When OS/2 USE_TYPO_METRICS (bit 7) is clear, Word/Windows GDI positions baselines
+    // using usWinAscent/usWinDescent rather than hhea ascender (notably Calibri's large hhea lineGap).
+    if let Ok(os2) = font_ref.os2() {
+        let win_asc = f64::from(os2.us_win_ascent());
+        let win_desc = f64::from(os2.us_win_descent());
+        let use_typo_metrics = (os2.fs_selection().bits() & 0x0080) != 0;
+        if !use_typo_metrics && (win_asc > 0.0 || win_desc > 0.0) {
+            let win_total = win_asc + win_desc;
+            let ext_gap = hhea_metrics.map_or(0.0, |(h_asc, h_desc, h_gap)| {
+                (h_asc + h_desc + h_gap - win_total).max(0.0)
+            });
+            return (win_asc * scale, win_desc * scale, ext_gap * scale);
         }
+    }
+
+    if let Some((asc, desc, gap)) = hhea_metrics {
+        return (asc * scale, desc * scale, gap * scale);
     }
 
     if let Ok(os2) = font_ref.os2() {
@@ -1160,21 +1173,25 @@ mod tests {
     }
 
     fn sfnt_build_os2() -> Vec<u8> {
+        sfnt_build_os2_with_metrics(0x0040, 800, 200)
+    }
+
+    fn sfnt_build_os2_with_metrics(fs_selection: u16, win_asc: u16, win_desc: u16) -> Vec<u8> {
         let mut t = Vec::with_capacity(96);
         sfnt_push_u16(&mut t, 4); // version
         sfnt_push_i16(&mut t, 600); // xAvgCharWidth
         sfnt_push_u16(&mut t, 400); // usWeightClass
         sfnt_push_u16(&mut t, 5); // usWidthClass
-        t.resize(60, 0);
-        t.extend_from_slice(b"ROCX"); // achVendID
-        sfnt_push_u16(&mut t, 0x0040); // fsSelection: REGULAR
+        t.resize(58, 0);
+        t.extend_from_slice(b"ROCX"); // achVendID (offset 58..62)
+        sfnt_push_u16(&mut t, fs_selection); // offset 62..64
         sfnt_push_u16(&mut t, 0x0041); // usFirstCharIndex
         sfnt_push_u16(&mut t, 0x0041); // usLastCharIndex
         sfnt_push_i16(&mut t, 800); // sTypoAscender
         sfnt_push_i16(&mut t, -200); // sTypoDescender
         sfnt_push_i16(&mut t, 0); // sTypoLineGap
-        sfnt_push_u16(&mut t, 800); // usWinAscent
-        sfnt_push_u16(&mut t, 200); // usWinDescent
+        sfnt_push_u16(&mut t, win_asc);
+        sfnt_push_u16(&mut t, win_desc);
         sfnt_push_u32(&mut t, 0); // ulCodePageRange1
         sfnt_push_u32(&mut t, 0); // ulCodePageRange2
         sfnt_push_i16(&mut t, 500); // sxHeight
@@ -1335,6 +1352,13 @@ mod tests {
     }
 
     fn build_synthetic_var_sfnt() -> Vec<u8> {
+        build_synthetic_var_sfnt_with_os2(sfnt_build_os2(), (800, -200, 0))
+    }
+
+    fn build_synthetic_var_sfnt_with_os2(
+        os2: Vec<u8>,
+        (h_asc, h_desc, h_gap): (i16, i16, i16),
+    ) -> Vec<u8> {
         let mut head = Vec::new();
         sfnt_push_u16(&mut head, 1);
         sfnt_push_u16(&mut head, 0);
@@ -1357,9 +1381,9 @@ mod tests {
         let mut hhea = Vec::new();
         sfnt_push_u16(&mut hhea, 1);
         sfnt_push_u16(&mut hhea, 0);
-        sfnt_push_i16(&mut hhea, 800);
-        sfnt_push_i16(&mut hhea, -200);
-        sfnt_push_i16(&mut hhea, 0);
+        sfnt_push_i16(&mut hhea, h_asc);
+        sfnt_push_i16(&mut hhea, h_desc);
+        sfnt_push_i16(&mut hhea, h_gap);
         sfnt_push_u16(&mut hhea, 800);
         sfnt_push_i16(&mut hhea, 0);
         sfnt_push_i16(&mut hhea, 0);
@@ -1390,7 +1414,7 @@ mod tests {
 
         let (glyf, loca) = sfnt_build_glyf_and_loca();
         let tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
-            (b"OS/2", sfnt_build_os2()),
+            (b"OS/2", os2),
             (b"cmap", sfnt_build_cmap()),
             (b"fvar", sfnt_build_fvar()),
             (b"glyf", glyf),
@@ -2029,5 +2053,42 @@ mod tests {
             .expect("CS shape");
             assert_ne!(cs_run.font_key, expected_sans);
         }
+    }
+
+    #[test]
+    fn compute_line_metrics_uses_win_ascent_unless_use_typo_metrics_is_set() {
+        use super::{FontKey, FontRef, ResolvedFace, compute_line_metrics};
+        let dummy_face = ResolvedFace {
+            key: FontKey(0),
+            family: "SyntheticCalibrated".into(),
+            faux_bold: false,
+            faux_italic: false,
+            metric_scale_to_requested: None,
+        };
+
+        // USE_TYPO_METRICS (0x0080) clear: mirrors Calibri/Word (usWinAscent/usWinDescent + gap).
+        let bytes_win = build_synthetic_var_sfnt_with_os2(
+            sfnt_build_os2_with_metrics(0x0040, 950, 250),
+            (750, -250, 220),
+        );
+        let font_win = FontRef::from_index(&bytes_win, 0).expect("font_win");
+        let (asc_w, desc_w, gap_w) =
+            compute_line_metrics(&font_win, &dummy_face, "SyntheticCalibrated", 400, 12.0, 1000);
+        assert!((asc_w - 11.4).abs() < 1e-6);
+        assert!((desc_w - 3.0).abs() < 1e-6);
+        assert!((gap_w - 0.24).abs() < 1e-6);
+        assert!(((asc_w + desc_w + gap_w) - 14.64).abs() < 1e-6);
+
+        // USE_TYPO_METRICS (0x0080) set: falls back to hhea vertical metrics.
+        let bytes_typo = build_synthetic_var_sfnt_with_os2(
+            sfnt_build_os2_with_metrics(0x00C0, 950, 250),
+            (750, -250, 220),
+        );
+        let font_typo = FontRef::from_index(&bytes_typo, 0).expect("font_typo");
+        let (asc_t, desc_t, gap_t) =
+            compute_line_metrics(&font_typo, &dummy_face, "SyntheticCalibrated", 400, 12.0, 1000);
+        assert!((asc_t - 9.0).abs() < 1e-6);
+        assert!((desc_t - 3.0).abs() < 1e-6);
+        assert!((gap_t - 2.64).abs() < 1e-6);
     }
 }

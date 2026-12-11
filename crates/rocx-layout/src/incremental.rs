@@ -396,6 +396,7 @@ pub(crate) struct PreItemCheckpoint {
     wrap_obstacles_sig: u64,
     drop_cap_state_active: bool,
     pre_last_para_in_col: Option<Arc<BuiltParagraphLines>>,
+    pre_continued_border_para: Option<Arc<BuiltParagraphLines>>,
     at_clean_fresh_page_top: bool,
     pending_endnotes: Vec<i32>,
     seen_endnotes: BTreeSet<i32>,
@@ -426,6 +427,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         wo_sig,
         drop_cap_state_active,
         pre_last_para_in_col,
+        pre_continued_border_para,
         fresh_top,
     ) = if let Some(ap) = pages_in_prog.last() {
         let fresh = is_ap_clean_fresh_page_top(ap);
@@ -438,6 +440,7 @@ pub(crate) fn capture_pre_item_checkpoint(
             hash_active_wrap_and_drop_cap(ap),
             ap.drop_cap_min_clear_y.is_some() || ap.drop_cap_pair_active,
             ap.last_para_in_col.clone(),
+            ap.continued_border_para.clone(),
             fresh,
         )
     } else {
@@ -449,6 +452,7 @@ pub(crate) fn capture_pre_item_checkpoint(
             0,
             hash_wrap_obstacles(&[]),
             false,
+            None,
             None,
             false,
         )
@@ -468,6 +472,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         wrap_obstacles_sig: wo_sig,
         drop_cap_state_active,
         pre_last_para_in_col,
+        pre_continued_border_para,
         at_clean_fresh_page_top: fresh_top,
         pending_endnotes: endnotes.pending.clone(),
         seen_endnotes: endnotes.seen.clone(),
@@ -1419,6 +1424,9 @@ impl<'a> IncrementalRunHooks<'a> {
         {
             return false;
         }
+        if ap.continued_border_para.is_some() {
+            return false;
+        }
         if let PendingSectionItem::Paragraph { para, .. } = item
             && let Some(prev_p) = ap.last_para_in_col.as_deref()
             && (should_collapse_contextual(prev_p, para) || border_group_matches(prev_p, para))
@@ -1429,6 +1437,7 @@ impl<'a> IncrementalRunHooks<'a> {
         let col_idx = ap.cur_col_idx;
         ap.col_blocks[col_idx].push(reuse.block.clone());
         ap.cursor_y = reuse.post_cursor_y;
+        ap.continued_border_para = None;
         ap.last_para_in_col = match item {
             PendingSectionItem::Paragraph { para, .. } => Some(Arc::clone(para)),
             PendingSectionItem::Table { .. } | PendingSectionItem::SubDocument { .. } => None,
@@ -3719,6 +3728,9 @@ fn build_single_block_reuse(
                         .any(|s| s.kind == InlineSpacerKind::ColumnBreak)
             })
         {
+            return None;
+        }
+        if pre_ck.pre_continued_border_para.is_some() {
             return None;
         }
         if let Some(prev_p) = pre_ck.pre_last_para_in_col.as_deref()
