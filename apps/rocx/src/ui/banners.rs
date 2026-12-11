@@ -794,7 +794,7 @@ mod tests {
         BannerKind, BannerTone, collect_document_banners, detect_missing_fonts,
         format_missing_fonts_banner,
     };
-    use crate::profile::{DesktopSettings, ProfilePaths};
+    use crate::profile::{DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::DocumentWindowState;
 
     fn package_with_body_and_settings(body_xml: &str, settings_xml: &str) -> OoxmlPackage {

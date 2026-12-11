@@ -1,0 +1,28 @@
+[package]
+name = "rocx-app-core"
+version = "0.2.1"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kurbo = { workspace = true }
+rocx-commands = { workspace = true }
+rocx-contracts = { workspace = true }
+rocx-fonts = { workspace = true }
+rocx-i18n = { workspace = true }
+rocx-io = { workspace = true }
+rocx-layout = { workspace = true }
+rocx-paint-ir = { workspace = true }
+rocx-proof = { workspace = true }
+rocx-render = { workspace = true }
+rocx-review = { workspace = true }
+rocx-sandbox = { workspace = true }
+rocx-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sys-locale = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

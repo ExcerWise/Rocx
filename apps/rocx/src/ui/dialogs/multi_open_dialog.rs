@@ -551,7 +551,7 @@ mod tests {
         open_files_in_new_editors,
     };
     use crate::native_io::NativeIoError;
-    use crate::profile::ProfilePaths;
+    use crate::profile::{ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::DocumentWindowState;
 
     fn make_test_state(

@@ -3,8 +3,7 @@
 //! Configurable desktop application launcher and open-core edition extension hooks.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -13,7 +12,6 @@ use gpui_kit::{
     App, AppContext as _, Bounds, KeyBinding, TitlebarOptions, Window, WindowBounds, WindowOptions,
     actions, px, size,
 };
-use rocx_commands::EditorSession;
 use rocx_contracts::EditionInfo;
 use rocx_fonts::{DiscoveryMode, FontRegistry};
 use rocx_io::FormatRegistry;
@@ -25,222 +23,24 @@ use crate::control_bridge::{ControlBridge, resolve_control_instance_id};
 use crate::limits::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX, MAX_CLI_ARGS};
 use crate::native_io::{SdiLaunchSpec, sdi_spec_from_state, spawn_sdi_window};
 use crate::profile::{
-    DesktopSettings, ProfilePaths, StartupLoadResult, build_startup_sandbox,
-    load_startup_session_with_registries,
+    DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _, StartupLoadResult,
+    build_startup_sandbox, load_startup_session_with_registries,
 };
 use crate::recovery_bridge::{RecoveryCoordinator, recovery_dir_allowed_by_sandbox};
 use crate::state::DocumentWindowState;
 use crate::ui::splash::open_splash_and_handoff;
 use crate::ui::{AppWorkspaceView, WorkspaceRuntime, request_close_all_windows_or_quit};
 
+pub use rocx_app_core::edition::{
+    CommunityHooks, EditionActionCategory, EditionActionContext, EditionActionDescriptor,
+    EditionActionField, EditionActionOutcome, EditionFieldKind, EditionHooks,
+    EditionLicensePrompt, EditionSelectOption, EditionStatusBadge,
+};
+
 actions!(rocx_app, [Quit]);
-
-/// High-level grouping for optional edition-supplied Backstage or menu actions.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EditionActionCategory {
-    /// Specialized document export or compliance conversion.
-    Export = 0,
-    /// Encryption, digital signatures, or credential verification.
-    Security = 1,
-    /// Enterprise policy, governance, or classification actions.
-    Governance = 2,
-}
-
-/// Selectable choice item for [`EditionFieldKind::Select`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditionSelectOption {
-    /// Internal option value stored in the submitted field map.
-    pub value: String,
-    /// User-facing option label displayed in the selector button.
-    pub label: String,
-}
-
-/// Visual control variant for an [`EditionActionField`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EditionFieldKind {
-    /// Single-line text entry field.
-    Text,
-    /// Single-line secret/passphrase entry field.
-    Secret,
-    /// Boolean toggle checkbox (`"true"` / `"false"`).
-    Checkbox,
-    /// Fixed set of mutually exclusive choices.
-    Select {
-        /// Available options for this field.
-        options: Vec<EditionSelectOption>,
-    },
-}
-
-/// Single form field rendered in an edition-supplied action dialog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditionActionField {
-    /// Field key passed back in [`EditionActionContext::values`].
-    pub id: String,
-    /// Human-readable label displayed next to the control.
-    pub label: String,
-    /// Placeholder hint shown when a text field is empty.
-    pub placeholder: String,
-    /// Field widget kind.
-    pub kind: EditionFieldKind,
-    /// Initial value seeded when opening the dialog.
-    pub default_value: String,
-    /// Whether non-empty input is required before execution.
-    pub required: bool,
-}
-
-/// Metadata describing an interactive edition-supplied desktop action.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditionActionDescriptor {
-    /// Stable identifier passed to [`EditionHooks::execute_ui_action`].
-    pub id: String,
-    /// User-facing action title shown in Backstage and dialog header.
-    pub label: String,
-    /// Short explanatory summary shown inside the action dialog.
-    pub description: String,
-    /// Logical category used for rail ordering and iconography.
-    pub category: EditionActionCategory,
-    /// Primary submit button label (for example `"Export"` or `"Apply"`).
-    pub submit_label: String,
-    /// Parameter fields rendered inside the modal dialog.
-    pub fields: Vec<EditionActionField>,
-}
-
-/// Compact indicator chip contributed to the desktop status bar by [`EditionHooks`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditionStatusBadge {
-    /// Stable element identifier suffix for UI rendering.
-    pub id: String,
-    /// Concise status bar label text.
-    pub label: String,
-    /// Hover tooltip text.
-    pub tooltip: String,
-    /// Optional [`EditionActionDescriptor::id`] opened when clicking the badge.
-    pub action_id: Option<String>,
-}
-
-/// Mutable execution context passed to [`EditionHooks::execute_ui_action`].
-pub struct EditionActionContext<'a> {
-    /// Active editor session for the focused window.
-    pub session: &'a mut EditorSession,
-    /// Resolved application profile paths.
-    pub profile: &'a ProfilePaths,
-    /// Submitted field values keyed by [`EditionActionField::id`].
-    pub values: &'a BTreeMap<String, String>,
-}
 
 /// Callback invoked when clicking an edition-supplied UI action button or status badge.
 pub type EditionActionDispatcher = Rc<dyn Fn(String, &mut Window, &mut App)>;
-
-/// Result returned by [`EditionHooks::execute_ui_action`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct EditionActionOutcome {
-    /// Concise summary message shown in the modal result box and status banner.
-    pub status_message: String,
-    /// Additional diagnostic or verification detail lines shown inside the modal dialog.
-    pub details: Vec<String>,
-    /// Optional updated `.docx`/`.dotx` package bytes to reload into the active session.
-    pub updated_docx_bytes: Option<Vec<u8>>,
-}
-
-/// Optional activation prompt descriptor returned by [`EditionHooks::about_license_prompt`]
-/// when the edition supports importing a license artifact from the About dialog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EditionLicensePrompt {
-    /// Button label shown in the About dialog (for example `"I have a license..."`).
-    pub button_label: String,
-    /// Native file picker title (for example `"Select License File (.rocxlic)"`).
-    pub file_dialog_title: String,
-    /// Optional explanatory hint shown above the button (for example invalid or expired license).
-    pub status_hint: Option<String>,
-}
-
-/// Extension hooks allowing derivative editions (such as `Rocx Pro`) to customize startup,
-/// fonts, codecs, session policies, and optional desktop UI actions without forking the core app.
-pub trait EditionHooks: Send + Sync + 'static {
-    /// Returns metadata describing this edition's identity and enabled capabilities.
-    fn edition(&self) -> EditionInfo {
-        EditionInfo::COMMUNITY
-    }
-
-    /// Returns optional edition-specific lines displayed below the version info in the About dialog
-    /// (empty for default Community builds).
-    fn about_info_lines(&self, _profile: &ProfilePaths) -> Vec<String> {
-        Vec::new()
-    }
-
-    /// Returns an optional license import prompt displayed in the About dialog when no valid
-    /// license is active (`None` for Community builds or already-licensed builds).
-    fn about_license_prompt(&self, _profile: &ProfilePaths) -> Option<EditionLicensePrompt> {
-        None
-    }
-
-    /// Validates and installs raw license file contents into the writable application profile
-    /// folder, returning a user-facing confirmation message on success.
-    fn install_license_bytes(&self, _profile: &ProfilePaths, _bytes: &[u8]) -> Result<String, String> {
-        Err("license import is not supported in this build".to_owned())
-    }
-
-    /// Reads, validates, and copies a selected license file into the writable application profile
-    /// folder, returning a user-facing confirmation message on success.
-    fn install_license_file(
-        &self,
-        _profile: &ProfilePaths,
-        _source_path: &Path,
-    ) -> Result<String, String> {
-        Err("license import is not supported in this build".to_owned())
-    }
-
-    /// Runs early startup validation or initialization against the resolved user profile.
-    fn on_startup(&self, _profile: &ProfilePaths) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// Registers additional bundled or licensed font faces before startup document layout runs.
-    fn register_fonts(&self, _registry: &mut FontRegistry) {}
-
-    /// Registers additional document importers or exporters on the session's [`FormatRegistry`].
-    fn configure_formats(&self, _registry: &mut FormatRegistry) {}
-
-    /// Configures the [`SandboxedDocumentLoader`] used for out-of-process document imports.
-    fn configure_sandbox_loader(&self, _loader: &mut SandboxedDocumentLoader) {}
-
-    /// Applies edition-specific runtime policies or proofing extensions to the [`EditorSession`].
-    fn configure_session(&self, _session: &mut EditorSession) {}
-
-    /// Returns interactive desktop actions exposed by this edition (empty for default builds).
-    fn ui_actions(
-        &self,
-        _session: &EditorSession,
-        _profile: &ProfilePaths,
-    ) -> Vec<EditionActionDescriptor> {
-        Vec::new()
-    }
-
-    /// Returns compact status bar badges for the active document/session (empty for default builds).
-    fn status_badges(
-        &self,
-        _session: &EditorSession,
-        _profile: &ProfilePaths,
-    ) -> Vec<EditionStatusBadge> {
-        Vec::new()
-    }
-
-    /// Executes an interactive action previously returned by [`Self::ui_actions`].
-    fn execute_ui_action(
-        &self,
-        _action_id: &str,
-        _ctx: EditionActionContext<'_>,
-    ) -> Result<EditionActionOutcome, String> {
-        Err("edition action is not supported in this build".to_owned())
-    }
-}
-
-/// Default no-op [`EditionHooks`] implementation used by the MIT Community edition.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct CommunityHooks;
-
-impl EditionHooks for CommunityHooks {}
 
 /// Launch configuration passed to [`run_desktop_app`].
 pub struct DesktopAppConfig {
@@ -704,7 +504,7 @@ mod tests {
         prepare_startup_with_runtime, run_headless_probe,
     };
     use crate::cli::CliArgs;
-    use crate::profile::ProfilePaths;
+    use crate::profile::{ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::{ActiveDialog, DocumentWindowState, PendingLifecycleAction};
 
     struct RecordingHooks {

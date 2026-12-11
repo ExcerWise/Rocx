@@ -1316,7 +1316,7 @@ mod tests {
     use serde_json::json;
 
     use super::{ActiveDialog, DocumentWindowState, PendingLifecycleAction};
-    use crate::profile::ProfilePaths;
+    use crate::profile::{ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::recovery_bridge::{RecoveryCoordinator, scan_recoverable_drafts};
 
     #[test]

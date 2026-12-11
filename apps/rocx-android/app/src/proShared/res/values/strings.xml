@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Rocx Pro</string>
+
+    <string name="mdm_disabled_commands_title">Disabled Editor Commands</string>
+    <string name="mdm_disabled_commands_description">Comma-separated or JSON array of editor command IDs blocked by enterprise policy (for example file.exportPdf, review.redact).</string>
+
+    <string name="mdm_disabled_export_formats_title">Disabled Export Formats</string>
+    <string name="mdm_disabled_export_formats_description">Comma-separated or JSON array of export format IDs blocked by enterprise policy (for example pdf, html, epub, md).</string>
+
+    <string name="mdm_block_external_network_title">Block External Network</string>
+    <string name="mdm_block_external_network_description">Disallow all external network requests such as optional dictionary pack downloads and remote timestamp authorities.</string>
+
+    <string name="mdm_locked_watermark_title">Locked Document Watermark</string>
+    <string name="mdm_locked_watermark_description">Mandatory watermark text enforced across opened and newly created documents.</string>
+
+    <string name="mdm_mandatory_template_uri_title">Mandatory Template URI</string>
+    <string name="mdm_mandatory_template_uri_description">Content URI or local path to a corporate .dotx template enforced for new documents.</string>
+
+    <string name="mdm_require_audit_logging_title">Require Tamper-Evident Audit Logging</string>
+    <string name="mdm_require_audit_logging_description">Record compliance-relevant actions to the SHA-256 hash-chained JSONL audit log.</string>
+</resources>

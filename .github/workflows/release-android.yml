@@ -1,0 +1,522 @@
+name: Release Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading "v" (defaults to Cargo.toml version)'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: 'Mark created draft release as prerelease'
+        required: false
+        default: false
+        type: boolean
+      build_pro:
+        description: 'Build Pro and Pro-Airgapped release artifacts in addition to Community'
+        required: false
+        default: false
+        type: boolean
+      run_emulator_tests:
+        description: 'Run instrumented Android tests on an Android 13 tablet emulator'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        id: resolve
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+          import tomllib
+
+          manifests = [
+              "xtask/Cargo.toml",
+              "crates/rocx-android-ffi/Cargo.toml",
+              "crates/rocx-app-core/Cargo.toml",
+              "apps/rocx/Cargo.toml",
+              "apps/rocx-cli/Cargo.toml",
+              "apps/rocx-sandbox-worker/Cargo.toml",
+              "apps/rocx-installer/Cargo.toml",
+          ]
+
+          versions = {}
+          for path in manifests:
+              with open(path, "rb") as f:
+                  data = tomllib.load(f)
+              versions[path] = data["package"]["version"]
+
+          gradle_path = pathlib.Path("apps/rocx-android/app/build.gradle.kts")
+          gradle_text = gradle_path.read_text(encoding="utf-8")
+          match = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', gradle_text, re.MULTILINE)
+          if not match:
+              print(f"Could not find versionName in {gradle_path}", file=sys.stderr)
+              sys.exit(1)
+          versions[str(gradle_path)] = match.group(1)
+
+          unique_versions = set(versions.values())
+          if len(unique_versions) != 1:
+              print("Manifest and Gradle versions do not match:", file=sys.stderr)
+              for path, ver in versions.items():
+                  print(f"  {path}: {ver}", file=sys.stderr)
+              sys.exit(1)
+
+          cargo_version = next(iter(unique_versions))
+          requested = os.environ.get("INPUT_VERSION", "").strip()
+          if requested:
+              if requested.startswith("v"):
+                  requested = requested[1:]
+              if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", requested):
+                  print(f"Invalid version input '{requested}'. Expected semver (e.g. 0.2.1).", file=sys.stderr)
+                  sys.exit(1)
+              if requested != cargo_version:
+                  print(
+                      f"Requested version '{requested}' does not match Cargo.toml / build.gradle.kts version '{cargo_version}'.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={cargo_version}\n")
+          print(f"Resolved release version: {cargo_version}")
+          PY
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+          components: clippy
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-ffi
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "ndk;28.2.13676358" \
+            "platforms;android-36" \
+            "build-tools;35.0.0"
+
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$sdk_root" ]; then
+            echo "ANDROID_SDK_ROOT / ANDROID_HOME is not set" >&2
+            exit 1
+          fi
+          ndk_home="${sdk_root}/ndk/28.2.13676358"
+          if [ ! -d "$ndk_home" ]; then
+            echo "Expected NDK directory not found: $ndk_home" >&2
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$ndk_home" >> "$GITHUB_ENV"
+
+      - name: Install cargo-ndk
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install --locked cargo-ndk
+          fi
+
+      - name: Run Rust architecture, tests, and clippy checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xtask -- layers
+          cargo test --locked -p rocx-app-core -p rocx-android-ffi
+          cargo test --locked -p rocx-android-ffi --features pro
+          cargo clippy --locked -p rocx-android-ffi --all-targets --all-features --no-deps -- -D warnings
+
+      - name: Build Android FFI libraries, regenerate UniFFI bindings, and verify 16 KB alignment
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf apps/rocx-android/app/src/community/jniLibs
+          rm -rf apps/rocx-android/app/src/proShared/jniLibs
+
+          cargo ndk \
+            -t arm64-v8a \
+            -t x86_64 \
+            -p 33 \
+            -o apps/rocx-android/app/src/community/jniLibs \
+            build \
+            --manifest-path Cargo.toml \
+            -p rocx-android-ffi \
+            --locked \
+            --release
+
+          cargo ndk \
+            -t arm64-v8a \
+            -t x86_64 \
+            -p 33 \
+            -o apps/rocx-android/app/src/proShared/jniLibs \
+            build \
+            --manifest-path Cargo.toml \
+            -p rocx-android-ffi \
+            --features pro \
+            --locked \
+            --release
+
+          cargo run \
+            --manifest-path Cargo.toml \
+            --locked \
+            -p rocx-android-ffi \
+            --features bindgen-cli \
+            --bin uniffi-bindgen \
+            -- \
+            generate \
+            --library apps/rocx-android/app/src/community/jniLibs/arm64-v8a/librocx_android.so \
+            --language kotlin \
+            --out-dir apps/rocx-android/app/src/main/kotlin
+
+          llvm_readelf="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          if [ ! -x "$llvm_readelf" ]; then
+            llvm_readelf="$(find "${ANDROID_NDK_HOME}" -name llvm-readelf -type f | head -n 1)"
+          fi
+          if [ -z "$llvm_readelf" ] || [ ! -x "$llvm_readelf" ]; then
+            echo "Could not locate llvm-readelf in ${ANDROID_NDK_HOME}" >&2
+            exit 1
+          fi
+
+          LLVM_READELF="$llvm_readelf" python3 - <<'PY'
+          import os
+          import subprocess
+          import sys
+
+          llvm_readelf = os.environ["LLVM_READELF"]
+          binaries = [
+              "apps/rocx-android/app/src/community/jniLibs/arm64-v8a/librocx_android.so",
+              "apps/rocx-android/app/src/community/jniLibs/x86_64/librocx_android.so",
+              "apps/rocx-android/app/src/proShared/jniLibs/arm64-v8a/librocx_android.so",
+              "apps/rocx-android/app/src/proShared/jniLibs/x86_64/librocx_android.so",
+          ]
+
+          for so_path in binaries:
+              if not os.path.isfile(so_path):
+                  print(f"Missing built shared library: {so_path}", file=sys.stderr)
+                  sys.exit(1)
+
+              output = subprocess.check_output([llvm_readelf, "-l", so_path], text=True)
+              load_lines = [line.strip() for line in output.splitlines() if line.strip().startswith("LOAD")]
+              if not load_lines:
+                  print(f"No LOAD segments found in {so_path}", file=sys.stderr)
+                  sys.exit(1)
+
+              for line in load_lines:
+                  align_str = line.split()[-1]
+                  try:
+                      align = int(align_str, 16)
+                  except ValueError:
+                      print(f"Unexpected alignment value '{align_str}' in {so_path}: {line}", file=sys.stderr)
+                      sys.exit(1)
+
+                  if align != 0x4000:
+                      print(
+                          f"ELF LOAD alignment mismatch in {so_path}: expected 0x4000 (16 KB), got {align_str} ({line})",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+
+              print(f"Verified {len(load_lines)} LOAD segments at 0x4000 alignment: {so_path}")
+          PY
+
+      - name: Run Android Gradle unit tests
+        working-directory: apps/rocx-android
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon \
+            :app:testCommunityDebugUnitTest \
+            :app:testProDebugUnitTest \
+            :app:testProAirgappedDebugUnitTest
+
+      - name: Configure optional Android release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KEYSTORE_PASSWORD: ${{ secrets.ROCX_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEYSTORE_ALIAS: ${{ secrets.ROCX_KEYSTORE_ALIAS || secrets.ANDROID_KEYSTORE_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.ROCX_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            keystore_path="${RUNNER_TEMP}/rocx-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+            chmod 600 "$keystore_path"
+            {
+              echo "ROCX_KEYSTORE_PATH=$keystore_path"
+              echo "ROCX_KEYSTORE_PASSWORD=${SECRET_KEYSTORE_PASSWORD:-}"
+              echo "ROCX_KEYSTORE_ALIAS=${SECRET_KEYSTORE_ALIAS:-}"
+              echo "ROCX_KEY_PASSWORD=${SECRET_KEY_PASSWORD:-}"
+            } >> "$GITHUB_ENV"
+            echo "Configured temporary release signing keystore."
+          else
+            echo "ANDROID_KEYSTORE_BASE64 is empty; building unsigned release artifacts."
+          fi
+
+      - name: Build Android release AAB and APK packages
+        working-directory: apps/rocx-android
+        shell: bash
+        env:
+          BUILD_PRO: ${{ inputs.build_pro }}
+        run: |
+          set -euo pipefail
+          tasks=(
+            ":app:bundleCommunityRelease"
+            ":app:assembleCommunityRelease"
+          )
+          if [ "$BUILD_PRO" = "true" ]; then
+            tasks+=(
+              ":app:bundleProRelease"
+              ":app:assembleProRelease"
+              ":app:assembleProAirgappedRelease"
+            )
+          fi
+          ./gradlew --no-daemon "${tasks[@]}"
+
+      - name: Stage artifacts and verify checksums
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.resolve.outputs.version }}
+          BUILD_PRO: ${{ inputs.build_pro }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf dist-android
+          mkdir -p dist-android
+
+          stage_single() {
+            local pattern="$1"
+            local label="$2"
+            local ext="$3"
+            local matches=( $pattern )
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "Expected 1 artifact matching '$pattern', found ${#matches[@]}" >&2
+              exit 1
+            fi
+            local src="${matches[0]}"
+            local base
+            base="$(basename "$src")"
+            local suffix=""
+            if [[ "$base" == *-unsigned."$ext" ]]; then
+              suffix="-unsigned"
+            fi
+            cp "$src" "dist-android/rocx-android-${RELEASE_VERSION}-${label}${suffix}.${ext}"
+          }
+
+          stage_single "apps/rocx-android/app/build/outputs/bundle/communityRelease/*.aab" "community" "aab"
+          stage_single "apps/rocx-android/app/build/outputs/apk/community/release/*.apk" "community" "apk"
+
+          if [ "$BUILD_PRO" = "true" ]; then
+            stage_single "apps/rocx-android/app/build/outputs/bundle/proRelease/*.aab" "pro" "aab"
+            stage_single "apps/rocx-android/app/build/outputs/apk/pro/release/*.apk" "pro" "apk"
+            stage_single "apps/rocx-android/app/build/outputs/apk/proAirgapped/release/*.apk" "pro-airgapped" "apk"
+          fi
+
+          (
+            cd dist-android
+            sha256sum rocx-android-* | LC_ALL=C sort -k2,2 > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          ls -la dist-android
+
+      - name: Upload staged Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist-android/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Community FFI artifacts for emulator tests
+        if: ${{ inputs.run_emulator_tests == true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-community-ffi
+          path: |
+            apps/rocx-android/app/src/community/jniLibs/
+            apps/rocx-android/app/src/main/kotlin/uniffi/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/rocx-release.keystore"
+
+  emulator-tests:
+    needs: build
+    if: ${{ inputs.run_emulator_tests == true }}
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Community FFI artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-community-ffi
+          path: apps/rocx-android/app/src
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;35.0.0"
+
+      - name: Grant execute permission for gradlew
+        shell: bash
+        run: chmod +x apps/rocx-android/gradlew
+
+      - name: Run instrumented tests on Android 13 tablet emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: arm64-v8a
+          profile: pixel_tablet
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim
+          working-directory: apps/rocx-android
+          script: ./gradlew --no-daemon :app:connectedCommunityDebugAndroidTest
+
+  release:
+    needs: [build, emulator-tests]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.emulator-tests.result == 'success' || needs.emulator-tests.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download staged Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-android
+          path: dist-android
+
+      - name: Verify artifact checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd dist-android
+            sha256sum -c SHA256SUMS.txt
+          )
+          ls -la dist-android
+
+      - name: Create or update draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          BUILD_PRO: ${{ inputs.build_pro }}
+        run: |
+          set -euo pipefail
+          TAG="v${RELEASE_VERSION}-android"
+          TITLE="Rocx v${RELEASE_VERSION} (Android)"
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+
+          {
+            printf 'Rocx **v%s** release packages for **Android** (commit `%s`).\n\n' \
+              "$RELEASE_VERSION" "$SHORT_SHA"
+            printf '### Platform & Scope Notes\n\n'
+            printf -- '- **Target Devices**: Android 13+ (API 33+) tablets and large screens (`arm64-v8a` & `x86_64`).\n'
+            printf -- '- **Page Alignment**: Native `librocx_android.so` libraries are built with 16 KB ELF page alignment (`LOAD` alignment `0x4000`).\n'
+            printf -- '- **Scope**: GUI document editor and viewer only; CLI (`rocx-cli`) and MCP server tooling remain desktop-only.\n'
+            if [ "$BUILD_PRO" = "true" ]; then
+              printf -- '- **Editions**: Includes Community, Pro, and Pro-Airgapped packages.\n'
+            else
+              printf -- '- **Editions**: Includes Community packages.\n'
+            fi
+            printf '\n### Included Files\n\n'
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              filename="${line#*  }"
+              printf -- '- `%s`\n' "$filename"
+            done < dist-android/SHA256SUMS.txt
+            printf '\n### Verify Checksums\n\n'
+            printf '```sh\nsha256sum -c SHA256SUMS.txt\n```\n'
+          } > release-notes.md
+
+          existing="$(
+            gh release list --limit 200 --json tagName,isDraft --jq '.[] | "\(.tagName)\t\(.isDraft)"' \
+              | awk -F '\t' -v tag="$TAG" 'BEGIN { state="none" } $1 == tag { state = ($2 == "true" ? "draft" : "published"); exit } END { print state }'
+          )"
+
+          case "$existing" in
+            published)
+              echo "::error::Release $TAG is already published; refusing to overwrite."
+              exit 1
+              ;;
+            draft)
+              gh release upload "$TAG" dist-android/* --clobber
+              if [ "$INPUT_PRERELEASE" = "true" ]; then
+                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease
+              else
+                gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease=false
+              fi
+              ;;
+            none)
+              create_args=(--draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md)
+              if [ "$INPUT_PRERELEASE" = "true" ]; then
+                create_args+=(--prerelease)
+              fi
+              gh release create "$TAG" dist-android/* "${create_args[@]}"
+              ;;
+            *)
+              echo "Unexpected release state: $existing" >&2
+              exit 1
+              ;;
+          esac

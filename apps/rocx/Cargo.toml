@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 accesskit = { workspace = true }
+rocx-app-core = { workspace = true }
 rocx-commands = { workspace = true }
 rocx-contracts = { workspace = true }
 rocx-control-key = { workspace = true }

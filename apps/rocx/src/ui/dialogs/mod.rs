@@ -6553,6 +6553,7 @@ mod tests {
     use rocx_i18n::{Locale, catalog};
     use rocx_paint_ir::{DisplayCommand, PageDisplayList, Rgba8, kurbo};
 
+    use crate::profile::ProfilePathsDesktopExt as _;
     use crate::state::ActiveDialog;
 
     use super::{

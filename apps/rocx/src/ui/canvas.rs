@@ -73,6 +73,7 @@ use crate::profile::add_and_save_custom_word;
 use crate::state::{ActiveDialog, DocumentWindowState, SplitPaneFocus};
 use crate::tile_cache::{PlannerPageBounds, ScheduledTile};
 use crate::ui::AppWorkspaceView;
+use crate::ui::canvas_interaction::DrawingHandleCursorExt as _;
 pub use crate::ui::canvas_interaction::{
     CanvasContextMenuSnapshot, CanvasFormClickOutcome, DrawingHandleKind, DrawingHit,
     DrawingSnapGrid, EquationHit, HeaderFooterCanvasOverlay, HeaderFooterPill,
@@ -10366,7 +10367,7 @@ mod tests {
         DocumentViewportGeometry, PAGE_GAP_PT, PAGE_PADDING_TOP_PT, PageDirection, RulerState,
         RulerUnit, page_navigation_key,
     };
-    use crate::profile::{DesktopSettings, ProfilePaths};
+    use crate::profile::{DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::DocumentWindowState;
     use crate::ui::canvas_interaction::find_hyperlink_in_element_for_test;
 

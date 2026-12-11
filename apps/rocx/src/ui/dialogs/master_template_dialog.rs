@@ -651,7 +651,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{MasterApplyTemplateDialogState, MasterTemplateSourceMode};
-    use crate::profile::ProfilePaths;
+    use crate::profile::{ProfilePaths, ProfilePathsDesktopExt as _};
 
     struct TempDirGuard(std::path::PathBuf);
 

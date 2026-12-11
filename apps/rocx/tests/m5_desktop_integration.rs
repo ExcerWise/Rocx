@@ -25,7 +25,8 @@ use rocx::native_io::{
     execute_save_as, paste_from_backend, png_to_rgba_image, rgba_image_to_png, sync_copy_or_cut,
 };
 use rocx::profile::{
-    DesktopSettings, OpenAction, ProfilePaths, load_startup_session, open_document_session,
+    DesktopSettings, OpenAction, ProfilePaths, ProfilePathsDesktopExt as _, load_startup_session,
+    open_document_session,
 };
 use rocx::recovery_bridge::{
     clear_active_recovery_on_discard, restore_draft_as_untitled_in_sandbox,

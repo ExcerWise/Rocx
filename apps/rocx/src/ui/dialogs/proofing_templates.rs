@@ -3316,7 +3316,7 @@ mod tests {
     use rocx_store::{AttachedTemplateStatus, OoxmlPackage, StoryScope, inspect_attached_template};
     use serde_json::json;
 
-    use crate::profile::ProfilePaths;
+    use crate::profile::{ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::{OdtSaveMode, PendingOdtSave};
     use crate::ui::dialogs::fmt_key;
     use crate::ui::status_bar::resolve_caret_formatting;

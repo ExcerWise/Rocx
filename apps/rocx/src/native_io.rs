@@ -2093,7 +2093,7 @@ mod tests {
         file_filters_for_kind, paste_from_backend, png_to_rgba_image, rgba_image_to_png,
         scan_personal_templates, sync_copy_or_cut,
     };
-    use crate::profile::{DesktopSettings, ProfilePaths};
+    use crate::profile::{DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::DocumentWindowState;
 
     #[derive(Default)]

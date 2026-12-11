@@ -53,6 +53,7 @@ Prebuilt Community installers and archives are published on [GitHub Releases](ht
 | **Windows (`x86_64`)** | Setup installer (`-setup.exe`) · Portable archive (`-portable.zip`) |
 | **Linux (`x86_64`)** | Debian/Ubuntu package (`.deb`) · Tarball (`.tar.gz`) |
 | **macOS (`aarch64` &amp; `x86_64`)** | Apple Silicon &amp; Intel disk images (`.dmg`) |
+| **Android 13+ Tablets &amp; Large Screens (`arm64-v8a` &amp; `x86_64`)** | Google Play App Bundle (`.aab`) · Sideload APK (`.apk`) (`smallestScreenWidthDp >= 600`; ChromeOS, Samsung DeX &amp; foldables; no phones) |
 
 ### Installer &amp; Document Associations
 
@@ -75,11 +76,12 @@ Standard `.docx` files authored in both editions remain 100% ISO/IEC 29500 OOXML
 | Capability | Community ([rocx.dev](https://rocx.dev)) | Pro Individual ([rocx.pro](https://rocx.pro)) | Pro Enterprise ([rocx.pro](https://rocx.pro)) |
 | --- | --- | --- | --- |
 | **Pricing** | **&euro;0** forever | **&euro;29** one-time (perpetual updates) | **&euro;89 / seat** one-time (perpetual updates) |
-| **Desktop editor, `rocx-cli` &amp; `rocx-api`** | Included | Included | Included |
+| **Desktop editor (`Windows`, `macOS`, `Linux`) &amp; Android 13+ tablet app (`>= 600dp` / ChromeOS)** | Included | Included (offline `.rocxlic` unlock) | Included (offline `.rocxlic` / MDM) |
+| **Headless `rocx-cli` &amp; embedded `rocx-api`** | Included (desktop &amp; server only; no Android CLI) | Included (desktop &amp; server only) | Included (desktop &amp; server only) |
 | **Lossless OOXML, 13 formats, Master Docs, 3-way merge &amp; redaction** | Included | Included | Included |
-| **Native stdio MCP server (`rocx-pro-cli mcp`)** | &mdash; | Included | Included |
-| **EV-signed Windows MSI/EXE &amp; notarized macOS PKG/DMG** | &mdash; | Included | Included |
-| **GPO `.admx`, macOS `.mobileconfig` MDM &amp; air-gapped bundles** | &mdash; | &mdash; | Included |
+| **Native stdio MCP server (`rocx-pro-cli mcp`)** | &mdash; | Included (desktop &amp; server only; no Android MCP) | Included (desktop &amp; server only; no Android MCP) |
+| **EV-signed Windows MSI/EXE, notarized macOS PKG/DMG &amp; Play-signed `.aab`/`.apk`** | &mdash; | Included | Included |
+| **GPO `.admx`, macOS `.mobileconfig`, Android Enterprise MDM (`app_restrictions.xml`) &amp; air-gapped bundles (`.apk` `pro.rocx.app.airgapped` / desktop)** | &mdash; | &mdash; | Included |
 | **Compliance pack (PDF/A-2b, PDF/UA-1, X.509 signing, AES-256, audit logs)** | &mdash; | &mdash; | Included |
 | **24-month LTS branch, GDPR DPA, VPAT &amp; SLA** | Community (GitHub) | Email (2 business days) | Dedicated SLA + EU VAT / PO invoicing |
 | **License** | MIT License | Commercial EULA + SHA-256 SBOM | Commercial EULA + SHA-256 SBOM |
@@ -105,6 +107,7 @@ Community installers are built manually via separate per-OS `workflow_dispatch` 
 - **Windows (`x86_64`):** [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml) (`Release Windows`) -&gt; draft release `v<version>-windows`
 - **Linux (`x86_64`):** [`.github/workflows/release-linux.yml`](.github/workflows/release-linux.yml) (`Release Linux`) -&gt; draft release `v<version>-linux`
 - **macOS (`aarch64` + `x86_64`):** [`.github/workflows/release-macos.yml`](.github/workflows/release-macos.yml) (`Release macOS`) -&gt; draft release `v<version>-macos`
+- **Android 13+ Tablets (`arm64-v8a` + `x86_64`):** [`.github/workflows/release-android.yml`](.github/workflows/release-android.yml) (`Release Android`) -&gt; draft release `v<version>-android`
 
 Each workflow validates crate manifest versions, runs `cargo run --locked -p xtask -- dist` for its platform, verifies `SHA256SUMS.txt` checksums, and creates or updates its draft GitHub Release.
 
@@ -115,7 +118,7 @@ Rocx enforces bounded package, structural, media, and sandbox worker budgets so 
 - **OOXML packages (`.docx`/`.dotx`):** `512 MiB` uncompressed (`256 MiB` per part), `10,000` ZIP entries, `4,096` XML parts, `2,000,000` XML nodes, `256` nesting depth, `50,000,000` text characters, and `100:1` inflation ratio guard.
 - **Other formats:** `128 MiB` for `.doc`, `.odt`, `.fodt`, `.epub`, `.pdf`; `64 MiB` for `.rtf`, `.html`, `.md`, `.txt`, `.wpd`.
 - **Embedded assets:** `64 MiB` / `16,384 × 16,384 px` (`16,777,216` px) per raster image, `8 MiB` / `50,000` XML nodes per SVG, `128 MiB` pre-decoded display cache per open, `32 MiB` per embedded font, and `16 MiB` per OLE object.
-- **Sandbox loader tiers:** `Standard` (`15 s`, `512 MiB` RAM) by default, with `Elevated` (`60 s`, `1.5 GiB` RAM, `--sandbox-tier elevated`) and Safe Recovery (`--skip-embedded-media`) available for large files.
+- **Sandbox loader tiers:** Desktop/CLI `Standard` (`15 s`, `512 MiB` RAM) and `Elevated` (`60 s`, `1.5 GiB` RAM, `--sandbox-tier elevated`), plus Android 13+ tablet `Standard` (`15 s`, `384 MiB` RAM) and `Elevated` (`45 s`, `768 MiB` RAM) inside `isolatedProcess`, with Safe Recovery (`--skip-embedded-media`) available for large files.
 
 See [Document Size &amp; Resource Limits](docs/document-limits.md) for the complete table covering layout, versioning, AutoRecover, and automation limits.
 
@@ -123,6 +126,7 @@ See [Document Size &amp; Resource Limits](docs/document-limits.md) for the compl
 
 - [Fidelity &amp; Benchmark Dashboard](docs/benchmarks/README.md) (interactive local view: [`docs/benchmarks/index.html`](docs/benchmarks/index.html))
 - [Document Size &amp; Resource Limits](docs/document-limits.md)
+- [Android 13+ Tablet Enterprise MDM &amp; Deployment](docs/android-mdm.md)
 - [External-Oracle Document Fidelity Testing](docs/fidelity-testing.md)
 
 ### Engineering Articles

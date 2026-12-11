@@ -7229,7 +7229,7 @@ mod tests {
     use rocx_store::{TemplateUpdateOutcome, read_core_properties};
 
     use crate::measurement::MeasurementSystem;
-    use crate::profile::{DesktopSettings, ProfilePaths};
+    use crate::profile::{DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::DocumentWindowState;
 
     use super::{

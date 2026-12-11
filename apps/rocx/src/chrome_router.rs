@@ -5,9 +5,9 @@ use rocx_commands::{
     RIBBON_TABS, RibbonTab, SlotDescriptor, SlotState, execute_slot, sanitize_qat_slots,
     slot_descriptor, slot_state as engine_slot_state,
 };
-use rocx_contracts::{CommandId, NodeId};
+use rocx_contracts::CommandId;
 use rocx_i18n::{Catalog, catalog};
-use rocx_store::{OoxmlElement, OoxmlNode, StoryScope, XmlNamespace};
+use rocx_store::{OoxmlElement, StoryScope, XmlNamespace};
 use serde_json::Value;
 
 use crate::state::{ActiveDialog, ActivePanel, DesktopChromeState, DocumentWindowState};
@@ -789,69 +789,7 @@ fn elem_contains_omml(root: &OoxmlElement) -> bool {
     false
 }
 
-/// Returns `true` when the active selection sits inside a table cell or selects table cells.
-#[must_use]
-pub fn selection_in_table(session: &EditorSession) -> bool {
-    if !session.selection().table_cells().is_empty() {
-        return true;
-    }
-    let ordered = session.ordered_selection();
-    if paragraph_in_table(session, &ordered.start.part_id, ordered.start.paragraph_id) {
-        return true;
-    }
-    ordered.end.paragraph_id != ordered.start.paragraph_id
-        && paragraph_in_table(session, &ordered.end.part_id, ordered.end.paragraph_id)
-}
-
-fn paragraph_in_table(
-    session: &EditorSession,
-    part_id: &rocx_contracts::PartId,
-    paragraph_id: NodeId,
-) -> bool {
-    if let Some(doc_store) = session.store().open_story(session.selection().story()) {
-        let idx = doc_store.index();
-        let mut cur = idx.parent_of(paragraph_id);
-        let mut steps = 0usize;
-        while let Some(ancestor_id) = cur {
-            steps += 1;
-            if steps > 512 {
-                break;
-            }
-            if idx.tables().contains(&ancestor_id) {
-                return true;
-            }
-            cur = idx.parent_of(ancestor_id);
-        }
-        return false;
-    }
-    let Some(part) = session.package().part(part_id) else {
-        return false;
-    };
-    elem_contains_para_in_table(&part.root, paragraph_id, false, 0)
-}
-
-fn elem_contains_para_in_table(
-    elem: &OoxmlElement,
-    target_para: NodeId,
-    in_table: bool,
-    depth: usize,
-) -> bool {
-    if elem.id == target_para {
-        return in_table;
-    }
-    if depth >= 256 {
-        return false;
-    }
-    let next_in_table = in_table || elem.is_wml("tbl");
-    for child in &elem.children {
-        if let OoxmlNode::Element(child_elem) = child
-            && elem_contains_para_in_table(child_elem, target_para, next_in_table, depth + 1)
-        {
-            return true;
-        }
-    }
-    false
-}
+pub use rocx_app_core::canvas_interaction::selection_in_table;
 
 fn project_single_ribbon_tab(
     tab: &RibbonTab,
@@ -1306,7 +1244,7 @@ mod tests {
         ChromeActivationResult, ChromeHostCallbacks, HostChromeRouter, HostRequestedAction,
         ProjectedClassicMenuItem,
     };
-    use crate::profile::{DesktopSettings, ProfilePaths};
+    use crate::profile::{DesktopSettings, ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::{ActiveDialog, ActivePanel, DocumentWindowState};
 
     #[derive(Default)]
