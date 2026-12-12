@@ -1742,6 +1742,7 @@ pub struct SettingsDialogState {
     pub show_baseline_grid: bool,
     pub show_boundaries: bool,
     pub show_style_spotlight: bool,
+    pub show_language_tags: bool,
     pub initial_composer_mode: ParagraphComposerMode,
     pub composer_mode: ParagraphComposerMode,
     pub composer_editable: bool,
@@ -1800,6 +1801,7 @@ impl Default for SettingsDialogState {
             show_baseline_grid: false,
             show_boundaries: false,
             show_style_spotlight: false,
+            show_language_tags: false,
             initial_composer_mode: ParagraphComposerMode::Greedy,
             composer_mode: ParagraphComposerMode::Greedy,
             composer_editable: true,
@@ -1937,6 +1939,7 @@ impl SettingsDialogState {
             show_baseline_grid: session.show_baseline_grid(),
             show_boundaries: session.show_boundaries(),
             show_style_spotlight: session.show_style_spotlight(),
+            show_language_tags: session.show_language_tags(),
             initial_composer_mode: composer_mode,
             composer_mode,
             composer_editable,
@@ -2675,6 +2678,10 @@ impl SettingsDialogState {
             cmd_req(
                 "view.toggleStyleSpotlight",
                 json!({ "showStyleSpotlight": self.show_style_spotlight }),
+            ),
+            cmd_req(
+                "view.toggleLanguageTags",
+                json!({ "showLanguageTags": self.show_language_tags }),
             ),
         ];
         let disabled_rules: Vec<&str> = self
@@ -3483,6 +3490,18 @@ fn build_settings_editing_tab(
         .feature_visibility
         .is_enabled(FeatureGroup::MultiLanguage)
     {
+        let w_lang_tags = weak.clone();
+        items.push(render_checkbox_line(
+            "settings-language-tags",
+            cat.translate("view.languageTags"),
+            st.show_language_tags,
+            move |checked, _, app| {
+                let _ = w_lang_tags.update(app, |v, cx| {
+                    v.dialog_host.settings.show_language_tags = *checked;
+                    cx.notify();
+                });
+            },
+        ));
         items.push(form_row(
             cat.translate("composer.mode"),
             build_settings_composer_pills(st, weak.clone(), cat, cx),

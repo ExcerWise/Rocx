@@ -394,6 +394,7 @@ pub const fn pack_visual_aids_flags(aids: &VisualAidPaintConfig) -> u8 {
         | ((aids.show_table_boundaries as u8) << 3)
         | ((aids.show_break_labels as u8) << 4)
         | ((aids.show_style_spotlight as u8) << 5)
+        | ((aids.show_language_tags as u8) << 6)
 }
 
 #[derive(Debug, Clone)]
@@ -887,12 +888,25 @@ mod tests {
                 show_style_spotlight: true,
                 ..VisualAidPaintConfig::default()
             },
-            ..base
+            ..base.clone()
         };
         assert_ne!(hash_paint_options(&with_spotlight), base_hash);
         assert_ne!(
             pack_visual_aids_flags(&with_spotlight.visual_aids),
             pack_visual_aids_flags(&VisualAidPaintConfig::default())
+        );
+
+        let with_lang_tags = PaintOptions {
+            visual_aids: VisualAidPaintConfig {
+                show_language_tags: true,
+                ..VisualAidPaintConfig::default()
+            },
+            ..base
+        };
+        assert_ne!(hash_paint_options(&with_lang_tags), base_hash);
+        assert_ne!(
+            pack_visual_aids_flags(&with_lang_tags.visual_aids),
+            pack_visual_aids_flags(&with_spotlight.visual_aids)
         );
     }
 

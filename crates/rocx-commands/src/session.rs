@@ -294,6 +294,8 @@ pub struct SessionConfig {
     pub ui_scale: UiScale,
     /// Initial Style Spotlight margin overlay toggle.
     pub show_style_spotlight: bool,
+    /// Initial Language Tags margin badge & background overlay toggle.
+    pub show_language_tags: bool,
     /// Initial Modern Ribbon collapsed strip toggle.
     pub ribbon_collapsed: bool,
     /// Initial viewport zoom multiplier (`0.20..=6.0`).
@@ -343,6 +345,7 @@ impl Default for SessionConfig {
             grid_config: GridConfig::default(),
             ui_scale: UiScale::default(),
             show_style_spotlight: false,
+            show_language_tags: false,
             ribbon_collapsed: false,
             zoom: DEFAULT_ZOOM,
             allow_autorecover: true,
@@ -419,6 +422,9 @@ pub struct SessionSnapshot {
     pub ui_scale: UiScale,
     /// `true` when Style Spotlight margin overlay is active.
     pub show_style_spotlight: bool,
+    /// `true` when Language Tags overlay is active.
+    #[serde(default)]
+    pub show_language_tags: bool,
     /// `true` when Content Control / Form Design Mode frames are shown on canvas.
     #[serde(default)]
     pub form_design_mode: bool,
@@ -539,6 +545,7 @@ pub struct EditorSession {
     grid_config: GridConfig,
     ui_scale: UiScale,
     show_style_spotlight: bool,
+    show_language_tags: bool,
     form_design_mode: bool,
     ribbon_collapsed: bool,
     zoom: f64,
@@ -853,6 +860,7 @@ impl EditorSession {
             grid_config: args.config.grid_config.sanitized(),
             ui_scale: args.config.ui_scale.sanitized(),
             show_style_spotlight: args.config.show_style_spotlight,
+            show_language_tags: args.config.show_language_tags,
             form_design_mode: false,
             ribbon_collapsed: args.config.ribbon_collapsed,
             zoom,
@@ -1720,6 +1728,32 @@ impl EditorSession {
     ) -> Result<ModelChange, CommandError> {
         let next_master = self.master_expansion.clone();
         self.replace_package_with_master_state(next_pkg, next_master, opts)
+    }
+
+    /// Executes a multi-op closure with non-undoable intermediate mutations and commits the
+    /// resulting package atomically as a single interactive undo/redo step (rolling back on error).
+    pub(crate) fn commit_multi_step_tx<F, R>(&mut self, op: F) -> Result<R, CommandError>
+    where
+        F: FnOnce(&mut Self) -> Result<R, CommandError>,
+    {
+        let backup = self.capture_mutation_backup();
+        match op(self) {
+            Ok(val) => {
+                let final_pkg = self.package().clone();
+                let next_master = self.master_expansion.clone();
+                self.restore_mutation_backup(backup);
+                self.replace_package_with_master_state(
+                    final_pkg,
+                    next_master,
+                    TransactionOptions::interactive(),
+                )?;
+                Ok(val)
+            }
+            Err(err) => {
+                self.restore_mutation_backup(backup);
+                Err(err)
+            }
+        }
     }
 
     /// Atomically replaces the package tree and synchronizes [`MasterExpansionState`] in undo/redo history.
@@ -2798,6 +2832,7 @@ impl EditorSession {
             grid_config: self.grid_config,
             ui_scale: self.ui_scale,
             show_style_spotlight: self.show_style_spotlight,
+            show_language_tags: self.show_language_tags,
             form_design_mode: self.form_design_mode,
             ribbon_collapsed: self.ribbon_collapsed,
             zoom: self.zoom,
@@ -2867,6 +2902,7 @@ impl EditorSession {
         self.grid_config = backup.grid_config;
         self.ui_scale = backup.ui_scale;
         self.show_style_spotlight = backup.show_style_spotlight;
+        self.show_language_tags = backup.show_language_tags;
         self.form_design_mode = backup.form_design_mode;
         self.ribbon_collapsed = backup.ribbon_collapsed;
         self.zoom = backup.zoom;
@@ -4648,6 +4684,42 @@ impl EditorSession {
         self.show_style_spotlight = show;
     }
 
+    /// Returns `true` when Language Tags overlay is active.
+    #[must_use]
+    pub const fn show_language_tags(&self) -> bool {
+        self.show_language_tags
+    }
+
+    /// Updates Language Tags overlay visibility.
+    pub fn set_show_language_tags(&mut self, show: bool) {
+        self.show_language_tags = show;
+    }
+
+    /// Returns all document-specific style keyboard shortcuts read from `word/customizations.xml`.
+    #[must_use]
+    pub fn style_shortcuts(&self) -> Vec<(String, crate::keymap::ShortcutKeyChord)> {
+        rocx_store::read_style_shortcuts(self.store.package())
+            .into_iter()
+            .filter_map(|b| {
+                crate::keymap::word_kcm_to_chord(b.kcm_primary).map(|chord| (b.style_id, chord))
+            })
+            .collect()
+    }
+
+    /// Looks up a document-specific style shortcut matching `chord` on `platform`.
+    #[must_use]
+    pub fn lookup_style_shortcut(
+        &self,
+        chord: &crate::keymap::ShortcutKeyChord,
+        platform: crate::keymap::KeyPlatform,
+    ) -> Option<String> {
+        let target = chord.normalized(platform);
+        self.style_shortcuts()
+            .into_iter()
+            .find(|(_, c)| c.normalized(platform) == target)
+            .map(|(style_id, _)| style_id)
+    }
+
     /// Returns `true` when Content Control / Form Design Mode is active.
     #[must_use]
     pub const fn form_design_mode(&self) -> bool {
@@ -4729,6 +4801,7 @@ impl EditorSession {
             grid_config: self.grid_config,
             ui_scale: self.ui_scale,
             show_style_spotlight: self.show_style_spotlight,
+            show_language_tags: self.show_language_tags,
             form_design_mode: self.form_design_mode,
             ribbon_collapsed: self.ribbon_collapsed,
             locale: self.locale,
@@ -5254,6 +5327,7 @@ struct SessionMutationBackup {
     grid_config: GridConfig,
     ui_scale: UiScale,
     show_style_spotlight: bool,
+    show_language_tags: bool,
     form_design_mode: bool,
     ribbon_collapsed: bool,
     zoom: f64,

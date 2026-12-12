@@ -433,6 +433,7 @@ pub struct DesktopSettings {
     pub grid_config: GridConfig,
     pub ui_scale: UiScale,
     pub show_style_spotlight: bool,
+    pub show_language_tags: bool,
     pub ribbon_collapsed: bool,
     #[serde(default = "default_qat_slots")]
     pub qat_slots: Vec<String>,
@@ -511,6 +512,7 @@ impl Default for DesktopSettings {
             grid_config: GridConfig::default(),
             ui_scale: UiScale::default(),
             show_style_spotlight: false,
+            show_language_tags: false,
             ribbon_collapsed: false,
             qat_slots: default_qat_slots(),
             show_start_screen: true,
@@ -1639,6 +1641,7 @@ pub fn load_startup_session_with_registries(
         grid_config: settings.grid_config.sanitized(),
         ui_scale: settings.ui_scale.sanitized(),
         show_style_spotlight: settings.show_style_spotlight,
+        show_language_tags: settings.show_language_tags,
         ribbon_collapsed: settings.ribbon_collapsed,
         resource_limits: ResourceLimits::DEFAULT,
         recovery,

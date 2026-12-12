@@ -306,6 +306,7 @@ struct CanvasPipelineKey {
     show_baseline_grid: bool,
     show_boundaries: bool,
     show_style_spotlight: bool,
+    show_language_tags: bool,
     form_design_mode: bool,
     grid_config: rocx_contracts::GridConfig,
     show_redaction_preview: bool,
@@ -1408,6 +1409,13 @@ impl AppWorkspaceView {
             self.schedule_dialog_sync(window, cx);
             return;
         }
+        if self
+            .state
+            .stage_languages_overview_if_multilingual(crate::state::LanguageSaveMode::DirectSave)
+        {
+            self.schedule_dialog_sync(window, cx);
+            return;
+        }
         self.commit_direct_save(window, cx);
     }
 
@@ -1540,6 +1548,34 @@ impl AppWorkspaceView {
         self.state.cancel_pending_odt_save();
         self.state.pending_lifecycle_action = None;
         cx.notify();
+    }
+
+    pub(crate) fn cancel_pending_language_save(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.cancel_pending_language_save();
+        self.state.pending_lifecycle_action = None;
+        cx.notify();
+    }
+
+    pub(crate) fn resume_save_after_languages_overview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.chrome.active_dialog = ActiveDialog::None;
+        if let Some(pending) = self.state.pending_language_save.take() {
+            match pending.mode {
+                crate::state::LanguageSaveMode::DirectSave => self.commit_direct_save(window, cx),
+                crate::state::LanguageSaveMode::SaveAs { path, as_template } => {
+                    self.commit_save_as_file(&path, as_template, window, cx);
+                }
+            }
+        } else {
+            cx.notify();
+        }
     }
 
     pub(crate) fn confirm_pending_export_loss(
@@ -2382,6 +2418,15 @@ impl AppWorkspaceView {
                 return;
             }
         }
+        if self.state.stage_languages_overview_if_multilingual(
+            crate::state::LanguageSaveMode::SaveAs {
+                path: path.to_path_buf(),
+                as_template,
+            },
+        ) {
+            self.schedule_dialog_sync(window, cx);
+            return;
+        }
         self.commit_save_as_file(path, as_template, window, cx);
     }
 
@@ -3070,6 +3115,7 @@ impl AppWorkspaceView {
             show_baseline_grid: self.state.session.show_baseline_grid(),
             show_boundaries: self.state.session.show_boundaries(),
             show_style_spotlight: self.state.session.show_style_spotlight(),
+            show_language_tags: self.state.session.show_language_tags(),
             form_design_mode: self.state.session.form_design_mode(),
             grid_config: grid_cfg,
             show_redaction_preview: self.dialog_host.redaction.show_preview,
@@ -5809,6 +5855,7 @@ impl AppWorkspaceView {
                 | "view.navigationPane"
                 | "view.uiScale"
                 | "view.styleSpotlight"
+                | "view.languageTags"
                 | "view.ribbonCollapsed"
                 | "styles.manage"
                 | "styles.inspector"
@@ -10653,6 +10700,7 @@ impl AppWorkspaceView {
             zoom: self.state.session.zoom(),
             ui_scale: self.state.session.ui_scale(),
             show_style_spotlight: self.state.session.show_style_spotlight(),
+            show_language_tags: self.state.session.show_language_tags(),
             ribbon_collapsed: self.state.session.ribbon_collapsed(),
             allow_autorecover: self.state.session.lifecycle().allow_autorecover,
             recovery: self.recovery_handle(),
@@ -11618,6 +11666,7 @@ pub(crate) fn canvas_paint_options_for_package(
             show_table_boundaries: show_boundaries,
             show_break_labels: show_boundaries,
             show_style_spotlight: state.session.show_style_spotlight(),
+            show_language_tags: state.session.show_language_tags(),
         },
         show_form_chrome: true,
         form_design_mode: state.session.form_design_mode(),

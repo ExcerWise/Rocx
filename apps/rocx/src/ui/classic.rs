@@ -908,6 +908,7 @@ fn is_checkable_menu_slot(slot_id: &str) -> bool {
             | "view.baselineGrid"
             | "view.boundaries"
             | "view.styleSpotlight"
+            | "view.languageTags"
             | "view.paragraphMarks"
             | "view.navigationPane"
             | "styles.manage"

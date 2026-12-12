@@ -506,7 +506,12 @@ pub fn feature_group_for_slot(slot_id: &str) -> Option<FeatureGroup> {
         | "outline.moveDown" => Some(FeatureGroup::LargeDocuments),
 
         // 3. Multi-language features
-        "tools.language" | "tools.dictionaries" | "view.direction" | "view.setLocale" => {
+        "tools.language"
+        | "tools.languagesOverview"
+        | "tools.dictionaries"
+        | "view.languageTags"
+        | "view.direction"
+        | "view.setLocale" => {
             Some(FeatureGroup::MultiLanguage)
         }
 
@@ -669,7 +674,9 @@ pub const fn feature_group_for_dialog(dialog: ActiveDialog) -> Option<FeatureGro
         | ActiveDialog::MarkTocEntry
         | ActiveDialog::InsertIndex => Some(FeatureGroup::LargeDocuments),
 
-        ActiveDialog::Language => Some(FeatureGroup::MultiLanguage),
+        ActiveDialog::Language | ActiveDialog::LanguagesOverview => {
+            Some(FeatureGroup::MultiLanguage)
+        }
 
         ActiveDialog::TableStyle
         | ActiveDialog::TableFormula
@@ -770,7 +777,9 @@ pub fn feature_group_for_command(command_id: &str) -> Option<FeatureGroup> {
         | "master.reorderSubdoc" => Some(FeatureGroup::LargeDocuments),
 
         // Multi-language
-        "proof.setLanguage" | "view.set_locale" => Some(FeatureGroup::MultiLanguage),
+        "proof.setLanguage" | "view.set_locale" | "view.toggleLanguageTags" => {
+            Some(FeatureGroup::MultiLanguage)
+        }
 
         // Advanced tables
         "table.applyStyle" => Some(FeatureGroup::AdvancedTables),

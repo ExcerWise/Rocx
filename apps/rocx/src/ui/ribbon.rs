@@ -2291,6 +2291,7 @@ const REVIEW_PROOFING_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     ],
     bottom: &[
         RibbonItemSpec::Slot("tools.language"),
+        RibbonItemSpec::Slot("tools.languagesOverview"),
         RibbonItemSpec::Slot("tools.dictionaries"),
         RibbonItemSpec::Slot("tools.fontViewer"),
     ],
@@ -2404,6 +2405,7 @@ const VIEW_GRID_DROPDOWN_ITEMS: &[RibbonMenuEntry] = &[
 const VIEW_PROOFING_DROPDOWN_ITEMS: &[RibbonMenuEntry] = &[
     RibbonMenuEntry::Slot("tools.spelling"),
     RibbonMenuEntry::Slot("tools.language"),
+    RibbonMenuEntry::Slot("tools.languagesOverview"),
     RibbonMenuEntry::Slot("tools.wordCount"),
 ];
 
@@ -2423,6 +2425,7 @@ const VIEW_SHOW_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     ],
     bottom: &[
         RibbonItemSpec::Slot("view.styleSpotlight"),
+        RibbonItemSpec::Slot("view.languageTags"),
         RibbonItemSpec::Slot("view.hideWhitespace"),
         RibbonItemSpec::CompactDropdown {
             id: "view-proofing",

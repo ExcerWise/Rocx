@@ -8,6 +8,7 @@ pub mod edition_action_dialog;
 pub mod find_replace;
 pub mod font_viewer;
 pub mod formatting_dialogs;
+pub mod languages_overview_dialog;
 pub mod master_template_dialog;
 pub mod mnemonics;
 pub mod multi_open_dialog;
@@ -19,6 +20,7 @@ pub mod protect_dialog;
 pub mod shell_dialogs;
 pub mod steppers_previews;
 pub mod style_dialogs;
+pub mod style_format_editors;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -136,6 +138,7 @@ pub(crate) struct DialogHost {
     pub(crate) spelling: proofing_templates::SpellingDialogState,
     pub(crate) compliance: compliance_dialog::ComplianceDialogState,
     pub(crate) compliance_correct: compliance_dialog::ComplianceCorrectDialogState,
+    pub(crate) languages_overview: languages_overview_dialog::LanguagesOverviewDialogState,
     pub(crate) thesaurus: proofing_templates::ThesaurusDialogState,
     pub(crate) hyphenation: proofing_templates::HyphenationDialogState,
     pub(crate) language: proofing_templates::LanguageDialogState,
@@ -413,6 +416,7 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::Spelling => "spelling",
         ActiveDialog::Compliance => "compliance",
         ActiveDialog::ComplianceCorrect => "compliance_correct",
+        ActiveDialog::LanguagesOverview => "languages_overview",
         ActiveDialog::Language => "language",
         ActiveDialog::Print => "print",
         ActiveDialog::About => "about",
@@ -538,6 +542,9 @@ const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_HEIGHT_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_HEIGHT_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_HEIGHT_PX,
+        ActiveDialog::LanguagesOverview => {
+            languages_overview_dialog::LANGUAGES_OVERVIEW_DIALOG_HEIGHT_PX
+        }
         ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_HEIGHT_PX,
         ActiveDialog::WordCount => find_replace::WORD_COUNT_DIALOG_HEIGHT_PX,
         ActiveDialog::Language => 540.0,
@@ -726,7 +733,10 @@ fn is_bare_f1_keystroke(ks: &gpui_kit::Keystroke) -> bool {
 }
 
 const fn should_bypass_dialog_shortcuts(dialog: ActiveDialog, capturing_shortcut: bool) -> bool {
-    matches!(dialog, ActiveDialog::Settings) && capturing_shortcut
+    matches!(
+        dialog,
+        ActiveDialog::Settings | ActiveDialog::NewStyle | ActiveDialog::ModifyStyle
+    ) && capturing_shortcut
 }
 
 impl DialogWindowView {
@@ -747,19 +757,40 @@ impl DialogWindowView {
     }
 
     fn shortcuts_bypassed(&self, cx: &App) -> bool {
-        should_bypass_dialog_shortcuts(
-            self.dialog,
-            self.workspace
-                .read(cx)
-                .dialog_host
-                .settings
-                .capturing_shortcut,
-        )
+        let host = &self.workspace.read(cx).dialog_host;
+        let capturing = host.settings.capturing_shortcut
+            || (host.new_style.active_sub_editor
+                == Some(style_format_editors::StyleSubEditor::ShortcutKey)
+                && host.new_style.format.shortcut.capturing)
+            || (host.modify_style.active_sub_editor
+                == Some(style_format_editors::StyleSubEditor::ShortcutKey)
+                && host.modify_style.format.shortcut.capturing);
+        should_bypass_dialog_shortcuts(self.dialog, capturing)
     }
 
     fn handle_escape_in_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = self.dialog;
         self.workspace.update(cx, |ws, ws_cx| {
+            if dialog == ActiveDialog::NewStyle
+                && style_format_editors::cancel_style_sub_editor(
+                    ws,
+                    style_format_editors::StyleEditorHostKind::New,
+                    window,
+                    ws_cx,
+                )
+            {
+                return;
+            }
+            if dialog == ActiveDialog::ModifyStyle
+                && style_format_editors::cancel_style_sub_editor(
+                    ws,
+                    style_format_editors::StyleEditorHostKind::Modify,
+                    window,
+                    ws_cx,
+                )
+            {
+                return;
+            }
             if dialog == ActiveDialog::ColorPicker {
                 color_picker::cancel_color_picker_dialog(ws, window, ws_cx);
             } else if dialog == ActiveDialog::ConvertToMasterDocument
@@ -1454,7 +1485,7 @@ fn ensure_dialog_input(
     entity
 }
 
-fn sync_input_pair(
+pub(super) fn sync_input_pair(
     ws: &mut AppWorkspaceView,
     key: &'static str,
     value: &str,
@@ -1697,6 +1728,7 @@ fn prepare_dialog_state_and_inputs(
         ActiveDialog::Spelling
         | ActiveDialog::Compliance
         | ActiveDialog::ComplianceCorrect
+        | ActiveDialog::LanguagesOverview
         | ActiveDialog::Thesaurus
         | ActiveDialog::Hyphenation
         | ActiveDialog::Language => prepare_proofing_dialog(ws, dialog, window, cx),
@@ -3137,6 +3169,14 @@ fn prepare_proofing_dialog(
             sync_input_pair(ws, "compliance.replacement", &rep, "", window, cx);
             Some("compliance.replacement")
         }
+        ActiveDialog::LanguagesOverview => {
+            let _ = ws.dialog_host.pending_preserve_dialog.take();
+            ws.dialog_host.languages_overview =
+                languages_overview_dialog::LanguagesOverviewDialogState::from_session(
+                    &mut ws.state.session,
+                );
+            None
+        }
         ActiveDialog::Thesaurus => {
             let cat = catalog(ws.state.session.locale());
             let st = proofing_templates::ThesaurusDialogState::from_session(&mut ws.state.session);
@@ -3734,6 +3774,9 @@ fn sync_input_to_dialog_state(
         "style.new_color" => h.new_style.color_hex = val,
         "style.new_before" => h.new_style.space_before_pt = val,
         "style.new_after" => h.new_style.space_after_pt = val,
+        k if k.starts_with("style_fmt.") => {
+            style_format_editors::apply_style_fmt_input(h, k, val, cx);
+        }
         "style.new_parent_search" => {
             h.new_style.parent_search_query = val;
             cx.notify();
@@ -4207,6 +4250,7 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::Spelling => cat.translate("proofing.spellingTitle"),
         ActiveDialog::Compliance => cat.translate("compliance.dialogTitle"),
         ActiveDialog::ComplianceCorrect => cat.translate("compliance.correctDialog.title"),
+        ActiveDialog::LanguagesOverview => cat.translate("languagesOverview.title"),
         ActiveDialog::Thesaurus => cat.translate("dialogs.thesaurus.title"),
         ActiveDialog::Hyphenation => cat.translate("dialogs.hyphenation.title"),
         ActiveDialog::Language => cat.translate("proofing.titleLanguage"),
@@ -4297,6 +4341,9 @@ const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_WIDTH_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_WIDTH_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_WIDTH_PX,
+        ActiveDialog::LanguagesOverview => {
+            languages_overview_dialog::LANGUAGES_OVERVIEW_DIALOG_WIDTH_PX
+        }
         ActiveDialog::EditionAction => edition_action_dialog::EDITION_ACTION_DIALOG_WIDTH_PX,
         ActiveDialog::ImportNotices => 640.0,
         ActiveDialog::Language => 660.0,
@@ -4489,6 +4536,9 @@ fn build_dialog_content_and_footer(
         ActiveDialog::ComplianceCorrect => {
             compliance_dialog::build_compliance_correct_dialog(ws, weak, cat, cx)
         }
+        ActiveDialog::LanguagesOverview => {
+            languages_overview_dialog::build_languages_overview_dialog(ws, weak, cat, cx)
+        }
         ActiveDialog::Thesaurus => proofing_templates::build_thesaurus_dialog(ws, weak, cat, cx),
         ActiveDialog::Hyphenation => {
             proofing_templates::build_hyphenation_dialog(ws, weak, cat, cx)
@@ -4575,6 +4625,13 @@ fn cancel_pending_prompt_state_for_dialog(
         && ws.state.chrome.active_dialog == ActiveDialog::OdtSaveLossPrompt
     {
         ws.state.cancel_pending_odt_save();
+        ws.state.pending_lifecycle_action = None;
+    }
+    if closed_dialog == ActiveDialog::LanguagesOverview
+        && ws.state.chrome.active_dialog == ActiveDialog::LanguagesOverview
+        && ws.state.pending_language_save.is_some()
+    {
+        ws.state.cancel_pending_language_save();
         ws.state.pending_lifecycle_action = None;
     }
     if closed_dialog == ActiveDialog::ExportLossPrompt
@@ -4914,6 +4971,20 @@ fn confirm_non_form_dialog(
                 true
             }
         }
+        ActiveDialog::LanguagesOverview => {
+            if ws.state.pending_language_save.is_some() {
+                ws.state.chrome.active_dialog = ActiveDialog::None;
+                ws.dialog_host.mounted_dialog = ActiveDialog::None;
+                run_on_workspace_window(ws, cx, |view, ws_win, ws_cx| {
+                    view.resume_save_after_languages_overview(ws_win, ws_cx);
+                });
+                true
+            } else {
+                ws.state.chrome.active_dialog = ActiveDialog::None;
+                ws.dialog_host.mounted_dialog = ActiveDialog::None;
+                true
+            }
+        }
         ActiveDialog::ComplianceCorrect => {
             match ws
                 .dialog_host
@@ -5080,6 +5151,26 @@ fn confirm_active_dialog(
 ) -> bool {
     if dialog == ActiveDialog::Language {
         return proofing_templates::confirm_language_dialog(ws, window, cx);
+    }
+    if dialog == ActiveDialog::NewStyle
+        && style_format_editors::confirm_style_sub_editor(
+            ws,
+            style_format_editors::StyleEditorHostKind::New,
+            window,
+            cx,
+        )
+    {
+        return false;
+    }
+    if dialog == ActiveDialog::ModifyStyle
+        && style_format_editors::confirm_style_sub_editor(
+            ws,
+            style_format_editors::StyleEditorHostKind::Modify,
+            window,
+            cx,
+        )
+    {
+        return false;
     }
     let cat = catalog(ws.state.session.locale());
     let Some(cmd_result) = confirm_dialog_commands(&ws.dialog_host, &ws.state.session, dialog, cat)
@@ -5276,6 +5367,7 @@ fn set_dialog_error_on_host(
         ActiveDialog::Spelling => h.spelling.error_message = Some(err),
         ActiveDialog::Compliance => h.compliance.error_message = Some(err),
         ActiveDialog::ComplianceCorrect => h.compliance_correct.error_message = Some(err),
+        ActiveDialog::LanguagesOverview => h.languages_overview.error_message = Some(err),
         ActiveDialog::Thesaurus => h.thesaurus.validation_error = Some(err),
         ActiveDialog::Hyphenation => h.hyphenation.validation_error = Some(err),
         ActiveDialog::Language => h.language.validation_error = Some(err),
@@ -5372,6 +5464,7 @@ fn clear_dialog_validation_error(h: &mut DialogHost, dialog: ActiveDialog) {
         ActiveDialog::Spelling => h.spelling.error_message = None,
         ActiveDialog::Compliance => h.compliance.error_message = None,
         ActiveDialog::ComplianceCorrect => h.compliance_correct.error_message = None,
+        ActiveDialog::LanguagesOverview => h.languages_overview.error_message = None,
         ActiveDialog::Thesaurus => h.thesaurus.validation_error = None,
         ActiveDialog::Hyphenation => h.hyphenation.validation_error = None,
         ActiveDialog::Language => {
@@ -6632,6 +6725,7 @@ mod tests {
             ActiveDialog::FontViewer,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
+            ActiveDialog::LanguagesOverview,
         ];
         for locale in Locale::ALL {
             let cat = catalog(locale);
@@ -6858,6 +6952,7 @@ mod tests {
             ActiveDialog::Spelling,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
+            ActiveDialog::LanguagesOverview,
             ActiveDialog::Print,
             ActiveDialog::RecoveryPrompt,
             ActiveDialog::CompareDocuments,
@@ -7934,6 +8029,7 @@ mod tests {
             ActiveDialog::FontViewer,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
+            ActiveDialog::LanguagesOverview,
         ] {
             assert!(
                 crate::ui::help::dialog_help_url(dlg, Locale::En).is_some(),
@@ -8077,6 +8173,7 @@ mod tests {
             ActiveDialog::FontViewer,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
+            ActiveDialog::LanguagesOverview,
         ];
         for dlg in all_dialogs {
             let expected = matches!(dlg, ActiveDialog::Print | ActiveDialog::ImportNotices);
@@ -8451,6 +8548,7 @@ mod tests {
             ActiveDialog::FontViewer,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
+            ActiveDialog::LanguagesOverview,
         ];
         for dlg in all_dialogs {
             let key = super::dialog_persistence_key(&dlg);

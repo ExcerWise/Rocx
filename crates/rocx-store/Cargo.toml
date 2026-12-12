@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 atoi_simd = { workspace = true }
+base64 = { workspace = true }
 rocx-contracts = { workspace = true }
 fast-float2 = { workspace = true }
 hex = { workspace = true }

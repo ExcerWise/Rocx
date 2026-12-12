@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::errors::StoreRejection;
 use crate::namespaces::XmlNamespace;
 use crate::ops::{
-    BorderEdgeName, BorderEdgeWrite, OoxmlProperty, TableBorderEdge, TableBorderWrite,
+    BorderEdgeName, BorderEdgeWrite, OoxmlProperty, TabAlignment, TabLeader, TabStopWrite,
+    TableBorderEdge, TableBorderWrite,
 };
 use crate::package::OoxmlPackage;
 use crate::package_edit::styles_part_id;
@@ -149,6 +151,72 @@ pub struct TableStyleConditional {
     pub tc_borders: Vec<TableBorderWrite>,
 }
 
+/// Numbering association attached to a paragraph style (`<w:pPr>/<w:numPr>`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleNumPr {
+    /// Target numbering instance ID (`<w:numId w:val="..."/>`; `"0"` suppresses inherited numbering).
+    pub num_id: String,
+    /// Zero-based list level (`<w:ilvl w:val="..."/>`, `0..=8`).
+    pub ilvl: u8,
+}
+
+/// Validates a `<w:framePr>` [`OoxmlProperty`] against WordprocessingML bounds and enums.
+pub fn validate_frame_pr_property(prop: &OoxmlProperty) -> Result<(), StoreRejection> {
+    if prop.local_name != "framePr" {
+        return Ok(());
+    }
+    for (k, v) in &prop.attributes {
+        match k.as_str() {
+            "w" | "h" | "hSpace" | "vSpace" => {
+                let n = v.parse::<u32>().map_err(|_| {
+                    StoreRejection::InvalidArgs(format!("invalid non-negative integer for `framePr/@{k}`"))
+                })?;
+                if n > 31_680 {
+                    return Err(StoreRejection::InvalidArgs(format!(
+                        "`framePr/@{k}` ({n}) exceeds 31680 twips"
+                    )));
+                }
+            }
+            "x" | "y" => {
+                let n = v.parse::<i32>().map_err(|_| {
+                    StoreRejection::InvalidArgs(format!("invalid signed integer for `framePr/@{k}`"))
+                })?;
+                if !(-31_680..=31_680).contains(&n) {
+                    return Err(StoreRejection::InvalidArgs(format!(
+                        "`framePr/@{k}` ({n}) out of range (-31680..=31680)"
+                    )));
+                }
+            }
+            "hRule" if !matches!(v.as_str(), "auto" | "atLeast" | "exact") => {
+                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@hRule`: `{v}`")));
+            }
+            "wrap" if !matches!(v.as_str(), "auto" | "around" | "notBeside" | "none" | "through" | "tight") => {
+                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@wrap`: `{v}`")));
+            }
+            "hAnchor" | "vAnchor" if !matches!(v.as_str(), "text" | "margin" | "page") => {
+                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@{k}`: `{v}`")));
+            }
+            "xAlign" if !matches!(v.as_str(), "left" | "center" | "right" | "inside" | "outside") => {
+                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@xAlign`: `{v}`")));
+            }
+            "yAlign" if !matches!(v.as_str(), "inline" | "top" | "center" | "bottom" | "inside" | "outside") => {
+                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@yAlign`: `{v}`")));
+            }
+            "anchorLock" if !matches!(v.as_str(), "0" | "1" | "true" | "false" | "on" | "off") => {
+                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@anchorLock`: `{v}`")));
+            }
+            "dropCap" | "lines" | "hRule" | "wrap" | "hAnchor" | "vAnchor" | "xAlign" | "yAlign" | "anchorLock" => {}
+            other => {
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "unsupported `framePr` attribute `{other}`"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Read/write representation of one `<w:style>` definition in `word/styles.xml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StyleDefinition {
@@ -182,6 +250,12 @@ pub struct StyleDefinition {
     pub r_pr: Vec<OoxmlProperty>,
     /// Paragraph borders (`w:pPr/w:pBdr`).
     pub p_borders: Vec<BorderEdgeWrite>,
+    /// Paragraph tab stops (`w:pPr/w:tabs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub p_tabs: Vec<TabStopWrite>,
+    /// Paragraph numbering link (`w:pPr/w:numPr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_num_pr: Option<StyleNumPr>,
     /// Table properties (`w:tblPr`, excluding `w:tblBorders`).
     pub tbl_pr: Vec<OoxmlProperty>,
     /// Table borders (`w:tblPr/w:tblBorders`).
@@ -479,6 +553,50 @@ fn parse_p_borders(ppr: Option<&OoxmlElement>) -> Vec<BorderEdgeWrite> {
     out
 }
 
+fn parse_p_tabs(ppr: Option<&OoxmlElement>) -> Vec<TabStopWrite> {
+    let Some(tabs) = ppr.and_then(|p| find_wml_child(p, "tabs")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for child in &tabs.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if !ce.is_wml("tab") {
+            continue;
+        }
+        let Some(alignment) = ce.wml_attr("val").and_then(TabAlignment::from_wml_str) else {
+            continue;
+        };
+        let Some(position_twips) = ce.wml_attr("pos").and_then(|v| v.parse::<i32>().ok()) else {
+            continue;
+        };
+        let leader = ce
+            .wml_attr("leader")
+            .and_then(TabLeader::from_wml_str)
+            .unwrap_or(TabLeader::None);
+        out.push(TabStopWrite {
+            position_twips,
+            alignment,
+            leader,
+        });
+    }
+    out
+}
+
+fn parse_p_num_pr(ppr: Option<&OoxmlElement>) -> Option<StyleNumPr> {
+    let num_pr = ppr.and_then(|p| find_wml_child(p, "numPr"))?;
+    let num_id = find_wml_child(num_pr, "numId")
+        .and_then(|e| e.wml_attr("val"))?
+        .to_owned();
+    let ilvl = find_wml_child(num_pr, "ilvl")
+        .and_then(|e| e.wml_attr("val"))
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(0)
+        .min(8);
+    Some(StyleNumPr { num_id, ilvl })
+}
+
 fn parse_table_borders(
     container: Option<&OoxmlElement>,
     borders_local: &str,
@@ -591,9 +709,11 @@ pub(crate) fn parse_style_element(elem: &OoxmlElement) -> Option<StyleDefinition
         quick_style: wml_child_on_off(elem, "qFormat"),
         semi_hidden: wml_child_on_off(elem, "semiHidden"),
         unhide_when_used: wml_child_on_off(elem, "unhideWhenUsed"),
-        p_pr: parse_simple_wml_properties(ppr, &["pBdr", "tabs", "pPrChange"]),
+        p_pr: parse_simple_wml_properties(ppr, &["pBdr", "tabs", "numPr", "pPrChange"]),
         r_pr: parse_simple_wml_properties(rpr, &["rPrChange"]),
         p_borders: parse_p_borders(ppr),
+        p_tabs: parse_p_tabs(ppr),
+        p_num_pr: parse_p_num_pr(ppr),
         tbl_pr: parse_simple_wml_properties(tbl_pr, &["tblBorders", "tblPrChange"]),
         tbl_borders: parse_table_borders(tbl_pr, "tblBorders"),
         tr_pr: parse_simple_wml_properties(tr_pr, &["trPrChange"]),

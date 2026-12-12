@@ -5,6 +5,7 @@
 
 pub mod barcode;
 pub mod bibliography;
+pub mod customizations;
 pub mod errors;
 pub mod latex_omml;
 pub mod master_doc;
@@ -37,6 +38,10 @@ pub use bibliography::{
     MAX_BIB_SOURCES, format_bibliography_entry, format_inline_citation,
     read_bibliography_from_package, sort_bibliography_sources, write_bibliography_to_package,
 };
+pub use customizations::{
+    StyleShortcutBinding, import_style_shortcuts_from_template, read_style_shortcuts,
+    remove_style_shortcut, rename_style_shortcut, upsert_style_shortcut,
+};
 pub use errors::{
     PackageInvariantCode, StoreError, StoreRejection, TreeInvariantCode, WarningCollector,
 };
@@ -59,7 +64,7 @@ pub use namespaces::{
     DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS,
     OPC_RELS_NS, PIC_NS, PrefixTag, RELS_NS, ROCX_BARCODE_EXT_URI, ROCX_EXT_NS,
     ROCX_IMAGE_ADJUST_EXT_URI, ROCX_MEDIA_EXT_URI, VML_NS, W14_NS, W14_RPR_TYPOGRAPHY_SEQUENCE,
-    W15_NS, WML_NS, WP_NS, WP14_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace,
+    W15_NS, WML_NS, WNE_NS, WP_NS, WP14_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace,
     property_container_sequence, property_order_rank,
 };
 pub use rocx_contracts::{PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport};
@@ -71,7 +76,8 @@ pub use opc::{
     CONTENT_TYPE_CUSTOM_XML_PROPS, CONTENT_TYPE_DIAGRAM_COLORS, CONTENT_TYPE_DIAGRAM_DATA,
     CONTENT_TYPE_DIAGRAM_LAYOUT, CONTENT_TYPE_DIAGRAM_QUICK_STYLE, CONTENT_TYPE_DOCUMENT_MAIN,
     CONTENT_TYPE_ENDNOTES, CONTENT_TYPE_EXTENDED_PROPERTIES, CONTENT_TYPE_FOOTER,
-    CONTENT_TYPE_FOOTNOTES, CONTENT_TYPE_HEADER, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_PEOPLE,
+    CONTENT_TYPE_FOOTNOTES, CONTENT_TYPE_HEADER, CONTENT_TYPE_KEYMAP_CUSTOMIZATIONS,
+    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_PEOPLE,
     CONTENT_TYPE_PRINTER_SETTINGS, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
     CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_THEME, CONTENT_TYPE_XML, ContentTypeIndex,
     DefaultRecord, ExternalTargetRecord, OverrideRecord, PackageKind, REL_TYPE_ATTACHED_TEMPLATE,
@@ -80,7 +86,8 @@ pub use opc::{
     REL_TYPE_CUSTOM_XML, REL_TYPE_CUSTOM_XML_PROPS, REL_TYPE_DIAGRAM_COLORS, REL_TYPE_DIAGRAM_DATA,
     REL_TYPE_DIAGRAM_LAYOUT, REL_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_ENDNOTES,
     REL_TYPE_EXTENDED_PROPERTIES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER,
-    REL_TYPE_HYPERLINK, REL_TYPE_IMAGE, REL_TYPE_MEDIA, REL_TYPE_NUMBERING,
+    REL_TYPE_HYPERLINK, REL_TYPE_IMAGE, REL_TYPE_KEYMAP_CUSTOMIZATIONS, REL_TYPE_MEDIA,
+    REL_TYPE_NUMBERING,
     REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE, REL_TYPE_PEOPLE,
     REL_TYPE_PRINTER_SETTINGS, REL_TYPE_SETTINGS, REL_TYPE_STYLES, REL_TYPE_SUBDOCUMENT,
     REL_TYPE_THEME, REL_TYPE_VIDEO,
@@ -104,8 +111,9 @@ pub use ops::{
     inline_sdt_start_utf16, is_bibliography_sdt_updatable, is_field_updatable,
     is_form_eligible_sdt, is_index_sdt_updatable, is_inline_unit_atom, is_non_content_block_marker,
     is_table_formula_updatable, is_toc_sdt_updatable, list_document_content_controls,
-    list_embedded_objects, parse_sdt_form_props, read_app_properties_summary, read_core_properties,
-    read_custom_properties, read_default_tab_stop_twips, read_drawing_decorative,
+    list_embedded_objects, parse_sdt_form_props, read_app_properties_summary, read_core_language,
+    read_core_properties, read_custom_properties, read_default_tab_stop_twips,
+    read_drawing_decorative,
     read_drop_cap_spec, read_embedded_object_summary, read_first_section_page_number_start,
     read_hyphenation_settings, read_paragraph_composer, read_rpr_opentype, read_rpr_variations,
     read_section_hf_state, read_section_line_numbering, reject_if_signature_control_kind,
@@ -160,9 +168,9 @@ pub use store::{
     read_drawing_effects, read_shape_summary, scrub_privacy_metadata,
 };
 pub use styles::{
-    MAX_STYLE_CHAIN_DEPTH, StyleDefinition, StyleImportReport, StyleKind, StyleOp, StylePatch,
-    TableStyleConditional, TableStylePatch, TableStyleRegion, get_style,
-    import_styles_from_template, list_styles, resolve_style_chain,
+    MAX_STYLE_CHAIN_DEPTH, StyleDefinition, StyleImportReport, StyleKind, StyleNumPr, StyleOp,
+    StylePatch, TableStyleConditional, TableStylePatch, TableStyleRegion, get_style,
+    import_styles_from_template, list_styles, resolve_style_chain, validate_frame_pr_property,
 };
 pub use table_formula::{
     FormulaError, TableFormulaGrid, collect_formula_fields_in_cell, evaluate_table_cell_formula,

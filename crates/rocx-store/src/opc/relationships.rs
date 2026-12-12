@@ -27,6 +27,9 @@ pub const REL_TYPE_NUMBERING: &str =
 /// Document relationship type for `word/settings.xml`.
 pub const REL_TYPE_SETTINGS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
+/// Document relationship type for `word/customizations.xml` (`[MS-OE376]`).
+pub const REL_TYPE_KEYMAP_CUSTOMIZATIONS: &str =
+    "http://schemas.microsoft.com/office/2006/relationships/keyMapCustomizations";
 /// Document relationship type for theme parts.
 pub const REL_TYPE_THEME: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";

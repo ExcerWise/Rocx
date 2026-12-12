@@ -772,6 +772,7 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         shadings: Arc::from([]),
         inline_borders: Arc::from([]),
         proof_squiggles: Arc::from([]),
+        language_spans: Arc::from([]),
         formatting_marks: Arc::from([]),
         has_change_bar: false,
         change_bar_author_color: None,

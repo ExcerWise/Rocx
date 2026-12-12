@@ -343,6 +343,14 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
     );
     register_cmd(
         entries,
+        "view.toggleLanguageTags",
+        false,
+        false,
+        can_toggle_language_tags,
+        exec_view_toggle_language_tags,
+    );
+    register_cmd(
+        entries,
         "view.toggleRibbonCollapsed",
         false,
         false,
@@ -1983,6 +1991,10 @@ fn can_toggle_style_spotlight(session: &EditorSession) -> CanExecuteState {
     enabled_state(session.show_style_spotlight())
 }
 
+fn can_toggle_language_tags(session: &EditorSession) -> CanExecuteState {
+    enabled_state(session.show_language_tags())
+}
+
 fn can_toggle_ribbon_collapsed(session: &EditorSession) -> CanExecuteState {
     enabled_state(session.ribbon_collapsed())
 }
@@ -2052,6 +2064,20 @@ fn exec_view_toggle_style_spotlight(
         "showStyleSpotlight",
         EditorSession::show_style_spotlight,
         EditorSession::set_show_style_spotlight,
+    )
+}
+
+fn exec_view_toggle_language_tags(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    exec_toggle_visual_aid(
+        session,
+        params,
+        "showLanguageTags",
+        "showLanguageTags",
+        EditorSession::show_language_tags,
+        EditorSession::set_show_language_tags,
     )
 }
 

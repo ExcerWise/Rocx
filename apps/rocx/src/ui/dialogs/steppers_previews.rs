@@ -1403,40 +1403,68 @@ pub struct StylePreviewInput<'a> {
     pub font_size_pt: &'a str,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub caps: bool,
     pub color_hex: &'a str,
+    pub shading_hex: &'a str,
+    pub has_border: bool,
     pub alignment: &'a str,
     pub space_before_pt: &'a str,
     pub space_after_pt: &'a str,
+    pub summary: Option<&'a str>,
 }
 
 impl<'a> StylePreviewInput<'a> {
     /// Borrows preview inputs from [`NewStyleDialogState`].
     #[must_use]
     pub fn from_new_style(st: &'a NewStyleDialogState) -> Self {
+        let f = &st.format;
         Self {
             font_family: &st.font_family,
             font_size_pt: &st.font_size_pt,
             bold: st.bold,
             italic: st.italic,
+            underline: f.font.underline != "none",
+            strike: f.font.strike || f.font.double_strike,
+            caps: f.font.caps,
             color_hex: &st.color_hex,
+            shading_hex: &f.borders.shading_fill,
+            has_border: f.borders.top.is_some()
+                || f.borders.bottom.is_some()
+                || f.borders.left.is_some()
+                || f.borders.right.is_some()
+                || f.borders.char_border.is_some(),
             alignment: &st.alignment,
             space_before_pt: &st.space_before_pt,
             space_after_pt: &st.space_after_pt,
+            summary: None,
         }
     }
 
     /// Borrows preview inputs from [`ModifyStyleDialogState`].
     #[must_use]
     pub fn from_modify_style(st: &'a ModifyStyleDialogState) -> Self {
+        let f = &st.format;
         Self {
             font_family: &st.font_family,
             font_size_pt: &st.font_size_pt,
             bold: st.bold,
             italic: st.italic,
+            underline: f.font.underline != "none",
+            strike: f.font.strike || f.font.double_strike,
+            caps: f.font.caps,
             color_hex: &st.color_hex,
+            shading_hex: &f.borders.shading_fill,
+            has_border: f.borders.top.is_some()
+                || f.borders.bottom.is_some()
+                || f.borders.left.is_some()
+                || f.borders.right.is_some()
+                || f.borders.char_border.is_some(),
             alignment: &st.alignment,
             space_before_pt: &st.space_before_pt,
             space_after_pt: &st.space_after_pt,
+            summary: None,
         }
     }
 }
@@ -1449,10 +1477,16 @@ pub struct StylePreviewSpec {
     pub preview_px: f32,
     pub bold: bool,
     pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub caps: bool,
     pub color_rgb: Option<u32>,
+    pub shading_rgb: Option<u32>,
+    pub has_border: bool,
     pub alignment: String,
     pub space_before_px: f32,
     pub space_after_px: f32,
+    pub summary_override: Option<String>,
 }
 
 /// Computes the pure [`StylePreviewSpec`] from shared [`StylePreviewInput`].
@@ -1475,10 +1509,16 @@ pub fn build_style_preview_spec(input: &StylePreviewInput<'_>) -> StylePreviewSp
         preview_px: (size_pt as f32).clamp(9.0, 26.0),
         bold: input.bold,
         italic: input.italic,
+        underline: input.underline,
+        strike: input.strike,
+        caps: input.caps,
         color_rgb: parse_rgb_u24(input.color_hex),
+        shading_rgb: parse_rgb_u24(input.shading_hex),
+        has_border: input.has_border,
         alignment: input.alignment.to_owned(),
         space_before_px: ((before_pt as f32) * 0.35).clamp(2.0, 18.0),
         space_after_px: ((after_pt as f32) * 0.35).clamp(2.0, 18.0),
+        summary_override: input.summary.map(str::to_owned),
     }
 }
 
@@ -2135,17 +2175,40 @@ pub fn render_style_live_preview(
         FontWeight::NORMAL
     };
 
+    let raw_sample = style_preview_sample_text(cat);
+    let sample_text = if spec.caps {
+        raw_sample.to_uppercase()
+    } else {
+        raw_sample
+    };
     let mut sample = div()
         .font_family(SharedString::from(spec.font_family.clone()))
         .text_size(px(spec.preview_px))
         .font_weight(weight)
         .text_color(ink)
-        .child(style_preview_sample_text(cat));
+        .child(sample_text);
     if spec.italic {
         sample = sample.italic();
     }
+    if spec.underline {
+        sample = sample.underline();
+    }
+    if spec.strike {
+        sample = sample.line_through();
+    }
 
-    let sample_row = apply_alignment_to_row(h_flex().w_full(), &spec.alignment).child(sample);
+    let mut sample_row = apply_alignment_to_row(h_flex().w_full(), &spec.alignment).child(sample);
+    if let Some(bg) = spec.shading_rgb {
+        sample_row = sample_row.bg(rgb(bg)).px_2().py_1().rounded(px(3.0));
+    }
+    if spec.has_border {
+        sample_row = sample_row
+            .border_1()
+            .border_color(ink)
+            .px_2()
+            .py_1()
+            .rounded(px(3.0));
+    }
     let paper = v_flex()
         .w_full()
         .child(render_schematic_context_para(tokens.page_border))
@@ -2159,11 +2222,13 @@ pub fn render_style_live_preview(
         .child(render_schematic_context_para(tokens.page_border))
         .into_any_element();
 
-    let summary = format!(
-        "{} · {} pt",
-        spec.font_family,
-        format_num_trim(spec.size_pt)
-    );
+    let summary = spec.summary_override.unwrap_or_else(|| {
+        format!(
+            "{} · {} pt",
+            spec.font_family,
+            format_num_trim(spec.size_pt)
+        )
+    });
     preview_card_shell(
         cat.translate("dialogs.preview"),
         summary,

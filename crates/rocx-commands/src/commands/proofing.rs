@@ -10,8 +10,10 @@ use rocx_contracts::{
 };
 use rocx_layout::{
     BlockBox, CaretPosition, MarkupWalkOptions, PageLayout, ParagraphProofRun,
+    build_language_short_badges,
     extract_paragraph_proof_runs as layout_extract_paragraph_proof_runs,
-    walk_paragraph_inlines_for_mode, walker::InlineToken,
+    normalize_bcp47_tag, resolve_document_main_language, walk_paragraph_inlines_for_mode,
+    walker::InlineToken,
 };
 use rocx_proof::{
     LanguageTag, LoopbackHttpTransport, MAX_COMPLIANCE_PACK_BYTES, MAX_DICTIONARY_BYTES,
@@ -21,19 +23,19 @@ use rocx_proof::{
 };
 use rocx_review::TrackedAuthoringEngine;
 use rocx_store::{
-    DocumentProtectionEdit, LifecycleOp, SelectionMark, StoryScope, TransactionOptions, TreeDocOp,
-    ops::find_element_in_part, read_document_protection, read_hyphenation_settings,
-    read_tracking_settings,
+    DocumentProtectionEdit, LifecycleOp, NoteKind, OoxmlPackage, REL_TYPE_FOOTER, REL_TYPE_HEADER,
+    SelectionMark, StoryScope, StyleOp, TransactionOptions, TreeDocOp, ops::find_element_in_part,
+    read_document_protection, read_hyphenation_settings, read_tracking_settings,
 };
 use serde_json::{Map, Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::formatting::{build_cascade, is_xml_safe, resolve_para_with_cascade};
 use super::{
-    RegisteredCommand, check_paragraphs_unprotected, check_selection_editable, enabled_state,
-    localized_disabled, obj_or_empty, opt_bool, opt_node_id, opt_str, opt_u32, opt_u64, opt_usize,
-    parse_double_opt_str, register_cmd, reject_unknown_keys, req_str, story_part,
-    story_part_and_id, u32_to_usize,
+    RegisteredCommand, check_paragraphs_unprotected, check_selection_editable,
+    collect_story_paragraphs, enabled_state, localized_disabled, obj_or_empty, opt_bool,
+    opt_node_id, opt_str, opt_u32, opt_u64, opt_usize, parse_double_opt_str, register_cmd,
+    reject_unknown_keys, req_str, story_part, story_part_and_id, u32_to_usize,
 };
 use crate::error::CommandError;
 use crate::markup_map::block_del_context_in_part;
@@ -92,6 +94,14 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
         true,
         can_replace,
         exec_set_run_language,
+    );
+    register_cmd(
+        entries,
+        "proof.listLanguageSpans",
+        false,
+        false,
+        can_always,
+        exec_list_language_spans,
     );
     register_cmd(
         entries,
@@ -512,9 +522,13 @@ fn exec_set_document_language(
     map: &serde_json::Map<String, Value>,
     patch: &RunLanguagePatch,
 ) -> Result<(bool, Value), CommandError> {
-    if map.contains_key("paragraphId") || map.contains_key("start") || map.contains_key("end") {
+    if map.contains_key("paragraphId")
+        || map.contains_key("start")
+        || map.contains_key("end")
+        || map.contains_key("spans")
+    {
         return Err(CommandError::BadRequest(
-            "`paragraphId`, `start`, and `end` cannot be combined with `scope: \"document\"`"
+            "`paragraphId`, `start`, `end`, and `spans` cannot be combined with `scope: \"document\"`"
                 .to_owned(),
         ));
     }
@@ -524,13 +538,99 @@ fn exec_set_document_language(
         bidi: patch.bidi.clone(),
         no_proof: patch.no_proof,
     };
-    let change =
-        session.transact_story(StoryScope::Body, [op], TransactionOptions::interactive())?;
-    let updated_count = change.dirty_nodes.len();
+    let updates_doc_defaults =
+        patch.lang.is_some() || patch.east_asia.is_some() || patch.bidi.is_some();
+    if !updates_doc_defaults {
+        let change =
+            session.transact_story(StoryScope::Body, [op], TransactionOptions::interactive())?;
+        let updated_count = change.dirty_nodes.len();
+        return Ok((
+            updated_count > 0,
+            json!({ "scope": "document", "paragraphsUpdated": updated_count }),
+        ));
+    }
+    let (updated_count, updated_defaults) = session.commit_multi_step_tx(|s| {
+        let tx_opts = TransactionOptions {
+            records_history: false,
+            ..TransactionOptions::interactive()
+        };
+        let change = s.transact_story(StoryScope::Body, [op], tx_opts.clone())?;
+        let style_change = s.apply_style_op(
+            StyleOp::SetDocDefaultsLanguage {
+                lang: patch.lang.clone(),
+                east_asia: patch.east_asia.clone(),
+                bidi: patch.bidi.clone(),
+            },
+            tx_opts,
+        )?;
+        let defaults_changed = style_change.from_revision != style_change.to_revision
+            || !style_change.touched_parts.is_empty();
+        Ok((change.dirty_nodes.len(), defaults_changed))
+    })?;
     Ok((
-        updated_count > 0,
+        updated_count > 0 || updated_defaults,
         json!({ "scope": "document", "paragraphsUpdated": updated_count }),
     ))
+}
+
+fn collect_all_language_stories(pkg: &OoxmlPackage) -> Vec<(StoryScope, &'static str)> {
+    let mut stories = vec![(StoryScope::Body, "body")];
+    for rel in pkg.relationships().for_owner(Some(pkg.main_part_id())) {
+        if rel.rel_type == REL_TYPE_HEADER {
+            stories.push((
+                StoryScope::HeaderFooter {
+                    rel_id: rel.id.clone(),
+                },
+                "header",
+            ));
+        } else if rel.rel_type == REL_TYPE_FOOTER {
+            stories.push((
+                StoryScope::HeaderFooter {
+                    rel_id: rel.id.clone(),
+                },
+                "footer",
+            ));
+        }
+    }
+    stories.push((
+        StoryScope::NotesPart {
+            note_kind: NoteKind::Footnote,
+        },
+        "footnote",
+    ));
+    stories.push((
+        StoryScope::NotesPart {
+            note_kind: NoteKind::Endnote,
+        },
+        "endnote",
+    ));
+    stories
+}
+
+fn resolve_story_from_obj(
+    session: &EditorSession,
+    map: &Map<String, Value>,
+) -> Result<Option<StoryScope>, CommandError> {
+    if let Some(raw_story) = map.get("story")
+        && !raw_story.is_null()
+    {
+        let scope = serde_json::from_value::<StoryScope>(raw_story.clone())
+            .map_err(|e| CommandError::BadRequest(format!("invalid `story`: {e}")))?;
+        return Ok(Some(scope));
+    }
+    if let Some(part_id_str) = opt_str(map, "partId")? {
+        for (scope, _) in collect_all_language_stories(session.package()) {
+            if story_part_and_id(session.package(), &scope)
+                .is_some_and(|(pid, _)| pid.as_str() == part_id_str)
+            {
+                return Ok(Some(scope));
+            }
+        }
+        return Err(CommandError::BadRequest(format!(
+            "unknown story `partId` `{part_id_str}`"
+        )));
+    }
+    Ok(None)
 }
 
 fn exec_set_run_language(
@@ -566,7 +666,14 @@ fn exec_set_run_language(
         }
     }
 
-    let story = session.selection().story().clone();
+    if let Some(raw_spans) = map.get("spans")
+        && !raw_spans.is_null()
+    {
+        return exec_set_run_language_batch(session, map, raw_spans, &patch);
+    }
+
+    let story = resolve_story_from_obj(session, map)?
+        .unwrap_or_else(|| session.selection().story().clone());
     let is_collapsed = session.selection().is_collapsed();
     let ordered = session.ordered_selection();
     let paragraph_id = opt_node_id(map, "paragraphId")?.unwrap_or(ordered.start.paragraph_id);
@@ -595,8 +702,21 @@ fn exec_set_run_language(
             "`start` must be less than `end`".to_owned(),
         ));
     }
+    let ops = build_span_language_ops(session, &story, paragraph_id, start_proj, end_proj, &patch)?;
+    session.transact_story(story, ops, TransactionOptions::interactive())?;
+    Ok((true, json!({ "scope": "selection" })))
+}
+
+fn build_span_language_ops(
+    session: &EditorSession,
+    story: &StoryScope,
+    paragraph_id: NodeId,
+    start_proj: usize,
+    end_proj: usize,
+    patch: &RunLanguagePatch,
+) -> Result<Vec<TreeDocOp>, CommandError> {
     let final_ranges =
-        session.projected_to_final_ranges(&story, paragraph_id, start_proj, end_proj);
+        session.projected_to_final_ranges(story, paragraph_id, start_proj, end_proj);
     let ops: Vec<TreeDocOp> = final_ranges
         .into_iter()
         .filter(|&(fs, fe)| fs < fe)
@@ -615,9 +735,250 @@ fn exec_set_run_language(
             "selected range lies outside live paragraph text".to_owned(),
         ));
     }
+    Ok(ops)
+}
 
-    session.transact_story(story, ops, TransactionOptions::interactive())?;
-    Ok((true, json!({ "scope": "selection" })))
+fn exec_set_run_language_batch(
+    session: &mut EditorSession,
+    map: &Map<String, Value>,
+    raw_spans: &Value,
+    patch: &RunLanguagePatch,
+) -> Result<(bool, Value), CommandError> {
+    if map.contains_key("paragraphId") || map.contains_key("start") || map.contains_key("end") {
+        return Err(CommandError::BadRequest(
+            "`spans` cannot be combined with `paragraphId`, `start`, or `end`".to_owned(),
+        ));
+    }
+    let items = raw_spans
+        .as_array()
+        .ok_or_else(|| CommandError::BadRequest("`spans` must be an array".to_owned()))?;
+    if items.is_empty() {
+        return Ok((false, json!({ "scope": "spans", "updatedSpans": 0 })));
+    }
+    let default_story = resolve_story_from_obj(session, map)?
+        .unwrap_or_else(|| session.selection().story().clone());
+    let mut grouped: BTreeMap<String, (StoryScope, Vec<TreeDocOp>)> = BTreeMap::new();
+    for item in items {
+        let obj = item
+            .as_object()
+            .ok_or_else(|| CommandError::BadRequest("each span entry must be an object".to_owned()))?;
+        let story = resolve_story_from_obj(session, obj)?.unwrap_or_else(|| default_story.clone());
+        let pid = opt_node_id(obj, "paragraphId")?.ok_or_else(|| {
+            CommandError::BadRequest("each span entry requires `paragraphId`".to_owned())
+        })?;
+        let start = opt_usize(obj, "start")?.ok_or_else(|| {
+            CommandError::BadRequest("each span entry requires `start`".to_owned())
+        })?;
+        let end = opt_usize(obj, "end")?.ok_or_else(|| {
+            CommandError::BadRequest("each span entry requires `end`".to_owned())
+        })?;
+        if start >= end {
+            return Err(CommandError::BadRequest(
+                "each span entry requires `start < end`".to_owned(),
+            ));
+        }
+        let ops = build_span_language_ops(session, &story, pid, start, end, patch)?;
+        let story_key = serde_json::to_string(&story).unwrap_or_default();
+        let entry = grouped.entry(story_key).or_insert_with(|| (story, Vec::new()));
+        entry.1.extend(ops);
+    }
+    if grouped.len() == 1 {
+        let (_, (story, ops)) = grouped.into_iter().next().expect("single story");
+        session.transact_story(story, ops, TransactionOptions::interactive())?;
+    } else {
+        session.commit_multi_step_tx(|s| {
+            let tx_opts = TransactionOptions {
+                records_history: false,
+                ..TransactionOptions::interactive()
+            };
+            for (_, (story, ops)) in grouped {
+                s.transact_story(story, ops, tx_opts.clone())?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok((
+        true,
+        json!({ "scope": "spans", "updatedSpans": items.len() }),
+    ))
+}
+
+struct CollectedLangSpan {
+    story: StoryScope,
+    part_id: String,
+    story_kind: &'static str,
+    paragraph_id: u64,
+    utf16_start: u32,
+    utf16_end: u32,
+    language: String,
+    text: String,
+}
+
+fn truncate_fragment(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+struct LangScanTarget<'a> {
+    scope: &'a StoryScope,
+    part_id_str: &'a str,
+    story_kind: &'static str,
+    main_language: &'a str,
+}
+
+fn collect_paragraph_foreign_spans(
+    session: &EditorSession,
+    target: &LangScanTarget<'_>,
+    pid: NodeId,
+    detected_languages: &mut BTreeMap<String, usize>,
+    out_spans: &mut Vec<CollectedLangSpan>,
+) {
+    let Ok(runs) = extract_paragraph_proof_runs(session, target.scope, pid) else {
+        return;
+    };
+    let mut open: Option<CollectedLangSpan> = None;
+    for r in runs {
+        if r.utf16_len == 0 || r.text.is_empty() {
+            continue;
+        }
+        let char_count = r.text.chars().filter(|c| !c.is_whitespace()).count();
+        let norm_lang = r
+            .lang
+            .as_deref()
+            .map(normalize_bcp47_tag)
+            .unwrap_or_else(|| target.main_language.to_owned());
+        if char_count > 0 {
+            *detected_languages.entry(norm_lang.clone()).or_insert(0) += char_count;
+        } else if norm_lang != target.main_language {
+            detected_languages.entry(norm_lang.clone()).or_insert(0);
+        }
+        if norm_lang == target.main_language {
+            flush_open_lang_span(&mut open, out_spans);
+            continue;
+        }
+        let r_start = r.utf16_start;
+        let r_end = r_start.saturating_add(r.utf16_len);
+        match &mut open {
+            Some(cur) if cur.language == norm_lang && cur.utf16_end == r_start => {
+                cur.utf16_end = r_end;
+                cur.text.push_str(&r.text);
+            }
+            _ => {
+                flush_open_lang_span(&mut open, out_spans);
+                open = Some(CollectedLangSpan {
+                    story: target.scope.clone(),
+                    part_id: target.part_id_str.to_owned(),
+                    story_kind: target.story_kind,
+                    paragraph_id: pid.0,
+                    utf16_start: r_start,
+                    utf16_end: r_end,
+                    language: norm_lang,
+                    text: r.text,
+                });
+            }
+        }
+    }
+    flush_open_lang_span(&mut open, out_spans);
+}
+
+fn flush_open_lang_span(
+    open: &mut Option<CollectedLangSpan>,
+    out_spans: &mut Vec<CollectedLangSpan>,
+) {
+    let Some(mut span) = open.take() else {
+        return;
+    };
+    if span.utf16_start >= span.utf16_end {
+        return;
+    }
+    span.text = truncate_fragment(&span.text, 120);
+    out_spans.push(span);
+}
+
+fn exec_list_language_spans(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &[])?;
+
+    let main_language = resolve_document_main_language(session.package());
+    let mut detected_languages: BTreeMap<String, usize> = BTreeMap::new();
+    let mut raw_spans: Vec<CollectedLangSpan> = Vec::new();
+
+    let stories = collect_all_language_stories(session.package());
+    for (scope, story_kind) in stories {
+        let Some((part_id, part)) = story_part_and_id(session.package(), &scope) else {
+            continue;
+        };
+        let part_id_str = part_id.as_str().to_owned();
+        let target = LangScanTarget {
+            scope: &scope,
+            part_id_str: &part_id_str,
+            story_kind,
+            main_language: &main_language,
+        };
+        for pid in collect_story_paragraphs(part) {
+            collect_paragraph_foreign_spans(
+                session,
+                &target,
+                pid,
+                &mut detected_languages,
+                &mut raw_spans,
+            );
+        }
+    }
+
+    let mut foreign_langs: BTreeSet<String> = BTreeSet::new();
+    for sp in &raw_spans {
+        foreign_langs.insert(sp.language.clone());
+    }
+    let sorted_foreign: Vec<String> = foreign_langs.into_iter().collect();
+    let badges = build_language_short_badges(&sorted_foreign);
+    let color_indices: BTreeMap<String, usize> = sorted_foreign
+        .iter()
+        .enumerate()
+        .map(|(idx, tag)| (tag.clone(), idx))
+        .collect();
+
+    let spans_json: Vec<Value> = raw_spans
+        .into_iter()
+        .map(|sp| {
+            let short_tag = badges
+                .get(&sp.language)
+                .cloned()
+                .unwrap_or_else(|| sp.language.to_ascii_uppercase());
+            let color_index = color_indices.get(&sp.language).copied().unwrap_or(0);
+            json!({
+                "story": sp.story,
+                "partId": sp.part_id,
+                "storyKind": sp.story_kind,
+                "paragraphId": sp.paragraph_id,
+                "utf16Start": sp.utf16_start,
+                "utf16End": sp.utf16_end,
+                "language": sp.language,
+                "shortTag": short_tag,
+                "colorIndex": color_index,
+                "textFragment": sp.text,
+            })
+        })
+        .collect();
+
+    Ok((
+        false,
+        json!({
+            "mainLanguage": main_language,
+            "hasMultipleLanguages": !spans_json.is_empty(),
+            "detectedLanguages": detected_languages,
+            "spans": spans_json,
+        }),
+    ))
 }
 
 fn exec_list_dictionaries(
@@ -3149,5 +3510,141 @@ mod tests {
 
         let packs = exec(&mut s, "proof.listCompliancePacks", json!({})).unwrap();
         assert_eq!(packs.data["packs"].as_array().unwrap().len(), 18);
+    }
+
+    #[test]
+    fn list_language_spans_and_batch_set_run_language_cover_stories_and_undo() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_HEADER, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_HEADER, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+            REL_TYPE_STYLES, RELS_NS, WML_NS, write_zip_deterministic,
+        };
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body>
+                <w:p>
+                    <w:r><w:t>Hello </w:t></w:r>
+                    <w:r><w:rPr><w:lang w:val="pt-BR"/></w:rPr><w:t xml:space="preserve">Bom </w:t></w:r>
+                    <w:r><w:rPr><w:b/><w:lang w:val="pt-BR"/></w:rPr><w:t>dia</w:t></w:r>
+                </w:p>
+                <w:p><w:r><w:rPr><w:lang w:val="de-DE"/></w:rPr><w:t xml:space="preserve">   </w:t></w:r></w:p>
+                <w:sectPr><w:headerReference w:type="default" r:id="rHdr"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let hdr = format!(
+            r#"<w:hdr xmlns:w="{WML_NS}"><w:p><w:r><w:rPr><w:lang w:val="fr-FR"/></w:rPr><w:t>Bonjour</w:t></w:r></w:p></w:hdr>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults>
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            </w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/header1.xml" ContentType="{CONTENT_TYPE_HEADER}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rHdr" Type="{REL_TYPE_HEADER}" Target="header1.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+            ("word/header1.xml".to_owned(), hdr.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        let mut s = EditorSession::from_package(pkg, None, SessionConfig::default()).unwrap();
+
+        let listed = exec(&mut s, "proof.listLanguageSpans", json!({})).unwrap();
+        assert_eq!(listed.data["mainLanguage"], "en-US");
+        assert_eq!(listed.data["hasMultipleLanguages"], true);
+        let spans = listed.data["spans"].as_array().unwrap();
+        // Coalesces "Bom " + "dia" into one pt-BR span; includes whitespace-only de-DE; includes header fr-FR.
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0]["language"], "pt-BR");
+        assert_eq!(spans[0]["shortTag"], "BR");
+        assert_eq!(spans[0]["textFragment"], "Bom dia");
+        assert_eq!(spans[0]["storyKind"], "body");
+        assert_eq!(spans[1]["language"], "de-DE");
+        assert_eq!(spans[1]["shortTag"], "DE");
+        assert_eq!(spans[1]["textFragment"], "");
+        assert_eq!(spans[1]["utf16Start"], 0);
+        assert_eq!(spans[1]["utf16End"], 3);
+        assert_eq!(spans[1]["storyKind"], "body");
+        assert_eq!(spans[2]["language"], "fr-FR");
+        assert_eq!(spans[2]["shortTag"], "FR");
+        assert_eq!(spans[2]["storyKind"], "header");
+
+        // Batch fix all spans to en-US in a single undoable transaction.
+        let batch_items: Vec<serde_json::Value> = spans
+            .iter()
+            .map(|sp| {
+                json!({
+                    "partId": sp["partId"],
+                    "paragraphId": sp["paragraphId"],
+                    "start": sp["utf16Start"],
+                    "end": sp["utf16End"],
+                })
+            })
+            .collect();
+        exec(
+            &mut s,
+            "proof.setRunLanguage",
+            json!({ "lang": "en-US", "spans": batch_items }),
+        )
+        .unwrap();
+        let after = exec(&mut s, "proof.listLanguageSpans", json!({})).unwrap();
+        assert_eq!(after.data["hasMultipleLanguages"], false);
+        assert_eq!(after.data["spans"].as_array().unwrap().len(), 0);
+        s.ensure_layout().expect("layout after batch");
+        let layout = s.cached_layout().expect("cached layout");
+        let remaining_non_main = layout
+            .pages
+            .iter()
+            .flat_map(|p| p.columns.iter())
+            .flat_map(|c| c.blocks.iter())
+            .filter_map(|b| match b {
+                rocx_layout::BlockBox::Paragraph(para) => Some(para),
+                _ => None,
+            })
+            .flat_map(|para| para.lines.iter())
+            .flat_map(|line| line.language_spans.iter())
+            .any(|sp| rocx_layout::normalize_bcp47_tag(sp.lang.as_ref()) != "en-US");
+        assert!(
+            !remaining_non_main,
+            "expected zero non-main language_spans in layout after batch conversion"
+        );
+
+        // Single undo restores body, whitespace-only, and header foreign spans.
+        assert!(s.undo().is_some());
+        let undone = exec(&mut s, "proof.listLanguageSpans", json!({})).unwrap();
+        assert_eq!(undone.data["hasMultipleLanguages"], true);
+        assert_eq!(undone.data["spans"].as_array().unwrap().len(), 3);
+
+        // Document-wide language change also updates docDefaults mainLanguage.
+        exec(
+            &mut s,
+            "proof.setRunLanguage",
+            json!({ "scope": "document", "lang": "pt-BR" }),
+        )
+        .unwrap();
+        let after_doc = exec(&mut s, "proof.listLanguageSpans", json!({})).unwrap();
+        assert_eq!(after_doc.data["mainLanguage"], "pt-BR");
+
+        // view.toggleLanguageTags command toggles session state.
+        assert!(!s.show_language_tags());
+        let toggled = exec(&mut s, "view.toggleLanguageTags", json!({})).unwrap();
+        assert_eq!(toggled.data["showLanguageTags"], true);
+        assert!(s.show_language_tags());
     }
 }

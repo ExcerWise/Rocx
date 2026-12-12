@@ -35,6 +35,9 @@ pub const CONTENT_TYPE_STYLES: &str =
 /// Content type for `word/settings.xml`.
 pub const CONTENT_TYPE_SETTINGS: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
+/// Content type for `word/customizations.xml` (`[MS-OE376]`).
+pub const CONTENT_TYPE_KEYMAP_CUSTOMIZATIONS: &str =
+    "application/vnd.ms-word.keyMapCustomizations+xml";
 /// Content type for `word/numbering.xml`.
 pub const CONTENT_TYPE_NUMBERING: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";

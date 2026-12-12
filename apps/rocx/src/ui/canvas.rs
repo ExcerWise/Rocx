@@ -63,7 +63,7 @@ use crate::feature_groups::{FeatureGroup, FeatureVisibility};
 use crate::ime_bridge::DocumentImeController;
 use crate::keymap_bridge::{
     KeyDispatch, current_key_platform, is_allowed_read_only_dispatch, is_escape_key,
-    translate_keystroke_with_keymap,
+    translate_keystroke_with_keymap, translate_keystroke_with_keymap_and_styles,
 };
 use crate::native_io::{
     ArboardClipboard, NativeIoError, OsClipboardBackend, paste_from_backend, prepare_paste_command,
@@ -3442,13 +3442,7 @@ enum CanvasKeyDownHandling {
     LetInputHandlerDeliver,
 }
 
-fn classify_canvas_keydown_with_keymap(
-    keystroke: &gpui_kit::Keystroke,
-    platform: rocx_commands::KeyPlatform,
-    ime_active: bool,
-    custom: &rocx_commands::CustomKeymap,
-) -> CanvasKeyDownHandling {
-    let dispatch = translate_keystroke_with_keymap(keystroke, platform, ime_active, custom);
+fn dispatch_to_canvas_handling(dispatch: KeyDispatch) -> CanvasKeyDownHandling {
     match dispatch {
         // Printable keys, dead keys, AltGr, and IME text arrive via EntityInputHandler
         // (`WM_CHAR` on Windows / `NSTextInputClient::interpretKeyEvents:` on macOS).
@@ -3458,6 +3452,17 @@ fn classify_canvas_keydown_with_keymap(
         }
         other => CanvasKeyDownHandling::Handle(other),
     }
+}
+
+fn classify_canvas_keydown_with_keymap(
+    keystroke: &gpui_kit::Keystroke,
+    platform: rocx_commands::KeyPlatform,
+    ime_active: bool,
+    custom: &rocx_commands::CustomKeymap,
+) -> CanvasKeyDownHandling {
+    dispatch_to_canvas_handling(translate_keystroke_with_keymap(
+        keystroke, platform, ime_active, custom,
+    ))
 }
 
 #[cfg(test)]
@@ -3818,12 +3823,13 @@ impl DocumentCanvasView {
             .upgrade()
             .map(|ws| {
                 let state = &ws.read(cx).state;
-                classify_canvas_keydown_with_keymap(
+                dispatch_to_canvas_handling(translate_keystroke_with_keymap_and_styles(
                     &event.keystroke,
                     current_key_platform(),
                     ime_active,
                     &state.settings.custom_shortcuts,
-                )
+                    |chord, plat| state.session.lookup_style_shortcut(chord, plat),
+                ))
             })
             .unwrap_or_else(|| {
                 classify_canvas_keydown_with_keymap(

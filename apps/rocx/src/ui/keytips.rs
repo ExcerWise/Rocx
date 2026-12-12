@@ -662,6 +662,10 @@ const REVIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         target: "tools.compliance",
     },
     KeyTipEntry {
+        code: "Z",
+        target: "tools.languagesOverview",
+    },
+    KeyTipEntry {
         code: "T",
         target: "tools.thesaurus",
     },
@@ -847,6 +851,10 @@ const VIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[
     KeyTipEntry {
         code: "SS",
         target: "view.styleSpotlight",
+    },
+    KeyTipEntry {
+        code: "SL",
+        target: "view.languageTags",
     },
     KeyTipEntry {
         code: "MP",

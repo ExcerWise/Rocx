@@ -1038,6 +1038,14 @@ pub fn apply_template_package_with_options(
     )
     .map_err(map_style_rejection)?;
 
+    for part_id in crate::customizations::import_style_shortcuts_from_template(
+        pkg,
+        source,
+        opts.overwrite_existing_styles,
+    )? {
+        push_unique_part(&mut report.touched_parts, part_id);
+    }
+
     if opts.copy_theme {
         let main_rels_id = rels_part_for(Some(pkg.main_part_id())).ok();
         let prev_rels_root = main_rels_id

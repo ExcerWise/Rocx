@@ -153,6 +153,21 @@ pub enum ActiveDialog {
     MultiOpenPrompt = 77,
     MasterApplyTemplate = 78,
     EditionAction = 79,
+    LanguagesOverview = 80,
+}
+
+/// Pending save/save-as/template operation paused while displaying multi-language warning overview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LanguageSaveMode {
+    DirectSave,
+    SaveAs { path: PathBuf, as_template: bool },
+}
+
+/// State backing save-triggered [`ActiveDialog::LanguagesOverview`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingLanguageSave {
+    pub mode: LanguageSaveMode,
+    pub target_display_name: String,
 }
 
 /// Pending save/export operation paused while awaiting confirmation to strip unsupported Markdown formatting.
@@ -269,6 +284,7 @@ pub struct DesktopChromeState {
     pub grid_config: GridConfig,
     pub ui_scale: UiScale,
     pub show_style_spotlight: bool,
+    pub show_language_tags: bool,
     pub ribbon_collapsed: bool,
     pub ribbon_flyout_tab: Option<&'static str>,
     pub qat_slots: Vec<String>,
@@ -384,6 +400,7 @@ impl DesktopChromeState {
             grid_config: settings.grid_config.sanitized(),
             ui_scale: settings.ui_scale.sanitized(),
             show_style_spotlight: settings.show_style_spotlight,
+            show_language_tags: settings.show_language_tags,
             ribbon_collapsed: settings.ribbon_collapsed,
             ribbon_flyout_tab: None,
             qat_slots: sanitize_qat_slots(&settings.qat_slots),
@@ -505,6 +522,7 @@ pub struct DocumentWindowState {
     pub pending_markdown_save: Option<PendingMarkdownSave>,
     pub pending_odt_save: Option<PendingOdtSave>,
     pub pending_export_loss: Option<PendingExportLoss>,
+    pub pending_language_save: Option<PendingLanguageSave>,
     pub pending_sandbox_retry: Option<PendingSandboxRetry>,
     pub last_master_offer_evaluated_doc_id: Option<DocumentId>,
 }
@@ -540,6 +558,7 @@ impl DocumentWindowState {
             pending_markdown_save: None,
             pending_odt_save: None,
             pending_export_loss: None,
+            pending_language_save: None,
             pending_sandbox_retry: None,
             last_master_offer_evaluated_doc_id: None,
         };
@@ -603,6 +622,7 @@ impl DocumentWindowState {
         self.chrome.grid_config = self.session.grid_config();
         self.chrome.ui_scale = self.session.ui_scale();
         self.chrome.show_style_spotlight = self.session.show_style_spotlight();
+        self.chrome.show_language_tags = self.session.show_language_tags();
         self.chrome.ribbon_collapsed = self.session.ribbon_collapsed();
         if !self.chrome.ribbon_collapsed {
             self.chrome.ribbon_flyout_tab = None;
@@ -684,6 +704,44 @@ impl DocumentWindowState {
         self.pending_export_loss = None;
         self.close_confirmed = false;
         self.chrome.active_dialog = ActiveDialog::None;
+    }
+
+    /// Inspects the active document and stages [`ActiveDialog::LanguagesOverview`] when
+    /// multiple languages (foreign spans outside document main language) are detected.
+    pub fn stage_languages_overview_if_multilingual(&mut self, mode: LanguageSaveMode) -> bool {
+        let Ok(out) = self.session.execute_command(rocx_commands::CommandRequest::new(
+            rocx_contracts::CommandId::new("proof.listLanguageSpans")
+                .expect("valid listLanguageSpans id"),
+            serde_json::json!({}),
+        )) else {
+            return false;
+        };
+        if out.data.get("hasMultipleLanguages").and_then(serde_json::Value::as_bool) != Some(true) {
+            return false;
+        }
+        let (explicit_path, fallback) = match &mode {
+            LanguageSaveMode::SaveAs { path, as_template } => (
+                Some(path.as_path()),
+                if *as_template { "template.dotx" } else { "document.docx" },
+            ),
+            LanguageSaveMode::DirectSave => (None, "document.docx"),
+        };
+        let target_display_name =
+            save_target_display_name(&self.session, explicit_path, fallback);
+        self.pending_language_save = Some(PendingLanguageSave {
+            mode,
+            target_display_name,
+        });
+        self.chrome.active_dialog = ActiveDialog::LanguagesOverview;
+        true
+    }
+
+    /// Clears staged multi-language save prompt state without clearing outer lifecycle state.
+    pub fn cancel_pending_language_save(&mut self) {
+        self.pending_language_save = None;
+        if self.chrome.active_dialog == ActiveDialog::LanguagesOverview {
+            self.chrome.active_dialog = ActiveDialog::None;
+        }
     }
 
     /// Inspects the active document and stages `ActiveDialog::MarkdownSaveLossPrompt` when
@@ -1116,6 +1174,7 @@ impl DocumentWindowState {
         self.settings.grid_config = self.session.grid_config();
         self.settings.ui_scale = self.session.ui_scale();
         self.settings.show_style_spotlight = self.session.show_style_spotlight();
+        self.settings.show_language_tags = self.session.show_language_tags();
         self.settings.ribbon_collapsed = self.session.ribbon_collapsed();
         self.chrome.qat_slots = sanitize_qat_slots(&self.chrome.qat_slots);
         self.settings.qat_slots = self.chrome.qat_slots.clone();
@@ -1884,5 +1943,57 @@ mod tests {
         assert_eq!(state.chrome.active_dialog, ActiveDialog::None);
         assert_eq!(state.session.editor_mode(), EditorMode::Editing);
         assert_eq!(state.chrome.print_preview.grid, PrintPreviewGrid::Single);
+    }
+
+    #[test]
+    fn stage_languages_overview_triggers_on_multilingual_save_and_template_save() {
+        let session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        let mut state = DocumentWindowState::from_startup(
+            session,
+            ProfilePaths::from_root(std::env::temp_dir().join("rocx-lang-save-hook")),
+            crate::profile::DesktopSettings::default(),
+            TemplateUpdateOutcome::NoAttachedTemplate,
+            false,
+        );
+        state
+            .session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                serde_json::json!({ "text": "English only" }),
+            ))
+            .unwrap();
+        assert!(!state.stage_languages_overview_if_multilingual(super::LanguageSaveMode::DirectSave));
+
+        state
+            .session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                serde_json::json!({ "text": " Bom dia" }),
+            ))
+            .unwrap();
+        let pid = state.session.selection().anchor().paragraph_id.0;
+        state
+            .session
+            .execute_command(CommandRequest::new(
+                CommandId::new("proof.setRunLanguage").unwrap(),
+                serde_json::json!({ "paragraphId": pid, "start": 13, "end": 20, "lang": "pt-BR" }),
+            ))
+            .unwrap();
+
+        assert!(state.stage_languages_overview_if_multilingual(
+            super::LanguageSaveMode::SaveAs {
+                path: std::path::PathBuf::from("sample.dotx"),
+                as_template: true,
+            }
+        ));
+        assert_eq!(state.chrome.active_dialog, ActiveDialog::LanguagesOverview);
+        assert!(matches!(
+            state.pending_language_save.as_ref().map(|p| &p.mode),
+            Some(super::LanguageSaveMode::SaveAs { as_template: true, .. })
+        ));
+
+        state.cancel_pending_language_save();
+        assert!(state.pending_language_save.is_none());
+        assert_eq!(state.chrome.active_dialog, ActiveDialog::None);
     }
 }
