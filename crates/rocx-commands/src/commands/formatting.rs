@@ -2405,6 +2405,10 @@ fn parse_tab_stops(
     let arr = raw
         .as_array()
         .ok_or_else(|| CommandError::BadRequest("`stops` must be an array".to_owned()))?;
+    parse_tab_stops_array(arr)
+}
+
+pub(super) fn parse_tab_stops_array(arr: &[Value]) -> Result<Vec<TabStopWrite>, CommandError> {
     if arr.len() > MAX_TAB_STOPS_PER_PARAGRAPH {
         return Err(CommandError::BadRequest(format!(
             "too many tab stops (max {MAX_TAB_STOPS_PER_PARAGRAPH})"
@@ -4216,6 +4220,13 @@ fn parse_border_edges(
     let arr = raw
         .as_array()
         .ok_or_else(|| CommandError::BadRequest("`edges` must be an array".to_owned()))?;
+    parse_border_edges_array(arr, allow_between_bar)
+}
+
+pub(super) fn parse_border_edges_array(
+    arr: &[Value],
+    allow_between_bar: bool,
+) -> Result<Vec<BorderEdgeWrite>, CommandError> {
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item

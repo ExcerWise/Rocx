@@ -1037,6 +1037,136 @@ pub struct EffectiveShortcutEntry {
     pub is_customized: bool,
 }
 
+fn word_vk_from_key(key: KeyCode) -> Option<u8> {
+    match key.normalized() {
+        KeyCode::Char(c @ 'a'..='z') => Some(c.to_ascii_uppercase() as u8),
+        KeyCode::Char(c @ '0'..='9') => Some(c as u8),
+        KeyCode::F1 => Some(0x70),
+        KeyCode::F2 => Some(0x71),
+        KeyCode::F3 => Some(0x72),
+        KeyCode::F4 => Some(0x73),
+        KeyCode::F5 => Some(0x74),
+        KeyCode::F6 => Some(0x75),
+        KeyCode::F7 => Some(0x76),
+        KeyCode::F8 => Some(0x77),
+        KeyCode::F9 => Some(0x78),
+        KeyCode::F10 => Some(0x79),
+        KeyCode::F11 => Some(0x7A),
+        KeyCode::F12 => Some(0x7B),
+        KeyCode::Backspace => Some(0x08),
+        KeyCode::Tab => Some(0x09),
+        KeyCode::Enter => Some(0x0D),
+        KeyCode::Space => Some(0x20),
+        KeyCode::PageUp => Some(0x21),
+        KeyCode::PageDown => Some(0x22),
+        KeyCode::End => Some(0x23),
+        KeyCode::Home => Some(0x24),
+        KeyCode::ArrowLeft => Some(0x25),
+        KeyCode::ArrowUp => Some(0x26),
+        KeyCode::ArrowRight => Some(0x27),
+        KeyCode::ArrowDown => Some(0x28),
+        KeyCode::Delete => Some(0x2E),
+        KeyCode::Char(';') => Some(0xBA),
+        KeyCode::Char('=') => Some(0xBB),
+        KeyCode::Char(',') => Some(0xBC),
+        KeyCode::Char('-') => Some(0xBD),
+        KeyCode::Char('.') => Some(0xBE),
+        KeyCode::Char('/') => Some(0xBF),
+        KeyCode::Char('`') => Some(0xC0),
+        KeyCode::Char('[') => Some(0xDB),
+        KeyCode::Char('\\') => Some(0xDC),
+        KeyCode::Char(']') => Some(0xDD),
+        KeyCode::Char('\'') => Some(0xDE),
+        _ => None,
+    }
+}
+
+fn key_from_word_vk(vk: u8) -> Option<KeyCode> {
+    match vk {
+        b'A'..=b'Z' => Some(KeyCode::Char((vk as char).to_ascii_lowercase())),
+        b'0'..=b'9' => Some(KeyCode::Char(vk as char)),
+        0x70 => Some(KeyCode::F1),
+        0x71 => Some(KeyCode::F2),
+        0x72 => Some(KeyCode::F3),
+        0x73 => Some(KeyCode::F4),
+        0x74 => Some(KeyCode::F5),
+        0x75 => Some(KeyCode::F6),
+        0x76 => Some(KeyCode::F7),
+        0x77 => Some(KeyCode::F8),
+        0x78 => Some(KeyCode::F9),
+        0x79 => Some(KeyCode::F10),
+        0x7A => Some(KeyCode::F11),
+        0x7B => Some(KeyCode::F12),
+        0x08 => Some(KeyCode::Backspace),
+        0x09 => Some(KeyCode::Tab),
+        0x0D => Some(KeyCode::Enter),
+        0x20 => Some(KeyCode::Space),
+        0x21 => Some(KeyCode::PageUp),
+        0x22 => Some(KeyCode::PageDown),
+        0x23 => Some(KeyCode::End),
+        0x24 => Some(KeyCode::Home),
+        0x25 => Some(KeyCode::ArrowLeft),
+        0x26 => Some(KeyCode::ArrowUp),
+        0x27 => Some(KeyCode::ArrowRight),
+        0x28 => Some(KeyCode::ArrowDown),
+        0x2E => Some(KeyCode::Delete),
+        0xBA => Some(KeyCode::Char(';')),
+        0xBB => Some(KeyCode::Char('=')),
+        0xBC => Some(KeyCode::Char(',')),
+        0xBD => Some(KeyCode::Char('-')),
+        0xBE => Some(KeyCode::Char('.')),
+        0xBF => Some(KeyCode::Char('/')),
+        0xC0 => Some(KeyCode::Char('`')),
+        0xDB => Some(KeyCode::Char('[')),
+        0xDC => Some(KeyCode::Char('\\')),
+        0xDD => Some(KeyCode::Char(']')),
+        0xDE => Some(KeyCode::Char('\'')),
+        _ => None,
+    }
+}
+
+/// Converts a [`ShortcutKeyChord`] into a Word `[MS-OE376]` `kcmPrimary` code, if representable.
+#[must_use]
+pub fn chord_to_word_kcm(chord: &ShortcutKeyChord, platform: KeyPlatform) -> Option<u16> {
+    if CustomKeymap::validate_chord(*chord).is_err() {
+        return None;
+    }
+    let norm = chord.modifiers.normalized(platform);
+    if norm.meta {
+        return None;
+    }
+    let mut mod_hi: u16 = 0;
+    if norm.shift {
+        mod_hi |= 0x01;
+    }
+    if norm.primary || norm.ctrl {
+        mod_hi |= 0x02;
+    }
+    if norm.alt {
+        mod_hi |= 0x04;
+    }
+    let vk = word_vk_from_key(chord.key)?;
+    Some((mod_hi << 8) | u16::from(vk))
+}
+
+/// Converts a Word `[MS-OE376]` `kcmPrimary` code back into a [`ShortcutKeyChord`].
+#[must_use]
+pub fn word_kcm_to_chord(kcm_primary: u16) -> Option<ShortcutKeyChord> {
+    let mod_hi = kcm_primary >> 8;
+    let vk = (kcm_primary & 0x00FF) as u8;
+    let key = key_from_word_vk(vk)?;
+    let modifiers = KeyModifiers {
+        primary: (mod_hi & 0x02) != 0,
+        ctrl: false,
+        shift: (mod_hi & 0x01) != 0,
+        alt: (mod_hi & 0x04) != 0,
+        meta: false,
+    };
+    let chord = ShortcutKeyChord { modifiers, key };
+    CustomKeymap::validate_chord(chord).ok()?;
+    Some(chord)
+}
+
 /// Computes the canonical stable action identifier for `(command, params_json)`.
 #[must_use]
 pub fn shortcut_action_id(command: &str, params_json: &str) -> String {
@@ -2143,6 +2273,24 @@ mod tests {
                 }
             ),
             "Ctrl+Alt+Win+Space"
+        );
+
+        let kcm_chord = ShortcutKeyChord {
+            modifiers: KeyModifiers::PRIMARY_ALT,
+            key: KeyCode::Char('1'),
+        };
+        let encoded = super::chord_to_word_kcm(&kcm_chord, KeyPlatform::Windows).expect("kcm");
+        assert_eq!(encoded, 0x0631);
+        assert_eq!(super::word_kcm_to_chord(encoded), Some(kcm_chord));
+        assert!(
+            super::chord_to_word_kcm(
+                &ShortcutKeyChord {
+                    modifiers: KeyModifiers::NONE,
+                    key: KeyCode::Char('a'),
+                },
+                KeyPlatform::Windows
+            )
+            .is_none()
         );
     }
 }

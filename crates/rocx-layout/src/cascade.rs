@@ -9,10 +9,12 @@ use rocx_contracts::{
     DropCapMode, DropCapSpec, FontVariationCoord, HalfPoints, MAX_VARIATION_AXES, MarkupViewMode,
     OpenTypeFeatureSettings, OpenTypeNumForm, OpenTypeNumSpacing, Twips,
 };
+use rocx_proof::LanguageTag;
 use rocx_store::{
     BorderEdgeName, BorderEdgeWrite, MAX_STYLE_CHAIN_DEPTH, OoxmlElement, OoxmlNode, OoxmlPackage,
     OoxmlProperty, StyleDefinition, StyleKind, TableBorderWrite, TableStyleRegion, XmlNamespace,
-    list_styles, read_rpr_opentype, read_rpr_variations, settings_part_id, styles_part_id,
+    list_styles, read_core_language, read_rpr_opentype, read_rpr_variations, settings_part_id,
+    styles_part_id,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -3436,6 +3438,100 @@ fn hash_style_entry(hasher: &mut Sha256, id: &str, entry: &StyleEntry) {
     }
 }
 
+/// Normalizes an OOXML `w:lang` / BCP-47 string into canonical `lang` or `lang-REGION` form.
+#[must_use]
+pub fn normalize_bcp47_tag(raw: &str) -> String {
+    LanguageTag::parse(raw).as_str().to_owned()
+}
+
+fn is_meaningful_lang_attr(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && !matches!(trimmed.to_ascii_lowercase().as_str(), "und" | "zxx")
+}
+
+fn lang_val_from_r_pr(props: &[OoxmlProperty]) -> Option<&str> {
+    props
+        .iter()
+        .rev()
+        .find(|p| p.local_name == "lang")
+        .and_then(|p| p.attributes.get("val"))
+        .map(String::as_str)
+        .filter(|v| is_meaningful_lang_attr(v))
+}
+
+/// Resolves the document's main language from `w:docDefaults`, default paragraph style (`Normal`),
+/// `docProps/core.xml` `dc:language`, or `"en-US"`.
+#[must_use]
+pub fn resolve_document_main_language(pkg: &OoxmlPackage) -> String {
+    if let Some(styles_root) = styles_part_id(pkg)
+        .and_then(|id| pkg.part(&id))
+        .map(|p| p.root.as_ref())
+    {
+        let defaults = parse_doc_defaults(styles_root);
+        if let Some(val) = lang_val_from_r_pr(&defaults.r_pr) {
+            return normalize_bcp47_tag(val);
+        }
+    }
+
+    let styles = list_styles(pkg);
+    let default_para = styles
+        .iter()
+        .find(|s| s.kind == StyleKind::Paragraph && s.is_default)
+        .or_else(|| {
+            styles
+                .iter()
+                .find(|s| s.kind == StyleKind::Paragraph && s.style_id == "Normal")
+        });
+    if let Some(style) = default_para
+        && let Some(val) = lang_val_from_r_pr(&style.r_pr)
+    {
+        return normalize_bcp47_tag(val);
+    }
+
+    if let Some(core_lang) = read_core_language(pkg)
+        && is_meaningful_lang_attr(&core_lang)
+    {
+        return normalize_bcp47_tag(&core_lang);
+    }
+
+    LanguageTag::en_us().as_str().to_owned()
+}
+
+/// Builds concise border badge labels (`BR`, `GB`, `DE`) for normalized BCP-47 tags,
+/// disambiguating region collisions (e.g. `FR-CH` / `DE-CH`).
+#[must_use]
+pub fn build_language_short_badges(tags: &[String]) -> BTreeMap<String, String> {
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for raw in tags {
+        let parsed = LanguageTag::parse(raw);
+        let canonical = parsed.as_str().to_owned();
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+        let lang_upper = parsed.language().to_ascii_uppercase();
+        let (default_badge, disambig_badge) = match parsed.region() {
+            Some(region) => (region.to_owned(), format!("{lang_upper}-{region}")),
+            None => (lang_upper.clone(), lang_upper),
+        };
+        *counts.entry(default_badge.clone()).or_insert(0) += 1;
+        entries.push((canonical, default_badge, disambig_badge));
+    }
+
+    let mut out = BTreeMap::new();
+    for (canonical, default_badge, disambig_badge) in entries {
+        let badge = if counts.get(&default_badge).copied().unwrap_or(0) > 1 {
+            disambig_badge
+        } else {
+            default_badge
+        };
+        out.insert(canonical, badge);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use rocx_contracts::NodeId;
@@ -3555,5 +3651,75 @@ mod tests {
         assert_eq!(parse_twips_measure("bad"), None);
         assert!(clamp_pt(-5.0) >= 0.0);
         assert!(clamp_signed_pt(100_000.0) <= 5000.0);
+    }
+
+    #[test]
+    fn resolve_document_main_language_follows_priority_chain() {
+        use super::{build_language_short_badges, normalize_bcp47_tag, resolve_document_main_language};
+        use crate::tests::build_test_pkg_extra;
+
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+
+        // 1. docDefaults wins over Normal.
+        let styles_defaults = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="pt_br"/></w:rPr></w:rPrDefault></w:docDefaults>
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:lang w:val="de-DE"/></w:rPr></w:style>
+            </w:styles>"#
+        );
+        let pkg = build_test_pkg(&doc, &styles_defaults, &settings, None, None);
+        assert_eq!(resolve_document_main_language(&pkg), "pt-BR");
+
+        // 2. Default paragraph style wins when docDefaults lacks w:lang.
+        let styles_normal = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault></w:docDefaults>
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:style>
+            </w:styles>"#
+        );
+        let pkg = build_test_pkg(&doc, &styles_normal, &settings, None, None);
+        assert_eq!(resolve_document_main_language(&pkg), "fr-FR");
+
+        // 3. Fallback to en-US when neither styles nor core.xml specifies a language.
+        let styles_empty = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let pkg_empty = build_test_pkg(&doc, &styles_empty, &settings, None, None);
+        assert_eq!(resolve_document_main_language(&pkg_empty), "en-US");
+
+        // 4. core.xml dc:language used when styles have no w:lang.
+        let core_xml = format!(
+            r#"<cp:coreProperties xmlns:cp="{}" xmlns:dc="{}"><dc:language>es-ES</dc:language></cp:coreProperties>"#,
+            rocx_store::CP_NS,
+            rocx_store::DC_NS
+        );
+        let pkg_core = build_test_pkg_extra(
+            &doc,
+            &styles_empty,
+            &settings,
+            None,
+            None,
+            &[crate::tests::ExtraTestPart {
+                part_path: "docProps/core.xml",
+                content_type: rocx_store::CONTENT_TYPE_CORE_PROPERTIES,
+                rel_id: "rIdCore",
+                rel_type: rocx_store::REL_TYPE_CORE_PROPERTIES,
+                target: "../docProps/core.xml",
+                xml: &core_xml,
+            }],
+        );
+        assert_eq!(resolve_document_main_language(&pkg_core), "es-ES");
+        assert_eq!(normalize_bcp47_tag("zh_Hans_cn"), "zh-CN");
+
+        // Short badges & collision disambiguation.
+        let badges = build_language_short_badges(&[
+            "pt-BR".to_owned(),
+            "de".to_owned(),
+            "fr-CH".to_owned(),
+            "de-CH".to_owned(),
+        ]);
+        assert_eq!(badges.get("pt-BR").map(String::as_str), Some("BR"));
+        assert_eq!(badges.get("de").map(String::as_str), Some("DE"));
+        assert_eq!(badges.get("fr-CH").map(String::as_str), Some("FR-CH"));
+        assert_eq!(badges.get("de-CH").map(String::as_str), Some("DE-CH"));
     }
 }

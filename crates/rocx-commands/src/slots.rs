@@ -2103,6 +2103,15 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         None,
     ),
     slot(
+        "tools.languagesOverview",
+        SlotDispatchKind::Dialog,
+        SlotShape::Icon,
+        "tools.languagesOverview",
+        None,
+        Some("proof.listLanguageSpans"),
+        None,
+    ),
+    slot(
         "tools.wordCount",
         SlotDispatchKind::Dialog,
         SlotShape::Icon,
@@ -2798,6 +2807,15 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         None,
     ),
     slot(
+        "view.languageTags",
+        SlotDispatchKind::Command,
+        SlotShape::Icon,
+        "view.languageTags",
+        None,
+        Some("view.toggleLanguageTags"),
+        None,
+    ),
+    slot(
         "view.ribbonCollapsed",
         SlotDispatchKind::Command,
         SlotShape::Icon,
@@ -3113,6 +3131,7 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                     "tools.thesaurus",
                     "tools.wordCount",
                     "tools.language",
+                    "tools.languagesOverview",
                     "tools.dictionaries",
                     "tools.fontViewer",
                 ],
@@ -3200,6 +3219,7 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                     "view.boundaries",
                     "view.gridConfig",
                     "view.styleSpotlight",
+                    "view.languageTags",
                     "view.paragraphMarks",
                     "view.hideWhitespace",
                     "view.navigationPane",
@@ -3519,6 +3539,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Slot("view.boundaries"),
             ClassicMenuItem::Slot("view.gridConfig"),
             ClassicMenuItem::Slot("view.styleSpotlight"),
+            ClassicMenuItem::Slot("view.languageTags"),
             ClassicMenuItem::Slot("view.paragraphMarks"),
             ClassicMenuItem::Slot("view.hideWhitespace"),
             ClassicMenuItem::Slot("view.navigationPane"),
@@ -3759,6 +3780,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Slot("tools.compliance"),
             ClassicMenuItem::Slot("tools.thesaurus"),
             ClassicMenuItem::Slot("tools.language"),
+            ClassicMenuItem::Slot("tools.languagesOverview"),
             ClassicMenuItem::Slot("tools.wordCount"),
             ClassicMenuItem::Slot("tools.dictionaries"),
             ClassicMenuItem::Separator,
@@ -5050,6 +5072,9 @@ fn build_slot_params(
         "view.uiScale" => require_scalar_or_object(slot_id, "scale", value, false, true, false),
         "view.styleSpotlight" => {
             wrap_scalar_or_object(slot_id, "showStyleSpotlight", value, true, false, false)
+        }
+        "view.languageTags" => {
+            wrap_scalar_or_object(slot_id, "showLanguageTags", value, true, false, false)
         }
         "view.ribbonCollapsed" => {
             wrap_scalar_or_object(slot_id, "collapsed", value, true, false, false)

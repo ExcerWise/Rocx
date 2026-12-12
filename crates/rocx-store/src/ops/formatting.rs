@@ -1650,15 +1650,7 @@ fn apply_clear_paragraph_mark_typography(
     })
 }
 
-fn apply_set_paragraph_tab_stops(
-    pkg: &mut OoxmlPackage,
-    index: &mut PartIndex,
-    target_part: &PartId,
-    paragraph_id: NodeId,
-    stops: &[TabStopWrite],
-    in_force_positions: &[i32],
-    alloc: &mut NodeIdAllocator,
-) -> Result<AppliedOpSummary, StoreRejection> {
+pub(crate) fn validate_tab_stops(stops: &[TabStopWrite]) -> Result<(), StoreRejection> {
     for stop in stops {
         if !(-MAX_TWIPS_SIGNED..=MAX_TWIPS_SIGNED).contains(&stop.position_twips) {
             return Err(StoreRejection::InvalidArgs(format!(
@@ -1667,21 +1659,15 @@ fn apply_set_paragraph_tab_stops(
             )));
         }
     }
-    for &pos in in_force_positions {
-        if !(-MAX_TWIPS_SIGNED..=MAX_TWIPS_SIGNED).contains(&pos) {
-            return Err(StoreRejection::InvalidArgs(format!(
-                "in-force tab position {pos} out of bounds"
-            )));
-        }
-    }
+    Ok(())
+}
 
-    let part = pkg
-        .part(target_part)
-        .ok_or(StoreRejection::NodeNotFound)?
-        .clone();
-    let para = require_paragraph_for_ppr(&part, index, paragraph_id)?;
-    let builder = WmlBuilder::for_part(&part);
-
+pub(crate) fn build_tabs_container(
+    stops: &[TabStopWrite],
+    in_force_positions: &[i32],
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Option<Arc<OoxmlElement>> {
     let mut tab_children = Vec::with_capacity(stops.len() + in_force_positions.len());
     let mut authored_positions = HashSet::with_capacity(stops.len());
 
@@ -1711,6 +1697,34 @@ fn apply_set_paragraph_tab_stops(
             Vec::new(),
         )));
     }
+    (!tab_children.is_empty())
+        .then(|| builder.generic_wml(alloc.alloc(), "tabs", Vec::new(), tab_children))
+}
+
+fn apply_set_paragraph_tab_stops(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    paragraph_id: NodeId,
+    stops: &[TabStopWrite],
+    in_force_positions: &[i32],
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    validate_tab_stops(stops)?;
+    for &pos in in_force_positions {
+        if !(-MAX_TWIPS_SIGNED..=MAX_TWIPS_SIGNED).contains(&pos) {
+            return Err(StoreRejection::InvalidArgs(format!(
+                "in-force tab position {pos} out of bounds"
+            )));
+        }
+    }
+
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let para = require_paragraph_for_ppr(&part, index, paragraph_id)?;
+    let builder = WmlBuilder::for_part(&part);
 
     let ppr_children = find_ppr(para).map_or(&[][..], |(_, p)| &p.children);
     let mut next_ppr_children: Vec<OoxmlNode> = ppr_children
@@ -1718,8 +1732,7 @@ fn apply_set_paragraph_tab_stops(
         .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("tabs")))
         .cloned()
         .collect();
-    if !tab_children.is_empty() {
-        let tabs_elem = builder.generic_wml(alloc.alloc(), "tabs", Vec::new(), tab_children);
+    if let Some(tabs_elem) = build_tabs_container(stops, in_force_positions, &builder, alloc) {
         next_ppr_children.push(OoxmlNode::Element(tabs_elem));
     }
 

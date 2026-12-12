@@ -38,9 +38,9 @@ pub use lifecycle::{
     AppPropertiesSummary, HeaderFooterKind, HeaderFooterType, LifecycleOp, MultilevelListLevelSpec,
     MultilevelListSpec, NoteNumberFormat, NotePosition, NoteRestartRule,
     NumberingDefinitionSummary, ThemeColorSchemeSpec, ThemeFontSchemeSpec, WatermarkSpec,
-    list_numbering_definitions, read_app_properties_summary, read_core_properties,
-    read_custom_properties, read_default_tab_stop_twips, read_hyphenation_settings,
-    read_paragraph_composer,
+    list_numbering_definitions, read_app_properties_summary, read_core_language,
+    read_core_properties, read_custom_properties, read_default_tab_stop_twips,
+    read_hyphenation_settings, read_paragraph_composer,
 };
 pub use media_ole::{
     EXECUTABLE_BLOCKLIST_EXTENSIONS, EmbeddedMediaSpec, EmbeddedObjectKind, EmbeddedObjectSummary,
@@ -228,6 +228,21 @@ impl TabAlignment {
             Self::Clear => "clear",
         }
     }
+
+    /// Parses an OOXML `w:val` token into a [`TabAlignment`].
+    #[must_use]
+    pub fn from_wml_str(raw: &str) -> Option<Self> {
+        match raw {
+            "left" | "start" => Some(Self::Left),
+            "center" => Some(Self::Center),
+            "right" | "end" => Some(Self::Right),
+            "decimal" => Some(Self::Decimal),
+            "bar" => Some(Self::Bar),
+            "num" => Some(Self::Num),
+            "clear" => Some(Self::Clear),
+            _ => None,
+        }
+    }
 }
 
 /// Tab stop leader fill character (`ST_TabTlc`).
@@ -259,6 +274,20 @@ impl TabLeader {
             Self::Underscore => "underscore",
             Self::Heavy => "heavy",
             Self::MiddleDot => "middleDot",
+        }
+    }
+
+    /// Parses an OOXML `w:leader` token into a [`TabLeader`].
+    #[must_use]
+    pub fn from_wml_str(raw: &str) -> Option<Self> {
+        match raw {
+            "none" => Some(Self::None),
+            "dot" => Some(Self::Dot),
+            "hyphen" => Some(Self::Hyphen),
+            "underscore" => Some(Self::Underscore),
+            "heavy" => Some(Self::Heavy),
+            "middleDot" => Some(Self::MiddleDot),
+            _ => None,
         }
     }
 }

@@ -1216,6 +1216,7 @@ pub fn dialog_for_slot(slot_id: &str) -> Option<ActiveDialog> {
         "tools.wordCount" => ActiveDialog::WordCount,
         "tools.spelling" => ActiveDialog::Spelling,
         "tools.compliance" => ActiveDialog::Compliance,
+        "tools.languagesOverview" => ActiveDialog::LanguagesOverview,
         "tools.thesaurus" => ActiveDialog::Thesaurus,
         "tools.dictionaries" => ActiveDialog::Settings,
         "tools.language" => ActiveDialog::Language,

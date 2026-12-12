@@ -749,6 +749,8 @@ pub struct LineBox {
     pub formatting_marks: Arc<[FormattingMarkBox]>,
     /// Visual proofing squiggle intervals on this line.
     pub proof_squiggles: Arc<[PositionedProofSpan]>,
+    /// Resolved non-empty BCP-47 language spans (by UTF-16 range) on this line.
+    pub language_spans: Arc<[PositionedLanguageSpan]>,
     /// Whether this line has visible or collapsed tracked changes requiring a margin change bar.
     pub has_change_bar: bool,
     /// Author color for the margin change bar when `has_change_bar` is true.
@@ -1080,6 +1082,17 @@ pub struct PositionedProofSpan {
     pub width_pt: f64,
     /// Baseline Y coordinate in page points.
     pub baseline_y_pt: f64,
+}
+
+/// UTF-16 range and resolved BCP-47 language tag (`w:lang/@w:val`) for a segment on a [`LineBox`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionedLanguageSpan {
+    /// Starting UTF-16 code-unit offset inside the paragraph's final projection.
+    pub utf16_start: u32,
+    /// Length in UTF-16 code units inside the paragraph's final projection.
+    pub utf16_len: u32,
+    /// Effective resolved BCP-47 language tag (`w:lang/@w:val`).
+    pub lang: Arc<str>,
 }
 
 /// Resolved SDT metadata exposed alongside a paragraph for UI/accessibility/testing.
@@ -2340,6 +2353,7 @@ mod tests {
             inline_borders: Arc::from([]),
             formatting_marks: Arc::from([]),
             proof_squiggles: Arc::from([]),
+            language_spans: Arc::from([]),
             has_change_bar: false,
             change_bar_author_color: None,
         };

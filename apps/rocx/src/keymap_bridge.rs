@@ -54,14 +54,19 @@ pub const fn current_key_platform() -> KeyPlatform {
 }
 
 /// Translates `keystroke` for `platform` respecting `DM-3` Windows `AltGr` safety, `DM-4`
-/// normalization (`R8`), active IME composition, and user [`CustomKeymap`] overrides.
+/// normalization (`R8`), active IME composition, user [`CustomKeymap`] overrides, and
+/// document-specific style keyboard shortcuts (`word/customizations.xml`).
 #[must_use]
-pub fn translate_keystroke_with_keymap(
+pub fn translate_keystroke_with_keymap_and_styles<F>(
     keystroke: &Keystroke,
     platform: KeyPlatform,
     ime_active: bool,
     custom: &CustomKeymap,
-) -> KeyDispatch {
+    lookup_style_shortcut: F,
+) -> KeyDispatch
+where
+    F: FnOnce(&ShortcutKeyChord, KeyPlatform) -> Option<String>,
+{
     if ime_active {
         return if is_escape_key(&keystroke.key) {
             KeyDispatch::CancelIme
@@ -75,6 +80,16 @@ pub fn translate_keystroke_with_keymap(
         && let Some(text) = printable_key_char(keystroke.key_char.as_deref())
     {
         return KeyDispatch::InsertText(text.to_owned());
+    }
+
+    if let Some(chord) = gpui_keystroke_to_chord(keystroke, platform)
+        && let Some(style_id) = lookup_style_shortcut(&chord, platform)
+        && let Ok(cmd_id) = rocx_contracts::CommandId::new("style.apply")
+    {
+        return KeyDispatch::Shortcut(CommandRequest::new(
+            cmd_id,
+            serde_json::json!({ "styleId": style_id }),
+        ));
     }
 
     let mut mods = KeyModifiers {
@@ -101,6 +116,18 @@ pub fn translate_keystroke_with_keymap(
     }
 
     KeyDispatch::Ignored
+}
+
+/// Translates `keystroke` for `platform` respecting `DM-3` Windows `AltGr` safety, `DM-4`
+/// normalization (`R8`), active IME composition, and user [`CustomKeymap`] overrides.
+#[must_use]
+pub fn translate_keystroke_with_keymap(
+    keystroke: &Keystroke,
+    platform: KeyPlatform,
+    ime_active: bool,
+    custom: &CustomKeymap,
+) -> KeyDispatch {
+    translate_keystroke_with_keymap_and_styles(keystroke, platform, ime_active, custom, |_, _| None)
 }
 
 /// Translates `keystroke` for `platform` using the built-in default shortcuts.
@@ -1049,5 +1076,49 @@ mod tests {
             super::shortcut_label_for_slot("edit.copy", &custom).as_deref(),
             Some("Ctrl+Shift+C")
         );
+    }
+
+    #[test]
+    fn runtime_style_shortcut_dispatch_matches_document_chord_and_preserves_altgr_safety() {
+        let ctrl_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let dispatch = super::translate_keystroke_with_keymap_and_styles(
+            &gpui_key(ctrl_shift, "k", None),
+            KeyPlatform::Windows,
+            false,
+            &rocx_commands::CustomKeymap::default(),
+            |chord, _| {
+                if chord.key == rocx_commands::KeyCode::Char('k') {
+                    Some("CalloutStyle".to_owned())
+                } else {
+                    None
+                }
+            },
+        );
+        match dispatch {
+            KeyDispatch::Shortcut(req) => {
+                assert_eq!(req.command.as_str(), "style.apply");
+                assert_eq!(req.params["styleId"], "CalloutStyle");
+            }
+            other => panic!("expected Shortcut(style.apply), got {other:?}"),
+        }
+
+        // Windows AltGr printable input still wins over style shortcut matching.
+        let alt_gr = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::default()
+        };
+        let altgr_dispatch = super::translate_keystroke_with_keymap_and_styles(
+            &gpui_key(alt_gr, "e", Some("€")),
+            KeyPlatform::Windows,
+            false,
+            &rocx_commands::CustomKeymap::default(),
+            |_, _| Some("ShouldNotFire".to_owned()),
+        );
+        assert_eq!(altgr_dispatch, KeyDispatch::InsertText("€".to_owned()));
     }
 }

@@ -72,6 +72,8 @@ pub const ROCX_IMAGE_ADJUST_EXT_URI: &str = "{8F4E6C1A-9E3B-4A7C-9D1E-5B2A7F8C10
 pub const ROCX_BARCODE_EXT_URI: &str = "{9C3D1B2E-7A4F-4E91-8D2B-4A6C9E0F1802}";
 /// DrawingML `a:ext/@uri` GUID for lossless Rocx embedded audio/video/online media metadata.
 pub const ROCX_MEDIA_EXT_URI: &str = "{A7E4B91C-3D28-4F61-9B50-8E1C72A4D309}";
+/// Microsoft Office WordprocessingML Extensions namespace (`wne:`, `word/customizations.xml`).
+pub const WNE_NS: &str = "http://schemas.microsoft.com/office/word/2006/wordml";
 /// Rocx custom OOXML extension namespace URI for non-ECMA attributes/elements.
 pub const ROCX_EXT_NS: &str = "https://github.com/Hefaistos68/rocx";
 
@@ -95,6 +97,8 @@ pub enum XmlNamespace {
     W14,
     /// Word 2012 extension (`W15_NS`).
     W15,
+    /// WordprocessingML Extensions (`WNE_NS`).
+    Wne,
     /// DrawingML main (`DRAWINGML_NS`).
     DrawingMl,
     /// WordprocessingDrawing (`WP_NS`).
@@ -200,6 +204,7 @@ impl XmlNamespace {
             XSI_NS => Self::Xsi,
             W14_NS => Self::W14,
             W15_NS => Self::W15,
+            WNE_NS => Self::Wne,
             DRAWINGML_NS => Self::DrawingMl,
             WP_NS => Self::Wp,
             PIC_NS => Self::Pic,
@@ -225,6 +230,7 @@ impl XmlNamespace {
             Self::Xsi => XSI_NS,
             Self::W14 => W14_NS,
             Self::W15 => W15_NS,
+            Self::Wne => WNE_NS,
             Self::DrawingMl => DRAWINGML_NS,
             Self::Wp => WP_NS,
             Self::Pic => PIC_NS,
@@ -297,6 +303,8 @@ pub enum PrefixTag {
     Xml = 14,
     /// `xmlns`
     Xmlns = 15,
+    /// `wne`
+    Wne = 16,
     /// Any other prefix; caller stores the `Option<Arc<str>>` returned by [`PrefixTag::from_prefix`].
     Custom = 255,
 }
@@ -322,6 +330,7 @@ impl PrefixTag {
             Some("ct") => (Self::Ct, None),
             Some("xml") => (Self::Xml, None),
             Some("xmlns") => (Self::Xmlns, None),
+            Some("wne") => (Self::Wne, None),
             Some(other) => (Self::Custom, Some(Arc::from(other))),
         }
     }
@@ -346,6 +355,7 @@ impl PrefixTag {
             Self::Ct => Some("ct"),
             Self::Xml => Some("xml"),
             Self::Xmlns => Some("xmlns"),
+            Self::Wne => Some("wne"),
         }
     }
 }

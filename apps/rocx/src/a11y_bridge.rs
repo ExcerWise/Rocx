@@ -617,6 +617,9 @@ pub fn toggle_announcement_slot_spec(
         "view.styleSpotlight" | "view.toggleStyleSpotlight" => {
             Some(("view.styleSpotlight", "view.styleSpotlight"))
         }
+        "view.languageTags" | "view.toggleLanguageTags" => {
+            Some(("view.languageTags", "view.languageTags"))
+        }
         _ => None,
     }
 }

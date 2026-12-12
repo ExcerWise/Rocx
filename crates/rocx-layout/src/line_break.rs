@@ -63,8 +63,9 @@ use crate::model::{
     CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry, DocumentLayout, DrawingBox,
     FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, InlineAttachmentCard,
     InlineSpacerBox, InlineSpacerKind, LineBox, MathLayoutBox, PageCommentAnchor, PageLayout,
-    ParagraphBox, PositionedCommentHighlight, PositionedLineNumber, PositionedProofSpan,
-    PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox, ShadingBox, ShadingKind,
+    ParagraphBox, PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber,
+    PositionedProofSpan, PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox,
+    ShadingBox, ShadingKind,
     SubDocumentBox, TabLeaderBox, TableBox,
 };
 use crate::notes::{
@@ -1049,6 +1050,10 @@ pub struct ParagraphProofRun {
     pub lang: Option<String>,
     /// Whether proofing is suppressed (`w:noProof` or non-text field placeholder).
     pub no_proof: bool,
+    /// Starting UTF-16 code-unit offset inside the paragraph's final projection.
+    pub utf16_start: u32,
+    /// Length in UTF-16 code units inside the paragraph's final projection.
+    pub utf16_len: u32,
 }
 
 /// Resolves inline field tokens in `walked` and produces proof runs whose `hash_paragraph_runs`
@@ -1102,6 +1107,8 @@ pub fn extract_paragraph_proof_runs(
             text: chunk.text,
             lang: chunk.lang.as_deref().map(str::to_owned),
             no_proof: chunk.no_proof,
+            utf16_start: chunk.logical_utf16_start,
+            utf16_len: chunk.logical_utf16_len,
         })
         .collect()
 }
@@ -4760,6 +4767,7 @@ fn build_single_line_box_in_bounds(
     let ended_with_hyphen = atoms
         .iter()
         .any(|a| matches!(a, LineAtom::Text(t) if t.kind == PositionedRunKind::SyntheticHyphen));
+    let language_spans = collect_line_language_spans(atoms);
     Ok(LineBox {
         line_index,
         rect: Rect::new(x0, 0.0, x1, line_h),
@@ -4780,9 +4788,38 @@ fn build_single_line_box_in_bounds(
         inline_borders: Arc::from(inline_borders),
         formatting_marks,
         proof_squiggles: Arc::from(Vec::new()),
+        language_spans,
         has_change_bar,
         change_bar_author_color,
     })
+}
+
+fn collect_line_language_spans(atoms: &[LineAtom]) -> Arc<[PositionedLanguageSpan]> {
+    let mut spans: Vec<PositionedLanguageSpan> = Vec::new();
+    for atom in atoms {
+        let LineAtom::Text(t) = atom else {
+            continue;
+        };
+        if t.kind != PositionedRunKind::Text || t.utf16_len == 0 {
+            continue;
+        }
+        let Some(lang) = t.style.lang.as_ref() else {
+            continue;
+        };
+        if let Some(last) = spans.last_mut()
+            && last.lang.as_ref() == lang.as_ref()
+            && last.utf16_start.saturating_add(last.utf16_len) == t.utf16_start
+        {
+            last.utf16_len = last.utf16_len.saturating_add(t.utf16_len);
+        } else {
+            spans.push(PositionedLanguageSpan {
+                utf16_start: t.utf16_start,
+                utf16_len: t.utf16_len,
+                lang: Arc::clone(lang),
+            });
+        }
+    }
+    Arc::from(spans)
 }
 
 fn compute_line_change_bar(

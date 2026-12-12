@@ -6,12 +6,13 @@ use rocx_contracts::NodeId;
 use rocx_io::{FormatId, ImportOptions, TemplateOpenMode};
 use rocx_layout::CaretPosition;
 use rocx_store::{
-    DocumentProtectionEdit, LifecycleOp, NodeKind, OoxmlElement, OoxmlNode, OoxmlPart,
-    OoxmlProperty, PageOrientation, SectionBreakType, SectionColumnsSpec, SectionPageSetupSpec,
-    SectionVerticalAlign, SelectionMark, StoreRejection, StoryScope, StyleDefinition, StyleKind,
-    StyleOp, StylePatch, TableBorderWrite, TableCellVerticalAlignment, TableStyleConditional,
-    TableStylePatch, TableStyleRegion, ThemeColorSchemeSpec, ThemeFontSchemeSpec,
-    TransactionOptions, TreeDocOp, TreePackageStore, get_style, list_styles,
+    BorderEdgeWrite, DocumentProtectionEdit, LifecycleOp, MultilevelListSpec, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPart, OoxmlProperty, PageOrientation, SectionBreakType,
+    SectionColumnsSpec, SectionPageSetupSpec, SectionVerticalAlign, SelectionMark, StoreRejection,
+    StoryScope, StyleDefinition, StyleKind, StyleNumPr, StyleOp, StylePatch, TabStopWrite,
+    TableBorderWrite, TableCellVerticalAlignment, TableStyleConditional, TableStylePatch,
+    TableStyleRegion, ThemeColorSchemeSpec, ThemeFontSchemeSpec, TransactionOptions, TreeDocOp,
+    TreePackageStore, get_style, list_numbering_definitions, list_styles,
     ops::find_element_in_part, read_document_protection, settings_part_id,
 };
 use serde::Serialize;
@@ -20,8 +21,9 @@ use serde_json::{Value, json};
 use super::formatting::{
     apply_paragraph_transform, body_anchor_paragraph, extract_paragraph_d8,
     extract_run_d8_props_at_offset, extract_run_elem_d8_props, find_new_tail_paragraph_in_part,
-    is_xml_safe, overlapping_run_elements, paragraph_has_sect_pr, remove_props, run_elem_at_offset,
-    run_slices_in_range, selected_run_ranges, validate_hex_rgb,
+    is_xml_safe, overlapping_run_elements, paragraph_has_sect_pr, parse_border_edges_array,
+    parse_tab_stops_array, remove_props, run_elem_at_offset, run_slices_in_range,
+    selected_run_ranges, validate_hex_rgb,
 };
 use super::{
     RegisteredCommand, check_selection_editable, collect_story_paragraphs, enabled_state,
@@ -30,6 +32,7 @@ use super::{
     resolve_read_str, story_part, u32_to_usize, usize_to_u32,
 };
 use crate::error::CommandError;
+use crate::keymap::{KeyPlatform, ShortcutKeyChord, chord_to_word_kcm};
 use crate::selection::DocumentSelection;
 use crate::session::EditorSession;
 
@@ -137,6 +140,14 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
         true,
         can_style_apply,
         exec_style_apply,
+    );
+    register_cmd(
+        entries,
+        "style.listShortcuts",
+        false,
+        false,
+        can_always,
+        exec_style_list_shortcuts,
     );
     register_cmd(
         entries,
@@ -809,7 +820,153 @@ fn exec_style_get(
         .ok_or_else(|| CommandError::BadRequest(format!("style `{style_id}` does not exist")))?;
     let payload = serde_json::to_value(&def)
         .map_err(|e| CommandError::InternalError(format!("style serialization error: {e}")))?;
-    Ok((false, json!({ "style": payload })))
+    let shortcut = session
+        .style_shortcuts()
+        .into_iter()
+        .find(|(id, _)| id == style_id)
+        .map(|(_, chord)| chord);
+    Ok((false, json!({ "style": payload, "shortcut": shortcut })))
+}
+
+fn exec_style_list_shortcuts(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let _ = obj_or_empty(params)?;
+    let entries: Vec<Value> = session
+        .style_shortcuts()
+        .into_iter()
+        .map(|(style_id, shortcut)| json!({ "styleId": style_id, "shortcut": shortcut }))
+        .collect();
+    Ok((false, json!({ "shortcuts": entries })))
+}
+
+fn current_key_platform() -> KeyPlatform {
+    if cfg!(target_os = "macos") {
+        KeyPlatform::MacOs
+    } else {
+        KeyPlatform::Windows
+    }
+}
+
+fn parse_opt_style_borders(
+    map: &serde_json::Map<String, Value>,
+) -> Result<Option<Vec<BorderEdgeWrite>>, CommandError> {
+    let Some(raw) = map.get("pBorders").or_else(|| map.get("p_borders")) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(Some(Vec::new()));
+    }
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| CommandError::BadRequest("`pBorders` must be an array".to_owned()))?;
+    parse_border_edges_array(arr, true).map(Some)
+}
+
+fn parse_opt_style_tabs(
+    map: &serde_json::Map<String, Value>,
+) -> Result<Option<Vec<TabStopWrite>>, CommandError> {
+    let Some(raw) = map.get("pTabs").or_else(|| map.get("p_tabs")) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(Some(Vec::new()));
+    }
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| CommandError::BadRequest("`pTabs` must be an array".to_owned()))?;
+    parse_tab_stops_array(arr).map(Some)
+}
+
+fn parse_opt_style_num_pr(
+    map: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<StyleNumPr>>, CommandError> {
+    let Some(raw) = map.get("pNumPr").or_else(|| map.get("p_num_pr")) else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(Some(None));
+    }
+    let parsed: StyleNumPr = serde_json::from_value(raw.clone())
+        .map_err(|e| CommandError::BadRequest(format!("invalid `pNumPr`: {e}")))?;
+    Ok(Some(Some(parsed)))
+}
+
+struct StyleNumberingPresetReq {
+    preset_id: String,
+    ilvl: u8,
+}
+
+fn parse_opt_numbering_preset(
+    map: &serde_json::Map<String, Value>,
+) -> Result<Option<StyleNumberingPresetReq>, CommandError> {
+    let Some(raw) = map.get("numberingPreset") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let obj = raw.as_object().ok_or_else(|| {
+        CommandError::BadRequest("`numberingPreset` must be an object".to_owned())
+    })?;
+    let preset_id = req_str(obj, "preset")?.to_owned();
+    let ilvl_u32 = opt_u32(obj, "ilvl")?.unwrap_or(0);
+    let ilvl = u8::try_from(ilvl_u32)
+        .ok()
+        .filter(|&l| l <= 8)
+        .ok_or_else(|| CommandError::BadRequest("`numberingPreset.ilvl` must be 0..=8".to_owned()))?;
+    Ok(Some(StyleNumberingPresetReq { preset_id, ilvl }))
+}
+
+fn parse_opt_style_shortcut(
+    map: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<u16>>, CommandError> {
+    let Some(raw) = map.get("shortcut") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(Some(None));
+    }
+    let chord: ShortcutKeyChord = serde_json::from_value(raw.clone())
+        .map_err(|e| CommandError::BadRequest(format!("invalid `shortcut`: {e}")))?;
+    let kcm = chord_to_word_kcm(&chord, current_key_platform()).ok_or_else(|| {
+        CommandError::BadRequest("shortcut key chord is not supported by Word keymap".to_owned())
+    })?;
+    Ok(Some(Some(kcm)))
+}
+
+fn create_numbering_preset_for_style(
+    session: &mut EditorSession,
+    req: &StyleNumberingPresetReq,
+    tx_opts: TransactionOptions,
+) -> Result<StyleNumPr, CommandError> {
+    let spec = MultilevelListSpec::preset(&req.preset_id).ok_or_else(|| {
+        CommandError::BadRequest(format!("unknown numbering preset `{}`", req.preset_id))
+    })?;
+    let existing: BTreeSet<String> = list_numbering_definitions(session.package())
+        .into_iter()
+        .map(|d| d.num_id)
+        .collect();
+    session.apply_lifecycle_op(
+        &LifecycleOp::DefineMultilevelList {
+            spec,
+            apply_to_paragraphs: Vec::new(),
+            initial_level: req.ilvl,
+        },
+        tx_opts,
+    )?;
+    let num_id = list_numbering_definitions(session.package())
+        .into_iter()
+        .find(|d| !existing.contains(&d.num_id))
+        .map(|d| d.num_id)
+        .ok_or_else(|| {
+            CommandError::InternalError("failed to resolve created numbering definition".to_owned())
+        })?;
+    Ok(StyleNumPr {
+        num_id,
+        ilvl: req.ilvl,
+    })
 }
 
 fn exec_style_create(
@@ -823,7 +980,7 @@ fn exec_style_create(
         None => StyleKind::Paragraph,
         Some(raw) => parse_style_kind(raw)?,
     };
-    let mut def = StyleDefinition::new(kind, style_id, name);
+    let mut def = StyleDefinition::new(kind, style_id.clone(), name);
     def.based_on = opt_str(map, "basedOn")?.map(ToOwned::to_owned);
     def.next = opt_str(map, "next")?.map(ToOwned::to_owned);
     def.link = opt_str(map, "link")?.map(ToOwned::to_owned);
@@ -839,8 +996,43 @@ fn exec_style_create(
     if let Some(r_pr) = parse_opt_prop_list(map, "rPr", "r_pr")? {
         def.r_pr = r_pr;
     }
+    if let Some(p_borders) = parse_opt_style_borders(map)? {
+        def.p_borders = p_borders;
+    }
+    if let Some(p_tabs) = parse_opt_style_tabs(map)? {
+        def.p_tabs = p_tabs;
+    }
+    if let Some(opt_num) = parse_opt_style_num_pr(map)? {
+        def.p_num_pr = opt_num;
+    }
+    let preset_req = parse_opt_numbering_preset(map)?;
+    let shortcut_req = parse_opt_style_shortcut(map)?;
 
-    session.apply_style_op(StyleOp::CreateStyle(def), TransactionOptions::interactive())?;
+    if preset_req.is_none() && shortcut_req.is_none() {
+        session.apply_style_op(StyleOp::CreateStyle(def), TransactionOptions::interactive())?;
+        return Ok((true, json!({})));
+    }
+
+    session.commit_multi_step_tx(|s| {
+        let non_undo = TransactionOptions {
+            records_history: false,
+            ..TransactionOptions::interactive()
+        };
+        if let Some(ref req) = preset_req {
+            def.p_num_pr = Some(create_numbering_preset_for_style(s, req, non_undo.clone())?);
+        }
+        s.apply_style_op(StyleOp::CreateStyle(def), non_undo.clone())?;
+        if let Some(kcm_opt) = shortcut_req {
+            s.apply_style_op(
+                StyleOp::SetStyleShortcut {
+                    style_id: style_id.clone(),
+                    kcm_primary: kcm_opt,
+                },
+                non_undo,
+            )?;
+        }
+        Ok(())
+    })?;
     Ok((true, json!({})))
 }
 
@@ -850,7 +1042,7 @@ fn exec_style_modify(
 ) -> Result<(bool, Value), CommandError> {
     let map = obj_or_empty(params)?;
     let style_id = req_str(map, "styleId")?.to_owned();
-    let patch = StylePatch {
+    let mut patch = StylePatch {
         name: opt_str(map, "name")?.map(ToOwned::to_owned),
         based_on: parse_double_opt_str(map, "basedOn")?,
         next: parse_double_opt_str(map, "next")?,
@@ -865,12 +1057,51 @@ fn exec_style_modify(
         unhide_when_used: opt_bool(map, "unhideWhenUsed")?,
         p_pr: parse_opt_prop_list(map, "pPr", "p_pr")?,
         r_pr: parse_opt_prop_list(map, "rPr", "r_pr")?,
-        p_borders: None,
+        p_borders: parse_opt_style_borders(map)?,
+        p_tabs: parse_opt_style_tabs(map)?,
+        p_num_pr: parse_opt_style_num_pr(map)?,
     };
-    session.apply_style_op(
-        StyleOp::ModifyStyle { style_id, patch },
-        TransactionOptions::interactive(),
-    )?;
+    let preset_req = parse_opt_numbering_preset(map)?;
+    let shortcut_req = parse_opt_style_shortcut(map)?;
+
+    if preset_req.is_none() && shortcut_req.is_none() {
+        session.apply_style_op(
+            StyleOp::ModifyStyle { style_id, patch },
+            TransactionOptions::interactive(),
+        )?;
+        return Ok((true, json!({})));
+    }
+
+    session.commit_multi_step_tx(|s| {
+        let non_undo = TransactionOptions {
+            records_history: false,
+            ..TransactionOptions::interactive()
+        };
+        if let Some(ref req) = preset_req {
+            patch.p_num_pr = Some(Some(create_numbering_preset_for_style(
+                s,
+                req,
+                non_undo.clone(),
+            )?));
+        }
+        s.apply_style_op(
+            StyleOp::ModifyStyle {
+                style_id: style_id.clone(),
+                patch,
+            },
+            non_undo.clone(),
+        )?;
+        if let Some(kcm_opt) = shortcut_req {
+            s.apply_style_op(
+                StyleOp::SetStyleShortcut {
+                    style_id: style_id.clone(),
+                    kcm_primary: kcm_opt,
+                },
+                non_undo,
+            )?;
+        }
+        Ok(())
+    })?;
     Ok((true, json!({})))
 }
 
@@ -2952,5 +3183,105 @@ mod tests {
 
         verify_style_update_and_select_all(&mut session, &part_id, &pids);
         verify_sticky_painter_and_errors(&mut session, &part_id, &pids);
+    }
+
+    #[test]
+    fn style_create_modify_round_trip_tabs_borders_frame_numbering_language_and_shortcut() {
+        let pkg = rocx_store::new_document_from_template(
+            &rocx_store::embedded_default_normal_dotx(),
+            None,
+            true,
+        )
+        .unwrap();
+        let mut session = EditorSession::from_package(pkg, None, SessionConfig::default()).unwrap();
+
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("style.create").unwrap(),
+                json!({
+                    "styleId": "CalloutStyle",
+                    "name": "Callout Style",
+                    "kind": "paragraph",
+                    "basedOn": "Normal",
+                    "pPr": [
+                        { "local_name": "framePr", "attributes": { "w": "2880", "hRule": "auto", "wrap": "around", "hAnchor": "margin", "vAnchor": "text", "xAlign": "right", "hSpace": "180" } },
+                        { "local_name": "shd", "attributes": { "val": "clear", "fill": "F2F4F8" } }
+                    ],
+                    "rPr": [
+                        { "local_name": "lang", "attributes": { "val": "pt-BR" } },
+                        { "local_name": "noProof", "attributes": {} }
+                    ],
+                    "pBorders": [
+                        { "edge": "left", "val": "single", "sizeEighthsPt": 24, "spacePt": 6, "color": "2563EB" },
+                        { "edge": "bottom", "val": "dashed", "sizeEighthsPt": 8, "spacePt": 4, "color": "64748B" }
+                    ],
+                    "pTabs": [
+                        { "positionTwips": 1440, "alignment": "right", "leader": "dot" }
+                    ],
+                    "numberingPreset": { "preset": "decimalOutline", "ilvl": 1 },
+                    "shortcut": {
+                        "modifiers": { "primary": true, "ctrl": false, "shift": true, "alt": false, "meta": false },
+                        "key": { "Char": "k" }
+                    }
+                }),
+            ))
+            .expect("create style with all format categories");
+
+        let got = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("style.get").unwrap(),
+                json!({ "styleId": "CalloutStyle" }),
+            ))
+            .unwrap();
+        assert_eq!(got.data["style"]["p_borders"].as_array().unwrap().len(), 2);
+        assert_eq!(got.data["style"]["p_tabs"].as_array().unwrap().len(), 1);
+        assert!(got.data["style"]["p_num_pr"].is_object());
+        assert_eq!(got.data["style"]["p_num_pr"]["ilvl"], 1);
+        assert!(got.data["shortcut"].is_object());
+
+        let shortcuts = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("style.listShortcuts").unwrap(),
+                json!({}),
+            ))
+            .unwrap();
+        assert_eq!(shortcuts.data["shortcuts"].as_array().unwrap().len(), 1);
+
+        // Single undo reverts style + numbering definition + shortcut atomically.
+        assert!(session.undo().is_some());
+        assert!(rocx_store::get_style(session.package(), "CalloutStyle").is_none());
+        assert!(session.style_shortcuts().is_empty());
+
+        // Redo restores all of them.
+        assert!(session.redo().is_some());
+        assert!(rocx_store::get_style(session.package(), "CalloutStyle").is_some());
+        assert_eq!(session.style_shortcuts().len(), 1);
+
+        // Modify clears numbering and shortcut, while preserving borders when pBorders is omitted.
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("style.modify").unwrap(),
+                json!({
+                    "styleId": "CalloutStyle",
+                    "pNumPr": null,
+                    "shortcut": null
+                }),
+            ))
+            .unwrap();
+        let after_mod = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("style.get").unwrap(),
+                json!({ "styleId": "CalloutStyle" }),
+            ))
+            .unwrap();
+        assert_eq!(
+            after_mod.data["style"]["p_borders"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(after_mod.data["style"]["p_num_pr"].is_null());
+        assert!(after_mod.data["shortcut"].is_null());
     }
 }

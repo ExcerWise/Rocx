@@ -32,6 +32,7 @@ pub use cascade::{
     ResolvedBorderEdge, ResolvedParagraphBorders, ResolvedParagraphStyle, ResolvedRunStyle,
     ResolvedTabStop, RunStyleExtras, StyleCascade, TabStopAlignment, TabStopLeader,
     TableCellStyleContext, TableLookFlags, UnderlineStyle, VerticalAlign,
+    build_language_short_badges, normalize_bcp47_tag, resolve_document_main_language,
 };
 pub use compat::{CompatibilityModeClass, CompatibilityProfile, CompatibilityRule, SettingState};
 pub use drawing::{
@@ -69,8 +70,9 @@ pub use model::{
     FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, GradientStop, HeaderFooterBox,
     HeaderFooterRole, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
     MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
-    PositionedCommentHighlight, PositionedLineNumber, PositionedProofSpan, PositionedRun,
-    PositionedRunKind, SdtControlBox, SectionColumnBox, ShadingBox, ShadingKind, ShadingPattern,
+    PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber, PositionedProofSpan,
+    PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox, ShadingBox, ShadingKind,
+    ShadingPattern,
     ShadingPatternSpec, ShapeFill, SubDocumentBox, TabLeaderBox, TableBox, TableCellBox,
     TableRowBox, VmlBackgroundFill, WatermarkBox,
 };

@@ -217,6 +217,7 @@ fn build_transient_preview_session(session: &EditorSession) -> Option<EditorSess
         zoom: session.zoom(),
         ui_scale: session.ui_scale(),
         show_style_spotlight: session.show_style_spotlight(),
+        show_language_tags: session.show_language_tags(),
         ribbon_collapsed: session.ribbon_collapsed(),
         allow_autorecover: false,
         recovery: None,

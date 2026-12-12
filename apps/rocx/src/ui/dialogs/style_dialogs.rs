@@ -34,13 +34,17 @@ use super::steppers_previews::{
     NumericStepperConfig, StepperValueKind, StylePreviewInput, render_numeric_stepper,
     render_style_live_preview, render_table_style_live_preview,
 };
+use super::style_format_editors::{
+    StyleEditorHostKind, StyleFormatDraft, StyleFormatSnapshot, StyleRunPropInput, StyleSubEditor,
+    build_active_sub_editor, build_style_editor_footer_with_format,
+};
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, apply_and_close_dialog, close_active_modal, cmd_req,
     dialog_footer_close_only, dialog_footer_ok_cancel, error_banner, form_grid_pair, form_row,
     horizontal_align_icon, icon_only_option_pill, info_banner, input_control,
-    input_control_full_width, normalize_hex_or_auto, option_pill_with_icon,
-    parse_bounded_length_pt, parse_bounded_usize, render_checkbox_line,
-    render_dropdown_index_selector, render_dropdown_selector, section_heading, vertical_align_icon,
+    input_control_full_width, normalize_hex_or_auto, option_pill_with_icon, parse_bounded_usize,
+    render_checkbox_line, render_dropdown_index_selector, render_dropdown_selector,
+    section_heading, vertical_align_icon,
 };
 
 pub(super) const MODIFY_STYLE_DIALOG_WIDTH_PX: f32 = 800.0;
@@ -69,6 +73,9 @@ pub struct NewStyleDialogState {
     pub available_parents: Vec<String>,
     pub parent_search_query: String,
     pub next_style_search_query: String,
+    pub format: StyleFormatDraft,
+    pub active_sub_editor: Option<StyleSubEditor>,
+    pub sub_editor_snapshot: Option<StyleFormatSnapshot>,
     pub validation_error: Option<String>,
 }
 
@@ -92,6 +99,9 @@ impl Default for NewStyleDialogState {
             available_parents: vec!["Normal".to_owned()],
             parent_search_query: String::new(),
             next_style_search_query: String::new(),
+            format: StyleFormatDraft::default(),
+            active_sub_editor: None,
+            sub_editor_snapshot: None,
             validation_error: None,
         }
     }
@@ -157,6 +167,9 @@ impl NewStyleDialogState {
             available_parents: parents,
             parent_search_query: String::new(),
             next_style_search_query: String::new(),
+            format: StyleFormatDraft::from_style_def(None, session, None),
+            active_sub_editor: None,
+            sub_editor_snapshot: None,
             validation_error: None,
         }
     }
@@ -171,16 +184,19 @@ impl NewStyleDialogState {
         if name.is_empty() || raw_id.is_empty() || name.chars().any(char::is_control) {
             return Err(cat.translate("dialogs.validation.invalidNumber"));
         }
-        let r_pr = build_style_r_pr(
-            &self.font_family,
-            &self.font_size_pt,
-            self.bold,
-            self.italic,
-            &self.color_hex,
+        let r_pr = self.format.build_r_pr(
+            StyleRunPropInput {
+                kind: self.kind,
+                font_family: &self.font_family,
+                font_size_pt: &self.font_size_pt,
+                bold: self.bold,
+                italic: self.italic,
+                color_hex: &self.color_hex,
+            },
             cat,
         )?;
         let p_pr = if self.kind == StyleKind::Paragraph {
-            build_style_p_pr(
+            self.format.build_p_pr(
                 &self.alignment,
                 &self.space_before_pt,
                 &self.space_after_pt,
@@ -204,6 +220,7 @@ impl NewStyleDialogState {
             if let Some(next) = &self.next_style {
                 obj.insert("next".to_owned(), json!(next));
             }
+            self.format.insert_command_fields(self.kind, obj, true)?;
         }
         Ok(cmd_req("style.create", params))
     }
@@ -229,6 +246,9 @@ pub struct ModifyStyleDialogState {
     pub style_search_query: String,
     pub based_on_search_query: String,
     pub next_style_search_query: String,
+    pub format: StyleFormatDraft,
+    pub active_sub_editor: Option<StyleSubEditor>,
+    pub sub_editor_snapshot: Option<StyleFormatSnapshot>,
     pub validation_error: Option<String>,
 }
 
@@ -253,6 +273,9 @@ impl Default for ModifyStyleDialogState {
             style_search_query: String::new(),
             based_on_search_query: String::new(),
             next_style_search_query: String::new(),
+            format: StyleFormatDraft::default(),
+            active_sub_editor: None,
+            sub_editor_snapshot: None,
             validation_error: None,
         }
     }
@@ -333,6 +356,7 @@ impl ModifyStyleDialogState {
                 ..Self::default()
             };
         };
+        let format = StyleFormatDraft::from_style_def(Some(&def), session, Some(&def.style_id));
         let mut out = Self {
             style_id: def.style_id.clone(),
             name: def.name.clone(),
@@ -371,6 +395,9 @@ impl ModifyStyleDialogState {
             style_search_query: String::new(),
             based_on_search_query: String::new(),
             next_style_search_query: String::new(),
+            format,
+            active_sub_editor: None,
+            sub_editor_snapshot: None,
             validation_error: None,
         };
         if out.based_on.as_deref() == Some("") {
@@ -404,16 +431,19 @@ impl ModifyStyleDialogState {
         if name.is_empty() || name.chars().any(char::is_control) {
             return Err(cat.translate("dialogs.validation.invalidNumber"));
         }
-        let r_pr = build_style_r_pr(
-            &self.font_family,
-            &self.font_size_pt,
-            self.bold,
-            self.italic,
-            &self.color_hex,
+        let r_pr = self.format.build_r_pr(
+            StyleRunPropInput {
+                kind: self.kind,
+                font_family: &self.font_family,
+                font_size_pt: &self.font_size_pt,
+                bold: self.bold,
+                italic: self.italic,
+                color_hex: &self.color_hex,
+            },
             cat,
         )?;
         let p_pr = if self.kind == StyleKind::Paragraph {
-            build_style_p_pr(
+            self.format.build_p_pr(
                 &self.alignment,
                 &self.space_before_pt,
                 &self.space_after_pt,
@@ -422,18 +452,19 @@ impl ModifyStyleDialogState {
         } else {
             Vec::new()
         };
-        Ok(cmd_req(
-            "style.modify",
-            json!({
-                "styleId": self.style_id,
-                "name": name,
-                "basedOn": self.based_on,
-                "next": self.next_style,
-                "qFormat": self.quick_style,
-                "rPr": r_pr,
-                "pPr": p_pr,
-            }),
-        ))
+        let mut params = json!({
+            "styleId": self.style_id,
+            "name": name,
+            "basedOn": self.based_on,
+            "next": self.next_style,
+            "qFormat": self.quick_style,
+            "rPr": r_pr,
+            "pPr": p_pr,
+        });
+        if let Some(obj) = params.as_object_mut() {
+            self.format.insert_command_fields(self.kind, obj, false)?;
+        }
+        Ok(cmd_req("style.modify", params))
     }
 }
 
@@ -1888,6 +1919,9 @@ pub(super) fn build_new_style_dialog(
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
     let st = &ws.dialog_host.new_style;
+    if let Some(sub) = st.active_sub_editor {
+        return build_active_sub_editor(ws, StyleEditorHostKind::New, sub, weak, cat, cx);
+    }
     let host = &ws.dialog_host;
     let mut body = Vec::new();
     body.extend(error_banner(st.validation_error.as_deref(), cx));
@@ -1980,16 +2014,24 @@ pub(super) fn build_new_style_dialog(
     for row in build_style_formatting_section(StyleDialogTarget::New, ws, weak.clone(), cat, cx) {
         content = content.child(row);
     }
-    content = content.child(render_style_live_preview(
-        &StylePreviewInput::from_new_style(st),
-        cat,
-        cx,
-    ));
+    let summary = st.format.human_summary(
+        st.kind,
+        &st.font_family,
+        &st.font_size_pt,
+        st.bold,
+        st.italic,
+    );
+    let mut preview_input = StylePreviewInput::from_new_style(st);
+    preview_input.summary = Some(summary.as_str());
+    content = content.child(render_style_live_preview(&preview_input, cat, cx));
     body.push(content.into_any_element());
 
     let w_ok = weak.clone();
-    let w_cancel = weak;
-    let footer = dialog_footer_ok_cancel(
+    let w_cancel = weak.clone();
+    let footer = build_style_editor_footer_with_format(
+        StyleEditorHostKind::New,
+        st.kind,
+        weak,
         cat,
         cx,
         move |window, app| {
@@ -2145,29 +2187,54 @@ fn build_modify_style_detail(
         cx,
     );
 
+    let w_q = weak.clone();
     let mut col = v_flex()
         .flex_1()
         .min_w_0()
         .gap_2()
-        .child(compact_style_row(
-            cat.translate("stylesDialog.styleName"),
-            super::input_control_full_width_disabled(
-                host,
-                "style.mod_name",
-                st.is_selected_builtin(),
-            ),
-            cx,
-        ))
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(compact_style_row(
+                    cat.translate("stylesDialog.styleName"),
+                    super::input_control_full_width_disabled(
+                        host,
+                        "style.mod_name",
+                        st.is_selected_builtin(),
+                    ),
+                    cx,
+                )))
+                .child(div().flex_shrink_0().child(render_checkbox_line(
+                    "ms-qfmt",
+                    cat.translate("stylesDialog.quickStyle"),
+                    st.quick_style,
+                    move |v, _, app| {
+                        let _ = w_q.update(app, |view, cx| {
+                            view.dialog_host.modify_style.quick_style = *v;
+                            cx.notify();
+                        });
+                    },
+                ))),
+        )
         .child(form_grid_pair(base_picker, next_picker, cx));
     for row in build_style_formatting_section(StyleDialogTarget::Modify, ws, weak, cat, cx) {
         col = col.child(row);
     }
-    col.child(render_style_live_preview(
-        &StylePreviewInput::from_modify_style(st),
-        cat,
-        cx,
-    ))
-    .into_any_element()
+    let summary = st.format.human_summary(
+        st.kind,
+        &st.font_family,
+        &st.font_size_pt,
+        st.bold,
+        st.italic,
+    );
+    let mut preview_input = StylePreviewInput::from_modify_style(st);
+    preview_input.summary = Some(summary.as_str());
+    col.child(render_style_live_preview(&preview_input, cat, cx))
+        .into_any_element()
 }
 
 pub(super) fn build_modify_style_dialog(
@@ -2177,6 +2244,9 @@ pub(super) fn build_modify_style_dialog(
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
     let st = &ws.dialog_host.modify_style;
+    if let Some(sub) = st.active_sub_editor {
+        return build_active_sub_editor(ws, StyleEditorHostKind::Modify, sub, weak, cat, cx);
+    }
     let host = &ws.dialog_host;
     let mut body = Vec::new();
     body.extend(error_banner(st.validation_error.as_deref(), cx));
@@ -2195,8 +2265,11 @@ pub(super) fn build_modify_style_dialog(
     body.push(split);
 
     let w_ok = weak.clone();
-    let w_cancel = weak;
-    let footer = dialog_footer_ok_cancel(
+    let w_cancel = weak.clone();
+    let footer = build_style_editor_footer_with_format(
+        StyleEditorHostKind::Modify,
+        st.kind,
+        weak,
         cat,
         cx,
         move |window, app| {
@@ -3109,63 +3182,6 @@ pub fn would_create_based_on_cycle(
         cur = map.get(id).copied().flatten();
     }
     false
-}
-
-fn build_style_r_pr(
-    family: &str,
-    size_pt_text: &str,
-    bold: bool,
-    italic: bool,
-    color_hex: &str,
-    cat: &Catalog,
-) -> Result<Vec<OoxmlProperty>, String> {
-    let mut props = Vec::new();
-    let fam = family.trim();
-    if !fam.is_empty() {
-        props.push(OoxmlProperty::with_attrs(
-            "rFonts",
-            [
-                ("ascii", fam),
-                ("hAnsi", fam),
-                ("cs", fam),
-                ("eastAsia", fam),
-            ],
-        ));
-    }
-    let size_pt = parse_bounded_length_pt(size_pt_text, LengthUnit::Pt, 1.0, 1638.0, cat)?;
-    let hp = (size_pt * 2.0).round() as u32;
-    let hp_str = hp.to_string();
-    props.push(OoxmlProperty::val("sz", &hp_str));
-    props.push(OoxmlProperty::val("szCs", &hp_str));
-    if bold {
-        props.push(OoxmlProperty::flag("b"));
-    }
-    if italic {
-        props.push(OoxmlProperty::flag("i"));
-    }
-    if let Some(hex) = normalize_hex_or_auto(color_hex, true, cat)? {
-        props.push(OoxmlProperty::val("color", &hex));
-    }
-    Ok(props)
-}
-
-fn build_style_p_pr(
-    alignment: &str,
-    before_pt_text: &str,
-    after_pt_text: &str,
-    cat: &Catalog,
-) -> Result<Vec<OoxmlProperty>, String> {
-    let before = parse_bounded_length_pt(before_pt_text, LengthUnit::Pt, 0.0, 1584.0, cat)?;
-    let after = parse_bounded_length_pt(after_pt_text, LengthUnit::Pt, 0.0, 1584.0, cat)?;
-    let b_tw = ((before * 20.0).round() as i32).to_string();
-    let a_tw = ((after * 20.0).round() as i32).to_string();
-    Ok(vec![
-        OoxmlProperty::val("jc", alignment),
-        OoxmlProperty::with_attrs(
-            "spacing",
-            [("before", b_tw.as_str()), ("after", a_tw.as_str())],
-        ),
-    ])
 }
 
 fn style_kind_str(kind: StyleKind) -> &'static str {

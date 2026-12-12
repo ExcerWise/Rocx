@@ -3909,6 +3909,25 @@ pub fn read_core_properties(pkg: &OoxmlPackage) -> DocumentCoreProperties {
     out
 }
 
+/// Reads Dublin Core `dc:language` from `docProps/core.xml` if present and non-empty.
+#[must_use]
+pub fn read_core_language(pkg: &OoxmlPackage) -> Option<String> {
+    let (part_id, _) =
+        resolve_root_metadata_part(pkg, REL_TYPE_CORE_PROPERTIES, "docProps/core.xml")?;
+    let part = pkg.part(&part_id)?;
+    for child in &part.root.children {
+        let Some(elem) = child.as_element() else {
+            continue;
+        };
+        if elem.namespace.as_str() == DC_NS && elem.local_name.as_ref() == "language" {
+            return collect_elem_text(elem)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+        }
+    }
+    None
+}
+
 /// Reads read-only extended application properties summary from `docProps/app.xml` if present.
 #[must_use]
 pub fn read_app_properties_summary(pkg: &OoxmlPackage) -> AppPropertiesSummary {

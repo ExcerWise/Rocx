@@ -26,9 +26,10 @@ pub mod painter;
 pub mod semantics;
 
 pub use painter::{
-    AUTHOR_MARKUP_PALETTE, DARK_CANVAS_PAPER_RGBA, PaintOptions, STYLE_SPOTLIGHT_PALETTE,
-    VisualAidPaintConfig, adapt_color_for_dark_canvas, adapt_paper_color_for_dark_canvas,
-    author_markup_color, comment_highlight_fill, paint_diagram_shapes_preview,
+    AUTHOR_MARKUP_PALETTE, DARK_CANVAS_PAPER_RGBA, LANGUAGE_TAG_PALETTE, PaintOptions,
+    STYLE_SPOTLIGHT_PALETTE, VisualAidPaintConfig, adapt_color_for_dark_canvas,
+    adapt_paper_color_for_dark_canvas, author_markup_color, comment_highlight_fill,
+    language_tag_color, language_tag_color_map, paint_diagram_shapes_preview,
     paint_document_layout, paint_document_layout_with_diagnostics,
     paint_document_layout_with_semantics, paint_math_box_preview, paint_single_page_layout,
     style_spotlight_color,

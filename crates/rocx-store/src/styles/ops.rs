@@ -7,24 +7,26 @@ use std::sync::Arc;
 use rocx_contracts::{NodeId, PartId};
 use serde::{Deserialize, Serialize};
 
+use crate::customizations::{remove_style_shortcut, rename_style_shortcut, upsert_style_shortcut};
 use crate::errors::{StoreError, StoreRejection};
 use crate::namespaces::{PrefixTag, XmlNamespace};
 use crate::opc_names::rels_part_for;
 use crate::ops::formatting::{
-    build_num_pr, build_paragraph_borders_container, sort_property_children,
-    validate_paragraph_borders,
+    build_num_pr, build_paragraph_borders_container, build_tabs_container, sort_property_children,
+    validate_paragraph_borders, validate_tab_stops,
 };
 use crate::ops::section::{remove_wml_attr, upsert_wml_attr};
 use crate::ops::table::{build_borders_container, normalize_hex_fill, validate_table_borders};
 use crate::ops::{
-    BorderEdgeWrite, OoxmlProperty, TableBorderEdge, TableBorderWrite, TableCellVerticalAlignment,
-    WmlBuilder, subtree_has_revision_markup, validate_ncname, validate_non_empty_xml,
+    BorderEdgeWrite, OoxmlProperty, TabStopWrite, TableBorderEdge, TableBorderWrite,
+    TableCellVerticalAlignment, WmlBuilder, subtree_has_revision_markup, validate_ncname,
+    validate_non_empty_xml,
 };
 use crate::package::OoxmlPackage;
 use crate::package_edit::{adapt_wml_subtree, ensure_part, ensure_styles_part, styles_part_id};
 use crate::styles::model::{
-    StyleDefinition, StyleKind, TableStyleConditional, TableStyleRegion, find_wml_child,
-    styles_part,
+    StyleDefinition, StyleKind, StyleNumPr, TableStyleConditional, TableStyleRegion,
+    find_wml_child, styles_part, validate_frame_pr_property,
 };
 use crate::tree::{
     ElementMeta, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart,
@@ -58,6 +60,10 @@ pub struct StylePatch {
     pub r_pr: Option<Vec<OoxmlProperty>>,
     /// `None` keeps existing `<w:pBdr>`; `Some(edges)` replaces it (empty removes `<w:pBdr>`).
     pub p_borders: Option<Vec<BorderEdgeWrite>>,
+    /// `None` keeps existing `<w:tabs>`; `Some(stops)` replaces it (empty removes `<w:tabs>`).
+    pub p_tabs: Option<Vec<TabStopWrite>>,
+    /// `None` keeps existing `<w:numPr>`; `Some(None)` removes it; `Some(Some(n))` replaces it.
+    pub p_num_pr: Option<Option<StyleNumPr>>,
 }
 
 /// Partial patch applied to a table style (`w:type="table"`) or conditional `<w:tblStylePr>`.
@@ -136,6 +142,22 @@ pub enum StyleOp {
         include_doc_defaults: bool,
         /// When `true`, overwrites matching existing style IDs in target; when `false`, skips them.
         overwrite_existing: bool,
+    },
+    /// Updates `<w:docDefaults><w:rPrDefault><w:rPr><w:lang .../>` in `word/styles.xml`.
+    SetDocDefaultsLanguage {
+        /// `None` keeps existing `w:val`; `Some(None)` removes it; `Some(Some(v))` sets it.
+        lang: Option<Option<String>>,
+        /// `None` keeps existing `w:eastAsia`; `Some(None)` removes it; `Some(Some(v))` sets it.
+        east_asia: Option<Option<String>>,
+        /// `None` keeps existing `w:bidi`; `Some(None)` removes it; `Some(Some(v))` sets it.
+        bidi: Option<Option<String>>,
+    },
+    /// Sets or clears a document-specific style keyboard shortcut in `word/customizations.xml`.
+    SetStyleShortcut {
+        /// Target `w:styleId` in `word/styles.xml`.
+        style_id: String,
+        /// `Some(kcm)` binds shortcut; `None` removes any shortcut for `style_id`.
+        kcm_primary: Option<u16>,
     },
 }
 
@@ -223,8 +245,15 @@ fn validate_style_definition(def: &StyleDefinition) -> Result<(), StoreRejection
         validate_non_empty_xml("link", link)?;
     }
     validate_simple_properties(&def.p_pr, "pPr")?;
+    for prop in &def.p_pr {
+        validate_frame_pr_property(prop)?;
+    }
     validate_simple_properties(&def.r_pr, "rPr")?;
     validate_paragraph_borders(&def.p_borders)?;
+    validate_tab_stops(&def.p_tabs)?;
+    if let Some(ref num_pr) = def.p_num_pr {
+        validate_style_num_pr(num_pr)?;
+    }
     validate_simple_properties(&def.tbl_pr, "tblPr")?;
     validate_table_borders(&def.tbl_borders, false)?;
     validate_simple_properties(&def.tr_pr, "trPr")?;
@@ -448,26 +477,38 @@ fn build_style_element_from_def(
     );
     set_or_clear_wml_flag_child(&mut children, "qFormat", def.quick_style, builder, alloc);
 
-    let p_extra = if def.p_borders.is_empty() {
-        Vec::new()
-    } else {
-        vec![OoxmlNode::Element(build_paragraph_borders_container(
+    let mut p_extra = Vec::new();
+    let mut managed_complex = vec!["pBdr", "tabs", "numPr"];
+    if !def.p_borders.is_empty() {
+        p_extra.push(OoxmlNode::Element(build_paragraph_borders_container(
             &def.p_borders,
             builder,
             alloc,
-        ))]
-    };
+        )));
+    }
+    if let Some(tabs_elem) = build_tabs_container(&def.p_tabs, &[], builder, alloc) {
+        p_extra.push(OoxmlNode::Element(tabs_elem));
+    }
+    if let Some(ref num_pr) = def.p_num_pr {
+        p_extra.push(OoxmlNode::Element(build_num_pr(
+            num_pr.ilvl,
+            &num_pr.num_id,
+            builder,
+            alloc,
+        )));
+    }
     if let Some(ppr) = update_simple_container(
         "pPr",
         None,
         Some(&def.p_pr),
-        &["pBdr"],
+        &managed_complex,
         p_extra,
         builder,
         alloc,
     ) {
         children.push(OoxmlNode::Element(ppr));
     }
+    let _ = &mut managed_complex;
     if let Some(rpr) = update_simple_container(
         "rPr",
         None,
@@ -814,6 +855,9 @@ fn validate_style_patch(patch: &StylePatch) -> Result<(), StoreRejection> {
     }
     if let Some(p_pr) = &patch.p_pr {
         validate_simple_properties(p_pr, "pPr")?;
+        for prop in p_pr {
+            validate_frame_pr_property(prop)?;
+        }
     }
     if let Some(r_pr) = &patch.r_pr {
         validate_simple_properties(r_pr, "rPr")?;
@@ -821,17 +865,50 @@ fn validate_style_patch(patch: &StylePatch) -> Result<(), StoreRejection> {
     if let Some(edges) = &patch.p_borders {
         validate_paragraph_borders(edges)?;
     }
+    if let Some(stops) = &patch.p_tabs {
+        validate_tab_stops(stops)?;
+    }
+    if let Some(Some(num_pr)) = &patch.p_num_pr {
+        validate_style_num_pr(num_pr)?;
+    }
     Ok(())
+}
+
+fn validate_style_num_pr(num_pr: &StyleNumPr) -> Result<(), StoreRejection> {
+    validate_non_empty_xml("numId", &num_pr.num_id)?;
+    if !num_pr.num_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "invalid style numId `{}`: expected numeric string",
+            num_pr.num_id
+        )));
+    }
+    if num_pr.ilvl > 8 {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "style numPr ilvl {} out of bounds (0..=8)",
+            num_pr.ilvl
+        )));
+    }
+    Ok(())
+}
+
+struct StylePPrPatchRef<'a> {
+    p_pr: Option<&'a [OoxmlProperty]>,
+    p_borders: Option<&'a [BorderEdgeWrite]>,
+    p_tabs: Option<&'a [TabStopWrite]>,
+    p_num_pr: Option<Option<&'a StyleNumPr>>,
 }
 
 fn apply_ppr_patch_to_style(
     children: &mut Vec<OoxmlNode>,
-    p_pr_patch: Option<&[OoxmlProperty]>,
-    p_borders_patch: Option<&[BorderEdgeWrite]>,
+    patches: &StylePPrPatchRef<'_>,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) {
-    if p_pr_patch.is_none() && p_borders_patch.is_none() {
+    if patches.p_pr.is_none()
+        && patches.p_borders.is_none()
+        && patches.p_tabs.is_none()
+        && patches.p_num_pr.is_none()
+    {
         return;
     }
     let existing_ppr = children
@@ -843,7 +920,7 @@ fn apply_ppr_patch_to_style(
 
     let mut managed_complex = Vec::new();
     let mut extra_complex = Vec::new();
-    if let Some(edges) = p_borders_patch {
+    if let Some(edges) = patches.p_borders {
         managed_complex.push("pBdr");
         if !edges.is_empty() {
             extra_complex.push(OoxmlNode::Element(build_paragraph_borders_container(
@@ -851,11 +928,28 @@ fn apply_ppr_patch_to_style(
             )));
         }
     }
+    if let Some(stops) = patches.p_tabs {
+        managed_complex.push("tabs");
+        if let Some(tabs_elem) = build_tabs_container(stops, &[], builder, alloc) {
+            extra_complex.push(OoxmlNode::Element(tabs_elem));
+        }
+    }
+    if let Some(opt_num) = patches.p_num_pr {
+        managed_complex.push("numPr");
+        if let Some(num) = opt_num {
+            extra_complex.push(OoxmlNode::Element(build_num_pr(
+                num.ilvl,
+                &num.num_id,
+                builder,
+                alloc,
+            )));
+        }
+    }
 
     if let Some(updated_ppr) = update_simple_container(
         "pPr",
         existing_ppr.as_ref(),
-        p_pr_patch,
+        patches.p_pr,
         &managed_complex,
         extra_complex,
         builder,
@@ -982,8 +1076,12 @@ fn apply_modify_style(
     apply_style_metadata_patch(&mut children, &patch, &builder, &mut alloc);
     apply_ppr_patch_to_style(
         &mut children,
-        patch.p_pr.as_deref(),
-        patch.p_borders.as_deref(),
+        &StylePPrPatchRef {
+            p_pr: patch.p_pr.as_deref(),
+            p_borders: patch.p_borders.as_deref(),
+            p_tabs: patch.p_tabs.as_deref(),
+            p_num_pr: patch.p_num_pr.as_ref().map(|o| o.as_ref()),
+        },
         &builder,
         &mut alloc,
     );
@@ -1118,12 +1216,16 @@ fn apply_delete_style(
         &mut alloc,
     );
     ensure_part(pkg, updated_part).map_err(map_store_err)?;
+    let mut touched_parts = vec![styles_id];
+    for pid in remove_style_shortcut(pkg, style_id)? {
+        push_unique_part(&mut touched_parts, pid);
+    }
 
     Ok(StyleOpSummary {
         dirty_nodes,
         created_nodes: Vec::new(),
         deleted_nodes: vec![deleted_id],
-        touched_parts: vec![styles_id],
+        touched_parts,
     })
 }
 
@@ -1320,6 +1422,9 @@ fn apply_rename_style(
                 ensure_part(pkg, updated_part).map_err(map_store_err)?;
                 push_unique_part(&mut touched_parts, pid);
             }
+        }
+        for pid in rename_style_shortcut(pkg, style_id, nid)? {
+            push_unique_part(&mut touched_parts, pid);
         }
     }
 
@@ -1545,7 +1650,17 @@ fn apply_table_style_containers(
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) -> Result<(), StoreRejection> {
-    apply_ppr_patch_to_style(children, patch.p_pr.as_deref(), None, builder, alloc);
+    apply_ppr_patch_to_style(
+        children,
+        &StylePPrPatchRef {
+            p_pr: patch.p_pr.as_deref(),
+            p_borders: None,
+            p_tabs: None,
+            p_num_pr: None,
+        },
+        builder,
+        alloc,
+    );
     apply_rpr_patch_to_container(children, patch.r_pr.as_deref(), builder, alloc);
     apply_tbl_pr_patch(children, patch, builder, alloc)?;
     apply_tr_pr_patch(children, patch.tr_pr.as_deref(), builder, alloc);
@@ -2063,7 +2178,187 @@ pub(crate) fn apply_style_op(
                 touched_parts: report.touched_parts,
             })
         }
+        StyleOp::SetDocDefaultsLanguage {
+            lang,
+            east_asia,
+            bidi,
+        } => apply_set_doc_defaults_language(pkg, lang, east_asia, bidi),
+        StyleOp::SetStyleShortcut {
+            style_id,
+            kcm_primary,
+        } => apply_set_style_shortcut(pkg, &style_id, kcm_primary),
     }
+}
+
+fn apply_set_style_shortcut(
+    pkg: &mut OoxmlPackage,
+    style_id: &str,
+    kcm_primary: Option<u16>,
+) -> Result<StyleOpSummary, StoreRejection> {
+    validate_non_empty_xml("style_id", style_id)?;
+    let has_style = styles_part(pkg).is_some_and(|p| find_style_elem(p, style_id).is_some());
+    if !has_style {
+        return Err(StoreRejection::NodeNotFound);
+    }
+    let touched_parts = upsert_style_shortcut(pkg, style_id, kcm_primary)?;
+    Ok(StyleOpSummary {
+        dirty_nodes: Vec::new(),
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts,
+    })
+}
+
+fn apply_set_doc_defaults_language(
+    pkg: &mut OoxmlPackage,
+    lang: Option<Option<String>>,
+    east_asia: Option<Option<String>>,
+    bidi: Option<Option<String>>,
+) -> Result<StyleOpSummary, StoreRejection> {
+    for opt in [&lang, &east_asia, &bidi] {
+        if let Some(Some(v)) = opt {
+            validate_non_empty_xml("lang", v)?;
+        }
+    }
+    let main_id = pkg.main_part_id().clone();
+    let rels_id = rels_part_for(Some(&main_id)).map_err(map_store_err)?;
+    let prev_rels_root = pkg.part(&rels_id).map(|p| Arc::clone(&p.root));
+    let styles_id = ensure_styles_part(pkg).map_err(map_store_err)?;
+    let part = pkg
+        .part(&styles_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let mut alloc = NodeIdAllocator::from_part(&part);
+    let builder = WmlBuilder::for_part(&part);
+
+    let dd_existing = find_wml_child(&part.root, "docDefaults").cloned();
+    let dd_children = dd_existing
+        .as_ref()
+        .map(|e| e.children.to_vec())
+        .unwrap_or_default();
+    let rpr_def_existing = dd_children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("rPrDefault"))
+        .cloned();
+    let rpr_def_children = rpr_def_existing
+        .as_ref()
+        .map(|e| e.children.to_vec())
+        .unwrap_or_default();
+    let rpr_existing = rpr_def_children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("rPr"))
+        .cloned();
+    let mut rpr_children = rpr_existing
+        .as_ref()
+        .map(|e| e.children.to_vec())
+        .unwrap_or_default();
+
+    let existing_lang = rpr_children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("lang"));
+    let mut val_attr = existing_lang.and_then(|e| e.wml_attr("val").map(str::to_owned));
+    let mut ea_attr = existing_lang.and_then(|e| e.wml_attr("eastAsia").map(str::to_owned));
+    let mut bidi_attr = existing_lang.and_then(|e| e.wml_attr("bidi").map(str::to_owned));
+    if let Some(v) = lang {
+        val_attr = v;
+    }
+    if let Some(v) = east_asia {
+        ea_attr = v;
+    }
+    if let Some(v) = bidi {
+        bidi_attr = v;
+    }
+    rpr_children.retain(|n| n.as_element().is_none_or(|e| !e.is_wml("lang")));
+    if val_attr.is_some() || ea_attr.is_some() || bidi_attr.is_some() {
+        let mut attrs = Vec::new();
+        if let Some(v) = val_attr {
+            attrs.push(("val".to_owned(), v));
+        }
+        if let Some(v) = ea_attr {
+            attrs.push(("eastAsia".to_owned(), v));
+        }
+        if let Some(v) = bidi_attr {
+            attrs.push(("bidi".to_owned(), v));
+        }
+        let prop = OoxmlProperty::with_attrs("lang", attrs);
+        rpr_children.push(OoxmlNode::Element(build_simple_prop_elem(
+            &prop, &builder, &mut alloc,
+        )));
+    }
+    let next_rpr = match rpr_existing {
+        Some(el) => el.with_children(sort_property_children("rPr", rpr_children)),
+        None => builder.elem(
+            alloc.next_id(),
+            NodeKind::Generic,
+            "rPr",
+            Vec::new(),
+            sort_property_children("rPr", rpr_children),
+        ),
+    };
+    let mut next_rpr_def_children: Vec<OoxmlNode> = rpr_def_children
+        .into_iter()
+        .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("rPr")))
+        .collect();
+    next_rpr_def_children.push(OoxmlNode::Element(next_rpr));
+    let next_rpr_def = match rpr_def_existing {
+        Some(el) => el.with_children(next_rpr_def_children),
+        None => builder.elem(
+            alloc.next_id(),
+            NodeKind::Generic,
+            "rPrDefault",
+            Vec::new(),
+            next_rpr_def_children,
+        ),
+    };
+    let mut next_dd_children: Vec<OoxmlNode> = dd_children
+        .into_iter()
+        .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("rPrDefault")))
+        .collect();
+    next_dd_children.insert(0, OoxmlNode::Element(next_rpr_def));
+    let next_dd = match dd_existing {
+        Some(el) => el.with_children(sort_property_children("docDefaults", next_dd_children)),
+        None => builder.elem(
+            alloc.next_id(),
+            NodeKind::Generic,
+            "docDefaults",
+            Vec::new(),
+            sort_property_children("docDefaults", next_dd_children),
+        ),
+    };
+    let mut root_children: Vec<OoxmlNode> = part
+        .root
+        .children
+        .iter()
+        .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("docDefaults")))
+        .cloned()
+        .collect();
+    root_children.push(OoxmlNode::Element(next_dd));
+    let updated_part = OoxmlPart {
+        part_id: part.part_id.clone(),
+        content_type: part.content_type.clone(),
+        root: part.root.with_children(sort_styles_root_children(root_children)),
+    };
+    let dirty_id = updated_part.root.id;
+    ensure_part(pkg, updated_part).map_err(map_store_err)?;
+
+    let mut touched_parts = vec![styles_id];
+    let rels_changed = pkg.part(&rels_id).is_some_and(|p| {
+        prev_rels_root
+            .as_ref()
+            .is_none_or(|pr| !Arc::ptr_eq(pr, &p.root))
+    });
+    if rels_changed {
+        push_unique_part(&mut touched_parts, rels_id);
+    }
+    Ok(StyleOpSummary {
+        dirty_nodes: vec![dirty_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts,
+    })
 }
 
 fn ensure_styles_part_for_list_link(
@@ -3452,5 +3747,145 @@ mod tests {
             super::upsert_paragraph_style_num_links(&mut pkg, &[("MyNumStyle".to_owned(), 0)], "9"),
             Err(StoreRejection::InvalidArgs(_))
         ));
+    }
+
+    #[test]
+    fn style_tabs_num_pr_frame_pr_and_shortcut_round_trip() {
+        let mut pkg = build_rich_package();
+        let mut style = StyleDefinition::new(StyleKind::Paragraph, "CustomList", "Custom List");
+        style.based_on = Some("Normal".to_owned());
+        style.p_tabs = vec![
+            crate::ops::TabStopWrite {
+                position_twips: 720,
+                alignment: crate::ops::TabAlignment::Left,
+                leader: crate::ops::TabLeader::Dot,
+            },
+            crate::ops::TabStopWrite {
+                position_twips: 8640,
+                alignment: crate::ops::TabAlignment::Right,
+                leader: crate::ops::TabLeader::None,
+            },
+        ];
+        style.p_num_pr = Some(crate::styles::StyleNumPr {
+            ilvl: 1,
+            num_id: "0".to_owned(),
+        });
+        style.p_pr.push(crate::ops::OoxmlProperty::with_attrs(
+            "framePr",
+            [
+                ("w", "2880"),
+                ("h", "1440"),
+                ("hRule", "atLeast"),
+                ("wrap", "around"),
+                ("hAnchor", "text"),
+                ("vAnchor", "text"),
+            ],
+        ));
+
+        super::apply_style_op(&mut pkg, StyleOp::CreateStyle(style)).expect("create CustomList");
+        let loaded = get_style(&pkg, "CustomList").expect("CustomList exists");
+        assert_eq!(loaded.p_tabs.len(), 2);
+        assert_eq!(
+            loaded.p_num_pr,
+            Some(crate::styles::StyleNumPr {
+                ilvl: 1,
+                num_id: "0".to_owned(),
+            })
+        );
+        assert!(loaded.p_pr.iter().any(|p| p.local_name == "framePr"));
+
+        let invalid_frame = crate::ops::OoxmlProperty::with_attrs("framePr", [("wrap", "bogusWrap")]);
+        assert!(super::validate_frame_pr_property(&invalid_frame).is_err());
+
+        let kcm_primary = 0x024C;
+        super::apply_style_op(
+            &mut pkg,
+            StyleOp::SetStyleShortcut {
+                style_id: "CustomList".to_owned(),
+                kcm_primary: Some(kcm_primary),
+            },
+        )
+        .expect("set style shortcut");
+        let shortcuts = crate::customizations::read_style_shortcuts(&pkg);
+        assert!(
+            shortcuts
+                .iter()
+                .any(|s| s.style_id == "CustomList" && s.kcm_primary == kcm_primary)
+        );
+
+        super::apply_style_op(
+            &mut pkg,
+            StyleOp::RenameStyle {
+                style_id: "CustomList".to_owned(),
+                new_name: "Renamed List".to_owned(),
+                new_style_id: Some("RenamedList".to_owned()),
+            },
+        )
+        .expect("rename style migrates shortcut");
+        let after_rename = crate::customizations::read_style_shortcuts(&pkg);
+        assert!(!after_rename.iter().any(|s| s.style_id == "CustomList"));
+        assert!(
+            after_rename
+                .iter()
+                .any(|s| s.style_id == "RenamedList" && s.kcm_primary == kcm_primary)
+        );
+
+        super::apply_style_op(
+            &mut pkg,
+            StyleOp::DeleteStyle {
+                style_id: "RenamedList".to_owned(),
+            },
+        )
+        .expect("delete style removes shortcut");
+        assert!(
+            !crate::customizations::read_style_shortcuts(&pkg)
+                .iter()
+                .any(|s| s.style_id == "RenamedList")
+        );
+    }
+
+    #[test]
+    fn set_doc_defaults_language_updates_rpr_default() {
+        let mut pkg = build_rich_package();
+        super::apply_style_op(
+            &mut pkg,
+            StyleOp::SetDocDefaultsLanguage {
+                lang: Some(Some("de-DE".to_owned())),
+                east_asia: None,
+                bidi: Some(Some("ar-SA".to_owned())),
+            },
+        )
+        .expect("set docDefaults lang");
+        let styles_part = pkg
+            .part(&PartId::new("word/styles.xml").expect("styles PartId"))
+            .expect("styles part exists");
+        let doc_defaults = styles_part
+            .root
+            .children
+            .iter()
+            .filter_map(|n| n.as_element())
+            .find(|e| e.is_wml("docDefaults"))
+            .expect("docDefaults exists");
+        let rpr_default = doc_defaults
+            .children
+            .iter()
+            .filter_map(|n| n.as_element())
+            .find(|e| e.is_wml("rPrDefault"))
+            .expect("rPrDefault exists");
+        let rpr = rpr_default
+            .children
+            .iter()
+            .filter_map(|n| n.as_element())
+            .find(|e| e.is_wml("rPr"))
+            .expect("rPr exists");
+        let lang = rpr
+            .children
+            .iter()
+            .filter_map(|n| n.as_element())
+            .find(|e| e.is_wml("lang"))
+            .expect("w:lang in docDefaults");
+        assert_eq!(lang.wml_attr("val"), Some("de-DE"));
+        assert_eq!(lang.wml_attr("bidi"), Some("ar-SA"));
+        assert_d9_roundtrip(&pkg);
     }
 }

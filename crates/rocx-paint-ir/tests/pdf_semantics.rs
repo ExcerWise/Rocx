@@ -431,6 +431,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
         shadings: Arc::from([]),
         inline_borders: Arc::from([]),
         proof_squiggles: Arc::from([]),
+        language_spans: Arc::from([]),
         formatting_marks: Arc::from([]),
         has_change_bar: false,
         change_bar_author_color: None,

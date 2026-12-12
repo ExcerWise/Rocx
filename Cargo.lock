@@ -6480,6 +6480,7 @@ name = "rocx-store"
 version = "0.2.3"
 dependencies = [
  "atoi_simd",
+ "base64 0.22.1",
  "fast-float2",
  "hex",
  "memchr",

@@ -18,7 +18,8 @@ use rocx_layout::{
     ParagraphBox, PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, SdtControlBox,
     SelectionRect, ShadingBox, ShadingKind, ShadingPatternSpec, ShapeFill, StyleCascade,
     SubDocumentBox, TabLeaderBox, TableBox, ThemeCatalog, UnderlineStyle, VmlBackgroundFill,
-    WatermarkBox,
+    WatermarkBox, build_language_short_badges, normalize_bcp47_tag,
+    resolve_document_main_language,
 };
 use rocx_proof::ProofSeverity;
 use rocx_store::{
@@ -111,6 +112,42 @@ pub fn style_spotlight_color(style_id: &str) -> Rgba8 {
     STYLE_SPOTLIGHT_PALETTE[(hash as usize) % STYLE_SPOTLIGHT_PALETTE.len()]
 }
 
+/// Deterministic accessible 12-hue Language Tag palette for non-main document languages.
+pub const LANGUAGE_TAG_PALETTE: [Rgba8; 12] = [
+    Rgba8::rgb(13, 148, 136),  // Teal
+    Rgba8::rgb(217, 119, 6),   // Amber
+    Rgba8::rgb(147, 51, 234),  // Purple
+    Rgba8::rgb(225, 29, 72),   // Rose
+    Rgba8::rgb(5, 150, 105),   // Emerald
+    Rgba8::rgb(37, 99, 235),   // Cobalt
+    Rgba8::rgb(234, 88, 12),   // Orange
+    Rgba8::rgb(192, 38, 211),  // Fuchsia
+    Rgba8::rgb(101, 163, 13),  // Lime
+    Rgba8::rgb(2, 132, 199),   // Sky
+    Rgba8::rgb(185, 28, 28),   // Crimson
+    Rgba8::rgb(79, 70, 229),   // Indigo
+];
+
+/// Returns the deterministic Language Tag color at `index` (wrapped modulo 12).
+#[must_use]
+pub const fn language_tag_color(index: usize) -> Rgba8 {
+    LANGUAGE_TAG_PALETTE[index % LANGUAGE_TAG_PALETTE.len()]
+}
+
+/// Assigns a distinct palette color to each unique non-main BCP-47 tag in sorted order.
+#[must_use]
+pub fn language_tag_color_map(non_main_langs: &[String]) -> BTreeMap<String, Rgba8> {
+    let mut unique = BTreeSet::new();
+    for raw in non_main_langs {
+        unique.insert(normalize_bcp47_tag(raw));
+    }
+    unique
+        .into_iter()
+        .enumerate()
+        .map(|(idx, tag)| (tag, language_tag_color(idx)))
+        .collect()
+}
+
 /// Returns the deterministic reviewer markup color for `idx` (wrapped modulo 8).
 #[must_use]
 pub const fn author_markup_color(idx: AuthorColorIndex) -> Rgba8 {
@@ -199,6 +236,8 @@ pub struct VisualAidPaintConfig {
     pub show_break_labels: bool,
     /// Paints non-printing Style Spotlight margin bars, index tags, and direct-formatting badges.
     pub show_style_spotlight: bool,
+    /// Paints non-printing Language Tags (border badges + subtle colored text backgrounds).
+    pub show_language_tags: bool,
 }
 
 impl VisualAidPaintConfig {
@@ -221,6 +260,7 @@ impl Default for VisualAidPaintConfig {
             show_table_boundaries: false,
             show_break_labels: false,
             show_style_spotlight: false,
+            show_language_tags: false,
         }
     }
 }
@@ -260,6 +300,13 @@ enum CachedMedia {
     },
 }
 
+#[derive(Debug, Clone, Default)]
+struct LanguageTagPaintState {
+    main_language: String,
+    colors: BTreeMap<String, Rgba8>,
+    badges: BTreeMap<String, String>,
+}
+
 struct PaintCtx<'a> {
     pkg: &'a OoxmlPackage,
     fonts: &'a FontRegistry,
@@ -271,6 +318,7 @@ struct PaintCtx<'a> {
     semantics: Option<SemanticCollector<'a>>,
     diagnostics: Option<FidelityDiagnostics>,
     style_spotlight_indices: BTreeMap<String, usize>,
+    language_tag: LanguageTagPaintState,
     line_number_color: Rgba8,
 }
 
@@ -322,6 +370,11 @@ pub fn paint_document_layout(
     } else {
         BTreeMap::new()
     };
+    let language_tag = if options.visual_aids.show_language_tags {
+        build_language_tag_paint_state(layout, pkg)
+    } else {
+        LanguageTagPaintState::default()
+    };
     let line_number_color = resolve_line_number_color(layout, pkg, options.dark_canvas);
     let mut ctx = PaintCtx {
         pkg,
@@ -334,6 +387,7 @@ pub fn paint_document_layout(
         semantics: None,
         diagnostics: None,
         style_spotlight_indices,
+        language_tag,
         line_number_color,
     };
     let mut pages = Vec::with_capacity(layout.pages.len());
@@ -362,6 +416,11 @@ pub fn paint_single_page_layout(
     } else {
         BTreeMap::new()
     };
+    let language_tag = if options.visual_aids.show_language_tags {
+        build_language_tag_paint_state(layout, pkg)
+    } else {
+        LanguageTagPaintState::default()
+    };
     let line_number_color = resolve_line_number_color(layout, pkg, options.dark_canvas);
     let mut ctx = PaintCtx {
         pkg,
@@ -374,6 +433,7 @@ pub fn paint_single_page_layout(
         semantics: None,
         diagnostics: None,
         style_spotlight_indices,
+        language_tag,
         line_number_color,
     };
     paint_single_page(&mut ctx, page)
@@ -414,6 +474,11 @@ fn paint_document_layout_with_semantics_inner(
     } else {
         BTreeMap::new()
     };
+    let language_tag = if options.visual_aids.show_language_tags {
+        build_language_tag_paint_state(layout, pkg)
+    } else {
+        LanguageTagPaintState::default()
+    };
     let line_number_color = resolve_line_number_color(layout, pkg, options.dark_canvas);
     let mut ctx = PaintCtx {
         pkg,
@@ -426,6 +491,7 @@ fn paint_document_layout_with_semantics_inner(
         semantics: Some(SemanticCollector::new(layout, pkg)),
         diagnostics: collect_diagnostics.then(FidelityDiagnostics::new),
         style_spotlight_indices,
+        language_tag,
         line_number_color,
     };
     let mut pages = Vec::with_capacity(layout.pages.len());
@@ -771,6 +837,9 @@ fn paint_page_overlays(
     }
     if ctx.view_mode != DocumentViewMode::Outline && ctx.options.visual_aids.show_style_spotlight {
         paint_page_style_spotlight(ctx, page, list);
+    }
+    if ctx.view_mode != DocumentViewMode::Outline && ctx.options.visual_aids.show_language_tags {
+        paint_page_language_tags(ctx, page, list);
     }
     if ctx.options.show_form_chrome
         && ctx.view_mode != DocumentViewMode::Outline
@@ -1751,6 +1820,388 @@ fn emit_style_spotlight_tag(
     pill_rect
 }
 
+fn build_language_tag_paint_state(
+    layout: &DocumentLayout,
+    pkg: &OoxmlPackage,
+) -> LanguageTagPaintState {
+    let main_language = resolve_document_main_language(pkg);
+    let mut foreign = BTreeSet::new();
+    for page in layout.pages.iter() {
+        for col in page.columns.iter() {
+            collect_foreign_langs_from_blocks(&col.blocks, 0, &main_language, &mut foreign);
+        }
+        collect_foreign_langs_from_blocks(&page.footnotes, 0, &main_language, &mut foreign);
+        collect_foreign_langs_from_blocks(&page.endnotes, 0, &main_language, &mut foreign);
+        for hf in page.headers.iter().chain(page.footers.iter()) {
+            collect_foreign_langs_from_blocks(&hf.blocks, 0, &main_language, &mut foreign);
+        }
+    }
+    let unique: Vec<String> = foreign.into_iter().collect();
+    let colors = language_tag_color_map(&unique);
+    let badges = build_language_short_badges(&unique);
+    LanguageTagPaintState {
+        main_language,
+        colors,
+        badges,
+    }
+}
+
+fn collect_foreign_langs_from_blocks(
+    blocks: &[BlockBox],
+    depth: usize,
+    main_language: &str,
+    out: &mut BTreeSet<String>,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                for line in para.lines.iter() {
+                    for span in line.language_spans.iter() {
+                        let norm = normalize_bcp47_tag(span.lang.as_ref());
+                        if norm != main_language {
+                            out.insert(norm);
+                        }
+                    }
+                }
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        collect_foreign_langs_from_blocks(
+                            &cell.blocks,
+                            depth + 1,
+                            main_language,
+                            out,
+                        );
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn run_non_main_language(
+    line: &LineBox,
+    run: &PositionedRun,
+    main_language: &str,
+) -> Option<String> {
+    if matches!(
+        run.kind,
+        PositionedRunKind::Hidden | PositionedRunKind::ListMarker | PositionedRunKind::SyntheticHyphen
+    ) || run.width_pt <= 0.0
+        || run.utf16_len == 0
+    {
+        return None;
+    }
+    let r_start = run.utf16_start;
+    let r_end = r_start.saturating_add(run.utf16_len);
+    for span in line.language_spans.iter() {
+        let s_start = span.utf16_start;
+        let s_end = s_start.saturating_add(span.utf16_len);
+        if r_start < s_end && s_start < r_end {
+            let norm = normalize_bcp47_tag(span.lang.as_ref());
+            if norm != main_language {
+                return Some(norm);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn flush_lang_bg_rect(
+    rect: kurbo::Rect,
+    base: Rgba8,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let adapted = adapt_color_for_dark_canvas(base, dark_canvas);
+    let alpha = if dark_canvas { 58 } else { 38 };
+    fill_positive_rect(rect, Rgba8::rgba(adapted.r, adapted.g, adapted.b, alpha), list);
+}
+
+fn paint_line_language_backgrounds(
+    ctx: &PaintCtx<'_>,
+    line: &LineBox,
+    list: &mut PageDisplayList,
+) {
+    if ctx.language_tag.colors.is_empty() {
+        return;
+    }
+    let mut active: Option<(String, kurbo::Rect, Rgba8)> = None;
+    for run in line.runs.iter() {
+        let Some(lang) = run_non_main_language(line, run, &ctx.language_tag.main_language) else {
+            if let Some((_, rect, color)) = active.take() {
+                flush_lang_bg_rect(rect, color, ctx.options.dark_canvas, list);
+            }
+            continue;
+        };
+        let Some(&color) = ctx.language_tag.colors.get(&lang) else {
+            continue;
+        };
+        if !run.x_pt.is_finite() || !run.baseline_y_pt.is_finite() {
+            continue;
+        }
+        let asc = run.ascent_pt.max(f64::from(run.font_size_pt) * 0.75);
+        let desc = run.descent_pt.max(f64::from(run.font_size_pt) * 0.2);
+        let r = kurbo::Rect::new(
+            run.x_pt,
+            run.baseline_y_pt - asc - 0.5,
+            run.x_pt + run.width_pt,
+            run.baseline_y_pt + desc + 0.5,
+        );
+        match &mut active {
+            Some((cur_lang, cur_rect, _))
+                if *cur_lang == lang && r.x0 <= cur_rect.x1 + 1.5 && cur_rect.x0 <= r.x1 + 1.5 =>
+            {
+                cur_rect.x0 = cur_rect.x0.min(r.x0);
+                cur_rect.x1 = cur_rect.x1.max(r.x1);
+                cur_rect.y0 = cur_rect.y0.min(r.y0);
+                cur_rect.y1 = cur_rect.y1.max(r.y1);
+            }
+            _ => {
+                if let Some((_, prev_rect, prev_color)) = active.take() {
+                    flush_lang_bg_rect(prev_rect, prev_color, ctx.options.dark_canvas, list);
+                }
+                active = Some((lang, r, color));
+            }
+        }
+    }
+    if let Some((_, rect, color)) = active {
+        flush_lang_bg_rect(rect, color, ctx.options.dark_canvas, list);
+    }
+}
+
+fn paint_page_language_tags(ctx: &PaintCtx<'_>, page: &PageLayout, list: &mut PageDisplayList) {
+    if ctx.language_tag.colors.is_empty() {
+        return;
+    }
+    let mut occupied_pills: Vec<(f64, f64)> = Vec::new();
+    for col in page.columns.iter() {
+        paint_language_tag_blocks(ctx, page, &col.blocks, 0, &mut occupied_pills, list);
+    }
+    paint_language_tag_blocks(ctx, page, &page.footnotes, 0, &mut occupied_pills, list);
+    paint_language_tag_blocks(ctx, page, &page.endnotes, 0, &mut occupied_pills, list);
+}
+
+fn paint_language_tag_blocks(
+    ctx: &PaintCtx<'_>,
+    page: &PageLayout,
+    blocks: &[BlockBox],
+    depth: usize,
+    occupied_pills: &mut Vec<(f64, f64)>,
+    list: &mut PageDisplayList,
+) {
+    if depth >= MAX_BLOCK_DEPTH {
+        return;
+    }
+    for block in blocks {
+        match block {
+            BlockBox::Paragraph(para) => {
+                paint_paragraph_language_tags(ctx, page, para, occupied_pills, list);
+            }
+            BlockBox::Table(table) => {
+                for row in table.rows.iter() {
+                    for cell in row.cells.iter() {
+                        paint_language_tag_blocks(
+                            ctx,
+                            page,
+                            &cell.blocks,
+                            depth + 1,
+                            occupied_pills,
+                            list,
+                        );
+                    }
+                }
+            }
+            BlockBox::SubDocument(_) => {}
+        }
+    }
+}
+
+fn line_non_main_languages(ctx: &PaintCtx<'_>, line: &LineBox) -> Vec<String> {
+    let mut langs = Vec::new();
+    for run in line.runs.iter() {
+        if let Some(norm) = run_non_main_language(line, run, &ctx.language_tag.main_language)
+            && !langs.contains(&norm)
+        {
+            langs.push(norm);
+        }
+    }
+    langs
+}
+
+fn collect_paragraph_lang_spans(
+    ctx: &PaintCtx<'_>,
+    para: &ParagraphBox,
+    page_height_pt: f64,
+) -> Vec<(f64, f64, String)> {
+    let mut finished: Vec<(f64, f64, String)> = Vec::new();
+    let mut open: Vec<(f64, f64, String)> = Vec::new();
+
+    for line in para.lines.iter() {
+        if !line.rect.y0.is_finite() || !line.rect.y1.is_finite() || !page_height_pt.is_finite() {
+            continue;
+        }
+        let ly0 = line.rect.y0.min(line.rect.y1).clamp(1.0, (page_height_pt - 2.0).max(1.0));
+        let ly1 = line.rect.y0.max(line.rect.y1).clamp(ly0 + 2.0, page_height_pt.max(ly0 + 2.0));
+        let langs = line_non_main_languages(ctx, line);
+
+        let mut next_open = Vec::new();
+        for (oy0, oy1, olang) in open {
+            if langs.contains(&olang) {
+                next_open.push((oy0.min(ly0), oy1.max(ly1), olang));
+            } else {
+                finished.push((oy0, oy1, olang));
+            }
+        }
+        for lang in langs {
+            if !next_open.iter().any(|(_, _, l)| *l == lang) {
+                next_open.push((ly0, ly1, lang));
+            }
+        }
+        open = next_open;
+    }
+    finished.extend(open);
+    finished
+}
+
+fn paint_paragraph_language_tags(
+    ctx: &PaintCtx<'_>,
+    page: &PageLayout,
+    para: &ParagraphBox,
+    occupied_pills: &mut Vec<(f64, f64)>,
+    list: &mut PageDisplayList,
+) {
+    let spans = collect_paragraph_lang_spans(ctx, para, page.height_pt);
+    if spans.is_empty() {
+        return;
+    }
+    let place_right = ctx.options.visual_aids.show_style_spotlight;
+    let bar_w = 2.5_f64;
+    let bar_x0 = if place_right {
+        let right_x = if page.content_rect.x1.is_finite() {
+            page.content_rect.x1
+        } else if para.content_rect.x1.is_finite() {
+            para.content_rect.x1
+        } else {
+            (page.width_pt - 72.0).max(72.0)
+        };
+        (right_x + 3.5).min((page.width_pt - bar_w - 1.0).max(2.0))
+    } else {
+        let left_x = if page.content_rect.x0.is_finite() {
+            page.content_rect.x0
+        } else if para.content_rect.x0.is_finite() {
+            para.content_rect.x0
+        } else {
+            72.0
+        };
+        (left_x - 6.0)
+            .max(2.0)
+            .min((page.width_pt - bar_w - 1.0).max(2.0))
+    };
+
+    for (y0, y1, lang) in spans {
+        let Some(&base_color) = ctx.language_tag.colors.get(&lang) else {
+            continue;
+        };
+        let accent = adapt_color_for_dark_canvas(base_color, ctx.options.dark_canvas);
+        fill_positive_rect(kurbo::Rect::new(bar_x0, y0, bar_x0 + bar_w, y1), accent, list);
+        let badge = ctx
+            .language_tag
+            .badges
+            .get(&lang)
+            .map_or(lang.as_str(), String::as_str);
+        emit_language_tag_badge(
+            ctx,
+            page.width_pt,
+            page.height_pt,
+            badge,
+            (bar_x0, bar_w, y0),
+            place_right,
+            accent,
+            occupied_pills,
+            list,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_language_tag_badge(
+    ctx: &PaintCtx<'_>,
+    page_width_pt: f64,
+    page_height_pt: f64,
+    tag: &str,
+    bar_geom: (f64, f64, f64),
+    place_right: bool,
+    accent: Rgba8,
+    occupied_pills: &mut Vec<(f64, f64)>,
+    list: &mut PageDisplayList,
+) {
+    let (bar_x0, bar_w, bar_y0) = bar_geom;
+    let font_size_pt = 6.5_f32;
+    let fallback = FontFallbackSpec::default();
+    let script_runs = segment_paragraph_runs(tag, false, &fallback);
+    let mut shaped_runs = Vec::new();
+    let mut text_w = 0.0_f64;
+    let mut max_asc = 4.8_f64;
+    let mut max_desc = 1.2_f64;
+    for sr in script_runs {
+        let slice = &tag[sr.byte_range];
+        let opts = ShapingOptions {
+            font_size_pt: f64::from(font_size_pt),
+            ..ShapingOptions::default()
+        };
+        if let Ok(shaped) = shape_run(ctx.fonts, slice, &fallback, false, sr.script, &opts) {
+            text_w += shaped.width_pt;
+            max_asc = max_asc.max(shaped.ascent_pt);
+            max_desc = max_desc.max(shaped.descent_pt);
+            shaped_runs.push(shaped);
+        }
+    }
+
+    let pill_w = (text_w + 6.0).clamp(14.0, 38.0);
+    let pill_h = (max_asc + max_desc + 2.5).clamp(9.0, 13.0);
+    let pill_x0 = if place_right {
+        (bar_x0 + bar_w + 4.0).min((page_width_pt - pill_w - 1.5).max(1.5))
+    } else {
+        (bar_x0 - pill_w - 6.0).max(1.5)
+    };
+    let mut pill_y0 = bar_y0.max(1.0);
+    for &(oy0, oy1) in occupied_pills.iter() {
+        if pill_y0 < oy1 + 1.0 && pill_y0 + pill_h > oy0 - 1.0 {
+            pill_y0 = (oy1 + 1.5).min((page_height_pt - pill_h - 1.0).max(1.0));
+        }
+    }
+    occupied_pills.push((pill_y0, pill_y0 + pill_h));
+
+    let pill_rect = kurbo::Rect::new(pill_x0, pill_y0, pill_x0 + pill_w, pill_y0 + pill_h);
+    let pill_bg = if ctx.options.dark_canvas {
+        Rgba8::rgba(accent.r / 4, accent.g / 4, accent.b / 4, 235)
+    } else {
+        Rgba8::rgba(255, 255, 255, 238)
+    };
+    list.push(DisplayCommand::FillRect {
+        rect: pill_rect,
+        color: pill_bg,
+    });
+    list.push(DisplayCommand::StrokeRect {
+        rect: pill_rect,
+        color: accent,
+        width_pt: 0.6,
+    });
+    let mut pen_x = pill_x0 + ((pill_w - text_w) * 0.5).max(2.0);
+    let baseline_y = pill_y0 + (pill_h + max_asc - max_desc) * 0.5;
+    for shaped in shaped_runs {
+        emit_shaped_watermark_run(&shaped, pen_x, baseline_y, font_size_pt, accent, list);
+        pen_x += shaped.width_pt;
+    }
+}
+
 fn emit_direct_override_indicators(
     para: &ParagraphBox,
     page_height_pt: f64,
@@ -2309,6 +2760,9 @@ fn paint_paragraph_line(
     let dark_canvas = ctx.options.dark_canvas;
     for sh in line.shadings.iter() {
         paint_shading_box(sh.rect, sh.color, sh.pattern, dark_canvas, ctx.diagnostics.as_mut(), list);
+    }
+    if ctx.view_mode != DocumentViewMode::Outline && ctx.options.visual_aids.show_language_tags {
+        paint_line_language_backgrounds(ctx, line, list);
     }
     let line_link_floor = ctx
         .semantics
@@ -5855,6 +6309,7 @@ mod tests {
             semantics: None,
             diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
+            language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
         };
         let part_id = PartId::new("word/document.xml").unwrap();
@@ -7288,6 +7743,7 @@ mod tests {
                 show_table_boundaries: true,
                 show_break_labels: true,
                 show_style_spotlight: false,
+                show_language_tags: false,
             },
             ..PaintOptions::default()
         };
@@ -7418,6 +7874,7 @@ mod tests {
             show_table_boundaries: true,
             show_break_labels: true,
             show_style_spotlight: false,
+            show_language_tags: false,
         };
         let light_opts = PaintOptions {
             visual_aids: adversarial_aids,
@@ -7878,6 +8335,7 @@ mod tests {
             semantics: None,
             diagnostics: None,
             style_spotlight_indices: std::collections::BTreeMap::new(),
+            language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
         };
         let mut page = PageDisplayList::new(0, 612.0, 792.0).expect("page");
@@ -8357,6 +8815,7 @@ mod tests {
             semantics: None,
             diagnostics: None,
             style_spotlight_indices: std::collections::BTreeMap::new(),
+            language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::BLACK,
         };
         let mut list1 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
@@ -8437,6 +8896,7 @@ mod tests {
             semantics: None,
             diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
+            language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::BLACK,
         };
         let rect = kurbo::Rect::new(10.0, 20.0, 110.0, 70.0);
@@ -9063,6 +9523,7 @@ mod tests {
             semantics: None,
             diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
+            language_tag: super::LanguageTagPaintState::default(),
             line_number_color: Rgba8::BLACK,
         };
         let drawing = DrawingBox {
@@ -9115,6 +9576,7 @@ mod tests {
             semantics: None,
             diagnostics: None,
             style_spotlight_indices: BTreeMap::new(),
+            language_tag: super::LanguageTagPaintState::default(),
             line_number_color: Rgba8::BLACK,
         };
         let mut empty_list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
@@ -9209,5 +9671,123 @@ mod tests {
             e.kind == rocx_contracts::FidelityDiagnosticKind::MissingMediaRelationship
                 && e.code == "unresolved_rel_id"
         }));
+    }
+
+    #[test]
+    fn language_tags_paint_distinct_backgrounds_and_border_pills() {
+        use rocx_contracts::{DocumentViewMode, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{DisplayCommand, PaintOptions, VisualAidPaintConfig, paint_document_layout};
+
+        assert!(!VisualAidPaintConfig::default().show_language_tags);
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Main English text. </w:t></w:r><w:r><w:rPr><w:lang w:val="pt-BR"/></w:rPr><w:t>Texto em Portugues</w:t></w:r></w:p>
+                <w:p><w:r><w:rPr><w:lang w:val="de-DE"/></w:rPr><w:t>Deutscher Text</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults>
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            </w:styles>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer =
+            ShapedTextMeasurer::new(std::sync::Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("layout");
+
+        let base_pages =
+            paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("base");
+
+        let lang_opts = PaintOptions {
+            visual_aids: VisualAidPaintConfig {
+                show_language_tags: true,
+                ..VisualAidPaintConfig::default()
+            },
+            ..PaintOptions::default()
+        };
+        let lang_pages = paint_document_layout(&layout, &pkg, &fonts, &lang_opts).expect("lang");
+        assert!(lang_pages[0].commands.len() > base_pages[0].commands.len());
+
+        let stroke_rects: Vec<_> = lang_pages[0]
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::StrokeRect { rect, color, .. } => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stroke_rects.len(), 2, "expected 2 language pill borders (BR and DE)");
+        assert_ne!(stroke_rects[0].1, stroke_rects[1].1, "each language gets a distinct color");
+        assert!(stroke_rects[0].0.x0 < layout.pages[0].content_rect.x0);
+
+        // With Style Spotlight also enabled, Language Tag pills shift to the right text border.
+        let both_opts = PaintOptions {
+            visual_aids: VisualAidPaintConfig {
+                show_style_spotlight: true,
+                show_language_tags: true,
+                ..VisualAidPaintConfig::default()
+            },
+            ..PaintOptions::default()
+        };
+        let both_pages = paint_document_layout(&layout, &pkg, &fonts, &both_opts).expect("both");
+        let right_lang_pills: Vec<_> = both_pages[0]
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::StrokeRect { rect, .. }
+                    if rect.x0 > layout.pages[0].content_rect.x1 =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(right_lang_pills.len(), 2);
+
+        // Outline mode suppresses Language Tags.
+        let mut outline_layout = layout;
+        outline_layout.view_mode = DocumentViewMode::Outline;
+        let outline_pages =
+            paint_document_layout(&outline_layout, &pkg, &fonts, &lang_opts).expect("outline");
+        assert!(
+            !outline_pages[0]
+                .commands
+                .iter()
+                .any(|c| matches!(c, DisplayCommand::StrokeRect { .. }))
+        );
     }
 }
