@@ -184,6 +184,10 @@ const FILE_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         target: "file.properties",
     },
     KeyTipEntry {
+        code: "L",
+        target: "file.documentLibrary",
+    },
+    KeyTipEntry {
         code: "G",
         target: "app.settings",
     },
@@ -1839,7 +1843,10 @@ impl WorkspaceRegionAvailability {
     /// Derives landmark availability from [`DesktopChromeState`].
     #[must_use]
     pub const fn from_chrome(chrome: &DesktopChromeState) -> Self {
-        if chrome.start_screen.visible || !matches!(chrome.active_dialog, ActiveDialog::None) {
+        if chrome.start_screen.visible
+            || chrome.document_library.visible
+            || !matches!(chrome.active_dialog, ActiveDialog::None)
+        {
             return Self {
                 chrome: false,
                 left_pane: false,

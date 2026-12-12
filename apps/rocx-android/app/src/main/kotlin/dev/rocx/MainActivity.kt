@@ -37,6 +37,8 @@ import dev.rocx.a11y.LocaleSyncHelper
 import dev.rocx.canvas.TileManager
 import dev.rocx.chrome.ChromeMode
 import dev.rocx.chrome.QatSlotRegistry
+import dev.rocx.chrome.SharedPreferencesToolbarBackend
+import dev.rocx.chrome.ToolbarPreferencesStore
 import dev.rocx.dialogs.ActiveTabletDialog
 import dev.rocx.dialogs.DialogHost
 import dev.rocx.dialogs.DialogHostCallbacks
@@ -150,6 +152,7 @@ class MainActivity : ComponentActivity() {
     private var runtime: AndroidAppRuntime? = null
     private lateinit var clipboardBridge: AndroidClipboardBridge
     private lateinit var editionIntegration: EditionIntegration
+    private lateinit var toolbarPrefsStore: ToolbarPreferencesStore
 
     private var editionInfoState by mutableStateOf(
         AndroidEditionInfo(
@@ -170,6 +173,10 @@ class MainActivity : ComponentActivity() {
 
     private var activeDialog by mutableStateOf<ActiveTabletDialog?>(null)
     private var darkUi by mutableStateOf(false)
+    private var savedChromeMode by mutableStateOf(ChromeMode.RIBBON)
+    private var savedRibbonCollapsed by mutableStateOf(false)
+    private var savedCustomQatSlotIds by mutableStateOf(QatSlotRegistry.DEFAULT_QAT_SLOTS)
+    private var hiddenClassicToolbarIds by mutableStateOf<Set<String>>(emptySet())
     private var activeLocaleTag by mutableStateOf("en-US")
     private var layoutDirection by mutableStateOf(LayoutDirection.Ltr)
 
@@ -277,6 +284,14 @@ class MainActivity : ComponentActivity() {
         val initialPolicy = editionIntegration.currentPolicy()
         isNetworkBlocked = BuildConfig.IS_AIRGAPPED || initialPolicy.blockExternalNetwork
         darkUi = loadDarkUiPreference()
+        toolbarPrefsStore = ToolbarPreferencesStore(
+            SharedPreferencesToolbarBackend(getSharedPreferences(UI_PREFS_NAME, MODE_PRIVATE)),
+        )
+        val toolbarPrefs = toolbarPrefsStore.load()
+        savedChromeMode = toolbarPrefs.chromeMode
+        savedRibbonCollapsed = toolbarPrefs.ribbonCollapsed
+        savedCustomQatSlotIds = toolbarPrefs.customQatSlotIds
+        hiddenClassicToolbarIds = toolbarPrefs.hiddenClassicToolbarIds
         val initialTag = LocaleSyncHelper.currentApplicationLocaleTag(this)
             ?: Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
         activeLocaleTag = initialTag
@@ -452,6 +467,10 @@ class MainActivity : ComponentActivity() {
                                     onToggleChromeMode = { toggleChromeMode() },
                                     onToggleRibbonCollapsed = { collapsed -> updateRibbonCollapsed(collapsed) },
                                     onUpdateCustomQatSlots = { ids -> updateCustomQatSlots(ids) },
+                                    hiddenClassicToolbarIds = hiddenClassicToolbarIds,
+                                    onToggleClassicToolbarVisibility = { toolbarId ->
+                                        toggleClassicToolbarVisibility(toolbarId)
+                                    },
                                     onSelectSidePane = { pane -> selectSidePane(pane) },
                                     onRefreshSidePane = { refreshActiveSidePane() },
                                     onOpenDialog = { dialog -> activeDialog = dialog },
@@ -1029,34 +1048,47 @@ class MainActivity : ComponentActivity() {
     private fun toggleChromeMode() {
         val session = activeSession ?: return
         val nextMode = session.chromeMode.toggled()
+        savedChromeMode = nextMode
+        toolbarPrefsStore.saveChromeMode(nextMode)
+        activeSession = activeSession?.copy(chromeMode = nextMode)
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
                 runCatching {
                     session.doc.executeSlotAction("view.chrome_mode", "\"${nextMode.id}\"")
                 }
             }
-            activeSession = session.copy(chromeMode = nextMode)
             refreshChromeAndPaneOnly()
         }
     }
 
     private fun updateRibbonCollapsed(collapsed: Boolean) {
-        val session = activeSession ?: return
-        activeSession = session.copy(ribbonCollapsed = collapsed)
+        savedRibbonCollapsed = collapsed
+        toolbarPrefsStore.saveRibbonCollapsed(collapsed)
+        activeSession = activeSession?.copy(ribbonCollapsed = collapsed)
     }
 
     private fun updateCustomQatSlots(ids: List<String>) {
         val session = activeSession ?: return
-        val sanitized = QatSlotRegistry.sanitize(ids)
+        val sanitized = toolbarPrefsStore.saveCustomQatSlotIds(ids)
+        savedCustomQatSlotIds = sanitized
         lifecycleScope.launch {
             val projected = withContext(Dispatchers.IO) {
                 runCatching { session.doc.qatSlotsProjection(sanitized) }.getOrDefault(session.qatSlots)
             }
-            activeSession = activeSession?.copy(
-                customQatSlotIds = sanitized,
-                qatSlots = projected,
-            )
+            if (activeSession?.doc === session.doc) {
+                activeSession = activeSession?.copy(
+                    customQatSlotIds = sanitized,
+                    qatSlots = projected,
+                )
+            }
         }
+    }
+
+    private fun toggleClassicToolbarVisibility(toolbarId: String) {
+        hiddenClassicToolbarIds = toolbarPrefsStore.toggleHiddenClassicToolbar(
+            hiddenClassicToolbarIds,
+            toolbarId,
+        )
     }
 
     private fun selectSidePane(pane: SidePaneKind?) {
@@ -1315,7 +1347,12 @@ class MainActivity : ComponentActivity() {
     ): ActiveDocumentSession {
         val isRtl = runCatching { doc.setLocale(activeLocaleTag) }.getOrDefault(false)
         layoutDirection = LocaleSyncHelper.layoutDirectionForRtl(isRtl)
-        val customQat = QatSlotRegistry.DEFAULT_QAT_SLOTS
+        val chromeMode = savedChromeMode
+        val ribbonCollapsed = savedRibbonCollapsed
+        val customQat = savedCustomQatSlotIds
+        runCatching {
+            doc.executeSlotAction("view.chrome_mode", "\"${chromeMode.id}\"")
+        }
         val summary = doc.summary()
         val pages = doc.pageMetrics()
         val badges = rt.statusBadges(doc)
@@ -1333,11 +1370,13 @@ class MainActivity : ComponentActivity() {
             pages = pages,
             badges = badges,
             selectionState = selection,
+            chromeMode = chromeMode,
             ribbonTabs = ribbon,
             classicMenus = menus,
             classicToolbars = toolbars,
             qatSlots = qat,
             customQatSlotIds = customQat,
+            ribbonCollapsed = ribbonCollapsed,
         )
     }
 

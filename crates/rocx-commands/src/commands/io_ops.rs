@@ -470,6 +470,7 @@ fn exec_open(session: &mut EditorSession, params: &Value) -> Result<(bool, Value
     let map = obj_or_empty(params)?;
     let raw_path = req_str(map, "path")?;
     let path = resolve_read_str(session, raw_path)?;
+    let open_as_copy = opt_bool(map, "openAsCopy")?.unwrap_or(false);
     let template_open_mode = parse_template_open_mode(map)?;
     let policy = parse_sandbox_policy(map)?;
     let mut limits = *session.resource_limits();
@@ -523,8 +524,8 @@ fn exec_open(session: &mut EditorSession, params: &Value) -> Result<(bool, Value
     };
     let lossy = !crate::session::is_native_editable_format(&opened_format)
         || (outcome.lossy_source && matches!(opened_format, FormatId::Docx | FormatId::Dotx));
-    let source_path = (!lossy && !converted_dotx_to_doc).then(|| path.clone());
-    let display_name = (!converted_dotx_to_doc)
+    let source_path = (!lossy && !converted_dotx_to_doc && !open_as_copy).then(|| path.clone());
+    let display_name = (!converted_dotx_to_doc && !open_as_copy)
         .then(|| {
             path.file_name()
                 .and_then(|s| s.to_str())
@@ -3928,5 +3929,75 @@ mod tests {
             .expect("file.open hwpx");
         assert_eq!(session.lifecycle().opened_format, FormatId::Hwpx);
         assert!(!session.requires_save_as());
+    }
+
+    #[test]
+    fn file_open_as_copy_leaves_document_untitled_and_unbound_across_formats() {
+        let dir = TempDirGuard::new("open_as_copy_ops");
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir_all(&work_dir).expect("create work dir");
+
+        let mut writer = EditorSession::new_blank(SessionConfig {
+            sandbox: PathSandbox::confined(vec![work_dir.clone()], vec![work_dir.clone()]),
+            ..SessionConfig::default()
+        })
+        .expect("writer session");
+        writer
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                json!({ "text": "Copy source body text" }),
+            ))
+            .expect("insert text");
+
+        let docx_path = work_dir.join("source.docx");
+        writer
+            .execute_command(CommandRequest::new(
+                CommandId::new("file.saveAs").unwrap(),
+                json!({ "path": docx_path.to_string_lossy() }),
+            ))
+            .expect("save docx");
+
+        let odt_path = work_dir.join("source.odt");
+        writer
+            .execute_command(CommandRequest::new(
+                CommandId::new("file.export").unwrap(),
+                json!({ "path": odt_path.to_string_lossy() }),
+            ))
+            .expect("export odt");
+
+        let md_path = work_dir.join("source.md");
+        std::fs::write(&md_path, "# Copy Heading\n\nMarkdown copy text\n").expect("write md");
+
+        let mut reader = EditorSession::new_blank(SessionConfig {
+            sandbox: PathSandbox::confined(vec![work_dir.clone()], vec![work_dir.clone()]),
+            ..SessionConfig::default()
+        })
+        .expect("reader session");
+
+        for path in [&docx_path, &odt_path, &md_path] {
+            reader
+                .execute_command(CommandRequest::new(
+                    CommandId::new("file.open").unwrap(),
+                    json!({
+                        "path": path.to_string_lossy(),
+                        "openAsCopy": true
+                    }),
+                ))
+                .expect("open as copy");
+            assert_eq!(reader.lifecycle().source_path, None);
+            assert_eq!(reader.lifecycle().display_name, None);
+            assert!(reader.requires_save_as());
+
+            let save_err = reader
+                .execute_command(CommandRequest::new(
+                    CommandId::new("file.save").unwrap(),
+                    json!({}),
+                ))
+                .expect_err("direct save on untitled copy must be rejected");
+            assert!(matches!(save_err, CommandError::Rejected(_)));
+        }
+
+        let summary = crate::session::compute_package_text_summary(reader.package());
+        assert!(summary.word_count >= 3);
     }
 }

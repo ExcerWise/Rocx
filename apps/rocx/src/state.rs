@@ -18,6 +18,7 @@ use rocx_store::{PackageKind, TemplateUpdateOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::document_library::DocumentLibraryState;
 use crate::feature_groups::{FeatureGroup, FeatureVisibility};
 use crate::measurement::MeasurementSystem;
 use crate::profile::{DesktopSettings, ProfileError, ProfilePaths, default_qat_slots};
@@ -33,7 +34,8 @@ use crate::ui::side_panes::{
 use crate::ui::start_screen::StartScreenState;
 use crate::ui::toolbar_layout::{
     ToolbarLayouts, candidate_toolbar_slots, is_known_toolbar_id,
-    reorder_toolbar_slot as reorder_slot_vec, resolve_toolbar_slots, sanitize_toolbar_layouts,
+    reconcile_loaded_qat_and_toolbar_layouts, reorder_toolbar_slot as reorder_slot_vec,
+    resolve_toolbar_slots, sanitize_toolbar_layouts, sync_qat_into_toolbar_layouts,
     toggle_toolbar_slot as toggle_slot_vec,
 };
 use rocx_contracts::PrintPreviewGrid;
@@ -243,7 +245,9 @@ pub enum PendingLifecycleAction {
     CloseWindow,
     NewBlankDocument,
     OpenDocument { path: Option<PathBuf> },
+    OpenAsCopy { path: PathBuf },
     NewFromTemplate { path: Option<PathBuf> },
+    CreateMasterDocument { paths: Vec<PathBuf> },
     ShowStartScreen,
 }
 
@@ -298,6 +302,7 @@ pub struct DesktopChromeState {
     pub active_ribbon_tab: &'static str,
     pub backstage_open: bool,
     pub start_screen: StartScreenState,
+    pub document_library: DocumentLibraryState,
     pub pane_layout: PaneDockLayout,
     pub last_detached_bounds: Option<DetachedWindowBounds>,
     pub active_panel: ActivePanel,
@@ -384,6 +389,9 @@ impl DesktopChromeState {
         } else {
             settings.view_mode
         };
+        let mut qat_slots = settings.qat_slots.clone();
+        let mut toolbar_layouts = settings.toolbar_layouts.clone();
+        reconcile_loaded_qat_and_toolbar_layouts(&mut qat_slots, &mut toolbar_layouts);
         Self {
             chrome_mode: settings.chrome_mode,
             view_mode: settings.view_mode,
@@ -403,7 +411,7 @@ impl DesktopChromeState {
             show_language_tags: settings.show_language_tags,
             ribbon_collapsed: settings.ribbon_collapsed,
             ribbon_flyout_tab: None,
-            qat_slots: sanitize_qat_slots(&settings.qat_slots),
+            qat_slots,
             full_screen: false,
             split_view: false,
             split_view_mode: SplitViewMode::None,
@@ -417,6 +425,7 @@ impl DesktopChromeState {
             active_ribbon_tab: "home",
             backstage_open: false,
             start_screen: StartScreenState::default(),
+            document_library: DocumentLibraryState::default(),
             pane_layout,
             last_detached_bounds: clean_settings.detached_bounds,
             active_panel,
@@ -426,7 +435,7 @@ impl DesktopChromeState {
             show_classic_standard_toolbar: settings.show_classic_standard_toolbar,
             show_classic_formatting_toolbar: settings.show_classic_formatting_toolbar,
             show_classic_reviewing_toolbar: settings.show_classic_reviewing_toolbar,
-            toolbar_layouts: sanitize_toolbar_layouts(&settings.toolbar_layouts),
+            toolbar_layouts,
             last_status_banner: None,
             pending_recovery_drafts: Vec::new(),
             control_badge: None,
@@ -1053,9 +1062,7 @@ impl DocumentWindowState {
             self.chrome.qat_slots.push(canonical.to_owned());
         }
         self.chrome.qat_slots = sanitize_qat_slots(&self.chrome.qat_slots);
-        self.chrome
-            .toolbar_layouts
-            .insert("qat".to_owned(), self.chrome.qat_slots.clone());
+        sync_qat_into_toolbar_layouts(&self.chrome.qat_slots, &mut self.chrome.toolbar_layouts);
         let _ = self.sync_and_persist_settings();
         true
     }
@@ -1115,9 +1122,7 @@ impl DocumentWindowState {
         }
         if toolbar_id == "qat" {
             self.chrome.qat_slots = sanitize_qat_slots(&current);
-            self.chrome
-                .toolbar_layouts
-                .insert("qat".to_owned(), self.chrome.qat_slots.clone());
+            sync_qat_into_toolbar_layouts(&self.chrome.qat_slots, &mut self.chrome.toolbar_layouts);
         } else {
             self.chrome
                 .toolbar_layouts
@@ -1125,6 +1130,51 @@ impl DocumentWindowState {
         }
         let _ = self.sync_and_persist_settings();
         true
+    }
+
+    /// Reorders the slot at `visible_from_idx` to insertion index `visible_to_idx` among slots
+    /// currently visible under `chrome.feature_visibility`, then persists.
+    pub fn reorder_visible_toolbar_slot(
+        &mut self,
+        toolbar_id: &str,
+        visible_from_idx: usize,
+        visible_to_idx: usize,
+    ) -> bool {
+        if !is_known_toolbar_id(toolbar_id) {
+            return false;
+        }
+        let current: Vec<String> = if toolbar_id == "qat" {
+            self.chrome.qat_slots.clone()
+        } else {
+            resolve_toolbar_slots(toolbar_id, &self.chrome.toolbar_layouts)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
+        let visible_indices: Vec<usize> = current
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot_id)| {
+                self.chrome
+                    .feature_visibility
+                    .is_slot_visible(slot_id)
+                    .then_some(idx)
+            })
+            .collect();
+        if visible_from_idx >= visible_indices.len()
+            || visible_to_idx > visible_indices.len()
+            || visible_to_idx == visible_from_idx
+            || visible_to_idx == visible_from_idx + 1
+        {
+            return false;
+        }
+        let raw_from = visible_indices[visible_from_idx];
+        let raw_to = if visible_to_idx < visible_indices.len() {
+            visible_indices[visible_to_idx]
+        } else {
+            current.len()
+        };
+        self.reorder_toolbar_slot(toolbar_id, raw_from, raw_to)
     }
 
     /// Resets `toolbar_id` back to its built-in default slot list and persists `settings.json`.
@@ -1221,6 +1271,8 @@ impl DocumentWindowState {
         self.settings.show_classic_formatting_toolbar = self.chrome.show_classic_formatting_toolbar;
         self.settings.show_classic_reviewing_toolbar = self.chrome.show_classic_reviewing_toolbar;
         self.chrome.toolbar_layouts = sanitize_toolbar_layouts(&self.chrome.toolbar_layouts);
+        sync_qat_into_toolbar_layouts(&self.chrome.qat_slots, &mut self.chrome.toolbar_layouts);
+        self.settings.qat_slots = self.chrome.qat_slots.clone();
         self.settings.toolbar_layouts = self.chrome.toolbar_layouts.clone();
         self.settings.feature_visibility = self.chrome.feature_visibility;
 
@@ -1995,5 +2047,65 @@ mod tests {
         state.cancel_pending_language_save();
         assert!(state.pending_language_save.is_none());
         assert_eq!(state.chrome.active_dialog, ActiveDialog::None);
+    }
+
+    #[test]
+    fn reorder_visible_toolbar_slot_maps_visible_indices_past_hidden_slots_and_persists() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rocx-state-vis-reorder-{nanos}"));
+        let profile = ProfilePaths::from_root(root.join("profile"));
+        let mut settings = profile.ensure_initialized().unwrap();
+        // Put a slot hidden under minimal visibility ("comment.new") between visible slots.
+        settings.qat_slots = vec![
+            "file.save".to_owned(),
+            "comment.new".to_owned(),
+            "edit.undo".to_owned(),
+            "edit.redo".to_owned(),
+        ];
+        settings.feature_visibility = crate::feature_groups::FeatureVisibility::minimal();
+        settings.save(&profile.settings_path()).unwrap();
+
+        let session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let mut state = DocumentWindowState::from_startup(
+            session,
+            profile.clone(),
+            settings,
+            TemplateUpdateOutcome::NoAttachedTemplate,
+            false,
+        );
+
+        assert!(!state.reorder_visible_toolbar_slot("unknown", 0, 2));
+        assert!(!state.reorder_visible_toolbar_slot("qat", 0, 1));
+        assert!(!state.reorder_visible_toolbar_slot("qat", 9, 0));
+
+        // Visible slots are: 0=file.save (raw 0), 1=edit.undo (raw 2), 2=edit.redo (raw 3).
+        // Drag visible index 0 to the end (visible_to_idx = 3).
+        assert!(state.reorder_visible_toolbar_slot("qat", 0, 3));
+        assert_eq!(
+            state.chrome.qat_slots,
+            vec!["comment.new", "edit.undo", "edit.redo", "file.save"]
+        );
+
+        // Drag visible index 2 (file.save, raw 3) before visible index 0 (edit.undo, raw 1).
+        assert!(state.reorder_visible_toolbar_slot("qat", 2, 0));
+        assert_eq!(
+            state.chrome.qat_slots,
+            vec!["comment.new", "file.save", "edit.undo", "edit.redo"]
+        );
+
+        let reloaded = crate::profile::DesktopSettings::load(&profile.settings_path()).unwrap();
+        assert_eq!(
+            reloaded.qat_slots,
+            vec!["comment.new", "file.save", "edit.undo", "edit.redo"]
+        );
+        assert_eq!(
+            reloaded.toolbar_layouts.get("qat").unwrap(),
+            &reloaded.qat_slots
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

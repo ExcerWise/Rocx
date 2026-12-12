@@ -287,6 +287,8 @@ fun WorkspaceScreen(
     aboutInfoLines: List<String> = emptyList(),
     aboutLicensePrompt: AndroidEditionLicensePrompt? = null,
     isExternalNetworkBlocked: Boolean = false,
+    hiddenClassicToolbarIds: Set<String> = emptySet(),
+    onToggleClassicToolbarVisibility: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -473,6 +475,8 @@ fun WorkspaceScreen(
         onToggleChromeMode = onToggleChromeMode,
         onToggleRibbonCollapsed = onToggleRibbonCollapsed,
         onUpdateCustomQatSlots = onUpdateCustomQatSlots,
+        hiddenClassicToolbarIds = hiddenClassicToolbarIds,
+        onToggleClassicToolbarVisibility = onToggleClassicToolbarVisibility,
         onSlotClick = { slot ->
             if (slot.id.startsWith("pro.") && editionIntegration?.hasEditionActions() == true) {
                 editionIntegration.openActionsSheet(

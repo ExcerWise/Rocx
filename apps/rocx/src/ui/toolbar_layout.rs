@@ -18,7 +18,8 @@ use gpui_kit::{
     Styled as _, Window, canvas, deferred, div, point, px,
 };
 use rocx_commands::{
-    CLASSIC_TOOLBARS, DEFAULT_QAT_SLOTS, QAT_CUSTOMIZABLE_SLOTS, RIBBON_TABS, slot_descriptor,
+    CLASSIC_TOOLBARS, DEFAULT_QAT_SLOTS, QAT_CUSTOMIZABLE_SLOTS, RIBBON_TABS, sanitize_qat_slots,
+    slot_descriptor,
 };
 use rocx_i18n::catalog;
 
@@ -164,6 +165,42 @@ pub fn sanitize_toolbar_layouts(raw: &ToolbarLayouts) -> ToolbarLayouts {
         clean.insert(toolbar_id.clone(), out);
     }
     clean
+}
+
+/// Synchronizes `layouts["qat"]` with `qat_slots`, removing `"qat"` when matching defaults.
+pub fn sync_qat_into_toolbar_layouts(qat_slots: &[String], layouts: &mut ToolbarLayouts) {
+    let clean = sanitize_qat_slots(qat_slots);
+    let is_default = clean.len() == DEFAULT_QAT_SLOTS.len()
+        && clean
+            .iter()
+            .zip(DEFAULT_QAT_SLOTS.iter())
+            .all(|(a, b)| a == b);
+    if is_default {
+        layouts.remove("qat");
+    } else {
+        layouts.insert("qat".to_owned(), clean);
+    }
+}
+
+/// Reconciles loaded `qat_slots` and `toolbar_layouts` so both representations agree.
+///
+/// Adopts `toolbar_layouts["qat"]` when `qat_slots` is at the built-in default (e.g. omitted
+/// from partial JSON); otherwise `qat_slots` wins and `toolbar_layouts["qat"]` is synchronized.
+pub fn reconcile_loaded_qat_and_toolbar_layouts(
+    qat_slots: &mut Vec<String>,
+    layouts: &mut ToolbarLayouts,
+) {
+    *qat_slots = sanitize_qat_slots(qat_slots);
+    *layouts = sanitize_toolbar_layouts(layouts);
+    let qat_is_default = qat_slots.len() == DEFAULT_QAT_SLOTS.len()
+        && qat_slots
+            .iter()
+            .zip(DEFAULT_QAT_SLOTS.iter())
+            .all(|(a, b)| a == b);
+    if qat_is_default && let Some(qat_layout) = layouts.get("qat") {
+        *qat_slots = sanitize_qat_slots(qat_layout);
+    }
+    sync_qat_into_toolbar_layouts(qat_slots, layouts);
 }
 
 /// Reorders the slot at `from_idx` to insertion index `to_idx` (`0..=slots.len()`).
@@ -548,8 +585,9 @@ mod tests {
     use super::{
         TOOLBAR_CUSTOMIZE_CHECK_SIDE, ToolbarLayouts, build_toolbar_customize_menu_items,
         build_toolbar_customize_popup_item, candidate_toolbar_slots, compute_drop_index,
-        default_toolbar_slots, drop_indicator_x, is_known_toolbar_id, reorder_toolbar_slot,
-        resolve_toolbar_slots, sanitize_toolbar_layouts, toggle_toolbar_slot,
+        default_toolbar_slots, drop_indicator_x, is_known_toolbar_id,
+        reconcile_loaded_qat_and_toolbar_layouts, reorder_toolbar_slot, resolve_toolbar_slots,
+        sanitize_toolbar_layouts, sync_qat_into_toolbar_layouts, toggle_toolbar_slot,
     };
     use crate::feature_groups::FeatureVisibility;
 
@@ -705,5 +743,61 @@ mod tests {
         let std_minimal =
             build_toolbar_customize_menu_items("standard", &[], Locale::En, &minimal);
         assert!(std_minimal.iter().any(|item| item.slot_id == "file.save"));
+    }
+
+    #[test]
+    fn sync_and_reconcile_qat_and_toolbar_layouts_handle_defaults_custom_empty_and_stale() {
+        let mut layouts = ToolbarLayouts::new();
+        let default_vec: Vec<String> = rocx_commands::DEFAULT_QAT_SLOTS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+
+        // Syncing default slots removes any stale "qat" entry.
+        layouts.insert("qat".to_owned(), vec!["file.save".to_owned()]);
+        sync_qat_into_toolbar_layouts(&default_vec, &mut layouts);
+        assert!(!layouts.contains_key("qat"));
+
+        // Syncing custom slots writes sanitized order into layouts["qat"].
+        sync_qat_into_toolbar_layouts(
+            &[
+                "text.bold".to_owned(),
+                "bogus.slot".to_owned(),
+                "file.save".to_owned(),
+                "text.bold".to_owned(),
+            ],
+            &mut layouts,
+        );
+        assert_eq!(
+            layouts.get("qat").unwrap(),
+            &vec!["text.bold".to_owned(), "file.save".to_owned()]
+        );
+
+        // When qat_slots is still default (e.g. omitted from partial JSON), adopt layouts["qat"].
+        let mut qat_from_layout = default_vec.clone();
+        reconcile_loaded_qat_and_toolbar_layouts(&mut qat_from_layout, &mut layouts);
+        assert_eq!(
+            qat_from_layout,
+            vec!["text.bold".to_owned(), "file.save".to_owned()]
+        );
+        assert_eq!(
+            layouts.get("qat").unwrap(),
+            &vec!["text.bold".to_owned(), "file.save".to_owned()]
+        );
+
+        // Explicit custom qat_slots wins over stale layouts["qat"].
+        let mut custom_qat = vec!["edit.undo".to_owned(), "text.italic".to_owned()];
+        reconcile_loaded_qat_and_toolbar_layouts(&mut custom_qat, &mut layouts);
+        assert_eq!(
+            custom_qat,
+            vec!["edit.undo".to_owned(), "text.italic".to_owned()]
+        );
+        assert_eq!(layouts.get("qat").unwrap(), &custom_qat);
+
+        // Explicit empty QAT [] stays empty and syncs to layouts["qat"] = [].
+        let mut empty_qat = Vec::new();
+        reconcile_loaded_qat_and_toolbar_layouts(&mut empty_qat, &mut layouts);
+        assert!(empty_qat.is_empty());
+        assert_eq!(layouts.get("qat").unwrap(), &Vec::<String>::new());
     }
 }

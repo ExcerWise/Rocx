@@ -474,6 +474,7 @@ fn sdi_specs_for_paths(base: &SdiLaunchSpec, paths: &[PathBuf]) -> Vec<SdiLaunch
         .take(MAX_CLI_ARGS)
         .map(|path| SdiLaunchSpec {
             open_path: Some(path.clone()),
+            open_as_copy: None,
             new_from_template: None,
             edit_template: false,
             ..base.clone()
@@ -759,6 +760,7 @@ mod tests {
         let base = super::SdiLaunchSpec {
             profile_dir: std::path::PathBuf::from("/tmp/prof"),
             open_path: None,
+            open_as_copy: None,
             new_from_template: Some(std::path::PathBuf::from("/tmp/tpl.dotx")),
             edit_template: true,
             locale: Some(rocx_i18n::Locale::De),

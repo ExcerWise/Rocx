@@ -36,6 +36,7 @@ pub enum HostRequestedAction {
     OpenHowToHelp = 17,
     InsertMasterSubDocument = 18,
     ExportHwpx = 19,
+    DocumentLibrary = 20,
 }
 
 /// Outcome returned by [`HostChromeRouter::activate_slot`] (`<= 128` bytes).
@@ -261,9 +262,9 @@ impl HostChromeRouter {
                 state.active = state.enabled && chrome.is_panel_open(ActivePanel::VersionHistory);
                 state
             }
-            "file.print" | "file.startScreen" | "file.exit" | "window.newWindow"
-            | "help.onlineHelp" | "help.howTo" | "help.about" | "app.settings"
-            | "tools.fontViewer" => host_enabled_state(false),
+            "file.print" | "file.startScreen" | "file.documentLibrary" | "file.exit"
+            | "window.newWindow" | "help.onlineHelp" | "help.howTo" | "help.about"
+            | "app.settings" | "tools.fontViewer" => host_enabled_state(false),
             _ => engine_slot_state(session, slot_id),
         }
     }
@@ -1029,6 +1030,7 @@ fn try_host_action(
     let action = match slot_id {
         "window.newWindow" => HostRequestedAction::NewWindow,
         "file.startScreen" => HostRequestedAction::StartScreen,
+        "file.documentLibrary" => HostRequestedAction::DocumentLibrary,
         "file.exit" => HostRequestedAction::Exit,
         "file.open" => HostRequestedAction::OpenFile,
         "file.newFromTemplate" => HostRequestedAction::NewFromTemplate,

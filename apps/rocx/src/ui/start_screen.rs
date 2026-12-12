@@ -28,7 +28,7 @@ use serde_json::json;
 use crate::branding::{render_brand_logo, should_use_dark_branding};
 use crate::cli::CliArgs;
 use crate::feature_groups::FeatureGroup;
-use crate::profile::DesktopSettings;
+use crate::profile::{DesktopSettings, DocumentPreviewSize};
 use crate::state::DocumentWindowState;
 use crate::ui::classic::{ClassicToolbarKind, ToolbarToggleCallback};
 use crate::ui::dialogs::{
@@ -41,9 +41,7 @@ use crate::ui::slot_widgets::{
     CustomUiDispatcher, SlotDispatcher, locale_display_name, lucide_15_icon, slot_icon,
     ui_theme_presets,
 };
-use crate::ui::template_previews::{
-    TEMPLATE_THUMBNAIL_HEIGHT_PX, TEMPLATE_THUMBNAIL_WIDTH_PX, TemplatePreviewEntry,
-};
+use crate::ui::template_previews::TemplatePreviewEntry;
 use crate::ui::theme::ChromeUiTokens;
 
 const MAX_SHORT_PARENT_CHARS: usize = 42;
@@ -96,6 +94,75 @@ pub struct StartScreenModel {
 /// Callback for switching Start Screen rail category.
 pub type StartCategoryCallback = Rc<dyn Fn(StartScreenCategory, &mut Window, &mut App)>;
 
+/// Callback selecting a preview card size preset (`Small`, `Medium`, or `Large`).
+pub type PreviewSizeCallback = Rc<dyn Fn(DocumentPreviewSize, &mut Window, &mut App)>;
+
+/// Renders a compact `Preview size: Small | Medium | Large` segmented control row.
+#[must_use]
+pub(crate) fn render_preview_size_selector(
+    id_prefix: &'static str,
+    active: DocumentPreviewSize,
+    cat: &Catalog,
+    on_select: PreviewSizeCallback,
+    cx: &App,
+) -> AnyElement {
+    let mut buttons = h_flex().flex_row_dir(cx).items_center().gap_1();
+    for preset in DocumentPreviewSize::ALL {
+        let cb = Rc::clone(&on_select);
+        let btn = Button::new(SharedString::from(format!(
+            "{id_prefix}-{}",
+            preset.id_suffix()
+        )))
+        .label(cat.translate(preset.label_key()))
+        .small()
+        .on_click(move |_, window, cx| cb(preset, window, cx));
+        buttons = buttons.child(if preset == active {
+            btn.primary()
+        } else {
+            btn.outline()
+        });
+    }
+
+    h_flex()
+        .flex_row_dir(cx)
+        .items_center()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .line_height(gpui_kit::relative(1.35))
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_nowrap()
+                .child(cat.translate("previewSize.label")),
+        )
+        .child(buttons)
+        .into_any_element()
+}
+
+/// Renders a compact file-explorer-style `+` / `-` button to expand or collapse a section.
+#[must_use]
+pub(crate) fn render_section_collapse_button(
+    id: SharedString,
+    collapsed: bool,
+    cat: &Catalog,
+    on_toggle: CustomUiDispatcher,
+    cx: &App,
+) -> AnyElement {
+    let (icon, tip_key) = if collapsed {
+        (IconName::Plus, "sectionToggle.expand")
+    } else {
+        (IconName::Minus, "sectionToggle.collapse")
+    };
+    let _ = cx;
+    Button::new(id)
+        .icon(lucide_15_icon(icon))
+        .xsmall()
+        .outline()
+        .tooltip(cat.translate(tip_key))
+        .on_click(move |_, window, cx| on_toggle(window, cx))
+        .into_any_element()
+}
+
 /// Props passed to [`render_start_screen`].
 pub struct StartScreenProps<'a> {
     pub state: &'a DocumentWindowState,
@@ -106,6 +173,7 @@ pub struct StartScreenProps<'a> {
     pub on_open_document: CustomUiDispatcher,
     pub on_new_from_template: CustomUiDispatcher,
     pub on_open_settings: CustomUiDispatcher,
+    pub on_open_document_library: CustomUiDispatcher,
     pub on_save_settings: CustomUiDispatcher,
     pub on_select_category: StartCategoryCallback,
     pub on_toggle_show_on_startup: CustomUiDispatcher,
@@ -119,6 +187,10 @@ pub struct StartScreenProps<'a> {
     pub on_toggle_classic_toolbar: ToolbarToggleCallback,
     pub on_open_features_settings: CustomUiDispatcher,
     pub on_run_setup_wizard: CustomUiDispatcher,
+    pub on_set_recent_preview_size: PreviewSizeCallback,
+    pub on_set_templates_preview_size: PreviewSizeCallback,
+    pub on_toggle_recent_collapsed: CustomUiDispatcher,
+    pub on_toggle_templates_collapsed: CustomUiDispatcher,
     pub on_close: CustomUiDispatcher,
 }
 
@@ -128,6 +200,7 @@ pub const fn should_open_start_screen_on_launch(cli: &CliArgs, settings: &Deskto
     settings.show_start_screen
         && cli.open_path.is_none()
         && cli.new_from_template.is_none()
+        && cli.open_as_copy.is_none()
         && !cli.no_start_screen
         && cli.control_port.is_none()
         && !cli.headless_probe
@@ -347,7 +420,7 @@ struct StartRailEntryMeta {
 }
 
 #[cfg(test)]
-const fn start_rail_entry_specs() -> [StartRailEntryMeta; 8] {
+const fn start_rail_entry_specs() -> [StartRailEntryMeta; 9] {
     [
         StartRailEntryMeta {
             id: "start-screen-new-blank",
@@ -371,6 +444,11 @@ const fn start_rail_entry_specs() -> [StartRailEntryMeta; 8] {
         },
         StartRailEntryMeta {
             id: "start-screen-cat-recent",
+            left_aligned: true,
+            left_inset_px: 8,
+        },
+        StartRailEntryMeta {
+            id: "start-screen-document-library",
             left_aligned: true,
             left_inset_px: 8,
         },
@@ -441,6 +519,7 @@ fn render_start_screen_rail(props: &StartScreenProps<'_>, cat: &Catalog, cx: &Ap
     let on_new_blank = Rc::clone(&props.on_new_blank);
     let on_open_doc = Rc::clone(&props.on_open_document);
     let on_new_tpl = Rc::clone(&props.on_new_from_template);
+    let on_doc_lib = Rc::clone(&props.on_open_document_library);
     let on_settings = Rc::clone(&props.on_open_settings);
     let on_toggle_startup = Rc::clone(&props.on_toggle_show_on_startup);
     let on_close = Rc::clone(&props.on_close);
@@ -525,6 +604,18 @@ fn render_start_screen_rail(props: &StartScreenProps<'_>, cat: &Catalog, cx: &Ap
             StartScreenCategory::Recent,
             selected == StartScreenCategory::Recent,
             props,
+            cx,
+        ))
+        .child(render_start_rail_button(
+            StartRailButtonSpec {
+                id: "start-screen-document-library",
+                icon: IconName::BookOpen,
+                label: cat.translate("file.documentLibrary"),
+                active: false,
+                primary: false,
+                fg,
+            },
+            move |window, cx| on_doc_lib(window, cx),
             cx,
         ))
         .when(show_templates, |col| {
@@ -700,12 +791,45 @@ fn render_recent_documents_grid(
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
+    let collapsed = props.state.settings.recent_section_collapsed;
     let mut section = v_flex().gap_3().child(
-        div()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(cat.translate("startScreen.recentDocuments")),
+        h_flex()
+            .flex_row_dir(cx)
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(render_section_collapse_button(
+                        SharedString::from("start-recent-toggle"),
+                        collapsed,
+                        cat,
+                        Rc::clone(&props.on_toggle_recent_collapsed),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(gpui_kit::relative(1.35))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(cat.translate("startScreen.recentDocuments")),
+                    ),
+            )
+            .child(render_preview_size_selector(
+                "start-recent-preview-size",
+                props.state.settings.recent_preview_size,
+                cat,
+                Rc::clone(&props.on_set_recent_preview_size),
+                cx,
+            )),
     );
+
+    if collapsed {
+        return section.into_any_element();
+    }
 
     if props.model.recent_items.is_empty() {
         return section
@@ -750,11 +874,19 @@ fn render_recent_document_card(
         (IconName::Pin, cat.translate("startScreen.pinRecent"))
     };
 
-    let thumb = render_card_thumbnail(item.preview.as_ref(), IconName::FileText, props, cat, cx);
+    let preview_size = props.state.settings.recent_preview_size;
+    let thumb = render_card_thumbnail(
+        item.preview.as_ref(),
+        IconName::FileText,
+        preview_size,
+        props,
+        cat,
+        cx,
+    );
 
     v_flex()
         .id(SharedString::from(format!("start-recent-card-{idx}")))
-        .w(px(236.0))
+        .w(px(preview_size.document_card_width_px()))
         .p_3()
         .gap_2()
         .rounded_sm()
@@ -846,25 +978,58 @@ fn render_recent_document_card(
 }
 
 fn render_templates_strip(props: &StartScreenProps<'_>, cat: &Catalog, cx: &App) -> AnyElement {
+    let collapsed = props.state.settings.templates_section_collapsed;
     let on_browse = Rc::clone(&props.on_new_from_template);
     let header = h_flex()
         .flex_row_dir(cx)
         .items_center()
         .justify_between()
+        .gap_2()
         .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(cat.translate("startScreen.templates")),
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_2()
+                .child(render_section_collapse_button(
+                    SharedString::from("start-templates-toggle"),
+                    collapsed,
+                    cat,
+                    Rc::clone(&props.on_toggle_templates_collapsed),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .line_height(gpui_kit::relative(1.35))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(cat.translate("startScreen.templates")),
+                ),
         )
         .child(
-            Button::new("start-screen-browse-templates")
-                .icon(lucide_15_icon(IconName::FolderOpen))
-                .label(cat.translate("desktop.browse"))
-                .small()
-                .outline()
-                .on_click(move |_, window, cx| on_browse(window, cx)),
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_2()
+                .child(render_preview_size_selector(
+                    "start-templates-preview-size",
+                    props.state.settings.templates_preview_size,
+                    cat,
+                    Rc::clone(&props.on_set_templates_preview_size),
+                    cx,
+                ))
+                .child(
+                    Button::new("start-screen-browse-templates")
+                        .icon(lucide_15_icon(IconName::FolderOpen))
+                        .label(cat.translate("desktop.browse"))
+                        .small()
+                        .outline()
+                        .on_click(move |_, window, cx| on_browse(window, cx)),
+                ),
         );
+
+    if collapsed {
+        return v_flex().gap_3().child(header).into_any_element();
+    }
 
     if props.model.template_items.is_empty() {
         return v_flex()
@@ -906,11 +1071,12 @@ fn render_start_template_card(
     let cb_path = Rc::clone(&props.on_new_from_template_path);
     let cb_blank = Rc::clone(&props.on_new_blank);
     let path_opt = card.path.clone();
-    let thumb = render_start_template_thumbnail(card.preview.as_ref(), props, cat, cx);
+    let preview_size = props.state.settings.templates_preview_size;
+    let thumb = render_start_template_thumbnail(card.preview.as_ref(), preview_size, props, cat, cx);
 
     div()
         .id(SharedString::from(format!("start-tpl-card-{idx}")))
-        .w(px(156.0))
+        .w(px(preview_size.template_card_width_px()))
         .p_2p5()
         .rounded_sm()
         .border_1()
@@ -949,23 +1115,39 @@ fn render_start_template_card(
 
 fn render_start_template_thumbnail(
     preview: Option<&TemplatePreviewEntry>,
+    size: DocumentPreviewSize,
     props: &StartScreenProps<'_>,
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
-    render_card_thumbnail(preview, IconName::LayoutTemplate, props, cat, cx)
+    render_card_thumbnail(preview, IconName::LayoutTemplate, size, props, cat, cx)
 }
 
 fn render_card_thumbnail(
     preview: Option<&TemplatePreviewEntry>,
     failed_icon: IconName,
+    size: DocumentPreviewSize,
     props: &StartScreenProps<'_>,
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
-    let thumb_w = px(TEMPLATE_THUMBNAIL_WIDTH_PX as f32);
-    let thumb_h = px(TEMPLATE_THUMBNAIL_HEIGHT_PX as f32);
-    let border_color = props.tokens.ribbon_border;
+    render_document_card_thumbnail(preview, failed_icon, size, props.tokens, cat, cx)
+}
+
+/// Renders a sized first-page preview thumbnail (`Small`/`Medium`/`Large`) with clean fallback placeholders.
+#[must_use]
+pub(crate) fn render_document_card_thumbnail(
+    preview: Option<&TemplatePreviewEntry>,
+    failed_icon: IconName,
+    size: DocumentPreviewSize,
+    tokens: ChromeUiTokens,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let (thumb_w_px, thumb_h_px) = size.thumbnail_dimensions_px();
+    let thumb_w = px(thumb_w_px);
+    let thumb_h = px(thumb_h_px);
+    let border_color = tokens.ribbon_border;
 
     match preview {
         Some(TemplatePreviewEntry::Ready(img)) => {
@@ -1002,7 +1184,7 @@ fn render_card_thumbnail(
             .rounded_xs()
             .border_1()
             .border_color(border_color)
-            .bg(props.tokens.pane_bg)
+            .bg(tokens.pane_bg)
             .flex()
             .items_center()
             .justify_center()
@@ -1025,30 +1207,44 @@ fn render_card_thumbnail(
                     ),
             )
             .into_any_element(),
-        None => {
-            div()
-                .w(thumb_w)
-                .h(thumb_h)
-                .rounded_xs()
-                .border_1()
-                .border_color(border_color)
-                .bg(gpui_kit::rgb(0xFFFFFF))
-                .p_3()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .child(
-                    v_flex()
-                        .gap_1p5()
-                        .child(div().h(px(6.0)).w(px(72.0)).rounded_xs().bg(border_color))
-                        .child(div().h(px(4.0)).w_full().rounded_xs().bg(border_color))
-                        .child(div().h(px(4.0)).w(px(90.0)).rounded_xs().bg(border_color)),
-                )
-                .child(div().w_full().flex().justify_center().child(
+        None => div()
+            .w(thumb_w)
+            .h(thumb_h)
+            .rounded_xs()
+            .overflow_hidden()
+            .border_1()
+            .border_color(border_color)
+            .bg(gpui_kit::rgb(0xFFFFFF))
+            .p_3()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .h(px(6.0))
+                            .w(gpui_kit::relative(0.65))
+                            .rounded_xs()
+                            .bg(border_color),
+                    )
+                    .child(div().h(px(4.0)).w_full().rounded_xs().bg(border_color))
+                    .child(
+                        div()
+                            .h(px(4.0))
+                            .w(gpui_kit::relative(0.80))
+                            .rounded_xs()
+                            .bg(border_color),
+                    ),
+            )
+            .child(
+                div().w_full().flex().justify_center().child(
                     lucide_15_icon(IconName::FileText).text_color(cx.theme().muted_foreground),
-                ))
-                .into_any_element()
-        }
+                ),
+            )
+            .into_any_element(),
     }
 }
 
@@ -1600,7 +1796,7 @@ mod tests {
     #[test]
     fn start_rail_entries_are_left_aligned_with_consistent_inset() {
         let entries = super::start_rail_entry_specs();
-        assert!(entries.len() == 8);
+        assert!(entries.len() == 9);
         for entry in entries {
             assert!(entry.left_aligned, "{} must be left-aligned", entry.id);
             assert!(

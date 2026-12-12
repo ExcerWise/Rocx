@@ -43,14 +43,19 @@ use serde::{Deserialize, Serialize};
 use crate::cli::CliArgs;
 use crate::feature_groups::FeatureVisibility;
 use crate::limits::{
-    MAX_FIND_REPLACE_HISTORY, MAX_FIND_REPLACE_HISTORY_ENTRY_BYTES, MAX_RECENT_FILES,
-    MAX_RECENT_SHAPES, MAX_RECENT_SYMBOLS, MAX_SETTINGS_JSON_BYTES,
+    MAX_DOCUMENT_LIBRARY_FOLDERS, MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS,
+    MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS, MAX_FIND_REPLACE_HISTORY,
+    MAX_FIND_REPLACE_HISTORY_ENTRY_BYTES, MAX_RECENT_FILES, MAX_RECENT_SHAPES, MAX_RECENT_SYMBOLS,
+    MAX_SETTINGS_JSON_BYTES,
 };
 use crate::measurement::MeasurementSystem;
 use crate::pack_download::DownloadedDictionaryEntry;
 use crate::state::ActivePanel;
 use crate::ui::side_panes::{DEFAULT_PANE_WIDTH_PX, DetachedWindowBounds, clamp_stored_pane_width};
-use crate::ui::toolbar_layout::{ToolbarLayouts, sanitize_toolbar_layouts};
+use crate::ui::toolbar_layout::{
+    ToolbarLayouts, reconcile_loaded_qat_and_toolbar_layouts, sanitize_toolbar_layouts,
+    sync_qat_into_toolbar_layouts,
+};
 
 /// Desktop profile initialization extension loading/seeding `settings.json` on top of [`ProfilePaths`].
 pub trait ProfilePathsDesktopExt {
@@ -215,6 +220,82 @@ impl AutoSaveInterval {
             Self::Minutes10 => "dialogs.settings.autoSave10m",
         }
     }
+}
+
+/// Persisted preview card & thumbnail size preset shared across Recent Files, Templates, and Document Library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentPreviewSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl DocumentPreviewSize {
+    /// Display order of selectable preview size presets.
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// Logical `(width, height)` in pixels for the rendered first-page thumbnail box.
+    #[must_use]
+    pub const fn thumbnail_dimensions_px(self) -> (f32, f32) {
+        match self {
+            Self::Small => (88.0, 114.0),
+            Self::Medium => (132.0, 170.0),
+            Self::Large => (198.0, 255.0),
+        }
+    }
+
+    /// Logical card width in pixels for Recent Documents and Document Library cards.
+    #[must_use]
+    pub const fn document_card_width_px(self) -> f32 {
+        match self {
+            Self::Small => 176.0,
+            Self::Medium => 236.0,
+            Self::Large => 296.0,
+        }
+    }
+
+    /// Logical card width in pixels for template gallery cards on the Start Screen and File Backstage.
+    #[must_use]
+    pub const fn template_card_width_px(self) -> f32 {
+        match self {
+            Self::Small => 116.0,
+            Self::Medium => 156.0,
+            Self::Large => 222.0,
+        }
+    }
+
+    /// Localization catalog key for this size preset label.
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Small => "previewSize.small",
+            Self::Medium => "previewSize.medium",
+            Self::Large => "previewSize.large",
+        }
+    }
+
+    /// Stable lowercase suffix used to construct element IDs for size-selector buttons.
+    #[must_use]
+    pub const fn id_suffix(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+        }
+    }
+}
+
+/// Persisted Document Library configuration (`folders`, per-folder `Show Hidden`, hidden documents, collapsed folders, and preview size).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DocumentLibrarySettings {
+    pub folders: Vec<PathBuf>,
+    pub show_hidden_folders: Vec<PathBuf>,
+    pub hidden_documents: Vec<PathBuf>,
+    pub collapsed_folders: Vec<PathBuf>,
+    pub preview_size: DocumentPreviewSize,
 }
 
 /// Persisted top-left position and monitor UUID for a floating native dialog window.
@@ -493,6 +574,16 @@ pub struct DesktopSettings {
     pub feature_visibility: FeatureVisibility,
     #[serde(default)]
     pub suppress_master_doc_conversion_prompt: bool,
+    #[serde(default)]
+    pub recent_preview_size: DocumentPreviewSize,
+    #[serde(default)]
+    pub templates_preview_size: DocumentPreviewSize,
+    #[serde(default)]
+    pub recent_section_collapsed: bool,
+    #[serde(default)]
+    pub templates_section_collapsed: bool,
+    #[serde(default)]
+    pub document_library: DocumentLibrarySettings,
 }
 
 impl Default for DesktopSettings {
@@ -551,6 +642,11 @@ impl Default for DesktopSettings {
             recent_replace_values: Vec::new(),
             feature_visibility: FeatureVisibility::default(),
             suppress_master_doc_conversion_prompt: false,
+            recent_preview_size: DocumentPreviewSize::default(),
+            templates_preview_size: DocumentPreviewSize::default(),
+            recent_section_collapsed: false,
+            templates_section_collapsed: false,
+            document_library: DocumentLibrarySettings::default(),
         }
     }
 }
@@ -567,6 +663,62 @@ pub const fn is_xml10_char(ch: char) -> bool {
             | '\u{E000}'..='\u{FFFD}'
             | '\u{10000}'..='\u{10FFFF}'
     )
+}
+
+fn normalize_library_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if cfg!(windows) {
+        trimmed.replace('/', "\\").to_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn sanitize_library_path_list(raw: &[PathBuf], cap: usize) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(raw.len().min(cap));
+    for path in raw {
+        let s = path.to_string_lossy();
+        let trimmed = s.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > 4096
+            || trimmed.chars().any(|c| c.is_control() || !is_xml10_char(c))
+        {
+            continue;
+        }
+        let key = normalize_library_path_key(path);
+        if seen.insert(key) {
+            out.push(PathBuf::from(trimmed));
+            if out.len() >= cap {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Sanitizes and bounds persisted Document Library folders, `Show Hidden` flags, and hidden documents.
+#[must_use]
+pub fn sanitize_document_library_settings(
+    raw: &DocumentLibrarySettings,
+) -> DocumentLibrarySettings {
+    DocumentLibrarySettings {
+        folders: sanitize_library_path_list(&raw.folders, MAX_DOCUMENT_LIBRARY_FOLDERS),
+        show_hidden_folders: sanitize_library_path_list(
+            &raw.show_hidden_folders,
+            MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS,
+        ),
+        hidden_documents: sanitize_library_path_list(
+            &raw.hidden_documents,
+            MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS,
+        ),
+        collapsed_folders: sanitize_library_path_list(
+            &raw.collapsed_folders,
+            MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS,
+        ),
+        preview_size: raw.preview_size,
+    }
 }
 
 fn sanitize_rule_id_set(
@@ -760,11 +912,15 @@ impl DesktopSettings {
                     sanitize_find_replace_history(&parsed.recent_replace_values);
                 parsed.grid_config = parsed.grid_config.sanitized();
                 parsed.ui_scale = parsed.ui_scale.sanitized();
-                parsed.qat_slots = sanitize_qat_slots(&parsed.qat_slots);
                 parsed.custom_shortcuts = parsed.custom_shortcuts.sanitized();
-                parsed.toolbar_layouts = sanitize_toolbar_layouts(&parsed.toolbar_layouts);
+                reconcile_loaded_qat_and_toolbar_layouts(
+                    &mut parsed.qat_slots,
+                    &mut parsed.toolbar_layouts,
+                );
                 parsed.sanitize_pane_fields();
                 parsed.sanitize_proofing_settings();
+                parsed.document_library =
+                    sanitize_document_library_settings(&parsed.document_library);
                 Ok(parsed)
             }
         }
@@ -785,8 +941,11 @@ impl DesktopSettings {
         sanitized.qat_slots = sanitize_qat_slots(&sanitized.qat_slots);
         sanitized.custom_shortcuts = sanitized.custom_shortcuts.sanitized();
         sanitized.toolbar_layouts = sanitize_toolbar_layouts(&sanitized.toolbar_layouts);
+        sync_qat_into_toolbar_layouts(&sanitized.qat_slots, &mut sanitized.toolbar_layouts);
         sanitized.sanitize_pane_fields();
         sanitized.sanitize_proofing_settings();
+        sanitized.document_library =
+            sanitize_document_library_settings(&sanitized.document_library);
         let bytes = serde_json::to_vec_pretty(&sanitized)
             .map_err(|e| ProfileError::InvalidData(format!("settings.json encode failed: {e}")))?;
         if bytes.len() > MAX_SETTINGS_JSON_BYTES {
@@ -1419,6 +1578,8 @@ pub enum OpenAction {
     NewFromTemplate,
     /// Explicit `File -> Open` template edit (`.dotx` stays `FormatId::Dotx` bound to path).
     EditTemplate,
+    /// Open any supported document as an untitled, unbound copy (`--open-as-copy`).
+    OpenAsCopy,
 }
 
 /// Result of opening the startup [`EditorSession`] for a window.
@@ -1450,7 +1611,7 @@ pub fn open_document_session(
         .unwrap_or_else(|| Arc::new(FormatRegistry::with_builtin_codecs()));
     let ext = path.extension().and_then(|s| s.to_str());
     let template_open_mode = match action {
-        OpenAction::EditTemplate => TemplateOpenMode::EditTemplate,
+        OpenAction::EditTemplate | OpenAction::OpenAsCopy => TemplateOpenMode::EditTemplate,
         OpenAction::Blank | OpenAction::CliOpen | OpenAction::NewFromTemplate => {
             TemplateOpenMode::OpenAsNewDocument
         }
@@ -1486,8 +1647,8 @@ pub fn open_document_session(
         let _ = fonts.spawn_background_system_registration(Vec::new());
     }
 
-    let session_source_path = if result.format == FormatId::Dotx
-        && result.package.package_kind() == PackageKind::Document
+    let session_source_path = if matches!(action, OpenAction::OpenAsCopy)
+        || (result.format == FormatId::Dotx && result.package.package_kind() == PackageKind::Document)
     {
         None
     } else {
@@ -1654,6 +1815,17 @@ pub fn load_startup_session_with_registries(
     if let Some(tpl_path) = &cli.new_from_template {
         let (mut session, template_update) =
             open_document_session(tpl_path, OpenAction::NewFromTemplate, profile, config)?;
+        sync_profile_proofing_settings(settings, &mut session);
+        return Ok(StartupLoadResult {
+            session,
+            template_update,
+            sandbox_active,
+        });
+    }
+
+    if let Some(copy_path) = &cli.open_as_copy {
+        let (mut session, template_update) =
+            open_document_session(copy_path, OpenAction::OpenAsCopy, profile, config)?;
         sync_profile_proofing_settings(settings, &mut session);
         return Ok(StartupLoadResult {
             session,
@@ -1904,8 +2076,9 @@ mod tests {
     use rocx_store::{PackageKind, embedded_default_normal_dotx};
 
     use super::{
-        DesktopSettings, OpenAction, ProfilePaths, ProfilePathsDesktopExt as _, append_custom_word,
-        load_custom_dictionary, load_startup_session, open_document_session,
+        DesktopSettings, DocumentPreviewSize, OpenAction, ProfilePaths,
+        ProfilePathsDesktopExt as _, append_custom_word, load_custom_dictionary,
+        load_startup_session, open_document_session,
     };
     use crate::cli::CliArgs;
     use crate::limits::MAX_RECENT_FILES;
@@ -2070,6 +2243,19 @@ mod tests {
             new_from_tpl.session.lifecycle().opened_format,
             FormatId::Docx
         );
+
+        let open_copy = load_startup_session(
+            &CliArgs {
+                open_as_copy: Some(tpl_path.clone()),
+                ..CliArgs::default()
+            },
+            &profile,
+            &settings,
+        )
+        .expect("CLI --open-as-copy");
+        assert!(open_copy.session.requires_save_as());
+        assert_eq!(open_copy.session.lifecycle().source_path, None);
+        assert_eq!(open_copy.session.lifecycle().display_name, None);
 
         // Opening .dotx via OpenAction::EditTemplate binds path and keeps FormatId::Dotx.
         let (edit_session, _) = open_document_session(
@@ -3445,5 +3631,193 @@ mod tests {
                 .expect_err("symlinked template path must be rejected");
             assert!(matches!(err, super::ProfileError::UnsafePath { .. }));
         }
+    }
+
+    #[test]
+    fn document_library_settings_roundtrip_dedup_and_caps() {
+        let temp = TempDirGuard::new("doc_lib_settings");
+        let settings_path = temp.path().join("settings.json");
+
+        // Legacy settings JSON without `document_library` deserializes cleanly.
+        std::fs::write(&settings_path, br#"{"show_start_screen": true}"#).expect("write legacy");
+        let legacy = DesktopSettings::load(&settings_path).expect("load legacy");
+        assert!(legacy.document_library.folders.is_empty());
+        assert!(legacy.document_library.show_hidden_folders.is_empty());
+        assert!(legacy.document_library.hidden_documents.is_empty());
+
+        let mut raw = DesktopSettings::default();
+        raw.document_library.folders = (0..(super::MAX_DOCUMENT_LIBRARY_FOLDERS + 10))
+            .map(|i| PathBuf::from(format!("C:\\Docs\\Folder{i}")))
+            .collect();
+        raw.document_library
+            .folders
+            .insert(0, PathBuf::from(""));
+        raw.document_library
+            .folders
+            .insert(1, PathBuf::from("c:/docs/folder0"));
+        raw.document_library.show_hidden_folders = vec![
+            PathBuf::from("C:\\Docs\\Folder0"),
+            PathBuf::from("C:\\Docs\\Folder0"),
+            PathBuf::from("bad\0path"),
+        ];
+        raw.document_library.hidden_documents = vec![
+            PathBuf::from("C:\\Docs\\Folder0\\a.docx"),
+            PathBuf::from("C:\\Docs\\Folder0\\a.docx"),
+        ];
+
+        raw.save(&settings_path).expect("save doc lib settings");
+        let reloaded = DesktopSettings::load(&settings_path).expect("reload doc lib settings");
+        assert_eq!(
+            reloaded.document_library.folders.len(),
+            super::MAX_DOCUMENT_LIBRARY_FOLDERS
+        );
+        assert_eq!(reloaded.document_library.show_hidden_folders.len(), 1);
+        assert_eq!(reloaded.document_library.hidden_documents.len(), 1);
+    }
+
+    #[test]
+    fn document_preview_size_presets_match_medium_baseline_and_order() {
+        assert_eq!(DocumentPreviewSize::default(), DocumentPreviewSize::Medium);
+        assert_eq!(
+            DocumentPreviewSize::Medium.thumbnail_dimensions_px(),
+            (132.0, 170.0)
+        );
+        assert_eq!(DocumentPreviewSize::Medium.document_card_width_px(), 236.0);
+        assert_eq!(DocumentPreviewSize::Medium.template_card_width_px(), 156.0);
+
+        let (sw, sh) = DocumentPreviewSize::Small.thumbnail_dimensions_px();
+        let (mw, mh) = DocumentPreviewSize::Medium.thumbnail_dimensions_px();
+        let (lw, lh) = DocumentPreviewSize::Large.thumbnail_dimensions_px();
+        assert!(sw < mw && mw < lw);
+        assert!(sh < mh && mh < lh);
+        assert!(
+            DocumentPreviewSize::Small.document_card_width_px()
+                < DocumentPreviewSize::Medium.document_card_width_px()
+                && DocumentPreviewSize::Medium.document_card_width_px()
+                    < DocumentPreviewSize::Large.document_card_width_px()
+        );
+        assert!(
+            DocumentPreviewSize::Small.template_card_width_px()
+                < DocumentPreviewSize::Medium.template_card_width_px()
+                && DocumentPreviewSize::Medium.template_card_width_px()
+                    < DocumentPreviewSize::Large.template_card_width_px()
+        );
+
+        for size in DocumentPreviewSize::ALL {
+            let (tw, _) = size.thumbnail_dimensions_px();
+            assert!(tw < size.document_card_width_px());
+            assert!(tw < size.template_card_width_px());
+        }
+    }
+
+    #[test]
+    fn desktop_settings_preview_sizes_roundtrip_and_default_when_missing() {
+        let temp = TempDirGuard::new("preview_sizes_roundtrip");
+        let settings_path = temp.path().join("settings.json");
+
+        std::fs::write(&settings_path, b"{}").expect("write empty json");
+        let empty = DesktopSettings::load(&settings_path).expect("load empty json");
+        assert_eq!(empty.recent_preview_size, DocumentPreviewSize::Medium);
+        assert_eq!(empty.templates_preview_size, DocumentPreviewSize::Medium);
+        assert_eq!(
+            empty.document_library.preview_size,
+            DocumentPreviewSize::Medium
+        );
+
+        let custom = DesktopSettings {
+            recent_preview_size: DocumentPreviewSize::Small,
+            templates_preview_size: DocumentPreviewSize::Large,
+            document_library: super::DocumentLibrarySettings {
+                preview_size: DocumentPreviewSize::Large,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        custom.save(&settings_path).expect("save custom sizes");
+        let reloaded = DesktopSettings::load(&settings_path).expect("reload custom sizes");
+        assert_eq!(reloaded.recent_preview_size, DocumentPreviewSize::Small);
+        assert_eq!(reloaded.templates_preview_size, DocumentPreviewSize::Large);
+        assert_eq!(
+            reloaded.document_library.preview_size,
+            DocumentPreviewSize::Large
+        );
+    }
+
+    #[test]
+    fn section_collapse_settings_roundtrip_and_sanitize() {
+        let temp = TempDirGuard::new("section_collapse_roundtrip");
+        let settings_path = temp.path().join("settings.json");
+
+        std::fs::write(&settings_path, b"{}").expect("write empty json");
+        let empty = DesktopSettings::load(&settings_path).expect("load empty json");
+        assert!(!empty.recent_section_collapsed);
+        assert!(!empty.templates_section_collapsed);
+        assert!(empty.document_library.collapsed_folders.is_empty());
+
+        let mut custom = DesktopSettings {
+            recent_section_collapsed: true,
+            templates_section_collapsed: true,
+            ..Default::default()
+        };
+        custom.document_library.collapsed_folders = vec![
+            PathBuf::from("C:\\Docs\\Work"),
+            PathBuf::from("c:/docs/work"),
+            PathBuf::from("bad\0path"),
+            PathBuf::from("C:\\Docs\\Archive"),
+        ];
+        custom.save(&settings_path).expect("save collapse settings");
+
+        let reloaded = DesktopSettings::load(&settings_path).expect("reload collapse settings");
+        assert!(reloaded.recent_section_collapsed);
+        assert!(reloaded.templates_section_collapsed);
+        assert_eq!(
+            reloaded.document_library.collapsed_folders,
+            vec![
+                PathBuf::from("C:\\Docs\\Work"),
+                PathBuf::from("C:\\Docs\\Archive"),
+            ]
+        );
+    }
+
+    #[test]
+    fn toolbar_layouts_and_qat_slots_reconcile_across_save_and_load() {
+        let temp = TempDirGuard::new("toolbar_qat_reconcile");
+        let settings_path = temp.path().join("settings.json");
+
+        // Saving custom qat_slots populates toolbar_layouts["qat"] automatically.
+        let custom = DesktopSettings {
+            qat_slots: vec![
+                "file.save".to_owned(),
+                "text.bold".to_owned(),
+                "file.save".to_owned(),
+            ],
+            ..DesktopSettings::default()
+        };
+        custom.save(&settings_path).expect("save custom qat");
+        let reloaded = DesktopSettings::load(&settings_path).expect("reload custom qat");
+        assert_eq!(reloaded.qat_slots, vec!["file.save", "text.bold"]);
+        assert_eq!(
+            reloaded.toolbar_layouts.get("qat").unwrap(),
+            &vec!["file.save".to_owned(), "text.bold".to_owned()]
+        );
+
+        // Partial JSON defining only toolbar_layouts.qat populates qat_slots on load.
+        std::fs::write(
+            &settings_path,
+            br#"{"toolbar_layouts":{"qat":["edit.redo","text.italic"]}}"#,
+        )
+        .expect("write partial json");
+        let partial = DesktopSettings::load(&settings_path).expect("load partial json");
+        assert_eq!(partial.qat_slots, vec!["edit.redo", "text.italic"]);
+        assert_eq!(
+            partial.toolbar_layouts.get("qat").unwrap(),
+            &vec!["edit.redo".to_owned(), "text.italic".to_owned()]
+        );
+
+        // Explicit empty QAT [] persists as empty rather than resetting to defaults.
+        std::fs::write(&settings_path, br#"{"qat_slots":[]}"#).expect("write empty qat");
+        let empty = DesktopSettings::load(&settings_path).expect("load empty qat");
+        assert!(empty.qat_slots.is_empty());
+        assert_eq!(empty.toolbar_layouts.get("qat").unwrap(), &Vec::<String>::new());
     }
 }

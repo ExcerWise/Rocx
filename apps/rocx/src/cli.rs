@@ -17,6 +17,8 @@ pub struct CliArgs {
     pub extra_open_paths: Vec<PathBuf>,
     /// Optional `.dotx` template path passed via `--new-from-template <dotx>`.
     pub new_from_template: Option<PathBuf>,
+    /// Optional document path passed via `--open-as-copy <path>` to open as an untitled copy.
+    pub open_as_copy: Option<PathBuf>,
     /// When `true`, opening a `.dotx` edits the template itself rather than spawning an untitled `.docx`.
     pub edit_template: bool,
     /// Optional initial chrome architecture override (`--chrome-mode modern|classic`).
@@ -153,6 +155,9 @@ where
         "--no-onboarding" => out.no_onboarding = true,
         "--new-from-template" => {
             out.new_from_template = Some(next_path_value("--new-from-template", iter)?);
+        }
+        "--open-as-copy" => {
+            out.open_as_copy = Some(next_path_value("--open-as-copy", iter)?);
         }
         "--chrome-mode" => {
             let raw = next_flag_value("--chrome-mode", iter)?;
@@ -366,6 +371,13 @@ fn validate_flag_combinations(out: &CliArgs) -> Result<(), CliError> {
             "`--edit-template` cannot be combined with `--new-from-template`".to_owned(),
         ));
     }
+    if out.open_as_copy.is_some()
+        && (out.open_path.is_some() || out.new_from_template.is_some() || out.edit_template)
+    {
+        return Err(CliError::InvalidArgument(
+            "`--open-as-copy` cannot be combined with positional paths, `--new-from-template`, or `--edit-template`".to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -412,6 +424,7 @@ mod tests {
                 open_path: Some(PathBuf::from("report.docx")),
                 extra_open_paths: Vec::new(),
                 new_from_template: None,
+                open_as_copy: None,
                 edit_template: false,
                 chrome_mode: Some(ChromeMode::ClassicMenus),
                 locale: Some(Locale::Ar),
@@ -503,6 +516,23 @@ mod tests {
         assert!(parse_cli_args(args(&["rocx", "--unknown-flag"])).is_err());
         assert!(
             parse_cli_args(args(&["rocx", "a.docx", "--new-from-template", "b.dotx"])).is_err()
+        );
+        let copy = parse_cli_args(args(&["rocx", "--open-as-copy", "Copy Source.docx"]))
+            .expect("parse --open-as-copy");
+        assert_eq!(copy.open_as_copy, Some(PathBuf::from("Copy Source.docx")));
+        assert!(parse_cli_args(args(&["rocx", "a.docx", "--open-as-copy", "b.docx"])).is_err());
+        assert!(
+            parse_cli_args(args(&[
+                "rocx",
+                "--new-from-template",
+                "a.dotx",
+                "--open-as-copy",
+                "b.docx"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse_cli_args(args(&["rocx", "--edit-template", "--open-as-copy", "b.dotx"])).is_err()
         );
     }
 

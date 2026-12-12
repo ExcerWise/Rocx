@@ -453,6 +453,7 @@ pub struct DefaultSaveTarget {
 pub struct SdiLaunchSpec {
     pub profile_dir: PathBuf,
     pub open_path: Option<PathBuf>,
+    pub open_as_copy: Option<PathBuf>,
     pub new_from_template: Option<PathBuf>,
     pub edit_template: bool,
     pub locale: Option<Locale>,
@@ -1269,6 +1270,30 @@ pub fn execute_open_file_with_retry(
     tier: RetryTier,
     skip_embedded_media: bool,
 ) -> Result<TemplateUpdateOutcome, NativeIoError> {
+    execute_open_file_internal(state, path, tier, skip_embedded_media, false)
+}
+
+/// Executes `file.open` as an untitled, unbound copy obeying `session.sandbox()` without adding to `recent_files`.
+pub fn execute_open_file_as_copy(
+    state: &mut DocumentWindowState,
+    path: &Path,
+) -> Result<TemplateUpdateOutcome, NativeIoError> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(NativeIoError::SandboxBlocked(format!(
+            "symbolic links are not permitted: {}",
+            path.display()
+        )));
+    }
+    execute_open_file_internal(state, path, RetryTier::Standard, false, true)
+}
+
+fn execute_open_file_internal(
+    state: &mut DocumentWindowState,
+    path: &Path,
+    tier: RetryTier,
+    skip_embedded_media: bool,
+    open_as_copy: bool,
+) -> Result<TemplateUpdateOutcome, NativeIoError> {
     let resolved = state
         .session
         .sandbox()
@@ -1284,6 +1309,9 @@ pub fn execute_open_file_with_retry(
         "templateMode".to_owned(),
         Value::String("editTemplate".to_owned()),
     );
+    if open_as_copy {
+        params.insert("openAsCopy".to_owned(), Value::Bool(true));
+    }
     params.insert(
         "sandboxTier".to_owned(),
         Value::String(match tier {
@@ -1337,7 +1365,9 @@ pub fn execute_open_file_with_retry(
     state.last_master_offer_evaluated_doc_id = None;
     state.chrome.active_dialog = crate::state::ActiveDialog::None;
 
-    record_recent_file_if_allowed(state, resolved);
+    if !open_as_copy {
+        record_recent_file_if_allowed(state, resolved);
+    }
     Ok(state.template_update.clone())
 }
 
@@ -1894,6 +1924,7 @@ pub fn sdi_spec_from_state(state: &DocumentWindowState) -> SdiLaunchSpec {
     SdiLaunchSpec {
         profile_dir: state.profile.root().to_path_buf(),
         open_path: None,
+        open_as_copy: None,
         new_from_template: None,
         edit_template: false,
         locale: Some(state.session.locale()),
@@ -1942,6 +1973,9 @@ pub fn build_sdi_args(spec: &SdiLaunchSpec) -> Vec<OsString> {
     if let Some(tpl) = &spec.new_from_template {
         args.push(OsString::from("--new-from-template"));
         args.push(tpl.as_os_str().to_os_string());
+    } else if let Some(copy_path) = &spec.open_as_copy {
+        args.push(OsString::from("--open-as-copy"));
+        args.push(copy_path.as_os_str().to_os_string());
     } else if let Some(path) = &spec.open_path {
         if spec.edit_template {
             args.push(OsString::from("--edit-template"));
@@ -2416,6 +2450,7 @@ mod tests {
         let spec = SdiLaunchSpec {
             profile_dir: PathBuf::from("C:\\tmp\\prof"),
             open_path: Some(PathBuf::from("--a & b.docx")),
+            open_as_copy: None,
             new_from_template: None,
             edit_template: false,
             locale: Some(Locale::En),
@@ -2500,6 +2535,71 @@ mod tests {
         assert!(rebuilt_empty.is_confined());
         assert!(rebuilt_empty.read_roots().is_empty());
         assert!(rebuilt_empty.write_roots().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sdi_open_as_copy_and_execute_open_file_as_copy_leave_doc_untitled() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rocx-nio-copy-{nanos}"));
+        let allowed_dir = root.join("allowed");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+
+        let copy_spec = SdiLaunchSpec {
+            profile_dir: PathBuf::from("C:\\tmp\\prof"),
+            open_path: None,
+            open_as_copy: Some(PathBuf::from("Copy Source.docx")),
+            new_from_template: None,
+            edit_template: false,
+            locale: Some(Locale::En),
+            chrome_mode: Some(ChromeMode::ModernRibbon),
+            confined: false,
+            read_roots: Vec::new(),
+            write_roots: Vec::new(),
+        };
+        let mut copy_argv = vec!["rocx".to_owned()];
+        copy_argv.extend(
+            build_sdi_args(&copy_spec)
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned()),
+        );
+        let parsed_copy = crate::cli::parse_cli_args(copy_argv).expect("parse copy SDI args");
+        assert_eq!(
+            parsed_copy.open_as_copy,
+            Some(PathBuf::from("Copy Source.docx"))
+        );
+
+        let sandbox = PathSandbox::confined(vec![allowed_dir.clone()], vec![allowed_dir.clone()]);
+        let session = EditorSession::new_blank(SessionConfig {
+            sandbox,
+            ..SessionConfig::default()
+        })
+        .unwrap();
+        let profile = ProfilePaths::from_root(root.join("profile"));
+        let mut state = DocumentWindowState::from_startup(
+            session,
+            profile,
+            DesktopSettings::default(),
+            rocx_store::TemplateUpdateOutcome::NoAttachedTemplate,
+            true,
+        );
+
+        let allowed_file = allowed_dir.join("copy_source.docx");
+        std::fs::write(
+            &allowed_file,
+            rocx_store::OoxmlPackage::new_blank().to_bytes().unwrap(),
+        )
+        .unwrap();
+        let before_recents = state.settings.recent_files.clone();
+        super::execute_open_file_as_copy(&mut state, &allowed_file).expect("open as copy");
+        assert_eq!(state.session.lifecycle().source_path, None);
+        assert_eq!(state.session.lifecycle().display_name, None);
+        assert!(state.session.requires_save_as());
+        assert_eq!(state.settings.recent_files, before_recents);
 
         let _ = std::fs::remove_dir_all(&root);
     }

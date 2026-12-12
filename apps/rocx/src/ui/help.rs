@@ -37,6 +37,7 @@ pub const HELP_PRIORITY_OVERLAY: u8 = 40;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorkspaceHelpRegion {
     StartScreen,
+    DocumentLibrary,
     FileBackstage,
     DocumentCanvas,
     Rulers,
@@ -55,6 +56,7 @@ impl WorkspaceHelpRegion {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::StartScreen => "start-screen",
+            Self::DocumentLibrary => "document-library",
             Self::FileBackstage => "file-backstage",
             Self::DocumentCanvas => "document-canvas",
             Self::Rulers => "rulers",
@@ -901,6 +903,7 @@ mod tests {
 
         for region in [
             WorkspaceHelpRegion::StartScreen,
+            WorkspaceHelpRegion::DocumentLibrary,
             WorkspaceHelpRegion::FileBackstage,
             WorkspaceHelpRegion::DocumentCanvas,
             WorkspaceHelpRegion::Rulers,

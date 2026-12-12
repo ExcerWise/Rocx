@@ -27,7 +27,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,10 +53,11 @@ fun ClassicMenuToolbar(
     isBusy: Boolean,
     onSlotClick: (AndroidChromeSlot) -> Unit,
     modifier: Modifier = Modifier,
+    hiddenToolbarIds: Set<String> = emptySet(),
+    onToggleToolbarVisibility: (String) -> Unit = {},
 ) {
     var openMenuId by remember { mutableStateOf<String?>(null) }
     var showToolbarVisibilityMenu by remember { mutableStateOf(false) }
-    val hiddenToolbarIds = remember { mutableStateMapOf<String, Boolean>() }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -187,7 +187,7 @@ fun ClassicMenuToolbar(
                             onDismissRequest = { showToolbarVisibilityMenu = false },
                         ) {
                             toolbars.forEach { toolbar ->
-                                val visible = hiddenToolbarIds[toolbar.id] != true
+                                val visible = toolbar.id !in hiddenToolbarIds
                                 DropdownMenuItem(
                                     text = {
                                         AscenderSafeText(
@@ -205,7 +205,7 @@ fun ClassicMenuToolbar(
                                         }
                                     },
                                     onClick = {
-                                        hiddenToolbarIds[toolbar.id] = visible
+                                        onToggleToolbarVisibility(toolbar.id)
                                     },
                                 )
                             }
@@ -216,7 +216,7 @@ fun ClassicMenuToolbar(
 
             // Visible Classic Toolbars
             toolbars.forEach { toolbar ->
-                val visible = hiddenToolbarIds[toolbar.id] != true
+                val visible = toolbar.id !in hiddenToolbarIds
                 if (visible) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     Row(

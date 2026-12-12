@@ -221,6 +221,7 @@ pub const DEFAULT_QAT_SLOTS: &[&str] = &[
 pub const QAT_CUSTOMIZABLE_SLOTS: &[&str] = &[
     "file.new",
     "file.startScreen",
+    "file.documentLibrary",
     "file.open",
     "file.save",
     "file.saveAs",
@@ -278,6 +279,15 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         SlotShape::Icon,
         "file.startScreen",
         None,
+        None,
+        None,
+    ),
+    slot(
+        "file.documentLibrary",
+        SlotDispatchKind::Command,
+        SlotShape::Icon,
+        "file.documentLibrary",
+        Some("file.documentLibraryTooltip"),
         None,
         None,
     ),
@@ -2857,6 +2867,7 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                 "file.print",
                 "file.updateAttachedTemplate",
                 "file.properties",
+                "file.documentLibrary",
                 "app.settings",
                 "file.exit",
             ],
@@ -3497,6 +3508,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Slot("file.print"),
             ClassicMenuItem::Separator,
             ClassicMenuItem::Slot("file.properties"),
+            ClassicMenuItem::Slot("file.documentLibrary"),
             ClassicMenuItem::Separator,
             ClassicMenuItem::Slot("file.exit"),
         ],
@@ -7131,6 +7143,24 @@ mod tests {
         assert!(ribbon_slots.contains("file.startScreen"));
         assert!(file_menu.contains("file.startScreen"));
         assert!(super::QAT_CUSTOMIZABLE_SLOTS.contains(&"file.startScreen"));
+
+        let lib_desc = slot_descriptor("file.documentLibrary").expect("file.documentLibrary");
+        assert_eq!(lib_desc.label_key, "file.documentLibrary");
+        assert_eq!(lib_desc.tooltip_key, Some("file.documentLibraryTooltip"));
+        assert!(ribbon_slots.contains("file.documentLibrary"));
+        assert!(file_menu.contains("file.documentLibrary"));
+        assert!(super::QAT_CUSTOMIZABLE_SLOTS.contains(&"file.documentLibrary"));
+        let lib_pos = file_menu_spec
+            .items
+            .iter()
+            .position(|item| matches!(item, ClassicMenuItem::Slot("file.documentLibrary")))
+            .expect("file.documentLibrary in classic file menu");
+        let props_pos = file_menu_spec
+            .items
+            .iter()
+            .position(|item| matches!(item, ClassicMenuItem::Slot("file.properties")))
+            .expect("file.properties in classic file menu");
+        assert_eq!(lib_pos, props_pos + 1);
 
         let hf_tab = RIBBON_TABS
             .iter()

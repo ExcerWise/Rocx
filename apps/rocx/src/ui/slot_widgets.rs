@@ -761,6 +761,7 @@ pub(crate) fn parse_rgb_hex_u24(hex: &str) -> u32 {
 pub fn slot_icon(slot_id: &str) -> IconName {
     match slot_id {
         "file.startScreen" => IconName::House,
+        "file.documentLibrary" => IconName::BookOpen,
         "file.new" => IconName::FilePlus,
         "file.newFromTemplate" => IconName::FileBadge,
         "file.open" => IconName::FolderOpen,
