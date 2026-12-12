@@ -2979,6 +2979,30 @@ mod tests {
             super::count_classic_menu_entries(file_menu, &data_with_recent);
         assert_eq!(file_items_with_recent, file_items_no_recent + 1);
         assert_eq!(file_seps_with_recent, file_seps_no_recent + 1);
+
+        let lib_idx = file_menu
+            .items
+            .iter()
+            .position(|item| {
+                matches!(
+                    item,
+                    crate::chrome_router::ProjectedClassicMenuItem::Slot(s)
+                        if s.descriptor.id == "file.documentLibrary"
+                )
+            })
+            .expect("file.documentLibrary in projected file menu");
+        let props_idx = file_menu
+            .items
+            .iter()
+            .position(|item| {
+                matches!(
+                    item,
+                    crate::chrome_router::ProjectedClassicMenuItem::Slot(s)
+                        if s.descriptor.id == "file.properties"
+                )
+            })
+            .expect("file.properties in projected file menu");
+        assert_eq!(lib_idx, props_idx + 1);
     }
 
     #[test]

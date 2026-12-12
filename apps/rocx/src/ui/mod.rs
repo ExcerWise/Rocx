@@ -5,6 +5,7 @@ pub mod canvas;
 mod canvas_interaction;
 pub mod classic;
 pub mod dialogs;
+pub mod document_library;
 pub mod help;
 pub mod image_pane;
 pub mod keytips;
@@ -29,7 +30,7 @@ pub mod toolbar_layout;
 pub mod version_pane;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -45,8 +46,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, DismissEvent,
     DragMoveEvent, Entity, ExternalPaths, FocusHandle, FocusOutEvent, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
     Render, Role, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, point,
     px, size,
@@ -86,23 +87,31 @@ use crate::chrome_router::{
     localized_command_error, localized_session_command_error,
 };
 use crate::control_bridge::ControlBridge;
+use crate::document_library::{
+    DocumentLibraryModel, DocumentLibrarySearchScope, LibraryTextCache, ScannedLibraryRoot,
+    add_library_folder, build_document_library_model, collect_all_scanned_paths,
+    compile_library_matcher, hide_documents, remove_library_folder, scan_library_folders,
+    search_library_content_batch, show_documents, toggle_folder_collapsed,
+    toggle_folder_show_hidden,
+};
 use crate::feature_groups::FeatureGroup;
 use crate::keymap_bridge::{
     KeyDispatch, current_key_platform, is_escape_key, translate_keystroke_with_keymap,
 };
-use crate::limits::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX};
+use crate::limits::{DEFAULT_WINDOW_HEIGHT_PX, DEFAULT_WINDOW_WIDTH_PX, MAX_LIBRARY_PREVIEWS};
 use crate::measurement::MeasurementSystem;
 use crate::native_io::{
     FileDialogKind, NativeIoError, SaveOutcome, SdiLaunchSpec, build_async_file_dialog,
     default_docx_save_target, default_export_target, default_save_target_for_session,
     execute_apply_concordance, execute_export, execute_import_styles, execute_insert_image,
     execute_new_blank_document, execute_new_from_template, execute_open_file,
-    execute_open_file_with_retry, execute_replace_image, execute_save_as_detailed,
-    execute_save_direct_detailed, is_hwpx_path, is_markdown_path, is_odt_path,
-    resolve_master_subdoc_target, sdi_spec_from_state, spawn_sdi_window,
+    execute_open_file_as_copy, execute_open_file_with_retry, execute_replace_image,
+    execute_save_as_detailed, execute_save_direct_detailed, is_hwpx_path, is_markdown_path,
+    is_odt_path, resolve_master_subdoc_target, sdi_spec_from_state, spawn_sdi_window,
 };
 use crate::profile::{
-    sync_profile_custom_dictionary, sync_profile_proofing_settings, sync_profile_user_dictionaries,
+    DocumentPreviewSize, sync_profile_custom_dictionary, sync_profile_proofing_settings,
+    sync_profile_user_dictionaries,
 };
 use crate::recovery_bridge::{
     RecoveryCoordinator, discard_recoverable_draft_in_sandbox, recovery_dir_allowed_by_sandbox,
@@ -143,6 +152,9 @@ use crate::ui::classic::{
     ClassicChromeProps, ClassicMenuBuildData, ClassicMenuCallbacks, ClassicMenuHostState,
     ClassicMenuWorkspaceInputs, MenuBarNavOutcome, build_classic_popup_menu, render_classic_chrome,
     toggle_classic_toolbar_visibility,
+};
+use crate::ui::document_library::{
+    DocumentLibraryCallbacks, DocumentLibraryProps, render_document_library,
 };
 use crate::ui::help::{
     HELP_PRIORITY_CONTAINER, HELP_PRIORITY_REGION, HelpHitRegistry, HelpPickClickOutcome,
@@ -765,6 +777,7 @@ pub struct AppWorkspaceView {
     zoom_slider: Entity<SliderState>,
     find_input: Option<Entity<InputState>>,
     start_screen_search_input: Option<Entity<InputState>>,
+    document_library_search_input: Option<Entity<InputState>>,
     nav_tab: NavigationTabKind,
     find_query: String,
     find_match_case: bool,
@@ -853,6 +866,15 @@ pub struct AppWorkspaceView {
     recent_preview_keys_source: Option<(Vec<PathBuf>, bool)>,
     recent_preview_keys: BTreeMap<PathBuf, Result<TemplatePreviewKey, String>>,
     recent_preview_cache: TemplatePreviewCache,
+    library_scanned_roots: Vec<ScannedLibraryRoot>,
+    library_scan_generation: u64,
+    library_search_generation: u64,
+    library_content_matches: Option<BTreeSet<PathBuf>>,
+    library_text_cache: Arc<std::sync::Mutex<LibraryTextCache>>,
+    library_preview_keys: BTreeMap<PathBuf, Result<TemplatePreviewKey, String>>,
+    library_preview_cache: TemplatePreviewCache,
+    library_preview_queue: VecDeque<(TemplatePreviewKey, PathBuf)>,
+    library_preview_in_flight: usize,
     live_preview_ctrl: LivePreviewController,
     live_preview_debounce_task: Option<Task<()>>,
     auto_save_interval_active: Option<crate::profile::AutoSaveInterval>,
@@ -1072,6 +1094,7 @@ impl AppWorkspaceView {
             dialog_host: dialogs::DialogHost::default(),
             find_input: None,
             start_screen_search_input: None,
+            document_library_search_input: None,
             nav_tab: NavigationTabKind::Headings,
             find_query: String::new(),
             find_match_case: false,
@@ -1159,6 +1182,15 @@ impl AppWorkspaceView {
             recent_preview_keys_source: None,
             recent_preview_keys: BTreeMap::new(),
             recent_preview_cache: TemplatePreviewCache::default(),
+            library_scanned_roots: Vec::new(),
+            library_scan_generation: 0,
+            library_search_generation: 0,
+            library_content_matches: None,
+            library_text_cache: Arc::new(std::sync::Mutex::new(LibraryTextCache::default())),
+            library_preview_keys: BTreeMap::new(),
+            library_preview_cache: TemplatePreviewCache::with_capacity(MAX_LIBRARY_PREVIEWS),
+            library_preview_queue: VecDeque::new(),
+            library_preview_in_flight: 0,
             live_preview_ctrl: LivePreviewController::default(),
             live_preview_debounce_task: None,
             auto_save_interval_active: None,
@@ -1343,6 +1375,9 @@ impl AppWorkspaceView {
             }
             HostRequestedAction::StartScreen => {
                 self.trigger_open_start_screen(window, cx);
+            }
+            HostRequestedAction::DocumentLibrary => {
+                self.open_document_library(window, cx);
             }
             HostRequestedAction::Exit => {
                 self.trigger_exit_window(window, cx);
@@ -1694,6 +1729,9 @@ impl AppWorkspaceView {
             PendingLifecycleAction::OpenDocument { path: Some(path) } => {
                 self.apply_picked_file(FileDialogKind::Open, &path, window, cx);
             }
+            PendingLifecycleAction::OpenAsCopy { path } => {
+                self.apply_open_as_copy(&path, window, cx);
+            }
             PendingLifecycleAction::OpenDocument { path: None } => {
                 self.open_native_multi_file_dialog(FileDialogKind::Open, window, cx);
             }
@@ -1702,6 +1740,9 @@ impl AppWorkspaceView {
             }
             PendingLifecycleAction::NewFromTemplate { path: None } => {
                 self.open_native_file_dialog(FileDialogKind::NewFromTemplate, window, cx);
+            }
+            PendingLifecycleAction::CreateMasterDocument { paths } => {
+                self.apply_create_master_from_library(&paths, window, cx);
             }
             PendingLifecycleAction::ShowStartScreen => {
                 if self.state.is_dirty() {
@@ -2241,11 +2282,27 @@ impl AppWorkspaceView {
     }
 
     fn launch_paths_in_new_editors(&mut self, paths: &[PathBuf]) {
-        let (opened, errors) = dialogs::multi_open_dialog::open_files_in_new_editors(
-            &self.state,
-            paths,
-            spawn_sdi_window,
-        );
+        self.launch_paths_in_new_editors_with_mode(paths, false);
+    }
+
+    fn launch_copy_paths_in_new_editors(&mut self, paths: &[PathBuf]) {
+        self.launch_paths_in_new_editors_with_mode(paths, true);
+    }
+
+    fn launch_paths_in_new_editors_with_mode(&mut self, paths: &[PathBuf], as_copy: bool) {
+        let (opened, errors) = if as_copy {
+            dialogs::multi_open_dialog::open_files_as_copy_in_new_editors(
+                &self.state,
+                paths,
+                spawn_sdi_window,
+            )
+        } else {
+            dialogs::multi_open_dialog::open_files_in_new_editors(
+                &self.state,
+                paths,
+                spawn_sdi_window,
+            )
+        };
         self.state.chrome.last_status_banner =
             Some(dialogs::multi_open_dialog::format_opened_editors_banner(
                 self.state.session.locale(),
@@ -6722,6 +6779,718 @@ impl AppWorkspaceView {
         self.open_document_path(path, window, cx);
     }
 
+    pub(crate) fn open_document_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_backstage(window, cx);
+        let from_start = self.state.chrome.start_screen.visible;
+        self.state.chrome.start_screen.visible = false;
+        self.state.chrome.document_library.visible = true;
+        self.state.chrome.document_library.return_to_start_screen = from_start;
+        self.state.chrome.document_library.selected_paths.clear();
+        self.state.chrome.document_library.anchor_path = None;
+        self.trigger_library_folder_scan(cx);
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_document_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.library_preview_cache.drain_gpu_drops(window);
+        let return_to_start = self.state.chrome.document_library.return_to_start_screen;
+        self.state.chrome.document_library.visible = false;
+        self.state.chrome.document_library.return_to_start_screen = false;
+        self.state.chrome.document_library.selected_paths.clear();
+        self.state.chrome.document_library.anchor_path = None;
+        if return_to_start {
+            self.state.chrome.start_screen.visible = true;
+            window.focus(&self.focus_handle, cx);
+        } else {
+            self.apply_backstage_focus(Some(BackstageFocusTarget::Canvas), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn ensure_document_library_search_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some(ref existing) = self.document_library_search_input {
+            return existing.clone();
+        }
+        let placeholder =
+            catalog(self.state.session.locale()).translate("documentLibrary.searchPlaceholder");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let initial_query = self.state.chrome.document_library.search_query.clone();
+        if !initial_query.is_empty() {
+            input.update(cx, |inp, cx| inp.set_value(initial_query, window, cx));
+        }
+        let sub = cx.subscribe_in(&input, window, |view, entity, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.state.chrome.document_library.search_query =
+                    entity.read(cx).value().to_string();
+                view.update_library_search_filter(cx);
+                cx.notify();
+            }
+        });
+        self._chrome_subscriptions.push(sub);
+        self.document_library_search_input = Some(input.clone());
+        input
+    }
+
+    fn trigger_library_folder_scan(&mut self, cx: &mut Context<Self>) {
+        self.library_scan_generation = self.library_scan_generation.wrapping_add(1);
+        let generation = self.library_scan_generation;
+        let folders = self.state.settings.document_library.folders.clone();
+        if folders.is_empty() {
+            self.library_scanned_roots.clear();
+            self.library_preview_keys.clear();
+            self.library_preview_queue.clear();
+            self.library_content_matches = None;
+            self.state.chrome.document_library.scanning = false;
+            self.state
+                .chrome
+                .document_library
+                .reset_content_search_progress();
+            return;
+        }
+        self.state.chrome.document_library.scanning = true;
+        let sandbox = self.state.session.sandbox().clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let scanned = cx
+                .background_executor()
+                .spawn(async move { scan_library_folders(&folders, &sandbox) })
+                .await;
+            cx.update(|app| {
+                let _ = weak.update(app, |view, cx| {
+                    if view.library_scan_generation != generation {
+                        return;
+                    }
+                    view.state.chrome.document_library.scanning = false;
+                    view.library_scanned_roots = scanned;
+                    view.library_preview_keys.clear();
+                    view.library_preview_queue.clear();
+                    let all_paths = collect_all_scanned_paths(&view.library_scanned_roots);
+                    let sandbox = view.state.session.sandbox();
+                    for path in all_paths {
+                        view.library_preview_keys
+                            .insert(path.clone(), probe_template_preview_key(&path, sandbox));
+                    }
+                    view.update_library_search_filter(cx);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn update_library_search_filter(&mut self, cx: &mut Context<Self>) {
+        let lib = &mut self.state.chrome.document_library;
+        let query = lib.search_query.clone();
+        let use_regex = lib.use_regex;
+        match compile_library_matcher(&query, use_regex) {
+            Ok(Some(_)) => {
+                lib.regex_error = None;
+                if lib.search_scope == DocumentLibrarySearchScope::Contents {
+                    self.spawn_library_content_search(cx);
+                } else {
+                    self.library_search_generation = self.library_search_generation.wrapping_add(1);
+                    self.state
+                        .chrome
+                        .document_library
+                        .reset_content_search_progress();
+                    self.library_content_matches = None;
+                }
+            }
+            Ok(None) => {
+                lib.regex_error = None;
+                lib.reset_content_search_progress();
+                self.library_search_generation = self.library_search_generation.wrapping_add(1);
+                self.library_content_matches = None;
+            }
+            Err(err) => {
+                lib.regex_error = Some(err);
+                lib.reset_content_search_progress();
+                self.library_search_generation = self.library_search_generation.wrapping_add(1);
+                self.library_content_matches = None;
+            }
+        }
+    }
+
+    fn spawn_library_content_search(&mut self, cx: &mut Context<Self>) {
+        const LIBRARY_CONTENT_SEARCH_BATCH_BUDGET: Duration = Duration::from_millis(40);
+
+        self.library_search_generation = self.library_search_generation.wrapping_add(1);
+        let generation = self.library_search_generation;
+        let query = self.state.chrome.document_library.search_query.clone();
+        let use_regex = self.state.chrome.document_library.use_regex;
+        let Ok(Some(mut matcher)) = compile_library_matcher(&query, use_regex) else {
+            self.state
+                .chrome
+                .document_library
+                .reset_content_search_progress();
+            self.library_content_matches = None;
+            return;
+        };
+        let mut paths = collect_all_scanned_paths(&self.library_scanned_roots);
+        if paths.is_empty() {
+            self.state
+                .chrome
+                .document_library
+                .reset_content_search_progress();
+            self.library_content_matches = Some(BTreeSet::new());
+            return;
+        }
+        let total = paths.len();
+        self.state
+            .chrome
+            .document_library
+            .begin_content_search(total);
+        self.library_content_matches = Some(BTreeSet::new());
+        cx.notify();
+
+        let mut sandbox = self.state.session.sandbox().clone();
+        let mut text_cache = Arc::clone(&self.library_text_cache);
+        let weak = cx.entity().downgrade();
+
+        cx.spawn(async move |_, cx| {
+            let mut cursor = 0usize;
+            while cursor < total {
+                let (ret_paths, next_cursor, batch_matches, ret_matcher, ret_sandbox, ret_cache) =
+                    cx.background_executor()
+                        .spawn(async move {
+                            let (next_cursor, batch_matches) = search_library_content_batch(
+                                &paths,
+                                cursor,
+                                &matcher,
+                                &sandbox,
+                                &text_cache,
+                                LIBRARY_CONTENT_SEARCH_BATCH_BUDGET,
+                            );
+                            (
+                                paths,
+                                next_cursor,
+                                batch_matches,
+                                matcher,
+                                sandbox,
+                                text_cache,
+                            )
+                        })
+                        .await;
+                paths = ret_paths;
+                matcher = ret_matcher;
+                sandbox = ret_sandbox;
+                text_cache = ret_cache;
+                let finished = next_cursor >= total;
+
+                let keep_going = cx.update(|app| {
+                    weak.update(app, |view, cx| {
+                        if view.library_search_generation != generation {
+                            return false;
+                        }
+                        view.state
+                            .chrome
+                            .document_library
+                            .update_content_search_progress(next_cursor, total);
+                        view.library_content_matches
+                            .get_or_insert_with(BTreeSet::new)
+                            .extend(batch_matches);
+                        if finished {
+                            view.state
+                                .chrome
+                                .document_library
+                                .reset_content_search_progress();
+                        }
+                        cx.notify();
+                        !finished
+                    })
+                    .unwrap_or(false)
+                });
+                if !keep_going {
+                    break;
+                }
+                cursor = next_cursor;
+            }
+        })
+        .detach();
+    }
+
+    fn build_library_previews_map(&self) -> BTreeMap<PathBuf, TemplatePreviewEntry> {
+        let mut previews = BTreeMap::new();
+        for (path, key_res) in &self.library_preview_keys {
+            let entry = match key_res {
+                Ok(key) => self.library_preview_cache.peek(key),
+                Err(_) => Some(TemplatePreviewEntry::Failed),
+            };
+            if let Some(preview) = entry {
+                previews.insert(path.clone(), preview);
+            }
+        }
+        previews
+    }
+
+    fn build_projected_library_model(&self) -> DocumentLibraryModel {
+        let previews = self.build_library_previews_map();
+        build_document_library_model(
+            &self.library_scanned_roots,
+            &self.state.settings.document_library,
+            &self.state.chrome.document_library,
+            self.library_content_matches.as_ref(),
+            &previews,
+        )
+    }
+
+    fn sync_library_previews(
+        &mut self,
+        visible_paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.library_preview_cache.drain_gpu_drops(window);
+        if !self.state.chrome.document_library.visible {
+            return;
+        }
+        for path in visible_paths {
+            let Some(Ok(key)) = self.library_preview_keys.get(path).cloned() else {
+                continue;
+            };
+            if self.library_preview_cache.get_and_touch(&key).is_none()
+                && !self.library_preview_cache.is_in_flight(&key)
+                && !self.library_preview_queue.iter().any(|(k, _)| k == &key)
+            {
+                self.library_preview_queue.push_back((key, path.clone()));
+            }
+        }
+        self.pump_library_preview_queue(cx);
+    }
+
+    fn pump_library_preview_queue(&mut self, cx: &mut Context<Self>) {
+        const MAX_CONCURRENT_LIBRARY_PREVIEWS: usize = 4;
+        while self.library_preview_in_flight < MAX_CONCURRENT_LIBRARY_PREVIEWS {
+            let Some((key, path)) = self.library_preview_queue.pop_front() else {
+                break;
+            };
+            if !self.library_preview_cache.mark_in_flight(key.clone()) {
+                continue;
+            }
+            self.library_preview_in_flight += 1;
+            let sandbox = self.state.session.sandbox().clone();
+            let fonts = self.state.session.fonts_arc().clone();
+            let cache_dir = self.state.profile.recent_thumbnails_dir();
+            let weak = cx.entity().downgrade();
+            let bg_key = key.clone();
+            let bg_path = path.clone();
+
+            cx.spawn(async move |_, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let (fresh_key, rgba) = load_or_render_recent_thumbnail(
+                            &bg_path, &bg_key, &cache_dir, &sandbox, &fonts,
+                        )?;
+                        let img = template_thumbnail_into_render_image(rgba)?;
+                        Ok::<_, String>((fresh_key, img))
+                    })
+                    .await;
+
+                cx.update(|app| {
+                    let _ = weak.update(app, |view, cx| {
+                        view.library_preview_in_flight =
+                            view.library_preview_in_flight.saturating_sub(1);
+                        match result {
+                            Ok((fresh_key, img)) => {
+                                if fresh_key != key {
+                                    view.library_preview_cache.clear_in_flight(&key);
+                                    if matches!(
+                                        view.library_preview_keys.get(&path),
+                                        Some(Ok(cur)) if cur == &key
+                                    ) {
+                                        view.library_preview_keys
+                                            .insert(path, Ok(fresh_key.clone()));
+                                    }
+                                }
+                                view.library_preview_cache
+                                    .insert(fresh_key, TemplatePreviewEntry::Ready(img));
+                            }
+                            Err(_) => {
+                                view.library_preview_cache
+                                    .insert(key, TemplatePreviewEntry::Failed);
+                            }
+                        }
+                        view.pump_library_preview_queue(cx);
+                        cx.notify();
+                    });
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn pick_and_add_library_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.async_file_dialog_active {
+            return;
+        }
+        self.async_file_dialog_active = true;
+        let title =
+            catalog(self.state.session.locale()).translate("documentLibrary.pickFolderTitle");
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title(&title)
+            .set_parent(window);
+        let fut = dialog.pick_folder();
+        let win_handle = window.window_handle();
+        let weak = cx.entity().downgrade();
+
+        cx.spawn(async move |_, cx| {
+            let picked = fut.await;
+            cx.update(|app| {
+                if let Some(view_entity) = weak.upgrade() {
+                    view_entity.update(app, |view, _| {
+                        view.async_file_dialog_active = false;
+                    });
+                }
+                if let Some(path) = picked.map(|h| h.path().to_path_buf()) {
+                    let _ = win_handle.update(app, |_, _, app| {
+                        if let Some(view_entity) = weak.upgrade() {
+                            view_entity.update(app, |view, cx| {
+                                view.add_library_folder_path(path, cx);
+                            });
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn add_library_folder_path(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            self.state.chrome.last_status_banner =
+                Some(catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"));
+            cx.notify();
+            return;
+        }
+        if let Err(err) = self.state.session.sandbox().resolve_read_dir(&folder) {
+            self.state.chrome.last_status_banner = Some(err.to_string());
+            cx.notify();
+            return;
+        }
+        if add_library_folder(&mut self.state.settings.document_library, folder) {
+            self.state.chrome.last_status_banner = None;
+            let _ = self.state.sync_and_persist_settings();
+            self.trigger_library_folder_scan(cx);
+            cx.notify();
+        }
+    }
+
+    fn remove_library_folder_path(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        if remove_library_folder(&mut self.state.settings.document_library, folder) {
+            let _ = self.state.sync_and_persist_settings();
+            self.trigger_library_folder_scan(cx);
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .prune_selection_to_visible(&model.visible_paths_order);
+            cx.notify();
+        }
+    }
+
+    fn toggle_library_show_hidden(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let _ = toggle_folder_show_hidden(&mut self.state.settings.document_library, folder);
+        let _ = self.state.sync_and_persist_settings();
+        let model = self.build_projected_library_model();
+        self.state
+            .chrome
+            .document_library
+            .prune_selection_to_visible(&model.visible_paths_order);
+        cx.notify();
+    }
+
+    fn toggle_library_section_collapsed(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        let _ = toggle_folder_collapsed(&mut self.state.settings.document_library, folder);
+        let _ = self.state.sync_and_persist_settings();
+        let model = self.build_projected_library_model();
+        self.state
+            .chrome
+            .document_library
+            .prune_selection_to_visible(&model.visible_paths_order);
+        cx.notify();
+    }
+
+    fn toggle_recent_section_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.state.settings.recent_section_collapsed =
+            !self.state.settings.recent_section_collapsed;
+        let _ = self.state.sync_and_persist_settings();
+        cx.notify();
+    }
+
+    fn toggle_templates_section_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.state.settings.templates_section_collapsed =
+            !self.state.settings.templates_section_collapsed;
+        let _ = self.state.sync_and_persist_settings();
+        cx.notify();
+    }
+
+    fn set_recent_preview_size(&mut self, size: DocumentPreviewSize, cx: &mut Context<Self>) {
+        if self.state.settings.recent_preview_size != size {
+            self.state.settings.recent_preview_size = size;
+            let _ = self.state.sync_and_persist_settings();
+            cx.notify();
+        }
+    }
+
+    fn set_templates_preview_size(&mut self, size: DocumentPreviewSize, cx: &mut Context<Self>) {
+        if self.state.settings.templates_preview_size != size {
+            self.state.settings.templates_preview_size = size;
+            let _ = self.state.sync_and_persist_settings();
+            cx.notify();
+        }
+    }
+
+    fn set_document_library_preview_size(
+        &mut self,
+        size: DocumentPreviewSize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.settings.document_library.preview_size != size {
+            self.state.settings.document_library.preview_size = size;
+            let _ = self.state.sync_and_persist_settings();
+            cx.notify();
+        }
+    }
+
+    fn handle_library_card_click(
+        &mut self,
+        path: PathBuf,
+        modifiers: Modifiers,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if click_count >= 2 {
+            self.state.chrome.document_library.select_single(path.clone());
+            self.document_library_open_paths(vec![path], window, cx);
+            return;
+        }
+        if modifiers.secondary(cx) {
+            self.state.chrome.document_library.toggle_select(path);
+        } else if modifiers.shift {
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .select_range(&model.visible_paths_order, &path);
+        } else {
+            self.state.chrome.document_library.select_single(path);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn can_replace_current_window_silently(&self) -> bool {
+        !self.state.is_dirty()
+            && self.state.session.lifecycle().source_path.is_none()
+            && rocx_commands::compute_package_text_summary(self.state.session.package()).char_count
+                == 0
+    }
+
+    fn validate_library_open_path(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            self.state.chrome.last_status_banner =
+                Some(catalog(self.state.session.locale()).translate("canvas.dropReasonSymlink"));
+            cx.notify();
+            return false;
+        }
+        if let Err(err) = self.state.session.sandbox().resolve_read_path(path) {
+            self.state.chrome.last_status_banner = Some(err.to_string());
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn document_library_open_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = dialogs::multi_open_dialog::dedup_paths_preserving_order(paths);
+        if paths.is_empty() {
+            return;
+        }
+        if paths.len() == 1 {
+            self.open_document_path(paths[0].clone(), window, cx);
+            return;
+        }
+        if self.can_replace_current_window_silently() {
+            let first = paths[0].clone();
+            let rest = &paths[1..];
+            if !rest.is_empty() {
+                self.launch_paths_in_new_editors(rest);
+            }
+            self.open_document_path(first, window, cx);
+        } else {
+            self.launch_paths_in_new_editors(&paths);
+            self.close_document_library(window, cx);
+        }
+    }
+
+    fn document_library_open_as_copy_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = dialogs::multi_open_dialog::dedup_paths_preserving_order(paths);
+        if paths.is_empty() {
+            return;
+        }
+        if paths.len() == 1 {
+            self.open_document_as_copy_path(paths[0].clone(), window, cx);
+            return;
+        }
+        if self.can_replace_current_window_silently() {
+            let first = paths[0].clone();
+            let rest = &paths[1..];
+            if !rest.is_empty() {
+                self.launch_copy_paths_in_new_editors(rest);
+            }
+            self.open_document_as_copy_path(first, window, cx);
+        } else {
+            self.launch_copy_paths_in_new_editors(&paths);
+            self.close_document_library(window, cx);
+        }
+    }
+
+    fn open_document_as_copy_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.validate_library_open_path(&path, cx) {
+            return;
+        }
+        self.close_backstage(window, cx);
+        let action = PendingLifecycleAction::OpenAsCopy { path };
+        if self.state.request_dirty_guard(action.clone()) {
+            self.execute_pending_lifecycle_action(action, window, cx);
+        } else {
+            self.sync_active_dialog_to_window(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_open_as_copy(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match execute_open_file_as_copy(&mut self.state, path) {
+            Ok(_) => {
+                self.state.chrome.last_status_banner = None;
+                let focus_target = dismiss_start_screen_state(&mut self.state.chrome);
+                self.state.chrome.document_library.return_to_start_screen = false;
+                self.reset_document_switch_caches();
+                self.canvas_view
+                    .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+                self.apply_backstage_focus(focus_target, window, cx);
+            }
+            Err(err) => {
+                self.state.chrome.last_status_banner = Some(err.to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    fn document_library_create_master_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = dialogs::multi_open_dialog::dedup_paths_preserving_order(paths);
+        if paths.len() <= 1 {
+            return;
+        }
+        let has_docx = paths.iter().any(|p| {
+            p.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+        });
+        if !has_docx {
+            self.state.chrome.last_status_banner = Some(
+                catalog(self.state.session.locale())
+                    .translate("documentLibrary.createMasterNoDocx"),
+            );
+            cx.notify();
+            return;
+        }
+        let action = PendingLifecycleAction::CreateMasterDocument { paths };
+        if self.state.request_dirty_guard(action.clone()) {
+            self.execute_pending_lifecycle_action(action, window, cx);
+        } else {
+            self.sync_active_dialog_to_window(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn apply_create_master_from_library(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match dialogs::multi_open_dialog::create_master_document_from_files(
+            &mut self.state,
+            paths,
+        ) {
+            Ok((count, master_state)) => {
+                self.dialog_host.master_document = master_state;
+                self.state.chrome.backstage_open = false;
+                let focus_target = dismiss_start_screen_state(&mut self.state.chrome);
+                self.state.chrome.document_library.return_to_start_screen = false;
+                self.reset_document_switch_caches();
+                self.state.sync_chrome_from_session();
+                self.state.chrome.active_dialog = ActiveDialog::MasterDocument;
+                self.sync_active_dialog_to_window(window, cx);
+                self.canvas_view
+                    .update(cx, |cv, cv_cx| cv.notify_ime_and_selection(window, cv_cx));
+                self.apply_backstage_focus(focus_target, window, cx);
+                self.state.chrome.last_status_banner = Some(
+                    dialogs::multi_open_dialog::format_created_master_banner(
+                        self.state.session.locale(),
+                        count,
+                    ),
+                );
+            }
+            Err(err) => {
+                self.state.chrome.last_status_banner = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
+    fn document_library_hide_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if hide_documents(&mut self.state.settings.document_library, &paths) > 0 {
+            let _ = self.state.sync_and_persist_settings();
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .prune_selection_to_visible(&model.visible_paths_order);
+            cx.notify();
+        }
+    }
+
+    fn document_library_show_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if show_documents(&mut self.state.settings.document_library, &paths) > 0 {
+            let _ = self.state.sync_and_persist_settings();
+            cx.notify();
+        }
+    }
+
     fn new_from_template_path(
         &mut self,
         path: PathBuf,
@@ -7543,7 +8312,7 @@ impl Render for AppWorkspaceView {
         self.sync_ui_scale(window, cx);
         if !self.initial_focus_set {
             self.initial_focus_set = true;
-            if self.state.chrome.start_screen.visible {
+            if self.state.chrome.start_screen.visible || self.state.chrome.document_library.visible {
                 window.focus(&self.focus_handle, cx);
             } else {
                 let canvas_focus = self.canvas_view.read(cx).focus_handle(cx);
@@ -7723,6 +8492,31 @@ impl Render for AppWorkspaceView {
         self.help_hit_registry.clear();
         let help_reg = self.help_registry_if_active();
         let cat = catalog(self.state.session.locale());
+        if self.state.chrome.document_library.visible {
+            let search_input = self.ensure_document_library_search_input(window, cx);
+            let library_model = self.build_projected_library_model();
+            self.sync_library_previews(&library_model.visible_paths_order, window, cx);
+            let library_view = wrap_help_flex_region(
+                self.build_document_library_element(
+                    chrome_tokens,
+                    &library_model,
+                    &weak,
+                    &search_input,
+                    cx,
+                ),
+                help_reg.as_ref(),
+                HelpTarget::Workspace(WorkspaceHelpRegion::DocumentLibrary),
+                HELP_PRIORITY_REGION,
+                cat.translate("file.documentLibrary"),
+            );
+            root = root
+                .child(library_view)
+                .children(self.maybe_help_pick_overlay(window, cx));
+            self.drain_dialog_gpu_drops(window);
+            return append_live_regions(root, &self.a11y_announcer);
+        } else {
+            self.library_preview_cache.drain_gpu_drops(window);
+        }
         if self.state.chrome.start_screen.visible {
             let sandbox_banners: Vec<DocumentBanner> = banners
                 .into_iter()
@@ -7915,10 +8709,12 @@ impl AppWorkspaceView {
     }
 
     fn sync_a11y_live_announcements(&mut self, banners: &[DocumentBanner]) {
-        let visible_banners: Vec<(u8, String)> =
-            if self.state.chrome.start_screen.visible || self.state.chrome.backstage_open {
-                Vec::new()
-            } else {
+        let visible_banners: Vec<(u8, String)> = if self.state.chrome.start_screen.visible
+            || self.state.chrome.document_library.visible
+            || self.state.chrome.backstage_open
+        {
+            Vec::new()
+        } else {
                 banners
                     .iter()
                     .map(|b| (b.kind as u8, b.message.clone()))
@@ -8061,6 +8857,7 @@ impl AppWorkspaceView {
     fn is_keyboard_chrome_overlay_suppressed(&self) -> bool {
         self.state.session.ime().is_active()
             || self.state.chrome.start_screen.visible
+            || self.state.chrome.document_library.visible
             || self.state.chrome.active_dialog != ActiveDialog::None
             || self.state.chrome.backstage_open
             || matches!(
@@ -8415,7 +9212,7 @@ impl AppWorkspaceView {
             cx.notify();
             return;
         }
-        if self.state.chrome.start_screen.visible {
+        if self.state.chrome.start_screen.visible || self.state.chrome.document_library.visible {
             return;
         }
         if self.try_handle_active_keytips_key(event, window, cx) {
@@ -8475,6 +9272,9 @@ impl AppWorkspaceView {
                 let _ = self.state.sync_and_persist_settings();
                 cx.notify();
             }
+            return;
+        }
+        if self.try_handle_document_library_key_down(event, window, cx) {
             return;
         }
         if let Some(slot_id) = resolve_root_workspace_shortcut_slot_with_keymap(
@@ -8603,9 +9403,11 @@ impl AppWorkspaceView {
         let Some(drag) = self.toolbar_drag.take() else {
             return;
         };
-        let _ =
-            self.state
-                .reorder_toolbar_slot(drag.toolbar_id, drag.source_index, drag.hover_index);
+        let _ = self.state.reorder_visible_toolbar_slot(
+            drag.toolbar_id,
+            drag.source_index,
+            drag.hover_index,
+        );
         cx.notify();
     }
 
@@ -8968,6 +9770,9 @@ impl AppWorkspaceView {
         let w_abt = weak.clone();
         let w_rec = weak.clone();
         let w_tpl_path = weak.clone();
+        let w_tpl_size = weak.clone();
+        let w_tpl_collapse = weak.clone();
+        let w_rec_collapse = weak.clone();
         let w_edition_bs = weak.clone();
         let template_cards = self.build_backstage_template_cards();
         let help_reg = self.help_registry_if_active();
@@ -9023,6 +9828,21 @@ impl AppWorkspaceView {
                         view.new_from_template_path(path, window, cx);
                     });
                 }),
+                on_set_templates_preview_size: Rc::new(move |size, _, app| {
+                    let _ = w_tpl_size.update(app, |view, cx| {
+                        view.set_templates_preview_size(size, cx);
+                    });
+                }),
+                on_toggle_templates_collapsed: Rc::new(move |_, app| {
+                    let _ = w_tpl_collapse.update(app, |view, cx| {
+                        view.toggle_templates_section_collapsed(cx);
+                    });
+                }),
+                on_toggle_recent_collapsed: Rc::new(move |_, app| {
+                    let _ = w_rec_collapse.update(app, |view, cx| {
+                        view.toggle_recent_section_collapsed(cx);
+                    });
+                }),
                 on_edition_action: Rc::new(move |action_id, window, app| {
                     let _ = w_edition_bs.update(app, |view, cx| {
                         view.open_edition_action(&action_id, window, cx);
@@ -9055,6 +9875,7 @@ impl AppWorkspaceView {
         let w_new = weak.clone();
         let w_open = weak.clone();
         let w_tpl = weak.clone();
+        let w_doc_lib = weak.clone();
         let w_settings = weak.clone();
         let w_save_settings = weak.clone();
         let w_cat = weak.clone();
@@ -9070,6 +9891,10 @@ impl AppWorkspaceView {
         let w_classic_tb = weak.clone();
         let w_feat_settings = weak.clone();
         let w_wizard = weak.clone();
+        let w_rec_size = weak.clone();
+        let w_tpl_size = weak.clone();
+        let w_rec_collapse = weak.clone();
+        let w_tpl_collapse = weak.clone();
         render_start_screen(
             &StartScreenProps {
                 state: &self.state,
@@ -9102,6 +9927,11 @@ impl AppWorkspaceView {
                         };
                         view.state.chrome.start_screen.selected_category = next;
                         cx.notify();
+                    });
+                }),
+                on_open_document_library: Rc::new(move |window, app| {
+                    let _ = w_doc_lib.update(app, |view, cx| {
+                        view.open_document_library(window, cx);
                     });
                 }),
                 on_save_settings: Rc::new(move |_, app| {
@@ -9179,6 +10009,26 @@ impl AppWorkspaceView {
                         view.open_dialog_for_kind(ActiveDialog::OnboardingWizard, window, cx);
                     });
                 }),
+                on_set_recent_preview_size: Rc::new(move |size, _, app| {
+                    let _ = w_rec_size.update(app, |view, cx| {
+                        view.set_recent_preview_size(size, cx);
+                    });
+                }),
+                on_set_templates_preview_size: Rc::new(move |size, _, app| {
+                    let _ = w_tpl_size.update(app, |view, cx| {
+                        view.set_templates_preview_size(size, cx);
+                    });
+                }),
+                on_toggle_recent_collapsed: Rc::new(move |_, app| {
+                    let _ = w_rec_collapse.update(app, |view, cx| {
+                        view.toggle_recent_section_collapsed(cx);
+                    });
+                }),
+                on_toggle_templates_collapsed: Rc::new(move |_, app| {
+                    let _ = w_tpl_collapse.update(app, |view, cx| {
+                        view.toggle_templates_section_collapsed(cx);
+                    });
+                }),
                 on_close: Rc::new(move |window, app| {
                     let _ = w_close.update(app, |view, cx| {
                         view.close_start_screen(window, cx);
@@ -9187,6 +10037,201 @@ impl AppWorkspaceView {
             },
             cx,
         )
+    }
+
+    fn build_document_library_element(
+        &self,
+        chrome_tokens: ChromeUiTokens,
+        model: &DocumentLibraryModel,
+        weak: &gpui_kit::WeakEntity<Self>,
+        search_input: &Entity<InputState>,
+        cx: &App,
+    ) -> AnyElement {
+        let w_close = weak.clone();
+        let w_add = weak.clone();
+        let w_refresh = weak.clone();
+        let w_remove = weak.clone();
+        let w_hidden = weak.clone();
+        let w_lib_collapse = weak.clone();
+        let w_clear = weak.clone();
+        let w_scope = weak.clone();
+        let w_regex = weak.clone();
+        let w_click = weak.clone();
+        let w_right = weak.clone();
+        let w_open = weak.clone();
+        let w_copy = weak.clone();
+        let w_master = weak.clone();
+        let w_hide = weak.clone();
+        let w_show = weak.clone();
+        let w_lib_size = weak.clone();
+        let search_ent = search_input.clone();
+
+        render_document_library(
+            &DocumentLibraryProps {
+                state: &self.state,
+                model,
+                search_input,
+                workspace_weak: weak,
+                tokens: chrome_tokens,
+                callbacks: DocumentLibraryCallbacks {
+                    on_close: Rc::new(move |window, app| {
+                        let _ = w_close.update(app, |view, cx| {
+                            view.close_document_library(window, cx);
+                        });
+                    }),
+                    on_add_folder: Rc::new(move |window, app| {
+                        let _ = w_add.update(app, |view, cx| {
+                            view.pick_and_add_library_folder(window, cx);
+                        });
+                    }),
+                    on_refresh: Rc::new(move |_, app| {
+                        let _ = w_refresh.update(app, |view, cx| {
+                            view.trigger_library_folder_scan(cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_remove_folder: Rc::new(move |folder, _, app| {
+                        let _ = w_remove.update(app, |view, cx| {
+                            view.remove_library_folder_path(&folder, cx);
+                        });
+                    }),
+                    on_toggle_show_hidden: Rc::new(move |folder, _, app| {
+                        let _ = w_hidden.update(app, |view, cx| {
+                            view.toggle_library_show_hidden(&folder, cx);
+                        });
+                    }),
+                    on_toggle_collapsed: Rc::new(move |folder, _, app| {
+                        let _ = w_lib_collapse.update(app, |view, cx| {
+                            view.toggle_library_section_collapsed(&folder, cx);
+                        });
+                    }),
+                    on_clear_search: Rc::new(move |window, app| {
+                        let _ = w_clear.update(app, |view, cx| {
+                            view.state.chrome.document_library.search_query.clear();
+                            search_ent.update(cx, |inp, inp_cx| {
+                                inp.set_value(String::new(), window, inp_cx);
+                            });
+                            view.update_library_search_filter(cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_set_search_scope: Rc::new(move |scope, _, app| {
+                        let _ = w_scope.update(app, |view, cx| {
+                            if view.state.chrome.document_library.search_scope != scope {
+                                view.state.chrome.document_library.search_scope = scope;
+                                view.update_library_search_filter(cx);
+                                cx.notify();
+                            }
+                        });
+                    }),
+                    on_toggle_regex: Rc::new(move |_, app| {
+                        let _ = w_regex.update(app, |view, cx| {
+                            view.state.chrome.document_library.use_regex =
+                                !view.state.chrome.document_library.use_regex;
+                            view.update_library_search_filter(cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_card_click: Rc::new(move |path, modifiers, click_count, window, app| {
+                        let _ = w_click.update(app, |view, cx| {
+                            view.handle_library_card_click(
+                                path,
+                                modifiers,
+                                click_count,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+                    on_card_right_click: Rc::new(move |path, _, app| {
+                        let _ = w_right.update(app, |view, cx| {
+                            view.state
+                                .chrome
+                                .document_library
+                                .prepare_context_menu_selection(&path);
+                            cx.notify();
+                        });
+                    }),
+                    on_context_open: Rc::new(move |paths, window, app| {
+                        let _ = w_open.update(app, |view, cx| {
+                            view.document_library_open_paths(paths, window, cx);
+                        });
+                    }),
+                    on_context_open_as_copy: Rc::new(move |paths, window, app| {
+                        let _ = w_copy.update(app, |view, cx| {
+                            view.document_library_open_as_copy_paths(paths, window, cx);
+                        });
+                    }),
+                    on_context_create_master: Rc::new(move |paths, window, app| {
+                        let _ = w_master.update(app, |view, cx| {
+                            view.document_library_create_master_paths(paths, window, cx);
+                        });
+                    }),
+                    on_context_hide: Rc::new(move |paths, _, app| {
+                        let _ = w_hide.update(app, |view, cx| {
+                            view.document_library_hide_paths(paths, cx);
+                        });
+                    }),
+                    on_context_show: Rc::new(move |paths, _, app| {
+                        let _ = w_show.update(app, |view, cx| {
+                            view.document_library_show_paths(paths, cx);
+                        });
+                    }),
+                    on_set_preview_size: Rc::new(move |size, _, app| {
+                        let _ = w_lib_size.update(app, |view, cx| {
+                            view.set_document_library_preview_size(size, cx);
+                        });
+                    }),
+                },
+            },
+            cx,
+        )
+    }
+
+    fn try_handle_document_library_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.state.chrome.document_library.visible
+            || self.state.chrome.active_dialog != ActiveDialog::None
+        {
+            return false;
+        }
+        let search_focused = self
+            .document_library_search_input
+            .as_ref()
+            .is_some_and(|inp| inp.read(cx).focus_handle(cx).is_focused(window));
+        if search_focused {
+            return false;
+        }
+        let mods = event.keystroke.modifiers;
+        let is_select_all = event.keystroke.key.eq_ignore_ascii_case("a")
+            && (mods.secondary(cx) || mods.control)
+            && !mods.alt
+            && !mods.shift;
+        if is_select_all {
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .select_all_visible(&model.visible_paths_order);
+            cx.stop_propagation();
+            window.prevent_default();
+            cx.notify();
+            return true;
+        }
+        if event.keystroke.key.eq_ignore_ascii_case("enter")
+            && !self.state.chrome.document_library.selected_paths.is_empty()
+        {
+            let selected = self.state.chrome.document_library.selected_paths.clone();
+            self.document_library_open_paths(selected, window, cx);
+            cx.stop_propagation();
+            window.prevent_default();
+            return true;
+        }
+        false
     }
 
     fn prepare_and_build_side_panes(
@@ -12024,12 +13069,19 @@ fn set_backstage_open_state(
 }
 
 fn dismiss_start_screen_state(chrome: &mut DesktopChromeState) -> Option<BackstageFocusTarget> {
+    let mut dismissed = false;
     if chrome.start_screen.visible {
         chrome.start_screen.visible = false;
-        Some(BackstageFocusTarget::Canvas)
-    } else {
-        None
+        dismissed = true;
     }
+    if chrome.document_library.visible {
+        chrome.document_library.visible = false;
+        chrome.document_library.return_to_start_screen = false;
+        chrome.document_library.selected_paths.clear();
+        chrome.document_library.anchor_path = None;
+        dismissed = true;
+    }
+    dismissed.then_some(BackstageFocusTarget::Canvas)
 }
 
 pub(crate) fn save_start_screen_settings_state(
@@ -12167,6 +13219,17 @@ pub(crate) fn handle_workspace_escape_state(
         chrome.backstage_open = false;
         return (true, Some(BackstageFocusTarget::Canvas));
     }
+    if chrome.document_library.visible {
+        chrome.document_library.visible = false;
+        chrome.document_library.selected_paths.clear();
+        chrome.document_library.anchor_path = None;
+        if chrome.document_library.return_to_start_screen {
+            chrome.document_library.return_to_start_screen = false;
+            chrome.start_screen.visible = true;
+            return (true, Some(BackstageFocusTarget::WorkspaceRoot));
+        }
+        return (true, Some(BackstageFocusTarget::Canvas));
+    }
     if chrome.start_screen.visible {
         if chrome.start_screen.selected_category == StartScreenCategory::Settings {
             chrome.start_screen.selected_category = StartScreenCategory::All;
@@ -12250,7 +13313,7 @@ pub(crate) fn classic_menu_dismiss_focus_target(
     {
         return None;
     }
-    if !chrome.start_screen.visible {
+    if !chrome.start_screen.visible && !chrome.document_library.visible {
         Some(BackstageFocusTarget::Canvas)
     } else {
         Some(BackstageFocusTarget::WorkspaceRoot)
@@ -12261,6 +13324,7 @@ pub(crate) fn should_activate_classic_f10(chrome: &DesktopChromeState) -> bool {
     chrome.chrome_mode == ChromeMode::ClassicMenus
         && !chrome.backstage_open
         && !chrome.start_screen.visible
+        && !chrome.document_library.visible
         && !chrome.full_screen
         && !matches!(
             chrome.view_mode,
@@ -12310,6 +13374,7 @@ pub(crate) fn resolve_root_workspace_shortcut_slot_with_keymap(
 ) -> Option<&'static str> {
     if chrome.backstage_open
         || chrome.start_screen.visible
+        || chrome.document_library.visible
         || chrome.active_dialog != ActiveDialog::None
     {
         return None;
@@ -16954,6 +18019,27 @@ mod tests {
 
         // Dismissing again while already hidden returns None without stealing focus.
         assert_eq!(super::dismiss_start_screen_state(&mut chrome), None);
+
+        // Escape on Document Library returns to Start Screen when opened from Start Screen,
+        // or to Canvas when opened during active editing.
+        chrome.document_library.visible = true;
+        chrome.document_library.return_to_start_screen = true;
+        assert_eq!(
+            super::handle_workspace_escape_state(&mut chrome),
+            (true, Some(super::BackstageFocusTarget::WorkspaceRoot))
+        );
+        assert!(!chrome.document_library.visible);
+        assert!(chrome.start_screen.visible);
+
+        chrome.start_screen.visible = false;
+        chrome.document_library.visible = true;
+        chrome.document_library.return_to_start_screen = false;
+        assert_eq!(
+            super::handle_workspace_escape_state(&mut chrome),
+            (true, Some(super::BackstageFocusTarget::Canvas))
+        );
+        assert!(!chrome.document_library.visible);
+        assert!(!chrome.start_screen.visible);
     }
 
     #[test]

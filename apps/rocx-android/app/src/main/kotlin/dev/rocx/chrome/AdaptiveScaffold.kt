@@ -104,6 +104,8 @@ fun AdaptiveScaffold(
     darkUi: Boolean = false,
     onToggleDarkUi: ((Boolean) -> Unit)? = null,
     onBadgeClick: (AndroidEditionBadge) -> Unit = {},
+    hiddenClassicToolbarIds: Set<String> = emptySet(),
+    onToggleClassicToolbarVisibility: (String) -> Unit = {},
     content: @Composable (Modifier) -> Unit,
 ) {
     BoxWithConstraints(
@@ -151,6 +153,8 @@ fun AdaptiveScaffold(
                     toolbars = classicToolbars,
                     isBusy = isBusy,
                     onSlotClick = onSlotClick,
+                    hiddenToolbarIds = hiddenClassicToolbarIds,
+                    onToggleToolbarVisibility = onToggleClassicToolbarVisibility,
                 )
             }
 

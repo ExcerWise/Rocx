@@ -37,11 +37,11 @@ const MAX_CACHED_THUMBNAIL_PNG_BYTES: usize = 2 * 1024 * 1024;
 
 static THUMB_CACHE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Target pixel width for Backstage template preview thumbnails.
-pub const TEMPLATE_THUMBNAIL_WIDTH_PX: u32 = 132;
+/// Target pixel width for cached document and template preview thumbnails (matches Large preview size).
+pub const TEMPLATE_THUMBNAIL_WIDTH_PX: u32 = 198;
 
-/// Target pixel height for Backstage template preview thumbnails.
-pub const TEMPLATE_THUMBNAIL_HEIGHT_PX: u32 = 170;
+/// Target pixel height for cached document and template preview thumbnails (matches Large preview size).
+pub const TEMPLATE_THUMBNAIL_HEIGHT_PX: u32 = 255;
 
 /// Maximum `.dotx` archive byte length accepted for thumbnail previewing (`32 MiB`).
 pub const MAX_TEMPLATE_PREVIEW_BYTES: usize = 32 * 1024 * 1024;

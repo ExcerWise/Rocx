@@ -6071,7 +6071,7 @@ dependencies = [
 
 [[package]]
 name = "rocx"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "accesskit",
  "arboard",
@@ -6110,7 +6110,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-android-ffi"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "jni",
  "postcard",
@@ -6136,7 +6136,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-api"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rocx-commands",
  "rocx-contracts",
@@ -6157,7 +6157,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-app-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "kurbo 0.13.1",
  "rocx-commands",
@@ -6180,7 +6180,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-cli"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rocx-api",
  "rocx-commands",
@@ -6196,7 +6196,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-commands"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -6225,7 +6225,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-contracts"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "kurbo 0.13.1",
  "serde",
@@ -6235,7 +6235,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-control-key"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -6244,7 +6244,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-fonts"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "fontique",
  "harfrust 0.15.0",
@@ -6260,7 +6260,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-i18n"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rocx-contracts",
  "serde",
@@ -6270,7 +6270,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-install"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "hex",
  "libc",
@@ -6286,7 +6286,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-installer"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "gpui-kit",
  "rfd",
@@ -6300,7 +6300,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-io"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "chardetng",
@@ -6324,7 +6324,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-layout"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "fast-float2",
  "image",
@@ -6346,7 +6346,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-os-sandbox"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -6356,7 +6356,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-paint-ir"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "image",
  "jixel",
@@ -6377,7 +6377,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-print"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "image",
  "kurbo 0.13.1",
@@ -6394,7 +6394,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-proof"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -6408,7 +6408,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-recovery"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rocx-contracts",
  "rocx-store",
@@ -6420,7 +6420,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-render"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "image",
  "kurbo 0.13.1",
@@ -6437,7 +6437,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-review"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rocx-contracts",
  "rocx-fonts",
@@ -6450,7 +6450,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-sandbox"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "postcard",
  "rocx-contracts",
@@ -6466,7 +6466,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-sandbox-worker"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "postcard",
  "rocx-contracts",
@@ -6477,7 +6477,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-store"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "atoi_simd",
  "base64 0.22.1",
@@ -6496,7 +6496,7 @@ dependencies = [
 
 [[package]]
 name = "rocx-versioning"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -9687,7 +9687,7 @@ checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
 
 [[package]]
 name = "xtask"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "cargo_metadata",
  "flate2",

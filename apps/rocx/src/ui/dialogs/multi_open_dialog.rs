@@ -194,6 +194,24 @@ pub(crate) fn create_master_document_from_files(
 pub(crate) fn open_files_in_new_editors(
     state: &DocumentWindowState,
     paths: &[PathBuf],
+    spawn: impl FnMut(&SdiLaunchSpec) -> Result<u32, NativeIoError>,
+) -> (usize, Vec<String>) {
+    spawn_files_in_new_editors(state, paths, false, spawn)
+}
+
+/// Launches each non-symlink, sandbox-valid path as an untitled copy (`--open-as-copy`) in its own SDI editor window.
+pub(crate) fn open_files_as_copy_in_new_editors(
+    state: &DocumentWindowState,
+    paths: &[PathBuf],
+    spawn: impl FnMut(&SdiLaunchSpec) -> Result<u32, NativeIoError>,
+) -> (usize, Vec<String>) {
+    spawn_files_in_new_editors(state, paths, true, spawn)
+}
+
+fn spawn_files_in_new_editors(
+    state: &DocumentWindowState,
+    paths: &[PathBuf],
+    as_copy: bool,
     mut spawn: impl FnMut(&SdiLaunchSpec) -> Result<u32, NativeIoError>,
 ) -> (usize, Vec<String>) {
     let base_spec = sdi_spec_from_state(state);
@@ -208,7 +226,11 @@ pub(crate) fn open_files_in_new_editors(
             }
         };
         let mut spec = base_spec.clone();
-        spec.open_path = Some(resolved);
+        if as_copy {
+            spec.open_as_copy = Some(resolved);
+        } else {
+            spec.open_path = Some(resolved);
+        }
         match spawn(&spec) {
             Ok(_) => opened += 1,
             Err(err) => errors.push(format!("{}: {err}", path.display())),
@@ -870,6 +892,22 @@ mod tests {
         assert!(partial_banner.contains('2') && partial_banner.contains("bad"));
         let all_err_banner = format_opened_editors_banner(Locale::En, 0, &["only err".to_owned()]);
         assert_eq!(all_err_banner, "only err");
+
+        let all_err_banner = format_opened_editors_banner(Locale::En, 0, &["only err".to_owned()]);
+        assert_eq!(all_err_banner, "only err");
+
+        let mut copy_spawned = Vec::new();
+        let (copy_opened, copy_errors) =
+            super::open_files_as_copy_in_new_editors(&state, &input, |spec| {
+                copy_spawned.push(spec.clone());
+                Ok(copy_spawned.len() as u32)
+            });
+        assert_eq!(copy_opened, 3);
+        assert_eq!(copy_errors.len(), if has_symlink { 2 } else { 1 });
+        for spec in &copy_spawned {
+            assert_eq!(spec.open_path, None);
+            assert!(spec.open_as_copy.is_some());
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

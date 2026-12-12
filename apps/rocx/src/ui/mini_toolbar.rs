@@ -68,6 +68,7 @@ impl Default for FloatingMiniToolbarState {
 #[must_use]
 pub fn can_show_mini_toolbar(session: &EditorSession, chrome: &DesktopChromeState) -> bool {
     if chrome.start_screen.visible
+        || chrome.document_library.visible
         || chrome.backstage_open
         || chrome.active_dialog != ActiveDialog::None
         || is_canvas_read_only(session)

@@ -83,14 +83,16 @@ use crate::ui::slot_widgets::{
     render_crop_mode_pill, render_editor_mode_menu, render_master_subdocs_menu_button,
     render_projected_slot, slot_icon, slot_tooltip_text,
 };
+use crate::ui::start_screen::{
+    PreviewSizeCallback, render_document_card_thumbnail, render_preview_size_selector,
+    render_section_collapse_button,
+};
 use crate::ui::status_bar::{
     CaretResolvedFormatting, active_run_at_caret, find_wml_child, resolve_caret_formatting,
     story_part_ref,
 };
 use crate::ui::table_pane::{TablePaneProps, render_table_settings_pane};
-use crate::ui::template_previews::{
-    TEMPLATE_THUMBNAIL_HEIGHT_PX, TEMPLATE_THUMBNAIL_WIDTH_PX, TemplatePreviewEntry,
-};
+use crate::ui::template_previews::TemplatePreviewEntry;
 use crate::ui::theme::ChromeUiTokens;
 use crate::ui::toolbar_layout::{
     ToolbarCustomizeCallbacks, build_toolbar_customize_menu_items, populate_toolbar_customize_menu,
@@ -1590,6 +1592,7 @@ pub fn render_ribbon_tabs_and_strip(props: &RibbonRenderProps<'_>, cx: &App) -> 
     let flyout_tab = if collapsed
         && !props.state.chrome.backstage_open
         && !props.state.chrome.start_screen.visible
+        && !props.state.chrome.document_library.visible
         && props.state.chrome.active_dialog == ActiveDialog::None
     {
         props
@@ -3265,6 +3268,9 @@ pub struct BackstageProps<'a> {
     pub on_about: CustomUiDispatcher,
     pub on_open_recent: PathCallback,
     pub on_new_from_template_path: PathCallback,
+    pub on_set_templates_preview_size: PreviewSizeCallback,
+    pub on_toggle_templates_collapsed: CustomUiDispatcher,
+    pub on_toggle_recent_collapsed: CustomUiDispatcher,
     pub on_edition_action: EditionActionDispatcher,
     pub help_registry: Option<&'a HelpHitRegistry>,
 }
@@ -3529,6 +3535,7 @@ fn render_backstage_rail(props: &BackstageProps<'_>, cat: &Catalog, cx: &App) ->
                 .on_click(move |_, window, cx| on_new_win(window, cx)),
         )
         .child(slot_btn("file.properties", "desktop.documentProperties"))
+        .child(slot_btn("file.documentLibrary", "file.documentLibrary"))
         .when(!edition_actions.is_empty(), |rail| {
             let mut r = rail.child(div().h(px(1.0)).w_full().bg(cx.theme().border.opacity(0.3)));
             for action in edition_actions {
@@ -3581,92 +3588,14 @@ fn render_template_thumbnail_box(
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
-    let thumb_w = px(TEMPLATE_THUMBNAIL_WIDTH_PX as f32);
-    let thumb_h = px(TEMPLATE_THUMBNAIL_HEIGHT_PX as f32);
-    let border_color = props.tokens.ribbon_border;
-
-    match preview {
-        Some(TemplatePreviewEntry::Ready(img)) => {
-            let img_arc = Arc::clone(img);
-            div()
-                .w(thumb_w)
-                .h(thumb_h)
-                .rounded_xs()
-                .overflow_hidden()
-                .border_1()
-                .border_color(border_color)
-                .bg(gpui_kit::rgb(0xFFFFFF))
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, _, window, _| {
-                            let _ = window.paint_image(
-                                bounds,
-                                bounds,
-                                Corners::default(),
-                                Arc::clone(&img_arc),
-                                0,
-                                false,
-                            );
-                        },
-                    )
-                    .size_full(),
-                )
-                .into_any_element()
-        }
-        Some(TemplatePreviewEntry::Failed) => div()
-            .w(thumb_w)
-            .h(thumb_h)
-            .rounded_xs()
-            .border_1()
-            .border_color(border_color)
-            .bg(props.tokens.pane_bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1p5()
-                    .px_2()
-                    .child(
-                        lucide_15_icon(IconName::LayoutTemplate)
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(cat.translate("print.noPreview")),
-                    ),
-            )
-            .into_any_element(),
-        None => {
-            div()
-                .w(thumb_w)
-                .h(thumb_h)
-                .rounded_xs()
-                .border_1()
-                .border_color(border_color)
-                .bg(gpui_kit::rgb(0xFFFFFF))
-                .p_3()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .child(
-                    v_flex()
-                        .gap_1p5()
-                        .child(div().h(px(6.0)).w(px(72.0)).rounded_xs().bg(border_color))
-                        .child(div().h(px(4.0)).w_full().rounded_xs().bg(border_color))
-                        .child(div().h(px(4.0)).w(px(90.0)).rounded_xs().bg(border_color)),
-                )
-                .child(div().w_full().flex().justify_center().child(
-                    lucide_15_icon(IconName::FileText).text_color(cx.theme().muted_foreground),
-                ))
-                .into_any_element()
-        }
-    }
+    render_document_card_thumbnail(
+        preview,
+        IconName::LayoutTemplate,
+        props.state.settings.templates_preview_size,
+        props.tokens,
+        cat,
+        cx,
+    )
 }
 
 fn render_backstage_template_card(
@@ -3680,10 +3609,15 @@ fn render_backstage_template_card(
     let cb_blank = Rc::clone(&props.on_new_blank);
     let path_opt = card.path.clone();
     let thumb_box = render_template_thumbnail_box(card.preview.as_ref(), props, cat, cx);
+    let card_w = props
+        .state
+        .settings
+        .templates_preview_size
+        .template_card_width_px();
 
     div()
         .id(SharedString::from(format!("backstage-tpl-{idx}")))
-        .w(px(156.0))
+        .w(px(card_w))
         .p_2p5()
         .rounded_sm()
         .border_1()
@@ -3725,9 +3659,64 @@ fn render_backstage_templates_section(
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
+    let collapsed = props.state.settings.templates_section_collapsed;
     let browse_dispatch = Rc::clone(&props.on_slot);
-    let mut cards = h_flex().flex_row_dir(cx).flex_wrap().gap_3();
 
+    let mut section = v_flex().gap_2().child(
+        h_flex()
+            .flex_row_dir(cx)
+            .justify_between()
+            .items_center()
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(render_section_collapse_button(
+                        SharedString::from("backstage-templates-toggle"),
+                        collapsed,
+                        cat,
+                        Rc::clone(&props.on_toggle_templates_collapsed),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_height(gpui_kit::relative(1.35))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(cat.translate("desktop.fileNewFromTemplate")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .items_center()
+                    .gap_2()
+                    .child(render_preview_size_selector(
+                        "backstage-templates-preview-size",
+                        props.state.settings.templates_preview_size,
+                        cat,
+                        Rc::clone(&props.on_set_templates_preview_size),
+                        cx,
+                    ))
+                    .child(
+                        Button::new("backstage-browse-template")
+                            .icon(lucide_15_icon(IconName::FolderOpen))
+                            .label(cat.translate("desktop.browse"))
+                            .small()
+                            .outline()
+                            .on_click(move |_, window, cx| {
+                                browse_dispatch("file.newFromTemplate", None, window, cx);
+                            }),
+                    ),
+            ),
+    );
+
+    if collapsed {
+        return section.into_any_element();
+    }
+
+    let mut cards = h_flex().flex_row_dir(cx).flex_wrap().gap_3();
     if props.template_cards.is_empty() {
         for (idx, path) in props.personal_templates.iter().enumerate() {
             let fallback_card = BackstageTemplateCard {
@@ -3754,32 +3743,8 @@ fn render_backstage_templates_section(
         }
     }
 
-    v_flex()
-        .gap_2()
-        .child(
-            h_flex()
-                .flex_row_dir(cx)
-                .justify_between()
-                .items_center()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(cat.translate("desktop.fileNewFromTemplate")),
-                )
-                .child(
-                    Button::new("backstage-browse-template")
-                        .icon(lucide_15_icon(IconName::FolderOpen))
-                        .label(cat.translate("desktop.browse"))
-                        .small()
-                        .outline()
-                        .on_click(move |_, window, cx| {
-                            browse_dispatch("file.newFromTemplate", None, window, cx);
-                        }),
-                ),
-        )
-        .child(cards)
-        .into_any_element()
+    section = section.child(cards);
+    section.into_any_element()
 }
 
 /// Formats a recent document path into `(filename, parent_directory_path)` for two-line menus.
@@ -3805,6 +3770,31 @@ fn render_backstage_recent_section(
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
+    let collapsed = props.state.settings.recent_section_collapsed;
+    let mut section = v_flex().gap_2().child(
+        h_flex()
+            .flex_row_dir(cx)
+            .items_center()
+            .gap_2()
+            .child(render_section_collapse_button(
+                SharedString::from("backstage-recent-toggle"),
+                collapsed,
+                cat,
+                Rc::clone(&props.on_toggle_recent_collapsed),
+                cx,
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .line_height(gpui_kit::relative(1.35))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(cat.translate("desktop.recentFiles")),
+            ),
+    );
+    if collapsed {
+        return section.into_any_element();
+    }
+
     let mut list = v_flex().gap_1();
     for (idx, path) in recent_files.iter().enumerate() {
         let (name, parent_dir) = format_recent_menu_entry(path);
@@ -3839,16 +3829,8 @@ fn render_backstage_recent_section(
         );
     }
 
-    v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(cat.translate("desktop.recentFiles")),
-        )
-        .child(list)
-        .into_any_element()
+    section = section.child(list);
+    section.into_any_element()
 }
 
 /// Props for Navigation, Styles, and Style Inspector collapsible side panes.

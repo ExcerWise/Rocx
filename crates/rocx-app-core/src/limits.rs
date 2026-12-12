@@ -26,6 +26,26 @@ pub const MAX_RECENT_SHAPES: usize = 12;
 pub const MAX_FIND_REPLACE_HISTORY: usize = 10;
 /// Maximum UTF-8 byte length allowed for a single find/replace history entry.
 pub const MAX_FIND_REPLACE_HISTORY_ENTRY_BYTES: usize = 512;
+/// Maximum number of folders retained in the Document Library settings.
+pub const MAX_DOCUMENT_LIBRARY_FOLDERS: usize = 64;
+/// Maximum number of hidden document paths retained in Document Library settings.
+pub const MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS: usize = 512;
+/// Maximum number of folder/subfolder paths with "Show Hidden" toggled on.
+pub const MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS: usize = 512;
+/// Maximum subdirectory traversal depth when scanning Document Library folders.
+pub const MAX_DOCUMENT_LIBRARY_SCAN_DEPTH: usize = 16;
+/// Maximum supported documents collected under a single Document Library root folder.
+pub const MAX_DOCUMENT_LIBRARY_DOCS_PER_FOLDER: usize = 512;
+/// Maximum total supported documents collected across the entire Document Library.
+pub const MAX_DOCUMENT_LIBRARY_TOTAL_DOCS: usize = 2048;
+/// Maximum byte size of a single document read during Document Library content search (`16 MiB`).
+pub const MAX_LIBRARY_CONTENT_SCAN_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum resident Document Library first-page thumbnails retained in memory.
+pub const MAX_LIBRARY_PREVIEWS: usize = 128;
+/// Maximum cached extracted-text entries retained in memory for Document Library content search.
+pub const MAX_LIBRARY_TEXT_CACHE_ENTRIES: usize = 256;
+/// Maximum total extracted-text UTF-8 bytes retained in the Document Library text cache (`32 MiB`).
+pub const MAX_LIBRARY_TEXT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum byte length allowed when loading or writing `custom-dictionary.txt` (`4 MiB`).
 pub const MAX_CUSTOM_DICT_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum entries retained in the personal custom dictionary.

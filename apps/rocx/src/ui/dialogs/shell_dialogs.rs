@@ -2730,6 +2730,10 @@ pub(super) fn apply_settings_changes_to_state(
     state.measurement_system = changes.measurement_system;
     state.settings.measurement_system = Some(changes.measurement_system);
     state.chrome.qat_slots = sanitize_qat_slots(&changes.qat_slots);
+    crate::ui::toolbar_layout::sync_qat_into_toolbar_layouts(
+        &state.chrome.qat_slots,
+        &mut state.chrome.toolbar_layouts,
+    );
     state.settings.reviewer_author = changes.reviewer_author.clone();
     state.settings.custom_shortcuts = changes.custom_shortcuts.sanitized();
     state.settings.proofing_rules = changes.proofing_rules.clone();
@@ -8688,5 +8692,46 @@ mod tests {
 
         let dlg2 = SettingsDialogState::from_state(&state);
         assert!(!dlg2.offer_master_doc_conversion);
+    }
+
+    #[test]
+    fn settings_dialog_qat_customization_and_reset_sync_toolbar_layouts_and_persist() {
+        let dir = TempDirGuard::new("settings_qat_sync");
+        let profile = ProfilePaths::from_root(&dir.0);
+        let settings = profile.ensure_initialized().unwrap();
+        let session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let mut state = DocumentWindowState::from_startup(
+            session,
+            profile.clone(),
+            settings,
+            TemplateUpdateOutcome::NoAttachedTemplate,
+            false,
+        );
+
+        let mut dlg = SettingsDialogState::from_state(&state);
+        dlg.toggle_qat_slot("text.bold");
+        super::apply_settings_changes_to_state(&mut state, &dlg.host_changes());
+        assert!(state.chrome.qat_slots.iter().any(|s| s == "text.bold"));
+        assert_eq!(
+            state.chrome.toolbar_layouts.get("qat").unwrap(),
+            &state.chrome.qat_slots
+        );
+
+        let reloaded = DesktopSettings::load(&profile.settings_path()).unwrap();
+        assert!(reloaded.qat_slots.iter().any(|s| s == "text.bold"));
+        assert_eq!(
+            reloaded.toolbar_layouts.get("qat").unwrap(),
+            &reloaded.qat_slots
+        );
+
+        // Resetting QAT back to defaults removes toolbar_layouts["qat"] and persists.
+        let mut dlg_reset = SettingsDialogState::from_state(&state);
+        dlg_reset.qat_slots = crate::profile::default_qat_slots();
+        super::apply_settings_changes_to_state(&mut state, &dlg_reset.host_changes());
+        assert!(!state.chrome.toolbar_layouts.contains_key("qat"));
+
+        let reloaded_reset = DesktopSettings::load(&profile.settings_path()).unwrap();
+        assert_eq!(reloaded_reset.qat_slots, crate::profile::default_qat_slots());
+        assert!(!reloaded_reset.toolbar_layouts.contains_key("qat"));
     }
 }

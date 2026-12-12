@@ -8,6 +8,7 @@ pub mod chrome_router;
 pub mod cli;
 pub mod control_bridge;
 pub mod crash_notice;
+pub mod document_library;
 pub mod feature_groups;
 pub mod ime_bridge;
 pub mod keymap_bridge;
