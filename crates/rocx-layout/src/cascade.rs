@@ -2028,12 +2028,21 @@ impl<'a> ParagraphAccumulator<'a> {
             | PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM);
     }
 
+    fn suppress_numbering(&mut self) {
+        self.style.num_id = None;
+        self.style.ilvl = None;
+        self.has_num_pr = false;
+        self.style.indent_left_pt = 0.0;
+        self.style.indent_first_line_pt = 0.0;
+        self.style.indent_hanging_pt = 0.0;
+        self.style.flags &= !(PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM
+            | PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM);
+    }
+
     fn apply_style_entry(&mut self, entry: &StyleEntry, filter_legacy_default: bool) {
         if let Some(ref num_id) = entry.num_id {
             if num_id == "0" {
-                self.style.num_id = None;
-                self.style.ilvl = None;
-                self.has_num_pr = false;
+                self.suppress_numbering();
             } else {
                 self.style.num_id = Some(Arc::from(num_id.as_str()));
                 self.style.ilvl = Some(entry.ilvl.unwrap_or(0));
@@ -2056,9 +2065,7 @@ impl<'a> ParagraphAccumulator<'a> {
             let (num_id, ilvl) = parse_num_pr_element(num_pr);
             if let Some(id) = num_id {
                 if id == "0" {
-                    self.style.num_id = None;
-                    self.style.ilvl = None;
-                    self.has_num_pr = false;
+                    self.suppress_numbering();
                 } else {
                     self.style.num_id = Some(Arc::from(id.as_str()));
                     self.style.ilvl = Some(ilvl.unwrap_or(0));

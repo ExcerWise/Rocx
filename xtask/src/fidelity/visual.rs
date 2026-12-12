@@ -21,9 +21,34 @@ pub const TILE_SIZE_PX: u32 = 64;
 const TILE_MIN_VARIANCE: f64 = 1e-4;
 pub const PAGE_SIZE_TOLERANCE_PT: f64 = 2.0;
 const MIN_NONEMPTY_BASELINE_CHARS: usize = 5;
+const LINE_Y_CLUSTER_TOLERANCE_PT: f64 = 2.5;
+const MIN_UNIQUE_LINE_NON_WS_CHARS: usize = 12;
+const MAX_SHIFT_SAMPLES: usize = 5;
+const MAX_SAMPLE_TEXT_CHARS: usize = 80;
 
 const fn default_true() -> bool {
     true
+}
+
+/// Extracted horizontal text line bounding coordinates on one PDF page (points).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionedLine {
+    pub page_index: usize,
+    pub min_x_pt: f64,
+    pub max_x_pt: f64,
+    pub y_pt: f64,
+    pub text: String,
+}
+
+/// Diagnostic sample reporting a uniquely matched line whose horizontal alignment shifted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineXShiftSample {
+    pub text: String,
+    pub baseline_page: usize,
+    pub roundtrip_page: usize,
+    pub baseline_x_pt: f64,
+    pub roundtrip_x_pt: f64,
+    pub effective_shift_pt: f64,
 }
 
 /// Per-page visual and text comparison metrics.
@@ -66,6 +91,12 @@ pub struct VisualComparison {
     pub zero_text_pages: usize,
     pub baseline_has_blank_page: bool,
     pub baseline_render_suspect: bool,
+    #[serde(default)]
+    pub max_line_x_shift_pt: f64,
+    #[serde(default)]
+    pub shifted_line_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifted_line_samples: Vec<LineXShiftSample>,
     pub pages: Vec<PageComparison>,
 }
 
@@ -74,6 +105,7 @@ pub struct VisualCompareOptions<'a> {
     pub dpi: u32,
     pub ssim_floor: f64,
     pub worst_tile_ssim_floor: f64,
+    pub max_x_shift_pt: f64,
     pub save_all_diffs: bool,
     pub diff_dir: &'a Path,
     pub report_root: &'a Path,
@@ -135,15 +167,18 @@ pub fn premul_to_straight_rgba(src: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Extracts normalized whitespace-collapsed text per page from `pdf_bytes`.
-pub fn extract_pdf_page_texts(pdf_bytes: &[u8]) -> Result<Vec<String>, String> {
+/// Extracts normalized page texts and positioned horizontal text lines from `pdf_bytes`.
+pub fn extract_pdf_page_texts_and_lines(
+    pdf_bytes: &[u8],
+) -> Result<(Vec<String>, Vec<PositionedLine>), String> {
     let pdf = Pdf::new(Arc::new(pdf_bytes.to_vec()))
         .map_err(|err| format!("failed to parse PDF for text extraction: {err:?}"))?;
     let cache = InterpreterCache::new();
     let settings = InterpreterSettings::default();
     let mut texts = Vec::with_capacity(pdf.pages().len());
+    let mut lines = Vec::new();
 
-    for page in pdf.pages().iter() {
+    for (page_index, page) in pdf.pages().iter().enumerate() {
         let (w, h) = page.render_dimensions();
         let initial_transform = Affine::new(page.initial_transform(true).as_coeffs());
         let bbox = Rect::new(0.0, 0.0, f64::from(w).max(1.0), f64::from(h).max(1.0));
@@ -151,13 +186,78 @@ pub fn extract_pdf_page_texts(pdf_bytes: &[u8]) -> Result<Vec<String>, String> {
         let mut collector = TextCollectorDevice::default();
         interpret_page(page, &mut ctx, &mut collector);
         texts.push(normalize_text(&collector.text));
+        lines.extend(cluster_page_fragments(page_index, collector.fragments));
     }
-    Ok(texts)
+    Ok((texts, lines))
+}
+
+#[derive(Debug, Clone)]
+struct GlyphLineFragment {
+    min_x_pt: f64,
+    max_x_pt: f64,
+    y_pt: f64,
+    text: String,
 }
 
 #[derive(Default)]
 struct TextCollectorDevice {
     text: String,
+    fragments: Vec<GlyphLineFragment>,
+}
+
+#[derive(Default)]
+struct FragAccumulator {
+    text: String,
+    min_x: f64,
+    max_x: f64,
+    y_sum: f64,
+    count: usize,
+}
+
+impl FragAccumulator {
+    fn reset(&mut self) {
+        self.min_x = f64::INFINITY;
+        self.max_x = f64::NEG_INFINITY;
+        self.y_sum = 0.0;
+        self.count = 0;
+    }
+
+    fn flush(&mut self, out: &mut Vec<GlyphLineFragment>) {
+        if self.count > 0 {
+            push_fragment(
+                out,
+                &mut self.text,
+                self.min_x,
+                self.max_x,
+                self.y_sum / (self.count as f64),
+            );
+            self.reset();
+        }
+    }
+
+    fn push_piece(&mut self, piece: &str, xf: Affine, out: &mut Vec<GlyphLineFragment>) {
+        if !is_horizontal_glyph_transform(&xf) {
+            return;
+        }
+        let pos = xf.translation();
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return;
+        }
+        if !piece.trim().is_empty() {
+            if self.count > 0
+                && (pos.y - (self.y_sum / (self.count as f64))).abs() > LINE_Y_CLUSTER_TOLERANCE_PT
+            {
+                self.flush(out);
+            }
+            self.min_x = self.min_x.min(pos.x);
+            self.max_x = self.max_x.max(pos.x);
+            self.y_sum += pos.y;
+            self.count += 1;
+            self.text.push_str(piece);
+        } else if !self.text.is_empty() {
+            self.text.push_str(piece);
+        }
+    }
 }
 
 impl<'a> Device<'a> for TextCollectorDevice {
@@ -171,22 +271,38 @@ impl<'a> Device<'a> for TextCollectorDevice {
     fn draw_glyph_run(
         &mut self,
         glyph_run: &hayro_interpret::font::GlyphRun<'_, 'a>,
-        _: DrawProps<'a>,
+        props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
         if matches!(draw_mode, DrawMode::Invisible) {
             return;
         }
         let mut run_text = String::new();
+        let mut frag = FragAccumulator {
+            min_x: f64::INFINITY,
+            max_x: f64::NEG_INFINITY,
+            ..FragAccumulator::default()
+        };
+
         for glyph in glyph_run.glyphs() {
-            match glyph.as_unicode() {
-                Some(BfString::Char(ch)) if ch != '\0' => run_text.push(ch),
+            let mut ch_buf = [0u8; 4];
+            let owned: Option<String>;
+            let piece: &str = match glyph.as_unicode() {
+                Some(BfString::Char(ch)) if ch != '\0' => ch.encode_utf8(&mut ch_buf),
                 Some(BfString::String(s)) if !s.is_empty() && !s.contains('\0') => {
-                    run_text.push_str(&s);
+                    owned = Some(s);
+                    owned.as_deref().unwrap_or("")
                 }
-                _ => {}
-            }
+                _ => continue,
+            };
+            run_text.push_str(piece);
+            frag.push_piece(
+                piece,
+                props.transform * glyph.transform(),
+                &mut self.fragments,
+            );
         }
+        frag.flush(&mut self.fragments);
         if !run_text.trim().is_empty() {
             if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
                 self.text.push(' ');
@@ -194,6 +310,162 @@ impl<'a> Device<'a> for TextCollectorDevice {
             self.text.push_str(run_text.trim());
         }
     }
+}
+
+fn is_horizontal_glyph_transform(xf: &Affine) -> bool {
+    let [a, b, c, d, _, _] = xf.as_coeffs();
+    b.abs() <= a.abs().max(1e-9) * 0.25 && c.abs() <= d.abs().max(1e-9) * 0.25
+}
+
+fn push_fragment(
+    out: &mut Vec<GlyphLineFragment>,
+    frag_text: &mut String,
+    min_x_pt: f64,
+    max_x_pt: f64,
+    y_pt: f64,
+) {
+    let trimmed = frag_text.trim();
+    if !trimmed.is_empty() && min_x_pt.is_finite() && max_x_pt.is_finite() {
+        out.push(GlyphLineFragment {
+            min_x_pt,
+            max_x_pt: max_x_pt.max(min_x_pt),
+            y_pt,
+            text: trimmed.to_owned(),
+        });
+    }
+    frag_text.clear();
+}
+
+fn cluster_page_fragments(
+    page_index: usize,
+    fragments: Vec<GlyphLineFragment>,
+) -> Vec<PositionedLine> {
+    struct Band {
+        y_sum: f64,
+        count: usize,
+        frags: Vec<GlyphLineFragment>,
+    }
+
+    let mut bands: Vec<Band> = Vec::new();
+    for frag in fragments {
+        if let Some(band) = bands
+            .iter_mut()
+            .find(|b| (frag.y_pt - (b.y_sum / (b.count as f64))).abs() <= LINE_Y_CLUSTER_TOLERANCE_PT)
+        {
+            band.y_sum += frag.y_pt;
+            band.count += 1;
+            band.frags.push(frag);
+        } else {
+            bands.push(Band {
+                y_sum: frag.y_pt,
+                count: 1,
+                frags: vec![frag],
+            });
+        }
+    }
+
+    let mut lines = Vec::with_capacity(bands.len());
+    for mut band in bands {
+        band.frags
+            .sort_by(|a, b| a.min_x_pt.total_cmp(&b.min_x_pt));
+        let mut combined = String::new();
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        for frag in &band.frags {
+            min_x = min_x.min(frag.min_x_pt);
+            max_x = max_x.max(frag.max_x_pt);
+            if !combined.is_empty() {
+                combined.push(' ');
+            }
+            combined.push_str(&frag.text);
+        }
+        let normalized = normalize_text(&combined);
+        if !normalized.is_empty() {
+            lines.push(PositionedLine {
+                page_index,
+                min_x_pt: min_x,
+                max_x_pt: max_x,
+                y_pt: band.y_sum / (band.count as f64),
+                text: normalized,
+            });
+        }
+    }
+    lines
+}
+
+/// Detects horizontal alignment shifts across uniquely occurring lines (`>= 12` non-whitespace chars),
+/// matching lines across page boundaries so page-count offsets do not mask indent bugs.
+pub fn compute_line_x_shifts(
+    base_lines: &[PositionedLine],
+    rt_lines: &[PositionedLine],
+    threshold_pt: f64,
+) -> (f64, usize, Vec<LineXShiftSample>) {
+    use std::collections::HashMap;
+
+    let mut base_unique: HashMap<&str, Option<&PositionedLine>> = HashMap::new();
+    for line in base_lines {
+        let non_ws = line.text.chars().filter(|c| !c.is_whitespace()).count();
+        if non_ws < MIN_UNIQUE_LINE_NON_WS_CHARS {
+            continue;
+        }
+        base_unique
+            .entry(line.text.as_str())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(line));
+    }
+
+    let mut rt_unique: HashMap<&str, Option<&PositionedLine>> = HashMap::new();
+    for line in rt_lines {
+        let non_ws = line.text.chars().filter(|c| !c.is_whitespace()).count();
+        if non_ws < MIN_UNIQUE_LINE_NON_WS_CHARS {
+            continue;
+        }
+        rt_unique
+            .entry(line.text.as_str())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(line));
+    }
+
+    let mut max_shift = 0.0f64;
+    let mut shifted_count = 0usize;
+    let mut samples = Vec::new();
+
+    for (text, base_opt) in &base_unique {
+        let Some(base) = base_opt else {
+            continue;
+        };
+        let Some(Some(rt)) = rt_unique.get(text) else {
+            continue;
+        };
+        let dx0 = (rt.min_x_pt - base.min_x_pt).abs();
+        let base_mid = (base.min_x_pt + base.max_x_pt) * 0.5;
+        let rt_mid = (rt.min_x_pt + rt.max_x_pt) * 0.5;
+        let dmid = (rt_mid - base_mid).abs();
+        let dx1 = (rt.max_x_pt - base.max_x_pt).abs();
+        let effective_shift = dx0.min(dmid).min(dx1);
+        max_shift = max_shift.max(effective_shift);
+        if effective_shift > threshold_pt {
+            shifted_count += 1;
+            let sample_text: String = text.chars().take(MAX_SAMPLE_TEXT_CHARS).collect();
+            samples.push(LineXShiftSample {
+                text: sample_text,
+                baseline_page: base.page_index + 1,
+                roundtrip_page: rt.page_index + 1,
+                baseline_x_pt: base.min_x_pt,
+                roundtrip_x_pt: rt.min_x_pt,
+                effective_shift_pt: effective_shift,
+            });
+        }
+    }
+
+    samples.sort_by(|a, b| {
+        b.effective_shift_pt
+            .total_cmp(&a.effective_shift_pt)
+            .then_with(|| a.baseline_page.cmp(&b.baseline_page))
+            .then_with(|| a.text.cmp(&b.text))
+    });
+    samples.truncate(MAX_SHIFT_SAMPLES);
+    (max_shift, shifted_count, samples)
 }
 
 /// Collapses runs of whitespace into single spaces.
@@ -209,10 +481,16 @@ pub fn compare_pdfs(
 ) -> Result<VisualComparison, String> {
     let base_pages = rasterize_pdf(baseline_pdf, opts.dpi)?;
     let rt_pages = rasterize_pdf(roundtrip_pdf, opts.dpi)?;
-    let base_texts = extract_pdf_page_texts(baseline_pdf)?;
-    let rt_texts = extract_pdf_page_texts(roundtrip_pdf)?;
+    let (base_texts, base_lines) = extract_pdf_page_texts_and_lines(baseline_pdf)?;
+    let (rt_texts, rt_lines) = extract_pdf_page_texts_and_lines(roundtrip_pdf)?;
 
-    compare_rendered_pages(&base_pages, &rt_pages, &base_texts, &rt_texts, opts)
+    let mut visual = compare_rendered_pages(&base_pages, &rt_pages, &base_texts, &rt_texts, opts)?;
+    let (max_shift, shifted_count, samples) =
+        compute_line_x_shifts(&base_lines, &rt_lines, opts.max_x_shift_pt);
+    visual.max_line_x_shift_pt = max_shift;
+    visual.shifted_line_count = shifted_count;
+    visual.shifted_line_samples = samples;
+    Ok(visual)
 }
 
 /// Compares pre-rasterized page images and extracted page texts.
@@ -333,6 +611,9 @@ pub fn compare_rendered_pages(
         zero_text_pages,
         baseline_has_blank_page,
         baseline_render_suspect,
+        max_line_x_shift_pt: 0.0,
+        shifted_line_count: 0,
+        shifted_line_samples: Vec::new(),
         pages,
     })
 }

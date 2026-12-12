@@ -2291,9 +2291,9 @@ fn list_indentation_precedence_and_codeblock_shading_joining() {
     let p2_marker_x = paras[2].lines[0].runs[0].x_pt - margin_x0;
     assert!(p2_marker_x.abs() < 0.2, "p2_marker_x={p2_marker_x}");
 
-    // P3..P5: Codeblock suppresses numbering (keeps ListParagraph left=36pt) and merges borders & shadings seamlessly.
+    // P3..P5: Codeblock suppresses numbering (resets inherited ListParagraph left=36pt to 0pt) and merges borders & shadings seamlessly.
     let p3_text_x = paras[3].lines[0].runs[0].x_pt - margin_x0;
-    assert!((p3_text_x - 36.0).abs() < 0.2, "p3_text_x={p3_text_x}");
+    assert!(p3_text_x.abs() < 0.2, "p3_text_x={p3_text_x}");
     assert!((paras[3].shadings[0].rect.y1 - paras[4].shadings[0].rect.y0).abs() < 1e-6);
     assert!((paras[4].shadings[0].rect.y1 - paras[5].shadings[0].rect.y0).abs() < 1e-6);
     assert!(paras[3].shadings[0].rect.y0 < paras[3].content_rect.y0 - 1.5);
@@ -2492,4 +2492,131 @@ fn explicit_page_break_preserves_bottom_and_top_borders_for_same_group() {
     let p1 = page_paragraphs(&layout, 1);
     assert!(p0[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Bottom));
     assert!(p1[0].borders.iter().any(|b| b.edge == BorderEdgeKind::Top));
+}
+
+#[test]
+fn numid_zero_resets_left_and_first_line_indents_while_preserving_right_and_local_ind() {
+    let ct = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rId3" Type="{REL_TYPE_NUMBERING}" Target="numbering.xml"/></Relationships>"#
+    );
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+            <w:docDefaults>
+                <w:pPrDefault><w:pPr><w:ind w:left="200"/><w:spacing w:after="0"/></w:pPr></w:pPrDefault>
+            </w:docDefaults>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                <w:name w:val="Normal"/>
+                <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="ListParagraph">
+                <w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/>
+                <w:pPr><w:ind w:left="720"/></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="Code">
+                <w:name w:val="Code"/><w:basedOn w:val="ListParagraph"/>
+                <w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="Codeblock">
+                <w:name w:val="Codeblock"/><w:basedOn w:val="Code"/>
+                <w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="RightAndLeftBase">
+                <w:name w:val="RightAndLeftBase"/><w:basedOn w:val="Normal"/>
+                <w:pPr><w:ind w:left="720" w:right="1440" w:firstLine="360"/></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="SuppressedRight">
+                <w:name w:val="SuppressedRight"/><w:basedOn w:val="RightAndLeftBase"/>
+                <w:pPr><w:numPr><w:numId w:val="0"/></w:numPr><w:jc w:val="right"/></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="SuppressedLocalInd">
+                <w:name w:val="SuppressedLocalInd"/><w:basedOn w:val="RightAndLeftBase"/>
+                <w:pPr><w:ind w:left="360"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="DocDefSuppressed">
+                <w:name w:val="DocDefSuppressed"/><w:basedOn w:val="Normal"/>
+                <w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="ChildOfLP">
+                <w:name w:val="ChildOfLP"/><w:basedOn w:val="ListParagraph"/>
+            </w:style>
+            <w:style w:type="paragraph" w:customStyle="1" w:styleId="ReEnabledList">
+                <w:name w:val="ReEnabledList"/><w:basedOn w:val="Codeblock"/>
+                <w:pPr><w:numPr><w:numId w:val="3"/></w:numPr></w:pPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let num_xml = format!(
+        r#"<w:numbering xmlns:w="{WML_NS}">
+            <w:abstractNum w:abstractNumId="1">
+                <w:lvl w:ilvl="0">
+                    <w:start w:val="1"/><w:numFmt w:val="bullet"/><w:pStyle w:val="Code"/>
+                    <w:lvlText w:val="-"/><w:lvlJc w:val="left"/>
+                    <w:pPr><w:ind w:left="1098" w:hanging="360"/></w:pPr>
+                </w:lvl>
+            </w:abstractNum>
+            <w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num>
+        </w:numbering>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:r><w:t>P0 docDefaults 10pt</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Codeblock"/></w:pPr><w:r><w:t>P1 Codeblock zero</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="SuppressedRight"/></w:pPr><w:r><w:t>P2 Right preserved</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="SuppressedLocalInd"/></w:pPr><w:r><w:t>P3 Same pPr ind</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Code"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>P4 Direct numId 0</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="DocDefSuppressed"/></w:pPr><w:r><w:t>P5 DocDef suppressed</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="ChildOfLP"/></w:pPr><w:r><w:t>P6 ChildOfLP keeps 36pt</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="ReEnabledList"/></w:pPr><w:r><w:t>P7 Re-enabled list</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="RightAndLeftBase"/><w:jc w:val="left"/><w:ind w:left="500"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>P8 Direct ind + numId 0</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+        ("word/settings.xml".to_owned(), settings.as_bytes()),
+        ("word/numbering.xml".to_owned(), num_xml.as_bytes()),
+    ])
+    .expect("zip");
+    let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+    let measurer = ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let paras = page_paragraphs(&layout, 0);
+    assert_eq!(paras.len(), 9);
+
+    let margin_l = 72.0;
+    let margin_r_x = 11906.0 / 20.0 - 72.0;
+
+    // P0: Normal inherits docDefaults left=200 twips = 10pt
+    assert!((paras[0].lines[0].runs[0].x_pt - margin_l - 10.0).abs() < 0.2);
+    // P1: Codeblock resets ListParagraph left=36pt to 0pt
+    assert!((paras[1].lines[0].runs[0].x_pt - margin_l).abs() < 0.2);
+    // P2: numId=0 preserves right indent 1440 twips = 72pt while clearing left/firstLine
+    let p2_last_run = paras[2].lines[0].runs.last().expect("run");
+    let p2_right_edge = p2_last_run.x_pt + p2_last_run.width_pt;
+    assert!((margin_r_x - p2_right_edge - 72.0).abs() < 0.5, "right_edge={p2_right_edge}");
+    // P3: Same pPr w:ind left=360 (18pt) overrides numId=0 reset, while inherited firstLine (18pt) is cleared
+    assert!((paras[3].lines[0].runs[0].x_pt - margin_l - 18.0).abs() < 0.2);
+    // P4: Direct numId=0 on Code paragraph resets indent to 0pt
+    assert!((paras[4].lines[0].runs[0].x_pt - margin_l).abs() < 0.2);
+    // P5: Style numId=0 resets docDefaults left=10pt to 0pt
+    assert!((paras[5].lines[0].runs[0].x_pt - margin_l).abs() < 0.2);
+    // P6: ChildOfLP without numPr keeps ListParagraph left=36pt
+    assert!((paras[6].lines[0].runs[0].x_pt - margin_l - 36.0).abs() < 0.2);
+    // P7: ReEnabledList after Codeblock applies numId=3 marker (36.9pt) and text (54.9pt)
+    assert_eq!(paras[7].lines[0].runs.len(), 2);
+    assert!((paras[7].lines[0].runs[0].x_pt - margin_l - 36.9).abs() < 0.2);
+    assert!((paras[7].lines[0].runs[1].x_pt - margin_l - 54.9).abs() < 0.2);
+    // P8: Direct pPr w:ind left=500 (25pt) + numId=0 keeps 25pt
+    assert!((paras[8].lines[0].runs[0].x_pt - margin_l - 25.0).abs() < 0.2);
 }

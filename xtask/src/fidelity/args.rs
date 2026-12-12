@@ -124,7 +124,9 @@ pub struct FidelityOptions {
     pub text_floor: f64,
     pub worst_tile_ssim_floor: f64,
     pub max_pixel_diff_pct: f64,
+    pub max_x_shift_pt: f64,
     pub ignore_page_size_mismatch: bool,
+    pub strict_floors: bool,
     pub help: bool,
 }
 
@@ -157,7 +159,9 @@ impl Default for FidelityOptions {
             text_floor: 0.95,
             worst_tile_ssim_floor: 0.70,
             max_pixel_diff_pct: 15.0,
+            max_x_shift_pt: 6.0,
             ignore_page_size_mismatch: false,
+            strict_floors: false,
             help: false,
         }
     }
@@ -190,7 +194,9 @@ OPTIONS:
   --text-floor <f>              Minimum extracted text similarity required (default: 0.95)
   --worst-tile-ssim-floor <f>   Minimum non-uniform 64x64 tile SSIM required (default: 0.70)
   --max-pixel-diff-pct <f>      Maximum changed-pixel percentage allowed (default: 15.0)
+  --max-x-shift-pt <f>          Maximum unique-line horizontal shift in points (default: 6.0)
   --ignore-page-size-mismatch   Do not fail on +/-2 pt page dimension/orientation mismatches
+  --strict-floors               Enforce fresh absolute floors even when a baseline entry exists
   --help | -h                   Show this help text";
 
 /// Parses CLI arguments following `fidelity`.
@@ -292,7 +298,12 @@ pub fn parse_fidelity_args<'a>(
                 opts.max_pixel_diff_pct =
                     parse_ranged_float(val, "--max-pixel-diff-pct", 0.0, 100.0)?;
             }
+            "--max-x-shift-pt" => {
+                let val = next_flag_value(&mut iter, "--max-x-shift-pt")?;
+                opts.max_x_shift_pt = parse_nonneg_float(val, "--max-x-shift-pt")?;
+            }
             "--ignore-page-size-mismatch" => opts.ignore_page_size_mismatch = true,
+            "--strict-floors" => opts.strict_floors = true,
             other => {
                 return Err(format!("unknown fidelity argument `{other}`"));
             }
@@ -332,6 +343,16 @@ fn parse_ranged_float(val: &str, flag: &str, min: f64, max: f64) -> Result<f64, 
         .map_err(|_| format!("invalid {flag} value `{val}`"))?;
     if !parsed.is_finite() || !(min..=max).contains(&parsed) {
         return Err(format!("{flag} `{val}` must be within {min}..={max}"));
+    }
+    Ok(parsed)
+}
+
+fn parse_nonneg_float(val: &str, flag: &str) -> Result<f64, String> {
+    let parsed: f64 = val
+        .parse()
+        .map_err(|_| format!("invalid {flag} value `{val}`"))?;
+    if !parsed.is_finite() || parsed < 0.0 {
+        return Err(format!("{flag} `{val}` must be finite and >= 0.0"));
     }
     Ok(parsed)
 }

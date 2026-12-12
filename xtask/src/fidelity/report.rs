@@ -17,6 +17,8 @@ pub struct FidelityReport {
     pub failed: usize,
     pub regressed: usize,
     #[serde(default)]
+    pub parity_debt_cases: usize,
+    #[serde(default)]
     pub feature_clusters: Vec<FeatureClusterSummary>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub telemetry_summary: BTreeMap<String, u64>,
@@ -63,10 +65,16 @@ fn build_summary(cases: &[CaseResult]) -> FidelityReport {
     let mut skipped = 0usize;
     let mut failed = 0usize;
     let mut regressed = 0usize;
+    let mut parity_debt_cases = 0usize;
 
     for case in cases {
         match case.verdict {
-            CaseVerdict::Pass => passed += 1,
+            CaseVerdict::Pass => {
+                passed += 1;
+                if !case.parity_debt.is_empty() {
+                    parity_debt_cases += 1;
+                }
+            }
             CaseVerdict::Skipped => skipped += 1,
             CaseVerdict::Fail => failed += 1,
             CaseVerdict::Regressed => regressed += 1,
@@ -79,6 +87,7 @@ fn build_summary(cases: &[CaseResult]) -> FidelityReport {
         skipped,
         failed,
         regressed,
+        parity_debt_cases,
         feature_clusters: aggregate_feature_clusters(cases),
         telemetry_summary: BTreeMap::new(),
         cases: cases.to_vec(),
@@ -118,10 +127,10 @@ pub fn collect_telemetry_summary(log_dir: &Path) -> Result<BTreeMap<String, u64>
 /// Formats tabular TSV results matching `corpus_roundtrip.rs` conventions.
 pub fn render_tsv(cases: &[CaseResult]) -> String {
     let mut out = String::from(
-        "fixture\tengine\tmode\tstatus\tpages_base\tpages_rt\tsize_match\tmin_ssim\tworst_tile_ssim\tmax_pixel_diff_pct\tmin_text_sim\tzero_text_pages\tnew_schema_errs\tsemantic_diffs\tmissing_parts\tduration_ms\treason\n",
+        "fixture\tengine\tmode\tstatus\tpages_base\tpages_rt\tsize_match\tmin_ssim\tworst_tile_ssim\tmax_pixel_diff_pct\tmin_text_sim\tzero_text_pages\tnew_schema_errs\tsemantic_diffs\tmissing_parts\tduration_ms\treason\tmax_x_shift_pt\tparity_debt\n",
     );
     for case in cases {
-        let (pb, pr, smatch, ssim, tile_ssim, pdiff, tsim, ztext) = match &case.visual {
+        let (pb, pr, smatch, ssim, tile_ssim, pdiff, tsim, ztext, xshift) = match &case.visual {
             Some(v) => (
                 v.baseline_pages.to_string(),
                 v.roundtrip_pages.to_string(),
@@ -131,8 +140,10 @@ pub fn render_tsv(cases: &[CaseResult]) -> String {
                 format!("{:.3}", v.max_pixel_diff_pct),
                 format!("{:.4}", v.min_text_similarity),
                 v.zero_text_pages.to_string(),
+                format!("{:.2}", v.max_line_x_shift_pt),
             ),
             None => (
+                "-".to_owned(),
                 "-".to_owned(),
                 "-".to_owned(),
                 "-".to_owned(),
@@ -157,8 +168,9 @@ pub fn render_tsv(cases: &[CaseResult]) -> String {
             .as_ref()
             .map_or("-".to_owned(), |s| s.retention.missing_parts.len().to_string());
         let reason = sanitize_tsv_cell(&case.reasons.join("; "));
+        let debt = sanitize_tsv_cell(&case.parity_debt.join("; "));
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             sanitize_tsv_cell(&case.fixture),
             sanitize_tsv_cell(&case.engine),
             sanitize_tsv_cell(&case.mode),
@@ -175,7 +187,9 @@ pub fn render_tsv(cases: &[CaseResult]) -> String {
             sem_diffs,
             missing,
             case.duration_ms,
-            reason
+            reason,
+            xshift,
+            debt
         ));
     }
     out
@@ -216,6 +230,7 @@ pub fn render_html(report: &FidelityReport) -> String {
   .skipped {{ background: #e2e8f0; color: #334155; }}
   .fail {{ background: #fee2e2; color: #991b1b; }}
   .regressed {{ background: #ffedd5; color: #9a3412; }}
+  .debt {{ background: #fef3c7; color: #92400e; }}
   img.diff {{ max-width: 100%; border: 1px solid #cbd5e1; margin-top: 6px; }}
   details summary {{ cursor: pointer; color: #2563eb; }}
 </style>
@@ -228,6 +243,7 @@ pub fn render_html(report: &FidelityReport) -> String {
   <div class="card"><span>Skipped</span><strong>{}</strong></div>
   <div class="card"><span>Failed</span><strong>{}</strong></div>
   <div class="card"><span>Regressed</span><strong>{}</strong></div>
+  <div class="card"><span>Parity Debt</span><strong>{}</strong></div>
 </div>
 {}
 {}
@@ -237,7 +253,7 @@ pub fn render_html(report: &FidelityReport) -> String {
     <tr>
       <th>Fixture</th><th>Engine</th><th>Mode</th><th>Status</th>
       <th>Pages</th><th>Size</th><th>Min SSIM</th><th>Worst Tile</th><th>Max Pixel Diff</th><th>Text Sim</th>
-      <th>Schema +Err</th><th>Details &amp; Visual Diff</th>
+      <th>Max X-Shift</th><th>Schema +Err</th><th>Details &amp; Visual Diff</th>
     </tr>
   </thead>
   <tbody>
@@ -252,6 +268,7 @@ pub fn render_html(report: &FidelityReport) -> String {
         report.skipped,
         report.failed,
         report.regressed,
+        report.parity_debt_cases,
         cluster_section,
         telemetry_section,
         rows
@@ -331,6 +348,10 @@ fn render_html_row(case: &CaseResult) -> String {
         .schema
         .as_ref()
         .map_or_else(|| "-".to_owned(), |s| s.new_errors.to_string());
+    let x_shift = case
+        .visual
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), |v| format!("{:.2}pt", v.max_line_x_shift_pt));
 
     let mut details = String::new();
     if !case.features.is_empty() {
@@ -343,7 +364,28 @@ fn render_html_row(case: &CaseResult) -> String {
     if !case.reasons.is_empty() {
         details.push_str(&escape_html(&case.reasons.join("; ")));
     }
+    if case.verdict == CaseVerdict::Pass && !case.parity_debt.is_empty() {
+        details.push_str(&format!(
+            "<div><strong>Parity debt:</strong> {}</div>",
+            escape_html(&case.parity_debt.join("; "))
+        ));
+    }
     if let Some(vis) = &case.visual {
+        if !vis.shifted_line_samples.is_empty() {
+            details.push_str("<details><summary>Horizontal X-shift samples</summary><ul>");
+            for s in &vis.shifted_line_samples {
+                details.push_str(&format!(
+                    "<li>p{}/p{}: {:.1}pt -&gt; {:.1}pt (shift {:.1}pt) &mdash; {}</li>",
+                    s.baseline_page,
+                    s.roundtrip_page,
+                    s.baseline_x_pt,
+                    s.roundtrip_x_pt,
+                    s.effective_shift_pt,
+                    escape_html(&s.text)
+                ));
+            }
+            details.push_str("</ul></details>");
+        }
         for page in &vis.pages {
             if let Some(rel) = &page.diff_image_rel {
                 let esc_rel = escape_html(rel);
@@ -358,19 +400,27 @@ fn render_html_row(case: &CaseResult) -> String {
         }
     }
 
+    let debt_badge = if case.verdict == CaseVerdict::Pass && !case.parity_debt.is_empty() {
+        " <span class=\"badge debt\">debt</span>"
+    } else {
+        ""
+    };
+
     format!(
-        "    <tr><td>{}</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+        "    <tr><td>{}</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
         escape_html(&case.fixture),
         escape_html(&case.engine),
         escape_html(&case.mode),
         case.verdict.as_str(),
         case.verdict.as_str(),
+        debt_badge,
         escape_html(&pages),
         escape_html(&size_ok),
         escape_html(&ssim),
         escape_html(&tile_ssim),
         escape_html(&pdiff),
         escape_html(&tsim),
+        escape_html(&x_shift),
         escape_html(&schema),
         details
     )

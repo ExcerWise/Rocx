@@ -23,7 +23,7 @@ Closed-loop self-roundtrip testing (`Rocx load -> Rocx save -> Rocx reload`) ver
    - Runs `rocx-store` package invariants, `semantic_digest`, and `canonical_ooxml_hash` on `.docx` files.
 3. **Visual & Pagination Diff:**
    - Rasterizes `baseline.pdf` and `roundtrip.pdf` in pure Rust (`hayro`) at the configured DPI (`150` by default).
-   - Checks page count equality, `±2 pt` page dimension/orientation parity (`page_sizes_match`, unless `--ignore-page-size-mismatch` is set), non-blank baseline rendering, per-page 8x8 luminance SSIM (`--ssim-floor`), non-uniform `64x64` localized `worst_tile_ssim` (`--worst-tile-ssim-floor`), and pixel-delta percentage (`--max-pixel-diff-pct`), writing 3-panel side-by-side PNG overlays (`Baseline | Roundtrip | Diff`) for failing or flagged pages.
+   - Checks page count equality, `±2 pt` page dimension/orientation parity (`page_sizes_match`, unless `--ignore-page-size-mismatch` is set), non-blank baseline rendering, per-page 8x8 luminance SSIM (`--ssim-floor`), non-uniform `64x64` localized `worst_tile_ssim` (`--worst-tile-ssim-floor`), pixel-delta percentage (`--max-pixel-diff-pct`), and cross-page horizontal alignment on uniquely occurring text lines (`max_line_x_shift_pt` against `--max-x-shift-pt`, catching indent bugs even when page counts differ), writing 3-panel side-by-side PNG overlays (`Baseline | Roundtrip | Diff`) for failing or flagged pages.
 4. **Extracted PDF Text Diff:**
    - Extracts normalized Unicode text per page via `hayro-interpret` and computes token Dice similarity against `--text-floor` (`0.95` default), failing immediately if any page extracts empty text despite a non-empty baseline.
 5. **OOXML Feature Tagging & Failure Clustering:**
@@ -58,7 +58,9 @@ Common options:
 - `--worst-tile-ssim-floor <f>`: Minimum `64x64` non-uniform tile SSIM for localized glitch detection (default `0.70`).
 - `--text-floor <f>`: Minimum extracted text Dice similarity required for fresh passes (default `0.95`).
 - `--max-pixel-diff-pct <f>`: Maximum changed-pixel percentage allowed for fresh passes (default `15.0`).
+- `--max-x-shift-pt <f>`: Maximum cross-page horizontal shift in points allowed on uniquely occurring lines (default `6.0`).
 - `--ignore-page-size-mismatch`: Do not fail on `±2 pt` page size or orientation differences.
+- `--strict-floors`: Enforce fresh absolute thresholds (floors) even when a ratchet entry exists in `baseline.json` / `parity-baseline.json`.
 - `--save-all-diffs`: Emit side-by-side diff PNGs even for passing cases.
 - `--output <dir>`: Report output directory (default `target/fidelity-report`).
 
@@ -77,9 +79,9 @@ If intentional rendering improvements shift metrics upward, re-seed the parity b
 
 Each run writes:
 
-- `target/fidelity-report/report.tsv`: Machine-readable per-case metrics (`pages_base`, `pages_rt`, `size_match`, `min_ssim`, `worst_tile_ssim`, `max_pixel_diff_pct`, `min_text_sim`, `zero_text_pages`, `new_schema_errs`, `semantic_diffs`, `missing_parts`).
-- `target/fidelity-report/report.json`: Full structured metrics, `feature_clusters`, schema error samples, `telemetry_summary`, and per-page stats.
-- `target/fidelity-report/index.html`: Self-contained HTML report with OOXML feature-clustering summary, PII-clean telemetry summary, and expandable side-by-side visual diff PNGs.
-- `<log_dir>/fidelity-telemetry.jsonl`: Bounded rotating (`2 MiB` × `5` files) JSONL stream of **PII-free** fallback/unsupported-feature counters written to `<profile>/logs/fidelity-telemetry.jsonl` by desktop/CLI exports (or `ROCX_LOG_DIR`, which `xtask fidelity` redirects to `<output>/logs/`). Telemetry records contain only schema-fixed enum tags (`FidelityDiagnosticKind`), sanitized ASCII codes (`[a-z0-9_-]`), format names, and page counts—never file paths, filenames, usernames, hostnames, emails, URLs, or document text—and pass through `PiiScrubber` before flushing.
+- `target/fidelity-report/report.tsv`: Machine-readable per-case metrics (`pages_base`, `pages_rt`, `size_match`, `min_ssim`, `worst_tile_ssim`, `max_pixel_diff_pct`, `min_text_sim`, `zero_text_pages`, `new_schema_errs`, `semantic_diffs`, `missing_parts`, `max_x_shift_pt`, `parity_debt`).
+- `target/fidelity-report/report.json`: Full structured metrics, `feature_clusters`, `parity_debt_cases`, schema error samples, `telemetry_summary`, and per-page stats.
+- `target/fidelity-report/index.html`: Self-contained HTML report with OOXML feature-clustering summary, PII-clean telemetry summary, `Parity Debt` summary/badges for ratchet-passing cases that still fail absolute floors, `max_line_x_shift_pt` samples, and expandable side-by-side visual diff PNGs.
+- `<log_dir>/fidelity-telemetry.jsonl`: Bounded rotating (`2 MiB` × `5` files) JSONL stream of **PII-free** fallback/unsupported-feature counters written to `<profile>/logs/fidelity-telemetry.jsonl` by desktop/CLI exports (or `ROCX_LOG_DIR`, which `xtask fidelity` redirects to `<output>/logs/`). Telemetry records contain only schema-fixed enum tags (`FidelityDiagnosticKind`), sanitized ASCII codes (`[a-z0-9_-]`), format names, and page counts—never file paths, filenames, usernames, hostnames, emails, URLs, or document text—and pass through `PiiScrubber` before flushing. See [fidelity-telemetry.md](./fidelity-telemetry.md) for the complete schema, OS paths, and support email submission instructions.
 
-When `fixtures/fidelity/baseline.json` (or `fixtures/fidelity/parity-baseline.json`) exists, cases are evaluated as a **ratchet**: the harness fails with status `regressed` if page counts or page sizes diverge, global or worst-tile SSIM drops beyond `--ssim-tolerance`, pixel diffs grow, text fidelity drops or goes empty, new schema errors appear, or ZIP/media retention worsens relative to the recorded baseline.
+When `fixtures/fidelity/baseline.json` (or `fixtures/fidelity/parity-baseline.json`) exists, cases are evaluated as a **ratchet**: the harness fails with status `regressed` if page counts or page sizes diverge, global or worst-tile SSIM drops beyond `--ssim-tolerance`, pixel diffs grow, horizontal line alignment worsens beyond `+3 pt` above baseline (and exceeds `--max-x-shift-pt`), text fidelity drops or goes empty, new schema errors appear, or ZIP/media retention worsens relative to the recorded baseline. Ratchet-passing cases that remain below absolute parity floors (`min_ssim < 0.98`, `page_count_match == false`, `max_line_x_shift_pt > 6.0 pt`, etc.) are highlighted with `[DEBT: ...]` in CLI output and a `debt` badge in `index.html`. Curated smoke fixtures such as `09-style-numid0-indent-borders.docx` enforce targeted layout rules under `--strict-floors` without page-count masking.

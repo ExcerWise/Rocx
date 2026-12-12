@@ -24,7 +24,7 @@ use args::{
 };
 use baseline::{
     BaselineFile, CaseResult, CaseVerdict, ThresholdConfig, entry_from_case, evaluate_metrics,
-    load_baseline, save_baseline,
+    evaluate_parity_debt, load_baseline, save_baseline,
 };
 use engines::{EngineAvailability, EngineHandle, EngineRuntime, detect_engine};
 use features::detect_docx_features;
@@ -295,6 +295,7 @@ fn skipped_case(
         mode: mode.as_str().to_owned(),
         verdict: CaseVerdict::Skipped,
         reasons: vec![reason],
+        parity_debt: Vec::new(),
         duration_ms: 0,
         features: Vec::new(),
         visual: None,
@@ -334,6 +335,7 @@ fn run_single_case(
                 reasons: vec![format!(
                     "source fixture rejected by reference engine as corrupted/unopenable: {err}"
                 )],
+                parity_debt: Vec::new(),
                 duration_ms: start.elapsed().as_millis() as u64,
                 features: Vec::new(),
                 visual: None,
@@ -365,6 +367,7 @@ fn run_single_case(
                 mode: ctx.mode.as_str().to_owned(),
                 verdict: CaseVerdict::Skipped,
                 reasons: vec![reason],
+                parity_debt: Vec::new(),
                 duration_ms: start.elapsed().as_millis() as u64,
                 features: Vec::new(),
                 visual: None,
@@ -476,6 +479,7 @@ fn evaluate_visual_and_build(
         dpi: ctx.opts.dpi,
         ssim_floor: ctx.opts.ssim_floor,
         worst_tile_ssim_floor: ctx.opts.worst_tile_ssim_floor,
+        max_x_shift_pt: ctx.opts.max_x_shift_pt,
         save_all_diffs: ctx.opts.save_all_diffs,
         diff_dir: &diff_dir,
         report_root: &ctx.opts.output_dir,
@@ -506,6 +510,17 @@ fn evaluate_visual_and_build(
         }
     }
 
+    let thresholds = ThresholdConfig {
+        ssim_tolerance: ctx.opts.ssim_tolerance,
+        ssim_floor: ctx.opts.ssim_floor,
+        text_floor: ctx.opts.text_floor,
+        worst_tile_ssim_floor: ctx.opts.worst_tile_ssim_floor,
+        max_pixel_diff_pct: ctx.opts.max_pixel_diff_pct,
+        max_x_shift_pt: ctx.opts.max_x_shift_pt,
+        ignore_page_size_mismatch: ctx.opts.ignore_page_size_mismatch,
+    };
+    let parity_debt =
+        evaluate_parity_debt(&visual, schema.as_ref(), structural.as_ref(), &thresholds);
     let (verdict, reasons) = if ctx.opts.update_baseline {
         let mut r = Vec::new();
         if visual.baseline_render_suspect {
@@ -518,19 +533,16 @@ fn evaluate_visual_and_build(
         };
         (v, r)
     } else {
-        let thresholds = ThresholdConfig {
-            ssim_tolerance: ctx.opts.ssim_tolerance,
-            ssim_floor: ctx.opts.ssim_floor,
-            text_floor: ctx.opts.text_floor,
-            worst_tile_ssim_floor: ctx.opts.worst_tile_ssim_floor,
-            max_pixel_diff_pct: ctx.opts.max_pixel_diff_pct,
-            ignore_page_size_mismatch: ctx.opts.ignore_page_size_mismatch,
+        let baseline_entry = if ctx.opts.strict_floors {
+            None
+        } else {
+            ctx.baseline.entries.get(key)
         };
         evaluate_metrics(
             &visual,
             schema.as_ref(),
             structural.as_ref(),
-            ctx.baseline.entries.get(key),
+            baseline_entry,
             &thresholds,
         )
     };
@@ -542,6 +554,7 @@ fn evaluate_visual_and_build(
         mode: ctx.mode.as_str().to_owned(),
         verdict,
         reasons,
+        parity_debt,
         duration_ms: start.elapsed().as_millis() as u64,
         features: Vec::new(),
         visual: Some(visual),
@@ -558,6 +571,7 @@ fn failed_case(ctx: &CaseContext<'_>, key: &str, start: Instant, reason: String)
         mode: ctx.mode.as_str().to_owned(),
         verdict: CaseVerdict::Fail,
         reasons: vec![reason],
+        parity_debt: Vec::new(),
         duration_ms: start.elapsed().as_millis() as u64,
         features: Vec::new(),
         visual: None,
@@ -579,10 +593,12 @@ fn print_case_line(case: &CaseResult) {
         .schema
         .as_ref()
         .map_or_else(|| "-".to_owned(), |s| s.new_errors.to_string());
-    let suffix = if case.reasons.is_empty() {
-        String::new()
-    } else {
+    let suffix = if !case.reasons.is_empty() {
         format!(" ({})", case.reasons.join("; "))
+    } else if case.verdict == CaseVerdict::Pass && !case.parity_debt.is_empty() {
+        format!(" [DEBT: {}]", case.parity_debt.join("; "))
+    } else {
+        String::new()
     };
     println!(
         "[{:9}] {:<36} {:<11} {:<6} pages={} ssim={} +schema={}{}",
@@ -599,8 +615,12 @@ fn print_case_line(case: &CaseResult) {
 
 fn summarize_or_fail(opts: &FidelityOptions, cases: &[CaseResult]) -> Result<(), String> {
     let failures: Vec<&CaseResult> = cases.iter().filter(|c| !c.verdict.is_ok()).collect();
+    let parity_debt_cases = cases
+        .iter()
+        .filter(|c| c.verdict == CaseVerdict::Pass && !c.parity_debt.is_empty())
+        .count();
     println!(
-        "fidelity report: {} (total={}, failed={})",
+        "fidelity report: {} (total={}, failed={}, parity_debt={parity_debt_cases})",
         opts.output_dir.join("index.html").display(),
         cases.len(),
         failures.len()

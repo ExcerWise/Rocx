@@ -19,6 +19,7 @@ pub struct ThresholdConfig {
     pub text_floor: f64,
     pub worst_tile_ssim_floor: f64,
     pub max_pixel_diff_pct: f64,
+    pub max_x_shift_pt: f64,
     pub ignore_page_size_mismatch: bool,
 }
 
@@ -30,6 +31,7 @@ impl Default for ThresholdConfig {
             text_floor: 0.95,
             worst_tile_ssim_floor: 0.70,
             max_pixel_diff_pct: 15.0,
+            max_x_shift_pt: 6.0,
             ignore_page_size_mismatch: false,
         }
     }
@@ -62,6 +64,8 @@ pub struct BaselineEntry {
     pub min_worst_tile_ssim: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_pixel_diff_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_line_x_shift_pt: Option<f64>,
     pub all_text_match: bool,
     pub min_text_similarity: f64,
     pub new_schema_errors: usize,
@@ -105,6 +109,8 @@ pub struct CaseResult {
     pub mode: String,
     pub verdict: CaseVerdict,
     pub reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parity_debt: Vec<String>,
     pub duration_ms: u64,
     #[serde(default)]
     pub features: Vec<String>,
@@ -156,6 +162,7 @@ pub fn entry_from_case(case: &CaseResult) -> Option<BaselineEntry> {
         min_ssim: visual.min_ssim,
         min_worst_tile_ssim: Some(visual.min_worst_tile_ssim),
         max_pixel_diff_pct: Some(visual.max_pixel_diff_pct),
+        max_line_x_shift_pt: Some(visual.max_line_x_shift_pt),
         all_text_match: visual.all_text_match,
         min_text_similarity: visual.min_text_similarity,
         new_schema_errors,
@@ -205,6 +212,19 @@ pub fn evaluate_metrics(
         CaseVerdict::Fail
     };
     (verdict, reasons)
+}
+
+/// Computes absolute-floor gaps (`parity_debt`) independently of whether a baseline ratchet allows a pass.
+pub fn evaluate_parity_debt(
+    visual: &VisualComparison,
+    schema: Option<&SchemaCheckResult>,
+    structural: Option<&StructuralComparison>,
+    thresholds: &ThresholdConfig,
+) -> Vec<String> {
+    let mut debt = Vec::new();
+    check_hard_invariants(visual, structural, &mut debt);
+    check_fresh_thresholds(visual, schema, structural, thresholds, &mut debt);
+    debt
 }
 
 fn check_hard_invariants(
@@ -269,6 +289,16 @@ fn check_regression(
             "pixel diff regressed: {:.3}% > {:.3}%",
             visual.max_pixel_diff_pct,
             base_pdiff + 0.5
+        ));
+    }
+    if let Some(base_shift) = entry.max_line_x_shift_pt
+        && visual.max_line_x_shift_pt > base_shift + 3.0
+        && visual.max_line_x_shift_pt > thresholds.max_x_shift_pt
+    {
+        reasons.push(format!(
+            "line horizontal shift regressed: {:.2}pt > {:.2}pt",
+            visual.max_line_x_shift_pt,
+            base_shift + 3.0
         ));
     }
     if visual.zero_text_pages > 0 && entry.min_text_similarity > 0.0 {
@@ -354,6 +384,26 @@ fn check_fresh_thresholds(
         reasons.push(format!(
             "min text similarity {:.4} below floor {:.4}",
             visual.min_text_similarity, thresholds.text_floor
+        ));
+    }
+    if visual.max_line_x_shift_pt > thresholds.max_x_shift_pt {
+        let sample_note = visual
+            .shifted_line_samples
+            .first()
+            .map(|s| {
+                format!(
+                    " (e.g. p{}/p{} {:.1}pt -> {:.1}pt: {:?})",
+                    s.baseline_page,
+                    s.roundtrip_page,
+                    s.baseline_x_pt,
+                    s.roundtrip_x_pt,
+                    s.text
+                )
+            })
+            .unwrap_or_default();
+        reasons.push(format!(
+            "line horizontal shift {:.2}pt exceeds {:.2}pt ({} line(s)){sample_note}",
+            visual.max_line_x_shift_pt, thresholds.max_x_shift_pt, visual.shifted_line_count
         ));
     }
     if let Some(s) = schema

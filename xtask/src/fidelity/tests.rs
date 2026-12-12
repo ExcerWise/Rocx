@@ -17,7 +17,7 @@ use super::args::{
 };
 use super::baseline::{
     BASELINE_VERSION, BaselineEntry, BaselineFile, CaseResult, CaseVerdict, ThresholdConfig,
-    entry_from_case, evaluate_metrics, load_baseline, save_baseline,
+    entry_from_case, evaluate_metrics, evaluate_parity_debt, load_baseline, save_baseline,
 };
 use super::engines::{
     EngineError, format_libreoffice_profile_uri, format_word_request_json, parse_word_response,
@@ -32,9 +32,10 @@ use super::rocx_pass::locate_rocx_cli;
 use super::schema::{SchemaCheckResult, SchemaErrorEntry, diff_schema_errors, validate_odt_bytes};
 use super::structural::{compare_ooxml_structure, compare_structure, compare_zip_parts};
 use super::visual::{
-    TILE_SIZE_PX, VisualCompareOptions, VisualComparison, compare_rendered_pages,
-    compute_pixel_diff_pct, compute_ssim, compute_text_similarity, compute_worst_tile_ssim,
-    is_blank_page, is_page_size_mismatch, normalize_text, pad_to_union, premul_to_straight_rgba,
+    LineXShiftSample, PositionedLine, TILE_SIZE_PX, VisualCompareOptions, VisualComparison,
+    compare_rendered_pages, compute_line_x_shifts, compute_pixel_diff_pct, compute_ssim,
+    compute_text_similarity, compute_worst_tile_ssim, is_blank_page, is_page_size_mismatch,
+    normalize_text, pad_to_union, premul_to_straight_rgba,
 };
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -385,6 +386,7 @@ fn computes_ssim_pixel_diff_text_similarity_and_diff_png() {
         dpi: 150,
         ssim_floor: 0.98,
         worst_tile_ssim_floor: 0.70,
+        max_x_shift_pt: 6.0,
         save_all_diffs: false,
         diff_dir: &dir.0.join("diffs"),
         report_root: &dir.0,
@@ -425,6 +427,9 @@ fn baseline_ratchet_detects_regressions_and_persists_roundtrip() {
         zero_text_pages: 0,
         baseline_has_blank_page: false,
         baseline_render_suspect: false,
+        max_line_x_shift_pt: 0.0,
+        shifted_line_count: 0,
+        shifted_line_samples: Vec::new(),
         pages: Vec::new(),
     };
     let schema = SchemaCheckResult {
@@ -443,6 +448,7 @@ fn baseline_ratchet_detects_regressions_and_persists_roundtrip() {
         min_ssim: 0.995,
         min_worst_tile_ssim: Some(0.92),
         max_pixel_diff_pct: Some(0.1),
+        max_line_x_shift_pt: Some(0.0),
         all_text_match: true,
         min_text_similarity: 1.0,
         new_schema_errors: 0,
@@ -466,6 +472,7 @@ fn baseline_ratchet_detects_regressions_and_persists_roundtrip() {
         mode: "noop".to_owned(),
         verdict: CaseVerdict::Pass,
         reasons: Vec::new(),
+        parity_debt: Vec::new(),
         duration_ms: 42,
         features: Vec::new(),
         visual: Some(visual),
@@ -491,6 +498,7 @@ fn generates_escaped_html_tsv_and_json_reports() {
         mode: "noop".to_owned(),
         verdict: CaseVerdict::Fail,
         reasons: vec!["bad <xml> & \"quote\"".to_owned()],
+        parity_debt: Vec::new(),
         duration_ms: 15,
         features: Vec::new(),
         visual: None,
@@ -512,6 +520,7 @@ fn generates_escaped_html_tsv_and_json_reports() {
         skipped: 0,
         failed: 1,
         regressed: 0,
+        parity_debt_cases: 0,
         feature_clusters: Vec::new(),
         telemetry_summary: BTreeMap::new(),
         cases: Vec::new(),
@@ -604,6 +613,7 @@ fn baseline_and_visual_cover_edge_cases() {
         dpi: 150,
         ssim_floor: 0.98,
         worst_tile_ssim_floor: 0.70,
+        max_x_shift_pt: 6.0,
         save_all_diffs: false,
         diff_dir: &dir.0.join("diffs"),
         report_root: &dir.0,
@@ -631,6 +641,7 @@ fn baseline_and_visual_cover_edge_cases() {
         min_ssim: 0.99,
         min_worst_tile_ssim: None,
         max_pixel_diff_pct: None,
+        max_line_x_shift_pt: None,
         all_text_match: true,
         min_text_similarity: 1.0,
         new_schema_errors: 0,
@@ -830,6 +841,7 @@ fn phase1_metric_blind_spots_catch_local_diffs_size_mismatch_and_zero_text() {
         dpi: 150,
         ssim_floor: 0.98,
         worst_tile_ssim_floor: 0.70,
+        max_x_shift_pt: 6.0,
         save_all_diffs: false,
         diff_dir: &dir.0.join("diffs"),
         report_root: &dir.0,
@@ -904,6 +916,7 @@ fn negative_baseline_worst_tile_ssim_does_not_false_regress() {
         min_ssim: 0.95,
         min_worst_tile_ssim: Some(-0.25),
         max_pixel_diff_pct: Some(5.0),
+        max_line_x_shift_pt: None,
         all_text_match: false,
         min_text_similarity: 0.95,
         new_schema_errors: 0,
@@ -933,6 +946,9 @@ fn strict_entry_vis(entry: &BaselineEntry) -> VisualComparison {
         zero_text_pages: 0,
         baseline_has_blank_page: false,
         baseline_render_suspect: false,
+        max_line_x_shift_pt: 0.0,
+        shifted_line_count: 0,
+        shifted_line_samples: Vec::new(),
         pages: Vec::new(),
     }
 }
@@ -1012,6 +1028,9 @@ fn detects_ooxml_features_and_clusters_failures() {
         zero_text_pages: 0,
         baseline_has_blank_page: false,
         baseline_render_suspect: false,
+        max_line_x_shift_pt: 0.0,
+        shifted_line_count: 0,
+        shifted_line_samples: Vec::new(),
         pages: Vec::new(),
     };
     let mut c1 = CaseResult {
@@ -1021,6 +1040,7 @@ fn detects_ooxml_features_and_clusters_failures() {
         mode: "parity".to_owned(),
         verdict: CaseVerdict::Fail,
         reasons: vec!["bad".to_owned()],
+        parity_debt: Vec::new(),
         duration_ms: 10,
         features: vec!["chart".to_owned(), "sdt".to_owned()],
         visual: Some(VisualComparison { min_ssim: 0.80, ..base_vis.clone() }),
@@ -1034,6 +1054,7 @@ fn detects_ooxml_features_and_clusters_failures() {
         mode: "parity".to_owned(),
         verdict: CaseVerdict::Regressed,
         reasons: vec!["regressed".to_owned()],
+        parity_debt: Vec::new(),
         duration_ms: 10,
         features: vec!["chart".to_owned()],
         visual: Some(VisualComparison { min_ssim: 0.90, ..base_vis.clone() }),
@@ -1048,6 +1069,7 @@ fn detects_ooxml_features_and_clusters_failures() {
         mode: "parity".to_owned(),
         verdict: CaseVerdict::Pass,
         reasons: Vec::new(),
+        parity_debt: Vec::new(),
         duration_ms: 10,
         features: vec!["sdt".to_owned()],
         visual: Some(base_vis),
@@ -1147,4 +1169,147 @@ fn aggregates_telemetry_jsonl_logs_and_renders_summary_html() {
     let html = fs::read_to_string(out_dir.join("index.html")).expect("read html");
     assert!(html.contains("Fidelity Telemetry (PII-Clean)"));
     assert!(html.contains("font_outline_fallback_variable:variable_font"));
+}
+
+#[test]
+fn parses_strict_floors_max_x_shift_and_reports_parity_debt() {
+    assert!(parse_fidelity_args(["--max-x-shift-pt", "-1"]).is_err());
+    assert!(parse_fidelity_args(["--max-x-shift-pt", "NaN"]).is_err());
+    let opts = parse_fidelity_args(["--strict-floors", "--max-x-shift-pt", "4.5"]).expect("args");
+    assert!(opts.strict_floors);
+    assert!((opts.max_x_shift_pt - 4.5).abs() < 1e-9);
+
+    let base_lines = vec![
+        PositionedLine {
+            page_index: 10,
+            min_x_pt: 56.7,
+            max_x_pt: 220.0,
+            y_pt: 300.0,
+            text: "POST /api/v2/drones/{droneId}".to_owned(),
+        },
+        PositionedLine {
+            page_index: 0,
+            min_x_pt: 380.0,
+            max_x_pt: 520.0,
+            y_pt: 100.0,
+            text: "Right aligned text width delta".to_owned(),
+        },
+        PositionedLine {
+            page_index: 0,
+            min_x_pt: 72.0,
+            max_x_pt: 220.0,
+            y_pt: 120.0,
+            text: "Duplicate identical heading".to_owned(),
+        },
+        PositionedLine {
+            page_index: 1,
+            min_x_pt: 72.0,
+            max_x_pt: 220.0,
+            y_pt: 120.0,
+            text: "Duplicate identical heading".to_owned(),
+        },
+    ];
+    let rt_lines = vec![
+        // Shifted to different page AND shifted +36pt horizontally
+        PositionedLine {
+            page_index: 9,
+            min_x_pt: 92.7,
+            max_x_pt: 256.0,
+            y_pt: 310.0,
+            text: "POST /api/v2/drones/{droneId}".to_owned(),
+        },
+        // Same right edge (dx1 = 0) despite slight metric width diff (dx0 = 4pt)
+        PositionedLine {
+            page_index: 0,
+            min_x_pt: 384.0,
+            max_x_pt: 520.0,
+            y_pt: 100.0,
+            text: "Right aligned text width delta".to_owned(),
+        },
+        PositionedLine {
+            page_index: 0,
+            min_x_pt: 108.0,
+            max_x_pt: 256.0,
+            y_pt: 120.0,
+            text: "Duplicate identical heading".to_owned(),
+        },
+    ];
+    let (max_shift, shifted_count, samples) = compute_line_x_shifts(&base_lines, &rt_lines, 6.0);
+    assert!((max_shift - 36.0).abs() < 1e-6);
+    assert_eq!(shifted_count, 1);
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].baseline_page, 11);
+    assert_eq!(samples[0].roundtrip_page, 10);
+
+    let mut vis = strict_entry_vis(&BaselineEntry {
+        page_count_match: false,
+        page_sizes_match: Some(true),
+        min_ssim: 0.75,
+        min_worst_tile_ssim: Some(0.40),
+        max_pixel_diff_pct: Some(25.0),
+        max_line_x_shift_pt: Some(36.0),
+        all_text_match: false,
+        min_text_similarity: 0.80,
+        new_schema_errors: 0,
+        missing_parts: 0,
+        changed_media_parts: 0,
+    });
+    vis.max_line_x_shift_pt = 36.0;
+    vis.shifted_line_count = 1;
+    vis.shifted_line_samples = vec![LineXShiftSample {
+        text: "POST /api/v2/drones/{droneId}".to_owned(),
+        baseline_page: 11,
+        roundtrip_page: 10,
+        baseline_x_pt: 56.7,
+        roundtrip_x_pt: 92.7,
+        effective_shift_pt: 36.0,
+    }];
+
+    let thresholds = ThresholdConfig::default();
+    let baseline = BaselineEntry {
+        page_count_match: false,
+        page_sizes_match: Some(true),
+        min_ssim: 0.75,
+        min_worst_tile_ssim: Some(0.40),
+        max_pixel_diff_pct: Some(25.0),
+        max_line_x_shift_pt: Some(36.0),
+        all_text_match: false,
+        min_text_similarity: 0.80,
+        new_schema_errors: 0,
+        missing_parts: 0,
+        changed_media_parts: 0,
+    };
+
+    // Ratchet passes, while parity_debt and --strict-floors fail with clear reasons.
+    let (ratchet_v, ratchet_r) = evaluate_metrics(&vis, None, None, Some(&baseline), &thresholds);
+    assert_eq!(ratchet_v, CaseVerdict::Pass, "{ratchet_r:?}");
+    let debt = evaluate_parity_debt(&vis, None, None, &thresholds);
+    assert!(debt.iter().any(|d| d.contains("line horizontal shift 36.00pt")));
+    let (strict_v, _) = evaluate_metrics(&vis, None, None, None, &thresholds);
+    assert_eq!(strict_v, CaseVerdict::Fail);
+
+    // Report surfaces Parity Debt badge and max_x_shift_pt column.
+    let dir = TempDirGuard::new("debt_report");
+    let debt_case = CaseResult {
+        key: "cir.docx::word::parity".to_owned(),
+        fixture: "cir.docx".to_owned(),
+        engine: "word".to_owned(),
+        mode: "parity".to_owned(),
+        verdict: CaseVerdict::Pass,
+        reasons: Vec::new(),
+        parity_debt: debt,
+        duration_ms: 20,
+        features: Vec::new(),
+        visual: Some(vis),
+        schema: None,
+        structural: None,
+    };
+    write_reports(&dir.0, std::slice::from_ref(&debt_case)).expect("write report");
+    let tsv = render_tsv(std::slice::from_ref(&debt_case));
+    assert!(tsv.contains("max_x_shift_pt\tparity_debt"));
+    assert!(tsv.contains("36.00\t"));
+    let html = fs::read_to_string(dir.0.join("index.html")).expect("read html");
+    assert!(html.contains("Parity Debt"));
+    assert!(html.contains("<span class=\"badge debt\">debt</span>"));
+    assert!(html.contains("36.00pt"));
 }
