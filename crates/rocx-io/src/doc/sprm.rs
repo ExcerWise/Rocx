@@ -84,6 +84,7 @@ pub(crate) struct DocParaProps {
     pub(crate) keep_lines: bool,
     pub(crate) outline_lvl: Option<u8>,
     pub(crate) table_col_widths_twips: Vec<i32>,
+    pub(crate) table_col_edges_twips: Vec<i32>,
     pub(crate) tab_stops: Vec<DocTabStop>,
 }
 
@@ -92,8 +93,10 @@ pub(crate) struct DocParaProps {
 pub(crate) struct DocStyleEntry {
     pub(crate) istd: u16,
     pub(crate) sti: u16,
+    pub(crate) based_on: Option<u16>,
     pub(crate) is_para: bool,
     pub(crate) name: String,
+    pub(crate) pap: DocParaProps,
     pub(crate) chp: DocCharProps,
 }
 
@@ -312,6 +315,8 @@ fn decode_std_entry(istd: u16, std_bytes: &[u8], cb_std_base: usize) -> Option<D
     let sti = f0 & 0x0FFF;
     let f1 = read_u16_le(std_bytes, 2)?;
     let sgc = f1 & 0x000F;
+    let istd_base = (f1 >> 4) & 0x0FFF;
+    let based_on = (istd_base != 0x0FFF && istd_base != istd).then_some(istd_base);
     let f2 = read_u16_le(std_bytes, 4)?;
     let cupx = usize::from(f2 & 0x000F);
 
@@ -357,8 +362,10 @@ fn decode_std_entry(istd: u16, std_bytes: &[u8], cb_std_base: usize) -> Option<D
     Some(DocStyleEntry {
         istd,
         sti,
+        based_on,
         is_para: sgc == 1,
         name,
+        pap: para,
         chp,
     })
 }
@@ -610,7 +617,11 @@ fn apply_one_pap_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaP
             }
         }
         0xD608 if op.len() > hdr_len + 1 => {
-            decode_table_widths(&op[hdr_len..], &mut out.table_col_widths_twips);
+            decode_table_widths(
+                &op[hdr_len..],
+                &mut out.table_col_widths_twips,
+                &mut out.table_col_edges_twips,
+            );
         }
         _ => {}
     }
@@ -675,7 +686,7 @@ fn apply_tab_changes(data: &[u8], has_close_tol: bool, stops: &mut Vec<DocTabSto
     stops.sort_by_key(|s| s.pos_twips);
 }
 
-fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>) {
+fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>, edges: &mut Vec<i32>) {
     let itc_mac = usize::from(data[0]).min(MAX_DOC_TABLE_COLS);
     let mut centers = Vec::with_capacity(itc_mac + 1);
     for i in 0..=itc_mac {
@@ -685,8 +696,14 @@ fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>) {
         centers.push(i32::from(pos as i16));
     }
     widths.clear();
+    edges.clear();
+    let mut cur = centers.first().copied().unwrap_or(0);
+    edges.push(cur);
     for pair in centers.windows(2) {
-        widths.push((pair[1] - pair[0]).max(180));
+        let w = (pair[1] - pair[0]).max(180);
+        widths.push(w);
+        cur = cur.saturating_add(w);
+        edges.push(cur);
     }
 }
 

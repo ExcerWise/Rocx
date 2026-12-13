@@ -68,10 +68,10 @@ mod grid {
         MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, MIN_COLUMN_PT, TablePassServices,
     };
     use crate::cascade::{
-        PartialMarginsPt, StyleCascade, TableLookFlags, effective_tbl_grid_for_mode,
-        effective_tbl_pr_ex_for_mode, effective_tbl_pr_for_mode, effective_tc_pr_for_mode,
-        effective_tc_pr_for_mode_arc, effective_tr_pr_for_mode, last_wml_child, on_off_str,
-        parse_margin_container, parse_twips_measure,
+        PartialMarginsPt, StyleCascade, TableLookFlags, effective_p_pr_for_mode,
+        effective_tbl_grid_for_mode, effective_tbl_pr_ex_for_mode, effective_tbl_pr_for_mode,
+        effective_tc_pr_for_mode, effective_tc_pr_for_mode_arc, effective_tr_pr_for_mode,
+        last_wml_child, on_off_str, parse_margin_container, parse_twips_measure,
     };
     use crate::limits::MAX_PARAGRAPH_SPACING_PT;
     use crate::line_break::{attr_twips_f64, find_wml_child, wml_attr};
@@ -282,11 +282,6 @@ mod grid {
         let bidi_visual = read_bidi_visual(tbl_pr, &style_chain);
         let align = read_table_align(tbl_pr, &style_chain);
         let indent_pt = read_table_indent(tbl_pr, &style_chain, depth);
-        let float_spec = if depth == 0 {
-            tbl_pr.and_then(parse_tbl_p_pr)
-        } else {
-            None
-        };
         let base_margins = super::cell_style::resolve_table_margins(tbl_pr, &style_chain);
         let table_shd = super::cell_style::resolve_table_shading(tbl_pr, &style_chain, cascade);
         let table_borders =
@@ -298,6 +293,13 @@ mod grid {
         if raw_rows.is_empty() {
             return None;
         }
+        let float_spec = if depth == 0 {
+            tbl_pr
+                .and_then(parse_tbl_p_pr)
+                .or_else(|| infer_framed_table_float_spec(&raw_rows, mode))
+        } else {
+            None
+        };
 
         let col_count = if has_explicit_grid {
             raw_grid_cols.len().min(MAX_TABLE_COLS)
@@ -1812,6 +1814,89 @@ mod grid {
             top_from_text_pt: nonneg_pad("topFromText"),
             bottom_from_text_pt: nonneg_pad("bottomFromText"),
             overlap_never,
+        })
+    }
+
+    fn first_cell_frame_pr(cell: &RawCell, mode: MarkupViewMode) -> Option<&OoxmlElement> {
+        let p = cell
+            .elem
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::Paragraph || e.is_wml("p"))?;
+        let p_pr = effective_p_pr_for_mode(find_wml_child(p, "pPr"), mode)?;
+        find_wml_child(p_pr, "framePr")
+    }
+
+    fn has_frame_position_attrs(fp: &OoxmlElement) -> bool {
+        wml_attr(fp, "x").is_some()
+            || wml_attr(fp, "xAlign").is_some()
+            || wml_attr(fp, "y").is_some()
+            || wml_attr(fp, "yAlign").is_some()
+    }
+
+    /// Promotes legacy framed tables (where Word places identical positioning `<w:framePr>` on cell
+    /// paragraphs rather than modern `<w:tblpPr>`) to a table-level [`TableFloatSpec`].
+    fn infer_framed_table_float_spec(
+        raw_rows: &[RawRow],
+        mode: MarkupViewMode,
+    ) -> Option<TableFloatSpec> {
+        let first_row = raw_rows.first()?;
+        let fp = first_cell_frame_pr(first_row.cells.first()?, mode)?;
+        if !has_frame_position_attrs(fp) {
+            return None;
+        }
+        // Require the second cell (if any) to also carry `<w:framePr>` so a standalone framed
+        // paragraph inside an ordinary table does not float the entire table.
+        if let Some(second_cell) = first_row.cells.get(1)
+            && first_cell_frame_pr(second_cell, mode).is_none()
+        {
+            return None;
+        }
+
+        let horz_anchor = match wml_attr(fp, "hAnchor") {
+            Some("page") => FloatHorzAnchor::Page,
+            Some("margin") => FloatHorzAnchor::Margin,
+            _ => FloatHorzAnchor::Text,
+        };
+        let vert_anchor = match wml_attr(fp, "vAnchor") {
+            Some("page") => FloatVertAnchor::Page,
+            Some("margin") => FloatVertAnchor::Margin,
+            _ => FloatVertAnchor::Text,
+        };
+        let x_spec = match wml_attr(fp, "xAlign") {
+            Some("left" | "inside") => Some(FloatXSpec::Left),
+            Some("center") => Some(FloatXSpec::Center),
+            Some("right" | "outside") => Some(FloatXSpec::Right),
+            _ => None,
+        };
+        let y_spec = match wml_attr(fp, "yAlign") {
+            Some("inline") => Some(FloatYSpec::Inline),
+            Some("top" | "inside") => Some(FloatYSpec::Top),
+            Some("center") => Some(FloatYSpec::Center),
+            Some("bottom" | "outside") => Some(FloatYSpec::Bottom),
+            _ => None,
+        };
+        let x_pt = attr_twips_f64(fp, "x").unwrap_or(0.0);
+        let y_pt = attr_twips_f64(fp, "y").unwrap_or(0.0);
+        let h_pad = attr_twips_f64(fp, "hSpace")
+            .filter(|v| *v > 0.0)
+            .unwrap_or(0.0);
+        let v_pad = attr_twips_f64(fp, "vSpace")
+            .filter(|v| *v > 0.0)
+            .unwrap_or(0.0);
+        Some(TableFloatSpec {
+            horz_anchor,
+            vert_anchor,
+            x_spec,
+            x_pt,
+            y_spec,
+            y_pt,
+            left_from_text_pt: h_pad,
+            right_from_text_pt: h_pad,
+            top_from_text_pt: v_pad,
+            bottom_from_text_pt: v_pad,
+            overlap_never: false,
         })
     }
 }
@@ -5137,6 +5222,46 @@ mod tests {
         assert!(
             (col0_w - 43.8).abs() < 1.0,
             "narrow col 0 should stay near 876 dxa (43.8pt), got {col0_w}pt (col1={col1_w}pt)"
+        );
+    }
+
+    #[test]
+    fn legacy_frame_pr_table_floats_to_page_anchor_coordinates() {
+        let framed_tbl = r#"
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="8000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="5000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>
+                        <w:p><w:pPr><w:framePr w:w="8000" w:wrap="none" w:vAnchor="page" w:hAnchor="page" w:x="504" w:y="2880"/></w:pPr><w:r><w:t>Left</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>
+                        <w:p><w:pPr><w:framePr w:w="8000" w:wrap="none" w:vAnchor="page" w:hAnchor="page" w:x="504" w:y="2880"/></w:pPr><w:r><w:t>Right</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(framed_tbl, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let t = tables[0].1;
+        // x=504 dxa => 25.2pt from page left, y=2880 dxa => 144.0pt from page top
+        assert!((t.rect.x0 - 25.2).abs() < 0.2, "got x0={}", t.rect.x0);
+        assert!((t.rect.y0 - 144.0).abs() < 0.2, "got y0={}", t.rect.y0);
+
+        let partial_frame = r#"
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="5000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:p><w:pPr><w:framePr w:hAnchor="page" w:x="504" w:y="2880"/></w:pPr><w:r><w:t>OnlyOne</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>Unframed</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let unframed_layout = layout_wml(partial_frame, "", "");
+        let unframed_tables = collect_tables(&unframed_layout);
+        assert!(
+            (unframed_tables[0].1.rect.x0 - 72.0).abs() < 0.2,
+            "partial framePr must not float table away from margin 72pt"
         );
     }
 
