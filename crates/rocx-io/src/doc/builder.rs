@@ -96,6 +96,7 @@ impl<'a> DocBuilderCtx<'a> {
 #[derive(Debug, Clone)]
 struct DocParagraph {
     para_props: DocParaProps,
+    mark_chp: Option<DocCharProps>,
     ends_cell: bool,
     sect_pr: Option<DocSectionProps>,
     runs: Vec<DocInlineItem>,
@@ -544,6 +545,7 @@ fn collect_story_paragraphs(
     if out.is_empty() {
         out.push(DocParagraph {
             para_props: DocParaProps::default(),
+            mark_chp: None,
             ends_cell: false,
             sect_pr: None,
             runs: Vec::new(),
@@ -567,6 +569,7 @@ fn build_one_paragraph(
         .and_then(|fc| ctx.fmt.papx_at_fc(fc))
         .cloned()
         .unwrap_or_default();
+    let mark_chp = mark_fc.and_then(|fc| ctx.fmt.chpx_at_fc(fc)).cloned();
     if is_cell_or_row_mark && !para_props.in_table {
         para_props.in_table = true;
     }
@@ -699,6 +702,7 @@ fn build_one_paragraph(
 
     Ok(DocParagraph {
         para_props,
+        mark_chp,
         ends_cell: is_cell_or_row_mark,
         sect_pr: None,
         runs: items,
@@ -1313,12 +1317,17 @@ fn render_paragraph(
 ) -> Result<(), IoError> {
     out.push_str("<w:p>");
     let inherited_bidi = style_effective_bidi(p.para_props.istd, &fmt.styles);
+    let mut mark_rpr = String::new();
+    if let Some(chp) = &p.mark_chp {
+        write_rpr_xml(chp, fmt, &mut mark_rpr);
+    }
     write_ppr_xml_with_bidi(
         &p.para_props,
         style_ids,
         inherited_bidi,
         p.sect_pr.as_ref(),
         sec_hdr_ftr,
+        &mark_rpr,
         out,
     );
     for item in &p.runs {
@@ -1581,7 +1590,7 @@ fn write_ppr_xml(
     sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
     out: &mut String,
 ) {
-    write_ppr_xml_with_bidi(pp, style_ids, false, sect_pr, sec_hdr_ftr, out);
+    write_ppr_xml_with_bidi(pp, style_ids, false, sect_pr, sec_hdr_ftr, "", out);
 }
 
 fn write_ppr_xml_with_bidi(
@@ -1590,11 +1599,13 @@ fn write_ppr_xml_with_bidi(
     inherited_bidi: bool,
     sect_pr: Option<&DocSectionProps>,
     sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
+    mark_rpr_xml: &str,
     out: &mut String,
 ) {
     let style_id = style_ids.get(&pp.istd).map(String::as_str);
     let has_props = style_id.is_some()
         || has_common_ppr_fields(pp, None)
+        || !mark_rpr_xml.is_empty()
         || sect_pr.is_some();
     if !has_props {
         return;
@@ -1606,6 +1617,7 @@ fn write_ppr_xml_with_bidi(
         let _ = write!(out, r#"<w:pStyle w:val="{esc}"/>"#);
     }
     write_common_ppr_fields(pp, inherited_bidi, None, out);
+    out.push_str(mark_rpr_xml);
     if let Some(sec) = sect_pr {
         let (hdr, ftr) = match sec_hdr_ftr {
             Some(hf) if !hf.consumed => {
@@ -1759,7 +1771,9 @@ fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut Strin
     if !has_props {
         return;
     }
+    let start_len = out.len();
     out.push_str("<w:rPr>");
+    let inner_start = out.len();
     write_rfonts_xml(ascii, h_ansi, east_asia, cs, out);
     write_bool_rpr(out, "w:b", chp.bold);
     write_bool_rpr(out, "w:bCs", chp.bold_cs);
@@ -1802,6 +1816,10 @@ fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut Strin
         }
     }
     write_bool_rpr(out, "w:rtl", chp.rtl);
+    if out.len() == inner_start {
+        out.truncate(start_len);
+        return;
+    }
     out.push_str("</w:rPr>");
 }
 
@@ -2791,6 +2809,7 @@ mod tests {
                 in_table: true,
                 ..DocParaProps::default()
             },
+            mark_chp: None,
             runs: vec![DocInlineItem::Text {
                 text: text.to_owned(),
                 chp: DocCharProps::default(),
@@ -2805,6 +2824,7 @@ mod tests {
                 table_col_edges_twips: edges,
                 ..DocParaProps::default()
             },
+            mark_chp: None,
             sect_pr: None,
             runs: Vec::new(),
             ends_cell: false,
@@ -2870,6 +2890,7 @@ mod tests {
                 in_table: true,
                 ..DocParaProps::default()
             },
+            mark_chp: None,
             runs: vec![DocInlineItem::Text {
                 text: text.to_owned(),
                 chp: DocCharProps::default(),
@@ -2903,6 +2924,7 @@ mod tests {
                     ],
                     ..DocParaProps::default()
                 },
+                mark_chp: None,
                 sect_pr: None,
                 runs: Vec::new(),
                 ends_cell: false,
@@ -2926,6 +2948,7 @@ mod tests {
                     ],
                     ..DocParaProps::default()
                 },
+                mark_chp: None,
                 sect_pr: None,
                 runs: Vec::new(),
                 ends_cell: false,
@@ -3313,6 +3336,7 @@ mod tests {
                     in_table: true,
                     ..DocParaProps::default()
                 },
+                mark_chp: None,
                 ends_cell: true,
                 sect_pr: None,
                 runs: vec![DocInlineItem::Text {
@@ -3335,6 +3359,7 @@ mod tests {
                     },
                     ..DocParaProps::default()
                 },
+                mark_chp: None,
                 ends_cell: false,
                 sect_pr: None,
                 runs: Vec::new(),
@@ -3434,6 +3459,7 @@ mod tests {
         let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
         let para = DocParagraph {
             para_props: DocParaProps::default(),
+            mark_chp: None,
             ends_cell: false,
             sect_pr: None,
             runs: vec![DocInlineItem::Break(DocBreakKind::Column)],
@@ -3457,6 +3483,7 @@ mod tests {
         };
         DocParagraph {
             para_props: props,
+            mark_chp: None,
             ends_cell,
             sect_pr: None,
             runs,
@@ -3859,6 +3886,7 @@ mod tests {
                     ],
                     ..DocParaProps::default()
                 },
+                mark_chp: None,
                 ends_cell: false,
                 sect_pr: None,
                 runs: Vec::new(),
@@ -3886,6 +3914,7 @@ mod tests {
                     table_dxa_gap_half: Some(-5),
                     ..DocParaProps::default()
                 },
+                mark_chp: None,
                 ends_cell: false,
                 sect_pr: None,
                 runs: Vec::new(),
@@ -3925,7 +3954,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = String::new();
-        write_ppr_xml_with_bidi(&pp_bidi, &style_ids, false, None, None, &mut out);
+        write_ppr_xml_with_bidi(&pp_bidi, &style_ids, false, None, None, "", &mut out);
         assert_eq!(
             out,
             r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs><w:bidi/><w:spacing w:after="120"/><w:jc w:val="left"/></w:pPr>"#
@@ -3938,7 +3967,7 @@ mod tests {
             ..Default::default()
         };
         let mut out_inh = String::new();
-        write_ppr_xml_with_bidi(&pp_inh, &style_ids, true, None, None, &mut out_inh);
+        write_ppr_xml_with_bidi(&pp_inh, &style_ids, true, None, None, "", &mut out_inh);
         assert_eq!(out_inh, r#"<w:pPr><w:jc w:val="right"/></w:pPr>"#);
 
         // Explicit pp.bidi=Some(false) overrides inherited bidi; logical sprmPJc is never swapped.
@@ -3949,7 +3978,7 @@ mod tests {
             ..Default::default()
         };
         let mut out_ovr = String::new();
-        write_ppr_xml_with_bidi(&pp_override, &style_ids, true, None, None, &mut out_ovr);
+        write_ppr_xml_with_bidi(&pp_override, &style_ids, true, None, None, "", &mut out_ovr);
         assert_eq!(
             out_ovr,
             r#"<w:pPr><w:bidi w:val="0"/><w:jc w:val="right"/></w:pPr>"#
@@ -3962,7 +3991,7 @@ mod tests {
             ..Default::default()
         };
         let mut out_log = String::new();
-        write_ppr_xml_with_bidi(&pp_logical, &style_ids, false, None, None, &mut out_log);
+        write_ppr_xml_with_bidi(&pp_logical, &style_ids, false, None, None, "", &mut out_log);
         assert_eq!(out_log, r#"<w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr>"#);
 
         // Table bidiVisual sits between tblpPr and tblW; section bidi sits after cols and before </w:sectPr>.
@@ -3980,6 +4009,7 @@ mod tests {
                     table_bidi: true,
                     ..DocParaProps::default()
                 },
+                mark_chp: None,
                 ends_cell: false,
                 sect_pr: None,
                 runs: Vec::new(),
@@ -4025,5 +4055,80 @@ mod tests {
         let mut rpr_only_out = String::new();
         write_rpr_xml(&chp_cs_only, &fmt, &mut rpr_only_out);
         assert_eq!(rpr_only_out, r#"<w:rPr><w:szCs w:val="32"/><w:rtl w:val="0"/></w:rPr>"#);
+    }
+
+    #[test]
+    fn emits_paragraph_mark_rpr_in_ct_ppr_order_and_skips_empty_chp() {
+        use super::{DocFormattingCatalog, DocParagraph, render_paragraph, write_ppr_xml_with_bidi, write_rpr_xml};
+        use crate::doc::sprm::{DocCharProps, DocParaProps, DocSectionProps};
+
+        let fib = empty_test_fib();
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let style_ids = BTreeMap::new();
+
+        // 1) write_rpr_xml omits <w:rPr> when only non-emittable fields are present.
+        let non_emittable = DocCharProps {
+            size_hp: Some(0),
+            size_cs_hp: Some(0),
+            vert_align: Some(0),
+            is_special: true,
+            ..DocCharProps::default()
+        };
+        let mut empty_rpr = String::new();
+        write_rpr_xml(&non_emittable, &fmt, &mut empty_rpr);
+        assert!(empty_rpr.is_empty(), "non-emittable chp must produce empty rPr, got {empty_rpr}");
+
+        // write_ppr_xml_with_bidi omits <w:pPr> when mark_rpr_xml is empty and no other fields are set.
+        let mut empty_ppr = String::new();
+        write_ppr_xml_with_bidi(
+            &DocParaProps::default(),
+            &style_ids,
+            false,
+            None,
+            None,
+            &empty_rpr,
+            &mut empty_ppr,
+        );
+        assert!(empty_ppr.is_empty(), "empty pPr+rPr must be omitted, got {empty_ppr}");
+
+        // 2) CT_PPr schema order: <w:jc>/<w:outlineLvl> -> <w:rPr> -> <w:sectPr>.
+        let pp_ord = DocParaProps {
+            jc: Some(1),
+            outline_lvl: Some(2),
+            ..DocParaProps::default()
+        };
+        let sec = DocSectionProps::default();
+        let mut ord_out = String::new();
+        write_ppr_xml_with_bidi(
+            &pp_ord,
+            &style_ids,
+            false,
+            Some(&sec),
+            None,
+            r#"<w:rPr><w:sz w:val="2"/></w:rPr>"#,
+            &mut ord_out,
+        );
+        assert!(ord_out.starts_with(
+            r#"<w:pPr><w:jc w:val="center"/><w:outlineLvl w:val="2"/><w:rPr><w:sz w:val="2"/></w:rPr><w:sectPr>"#
+        ));
+
+        // 3) Empty DocParagraph with mark_chp emits <w:p><w:pPr><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:pPr></w:p>.
+        let spacer = DocParagraph {
+            para_props: DocParaProps::default(),
+            mark_chp: Some(DocCharProps {
+                size_hp: Some(2),
+                ..DocCharProps::default()
+            }),
+            ends_cell: false,
+            sect_pr: None,
+            runs: Vec::new(),
+        };
+        let mut p_out = String::new();
+        let mut warnings = WarningCollector::new(8);
+        render_paragraph(&spacer, &style_ids, &fmt, None, &mut p_out, &mut warnings).unwrap();
+        assert_eq!(
+            p_out,
+            r#"<w:p><w:pPr><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:pPr></w:p>"#
+        );
     }
 }
