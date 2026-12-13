@@ -77,6 +77,7 @@ USAGE:
 OPTIONS:
   --script <script.json>                Batch command JSON script (required)
   --save <out>                          Save document after execution
+  --template-mode <new|edit>            How .dotx templates open
   --dry-run                             Validate commands without mutating
   --continue-on-error                   Execute remaining steps after failure
   --profile-dir <dir>                   Profile root override
@@ -266,6 +267,8 @@ pub struct RunArgs {
     pub target: TargetSpec,
     /// Optional output path to save after script execution.
     pub save: Option<PathBuf>,
+    /// Optional `.dotx` template open policy.
+    pub template_mode: Option<TemplateOpenMode>,
     /// Validate command availability without mutating the document.
     pub dry_run: bool,
     /// Continue executing remaining steps after a failed step.
@@ -828,6 +831,7 @@ struct RunBuilder {
     common: CommonTargetFlags,
     script: Option<PathBuf>,
     save: Option<PathBuf>,
+    template_mode: Option<TemplateOpenMode>,
     dry_run: bool,
     continue_on_error: bool,
     json: bool,
@@ -863,6 +867,7 @@ fn parse_run(tokens: &[String]) -> Result<CliCommand, CliError> {
         script,
         target: common.target,
         save: b.save,
+        template_mode: b.template_mode,
         dry_run: b.dry_run,
         continue_on_error: b.continue_on_error,
         profile_dir: common.profile_dir,
@@ -890,6 +895,10 @@ fn apply_run_flag(
         "--save" => {
             let path = next_path_value(tokens, idx, "--save")?;
             set_once_opt(&mut b.save, "--save", path)?;
+        }
+        "--template-mode" => {
+            let val = parse_template_mode(next_flag_value(tokens, idx, "--template-mode")?)?;
+            set_once_opt(&mut b.template_mode, "--template-mode", val)?;
         }
         "--dry-run" => set_once_flag(&mut b.dry_run, "--dry-run")?,
         "--continue-on-error" => set_once_flag(&mut b.continue_on_error, "--continue-on-error")?,
@@ -1421,6 +1430,7 @@ mod tests {
                 script: PathBuf::from("batch.json"),
                 target: TargetSpec::File(PathBuf::from("doc.docx")),
                 save: Some(PathBuf::from("out.docx")),
+                template_mode: None,
                 dry_run: true,
                 continue_on_error: true,
                 profile_dir: None,
@@ -1430,6 +1440,23 @@ mod tests {
                 json: true,
             }))
         );
+
+        let run_dotx_edit = parse_cli_args(args(&[
+            "rocx-cli",
+            "run",
+            "--script",
+            "s.json",
+            "--template-mode",
+            "edit",
+            "tpl.dotx",
+            "--save",
+            "out.dotx",
+        ]))
+        .expect("run with template-mode edit");
+        assert!(matches!(
+            run_dotx_edit,
+            CliCommand::Run(cfg) if cfg.template_mode == Some(TemplateOpenMode::EditTemplate)
+        ));
     }
 
     fn assert_rejects_bad_syntax_and_conflicts() {

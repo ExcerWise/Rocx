@@ -31,7 +31,7 @@ pub fn run_batch<W: Write, E: Write>(args: &RunArgs, out: &mut W, err: &mut E) -
         sandbox,
         args.locale,
         args.author.as_ref(),
-        None,
+        args.template_mode,
         args.profile_dir.clone(),
     ) {
         Ok(cfg) => with_sandbox_worker_flags(cfg, &args.sandbox),
@@ -385,5 +385,61 @@ mod tests {
 
         assert_dry_run_save_and_escape(&work_dir, &outside_dir, &ok_script);
         assert_failed_step_and_bad_json(&work_dir);
+    }
+
+    #[test]
+    fn runs_dotx_edit_template_and_preserves_template_kind() {
+        let temp = TempDirGuard::new("dotx_edit");
+        let work_dir = temp.path().join("work");
+        std::fs::create_dir_all(&work_dir).expect("create work dir");
+
+        let src_dotx = work_dir.join("in.dotx");
+        let tpl_bytes = OoxmlPackage::new_blank_template()
+            .to_bytes()
+            .expect("serialize blank template");
+        std::fs::write(&src_dotx, tpl_bytes).expect("write dotx");
+
+        let dirty_script = work_dir.join("dirty.json");
+        std::fs::write(
+            &dirty_script,
+            br#"{
+                "version": 1,
+                "steps": [
+                    { "id": "ins", "command": "edit.insertText", "params": { "text": "X" } },
+                    { "id": "undo", "command": "edit.undo", "params": {} }
+                ]
+            }"#,
+        )
+        .expect("write dirty script");
+
+        let out_dotx = work_dir.join("out.dotx");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_args_with_io(
+            args(&[
+                "rocx-cli",
+                "run",
+                "--script",
+                &dirty_script.to_string_lossy(),
+                "--template-mode",
+                "edit",
+                &src_dotx.to_string_lossy(),
+                "--save",
+                &out_dotx.to_string_lossy(),
+                "--automation-read-root",
+                &work_dir.to_string_lossy(),
+                "--automation-write-root",
+                &work_dir.to_string_lossy(),
+                "--json",
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, ExitCode::Success, "stderr: {}", String::from_utf8_lossy(&err));
+        let saved_bytes = std::fs::read(&out_dotx).expect("read saved dotx");
+        let (pkg, _) =
+            OoxmlPackage::from_bytes(&saved_bytes, &ResourceLimits::DEFAULT).expect("load dotx");
+        assert_eq!(pkg.package_kind(), PackageKind::Template);
+        validate_package_invariants(&pkg).expect("valid saved dotx");
     }
 }

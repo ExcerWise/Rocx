@@ -114,7 +114,12 @@ pub struct FidelityOptions {
     pub baseline_explicit: bool,
     pub update_baseline: bool,
     pub filter: Option<String>,
+    pub extensions: Option<Vec<String>>,
+    pub offset: usize,
     pub limit: Option<usize>,
+    pub clean_work: bool,
+    pub resume: bool,
+    pub max_diff_images: Option<usize>,
     pub rocx_cli: Option<PathBuf>,
     pub schema_check: bool,
     pub save_all_diffs: bool,
@@ -149,7 +154,12 @@ impl Default for FidelityOptions {
             baseline_explicit: false,
             update_baseline: false,
             filter: None,
+            extensions: None,
+            offset: 0,
             limit: None,
+            clean_work: false,
+            resume: false,
+            max_diff_images: None,
             rocx_cli: None,
             schema_check: true,
             save_all_diffs: false,
@@ -184,7 +194,12 @@ OPTIONS:
   --baseline <path>             Baseline JSON path (default: fixtures/fidelity/baseline.json; smoke parity defaults to parity-baseline.json)
   --update-baseline             Write/update baseline JSON from this run
   --filter <substr>             Only run fixtures whose relative path contains <substr>
+  --ext <csv>                   Filter by file extension(s): docx,dotx,doc,odt
+  --offset <n>                  Skip the first <n> discovered fixtures before --limit (default: 0)
   --limit <n>                   Run at most <n> discovered fixtures
+  --clean-work                  Remove per-fixture work directory after completing each fixture
+  --resume                      Resume from <output>/results.jsonl, skipping completed case keys
+  --max-diff-images <n>         Cap total side-by-side diff PNGs saved in this run
   --rocx-cli <path>             Explicit path to rocx-cli executable
   --no-schema-check             Skip OOXML/ODF schema validation
   --save-all-diffs              Save side-by-side diff PNGs even for passing cases
@@ -250,6 +265,17 @@ pub fn parse_fidelity_args<'a>(
             "--filter" => {
                 opts.filter = Some(next_flag_value(&mut iter, "--filter")?.to_owned());
             }
+            "--ext" => {
+                let val = next_flag_value(&mut iter, "--ext")?;
+                opts.extensions = Some(parse_extensions_flag(val)?);
+            }
+            "--offset" => {
+                let val = next_flag_value(&mut iter, "--offset")?;
+                let offset: usize = val
+                    .parse()
+                    .map_err(|_| format!("invalid --offset value `{val}`"))?;
+                opts.offset = offset;
+            }
             "--limit" => {
                 let val = next_flag_value(&mut iter, "--limit")?;
                 let limit: usize = val
@@ -259,6 +285,15 @@ pub fn parse_fidelity_args<'a>(
                     return Err("--limit must be at least 1".to_owned());
                 }
                 opts.limit = Some(limit);
+            }
+            "--clean-work" => opts.clean_work = true,
+            "--resume" => opts.resume = true,
+            "--max-diff-images" => {
+                let val = next_flag_value(&mut iter, "--max-diff-images")?;
+                let cap: usize = val
+                    .parse()
+                    .map_err(|_| format!("invalid --max-diff-images value `{val}`"))?;
+                opts.max_diff_images = Some(cap);
             }
             "--rocx-cli" => {
                 opts.rocx_cli = Some(PathBuf::from(next_flag_value(&mut iter, "--rocx-cli")?));
@@ -386,6 +421,28 @@ fn parse_engines_flag(raw: &str, opts: &mut FidelityOptions) -> Result<(), Strin
     Ok(())
 }
 
+fn parse_extensions_flag(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let ext = part.trim().trim_start_matches('.').to_ascii_lowercase();
+        if ext.is_empty() {
+            continue;
+        }
+        if !matches!(ext.as_str(), "docx" | "dotx" | "doc" | "odt") {
+            return Err(format!(
+                "unknown extension `{ext}`; expected one of: docx, dotx, doc, odt"
+            ));
+        }
+        if !out.contains(&ext) {
+            out.push(ext);
+        }
+    }
+    if out.is_empty() {
+        return Err("--ext cannot be empty".to_owned());
+    }
+    Ok(out)
+}
+
 fn parse_modes_flag(raw: &str) -> Result<Vec<TestMode>, String> {
     let mut out = Vec::new();
     for part in raw.split(',') {
@@ -417,21 +474,31 @@ pub fn discover_fixtures_for_options(
     opts: &FidelityOptions,
 ) -> Result<Vec<DiscoveredFixture>, String> {
     if opts.inputs_explicit {
-        return discover_fixtures(&opts.inputs, opts.filter.as_deref(), opts.limit);
+        let mut found = discover_fixtures(&opts.inputs, opts.filter.as_deref(), None)?;
+        apply_selection(&mut found, opts.extensions.as_deref(), None, opts.offset, opts.limit);
+        return Ok(found);
     }
 
     match opts.suite {
         Some(FixtureSuite::Smoke) => {
             let mut found = load_suite_manifest(Path::new(SMOKE_SUITE_MANIFEST), Path::new("."))?;
-            apply_filter_and_limit(&mut found, opts.filter.as_deref(), opts.limit);
+            apply_selection(
+                &mut found,
+                opts.extensions.as_deref(),
+                opts.filter.as_deref(),
+                opts.offset,
+                opts.limit,
+            );
             return Ok(found);
         }
         Some(FixtureSuite::Core) => {
-            return discover_core_fixtures(
+            let mut found = discover_core_fixtures(
                 Path::new("fixtures/fidelity"),
                 opts.filter.as_deref(),
-                opts.limit,
-            );
+                None,
+            )?;
+            apply_selection(&mut found, opts.extensions.as_deref(), None, opts.offset, opts.limit);
+            return Ok(found);
         }
         Some(FixtureSuite::All) | None => {}
     }
@@ -452,7 +519,9 @@ pub fn discover_fixtures_for_options(
         return Err(format!("none of the default fixture inputs exist: {joined}"));
     }
 
-    discover_fixtures(&existing, opts.filter.as_deref(), opts.limit)
+    let mut found = discover_fixtures(&existing, opts.filter.as_deref(), None)?;
+    apply_selection(&mut found, opts.extensions.as_deref(), None, opts.offset, opts.limit);
+    Ok(found)
 }
 
 /// Loads a curated JSON suite manifest, enforcing safe repo-relative `.docx`/`.odt` paths.
@@ -491,10 +560,10 @@ pub fn load_suite_manifest(
             .extension()
             .and_then(|s| s.to_str())
             .map(str::to_ascii_lowercase)
-            .filter(|e| e == "docx" || e == "odt")
+            .filter(|e| matches!(e.as_str(), "docx" | "dotx" | "doc" | "odt"))
             .ok_or_else(|| {
                 format!(
-                    "suite manifest fixture `{normalized}` must end with .docx or .odt"
+                    "suite manifest fixture `{normalized}` must end with .docx, .dotx, .doc, or .odt"
                 )
             })?;
         out.push(DiscoveredFixture {
@@ -546,6 +615,29 @@ pub fn discover_core_fixtures(
     });
     apply_filter_and_limit(&mut found, filter, limit);
     Ok(found)
+}
+
+fn apply_selection(
+    found: &mut Vec<DiscoveredFixture>,
+    extensions: Option<&[String]>,
+    filter: Option<&str>,
+    offset: usize,
+    limit: Option<usize>,
+) {
+    if let Some(exts) = extensions {
+        found.retain(|f| exts.iter().any(|e| e == &f.extension));
+    }
+    apply_filter_and_limit(found, filter, None);
+    if offset > 0 {
+        if offset >= found.len() {
+            found.clear();
+        } else {
+            found.drain(..offset);
+        }
+    }
+    if let Some(max) = limit {
+        found.truncate(max);
+    }
 }
 
 fn apply_filter_and_limit(
@@ -624,7 +716,7 @@ fn maybe_push_fixture(path: &Path, root: &Path, out: &mut Vec<DiscoveredFixture>
         return;
     };
     let ext_lower = ext.to_ascii_lowercase();
-    if ext_lower != "docx" && ext_lower != "odt" {
+    if !matches!(ext_lower.as_str(), "docx" | "dotx" | "doc" | "odt") {
         return;
     }
     if let Some(name) = path.file_name().and_then(|s| s.to_str())

@@ -48,7 +48,12 @@ cargo run --release -p xtask -- fidelity
 
 Common options:
 
-- `--input <path>`: Fixture file or directory (repeatable; default `fixtures/fidelity` and `testdata` when present). Use `--input testdata --limit 50` for bounded corpus sweeps.
+- `--input <path>`: Fixture file or directory (repeatable; default `fixtures/fidelity` and `testdata` when present). Supports `.docx`, `.dotx` (opened with `--template-mode edit`), `.doc` (`parity` only), and `.odt`. Use `--input testdata --limit 50` for bounded corpus sweeps.
+- `--ext <csv>`: Filter discovered fixtures by extension (`docx,dotx,doc,odt`).
+- `--offset <n>`: Skip the first `<n>` discovered fixtures before `--limit` (useful for chunked corpus sweeps).
+- `--clean-work`: Delete each fixture's `<output>/_work/<slug>` directory immediately after evaluating it.
+- `--resume`: Load `<output>/results.jsonl`, skip already-completed case keys, and append new results incrementally.
+- `--max-diff-images <n>`: Cap the total number of side-by-side diff PNGs written during the run.
 - `--suite <core|smoke|all>`: Select a preset fixture set (`core` = `01-*..08-*`, `smoke` = curated multi-feature manifest `fixtures/fidelity/smoke-suite.json`, `all` = full default roots). When `--suite smoke --modes parity` runs without `--baseline`, `fixtures/fidelity/parity-baseline.json` is selected automatically.
 - `--engines <csv|auto>`: Comma-separated `word,libreoffice,eurooffice` or `auto` (default `auto`).
 - `--modes <csv>`: Comma-separated `noop,dirty,parity` (default `noop,dirty`).

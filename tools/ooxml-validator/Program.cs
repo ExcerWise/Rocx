@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DocumentFormat.OpenXml;
@@ -17,20 +18,29 @@ namespace Rocx.OoxmlValidator
         private const int MaxReportedErrors = 200;
 
         /// <summary>
-        /// Entry point for the OOXML validator CLI utility.
+        /// Entry point supporting one-shot (&lt;docx-path&gt; [--version ...]) and persistent (--serve [--version ...]) modes.
         /// </summary>
-        /// <param name="args">Command-line arguments: &lt;docx-path&gt; [--version Office2021|Microsoft365].</param>
+        /// <param name="args">Command-line arguments.</param>
         /// <returns>Zero when validation completes; non-zero on invalid arguments or I/O failures.</returns>
         public static int Main(string[] args)
         {
+            Console.InputEncoding = new UTF8Encoding(false);
+            Console.OutputEncoding = new UTF8Encoding(false);
+
             string? filePath = null;
             FileFormatVersions version = FileFormatVersions.Office2021;
+            bool serve = false;
 
-            if (!TryParseArgs(args, ref filePath, ref version, out string? parseError))
+            if (!TryParseArgs(args, ref filePath, ref version, ref serve, out string? parseError))
             {
                 Console.Error.WriteLine(parseError);
 
                 return 2;
+            }
+
+            if (serve)
+            {
+                return RunServer(version);
             }
 
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
@@ -56,10 +66,82 @@ namespace Rocx.OoxmlValidator
             }
         }
 
+        private static int RunServer(FileFormatVersions version)
+        {
+            string readyJson = JsonSerializer.Serialize(
+                new ServeStartupMessage(true),
+                ValidatorJsonContext.Default.ServeStartupMessage);
+            Console.WriteLine(readyJson);
+            Console.Out.Flush();
+
+            string? line;
+
+            while ((line = Console.ReadLine()) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                HandleServeLine(line, version);
+            }
+
+            return 0;
+        }
+
+        private static void HandleServeLine(string line, FileFormatVersions version)
+        {
+            ServeRequest? req;
+
+            try
+            {
+                req = JsonSerializer.Deserialize(line, ValidatorJsonContext.Default.ServeRequest);
+            }
+            catch (Exception ex)
+            {
+                WriteServeResponse(false, null, $"invalid request JSON: {ex.Message}");
+
+                return;
+            }
+
+            if (req == null || string.IsNullOrWhiteSpace(req.Path))
+            {
+                WriteServeResponse(false, null, "request must include non-empty path");
+
+                return;
+            }
+
+            if (!File.Exists(req.Path))
+            {
+                WriteServeResponse(false, null, $"Input file not found: {req.Path}");
+
+                return;
+            }
+
+            try
+            {
+                ValidationReport report = ValidatePackage(req.Path, version);
+                WriteServeResponse(true, report, null);
+            }
+            catch (Exception ex)
+            {
+                WriteServeResponse(false, null, ex.Message);
+            }
+        }
+
+        private static void WriteServeResponse(bool ok, ValidationReport? report, string? error)
+        {
+            ServeResponse resp = new ServeResponse(ok, report, error);
+            string json = JsonSerializer.Serialize(resp, ValidatorJsonContext.Default.ServeResponse);
+            Console.WriteLine(json);
+            Console.Out.Flush();
+        }
+
         private static bool TryParseArgs(
             string[] args,
             ref string? filePath,
             ref FileFormatVersions version,
+            ref bool serve,
             out string? error)
         {
             error = null;
@@ -67,6 +149,13 @@ namespace Rocx.OoxmlValidator
             for (int index = 0; index < args.Length; index++)
             {
                 string arg = args[index];
+
+                if (arg == "--serve")
+                {
+                    serve = true;
+
+                    continue;
+                }
 
                 if (arg == "--version")
                 {
@@ -106,9 +195,16 @@ namespace Rocx.OoxmlValidator
                 filePath = arg;
             }
 
-            if (filePath == null)
+            if (serve && filePath != null)
             {
-                error = "Usage: OoxmlValidator <docx-path> [--version Office2021|Microsoft365]";
+                error = "Cannot combine --serve with a file path";
+
+                return false;
+            }
+
+            if (!serve && filePath == null)
+            {
+                error = "Usage: OoxmlValidator <docx-path> [--version Office2021|Microsoft365] | OoxmlValidator --serve [--version ...]";
 
                 return false;
             }
@@ -255,8 +351,81 @@ namespace Rocx.OoxmlValidator
         public string Description { get; }
     }
 
+    /// <summary>
+    /// JSON startup line emitted by persistent validator server mode.
+    /// </summary>
+    internal sealed class ServeStartupMessage
+    {
+        /// <summary>
+        /// Initializes a new <see cref="ServeStartupMessage"/> instance.
+        /// </summary>
+        /// <param name="ready">True when the validator server is ready.</param>
+        public ServeStartupMessage(bool ready)
+        {
+            Ready = ready;
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether the validator server is ready.
+        /// </summary>
+        [JsonPropertyName("ready")]
+        public bool Ready { get; }
+    }
+
+    /// <summary>
+    /// NDJSON validation request read from stdin in --serve mode.
+    /// </summary>
+    internal sealed class ServeRequest
+    {
+        /// <summary>
+        /// Gets or sets the input OOXML package path.
+        /// </summary>
+        [JsonPropertyName("path")]
+        public string? Path { get; set; }
+    }
+
+    /// <summary>
+    /// NDJSON validation response written to stdout in --serve mode.
+    /// </summary>
+    internal sealed class ServeResponse
+    {
+        /// <summary>
+        /// Initializes a new <see cref="ServeResponse"/> instance.
+        /// </summary>
+        /// <param name="ok">True when validation succeeded.</param>
+        /// <param name="report">Validation report when <paramref name="ok"/> is true.</param>
+        /// <param name="error">Error message when <paramref name="ok"/> is false.</param>
+        public ServeResponse(bool ok, ValidationReport? report, string? error)
+        {
+            Ok = ok;
+            Report = report;
+            Error = error;
+        }
+
+        /// <summary>
+        /// Gets a value indicating whether validation succeeded.
+        /// </summary>
+        [JsonPropertyName("ok")]
+        public bool Ok { get; }
+
+        /// <summary>
+        /// Gets the validation report when successful.
+        /// </summary>
+        [JsonPropertyName("report")]
+        public ValidationReport? Report { get; }
+
+        /// <summary>
+        /// Gets the error description when validation failed.
+        /// </summary>
+        [JsonPropertyName("error")]
+        public string? Error { get; }
+    }
+
     [JsonSourceGenerationOptions(WriteIndented = false)]
     [JsonSerializable(typeof(ValidationReport))]
+    [JsonSerializable(typeof(ServeStartupMessage))]
+    [JsonSerializable(typeof(ServeRequest))]
+    [JsonSerializable(typeof(ServeResponse))]
     internal sealed partial class ValidatorJsonContext : JsonSerializerContext
     {
     }

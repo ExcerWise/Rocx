@@ -45,11 +45,11 @@ pub struct FeatureClusterSummary {
 ///
 /// Unreadable, non-ZIP, or non-DOCX files return an empty list without failing the case.
 pub fn detect_docx_features(path: &Path) -> Vec<String> {
-    let is_docx = path
+    let is_ooxml = path
         .extension()
         .and_then(|s| s.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"));
-    if !is_docx {
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("dotx"));
+    if !is_ooxml {
         return Vec::new();
     }
     let Ok(file) = File::open(path) else {

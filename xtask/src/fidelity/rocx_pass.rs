@@ -88,6 +88,12 @@ pub fn execute_rocx_pass(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
 }
 
 fn run_noop_convert(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
+    if req.ext == "doc" {
+        return RocxPassOutcome::Skipped(
+            ".doc is import-only; noop roundtrip not supported".to_owned(),
+        );
+    }
+
     let out_file = req.work_dir.join(format!("roundtrip.{}", req.ext));
     let abs_in = absolutize(req.input);
     let abs_out = absolutize(&out_file);
@@ -100,8 +106,11 @@ fn run_noop_convert(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
         .arg("--from")
         .arg(req.ext)
         .arg("--to")
-        .arg(req.ext)
-        .arg("--json");
+        .arg(req.ext);
+    if req.ext == "dotx" {
+        cmd.arg("--template-mode").arg("edit");
+    }
+    cmd.arg("--json");
     attach_confinement(&mut cmd, &abs_in, &abs_out, None);
 
     match run_with_timeout(&mut cmd, req.timeout) {
@@ -116,9 +125,9 @@ fn run_noop_convert(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
 }
 
 fn run_dirty_script(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
-    if req.ext != "docx" {
+    if !matches!(req.ext, "docx" | "dotx") {
         return RocxPassOutcome::Skipped(format!(
-            "dirty script roundtrip only supports .docx (got .{})",
+            "dirty script roundtrip only supports .docx/.dotx (got .{})",
             req.ext
         ));
     }
@@ -136,15 +145,18 @@ fn run_dirty_script(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
         return RocxPassOutcome::Failed(format!("write dirty script: {err}"));
     }
 
-    let out_file = absolutize(&req.work_dir.join("dirty_roundtrip.docx"));
+    let out_file = absolutize(&req.work_dir.join(format!("dirty_roundtrip.{}", req.ext)));
     let abs_in = absolutize(req.input);
 
     let mut cmd = Command::new(req.rocx_cli);
     cmd.env("ROCX_LOG_DIR", absolutize(req.log_dir))
         .arg("run")
         .arg("--script")
-        .arg(&script_path)
-        .arg(&abs_in)
+        .arg(&script_path);
+    if req.ext == "dotx" {
+        cmd.arg("--template-mode").arg("edit");
+    }
+    cmd.arg(&abs_in)
         .arg("--save")
         .arg(&out_file)
         .arg("--json");
@@ -225,8 +237,11 @@ fn run_pdf_export(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
         .arg("--markup-mode")
         .arg("all")
         .arg("--default-paper")
-        .arg(host_default_paper())
-        .arg("--json");
+        .arg(host_default_paper());
+    if req.ext == "dotx" {
+        cmd.arg("--template-mode").arg("edit");
+    }
+    cmd.arg("--json");
     attach_confinement(&mut cmd, &abs_in, &out_pdf, None);
 
     match run_with_timeout(&mut cmd, req.timeout) {

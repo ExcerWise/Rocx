@@ -43,11 +43,21 @@ pub fn write_reports_with_telemetry(
     let mut summary = build_summary(cases);
     summary.telemetry_summary = telemetry_summary.clone();
     let json_path = output_dir.join("report.json");
-    let mut json = serde_json::to_string_pretty(&summary)
-        .map_err(|err| format!("serialize report.json: {err}"))?;
-    json.push('\n');
-    fs::write(&json_path, json)
-        .map_err(|err| format!("write `{}`: {err}", json_path.display()))?;
+    if cases.len() > 2000 {
+        let file = fs::File::create(&json_path)
+            .map_err(|err| format!("create `{}`: {err}", json_path.display()))?;
+        let mut writer = std::io::BufWriter::new(file);
+        serde_json::to_writer(&mut writer, &summary)
+            .map_err(|err| format!("serialize report.json: {err}"))?;
+        std::io::Write::write_all(&mut writer, b"\n")
+            .map_err(|err| format!("write `{}`: {err}", json_path.display()))?;
+    } else {
+        let mut json = serde_json::to_string_pretty(&summary)
+            .map_err(|err| format!("serialize report.json: {err}"))?;
+        json.push('\n');
+        fs::write(&json_path, json)
+            .map_err(|err| format!("write `{}`: {err}", json_path.display()))?;
+    }
 
     let tsv_path = output_dir.join("report.tsv");
     fs::write(&tsv_path, render_tsv(cases))
@@ -201,10 +211,31 @@ fn sanitize_tsv_cell(raw: &str) -> String {
 
 /// Renders a self-contained HTML dashboard with expandable diff PNG panels.
 pub fn render_html(report: &FidelityReport) -> String {
+    const HTML_LARGE_THRESHOLD: usize = 5000;
+    const HTML_NONPASS_CAP: usize = 2000;
+
     let mut rows = String::new();
-    for case in &report.cases {
-        rows.push_str(&render_html_row(case));
-    }
+    let cap_banner = if report.cases.len() > HTML_LARGE_THRESHOLD {
+        let mut shown = 0usize;
+        for case in &report.cases {
+            if !case.verdict.is_ok() {
+                rows.push_str(&render_html_row(case));
+                shown += 1;
+                if shown >= HTML_NONPASS_CAP {
+                    break;
+                }
+            }
+        }
+        format!(
+            "<p><strong>Large corpus note:</strong> Showing {shown} non-passing case(s) out of {} total cases; see <code>report.tsv</code> and <code>results.jsonl</code> for all rows.</p>",
+            report.cases.len()
+        )
+    } else {
+        for case in &report.cases {
+            rows.push_str(&render_html_row(case));
+        }
+        String::new()
+    };
     let cluster_section = render_feature_clusters_html(&report.feature_clusters);
     let telemetry_section = render_telemetry_summary_html(&report.telemetry_summary);
 
@@ -247,6 +278,7 @@ pub fn render_html(report: &FidelityReport) -> String {
 </div>
 {}
 {}
+{}
 <h2>Fixture Cases</h2>
 <table>
   <thead>
@@ -271,6 +303,7 @@ pub fn render_html(report: &FidelityReport) -> String {
         report.parity_debt_cases,
         cluster_section,
         telemetry_section,
+        cap_banner,
         rows
     )
 }

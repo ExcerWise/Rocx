@@ -45,7 +45,7 @@ pub fn compare_structure(
     rt_bytes: &[u8],
 ) -> Result<StructuralComparison, String> {
     let retention = compare_zip_parts(orig_bytes, rt_bytes)?;
-    let ooxml = if ext == "docx" {
+    let ooxml = if matches!(ext, "docx" | "dotx") {
         Some(compare_ooxml_structure(orig_bytes, rt_bytes))
     } else {
         None

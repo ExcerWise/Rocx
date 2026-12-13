@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -26,6 +27,9 @@ namespace Rocx.WordExporter
         [STAThread]
         public static int Main(string[] args)
         {
+            Console.InputEncoding = new UTF8Encoding(false);
+            Console.OutputEncoding = new UTF8Encoding(false);
+
             if (args.Length == 1 && args[0] == "--serve")
             {
                 return RunServer();
@@ -302,7 +306,22 @@ namespace Rocx.WordExporter
 
                 try
                 {
-                    doc = wordApp!.Documents.OpenNoRepairDialog(fullInput, false, true);
+                    doc = wordApp!.Documents.OpenNoRepairDialog(
+                        fullInput,
+                        false,
+                        true,
+                        false,
+                        "__rocx_no_password__",
+                        "__rocx_no_password__",
+                        false,
+                        "__rocx_no_password__",
+                        "__rocx_no_password__");
+
+                    if (doc == null)
+                    {
+                        throw new IOException($"Word returned null document opening {fullInput}");
+                    }
+
                     doc.SaveAs2(fullOutput, WdFormatPdf);
                 }
                 finally

@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
@@ -22,12 +24,29 @@ pub struct SchemaErrorEntry {
     pub description: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct ValidatorJsonReport {
+#[derive(Debug, Clone, Deserialize)]
+pub struct ValidatorJsonReport {
     #[allow(dead_code)]
-    valid: bool,
-    error_count: usize,
-    errors: Vec<SchemaErrorEntry>,
+    pub valid: bool,
+    pub error_count: usize,
+    pub errors: Vec<SchemaErrorEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ValidatorServeStartup {
+    ready: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct ValidatorServeRequest<'a> {
+    path: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct ValidatorServeResponse {
+    ok: bool,
+    report: Option<ValidatorJsonReport>,
+    error: Option<String>,
 }
 
 /// Summary of schema validation comparing original vs roundtripped output.
@@ -95,15 +114,218 @@ fn find_built_validator_dll() -> Option<PathBuf> {
     None
 }
 
-/// Validates original vs roundtripped documents for `.docx` or `.odt`.
+/// Persistent `OoxmlValidator --serve` worker keeping one .NET runtime warm across files.
+#[derive(Default)]
+pub struct ValidatorSession {
+    worker: Option<LiveValidatorWorker>,
+}
+
+struct LiveValidatorWorker {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Result<String, String>>,
+}
+
+impl ValidatorSession {
+    /// Validates `file_path` via the persistent `OoxmlValidator --serve` process.
+    pub fn validate_file(
+        &mut self,
+        file_path: &Path,
+        timeout: Duration,
+    ) -> Result<ValidatorJsonReport, String> {
+        let dll = ensure_ooxml_validator()?;
+        self.ensure_started(&dll, timeout)?;
+
+        let abs = if file_path.is_absolute() {
+            file_path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(file_path))
+                .unwrap_or_else(|_| file_path.to_path_buf())
+        };
+        let path_str = abs
+            .to_str()
+            .ok_or_else(|| "non-UTF-8 validator path".to_owned())?;
+        let line = serde_json::to_string(&ValidatorServeRequest { path: path_str })
+            .map_err(|err| format!("serialize validator request: {err}"))?;
+
+        match self.send_and_await(&line, timeout) {
+            Ok(resp) if resp.ok => resp
+                .report
+                .ok_or_else(|| "OoxmlValidator returned ok=true with missing report".to_owned()),
+            Ok(resp) => Err(resp
+                .error
+                .unwrap_or_else(|| "OoxmlValidator validation failed".to_owned())),
+            Err(err) => {
+                self.force_reset();
+                Err(err)
+            }
+        }
+    }
+
+    fn ensure_started(&mut self, dll: &Path, timeout: Duration) -> Result<(), String> {
+        if self.worker.is_some() {
+            return Ok(());
+        }
+
+        let mut cmd = Command::new("dotnet");
+        cmd.arg(dll)
+            .arg("--serve")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| format!("spawn OoxmlValidator: {err}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "missing OoxmlValidator stdin".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "missing OoxmlValidator stdout".to_owned())?;
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut buf = String::new();
+                match reader.read_line(&mut buf) {
+                    Ok(0) => {
+                        let _ = tx.send(Err("OoxmlValidator stdout closed".to_owned()));
+                        break;
+                    }
+                    Ok(_) => {
+                        if tx.send(Ok(buf)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(format!("read OoxmlValidator stdout: {err}")));
+                        break;
+                    }
+                }
+            }
+        });
+
+        let mut live = LiveValidatorWorker { child, stdin, rx };
+        let startup_line = match live.rx.recv_timeout(timeout) {
+            Ok(Ok(line)) => line,
+            Ok(Err(msg)) => {
+                kill_live_validator(&mut live);
+                return Err(msg);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                kill_live_validator(&mut live);
+                return Err(format!(
+                    "OoxmlValidator startup timed out after {}s",
+                    timeout.as_secs()
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                kill_live_validator(&mut live);
+                return Err("OoxmlValidator stdout channel disconnected".to_owned());
+            }
+        };
+
+        let startup: ValidatorServeStartup = serde_json::from_str(startup_line.trim())
+            .map_err(|err| {
+                kill_live_validator(&mut live);
+                format!("invalid OoxmlValidator startup JSON: {err}")
+            })?;
+        if !startup.ready {
+            kill_live_validator(&mut live);
+            return Err("OoxmlValidator reported ready=false".to_owned());
+        }
+
+        self.worker = Some(live);
+        Ok(())
+    }
+
+    fn send_and_await(
+        &mut self,
+        request_line: &str,
+        timeout: Duration,
+    ) -> Result<ValidatorServeResponse, String> {
+        let Some(live) = &mut self.worker else {
+            return Err("OoxmlValidator session missing".to_owned());
+        };
+        writeln!(live.stdin, "{request_line}")
+            .and_then(|()| live.stdin.flush())
+            .map_err(|err| format!("write OoxmlValidator request: {err}"))?;
+
+        match live.rx.recv_timeout(timeout) {
+            Ok(Ok(line)) => serde_json::from_str::<ValidatorServeResponse>(line.trim())
+                .map_err(|err| format!("invalid OoxmlValidator serve JSON: {err}")),
+            Ok(Err(msg)) => Err(msg),
+            Err(RecvTimeoutError::Timeout) => {
+                Err(format!("OoxmlValidator timed out after {}s", timeout.as_secs()))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                Err("OoxmlValidator worker disconnected".to_owned())
+            }
+        }
+    }
+
+    fn force_reset(&mut self) {
+        if let Some(mut live) = self.worker.take() {
+            kill_live_validator(&mut live);
+        }
+    }
+}
+
+impl Drop for ValidatorSession {
+    fn drop(&mut self) {
+        let Some(mut live) = self.worker.take() else {
+            return;
+        };
+        drop(live.stdin);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match live.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = live.child.kill();
+                    let _ = live.child.wait();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn kill_live_validator(live: &mut LiveValidatorWorker) {
+    let _ = live.child.kill();
+    let _ = live.child.wait();
+}
+
+/// Validates original vs roundtripped documents for `.docx`, `.dotx`, or `.odt`.
+#[cfg(test)]
 pub fn validate_schema_pair(
     ext: &str,
     original: &Path,
     roundtrip: &Path,
     timeout: Duration,
 ) -> SchemaCheckResult {
+    let mut session = ValidatorSession::default();
+    let mut cached_orig = None;
+    validate_schema_pair_cached(ext, original, roundtrip, timeout, &mut session, &mut cached_orig)
+}
+
+/// Validates original vs roundtripped documents, reusing cached original validation across modes.
+pub fn validate_schema_pair_cached(
+    ext: &str,
+    original: &Path,
+    roundtrip: &Path,
+    timeout: Duration,
+    session: &mut ValidatorSession,
+    cached_orig: &mut Option<Result<ValidatorJsonReport, String>>,
+) -> SchemaCheckResult {
     match ext {
-        "docx" => validate_docx_pair(original, roundtrip, timeout),
+        "docx" | "dotx" => validate_ooxml_pair(original, roundtrip, timeout, session, cached_orig),
         "odt" => validate_odt_pair(original, roundtrip),
         other => SchemaCheckResult {
             available: false,
@@ -113,19 +335,27 @@ pub fn validate_schema_pair(
     }
 }
 
-fn validate_docx_pair(original: &Path, roundtrip: &Path, timeout: Duration) -> SchemaCheckResult {
-    let dll = match ensure_ooxml_validator() {
-        Ok(path) => path,
-        Err(reason) => {
-            return SchemaCheckResult {
-                available: false,
-                note: Some(reason),
-                ..SchemaCheckResult::default()
-            };
-        }
-    };
+fn validate_ooxml_pair(
+    original: &Path,
+    roundtrip: &Path,
+    timeout: Duration,
+    session: &mut ValidatorSession,
+    cached_orig: &mut Option<Result<ValidatorJsonReport, String>>,
+) -> SchemaCheckResult {
+    if let Err(reason) = ensure_ooxml_validator() {
+        return SchemaCheckResult {
+            available: false,
+            note: Some(reason),
+            ..SchemaCheckResult::default()
+        };
+    }
 
-    let orig_rep = match run_ooxml_validator(&dll, original, timeout) {
+    let orig_res = cached_orig.get_or_insert_with(|| {
+        session
+            .validate_file(original, timeout)
+            .or_else(|_| validate_ooxml_oneshot(original, timeout))
+    });
+    let orig_rep = match orig_res {
         Ok(rep) => rep,
         Err(err) => {
             return SchemaCheckResult {
@@ -135,7 +365,10 @@ fn validate_docx_pair(original: &Path, roundtrip: &Path, timeout: Duration) -> S
             };
         }
     };
-    let rt_rep = match run_ooxml_validator(&dll, roundtrip, timeout) {
+    let rt_rep = match session
+        .validate_file(roundtrip, timeout)
+        .or_else(|_| validate_ooxml_oneshot(roundtrip, timeout))
+    {
         Ok(rep) => rep,
         Err(err) => {
             return SchemaCheckResult {
@@ -169,6 +402,11 @@ fn validate_docx_pair(original: &Path, roundtrip: &Path, timeout: Duration) -> S
         new_errors: adjusted_new,
         sample_new_errors,
     }
+}
+
+fn validate_ooxml_oneshot(docx: &Path, timeout: Duration) -> Result<ValidatorJsonReport, String> {
+    let dll = ensure_ooxml_validator()?;
+    run_ooxml_validator(&dll, docx, timeout)
 }
 
 fn run_ooxml_validator(

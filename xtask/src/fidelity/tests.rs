@@ -28,14 +28,17 @@ use super::report::{
     collect_telemetry_summary, escape_html, render_html, render_tsv, write_reports,
     write_reports_with_telemetry,
 };
-use super::rocx_pass::locate_rocx_cli;
-use super::schema::{SchemaCheckResult, SchemaErrorEntry, diff_schema_errors, validate_odt_bytes};
+use super::rocx_pass::{RocxPassOutcome, RocxPassRequest, execute_rocx_pass, locate_rocx_cli};
+use super::schema::{
+    SchemaCheckResult, SchemaErrorEntry, diff_schema_errors, validate_odt_bytes, validate_schema_pair,
+};
 use super::structural::{compare_ooxml_structure, compare_structure, compare_zip_parts};
 use super::visual::{
-    LineXShiftSample, PositionedLine, TILE_SIZE_PX, VisualCompareOptions, VisualComparison,
-    compare_rendered_pages, compute_line_x_shifts, compute_pixel_diff_pct, compute_ssim,
-    compute_text_similarity, compute_worst_tile_ssim, is_blank_page, is_page_size_mismatch,
-    normalize_text, pad_to_union, premul_to_straight_rgba,
+    LineXShiftSample, PositionedLine, RenderedBaseline, TILE_SIZE_PX, VisualCompareOptions,
+    VisualComparison, compare_pdf_against_baseline, compare_pdfs, compare_rendered_pages,
+    compute_line_x_shifts, compute_pixel_diff_pct, compute_ssim, compute_text_similarity,
+    compute_worst_tile_ssim, is_blank_page, is_page_size_mismatch, normalize_text, pad_to_union,
+    premul_to_straight_rgba,
 };
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -714,6 +717,15 @@ fn baseline_and_visual_cover_edge_cases() {
     };
     let staged = super::staged_eval_path(&dir.0, &fx, EngineKind::Word);
     assert!(staged.ends_with(PathBuf::from("word").join("eval").join("sample.docx")));
+
+    let long_fx = DiscoveredFixture {
+        id: "DE/www.th-wildau.de/804dbbfc93c1_Checkliste_fuer_FK_Personalveranwortliche_-_Gestaltung_des_Wiedereinstiegs.dotx".to_owned(),
+        path: PathBuf::from("DE/www.th-wildau.de/804dbbfc93c1_Checkliste_fuer_FK_Personalveranwortliche_-_Gestaltung_des_Wiedereinstiegs.dotx"),
+        extension: "dotx".to_owned(),
+    };
+    let long_staged = super::staged_eval_path(std::path::Path::new("target/work"), &long_fx, EngineKind::Word);
+    assert!(long_staged.to_string_lossy().len() < 160);
+    assert!(long_staged.extension().and_then(|e| e.to_str()) == Some("dotx"));
 }
 
 #[test]
@@ -1312,4 +1324,189 @@ fn parses_strict_floors_max_x_shift_and_reports_parity_debt() {
     assert!(html.contains("Parity Debt"));
     assert!(html.contains("<span class=\"badge debt\">debt</span>"));
     assert!(html.contains("36.00pt"));
+}
+
+#[test]
+fn parses_corpus_flags_and_discovers_dotx_and_doc_with_ext_offset_limit() {
+    let opts = parse_fidelity_args([
+        "--ext",
+        "dotx,doc",
+        "--offset",
+        "1",
+        "--limit",
+        "2",
+        "--clean-work",
+        "--resume",
+        "--max-diff-images",
+        "50",
+    ])
+    .expect("valid corpus flags");
+    assert_eq!(
+        opts.extensions.as_deref(),
+        Some(&["dotx".to_owned(), "doc".to_owned()][..])
+    );
+    assert_eq!(opts.offset, 1);
+    assert_eq!(opts.limit, Some(2));
+    assert!(opts.clean_work);
+    assert!(opts.resume);
+    assert_eq!(opts.max_diff_images, Some(50));
+
+    assert!(parse_fidelity_args(["--ext", "pdf"]).is_err());
+    assert!(parse_fidelity_args(["--ext", ""]).is_err());
+    assert!(parse_fidelity_args(["--offset", "abc"]).is_err());
+    assert!(parse_fidelity_args(["--max-diff-images", "-1"]).is_err());
+
+    let dir = TempDirGuard::new("corpus_discover");
+    fs::write(dir.0.join("a.doc"), b"doc").expect("a");
+    fs::write(dir.0.join("b.docx"), b"docx").expect("b");
+    fs::write(dir.0.join("c.dotx"), b"dotx").expect("c");
+    fs::write(dir.0.join("d.odt"), b"odt").expect("d");
+
+    let sel_opts = FidelityOptions {
+        inputs: vec![dir.0.clone()],
+        inputs_explicit: true,
+        extensions: Some(vec!["doc".to_owned(), "dotx".to_owned()]),
+        offset: 1,
+        limit: Some(1),
+        ..FidelityOptions::default()
+    };
+    let selected = discover_fixtures_for_options(&sel_opts).expect("select");
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].id, "c.dotx");
+    assert_eq!(selected[0].extension, "dotx");
+}
+
+#[test]
+fn handles_doc_ole2_exemption_and_skips_doc_noop_dirty() {
+    let dir = TempDirGuard::new("doc_ole2");
+    let doc_path = dir.0.join("legacy.doc");
+    let docx_path = dir.0.join("encrypted.docx");
+    let ole2_header = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00];
+    fs::write(&doc_path, ole2_header).expect("write doc");
+    fs::write(&docx_path, ole2_header).expect("write docx");
+
+    assert!(!super::is_encrypted_container_for_ext(&doc_path, "doc"));
+    assert!(super::is_encrypted_container_for_ext(&docx_path, "docx"));
+    assert!(super::is_unopenable_source_error("The password is incorrect."));
+    assert!(super::is_unopenable_source_error("Word cannot open the document."));
+
+    let noop = execute_rocx_pass(&RocxPassRequest {
+        rocx_cli: std::path::Path::new("rocx-cli.exe"),
+        input: &doc_path,
+        ext: "doc",
+        mode: TestMode::Noop,
+        work_dir: &dir.0.join("w1"),
+        log_dir: &dir.0.join("logs"),
+        timeout: Duration::from_secs(5),
+    });
+    assert!(matches!(noop, RocxPassOutcome::Skipped(_)));
+
+    let dirty = execute_rocx_pass(&RocxPassRequest {
+        rocx_cli: std::path::Path::new("rocx-cli.exe"),
+        input: &doc_path,
+        ext: "doc",
+        mode: TestMode::Dirty,
+        work_dir: &dir.0.join("w2"),
+        log_dir: &dir.0.join("logs"),
+        timeout: Duration::from_secs(5),
+    });
+    assert!(matches!(dirty, RocxPassOutcome::Skipped(_)));
+}
+
+#[test]
+fn resumes_from_results_jsonl_and_caps_large_html_and_diff_budget() {
+    let dir = TempDirGuard::new("resume_jsonl");
+    let jsonl = dir.0.join("results.jsonl");
+    let case_ok = CaseResult {
+        key: "a.docx::word::noop".to_owned(),
+        fixture: "a.docx".to_owned(),
+        engine: "word".to_owned(),
+        mode: "noop".to_owned(),
+        verdict: CaseVerdict::Pass,
+        reasons: Vec::new(),
+        parity_debt: Vec::new(),
+        duration_ms: 10,
+        features: Vec::new(),
+        visual: None,
+        schema: None,
+        structural: None,
+    };
+    let mut writer = fs::File::create(&jsonl).expect("create jsonl");
+    super::append_case_jsonl(&mut writer, &case_ok).expect("append ok");
+    writer
+        .write_all(b"{\"key\":\"truncated-partial")
+        .expect("append truncated tail");
+    drop(writer);
+
+    let loaded = super::load_resumed_cases(&jsonl).expect("load resumed");
+    assert_eq!(loaded.len(), 1);
+    assert!(loaded.contains_key("a.docx::word::noop"));
+
+    let a = RgbaImage::from_pixel(16, 16, Rgba([255, 255, 255, 255]));
+    let mut b = RgbaImage::from_pixel(16, 16, Rgba([255, 255, 255, 255]));
+    for y in 0..8 {
+        for x in 0..8 {
+            b.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+    }
+    let diff_dir = dir.0.join("diffs");
+    let vis_opts = VisualCompareOptions {
+        dpi: 150,
+        ssim_floor: 0.98,
+        worst_tile_ssim_floor: 0.70,
+        max_x_shift_pt: 6.0,
+        save_all_diffs: false,
+        diff_dir: &diff_dir,
+        report_root: &dir.0,
+    };
+    let mut budget = 0usize;
+    let cmp_budget_zero = super::visual::compare_rendered_pages_with_budget(
+        std::slice::from_ref(&a),
+        std::slice::from_ref(&b),
+        &["hi".to_owned()],
+        &["hi".to_owned()],
+        &vis_opts,
+        Some(&mut budget),
+    )
+    .expect("compare with zero budget");
+    assert!(cmp_budget_zero.pages[0].diff_image_rel.is_none());
+    let _ = (RenderedBaseline {
+        pages: vec![a],
+        texts: vec!["hi".to_owned()],
+        lines: Vec::new(),
+    }, compare_pdf_against_baseline, compare_pdfs, validate_schema_pair);
+
+    // Large HTML capping (> 5000 cases) renders summary & non-passing subset only.
+    let mut large_cases = Vec::with_capacity(5005);
+    for idx in 0..5004 {
+        let mut c = case_ok.clone();
+        c.key = format!("doc_{idx}.docx::word::noop");
+        c.fixture = format!("doc_{idx}.docx");
+        large_cases.push(c);
+    }
+    let mut fail_case = case_ok.clone();
+    fail_case.key = "bad.docx::word::noop".to_owned();
+    fail_case.fixture = "bad.docx".to_owned();
+    fail_case.verdict = CaseVerdict::Fail;
+    fail_case.reasons = vec!["broken".to_owned()];
+    large_cases.push(fail_case);
+
+    let html = render_html(&super::report::FidelityReport {
+        total_cases: large_cases.len(),
+        passed: 5004,
+        skipped: 0,
+        failed: 1,
+        regressed: 0,
+        parity_debt_cases: 0,
+        feature_clusters: Vec::new(),
+        telemetry_summary: BTreeMap::new(),
+        cases: large_cases,
+    });
+    assert!(html.contains("Large corpus note:"));
+    assert!(html.contains("bad.docx"));
+    assert!(!html.contains("doc_0.docx"));
+
+    assert!(super::is_unopenable_source_error(
+        "Office has detected a problem with this file. To help protect your computer this file cannot be opened."
+    ));
 }

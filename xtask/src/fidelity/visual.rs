@@ -473,20 +473,56 @@ pub fn normalize_text(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Pre-rasterized baseline PDF pages, extracted text, and positioned lines cached per fixture.
+#[derive(Debug, Clone)]
+pub struct RenderedBaseline {
+    pub pages: Vec<RgbaImage>,
+    pub texts: Vec<String>,
+    pub lines: Vec<PositionedLine>,
+}
+
+/// Rasterizes `baseline_pdf` and extracts its page texts and line coordinates once.
+pub fn prepare_baseline_pdf(baseline_pdf: &[u8], dpi: u32) -> Result<RenderedBaseline, String> {
+    let pages = rasterize_pdf(baseline_pdf, dpi)?;
+    let (texts, lines) = extract_pdf_page_texts_and_lines(baseline_pdf)?;
+    Ok(RenderedBaseline {
+        pages,
+        texts,
+        lines,
+    })
+}
+
 /// Compares baseline and roundtrip PDFs visually and textually.
+#[cfg(test)]
 pub fn compare_pdfs(
     baseline_pdf: &[u8],
     roundtrip_pdf: &[u8],
     opts: &VisualCompareOptions<'_>,
 ) -> Result<VisualComparison, String> {
-    let base_pages = rasterize_pdf(baseline_pdf, opts.dpi)?;
+    let base = prepare_baseline_pdf(baseline_pdf, opts.dpi)?;
+    compare_pdf_against_baseline(&base, roundtrip_pdf, opts, None)
+}
+
+/// Compares a cached [`RenderedBaseline`] against `roundtrip_pdf`, enforcing an optional diff PNG budget.
+pub fn compare_pdf_against_baseline(
+    base: &RenderedBaseline,
+    roundtrip_pdf: &[u8],
+    opts: &VisualCompareOptions<'_>,
+    remaining_diff_budget: Option<&mut usize>,
+) -> Result<VisualComparison, String> {
     let rt_pages = rasterize_pdf(roundtrip_pdf, opts.dpi)?;
-    let (base_texts, base_lines) = extract_pdf_page_texts_and_lines(baseline_pdf)?;
     let (rt_texts, rt_lines) = extract_pdf_page_texts_and_lines(roundtrip_pdf)?;
 
-    let mut visual = compare_rendered_pages(&base_pages, &rt_pages, &base_texts, &rt_texts, opts)?;
+    let mut visual = compare_rendered_pages_with_budget(
+        &base.pages,
+        &rt_pages,
+        &base.texts,
+        &rt_texts,
+        opts,
+        remaining_diff_budget,
+    )?;
     let (max_shift, shifted_count, samples) =
-        compute_line_x_shifts(&base_lines, &rt_lines, opts.max_x_shift_pt);
+        compute_line_x_shifts(&base.lines, &rt_lines, opts.max_x_shift_pt);
     visual.max_line_x_shift_pt = max_shift;
     visual.shifted_line_count = shifted_count;
     visual.shifted_line_samples = samples;
@@ -494,12 +530,24 @@ pub fn compare_pdfs(
 }
 
 /// Compares pre-rasterized page images and extracted page texts.
+#[cfg(test)]
 pub fn compare_rendered_pages(
     base_pages: &[RgbaImage],
     rt_pages: &[RgbaImage],
     base_texts: &[String],
     rt_texts: &[String],
     opts: &VisualCompareOptions<'_>,
+) -> Result<VisualComparison, String> {
+    compare_rendered_pages_with_budget(base_pages, rt_pages, base_texts, rt_texts, opts, None)
+}
+
+pub(crate) fn compare_rendered_pages_with_budget(
+    base_pages: &[RgbaImage],
+    rt_pages: &[RgbaImage],
+    base_texts: &[String],
+    rt_texts: &[String],
+    opts: &VisualCompareOptions<'_>,
+    mut remaining_diff_budget: Option<&mut usize>,
 ) -> Result<VisualComparison, String> {
     let baseline_has_blank_page = base_pages.iter().any(is_blank_page);
     let baseline_render_suspect = base_pages.iter().enumerate().any(|(idx, img)| {
@@ -568,7 +616,19 @@ pub fn compare_rendered_pages(
             || ssim < opts.ssim_floor
             || worst_tile_ssim < opts.worst_tile_ssim_floor
             || zero_text_on_nonempty_baseline;
-        let diff_image_rel = if need_diff_img {
+        let can_write_diff = match remaining_diff_budget.as_deref_mut() {
+            Some(budget) if *budget > 0 => {
+                if need_diff_img {
+                    *budget -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            Some(_) => false,
+            None => need_diff_img,
+        };
+        let diff_image_rel = if can_write_diff {
             Some(write_diff_png(
                 &padded_a,
                 &padded_b,
