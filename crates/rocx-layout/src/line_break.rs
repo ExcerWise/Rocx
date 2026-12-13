@@ -2987,9 +2987,7 @@ fn compute_bookmark_texts(
 }
 
 fn compute_empty_caret_x_rel(para_style: &ResolvedParagraphStyle, col_width: f64) -> f64 {
-    let start_rel =
-        para_style.indent_left_pt + para_style.indent_first_line_pt - para_style.indent_hanging_pt;
-    let end_rel = (col_width - para_style.indent_right_pt).max(start_rel + 12.0);
+    let (start_rel, end_rel) = line_visual_horizontal_bounds(para_style, col_width, 0);
     match effective_line_alignment(para_style) {
         ParagraphAlignment::Center => start_rel + (end_rel - start_rel) * 0.5,
         ParagraphAlignment::Right => end_rel,
@@ -4553,23 +4551,44 @@ fn split_text_atom_at_width(
     })
 }
 
-fn line_start_rel(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
+fn line_start_indent(para_style: &ResolvedParagraphStyle, line_index: usize) -> f64 {
     if line_index == 0 {
-        ctx.para_style.indent_left_pt + ctx.para_style.indent_first_line_pt
-            - ctx.para_style.indent_hanging_pt
+        para_style.indent_left_pt + para_style.indent_first_line_pt
+            - para_style.indent_hanging_pt
     } else {
-        ctx.para_style.indent_left_pt
+        para_style.indent_left_pt
     }
 }
 
+fn line_visual_horizontal_bounds(
+    para_style: &ResolvedParagraphStyle,
+    col_width: f64,
+    line_index: usize,
+) -> (f64, f64) {
+    let start_indent = line_start_indent(para_style, line_index);
+    let end_indent = para_style.indent_right_pt;
+    if para_style.bidi() {
+        let left = end_indent;
+        let right = (col_width - start_indent).max(left + 12.0);
+        (left, right)
+    } else {
+        let left = start_indent;
+        let right = (col_width - end_indent).max(left + 12.0);
+        (left, right)
+    }
+}
+
+fn line_start_rel(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
+    line_start_indent(ctx.para_style, line_index)
+}
+
 pub(crate) fn line_available_width(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
-    let start = line_start_rel(ctx, line_index);
     let wrap_col_w = if ctx.no_wrap {
         ctx.col_width.max(10_000.0)
     } else {
         ctx.col_width
     };
-    let end = (wrap_col_w - ctx.para_style.indent_right_pt).max(start + 12.0);
+    let (start, end) = line_visual_horizontal_bounds(ctx.para_style, wrap_col_w, line_index);
     (end - start).max(12.0)
 }
 
@@ -4907,8 +4926,8 @@ fn build_single_line_box(
     ended_by_page_break: bool,
     atoms: &[LineAtom],
 ) -> Result<LineBox, LayoutError> {
-    let start_rel = line_start_rel(ctx, line_index);
-    let end_rel = (ctx.col_width - ctx.para_style.indent_right_pt).max(start_rel + 12.0);
+    let (start_rel, end_rel) =
+        line_visual_horizontal_bounds(ctx.para_style, ctx.col_width, line_index);
     build_single_line_box_in_bounds(
         ctx,
         SingleLineBounds {
@@ -5509,31 +5528,46 @@ fn compute_list_marker_metrics(
         ListMarkerAlign::Right => start_rel - w,
     };
     let after_marker = x_pt + w;
-    let pen_next = match marker.suffix {
+    let logical_start = if ctx.para_style.bidi() {
+        line_start_indent(ctx.para_style, 0)
+    } else {
+        start_rel
+    };
+    let logical_after = match marker.marker_align {
+        ListMarkerAlign::Left => logical_start + w,
+        ListMarkerAlign::Center => logical_start + w * 0.5,
+        ListMarkerAlign::Right => logical_start,
+    };
+    let pen_next_logical = match marker.suffix {
         NumberingSuffix::Tab => {
             let explicit_tab = marker
                 .explicit_numbering_tab_stop_pt
-                .filter(|&pos| pos > after_marker + 1e-6);
+                .filter(|&pos| pos > logical_after + 1e-6);
             let indent_tab = (marker.uses_indent_tab_stop
-                && ctx.para_style.indent_left_pt > after_marker + 1e-6)
+                && ctx.para_style.indent_left_pt > logical_after + 1e-6)
                 .then_some(ctx.para_style.indent_left_pt);
             match (explicit_tab, indent_tab) {
                 (Some(a), Some(b)) => a.min(b),
                 (Some(a), None) => a,
                 (None, Some(b)) => b,
                 (None, None) => {
-                    next_tab_stop_rel(after_marker, ctx.para_style, ctx.default_tab_stop_pt)
+                    next_tab_stop_rel(logical_after, ctx.para_style, ctx.default_tab_stop_pt)
                 }
             }
         }
         NumberingSuffix::Space => {
             let fam = style.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
             let sw = measurer_space_pt(ctx.measurer, fam, style);
-            after_marker + sw
+            logical_after + sw
         }
-        NumberingSuffix::Nothing => after_marker,
+        NumberingSuffix::Nothing => logical_after,
     };
-    Ok((pen_next.max(after_marker), shaped, x_pt))
+    let pen_next = if ctx.para_style.bidi() {
+        start_rel + (pen_next_logical - logical_start).max(w)
+    } else {
+        pen_next_logical.max(after_marker)
+    };
+    Ok((pen_next, shaped, x_pt))
 }
 
 fn emit_list_marker_on_line(
@@ -13782,20 +13816,35 @@ fn reflow_segment_rel_bounds(
 ) -> (f64, f64, f64) {
     let left_margin_side = sx0 <= band.col_x0 + 0.5;
     let right_margin_side = sx1 >= band.col_x0 + band.col_w - 0.5;
-    let seg_start_rel = (sx0 - band.col_x0)
-        + if logical_line_idx == 0 {
-            line_start_rel(&band.line_ctx, 0)
+    let (left_ind, right_ind) = if band.line_ctx.para_style.bidi() {
+        let li = if left_margin_side {
+            band.line_ctx.para_style.indent_right_pt
+        } else {
+            0.0
+        };
+        let ri = if right_margin_side {
+            line_start_indent(band.line_ctx.para_style, logical_line_idx)
+        } else {
+            0.0
+        };
+        (li, ri)
+    } else {
+        let li = if logical_line_idx == 0 {
+            line_start_indent(band.line_ctx.para_style, 0)
         } else if left_margin_side {
             band.line_ctx.para_style.indent_left_pt
         } else {
             0.0
         };
-    let seg_end_rel = (sx1 - band.col_x0)
-        - if right_margin_side {
+        let ri = if right_margin_side {
             band.line_ctx.para_style.indent_right_pt
         } else {
             0.0
         };
+        (li, ri)
+    };
+    let seg_start_rel = (sx0 - band.col_x0) + left_ind;
+    let seg_end_rel = (sx1 - band.col_x0) - right_ind;
     let avail_w = (seg_end_rel - seg_start_rel).max(1.0);
     (seg_start_rel, seg_end_rel, avail_w)
 }
@@ -13935,8 +13984,9 @@ fn remaining_atoms_fit_single_line(
     {
         return Ok(false);
     }
-    let start_rel = line_start_rel(&band.line_ctx, logical_line_idx);
-    let avail_w = (band.col_w - start_rel - band.line_ctx.para_style.indent_right_pt).max(12.0);
+    let (start_rel, end_rel) =
+        line_visual_horizontal_bounds(band.line_ctx.para_style, band.col_w, logical_line_idx);
+    let avail_w = (end_rel - start_rel).max(12.0);
     let mut probe_work = remaining.to_vec();
     let mut probe_cursor = 0usize;
     let _ = consume_next_line_atoms(
@@ -14917,8 +14967,13 @@ pub(crate) fn build_paragraph_decorations_with_suppression(
         }
     }
 
-    let x0 = content_rect.x0 + curr.para_style.indent_left_pt;
-    let x1 = (content_rect.x1 - curr.para_style.indent_right_pt).max(x0 + 4.0);
+    let (left_ind, right_ind) = if curr.para_style.bidi() {
+        (curr.para_style.indent_right_pt, curr.para_style.indent_left_pt)
+    } else {
+        (curr.para_style.indent_left_pt, curr.para_style.indent_right_pt)
+    };
+    let x0 = content_rect.x0 + left_ind;
+    let x1 = (content_rect.x1 - right_ind).max(x0 + 4.0);
     let y0 = content_rect.y0;
     let y1 = content_rect.y1;
     let mut outer = content_rect;
@@ -18901,6 +18956,42 @@ mod tests {
             (hello_run.x_pt - 142.8).abs() < 0.5,
             "empty numFmt=none marker must not add phantom suffix tab: expected 142.8pt, got {}",
             hello_run.x_pt
+        );
+    }
+
+    #[test]
+    fn bidi_paragraph_applies_left_and_first_line_indents_from_right_edge() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        // A4 width 11906 dxa = 595.3pt, margins 1440 dxa = 72pt => content [72.0, 523.3].
+        // <w:bidi/> with w:left="6480" (324pt) and w:firstLine="720" (36pt) => right edge = 523.3 - 360.0 = 163.3pt.
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:bidi/><w:ind w:left="6480" w:firstLine="720"/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("bidi indent layout");
+        let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        let rtl_run = p.lines[0]
+            .runs
+            .iter()
+            .find(|r| r.kind == crate::PositionedRunKind::Text)
+            .expect("rtl text run");
+        let right_edge = rtl_run.x_pt + rtl_run.width_pt;
+        assert!(
+            (right_edge - 163.3).abs() < 1.0,
+            "RTL w:left+w:firstLine indent must offset from right margin (163.3pt), got right_edge={right_edge}"
         );
     }
 }
