@@ -66,13 +66,32 @@ pub(crate) struct DocTabStop {
     pub(crate) leader: u8,
 }
 
-/// Cell vertical-merge and vertical-alignment flags decoded from WW8 `TC80`.
+/// Cell padding margins in twips decoded from WW8 `CSSA` / `dxaGapHalf`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DocCellMargins {
+    pub(crate) top: Option<u16>,
+    pub(crate) left: Option<u16>,
+    pub(crate) bottom: Option<u16>,
+    pub(crate) right: Option<u16>,
+}
+
+impl DocCellMargins {
+    pub(crate) const fn is_empty(self) -> bool {
+        self.top.is_none()
+            && self.left.is_none()
+            && self.bottom.is_none()
+            && self.right.is_none()
+    }
+}
+
+/// Cell vertical-merge, vertical-alignment, and padding flags decoded from WW8 `TC80` / `CSSA`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct DocTableCellProps {
     /// `Some(true)` = `vMerge` restart, `Some(false)` = `vMerge` continue.
     pub(crate) vmerge: Option<bool>,
     /// `Some(1)` = center, `Some(2)` = bottom (`None` = top default).
     pub(crate) valign: Option<u8>,
+    pub(crate) margins: DocCellMargins,
 }
 
 /// Floating-table positioning and wrapping distances decoded from WW8 `TAP`.
@@ -144,6 +163,9 @@ pub(crate) struct DocParaProps {
     pub(crate) table_row_height_twips: Option<i16>,
     pub(crate) table_cant_split: bool,
     pub(crate) table_header: bool,
+    pub(crate) table_autofit: bool,
+    pub(crate) table_dxa_gap_half: Option<i16>,
+    pub(crate) table_cell_margins: DocCellMargins,
     pub(crate) table_jc: Option<u8>,
     pub(crate) table_float: DocTableFloatProps,
     pub(crate) frame: DocFrameProps,
@@ -844,6 +866,60 @@ fn apply_one_pap_sprm(
                 &mut out.table_cell_props,
             );
         }
+        _ => apply_table_layout_sprm(opcode, op, hdr_len, out),
+    }
+}
+
+fn apply_cssa_margins(grfbrc: u8, fts_width: u8, w_width: u16, target: &mut DocCellMargins) {
+    let val = match fts_width {
+        0 => 0,
+        3 => w_width,
+        _ => return,
+    };
+    if (grfbrc & 0x01) != 0 {
+        target.top = Some(val);
+    }
+    if (grfbrc & 0x02) != 0 {
+        target.left = Some(val);
+    }
+    if (grfbrc & 0x04) != 0 {
+        target.bottom = Some(val);
+    }
+    if (grfbrc & 0x08) != 0 {
+        target.right = Some(val);
+    }
+}
+
+fn apply_table_layout_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaProps) {
+    match opcode {
+        0x3615 => out.table_autofit = op[0] != 0,
+        0x9602 => out.table_dxa_gap_half = read_u16_le(op, 0).map(|v| v as i16),
+        0xD634 => {
+            if let Some(data) = op.get(hdr_len..)
+                && data.len() >= 6
+            {
+                let w = read_u16_le(data, 4).unwrap_or(0);
+                apply_cssa_margins(data[2], data[3], w, &mut out.table_cell_margins);
+            }
+        }
+        0xD632 => {
+            if let Some(data) = op.get(hdr_len..)
+                && data.len() >= 6
+            {
+                let first = usize::from(data[0]).min(MAX_DOC_TABLE_COLS);
+                let lim = usize::from(data[1]).min(MAX_DOC_TABLE_COLS);
+                let w = read_u16_le(data, 4).unwrap_or(0);
+                if first < lim {
+                    if out.table_cell_props.len() < lim {
+                        out.table_cell_props
+                            .resize(lim, DocTableCellProps::default());
+                    }
+                    for cell in &mut out.table_cell_props[first..lim] {
+                        apply_cssa_margins(data[2], data[3], w, &mut cell.margins);
+                    }
+                }
+            }
+        }
         _ => apply_frame_sprm(opcode, op, &mut out.frame),
     }
 }
@@ -963,7 +1039,9 @@ fn decode_table_def(
     }
     widths.clear();
     edges.clear();
-    cell_props.clear();
+    if cell_props.len() != itc_mac {
+        cell_props.resize(itc_mac, DocTableCellProps::default());
+    }
     let mut cur = centers.first().copied().unwrap_or(0);
     edges.push(cur);
     for pair in centers.windows(2) {
@@ -973,21 +1051,22 @@ fn decode_table_def(
         edges.push(cur);
     }
     let tc_off = 1 + (itc_mac + 1) * 2;
-    for c in 0..itc_mac {
+    for (c, cell) in cell_props.iter_mut().enumerate() {
         let Some(grf) = read_u16_le(data, tc_off + c * 20) else {
-            break;
+            cell.vmerge = None;
+            cell.valign = None;
+            continue;
         };
-        let vmerge = if (grf & 0x0020) != 0 {
+        cell.vmerge = if (grf & 0x0020) != 0 {
             Some((grf & 0x0040) != 0)
         } else {
             None
         };
-        let valign = match (grf >> 7) & 0x03 {
+        cell.valign = match (grf >> 7) & 0x03 {
             1 => Some(1),
             2 => Some(2),
             _ => None,
         };
-        cell_props.push(DocTableCellProps { vmerge, valign });
     }
 }
 
@@ -1308,11 +1387,13 @@ mod tests {
             vec![
                 DocTableCellProps {
                     vmerge: Some(true),
-                    valign: Some(1)
+                    valign: Some(1),
+                    ..DocTableCellProps::default()
                 },
                 DocTableCellProps {
                     vmerge: Some(false),
-                    valign: Some(2)
+                    valign: Some(2),
+                    ..DocTableCellProps::default()
                 },
             ]
         );
@@ -1832,5 +1913,90 @@ mod tests {
         // Partial axis update: pcVert=0 (margin), pcHorz=3 (preserve prior margin 0x40 -> 0x40)
         apply_papx_sprms(&[0x1B, 0x26, 0xC0], &[], 0, &mut props);
         assert_eq!(props.frame.pc, Some(0x40));
+    }
+
+    #[test]
+    fn decodes_table_layout_and_cell_margin_sprms() {
+        use super::{DocCellMargins, DocParaProps, apply_papx_sprms};
+
+        let mut props = DocParaProps::default();
+        assert!(!props.table_autofit);
+        assert_eq!(props.table_dxa_gap_half, None);
+        assert!(props.table_cell_margins.is_empty());
+
+        // 0xD632 before 0xD608 should survive decode_table_def resizing/updating TC80 fields.
+        let mut grpprl = vec![
+            0x15, 0x36, 1, // sprmTFAutofit = true
+            0x02, 0x96, 0x46, 0x00, // sprmTDxaGapHalf = 70
+            0x34, 0xD6, 6, 0, 1, 0x05, 3, 20, 0, // sprmTCellPaddingDefault top+bottom = 20 dxa
+            0x34, 0xD6, 6, 0, 1, 0x0A, 0, 99, 0, // sprmTCellPaddingDefault left+right = ftsNil (0)
+            0x34, 0xD6, 6, 0, 1, 0x0F, 1, 50, 0, // ftsPercent ignored
+            0x34, 0xD6, 3, 0, 1, 0x0F, // short operand ignored
+            0x32, 0xD6, 6, 1, 3, 0x03, 3, 15, 0, // sprmTCellPadding cells [1..3] top+left = 15 dxa
+            0x32, 0xD6, 6, 2, 2, 0x0F, 3, 99, 0, // invalid first >= lim ignored
+        ];
+        // Append 0xD608 (sprmTDefTable) for 3 columns: edges [0, 1000, 2000, 3000], TC80 grf[1] bottom valign (0x0100)
+        grpprl.extend_from_slice(&[0x08, 0xD6]);
+        let def_payload_len: u16 = (1 + 4 * 2 + 3 * 20) as u16; // 69; sprmTDefTable stores payload_len + 1 (hdr=2, total_op=cb+1)
+        grpprl.extend_from_slice(&(def_payload_len + 1).to_le_bytes());
+        grpprl.push(3); // itcMac = 3
+        for edge in [0i16, 1000, 2000, 3000] {
+            grpprl.extend_from_slice(&edge.to_le_bytes());
+        }
+        // TC80 cell 0: default (0)
+        grpprl.extend_from_slice(&[0u8; 20]);
+        // TC80 cell 1: valign=2 (bottom -> (2 << 7) = 0x0100), vmerge restart (0x0060)
+        let mut tc1 = [0u8; 20];
+        tc1[0..2].copy_from_slice(&0x0160u16.to_le_bytes());
+        grpprl.extend_from_slice(&tc1);
+        // TC80 cell 2: default
+        grpprl.extend_from_slice(&[0u8; 20]);
+        // 0xD632 after 0xD608 setting cell 0..1 right margin = 0 via ftsNil, plus negative gapHalf
+        grpprl.extend_from_slice(&[
+            0x32, 0xD6, 6, 0, 1, 0x08, 0, 42, 0, // cell 0 right = 0
+            0x02, 0x96, 0xF6, 0xFF, // sprmTDxaGapHalf = -10
+            0x15, 0x36, 0, // sprmTFAutofit = false
+        ]);
+
+        apply_papx_sprms(&grpprl, &[], 0, &mut props);
+        assert!(!props.table_autofit);
+        assert_eq!(props.table_dxa_gap_half, Some(-10));
+        assert_eq!(
+            props.table_cell_margins,
+            DocCellMargins {
+                top: Some(20),
+                left: Some(0),
+                bottom: Some(20),
+                right: Some(0),
+            }
+        );
+        assert_eq!(props.table_cell_props.len(), 3);
+        assert_eq!(
+            props.table_cell_props[0].margins,
+            DocCellMargins {
+                right: Some(0),
+                ..DocCellMargins::default()
+            }
+        );
+        assert_eq!(props.table_cell_props[1].vmerge, Some(true));
+        assert_eq!(props.table_cell_props[1].valign, Some(2));
+        assert_eq!(
+            props.table_cell_props[1].margins,
+            DocCellMargins {
+                top: Some(15),
+                left: Some(15),
+                bottom: None,
+                right: None,
+            }
+        );
+        assert_eq!(
+            props.table_cell_props[2].margins,
+            DocCellMargins {
+                top: Some(15),
+                left: Some(15),
+                bottom: None,
+                right: None,
+            }
+        );
     }
 }

@@ -855,6 +855,9 @@ struct DocTableRow<'a> {
     row_height_twips: Option<i16>,
     cant_split: bool,
     is_header: bool,
+    autofit: bool,
+    dxa_gap_half: Option<i16>,
+    table_cell_margins: crate::doc::sprm::DocCellMargins,
     jc: Option<u8>,
     table_float: crate::doc::sprm::DocTableFloatProps,
     cell_props: Vec<crate::doc::sprm::DocTableCellProps>,
@@ -901,6 +904,9 @@ fn collect_table_rows_at_depth<'a>(
                     row_height_twips: p.para_props.table_row_height_twips,
                     cant_split: p.para_props.table_cant_split,
                     is_header: p.para_props.table_header,
+                    autofit: p.para_props.table_autofit,
+                    dxa_gap_half: p.para_props.table_dxa_gap_half,
+                    table_cell_margins: p.para_props.table_cell_margins,
                     jc: p.para_props.table_jc,
                     table_float: p.para_props.table_float,
                     cell_props: p.para_props.table_cell_props.clone(),
@@ -923,6 +929,9 @@ fn collect_table_rows_at_depth<'a>(
             row_height_twips: None,
             cant_split: false,
             is_header: false,
+            autofit: false,
+            dxa_gap_half: None,
+            table_cell_margins: crate::doc::sprm::DocCellMargins::default(),
             jc: None,
             table_float: crate::doc::sprm::DocTableFloatProps::default(),
             cell_props: Vec::new(),
@@ -1078,6 +1087,28 @@ fn emit_table_row(
     Ok(())
 }
 
+fn write_cell_margins_xml(
+    tag: &str,
+    margins: crate::doc::sprm::DocCellMargins,
+    out: &mut String,
+) {
+    if margins.is_empty() {
+        return;
+    }
+    let _ = write!(out, "<w:{tag}>");
+    for (side, val) in [
+        ("top", margins.top),
+        ("left", margins.left),
+        ("bottom", margins.bottom),
+        ("right", margins.right),
+    ] {
+        if let Some(w) = val {
+            let _ = write!(out, r#"<w:{side} w:w="{w}" w:type="dxa"/>"#);
+        }
+    }
+    let _ = write!(out, "</w:{tag}>");
+}
+
 fn emit_table_cell(
     cell_paras: &[&DocParagraph],
     cell_layout: (i32, usize, crate::doc::sprm::DocTableCellProps),
@@ -1095,6 +1126,7 @@ fn emit_table_cell(
         Some(false) => out.push_str("<w:vMerge/>"),
         None => {}
     }
+    write_cell_margins_xml("tcMar", cell_props.margins, out);
     match cell_props.valign {
         Some(1) => out.push_str(r#"<w:vAlign w:val="center"/>"#),
         Some(2) => out.push_str(r#"<w:vAlign w:val="bottom"/>"#),
@@ -1225,6 +1257,19 @@ fn render_table_group_at_depth(
     let total_w = (grid_edges[grid_cols] - left_edge).max(180);
     let tbl_jc = doc_table_jc_name(rows.first().and_then(|r| r.jc));
     let tbl_float = rows.first().map(|r| r.table_float).unwrap_or_default();
+    let tbl_autofit = rows.first().is_some_and(|r| r.autofit);
+    let resolved_cell_mar = rows
+        .first()
+        .map(|r| {
+            let gap = r.dxa_gap_half.and_then(|g| u16::try_from(g).ok());
+            crate::doc::sprm::DocCellMargins {
+                top: r.table_cell_margins.top,
+                left: r.table_cell_margins.left.or(gap),
+                bottom: r.table_cell_margins.bottom,
+                right: r.table_cell_margins.right.or(gap),
+            }
+        })
+        .unwrap_or_default();
     out.push_str("<w:tbl><w:tblPr>");
     write_tblp_pr_xml(tbl_float, out);
     let _ = write!(out, r#"<w:tblW w:w="{total_w}" w:type="dxa"/>"#);
@@ -1233,7 +1278,12 @@ fn render_table_group_at_depth(
     } else if left_edge != 0 {
         let _ = write!(out, r#"<w:tblInd w:w="{left_edge}" w:type="dxa"/>"#);
     }
-    out.push_str("<w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/></w:tblBorders></w:tblPr><w:tblGrid>");
+    out.push_str("<w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/></w:tblBorders>");
+    if !tbl_autofit {
+        out.push_str(r#"<w:tblLayout w:type="fixed"/>"#);
+    }
+    write_cell_margins_xml("tblCellMar", resolved_cell_mar, out);
+    out.push_str("</w:tblPr><w:tblGrid>");
     for pair in grid_edges.windows(2) {
         let w = (pair[1] - pair[0]).max(180);
         let _ = write!(out, r#"<w:gridCol w:w="{w}"/>"#);
@@ -2763,10 +2813,12 @@ mod tests {
                         DocTableCellProps {
                             vmerge: Some(true),
                             valign: Some(1),
+                            ..DocTableCellProps::default()
                         },
                         DocTableCellProps {
                             vmerge: None,
                             valign: Some(2),
+                            ..DocTableCellProps::default()
                         },
                     ],
                     ..DocParaProps::default()
@@ -2788,6 +2840,7 @@ mod tests {
                         DocTableCellProps {
                             vmerge: Some(false),
                             valign: None,
+                            ..DocTableCellProps::default()
                         },
                         DocTableCellProps::default(),
                     ],
@@ -3683,5 +3736,92 @@ mod tests {
                 assert!(out.contains(l_attr), "missing {l_attr} in {out}");
             }
         }
+    }
+
+    #[test]
+    fn render_table_group_emits_schema_ordered_layout_and_cell_margins() {
+        use crate::doc::sprm::{DocCellMargins, DocTableCellProps};
+
+        let fib = empty_test_fib();
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let mut warnings = WarningCollector::new(16);
+
+        // Fixed table (default table_autofit=false), gap_half=0 fallback + partial tblCellMar top/left override,
+        // and per-cell tcMar between vMerge and vAlign.
+        let fixed_paras = vec![
+            make_table_para("A", DocParaProps::default(), true),
+            make_table_para("B", DocParaProps::default(), true),
+            DocParagraph {
+                para_props: DocParaProps {
+                    in_table: true,
+                    is_ttp: true,
+                    table_col_edges_twips: vec![0, 1000, 2000],
+                    table_col_widths_twips: vec![1000, 1000],
+                    table_dxa_gap_half: Some(0),
+                    table_cell_margins: DocCellMargins {
+                        top: Some(30),
+                        left: Some(15),
+                        bottom: None,
+                        right: None,
+                    },
+                    table_cell_props: vec![
+                        DocTableCellProps {
+                            vmerge: Some(false),
+                            valign: Some(1),
+                            margins: DocCellMargins {
+                                top: Some(15),
+                                left: Some(20),
+                                bottom: Some(0),
+                                right: Some(25),
+                            },
+                        },
+                        DocTableCellProps::default(),
+                    ],
+                    ..DocParaProps::default()
+                },
+                ends_cell: false,
+                sect_pr: None,
+                runs: Vec::new(),
+            },
+        ];
+        let mut out = String::new();
+        render_table_group(&fixed_paras, &fmt.styles, &fmt, &mut out, &mut warnings).unwrap();
+        assert!(out.contains(
+            r#"</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="30" w:type="dxa"/><w:left w:w="15" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>"#
+        ));
+        assert!(out.contains(
+            r#"<w:vMerge/><w:tcMar><w:top w:w="15" w:type="dxa"/><w:left w:w="20" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="25" w:type="dxa"/></w:tcMar><w:vAlign w:val="center"/></w:tcPr>"#
+        ));
+
+        // Autofit enabled omits <w:tblLayout w:type="fixed"/>; negative gap_half does not emit tblCellMar.
+        let autofit_paras = vec![
+            make_table_para("X", DocParaProps::default(), true),
+            DocParagraph {
+                para_props: DocParaProps {
+                    in_table: true,
+                    is_ttp: true,
+                    table_col_edges_twips: vec![0, 2000],
+                    table_col_widths_twips: vec![2000],
+                    table_autofit: true,
+                    table_dxa_gap_half: Some(-5),
+                    ..DocParaProps::default()
+                },
+                ends_cell: false,
+                sect_pr: None,
+                runs: Vec::new(),
+            },
+        ];
+        let mut autofit_out = String::new();
+        render_table_group(
+            &autofit_paras,
+            &fmt.styles,
+            &fmt,
+            &mut autofit_out,
+            &mut warnings,
+        )
+        .unwrap();
+        assert!(!autofit_out.contains("<w:tblLayout"));
+        assert!(!autofit_out.contains("<w:tblCellMar"));
+        assert!(!autofit_out.contains("<w:tcMar"));
     }
 }
