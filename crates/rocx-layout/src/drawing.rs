@@ -219,8 +219,9 @@ pub(crate) struct ParsedAnchoredDrawing {
     pub norm_polygon: Vec<Point>,
     pub unrotated_w_pt: f64,
     pub unrotated_h_pt: f64,
-    pub aabb_w_pt: f64,
-    pub aabb_h_pt: f64,
+    pub rot_w_pt: f64,
+    pub rot_h_pt: f64,
+    pub effect_extent: DrawingWrapPaddingPt,
     pub drawing: DrawingBox,
 }
 
@@ -1001,8 +1002,14 @@ pub(crate) fn parse_anchored_drawing(
         resolved.unrotated_h,
         resolved.rotation_deg,
     );
-    let aabb_w = (rot_w + resolved.eff_left + resolved.eff_right).min(MAX_DRAWING_EXTENT_PT);
-    let aabb_h = (rot_h + resolved.eff_top + resolved.eff_bottom).min(MAX_DRAWING_EXTENT_PT);
+    let rot_w_pt = rot_w.min(MAX_DRAWING_EXTENT_PT);
+    let rot_h_pt = rot_h.min(MAX_DRAWING_EXTENT_PT);
+    let effect_extent = DrawingWrapPaddingPt {
+        top: resolved.eff_top,
+        right: resolved.eff_right,
+        bottom: resolved.eff_bottom,
+        left: resolved.eff_left,
+    };
 
     let local_rect = Rect::new(0.0, 0.0, resolved.unrotated_w, resolved.unrotated_h);
     let vector_path = resolved.shape_spec.as_ref().and_then(|spec| {
@@ -1055,8 +1062,9 @@ pub(crate) fn parse_anchored_drawing(
         norm_polygon,
         unrotated_w_pt: resolved.unrotated_w,
         unrotated_h_pt: resolved.unrotated_h,
-        aabb_w_pt: aabb_w,
-        aabb_h_pt: aabb_h,
+        rot_w_pt,
+        rot_h_pt,
+        effect_extent,
         drawing,
     })
 }
@@ -1080,13 +1088,20 @@ pub(crate) fn resolve_anchor_placement(
             y0 = y0.max(ctx.margin_rect.y0);
         }
         if compat.applies(CompatibilityRule::WrappedAnchorsEndAtBottomMargin) {
-            let max_y0 = (ctx.margin_rect.y1 - parsed.aabb_h_pt).max(ctx.margin_rect.y0);
+            let max_y0 = (ctx.margin_rect.y1 - parsed.rot_h_pt - parsed.effect_extent.bottom)
+                .max(ctx.margin_rect.y0);
             y0 = y0.min(max_y0);
         }
     }
 
-    let aabb_rect = Rect::new(x0, y0, x0 + parsed.aabb_w_pt, y0 + parsed.aabb_h_pt);
-    let center = aabb_rect.center();
+    let rot_rect = Rect::new(x0, y0, x0 + parsed.rot_w_pt, y0 + parsed.rot_h_pt);
+    let aabb_rect = Rect::new(
+        rot_rect.x0 - parsed.effect_extent.left,
+        rot_rect.y0 - parsed.effect_extent.top,
+        rot_rect.x1 + parsed.effect_extent.right,
+        rot_rect.y1 + parsed.effect_extent.bottom,
+    );
+    let center = rot_rect.center();
     let box_rect = Rect::new(
         center.x - 0.5 * parsed.unrotated_w_pt,
         center.y - 0.5 * parsed.unrotated_h_pt,
@@ -4157,8 +4172,8 @@ fn resolve_coord_h(parsed: &ParsedAnchoredDrawing, ctx: &AnchorResolveCtx) -> f6
             };
             match eff {
                 AnchorAlignH::Left => rx0,
-                AnchorAlignH::Center => rx0 + 0.5 * ((rx1 - rx0) - parsed.aabb_w_pt),
-                AnchorAlignH::Right => rx1 - parsed.aabb_w_pt,
+                AnchorAlignH::Center => rx0 + 0.5 * ((rx1 - rx0) - parsed.rot_w_pt),
+                AnchorAlignH::Right => rx1 - parsed.rot_w_pt,
                 AnchorAlignH::Inside | AnchorAlignH::Outside => rx0,
             }
         }
@@ -4182,8 +4197,8 @@ fn resolve_coord_v(parsed: &ParsedAnchoredDrawing, ctx: &AnchorResolveCtx) -> f6
         AnchorPosCoordV::OffsetPt(off) => ry0 + off,
         AnchorPosCoordV::Align(align) => match align {
             AnchorAlignV::Top | AnchorAlignV::Inside => ry0,
-            AnchorAlignV::Center => ry0 + 0.5 * ((ry1 - ry0) - parsed.aabb_h_pt),
-            AnchorAlignV::Bottom | AnchorAlignV::Outside => ry1 - parsed.aabb_h_pt,
+            AnchorAlignV::Center => ry0 + 0.5 * ((ry1 - ry0) - parsed.rot_h_pt),
+            AnchorAlignV::Bottom | AnchorAlignV::Outside => ry1 - parsed.rot_h_pt,
         },
     }
 }
@@ -4639,8 +4654,9 @@ fn parse_anchored_vml_pict(
         norm_polygon: Vec::new(),
         unrotated_w_pt: vml.unrotated_w,
         unrotated_h_pt: vml.unrotated_h,
-        aabb_w_pt: vml.unrotated_w,
-        aabb_h_pt: vml.unrotated_h,
+        rot_w_pt: vml.unrotated_w,
+        rot_h_pt: vml.unrotated_h,
+        effect_extent: DrawingWrapPaddingPt::default(),
         drawing: vml.drawing,
     })
 }
@@ -5376,8 +5392,9 @@ mod tests {
             norm_polygon: Vec::new(),
             unrotated_w_pt: 20.0,
             unrotated_h_pt: 20.0,
-            aabb_w_pt: 20.0,
-            aabb_h_pt: 20.0,
+            rot_w_pt: 20.0,
+            rot_h_pt: 20.0,
+            effect_extent: DrawingWrapPaddingPt::default(),
             drawing: DrawingBox {
                 node_id: NodeId(9),
                 part_id: main_part,
@@ -5757,8 +5774,9 @@ mod tests {
                 norm_polygon: Vec::new(),
                 unrotated_w_pt: 80.0,
                 unrotated_h_pt: 60.0,
-                aabb_w_pt: 80.0,
-                aabb_h_pt: 60.0,
+                rot_w_pt: 80.0,
+                rot_h_pt: 60.0,
+                effect_extent: DrawingWrapPaddingPt::default(),
                 drawing: DrawingBox {
                     node_id: NodeId(42),
                     part_id: PartId::new("word/header1.xml").unwrap(),
@@ -6121,6 +6139,260 @@ mod tests {
         assert!(
             runs[0].font_key != plain_runs[0].font_key || runs[0].synthesis.faux_bold,
             "expected bold textbox run to differ from regular font_key or set faux_bold"
+        );
+    }
+
+    fn build_effect_extent_anchor(
+        coord_spec: (&str, &str),
+        coord_vals: (&str, &str),
+        extent_emu: (&str, &str),
+        eff_emu: (&str, &str, &str, &str),
+        dist_r: Option<&str>,
+        wrap_node: OoxmlNode,
+        rel_id: &str,
+    ) -> OoxmlElement {
+        let (rel_from, coord_kind) = coord_spec;
+        let (h_val, v_val) = coord_vals;
+        let pos_h = el_n(
+            XmlNamespace::Wp,
+            PrefixTag::Wp,
+            "positionH",
+            vec![attr(XmlNamespace::None, "relativeFrom", rel_from)],
+            vec![el_n(
+                XmlNamespace::Wp,
+                PrefixTag::Wp,
+                coord_kind,
+                Vec::new(),
+                vec![txt_n(11, h_val)],
+            )],
+        );
+        let pos_v = el_n(
+            XmlNamespace::Wp,
+            PrefixTag::Wp,
+            "positionV",
+            vec![attr(XmlNamespace::None, "relativeFrom", rel_from)],
+            vec![el_n(
+                XmlNamespace::Wp,
+                PrefixTag::Wp,
+                coord_kind,
+                Vec::new(),
+                vec![txt_n(12, v_val)],
+            )],
+        );
+        let extent = el_n(
+            XmlNamespace::Wp,
+            PrefixTag::Wp,
+            "extent",
+            vec![
+                attr(XmlNamespace::None, "cx", extent_emu.0),
+                attr(XmlNamespace::None, "cy", extent_emu.1),
+            ],
+            Vec::new(),
+        );
+        let eff_ext = el_n(
+            XmlNamespace::Wp,
+            PrefixTag::Wp,
+            "effectExtent",
+            vec![
+                attr(XmlNamespace::None, "l", eff_emu.0),
+                attr(XmlNamespace::None, "t", eff_emu.1),
+                attr(XmlNamespace::None, "r", eff_emu.2),
+                attr(XmlNamespace::None, "b", eff_emu.3),
+            ],
+            Vec::new(),
+        );
+        let pic = el_n(
+            XmlNamespace::Pic,
+            PrefixTag::Pic,
+            "pic",
+            Vec::new(),
+            vec![el_n(
+                XmlNamespace::Pic,
+                PrefixTag::Pic,
+                "blipFill",
+                Vec::new(),
+                vec![el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "blip",
+                    vec![attr(XmlNamespace::Rels, "embed", rel_id)],
+                    Vec::new(),
+                )],
+            )],
+        );
+        let graphic = el_n(
+            XmlNamespace::DrawingMl,
+            PrefixTag::A,
+            "graphic",
+            Vec::new(),
+            vec![el_n(
+                XmlNamespace::DrawingMl,
+                PrefixTag::A,
+                "graphicData",
+                Vec::new(),
+                vec![pic],
+            )],
+        );
+        let anchor_attrs = dist_r
+            .map(|val| vec![attr(XmlNamespace::None, "distR", val)])
+            .unwrap_or_default();
+        let anchor = el_n(
+            XmlNamespace::Wp,
+            PrefixTag::Wp,
+            "anchor",
+            anchor_attrs,
+            vec![pos_h, pos_v, extent, eff_ext, wrap_node, graphic],
+        );
+        el(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "drawing",
+            Vec::new(),
+            vec![anchor],
+        )
+    }
+
+    #[test]
+    fn anchored_effect_extent_expands_outward_from_pos_offset() {
+        let (pkg, main_part, rel_id) = pkg_with_sample_png();
+        let theme = ThemeCatalog::default();
+        let wrap_sq = el_n(
+            XmlNamespace::Wp,
+            PrefixTag::Wp,
+            "wrapSquare",
+            vec![attr(XmlNamespace::None, "wrapText", "bothSides")],
+            Vec::new(),
+        );
+        let drawing = build_effect_extent_anchor(
+            ("page", "posOffset"),
+            ("-13970", "0"),
+            ("1595755", "914400"),
+            ("38100", "38100", "118745", "113030"),
+            Some("114300"),
+            wrap_sq,
+            &rel_id,
+        );
+        let parsed = parse_anchored_drawing(
+            &drawing,
+            &main_part,
+            Some(&pkg),
+            &theme,
+            super::DrawingResolveOptions::default(),
+        )
+        .expect("parsed anchor");
+
+        let ctx = AnchorResolveCtx {
+            page_rect: Rect::new(0.0, 0.0, 612.0, 792.0),
+            margin_rect: Rect::new(36.0, 36.0, 576.0, 756.0),
+            col_rect: Rect::new(36.0, 36.0, 576.0, 756.0),
+            anchor_para_y_pt: 36.0,
+            anchor_line_y_pt: 36.0,
+            anchor_char_x_pt: 36.0,
+            page_index: 0,
+            mirror_margins: false,
+            in_header_footer: false,
+        };
+        let (placement, obstacle) =
+            resolve_anchor_placement(&parsed, ctx, &CompatibilityProfile::default());
+        let dbox = placement.drawing.expect("drawing box");
+        let obs = obstacle.expect("wrap obstacle");
+
+        assert!(
+            (dbox.rect.x0 - (-1.10)).abs() < 0.02,
+            "shape box x0 should be -1.10pt, got {}",
+            dbox.rect.x0
+        );
+        assert!(
+            (dbox.rect.x1 - 124.55).abs() < 0.02,
+            "shape box x1 should be 124.55pt, got {}",
+            dbox.rect.x1
+        );
+        assert!(
+            (placement.rect.x0 - (-4.10)).abs() < 0.02,
+            "aabb x0 should expand outward to -4.10pt, got {}",
+            placement.rect.x0
+        );
+        assert!(
+            (placement.rect.y0 - (-3.00)).abs() < 0.02,
+            "aabb y0 should expand outward to -3.00pt, got {}",
+            placement.rect.y0
+        );
+        assert!(
+            (placement.rect.x1 - 133.90).abs() < 0.02,
+            "aabb x1 should be 133.90pt, got {}",
+            placement.rect.x1
+        );
+        assert!(
+            (obs.outer_rect.x1 - 142.90).abs() < 0.02,
+            "wrap outer x1 should be 142.90pt (< 144pt = 36+108pt), got {}",
+            obs.outer_rect.x1
+        );
+    }
+
+    #[test]
+    fn anchored_effect_extent_aligned_right_bottom_aligns_shape_box_to_margin() {
+        let (pkg, main_part, rel_id) = pkg_with_sample_png();
+        let theme = ThemeCatalog::default();
+        let wrap_none = el_n(
+            XmlNamespace::Wp,
+            PrefixTag::Wp,
+            "wrapNone",
+            Vec::new(),
+            Vec::new(),
+        );
+        let drawing = build_effect_extent_anchor(
+            ("margin", "align"),
+            ("right", "bottom"),
+            ("1270000", "914400"),
+            ("38100", "25400", "76200", "50800"),
+            None,
+            wrap_none,
+            &rel_id,
+        );
+        let parsed = parse_anchored_drawing(
+            &drawing,
+            &main_part,
+            Some(&pkg),
+            &theme,
+            super::DrawingResolveOptions::default(),
+        )
+        .expect("parsed aligned anchor");
+
+        let ctx = AnchorResolveCtx {
+            page_rect: Rect::new(0.0, 0.0, 612.0, 792.0),
+            margin_rect: Rect::new(72.0, 72.0, 540.0, 720.0),
+            col_rect: Rect::new(72.0, 72.0, 540.0, 720.0),
+            anchor_para_y_pt: 72.0,
+            anchor_line_y_pt: 72.0,
+            anchor_char_x_pt: 72.0,
+            page_index: 0,
+            mirror_margins: false,
+            in_header_footer: false,
+        };
+        let (placement, obstacle) =
+            resolve_anchor_placement(&parsed, ctx, &CompatibilityProfile::default());
+        assert!(obstacle.is_none());
+        let dbox = placement.drawing.expect("drawing box");
+
+        assert!(
+            (dbox.rect.x1 - 540.0).abs() < 0.02,
+            "right-aligned shape x1 should align to margin 540pt, got {}",
+            dbox.rect.x1
+        );
+        assert!(
+            (dbox.rect.y1 - 720.0).abs() < 0.02,
+            "bottom-aligned shape y1 should align to margin 720pt, got {}",
+            dbox.rect.y1
+        );
+        assert!(
+            (placement.rect.x1 - 546.0).abs() < 0.02,
+            "aabb x1 should expand outward by 6pt to 546pt, got {}",
+            placement.rect.x1
+        );
+        assert!(
+            (placement.rect.y1 - 724.0).abs() < 0.02,
+            "aabb y1 should expand outward by 4pt to 724pt, got {}",
+            placement.rect.y1
         );
     }
 }
