@@ -1396,9 +1396,12 @@ mod grid {
 
         let sum_min: f64 = mins.iter().sum();
         let sum_des: f64 = desired.iter().sum();
+        let grid_sum: f64 = grid_cols.iter().copied().filter(|&w| w > 0.0).sum();
+        let max_min_cap = avail_w.max(grid_sum).max(target_w.unwrap_or(0.0));
+        let capped_min = sum_min.min(max_min_cap);
         let effective_target = match target_w {
-            Some(tw) => tw.max(sum_min),
-            None => sum_des.min(avail_w).max(sum_min),
+            Some(tw) => tw.max(capped_min),
+            None => sum_des.min(avail_w).max(capped_min),
         };
 
         if sum_des <= effective_target + 0.01 {
@@ -1411,6 +1414,13 @@ mod grid {
 
         // Need to compress desired widths toward mins to reach effective_target.
         if sum_min >= effective_target {
+            if sum_min > max_min_cap && max_min_cap > n as f64 * MIN_COLUMN_PT {
+                let scale = max_min_cap / sum_min;
+                return mins
+                    .iter()
+                    .map(|m| (m * scale).max(MIN_COLUMN_PT))
+                    .collect();
+            }
             return mins;
         }
 
@@ -6129,17 +6139,27 @@ mod tests {
 
     #[test]
     fn autofit_table_preserves_unbreakable_column_minimums_past_column_width() {
+        let underscores = "_".repeat(500);
         let doc = format!(
             r#"<w:document xmlns:w="{WML_NS}"><w:body>
                 <w:tbl>
                     <w:tblPr>
                         <w:tblW w:w="11199" w:type="dxa"/>
                     </w:tblPr>
-                    <w:tblGrid><w:gridCol w:w="3500"/><w:gridCol w:w="3500"/><w:gridCol w:w="3500"/></w:tblGrid>
+                    <w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>
                     <w:tr>
                         <w:tc><w:p><w:r><w:t>SuperlongunbreakablewordColumnOneTokenWidth</w:t></w:r></w:p></w:tc>
                         <w:tc><w:p><w:r><w:t>SuperlongunbreakablewordColumnTwoTokenWidth</w:t></w:r></w:p></w:tc>
                         <w:tc><w:p><w:r><w:t>SuperlongunbreakablewordColumnThreeTokenWidth</w:t></w:r></w:p></w:tc>
+                    </w:tr>
+                </w:tbl>
+                <w:tbl>
+                    <w:tblPr>
+                        <w:tblW w:w="10476" w:type="dxa"/>
+                    </w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="10476"/></w:tblGrid>
+                    <w:tr>
+                        <w:tc><w:p><w:r><w:t>{underscores}</w:t></w:r></w:p></w:tc>
                     </w:tr>
                 </w:tbl>
                 <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
@@ -6154,11 +6174,16 @@ mod tests {
         let layout =
             layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
         let tables = collect_tables(&layout);
-        assert_eq!(tables.len(), 1);
-        let got_w = tables[0].1.rect.width();
+        assert_eq!(tables.len(), 2);
+        let expanded_w = tables[0].1.rect.width();
         assert!(
-            got_w >= 600.0,
-            "autofit table with unbreakable columns must exceed 523.3pt column width, got {got_w}"
+            (600.0..=680.0).contains(&expanded_w),
+            "autofit table with expanded tblGrid=675pt should exceed 523.3pt up to tblGrid cap, got {expanded_w}"
+        );
+        let fill_line_w = tables[1].1.rect.width();
+        assert!(
+            fill_line_w <= 525.0,
+            "autofit fill-in underscore table must stay capped at tblGrid/avail_w (<= 525pt), got {fill_line_w}"
         );
     }
 }
