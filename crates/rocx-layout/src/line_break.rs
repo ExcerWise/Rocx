@@ -4756,11 +4756,15 @@ fn desired_word_spacing_scale(
     }
 }
 
-fn space_balance_for_u16(ascii_space_u16: &[u32], u16_off: u32, space_delta: f64) -> f64 {
-    if ascii_space_u16.binary_search(&u16_off).is_ok() {
-        space_delta
+fn effective_space_advance_pt(
+    raw_adv: f64,
+    is_ascii_space: bool,
+    balanced_target: Option<f64>,
+) -> f64 {
+    if is_ascii_space && let Some(target) = balanced_target {
+        target
     } else {
-        0.0
+        raw_adv.max(0.0)
     }
 }
 
@@ -4769,7 +4773,7 @@ fn desired_ws_text_delta(
     text: &str,
     shaped: &ShapedRun,
     style: &ResolvedRunStyle,
-    space_delta: f64,
+    balanced_target: Option<f64>,
     ws_scale: f64,
 ) -> f64 {
     let ascii_space_u16 = collect_space_utf16_offsets(text, false);
@@ -4778,8 +4782,9 @@ fn desired_ws_text_delta(
     if !shaped.glyphs.is_empty() {
         for g in &shaped.glyphs {
             if word_space_u16.binary_search(&g.cluster_utf16).is_ok() {
-                let bal = space_balance_for_u16(&ascii_space_u16, g.cluster_utf16, space_delta);
-                delta += (g.x_advance_pt + bal).max(0.0) * (ws_scale - 1.0);
+                let is_ascii_sp = ascii_space_u16.binary_search(&g.cluster_utf16).is_ok();
+                let adv = effective_space_advance_pt(g.x_advance_pt, is_ascii_sp, balanced_target);
+                delta += adv * (ws_scale - 1.0);
             }
         }
         return delta;
@@ -4788,8 +4793,9 @@ fn desired_ws_text_delta(
         let fam = style.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
         let raw_sp = measurer_space_pt(ctx.measurer, fam, style);
         for &u16_off in &word_space_u16 {
-            let bal = space_balance_for_u16(&ascii_space_u16, u16_off, space_delta);
-            delta += (raw_sp + bal).max(0.0) * (ws_scale - 1.0);
+            let is_ascii_sp = ascii_space_u16.binary_search(&u16_off).is_ok();
+            let adv = effective_space_advance_pt(raw_sp, is_ascii_sp, balanced_target);
+            delta += adv * (ws_scale - 1.0);
         }
     }
     delta
@@ -4804,15 +4810,27 @@ fn apply_cjk_and_space_adjustments(
     let base_w = shaped.width_pt;
     let mut delta = 0.0_f64;
 
-    let space_delta =
-        compute_space_balance_delta(style, ctx.para_has_cjk, ctx.compat, ctx.measurer);
-    if space_delta != 0.0 {
-        let space_count = text.bytes().filter(|&b| b == b' ').count() as f64;
-        delta += space_count * space_delta;
+    let balanced_target = balanced_ascii_space_target_pt(style, ctx.para_has_cjk, ctx.compat);
+    if let Some(target) = balanced_target {
+        if !shaped.glyphs.is_empty() {
+            let ascii_space_u16 = collect_space_utf16_offsets(text, false);
+            for g in &shaped.glyphs {
+                if ascii_space_u16.binary_search(&g.cluster_utf16).is_ok() {
+                    delta += target - g.x_advance_pt;
+                }
+            }
+        } else {
+            let space_count = text.bytes().filter(|&b| b == b' ').count() as f64;
+            if space_count > 0.0 {
+                let fam = style.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
+                let raw_space = measurer_space_pt(ctx.measurer, fam, style);
+                delta += space_count * (target - raw_space);
+            }
+        }
     }
 
     if let Some(ws_scale) = desired_word_spacing_scale(ctx.para_style, ctx.hyphenation) {
-        delta += desired_ws_text_delta(ctx, text, shaped, style, space_delta, ws_scale);
+        delta += desired_ws_text_delta(ctx, text, shaped, style, balanced_target, ws_scale);
     }
 
     delta += cjk_extra_width_only(text, style, ctx.para_style, ctx.compat);
@@ -5605,7 +5623,6 @@ fn emit_list_marker_on_line(
             para_style: ctx.para_style,
             para_has_cjk: ctx.para_has_cjk,
             compat: ctx.compat,
-            measurer: ctx.measurer,
             hyphenation: HyphenationSettings::default(),
         },
         &shaped,
@@ -6204,7 +6221,6 @@ fn emit_bidi_visual_range(
                             para_style: ctx.para_style,
                             para_has_cjk: ctx.para_has_cjk,
                             compat: ctx.compat,
-                            measurer: ctx.measurer,
                             hyphenation: ctx.hyphenation,
                         },
                         &shaped,
@@ -6311,7 +6327,6 @@ fn emit_bidi_visual_range(
                             para_style: ctx.para_style,
                             para_has_cjk: ctx.para_has_cjk,
                             compat: ctx.compat,
-                            measurer: ctx.measurer,
                             hyphenation: ctx.hyphenation,
                         },
                         &shaped,
@@ -6401,7 +6416,6 @@ struct SubrunEmitSpec<'a> {
     para_style: &'a ResolvedParagraphStyle,
     para_has_cjk: bool,
     compat: &'a CompatibilityProfile,
-    measurer: &'a dyn TextMeasurer,
     hyphenation: HyphenationSettings,
 }
 
@@ -6439,8 +6453,8 @@ fn emit_shaped_subruns(
     let word_space_u16 = collect_space_utf16_offsets(spec.text, true);
     let mark_offsets = collect_text_mark_offsets(spec.text, spec.kind);
     let mut matched_bidis: BTreeSet<u32> = BTreeSet::new();
-    let balance_delta_per_space =
-        compute_space_balance_delta(spec.style, spec.para_has_cjk, spec.compat, spec.measurer);
+    let balanced_space_target =
+        balanced_ascii_space_target_pt(spec.style, spec.para_has_cjk, spec.compat);
     let ws_scale = desired_word_spacing_scale(spec.para_style, spec.hyphenation);
     let internal_gaps =
         collect_internal_cjk_gaps(spec.text, spec.style, spec.para_style, spec.compat);
@@ -6490,8 +6504,8 @@ fn emit_shaped_subruns(
             let is_ascii_space = ascii_space_u16.binary_search(&rel_u16).is_ok();
             let is_word_space = word_space_u16.binary_search(&rel_u16).is_ok();
             let mut adv = g.x_advance_pt;
-            if is_ascii_space && balance_delta_per_space != 0.0 {
-                adv = (adv + balance_delta_per_space).max(0.0);
+            if is_ascii_space && let Some(target) = balanced_space_target {
+                adv = target;
             }
             if is_word_space && let Some(scale) = ws_scale {
                 adv = (adv * scale).max(0.0);
@@ -6848,19 +6862,15 @@ fn compute_baseline_shift_pt(style: &ResolvedRunStyle) -> f32 {
     shift
 }
 
-fn compute_space_balance_delta(
+fn balanced_ascii_space_target_pt(
     style: &ResolvedRunStyle,
     para_has_cjk: bool,
     compat: &CompatibilityProfile,
-    measurer: &dyn TextMeasurer,
-) -> f64 {
+) -> Option<f64> {
     if !para_has_cjk || !compat.applies(CompatibilityRule::BalanceSingleByteDoubleByteWidth) {
-        return 0.0;
+        return None;
     }
-    let size = f64::from(effective_run_font_size(style));
-    let fam = style.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
-    let raw_space = measurer.space_width_pt(fam, size);
-    balanced_space_width_pt(style) - raw_space
+    Some(balanced_space_width_pt(style).max(0.0))
 }
 
 fn cjk_extra_width_only(
@@ -19211,6 +19221,99 @@ mod tests {
         assert!(
             (l0 - col_left).abs() < 1.0 && (l1 - col_left).abs() < 1.0,
             "visual-left RTL must trim logical trailing spaces on visual left: col_left={col_left}, l0={l0}, l1={l1}"
+        );
+    }
+
+    #[test]
+    fn cjk_balance_single_byte_double_byte_width_does_not_double_add_east_asian_space() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:rPr>
+                        <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体"/>
+                        <w:sz w:val="28"/>
+                    </w:rPr>
+                </w:style>
+            </w:styles>"#
+        );
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:balanceSingleByteDoubleByteWidth/></w:compat></w:settings>"#
+        );
+        let spaces = "              "; // 14 ASCII spaces * 7.0pt (0.5em @ 14pt) = 98.0pt
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t xml:space="preserve">{spaces}方式查阅</w:t></w:r></w:p>
+                <w:p><w:r><w:t xml:space="preserve">{spaces}</w:t></w:r><w:r><w:t>方式查阅</w:t></w:r></w:p>
+                <w:p><w:r><w:t xml:space="preserve">{spaces}方式查阅甲方有关的会计账目及财务凭证记录明细清单</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1200" w:right="1460" w:bottom="1200" w:left="1600"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("cjk balanced space layout");
+        let col_left = layout.pages[0].columns[0].rect.x0;
+
+        let first_cjk_x = |para_idx: usize| -> f64 {
+            let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[para_idx] else {
+                panic!("expected paragraph {para_idx}");
+            };
+            let line = &p.lines[0];
+            for r in line
+                .runs
+                .iter()
+                .filter(|r| r.kind == crate::PositionedRunKind::Text)
+            {
+                if r.utf16_len == 18
+                    && let Some(g) = r.glyphs.get(14)
+                {
+                    return f64::from(g.x_pt);
+                }
+                if r.utf16_len == 4
+                    && let Some(g) = r.glyphs.first()
+                {
+                    return f64::from(g.x_pt);
+                }
+            }
+            panic!("missing CJK glyph in para {para_idx}");
+        };
+
+        let x0 = first_cjk_x(0);
+        let x1 = first_cjk_x(1);
+        let offset0 = x0 - col_left;
+        let offset1 = x1 - col_left;
+        assert!(
+            (offset0 - 98.0).abs() < 1.5,
+            "single-run CJK balanced spaces must equal 14 * 7.0pt = 98.0pt, got {offset0}"
+        );
+        assert!(
+            (offset1 - 98.0).abs() < 1.5,
+            "split-run CJK balanced spaces must equal 14 * 7.0pt = 98.0pt, got {offset1}"
+        );
+        assert!(
+            (x0 - x1).abs() < 0.5,
+            "single-run and split-run leading CJK spaces must match: x0={x0}, x1={x1}"
+        );
+
+        let BlockBox::Paragraph(p2) = &layout.pages[0].columns[0].blocks[2] else {
+            panic!("expected paragraph 2");
+        };
+        let line0 = &p2.lines[0];
+        let glyph_end_x = line0
+            .runs
+            .iter()
+            .filter_map(|r| r.glyphs.last().map(|g| f64::from(g.x_pt + g.advance_pt)))
+            .reduce(f64::max)
+            .expect("last glyph");
+        let run_end_x = line0
+            .runs
+            .iter()
+            .map(|r| r.x_pt + r.width_pt)
+            .reduce(f64::max)
+            .expect("last run");
+        assert!(
+            (glyph_end_x - run_end_x).abs() < 0.5,
+            "measured width and emitted glyph positions must stay consistent: glyph_end_x={glyph_end_x}, run_end_x={run_end_x}"
         );
     }
 }
