@@ -3080,6 +3080,16 @@ mod row_pagination {
             self.parsed.node_id
         }
 
+        pub(crate) const fn is_floating(&self) -> bool {
+            self.parsed.float_spec.is_some()
+        }
+
+        pub(crate) fn is_float_vert_anchor_text(&self) -> bool {
+            self.parsed
+                .float_spec
+                .is_some_and(|fp| fp.vert_anchor == FloatVertAnchor::Text)
+        }
+
         pub(crate) fn collect_comment_spans(
             &self,
             out: &mut BTreeMap<(PartId, NodeId), Vec<ParaCommentSpan>>,

@@ -2044,6 +2044,23 @@ fn resolve_composite_wsp_into(
     }
 }
 
+struct WspParaStyle {
+    text: String,
+    font_size_pt: f32,
+    bold: bool,
+    color: RgbColor,
+    align: char,
+    indent_left_pt: f64,
+    indent_right_pt: f64,
+    first_line_pt: f64,
+}
+
+fn parse_twips_f64_opt(el: &OoxmlElement, attr: &str) -> Option<f64> {
+    attr_str(el, attr)
+        .and_then(crate::cascade::parse_twips_measure)
+        .map(|tw| f64::from(tw) / 20.0)
+}
+
 fn extract_wsp_txbx_runs(
     wsp: &OoxmlElement,
     content: &OoxmlElement,
@@ -2064,18 +2081,39 @@ fn extract_wsp_txbx_runs(
     collect_wsp_paragraphs(content, 0, &mut paras);
     let mut laid_lines = Vec::new();
     for para in paras.into_iter().take(64) {
-        let (text, font_size_pt, bold, color, align) = extract_wsp_para_text_and_style(para);
-        if text.is_empty() {
+        let p = extract_wsp_para_text_and_style(para);
+        if p.text.is_empty() {
             continue;
         }
-        for line_str in wrap_wsp_text_lines(measurer, &text, f64::from(font_size_pt), bold, wrap_w) {
+        let line0_left = (p.indent_left_pt + p.first_line_pt).max(0.0);
+        let cont_left = p.indent_left_pt.max(0.0);
+        let right_ind = p.indent_right_pt.max(0.0);
+        let line_wrap_w = (wrap_w - cont_left.max(line0_left) - right_ind).max(12.0);
+        let lines = wrap_wsp_text_lines(
+            measurer,
+            &p.text,
+            f64::from(p.font_size_pt),
+            p.bold,
+            line_wrap_w,
+        );
+        for (line_idx, line_str) in lines.into_iter().enumerate() {
             if let Some(shaped) = crate::smartart::shape_text_line(
                 measurer,
                 &line_str,
-                f64::from(font_size_pt),
-                bold,
+                f64::from(p.font_size_pt),
+                p.bold,
             ) {
-                laid_lines.push((line_str, shaped, font_size_pt, color, align));
+                let eff_left = if line_idx == 0 { line0_left } else { cont_left };
+                laid_lines.push((
+                    line_str,
+                    shaped,
+                    p.font_size_pt,
+                    p.bold,
+                    p.color,
+                    p.align,
+                    eff_left,
+                    right_ind,
+                ));
             }
         }
     }
@@ -2085,7 +2123,7 @@ fn extract_wsp_txbx_runs(
 
     let total_h: f64 = laid_lines
         .iter()
-        .map(|(_, _, sz, _, _)| f64::from(*sz) * 1.2)
+        .map(|(_, _, sz, _, _, _, _, _)| f64::from(*sz) * 1.2)
         .sum();
     let mut y = match v_anchor {
         "ctr" => box_rect.y0 + ins_t + ((avail_h - total_h) * 0.5).max(0.0),
@@ -2093,16 +2131,18 @@ fn extract_wsp_txbx_runs(
         _ => box_rect.y0 + ins_t,
     };
     let mut out = Vec::with_capacity(laid_lines.len());
-    for (line_str, shaped, sz, color, align) in laid_lines {
+    for (line_str, shaped, sz, bold, color, align, eff_left, right_ind) in laid_lines {
         let line_h = f64::from(sz) * 1.2;
         if y + f64::from(sz) * 0.5 > box_rect.y1 + 2.0 {
             break;
         }
         let baseline_y = y + f64::from(sz) * 0.85;
+        let line_x0 = box_rect.x0 + ins_l + eff_left;
+        let line_avail = (wrap_w - eff_left - right_ind).max(12.0);
         let x0 = match align {
-            'c' => box_rect.x0 + ins_l + ((wrap_w - shaped.width_pt) * 0.5).max(0.0),
-            'r' => (box_rect.x1 - ins_r - shaped.width_pt).max(box_rect.x0 + ins_l),
-            _ => box_rect.x0 + ins_l,
+            'c' => line_x0 + ((line_avail - shaped.width_pt) * 0.5).max(0.0),
+            'r' => (box_rect.x1 - ins_r - right_ind - shaped.width_pt).max(line_x0),
+            _ => line_x0,
         };
         out.push(build_card_positioned_run(
             &CardTextRunSpec {
@@ -2112,7 +2152,7 @@ fn extract_wsp_txbx_runs(
                 x_pt: x0,
                 baseline_y_pt: baseline_y,
                 font_size_pt: sz,
-                bold: false,
+                bold,
                 color,
             },
             &shaped,
@@ -2138,7 +2178,7 @@ fn collect_wsp_paragraphs<'a>(parent: &'a OoxmlElement, depth: usize, out: &mut 
     }
 }
 
-fn extract_wsp_para_text_and_style(para: &OoxmlElement) -> (String, f32, bool, RgbColor, char) {
+fn extract_wsp_para_text_and_style(para: &OoxmlElement) -> WspParaStyle {
     let p_pr = find_child_local(para, "pPr");
     let align = p_pr
         .and_then(|p| find_child_local(p, "jc"))
@@ -2148,6 +2188,19 @@ fn extract_wsp_para_text_and_style(para: &OoxmlElement) -> (String, f32, bool, R
             "right" | "end" => 'r',
             _ => 'l',
         });
+    let ind_el = p_pr.and_then(|p| find_child_local(p, "ind"));
+    let indent_left_pt = ind_el
+        .and_then(|ind| parse_twips_f64_opt(ind, "left").or_else(|| parse_twips_f64_opt(ind, "start")))
+        .unwrap_or(0.0);
+    let indent_right_pt = ind_el
+        .and_then(|ind| parse_twips_f64_opt(ind, "right").or_else(|| parse_twips_f64_opt(ind, "end")))
+        .unwrap_or(0.0);
+    let first_line_pt = ind_el
+        .and_then(|ind| {
+            parse_twips_f64_opt(ind, "firstLine")
+                .or_else(|| parse_twips_f64_opt(ind, "hanging").map(|v| -v))
+        })
+        .unwrap_or(0.0);
     let mut size_pt = p_pr
         .and_then(|p| find_child_local(p, "rPr"))
         .and_then(|r| find_child_local(r, "sz"))
@@ -2202,7 +2255,16 @@ fn extract_wsp_para_text_and_style(para: &OoxmlElement) -> (String, f32, bool, R
             }
         }
     }
-    (text.trim().to_owned(), size_pt.clamp(6.0, 72.0), bold, color, align)
+    WspParaStyle {
+        text: text.trim().to_owned(),
+        font_size_pt: size_pt.clamp(6.0, 72.0),
+        bold,
+        color,
+        align,
+        indent_left_pt,
+        indent_right_pt,
+        first_line_pt,
+    }
 }
 
 fn wrap_wsp_text_lines(
@@ -5957,6 +6019,108 @@ mod tests {
                 super::DrawingResolveOptions::default(),
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn group_shape_textbox_applies_para_left_indent_and_preserves_bold() {
+        let ind = el_n(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "ind",
+            vec![attr(XmlNamespace::Wml, "left", "1656")],
+            Vec::new(),
+        );
+        let p_pr = el_n(XmlNamespace::Wml, PrefixTag::W, "pPr", Vec::new(), vec![ind]);
+        let bold_el = el_n(XmlNamespace::Wml, PrefixTag::W, "b", Vec::new(), Vec::new());
+        let r_pr = el_n(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "rPr",
+            Vec::new(),
+            vec![bold_el],
+        );
+        let t_el = el_n(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "t",
+            Vec::new(),
+            vec![txt_n(100, "Indented")],
+        );
+        let r_el = el_n(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "r",
+            Vec::new(),
+            vec![r_pr, t_el],
+        );
+        let p_el = el_n(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "p",
+            Vec::new(),
+            vec![p_pr, r_el],
+        );
+        let txbx_content = el(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "txbxContent",
+            Vec::new(),
+            vec![p_el],
+        );
+        let wsp = el(XmlNamespace::None, PrefixTag::Wps, "wsp", Vec::new(), Vec::new());
+        let measurer = crate::tests::bundled_measurer();
+        let part_id = PartId::new("word/document.xml").expect("part");
+        let runs = super::extract_wsp_txbx_runs(
+            &wsp,
+            &txbx_content,
+            Rect::new(0.0, 0.0, 480.0, 200.0),
+            &part_id,
+            &measurer,
+        );
+        assert_eq!(runs.len(), 1);
+        // Default lIns=7.2pt + indentLeft=(1656/20=82.8pt) => 90.0pt.
+        assert!(
+            (runs[0].x_pt - 90.0).abs() < 0.5,
+            "expected indented run x_pt=90.0pt, got {}",
+            runs[0].x_pt
+        );
+        let plain_r = el_n(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "r",
+            Vec::new(),
+            vec![el_n(
+                XmlNamespace::Wml,
+                PrefixTag::W,
+                "t",
+                Vec::new(),
+                vec![txt_n(101, "Plain")],
+            )],
+        );
+        let plain_content = el(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "txbxContent",
+            Vec::new(),
+            vec![el_n(
+                XmlNamespace::Wml,
+                PrefixTag::W,
+                "p",
+                Vec::new(),
+                vec![plain_r],
+            )],
+        );
+        let plain_runs = super::extract_wsp_txbx_runs(
+            &wsp,
+            &plain_content,
+            Rect::new(0.0, 0.0, 480.0, 200.0),
+            &part_id,
+            &measurer,
+        );
+        assert!(
+            runs[0].font_key != plain_runs[0].font_key || runs[0].synthesis.faux_bold,
+            "expected bold textbox run to differ from regular font_key or set faux_bold"
         );
     }
 }

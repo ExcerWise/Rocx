@@ -23,8 +23,9 @@ use crate::drawing::{
 use crate::fields::{FieldSettlementState, ParagraphPageInfo};
 use crate::limits::MAX_HEADER_FOOTER_PARTS;
 use crate::line_break::{
-    FlowBuildContext, FlowReadEnv, FrameAnchorEntry, HfFramePageGeom, LayoutOptions,
-    NoteMarkContext, ProofChunkSpec, StoryFragmentOpts, layout_story_blocks_unbounded_with_frames,
+    FlowBuildContext, FlowReadEnv, FrameAnchorEntry, HfFloatingTableEntry, HfFramePageGeom,
+    LayoutOptions, NoteMarkContext, ProofChunkSpec, StoryFragmentOpts,
+    layout_story_blocks_unbounded_with_frames,
 };
 use crate::model::{
     AnchorPlacement, BlockBox, DrawingBox, HeaderFooterBox, HeaderFooterRole, WatermarkBox,
@@ -406,36 +407,38 @@ pub(crate) fn resolve_page_header_footer(
         display_page_number: args.page_info.display_page_number,
     };
 
-    let (hdr_blocks_raw, hdr_h, hdr_frames, mut hdr_comments) = if let Some(part) = hdr_part {
-        layout_hf_part(
-            part,
-            &mut args.cache,
-            content_w,
-            frame_geom,
-            eval,
-            read,
-            proof_out.as_deref_mut(),
-        )?
-    } else {
-        (Vec::new(), 0.0, Vec::new(), Vec::new())
-    };
-    let (ftr_blocks_raw, ftr_h, ftr_frames, ftr_comments) = if let Some(part) = ftr_part {
-        layout_hf_part(
-            part,
-            &mut args.cache,
-            content_w,
-            frame_geom,
-            eval,
-            read,
-            proof_out,
-        )?
-    } else {
-        (Vec::new(), 0.0, Vec::new(), Vec::new())
-    };
+    let (hdr_blocks_raw, hdr_h, hdr_frames, mut hdr_float_tables, mut hdr_comments) =
+        if let Some(part) = hdr_part {
+            layout_hf_part(
+                part,
+                &mut args.cache,
+                content_w,
+                frame_geom,
+                eval,
+                read,
+                proof_out.as_deref_mut(),
+            )?
+        } else {
+            (Vec::new(), 0.0, Vec::new(), Vec::new(), Vec::new())
+        };
+    let (ftr_blocks_raw, ftr_h, ftr_frames, mut ftr_float_tables, ftr_comments) =
+        if let Some(part) = ftr_part {
+            layout_hf_part(
+                part,
+                &mut args.cache,
+                content_w,
+                frame_geom,
+                eval,
+                read,
+                proof_out,
+            )?
+        } else {
+            (Vec::new(), 0.0, Vec::new(), Vec::new(), Vec::new())
+        };
     hdr_comments.extend(ftr_comments);
 
-    let header_present = !hdr_blocks_raw.is_empty();
-    let footer_present = !ftr_blocks_raw.is_empty();
+    let header_present = !hdr_blocks_raw.is_empty() || !hdr_float_tables.is_empty();
+    let footer_present = !ftr_blocks_raw.is_empty() || !ftr_float_tables.is_empty();
     let max_push_cap = (args.spec.height_pt * 0.45).max(args.spec.margin_top_pt);
 
     let top_gutter = if args.spec.gutter_at_top {
@@ -443,12 +446,20 @@ pub(crate) fn resolve_page_header_footer(
     } else {
         0.0
     };
+    let hdr_y0 = (args.spec.header_distance_pt + top_gutter).max(0.0);
+    shift_hf_floating_tables(&mut hdr_float_tables, hdr_y0);
+    let hdr_float_bottom_pt = hdr_float_tables
+        .iter()
+        .map(|e| e.block.rect().y1)
+        .filter(|&y1| y1.is_finite() && y1 <= max_push_cap)
+        .fold(0.0_f64, f64::max);
+
     let effective_top_pt = if args.spec.margin_top_signed_pt < 0.0 {
         args.spec.margin_top_pt
     } else if header_present {
         args.spec
             .margin_top_pt
-            .max((args.spec.header_distance_pt + top_gutter + hdr_h).min(max_push_cap))
+            .max((hdr_y0 + hdr_h).max(hdr_float_bottom_pt).min(max_push_cap))
     } else {
         args.spec.margin_top_pt
     };
@@ -467,31 +478,45 @@ pub(crate) fn resolve_page_header_footer(
         (args.spec.height_pt - effective_bottom_margin).max(effective_top_pt + 18.0);
 
     let mut headers = Vec::new();
-    let hdr_y0 = (args.spec.header_distance_pt + top_gutter).max(0.0);
     if let Some(part) = hdr_part
         && header_present
     {
+        let has_inline = !hdr_blocks_raw.is_empty();
         let mut blocks = hdr_blocks_raw;
         shift_blocks_xy(&mut blocks, eff_left, hdr_y0);
+        let inline_rect = Rect::new(eff_left, hdr_y0, eff_left + content_w, hdr_y0 + hdr_h);
+        let mut box_rect = merge_hf_box_rect(has_inline.then_some(inline_rect), &hdr_float_tables);
+        for entry in hdr_float_tables {
+            box_rect = box_rect.union(entry.block.rect());
+            blocks.push(entry.block);
+        }
         headers.push(HeaderFooterBox {
             role: hdr_role,
             part_id: part.part_id.clone(),
-            rect: Rect::new(eff_left, hdr_y0, eff_left + content_w, hdr_y0 + hdr_h),
+            rect: box_rect,
             blocks: Arc::from(blocks),
         });
     }
 
     let mut footers = Vec::new();
     let ftr_y0 = (args.spec.height_pt - args.spec.footer_distance_pt - ftr_h).max(0.0);
+    shift_hf_floating_tables(&mut ftr_float_tables, ftr_y0);
     if let Some(part) = ftr_part
         && footer_present
     {
+        let has_inline = !ftr_blocks_raw.is_empty();
         let mut blocks = ftr_blocks_raw;
         shift_blocks_xy(&mut blocks, eff_left, ftr_y0);
+        let inline_rect = Rect::new(eff_left, ftr_y0, eff_left + content_w, ftr_y0 + ftr_h);
+        let mut box_rect = merge_hf_box_rect(has_inline.then_some(inline_rect), &ftr_float_tables);
+        for entry in ftr_float_tables {
+            box_rect = box_rect.union(entry.block.rect());
+            blocks.push(entry.block);
+        }
         footers.push(HeaderFooterBox {
             role: ftr_role,
             part_id: part.part_id.clone(),
-            rect: Rect::new(eff_left, ftr_y0, eff_left + content_w, ftr_y0 + ftr_h),
+            rect: box_rect,
             blocks: Arc::from(blocks),
         });
     }
@@ -778,8 +803,26 @@ type HfFragmentResult = (
     Vec<BlockBox>,
     f64,
     Vec<FrameAnchorEntry>,
+    Vec<HfFloatingTableEntry>,
     Vec<((PartId, NodeId), Vec<ParaCommentSpan>)>,
 );
+
+fn shift_hf_floating_tables(entries: &mut [HfFloatingTableEntry], slot_y0: f64) {
+    if slot_y0 == 0.0 {
+        return;
+    }
+    for entry in entries {
+        if entry.v_anchor_is_text {
+            shift_blocks_xy(std::slice::from_mut(&mut entry.block), 0.0, slot_y0);
+        }
+    }
+}
+
+fn merge_hf_box_rect(inline_rect: Option<Rect>, floats: &[HfFloatingTableEntry]) -> Rect {
+    inline_rect
+        .or_else(|| floats.first().map(|e| e.block.rect()))
+        .unwrap_or(Rect::ZERO)
+}
 
 fn push_shifted_hf_frame_anchors(
     entries: Vec<FrameAnchorEntry>,
@@ -812,11 +855,13 @@ fn layout_hf_part(
     proof_out: Option<&mut HfProofSink<'_>>,
 ) -> Result<HfFragmentResult, LayoutError> {
     if part.flow_blocks.is_empty() {
-        return Ok((Vec::new(), 0.0, Vec::new(), Vec::new()));
+        return Ok((Vec::new(), 0.0, Vec::new(), Vec::new(), Vec::new()));
     }
     let width_key = (content_width * 1_000.0).round().max(1.0) as u64;
     let cache_key = (part.part_id.clone(), width_key);
-    let allow_cache = !part.has_dynamic_fields && !part_has_frame_pr(&part.flow_blocks);
+    let allow_cache = !part.has_dynamic_fields
+        && !part_has_frame_pr(&part.flow_blocks)
+        && !part_has_floating_table(&part.flow_blocks);
     if allow_cache && let Some(cached) = cache.get_cached(&cache_key) {
         if let Some(sink) = proof_out
             && sink.emitted_static.insert(cache_key)
@@ -827,6 +872,7 @@ fn layout_hf_part(
             cached.blocks.clone(),
             cached.height_pt,
             cached.frame_anchors.clone(),
+            Vec::new(),
             cached.comment_spans.clone(),
         ));
     }
@@ -839,7 +885,7 @@ fn layout_hf_part(
         proof_chunks: &mut local_proof,
         comment_spans: collect_comments.then_some(&mut local_comments),
     };
-    let (blocks, height_pt, frame_anchors) = layout_story_blocks_unbounded_with_frames(
+    let out = layout_story_blocks_unbounded_with_frames(
         &part.flow_blocks,
         StoryFragmentOpts {
             part_id: &part.part_id,
@@ -860,19 +906,40 @@ fn layout_hf_part(
         sink.chunks.extend(local_proof.iter().cloned());
     }
 
-    if allow_cache && frame_anchors.is_empty() {
+    if allow_cache && out.frame_anchors.is_empty() && out.float_tables.is_empty() {
         cache.insert_cached(
             cache_key,
             CachedHfEntry {
-                blocks: blocks.clone(),
-                height_pt,
-                frame_anchors: frame_anchors.clone(),
+                blocks: out.blocks.clone(),
+                height_pt: out.height_pt,
+                frame_anchors: out.frame_anchors.clone(),
                 proof_chunks: local_proof,
                 comment_spans: comment_spans.clone(),
             },
         );
     }
-    Ok((blocks, height_pt, frame_anchors, comment_spans))
+    Ok((
+        out.blocks,
+        out.height_pt,
+        out.frame_anchors,
+        out.float_tables,
+        comment_spans,
+    ))
+}
+
+fn part_has_floating_table(blocks: &[StoryBlock]) -> bool {
+    blocks.iter().any(|b| match b {
+        StoryBlock::Table(t) => t.element.children.iter().any(|c| {
+            c.as_element()
+                .filter(|e| e.is_wml("tblPr"))
+                .is_some_and(|pr| {
+                    pr.children
+                        .iter()
+                        .any(|pc| pc.as_element().is_some_and(|e| e.is_wml("tblpPr")))
+                })
+        }),
+        _ => false,
+    })
 }
 
 fn part_has_frame_pr(blocks: &[StoryBlock]) -> bool {
@@ -1476,5 +1543,84 @@ mod tests {
         assert!((anchor.rect.y0 - 28.4).abs() < 0.5, "got y0={}", anchor.rect.y0);
         let db = anchor.drawing.as_ref().expect("frame drawing");
         assert_eq!(db.textbox_blocks.len(), 2);
+    }
+
+    #[test]
+    fn header_floating_table_uses_page_coords_and_pushes_body_top() {
+        let hdr_xml = format!(
+            r#"<w:hdr xmlns:w="{WML_NS}">
+                <w:tbl>
+                    <w:tblPr>
+                        <w:tblpPr w:horzAnchor="page" w:vertAnchor="page" w:tblpX="1212" w:tblpY="729"/>
+                        <w:tblW w:w="9615.0" w:type="dxa"/>
+                    </w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="5615"/></w:tblGrid>
+                    <w:tr>
+                        <w:trPr><w:trHeight w:val="1470" w:hRule="atLeast"/></w:trPr>
+                        <w:tc><w:p><w:r><w:t>Logo</w:t></w:r></w:p></w:tc>
+                        <w:tc><w:p><w:r><w:t>Centered Heading</w:t></w:r></w:p></w:tc>
+                    </w:tr>
+                </w:tbl>
+                <w:p/>
+            </w:hdr>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+                <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:headerReference w:type="default" r:id="rIdH1"/>
+                    <w:pgSz w:w="11906" w:h="16838"/>
+                    <w:pgMar w:top="1134" w:right="1800" w:bottom="1134" w:left="1800" w:header="720" w:footer="720"/>
+                </w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            &[ExtraTestPart {
+                part_path: "word/header1.xml",
+                content_type: CONTENT_TYPE_HEADER,
+                rel_id: "rIdH1",
+                rel_type: REL_TYPE_HEADER,
+                target: "header1.xml",
+                xml: &hdr_xml,
+            }],
+        );
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("hf float");
+        let page = &layout.pages[0];
+        assert_eq!(page.headers.len(), 1);
+        let tbl_blk = page.headers[0]
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                crate::model::BlockBox::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("floating header table block");
+        assert!(
+            (tbl_blk.rect.x0 - 60.6).abs() < 0.5,
+            "page-anchored floating header table must be at x=60.6pt (not margin-shifted 150.6pt), got {}",
+            tbl_blk.rect.x0
+        );
+        assert!(
+            (tbl_blk.rect.y0 - 36.45).abs() < 0.5,
+            "page-anchored floating header table must be at y=36.45pt, got {}",
+            tbl_blk.rect.y0
+        );
+        let body_y0 = page.columns[0].blocks[0].rect().y0;
+        assert!(
+            body_y0 >= tbl_blk.rect.y1 - 0.5,
+            "body top ({body_y0}) must clear floating header table bottom ({})",
+            tbl_blk.rect.y1
+        );
     }
 }

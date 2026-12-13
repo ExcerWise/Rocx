@@ -1378,22 +1378,43 @@ pub(crate) struct HfFramePageGeom {
     pub(crate) display_page_number: u32,
 }
 
+/// Laid-out floating (`<w:tblpPr>`) table extracted from a header/footer story.
+#[derive(Clone)]
+pub(crate) struct HfFloatingTableEntry {
+    pub(crate) block: BlockBox,
+    pub(crate) v_anchor_is_text: bool,
+}
+
 struct UnboundedStoryResult {
     blocks: Vec<BlockBox>,
     height_pt: f64,
     cited_tags: Vec<String>,
     frame_anchors: Vec<FrameAnchorEntry>,
+    float_tables: Vec<HfFloatingTableEntry>,
 }
 
-/// Evaluates and lays out header/footer story blocks, preserving `w:framePr` floating anchors.
+/// Header/footer unbounded story layout output, including flow blocks and floating anchors.
+pub(crate) struct HfUnboundedStoryResult {
+    pub(crate) blocks: Vec<BlockBox>,
+    pub(crate) height_pt: f64,
+    pub(crate) frame_anchors: Vec<FrameAnchorEntry>,
+    pub(crate) float_tables: Vec<HfFloatingTableEntry>,
+}
+
+/// Evaluates and lays out header/footer story blocks, preserving `w:framePr` and floating-table anchors.
 pub(crate) fn layout_story_blocks_unbounded_with_frames(
     blocks: &[StoryBlock],
     opts: StoryFragmentOpts<'_>,
     env: &mut FlowBuildContext<'_>,
     frame_geom: HfFramePageGeom,
-) -> Result<(Vec<BlockBox>, f64, Vec<FrameAnchorEntry>), LayoutError> {
+) -> Result<HfUnboundedStoryResult, LayoutError> {
     let out = layout_story_blocks_unbounded_with_depth(blocks, opts, env, 0, Some(frame_geom))?;
-    Ok((out.blocks, out.height_pt, out.frame_anchors))
+    Ok(HfUnboundedStoryResult {
+        blocks: out.blocks,
+        height_pt: out.height_pt,
+        frame_anchors: out.frame_anchors,
+        float_tables: out.float_tables,
+    })
 }
 
 fn layout_story_blocks_unbounded_with_depth(
@@ -1409,6 +1430,7 @@ fn layout_story_blocks_unbounded_with_depth(
             height_pt: 0.0,
             cited_tags: Vec::new(),
             frame_anchors: Vec::new(),
+            float_tables: Vec::new(),
         });
     }
     let col_width = opts.col_width;
@@ -1424,6 +1446,7 @@ fn layout_story_blocks_unbounded_with_depth(
     let mut dummy_page_num = 1u32;
     let mut local_settlement = FieldSettlementState::default();
     let mut frame_anchors = Vec::new();
+    let mut float_tables = Vec::new();
     let mut idx = 0usize;
     while idx < items.len() {
         if let Some(geom) = frame_geom
@@ -1470,6 +1493,22 @@ fn layout_story_blocks_unbounded_with_depth(
                 )?;
             }
             PendingSectionItem::Table { table, .. } => {
+                if let Some(geom) = frame_geom
+                    && table.is_floating()
+                {
+                    let flow_cursor_y = v_pages.last().map_or(0.0, |ap| ap.cursor_y);
+                    float_tables.extend(place_hf_floating_table(
+                        table,
+                        geom,
+                        col_width,
+                        flow_cursor_y,
+                        fixed_spacing,
+                        env.read.compat,
+                        &mut local_settlement,
+                    )?);
+                    idx += 1;
+                    continue;
+                }
                 if let Some(ap) = v_pages.last_mut() {
                     ap.drop_cap_pair_active = false;
                     if let Some(clear_y) = ap.drop_cap_min_clear_y.take() {
@@ -1524,7 +1563,62 @@ fn layout_story_blocks_unbounded_with_depth(
         height_pt: total_h,
         cited_tags: local_settlement.cited_tags,
         frame_anchors,
+        float_tables,
     })
+}
+
+fn place_hf_floating_table(
+    table: &PreparedTable,
+    geom: HfFramePageGeom,
+    col_width: f64,
+    flow_cursor_y: f64,
+    fixed_spacing: bool,
+    compat: &CompatibilityProfile,
+    settlement: &mut FieldSettlementState,
+) -> Result<Vec<HfFloatingTableEntry>, LayoutError> {
+    if !table.is_floating() {
+        return Ok(Vec::new());
+    }
+    let mut spec = SectionSpec::single_col_for_fragment(col_width);
+    spec.width_pt = geom.page_width_pt;
+    spec.height_pt = geom.page_height_pt;
+    spec.margin_left_pt = geom.eff_left_pt;
+    spec.margin_right_pt = geom.eff_right_pt;
+    spec.margin_top_pt = geom.margin_top_pt;
+    spec.margin_bottom_pt = geom.margin_bottom_pt;
+    let mut ap = ActiveColumnPage::new_virtual(spec.clone());
+    ap.display_page_number = geom.display_page_number;
+    ap.cursor_y = flow_cursor_y;
+    let mut tbl_pages = vec![ap];
+    let mut tbl_sec_page = 0usize;
+    let mut tbl_page_num = geom.display_page_number;
+    paginate_table_across_pages(
+        &mut tbl_pages,
+        PaginationCursor {
+            sec_spec: &spec,
+            sec_idx: 0,
+            sec_page_idx: &mut tbl_sec_page,
+            page_num_counter: &mut tbl_page_num,
+            fixed_spacing,
+            collect_tc: false,
+            oracle: None,
+            virtual_unbounded: true,
+        },
+        table,
+        compat,
+        settlement,
+    )?;
+    let v_anchor_is_text = table.is_float_vert_anchor_text();
+    let mut out = Vec::new();
+    for page in tbl_pages {
+        for block in page.col_blocks.into_iter().flatten() {
+            out.push(HfFloatingTableEntry {
+                block,
+                v_anchor_is_text,
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn hf_frame_group_end(items: &[PendingSectionItem], start: usize) -> Option<usize> {
@@ -3904,6 +3998,9 @@ fn measure_first_unbreakable_after_tab(
             LineAtom::Text(txt) => {
                 if txt.text.is_empty() {
                     continue;
+                }
+                if !seen_non_space && txt.text.starts_with(' ') {
+                    return Ok(None);
                 }
                 let gap = prev_text
                     .as_ref()
@@ -15463,8 +15560,7 @@ fn map_proof_spans_on_line(line: &LineBox, spans: &[ProofSpan]) -> Vec<Positione
 
 pub(crate) fn attr_twips_f64(elem: &OoxmlElement, local: &str) -> Option<f64> {
     let raw = wml_attr(elem, local)?;
-    let t = raw.trim().parse::<i64>().ok()?;
-    let clamped = t.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let clamped = crate::cascade::parse_twips_measure(raw)?;
     Some(Twips(clamped).to_points().value())
 }
 
@@ -18628,5 +18724,80 @@ mod tests {
         assert_eq!(lay2.pages[0].columns.len(), 2);
         assert!(!lay2.pages[0].columns[0].blocks.is_empty());
         assert!(!lay2.pages[0].columns[1].blocks.is_empty());
+    }
+
+    #[test]
+    fn tab_followed_by_leading_space_stays_on_line_while_word_wraps() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:defaultTabStop w:val="720"/></w:settings>"#);
+        // Content width = 6000 - 2000 = 4000 twips = 200pt (x=50..250). Custom tab at 3800 twips = 190pt fits on line 1.
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="left" w:pos="3800"/></w:tabs></w:pPr>
+                    <w:r><w:t>Prefix text </w:t><w:tab/><w:t xml:space="preserve"> LongFollowingWord</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="6000" w:h="14000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("tab leading space");
+        let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(p.lines.len(), 2, "expected 2 lines, got {}", p.lines.len());
+        assert!(
+            (p.lines[1].runs[0].x_pt - 50.0).abs() < 1.0,
+            "wrapped word after tab+space must start at left margin 50pt (not tab stop), got {}",
+            p.lines[1].runs[0].x_pt
+        );
+    }
+
+    #[test]
+    fn attr_twips_f64_parses_decimal_and_signed_twips() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:tbl>
+                    <w:tblPr>
+                        <w:tblpPr w:horzAnchor="page" w:vertAnchor="page" w:tblpX="108.0" w:tblpY="0.0"/>
+                        <w:tblW w:w="4320.0" w:type="dxa"/>
+                    </w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="2160.0"/><w:gridCol w:w="2160.0"/></w:tblGrid>
+                    <w:tr>
+                        <w:trPr><w:trHeight w:val="720.0" w:hRule="exact"/></w:trPr>
+                        <w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                        <w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                    </w:tr>
+                </w:tbl>
+                <w:sectPr><w:pgSz w:w="10000" w:h="14000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let body = &pkg.main_part().root;
+        let tbl = find_wml_child(find_wml_child(body, "body").expect("body"), "tbl").expect("tbl");
+        let tbl_pr = find_wml_child(tbl, "tblPr").expect("tblPr");
+        let tblp_pr = find_wml_child(tbl_pr, "tblpPr").expect("tblpPr");
+        assert!((super::attr_twips_f64(tblp_pr, "tblpX").expect("108.0") - 5.4).abs() < 1e-6);
+        assert_eq!(super::attr_twips_f64(tblp_pr, "tblpY"), Some(0.0));
+        let grid = find_wml_child(tbl, "tblGrid").expect("tblGrid");
+        let col = find_wml_child(grid, "gridCol").expect("gridCol");
+        assert!((super::attr_twips_f64(col, "w").expect("2160.0") - 108.0).abs() < 1e-6);
+
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("decimal twips layout");
+        let BlockBox::Table(t) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected table");
+        };
+        assert!((t.rect.x0 - 5.4).abs() < 0.5);
+        assert!((t.rect.height() - 36.0).abs() < 0.5);
     }
 }
