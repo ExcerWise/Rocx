@@ -1297,4 +1297,37 @@ mod tests {
         assert_eq!(warnings[0].kind, ImportWarningKind::Repair);
         validate_package_invariants(&pkg).expect("invariants valid");
     }
+
+    #[test]
+    fn internal_backslash_rel_target_resolves_and_roundtrips() {
+        use crate::opc::REL_TYPE_IMAGE;
+        use crate::validate_package_invariants;
+
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_IMAGE}" Target="media\image1.png"/></Relationships>"#
+        );
+        let zip = minimal_zip(&doc_rels, &[("word/media/image1.png", b"png-bytes")]);
+        let (pkg, warnings) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("internal backslash rel target loads");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        validate_package_invariants(&pkg).expect("invariants valid");
+
+        let doc_id = PartId::new("word/document.xml").unwrap();
+        let rel = pkg.relationships().find_by_id(Some(&doc_id), "rId1").unwrap();
+        assert_eq!(rel.raw_target, "media/image1.png");
+        assert_eq!(
+            rel.resolved_target.as_ref().map(PartId::as_str),
+            Some("word/media/image1.png")
+        );
+
+        let saved = pkg.to_bytes().expect("roundtrip save");
+        let (reloaded, reopen_warnings) =
+            OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).unwrap();
+        assert!(reopen_warnings.is_empty());
+        let rel2 = reloaded
+            .relationships()
+            .find_by_id(Some(&doc_id), "rId1")
+            .unwrap();
+        assert_eq!(rel2.raw_target, "media/image1.png");
+    }
 }

@@ -350,15 +350,25 @@ pub fn transitional_relationship_type(rel_type: &str) -> Option<String> {
     })
 }
 
-/// Rewrites Strict OOXML `Relationship/@Type` values under a parsed `.rels` root to Transitional.
+/// Rewrites Strict OOXML `Relationship/@Type` values to Transitional and normalizes Windows
+/// path backslashes in internal `Relationship/@Target` values under a parsed `.rels` root.
 pub fn normalize_strict_relationship_types(elem: &mut RawXmlElement) {
     if elem.namespace == XmlNamespace::OpcRels && elem.local_name.as_ref() == "Relationship" {
+        let is_external = unqualified_attr(elem, "TargetMode") == Some("External");
         for attr in &mut elem.attributes {
-            if attr.namespace == XmlNamespace::None
-                && attr.local_name.as_ref() == "Type"
+            if attr.namespace != XmlNamespace::None {
+                continue;
+            }
+            if attr.local_name.as_ref() == "Type"
                 && let Some(mapped) = transitional_relationship_type(&attr.value)
             {
                 attr.value = mapped.into_boxed_str();
+            } else if attr.local_name.as_ref() == "Target"
+                && !is_external
+                && !attr.value.starts_with('#')
+                && attr.value.contains('\\')
+            {
+                attr.value = attr.value.replace('\\', "/").into_boxed_str();
             }
         }
     }
@@ -684,5 +694,38 @@ mod tests {
             REL_TYPE_DIAGRAM_DRAWING,
             "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing"
         );
+    }
+
+    #[test]
+    fn normalizes_backslashes_in_internal_targets_only_and_keeps_hostile_rejections() {
+        let doc = PartId::new("word/document.xml").unwrap();
+        let rels_xml = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media\image1.png"/>
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="\\fileserver\share\doc.pdf" TargetMode="External"/>
+        </Relationships>"#;
+        let set = parse_relationships(Some(&doc), rels_xml, &ResourceLimits::DEFAULT)
+            .expect("internal backslash media target opens cleanly");
+        let img = set.find_by_id(Some(&doc), "rId1").unwrap();
+        assert_eq!(img.raw_target, "media/image1.png");
+        assert_eq!(
+            img.resolved_target.as_ref().map(PartId::as_str),
+            Some("word/media/image1.png")
+        );
+        let ext = set.find_by_id(Some(&doc), "rId2").unwrap();
+        assert_eq!(ext.target_mode, TargetMode::External);
+        assert_eq!(ext.raw_target, r"\\fileserver\share\doc.pdf");
+
+        for hostile in [r"..\..\secret.xml", r"\\srv\share\a.xml", r"C:\win.ini"] {
+            let xml = format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="{hostile}"/></Relationships>"#
+            );
+            assert!(
+                matches!(
+                    parse_relationships(Some(&doc), xml.as_bytes(), &ResourceLimits::DEFAULT),
+                    Err(StoreError::BadPartName(_))
+                ),
+                "expected reject for hostile target `{hostile}`"
+            );
+        }
     }
 }

@@ -8,7 +8,8 @@ use std::os::windows::io::FromRawHandle as _;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_NOT_ENOUGH_QUOTA, ERROR_SUCCESS, GetLastError, HANDLE,
@@ -20,7 +21,7 @@ use windows_sys::Win32::Security::Authorization::{
     SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeleteAppContainerProfile,
+    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
     ACL, CreateWellKnownSid, DACL_SECURITY_INFORMATION, FreeSid, NO_INHERITANCE,
@@ -53,14 +54,14 @@ use windows_sys::Win32::System::SystemServices::{
     PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, GetProcessMitigationPolicy, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     PROCESS_INFORMATION, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
     ProcessImageLoadPolicy, ProcessStrictHandleCheckPolicy, ProcessSystemCallDisablePolicy,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetProcessMitigationPolicy,
+    ReleaseMutex, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, SetProcessMitigationPolicy,
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
@@ -212,8 +213,8 @@ pub(crate) struct WindowsChild {
     killed_by_supervisor: bool,
     max_memory_bytes: u64,
     max_cpu_ticks: i64,
-    // Dropped last after job/process handles are closed so DeleteAppContainerProfile removes storage cleanly.
-    _appcontainer_profile: EphemeralAppContainerProfile,
+    // Dropped last after job/process handles are closed so the slot mutex stays held until exit.
+    _appcontainer_slot: PooledAppContainerSlot,
 }
 
 #[allow(unsafe_code)]
@@ -356,16 +357,32 @@ pub(crate) fn spawn_confined_windows(
     let (parent_stdin, child_stdin) = create_pipe_pair(true)?;
     let (parent_stdout, child_stdout) = create_pipe_pair(false)?;
 
-    let profile = EphemeralAppContainerProfile::create()?;
+    let mut slot = PooledAppContainerSlot::acquire()?;
     let mut cmdline = build_command_line(exe, args);
     let exe_wide = to_wide_null(exe.as_os_str());
-    let proc_info = spawn_appcontainer(
+    let proc_info = match spawn_appcontainer(
         &exe_wide,
         &mut cmdline,
-        profile.sid.0,
+        slot.sid.0,
         child_stdin.as_raw(),
         child_stdout.as_raw(),
-    )?;
+    ) {
+        Ok(pi) => pi,
+        Err((Some(ERROR_NO_SYSTEM_RESOURCES), _)) if slot.slot_idx != 0 => {
+            drop(slot);
+            slot = PooledAppContainerSlot::acquire_slot_blocking(0, Duration::from_secs(30))?;
+            let mut fallback_cmdline = build_command_line(exe, args);
+            spawn_appcontainer(
+                &exe_wide,
+                &mut fallback_cmdline,
+                slot.sid.0,
+                child_stdin.as_raw(),
+                child_stdout.as_raw(),
+            )
+            .map_err(|(_, err)| err)?
+        }
+        Err((_, err)) => return Err(err),
+    };
 
     drop(child_stdin);
     drop(child_stdout);
@@ -378,7 +395,7 @@ pub(crate) fn spawn_confined_windows(
     let job = match attach_job_and_resume(process.as_raw(), thread.as_raw(), limits) {
         Ok(job) => job,
         Err(err) => {
-            // SAFETY: Terminate the suspended worker before `profile` drops and deletes its AppContainer profile.
+            // SAFETY: Terminate the suspended worker before `slot` drops and releases its mutex.
             unsafe {
                 TerminateProcess(process.as_raw(), 1);
                 WaitForSingleObject(process.as_raw(), 1_000);
@@ -395,12 +412,17 @@ pub(crate) fn spawn_confined_windows(
         killed_by_supervisor: false,
         max_memory_bytes: limits.max_memory_bytes,
         max_cpu_ticks: cpu_seconds_to_job_ticks(limits.max_cpu_seconds),
-        _appcontainer_profile: profile,
+        _appcontainer_slot: slot,
     })
 }
 
 static APPCONTAINER_PROFILE_LOCK: Mutex<()> = Mutex::new(());
 static EXE_ACL_LOCK: Mutex<()> = Mutex::new(());
+
+const APPCONTAINER_POOL_SLOTS: usize = 64;
+const ERROR_NO_SYSTEM_RESOURCES: u32 = 1450;
+const WAIT_ABANDONED_CODE: u32 = 0x0000_0080;
+static IN_PROCESS_SLOT_MASK: AtomicU64 = AtomicU64::new(0);
 
 struct AppContainerLaunch<'a> {
     exe_wide: &'a [u16],
@@ -418,7 +440,7 @@ fn spawn_appcontainer(
     ac_sid: PSID,
     child_stdin: HANDLE,
     child_stdout: HANDLE,
-) -> Result<PROCESS_INFORMATION, OsSandboxError> {
+) -> Result<PROCESS_INFORMATION, (Option<u32>, OsSandboxError)> {
     let system_root = resolve_system_root();
     let current_dir = to_wide_null(&system_root);
     let env_block = build_minimal_unicode_env(&system_root);
@@ -437,17 +459,23 @@ fn spawn_appcontainer(
         Err(ERROR_ACCESS_DENIED) => {
             {
                 let _acl_guard = EXE_ACL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                grant_all_app_packages_rx_on_exe(exe_wide)?;
+                grant_all_app_packages_rx_on_exe(exe_wide).map_err(|err| (None, err))?;
             }
             create_appcontainer_process(&launch, &mut retry_cmdline).map_err(|code| {
-                OsSandboxError::SpawnFailed(format!(
-                    "CreateProcessW (AppContainer) failed after RX ACL grant with win32 error {code}"
-                ))
+                (
+                    Some(code),
+                    OsSandboxError::SpawnFailed(format!(
+                        "CreateProcessW (AppContainer) failed after RX ACL grant with win32 error {code}"
+                    )),
+                )
             })
         }
-        Err(code) => Err(OsSandboxError::SpawnFailed(format!(
-            "CreateProcessW (AppContainer) failed with win32 error {code}"
-        ))),
+        Err(code) => Err((
+            Some(code),
+            OsSandboxError::SpawnFailed(format!(
+                "CreateProcessW (AppContainer) failed with win32 error {code}"
+            )),
+        )),
     }
 }
 
@@ -632,98 +660,205 @@ fn build_startup_info(
     si
 }
 
-struct EphemeralAppContainerProfile {
-    name_wide: Vec<u16>,
+struct PooledAppContainerSlot {
+    slot_idx: usize,
+    mutex: OwnedHandle,
     sid: OwnedAppContainerSid,
 }
 
-#[allow(unsafe_code)]
-impl EphemeralAppContainerProfile {
-    fn create() -> Result<Self, OsSandboxError> {
-        let name = next_ephemeral_appcontainer_name()?;
-        Self::create_with_name(&name)
+fn slot_profile_name(slot: usize) -> String {
+    if slot == 0 {
+        "Rocx.DocumentSandbox.Worker".to_owned()
+    } else {
+        format!("Rocx.Worker.Slot.{slot:02}")
     }
+}
 
-    fn create_with_name(name: &str) -> Result<Self, OsSandboxError> {
-        const HRESULT_SHARING_VIOLATION: i32 = 0x8007_0020u32 as i32;
-        const HRESULT_E_UNEXPECTED: i32 = 0x8000_FFFFu32 as i32;
+fn slot_mutex_name(slot: usize) -> String {
+    format!("Local\\Rocx.Worker.Slot.{slot:02}")
+}
 
-        let name_wide = to_wide_null(OsStr::new(name));
-        let display = to_wide_null(OsStr::new("Rocx Document Sandbox Worker"));
-        let desc = to_wide_null(OsStr::new("Ephemeral zero-privilege document parser worker"));
-        let _profile_guard = APPCONTAINER_PROFILE_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+#[allow(unsafe_code)]
+fn open_slot_mutex(slot: usize) -> Result<OwnedHandle, OsSandboxError> {
+    let mutex_wide = to_wide_null(OsStr::new(&slot_mutex_name(slot)));
+    // SAFETY: `mutex_wide` is a null-terminated UTF-16 named mutex string.
+    let handle = unsafe { CreateMutexW(null(), 0, mutex_wide.as_ptr()) };
+    OwnedHandle::new(handle).ok_or_else(|| {
+        last_win32_err(
+            OsSandboxError::ConfinementFailed,
+            "CreateMutexW for AppContainer slot failed",
+        )
+    })
+}
 
-        for attempt in 1..=10u64 {
-            let mut sid: PSID = null_mut();
-            // SAFETY: All strings are null-terminated UTF-16 slices and `sid` receives the allocated PSID.
-            let hr = unsafe {
-                CreateAppContainerProfile(
-                    name_wide.as_ptr(),
-                    display.as_ptr(),
-                    desc.as_ptr(),
-                    null(),
-                    0,
-                    &mut sid,
-                )
-            };
-            if hr >= 0 && !sid.is_null() {
-                return Ok(Self {
-                    name_wide,
-                    sid: OwnedAppContainerSid(sid),
-                });
-            }
-            if matches!(hr, HRESULT_SHARING_VIOLATION | HRESULT_E_UNEXPECTED) && attempt < 10 {
-                std::thread::sleep(Duration::from_millis(20 * attempt));
-                continue;
+#[allow(unsafe_code)]
+fn ensure_slot_profile(name: &str) -> Result<OwnedAppContainerSid, OsSandboxError> {
+    const HRESULT_ALREADY_EXISTS: i32 = 0x8007_00B7u32 as i32;
+    const HRESULT_SHARING_VIOLATION: i32 = 0x8007_0020u32 as i32;
+    const HRESULT_E_UNEXPECTED: i32 = 0x8000_FFFFu32 as i32;
+
+    let name_wide = to_wide_null(OsStr::new(name));
+    let display = to_wide_null(OsStr::new("Rocx Document Sandbox Worker"));
+    let desc = to_wide_null(OsStr::new("Pooled zero-privilege document parser worker"));
+    let _profile_guard = APPCONTAINER_PROFILE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    for attempt in 1..=10u64 {
+        let mut sid: PSID = null_mut();
+        // SAFETY: All strings are null-terminated UTF-16 slices and `sid` receives the allocated PSID.
+        let hr = unsafe {
+            CreateAppContainerProfile(
+                name_wide.as_ptr(),
+                display.as_ptr(),
+                desc.as_ptr(),
+                null(),
+                0,
+                &mut sid,
+            )
+        };
+        if hr >= 0 && !sid.is_null() {
+            return Ok(OwnedAppContainerSid(sid));
+        }
+        if hr == HRESULT_ALREADY_EXISTS {
+            let mut existing_sid: PSID = null_mut();
+            // SAFETY: `name_wide` is a null-terminated UTF-16 AppContainer name.
+            let derive_hr =
+                unsafe { DeriveAppContainerSidFromAppContainerName(name_wide.as_ptr(), &mut existing_sid) };
+            if derive_hr >= 0 && !existing_sid.is_null() {
+                return Ok(OwnedAppContainerSid(existing_sid));
             }
             return Err(OsSandboxError::ConfinementFailed(format!(
-                "CreateAppContainerProfile failed: 0x{:08X}",
-                hr as u32
+                "DeriveAppContainerSidFromAppContainerName failed: 0x{:08X}",
+                derive_hr as u32
+            )));
+        }
+        if matches!(hr, HRESULT_SHARING_VIOLATION | HRESULT_E_UNEXPECTED) && attempt < 10 {
+            std::thread::sleep(Duration::from_millis(20 * attempt));
+            continue;
+        }
+        return Err(OsSandboxError::ConfinementFailed(format!(
+            "CreateAppContainerProfile failed: 0x{:08X}",
+            hr as u32
+        )));
+    }
+
+    Err(OsSandboxError::ConfinementFailed(
+        "CreateAppContainerProfile exhausted retries".to_owned(),
+    ))
+}
+
+#[allow(unsafe_code)]
+impl PooledAppContainerSlot {
+    fn acquire() -> Result<Self, OsSandboxError> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            for slot in 0..APPCONTAINER_POOL_SLOTS {
+                if let Some(acquired) = Self::try_acquire_slot(slot)? {
+                    return Ok(acquired);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(OsSandboxError::ConfinementFailed(
+                    "timed out waiting for a free AppContainer worker slot".to_owned(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn try_acquire_slot(slot: usize) -> Result<Option<Self>, OsSandboxError> {
+        let bit = 1u64 << slot;
+        // Same-thread `CreateMutexW` wait succeeds re-entrantly; bitmask prevents same-process collisions.
+        if (IN_PROCESS_SLOT_MASK.fetch_or(bit, Ordering::Acquire) & bit) != 0 {
+            return Ok(None);
+        }
+
+        let mutex = match open_slot_mutex(slot) {
+            Ok(m) => m,
+            Err(err) => {
+                IN_PROCESS_SLOT_MASK.fetch_and(!bit, Ordering::Release);
+                return Err(err);
+            }
+        };
+
+        // SAFETY: `mutex` is a valid Win32 mutex handle owned exclusively via bitmask within this process.
+        let wait_rc = unsafe { WaitForSingleObject(mutex.as_raw(), 0) };
+        if wait_rc != WAIT_OBJECT_0 && wait_rc != WAIT_ABANDONED_CODE {
+            drop(mutex);
+            IN_PROCESS_SLOT_MASK.fetch_and(!bit, Ordering::Release);
+            return Ok(None);
+        }
+
+        Self::finish_acquire(slot, bit, mutex).map(Some)
+    }
+
+    fn acquire_slot_blocking(slot: usize, max_wait: Duration) -> Result<Self, OsSandboxError> {
+        let bit = 1u64 << slot;
+        let start = Instant::now();
+        while (IN_PROCESS_SLOT_MASK.fetch_or(bit, Ordering::Acquire) & bit) != 0 {
+            if start.elapsed() >= max_wait {
+                return Err(OsSandboxError::ConfinementFailed(format!(
+                    "timed out waiting for in-process AppContainer slot {slot}"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let mutex = match open_slot_mutex(slot) {
+            Ok(m) => m,
+            Err(err) => {
+                IN_PROCESS_SLOT_MASK.fetch_and(!bit, Ordering::Release);
+                return Err(err);
+            }
+        };
+
+        let remaining_ms = max_wait
+            .saturating_sub(start.elapsed())
+            .as_millis()
+            .min(u32::MAX as u128) as u32;
+        // SAFETY: `mutex` is a valid Win32 mutex handle and `remaining_ms` bounds the wait.
+        let wait_rc = unsafe { WaitForSingleObject(mutex.as_raw(), remaining_ms) };
+        if wait_rc != WAIT_OBJECT_0 && wait_rc != WAIT_ABANDONED_CODE {
+            drop(mutex);
+            IN_PROCESS_SLOT_MASK.fetch_and(!bit, Ordering::Release);
+            return Err(OsSandboxError::ConfinementFailed(format!(
+                "timed out waiting for AppContainer mutex slot {slot} (wait result 0x{wait_rc:08X})"
             )));
         }
 
-        Err(OsSandboxError::ConfinementFailed(
-            "CreateAppContainerProfile exhausted retries".to_owned(),
-        ))
+        Self::finish_acquire(slot, bit, mutex)
     }
-}
 
-#[allow(unsafe_code)]
-impl Drop for EphemeralAppContainerProfile {
-    fn drop(&mut self) {
-        const HRESULT_SHARING_VIOLATION: i32 = 0x8007_0020u32 as i32;
-        const HRESULT_E_UNEXPECTED: i32 = 0x8000_FFFFu32 as i32;
-
-        let _profile_guard = APPCONTAINER_PROFILE_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for attempt in 1..=5u64 {
-            // SAFETY: `self.name_wide` is a null-terminated UTF-16 AppContainer profile name.
-            let hr = unsafe { DeleteAppContainerProfile(self.name_wide.as_ptr()) };
-            if hr >= 0 || !matches!(hr, HRESULT_SHARING_VIOLATION | HRESULT_E_UNEXPECTED) {
-                break;
+    fn finish_acquire(slot: usize, bit: u64, mutex: OwnedHandle) -> Result<Self, OsSandboxError> {
+        match ensure_slot_profile(&slot_profile_name(slot)) {
+            Ok(sid) => Ok(Self {
+                slot_idx: slot,
+                mutex,
+                sid,
+            }),
+            Err(err) => {
+                // SAFETY: Release acquired mutex before dropping handle and clearing bitmask.
+                unsafe {
+                    ReleaseMutex(mutex.as_raw());
+                }
+                drop(mutex);
+                IN_PROCESS_SLOT_MASK.fetch_and(!bit, Ordering::Release);
+                Err(err)
             }
-            std::thread::sleep(Duration::from_millis(10 * attempt));
         }
     }
 }
 
-fn next_ephemeral_appcontainer_name() -> Result<String, OsSandboxError> {
-    let mut entropy = [0u8; 16];
-    getrandom::fill(&mut entropy).map_err(|err| {
-        OsSandboxError::ConfinementFailed(format!(
-            "failed to generate ephemeral AppContainer entropy: {err}"
-        ))
-    })?;
-    let mut name = String::with_capacity("Rocx.Worker.".len() + entropy.len() * 2);
-    name.push_str("Rocx.Worker.");
-    for byte in entropy {
-        use std::fmt::Write as _;
-        let _ = write!(name, "{byte:02x}");
+#[allow(unsafe_code)]
+impl Drop for PooledAppContainerSlot {
+    fn drop(&mut self) {
+        // SAFETY: Current thread holds `self.mutex` via `WaitForSingleObject`; release before closing handle.
+        unsafe {
+            ReleaseMutex(self.mutex.as_raw());
+        }
+        IN_PROCESS_SLOT_MASK.fetch_and(!(1u64 << self.slot_idx), Ordering::Release);
     }
-    Ok(name)
 }
 
 fn is_valid_system_root(val: &OsStr) -> bool {
@@ -1128,12 +1263,12 @@ mod tests {
     };
 
     use super::{
-        EphemeralAppContainerProfile, MITIGATION_EXTENSION_POINT_DISABLE_ALWAYS_ON,
+        APPCONTAINER_POOL_SLOTS, MITIGATION_EXTENSION_POINT_DISABLE_ALWAYS_ON,
         MITIGATION_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON, MITIGATION_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON,
         MITIGATION_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON, MITIGATION_STRICT_HANDLE_CHECKS_ALWAYS_ON,
-        MITIGATION_WIN32K_DISABLE_ALWAYS_ON, base_mitigation_flags, build_command_line,
-        build_minimal_unicode_env, cpu_seconds_to_job_ticks, create_confined_job, create_pipe_pair,
-        is_resource_limit_exit_code, next_ephemeral_appcontainer_name,
+        MITIGATION_WIN32K_DISABLE_ALWAYS_ON, PooledAppContainerSlot, base_mitigation_flags,
+        build_command_line, build_minimal_unicode_env, cpu_seconds_to_job_ticks,
+        create_confined_job, create_pipe_pair, is_resource_limit_exit_code, slot_profile_name,
     };
     use crate::OsSandboxLimits;
 
@@ -1222,56 +1357,51 @@ mod tests {
 
         let (_parent_in, _child_in) = create_pipe_pair(true).expect("stdin pipe pair");
         let (_parent_out, _child_out) = create_pipe_pair(false).expect("stdout pipe pair");
-        let prof_a = EphemeralAppContainerProfile::create().expect("ephemeral AppContainer A");
-        let prof_b = EphemeralAppContainerProfile::create().expect("ephemeral AppContainer B");
-        assert_eq!(unsafe { EqualSid(prof_a.sid.0, prof_b.sid.0) }, 0);
+        let slot_a = PooledAppContainerSlot::acquire().expect("pooled AppContainer A");
+        let slot_b = PooledAppContainerSlot::acquire().expect("pooled AppContainer B");
+        assert_ne!(slot_a.slot_idx, slot_b.slot_idx);
+        assert_eq!(unsafe { EqualSid(slot_a.sid.0, slot_b.sid.0) }, 0);
     }
 
     #[test]
-    fn ephemeral_appcontainer_profile_is_unique_and_deleted_on_drop() {
-        let mut names = HashSet::new();
+    fn pooled_appcontainer_slots_reuse_bounded_profiles() {
+        assert_eq!(slot_profile_name(0), "Rocx.DocumentSandbox.Worker");
+        assert_eq!(slot_profile_name(1), "Rocx.Worker.Slot.01");
+
+        let mut seen_slots = HashSet::new();
         for _ in 0..8 {
-            let name = next_ephemeral_appcontainer_name().expect("ephemeral name");
-            assert!(name.starts_with("Rocx.Worker."));
-            assert!(name.len() <= 64);
-            assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'));
-            assert!(names.insert(name));
+            let slot = PooledAppContainerSlot::acquire().expect("acquire pooled slot");
+            assert!(slot.slot_idx < APPCONTAINER_POOL_SLOTS);
+            seen_slots.insert(slot.slot_idx);
         }
-
-        let probe_name = next_ephemeral_appcontainer_name().expect("probe ephemeral name");
-        let profile =
-            EphemeralAppContainerProfile::create_with_name(&probe_name).expect("create profile");
-        drop(profile);
-
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            let packages_dir = Path::new(&local_app_data).join("Packages");
-            if let Ok(entries) = std::fs::read_dir(&packages_dir) {
-                let prefix = format!("{probe_name}_");
-                for entry in entries.flatten() {
-                    let fname = entry.file_name();
-                    let fname = fname.to_string_lossy();
-                    assert!(
-                        fname != probe_name && !fname.starts_with(&prefix),
-                        "ephemeral AppContainer profile folder leaked on disk: {fname}"
-                    );
-                }
-            }
-        }
+        assert!(
+            seen_slots.len() <= APPCONTAINER_POOL_SLOTS,
+            "acquired slots must stay bounded"
+        );
     }
 
     #[test]
     fn concurrent_appcontainer_profile_lifecycle_is_thread_safe() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let handles: Vec<_> = (0..8)
             .map(|_| {
-                std::thread::spawn(|| {
-                    let _profile = EphemeralAppContainerProfile::create()
-                        .expect("concurrent ephemeral AppContainer profile");
+                let tx = tx.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let slot = PooledAppContainerSlot::acquire()
+                        .expect("concurrent pooled AppContainer slot");
+                    tx.send(slot.slot_idx).expect("send slot index");
+                    barrier.wait();
                 })
             })
             .collect();
+        drop(tx);
         for handle in handles {
             handle.join().expect("worker thread join");
         }
+        let held_together: HashSet<usize> = rx.iter().collect();
+        assert_eq!(held_together.len(), 8);
     }
 
     #[test]
