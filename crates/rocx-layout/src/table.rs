@@ -3054,6 +3054,36 @@ mod borders {
         }
     }
 
+    pub(super) fn cell_horiz_border_pad_pt(
+        parsed: &super::grid::ParsedTable,
+        r_idx: usize,
+        c_idx: usize,
+    ) -> f64 {
+        let cell = &parsed.rows[r_idx].cells[c_idx];
+        let end_r = cell.vmerge_end_row.min(parsed.rows.len().saturating_sub(1));
+        let top_w = match effective_side(
+            cell,
+            &parsed.rows[r_idx],
+            &parsed.table_borders,
+            Side::Top,
+            r_idx > 0,
+        ) {
+            ThreeStateBorder::Edge(spec) => spec.width_pt,
+            _ => 0.0,
+        };
+        let bot_w = match effective_side(
+            cell,
+            &parsed.rows[end_r],
+            &parsed.table_borders,
+            Side::Bottom,
+            end_r + 1 < parsed.rows.len(),
+        ) {
+            ThreeStateBorder::Edge(spec) => spec.width_pt,
+            _ => 0.0,
+        };
+        0.5 * top_w + 0.5 * bot_w
+    }
+
     fn same_border_visual(a: Option<&BorderSpec>, b: Option<&BorderSpec>) -> bool {
         match (a, b) {
             (None, None) => true,
@@ -3748,7 +3778,8 @@ mod row_pagination {
                     continue;
                 }
                 let ch = cell_content_heights[r_idx][c_idx];
-                let total = cell.margins.top + ch + cell.margins.bottom;
+                let border_pad = super::borders::cell_horiz_border_pad_pt(parsed, r_idx, c_idx);
+                let total = cell.margins.top + ch + cell.margins.bottom + border_pad;
                 max_single = max_single.max(total);
             }
             row_heights[r_idx] = match row.height_spec {
@@ -3763,8 +3794,11 @@ mod row_pagination {
         for (r_idx, row) in parsed.rows.iter().enumerate() {
             for (c_idx, cell) in row.cells.iter().enumerate() {
                 if !cell.is_vmerge_continue && cell.row_span >= 2 {
-                    let needed =
-                        cell.margins.top + cell_content_heights[r_idx][c_idx] + cell.margins.bottom;
+                    let border_pad = super::borders::cell_horiz_border_pad_pt(parsed, r_idx, c_idx);
+                    let needed = cell.margins.top
+                        + cell_content_heights[r_idx][c_idx]
+                        + cell.margins.bottom
+                        + border_pad;
                     merges.push((r_idx, cell.vmerge_end_row, c_idx, needed));
                 }
             }
@@ -3811,16 +3845,23 @@ mod row_pagination {
             return Ok(());
         }
 
-        // Advance past previous paragraph's spaceAfter before placing a table.
+        // Advance past previous paragraph's spaceAfter before placing an inline table
+        // or a text-anchored/inline floating table. Page/margin-anchored floats do not
+        // interrupt body paragraph spacing unless they actually advance cursor_y.
         if let Some(ap) = pages.last_mut() {
-            if !at_column_top(Some(ap))
-                && let Some(prev_p) = ap.last_para_in_col.as_deref()
-                && table.parsed.float_spec.is_none()
-            {
-                ap.cursor_y += prev_p.para_style.space_after_pt;
+            let needs_flow_advance = table.parsed.float_spec.is_none_or(|fp| {
+                fp.vert_anchor == FloatVertAnchor::Text
+                    || fp.y_spec == Some(FloatYSpec::Inline)
+            });
+            if needs_flow_advance {
+                if !at_column_top(Some(ap))
+                    && let Some(prev_p) = ap.last_para_in_col.as_deref()
+                {
+                    ap.cursor_y += prev_p.para_style.space_after_pt;
+                }
+                ap.last_para_in_col = None;
+                ap.continued_border_para = None;
             }
-            ap.last_para_in_col = None;
-            ap.continued_border_para = None;
         }
 
         // Handle floating table (`w:tblpPr`) + `DoNotBreakWrappedTables` + wrap obstacles.
@@ -3873,9 +3914,10 @@ mod row_pagination {
                     settlement,
                 );
                 let rect = Rect::new(x0, y0, x0 + table.table_width_pt, y0 + total_h);
-                register_float_table_obstacle_and_cursor(ap, fp, rect);
-                ap.last_para_in_col = None;
-                ap.continued_border_para = None;
+                if register_float_table_obstacle_and_cursor(ap, fp, rect) {
+                    ap.last_para_in_col = None;
+                    ap.continued_border_para = None;
+                }
                 return Ok(());
             }
             return paginate_table_fragments(pages, &mut cursor, table, Some(fp), compat, settlement);
@@ -3975,7 +4017,7 @@ mod row_pagination {
         ap: &mut ActiveColumnPage,
         fp: TableFloatSpec,
         rect: Rect,
-    ) {
+    ) -> bool {
         let obs_rect = Rect::new(
             rect.x0 - fp.left_from_text_pt,
             rect.y0 - fp.top_from_text_pt,
@@ -3998,9 +4040,11 @@ mod row_pagination {
         let col_x0 = ap.spec.margin_left_pt + col.x_offset_pt;
         let col_x1 = col_x0 + col.width_pt;
         let side_room = (obs_rect.x0 - col_x0).max(col_x1 - obs_rect.x1);
+        let prev_y = ap.cursor_y;
         if fp.y_spec == Some(FloatYSpec::Inline) || side_room < 36.0 {
             ap.cursor_y = ap.cursor_y.max(rect.y1 + fp.bottom_from_text_pt);
         }
+        ap.cursor_y > prev_y + 1e-6
     }
 
     fn emit_whole_table_on_page(
@@ -4363,12 +4407,15 @@ mod row_pagination {
                 let rect = table_box.rect;
                 ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
                 if let Some(fp) = float_spec {
-                    register_float_table_obstacle_and_cursor(ap, fp, rect);
+                    if register_float_table_obstacle_and_cursor(ap, fp, rect) {
+                        ap.last_para_in_col = None;
+                        ap.continued_border_para = None;
+                    }
                 } else {
                     ap.cursor_y = rect.y1;
+                    ap.last_para_in_col = None;
+                    ap.continued_border_para = None;
                 }
-                ap.last_para_in_col = None;
-                ap.continued_border_para = None;
                 placed_any_table_frag = true;
             }
 
@@ -6473,5 +6520,103 @@ mod tests {
         assert!((row1_nogrid.cells[0].rect.width() - 50.0).abs() < 0.5);
         assert!((row1_nogrid.cells[1].rect.width() - 100.0).abs() < 0.5);
         assert!((row1_nogrid.cells[2].rect.width() - 100.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn floating_table_preserves_space_after_and_bordered_rows_include_horiz_border_pad() {
+        // 1) Text-anchored floating table advances past preceding paragraph's space_after (10pt).
+        let text_float_doc = |after_twips: u32| -> String {
+            format!(
+                r#"<w:p><w:pPr><w:spacing w:after="{after_twips}"/></w:pPr><w:r><w:t>Lead</w:t></w:r></w:p>
+                <w:tbl>
+                    <w:tblPr>
+                        <w:tblpPr w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="100"/>
+                        <w:tblW w:w="2000" w:type="dxa"/>
+                    </w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                    <w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:t>Follow</w:t></w:r></w:p>"#
+            )
+        };
+        let l0 = layout_wml(&text_float_doc(0), "", "");
+        let l200 = layout_wml(&text_float_doc(200), "", "");
+        let t0 = collect_tables(&l0)[0].1.rect.y0;
+        let t200 = collect_tables(&l200)[0].1.rect.y0;
+        assert!(
+            (t200 - t0 - 10.0).abs() < 0.25,
+            "text-anchored floating table must shift by 10pt spaceAfter: t0={t0}, t200={t200}"
+        );
+        let BlockBox::Paragraph(f0) = l0.pages[0].columns[0].blocks.last().expect("follow0") else {
+            panic!("expected trailing paragraph");
+        };
+        let BlockBox::Paragraph(f200) = l200.pages[0].columns[0].blocks.last().expect("follow200") else {
+            panic!("expected trailing paragraph");
+        };
+        assert!(
+            (f200.rect.y0 - f0.rect.y0 - 10.0).abs() < 0.25,
+            "paragraph following text-anchored float must preserve 10pt spaceAfter delta: f0={}, f200={}",
+            f0.rect.y0,
+            f200.rect.y0
+        );
+
+        // 2) Narrow page-anchored floating table (side_room >= 36pt) leaves preceding spaceAfter intact for following paragraph.
+        let page_float_doc = |after_twips: u32| -> String {
+            format!(
+                r#"<w:p><w:pPr><w:spacing w:after="{after_twips}"/></w:pPr><w:r><w:t>Lead</w:t></w:r></w:p>
+                <w:tbl>
+                    <w:tblPr>
+                        <w:tblpPr w:vertAnchor="page" w:horzAnchor="page" w:tblpX="5000" w:tblpY="1000"/>
+                        <w:tblW w:w="1200" w:type="dxa"/>
+                    </w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid>
+                    <w:tr><w:tc><w:p><w:r><w:t>Side</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:t>Follow</w:t></w:r></w:p>"#
+            )
+        };
+        let p0 = layout_wml(&page_float_doc(0), "", "");
+        let p200 = layout_wml(&page_float_doc(200), "", "");
+        let BlockBox::Paragraph(pf0) = p0.pages[0].columns[0].blocks.last().expect("pf0") else {
+            panic!("expected trailing paragraph");
+        };
+        let BlockBox::Paragraph(pf200) = p200.pages[0].columns[0].blocks.last().expect("pf200") else {
+            panic!("expected trailing paragraph");
+        };
+        assert!(
+            (pf200.rect.y0 - pf0.rect.y0 - 10.0).abs() < 0.25,
+            "narrow page-anchored float must preserve preceding 10pt spaceAfter for following para: pf0={}, pf200={}",
+            pf0.rect.y0,
+            pf200.rect.y0
+        );
+
+        // 3) Auto-height bordered rows include collapsed 0.5*top + 0.5*bottom border width (0.5pt for sz="4").
+        let border_doc = |with_borders: bool| -> String {
+            let bdr = if with_borders {
+                r#"<w:tblBorders><w:top w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/></w:tblBorders>"#
+            } else {
+                ""
+            };
+            format!(
+                r#"<w:tbl>
+                    <w:tblPr><w:tblW w:w="2000" w:type="dxa"/>{bdr}</w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                    <w:tr><w:tc><w:p/></w:tc></w:tr>
+                    <w:tr><w:tc><w:p/></w:tc></w:tr>
+                </w:tbl>"#
+            )
+        };
+        let nb = collect_tables(&layout_wml(&border_doc(false), "", ""))[0]
+            .1
+            .rect
+            .height();
+        let wb = collect_tables(&layout_wml(&border_doc(true), "", ""))[0]
+            .1
+            .rect
+            .height();
+        assert!(
+            ((wb - nb) - 1.0).abs() < 0.05,
+            "two 0.5pt-bordered auto rows must add 1.0pt over borderless ({nb} vs {wb})"
+        );
     }
 }

@@ -1814,7 +1814,15 @@ impl RunAccumulator {
         if let Some(name) = latin {
             self.style.font_family = Some(Arc::from(name));
         } else if attrs.contains_key("asciiTheme") || attrs.contains_key("hAnsiTheme") {
-            self.style.font_family = None;
+            let is_bidi_theme = [attrs.get("asciiTheme"), attrs.get("hAnsiTheme")]
+                .into_iter()
+                .flatten()
+                .any(|tok| matches!(tok.as_str(), "minorBidi" | "majorBidi" | "+mn-cs" | "+mj-cs"));
+            self.style.font_family = if is_bidi_theme {
+                Some(Arc::from("Times New Roman"))
+            } else {
+                None
+            };
         }
         if let Some(ea) = resolve_font_slot(
             attrs.get("eastAsiaTheme").map(String::as_str),
@@ -3733,5 +3741,83 @@ mod tests {
         assert_eq!(badges.get("de").map(String::as_str), Some("DE"));
         assert_eq!(badges.get("fr-CH").map(String::as_str), Some("FR-CH"));
         assert_eq!(badges.get("de-CH").map(String::as_str), Some("DE-CH"));
+    }
+
+    #[test]
+    fn unresolved_bidi_theme_in_latin_slot_falls_back_to_times_new_roman() {
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="MinorBidi">
+                    <w:rPr><w:rFonts w:asciiTheme="minorBidi" w:hAnsiTheme="minorBidi"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="MajorBidi">
+                    <w:rPr><w:rFonts w:asciiTheme="majorBidi" w:hAnsiTheme="majorBidi"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="ExplicitAscii">
+                    <w:rPr><w:rFonts w:asciiTheme="minorBidi" w:ascii="Verdana" w:hAnsi="Verdana"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="MinorHAnsi">
+                    <w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/></w:rPr>
+                </w:style>
+            </w:styles>"#
+        );
+        let empty_cs_theme = format!(
+            r#"<a:theme xmlns:a="{DML_NS}" name="Office Theme">
+                <a:themeElements>
+                    <a:fontScheme name="Office">
+                        <a:majorFont><a:latin typeface=""/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
+                        <a:minorFont><a:latin typeface=""/><a:ea typeface=""/><a:cs typeface=""/><a:font script="Arab" typeface="Arial"/></a:minorFont>
+                    </a:fontScheme>
+                </a:themeElements>
+            </a:theme>"#,
+            DML_NS = rocx_store::DRAWINGML_NS
+        );
+
+        // 1. Unresolved minorBidi / majorBidi with w:bidi="x-none" falls back to Times New Roman;
+        // explicit ascii wins; unresolved non-bidi minorHAnsi still clears to None.
+        let settings_xnone = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:themeFontLang w:val="en-US" w:bidi="x-none"/></w:settings>"#
+        );
+        let pkg_unres = build_test_pkg(&doc, &styles, &settings_xnone, Some(&empty_cs_theme), None);
+        let cas_unres = StyleCascade::from_package(
+            &pkg_unres,
+            &ThemeCatalog::from_package(&pkg_unres),
+            &CompatibilityProfile::from_package(&pkg_unres),
+        );
+        assert_eq!(
+            cas_unres.resolve_paragraph(Some("MinorBidi"), None, None).default_run_style.font_family.as_deref(),
+            Some("Times New Roman")
+        );
+        assert_eq!(
+            cas_unres.resolve_paragraph(Some("MajorBidi"), None, None).default_run_style.font_family.as_deref(),
+            Some("Times New Roman")
+        );
+        assert_eq!(
+            cas_unres.resolve_paragraph(Some("ExplicitAscii"), None, None).default_run_style.font_family.as_deref(),
+            Some("Verdana")
+        );
+        assert_eq!(
+            cas_unres.resolve_paragraph(Some("MinorHAnsi"), None, None).default_run_style.font_family.as_deref(),
+            None
+        );
+
+        // 2. Resolved minorBidi via themeFontLang w:bidi="ar-SA" uses the supplemental font ("Arial").
+        let settings_ar = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:themeFontLang w:val="en-US" w:bidi="ar-SA"/></w:settings>"#
+        );
+        let pkg_res = build_test_pkg(&doc, &styles, &settings_ar, Some(&empty_cs_theme), None);
+        let cas_res = StyleCascade::from_package(
+            &pkg_res,
+            &ThemeCatalog::from_package(&pkg_res),
+            &CompatibilityProfile::from_package(&pkg_res),
+        );
+        assert_eq!(
+            cas_res.resolve_paragraph(Some("MinorBidi"), None, None).default_run_style.font_family.as_deref(),
+            Some("Arial")
+        );
     }
 }

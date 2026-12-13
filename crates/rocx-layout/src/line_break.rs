@@ -3431,14 +3431,18 @@ fn compute_empty_line_metrics(
     measurer: &dyn TextMeasurer,
     grid_pitch_pt: Option<f64>,
 ) -> (f64, f64) {
-    let rs = &para_style.default_run_style;
+    let rs = para_style.mark_run_style();
     let fam = rs.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
     let size = f64::from(rs.font_size_pt.max(1.0));
     let (asc_raw, desc_raw, gap_raw) = measurer.font_line_metrics(fam, size, rs.is_bold());
     let asc = if asc_raw > 0.0 { asc_raw } else { size * 0.8 };
     let desc = if desc_raw > 0.0 { desc_raw } else { size * 0.2 };
     let gap = gap_raw.max(0.0);
-    let natural = (asc + desc + gap).max(DEFAULT_LINE_HEIGHT_FALLBACK * (size / 11.0));
+    let natural = if asc_raw > 0.0 || desc_raw > 0.0 {
+        (asc + desc + gap).max(1.0)
+    } else {
+        (asc + desc + gap).max(DEFAULT_LINE_HEIGHT_FALLBACK * (size / 11.0))
+    };
     apply_line_spacing_and_grid(
         &para_style.line_spacing,
         natural,
@@ -5890,7 +5894,7 @@ impl LineMarkCollector {
                 x_bounds.1
             };
             let para_font_size =
-                f64::from(effective_run_font_size(&ctx.para_style.default_run_style));
+                f64::from(effective_run_font_size(ctx.para_style.mark_run_style()));
             out.push(FormattingMarkBox {
                 kind: FormattingMarkKind::ParagraphMark,
                 x_pt: para_mark_x,
@@ -19605,6 +19609,85 @@ mod tests {
             col_right - 36.0,
             seg0.x_pt,
             seg0.x_pt + seg0.width_pt
+        );
+    }
+
+    #[test]
+    fn empty_paragraph_uses_mark_run_style_for_height_and_cs_lane() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:rPr><w:sz w:val="2"/><w:szCs w:val="22"/></w:rPr></w:pPr>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:bidi/><w:rPr><w:rtl/><w:sz w:val="12"/><w:szCs w:val="36"/></w:rPr></w:pPr>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:rPr><w:sz w:val="12"/><w:szCs w:val="36"/></w:rPr></w:pPr>
+                </w:p>
+                <w:p/>
+                <w:p>
+                    <w:pPr><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:pPr>
+                </w:p>
+                <w:p>
+                    <w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr><w:t>X</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("empty paragraph mark style layout");
+        let blocks = &layout.pages[0].columns[0].blocks;
+
+        let BlockBox::Paragraph(p_ltr_tiny) = &blocks[0] else {
+            panic!("expected paragraph 0");
+        };
+        let BlockBox::Paragraph(p_rtl_cs) = &blocks[1] else {
+            panic!("expected paragraph 1");
+        };
+        let BlockBox::Paragraph(p_ltr_small) = &blocks[2] else {
+            panic!("expected paragraph 2");
+        };
+        let BlockBox::Paragraph(p_default) = &blocks[3] else {
+            panic!("expected paragraph 3");
+        };
+        let BlockBox::Paragraph(p_tnr_empty) = &blocks[4] else {
+            panic!("expected paragraph 4");
+        };
+        let BlockBox::Paragraph(p_tnr_text) = &blocks[5] else {
+            panic!("expected paragraph 5");
+        };
+
+        let h_ltr_tiny = p_ltr_tiny.empty_line_height_pt;
+        let h_rtl_cs = p_rtl_cs.empty_line_height_pt;
+        let h_ltr_small = p_ltr_small.empty_line_height_pt;
+        let h_default = p_default.empty_line_height_pt;
+        let h_tnr_empty = p_tnr_empty.empty_line_height_pt;
+        let h_tnr_text = p_tnr_text.lines[0].rect.height();
+
+        assert!(
+            h_ltr_tiny < 3.0 && p_ltr_tiny.rect.height() < 3.0,
+            "1pt LTR mark_run_style must shrink empty paragraph height, got empty={h_ltr_tiny} rect={}",
+            p_ltr_tiny.rect.height()
+        );
+        assert!(
+            h_rtl_cs > 18.0 && h_rtl_cs > h_ltr_small * 2.0,
+            "18pt RTL/CS mark_run_style ({h_rtl_cs}) must outweigh 6pt LTR mark ({h_ltr_small})"
+        );
+        assert!(
+            h_default > 12.0 && p_default.rect.height() > 12.0,
+            "empty paragraph without pPr/rPr must retain 12pt default_run_style height, got empty={h_default} rect={}",
+            p_default.rect.height()
+        );
+        assert!(
+            (h_tnr_empty - h_tnr_text).abs() < 0.1,
+            "empty 12pt TNR height ({h_tnr_empty}) must match non-empty line height ({h_tnr_text}) within 0.1pt"
         );
     }
 }
