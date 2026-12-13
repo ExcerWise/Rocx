@@ -3662,10 +3662,14 @@ fn consume_next_line_atoms(
                     &work[*atom_idx + 1..],
                     line_start_override,
                 )?;
-                if cur_w > 1e-6
-                    && next_w > avail + 1e-6
-                    && has_visible_content_before_break(&work[*atom_idx + 1..])
-                {
+                if should_wrap_overflowing_tab(
+                    ctx,
+                    &cur,
+                    cur_w,
+                    next_w,
+                    avail,
+                    &work[*atom_idx + 1..],
+                )? {
                     return Ok(ConsumedLineStep::plain(cur, false, false));
                 }
                 cur_w = next_w;
@@ -3807,6 +3811,137 @@ fn has_visible_content_before_break(atoms: &[LineAtom]) -> bool {
         }
     }
     false
+}
+
+fn should_wrap_overflowing_tab(
+    ctx: &LineBuildCtx<'_>,
+    cur: &[LineAtom],
+    cur_w: f64,
+    next_w: f64,
+    avail: f64,
+    following_atoms: &[LineAtom],
+) -> Result<bool, LayoutError> {
+    if cur.is_empty() || cur_w <= 1e-6 {
+        return Ok(false);
+    }
+    if next_w > avail + 1e-6 && has_visible_content_before_break(following_atoms) {
+        return Ok(true);
+    }
+    Ok(
+        measure_first_unbreakable_after_tab(ctx, following_atoms)?
+            .is_some_and(|w| next_w + w > avail + 1e-6),
+    )
+}
+
+fn first_linebreak_after_non_space(
+    text: &str,
+    prior_has_non_space: bool,
+    word_wrap: bool,
+) -> Option<usize> {
+    for (byte_idx, kind) in linebreaks(text) {
+        if byte_idx == 0 || byte_idx >= text.len() {
+            continue;
+        }
+        if kind == BreakOpportunity::Mandatory && text[..byte_idx].ends_with('\n') {
+            continue;
+        }
+        if word_wrap && is_mid_hangul_word_break(text, byte_idx) {
+            continue;
+        }
+        if prior_has_non_space || text[..byte_idx].chars().any(|c| c != ' ') {
+            return Some(byte_idx);
+        }
+    }
+    None
+}
+
+fn measure_first_unbreakable_after_tab(
+    ctx: &LineBuildCtx<'_>,
+    following_atoms: &[LineAtom],
+) -> Result<Option<f64>, LayoutError> {
+    let mut total_w = 0.0_f64;
+    let mut seen_non_space = false;
+    let mut prev_text: Option<(char, ResolvedRunStyle)> = None;
+    let word_wrap = ctx.para_style.word_wrap();
+
+    for atom in following_atoms {
+        match atom {
+            LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => {}
+            LineAtom::Tab(_) | LineAtom::Break(_) => break,
+            LineAtom::Drawing(d) => {
+                if !seen_non_space {
+                    total_w += d.width_pt;
+                    seen_non_space = true;
+                }
+                break;
+            }
+            LineAtom::AttachmentCard(c) => {
+                if !seen_non_space {
+                    total_w += c.card.rect.width();
+                    seen_non_space = true;
+                }
+                break;
+            }
+            LineAtom::Math(m) => {
+                if !seen_non_space {
+                    total_w += m.math.rect.width();
+                    seen_non_space = true;
+                }
+                break;
+            }
+            LineAtom::NoteRef(nr) => {
+                if !seen_non_space {
+                    let label = resolve_note_ref_label(nr, ctx.note_marks, ctx.active_note_id);
+                    if !label.is_empty() {
+                        total_w += measure_text_advance(ctx, &label, &note_ref_run_style(nr))?;
+                        seen_non_space = true;
+                    }
+                }
+                if seen_non_space {
+                    break;
+                }
+            }
+            LineAtom::Text(txt) => {
+                if txt.text.is_empty() {
+                    continue;
+                }
+                let gap = prev_text
+                    .as_ref()
+                    .and_then(|(pc, ps)| {
+                        txt.text.chars().next().map(|fc| {
+                            cjk_boundary_gap(*pc, ps, fc, &txt.style, ctx.para_style, ctx.compat)
+                        })
+                    })
+                    .unwrap_or(0.0);
+                if let Some(split_b) =
+                    first_linebreak_after_non_space(&txt.text, seen_non_space, word_wrap)
+                {
+                    let slice = txt.text[..split_b].trim_end_matches(' ');
+                    if !slice.is_empty() {
+                        total_w += gap + measure_text_advance(ctx, slice, &txt.style)?;
+                        seen_non_space = true;
+                    }
+                    break;
+                }
+                let has_non_space_atom = txt.text.chars().any(|c| c != ' ');
+                if has_non_space_atom && txt.text.ends_with(' ') {
+                    let trimmed = txt.text.trim_end_matches(' ');
+                    total_w += gap + measure_text_advance(ctx, trimmed, &txt.style)?;
+                    seen_non_space = true;
+                    break;
+                }
+                if has_non_space_atom {
+                    seen_non_space = true;
+                }
+                total_w += gap + measure_text_advance(ctx, &txt.text, &txt.style)?;
+                if let Some(last_ch) = txt.text.chars().last() {
+                    prev_text = Some((last_ch, txt.style.clone()));
+                }
+            }
+        }
+    }
+
+    Ok(seen_non_space.then_some(total_w))
 }
 
 fn advance_cur_w_for_tab(
@@ -5090,7 +5225,12 @@ fn resolve_tab_stop_for_atom(
     ctx: &LineBuildCtx<'_>,
 ) -> ResolvedTabStop {
     let Some(ptab) = tab.positional else {
-        return find_effective_tab_stop(pen_rel, ctx.para_style, ctx.default_tab_stop_pt);
+        return find_effective_tab_stop(
+            pen_rel,
+            ctx.para_style,
+            ctx.default_tab_stop_pt,
+            ctx.compat,
+        );
     };
     let (ref_left, ref_right) = if ptab.relative_to_indent {
         let left = ctx.para_style.indent_left_pt;
@@ -5116,15 +5256,33 @@ fn find_effective_tab_stop(
     pen_rel: f64,
     para_style: &ResolvedParagraphStyle,
     default_tab_stop_pt: f64,
+    compat: &CompatibilityProfile,
 ) -> ResolvedTabStop {
-    for stop in para_style.tab_stops.iter() {
-        if !matches!(
-            stop.alignment,
-            TabStopAlignment::Clear | TabStopAlignment::Bar
-        ) && stop.position_pt > pen_rel + 1e-6
-        {
-            return *stop;
-        }
+    let hang_stop = (para_style.indent_hanging_pt > 1e-6
+        && !compat.applies(CompatibilityRule::NoTabHangInd)
+        && para_style.indent_left_pt > pen_rel + 1e-6)
+        .then_some(para_style.indent_left_pt);
+    let custom_stop = para_style
+        .tab_stops
+        .iter()
+        .find(|stop| {
+            !matches!(
+                stop.alignment,
+                TabStopAlignment::Clear | TabStopAlignment::Bar
+            ) && stop.position_pt > pen_rel + 1e-6
+        })
+        .copied();
+    if let Some(hang_x) = hang_stop
+        && custom_stop.is_none_or(|c| c.position_pt > hang_x + 1e-6)
+    {
+        return ResolvedTabStop {
+            position_pt: hang_x,
+            alignment: TabStopAlignment::Left,
+            leader: TabStopLeader::None,
+        };
+    }
+    if let Some(stop) = custom_stop {
+        return stop;
     }
     let step = default_tab_stop_pt.max(6.0);
     let next_pos = ((pen_rel / step + 1e-9).floor() + 1.0) * step;
@@ -18256,5 +18414,130 @@ mod tests {
             x0_of(2),
             x0_of(3)
         );
+    }
+
+    #[test]
+    fn hanging_indent_provides_automatic_left_tab_stop_unless_no_tab_hang_ind_is_set() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="18"/></w:rPr></w:style></w:styles>"#
+        );
+        // Page width 7588 twips = 379.4pt, margins 1000 twips = 50pt => col [50..329.4] (width 279.4pt).
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="right" w:pos="9214"/></w:tabs><w:ind w:left="370" w:hanging="301"/></w:pPr>
+                    <w:r><w:tab/><w:t>Anzahl</w:t><w:tab/><w:t>12</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="left" w:pos="500"/><w:tab w:val="right" w:pos="9214"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr>
+                    <w:r><w:tab/><w:t>CustomFirst</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="7588" w:h="14000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let default_settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let no_hang_settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:noTabHangInd/></w:compat></w:settings>"#
+        );
+        let measurer = bundled_measurer();
+
+        let pkg_def = crate::tests::build_test_pkg(&doc, &styles, &default_settings, None, None);
+        let lay_def = layout_document_full(&pkg_def, &measurer, None, &LayoutOptions::default())
+            .expect("hanging auto tab layout");
+        let BlockBox::Paragraph(p0) = &lay_def.pages[0].columns[0].blocks[0] else {
+            panic!("expected p0");
+        };
+        assert_eq!(p0.lines.len(), 1);
+        let first_x0 = p0.lines[0].runs[0].x_pt;
+        let second_x1 = p0.lines[0].runs[1].x_pt + p0.lines[0].runs[1].width_pt;
+        // First tab lands at margin (50pt) + left indent (370 twips = 18.5pt) = 68.5pt.
+        assert!(
+            (first_x0 - 68.5).abs() < 0.5,
+            "first tab must land at hanging left indent 68.5pt, got {first_x0}"
+        );
+        // Second tab reaches clamped right tab at col right edge (50 + 279.4 = 329.4pt).
+        assert!(
+            (second_x1 - 329.4).abs() < 1.0,
+            "second tab must land flush at right edge 329.4pt, got {second_x1}"
+        );
+
+        let BlockBox::Paragraph(p1) = &lay_def.pages[0].columns[0].blocks[1] else {
+            panic!("expected p1");
+        };
+        // Custom tab at 500 twips (25pt, after line-0 start 18pt) precedes hanging indent (36pt), so it wins: 50 + 25 = 75pt.
+        assert!(
+            (p1.lines[0].runs[0].x_pt - 75.0).abs() < 0.5,
+            "earlier custom tab at 75pt must override hanging indent, got {}",
+            p1.lines[0].runs[0].x_pt
+        );
+
+        let pkg_no = crate::tests::build_test_pkg(&doc, &styles, &no_hang_settings, None, None);
+        let lay_no = layout_document_full(&pkg_no, &measurer, None, &LayoutOptions::default())
+            .expect("noTabHangInd layout");
+        let BlockBox::Paragraph(p0_no) = &lay_no.pages[0].columns[0].blocks[0] else {
+            panic!("expected p0 with noTabHangInd");
+        };
+        // With noTabHangInd, the first tab jumps directly to the right tab stop, overflowing "12" to line 2 or pushing right.
+        assert!(
+            p0_no.lines[0].runs[0].x_pt > 250.0,
+            "noTabHangInd must skip hanging indent stop and jump to right tab stop, got {}",
+            p0_no.lines[0].runs[0].x_pt
+        );
+    }
+
+    #[test]
+    fn tab_wraps_with_overflowing_first_unbreakable_word_onto_next_line() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings =
+            format!(r#"<w:settings xmlns:w="{WML_NS}"><w:defaultTabStop w:val="709"/></w:settings>"#);
+        // Content width = 10000 - 2000 = 8000 twips = 400pt (x=50..450). Custom left tab at 4111 twips = 205.55pt.
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="left" w:pos="4111"/></w:tabs><w:ind w:left="360" w:hanging="360"/></w:pPr>
+                    <w:r><w:t>Abschlussdokumente, Pruefungsbescheide, alpha </w:t><w:tab/><w:t>Studienabschlussbescheinigungen</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="left" w:pos="4111"/></w:tabs></w:pPr>
+                    <w:r><w:t>Short </w:t><w:tab/><w:t>Fits</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:r><w:tab/><w:t>SupercalifragilisticexpialidociousSupercalifragilisticexpialidociousSupercalifragilisticexpialidocious</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="10000" w:h="14000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("tab word wrap layout");
+
+        let blocks = &layout.pages[0].columns[0].blocks;
+        // 1) Tab + overflowing unbreakable word wraps together to line 2 and aligns at custom tab stop (50 + 205.55 = 255.55pt).
+        let BlockBox::Paragraph(p0) = &blocks[0] else {
+            panic!("expected p0");
+        };
+        assert_eq!(p0.lines.len(), 2, "tab + overflowing word must wrap to line 2");
+        assert_eq!(p0.lines[1].runs.len(), 1);
+        assert!(
+            (p0.lines[1].runs[0].x_pt - 255.55).abs() < 1.0,
+            "wrapped tab must align word at 255.55pt, got {}",
+            p0.lines[1].runs[0].x_pt
+        );
+
+        // 2) Tab + fitting word remains on line 1.
+        let BlockBox::Paragraph(p1) = &blocks[1] else {
+            panic!("expected p1");
+        };
+        assert_eq!(p1.lines.len(), 1);
+        assert!((p1.lines[0].runs[1].x_pt - 255.55).abs() < 1.0);
+
+        // 3) Leading tab + overlong unbreakable word terminates cleanly via emergency break.
+        let BlockBox::Paragraph(p2) = &blocks[2] else {
+            panic!("expected p2");
+        };
+        assert!(p2.lines.len() >= 2);
     }
 }

@@ -115,11 +115,14 @@ pub(crate) struct DocStyleEntry {
 }
 
 /// Decoded list level definition for `word/numbering.xml`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct DocListLevel {
     pub(crate) nfc: u8,
     pub(crate) start_at: i32,
+    pub(crate) jc: u8,
+    pub(crate) ixch_follow: u8,
     pub(crate) text: String,
+    pub(crate) pap: DocParaProps,
 }
 
 /// Decoded abstract list (`LSTF` + `LVL`) and override (`LFO`).
@@ -225,8 +228,9 @@ impl DocFormattingCatalog {
             .map(|b| parse_chpx_fkps(word_doc, b))
             .unwrap_or_default();
         let lists = parse_list_tables(
-            fib.slice_table(table, fib.plf_lst),
+            fib.slice_table_from_header(table, fib.plf_lst),
             fib.slice_table(table, fib.plf_lfo),
+            data_stream,
         );
         let sections = fib
             .slice_table(table, fib.plcfsed)
@@ -796,7 +800,11 @@ fn decode_table_def(
     }
 }
 
-fn parse_list_tables(plf_lst: Option<&[u8]>, plf_lfo: Option<&[u8]>) -> DocListTables {
+fn parse_list_tables(
+    plf_lst: Option<&[u8]>,
+    plf_lfo: Option<&[u8]>,
+    data_stream: &[u8],
+) -> DocListTables {
     let mut lists = BTreeMap::new();
     let mut lfo_to_lsid = Vec::new();
 
@@ -828,9 +836,27 @@ fn parse_list_tables(plf_lst: Option<&[u8]>, plf_lfo: Option<&[u8]>) -> DocListT
                 }
                 let start_at = read_i32_le(lst_bytes, pos).unwrap_or(1);
                 let nfc = lst_bytes[pos + 4];
+                let jc = lst_bytes[pos + 5] & 0x03;
+                let ixch_follow = lst_bytes[pos + 15];
                 let cb_grpprl_chpx = usize::from(lst_bytes[pos + 24]);
                 let cb_grpprl_papx = usize::from(lst_bytes[pos + 25]);
-                pos += 28 + cb_grpprl_papx + cb_grpprl_chpx;
+                let Some(papx_end) = pos
+                    .checked_add(28)
+                    .and_then(|p| p.checked_add(cb_grpprl_papx))
+                else {
+                    break;
+                };
+                let Some(chpx_end) = papx_end.checked_add(cb_grpprl_chpx) else {
+                    break;
+                };
+                if chpx_end > lst_bytes.len() {
+                    break;
+                }
+                let mut pap = DocParaProps::default();
+                if cb_grpprl_papx > 0 {
+                    apply_papx_sprms(&lst_bytes[pos + 28..papx_end], data_stream, 0, &mut pap);
+                }
+                pos = chpx_end;
                 let text = if pos + 2 <= lst_bytes.len() {
                     let cch = usize::from(read_u16_le(lst_bytes, pos).unwrap_or(0));
                     pos += 2;
@@ -855,7 +881,10 @@ fn parse_list_tables(plf_lst: Option<&[u8]>, plf_lfo: Option<&[u8]>) -> DocListT
                 levels.push(DocListLevel {
                     nfc,
                     start_at,
+                    jc,
+                    ixch_follow,
                     text,
+                    pap,
                 });
             }
             if !levels.is_empty() {
@@ -1168,5 +1197,116 @@ mod tests {
                 ..DocSectionProps::default()
             }
         );
+    }
+
+    #[test]
+    fn parses_plf_lst_levels_past_lstf_header_and_decodes_lvl_papx() {
+        use super::{DocTabStop, parse_list_tables};
+        use crate::doc::fib::{FcLcb, WordFib};
+
+        // Construct a table stream where PlfLst header covers ONLY 2 + 1*28 = 30 bytes,
+        // and the single-level LVL record sits immediately after fc + lcb.
+        let mut table = vec![0u8; 8];
+        let fc_lst = u32::try_from(table.len()).unwrap();
+        table.extend_from_slice(&1u16.to_le_bytes()); // cLst = 1
+        let mut lstf = [0u8; 28];
+        lstf[..4].copy_from_slice(&0x3423_5845u32.to_le_bytes());
+        lstf[26..28].copy_from_slice(&0x0001u16.to_le_bytes()); // fSimpleList => 1 level
+        table.extend_from_slice(&lstf);
+        let lcb_lst = u32::try_from(table.len()).unwrap() - fc_lst;
+
+        // LVL: start=1, nfc=1 (upperRoman), jc=2 (right), ixchFollow=0 (tab), papx + xst
+        let lvl_papx: [u8; 17] = [
+            0x0F, 0x84, 0x6F, 0x05, // sprmPDxaLeft = 1391
+            0x11, 0x84, 0x4C, 0xFF, // sprmPDxaLeft1 = -180
+            0x15, 0xC6, 5, 0, 1, 0x6F, 0x05, 0x06, // sprmPChgTabs: pos=1391, jc=6 (num)
+            0x00,
+        ];
+        // Truncate trailing 0x00 so papx is exactly 16 bytes
+        let lvl_papx = &lvl_papx[..16];
+        let mut lvl = [0u8; 28];
+        lvl[..4].copy_from_slice(&1i32.to_le_bytes());
+        lvl[4] = 1; // upperRoman
+        lvl[5] = 2; // jc = right
+        lvl[15] = 0; // tab follow
+        lvl[24] = 0; // cbGrpprlChpx
+        lvl[25] = u8::try_from(lvl_papx.len()).unwrap();
+        table.extend_from_slice(&lvl);
+        table.extend_from_slice(lvl_papx);
+        // xst: "\u{0000}." (2 UTF-16 code units)
+        table.extend_from_slice(&2u16.to_le_bytes());
+        table.extend_from_slice(&0u16.to_le_bytes());
+        table.extend_from_slice(&(u16::from(b'.')).to_le_bytes());
+
+        // PlfLfo: cLfo = 1 pointing to lsid 0x34235845
+        let fc_lfo = u32::try_from(table.len()).unwrap();
+        table.extend_from_slice(&1u32.to_le_bytes());
+        let mut lfo = [0u8; 16];
+        lfo[..4].copy_from_slice(&0x3423_5845u32.to_le_bytes());
+        table.extend_from_slice(&lfo);
+        let lcb_lfo = u32::try_from(table.len()).unwrap() - fc_lfo;
+
+        let fib = WordFib {
+            is_ww8: true,
+            n_fib: 0x00C1,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: 0,
+            ccp_ftn: 0,
+            ccp_hdd: 0,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb::default(),
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb {
+                fc: fc_lst,
+                lcb: lcb_lst,
+            },
+            plf_lfo: FcLcb {
+                fc: fc_lfo,
+                lcb: lcb_lfo,
+            },
+        };
+
+        let sliced = fib.slice_table_from_header(&table, fib.plf_lst);
+        assert!(sliced.is_some());
+        let tables = parse_list_tables(sliced, fib.slice_table(&table, fib.plf_lfo), &[]);
+        assert_eq!(tables.lfo_to_lsid, vec![0x3423_5845]);
+        let lvls = tables.lists.get(&0x3423_5845).expect("decoded list levels");
+        assert_eq!(lvls.len(), 1);
+        assert_eq!(lvls[0].nfc, 1);
+        assert_eq!(lvls[0].jc, 2);
+        assert_eq!(lvls[0].ixch_follow, 0);
+        assert_eq!(lvls[0].text, "\u{0000}.");
+        assert_eq!(lvls[0].pap.left_indent_twips, Some(1391));
+        assert_eq!(lvls[0].pap.first_indent_twips, Some(-180));
+        assert_eq!(
+            lvls[0].pap.tab_stops,
+            vec![DocTabStop {
+                pos_twips: 1391,
+                jc: 6,
+                leader: 0,
+            }]
+        );
+
+        // Edge case: truncated LVL / empty slices do not panic.
+        let empty = parse_list_tables(None, None, &[]);
+        assert!(empty.lists.is_empty());
+        assert!(empty.lfo_to_lsid.is_empty());
+        let trunc = parse_list_tables(Some(&table[fc_lst as usize..fc_lst as usize + 35]), None, &[]);
+        assert!(trunc.lists.is_empty());
     }
 }

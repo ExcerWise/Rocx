@@ -192,4 +192,23 @@ impl WordFib {
         let end = start.checked_add(len)?;
         table.get(start..end)
     }
+
+    /// Reads table slice from `span.fc` through `table.len()`, verifying the header span fits.
+    pub(crate) fn slice_table_from_header<'a>(
+        &self,
+        table: &'a [u8],
+        span: FcLcb,
+    ) -> Option<&'a [u8]> {
+        let _ = self.n_fib;
+        if span.lcb < 2 {
+            return None;
+        }
+        let start = usize::try_from(span.fc).ok()?;
+        let len = usize::try_from(span.lcb).ok()?;
+        let header_end = start.checked_add(len)?;
+        if header_end > table.len() {
+            return None;
+        }
+        table.get(start..)
+    }
 }

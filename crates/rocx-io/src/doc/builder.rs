@@ -1221,31 +1221,7 @@ fn write_common_ppr_fields(
             r#"<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{ilfo}"/></w:numPr>"#
         );
     }
-    if !pp.tab_stops.is_empty() {
-        out.push_str("<w:tabs>");
-        for stop in &pp.tab_stops {
-            let val = match stop.jc {
-                1 => "center",
-                2 => "right",
-                3 => "decimal",
-                4 => "bar",
-                _ => "left",
-            };
-            let leader = match stop.leader {
-                1 => Some("dot"),
-                2 => Some("hyphen"),
-                3 | 4 => Some("underscore"),
-                5 => Some("middleDot"),
-                _ => None,
-            };
-            let _ = write!(out, r#"<w:tab w:val="{val}" w:pos="{}""#, stop.pos_twips);
-            if let Some(l) = leader {
-                let _ = write!(out, r#" w:leader="{l}""#);
-            }
-            out.push_str("/>");
-        }
-        out.push_str("</w:tabs>");
-    }
+    write_tabs_xml(&pp.tab_stops, out);
     let line_attr = doc_line_spacing_attrs(pp.line_spacing_raw);
     if pp.space_before_twips.is_some() || pp.space_after_twips.is_some() || line_attr.is_some() {
         out.push_str("<w:spacing");
@@ -1260,26 +1236,7 @@ fn write_common_ppr_fields(
         }
         out.push_str("/>");
     }
-    if pp.left_indent_twips.is_some()
-        || pp.right_indent_twips.is_some()
-        || pp.first_indent_twips.is_some()
-    {
-        out.push_str("<w:ind");
-        if let Some(l) = pp.left_indent_twips {
-            let _ = write!(out, r#" w:left="{l}""#);
-        }
-        if let Some(r) = pp.right_indent_twips {
-            let _ = write!(out, r#" w:right="{r}""#);
-        }
-        if let Some(f) = pp.first_indent_twips {
-            if f >= 0 {
-                let _ = write!(out, r#" w:firstLine="{f}""#);
-            } else {
-                let _ = write!(out, r#" w:hanging="{}""#, -f);
-            }
-        }
-        out.push_str("/>");
-    }
+    write_ind_xml(pp, out);
     if let Some(jc) = pp.jc {
         let val = match jc {
             1 => "center",
@@ -1643,6 +1600,97 @@ fn build_numbering_xml(
     Ok(Some(out))
 }
 
+fn write_tabs_xml(stops: &[crate::doc::sprm::DocTabStop], out: &mut String) {
+    if stops.is_empty() {
+        return;
+    }
+    out.push_str("<w:tabs>");
+    for stop in stops {
+        let val = match stop.jc {
+            1 => "center",
+            2 => "right",
+            3 => "decimal",
+            4 => "bar",
+            6 => "num",
+            _ => "left",
+        };
+        let leader = match stop.leader {
+            1 => Some("dot"),
+            2 => Some("hyphen"),
+            3 | 4 => Some("underscore"),
+            5 => Some("middleDot"),
+            _ => None,
+        };
+        let _ = write!(out, r#"<w:tab w:val="{val}" w:pos="{}""#, stop.pos_twips);
+        if let Some(l) = leader {
+            let _ = write!(out, r#" w:leader="{l}""#);
+        }
+        out.push_str("/>");
+    }
+    out.push_str("</w:tabs>");
+}
+
+fn write_ind_xml(pp: &DocParaProps, out: &mut String) {
+    if pp.left_indent_twips.is_none()
+        && pp.right_indent_twips.is_none()
+        && pp.first_indent_twips.is_none()
+    {
+        return;
+    }
+    out.push_str("<w:ind");
+    if let Some(l) = pp.left_indent_twips {
+        let _ = write!(out, r#" w:left="{l}""#);
+    }
+    if let Some(r) = pp.right_indent_twips {
+        let _ = write!(out, r#" w:right="{r}""#);
+    }
+    if let Some(f) = pp.first_indent_twips {
+        if f >= 0 {
+            let _ = write!(out, r#" w:firstLine="{f}""#);
+        } else {
+            let _ = write!(out, r#" w:hanging="{}""#, -f);
+        }
+    }
+    out.push_str("/>");
+}
+
+fn format_num_level_text(ilvl: usize, nfc: u8, raw: &str) -> String {
+    if nfc == 23 {
+        let mut out = String::with_capacity(raw.len().max(3));
+        for ch in raw.chars() {
+            let mapped = match ch {
+                '\u{F0B7}' | '\u{00B7}' => '\u{2022}',
+                '\u{F0A7}' => '\u{25AA}',
+                '\u{F0A8}' => '\u{25C6}',
+                '\u{F0D8}' => '\u{27A2}',
+                '\u{F0FC}' => '\u{2713}',
+                '\u{F000}'..='\u{F0FF}' => '\u{2022}',
+                _ => ch,
+            };
+            out.push(mapped);
+        }
+        return if out.is_empty() {
+            "\u{2022}".to_owned()
+        } else {
+            out
+        };
+    }
+    if raw.is_empty() {
+        return format!("%{}.", ilvl + 1);
+    }
+    let mut out = String::with_capacity(raw.len() + 2);
+    for c in raw.chars() {
+        let u = c as u32;
+        if u < 9 {
+            out.push('%');
+            out.push(char::from_u32('1' as u32 + u).unwrap_or('1'));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn write_num_level(
     ilvl: usize,
     lvl: &DocListLevel,
@@ -1655,34 +1703,41 @@ fn write_num_level(
         2 => "lowerRoman",
         3 => "upperLetter",
         4 => "lowerLetter",
+        5 => "ordinal",
+        22 => "decimalZero",
         23 => "bullet",
+        255 => "none",
         _ => "decimal",
     };
-    let txt = if lvl.nfc == 23 {
-        "\u{2022}".to_owned()
-    } else if lvl.text.is_empty() {
-        format!("%{}.", ilvl + 1)
-    } else {
-        lvl.text
-            .chars()
-            .map(|c| {
-                let u = c as u32;
-                if u < 9 {
-                    char::from_u32('1' as u32 + u).unwrap_or('1')
-                } else {
-                    c
-                }
-            })
-            .collect()
+    let lvl_jc = match lvl.jc {
+        1 => "center",
+        2 => "right",
+        _ => "left",
     };
+    let suff_xml = match lvl.ixch_follow {
+        1 => r#"<w:suff w:val="space"/>"#,
+        2 => r#"<w:suff w:val="nothing"/>"#,
+        _ => "",
+    };
+    let txt = format_num_level_text(ilvl, lvl.nfc, &lvl.text);
     let clean_txt = sanitize_xml_chars(&txt, warnings);
     let esc_txt = escape_xml_attr(&clean_txt)?;
     let _ = write!(
         out,
-        r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="{}"/><w:numFmt w:val="{num_fmt}"/><w:lvlText w:val="{esc_txt}"/><w:pPr><w:ind w:left="{}" w:hanging="360"/></w:pPr></w:lvl>"#,
+        r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="{}"/><w:numFmt w:val="{num_fmt}"/>{suff_xml}<w:lvlText w:val="{esc_txt}"/><w:lvlJc w:val="{lvl_jc}"/>"#,
         lvl.start_at.max(0),
-        (ilvl + 1) * 720
     );
+    let has_ppr = !lvl.pap.tab_stops.is_empty()
+        || lvl.pap.left_indent_twips.is_some()
+        || lvl.pap.right_indent_twips.is_some()
+        || lvl.pap.first_indent_twips.is_some();
+    if has_ppr {
+        out.push_str("<w:pPr>");
+        write_tabs_xml(&lvl.pap.tab_stops, out);
+        write_ind_xml(&lvl.pap, out);
+        out.push_str("</w:pPr>");
+    }
+    out.push_str("</w:lvl>");
     Ok(())
 }
 
@@ -2052,6 +2107,7 @@ mod tests {
                 nfc: 0,
                 start_at: 1,
                 text: "\u{0000}.\x0B\x0C".to_owned(),
+                ..DocListLevel::default()
             }],
         );
         fmt.lists.lfo_to_lsid.push(7);
@@ -2552,6 +2608,88 @@ mod tests {
         write_sect_pr_xml(&sec, None, None, &mut sec_out);
         assert!(sec_out.contains(
             r#"<w:pgMar w:top="1000" w:right="1440" w:bottom="1200" w:left="1440" w:header="567" w:footer="425" w:gutter="0"/>"#
+        ));
+    }
+
+    #[test]
+    fn build_numbering_xml_emits_schema_ordered_lvl_ppr_tabs_and_bullets() {
+        use super::{DocFormattingCatalog, WordFib, build_numbering_xml};
+        use crate::doc::sprm::{DocListLevel, DocParaProps, DocTabStop};
+
+        let fib = WordFib {
+            is_ww8: false,
+            n_fib: 0,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: 0,
+            ccp_ftn: 0,
+            ccp_hdd: 0,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb::default(),
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        };
+        let mut fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        fmt.lists.lists.insert(
+            42,
+            vec![
+                DocListLevel {
+                    nfc: 1,
+                    start_at: 2,
+                    jc: 2,
+                    ixch_follow: 1,
+                    text: "\u{0000}.\u{0001}".to_owned(),
+                    pap: DocParaProps {
+                        left_indent_twips: Some(1391),
+                        first_indent_twips: Some(-180),
+                        tab_stops: vec![DocTabStop {
+                            pos_twips: 1391,
+                            jc: 6,
+                            leader: 0,
+                        }],
+                        ..DocParaProps::default()
+                    },
+                },
+                DocListLevel {
+                    nfc: 23,
+                    start_at: 1,
+                    jc: 0,
+                    ixch_follow: 2,
+                    text: "\u{F0B7}".to_owned(),
+                    pap: DocParaProps {
+                        left_indent_twips: Some(720),
+                        first_indent_twips: Some(-360),
+                        ..DocParaProps::default()
+                    },
+                },
+            ],
+        );
+        fmt.lists.lfo_to_lsid.push(42);
+
+        let mut warnings = WarningCollector::new(16);
+        let xml = build_numbering_xml(&fmt, &mut warnings)
+            .unwrap()
+            .expect("numbering xml present");
+        assert!(xml.contains(
+            r#"<w:lvl w:ilvl="0"><w:start w:val="2"/><w:numFmt w:val="upperRoman"/><w:suff w:val="space"/><w:lvlText w:val="%1.%2"/><w:lvlJc w:val="right"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="1391"/></w:tabs><w:ind w:left="1391" w:hanging="180"/></w:pPr></w:lvl>"#
+        ));
+        assert!(xml.contains(
+            r#"<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:suff w:val="nothing"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>"#
         ));
     }
 }

@@ -25,6 +25,7 @@ const FLAG_SPLIT_PG_BREAK_AND_PARA_MARK: u16 = 1 << 7;
 const FLAG_BALANCE_SINGLE_BYTE_DOUBLE_BYTE_WIDTH: u16 = 1 << 8;
 const FLAG_USE_WORD97_LINE_BREAK_RULES: u16 = 1 << 9;
 const FLAG_UL_TRAIL_SPACE: u16 = 1 << 10;
+const FLAG_NO_TAB_HANG_IND: u16 = 1 << 11;
 
 /// Broad Word layout generation derived from `w:compatSetting[@w:name="compatibilityMode"]`.
 #[repr(u8)]
@@ -118,6 +119,7 @@ pub enum CompatibilityRule {
     WrappedAnchorsEndOnSheet,
     LineAnchorsBeforeBandPush,
     WrappedAnchorsStayBelowTopMargin,
+    NoTabHangInd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,6 +293,7 @@ impl CompatibilityProfile {
                 self.has_flag(FLAG_BALANCE_SINGLE_BYTE_DOUBLE_BYTE_WIDTH)
             }
             CompatibilityRule::UnderlineTrailingSpaces => self.has_flag(FLAG_UL_TRAIL_SPACE),
+            CompatibilityRule::NoTabHangInd => self.has_flag(FLAG_NO_TAB_HANG_IND),
             CompatibilityRule::UseWord97LineBreakRules => {
                 self.has_flag(FLAG_USE_WORD97_LINE_BREAK_RULES)
             }
@@ -546,6 +549,11 @@ fn legacy_option_spec(name: &str) -> Option<(u16, ReadingMode, RepeatPolicy)> {
             ReadingMode::OnOrMissing,
             RepeatPolicy::Last,
         )),
+        "noTabHangInd" => Some((
+            FLAG_NO_TAB_HANG_IND,
+            ReadingMode::OnOrMissing,
+            RepeatPolicy::Last,
+        )),
         _ => None,
     }
 }
@@ -641,6 +649,7 @@ mod tests {
                 <w:balanceSingleByteDoubleByteWidth/>
                 <w:useWord97LineBreakRules/>
                 <w:ulTrailSpace/>
+                <w:noTabHangInd/>
             </w:compat></w:settings>"#
         );
         let dup = CompatibilityProfile::from_package(&build_test_pkg(
@@ -662,6 +671,7 @@ mod tests {
         assert!(dup.applies(CompatibilityRule::BalanceSingleByteDoubleByteWidth));
         assert!(dup.applies(CompatibilityRule::UseWord97LineBreakRules));
         assert!(dup.applies(CompatibilityRule::UnderlineTrailingSpaces));
+        assert!(dup.applies(CompatibilityRule::NoTabHangInd));
         assert!(!dup.applies(CompatibilityRule::OptionalLigatures));
         assert_eq!(dup.paragraph_composer(), ParagraphComposerMode::Greedy);
 
@@ -680,6 +690,7 @@ mod tests {
             ParagraphComposerMode::MultiLine
         );
         let default_prof = CompatibilityProfile::from_settings_root(None);
+        assert!(!default_prof.applies(CompatibilityRule::NoTabHangInd));
         assert_ne!(composer_prof.stable_bits(), default_prof.stable_bits());
     }
 }
