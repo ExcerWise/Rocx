@@ -5004,124 +5004,95 @@ fn build_single_line_box_in_bounds(
     }
 
     let mut has_anchored_tab = false;
-    for (tab_opt, seg_atoms) in segments.iter() {
-        if let Some(tab) = tab_opt {
-            let stop = resolve_tab_stop_for_atom(tab, pen_rel, ctx);
-            if tab.positional.is_some()
-                || matches!(
-                    stop.alignment,
-                    TabStopAlignment::Center
-                        | TabStopAlignment::Right
-                        | TabStopAlignment::Decimal
-                )
-            {
-                has_anchored_tab = true;
-            }
-            let stop_pos = if stop.alignment == TabStopAlignment::Right && tab.positional.is_none() {
-                stop.position_pt.min(end_rel)
-            } else {
-                stop.position_pt
-            };
-            let mut seg_runs = Vec::new();
-            let mut seg_spacers = Vec::new();
-            let mut seg_shadings = Vec::new();
-            let mut seg_borders = Vec::new();
-            let mut seg_spaces = BTreeSet::new();
-            let mut seg_marks = LineMarkCollector::default();
-            let mut seg_decimal_x: Option<f64> = None;
-            let seg_w = layout_visual_segment(
-                ctx,
-                seg_atoms,
-                0.0,
-                &mut SegmentOut {
-                    runs: &mut seg_runs,
-                    spacers: &mut seg_spacers,
-                    shadings: &mut seg_shadings,
-                    inline_borders: &mut seg_borders,
-                    word_space_glyphs: &mut seg_spaces,
-                    marks: &mut seg_marks,
-                    max_line_gap_pt: &mut max_line_gap_pt,
-                    first_decimal_x_pt: &mut seg_decimal_x,
-                },
-            )?;
-            let seg_start_rel =
-                align_tab_segment(pen_rel, stop_pos, stop.alignment, seg_w, seg_decimal_x);
-            let shift = seg_start_rel;
-            for r in &mut seg_runs {
-                shift_run_x(r, shift);
-            }
-            for sp in &mut seg_spacers {
-                sp.x_pt += shift;
-            }
-            for sh in &mut seg_shadings {
-                sh.rect.x0 += shift;
-                sh.rect.x1 += shift;
-            }
-            for ib in &mut seg_borders {
-                ib.rect.x0 += shift;
-                ib.rect.x1 += shift;
-            }
-            let gap_w = (seg_start_rel - pen_rel).max(0.0);
-            all_spacers.push(InlineSpacerBox {
-                part_id: ctx.part_id.clone(),
-                paragraph_id: ctx.paragraph_id,
-                node_id: tab.node_id,
-                utf16_start: tab.utf16_start,
-                utf16_len: tab.utf16_len,
-                is_rtl: ctx.para_style.bidi(),
-                x_pt: pen_rel,
-                y_pt: 0.0,
-                width_pt: gap_w,
-                height_pt: ctx.empty_height_pt,
-                kind: InlineSpacerKind::Tab,
-            });
-            line_marks.spacer_marks.push(SpacerMarkRef {
-                spacer_idx: all_spacers.len() - 1,
-                kind: FormattingMarkKind::Tab,
-                font_size_pt: effective_run_font_size(&tab.style),
-            });
-            if stop.leader != TabStopLeader::None
-                && gap_w > 0.0
-                && let Some(tl) = build_tab_leader(
-                    pen_rel,
-                    gap_w,
-                    stop.leader,
-                    &tab.style,
-                    ctx.compat,
-                    ctx.measurer,
-                )?
-            {
-                tab_leaders.push(tl);
-            }
-            let run_base = all_runs.len();
-            let spacer_base = all_spacers.len();
-            for (r_i, g_i) in seg_spaces {
-                word_space_glyphs.insert((run_base + r_i, g_i));
-            }
-            line_marks.merge_segment(seg_marks, run_base, spacer_base, shift);
-            all_runs.extend(seg_runs);
-            all_spacers.extend(seg_spacers);
-            shadings.extend(seg_shadings);
-            inline_borders.extend(seg_borders);
-            pen_rel = seg_start_rel + seg_w;
-        } else {
-            let mut unused_decimal_x: Option<f64> = None;
-            let seg_w = layout_visual_segment(
-                ctx,
-                seg_atoms,
-                pen_rel,
-                &mut SegmentOut {
+    if ctx.para_style.bidi() && has_tabs {
+        has_anchored_tab = layout_rtl_tabbed_segments(
+            ctx,
+            &segments,
+            (start_rel, end_rel),
+            pen_rel,
+            &mut TabbedSegmentOut {
+                runs: &mut all_runs,
+                spacers: &mut all_spacers,
+                tab_leaders: &mut tab_leaders,
+                shadings: &mut shadings,
+                inline_borders: &mut inline_borders,
+                word_space_glyphs: &mut word_space_glyphs,
+                marks: &mut line_marks,
+                max_line_gap_pt: &mut max_line_gap_pt,
+            },
+        )?;
+    } else {
+        for (tab_opt, seg_atoms) in segments.iter() {
+            if let Some(tab) = tab_opt {
+                let stop = resolve_tab_stop_for_atom(tab, pen_rel, ctx);
+                if tab.positional.is_some()
+                    || matches!(
+                        stop.alignment,
+                        TabStopAlignment::Center
+                            | TabStopAlignment::Right
+                            | TabStopAlignment::Decimal
+                    )
+                {
+                    has_anchored_tab = true;
+                }
+                let stop_pos = if stop.alignment == TabStopAlignment::Right && tab.positional.is_none()
+                {
+                    stop.position_pt.min(end_rel)
+                } else {
+                    stop.position_pt
+                };
+                let mut seg = SegmentBuffers::default();
+                let mut seg_decimal_x: Option<f64> = None;
+                let seg_w = layout_visual_segment(
+                    ctx,
+                    seg_atoms,
+                    0.0,
+                    &mut SegmentOut {
+                        runs: &mut seg.runs,
+                        spacers: &mut seg.spacers,
+                        shadings: &mut seg.shadings,
+                        inline_borders: &mut seg.borders,
+                        word_space_glyphs: &mut seg.spaces,
+                        marks: &mut seg.marks,
+                        max_line_gap_pt: &mut max_line_gap_pt,
+                        first_decimal_x_pt: &mut seg_decimal_x,
+                    },
+                )?;
+                let seg_start_rel =
+                    align_tab_segment(pen_rel, stop_pos, stop.alignment, seg_w, seg_decimal_x);
+                let gap_w = (seg_start_rel - pen_rel).max(0.0);
+                let mut tabbed_out = TabbedSegmentOut {
                     runs: &mut all_runs,
                     spacers: &mut all_spacers,
+                    tab_leaders: &mut tab_leaders,
                     shadings: &mut shadings,
                     inline_borders: &mut inline_borders,
                     word_space_glyphs: &mut word_space_glyphs,
                     marks: &mut line_marks,
                     max_line_gap_pt: &mut max_line_gap_pt,
-                    first_decimal_x_pt: &mut unused_decimal_x,
-                },
-            )?;
-            pen_rel += seg_w;
+                };
+                push_tab_spacer_and_leader(ctx, tab, &stop, (pen_rel, gap_w), &mut tabbed_out)?;
+                merge_shifted_segment(seg, seg_start_rel, &mut tabbed_out);
+                pen_rel = seg_start_rel + seg_w;
+            } else {
+                let mut unused_decimal_x: Option<f64> = None;
+                let seg_w = layout_visual_segment(
+                    ctx,
+                    seg_atoms,
+                    pen_rel,
+                    &mut SegmentOut {
+                        runs: &mut all_runs,
+                        spacers: &mut all_spacers,
+                        shadings: &mut shadings,
+                        inline_borders: &mut inline_borders,
+                        word_space_glyphs: &mut word_space_glyphs,
+                        marks: &mut line_marks,
+                        max_line_gap_pt: &mut max_line_gap_pt,
+                        first_decimal_x_pt: &mut unused_decimal_x,
+                    },
+                )?;
+                pen_rel += seg_w;
+            }
         }
     }
 
@@ -5143,14 +5114,14 @@ fn build_single_line_box_in_bounds(
 
     for stop in ctx.para_style.tab_stops.iter() {
         if stop.alignment == TabStopAlignment::Bar {
+            let bar_x = if ctx.para_style.bidi() {
+                ctx.col_width - stop.position_pt
+            } else {
+                stop.position_pt
+            };
             inline_borders.push(BorderBox {
                 edge: BorderEdgeKind::Bar,
-                rect: Rect::new(
-                    stop.position_pt,
-                    0.0,
-                    stop.position_pt + 0.75,
-                    ctx.empty_height_pt,
-                ),
+                rect: Rect::new(bar_x, 0.0, bar_x + 0.75, ctx.empty_height_pt),
                 style_val: Arc::from("single"),
                 width_pt: 0.75,
                 color: RgbColor::new(0, 0, 0),
@@ -5428,6 +5399,178 @@ fn find_effective_tab_stop(
         alignment: TabStopAlignment::Left,
         leader: TabStopLeader::None,
     }
+}
+
+#[derive(Default)]
+struct SegmentBuffers {
+    runs: Vec<PositionedRun>,
+    spacers: Vec<InlineSpacerBox>,
+    shadings: Vec<ShadingBox>,
+    borders: Vec<BorderBox>,
+    spaces: BTreeSet<(usize, usize)>,
+    marks: LineMarkCollector,
+}
+
+struct TabbedSegmentOut<'a> {
+    runs: &'a mut Vec<PositionedRun>,
+    spacers: &'a mut Vec<InlineSpacerBox>,
+    tab_leaders: &'a mut Vec<TabLeaderBox>,
+    shadings: &'a mut Vec<ShadingBox>,
+    inline_borders: &'a mut Vec<BorderBox>,
+    word_space_glyphs: &'a mut BTreeSet<(usize, usize)>,
+    marks: &'a mut LineMarkCollector,
+    max_line_gap_pt: &'a mut f64,
+}
+
+fn push_tab_spacer_and_leader(
+    ctx: &LineBuildCtx<'_>,
+    tab: &TabAtom,
+    stop: &ResolvedTabStop,
+    gap_span: (f64, f64),
+    out: &mut TabbedSegmentOut<'_>,
+) -> Result<(), LayoutError> {
+    let (gap_x0, gap_w) = gap_span;
+    out.spacers.push(InlineSpacerBox {
+        part_id: ctx.part_id.clone(),
+        paragraph_id: ctx.paragraph_id,
+        node_id: tab.node_id,
+        utf16_start: tab.utf16_start,
+        utf16_len: tab.utf16_len,
+        is_rtl: ctx.para_style.bidi(),
+        x_pt: gap_x0,
+        y_pt: 0.0,
+        width_pt: gap_w,
+        height_pt: ctx.empty_height_pt,
+        kind: InlineSpacerKind::Tab,
+    });
+    out.marks.spacer_marks.push(SpacerMarkRef {
+        spacer_idx: out.spacers.len() - 1,
+        kind: FormattingMarkKind::Tab,
+        font_size_pt: effective_run_font_size(&tab.style),
+    });
+    if stop.leader != TabStopLeader::None
+        && gap_w > 0.0
+        && let Some(tl) = build_tab_leader(
+            gap_x0,
+            gap_w,
+            stop.leader,
+            &tab.style,
+            ctx.compat,
+            ctx.measurer,
+        )?
+    {
+        out.tab_leaders.push(tl);
+    }
+    Ok(())
+}
+
+fn merge_shifted_segment(
+    mut seg: SegmentBuffers,
+    shift: f64,
+    out: &mut TabbedSegmentOut<'_>,
+) {
+    for r in &mut seg.runs {
+        shift_run_x(r, shift);
+    }
+    for sp in &mut seg.spacers {
+        sp.x_pt += shift;
+    }
+    for sh in &mut seg.shadings {
+        sh.rect.x0 += shift;
+        sh.rect.x1 += shift;
+    }
+    for ib in &mut seg.borders {
+        ib.rect.x0 += shift;
+        ib.rect.x1 += shift;
+    }
+    let run_base = out.runs.len();
+    let spacer_base = out.spacers.len();
+    for (r_i, g_i) in seg.spaces {
+        out.word_space_glyphs.insert((run_base + r_i, g_i));
+    }
+    out.marks.merge_segment(seg.marks, run_base, spacer_base, shift);
+    out.runs.extend(seg.runs);
+    out.spacers.extend(seg.spacers);
+    out.shadings.extend(seg.shadings);
+    out.inline_borders.extend(seg.borders);
+}
+
+fn layout_rtl_tabbed_segments(
+    ctx: &LineBuildCtx<'_>,
+    segments: &[(Option<TabAtom>, Vec<LineAtom>)],
+    bounds: (f64, f64),
+    pen_after_marker: f64,
+    out: &mut TabbedSegmentOut<'_>,
+) -> Result<bool, LayoutError> {
+    let (start_rel, end_rel) = bounds;
+    let mut logical_pen = (ctx.col_width - end_rel).max(0.0);
+    if pen_after_marker > start_rel
+        && let Some(marker_max) = out
+            .runs
+            .iter()
+            .map(|r| r.x_pt + r.width_pt)
+            .reduce(f64::max)
+    {
+        let dx = end_rel - marker_max;
+        for r in out.runs.iter_mut() {
+            shift_run_x(r, dx);
+        }
+        logical_pen += (pen_after_marker - start_rel).max(0.0);
+    }
+
+    let max_logical_end = (ctx.col_width - start_rel).max(0.0);
+    let mut has_anchored_tab = false;
+    for (tab_opt, seg_atoms) in segments.iter() {
+        let mut seg = SegmentBuffers::default();
+        let mut seg_decimal_x: Option<f64> = None;
+        let seg_w = layout_visual_segment(
+            ctx,
+            seg_atoms,
+            0.0,
+            &mut SegmentOut {
+                runs: &mut seg.runs,
+                spacers: &mut seg.spacers,
+                shadings: &mut seg.shadings,
+                inline_borders: &mut seg.borders,
+                word_space_glyphs: &mut seg.spaces,
+                marks: &mut seg.marks,
+                max_line_gap_pt: out.max_line_gap_pt,
+                first_decimal_x_pt: &mut seg_decimal_x,
+            },
+        )?;
+        if let Some(tab) = tab_opt {
+            let stop = resolve_tab_stop_for_atom(tab, logical_pen, ctx);
+            if tab.positional.is_some()
+                || matches!(
+                    stop.alignment,
+                    TabStopAlignment::Center
+                        | TabStopAlignment::Right
+                        | TabStopAlignment::Decimal
+                )
+            {
+                has_anchored_tab = true;
+            }
+            let stop_pos = if stop.alignment == TabStopAlignment::Right && tab.positional.is_none()
+            {
+                stop.position_pt.min(max_logical_end)
+            } else {
+                stop.position_pt
+            };
+            let seg_logical_start =
+                align_tab_segment(logical_pen, stop_pos, stop.alignment, seg_w, seg_decimal_x);
+            let gap_w = (seg_logical_start - logical_pen).max(0.0);
+            let gap_x0 = ctx.col_width - seg_logical_start;
+            push_tab_spacer_and_leader(ctx, tab, &stop, (gap_x0, gap_w), out)?;
+            let shift = ctx.col_width - seg_logical_start - seg_w;
+            merge_shifted_segment(seg, shift, out);
+            logical_pen = seg_logical_start + seg_w;
+        } else {
+            let shift = ctx.col_width - logical_pen - seg_w;
+            merge_shifted_segment(seg, shift, out);
+            logical_pen += seg_w;
+        }
+    }
+    Ok(has_anchored_tab)
 }
 
 fn align_tab_segment(
@@ -6998,10 +7141,17 @@ fn apply_post_segments_horizontal_alignment(
         };
     }
     let align_tabbed_line = !has_anchored_tab
-        && matches!(
-            effective_align,
-            ParagraphAlignment::Center | ParagraphAlignment::Right
-        );
+        && if ctx.para_style.bidi() {
+            matches!(
+                effective_align,
+                ParagraphAlignment::Center | ParagraphAlignment::Left
+            )
+        } else {
+            matches!(
+                effective_align,
+                ParagraphAlignment::Center | ParagraphAlignment::Right
+            )
+        };
     if !has_tabs || align_tabbed_line {
         apply_line_horizontal_alignment(
             LineAlignSpec {
@@ -7023,6 +7173,16 @@ fn apply_post_segments_horizontal_alignment(
             targets,
         );
     }
+}
+
+const fn is_word_justified(align: ParagraphAlignment) -> bool {
+    matches!(
+        align,
+        ParagraphAlignment::Both
+            | ParagraphAlignment::LowKashida
+            | ParagraphAlignment::MediumKashida
+            | ParagraphAlignment::HighKashida
+    )
 }
 
 fn apply_line_horizontal_alignment(
@@ -7082,7 +7242,7 @@ fn apply_line_horizontal_alignment(
                     shift_line_horizontal_items(dx, targets);
                 }
             };
-            if spec.is_last_line && spec.align == ParagraphAlignment::Both {
+            if spec.is_last_line && is_word_justified(spec.align) {
                 align_unjustified_rtl(&mut targets);
                 return;
             }
@@ -7090,7 +7250,7 @@ fn apply_line_horizontal_alignment(
                 align_unjustified_rtl(&mut targets);
                 return;
             }
-            if spec.align == ParagraphAlignment::Both {
+            if is_word_justified(spec.align) {
                 let Some(collected) = collect_eligible_word_spaces(
                     &spec,
                     targets.runs,
@@ -19314,6 +19474,137 @@ mod tests {
         assert!(
             (glyph_end_x - run_end_x).abs() < 0.5,
             "measured width and emitted glyph positions must stay consistent: glyph_end_x={glyph_end_x}, run_end_x={run_end_x}"
+        );
+    }
+
+    #[test]
+    fn bidi_kashida_last_line_aligns_right_without_stretching_letters() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="lowKashida"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا بالعالم</w:t></w:r></w:p>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="mediumKashida"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا بالعالم</w:t></w:r></w:p>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="highKashida"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا بالعالم</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("bidi kashida layout");
+        let col_right = layout.pages[0].columns[0].rect.x1;
+        for (idx, label) in ["lowKashida", "mediumKashida", "highKashida"]
+            .into_iter()
+            .enumerate()
+        {
+            let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[idx] else {
+                panic!("expected paragraph {idx}");
+            };
+            let line = &p.lines[0];
+            let min_x = line
+                .runs
+                .iter()
+                .map(|r| r.x_pt)
+                .reduce(f64::min)
+                .expect("run");
+            let max_x = line
+                .runs
+                .iter()
+                .map(|r| r.x_pt + r.width_pt)
+                .reduce(f64::max)
+                .expect("run");
+            assert!(
+                (max_x - col_right).abs() < 1.0,
+                "{label}: last line must align right to {col_right}, got {max_x}"
+            );
+            let span = max_x - min_x;
+            assert!(
+                span < 150.0,
+                "{label}: last line must not stretch letters across line width (span={span})"
+            );
+        }
+    }
+
+    #[test]
+    fn bidi_tabbed_paragraph_advances_from_right_margin_leftward() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:bidi/><w:jc w:val="lowKashida"/></w:pPr>
+                    <w:r><w:tab/></w:r>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>قسم : العلوم</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:bidi/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>أول</w:t></w:r>
+                    <w:r><w:tab/></w:r>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>ثاني</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("bidi tabbed layout");
+        let col_right = layout.pages[0].columns[0].rect.x1;
+
+        let BlockBox::Paragraph(p0) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected paragraph 0");
+        };
+        let p0_right = p0.lines[0]
+            .runs
+            .iter()
+            .filter(|r| r.kind == crate::PositionedRunKind::Text)
+            .map(|r| r.x_pt + r.width_pt)
+            .reduce(f64::max)
+            .expect("p0 text run");
+        assert!(
+            (p0_right - (col_right - 36.0)).abs() < 1.0,
+            "leading RTL tab must stop at col_right - 36pt ({}), got {p0_right}",
+            col_right - 36.0
+        );
+
+        let BlockBox::Paragraph(p1) = &layout.pages[0].columns[0].blocks[1] else {
+            panic!("expected paragraph 1");
+        };
+        let text_runs: Vec<_> = p1.lines[0]
+            .runs
+            .iter()
+            .filter(|r| r.kind == crate::PositionedRunKind::Text)
+            .collect();
+        assert_eq!(text_runs.len(), 2);
+        let seg0 = text_runs
+            .iter()
+            .copied()
+            .min_by_key(|r| r.utf16_start)
+            .expect("seg0");
+        let seg1 = text_runs
+            .iter()
+            .copied()
+            .max_by_key(|r| r.utf16_start)
+            .expect("seg1");
+        assert!(
+            (seg0.x_pt + seg0.width_pt - col_right).abs() < 1.0,
+            "RTL first segment must flush right at {col_right}, got {}",
+            seg0.x_pt + seg0.width_pt
+        );
+        assert!(
+            seg1.x_pt + seg1.width_pt < seg0.x_pt - 1.0
+                && (seg1.x_pt + seg1.width_pt - (col_right - 36.0)).abs() < 1.0,
+            "RTL second tabbed segment [{}, {}] must sit at col_right - 36pt ({}) strictly left of first segment [{}, {}]",
+            seg1.x_pt,
+            seg1.x_pt + seg1.width_pt,
+            col_right - 36.0,
+            seg0.x_pt,
+            seg0.x_pt + seg0.width_pt
         );
     }
 }
