@@ -230,12 +230,10 @@ fn in_schema_order(container_local: &str, children: Vec<OoxmlNode>) -> (Vec<Ooxm
     if container_local == "tblPr" && has_tblp_before_tbl_style(&children) {
         return (children, false);
     }
-    let mut slots = Vec::new();
-    let mut modeled: Vec<(usize, OoxmlNode)> = Vec::new();
     let mut ordered = true;
     let mut last_rank: Option<usize> = None;
 
-    for (idx, child) in children.iter().enumerate() {
+    for child in &children {
         let Some(elem) = child.as_element() else {
             continue;
         };
@@ -247,22 +245,19 @@ fn in_schema_order(container_local: &str, children: Vec<OoxmlNode>) -> (Vec<Ooxm
             && rank < prev
         {
             ordered = false;
+            break;
         }
         last_rank = Some(rank);
-        slots.push(idx);
-        modeled.push((rank, child.clone()));
     }
 
     if ordered {
         return (children, false);
     }
 
-    modeled.sort_by_key(|(rank, _)| *rank);
-    let mut result = children;
-    for (slot, (_, node)) in slots.into_iter().zip(modeled) {
-        result[slot] = node;
-    }
-    (result, true)
+    (
+        crate::ops::formatting::sort_property_children(container_local, children),
+        true,
+    )
 }
 
 fn slot_of_cell_or_row_prop(elem: &OoxmlElement) -> &str {
@@ -367,7 +362,16 @@ fn repaired_property_children(
     }
     if !matches!(
         local_name,
-        "pPr" | "rPr" | "tblPr" | "tblPrEx" | "trPr" | "tcPr"
+        "pPr"
+            | "rPr"
+            | "tblPr"
+            | "tblPrEx"
+            | "trPr"
+            | "tcPr"
+            | "tblCellMar"
+            | "tcMar"
+            | "tblBorders"
+            | "tcBorders"
     ) {
         return children;
     }
@@ -413,7 +417,16 @@ pub(crate) fn serialized_property_order(
     }
     if !matches!(
         elem.local_name.as_ref(),
-        "pPr" | "rPr" | "tblPr" | "tblPrEx" | "trPr" | "tcPr"
+        "pPr"
+            | "rPr"
+            | "tblPr"
+            | "tblPrEx"
+            | "trPr"
+            | "tcPr"
+            | "tblCellMar"
+            | "tcMar"
+            | "tblBorders"
+            | "tcBorders"
     ) {
         return children;
     }
@@ -2011,5 +2024,102 @@ mod tests {
             .filter_map(|n| n.as_element().map(|e| e.local_name.as_ref()))
             .collect();
         assert_eq!(sorted_names, vec!["tblStyle", "tblW"]);
+    }
+
+    #[test]
+    fn repairs_rpr_w14_unmodeled_extensions_cell_margins_and_borders_in_schema_order() {
+        use crate::namespaces::W14_NS;
+
+        let child_names = |elem: &crate::tree::node::OoxmlElement| -> Vec<String> {
+            elem.children
+                .iter()
+                .filter_map(|n| {
+                    n.as_element()
+                        .map(|e| format!("{}:{}", e.namespace.as_str(), e.local_name))
+                })
+                .collect()
+        };
+
+        // Out-of-order rPr with w14:textOutline, unmodeled w15:unknownExt, and trailing w:rPrChange
+        let xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="SimSun"/><w:sz w:val="44"/><w:szCs w:val="44"/><w14:textOutline w14:w="6350"/><w15:unknownExt/><w:spacing w:val="-9"/><w:rPrChange w:id="1" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>X</w:t></w:r></w:p><w:tbl><w:tblPr><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:top w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcBorders><w:bottom w:val="single"/><w:top w:val="single"/><w:tl2br w:val="single"/><w:left w:val="single"/></w:tcBorders><w:tcMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/></w:tcMar></w:tcPr><w:p/></w:tc></w:tr></w:tbl></w:body></w:document>"#
+        );
+        let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).unwrap();
+        let mut w = WarningCollector::new(64);
+        let part = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw,
+            &mut w,
+        )
+        .unwrap();
+        let warns = w.into_warnings();
+        assert!(warns.iter().any(|item| item.message.contains("reordered w:rPr")));
+        assert!(warns.iter().any(|item| item.message.contains("reordered w:tblCellMar")));
+        assert!(warns.iter().any(|item| item.message.contains("reordered w:tcBorders")));
+        assert!(!warns.iter().any(|item| item.message.contains("reordered w:tcMar")));
+
+        let body = part.root.children[0].as_element().unwrap();
+        let rpr = body.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+        assert_eq!(
+            child_names(rpr),
+            vec![
+                format!("{WML_NS}:rFonts"),
+                format!("{WML_NS}:spacing"),
+                format!("{WML_NS}:sz"),
+                format!("{WML_NS}:szCs"),
+                format!("{W14_NS}:textOutline"),
+                "http://schemas.microsoft.com/office/word/2012/wordml:unknownExt".to_owned(),
+                format!("{WML_NS}:rPrChange"),
+            ]
+        );
+
+        let tbl = body.children[1].as_element().unwrap();
+        let tbl_mar = tbl.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+        assert_eq!(
+            child_names(tbl_mar),
+            vec![
+                format!("{WML_NS}:top"),
+                format!("{WML_NS}:left"),
+                format!("{WML_NS}:bottom"),
+                format!("{WML_NS}:right"),
+            ]
+        );
+
+        let tc_pr = tbl.children[2]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+        let tc_borders = tc_pr.children[0].as_element().unwrap();
+        assert_eq!(
+            child_names(tc_borders),
+            vec![
+                format!("{WML_NS}:top"),
+                format!("{WML_NS}:left"),
+                format!("{WML_NS}:bottom"),
+                format!("{WML_NS}:tl2br"),
+            ]
+        );
+        // Check serialized_property_order path mirrors repair on cell margins & borders too.
+        let ser_borders = super::serialized_property_order(tc_borders, tc_borders.children.to_vec());
+        assert_eq!(ser_borders.len(), 4);
     }
 }

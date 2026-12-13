@@ -3994,6 +3994,7 @@ mod tests {
                 r#"<w14:cntxtAlts w14:val="1"/>"#,
                 r#"<w14:numSpacing w14:val="tabular"/>"#,
                 r#"<w14:shadow/>"#,
+                r#"<w14:unmodeled/>"#,
                 r#"</w:rPr><w:t>Typo</w:t></w:r></w:p></w:body></w:document>"#
             ),
             wml = WML_NS,
@@ -4036,12 +4037,13 @@ mod tests {
                 ("w", "rFonts"),
                 ("w", "b"),
                 ("w", "sz"),
+                ("w14", "shadow"),
                 ("w14", "ligatures"),
                 ("w14", "numForm"),
                 ("w14", "numSpacing"),
                 ("w14", "stylisticSets"),
                 ("w14", "cntxtAlts"),
-                ("w14", "shadow"),
+                ("w14", "unmodeled"),
                 ("w", "rPrChange"),
             ]
         );

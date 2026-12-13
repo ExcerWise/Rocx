@@ -660,6 +660,19 @@ pub const CT_STYLE_SEQUENCE: &[&str] = &[
 /// ECMA-376 §17.7.6.6 `CT_TblStylePr` child element sequence.
 pub const CT_TBLSTYLEPR_SEQUENCE: &[&str] = &["pPr", "rPr", "tblPr", "trPr", "tcPr"];
 
+/// ECMA-376 §17.4.43 `CT_TblCellMar` / `CT_TcMar` child element sequence.
+pub const CT_CELL_MAR_SEQUENCE: &[&str] = &["top", "left", "start", "bottom", "right", "end"];
+
+/// ECMA-376 §17.4.40 `CT_TblBorders` child element sequence.
+pub const CT_TBL_BORDERS_SEQUENCE: &[&str] = &[
+    "top", "left", "start", "bottom", "right", "end", "insideH", "insideV",
+];
+
+/// ECMA-376 §17.4.66 `CT_TcBorders` child element sequence.
+pub const CT_TC_BORDERS_SEQUENCE: &[&str] = &[
+    "top", "left", "start", "bottom", "right", "end", "insideH", "insideV", "tl2br", "tr2bl",
+];
+
 /// Returns the ECMA-376 schema sequence slice for a WordprocessingML property container.
 #[must_use]
 pub fn property_container_sequence(container_local: &str) -> Option<&'static [&'static str]> {
@@ -670,6 +683,9 @@ pub fn property_container_sequence(container_local: &str) -> Option<&'static [&'
         "tblPrEx" => Some(CT_TBLPREX_SEQUENCE),
         "trPr" => Some(CT_TRPR_SEQUENCE),
         "tcPr" => Some(CT_TCPR_SEQUENCE),
+        "tblCellMar" | "tcMar" => Some(CT_CELL_MAR_SEQUENCE),
+        "tblBorders" => Some(CT_TBL_BORDERS_SEQUENCE),
+        "tcBorders" => Some(CT_TC_BORDERS_SEQUENCE),
         "styles" => Some(CT_STYLES_SEQUENCE),
         "style" => Some(CT_STYLE_SEQUENCE),
         "tblStylePr" => Some(CT_TBLSTYLEPR_SEQUENCE),
@@ -677,9 +693,16 @@ pub fn property_container_sequence(container_local: &str) -> Option<&'static [&'
     }
 }
 
-/// `[MS-DOCX]` Word 2010 `w14:` run-property typography extension child sequence, ordered
-/// deterministically after standard `w:` `CT_RPr` children and strictly before `w:rPrChange`.
+/// `[MS-DOCX]` Word 2010 `w14:` run-property text-effect & typography extension child sequence,
+/// ordered deterministically after standard `w:` `CT_RPr` children and strictly before `w:rPrChange`.
 pub const W14_RPR_TYPOGRAPHY_SEQUENCE: &[&str] = &[
+    "glow",
+    "shadow",
+    "reflection",
+    "textOutline",
+    "textFill",
+    "scene3d",
+    "props3d",
     "ligatures",
     "numForm",
     "numSpacing",
@@ -798,9 +821,13 @@ mod tests {
             property_order_rank("rPr", &XmlNamespace::Wml, "oMath")
                 < property_order_rank("rPr", &XmlNamespace::Wml, "rPrChange")
         );
-        // Non-WML extensions (e.g., w14:shadow) are unranked so they stay in authored order.
+        // Unmodeled non-WML extensions stay unranked (`None`).
         assert_eq!(
-            property_order_rank("rPr", &XmlNamespace::W14, "shadow"),
+            property_order_rank("rPr", &XmlNamespace::W15, "unknownExt"),
+            None
+        );
+        assert_eq!(
+            property_order_rank("rPr", &XmlNamespace::W14, "unmodeled"),
             None
         );
         assert_eq!(
@@ -815,9 +842,37 @@ mod tests {
             .iter()
             .map(|name| property_order_rank("rPr", &XmlNamespace::W14, name).unwrap())
             .collect();
+        assert_eq!(w14_ranks.len(), 12);
         assert!(w14_ranks.windows(2).all(|w| w[0] < w[1]));
         assert!(omath_rank < w14_ranks[0]);
         assert!(w14_ranks[w14_ranks.len() - 1] < rpr_change_rank);
+        assert!(
+            property_order_rank("rPr", &XmlNamespace::W14, "textOutline").unwrap()
+                < property_order_rank("rPr", &XmlNamespace::W14, "ligatures").unwrap()
+        );
+
+        for container in ["tblCellMar", "tcMar", "tblBorders", "tcBorders"] {
+            assert!(
+                property_order_rank(container, &XmlNamespace::Wml, "top").unwrap()
+                    < property_order_rank(container, &XmlNamespace::Wml, "left").unwrap()
+            );
+            assert!(
+                property_order_rank(container, &XmlNamespace::Wml, "start").unwrap()
+                    < property_order_rank(container, &XmlNamespace::Wml, "bottom").unwrap()
+            );
+            assert!(
+                property_order_rank(container, &XmlNamespace::Wml, "right").unwrap()
+                    < property_order_rank(container, &XmlNamespace::Wml, "end").unwrap()
+            );
+        }
+        assert!(
+            property_order_rank("tblBorders", &XmlNamespace::Wml, "insideH").unwrap()
+                < property_order_rank("tblBorders", &XmlNamespace::Wml, "insideV").unwrap()
+        );
+        assert!(
+            property_order_rank("tcBorders", &XmlNamespace::Wml, "tl2br").unwrap()
+                < property_order_rank("tcBorders", &XmlNamespace::Wml, "tr2bl").unwrap()
+        );
     }
 
     #[test]
