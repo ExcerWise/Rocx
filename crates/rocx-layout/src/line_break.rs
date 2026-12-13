@@ -7031,20 +7031,33 @@ fn apply_line_horizontal_alignment(
         return;
     };
     let content_w = (content_max - spec.start_rel).max(0.0);
-    let align_max =
-        trimmed_line_content_max(targets.runs, targets.spacers, word_space_glyphs)
-            .unwrap_or(content_max);
-    let align_w = (align_max - spec.start_rel).max(0.0);
     let avail_w = (spec.end_rel - spec.start_rel).max(0.0);
+    let (align_min, align_max) = if spec.is_rtl {
+        let trimmed_min = trimmed_line_content_min(targets.runs, targets.spacers, word_space_glyphs);
+        (trimmed_min.unwrap_or(spec.start_rel), content_max)
+    } else {
+        let trimmed_max = trimmed_line_content_max(targets.runs, targets.spacers, word_space_glyphs);
+        (spec.start_rel, trimmed_max.unwrap_or(content_max))
+    };
+    let align_w = (align_max - align_min).max(0.0);
+    let min_right_dx = (spec.start_rel - align_min).min(0.0);
 
     match spec.align {
-        ParagraphAlignment::Left => {}
+        ParagraphAlignment::Left => {
+            if spec.is_rtl {
+                let left_trim = (align_min - spec.start_rel).max(0.0);
+                if left_trim > 0.0 {
+                    shift_line_horizontal_items(-left_trim, &mut targets);
+                }
+            }
+        }
         ParagraphAlignment::Center => {
-            let dx = ((avail_w - align_w) * 0.5).max(0.0);
+            let target_left = spec.start_rel + ((avail_w - align_w) * 0.5).max(0.0);
+            let dx = target_left - align_min;
             shift_line_horizontal_items(dx, &mut targets);
         }
         ParagraphAlignment::Right => {
-            let dx = (spec.end_rel - align_max).max(0.0);
+            let dx = (spec.end_rel - align_max).max(min_right_dx);
             shift_line_horizontal_items(dx, &mut targets);
         }
         ParagraphAlignment::Both
@@ -7055,7 +7068,7 @@ fn apply_line_horizontal_alignment(
         | ParagraphAlignment::ThaiDistribute => {
             let align_unjustified_rtl = |targets: &mut LineAlignTargets<'_>| {
                 if spec.is_rtl {
-                    let dx = (spec.end_rel - align_max).max(0.0);
+                    let dx = (spec.end_rel - align_max).max(min_right_dx);
                     shift_line_horizontal_items(dx, targets);
                 }
             };
@@ -7068,24 +7081,31 @@ fn apply_line_horizontal_alignment(
                 return;
             }
             if spec.align == ParagraphAlignment::Both {
-                let Some((eligible_spaces, trimmed_max)) =
-                    collect_eligible_word_spaces(targets.runs, targets.spacers, word_space_glyphs)
-                else {
+                let Some(collected) = collect_eligible_word_spaces(
+                    &spec,
+                    targets.runs,
+                    targets.spacers,
+                    word_space_glyphs,
+                    content_max,
+                ) else {
                     align_unjustified_rtl(&mut targets);
                     return;
                 };
                 let Some(extra) = compute_justified_space_extra(
                     &spec,
-                    &eligible_spaces,
+                    &collected.spaces,
                     targets.runs,
-                    trimmed_max,
+                    collected.effective_end,
                 ) else {
                     align_unjustified_rtl(&mut targets);
                     return;
                 };
-                let per_space = extra / eligible_spaces.len() as f64;
-                let mut slots = Vec::with_capacity(eligible_spaces.len());
-                for (r_idx, g_idx) in eligible_spaces {
+                if collected.left_trim > 0.0 {
+                    shift_line_horizontal_items(-collected.left_trim, &mut targets);
+                }
+                let per_space = extra / collected.spaces.len() as f64;
+                let mut slots = Vec::with_capacity(collected.spaces.len());
+                for (r_idx, g_idx) in collected.spaces {
                     let orig_right = slot_orig_right_x(&targets.runs[r_idx], g_idx);
                     slots.push(JustificationSlot {
                         run_idx: r_idx,
@@ -7226,21 +7246,86 @@ fn trimmed_line_content_max(
     non_space_max
 }
 
-fn collect_eligible_word_spaces(
+fn trimmed_line_content_min(
     runs: &[PositionedRun],
     spacers: &[InlineSpacerBox],
     word_space_glyphs: &BTreeSet<(usize, usize)>,
-) -> Option<(BTreeSet<(usize, usize)>, f64)> {
-    let cutoff = trimmed_line_content_max(runs, spacers, word_space_glyphs)?;
-    let mut eligible = BTreeSet::new();
-    for &(r_idx, g_idx) in word_space_glyphs {
-        if let Some(g) = runs.get(r_idx).and_then(|r| r.glyphs.get(g_idx))
-            && f64::from(g.x_pt) < cutoff - 1e-3
-        {
-            eligible.insert((r_idx, g_idx));
+) -> Option<f64> {
+    let mut non_space_min: Option<f64> = None;
+    for (r_idx, r) in runs.iter().enumerate() {
+        if r.kind == PositionedRunKind::Hidden {
+            continue;
+        }
+        if r.glyphs.is_empty() && r.width_pt > 0.0 {
+            non_space_min = Some(non_space_min.map_or(r.x_pt, |m| m.min(r.x_pt)));
+            continue;
+        }
+        for (g_idx, g) in r.glyphs.iter().enumerate() {
+            if !word_space_glyphs.contains(&(r_idx, g_idx)) {
+                let start_x = f64::from(g.x_pt);
+                non_space_min = Some(non_space_min.map_or(start_x, |m| m.min(start_x)));
+            }
         }
     }
-    Some((eligible, cutoff))
+    for sp in spacers {
+        if matches!(
+            sp.kind,
+            InlineSpacerKind::InlineDrawing(_)
+                | InlineSpacerKind::AttachmentCard(_)
+                | InlineSpacerKind::NoteReference { .. }
+                | InlineSpacerKind::Tab
+        ) {
+            non_space_min = Some(non_space_min.map_or(sp.x_pt, |m| m.min(sp.x_pt)));
+        }
+    }
+    non_space_min
+}
+
+struct EligibleWordSpaces {
+    spaces: BTreeSet<(usize, usize)>,
+    effective_end: f64,
+    left_trim: f64,
+}
+
+fn collect_eligible_word_spaces(
+    spec: &LineAlignSpec,
+    runs: &[PositionedRun],
+    spacers: &[InlineSpacerBox],
+    word_space_glyphs: &BTreeSet<(usize, usize)>,
+    content_max: f64,
+) -> Option<EligibleWordSpaces> {
+    let mut eligible = BTreeSet::new();
+    if spec.is_rtl {
+        let min_x = trimmed_line_content_min(runs, spacers, word_space_glyphs)?;
+        for &(r_idx, g_idx) in word_space_glyphs {
+            if let Some(g) = runs.get(r_idx).and_then(|r| r.glyphs.get(g_idx))
+                && f64::from(g.x_pt) >= min_x - 1e-3
+            {
+                eligible.insert((r_idx, g_idx));
+            }
+        }
+        let left_trim = (min_x - spec.start_rel).max(0.0);
+        let effective_end = content_max - left_trim;
+        Some(EligibleWordSpaces {
+            spaces: eligible,
+            effective_end,
+            left_trim,
+        })
+    } else {
+        let cutoff = trimmed_line_content_max(runs, spacers, word_space_glyphs)?;
+        for &(r_idx, g_idx) in word_space_glyphs {
+            if let Some(g) = runs.get(r_idx).and_then(|r| r.glyphs.get(g_idx))
+                && f64::from(g.x_pt) < cutoff - 1e-3
+            {
+                eligible.insert((r_idx, g_idx));
+            }
+        }
+        Some(EligibleWordSpaces {
+            spaces: eligible,
+            effective_end: cutoff,
+            left_trim: 0.0,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -18992,6 +19077,140 @@ mod tests {
         assert!(
             (right_edge - 163.3).abs() < 1.0,
             "RTL w:left+w:firstLine indent must offset from right margin (163.3pt), got right_edge={right_edge}"
+        );
+    }
+
+    #[test]
+    fn bidi_paragraph_preserves_logical_leading_spaces_from_right_edge() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let spaces = "                    ";
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:bidi/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:bidi/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{spaces}</w:t></w:r>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{spaces}</w:t></w:r>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("bidi leading spaces layout");
+        let col_right = layout.pages[0].columns[0].rect.x1;
+        let non_space_x = |para_idx: usize| -> (f64, f64, f64) {
+            let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[para_idx] else {
+                panic!("expected paragraph {para_idx}");
+            };
+            let line = &p.lines[0];
+            let mut min_word_x = f64::INFINITY;
+            let mut max_word_x = f64::NEG_INFINITY;
+            let mut line_max_x = f64::NEG_INFINITY;
+            for r in line.runs.iter().filter(|r| r.kind == crate::PositionedRunKind::Text) {
+                line_max_x = line_max_x.max(r.x_pt + r.width_pt);
+                if r.utf16_len == 5 {
+                    min_word_x = min_word_x.min(r.x_pt);
+                    max_word_x = max_word_x.max(r.x_pt + r.width_pt);
+                }
+            }
+            (min_word_x, max_word_x, line_max_x)
+        };
+
+        let (p0_min, p0_max, _) = non_space_x(0);
+        assert!(
+            (p0_max - col_right).abs() < 1.0,
+            "baseline RTL word should flush right to {col_right}, got {p0_max}"
+        );
+
+        for (idx, label) in [(1usize, "default RTL"), (2usize, "bidi both last line")] {
+            let (pi_min, pi_max, pi_line_max) = non_space_x(idx);
+            assert!(
+                (pi_line_max - col_right).abs() < 1.0,
+                "{label}: leading space run must anchor near right margin {col_right}, got {pi_line_max}"
+            );
+            let shift = p0_min - pi_min;
+            assert!(
+                shift >= 30.0 && (p0_max - pi_max) >= 30.0,
+                "{label}: logical leading spaces must push word left >=30pt (got shift={shift}, p0_min={p0_min}, pi_min={pi_min}, p0_max={p0_max}, pi_max={pi_max})"
+            );
+        }
+    }
+
+    #[test]
+    fn bidi_paragraph_trims_logical_trailing_spaces_for_center_and_left_alignment() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let spaces = "                    ";
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:bidi/><w:jc w:val="center"/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:bidi/><w:jc w:val="center"/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{spaces}</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r>
+                    <w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{spaces}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("bidi trailing spaces layout");
+        let col_left = layout.pages[0].columns[0].rect.x0;
+        let word_x0 = |para_idx: usize| -> f64 {
+            let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[para_idx] else {
+                panic!("expected paragraph {para_idx}");
+            };
+            p.lines[0]
+                .runs
+                .iter()
+                .filter(|r| {
+                    r.kind == crate::PositionedRunKind::Text && r.utf16_len == 5
+                })
+                .map(|r| r.x_pt)
+                .reduce(f64::min)
+                .expect("non-space rtl word run")
+        };
+
+        let c0 = word_x0(0);
+        let c1 = word_x0(1);
+        assert!(
+            (c0 - c1).abs() < 1.0,
+            "centered RTL must trim logical trailing spaces on visual left: c0={c0}, c1={c1}"
+        );
+
+        let l0 = word_x0(2);
+        let l1 = word_x0(3);
+        assert!(
+            (l0 - col_left).abs() < 1.0 && (l1 - col_left).abs() < 1.0,
+            "visual-left RTL must trim logical trailing spaces on visual left: col_left={col_left}, l0={l0}, l1={l1}"
         );
     }
 }
