@@ -910,6 +910,9 @@ pub(crate) fn resolve_inline_drawing(
     theme: &ThemeCatalog,
     opts: DrawingResolveOptions<'_, '_>,
 ) -> Option<ResolvedInlineDrawing> {
+    if drawing_el.is_wml("pict") {
+        return resolve_inline_vml_pict(drawing_el, part_id, pkg, opts);
+    }
     let container = find_child_local(drawing_el, "inline").unwrap_or(drawing_el);
     let resolved = resolve_common_drawing(drawing_el.id, container, part_id, pkg, theme, opts)?;
 
@@ -974,6 +977,9 @@ pub(crate) fn parse_anchored_drawing(
     theme: &ThemeCatalog,
     opts: DrawingResolveOptions<'_, '_>,
 ) -> Option<ParsedAnchoredDrawing> {
+    if drawing_el.is_wml("pict") {
+        return parse_anchored_vml_pict(drawing_el, part_id, pkg, opts);
+    }
     let anchor_el = find_child_local(drawing_el, "anchor")?;
     let resolved = resolve_common_drawing(drawing_el.id, anchor_el, part_id, pkg, theme, opts)?;
 
@@ -4190,6 +4196,409 @@ fn find_descendant_named<'a>(root: &'a OoxmlElement, local: &str) -> Option<&'a 
     None
 }
 
+struct VmlResolvedShape {
+    unrotated_w: f64,
+    unrotated_h: f64,
+    behind_doc: bool,
+    rel_h: DrawingAnchorRelH,
+    coord_h: AnchorPosCoordH,
+    rel_v: DrawingAnchorRelV,
+    coord_v: AnchorPosCoordV,
+    wrap_kind: DrawingWrapKind,
+    drawing: DrawingBox,
+}
+
+fn find_primary_vml_shape(pict: &OoxmlElement) -> Option<&OoxmlElement> {
+    pict.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|el| {
+            matches!(
+                el.local_name.as_ref(),
+                "shape" | "rect" | "roundrect" | "oval"
+            )
+        })
+        .map(AsRef::as_ref)
+}
+
+fn is_vml_watermark_shape(shape: &OoxmlElement, props: &BTreeMap<String, String>) -> bool {
+    if attr_str(shape, "id").is_some_and(|id| {
+        let low = id.to_ascii_lowercase();
+        low.contains("watermark") || low.contains("powerpluswatermark")
+    }) {
+        return true;
+    }
+    if find_child_local(shape, "textpath").is_some() {
+        return true;
+    }
+    let is_abs_back = props
+        .get("position")
+        .is_some_and(|p| p.eq_ignore_ascii_case("absolute"))
+        && props
+            .get("z-index")
+            .and_then(|z| z.trim().parse::<i64>().ok())
+            .is_some_and(|z| z < 0);
+    is_abs_back
+        && find_descendant_named(shape, "imagedata").is_some()
+        && find_descendant_named(shape, "textbox").is_none()
+}
+
+fn parse_vml_color_attr(raw: &str) -> Option<RgbColor> {
+    let base = raw.split('[').next().unwrap_or(raw).trim();
+    if base.is_empty() || base.eq_ignore_ascii_case("none") || base.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    parse_vml_color(base)
+}
+
+fn parse_vml_fill_and_stroke(shape: &OoxmlElement) -> (Option<RgbColor>, Option<RgbColor>, f64) {
+    let fill_off = matches!(attr_str(shape, "filled"), Some("f" | "false" | "0"))
+        || find_child_local(shape, "fill")
+            .is_some_and(|f| matches!(attr_str(f, "on"), Some("f" | "false" | "0")));
+    let fill_color = if fill_off {
+        None
+    } else {
+        attr_str(shape, "fillcolor").and_then(parse_vml_color_attr)
+    };
+
+    let stroke_off = matches!(attr_str(shape, "stroked"), Some("f" | "false" | "0"))
+        || find_child_local(shape, "stroke")
+            .is_some_and(|s| matches!(attr_str(s, "on"), Some("f" | "false" | "0")));
+    let stroke_color = if stroke_off {
+        None
+    } else {
+        attr_str(shape, "strokecolor").and_then(parse_vml_color_attr)
+    };
+    let stroke_weight = if stroke_color.is_some() {
+        attr_str(shape, "strokeweight")
+            .and_then(parse_css_length_pt)
+            .unwrap_or(0.75)
+            .clamp(0.1, 24.0)
+    } else {
+        0.0
+    };
+    (fill_color, stroke_color, stroke_weight)
+}
+
+fn parse_vml_textbox_insets(tbx: &OoxmlElement) -> (f64, f64, f64, f64) {
+    let mut vals = [
+        DEFAULT_TBX_LR_INSET_PT,
+        DEFAULT_TBX_TB_INSET_PT,
+        DEFAULT_TBX_LR_INSET_PT,
+        DEFAULT_TBX_TB_INSET_PT,
+    ];
+    let Some(raw) = attr_str(tbx, "inset") else {
+        return (vals[0], vals[1], vals[2], vals[3]);
+    };
+    for (idx, part) in raw.split(',').take(4).enumerate() {
+        if let Some(pt) = parse_css_length_pt(part) {
+            vals[idx] = pt.max(0.0);
+        }
+    }
+    (vals[0], vals[1], vals[2], vals[3])
+}
+
+fn parse_vml_textbox(
+    shape: &OoxmlElement,
+    width_pt: f64,
+    height_pt: f64,
+    valign: TextboxVAlign,
+    opts: DrawingResolveOptions<'_, '_>,
+) -> (Arc<[BlockBox]>, bool) {
+    if opts.textbox_depth >= MAX_SHAPE_TEXTBOX_DEPTH {
+        return (Arc::from([]), false);
+    }
+    let Some(layout_fn) = opts.layout_tbx else {
+        return (Arc::from([]), false);
+    };
+    let Some(tbx) = find_descendant_named(shape, "textbox") else {
+        return (Arc::from([]), false);
+    };
+    let Some(txbx_content) = find_descendant_named(tbx, "txbxContent") else {
+        return (Arc::from([]), false);
+    };
+    let (l_ins, t_ins, r_ins, b_ins) = parse_vml_textbox_insets(tbx);
+    let inner_w = (width_pt - l_ins - r_ins).max(12.0);
+    let inner_h = (height_pt - t_ins - b_ins).max(0.0);
+    let mut blocks = layout_fn(txbx_content, inner_w, opts.textbox_depth + 1);
+    if blocks.is_empty() {
+        return (Arc::from([]), false);
+    }
+    let content_h: f64 = blocks.iter().map(|b| b.rect().height()).sum();
+    let has_overflow = content_h > inner_h + 0.01;
+    let v_shift = match valign {
+        TextboxVAlign::Top => 0.0,
+        TextboxVAlign::Center => ((inner_h - content_h) * 0.5).max(0.0),
+        TextboxVAlign::Bottom => (inner_h - content_h).max(0.0),
+    };
+    crate::section::shift_blocks_xy(&mut blocks, l_ins, t_ins + v_shift);
+    (Arc::from(blocks), has_overflow)
+}
+
+fn parse_vml_anchors(
+    props: &BTreeMap<String, String>,
+) -> (
+    DrawingAnchorRelH,
+    AnchorPosCoordH,
+    DrawingAnchorRelV,
+    AnchorPosCoordV,
+) {
+    let rel_h = match props
+        .get("mso-position-horizontal-relative")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("page") => DrawingAnchorRelH::Page,
+        Some("margin") => DrawingAnchorRelH::Margin,
+        Some("left-margin-area") => DrawingAnchorRelH::LeftMargin,
+        Some("right-margin-area") => DrawingAnchorRelH::RightMargin,
+        Some("inner-margin-area") => DrawingAnchorRelH::InsideMargin,
+        Some("outer-margin-area") => DrawingAnchorRelH::OutsideMargin,
+        _ => DrawingAnchorRelH::Column,
+    };
+    let margin_l = props
+        .get("margin-left")
+        .or_else(|| props.get("left"))
+        .and_then(|v| parse_css_length_pt(v))
+        .unwrap_or(0.0);
+    let coord_h = match props
+        .get("mso-position-horizontal")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("left") => AnchorPosCoordH::Align(AnchorAlignH::Left),
+        Some("center") => AnchorPosCoordH::Align(AnchorAlignH::Center),
+        Some("right") => AnchorPosCoordH::Align(AnchorAlignH::Right),
+        Some("inside") => AnchorPosCoordH::Align(AnchorAlignH::Inside),
+        Some("outside") => AnchorPosCoordH::Align(AnchorAlignH::Outside),
+        _ => AnchorPosCoordH::OffsetPt(margin_l),
+    };
+    let rel_v = match props
+        .get("mso-position-vertical-relative")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("page") => DrawingAnchorRelV::Page,
+        Some("margin") => DrawingAnchorRelV::Margin,
+        Some("line") => DrawingAnchorRelV::Line,
+        Some("top-margin-area") => DrawingAnchorRelV::TopMargin,
+        Some("bottom-margin-area") => DrawingAnchorRelV::BottomMargin,
+        Some("inner-margin-area") => DrawingAnchorRelV::InsideMargin,
+        Some("outer-margin-area") => DrawingAnchorRelV::OutsideMargin,
+        _ => DrawingAnchorRelV::Paragraph,
+    };
+    let margin_t = props
+        .get("margin-top")
+        .or_else(|| props.get("top"))
+        .and_then(|v| parse_css_length_pt(v))
+        .unwrap_or(0.0);
+    let coord_v = match props
+        .get("mso-position-vertical")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("top") => AnchorPosCoordV::Align(AnchorAlignV::Top),
+        Some("center") => AnchorPosCoordV::Align(AnchorAlignV::Center),
+        Some("bottom") => AnchorPosCoordV::Align(AnchorAlignV::Bottom),
+        Some("inside") => AnchorPosCoordV::Align(AnchorAlignV::Inside),
+        Some("outside") => AnchorPosCoordV::Align(AnchorAlignV::Outside),
+        _ => AnchorPosCoordV::OffsetPt(margin_t),
+    };
+    (rel_h, coord_h, rel_v, coord_v)
+}
+
+fn resolve_vml_imagedata(
+    shape: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+    opts: &DrawingResolveOptions<'_, '_>,
+) -> (Option<Arc<str>>, Option<(f64, f64)>) {
+    let Some(package) = pkg else {
+        return (None, None);
+    };
+    let Some(img) = find_descendant_named(shape, "imagedata") else {
+        return (None, None);
+    };
+    let Some(rel_id) = any_rel_attr(img) else {
+        return (None, None);
+    };
+    let Some(target) = resolve_rel_target(package, part_id, rel_id) else {
+        return (None, None);
+    };
+    let probed = if let Some(map) = opts.preprobed_media
+        && let Some(info) = lookup_preprobed(map, target)
+    {
+        Some(preprobed_natural_pt(info))
+    } else if !opts.strict_sandbox_media {
+        package
+            .raw_part(target)
+            .and_then(|bytes| probe_image_natural_size_pt(bytes, None))
+    } else {
+        None
+    };
+    (Some(Arc::from(rel_id)), probed)
+}
+
+fn parse_vml_wrap_kind(shape: &OoxmlElement) -> DrawingWrapKind {
+    let Some(wrap_el) = find_child_local(shape, "wrap") else {
+        return DrawingWrapKind::None;
+    };
+    match attr_str(wrap_el, "type")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("square") => DrawingWrapKind::Square,
+        Some("tight") => DrawingWrapKind::Tight,
+        Some("through") => DrawingWrapKind::Through,
+        Some("topandbottom") => DrawingWrapKind::TopAndBottom,
+        _ => DrawingWrapKind::None,
+    }
+}
+
+fn resolve_vml_pict_shape(
+    pict: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+    opts: DrawingResolveOptions<'_, '_>,
+) -> Option<VmlResolvedShape> {
+    let shape = find_primary_vml_shape(pict)?;
+    let css = attr_str(shape, "style").unwrap_or("");
+    let props = parse_css_props(css);
+    if is_vml_watermark_shape(shape, &props) {
+        return None;
+    }
+
+    let (embed_rel_id, probed_pt) = resolve_vml_imagedata(shape, part_id, pkg, &opts);
+    let (def_w, def_h) = probed_pt.unwrap_or((144.0, 72.0));
+    let width_pt = props
+        .get("width")
+        .and_then(|v| parse_css_length_pt(v))
+        .unwrap_or(def_w)
+        .clamp(1.0, MAX_DRAWING_EXTENT_PT);
+    let height_pt = props
+        .get("height")
+        .and_then(|v| parse_css_length_pt(v))
+        .unwrap_or(def_h)
+        .clamp(1.0, MAX_DRAWING_EXTENT_PT);
+
+    let valign = match props
+        .get("v-text-anchor")
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("middle") => TextboxVAlign::Center,
+        Some("bottom") => TextboxVAlign::Bottom,
+        _ => TextboxVAlign::Top,
+    };
+    let (textbox_blocks, has_overflow) = parse_vml_textbox(shape, width_pt, height_pt, valign, opts);
+    let (fill_color, stroke_color, stroke_width_pt) = parse_vml_fill_and_stroke(shape);
+    if textbox_blocks.is_empty()
+        && embed_rel_id.is_none()
+        && fill_color.is_none()
+        && stroke_color.is_none()
+    {
+        return None;
+    }
+
+    let local_rect = Rect::new(0.0, 0.0, width_pt, height_pt);
+    let vector_path = if fill_color.is_some() || stroke_color.is_some() {
+        let preset = match shape.local_name.as_ref() {
+            "oval" => "ellipse",
+            "roundrect" => "roundRect",
+            _ => "rect",
+        };
+        build_preset_bez_path(preset, local_rect, &[])
+    } else {
+        None
+    };
+
+    let behind_doc = props
+        .get("z-index")
+        .and_then(|z| z.trim().parse::<i64>().ok())
+        .is_some_and(|z| z < 0);
+    let (rel_h, coord_h, rel_v, coord_v) = parse_vml_anchors(&props);
+    let wrap_kind = parse_vml_wrap_kind(shape);
+
+    Some(VmlResolvedShape {
+        unrotated_w: width_pt,
+        unrotated_h: height_pt,
+        behind_doc,
+        rel_h,
+        coord_h,
+        rel_v,
+        coord_v,
+        wrap_kind,
+        drawing: DrawingBox {
+            node_id: pict.id,
+            part_id: part_id.clone(),
+            embed_rel_id,
+            rect: local_rect,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            opacity: 1.0,
+            crop: CropRectFraction::default(),
+            vector_path,
+            fill_color,
+            stroke_color,
+            stroke_width_pt,
+            textbox_blocks,
+            image_effects: None,
+            stroke_dash: ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow,
+            diagram_shapes: Arc::from([]),
+            attachment_card: None,
+            shape_fill: None,
+        },
+    })
+}
+
+fn parse_anchored_vml_pict(
+    pict: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+    opts: DrawingResolveOptions<'_, '_>,
+) -> Option<ParsedAnchoredDrawing> {
+    let vml = resolve_vml_pict_shape(pict, part_id, pkg, opts)?;
+    Some(ParsedAnchoredDrawing {
+        node_id: pict.id,
+        rel_h: vml.rel_h,
+        coord_h: vml.coord_h,
+        rel_v: vml.rel_v,
+        coord_v: vml.coord_v,
+        behind_doc: vml.behind_doc,
+        allow_overlap: true,
+        layout_in_cell: false,
+        wrap_kind: vml.wrap_kind,
+        wrap_text: DrawingWrapText::BothSides,
+        wrap_dist: DrawingWrapPaddingPt::default(),
+        norm_polygon: Vec::new(),
+        unrotated_w_pt: vml.unrotated_w,
+        unrotated_h_pt: vml.unrotated_h,
+        aabb_w_pt: vml.unrotated_w,
+        aabb_h_pt: vml.unrotated_h,
+        drawing: vml.drawing,
+    })
+}
+
+fn resolve_inline_vml_pict(
+    pict: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+    opts: DrawingResolveOptions<'_, '_>,
+) -> Option<ResolvedInlineDrawing> {
+    let vml = resolve_vml_pict_shape(pict, part_id, pkg, opts)?;
+    Some(ResolvedInlineDrawing {
+        occupied_w_pt: vml.unrotated_w,
+        occupied_h_pt: vml.unrotated_h,
+        box_offset_x_pt: 0.0,
+        box_offset_y_pt: 0.0,
+        drawing: vml.drawing,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -5382,6 +5791,158 @@ mod tests {
         assert!(
             (body_para_place.rect.y0 - 85.05).abs() < 1e-4,
             "paragraph-relative wrapped anchor must still clamp to margin_rect.y0"
+        );
+    }
+
+    #[test]
+    fn vml_pict_textbox_resolves_anchor_and_skips_watermarks() {
+        let pict_textbox = el(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "pict",
+            Vec::new(),
+            vec![el_n(
+                XmlNamespace::Vml,
+                PrefixTag::V,
+                "shape",
+                vec![
+                    attr(XmlNamespace::None, "id", "ShapeBox1"),
+                    attr(
+                        XmlNamespace::None,
+                        "style",
+                        "position:absolute;margin-left:12pt;margin-top:-10pt;width:180pt;height:90pt;v-text-anchor:middle",
+                    ),
+                    attr(XmlNamespace::None, "fillcolor", "white [3201]"),
+                    attr(XmlNamespace::None, "strokecolor", "#8eaadb [1944]"),
+                    attr(XmlNamespace::None, "strokeweight", "1pt"),
+                ],
+                vec![el_n(
+                    XmlNamespace::Vml,
+                    PrefixTag::V,
+                    "textbox",
+                    vec![attr(XmlNamespace::None, "inset", "6pt,4pt,6pt,4pt")],
+                    vec![el_n(
+                        XmlNamespace::Wml,
+                        PrefixTag::W,
+                        "txbxContent",
+                        Vec::new(),
+                        vec![el_n(
+                            XmlNamespace::Wml,
+                            PrefixTag::W,
+                            "p",
+                            Vec::new(),
+                            vec![el_n(
+                                XmlNamespace::Wml,
+                                PrefixTag::W,
+                                "r",
+                                Vec::new(),
+                                vec![el_n(
+                                    XmlNamespace::Wml,
+                                    PrefixTag::W,
+                                    "t",
+                                    Vec::new(),
+                                    vec![txt_n(2, "VML Hello")],
+                                )],
+                            )],
+                        )],
+                    )],
+                )],
+            )],
+        );
+
+        let part_id = PartId::new("word/document.xml").expect("part");
+        let theme = ThemeCatalog::default();
+        let mut called_tbx = false;
+        let mut layout_cb = |_el: &OoxmlElement, inner_w: f64, depth: usize| {
+            called_tbx = true;
+            assert!((inner_w - 168.0).abs() < 1e-4);
+            assert_eq!(depth, 1);
+            vec![crate::BlockBox::Paragraph(Arc::new(crate::ParagraphBox {
+                part_id: part_id.clone(),
+                paragraph_id: NodeId(10),
+                style_id: None,
+                rect: Rect::new(0.0, 0.0, inner_w, 20.0),
+                content_rect: Rect::new(0.0, 0.0, inner_w, 20.0),
+                utf16_len: 9,
+                is_rtl: false,
+                empty_line_height_pt: 12.0,
+                empty_baseline_y_pt: 9.0,
+                empty_caret_x_pt: 0.0,
+                lines: Arc::from([]),
+                borders: Arc::from([]),
+                shadings: Arc::from([]),
+                proof_spans: Arc::from([]),
+                proof_squiggles: Arc::from([]),
+                space_before_collapsed_pt: 0.0,
+                space_after_collapsed_pt: 0.0,
+                contextual_spacing_applied: false,
+                keep_next: false,
+                keep_lines: false,
+                page_break_before: false,
+                sdt_controls: Arc::from([]),
+            }))]
+        };
+        let parsed = parse_anchored_drawing(
+            &pict_textbox,
+            &part_id,
+            None,
+            &theme,
+            super::DrawingResolveOptions {
+                measurer: None,
+                textbox_depth: 0,
+                layout_tbx: Some(&mut layout_cb),
+                preprobed_media: None,
+                strict_sandbox_media: false,
+            },
+        )
+        .expect("anchored VML pict parses");
+        assert!(called_tbx);
+        assert_eq!(parsed.drawing.textbox_blocks.len(), 1);
+        assert_eq!(parsed.drawing.fill_color, Some(RgbColor::new(255, 255, 255)));
+        assert_eq!(
+            parsed.drawing.stroke_color,
+            Some(RgbColor::new(0x8E, 0xAA, 0xDB))
+        );
+        assert!((parsed.drawing.stroke_width_pt - 1.0).abs() < 1e-4);
+        assert_eq!(parsed.wrap_kind, DrawingWrapKind::None);
+        // Middle vertical align on 90 - 4 - 4 = 82pt box with 20pt block => v_shift = 31, total y0 = 35.
+        assert!((parsed.drawing.textbox_blocks[0].rect().y0 - 35.0).abs() < 1e-4);
+
+        let watermark = el(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "pict",
+            Vec::new(),
+            vec![el_n(
+                XmlNamespace::Vml,
+                PrefixTag::V,
+                "shape",
+                vec![
+                    attr(XmlNamespace::None, "id", "PowerPlusWaterMarkObject1"),
+                    attr(
+                        XmlNamespace::None,
+                        "style",
+                        "position:absolute;width:200pt;height:80pt",
+                    ),
+                ],
+                vec![el_n(
+                    XmlNamespace::Vml,
+                    PrefixTag::V,
+                    "textpath",
+                    vec![attr(XmlNamespace::None, "string", "CONFIDENTIAL")],
+                    Vec::new(),
+                )],
+            )],
+        );
+        assert!(
+            parse_anchored_drawing(
+                &watermark,
+                &part_id,
+                None,
+                &theme,
+                super::DrawingResolveOptions::default(),
+            )
+            .is_none()
         );
     }
 }

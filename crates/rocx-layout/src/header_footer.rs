@@ -14,6 +14,7 @@ use rocx_store::{
 };
 
 use crate::LayoutError;
+use crate::cascade::FrameVAnchor;
 use crate::compat::CompatibilityRule;
 use crate::drawing::{
     AnchorResolveCtx, ParsedAnchoredDrawing, WrapObstacle, drawing_is_anchored,
@@ -22,14 +23,15 @@ use crate::drawing::{
 use crate::fields::{FieldSettlementState, ParagraphPageInfo};
 use crate::limits::MAX_HEADER_FOOTER_PARTS;
 use crate::line_break::{
-    FlowBuildContext, FlowReadEnv, LayoutOptions, NoteMarkContext, ProofChunkSpec,
-    StoryFragmentOpts, layout_story_blocks_unbounded,
+    FlowBuildContext, FlowReadEnv, FrameAnchorEntry, HfFramePageGeom, LayoutOptions,
+    NoteMarkContext, ProofChunkSpec, StoryFragmentOpts, layout_story_blocks_unbounded_with_frames,
 };
 use crate::model::{
     AnchorPlacement, BlockBox, DrawingBox, HeaderFooterBox, HeaderFooterRole, WatermarkBox,
 };
 use crate::section::{
-    SectionSpec, effective_page_lr_margins, on_off_str, shift_blocks_xy, wml_attr,
+    SectionSpec, effective_page_lr_margins, on_off_str, shift_blocks_xy, shift_drawing_box,
+    wml_attr,
 };
 use crate::theme::{RgbColor, ThemeCatalog};
 use crate::walker::{ParaCommentSpan, StoryBlock, walk_story_blocks_for_mode};
@@ -111,11 +113,12 @@ pub(crate) struct HeaderFooterCatalog {
     pub(crate) parts: BTreeMap<PartId, ParsedHfPart>,
 }
 
-/// Cached laid-out static header/footer blocks, height, and proofing chunks.
+/// Cached laid-out static header/footer blocks, height, frame anchors, and proofing chunks.
 #[derive(Clone)]
 pub(crate) struct CachedHfEntry {
     pub(crate) blocks: Vec<BlockBox>,
     pub(crate) height_pt: f64,
+    pub(crate) frame_anchors: Vec<FrameAnchorEntry>,
     pub(crate) proof_chunks: Vec<(NodeId, Vec<ProofChunkSpec>)>,
     pub(crate) comment_spans: Vec<((PartId, NodeId), Vec<ParaCommentSpan>)>,
 }
@@ -393,22 +396,41 @@ pub(crate) fn resolve_page_header_footer(
         is_pass_two: args.is_pass_two,
     };
 
-    let (hdr_blocks_raw, hdr_h, mut hdr_comments) = if let Some(part) = hdr_part {
+    let frame_geom = HfFramePageGeom {
+        page_width_pt: args.spec.width_pt,
+        page_height_pt: args.spec.height_pt,
+        eff_left_pt: eff_left,
+        eff_right_pt: eff_right,
+        margin_top_pt: args.spec.margin_top_pt,
+        margin_bottom_pt: args.spec.margin_bottom_pt,
+        display_page_number: args.page_info.display_page_number,
+    };
+
+    let (hdr_blocks_raw, hdr_h, hdr_frames, mut hdr_comments) = if let Some(part) = hdr_part {
         layout_hf_part(
             part,
             &mut args.cache,
             content_w,
+            frame_geom,
             eval,
             read,
             proof_out.as_deref_mut(),
         )?
     } else {
-        (Vec::new(), 0.0, Vec::new())
+        (Vec::new(), 0.0, Vec::new(), Vec::new())
     };
-    let (ftr_blocks_raw, ftr_h, ftr_comments) = if let Some(part) = ftr_part {
-        layout_hf_part(part, &mut args.cache, content_w, eval, read, proof_out)?
+    let (ftr_blocks_raw, ftr_h, ftr_frames, ftr_comments) = if let Some(part) = ftr_part {
+        layout_hf_part(
+            part,
+            &mut args.cache,
+            content_w,
+            frame_geom,
+            eval,
+            read,
+            proof_out,
+        )?
     } else {
-        (Vec::new(), 0.0, Vec::new())
+        (Vec::new(), 0.0, Vec::new(), Vec::new())
     };
     hdr_comments.extend(ftr_comments);
 
@@ -483,6 +505,8 @@ pub(crate) fn resolve_page_header_footer(
     let page_rect = Rect::new(0.0, 0.0, args.spec.width_pt, args.spec.height_pt);
     let mut watermarks = Vec::new();
     let mut watermark_anchors = Vec::new();
+    push_shifted_hf_frame_anchors(hdr_frames, hdr_y0, &mut watermark_anchors);
+    push_shifted_hf_frame_anchors(ftr_frames, ftr_y0, &mut watermark_anchors);
     let mut wrap_obstacles = Vec::new();
     let hf_anchors_wrap = read
         .compat
@@ -753,25 +777,47 @@ struct HfEvalRef<'a> {
 type HfFragmentResult = (
     Vec<BlockBox>,
     f64,
+    Vec<FrameAnchorEntry>,
     Vec<((PartId, NodeId), Vec<ParaCommentSpan>)>,
 );
+
+fn push_shifted_hf_frame_anchors(
+    entries: Vec<FrameAnchorEntry>,
+    slot_y0: f64,
+    out: &mut Vec<AnchorPlacement>,
+) {
+    for mut entry in entries {
+        if entry.v_anchor == FrameVAnchor::Text && slot_y0 != 0.0 {
+            entry.placement.rect = Rect::new(
+                entry.placement.rect.x0,
+                entry.placement.rect.y0 + slot_y0,
+                entry.placement.rect.x1,
+                entry.placement.rect.y1 + slot_y0,
+            );
+            if let Some(drawing) = entry.placement.drawing.as_mut() {
+                shift_drawing_box(Arc::make_mut(drawing), 0.0, slot_y0);
+            }
+        }
+        out.push(entry.placement);
+    }
+}
 
 fn layout_hf_part(
     part: &ParsedHfPart,
     cache: &mut HfCacheAccess<'_>,
     content_width: f64,
+    frame_geom: HfFramePageGeom,
     eval: HfEvalRef<'_>,
     read: FlowReadEnv<'_>,
     proof_out: Option<&mut HfProofSink<'_>>,
 ) -> Result<HfFragmentResult, LayoutError> {
     if part.flow_blocks.is_empty() {
-        return Ok((Vec::new(), 0.0, Vec::new()));
+        return Ok((Vec::new(), 0.0, Vec::new(), Vec::new()));
     }
     let width_key = (content_width * 1_000.0).round().max(1.0) as u64;
     let cache_key = (part.part_id.clone(), width_key);
-    if !part.has_dynamic_fields
-        && let Some(cached) = cache.get_cached(&cache_key)
-    {
+    let allow_cache = !part.has_dynamic_fields && !part_has_frame_pr(&part.flow_blocks);
+    if allow_cache && let Some(cached) = cache.get_cached(&cache_key) {
         if let Some(sink) = proof_out
             && sink.emitted_static.insert(cache_key)
         {
@@ -780,6 +826,7 @@ fn layout_hf_part(
         return Ok((
             cached.blocks.clone(),
             cached.height_pt,
+            cached.frame_anchors.clone(),
             cached.comment_spans.clone(),
         ));
     }
@@ -792,7 +839,7 @@ fn layout_hf_part(
         proof_chunks: &mut local_proof,
         comment_spans: collect_comments.then_some(&mut local_comments),
     };
-    let result = layout_story_blocks_unbounded(
+    let (blocks, height_pt, frame_anchors) = layout_story_blocks_unbounded_with_frames(
         &part.flow_blocks,
         StoryFragmentOpts {
             part_id: &part.part_id,
@@ -803,27 +850,47 @@ fn layout_hf_part(
             note_ctx: NoteMarkContext::default(),
         },
         &mut flow_ctx,
+        frame_geom,
     )?;
     let comment_spans: Vec<_> = local_comments.into_iter().collect();
 
     if let Some(sink) = proof_out
-        && (part.has_dynamic_fields || sink.emitted_static.insert(cache_key.clone()))
+        && (!allow_cache || sink.emitted_static.insert(cache_key.clone()))
     {
         sink.chunks.extend(local_proof.iter().cloned());
     }
 
-    if !part.has_dynamic_fields {
+    if allow_cache && frame_anchors.is_empty() {
         cache.insert_cached(
             cache_key,
             CachedHfEntry {
-                blocks: result.0.clone(),
-                height_pt: result.1,
+                blocks: blocks.clone(),
+                height_pt,
+                frame_anchors: frame_anchors.clone(),
                 proof_chunks: local_proof,
                 comment_spans: comment_spans.clone(),
             },
         );
     }
-    Ok((result.0, result.1, comment_spans))
+    Ok((blocks, height_pt, frame_anchors, comment_spans))
+}
+
+fn part_has_frame_pr(blocks: &[StoryBlock]) -> bool {
+    blocks.iter().any(|b| match b {
+        StoryBlock::Paragraph(p) => elem_has_frame_pr(p.element.as_ref()),
+        _ => false,
+    })
+}
+
+fn elem_has_frame_pr(el: &OoxmlElement) -> bool {
+    el.children.iter().any(|child| {
+        let Some(p_pr) = child.as_element().filter(|e| e.is_wml("pPr")) else {
+            return false;
+        };
+        p_pr.children
+            .iter()
+            .any(|p_child| p_child.as_element().is_some_and(|e| e.is_wml("framePr")))
+    })
 }
 
 fn blocks_have_fields(blocks: &[StoryBlock]) -> bool {
@@ -1352,5 +1419,62 @@ mod tests {
         assert!((parse_opacity("50%").expect("pct") - 0.5).abs() < 1e-6);
         assert!((normalize_degrees(-45.0) - 315.0).abs() < 1e-6);
         assert_eq!(normalize_degrees(f64::NAN), 0.0);
+    }
+
+    #[test]
+    fn footer_frame_pr_places_anchor_at_page_coords_without_pushing_margin() {
+        let ftr_xml = format!(
+            r#"<w:ftr xmlns:w="{WML_NS}">
+                <w:p><w:pPr><w:pStyle w:val="Fuzeile"/><w:framePr w:w="3788" w:hRule="auto" w:wrap="around" w:x="7939" w:y="568"/></w:pPr><w:r><w:t>Line One</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="Fuzeile"/><w:framePr w:w="3788" w:hRule="auto" w:wrap="around" w:x="7939" w:y="568"/></w:pPr><w:r><w:t>Line Two</w:t></w:r></w:p>
+            </w:ftr>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+                <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:footerReference w:type="default" r:id="rIdF1"/>
+                    <w:pgSz w:w="11906" w:h="16838"/>
+                    <w:pgMar w:top="1440" w:right="1418" w:bottom="851" w:left="567" w:header="454" w:footer="567"/>
+                </w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="20"/></w:rPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Fuzeile">
+                    <w:basedOn w:val="Normal"/>
+                    <w:pPr><w:framePr w:w="3742" w:wrap="around" w:vAnchor="page" w:hAnchor="page" w:x="7293" w:y="443"/></w:pPr>
+                </w:style>
+            </w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            &[ExtraTestPart {
+                part_path: "word/footer1.xml",
+                content_type: CONTENT_TYPE_FOOTER,
+                rel_id: "rIdF1",
+                rel_type: REL_TYPE_FOOTER,
+                target: "footer1.xml",
+                xml: &ftr_xml,
+            }],
+        );
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert_eq!(layout.pages.len(), 1);
+        let page = &layout.pages[0];
+        assert!(page.footers.is_empty(), "framePr-only footer has no flow blocks");
+        assert_eq!(page.floating_anchors.len(), 1);
+        let anchor = &page.floating_anchors[0];
+        assert!((anchor.rect.x0 - 396.95).abs() < 0.5, "got x0={}", anchor.rect.x0);
+        assert!((anchor.rect.y0 - 28.4).abs() < 0.5, "got y0={}", anchor.rect.y0);
+        let db = anchor.drawing.as_ref().expect("frame drawing");
+        assert_eq!(db.textbox_blocks.len(), 2);
     }
 }

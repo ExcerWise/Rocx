@@ -417,28 +417,64 @@ fn read_mini_chain(
     Ok(out)
 }
 
+struct ParsedDirSlot {
+    entry: CfbDirEntry,
+    left_id: u32,
+    right_id: u32,
+}
+
+fn collect_root_children(
+    slots: &[Option<ParsedDirSlot>],
+    root_child: u32,
+) -> BTreeMap<String, CfbDirEntry> {
+    let mut streams = BTreeMap::new();
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root_child as usize];
+    while let Some(idx) = stack.pop() {
+        if idx == 0 || !visited.insert(idx) {
+            continue;
+        }
+        let Some(Some(slot)) = slots.get(idx) else {
+            continue;
+        };
+        if (slot.left_id as usize) < slots.len() {
+            stack.push(slot.left_id as usize);
+        }
+        if (slot.right_id as usize) < slots.len() {
+            stack.push(slot.right_id as usize);
+        }
+        if slot.entry.obj_type == ENTRY_TYPE_STREAM {
+            streams
+                .entry(slot.entry.name_lower.clone())
+                .or_insert_with(|| slot.entry.clone());
+        }
+    }
+    streams
+}
+
 fn parse_directory(
     dir_bytes: &[u8],
     major_version: u16,
 ) -> Result<(BTreeMap<String, CfbDirEntry>, Option<CfbDirEntry>), IoError> {
-    let mut streams = BTreeMap::new();
-    let mut root_entry = None;
     let count = dir_bytes.len() / DIR_ENTRY_SIZE;
     if count > MAX_DOC_DIR_ENTRIES {
         return Err(IoError::LimitExceeded(
             "DOC directory entry count exceeds MAX_DOC_DIR_ENTRIES".to_owned(),
         ));
     }
+    let mut slots: Vec<Option<ParsedDirSlot>> = Vec::with_capacity(count);
+    let mut root_slot: Option<(CfbDirEntry, u32)> = None;
     for raw in dir_bytes.as_chunks::<DIR_ENTRY_SIZE>().0 {
         let obj_type = raw[66];
-        if obj_type == 0 {
-            continue;
-        }
         let name_bytes_len = usize::from(u16::from_le_bytes([raw[64], raw[65]]));
-        if name_bytes_len > 64 {
+        if obj_type == 0 || name_bytes_len > 64 {
+            slots.push(None);
             continue;
         }
         let name = decode_dir_name(&raw[..name_bytes_len]);
+        let left_id = read_u32_le(raw, 68).unwrap_or(FREESECT);
+        let right_id = read_u32_le(raw, 72).unwrap_or(FREESECT);
+        let child_id = read_u32_le(raw, 76).unwrap_or(FREESECT);
         let start_sector = read_u32_le(raw, 116).unwrap_or(ENDOFCHAIN);
         let stream_size = if major_version == 3 {
             u64::from(read_u32_le(raw, 120).unwrap_or(0))
@@ -451,13 +487,32 @@ fn parse_directory(
             start_sector,
             stream_size,
         };
-        if obj_type == ENTRY_TYPE_ROOT && root_entry.is_none() {
-            root_entry = Some(entry);
-        } else if obj_type == ENTRY_TYPE_STREAM {
-            streams.entry(entry.name_lower.clone()).or_insert(entry);
+        if obj_type == ENTRY_TYPE_ROOT && root_slot.is_none() {
+            root_slot = Some((entry.clone(), child_id));
+        }
+        slots.push(Some(ParsedDirSlot {
+            entry,
+            left_id,
+            right_id,
+        }));
+    }
+
+    let mut streams = match &root_slot {
+        Some((_, cid)) if *cid != 0 && (*cid as usize) < slots.len() => {
+            collect_root_children(&slots, *cid)
+        }
+        _ => BTreeMap::new(),
+    };
+    if streams.is_empty() {
+        for slot in slots.iter().flatten() {
+            if slot.entry.obj_type == ENTRY_TYPE_STREAM {
+                streams
+                    .entry(slot.entry.name_lower.clone())
+                    .or_insert_with(|| slot.entry.clone());
+            }
         }
     }
-    Ok((streams, root_entry))
+    Ok((streams, root_slot.map(|(entry, _)| entry)))
 }
 
 fn decode_dir_name(raw: &[u8]) -> String {
@@ -524,4 +579,66 @@ pub(crate) fn read_u64_le(bytes: &[u8], off: usize) -> Option<u64> {
 
 pub(crate) fn map_encrypted_container_err() -> IoError {
     IoError::Engine(EngineError::EncryptedDocumentUnsupported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_raw_dir_entry(
+        name: &str,
+        obj_type: u8,
+        left_id: u32,
+        right_id: u32,
+        child_id: u32,
+        start_sector: u32,
+        stream_size: u32,
+    ) -> [u8; DIR_ENTRY_SIZE] {
+        let mut raw = [0u8; DIR_ENTRY_SIZE];
+        let units: Vec<u16> = name.encode_utf16().collect();
+        for (i, u) in units.iter().enumerate() {
+            raw[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        raw[64..66].copy_from_slice(&(((units.len() + 1) * 2) as u16).to_le_bytes());
+        raw[66] = obj_type;
+        raw[68..72].copy_from_slice(&left_id.to_le_bytes());
+        raw[72..76].copy_from_slice(&right_id.to_le_bytes());
+        raw[76..80].copy_from_slice(&child_id.to_le_bytes());
+        raw[116..120].copy_from_slice(&start_sector.to_le_bytes());
+        raw[120..124].copy_from_slice(&stream_size.to_le_bytes());
+        raw
+    }
+
+    #[test]
+    fn parse_directory_walks_root_siblings_only_and_falls_back_when_zeroed() {
+        // Slot 0: Root Entry (child = 2, i.e. ObjectPool)
+        // Slot 1: unused
+        // Slot 2: ObjectPool storage (left = 4 WordDocument, right = 5 1Table, child = 3 embedded 1Table)
+        // Slot 3: nested 1Table inside ObjectPool (small 4096 bytes; MUST NOT override slot 5)
+        // Slot 4: root WordDocument (8760 bytes)
+        // Slot 5: root 1Table (19697 bytes)
+        let entries = [
+            make_raw_dir_entry("Root Entry", ENTRY_TYPE_ROOT, FREESECT, FREESECT, 2, ENDOFCHAIN, 0),
+            [0u8; DIR_ENTRY_SIZE],
+            make_raw_dir_entry("ObjectPool", 1, 4, 5, 3, ENDOFCHAIN, 0),
+            make_raw_dir_entry("1Table", ENTRY_TYPE_STREAM, FREESECT, FREESECT, FREESECT, 93, 4096),
+            make_raw_dir_entry("WordDocument", ENTRY_TYPE_STREAM, FREESECT, FREESECT, FREESECT, 0, 8760),
+            make_raw_dir_entry("1Table", ENTRY_TYPE_STREAM, FREESECT, FREESECT, FREESECT, 199, 19697),
+        ];
+        let dir_bytes: Vec<u8> = entries.into_iter().flatten().collect();
+        let (streams, root) = parse_directory(&dir_bytes, 3).expect("parse nested dir");
+        assert!(root.is_some());
+        assert_eq!(streams.get("worddocument").map(|e| e.start_sector), Some(0));
+        assert_eq!(streams.get("1table").map(|e| e.start_sector), Some(199));
+        assert_eq!(streams.get("1table").map(|e| e.stream_size), Some(19697));
+
+        // Zeroed sibling/child pointers (synthetic flat CFB) fall back cleanly.
+        let flat = [
+            make_raw_dir_entry("Root Entry", ENTRY_TYPE_ROOT, 0, 0, 0, ENDOFCHAIN, 0),
+            make_raw_dir_entry("WordDocument", ENTRY_TYPE_STREAM, 0, 0, 0, 10, 512),
+        ];
+        let flat_bytes: Vec<u8> = flat.into_iter().flatten().collect();
+        let (flat_streams, _) = parse_directory(&flat_bytes, 3).expect("parse flat dir");
+        assert_eq!(flat_streams.get("worddocument").map(|e| e.start_sector), Some(10));
+    }
 }

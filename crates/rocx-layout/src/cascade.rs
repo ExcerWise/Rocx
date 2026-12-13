@@ -259,7 +259,7 @@ pub enum TabStopAlignment {
 }
 
 impl TabStopAlignment {
-    fn from_wml(raw: &str) -> Option<Self> {
+    pub(crate) fn from_wml(raw: &str) -> Option<Self> {
         match raw {
             "left" | "start" => Some(Self::Left),
             "center" => Some(Self::Center),
@@ -287,7 +287,7 @@ pub enum TabStopLeader {
 }
 
 impl TabStopLeader {
-    fn from_wml(raw: &str) -> Self {
+    pub(crate) fn from_wml(raw: &str) -> Self {
         match raw {
             "dot" => Self::Dot,
             "hyphen" => Self::Hyphen,

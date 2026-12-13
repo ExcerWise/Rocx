@@ -57,6 +57,8 @@ struct DocBuilderCtx<'a> {
     cancel: &'a CancellationToken,
     warnings: &'a mut WarningCollector,
     doc_rels: Vec<(String, String, String, bool)>,
+    part_rels: BTreeMap<&'static str, Vec<(String, String, String, bool)>>,
+    active_part: &'static str,
     media_files: Vec<(String, Vec<u8>)>,
     media_exts: BTreeSet<(&'static str, &'static str)>,
     next_rel_id: u32,
@@ -72,6 +74,19 @@ impl<'a> DocBuilderCtx<'a> {
         self.next_rel_id = self.next_rel_id.saturating_add(1);
         let id = format!("rId{}", self.next_rel_id);
         self.doc_rels
+            .push((id.clone(), rel_type.to_owned(), target, external));
+        id
+    }
+
+    fn alloc_story_rel(&mut self, rel_type: &str, target: String, external: bool) -> String {
+        if self.active_part == "document.xml" {
+            return self.alloc_rel(rel_type, target, external);
+        }
+        self.next_rel_id = self.next_rel_id.saturating_add(1);
+        let id = format!("rId{}", self.next_rel_id);
+        self.part_rels
+            .entry(self.active_part)
+            .or_default()
             .push((id.clone(), rel_type.to_owned(), target, external));
         id
     }
@@ -130,6 +145,8 @@ pub(crate) fn build_ooxml_from_doc(
         cancel: input.cancel,
         warnings,
         doc_rels: Vec::new(),
+        part_rels: BTreeMap::new(),
+        active_part: "document.xml",
         media_files: Vec::new(),
         media_exts: BTreeSet::new(),
         next_rel_id: 0,
@@ -225,6 +242,12 @@ pub(crate) fn build_ooxml_from_doc(
     if let Some(ftr) = footer_xml {
         entries.push(("word/footer1.xml".to_owned(), ftr.into_bytes()));
     }
+    for (part_file, rels) in &ctx.part_rels {
+        if !rels.is_empty() {
+            let rels_xml = build_doc_rels_xml(rels, ctx.warnings)?;
+            entries.push((format!("word/_rels/{part_file}.rels"), rels_xml.into_bytes()));
+        }
+    }
     if let Some(core) = core_xml {
         entries.push(("docProps/core.xml".to_owned(), core.into_bytes()));
     }
@@ -284,7 +307,12 @@ fn extract_notes_xml(
     }
     let root_tag = if is_endnote { "endnotes" } else { "footnotes" };
     let item_tag = if is_endnote { "endnote" } else { "footnote" };
-    let mut out = format!(r#"{XML_HEADER}<w:{root_tag} xmlns:w="{WML_NS}">"#);
+    let part_name = if is_endnote {
+        "endnotes.xml"
+    } else {
+        "footnotes.xml"
+    };
+    let mut out = format!(r#"{XML_HEADER}<w:{root_tag} xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}">"#);
     for i in 0..count {
         let ref_cp = ref_cps[i];
         let start_cp = base_cp.saturating_add(txt_cps[i]);
@@ -299,7 +327,7 @@ fn extract_notes_xml(
         } else {
             ctx.footnote_cps.insert(ref_cp, id.to_string());
         }
-        let paras = collect_story_paragraphs(ctx, start_cp, end_cp, false)?;
+        let paras = collect_story_paragraphs_in_part(ctx, part_name, start_cp, end_cp, false)?;
         let inner = render_story_blocks(&paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
         let _ = write!(out, r#"<w:{item_tag} w:id="{id}">{inner}</w:{item_tag}>"#);
     }
@@ -335,7 +363,7 @@ fn extract_comments_xml(
     if count == 0 {
         return Ok(None);
     }
-    let mut out = format!(r#"{XML_HEADER}<w:comments xmlns:w="{WML_NS}">"#);
+    let mut out = format!(r#"{XML_HEADER}<w:comments xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}">"#);
     for i in 0..count {
         let start_cp = base_cp.saturating_add(txt_cps[i]);
         let end_cp = base_cp.saturating_add(txt_cps[i + 1]);
@@ -345,7 +373,7 @@ fn extract_comments_xml(
         ctx.note_seq = ctx.note_seq.saturating_add(1);
         let id = ctx.note_seq;
         ctx.comment_cps.insert(ref_cps[i], id.to_string());
-        let paras = collect_story_paragraphs(ctx, start_cp, end_cp, false)?;
+        let paras = collect_story_paragraphs_in_part(ctx, "comments.xml", start_cp, end_cp, false)?;
         let inner = render_story_blocks(&paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
         let _ = write!(
             out,
@@ -390,14 +418,20 @@ fn read_hdd_story(
     if e <= s {
         return Ok(None);
     }
-    let paras = collect_story_paragraphs(ctx, base_cp + s, base_cp + e, false)?;
+    let part_name = if tag == "hdr" {
+        "header1.xml"
+    } else {
+        "footer1.xml"
+    };
+    let paras =
+        collect_story_paragraphs_in_part(ctx, part_name, base_cp + s, base_cp + e, false)?;
     let has_text = paras.iter().any(|p| !p.runs.is_empty());
     if !has_text {
         return Ok(None);
     }
     let inner = render_story_blocks(&paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
     Ok(Some(format!(
-        r#"{XML_HEADER}<w:{tag} xmlns:w="{WML_NS}">{inner}</w:{tag}>"#
+        r#"{XML_HEADER}<w:{tag} xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}">{inner}</w:{tag}>"#
     )))
 }
 
@@ -420,6 +454,19 @@ struct FieldState {
     in_instr: bool,
     instr: String,
     display_runs: Vec<(String, DocCharProps)>,
+}
+
+fn collect_story_paragraphs_in_part(
+    ctx: &mut DocBuilderCtx<'_>,
+    part_name: &'static str,
+    start_cp: u32,
+    end_cp: u32,
+    allow_notes: bool,
+) -> Result<Vec<DocParagraph>, IoError> {
+    ctx.active_part = part_name;
+    let res = collect_story_paragraphs(ctx, start_cp, end_cp, allow_notes);
+    ctx.active_part = "document.xml";
+    res
 }
 
 fn collect_story_paragraphs(
@@ -531,7 +578,7 @@ fn build_one_paragraph(
                     let pic_id = ctx.next_img_id;
                     let file = format!("img_{pic_id}.{}", img.ext);
                     let part = format!("word/media/{file}");
-                    let rel_id = ctx.alloc_rel(REL_TYPE_IMAGE, format!("media/{file}"), false);
+                    let rel_id = ctx.alloc_story_rel(REL_TYPE_IMAGE, format!("media/{file}"), false);
                     ctx.media_exts.insert((img.ext, img.mime));
                     ctx.media_files.push((part, img.bytes));
                     items.push(DocInlineItem::Image {
@@ -655,7 +702,7 @@ fn finalize_field(
             if let Some(parent) = field_stack.last_mut() {
                 parent.display_runs.extend(runs);
             } else {
-                let rel_id = ctx.alloc_rel(REL_TYPE_HYPERLINK, clean_url, true);
+                let rel_id = ctx.alloc_story_rel(REL_TYPE_HYPERLINK, clean_url, true);
                 items.push(DocInlineItem::Hyperlink { rel_id, runs });
             }
             return;
@@ -1345,4 +1392,176 @@ fn build_content_types_xml(
     }
     out.push_str("</Types>");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use rocx_contracts::{PartId, ResourceLimits};
+    use rocx_store::REL_TYPE_HYPERLINK;
+
+    use super::*;
+    use crate::doc::fib::FcLcb;
+
+    fn encode_utf16_units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn append_plcf_u32(table: &mut Vec<u8>, cps: &[u32], elem_bytes: usize) -> FcLcb {
+        let fc = table.len() as u32;
+        for &cp in cps {
+            table.extend_from_slice(&cp.to_le_bytes());
+        }
+        let n_elems = cps.len().saturating_sub(1);
+        table.extend(std::iter::repeat_n(0u8, n_elems * elem_bytes));
+        FcLcb {
+            fc,
+            lcb: table.len() as u32 - fc,
+        }
+    }
+
+    fn push_hyperlink_story(units: &mut Vec<u16>, url: &str, label: &str) -> u32 {
+        let start = units.len() as u32;
+        units.push(0x0013);
+        units.extend(encode_utf16_units(&format!(r#"HYPERLINK "{url}""#)));
+        units.push(0x0014);
+        units.extend(encode_utf16_units(label));
+        units.push(0x0015);
+        units.push(0x000D);
+        units.len() as u32 - start
+    }
+
+    #[test]
+    fn secondary_story_hyperlinks_emit_xmlns_r_and_per_part_rels() {
+        let mut units = Vec::new();
+        let ccp_text = push_hyperlink_story(&mut units, "https://body.example", "BodyLink");
+
+        let ftn_base = units.len() as u32;
+        let ftn_len = push_hyperlink_story(&mut units, "https://ftn.example", "FtnLink");
+        units.push(0x000D); // trailing note terminator
+        let ccp_ftn = (units.len() as u32) - ftn_base;
+
+        let hdr_base = units.len() as u32;
+        let odd_hdr_rel_s = 0u32;
+        let odd_hdr_len = push_hyperlink_story(&mut units, "https://hdr.example", "HdrLink");
+        let odd_ftr_rel_s = odd_hdr_len;
+        let odd_ftr_len = push_hyperlink_story(&mut units, "https://ftr.example", "FtrLink");
+        let _ = hdr_base;
+        let ccp_hdd = odd_hdr_len + odd_ftr_len;
+
+        let cmt_base = units.len() as u32;
+        let cmt_len = push_hyperlink_story(&mut units, "https://cmt.example", "CmtLink");
+        units.push(0x000D);
+        let ccp_atn = (units.len() as u32) - cmt_base;
+
+        let edn_base = units.len() as u32;
+        let edn_len = push_hyperlink_story(&mut units, "https://edn.example", "EdnLink");
+        units.push(0x000D);
+        let ccp_edn = (units.len() as u32) - edn_base;
+
+        let mut table = Vec::new();
+        let plcffnd_ref = append_plcf_u32(&mut table, &[0, 1], 2);
+        let plcffnd_txt = append_plcf_u32(&mut table, &[0, ftn_len], 0);
+        let plcfand_ref = append_plcf_u32(&mut table, &[0, 1], 30);
+        let plcfand_txt = append_plcf_u32(&mut table, &[0, cmt_len], 0);
+        let plcfend_ref = append_plcf_u32(&mut table, &[0, 1], 2);
+        let plcfend_txt = append_plcf_u32(&mut table, &[0, edn_len], 0);
+
+        // Plcfhdd has 13 CPs covering indices 0..12; index 6 = odd header, index 8 = odd footer.
+        let mut hdd_cps = vec![0u32; 13];
+        hdd_cps[6] = odd_hdr_rel_s;
+        hdd_cps[7] = odd_hdr_rel_s + odd_hdr_len;
+        hdd_cps[8] = odd_ftr_rel_s;
+        for slot in &mut hdd_cps[9..] {
+            *slot = odd_ftr_rel_s + odd_ftr_len;
+        }
+        let plcfhdd = append_plcf_u32(&mut table, &hdd_cps, 0);
+
+        let fib = WordFib {
+            is_ww8: true,
+            n_fib: 0x00C1,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text,
+            ccp_ftn,
+            ccp_hdd,
+            ccp_atn,
+            ccp_edn,
+            stsh: FcLcb::default(),
+            plcffnd_ref,
+            plcffnd_txt,
+            plcfand_ref,
+            plcfand_txt,
+            plcfsed: FcLcb::default(),
+            plcfhdd,
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref,
+            plcfend_txt,
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        };
+
+        let text = DocTextStream {
+            units,
+            pieces: Vec::new(),
+        };
+        let fmt = DocFormattingCatalog::parse(&[], &[], &fib).expect("empty formatting catalog");
+        let meta = DocCoreMetadata::default();
+        let limits = ResourceLimits::DEFAULT;
+        let cancel = CancellationToken::new();
+        let mut warnings = WarningCollector::new(64);
+        let pkg = build_ooxml_from_doc(
+            &DocBuildInput {
+                fib: &fib,
+                table: &table,
+                data_stream: &[],
+                text: &text,
+                fmt: &fmt,
+                meta: &meta,
+                limits: &limits,
+                cancel: &cancel,
+            },
+            &mut warnings,
+        )
+        .expect("build package with secondary story hyperlinks");
+
+        pkg.validate_invariants().expect("valid OPC invariants");
+        for part in [
+            "word/document.xml",
+            "word/footnotes.xml",
+            "word/endnotes.xml",
+            "word/comments.xml",
+            "word/header1.xml",
+            "word/footer1.xml",
+        ] {
+            assert!(
+                pkg.part(&PartId::new(part).expect("valid part id"))
+                    .is_some(),
+                "missing expected part `{part}`"
+            );
+        }
+
+        let ext = pkg.external_targets();
+        for (owner, url) in [
+            ("word/document.xml", "https://body.example"),
+            ("word/footnotes.xml", "https://ftn.example"),
+            ("word/endnotes.xml", "https://edn.example"),
+            ("word/comments.xml", "https://cmt.example"),
+            ("word/header1.xml", "https://hdr.example"),
+            ("word/footer1.xml", "https://ftr.example"),
+        ] {
+            assert!(
+                ext.iter().any(|rec| {
+                    rec.owner.as_ref().map(PartId::as_str) == Some(owner)
+                        && rec.rel_type == REL_TYPE_HYPERLINK
+                        && rec.raw_target == url
+                }),
+                "expected external hyperlink `{url}` owned by `{owner}` in {ext:?}"
+            );
+        }
+    }
 }

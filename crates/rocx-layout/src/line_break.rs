@@ -92,10 +92,10 @@ use crate::table::{
 use crate::theme::{RgbColor, ThemeCatalog};
 use crate::walker::{
     InlineBreakKind, InlineToken, MarkupCatalog, MarkupWalkOptions, ParaChangeMarker,
-    ParaCommentSpan, StoryBlock, StoryParagraph, StoryTable, WalkedParagraph, is_bidi_control_char,
-    scan_paragraph_bookmarks_and_refs_for_mode, walk_paragraph_inlines_for_mode,
-    walk_story_blocks_for_mode, walk_story_blocks_with_package_for_mode,
-    walk_table_cell_blocks_for_mode,
+    ParaCommentSpan, PositionalTabSpec, StoryBlock, StoryParagraph, StoryTable, WalkedParagraph,
+    is_bidi_control_char, scan_paragraph_bookmarks_and_refs_for_mode,
+    walk_paragraph_inlines_for_mode, walk_story_blocks_for_mode,
+    walk_story_blocks_with_package_for_mode, walk_table_cell_blocks_for_mode,
 };
 
 pub(crate) const DEFAULT_FONT_FAMILY: &str = "Calibri";
@@ -1296,6 +1296,7 @@ fn build_pending_items_with_depth(
                     page_info: Some(opts.page_info),
                     settlement: opts.settlement,
                     is_pass_two: opts.is_pass_two,
+                    no_wrap: false,
                     textbox_depth,
                     drop_cap_body_line_h_pt,
                 })?;
@@ -1358,14 +1359,41 @@ fn build_pending_items_with_depth(
     Ok(items)
 }
 
-/// Evaluates and lays out story blocks into a virtual unbounded single column starting at `(0, 0)`.
-pub(crate) fn layout_story_blocks_unbounded(
+/// Positioned `w:framePr` anchor emitted from an unbounded story (such as a header or footer).
+#[derive(Debug, Clone)]
+pub(crate) struct FrameAnchorEntry {
+    pub(crate) v_anchor: FrameVAnchor,
+    pub(crate) placement: AnchorPlacement,
+}
+
+/// Page geometry supplied to header/footer unbounded layout so `w:framePr` anchors resolve accurately.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HfFramePageGeom {
+    pub(crate) page_width_pt: f64,
+    pub(crate) page_height_pt: f64,
+    pub(crate) eff_left_pt: f64,
+    pub(crate) eff_right_pt: f64,
+    pub(crate) margin_top_pt: f64,
+    pub(crate) margin_bottom_pt: f64,
+    pub(crate) display_page_number: u32,
+}
+
+struct UnboundedStoryResult {
+    blocks: Vec<BlockBox>,
+    height_pt: f64,
+    cited_tags: Vec<String>,
+    frame_anchors: Vec<FrameAnchorEntry>,
+}
+
+/// Evaluates and lays out header/footer story blocks, preserving `w:framePr` floating anchors.
+pub(crate) fn layout_story_blocks_unbounded_with_frames(
     blocks: &[StoryBlock],
     opts: StoryFragmentOpts<'_>,
     env: &mut FlowBuildContext<'_>,
-) -> Result<(Vec<BlockBox>, f64), LayoutError> {
-    let (blocks, h, _) = layout_story_blocks_unbounded_with_depth(blocks, opts, env, 0)?;
-    Ok((blocks, h))
+    frame_geom: HfFramePageGeom,
+) -> Result<(Vec<BlockBox>, f64, Vec<FrameAnchorEntry>), LayoutError> {
+    let out = layout_story_blocks_unbounded_with_depth(blocks, opts, env, 0, Some(frame_geom))?;
+    Ok((out.blocks, out.height_pt, out.frame_anchors))
 }
 
 fn layout_story_blocks_unbounded_with_depth(
@@ -1373,9 +1401,15 @@ fn layout_story_blocks_unbounded_with_depth(
     opts: StoryFragmentOpts<'_>,
     env: &mut FlowBuildContext<'_>,
     textbox_depth: usize,
-) -> Result<(Vec<BlockBox>, f64, Vec<String>), LayoutError> {
+    frame_geom: Option<HfFramePageGeom>,
+) -> Result<UnboundedStoryResult, LayoutError> {
     if blocks.is_empty() {
-        return Ok((Vec::new(), 0.0, Vec::new()));
+        return Ok(UnboundedStoryResult {
+            blocks: Vec::new(),
+            height_pt: 0.0,
+            cited_tags: Vec::new(),
+            frame_anchors: Vec::new(),
+        });
     }
     let col_width = opts.col_width;
     let items = build_pending_items_with_depth(blocks, 0, opts, env, textbox_depth)?;
@@ -1389,7 +1423,26 @@ fn layout_story_blocks_unbounded_with_depth(
     let mut dummy_sec_page = 0usize;
     let mut dummy_page_num = 1u32;
     let mut local_settlement = FieldSettlementState::default();
-    for idx in 0..items.len() {
+    let mut frame_anchors = Vec::new();
+    let mut idx = 0usize;
+    while idx < items.len() {
+        if let Some(geom) = frame_geom
+            && let Some(group_end) = hf_frame_group_end(&items, idx)
+        {
+            let flow_cursor_y = v_pages.last().map_or(0.0, |ap| ap.cursor_y);
+            place_hf_frame_group(
+                &items[idx..group_end],
+                geom,
+                col_width,
+                flow_cursor_y,
+                fixed_spacing,
+                env.read.compat,
+                &mut local_settlement,
+                &mut frame_anchors,
+            )?;
+            idx = group_end;
+            continue;
+        }
         match &items[idx] {
             PendingSectionItem::Paragraph { para: p, .. } => {
                 let next_p = items.get(idx + 1).and_then(|n| match n {
@@ -1458,6 +1511,7 @@ fn layout_story_blocks_unbounded_with_depth(
                 )?;
             }
         }
+        idx += 1;
     }
     let blks = v_pages
         .into_iter()
@@ -1465,7 +1519,93 @@ fn layout_story_blocks_unbounded_with_depth(
         .map(|mut ap| std::mem::take(&mut ap.col_blocks[0]))
         .unwrap_or_default();
     let total_h = blks.iter().map(|b| b.rect().y1).fold(0.0_f64, f64::max);
-    Ok((blks, total_h, local_settlement.cited_tags))
+    Ok(UnboundedStoryResult {
+        blocks: blks,
+        height_pt: total_h,
+        cited_tags: local_settlement.cited_tags,
+        frame_anchors,
+    })
+}
+
+fn hf_frame_group_end(items: &[PendingSectionItem], start: usize) -> Option<usize> {
+    let PendingSectionItem::Paragraph { para: first_p, .. } = &items[start] else {
+        return None;
+    };
+    if first_p.para_style.drop_cap.is_some() {
+        return None;
+    }
+    let fp = first_p.para_style.frame_pr()?;
+    let mut end = start + 1;
+    while end < items.len() {
+        if let PendingSectionItem::Paragraph { para: np, .. } = &items[end]
+            && np.para_style.drop_cap.is_none()
+            && !np.para_style.page_break_before()
+            && np.para_style.frame_pr() == Some(fp)
+        {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    Some(end)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_hf_frame_group(
+    group: &[PendingSectionItem],
+    geom: HfFramePageGeom,
+    col_width: f64,
+    flow_cursor_y: f64,
+    fixed_spacing: bool,
+    compat: &CompatibilityProfile,
+    settlement: &mut FieldSettlementState,
+    out: &mut Vec<FrameAnchorEntry>,
+) -> Result<(), LayoutError> {
+    let PendingSectionItem::Paragraph { para: first_p, .. } = &group[0] else {
+        return Ok(());
+    };
+    let Some(fp) = first_p.para_style.frame_pr() else {
+        return Ok(());
+    };
+    let mut spec = SectionSpec::single_col_for_fragment(col_width);
+    spec.width_pt = geom.page_width_pt;
+    spec.height_pt = geom.page_height_pt;
+    spec.margin_left_pt = geom.eff_left_pt;
+    spec.margin_right_pt = geom.eff_right_pt;
+    spec.margin_top_pt = geom.margin_top_pt;
+    spec.margin_bottom_pt = geom.margin_bottom_pt;
+    let mut ap = ActiveColumnPage::new_virtual(spec.clone());
+    ap.display_page_number = geom.display_page_number;
+    ap.cursor_y = flow_cursor_y;
+    let mut frame_pages = vec![ap];
+    let mut frame_sec_page = 0usize;
+    let mut frame_page_num = geom.display_page_number;
+    paginate_frame_pr_group(
+        &mut frame_pages,
+        PaginationCursor {
+            sec_spec: &spec,
+            sec_idx: 0,
+            sec_page_idx: &mut frame_sec_page,
+            page_num_counter: &mut frame_page_num,
+            fixed_spacing,
+            collect_tc: false,
+            oracle: None,
+            virtual_unbounded: true,
+        },
+        group,
+        fp,
+        compat,
+        settlement,
+    )?;
+    for page in frame_pages {
+        for placement in page.floating_anchors {
+            out.push(FrameAnchorEntry {
+                v_anchor: fp.v_anchor,
+                placement,
+            });
+        }
+    }
+    Ok(())
 }
 
 struct BuildPassBlockState<'a> {
@@ -1577,6 +1717,7 @@ fn build_single_pass_block(
                 page_info: Some(&page_info),
                 settlement: pass.prev_settlement,
                 is_pass_two: pass.is_pass_two,
+                no_wrap: false,
             })?);
             state
                 .proof_chunks
@@ -1950,6 +2091,7 @@ fn build_synthesized_toc_row(
             utf16_len: 0,
             style: p_style.default_run_style.clone(),
             hyperlink: link.clone(),
+            positional: None,
             revision_decoration: None,
         });
     }
@@ -1971,6 +2113,7 @@ fn build_synthesized_toc_row(
             utf16_len: 0,
             style: p_style.default_run_style.clone(),
             hyperlink: link.clone(),
+            positional: None,
             revision_decoration: None,
         });
         pieces.push(ResolvedInlinePiece::Text {
@@ -2025,6 +2168,7 @@ fn build_synthesized_toc_row(
         page_info: None,
         settlement: args.pass.prev_settlement,
         is_pass_two: args.pass.is_pass_two,
+        no_wrap: false,
     })?;
     built.is_toc_synthesized = true;
     Ok(built)
@@ -2159,6 +2303,7 @@ pub(crate) struct TabAtom {
     pub(crate) utf16_start: u32,
     pub(crate) utf16_len: u32,
     pub(crate) style: ResolvedRunStyle,
+    pub(crate) positional: Option<PositionalTabSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -2248,6 +2393,7 @@ pub(crate) struct BuildParagraphInput<'a> {
     pub(crate) page_info: Option<&'a ParagraphPageInfo>,
     pub(crate) settlement: &'a FieldSettlementState,
     pub(crate) is_pass_two: bool,
+    pub(crate) no_wrap: bool,
 }
 
 fn drop_cap_ref_body_line_h(
@@ -2405,6 +2551,7 @@ pub(crate) fn build_paragraph_lines(
         page_info,
         settlement,
         is_pass_two,
+        no_wrap,
     } = input;
     let base_para_style = effective_para_style_with_marker(&pre.para_style, marker);
     let drop_cap_target_h = base_para_style.drop_cap.as_ref().map(|dc| {
@@ -2469,13 +2616,14 @@ pub(crate) fn build_paragraph_lines(
                 },
                 &mut flow_ctx,
                 next_depth,
+                None,
             ) {
-                Ok((blocks, _, cited)) => {
+                Ok(out) => {
                     let piece_idx = active_piece_idx.get();
-                    for tag in cited {
+                    for tag in out.cited_tags {
                         tbx_citation_tags.push((piece_idx, tag));
                     }
-                    blocks
+                    out.blocks
                 }
                 Err(_) => Vec::new(),
             }
@@ -2561,6 +2709,7 @@ pub(crate) fn build_paragraph_lines(
         change_markers: &pre.walked.change_markers,
         ppr_change_author: pre.walked.ppr_change_author,
         has_section_break,
+        no_wrap,
         paragraph_composer,
         hyphenation,
         hyphenators,
@@ -2885,6 +3034,7 @@ fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>
             utf16_start,
             utf16_len,
             style,
+            positional,
             ..
         } => {
             ctx.visible_text.push('\t');
@@ -2893,6 +3043,7 @@ fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>
                 utf16_start: *utf16_start,
                 utf16_len: *utf16_len,
                 style: style.clone(),
+                positional: *positional,
             }));
         }
         ResolvedInlinePiece::SoftHyphen {
@@ -2980,6 +3131,13 @@ fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>
                     width_pt: resolved.occupied_w_pt,
                     height_pt: resolved.occupied_h_pt,
                     resolved: Some(resolved),
+                }));
+            } else if element.is_wml("pict") {
+                ctx.atoms.push(LineAtom::Hidden(HiddenAtom {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: *utf16_len,
+                    style: style.clone(),
                 }));
             } else {
                 let (w, h) = extract_inline_drawing_extent(element);
@@ -3278,6 +3436,7 @@ pub(crate) struct LineBuildCtx<'a> {
     pub(crate) change_markers: &'a [ParaChangeMarker],
     pub(crate) ppr_change_author: Option<AuthorColorIndex>,
     pub(crate) has_section_break: bool,
+    pub(crate) no_wrap: bool,
     pub(crate) paragraph_composer: ParagraphComposerMode,
     pub(crate) hyphenation: HyphenationSettings,
     pub(crate) hyphenators: &'a HyphenatorRegistry,
@@ -3496,6 +3655,7 @@ fn consume_next_line_atoms(
             LineAtom::Tab(tab) => {
                 cur_w = advance_cur_w_for_tab(
                     ctx,
+                    &tab,
                     line_idx,
                     cur_w,
                     avail,
@@ -3629,6 +3789,7 @@ pub(crate) fn initial_line0_cursor_offset(ctx: &LineBuildCtx<'_>) -> Result<f64,
 
 fn advance_cur_w_for_tab(
     ctx: &LineBuildCtx<'_>,
+    tab: &TabAtom,
     line_idx: usize,
     cur_w: f64,
     avail: f64,
@@ -3638,8 +3799,8 @@ fn advance_cur_w_for_tab(
     let line_start = line_start_override.unwrap_or_else(|| line_start_rel(ctx, line_idx));
     let line_end = line_start + avail;
     let pen_abs = cur_w + line_start;
-    let stop = find_effective_tab_stop(pen_abs, ctx.para_style, ctx.default_tab_stop_pt);
-    let stop_pos = if stop.alignment == TabStopAlignment::Right {
+    let stop = resolve_tab_stop_for_atom(tab, pen_abs, ctx);
+    let stop_pos = if stop.alignment == TabStopAlignment::Right && tab.positional.is_none() {
         stop.position_pt.min(line_end)
     } else {
         stop.position_pt
@@ -4146,7 +4307,12 @@ fn line_start_rel(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
 
 pub(crate) fn line_available_width(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
     let start = line_start_rel(ctx, line_index);
-    let end = (ctx.col_width - ctx.para_style.indent_right_pt).max(start + 12.0);
+    let wrap_col_w = if ctx.no_wrap {
+        ctx.col_width.max(10_000.0)
+    } else {
+        ctx.col_width
+    };
+    let end = (wrap_col_w - ctx.para_style.indent_right_pt).max(start + 12.0);
     (end - start).max(12.0)
 }
 
@@ -4545,8 +4711,8 @@ fn build_single_line_box_in_bounds(
 
     for (seg_idx, (tab_opt, seg_atoms)) in segments.iter().enumerate() {
         if let Some(tab) = tab_opt {
-            let stop = find_effective_tab_stop(pen_rel, ctx.para_style, ctx.default_tab_stop_pt);
-            let stop_pos = if stop.alignment == TabStopAlignment::Right {
+            let stop = resolve_tab_stop_for_atom(tab, pen_rel, ctx);
+            let stop_pos = if stop.alignment == TabStopAlignment::Right && tab.positional.is_none() {
                 stop.position_pt.min(end_rel)
             } else {
                 stop.position_pt
@@ -4667,6 +4833,7 @@ fn build_single_line_box_in_bounds(
                 apply_line_horizontal_alignment(
                     LineAlignSpec {
                         align: effective_align,
+                        is_rtl: ctx.para_style.bidi(),
                         start_rel,
                         end_rel,
                         is_last_line,
@@ -4905,6 +5072,34 @@ fn split_atoms_on_tabs(atoms: &[LineAtom]) -> Vec<(Option<TabAtom>, Vec<LineAtom
     }
     segments.push((cur_tab, cur_atoms));
     segments
+}
+
+fn resolve_tab_stop_for_atom(
+    tab: &TabAtom,
+    pen_rel: f64,
+    ctx: &LineBuildCtx<'_>,
+) -> ResolvedTabStop {
+    let Some(ptab) = tab.positional else {
+        return find_effective_tab_stop(pen_rel, ctx.para_style, ctx.default_tab_stop_pt);
+    };
+    let (ref_left, ref_right) = if ptab.relative_to_indent {
+        let left = ctx.para_style.indent_left_pt;
+        let right = (ctx.col_width - ctx.para_style.indent_right_pt).max(left);
+        (left, right)
+    } else {
+        (0.0, ctx.col_width)
+    };
+    let position_pt = match ptab.alignment {
+        TabStopAlignment::Left => ref_left,
+        TabStopAlignment::Center => (ref_left + ref_right) * 0.5,
+        TabStopAlignment::Right => ref_right,
+        _ => ref_left,
+    };
+    ResolvedTabStop {
+        position_pt,
+        alignment: ptab.alignment,
+        leader: ptab.leader,
+    }
 }
 
 fn find_effective_tab_stop(
@@ -6433,8 +6628,12 @@ fn build_tab_leader(
 }
 
 pub(crate) fn effective_line_alignment(para_style: &ResolvedParagraphStyle) -> ParagraphAlignment {
-    if para_style.bidi() && !para_style.has_explicit_jc() {
-        ParagraphAlignment::Right
+    if para_style.bidi() {
+        match para_style.alignment {
+            ParagraphAlignment::Left => ParagraphAlignment::Right,
+            ParagraphAlignment::Right => ParagraphAlignment::Left,
+            other => other,
+        }
     } else {
         para_style.alignment
     }
@@ -6442,6 +6641,7 @@ pub(crate) fn effective_line_alignment(para_style: &ResolvedParagraphStyle) -> P
 
 struct LineAlignSpec {
     align: ParagraphAlignment,
+    is_rtl: bool,
     start_rel: f64,
     end_rel: f64,
     is_last_line: bool,
@@ -6493,16 +6693,25 @@ fn apply_line_horizontal_alignment(
         | ParagraphAlignment::MediumKashida
         | ParagraphAlignment::HighKashida
         | ParagraphAlignment::ThaiDistribute => {
+            let align_unjustified_rtl = |targets: &mut LineAlignTargets<'_>| {
+                if spec.is_rtl {
+                    let dx = (spec.end_rel - content_max).max(0.0);
+                    shift_line_horizontal_items(dx, targets);
+                }
+            };
             if spec.is_last_line && spec.align == ParagraphAlignment::Both {
+                align_unjustified_rtl(&mut targets);
                 return;
             }
             if spec.ended_by_manual_break && spec.unstretched_manual_breaks {
+                align_unjustified_rtl(&mut targets);
                 return;
             }
             if spec.align == ParagraphAlignment::Both {
                 let Some((eligible_spaces, trimmed_max)) =
                     collect_eligible_word_spaces(targets.runs, targets.spacers, word_space_glyphs)
                 else {
+                    align_unjustified_rtl(&mut targets);
                     return;
                 };
                 let Some(extra) = compute_justified_space_extra(
@@ -6511,6 +6720,7 @@ fn apply_line_horizontal_alignment(
                     targets.runs,
                     trimmed_max,
                 ) else {
+                    align_unjustified_rtl(&mut targets);
                     return;
                 };
                 let per_space = extra / eligible_spaces.len() as f64;
@@ -6528,6 +6738,7 @@ fn apply_line_horizontal_alignment(
             } else {
                 let extra = (avail_w - content_w).max(0.0);
                 if extra <= 0.1 {
+                    align_unjustified_rtl(&mut targets);
                     return;
                 }
                 justify_inter_glyph_runs(extra, &mut targets);
@@ -6875,6 +7086,7 @@ pub(crate) fn measure_pieces_min_max_width(
         change_markers: &[],
         ppr_change_author: None,
         has_section_break: false,
+        no_wrap: false,
         paragraph_composer: ParagraphComposerMode::Greedy,
         hyphenation: HyphenationSettings::default(),
         hyphenators: bundled_hyphenator_registry(),
@@ -12653,6 +12865,7 @@ fn try_move_word_rebreak_lines(
         change_markers: &p.reflow.change_markers,
         ppr_change_author: p.reflow.ppr_change_author,
         has_section_break: p.reflow.has_section_break,
+        no_wrap: false,
         paragraph_composer,
         hyphenation: orcl.read.hyphenation,
         hyphenators: orcl.read.hyphenators,
@@ -13413,6 +13626,7 @@ fn fill_reflow_column_bands(
                 change_markers: fill.band.line_ctx.change_markers,
                 ppr_change_author: fill.band.line_ctx.ppr_change_author,
                 has_section_break: fill.band.line_ctx.has_section_break,
+                no_wrap: fill.band.line_ctx.no_wrap,
                 paragraph_composer: fill.band.line_ctx.paragraph_composer,
                 hyphenation: fill.band.line_ctx.hyphenation,
                 hyphenators: fill.band.line_ctx.hyphenators,
@@ -13873,6 +14087,7 @@ fn build_wrap_reflow_column_fill<'a>(
                 change_markers: &p.reflow.change_markers,
                 ppr_change_author: p.reflow.ppr_change_author,
                 has_section_break: p.reflow.has_section_break,
+                no_wrap: false,
                 paragraph_composer: ParagraphComposerMode::Greedy,
                 hyphenation: orcl.read.hyphenation,
                 hyphenators: orcl.read.hyphenators,
@@ -15467,6 +15682,7 @@ fn build_linked_para_for_width(
             page_info: Some(page_info),
             settlement: pass.prev_settlement,
             is_pass_two: pass.is_pass_two,
+            no_wrap: false,
         })
     } else {
         build_paragraph_lines(BuildParagraphInput {
@@ -15492,6 +15708,7 @@ fn build_linked_para_for_width(
             page_info: Some(page_info),
             settlement: pass.prev_settlement,
             is_pass_two: pass.is_pass_two,
+            no_wrap: false,
         })
     }
 }
@@ -15712,7 +15929,7 @@ fn fill_single_linked_box(
                     proof_chunks: &mut tmp_proof,
                     comment_spans: None,
                 };
-                let (mut sub_blocks, sub_h, _) = layout_story_blocks_unbounded_with_depth(
+                let out = layout_story_blocks_unbounded_with_depth(
                     std::slice::from_ref(raw_blk),
                     StoryFragmentOpts {
                         part_id,
@@ -15724,7 +15941,10 @@ fn fill_single_linked_box(
                     },
                     &mut flow_ctx,
                     1,
+                    None,
                 )?;
+                let mut sub_blocks = out.blocks;
+                let sub_h = out.height_pt;
                 if cur_y + sub_h > inner_h + 0.5 {
                     break;
                 }
@@ -16009,7 +16229,7 @@ fn settle_stale_unlinked_box(
             proof_chunks: &mut dummy_proof,
             comment_spans: None,
         };
-        let (mut blocks, content_h, _) = layout_story_blocks_unbounded_with_depth(
+        let out = layout_story_blocks_unbounded_with_depth(
             &story_blocks,
             StoryFragmentOpts {
                 part_id,
@@ -16021,7 +16241,10 @@ fn settle_stale_unlinked_box(
             },
             &mut flow_ctx,
             1,
+            None,
         )?;
+        let mut blocks = out.blocks;
+        let content_h = out.height_pt;
         let overflow = content_h > inner_h + 0.01;
         let v_shift = match props.valign {
             TextboxVAlign::Top => 0.0,
@@ -17271,6 +17494,7 @@ mod tests {
         eligible.insert((0usize, 0usize));
         let reject_spec = LineAlignSpec {
             align: ParagraphAlignment::Both,
+            is_rtl: false,
             start_rel: 0.0,
             end_rel: 95.0,
             is_last_line: false,

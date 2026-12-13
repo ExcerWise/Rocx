@@ -3244,12 +3244,13 @@ mod row_pagination {
                     .iter()
                     .sum();
                 let inner_w = (cell_w - cell.margins.left - cell.margins.right).max(1.0);
-                let wrap_w = if cell.no_wrap {
-                    inner_w.max(10_000.0)
-                } else {
-                    inner_w
-                };
-                let mut built_list = build_single_cell_blocks(cell_items, wrap_w, depth, services)?;
+                let mut built_list = build_single_cell_blocks(
+                    cell_items,
+                    inner_w,
+                    cell.no_wrap,
+                    depth,
+                    services,
+                )?;
                 let effective_cb = cell
                     .change_bar_author
                     .or(row.change_bar_author)
@@ -3275,6 +3276,7 @@ mod row_pagination {
     fn build_single_cell_blocks(
         cell_items: Vec<CellRawItem>,
         inner_w: f64,
+        no_wrap: bool,
         depth: usize,
         services: &mut TablePassServices<'_>,
     ) -> Result<Vec<CellBuiltBlock>, LayoutError> {
@@ -3325,6 +3327,7 @@ mod row_pagination {
                         page_info: Some(&cell_page_info),
                         settlement: services.prev_settlement,
                         is_pass_two: services.is_pass_two,
+                        no_wrap,
                     })?;
                     services
                         .proof_chunks
@@ -5156,5 +5159,45 @@ mod tests {
         };
         assert_eq!(line_count(0), 1, "noWrap cell must not soft-wrap");
         assert!(line_count(1) > 1, "normal narrow cell must soft-wrap");
+    }
+
+    #[test]
+    fn no_wrap_cell_rtl_and_centered_stay_within_cell_bounds() {
+        let body = r#"<w:tbl>
+                <w:tblPr><w:tblLayout w:type="fixed"/><w:tblW w:w="4000" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:noWrap/></w:tcPr>
+                        <w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>RTL</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:noWrap/></w:tcPr>
+                        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>MID</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let tbl = tables[0].1;
+        for c_idx in [0usize, 1] {
+            let cell = &tbl.rows[0].cells[c_idx];
+            let p = match &cell.blocks[0] {
+                BlockBox::Paragraph(p) => p,
+                other => panic!("expected paragraph in cell {c_idx}, got {other:?}"),
+            };
+            assert_eq!(p.lines.len(), 1);
+            for run in p.lines[0].runs.iter() {
+                assert!(
+                    run.x_pt >= cell.rect.x0 - 0.5 && run.x_pt + run.width_pt <= cell.rect.x1 + 0.5,
+                    "cell {c_idx} run [{}, {}] escaped cell bounds [{}, {}]",
+                    run.x_pt,
+                    run.x_pt + run.width_pt,
+                    cell.rect.x0,
+                    cell.rect.x1
+                );
+            }
+        }
     }
 }

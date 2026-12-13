@@ -96,38 +96,66 @@ fn map_zip_error(err: ZipError) -> StoreError {
 }
 
 fn streaming_entry_cap(
+    part_id: &PartId,
     effective_compressed: usize,
     part_cap: usize,
     limits: &ResourceLimits,
 ) -> usize {
     limits
         .inflate_ratio_floor_bytes
-        .max(ratio_cap_bytes(effective_compressed, limits))
+        .max(ratio_cap_bytes_for_part(part_id, effective_compressed, limits))
         .min(part_cap)
 }
 
-/// Uncompressed size up to which an entry may inflate up to [`DEFLATE_MAX_RATIO`] (`4 MiB`).
+/// Uncompressed size up to which a general entry may inflate up to [`DEFLATE_MAX_RATIO`] (`4 MiB`).
 ///
-/// Metafiles (EMF/WMF) and OLE compound files routinely deflate 100–1000:1 (blank bitmap
-/// records, zero-filled sectors) and Word opens them. Entries below
-/// `inflate_ratio_floor_bytes` are already exempt from any ratio check, so the package-level
-/// amplification bound (`max_package_bytes`, about 1000:1 via many small entries) is unchanged
-/// by this grace; it only stops rejecting single real-world payloads of a few MiB.
+/// Entries below `inflate_ratio_floor_bytes` are already exempt from any ratio check, so the
+/// package-level amplification bound (`max_package_bytes`) is unchanged by this grace.
 const SMALL_ENTRY_RATIO_GRACE_BYTES: usize = 4 * 1024 * 1024;
+/// Extended grace (`24 MiB`) for `.emf`/`.wmf` metafiles (including `docProps/thumbnail.emf`),
+/// which routinely contain large blank/solid bitmaps that deflate 100–500:1 in Word documents.
+const METAFILE_RATIO_GRACE_BYTES: usize = 24 * 1024 * 1024;
 /// Theoretical maximum DEFLATE compression ratio; honest streams never exceed about 1032:1.
 const DEFLATE_MAX_RATIO: usize = 1_032;
+
+fn is_metafile_part(part_id: &PartId) -> bool {
+    let lower = part_id.as_str().to_ascii_lowercase();
+    lower.ends_with(".emf") || lower.ends_with(".wmf")
+}
 
 /// Maximum uncompressed bytes allowed for an entry of `compressed` bytes by the ratio guard.
 ///
 /// The configured `max_inflate_ratio` always applies; small entries additionally get up to
-/// [`DEFLATE_MAX_RATIO`], capped at [`SMALL_ENTRY_RATIO_GRACE_BYTES`].
-fn ratio_cap_bytes(compressed: usize, limits: &ResourceLimits) -> usize {
+/// [`DEFLATE_MAX_RATIO`], capped at [`SMALL_ENTRY_RATIO_GRACE_BYTES`] (or
+/// [`METAFILE_RATIO_GRACE_BYTES`] for `.emf`/`.wmf` parts).
+fn ratio_cap_bytes_with_grace(
+    compressed: usize,
+    limits: &ResourceLimits,
+    grace_cap: usize,
+) -> usize {
     let compressed = compressed.max(1);
     let configured = compressed.saturating_mul(limits.max_inflate_ratio);
     let grace = compressed
         .saturating_mul(DEFLATE_MAX_RATIO.max(limits.max_inflate_ratio))
-        .min(SMALL_ENTRY_RATIO_GRACE_BYTES);
+        .min(grace_cap);
     configured.max(grace)
+}
+
+fn ratio_cap_bytes_for_part(
+    part_id: &PartId,
+    compressed: usize,
+    limits: &ResourceLimits,
+) -> usize {
+    let grace_cap = if is_metafile_part(part_id) {
+        METAFILE_RATIO_GRACE_BYTES
+    } else {
+        SMALL_ENTRY_RATIO_GRACE_BYTES
+    };
+    ratio_cap_bytes_with_grace(compressed, limits, grace_cap)
+}
+
+fn ratio_cap_bytes(compressed: usize, limits: &ResourceLimits) -> usize {
+    ratio_cap_bytes_with_grace(compressed, limits, SMALL_ENTRY_RATIO_GRACE_BYTES)
 }
 
 fn read_entry_bounded<R: Read>(
@@ -189,7 +217,7 @@ fn enforce_entry_limits(
     }
 
     if actual_len >= limits.inflate_ratio_floor_bytes {
-        let max_allowed = ratio_cap_bytes(compressed_size, limits);
+        let max_allowed = ratio_cap_bytes_for_part(part_id, compressed_size, limits);
         if actual_len > max_allowed {
             return Err(StoreError::Contract(EngineError::ResourceLimitExceeded(
                 format!(
@@ -277,7 +305,7 @@ pub fn read_zip_bounded(
             .unwrap_or(usize::MAX)
             .min(remaining_archive);
         let declared_size = usize::try_from(file.size()).unwrap_or(usize::MAX);
-        let stream_cap = streaming_entry_cap(effective_compressed, part_cap, limits);
+        let stream_cap = streaming_entry_cap(&part_id, effective_compressed, part_cap, limits);
 
         let data = read_entry_bounded(file, &part_id, declared_size, stream_cap)?;
         total_bytes = enforce_entry_limits(
@@ -399,8 +427,8 @@ mod tests {
     use zip::{CompressionMethod, ZipWriter};
 
     use super::{
-        SMALL_ENTRY_RATIO_GRACE_BYTES, is_ole2_compound_binary, ratio_cap_bytes, read_zip_bounded,
-        write_zip_deterministic,
+        METAFILE_RATIO_GRACE_BYTES, SMALL_ENTRY_RATIO_GRACE_BYTES, is_ole2_compound_binary,
+        ratio_cap_bytes, read_zip_bounded, write_zip_deterministic,
     };
     use crate::errors::{PackageInvariantCode, StoreError};
 
@@ -549,7 +577,7 @@ mod tests {
         let limits = ResourceLimits::DEFAULT;
         // Small entry: DEFLATE maximum ratio wins over the configured 100:1.
         assert_eq!(ratio_cap_bytes(1_000, &limits), 1_032_000);
-        // Grace is capped at 4 MiB.
+        // Grace is capped at 4 MiB for general entries.
         assert_eq!(ratio_cap_bytes(10_000, &limits), 4 * 1024 * 1024);
         // Large entry: configured ratio dominates.
         assert_eq!(ratio_cap_bytes(100_000, &limits), 10_000_000);
@@ -572,19 +600,38 @@ mod tests {
             zeros.len()
         );
 
-        // Boundary: exactly 4 MiB at ~1000:1 opens; just above 4 MiB at ~1000:1 is rejected.
+        // Boundary: 4 MiB general entry opens; >4 MiB non-metafile high-ratio entry is rejected.
         let at_grace = vec![0u8; SMALL_ENTRY_RATIO_GRACE_BYTES];
         let at_zip =
-            build_single_entry_zip("word/media/at.emf", &at_grace, CompressionMethod::Deflated);
+            build_single_entry_zip("word/media/at.bin", &at_grace, CompressionMethod::Deflated);
         assert!(read_zip_bounded(&at_zip, &limits).is_ok());
         let over_grace = vec![0u8; SMALL_ENTRY_RATIO_GRACE_BYTES + 64 * 1024];
         let over_zip = build_single_entry_zip(
-            "word/media/over.emf",
+            "word/media/over.bin",
             &over_grace,
             CompressionMethod::Deflated,
         );
         assert!(matches!(
             read_zip_bounded(&over_zip, &limits),
+            Err(StoreError::Contract(EngineError::ResourceLimitExceeded(_)))
+        ));
+
+        // Metafile parts (.emf/.wmf) permit up to 24 MiB high-ratio payloads (e.g. thumbnail.emf).
+        let big_emf = vec![0u8; 17 * 1024 * 1024];
+        let emf_zip = build_single_entry_zip(
+            "docProps/thumbnail.emf",
+            &big_emf,
+            CompressionMethod::Deflated,
+        );
+        assert!(read_zip_bounded(&emf_zip, &limits).is_ok());
+        let over_emf = vec![0u8; METAFILE_RATIO_GRACE_BYTES + 64 * 1024];
+        let over_emf_zip = build_single_entry_zip(
+            "docProps/over.emf",
+            &over_emf,
+            CompressionMethod::Deflated,
+        );
+        assert!(matches!(
+            read_zip_bounded(&over_emf_zip, &limits),
             Err(StoreError::Contract(EngineError::ResourceLimitExceeded(_)))
         ));
     }

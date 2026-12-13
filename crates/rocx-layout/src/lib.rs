@@ -841,7 +841,7 @@ pub(crate) mod tests {
         let doc = format!(
             r#"<w:document xmlns:w="{WML_NS}"><w:body>
                 <w:p>
-                    <w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr>
+                    <w:pPr><w:bidi/><w:jc w:val="left"/></w:pPr>
                     <w:r><w:t>שלום Hello עולם</w:t></w:r>
                 </w:p>
             </w:body></w:document>"#
@@ -892,6 +892,71 @@ pub(crate) mod tests {
         assert!(last_visual.glyphs.len() == 4);
         assert!(last_visual.glyphs[0].cluster_utf16 > last_visual.glyphs[3].cluster_utf16);
         assert!(last_visual.glyphs[0].x_pt < last_visual.glyphs[3].x_pt);
+    }
+
+    #[test]
+    fn bidi_alignment_matches_word_for_all_jc_variants() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>NONE</w:t></w:r></w:p>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="left"/></w:pPr><w:r><w:t>LEFT</w:t></w:r></w:p>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr><w:r><w:t>RIGHT</w:t></w:r></w:p>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="start"/></w:pPr><w:r><w:t>START</w:t></w:r></w:p>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="end"/></w:pPr><w:r><w:t>END</w:t></w:r></w:p>
+                <w:p><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr><w:r><w:t>BOTH</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="24"/></w:rPr>
+                </w:style>
+            </w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            crate::layout_document_full(&pkg, &measurer, None, &crate::LayoutOptions::default())
+                .expect("bidi alignment layout");
+        let col_left = layout.pages[0].columns[0].rect.x0;
+        let col_right = layout.pages[0].columns[0].rect.x1;
+        let ps = collect_paragraphs(&layout, 0);
+        assert_eq!(ps.len(), 6);
+
+        let expect_right = |idx: usize, label: &str| {
+            let line = &ps[idx].lines[0];
+            let max_x = line
+                .runs
+                .iter()
+                .map(|r| r.x_pt + r.width_pt)
+                .reduce(f64::max)
+                .expect("run");
+            assert!(
+                (max_x - col_right).abs() < 1.0,
+                "{label} expected right edge ~{col_right}, got {max_x}"
+            );
+        };
+        let expect_left = |idx: usize, label: &str| {
+            let line = &ps[idx].lines[0];
+            let min_x = line
+                .runs
+                .iter()
+                .map(|r| r.x_pt)
+                .reduce(f64::min)
+                .expect("run");
+            assert!(
+                (min_x - col_left).abs() < 1.0,
+                "{label} expected left edge ~{col_left}, got {min_x}"
+            );
+        };
+
+        expect_right(0, "bidi + no jc");
+        expect_right(1, "bidi + jc=left");
+        expect_left(2, "bidi + jc=right");
+        expect_right(3, "bidi + jc=start");
+        expect_left(4, "bidi + jc=end");
+        expect_right(5, "bidi + jc=both (single line)");
     }
 
     #[test]
@@ -1674,5 +1739,61 @@ pub(crate) mod tests {
                 run.font_size_pt
             );
         }
+    }
+
+    #[test]
+    fn positional_tab_aligns_right_center_and_dot_leader() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:r><w:t>Left</w:t></w:r>
+                    <w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/></w:r>
+                    <w:r><w:t>RightEdge</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:ind w:left="720" w:right="720"/></w:pPr>
+                    <w:r><w:ptab w:relativeTo="indent" w:alignment="center" w:leader="none"/></w:r>
+                    <w:r><w:t>Centered</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+                </w:style>
+            </w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            crate::layout_document_full(&pkg, &measurer, None, &crate::LayoutOptions::default())
+                .expect("ptab layout");
+        let ps = collect_paragraphs(&layout, 0);
+        assert_eq!(ps.len(), 2);
+
+        // Paragraph 0: margin width = (12240 - 2880)/20 = 468pt; right margin x = 72 + 468 = 540pt.
+        let l0 = &ps[0].lines[0];
+        let right_run = l0.runs.last().expect("right run");
+        let right_end_x = right_run.x_pt + right_run.width_pt;
+        assert!(
+            (right_end_x - 540.0).abs() < 2.0,
+            "expected right-aligned ptab end near 540pt, got {right_end_x}"
+        );
+        assert!(
+            !l0.tab_leaders.is_empty() && l0.tab_leaders[0].leader == crate::TabStopLeader::Dot,
+            "expected dot leader on ptab"
+        );
+
+        // Paragraph 1: centered relativeTo indent (col center is 72 + 234 = 306pt).
+        let l1 = &ps[1].lines[0];
+        let center_run = l1.runs.last().expect("center run");
+        let mid_x = center_run.x_pt + center_run.width_pt * 0.5;
+        assert!(
+            (mid_x - 306.0).abs() < 2.0,
+            "expected center-aligned ptab midpoint near 306pt, got {mid_x}"
+        );
     }
 }

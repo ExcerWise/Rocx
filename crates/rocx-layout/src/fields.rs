@@ -20,7 +20,8 @@ use crate::model::{
 };
 use crate::numbering::NumberFormat;
 use crate::walker::{
-    BidiOverrideDir, FldCharKind, InlineToken, LegacyFormField, LegacyFormKind, WalkedParagraph,
+    BidiOverrideDir, FldCharKind, InlineToken, LegacyFormField, LegacyFormKind, PositionalTabSpec,
+    WalkedParagraph,
 };
 
 pub(crate) const MAX_FIELD_INSTR_LEN: usize = 8_192;
@@ -606,6 +607,7 @@ pub enum ResolvedInlinePiece {
         utf16_len: u32,
         style: ResolvedRunStyle,
         hyperlink: Option<Arc<str>>,
+        positional: Option<PositionalTabSpec>,
         revision_decoration: Option<RevisionDecoration>,
     },
     Break {
@@ -1897,6 +1899,10 @@ fn first_token_revision_decoration(tokens: &[InlineToken]) -> Option<RevisionDec
             revision_decoration,
             ..
         }
+        | InlineToken::PositionalTab {
+            revision_decoration,
+            ..
+        }
         | InlineToken::Break {
             revision_decoration,
             ..
@@ -1983,16 +1989,31 @@ fn push_resolved_pieces_to_cached_tokens(
                 utf16_start,
                 style,
                 hyperlink,
+                positional,
                 revision_decoration,
                 ..
-            } => out_tokens.push(InlineToken::Tab {
-                node_id: *node_id,
-                utf16_start: *utf16_start,
-                style: style.clone(),
-                hyperlink: hyperlink.clone(),
-                vanish: false,
-                revision_decoration: *revision_decoration,
-            }),
+            } => {
+                if let Some(spec) = positional {
+                    out_tokens.push(InlineToken::PositionalTab {
+                        node_id: *node_id,
+                        utf16_start: *utf16_start,
+                        spec: *spec,
+                        style: style.clone(),
+                        hyperlink: hyperlink.clone(),
+                        vanish: false,
+                        revision_decoration: *revision_decoration,
+                    });
+                } else {
+                    out_tokens.push(InlineToken::Tab {
+                        node_id: *node_id,
+                        utf16_start: *utf16_start,
+                        style: style.clone(),
+                        hyperlink: hyperlink.clone(),
+                        vanish: false,
+                        revision_decoration: *revision_decoration,
+                    });
+                }
+            }
             ResolvedInlinePiece::Break {
                 node_id,
                 kind,
@@ -2895,6 +2916,35 @@ fn push_non_field_token(tok: &InlineToken, out: &mut Vec<ResolvedInlinePiece>) {
                     utf16_len: 1,
                     style: style.clone(),
                     hyperlink: hyperlink.clone(),
+                    positional: None,
+                    revision_decoration: *revision_decoration,
+                });
+            }
+        }
+        InlineToken::PositionalTab {
+            node_id,
+            utf16_start,
+            spec,
+            style,
+            hyperlink,
+            vanish,
+            revision_decoration,
+        } => {
+            if *vanish {
+                out.push(ResolvedInlinePiece::Hidden {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: 1,
+                    style: style.clone(),
+                });
+            } else {
+                out.push(ResolvedInlinePiece::Tab {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: 1,
+                    style: style.clone(),
+                    hyperlink: hyperlink.clone(),
+                    positional: Some(*spec),
                     revision_decoration: *revision_decoration,
                 });
             }
@@ -3160,6 +3210,7 @@ fn first_resolved_token_style(tokens: &[InlineToken]) -> Option<ResolvedRunStyle
     tokens.iter().find_map(|tok| match tok {
         InlineToken::Text { style, .. }
         | InlineToken::Tab { style, .. }
+        | InlineToken::PositionalTab { style, .. }
         | InlineToken::Symbol { style, .. } => Some(style.clone()),
         _ => None,
     })
@@ -3180,6 +3231,7 @@ fn update_range_from_token(tok: &InlineToken, start: &mut Option<u32>, end: &mut
             ..
         } => (*utf16_start, *utf16_len),
         InlineToken::Tab { utf16_start, .. }
+        | InlineToken::PositionalTab { utf16_start, .. }
         | InlineToken::Break { utf16_start, .. }
         | InlineToken::SoftHyphen { utf16_start, .. }
         | InlineToken::Drawing { utf16_start, .. }

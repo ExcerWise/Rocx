@@ -16,7 +16,8 @@ use rocx_store::{
 };
 
 use crate::cascade::{
-    ResolvedParagraphStyle, ResolvedRunStyle, StyleCascade, effective_p_pr_for_mode, last_wml_child,
+    ResolvedParagraphStyle, ResolvedRunStyle, StyleCascade, TabStopAlignment, TabStopLeader,
+    effective_p_pr_for_mode, last_wml_child,
 };
 use crate::model::SdtControlBox;
 
@@ -398,6 +399,32 @@ pub enum BidiOverrideDir {
     Rtl,
 }
 
+/// Parsed `<w:ptab>` positional tab specification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositionalTabSpec {
+    pub alignment: TabStopAlignment,
+    pub relative_to_indent: bool,
+    pub leader: TabStopLeader,
+}
+
+impl PositionalTabSpec {
+    fn from_wml_elem(ce: &OoxmlElement) -> Self {
+        let alignment = ce
+            .wml_attr("alignment")
+            .and_then(TabStopAlignment::from_wml)
+            .unwrap_or(TabStopAlignment::Left);
+        let relative_to_indent = ce.wml_attr("relativeTo") == Some("indent");
+        let leader = ce
+            .wml_attr("leader")
+            .map_or(TabStopLeader::None, TabStopLeader::from_wml);
+        Self {
+            alignment,
+            relative_to_indent,
+            leader,
+        }
+    }
+}
+
 /// Single projected inline token inside a paragraph in logical order.
 #[derive(Debug, Clone)]
 pub enum InlineToken {
@@ -423,10 +450,11 @@ pub enum InlineToken {
     PositionalTab {
         node_id: NodeId,
         utf16_start: u32,
-        align: Option<String>,
-        relative_to: Option<String>,
-        leader: Option<String>,
+        spec: PositionalTabSpec,
         style: ResolvedRunStyle,
+        hyperlink: Option<Arc<str>>,
+        vanish: bool,
+        revision_decoration: Option<RevisionDecoration>,
     },
     Break {
         node_id: NodeId,
@@ -2486,13 +2514,16 @@ impl<'a> InlineWalkContext<'a> {
                 revision_decoration: state.active_rev,
             });
         } else if ce.is_wml("ptab") {
+            let start = self.utf16_cursor;
+            self.utf16_cursor = self.utf16_cursor.saturating_add(1);
             self.tokens.push(InlineToken::PositionalTab {
                 node_id: ce.id,
-                utf16_start: self.utf16_cursor,
-                align: ce.wml_attr("alignment").map(str::to_owned),
-                relative_to: ce.wml_attr("relativeTo").map(str::to_owned),
-                leader: ce.wml_attr("leader").map(str::to_owned),
+                utf16_start: start,
+                spec: PositionalTabSpec::from_wml_elem(ce),
                 style: run_style.clone(),
+                hyperlink: state.hyperlink.cloned(),
+                vanish,
+                revision_decoration: state.active_rev,
             });
         } else if ce.is_wml("fldChar") {
             self.push_fld_char_token(ce, run_style);
@@ -2500,6 +2531,8 @@ impl<'a> InlineWalkContext<'a> {
             self.push_instr_text_token(ce, run_style);
         } else if ce.is_wml("drawing") {
             self.push_drawing_token(ce, run_style, vanish, state.active_rev);
+        } else if ce.is_wml("pict") {
+            self.push_pict_token(ce, run_style, vanish, state.active_rev);
         } else if ce.is_wml("object") {
             self.push_embedded_object_token(ce, run_style, vanish, state.active_rev);
         } else if crate::omml::is_omml_root(ce) {
@@ -2598,6 +2631,27 @@ impl<'a> InlineWalkContext<'a> {
             .iter()
             .filter_map(OoxmlNode::as_element)
             .any(|c| c.kind == NodeKind::AnchoredDrawing || c.local_name.as_ref() == "anchor");
+        let start = self.utf16_cursor;
+        self.utf16_cursor = self.utf16_cursor.saturating_add(1);
+        self.tokens.push(InlineToken::Drawing {
+            node_id: ce.id,
+            element: Arc::clone(ce),
+            is_anchored,
+            utf16_start: start,
+            style: run_style.clone(),
+            vanish,
+            revision_decoration,
+        });
+    }
+
+    fn push_pict_token(
+        &mut self,
+        ce: &Arc<OoxmlElement>,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        revision_decoration: Option<RevisionDecoration>,
+    ) {
+        let is_anchored = pict_has_absolute_shape(ce);
         let start = self.utf16_cursor;
         self.utf16_cursor = self.utf16_cursor.saturating_add(1);
         self.tokens.push(InlineToken::Drawing {
@@ -2777,6 +2831,7 @@ fn first_token_style(tokens: &[InlineToken]) -> Option<ResolvedRunStyle> {
     tokens.iter().find_map(|tok| match tok {
         InlineToken::Text { style, .. }
         | InlineToken::Tab { style, .. }
+        | InlineToken::PositionalTab { style, .. }
         | InlineToken::Break { style, .. }
         | InlineToken::SoftHyphen { style, .. }
         | InlineToken::Symbol { style, .. } => Some(style.clone()),
@@ -2856,6 +2911,32 @@ pub(crate) const fn is_bidi_control_char(ch: char) -> bool {
         ch,
         '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
+}
+
+fn pict_has_absolute_shape(pict: &OoxmlElement) -> bool {
+    pict.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|el| {
+            matches!(
+                el.local_name.as_ref(),
+                "shape" | "rect" | "roundrect" | "oval"
+            )
+        })
+        .any(|shape| {
+            shape
+                .attributes
+                .iter()
+                .find(|a| a.local_name.as_ref() == "style")
+                .is_some_and(|a| {
+                    a.value.split(';').any(|decl| {
+                        decl.split_once(':').is_some_and(|(k, v)| {
+                            k.trim().eq_ignore_ascii_case("position")
+                                && v.trim().eq_ignore_ascii_case("absolute")
+                        })
+                    })
+                })
+        })
 }
 
 #[cfg(test)]

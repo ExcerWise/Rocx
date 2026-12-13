@@ -1642,6 +1642,7 @@ mod tests {
             change_markers: &[],
             ppr_change_author: None,
             has_section_break: false,
+            no_wrap: false,
             paragraph_composer: ParagraphComposerMode::MultiLine,
             hyphenation: rocx_contracts::HyphenationSettings::default(),
             hyphenators: crate::line_break::bundled_hyphenator_registry(),
@@ -1806,6 +1807,7 @@ mod tests {
             utf16_start: 1,
             utf16_len: 1,
             style: style.clone(),
+            positional: None,
         });
         assert!(
             compose_atoms_multi_line(
