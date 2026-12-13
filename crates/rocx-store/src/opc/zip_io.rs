@@ -112,9 +112,9 @@ fn streaming_entry_cap(
 /// Entries below `inflate_ratio_floor_bytes` are already exempt from any ratio check, so the
 /// package-level amplification bound (`max_package_bytes`) is unchanged by this grace.
 const SMALL_ENTRY_RATIO_GRACE_BYTES: usize = 4 * 1024 * 1024;
-/// Extended grace (`24 MiB`) for `.emf`/`.wmf` metafiles (including `docProps/thumbnail.emf`),
+/// Extended grace (`32 MiB`) for `.emf`/`.wmf` metafiles (including `docProps/thumbnail.emf`),
 /// which routinely contain large blank/solid bitmaps that deflate 100–500:1 in Word documents.
-const METAFILE_RATIO_GRACE_BYTES: usize = 24 * 1024 * 1024;
+const METAFILE_RATIO_GRACE_BYTES: usize = 32 * 1024 * 1024;
 /// Theoretical maximum DEFLATE compression ratio; honest streams never exceed about 1032:1.
 const DEFLATE_MAX_RATIO: usize = 1_032;
 
@@ -616,8 +616,8 @@ mod tests {
             Err(StoreError::Contract(EngineError::ResourceLimitExceeded(_)))
         ));
 
-        // Metafile parts (.emf/.wmf) permit up to 24 MiB high-ratio payloads (e.g. thumbnail.emf).
-        let big_emf = vec![0u8; 17 * 1024 * 1024];
+        // Metafile parts (.emf/.wmf) permit up to 32 MiB high-ratio payloads (e.g. thumbnail.emf).
+        let big_emf = vec![0u8; 25_165_825];
         let emf_zip = build_single_entry_zip(
             "docProps/thumbnail.emf",
             &big_emf,

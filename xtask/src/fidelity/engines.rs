@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::OnceLock;
@@ -392,6 +392,18 @@ fn kill_windows_pid(pid: u32) {
     }
 }
 
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = pipe {
+            let _ = reader.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
 /// Runs `cmd` with a hard wall-clock timeout, killing the child if exceeded.
 pub fn run_with_timeout(
     cmd: &mut Command,
@@ -402,23 +414,27 @@ pub fn run_with_timeout(
         .spawn()
         .map_err(|err| EngineError::SpawnFailed(err.to_string()))?;
 
+    let stdout_handle = spawn_pipe_reader(child.stdout.take());
+    let stderr_handle = spawn_pipe_reader(child.stderr.take());
+
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let output = child
-                    .wait_with_output()
-                    .map_err(|err| EngineError::SpawnFailed(err.to_string()))?;
+            Ok(Some(status)) => {
+                let stdout = stdout_handle.join().unwrap_or_default();
+                let stderr = stderr_handle.join().unwrap_or_default();
                 return Ok(ProcessOutput {
-                    exit_code: output.status.code().unwrap_or(-1),
-                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                    exit_code: status.code().unwrap_or(-1),
+                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
                 });
             }
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
                     return Err(EngineError::TimedOut(timeout.as_secs()));
                 }
                 thread::sleep(Duration::from_millis(25));
@@ -426,6 +442,8 @@ pub fn run_with_timeout(
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
                 return Err(EngineError::SpawnFailed(err.to_string()));
             }
         }
@@ -796,4 +814,31 @@ fn absolutize_path(path: &Path) -> PathBuf {
     env::current_dir()
         .map(|cwd| cwd.join(path))
         .unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_with_timeout_drains_large_stdout_without_pipe_deadlock() {
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::Out.Write('x' * 131072)",
+            ]);
+            c
+        } else {
+            let mut c = Command::new("sh");
+            c.args(["-c", "head -c 131072 /dev/zero | tr '\\0' 'x'"]);
+            c
+        };
+
+        let out = run_with_timeout(&mut cmd, Duration::from_secs(10))
+            .expect("large stdout should drain without timing out");
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.len() >= 131_072);
+    }
 }

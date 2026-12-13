@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -221,27 +222,41 @@ pub fn classify_dirty_rejection_stdout(stdout: &str) -> Option<String> {
     }
 }
 
+fn pdf_export_args(req: &RocxPassRequest<'_>, abs_in: &Path, out_pdf: &Path) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("convert"),
+        abs_in.as_os_str().to_os_string(),
+        out_pdf.as_os_str().to_os_string(),
+    ];
+    // `.doc` fixtures include `.docx`/`.rtf` files saved with a `.doc` extension; let
+    // `rocx-cli convert` auto-detect format from magic bytes rather than forcing CFB `.doc`.
+    if req.ext != "doc" {
+        args.push(OsString::from("--from"));
+        args.push(OsString::from(req.ext));
+    }
+    args.extend([
+        OsString::from("--to"),
+        OsString::from("pdf"),
+        OsString::from("--markup-mode"),
+        OsString::from("all"),
+        OsString::from("--default-paper"),
+        OsString::from(host_default_paper()),
+    ]);
+    if req.ext == "dotx" {
+        args.push(OsString::from("--template-mode"));
+        args.push(OsString::from("edit"));
+    }
+    args.push(OsString::from("--json"));
+    args
+}
+
 fn run_pdf_export(req: &RocxPassRequest<'_>) -> RocxPassOutcome {
     let out_pdf = absolutize(&req.work_dir.join("rocx_parity.pdf"));
     let abs_in = absolutize(req.input);
 
     let mut cmd = Command::new(req.rocx_cli);
     cmd.env("ROCX_LOG_DIR", absolutize(req.log_dir))
-        .arg("convert")
-        .arg(&abs_in)
-        .arg(&out_pdf)
-        .arg("--from")
-        .arg(req.ext)
-        .arg("--to")
-        .arg("pdf")
-        .arg("--markup-mode")
-        .arg("all")
-        .arg("--default-paper")
-        .arg(host_default_paper());
-    if req.ext == "dotx" {
-        cmd.arg("--template-mode").arg("edit");
-    }
-    cmd.arg("--json");
+        .args(pdf_export_args(req, &abs_in, &out_pdf));
     attach_confinement(&mut cmd, &abs_in, &out_pdf, None);
 
     match run_with_timeout(&mut cmd, req.timeout) {
@@ -346,7 +361,48 @@ fn paper_from_unix_locale(locale: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{paper_from_unix_locale, parse_windows_imeasure};
+    use std::path::Path;
+    use std::time::Duration;
+
+    use super::super::args::TestMode;
+    use super::{RocxPassRequest, paper_from_unix_locale, parse_windows_imeasure, pdf_export_args};
+
+    fn dummy_req<'a>(ext: &'a str) -> RocxPassRequest<'a> {
+        RocxPassRequest {
+            rocx_cli: Path::new("rocx-cli"),
+            input: Path::new("in.bin"),
+            ext,
+            mode: TestMode::Parity,
+            work_dir: Path::new("work"),
+            log_dir: Path::new("logs"),
+            timeout: Duration::from_secs(30),
+        }
+    }
+
+    #[test]
+    fn pdf_export_args_omits_from_for_doc_and_keeps_for_docx_and_dotx() {
+        let to_strings = |ext: &str| -> Vec<String> {
+            pdf_export_args(&dummy_req(ext), Path::new("in.bin"), Path::new("out.pdf"))
+                .into_iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect()
+        };
+
+        let doc_args = to_strings("doc");
+        assert!(!doc_args.iter().any(|a| a == "--from"));
+        assert!(!doc_args.iter().any(|a| a == "--template-mode"));
+
+        let docx_args = to_strings("docx");
+        let idx = docx_args.iter().position(|a| a == "--from").unwrap();
+        assert_eq!(docx_args[idx + 1], "docx");
+        assert!(!docx_args.iter().any(|a| a == "--template-mode"));
+
+        let dotx_args = to_strings("dotx");
+        let f_idx = dotx_args.iter().position(|a| a == "--from").unwrap();
+        assert_eq!(dotx_args[f_idx + 1], "dotx");
+        let t_idx = dotx_args.iter().position(|a| a == "--template-mode").unwrap();
+        assert_eq!(dotx_args[t_idx + 1], "edit");
+    }
 
     #[test]
     fn windows_imeasure_maps_metric_to_a4_and_imperial_to_letter() {

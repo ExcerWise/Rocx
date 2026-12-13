@@ -135,6 +135,7 @@ impl OoxmlPackage {
             main_part_id,
             package_kind,
         };
+        drop_orphaned_rels_parts(&mut pkg, &mut warnings);
         drop_dangling_relationships(&mut pkg, &mut warnings)?;
         pkg.validate_invariants()?;
         Ok((pkg, warnings.into_warnings()))
@@ -529,6 +530,65 @@ fn scrub_dropped_rel_refs(
         updated = updated.with_children(next_children);
     }
     Some(updated)
+}
+
+/// Drops non-root `.rels` parts whose owning part is missing from the package, along with any
+/// relationships parsed from them.
+///
+/// Word and WPS routinely leave behind empty or stale `.rels` files (for example
+/// `word/_rels/comments.xml.rels` after all comments are deleted). Dropping them during import
+/// keeps the in-memory package valid without weakening post-load mutation invariants.
+fn drop_orphaned_rels_parts(pkg: &mut OoxmlPackage, warnings: &mut WarningCollector) {
+    let present: HashSet<String> = pkg
+        .parts
+        .keys()
+        .chain(pkg.raw_parts.keys())
+        .map(|id| part_name_key(id.as_str()))
+        .collect();
+
+    let orphaned_rels_parts: Vec<(PartId, PartId)> = pkg
+        .parts
+        .keys()
+        .filter_map(|part_id| match rels_owner_of(part_id) {
+            Some(Some(owner)) if !present.contains(&part_name_key(owner.as_str())) => {
+                Some((part_id.clone(), owner))
+            }
+            _ => None,
+        })
+        .collect();
+
+    let orphaned_rel_entries: Vec<(PartId, String)> = pkg
+        .relationships
+        .all()
+        .filter_map(|rel| {
+            let owner = rel.owner.as_ref()?;
+            (!present.contains(&part_name_key(owner.as_str())))
+                .then(|| (owner.clone(), rel.id.clone()))
+        })
+        .collect();
+
+    if !orphaned_rel_entries.is_empty() {
+        let next_rels = Arc::make_mut(&mut pkg.relationships);
+        for (owner, id) in orphaned_rel_entries {
+            next_rels.remove(Some(&owner), &id);
+        }
+    }
+
+    if !orphaned_rels_parts.is_empty() {
+        let parts = Arc::make_mut(&mut pkg.parts);
+        for (rels_part_id, owner_id) in orphaned_rels_parts {
+            parts.remove(&rels_part_id);
+            warnings.push(ImportWarning {
+                kind: ImportWarningKind::Repair,
+                part: Some(rels_part_id.as_str().to_owned()),
+                message: format!(
+                    "relationships part `{}` references missing owner `{}`; orphaned relationships part removed",
+                    rels_part_id.as_str(),
+                    owner_id.as_str()
+                ),
+            });
+        }
+    }
 }
 
 /// Removes internal relationships whose target part is absent from the package and scrubs
@@ -1179,5 +1239,62 @@ mod tests {
         let saved = pkg.to_bytes().expect("roundtrip save");
         let (reloaded, _) = OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).unwrap();
         assert_eq!(reloaded.raw_part(&cx_id), Some(&b""[..]));
+    }
+
+    #[test]
+    fn empty_orphaned_comments_rels_part_is_dropped_and_round_trips() {
+        use crate::validate_package_invariants;
+
+        let empty_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"/>"#);
+        let orphaned_rels_id = PartId::new("word/_rels/comments.xml.rels").unwrap();
+        let zip = minimal_zip(
+            &empty_rels,
+            &[(orphaned_rels_id.as_str(), empty_rels.as_bytes())],
+        );
+
+        let (pkg, warnings) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("empty orphaned .rels is repaired on load");
+        assert!(pkg.part(&orphaned_rels_id).is_none());
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, ImportWarningKind::Repair);
+        assert_eq!(
+            warnings[0].part.as_deref(),
+            Some("word/_rels/comments.xml.rels")
+        );
+        validate_package_invariants(&pkg).expect("invariants valid");
+
+        let saved = pkg.to_bytes().expect("roundtrip save");
+        let (reopened, reopen_warnings) =
+            OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).unwrap();
+        assert!(reopen_warnings.is_empty());
+        assert!(reopened.part(&orphaned_rels_id).is_none());
+    }
+
+    #[test]
+    fn nonempty_orphaned_comments_rels_part_drops_part_and_relationships() {
+        use crate::validate_package_invariants;
+
+        let empty_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"/>"#);
+        let orphan_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/missing.png"/></Relationships>"#
+        );
+        let orphaned_rels_id = PartId::new("word/_rels/comments.xml.rels").unwrap();
+        let missing_owner = PartId::new("word/comments.xml").unwrap();
+        let zip = minimal_zip(
+            &empty_rels,
+            &[(orphaned_rels_id.as_str(), orphan_rels.as_bytes())],
+        );
+
+        let (pkg, warnings) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("non-empty orphaned .rels is repaired on load");
+        assert!(pkg.part(&orphaned_rels_id).is_none());
+        assert!(
+            pkg.relationships()
+                .for_owner(Some(&missing_owner))
+                .is_empty()
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].kind, ImportWarningKind::Repair);
+        validate_package_invariants(&pkg).expect("invariants valid");
     }
 }

@@ -11,8 +11,8 @@ pub const MAX_TXT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_RTF_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum RTF group nesting depth (`64`).
 pub const MAX_RTF_NESTING_DEPTH: usize = 64;
-/// Maximum RTF destination or table entries processed in one document (`4_096`).
-pub const MAX_RTF_DESTINATIONS: usize = 4_096;
+/// Maximum RTF destination or table entries processed in one document (`32_768`).
+pub const MAX_RTF_DESTINATIONS: usize = 32_768;
 /// Maximum HTML source or export size (`64 MiB`).
 pub const MAX_HTML_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum DOM nodes processed in one HTML document (`200_000`).
@@ -69,8 +69,8 @@ pub const MAX_FODT_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_DOC_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum CFB sectors processed in one binary `.doc` container (`262_144`).
 pub const MAX_DOC_SECTORS: usize = 262_144;
-/// Maximum CFB directory entries scanned in one binary `.doc` container (`4_096`).
-pub const MAX_DOC_DIR_ENTRIES: usize = 4_096;
+/// Maximum CFB directory entries scanned in one binary `.doc` container (`32_768`).
+pub const MAX_DOC_DIR_ENTRIES: usize = 32_768;
 /// Maximum piece-table entries processed in one binary `.doc` document (`200_000`).
 pub const MAX_DOC_PIECES: usize = 200_000;
 /// Maximum stylesheet entries processed in one binary `.doc` document (`4_096`).
