@@ -8040,6 +8040,24 @@ fn band_max_bottom(ap: &ActiveColumnPage) -> f64 {
         .fold(ap.band_top_pt, f64::max)
 }
 
+fn can_continue_next_column_on_page(
+    last_ap: &ActiveColumnPage,
+    sec_spec: &SectionSpec,
+) -> bool {
+    !last_ap.is_blank_filler
+        && (sec_spec.width_pt - last_ap.raw_spec.width_pt).abs() <= 1.0
+        && (sec_spec.height_pt - last_ap.raw_spec.height_pt).abs() <= 1.0
+        && last_ap.spec.columns.len() == sec_spec.columns.len()
+        && last_ap
+            .spec
+            .columns
+            .iter()
+            .zip(sec_spec.columns.iter())
+            .all(|(a, b)| {
+                (a.x_offset_pt - b.x_offset_pt).abs() <= 1.0 && (a.width_pt - b.width_pt).abs() <= 1.0
+            })
+}
+
 fn transition_section_page(
     pages_in_prog: &mut Vec<ActiveColumnPage>,
     prev_spec: &SectionSpec,
@@ -8135,6 +8153,22 @@ fn transition_section_page(
             )
         }
         SectionBreakType::NextColumn => {
+            if !pages_in_prog
+                .last()
+                .is_some_and(|ap| can_continue_next_column_on_page(ap, sec_spec))
+            {
+                *page_num_counter = sec_spec.pg_num_start.unwrap_or(*page_num_counter + 1);
+                *sec_page_idx = 0;
+                return start_new_page_with_oracle(
+                    pages_in_prog,
+                    sec_spec,
+                    sec_idx,
+                    *sec_page_idx,
+                    *page_num_counter,
+                    false,
+                    Some(oracle),
+                );
+            }
             let prev_pages = pages_in_prog.len();
             advance_column_or_page_with_oracle(
                 pages_in_prog,
@@ -18539,5 +18573,60 @@ mod tests {
             panic!("expected p2");
         };
         assert!(p2.lines.len() >= 2);
+    }
+
+    #[test]
+    fn next_column_break_starts_new_page_when_column_or_page_geometry_changes() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Two-col first paragraph</w:t></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12000" w:h="16000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/><w:cols w:num="2" w:space="400"/></w:sectPr></w:pPr></w:p>
+                <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>Centered OneCol Heading</w:t></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:type w:val="nextColumn"/><w:pgSz w:w="12000" w:h="16000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr></w:pPr></w:p>
+                <w:p><w:r><w:t>Landscape SameColCount</w:t></w:r></w:p>
+                <w:sectPr><w:type w:val="nextColumn"/><w:pgSz w:w="16000" w:h="12000" w:orient="landscape"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("nextColumn geometry change layout");
+
+        // Page 0: 2-col section; Page 1: 1-col nextColumn section (starts new page instead of column 2);
+        // Page 2: landscape nextColumn section with different page size.
+        assert_eq!(layout.pages.len(), 3);
+        assert_eq!(layout.pages[1].columns.len(), 1);
+        let BlockBox::Paragraph(heading) = &layout.pages[1].columns[0].blocks[0] else {
+            panic!("expected centered heading on page 1");
+        };
+        let run = &heading.lines[0].runs[0];
+        let center_x = run.x_pt + run.width_pt * 0.5;
+        // Full 1-col width is 12000 twips = 600pt => center is 300.0pt.
+        assert!(
+            (center_x - 300.0).abs() < 1.5,
+            "1-col nextColumn heading must center on full page (300pt), got {center_x}"
+        );
+        assert!(layout.pages[2].width_pt > layout.pages[2].height_pt);
+
+        // Matching 2-col -> 2-col nextColumn advances into column 2 on the same page.
+        let same_geom_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Left Col Text</w:t></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:type w:val="nextColumn"/><w:pgSz w:w="12000" w:h="16000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/><w:cols w:num="2" w:space="400"/></w:sectPr></w:pPr></w:p>
+                <w:p><w:r><w:t>Right Col Text</w:t></w:r></w:p>
+                <w:sectPr><w:type w:val="nextColumn"/><w:pgSz w:w="12000" w:h="16000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/><w:cols w:num="2" w:space="400"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg2 = crate::tests::build_test_pkg(&same_geom_doc, &styles, &settings, None, None);
+        let lay2 = layout_document_full(&pkg2, &measurer, None, &LayoutOptions::default())
+            .expect("matching nextColumn layout");
+        assert_eq!(lay2.pages.len(), 1);
+        assert_eq!(lay2.pages[0].columns.len(), 2);
+        assert!(!lay2.pages[0].columns[0].blocks.is_empty());
+        assert!(!lay2.pages[0].columns[1].blocks.is_empty());
     }
 }
