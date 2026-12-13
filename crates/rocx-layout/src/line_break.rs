@@ -3887,6 +3887,9 @@ pub(crate) fn initial_line0_cursor_offset(ctx: &LineBuildCtx<'_>) -> Result<f64,
     let Some(marker) = ctx.marker else {
         return Ok(0.0);
     };
+    if marker.marker_text.is_empty() {
+        return Ok(0.0);
+    }
     let start_rel = line_start_rel(ctx, 0);
     let (pen_next, _, _) = compute_list_marker_metrics(ctx, marker, start_rel)?;
     Ok((pen_next - start_rel).max(0.0))
@@ -5540,6 +5543,9 @@ fn emit_list_marker_on_line(
     out_runs: &mut Vec<PositionedRun>,
     max_line_gap_pt: &mut f64,
 ) -> Result<f64, LayoutError> {
+    if marker.marker_text.is_empty() {
+        return Ok(start_rel);
+    }
     let style = &marker.marker_run_style;
     let is_rtl = ctx.para_style.bidi() && contains_rtl_char(&marker.marker_text);
     let (pen_next, shaped, x_pt) = compute_list_marker_metrics(ctx, marker, start_rel)?;
@@ -18845,5 +18851,56 @@ mod tests {
         assert_eq!(lay2.pages.len(), 3, "no filler after 2-page Sec 1");
         assert!(!lay2.pages[2].is_blank_filler);
         assert_eq!(lay2.pages[2].display_page_number, 1);
+    }
+
+    #[test]
+    fn empty_num_fmt_none_marker_does_not_emit_phantom_suffix_tab() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:style>
+                <w:style w:type="paragraph" w:styleId="ListPara"><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720"/></w:pPr></w:style>
+            </w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:defaultTabStop w:val="708"/></w:settings>"#);
+        let numbering = format!(
+            r#"<w:numbering xmlns:w="{WML_NS}">
+                <w:abstractNum w:abstractNumId="1">
+                    <w:lvl w:ilvl="0">
+                        <w:start w:val="1"/>
+                        <w:numFmt w:val="none"/>
+                        <w:lvlText w:val="%1"/>
+                        <w:pPr><w:tabs><w:tab w:val="num" w:pos="0"/></w:tabs><w:ind w:left="0" w:firstLine="0"/></w:pPr>
+                    </w:lvl>
+                </w:abstractNum>
+                <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+            </w:numbering>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:pStyle w:val="ListPara"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+                    <w:r><w:tab/><w:tab/><w:t>Hello</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, Some(&numbering));
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("empty marker tab layout");
+        let BlockBox::Paragraph(p) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        let hello_run = p.lines[0]
+            .runs
+            .iter()
+            .find(|r| r.kind == crate::PositionedRunKind::Text)
+            .expect("Hello text run");
+        // Margin 72.0pt + level indent left=0 + two default tab stops (2 * 35.4pt = 70.8pt) = 142.8pt.
+        assert!(
+            (hello_run.x_pt - 142.8).abs() < 0.5,
+            "empty numFmt=none marker must not add phantom suffix tab: expected 142.8pt, got {}",
+            hello_run.x_pt
+        );
     }
 }
