@@ -793,6 +793,23 @@ fn render_story_blocks(
     render_story_blocks_with_sections(paras, styles, fmt, None, warnings)
 }
 
+const MAX_DOC_NESTED_TABLE_DEPTH: u32 = 8;
+
+fn para_table_depth(p: &DocParagraph) -> u32 {
+    if p.para_props.in_table {
+        p.para_props.itap.max(1)
+    } else {
+        0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TableRenderCtx<'a> {
+    styles: &'a BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    fmt: &'a DocFormattingCatalog,
+    depth: u32,
+}
+
 fn render_story_blocks_with_sections(
     paras: &[DocParagraph],
     styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
@@ -803,9 +820,9 @@ fn render_story_blocks_with_sections(
     let mut out = String::new();
     let mut i = 0usize;
     while i < paras.len() {
-        if paras[i].para_props.in_table {
+        if para_table_depth(&paras[i]) > 0 {
             let start = i;
-            while i < paras.len() && paras[i].para_props.in_table {
+            while i < paras.len() && para_table_depth(&paras[i]) > 0 {
                 i += 1;
             }
             render_table_group(&paras[start..i], styles, fmt, &mut out, warnings)?;
@@ -835,14 +852,31 @@ struct DocTableRow<'a> {
     cell_props: Vec<crate::doc::sprm::DocTableCellProps>,
 }
 
-fn collect_table_rows<'a>(paras: &'a [DocParagraph]) -> Vec<DocTableRow<'a>> {
+fn collect_table_rows_at_depth<'a>(
+    paras: &[&'a DocParagraph],
+    depth: u32,
+) -> Vec<DocTableRow<'a>> {
     let mut rows = Vec::new();
     let mut cur_row: Vec<Vec<&'a DocParagraph>> = Vec::new();
     let mut cur_cell: Vec<&'a DocParagraph> = Vec::new();
     let mut last_edges: Vec<i32> = Vec::new();
 
-    for p in paras {
-        if p.para_props.is_ttp {
+    for &p in paras {
+        if para_table_depth(p) > depth {
+            cur_cell.push(p);
+            continue;
+        }
+        let is_row_end = if depth <= 1 {
+            p.para_props.is_ttp
+        } else {
+            p.para_props.is_inner_ttp
+        };
+        let is_cell_end = if depth <= 1 {
+            p.ends_cell
+        } else {
+            p.para_props.is_inner_table_cell
+        };
+        if is_row_end {
             if !cur_cell.is_empty() {
                 cur_row.push(std::mem::take(&mut cur_cell));
             }
@@ -866,7 +900,7 @@ fn collect_table_rows<'a>(paras: &'a [DocParagraph]) -> Vec<DocTableRow<'a>> {
             }
         } else {
             cur_cell.push(p);
-            if p.ends_cell && cur_row.len() < MAX_DOC_TABLE_COLS {
+            if is_cell_end && cur_row.len() < MAX_DOC_TABLE_COLS {
                 cur_row.push(std::mem::take(&mut cur_cell));
             }
         }
@@ -976,8 +1010,7 @@ fn write_tr_pr_xml(row: &DocTableRow<'_>, grid_before: usize, out: &mut String) 
 fn emit_table_row(
     row: &DocTableRow<'_>,
     grid_edges: &[i32],
-    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
-    fmt: &DocFormattingCatalog,
+    ctx: &TableRenderCtx<'_>,
     out: &mut String,
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
@@ -1003,14 +1036,7 @@ fn emit_table_row(
             let span = (g1 - g0).max(1);
             let w = (x1 - x0).max(180);
             let cprops = row.cell_props.get(c).copied().unwrap_or_default();
-            emit_table_cell(
-                cell_paras,
-                (w, span, cprops),
-                styles,
-                fmt,
-                out,
-                warnings,
-            )?;
+            emit_table_cell(cell_paras, (w, span, cprops), ctx, out, warnings)?;
             grid_cursor = g1;
         }
     } else if row.cells.len() == 1 {
@@ -1019,8 +1045,7 @@ fn emit_table_row(
         emit_table_cell(
             &row.cells[0],
             (total_w, grid_cols, cprops),
-            styles,
-            fmt,
+            ctx,
             out,
             warnings,
         )?;
@@ -1037,14 +1062,7 @@ fn emit_table_row(
             };
             let w = (grid_edges[col_idx + span] - grid_edges[col_idx]).max(180);
             let cprops = row.cell_props.get(c).copied().unwrap_or_default();
-            emit_table_cell(
-                cell_paras,
-                (w, span, cprops),
-                styles,
-                fmt,
-                out,
-                warnings,
-            )?;
+            emit_table_cell(cell_paras, (w, span, cprops), ctx, out, warnings)?;
             col_idx += span;
         }
     }
@@ -1055,8 +1073,7 @@ fn emit_table_row(
 fn emit_table_cell(
     cell_paras: &[&DocParagraph],
     cell_layout: (i32, usize, crate::doc::sprm::DocTableCellProps),
-    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
-    fmt: &DocFormattingCatalog,
+    ctx: &TableRenderCtx<'_>,
     out: &mut String,
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
@@ -1076,12 +1093,35 @@ fn emit_table_cell(
         _ => {}
     }
     out.push_str("</w:tcPr>");
-    if cell_paras.is_empty() {
-        out.push_str("<w:p/>");
-    } else {
-        for cp in cell_paras {
-            render_paragraph(cp, styles, fmt, None, out, warnings)?;
+    let mut ends_with_para = false;
+    let mut idx = 0usize;
+    while idx < cell_paras.len() {
+        if ctx.depth < MAX_DOC_NESTED_TABLE_DEPTH && para_table_depth(cell_paras[idx]) > ctx.depth {
+            let start = idx;
+            let mut nested_depth = para_table_depth(cell_paras[idx]);
+            idx += 1;
+            while idx < cell_paras.len() && para_table_depth(cell_paras[idx]) > ctx.depth {
+                nested_depth = nested_depth.min(para_table_depth(cell_paras[idx]));
+                idx += 1;
+            }
+            let nested_ctx = TableRenderCtx {
+                styles: ctx.styles,
+                fmt: ctx.fmt,
+                depth: nested_depth.min(MAX_DOC_NESTED_TABLE_DEPTH),
+            };
+            let before_len = out.len();
+            render_table_group_at_depth(&cell_paras[start..idx], &nested_ctx, out, warnings)?;
+            if out.len() > before_len {
+                ends_with_para = false;
+            }
+        } else {
+            render_paragraph(cell_paras[idx], ctx.styles, ctx.fmt, None, out, warnings)?;
+            ends_with_para = true;
+            idx += 1;
         }
+    }
+    if !ends_with_para {
+        out.push_str("<w:p/>");
     }
     out.push_str("</w:tc>");
     Ok(())
@@ -1150,7 +1190,22 @@ fn render_table_group(
     out: &mut String,
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
-    let rows = collect_table_rows(paras);
+    let para_refs: Vec<&DocParagraph> = paras.iter().collect();
+    let ctx = TableRenderCtx {
+        styles,
+        fmt,
+        depth: 1,
+    };
+    render_table_group_at_depth(&para_refs, &ctx, out, warnings)
+}
+
+fn render_table_group_at_depth(
+    paras: &[&DocParagraph],
+    ctx: &TableRenderCtx<'_>,
+    out: &mut String,
+    warnings: &mut WarningCollector,
+) -> Result<(), IoError> {
+    let rows = collect_table_rows_at_depth(paras, ctx.depth);
     if rows.is_empty() {
         return Ok(());
     }
@@ -1175,7 +1230,7 @@ fn render_table_group(
     }
     out.push_str("</w:tblGrid>");
     for row in &rows {
-        emit_table_row(row, &grid_edges, styles, fmt, out, warnings)?;
+        emit_table_row(row, &grid_edges, ctx, out, warnings)?;
     }
     out.push_str("</w:tbl>");
     Ok(())
@@ -3001,5 +3056,138 @@ mod tests {
         let mut warnings = WarningCollector::new(8);
         render_paragraph(&para, &fmt.styles, &fmt, None, &mut p_out, &mut warnings).unwrap();
         assert_eq!(p_out, r#"<w:p><w:r><w:br w:type="column"/></w:r></w:p>"#);
+    }
+
+    fn make_table_para(text: &str, mut props: DocParaProps, ends_cell: bool) -> DocParagraph {
+        props.in_table = true;
+        let runs = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![DocInlineItem::Text {
+                text: text.to_string(),
+                chp: DocCharProps::default(),
+            }]
+        };
+        DocParagraph {
+            para_props: props,
+            ends_cell,
+            sect_pr: None,
+            runs,
+        }
+    }
+
+    fn empty_test_fib() -> WordFib {
+        WordFib {
+            is_ww8: true,
+            n_fib: 0x00C1,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: 0,
+            ccp_ftn: 0,
+            ccp_hdd: 0,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb::default(),
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        }
+    }
+
+    #[test]
+    fn render_table_group_reconstructs_nested_table_inside_outer_cell_with_trailing_para() {
+        let fib = empty_test_fib();
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let paras = vec![
+            make_table_para("OuterLeft", DocParaProps { itap: 1, ..Default::default() }, true),
+            make_table_para(
+                "InnerA",
+                DocParaProps {
+                    itap: 2,
+                    is_inner_table_cell: true,
+                    ..Default::default()
+                },
+                false,
+            ),
+            make_table_para(
+                "InnerB",
+                DocParaProps {
+                    itap: 2,
+                    is_inner_table_cell: true,
+                    ..Default::default()
+                },
+                false,
+            ),
+            make_table_para(
+                "",
+                DocParaProps {
+                    itap: 2,
+                    is_inner_table_cell: true,
+                    is_inner_ttp: true,
+                    table_col_edges_twips: vec![0, 1500, 3000],
+                    ..Default::default()
+                },
+                false,
+            ),
+            // No trailing depth-1 para before outer row end: must emit <w:p/> after inner </w:tbl>
+            make_table_para(
+                "",
+                DocParaProps {
+                    itap: 1,
+                    is_ttp: true,
+                    table_col_edges_twips: vec![0, 4000, 8000],
+                    ..Default::default()
+                },
+                true,
+            ),
+        ];
+        let mut out = String::new();
+        let mut warnings = WarningCollector::new(8);
+        render_table_group(&paras, &fmt.styles, &fmt, &mut out, &mut warnings).unwrap();
+        assert_eq!(out.matches("<w:tbl>").count(), 2);
+        assert!(out.contains("OuterLeft"));
+        assert!(out.contains(r#"<w:gridCol w:w="1500"/><w:gridCol w:w="1500"/>"#));
+        assert!(out.contains("InnerA"));
+        assert!(out.contains("InnerB"));
+        assert!(out.contains("</w:tbl><w:p/></w:tc>"));
+    }
+
+    #[test]
+    fn render_table_group_falls_back_to_paragraphs_beyond_max_nesting_depth() {
+        let fib = empty_test_fib();
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let paras = [make_table_para(
+            "DeepText",
+            DocParaProps {
+                itap: MAX_DOC_NESTED_TABLE_DEPTH + 2,
+                is_inner_table_cell: true,
+                ..Default::default()
+            },
+            false,
+        )];
+        let para_refs: Vec<&DocParagraph> = paras.iter().collect();
+        let ctx = TableRenderCtx {
+            styles: &fmt.styles,
+            fmt: &fmt,
+            depth: MAX_DOC_NESTED_TABLE_DEPTH,
+        };
+        let mut out = String::new();
+        let mut warnings = WarningCollector::new(8);
+        render_table_group_at_depth(&para_refs, &ctx, &mut out, &mut warnings).unwrap();
+        assert_eq!(out.matches("<w:tbl>").count(), 1);
+        assert!(out.contains("DeepText"));
     }
 }

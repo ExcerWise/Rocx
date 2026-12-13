@@ -103,6 +103,8 @@ pub(crate) struct DocParaProps {
     pub(crate) line_spacing_raw: Option<(i16, u16)>,
     pub(crate) in_table: bool,
     pub(crate) is_ttp: bool,
+    pub(crate) is_inner_table_cell: bool,
+    pub(crate) is_inner_ttp: bool,
     pub(crate) itap: u32,
     pub(crate) ilvl: Option<u8>,
     pub(crate) ilfo: Option<u16>,
@@ -664,6 +666,8 @@ fn apply_one_pap_sprm(
         0x260A => out.ilvl = Some(op[0]),
         0x460B => out.ilfo = read_u16_le(op, 0),
         0x2640 => out.outline_lvl = Some(op[0]),
+        0x244B => out.is_inner_table_cell = op[0] != 0,
+        0x244C => out.is_inner_ttp = op[0] != 0,
         0x6649 => out.itap = read_u32_le(op, 0).unwrap_or(0),
         0x6645 | 0x6646 if depth == 0 => {
             if let Some(off_u32) = read_u32_le(op, 0)
@@ -1481,5 +1485,25 @@ mod tests {
         let mut s_over = DocSectionProps::default();
         decode_sepx_at(&make_doc(&[0x0B, 0x50, 99, 0]), 4, &mut s_over);
         assert_eq!(s_over.col_count, 45);
+    }
+
+    #[test]
+    fn decodes_nested_table_sprms_itap_inner_cell_and_inner_ttp() {
+        let mut grpprl = Vec::new();
+        // sprmPFInTable (0x2416) = 1
+        grpprl.extend_from_slice(&[0x16, 0x24, 1]);
+        // sprmPItap (0x6649) = 2
+        grpprl.extend_from_slice(&[0x49, 0x66, 2, 0, 0, 0]);
+        // sprmPFInnerTableCell (0x244B) = 1
+        grpprl.extend_from_slice(&[0x4B, 0x24, 1]);
+        // sprmPFInnerTtp (0x244C) = 1
+        grpprl.extend_from_slice(&[0x4C, 0x24, 1]);
+
+        let mut props = DocParaProps::default();
+        apply_papx_sprms(&grpprl, &[], 0, &mut props);
+        assert!(props.in_table);
+        assert_eq!(props.itap, 2);
+        assert!(props.is_inner_table_cell);
+        assert!(props.is_inner_ttp);
     }
 }
