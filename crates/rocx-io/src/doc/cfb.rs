@@ -363,7 +363,7 @@ fn read_sector_chain(
                 "DOC FAT sector chain exceeds MAX_DOC_SECTORS".to_owned(),
             ));
         }
-        let slice = sector_slice(bytes, cur, sector_size)?;
+        let slice = sector_slice_partial(bytes, cur, sector_size)?;
         let take = (max_bytes.saturating_sub(out.len())).min(slice.len());
         out.extend_from_slice(&slice[..take]);
         if out.len() >= max_bytes {
@@ -555,6 +555,20 @@ fn sector_slice(bytes: &[u8], sector: u32, sector_size: usize) -> Result<&[u8], 
         .ok_or_else(|| IoError::Doc(format!("CFB sector {sector} past end of file")))
 }
 
+fn sector_slice_partial(bytes: &[u8], sector: u32, sector_size: usize) -> Result<&[u8], IoError> {
+    let off = sector_offset(sector, sector_size)
+        .ok_or_else(|| IoError::Doc("CFB sector offset overflow".to_owned()))?;
+    let end = off
+        .checked_add(sector_size)
+        .ok_or_else(|| IoError::Doc("CFB sector end overflow".to_owned()))?;
+    if off >= bytes.len() {
+        return Err(IoError::Doc(format!(
+            "CFB sector {sector} past end of file"
+        )));
+    }
+    Ok(&bytes[off..end.min(bytes.len())])
+}
+
 pub(crate) fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
     let b = bytes.get(off..off.checked_add(2)?)?;
     Some(u16::from_le_bytes([b[0], b[1]]))
@@ -640,5 +654,33 @@ mod tests {
         let flat_bytes: Vec<u8> = flat.into_iter().flatten().collect();
         let (flat_streams, _) = parse_directory(&flat_bytes, 3).expect("parse flat dir");
         assert_eq!(flat_streams.get("worddocument").map(|e| e.start_sector), Some(10));
+    }
+
+    #[test]
+    fn read_sector_chain_allows_unpadded_final_sector_and_rejects_short_or_oob() {
+        let cancel = CancellationToken::new();
+        let sec_sz = 512usize;
+        // Header sector (512B) + sector 0 (512B) + partial sector 1 (42B) = 1066 bytes.
+        let mut bytes = vec![0xABu8; 512 + 512 + 42];
+        bytes[512..516].copy_from_slice(b"SEC0");
+        bytes[1024..1028].copy_from_slice(b"END1");
+        let fat = vec![1u32, ENDOFCHAIN];
+
+        // Full chain fits 554 bytes (`512 + 42`): requesting 554 bytes succeeds cleanly.
+        let ok = read_sector_chain(&bytes, &fat, 0, sec_sz, 554, &cancel).expect("unpadded final sector");
+        assert_eq!(ok.len(), 554);
+        assert_eq!(&ok[..4], b"SEC0");
+        assert_eq!(&ok[512..516], b"END1");
+
+        // If stream declares 600 bytes (> 554 available), read_sector_chain returns 554 (< 600) so caller rejects truncation.
+        let short = read_sector_chain(&bytes, &fat, 0, sec_sz, 600, &cancel).expect("partial read");
+        assert_eq!(short.len(), 554);
+
+        // Sector starting completely past EOF still fails with "past end of file".
+        let oob = read_sector_chain(&bytes, &fat, 2, sec_sz, 16, &cancel).unwrap_err();
+        assert!(
+            oob.to_string().contains("past end of file"),
+            "unexpected error: {oob}"
+        );
     }
 }

@@ -432,18 +432,26 @@ fn partition_zip_entries(
                 Ok(part) => {
                     parts.insert(entry.part_id.clone(), part);
                 }
-                // Word ignores parts nothing points to, so a malformed orphan part must not
-                // reject the package; its bytes are kept verbatim as an opaque part.
+                // Word ignores parts nothing points to, as well as empty/malformed optional
+                // customXml payloads; keep their bytes verbatim as opaque parts.
                 Err(err)
                     if is_malformed_xml_error(&err)
                         && rels_owner_of(&entry.part_id).is_none()
-                        && !referenced.contains(&entry.key) =>
+                        && (!referenced.contains(&entry.key)
+                            || entry.key.starts_with("customxml/")) =>
                 {
+                    let label = if entry.key.starts_with("customxml/")
+                        && referenced.contains(&entry.key)
+                    {
+                        "optional customXml part"
+                    } else {
+                        "unreferenced part"
+                    };
                     warnings.push(ImportWarning {
                         kind: ImportWarningKind::UnreadablePart,
                         part: Some(entry.part_id.as_str().to_owned()),
                         message: format!(
-                            "unreferenced part `{}` is not well-formed XML ({err}); kept as opaque bytes",
+                            "{label} `{}` is not well-formed XML ({err}); kept as opaque bytes",
                             entry.part_id.as_str()
                         ),
                     });
@@ -1128,5 +1136,48 @@ mod tests {
         let saved = pkg.to_bytes().expect("save");
         let (_, reopen_warnings) = OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).unwrap();
         assert!(reopen_warnings.is_empty(), "expected clean reopen: {reopen_warnings:?}");
+    }
+
+    #[test]
+    fn empty_referenced_custom_xml_part_loads_as_raw_and_round_trips() {
+        use crate::opc::REL_TYPE_CUSTOM_XML;
+        use crate::validate_package_invariants;
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_CUSTOM_XML}" Target="../customXml/item1.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("customXml/item1.xml".to_owned(), b""),
+        ])
+        .unwrap();
+
+        let (pkg, warnings) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::UnreadablePart),
+            "expected UnreadablePart warning: {warnings:?}"
+        );
+        validate_package_invariants(&pkg).expect("invariants valid");
+
+        let cx_id = PartId::new("customXml/item1.xml").unwrap();
+        assert_eq!(pkg.raw_part(&cx_id), Some(&b""[..]));
+
+        let saved = pkg.to_bytes().expect("roundtrip save");
+        let (reloaded, _) = OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).unwrap();
+        assert_eq!(reloaded.raw_part(&cx_id), Some(&b""[..]));
     }
 }
