@@ -19,7 +19,8 @@ use rocx_store::{
 use crate::doc::fib::WordFib;
 use crate::doc::media::{DocCoreMetadata, extract_inline_image};
 use crate::doc::sprm::{
-    DocCharProps, DocFormattingCatalog, DocListLevel, DocParaProps, DocSectionProps,
+    DocCharProps, DocDocumentProps, DocFormattingCatalog, DocListLevel, DocParaProps,
+    DocSectionProps,
 };
 use crate::doc::text::{DocTextStream, decode_utf16_slice, parse_plcf};
 use crate::limits::{MAX_DOC_TABLE_COLS, MAX_DOC_TABLE_ROWS};
@@ -204,7 +205,7 @@ pub(crate) fn build_ooxml_from_doc(
 
     let doc_xml = wrap_document_xml(&body_inner, &final_section, final_hdr, final_ftr);
     let styles_xml = build_styles_xml(fmt, ctx.warnings)?;
-    let settings_xml = format!(r#"{XML_HEADER}<w:settings xmlns:w="{WML_NS}"/>"#);
+    let settings_xml = build_settings_xml(fmt.dop);
     let numbering_xml = build_numbering_xml(fmt, ctx.warnings)?;
     let core_xml = build_core_xml(input.meta, ctx.warnings)?;
 
@@ -1444,9 +1445,92 @@ fn write_text_run(
     Ok(())
 }
 
+fn write_rfonts_xml(
+    ascii: Option<&str>,
+    h_ansi: Option<&str>,
+    east_asia: Option<&str>,
+    cs: Option<&str>,
+    out: &mut String,
+) {
+    fn non_empty_trimmed(opt: Option<&str>) -> Option<&str> {
+        opt.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let ascii = non_empty_trimmed(ascii);
+    let h_ansi = non_empty_trimmed(h_ansi);
+    let east_asia = non_empty_trimmed(east_asia);
+    let cs = non_empty_trimmed(cs);
+    if ascii.is_none() && h_ansi.is_none() && east_asia.is_none() && cs.is_none() {
+        return;
+    }
+    out.push_str("<w:rFonts");
+    for (attr, val) in [
+        ("ascii", ascii),
+        ("hAnsi", h_ansi),
+        ("eastAsia", east_asia),
+        ("cs", cs),
+    ] {
+        if let Some(name) = val
+            && let Ok(esc) = escape_xml_attr(name)
+        {
+            let _ = write!(out, r#" w:{attr}="{esc}""#);
+        }
+    }
+    out.push_str("/>");
+}
+
+fn build_settings_xml(dop: DocDocumentProps) -> String {
+    let has_compat = dop.no_tab_hang_ind
+        || dop.space_for_ul
+        || dop.balance_sbcs_dbcs
+        || dop.do_not_leave_backslash_alone
+        || dop.ul_trail_space
+        || dop.do_not_expand_shift_return;
+    if !dop.mirror_margins && dop.default_tab_stop_twips.is_none() && !has_compat {
+        return format!(r#"{XML_HEADER}<w:settings xmlns:w="{WML_NS}"/>"#);
+    }
+    let mut out = format!(r#"{XML_HEADER}<w:settings xmlns:w="{WML_NS}">"#);
+    if dop.mirror_margins {
+        out.push_str("<w:mirrorMargins/>");
+    }
+    if let Some(tab) = dop.default_tab_stop_twips {
+        let _ = write!(out, r#"<w:defaultTabStop w:val="{tab}"/>"#);
+    }
+    if has_compat {
+        out.push_str("<w:compat>");
+        // Strict ECMA-376 CT_Compat child element order:
+        if dop.space_for_ul {
+            out.push_str("<w:spaceForUL/>");
+        }
+        if dop.balance_sbcs_dbcs {
+            out.push_str("<w:balanceSingleByteDoubleByteWidth/>");
+        }
+        if dop.do_not_leave_backslash_alone {
+            out.push_str("<w:doNotLeaveBackslashAlone/>");
+        }
+        if dop.ul_trail_space {
+            out.push_str("<w:ulTrailSpace/>");
+        }
+        if dop.do_not_expand_shift_return {
+            out.push_str("<w:doNotExpandShiftReturn/>");
+        }
+        if dop.no_tab_hang_ind {
+            out.push_str("<w:noTabHangInd/>");
+        }
+        out.push_str("</w:compat>");
+    }
+    out.push_str("</w:settings>");
+    out
+}
+
 fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut String) {
-    let font = chp.ftc_ascii.and_then(|ftc| fmt.font_name(ftc));
-    let has_props = font.is_some()
+    let ascii = chp.ftc_ascii.and_then(|ftc| fmt.font_name(ftc));
+    let h_ansi = chp.ftc_h_ansi.and_then(|ftc| fmt.font_name(ftc)).or(ascii);
+    let east_asia = chp.ftc_east_asia.and_then(|ftc| fmt.font_name(ftc));
+    let cs = chp.ftc_cs.and_then(|ftc| fmt.font_name(ftc));
+    let has_props = ascii.is_some()
+        || h_ansi.is_some()
+        || east_asia.is_some()
+        || cs.is_some()
         || chp.bold.is_some()
         || chp.italic.is_some()
         || chp.strike.is_some()
@@ -1463,11 +1547,7 @@ fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut Strin
         return;
     }
     out.push_str("<w:rPr>");
-    if let Some(name) = font
-        && let Ok(esc) = escape_xml_attr(name)
-    {
-        let _ = write!(out, r#"<w:rFonts w:ascii="{esc}" w:hAnsi="{esc}"/>"#);
-    }
+    write_rfonts_xml(ascii, h_ansi, east_asia, cs, out);
     write_bool_rpr(out, "w:b", chp.bold);
     write_bool_rpr(out, "w:i", chp.italic);
     write_bool_rpr(out, "w:caps", chp.all_caps);
@@ -1688,6 +1768,25 @@ fn build_styles_xml(
     warnings: &mut WarningCollector,
 ) -> Result<String, IoError> {
     let mut out = format!(r#"{XML_HEADER}<w:styles xmlns:w="{WML_NS}">"#);
+    let d_ascii = fmt
+        .default_fonts
+        .ftc_ascii
+        .and_then(|ftc| fmt.font_name(ftc));
+    let d_h_ansi = fmt
+        .default_fonts
+        .ftc_h_ansi
+        .and_then(|ftc| fmt.font_name(ftc))
+        .or(d_ascii);
+    let d_east_asia = fmt
+        .default_fonts
+        .ftc_east_asia
+        .and_then(|ftc| fmt.font_name(ftc));
+    let d_cs = fmt.default_fonts.ftc_cs.and_then(|ftc| fmt.font_name(ftc));
+    if d_ascii.is_some() || d_h_ansi.is_some() || d_east_asia.is_some() || d_cs.is_some() {
+        out.push_str("<w:docDefaults><w:rPrDefault><w:rPr>");
+        write_rfonts_xml(d_ascii, d_h_ansi, d_east_asia, d_cs, &mut out);
+        out.push_str("</w:rPr></w:rPrDefault></w:docDefaults>");
+    }
     let mut id_by_istd = build_style_id_map(&fmt.styles);
     id_by_istd.entry(0).or_insert_with(|| "Normal".to_owned());
 
@@ -2165,6 +2264,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref,
             plcfend_txt,
@@ -2262,6 +2362,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -2372,6 +2473,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -2454,6 +2556,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -2531,6 +2634,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -2686,6 +2790,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -2840,6 +2945,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -2968,6 +3074,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -3092,6 +3199,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -3153,6 +3261,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -3327,5 +3436,58 @@ mod tests {
             rpr_out,
             r#"<w:rPr><w:color w:val="112233"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:highlight w:val="yellow"/><w:u w:val="single"/></w:rPr>"#
         );
+    }
+
+    #[test]
+    fn emits_doc_defaults_multi_slot_rfonts_and_dop_settings_xml() {
+        use crate::doc::sprm::{DocDefaultFonts, DocDocumentProps};
+
+        let fib = empty_test_fib();
+        let mut fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        fmt.fonts = vec![
+            "Times New Roman".to_owned(),
+            "宋体".to_owned(),
+            "Calibri".to_owned(),
+            "Tahoma".to_owned(),
+        ];
+        fmt.default_fonts = DocDefaultFonts {
+            ftc_ascii: Some(0),
+            ftc_east_asia: Some(1),
+            ftc_h_ansi: Some(2),
+            ftc_cs: Some(3),
+        };
+        let mut warnings = WarningCollector::new(8);
+        let styles_xml = build_styles_xml(&fmt, &mut warnings).expect("styles xml");
+        assert!(styles_xml.contains(
+            r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Calibri" w:eastAsia="宋体" w:cs="Tahoma"/></w:rPr></w:rPrDefault></w:docDefaults>"#
+        ));
+
+        let chp = DocCharProps {
+            ftc_ascii: Some(0),
+            ftc_east_asia: Some(1),
+            ..Default::default()
+        };
+        let mut rpr_out = String::new();
+        super::write_rpr_xml(&chp, &fmt, &mut rpr_out);
+        assert_eq!(
+            rpr_out,
+            r#"<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体"/></w:rPr>"#
+        );
+
+        let settings = super::build_settings_xml(DocDocumentProps {
+            mirror_margins: true,
+            default_tab_stop_twips: Some(420),
+            no_tab_hang_ind: true,
+            space_for_ul: true,
+            balance_sbcs_dbcs: true,
+            do_not_leave_backslash_alone: false,
+            ul_trail_space: true,
+            do_not_expand_shift_return: true,
+        });
+        assert!(settings.contains("<w:mirrorMargins/>"));
+        assert!(settings.contains(r#"<w:defaultTabStop w:val="420"/>"#));
+        assert!(settings.contains(
+            "<w:compat><w:spaceForUL/><w:balanceSingleByteDoubleByteWidth/><w:ulTrailSpace/><w:doNotExpandShiftReturn/><w:noTabHangInd/></w:compat>"
+        ));
     }
 }

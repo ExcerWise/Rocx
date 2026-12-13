@@ -48,6 +48,9 @@ pub(crate) struct DocCharProps {
     pub(crate) color_hex: Option<String>,
     pub(crate) highlight: Option<&'static str>,
     pub(crate) ftc_ascii: Option<u16>,
+    pub(crate) ftc_east_asia: Option<u16>,
+    pub(crate) ftc_h_ansi: Option<u16>,
+    pub(crate) ftc_cs: Option<u16>,
     pub(crate) small_caps: Option<bool>,
     pub(crate) all_caps: Option<bool>,
     pub(crate) vanish: Option<bool>,
@@ -205,9 +208,33 @@ pub(crate) struct FcRun<T> {
     pub(crate) props: T,
 }
 
+/// Document-wide default font table indices decoded from WW8 `STSHI.rgftcStandardChpStsh`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DocDefaultFonts {
+    pub(crate) ftc_ascii: Option<u16>,
+    pub(crate) ftc_east_asia: Option<u16>,
+    pub(crate) ftc_h_ansi: Option<u16>,
+    pub(crate) ftc_cs: Option<u16>,
+}
+
+/// Document-level layout & compatibility flags decoded from WW8 `DOP`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DocDocumentProps {
+    pub(crate) mirror_margins: bool,
+    pub(crate) default_tab_stop_twips: Option<u16>,
+    pub(crate) no_tab_hang_ind: bool,
+    pub(crate) space_for_ul: bool,
+    pub(crate) balance_sbcs_dbcs: bool,
+    pub(crate) do_not_leave_backslash_alone: bool,
+    pub(crate) ul_trail_space: bool,
+    pub(crate) do_not_expand_shift_return: bool,
+}
+
 /// Parsed WW8 formatting tables ready for O(log N) FC lookup.
 pub(crate) struct DocFormattingCatalog {
     pub(crate) fonts: Vec<String>,
+    pub(crate) default_fonts: DocDefaultFonts,
+    pub(crate) dop: DocDocumentProps,
     pub(crate) styles: BTreeMap<u16, DocStyleEntry>,
     pub(crate) papx_runs: Vec<FcRun<DocParaProps>>,
     pub(crate) chpx_runs: Vec<FcRun<DocCharProps>>,
@@ -226,6 +253,8 @@ impl DocFormattingCatalog {
         if !fib.is_ww8 {
             return Ok(Self {
                 fonts: Vec::new(),
+                default_fonts: DocDefaultFonts::default(),
+                dop: DocDocumentProps::default(),
                 styles: BTreeMap::new(),
                 papx_runs: Vec::new(),
                 chpx_runs: Vec::new(),
@@ -241,10 +270,14 @@ impl DocFormattingCatalog {
             .slice_table(table, fib.sttbf_ffn)
             .map(parse_font_table)
             .unwrap_or_default();
-        let styles = fib
+        let (styles, default_fonts) = fib
             .slice_table(table, fib.stsh)
             .map(parse_stsh)
             .transpose()?
+            .unwrap_or_default();
+        let dop = fib
+            .slice_table(table, fib.dop)
+            .map(parse_dop)
             .unwrap_or_default();
         let papx_runs = fib
             .slice_table(table, fib.plcfbte_papx)
@@ -267,6 +300,8 @@ impl DocFormattingCatalog {
 
         Ok(Self {
             fonts,
+            default_fonts,
+            dop,
             styles,
             papx_runs,
             chpx_runs,
@@ -305,11 +340,23 @@ fn find_fc_run<T>(runs: &[FcRun<T>], fc: u32) -> Option<&T> {
 }
 
 fn parse_font_table(bytes: &[u8]) -> Vec<String> {
-    if bytes.len() < 6 {
+    if bytes.len() < 4 {
         return Vec::new();
     }
-    let count = usize::from(read_u16_le(bytes, 2).unwrap_or(0)).min(MAX_DOC_STYLES);
-    let mut pos = 6usize;
+    let (count, mut pos) = if read_u16_le(bytes, 0) == Some(0xFFFF) {
+        if bytes.len() < 6 {
+            return Vec::new();
+        }
+        (
+            usize::from(read_u16_le(bytes, 2).unwrap_or(0)).min(MAX_DOC_STYLES),
+            6usize,
+        )
+    } else {
+        (
+            usize::from(read_u16_le(bytes, 0).unwrap_or(0)).min(MAX_DOC_STYLES),
+            4usize,
+        )
+    };
     let mut fonts = Vec::with_capacity(count);
     for _ in 0..count {
         if pos >= bytes.len() {
@@ -336,15 +383,59 @@ fn parse_font_table(bytes: &[u8]) -> Vec<String> {
     fonts
 }
 
-fn parse_stsh(bytes: &[u8]) -> Result<BTreeMap<u16, DocStyleEntry>, IoError> {
+fn parse_dop(bytes: &[u8]) -> DocDocumentProps {
+    if bytes.len() < 12 {
+        return DocDocumentProps::default();
+    }
+    let flags0 = read_u16_le(bytes, 0).unwrap_or(0);
+    let mirror_margins = (flags0 & 0x0001) != 0;
+    let raw_tab = read_u16_le(bytes, 10).unwrap_or(0);
+    let default_tab_stop_twips = (raw_tab > 0).then_some(raw_tab);
+    let copts60 = if bytes.len() >= 88 {
+        read_u16_le(bytes, 84).unwrap_or(0)
+    } else {
+        read_u16_le(bytes, 8).unwrap_or(0)
+    };
+    let copts80_hi = if bytes.len() >= 88 {
+        read_u16_le(bytes, 86)
+    } else {
+        None
+    };
+    DocDocumentProps {
+        mirror_margins,
+        default_tab_stop_twips,
+        no_tab_hang_ind: (copts60 & 0x0001) != 0,
+        space_for_ul: (copts60 & 0x1000) == 0,
+        ul_trail_space: (copts60 & 0x2000) == 0,
+        do_not_leave_backslash_alone: (copts60 & 0x4000) == 0,
+        balance_sbcs_dbcs: (copts60 & 0x8000) == 0,
+        do_not_expand_shift_return: copts80_hi.is_some_and(|hi| (hi & 0x0010) == 0),
+    }
+}
+
+fn parse_stsh(bytes: &[u8]) -> Result<(BTreeMap<u16, DocStyleEntry>, DocDefaultFonts), IoError> {
     if bytes.len() < 6 {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), DocDefaultFonts::default()));
     }
     let cb_stshi = usize::from(read_u16_le(bytes, 0).unwrap_or(0));
     let mut pos = 2 + cb_stshi;
     if pos > bytes.len() || cb_stshi < 4 {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), DocDefaultFonts::default()));
     }
+    let default_fonts = if cb_stshi >= 18 && bytes.len() >= 20 {
+        DocDefaultFonts {
+            ftc_ascii: read_u16_le(bytes, 14),
+            ftc_east_asia: read_u16_le(bytes, 16),
+            ftc_h_ansi: read_u16_le(bytes, 18),
+            ftc_cs: if cb_stshi >= 20 && bytes.len() >= 22 {
+                read_u16_le(bytes, 20)
+            } else {
+                None
+            },
+        }
+    } else {
+        DocDefaultFonts::default()
+    };
     let cstd = usize::from(read_u16_le(bytes, 2).unwrap_or(0));
     if cstd > MAX_DOC_STYLES {
         return Err(IoError::LimitExceeded(format!(
@@ -374,7 +465,7 @@ fn parse_stsh(bytes: &[u8]) -> Result<BTreeMap<u16, DocStyleEntry>, IoError> {
             styles.insert(entry.istd, entry);
         }
     }
-    Ok(styles)
+    Ok((styles, default_fonts))
 }
 
 fn decode_std_entry(istd: u16, std_bytes: &[u8], cb_std_base: usize) -> Option<DocStyleEntry> {
@@ -616,11 +707,10 @@ fn apply_one_chp_sprm(opcode: u16, op: &[u8], out: &mut DocCharProps) {
             }
         }
         0x4A43 => out.size_hp = read_u16_le(op, 0),
-        0x4A4F..=0x4A51 => {
-            if out.ftc_ascii.is_none() || opcode == 0x4A4F {
-                out.ftc_ascii = read_u16_le(op, 0);
-            }
-        }
+        0x4A4F => out.ftc_ascii = read_u16_le(op, 0),
+        0x4A50 => out.ftc_east_asia = read_u16_le(op, 0),
+        0x4A51 => out.ftc_h_ansi = read_u16_le(op, 0),
+        0x4A5E => out.ftc_cs = read_u16_le(op, 0),
         0x6870 if op.len() >= 4 => {
             out.color_hex = Some(format!("{:02X}{:02X}{:02X}", op[0], op[1], op[2]));
         }
@@ -1327,6 +1417,7 @@ mod tests {
             plcfbte_chpx: FcLcb::default(),
             plcfbte_papx: FcLcb::default(),
             sttbf_ffn: FcLcb::default(),
+            dop: FcLcb::default(),
             clx: FcLcb::default(),
             plcfend_ref: FcLcb::default(),
             plcfend_txt: FcLcb::default(),
@@ -1506,5 +1597,113 @@ mod tests {
         assert_eq!(props.itap, 2);
         assert!(props.is_inner_table_cell);
         assert!(props.is_inner_ttp);
+    }
+
+    #[test]
+    fn parses_standard_and_extended_font_table_plus_multi_slot_chp_fonts() {
+        use super::{DocCharProps, apply_chpx_sprms, parse_font_table};
+
+        let make_ffn = |name: &str| -> Vec<u8> {
+            let mut rec = vec![0u8; 39];
+            for ch in name.encode_utf16() {
+                rec.extend_from_slice(&ch.to_le_bytes());
+            }
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            let mut out = vec![u8::try_from(rec.len()).unwrap()];
+            out.extend_from_slice(&rec);
+            out
+        };
+
+        // Standard non-extended SttbfFfn (cData=2 at off 0, cbExtra=0 at off 2)
+        let mut std_ffn = Vec::new();
+        std_ffn.extend_from_slice(&2u16.to_le_bytes());
+        std_ffn.extend_from_slice(&0u16.to_le_bytes());
+        std_ffn.extend_from_slice(&make_ffn("Times New Roman"));
+        std_ffn.extend_from_slice(&make_ffn("宋体"));
+        assert_eq!(parse_font_table(&std_ffn), vec!["Times New Roman", "宋体"]);
+
+        // Extended SttbfFfn (0xFFFF marker, cData=1 at off 2, cbExtra=0 at off 4)
+        let mut ext_ffn = Vec::new();
+        ext_ffn.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        ext_ffn.extend_from_slice(&1u16.to_le_bytes());
+        ext_ffn.extend_from_slice(&0u16.to_le_bytes());
+        ext_ffn.extend_from_slice(&make_ffn("Arial"));
+        assert_eq!(parse_font_table(&ext_ffn), vec!["Arial"]);
+
+        let mut chp = DocCharProps::default();
+        let sprms = [
+            0x4F, 0x4A, 0, 0, // ascii = 0
+            0x50, 0x4A, 1, 0, // eastAsia = 1
+            0x51, 0x4A, 2, 0, // hAnsi = 2
+            0x5E, 0x4A, 3, 0, // cs = 3
+        ];
+        apply_chpx_sprms(&sprms, &mut chp);
+        assert_eq!(chp.ftc_ascii, Some(0));
+        assert_eq!(chp.ftc_east_asia, Some(1));
+        assert_eq!(chp.ftc_h_ansi, Some(2));
+        assert_eq!(chp.ftc_cs, Some(3));
+    }
+
+    #[test]
+    fn parses_stshi_default_fonts_and_dop_compat_settings() {
+        use super::{DocDefaultFonts, DocDocumentProps, parse_dop, parse_stsh};
+
+        // STSHI with cb_stshi=20 and rgftcStandardChpStsh = (0, 5, 2, 1)
+        let mut stsh = Vec::new();
+        stsh.extend_from_slice(&20u16.to_le_bytes());
+        let mut stshi = vec![0u8; 20];
+        stshi[0..2].copy_from_slice(&0u16.to_le_bytes()); // cstd = 0
+        stshi[2..4].copy_from_slice(&10u16.to_le_bytes()); // cbSTDBaseInFile
+        stshi[12..14].copy_from_slice(&0u16.to_le_bytes()); // ftcAsci
+        stshi[14..16].copy_from_slice(&5u16.to_le_bytes()); // ftcFE
+        stshi[16..18].copy_from_slice(&2u16.to_le_bytes()); // ftcOther
+        stshi[18..20].copy_from_slice(&1u16.to_le_bytes()); // ftcBi
+        stsh.extend_from_slice(&stshi);
+        let (styles, defaults) = parse_stsh(&stsh).expect("stsh");
+        assert!(styles.is_empty());
+        assert_eq!(
+            defaults,
+            DocDefaultFonts {
+                ftc_ascii: Some(0),
+                ftc_east_asia: Some(5),
+                ftc_h_ansi: Some(2),
+                ftc_cs: Some(1),
+            }
+        );
+
+        // DOP >= 88 bytes: mirrorMargins=true, dxaTab=420, Copts80=0x00000000 (all legacy flags active except noTabHangInd)
+        let mut dop = vec![0u8; 92];
+        dop[0..2].copy_from_slice(&0x0001u16.to_le_bytes());
+        dop[10..12].copy_from_slice(&420u16.to_le_bytes());
+        assert_eq!(
+            parse_dop(&dop),
+            DocDocumentProps {
+                mirror_margins: true,
+                default_tab_stop_twips: Some(420),
+                no_tab_hang_ind: false,
+                space_for_ul: true,
+                balance_sbcs_dbcs: true,
+                do_not_leave_backslash_alone: true,
+                ul_trail_space: true,
+                do_not_expand_shift_return: true,
+            }
+        );
+
+        // When Copts80 sets 0xF001 + hi 0x0010, those flags are disabled/enabled per MS-DOC
+        dop[84..86].copy_from_slice(&0xF001u16.to_le_bytes());
+        dop[86..88].copy_from_slice(&0x0010u16.to_le_bytes());
+        assert_eq!(
+            parse_dop(&dop),
+            DocDocumentProps {
+                mirror_margins: true,
+                default_tab_stop_twips: Some(420),
+                no_tab_hang_ind: true,
+                space_for_ul: false,
+                balance_sbcs_dbcs: false,
+                do_not_leave_backslash_alone: false,
+                ul_trail_space: false,
+                do_not_expand_shift_return: false,
+            }
+        );
     }
 }
