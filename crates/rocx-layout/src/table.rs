@@ -1270,8 +1270,8 @@ mod grid {
         let x0_offset = match (parsed.bidi_visual, parsed.align) {
             (false, TableAlign::Left) => parsed.indent_pt,
             (true, TableAlign::Left) => container_width - total_w - parsed.indent_pt,
-            (_, TableAlign::Center) => ((container_width - total_w) * 0.5).max(0.0),
-            (false, TableAlign::Right) => (container_width - total_w).max(0.0),
+            (_, TableAlign::Center) => (container_width - total_w) * 0.5,
+            (false, TableAlign::Right) => container_width - total_w,
             (true, TableAlign::Right) => 0.0,
         };
         (widths, x0_offset)
@@ -3001,7 +3001,8 @@ mod row_pagination {
     use super::borders::{FragRowSlice, emit_fragment_borders};
     use super::grid::{
         CellVAlign, FloatHorzAnchor, FloatVertAnchor, FloatXSpec, FloatYSpec, ParsedRow,
-        ParsedTable, RowHeightSpec, TableFloatSpec, parse_table_structure, solve_column_widths,
+        ParsedTable, RowHeightSpec, TableAlign, TableFloatSpec, parse_table_structure,
+        solve_column_widths,
     };
     use super::{ParaCommentSpan, TablePassServices};
     use crate::LayoutError;
@@ -3770,10 +3771,10 @@ mod row_pagination {
                 ap.continued_border_para = None;
                 return Ok(());
             }
-            return paginate_table_fragments(pages, &mut cursor, table, Some(fp), settlement);
+            return paginate_table_fragments(pages, &mut cursor, table, Some(fp), compat, settlement);
         }
 
-        paginate_table_fragments(pages, &mut cursor, table, None, settlement)
+        paginate_table_fragments(pages, &mut cursor, table, None, compat, settlement)
     }
 
     fn compute_float_x(ap: &ActiveColumnPage, fp: TableFloatSpec, table_w: f64) -> f64 {
@@ -3971,11 +3972,66 @@ mod row_pagination {
         content_height_pt: f64,
     }
 
+    /// Computes the horizontal origin for an inline table, wrapping beside active
+    /// floating obstacles when a single clear segment can fit `table.table_width_pt`.
+    fn inline_table_x0_for_obstacles(
+        ap: &ActiveColumnPage,
+        table: &PreparedTable,
+        row_idx: usize,
+        virtual_unbounded: bool,
+        compat: &CompatibilityProfile,
+    ) -> f64 {
+        let col = &ap.spec.columns[ap.cur_col_idx];
+        let col_x0 = ap.spec.margin_left_pt + col.x_offset_pt;
+        let col_x1 = col_x0 + col.width_pt;
+        let default_x0 = col_x0 + table.table_x0_offset_pt;
+        if virtual_unbounded || ap.wrap_obstacles.is_empty() {
+            return default_x0;
+        }
+        let band_h = table
+            .row_heights_pt
+            .get(row_idx)
+            .copied()
+            .unwrap_or(14.0)
+            .max(1.0);
+        let segs = crate::drawing::available_segments_for_band(
+            col_x0,
+            col_x1,
+            ap.cursor_y,
+            ap.cursor_y + band_h,
+            &ap.wrap_obstacles,
+            compat,
+        );
+        let narrowed = segs.len() != 1 || segs[0].0 > col_x0 + 0.5 || segs[0].1 < col_x1 - 0.5;
+        if !narrowed {
+            return default_x0;
+        }
+        let Some((seg_x0, seg_x1)) = segs
+            .iter()
+            .copied()
+            .filter(|(s0, s1)| (s1 - s0) >= table.table_width_pt - 0.5)
+            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+        else {
+            return default_x0;
+        };
+        let seg_w = seg_x1 - seg_x0;
+        match (table.parsed.bidi_visual, table.parsed.align) {
+            (false, TableAlign::Left) => seg_x0 + table.parsed.indent_pt.max(0.0),
+            (true, TableAlign::Left) => {
+                seg_x1 - table.table_width_pt - table.parsed.indent_pt.max(0.0)
+            }
+            (_, TableAlign::Center) => seg_x0 + (seg_w - table.table_width_pt) * 0.5,
+            (false, TableAlign::Right) => seg_x1 - table.table_width_pt,
+            (true, TableAlign::Right) => seg_x0,
+        }
+    }
+
     fn paginate_table_fragments(
         pages: &mut Vec<ActiveColumnPage>,
         cursor: &mut PaginationCursor<'_>,
         table: &PreparedTable,
         float_spec: Option<TableFloatSpec>,
+        compat: &CompatibilityProfile,
         settlement: &mut FieldSettlementState,
     ) -> Result<(), LayoutError> {
         let total_rows = table.parsed.rows.len();
@@ -4014,8 +4070,16 @@ mod row_pagination {
                     };
                     (fx0, fy0)
                 } else {
-                    let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[ap.cur_col_idx].x_offset_pt;
-                    (col_x0 + table.table_x0_offset_pt, ap.cursor_y)
+                    (
+                        inline_table_x0_for_obstacles(
+                            ap,
+                            table,
+                            row_idx,
+                            cursor.virtual_unbounded,
+                            compat,
+                        ),
+                        ap.cursor_y,
+                    )
                 }
             };
             let frag_y0 = cur_y;
@@ -5968,5 +6032,105 @@ mod tests {
             .map(|c| count_nested_lines(&c.blocks))
             .sum();
         assert_eq!(total_lines, 90, "all 90 lines must survive nested row splits");
+    }
+
+    #[test]
+    fn centered_and_right_tables_wider_than_column_overflow_symmetrically() {
+        // 12240 dxa = 612pt, margins 2120 dxa = 106pt left/right => col_w = 400pt (x in [106, 506]).
+        // Fixed 9600 dxa = 480pt table centered => offset = -40pt (x0 = 66pt), right => -80pt (x0 = 26pt).
+        let make_doc = |jc: &str| {
+            format!(
+                r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                    <w:tbl>
+                        <w:tblPr>
+                            <w:tblW w:w="9600" w:type="dxa"/>
+                            <w:jc w:val="{jc}"/>
+                            <w:tblLayout w:type="fixed"/>
+                        </w:tblPr>
+                        <w:tblGrid><w:gridCol w:w="9600"/></w:tblGrid>
+                        <w:tr><w:tc><w:p><w:r><w:t>Wide</w:t></w:r></w:p></w:tc></w:tr>
+                    </w:tbl>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="2120" w:bottom="1440" w:left="2120"/></w:sectPr>
+                </w:body></w:document>"#
+            )
+        };
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let measurer = bundled_measurer();
+
+        let center_pkg = build_test_pkg(&make_doc("center"), &styles, &settings, None, None);
+        let center_layout =
+            layout_document_full(&center_pkg, &measurer, None, &LayoutOptions::default())
+                .expect("center wide table");
+        let center_tables = collect_tables(&center_layout);
+        assert!(
+            (center_tables[0].1.rect.x0 - 66.0).abs() < 0.2,
+            "centered 480pt table in [106, 506] should start at x0=66pt, got {}",
+            center_tables[0].1.rect.x0
+        );
+
+        let right_pkg = build_test_pkg(&make_doc("right"), &styles, &settings, None, None);
+        let right_layout =
+            layout_document_full(&right_pkg, &measurer, None, &LayoutOptions::default())
+                .expect("right wide table");
+        let right_tables = collect_tables(&right_layout);
+        assert!(
+            (right_tables[0].1.rect.x0 - 26.0).abs() < 0.2,
+            "right-aligned 480pt table in [106, 506] should start at x0=26pt, got {}",
+            right_tables[0].1.rect.x0
+        );
+    }
+
+    #[test]
+    fn inline_table_wraps_beside_floating_square_obstacle() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"
+                xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                <w:body>
+                    <w:p><w:r><w:drawing>
+                        <wp:anchor distT="0" distB="0" distL="0" distR="114300" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+                            <wp:simplePos x="0" y="0"/>
+                            <wp:positionH relativeFrom="page"><wp:posOffset>-13970</wp:posOffset></wp:positionH>
+                            <wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                            <wp:extent cx="1595755" cy="9144000"/>
+                            <wp:effectExtent l="38100" t="0" r="118745" b="0"/>
+                            <wp:wrapSquare wrapText="bothSides"/>
+                            <a:graphic>
+                                <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                                    <wps:wsp><wps:spPr><a:prstGeom prst="rect"/></wps:spPr></wps:wsp>
+                                </a:graphicData>
+                            </a:graphic>
+                        </wp:anchor>
+                    </w:drawing></w:r></w:p>
+                    <w:tbl>
+                        <w:tblPr>
+                            <w:tblW w:w="7109" w:type="dxa"/>
+                            <w:jc w:val="center"/>
+                            <w:tblLayout w:type="fixed"/>
+                        </w:tblPr>
+                        <w:tblGrid><w:gridCol w:w="7109"/></w:tblGrid>
+                        <w:tr><w:tc><w:p><w:r><w:t>Delegate</w:t></w:r></w:p></w:tc></w:tr>
+                    </w:tbl>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        // Obstacle outer_rect.x1 = -1.10 + 125.65 + 9.35 + 9.00 = 142.90pt; col_x1 = 576pt.
+        // Centered 355.45pt table in [142.90, 576.0] => x0 ≈ 181.725pt.
+        let got_x0 = tables[0].1.rect.x0;
+        assert!(
+            (got_x0 - 181.7).abs() < 0.5,
+            "centered inline table should wrap inside [142.9, 576.0] at x0≈181.7pt, got {got_x0}"
+        );
     }
 }
