@@ -89,7 +89,7 @@ pub fn import_doc_to_package(bytes: &[u8], opts: &ImportOptions) -> Result<Impor
     }
 
     let text = DocTextStream::extract(&word_doc, &table_bytes, &fib)?;
-    let fmt = DocFormattingCatalog::parse(&word_doc, &table_bytes, &fib)?;
+    let fmt = DocFormattingCatalog::parse(&word_doc, &table_bytes, &data_bytes, &fib)?;
     let meta = parse_summary_information(&summary_bytes);
     let package = build_ooxml_from_doc(
         &DocBuildInput {

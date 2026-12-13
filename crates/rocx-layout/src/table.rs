@@ -1069,7 +1069,7 @@ mod grid {
         }
     }
 
-    fn resolve_vmerge_groups(
+    pub(super) fn resolve_vmerge_groups(
         rows: &mut [ParsedRow],
         col_count: usize,
     ) -> Vec<Vec<Option<(usize, usize)>>> {
@@ -3919,10 +3919,30 @@ mod row_pagination {
         ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
     }
 
+    #[derive(Clone)]
+    enum CellBlockCursor {
+        Line(usize),
+        NestedTable {
+            row_idx: usize,
+            active_row: Option<Box<RowSplitCursor>>,
+        },
+    }
+
+    impl Default for CellBlockCursor {
+        fn default() -> Self {
+            Self::Line(0)
+        }
+    }
+
+    fn cursor_is_start(cur: &(usize, CellBlockCursor)) -> bool {
+        cur.0 == 0 && matches!(cur.1, CellBlockCursor::Line(0))
+    }
+
+    #[derive(Clone)]
     struct RowSplitCursor {
         row_idx: usize,
-        // Per-cell (block_idx, line_idx)
-        cursors: Vec<(usize, usize)>,
+        // Per-cell (block_idx, block_cursor)
+        cursors: Vec<(usize, CellBlockCursor)>,
         has_emitted_first_frag: bool,
     }
 
@@ -4091,7 +4111,7 @@ mod row_pagination {
                 // Either !cant_split with some room, OR oversized cant_split on fresh_band!
                 let init_cur = RowSplitCursor {
                     row_idx,
-                    cursors: vec![(0, 0); row.cells.len()],
+                    cursors: vec![(0, CellBlockCursor::Line(0)); row.cells.len()],
                     has_emitted_first_frag: false,
                 };
                 if can_row_split_across_pages(table, row_idx) {
@@ -4193,7 +4213,11 @@ mod row_pagination {
                         .first()
                         .map_or(p.empty_line_height_pt, |l| l.rect.height()),
                     CellBuiltBlock::NestedTable(nt) => {
-                        nt.row_heights_pt.first().copied().unwrap_or(12.0)
+                        if !nt.parsed.rows.is_empty() && can_row_split_across_pages(nt, 0) {
+                            min_row_slice_height(nt, 0, fixed_spacing)
+                        } else {
+                            nt.row_heights_pt.first().copied().unwrap_or(12.0)
+                        }
                     }
                 });
             let _ = fixed_spacing;
@@ -4202,7 +4226,20 @@ mod row_pagination {
         min_h.max(12.0)
     }
 
+    const MAX_NESTED_SPLIT_DEPTH: usize = 8;
+
     fn can_row_split_across_pages(table: &PreparedTable, row_idx: usize) -> bool {
+        can_row_split_across_pages_depth(table, row_idx, 0)
+    }
+
+    fn can_row_split_across_pages_depth(
+        table: &PreparedTable,
+        row_idx: usize,
+        depth: usize,
+    ) -> bool {
+        if depth > MAX_NESTED_SPLIT_DEPTH {
+            return false;
+        }
         let row = &table.parsed.rows[row_idx];
         if matches!(row.height_spec, RowHeightSpec::Exact(_)) {
             return false;
@@ -4215,10 +4252,16 @@ mod row_pagination {
             if blocks.len() > 1 {
                 return true;
             }
-            if let Some(CellBuiltBlock::Paragraph(p)) = blocks.first()
-                && p.lines.len() > 1
-            {
-                return true;
+            match blocks.first() {
+                Some(CellBuiltBlock::Paragraph(p)) if p.lines.len() > 1 => return true,
+                Some(CellBuiltBlock::NestedTable(nt))
+                    if nt.parsed.rows.len() > 1
+                        || (nt.parsed.rows.len() == 1
+                            && can_row_split_across_pages_depth(nt, 0, depth + 1)) =>
+                {
+                    return true;
+                }
+                _ => {}
             }
         }
         false
@@ -4226,7 +4269,7 @@ mod row_pagination {
 
     struct RowSliceResult {
         sliced_cells: Vec<SlicedCellContent>,
-        next_cursors: Option<Vec<(usize, usize)>>,
+        next_cursors: Option<Vec<(usize, CellBlockCursor)>>,
         frag_h: f64,
     }
 
@@ -4237,11 +4280,30 @@ mod row_pagination {
         force_progress: bool,
         fixed_spacing: bool,
     ) -> RowSliceResult {
+        slice_row_for_height_depth(
+            table,
+            split_cur,
+            avail_h,
+            force_progress,
+            fixed_spacing,
+            0,
+        )
+    }
+
+    fn slice_row_for_height_depth(
+        table: &PreparedTable,
+        split_cur: &RowSplitCursor,
+        avail_h: f64,
+        force_progress: bool,
+        fixed_spacing: bool,
+        depth: usize,
+    ) -> RowSliceResult {
         let r = split_cur.row_idx;
         let row = &table.parsed.rows[r];
         let mut sliced_cells = Vec::with_capacity(row.cells.len());
         let mut next_cursors = Vec::with_capacity(row.cells.len());
         let mut any_remaining = false;
+        let mut any_placed = false;
         let mut max_frag_h = 0.0_f64;
 
         for (c_idx, cell) in row.cells.iter().enumerate() {
@@ -4251,7 +4313,7 @@ mod row_pagination {
                     top_margin_pt: 0.0,
                     content_height_pt: 0.0,
                 });
-                next_cursors.push((0, 0));
+                next_cursors.push((0, CellBlockCursor::Line(0)));
                 continue;
             }
             let top_mar = if split_cur.has_emitted_first_frag {
@@ -4260,31 +4322,49 @@ mod row_pagination {
                 cell.margins.top
             };
             let blocks = &table.cell_blocks[r][c_idx];
-            let (start_b, start_l) = split_cur.cursors.get(c_idx).copied().unwrap_or((0, 0));
+            let start_cur = split_cur
+                .cursors
+                .get(c_idx)
+                .cloned()
+                .unwrap_or((0, CellBlockCursor::Line(0)));
             let avail_inner = (avail_h - top_mar).max(0.0);
 
-            let (taken, (nb, nl), content_h) = take_cell_blocks_within(
+            let (taken, (nb, ncur), content_h) = take_cell_blocks_within_depth(
                 blocks,
-                (start_b, start_l),
+                start_cur,
                 avail_inner,
                 force_progress,
                 fixed_spacing,
+                depth,
             );
             if nb < blocks.len() {
                 any_remaining = true;
+            }
+            if !taken.is_empty() || blocks.is_empty() {
+                any_placed = true;
             }
             let bot_mar = if nb >= blocks.len() {
                 cell.margins.bottom
             } else {
                 0.0
             };
-            max_frag_h = max_frag_h.max(top_mar + content_h + bot_mar);
+            if !taken.is_empty() || blocks.is_empty() {
+                max_frag_h = max_frag_h.max(top_mar + content_h + bot_mar);
+            }
             sliced_cells.push(SlicedCellContent {
                 blocks: taken,
                 top_margin_pt: top_mar,
                 content_height_pt: content_h,
             });
-            next_cursors.push((nb, nl));
+            next_cursors.push((nb, ncur));
+        }
+
+        if !any_placed && any_remaining && !force_progress {
+            return RowSliceResult {
+                sliced_cells: Vec::new(),
+                next_cursors: Some(split_cur.cursors.clone()),
+                frag_h: 0.0,
+            };
         }
 
         let next_cursors = any_remaining.then_some(next_cursors);
@@ -4295,22 +4375,279 @@ mod row_pagination {
         }
     }
 
+    struct TakenNestedRow {
+        src_row_idx: usize,
+        height_pt: f64,
+        cell_slices: Option<Vec<SlicedCellContent>>,
+        finished_row: bool,
+    }
+
+    struct NestedSliceResult {
+        fragment: Option<PreparedTable>,
+        next_cursor: Option<CellBlockCursor>,
+        used_h: f64,
+    }
+
+    fn slice_nested_table_within(
+        nt: &PreparedTable,
+        start: (usize, Option<&RowSplitCursor>),
+        avail_h: f64,
+        force_progress: bool,
+        fixed_spacing: bool,
+        depth: usize,
+    ) -> NestedSliceResult {
+        let (start_row, active_row) = start;
+        if start_row == 0 && active_row.is_none() && nt.total_height_pt() <= avail_h + 0.5 {
+            return NestedSliceResult {
+                fragment: Some(nt.clone()),
+                next_cursor: None,
+                used_h: nt.total_height_pt(),
+            };
+        }
+
+        let total_rows = nt.parsed.rows.len();
+        let mut taken_rows: Vec<TakenNestedRow> = Vec::new();
+        let mut used_h = 0.0_f64;
+        let mut r_idx = start_row;
+        let mut next_cursor: Option<CellBlockCursor> = None;
+
+        if let Some(rc) = active_row {
+            let force_this = force_progress;
+            let res = slice_row_for_height_depth(
+                nt,
+                rc,
+                avail_h,
+                force_this,
+                fixed_spacing,
+                depth + 1,
+            );
+            if res.frag_h <= 0.0 && !force_this {
+                return NestedSliceResult {
+                    fragment: None,
+                    next_cursor: Some(CellBlockCursor::NestedTable {
+                        row_idx: rc.row_idx,
+                        active_row: Some(Box::new(rc.clone())),
+                    }),
+                    used_h: 0.0,
+                };
+            }
+            let h = if force_this {
+                res.frag_h.max(1.0)
+            } else {
+                res.frag_h
+            };
+            used_h += h;
+            let finished_row = res.next_cursors.is_none();
+            taken_rows.push(TakenNestedRow {
+                src_row_idx: rc.row_idx,
+                height_pt: h,
+                cell_slices: Some(res.sliced_cells),
+                finished_row,
+            });
+            if let Some(nc) = res.next_cursors {
+                next_cursor = Some(CellBlockCursor::NestedTable {
+                    row_idx: rc.row_idx,
+                    active_row: Some(Box::new(RowSplitCursor {
+                        row_idx: rc.row_idx,
+                        cursors: nc,
+                        has_emitted_first_frag: true,
+                    })),
+                });
+                return build_nested_slice_result(nt, taken_rows, next_cursor, used_h);
+            }
+            r_idx = rc.row_idx + 1;
+        }
+
+        while r_idx < total_rows {
+            let rem = (avail_h - used_h).max(0.0);
+            let force_this = force_progress && taken_rows.is_empty();
+            let row_h = nt.row_heights_pt[r_idx];
+            if row_h <= rem + 0.5 {
+                taken_rows.push(TakenNestedRow {
+                    src_row_idx: r_idx,
+                    height_pt: row_h,
+                    cell_slices: None,
+                    finished_row: true,
+                });
+                used_h += row_h;
+                r_idx += 1;
+                continue;
+            }
+            let row = &nt.parsed.rows[r_idx];
+            let can_try_split = (force_this
+                || (!row.cant_split && rem >= min_row_slice_height(nt, r_idx, fixed_spacing)))
+                && depth < MAX_NESTED_SPLIT_DEPTH
+                && can_row_split_across_pages_depth(nt, r_idx, depth + 1);
+            if can_try_split {
+                let init_cur = RowSplitCursor {
+                    row_idx: r_idx,
+                    cursors: vec![(0, CellBlockCursor::Line(0)); row.cells.len()],
+                    has_emitted_first_frag: false,
+                };
+                let res = slice_row_for_height_depth(
+                    nt,
+                    &init_cur,
+                    rem,
+                    force_this,
+                    fixed_spacing,
+                    depth + 1,
+                );
+                if res.frag_h > 0.0 || force_this {
+                    let h = if force_this {
+                        res.frag_h.max(1.0)
+                    } else {
+                        res.frag_h
+                    };
+                    used_h += h;
+                    let finished_row = res.next_cursors.is_none();
+                    taken_rows.push(TakenNestedRow {
+                        src_row_idx: r_idx,
+                        height_pt: h,
+                        cell_slices: Some(res.sliced_cells),
+                        finished_row,
+                    });
+                    if let Some(nc) = res.next_cursors {
+                        next_cursor = Some(CellBlockCursor::NestedTable {
+                            row_idx: r_idx,
+                            active_row: Some(Box::new(RowSplitCursor {
+                                row_idx: r_idx,
+                                cursors: nc,
+                                has_emitted_first_frag: true,
+                            })),
+                        });
+                        break;
+                    }
+                    r_idx += 1;
+                    continue;
+                }
+            }
+            if force_this {
+                taken_rows.push(TakenNestedRow {
+                    src_row_idx: r_idx,
+                    height_pt: row_h,
+                    cell_slices: None,
+                    finished_row: true,
+                });
+                used_h += row_h;
+                r_idx += 1;
+            }
+            if r_idx < total_rows {
+                next_cursor = Some(CellBlockCursor::NestedTable {
+                    row_idx: r_idx,
+                    active_row: None,
+                });
+            }
+            break;
+        }
+
+        build_nested_slice_result(nt, taken_rows, next_cursor, used_h)
+    }
+
+    fn build_nested_slice_result(
+        nt: &PreparedTable,
+        taken_rows: Vec<TakenNestedRow>,
+        next_cursor: Option<CellBlockCursor>,
+        used_h: f64,
+    ) -> NestedSliceResult {
+        if taken_rows.is_empty() {
+            return NestedSliceResult {
+                fragment: None,
+                next_cursor,
+                used_h: 0.0,
+            };
+        }
+        let mut frag_parsed_rows = Vec::with_capacity(taken_rows.len());
+        let mut row_heights_pt = Vec::with_capacity(taken_rows.len());
+        let mut cell_blocks = Vec::with_capacity(taken_rows.len());
+        let mut cell_content_heights = Vec::with_capacity(taken_rows.len());
+
+        for (out_r, tr) in taken_rows.into_iter().enumerate() {
+            let mut pr = nt.parsed.rows[tr.src_row_idx].clone();
+            row_heights_pt.push(tr.height_pt);
+            if let Some(sliced) = tr.cell_slices {
+                pr.height_spec = RowHeightSpec::Auto;
+                let mut row_blks = Vec::with_capacity(sliced.len());
+                let mut row_ch = Vec::with_capacity(sliced.len());
+                for (c_idx, sc) in sliced.into_iter().enumerate() {
+                    if let Some(cell) = pr.cells.get_mut(c_idx) {
+                        cell.margins.top = sc.top_margin_pt;
+                        if !tr.finished_row {
+                            cell.margins.bottom = 0.0;
+                            cell.v_align = CellVAlign::Top;
+                        }
+                    }
+                    row_blks.push(sc.blocks);
+                    row_ch.push(sc.content_height_pt);
+                }
+                cell_blocks.push(row_blks);
+                cell_content_heights.push(row_ch);
+            } else {
+                cell_blocks.push(nt.cell_blocks[tr.src_row_idx].clone());
+                cell_content_heights.push(nt.cell_content_heights[tr.src_row_idx].clone());
+            }
+            for cell in &mut pr.cells {
+                cell.is_vmerge_continue = false;
+                cell.vmerge_anchor = None;
+                cell.row_span = 1;
+                cell.vmerge_end_row = out_r;
+            }
+            frag_parsed_rows.push(pr);
+        }
+
+        let slot_map =
+            super::grid::resolve_vmerge_groups(&mut frag_parsed_rows, nt.parsed.col_count);
+        let mut parsed = nt.parsed.clone();
+        parsed.rows = frag_parsed_rows;
+        parsed.slot_map = slot_map;
+
+        NestedSliceResult {
+            fragment: Some(PreparedTable {
+                parsed,
+                col_widths_pt: nt.col_widths_pt.clone(),
+                table_width_pt: nt.table_width_pt,
+                table_x0_offset_pt: nt.table_x0_offset_pt,
+                row_heights_pt,
+                cell_blocks,
+                cell_content_heights,
+                header_count: 0,
+                header_height_pt: 0.0,
+            }),
+            next_cursor,
+            used_h,
+        }
+    }
+
     fn take_cell_blocks_within(
         blocks: &[CellBuiltBlock],
-        start: (usize, usize),
+        start: (usize, CellBlockCursor),
         avail_inner: f64,
         force_progress: bool,
         fixed_spacing: bool,
-    ) -> (Vec<CellBuiltBlock>, (usize, usize), f64) {
+    ) -> (Vec<CellBuiltBlock>, (usize, CellBlockCursor), f64) {
+        take_cell_blocks_within_depth(blocks, start, avail_inner, force_progress, fixed_spacing, 0)
+    }
+
+    fn take_cell_blocks_within_depth(
+        blocks: &[CellBuiltBlock],
+        start: (usize, CellBlockCursor),
+        avail_inner: f64,
+        force_progress: bool,
+        fixed_spacing: bool,
+        depth: usize,
+    ) -> (Vec<CellBuiltBlock>, (usize, CellBlockCursor), f64) {
         let mut out = Vec::new();
         let mut b_idx = start.0;
-        let mut l_idx = start.1;
+        let mut cur = start.1;
         let mut cur_y = 0.0_f64;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
 
         while b_idx < blocks.len() {
             match &blocks[b_idx] {
                 CellBuiltBlock::Paragraph(p) => {
+                    let mut l_idx = match cur {
+                        CellBlockCursor::Line(l) => l,
+                        CellBlockCursor::NestedTable { .. } => 0,
+                    };
                     let is_first = l_idx == 0;
                     let (gap, _, _) = if is_first {
                         compute_inter_paragraph_gap(
@@ -4342,7 +4679,7 @@ mod row_pagination {
                         cur_y += gap + pad_t + eh + final_pad_b;
                         prev_para = Some(p);
                         b_idx += 1;
-                        l_idx = 0;
+                        cur = CellBlockCursor::Line(0);
                         continue;
                     }
                     let rem_len = p.lines.len() - l_idx;
@@ -4374,25 +4711,45 @@ mod row_pagination {
                     l_idx += take;
                     if l_idx >= p.lines.len() {
                         b_idx += 1;
-                        l_idx = 0;
+                        cur = CellBlockCursor::Line(0);
                     } else {
+                        cur = CellBlockCursor::Line(l_idx);
                         break;
                     }
                 }
                 CellBuiltBlock::NestedTable(nt) => {
-                    let nh = nt.total_height_pt();
-                    if cur_y + nh > avail_inner + 0.5 && !(force_progress && out.is_empty()) {
+                    let gap = prev_para.map_or(0.0, |pr| pr.para_style.space_after_pt);
+                    let (nt_row, nt_active) = match &cur {
+                        CellBlockCursor::NestedTable {
+                            row_idx,
+                            active_row,
+                        } => (*row_idx, active_row.as_deref()),
+                        CellBlockCursor::Line(_) => (0, None),
+                    };
+                    let rem = (avail_inner - cur_y - gap).max(0.0);
+                    let sliced = slice_nested_table_within(
+                        nt,
+                        (nt_row, nt_active),
+                        rem,
+                        force_progress && out.is_empty(),
+                        fixed_spacing,
+                        depth,
+                    );
+                    if let Some(frag_tbl) = sliced.fragment {
+                        out.push(CellBuiltBlock::NestedTable(Box::new(frag_tbl)));
+                        cur_y += gap + sliced.used_h;
+                        prev_para = None;
+                    }
+                    if let Some(next_nt_cur) = sliced.next_cursor {
+                        cur = next_nt_cur;
                         break;
                     }
-                    out.push(CellBuiltBlock::NestedTable(nt.clone()));
-                    cur_y += nh;
-                    prev_para = None;
                     b_idx += 1;
-                    l_idx = 0;
+                    cur = CellBlockCursor::Line(0);
                 }
             }
         }
-        (out, (b_idx, l_idx), cur_y)
+        (out, (b_idx, cur), cur_y)
     }
 
     #[derive(Clone, Copy)]
@@ -4412,7 +4769,7 @@ mod row_pagination {
         pos: MaterializePos,
     }
 
-    type VMergeCarryMap = BTreeMap<(usize, usize), (usize, usize)>;
+    type VMergeCarryMap = BTreeMap<(usize, usize), (usize, CellBlockCursor)>;
 
     struct MaterializeMutState<'a> {
         resumed_anchors: BTreeSet<(usize, usize)>,
@@ -4637,9 +4994,9 @@ mod row_pagination {
         let start_cur = if fr.is_row_continuation {
             carries
                 .remove(&(fr.src_row_idx, c_idx))
-                .unwrap_or((full_blocks.len(), 0))
+                .unwrap_or((full_blocks.len(), CellBlockCursor::Line(0)))
         } else {
-            (0, 0)
+            (0, CellBlockCursor::Line(0))
         };
         let avail_inner = if ends_group {
             1e9
@@ -4648,7 +5005,7 @@ mod row_pagination {
         };
         let (taken, next_cur, taken_h) = take_cell_blocks_within(
             full_blocks,
-            start_cur,
+            start_cur.clone(),
             avail_inner,
             ends_group,
             ctx.pos.fixed_spacing,
@@ -4656,7 +5013,7 @@ mod row_pagination {
         if !ends_group {
             carries.insert((fr.src_row_idx, c_idx), next_cur);
         }
-        let valign = if ends_group && start_cur == (0, 0) {
+        let valign = if ends_group && cursor_is_start(&start_cur) {
             cell.v_align
         } else {
             CellVAlign::Top
@@ -4738,7 +5095,7 @@ mod row_pagination {
         };
         let (cx0, cx1, row_y0, span_y1) = bounds;
         let full_blocks = &ctx.table.cell_blocks[anchor.0][anchor.1];
-        let top_mar = if sc == (0, 0) {
+        let top_mar = if cursor_is_start(&sc) {
             anchor_cell.margins.top
         } else {
             0.0
@@ -5519,5 +5876,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nested_table_inside_single_outer_row_splits_across_pages() {
+        let mut inner_rows = String::new();
+        for idx in 0..55 {
+            inner_rows.push_str(&format!(
+                r#"<w:tr><w:tc><w:p><w:r><w:t>InnerRow {idx}</w:t></w:r></w:p></w:tc></w:tr>"#
+            ));
+        }
+        let body = format!(
+            r#"<w:tbl>
+                <w:tblGrid><w:gridCol w:w="7000"/></w:tblGrid>
+                <w:tr><w:tc>
+                    <w:tbl><w:tblGrid><w:gridCol w:w="6500"/></w:tblGrid>{inner_rows}</w:tbl>
+                    <w:p/>
+                </w:tc></w:tr>
+            </w:tbl>"#
+        );
+        let layout = layout_wml(&body, "", "");
+        assert!(
+            layout.pages.len() >= 2,
+            "multi-row nested table in 1-row outer table must split across pages"
+        );
+        let tables = collect_tables(&layout);
+        let total_inner_rows: usize = tables
+            .iter()
+            .flat_map(|(_, tbl)| tbl.rows.iter())
+            .flat_map(|row| row.cells.iter())
+            .flat_map(|cell| cell.blocks.iter())
+            .filter_map(|blk| match blk {
+                BlockBox::Table(nt) => Some(nt.rows.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(total_inner_rows, 55, "every nested row must be preserved");
+    }
+
+    #[test]
+    fn deeply_nested_single_row_table_with_tall_paragraphs_splits_across_pages() {
+        let mut deep_paras = String::new();
+        for idx in 0..90 {
+            deep_paras.push_str(&format!("<w:p><w:r><w:t>DeepLine {idx}</w:t></w:r></w:p>"));
+        }
+        let body = format!(
+            r#"<w:tbl>
+                <w:tblGrid><w:gridCol w:w="7000"/></w:tblGrid>
+                <w:tr><w:tc>
+                    <w:tbl>
+                        <w:tblGrid><w:gridCol w:w="6500"/></w:tblGrid>
+                        <w:tr><w:tc>{deep_paras}</w:tc></w:tr>
+                    </w:tbl>
+                    <w:p/>
+                </w:tc></w:tr>
+            </w:tbl>"#
+        );
+        let layout = layout_wml(&body, "", "");
+        assert!(
+            layout.pages.len() >= 2,
+            "2-level single-row nested table with 90 paragraphs must split across pages"
+        );
+        fn count_nested_lines(blks: &[BlockBox]) -> usize {
+            blks.iter()
+                .map(|b| match b {
+                    BlockBox::Paragraph(p) => p.lines.len(),
+                    BlockBox::Table(t) => t
+                        .rows
+                        .iter()
+                        .flat_map(|r| r.cells.iter())
+                        .map(|c| count_nested_lines(&c.blocks))
+                        .sum(),
+                    BlockBox::SubDocument(_) => 0,
+                })
+                .sum()
+        }
+        let total_lines: usize = layout
+            .pages
+            .iter()
+            .flat_map(|p| p.columns.iter())
+            .map(|c| count_nested_lines(&c.blocks))
+            .sum();
+        assert_eq!(total_lines, 90, "all 90 lines must survive nested row splits");
     }
 }

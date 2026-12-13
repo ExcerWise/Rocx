@@ -63,6 +63,15 @@ pub(crate) struct DocTabStop {
     pub(crate) leader: u8,
 }
 
+/// Cell vertical-merge and vertical-alignment flags decoded from WW8 `TC80`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DocTableCellProps {
+    /// `Some(true)` = `vMerge` restart, `Some(false)` = `vMerge` continue.
+    pub(crate) vmerge: Option<bool>,
+    /// `Some(1)` = center, `Some(2)` = bottom (`None` = top default).
+    pub(crate) valign: Option<u8>,
+}
+
 /// Paragraph & table-row formatting properties decoded from WW8 `PAPX` / `STSH`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DocParaProps {
@@ -85,6 +94,11 @@ pub(crate) struct DocParaProps {
     pub(crate) outline_lvl: Option<u8>,
     pub(crate) table_col_widths_twips: Vec<i32>,
     pub(crate) table_col_edges_twips: Vec<i32>,
+    pub(crate) table_row_height_twips: Option<i16>,
+    pub(crate) table_cant_split: bool,
+    pub(crate) table_header: bool,
+    pub(crate) table_jc: Option<u8>,
+    pub(crate) table_cell_props: Vec<DocTableCellProps>,
     pub(crate) tab_stops: Vec<DocTabStop>,
 }
 
@@ -159,7 +173,12 @@ pub(crate) struct DocFormattingCatalog {
 }
 
 impl DocFormattingCatalog {
-    pub(crate) fn parse(word_doc: &[u8], table: &[u8], fib: &WordFib) -> Result<Self, IoError> {
+    pub(crate) fn parse(
+        word_doc: &[u8],
+        table: &[u8],
+        data_stream: &[u8],
+        fib: &WordFib,
+    ) -> Result<Self, IoError> {
         if !fib.is_ww8 {
             return Ok(Self {
                 fonts: Vec::new(),
@@ -184,7 +203,7 @@ impl DocFormattingCatalog {
             .unwrap_or_default();
         let papx_runs = fib
             .slice_table(table, fib.plcfbte_papx)
-            .map(|b| parse_papx_fkps(word_doc, b))
+            .map(|b| parse_papx_fkps(word_doc, b, data_stream))
             .unwrap_or_default();
         let chpx_runs = fib
             .slice_table(table, fib.plcfbte_chpx)
@@ -353,7 +372,7 @@ fn decode_std_entry(istd: u16, std_bytes: &[u8], cb_std_base: usize) -> Option<D
             cur += 1;
         }
         if sgc == 1 && upx_idx == 0 && upx.len() >= 2 {
-            apply_papx_sprms(&upx[2..], &mut para);
+            apply_papx_sprms(&upx[2..], &[], 0, &mut para);
         } else if (sgc == 1 && upx_idx == 1) || (sgc == 2 && upx_idx == 0) {
             apply_chpx_sprms(upx, &mut chp);
         }
@@ -370,7 +389,11 @@ fn decode_std_entry(istd: u16, std_bytes: &[u8], cb_std_base: usize) -> Option<D
     })
 }
 
-fn parse_papx_fkps(word_doc: &[u8], plcfbte: &[u8]) -> Vec<FcRun<DocParaProps>> {
+fn parse_papx_fkps(
+    word_doc: &[u8],
+    plcfbte: &[u8],
+    data_stream: &[u8],
+) -> Vec<FcRun<DocParaProps>> {
     let Some((_, payload)) = parse_plcf(plcfbte, 4) else {
         return Vec::new();
     };
@@ -383,13 +406,13 @@ fn parse_papx_fkps(word_doc: &[u8], plcfbte: &[u8]) -> Vec<FcRun<DocParaProps>> 
         let Some(page) = word_doc.get(off..off.saturating_add(FKP_PAGE_SIZE)) else {
             continue;
         };
-        decode_papx_fkp_page(page, &mut runs);
+        decode_papx_fkp_page(page, data_stream, &mut runs);
     }
     runs.sort_by_key(|r| (r.fc_start, r.fc_end));
     runs
 }
 
-fn decode_papx_fkp_page(page: &[u8], out: &mut Vec<FcRun<DocParaProps>>) {
+fn decode_papx_fkp_page(page: &[u8], data_stream: &[u8], out: &mut Vec<FcRun<DocParaProps>>) {
     let crun = usize::from(page[511]);
     if crun == 0 || (crun + 1) * 4 + crun * 13 > 511 {
         return;
@@ -415,7 +438,7 @@ fn decode_papx_fkp_page(page: &[u8], out: &mut Vec<FcRun<DocParaProps>>) {
                 props.istd = istd;
             }
             if let Some(grpprl) = page.get(grpprl_start..grpprl_start.saturating_add(grpprl_len)) {
-                apply_papx_sprms(grpprl, &mut props);
+                apply_papx_sprms(grpprl, data_stream, 0, &mut props);
             }
         }
         out.push(FcRun {
@@ -560,7 +583,7 @@ fn apply_one_chp_sprm(opcode: u16, op: &[u8], out: &mut DocCharProps) {
     }
 }
 
-fn apply_papx_sprms(grpprl: &[u8], out: &mut DocParaProps) {
+fn apply_papx_sprms(grpprl: &[u8], data_stream: &[u8], depth: u8, out: &mut DocParaProps) {
     let mut pos = 0usize;
     while pos + 2 <= grpprl.len() {
         let opcode = u16::from_le_bytes([grpprl[pos], grpprl[pos + 1]]);
@@ -571,12 +594,19 @@ fn apply_papx_sprms(grpprl: &[u8], out: &mut DocParaProps) {
         let Some(operand) = rest.get(..total_op_len) else {
             break;
         };
-        apply_one_pap_sprm(opcode, operand, hdr_len, out);
+        apply_one_pap_sprm(opcode, operand, hdr_len, data_stream, depth, out);
         pos += 2 + total_op_len;
     }
 }
 
-fn apply_one_pap_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaProps) {
+fn apply_one_pap_sprm(
+    opcode: u16,
+    op: &[u8],
+    hdr_len: usize,
+    data_stream: &[u8],
+    depth: u8,
+    out: &mut DocParaProps,
+) {
     match opcode {
         0x4600 => out.istd = read_u16_le(op, 0).unwrap_or(out.istd),
         0x2403 | 0x2461 => out.jc = Some(op[0]),
@@ -589,6 +619,16 @@ fn apply_one_pap_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaP
         0x460B => out.ilfo = read_u16_le(op, 0),
         0x2640 => out.outline_lvl = Some(op[0]),
         0x6649 => out.itap = read_u32_le(op, 0).unwrap_or(0),
+        0x6645 | 0x6646 if depth == 0 => {
+            if let Some(off_u32) = read_u32_le(op, 0)
+                && let Ok(off) = usize::try_from(off_u32)
+                && let Some(cb) = read_u16_le(data_stream, off).map(usize::from)
+                && let Some(end) = off.checked_add(2).and_then(|s| s.checked_add(cb))
+                && let Some(huge) = data_stream.get(off + 2..end)
+            {
+                apply_papx_sprms(huge, data_stream, 1, out);
+            }
+        }
         0x840E | 0x845D => {
             out.right_indent_twips = read_u16_le(op, 0).map(|v| i32::from(v as i16));
         }
@@ -616,11 +656,20 @@ fn apply_one_pap_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaP
                 apply_tab_changes(data, true, &mut out.tab_stops);
             }
         }
+        0x3403 | 0x3466 => out.table_cant_split = op[0] != 0,
+        0x3404 => out.table_header = op[0] != 0,
+        0x5400 | 0x548A => {
+            out.table_jc = read_u16_le(op, 0).map(|v| (v & 0xFF) as u8);
+        }
+        0x9407 => {
+            out.table_row_height_twips = read_u16_le(op, 0).map(|v| v as i16);
+        }
         0xD608 if op.len() > hdr_len + 1 => {
-            decode_table_widths(
+            decode_table_def(
                 &op[hdr_len..],
                 &mut out.table_col_widths_twips,
                 &mut out.table_col_edges_twips,
+                &mut out.table_cell_props,
             );
         }
         _ => {}
@@ -686,7 +735,12 @@ fn apply_tab_changes(data: &[u8], has_close_tol: bool, stops: &mut Vec<DocTabSto
     stops.sort_by_key(|s| s.pos_twips);
 }
 
-fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>, edges: &mut Vec<i32>) {
+fn decode_table_def(
+    data: &[u8],
+    widths: &mut Vec<i32>,
+    edges: &mut Vec<i32>,
+    cell_props: &mut Vec<DocTableCellProps>,
+) {
     let itc_mac = usize::from(data[0]).min(MAX_DOC_TABLE_COLS);
     let mut centers = Vec::with_capacity(itc_mac + 1);
     for i in 0..=itc_mac {
@@ -697,6 +751,7 @@ fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>, edges: &mut Vec<i32>)
     }
     widths.clear();
     edges.clear();
+    cell_props.clear();
     let mut cur = centers.first().copied().unwrap_or(0);
     edges.push(cur);
     for pair in centers.windows(2) {
@@ -704,6 +759,23 @@ fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>, edges: &mut Vec<i32>)
         widths.push(w);
         cur = cur.saturating_add(w);
         edges.push(cur);
+    }
+    let tc_off = 1 + (itc_mac + 1) * 2;
+    for c in 0..itc_mac {
+        let Some(grf) = read_u16_le(data, tc_off + c * 20) else {
+            break;
+        };
+        let vmerge = if (grf & 0x0020) != 0 {
+            Some((grf & 0x0040) != 0)
+        } else {
+            None
+        };
+        let valign = match (grf >> 7) & 0x03 {
+            1 => Some(1),
+            2 => Some(2),
+            _ => None,
+        };
+        cell_props.push(DocTableCellProps { vmerge, valign });
     }
 }
 
@@ -838,7 +910,9 @@ fn parse_first_section(word_doc: &[u8], plcfsed: &[u8]) -> DocSectionProps {
 
 #[cfg(test)]
 mod tests {
-    use super::{DocParaProps, DocTabStop, apply_papx_sprms, sprm_operand_len};
+    use super::{
+        DocParaProps, DocTabStop, DocTableCellProps, apply_papx_sprms, sprm_operand_len,
+    };
 
     #[test]
     fn decodes_pchg_tabs_add_delete_and_long_255_operand_length() {
@@ -857,7 +931,7 @@ mod tests {
         grpprl.push(0x01 | (3 << 3)); // center, underscore leader
         // Follow with sprmPJc (0x2403 = 2) to prove operand framing stayed aligned.
         grpprl.extend_from_slice(&[0x03, 0x24, 2]);
-        apply_papx_sprms(&grpprl, &mut props);
+        apply_papx_sprms(&grpprl, &[], 0, &mut props);
         assert_eq!(props.jc, Some(2));
         assert_eq!(
             props.tab_stops,
@@ -889,7 +963,7 @@ mod tests {
         del_grpprl.push(0x03); // decimal
         assert_eq!(sprm_operand_len(0xC615, &del_grpprl[2..]), Some((10, 0)));
         del_grpprl.extend_from_slice(&[0x03, 0x24, 1]);
-        apply_papx_sprms(&del_grpprl, &mut props);
+        apply_papx_sprms(&del_grpprl, &[], 0, &mut props);
         assert_eq!(props.jc, Some(1));
         assert_eq!(
             props.tab_stops,
@@ -916,8 +990,76 @@ mod tests {
         let mut papx_del = vec![0x0D, 0xC6, 4, 1];
         papx_del.extend_from_slice(&1440i16.to_le_bytes());
         papx_del.push(0); // cAdd
-        apply_papx_sprms(&papx_del, &mut props);
+        apply_papx_sprms(&papx_del, &[], 0, &mut props);
         assert_eq!(props.tab_stops.len(), 2);
         assert_eq!(props.tab_stops[0].pos_twips, 7200);
+    }
+
+    #[test]
+    fn decodes_table_row_height_flags_tdef_tc80_and_huge_papx() {
+        let mut props = DocParaProps::default();
+        // sprmTDyaRowHeight (0x9407 = -1440 exact), sprmTFCantSplit90 (0x3466 = 1),
+        // sprmTTableHeader (0x3404 = 1), sprmTJc90 (0x5400 = 1)
+        let mut row_sprms = Vec::new();
+        row_sprms.extend_from_slice(&[0x07, 0x94]);
+        row_sprms.extend_from_slice(&(-1440i16).to_le_bytes());
+        row_sprms.extend_from_slice(&[0x66, 0x34, 1]);
+        row_sprms.extend_from_slice(&[0x04, 0x34, 1]);
+        row_sprms.extend_from_slice(&[0x00, 0x54, 1, 0]);
+        // sprmTDefTable (0xD608): 2 cols at [0, 2000, 5000] + 2 TC80 structs
+        let mut tdef_payload = vec![2u8];
+        tdef_payload.extend_from_slice(&0i16.to_le_bytes());
+        tdef_payload.extend_from_slice(&2000i16.to_le_bytes());
+        tdef_payload.extend_from_slice(&5000i16.to_le_bytes());
+        // Cell 0: fVertMerge | fVertRestart (0x0060), vertAlign=center (1 << 7 = 0x0080) -> 0x00E0
+        let mut tc0 = [0u8; 20];
+        tc0[..2].copy_from_slice(&0x00E0u16.to_le_bytes());
+        // Cell 1: fVertMerge continue (0x0020), vertAlign=bottom (2 << 7 = 0x0100) -> 0x0120
+        let mut tc1 = [0u8; 20];
+        tc1[..2].copy_from_slice(&0x0120u16.to_le_bytes());
+        tdef_payload.extend_from_slice(&tc0);
+        tdef_payload.extend_from_slice(&tc1);
+        let tdef_len = u16::try_from(tdef_payload.len() - 1).unwrap();
+        row_sprms.extend_from_slice(&[0x08, 0xD6]);
+        row_sprms.extend_from_slice(&tdef_len.to_le_bytes());
+        row_sprms.extend_from_slice(&tdef_payload);
+
+        // Place row_sprms inside a Data stream via sprmPHugePapx (0x6646) at offset 4,
+        // including a cyclic self-reference inside Data to verify depth guard.
+        let mut huge_body = row_sprms.clone();
+        huge_body.extend_from_slice(&[0x46, 0x66, 4, 0, 0, 0]);
+        let mut data_stream = vec![0u8; 4];
+        data_stream.extend_from_slice(&u16::try_from(huge_body.len()).unwrap().to_le_bytes());
+        data_stream.extend_from_slice(&huge_body);
+
+        let outer = vec![0x46, 0x66, 4, 0, 0, 0];
+        apply_papx_sprms(&outer, &data_stream, 0, &mut props);
+
+        assert_eq!(props.table_row_height_twips, Some(-1440));
+        assert!(props.table_cant_split);
+        assert!(props.table_header);
+        assert_eq!(props.table_jc, Some(1));
+        assert_eq!(props.table_col_widths_twips, vec![2000, 3000]);
+        assert_eq!(
+            props.table_cell_props,
+            vec![
+                DocTableCellProps {
+                    vmerge: Some(true),
+                    valign: Some(1)
+                },
+                DocTableCellProps {
+                    vmerge: Some(false),
+                    valign: Some(2)
+                },
+            ]
+        );
+
+        // Extreme i16::MIN height and out-of-bounds HugePapx offset must not panic.
+        let mut edge = DocParaProps::default();
+        let mut edge_sprms = vec![0x07, 0x94];
+        edge_sprms.extend_from_slice(&i16::MIN.to_le_bytes());
+        edge_sprms.extend_from_slice(&[0x45, 0x66, 0xFF, 0xFF, 0x00, 0x00]);
+        apply_papx_sprms(&edge_sprms, &data_stream, 0, &mut edge);
+        assert_eq!(edge.table_row_height_twips, Some(i16::MIN));
     }
 }

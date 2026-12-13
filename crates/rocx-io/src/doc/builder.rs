@@ -762,6 +762,11 @@ fn render_story_blocks(
 struct DocTableRow<'a> {
     cells: Vec<Vec<&'a DocParagraph>>,
     edges: Vec<i32>,
+    row_height_twips: Option<i16>,
+    cant_split: bool,
+    is_header: bool,
+    jc: Option<u8>,
+    cell_props: Vec<crate::doc::sprm::DocTableCellProps>,
 }
 
 fn collect_table_rows<'a>(paras: &'a [DocParagraph]) -> Vec<DocTableRow<'a>> {
@@ -785,6 +790,11 @@ fn collect_table_rows<'a>(paras: &'a [DocParagraph]) -> Vec<DocTableRow<'a>> {
                 rows.push(DocTableRow {
                     cells: std::mem::take(&mut cur_row),
                     edges: row_edges,
+                    row_height_twips: p.para_props.table_row_height_twips,
+                    cant_split: p.para_props.table_cant_split,
+                    is_header: p.para_props.table_header,
+                    jc: p.para_props.table_jc,
+                    cell_props: p.para_props.table_cell_props.clone(),
                 });
             }
         } else {
@@ -801,6 +811,11 @@ fn collect_table_rows<'a>(paras: &'a [DocParagraph]) -> Vec<DocTableRow<'a>> {
         rows.push(DocTableRow {
             cells: cur_row,
             edges: last_edges,
+            row_height_twips: None,
+            cant_split: false,
+            is_header: false,
+            jc: None,
+            cell_props: Vec::new(),
         });
     }
     rows
@@ -853,6 +868,43 @@ fn nearest_grid_edge_idx(grid_edges: &[i32], x: i32) -> usize {
     best_idx
 }
 
+fn doc_table_jc_name(jc: Option<u8>) -> Option<&'static str> {
+    match jc {
+        Some(1) => Some("center"),
+        Some(2) => Some("right"),
+        _ => None,
+    }
+}
+
+fn write_tr_pr_xml(row: &DocTableRow<'_>, grid_before: usize, out: &mut String) {
+    let has_height = row.row_height_twips.is_some_and(|h| h != 0);
+    let jc_val = doc_table_jc_name(row.jc);
+    if grid_before == 0 && !row.cant_split && !has_height && !row.is_header && jc_val.is_none() {
+        return;
+    }
+    out.push_str("<w:trPr>");
+    if grid_before > 0 {
+        let _ = write!(out, r#"<w:gridBefore w:val="{grid_before}"/>"#);
+    }
+    if row.cant_split {
+        out.push_str("<w:cantSplit/>");
+    }
+    if let Some(h) = row.row_height_twips
+        && h != 0
+    {
+        let abs_h = i32::from(h).unsigned_abs();
+        let rule = if h < 0 { "exact" } else { "atLeast" };
+        let _ = write!(out, r#"<w:trHeight w:val="{abs_h}" w:hRule="{rule}"/>"#);
+    }
+    if row.is_header {
+        out.push_str("<w:tblHeader/>");
+    }
+    if let Some(jc) = jc_val {
+        let _ = write!(out, r#"<w:jc w:val="{jc}"/>"#);
+    }
+    out.push_str("</w:trPr>");
+}
+
 fn emit_table_row(
     row: &DocTableRow<'_>,
     grid_edges: &[i32],
@@ -862,8 +914,15 @@ fn emit_table_row(
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
     let grid_cols = grid_edges.len() - 1;
+    let has_row_edges = row.edges.len() > row.cells.len() && !row.cells.is_empty();
+    let grid_before = if has_row_edges {
+        nearest_grid_edge_idx(grid_edges, row.edges[0]).min(grid_cols - 1)
+    } else {
+        0
+    };
     out.push_str("<w:tr>");
-    if row.edges.len() > row.cells.len() {
+    write_tr_pr_xml(row, grid_before, out);
+    if has_row_edges {
         let mut grid_cursor = 0usize;
         for (c, cell_paras) in row.cells.iter().enumerate() {
             if grid_cursor >= grid_cols {
@@ -873,17 +932,30 @@ fn emit_table_row(
             let x1 = row.edges[c + 1];
             let g0 = nearest_grid_edge_idx(grid_edges, x0).clamp(grid_cursor, grid_cols - 1);
             let g1 = nearest_grid_edge_idx(grid_edges, x1).clamp(g0 + 1, grid_cols);
-            if c == 0 && g0 > 0 {
-                let _ = write!(out, r#"<w:trPr><w:gridBefore w:val="{g0}"/></w:trPr>"#);
-            }
             let span = (g1 - g0).max(1);
             let w = (x1 - x0).max(180);
-            emit_table_cell(cell_paras, w, span, styles, fmt, out, warnings)?;
+            let cprops = row.cell_props.get(c).copied().unwrap_or_default();
+            emit_table_cell(
+                cell_paras,
+                (w, span, cprops),
+                styles,
+                fmt,
+                out,
+                warnings,
+            )?;
             grid_cursor = g1;
         }
     } else if row.cells.len() == 1 {
         let total_w = (grid_edges[grid_cols] - grid_edges[0]).max(180);
-        emit_table_cell(&row.cells[0], total_w, grid_cols, styles, fmt, out, warnings)?;
+        let cprops = row.cell_props.first().copied().unwrap_or_default();
+        emit_table_cell(
+            &row.cells[0],
+            (total_w, grid_cols, cprops),
+            styles,
+            fmt,
+            out,
+            warnings,
+        )?;
     } else {
         let mut col_idx = 0usize;
         for (c, cell_paras) in row.cells.iter().enumerate() {
@@ -896,7 +968,15 @@ fn emit_table_row(
                 1
             };
             let w = (grid_edges[col_idx + span] - grid_edges[col_idx]).max(180);
-            emit_table_cell(cell_paras, w, span, styles, fmt, out, warnings)?;
+            let cprops = row.cell_props.get(c).copied().unwrap_or_default();
+            emit_table_cell(
+                cell_paras,
+                (w, span, cprops),
+                styles,
+                fmt,
+                out,
+                warnings,
+            )?;
             col_idx += span;
         }
     }
@@ -906,16 +986,26 @@ fn emit_table_row(
 
 fn emit_table_cell(
     cell_paras: &[&DocParagraph],
-    width_twips: i32,
-    grid_span: usize,
+    cell_layout: (i32, usize, crate::doc::sprm::DocTableCellProps),
     styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
     fmt: &DocFormattingCatalog,
     out: &mut String,
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
+    let (width_twips, grid_span, cell_props) = cell_layout;
     let _ = write!(out, r#"<w:tc><w:tcPr><w:tcW w:w="{width_twips}" w:type="dxa"/>"#);
     if grid_span > 1 {
         let _ = write!(out, r#"<w:gridSpan w:val="{grid_span}"/>"#);
+    }
+    match cell_props.vmerge {
+        Some(true) => out.push_str(r#"<w:vMerge w:val="restart"/>"#),
+        Some(false) => out.push_str("<w:vMerge/>"),
+        None => {}
+    }
+    match cell_props.valign {
+        Some(1) => out.push_str(r#"<w:vAlign w:val="center"/>"#),
+        Some(2) => out.push_str(r#"<w:vAlign w:val="bottom"/>"#),
+        _ => {}
     }
     out.push_str("</w:tcPr>");
     if cell_paras.is_empty() {
@@ -944,11 +1034,14 @@ fn render_table_group(
     let grid_cols = grid_edges.len() - 1;
     let left_edge = grid_edges[0];
     let total_w = (grid_edges[grid_cols] - left_edge).max(180);
+    let tbl_jc = doc_table_jc_name(rows.first().and_then(|r| r.jc));
     let _ = write!(
         out,
         r#"<w:tbl><w:tblPr><w:tblW w:w="{total_w}" w:type="dxa"/>"#
     );
-    if left_edge != 0 {
+    if let Some(jc) = tbl_jc {
+        let _ = write!(out, r#"<w:jc w:val="{jc}"/>"#);
+    } else if left_edge != 0 {
         let _ = write!(out, r#"<w:tblInd w:w="{left_edge}" w:type="dxa"/>"#);
     }
     out.push_str("<w:tblBorders><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/></w:tblBorders></w:tblPr><w:tblGrid>");
@@ -1731,7 +1824,7 @@ mod tests {
             units,
             pieces: Vec::new(),
         };
-        let fmt = DocFormattingCatalog::parse(&[], &[], &fib).expect("empty formatting catalog");
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).expect("empty formatting catalog");
         let meta = DocCoreMetadata::default();
         let limits = ResourceLimits::DEFAULT;
         let cancel = CancellationToken::new();
@@ -1823,7 +1916,8 @@ mod tests {
             plf_lst: FcLcb::default(),
             plf_lfo: FcLcb::default(),
         };
-        let mut fmt = DocFormattingCatalog::parse(&[], &[], &fib).expect("empty formatting catalog");
+        let mut fmt =
+            DocFormattingCatalog::parse(&[], &[], &[], &fib).expect("empty formatting catalog");
         fmt.styles.insert(
             20,
             DocStyleEntry {
@@ -1931,7 +2025,8 @@ mod tests {
             plf_lst: FcLcb::default(),
             plf_lfo: FcLcb::default(),
         };
-        let mut fmt = DocFormattingCatalog::parse(&[], &[], &fib).expect("empty formatting catalog");
+        let mut fmt =
+            DocFormattingCatalog::parse(&[], &[], &[], &fib).expect("empty formatting catalog");
         fmt.styles.insert(
             0,
             DocStyleEntry {
@@ -2012,7 +2107,7 @@ mod tests {
             plf_lst: FcLcb::default(),
             plf_lfo: FcLcb::default(),
         };
-        let fmt = DocFormattingCatalog::parse(&[], &[], &fib).expect("empty formatting catalog");
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).expect("empty formatting catalog");
         let make_cell = |text: &str| DocParagraph {
             para_props: DocParaProps {
                 in_table: true,
@@ -2053,5 +2148,112 @@ mod tests {
             r#"<w:tblGrid><w:gridCol w:w="1276"/><w:gridCol w:w="1660"/><w:gridCol w:w="1800"/><w:gridCol w:w="2033"/></w:tblGrid>"#
         ));
         assert!(out.contains(r#"<w:gridSpan w:val="4"/>"#));
+    }
+
+    #[test]
+    fn render_table_group_emits_row_height_vmerge_valign_flags_and_jc() {
+        use crate::doc::sprm::{DocCharProps, DocParaProps, DocTableCellProps};
+
+        let fib = WordFib {
+            is_ww8: true,
+            n_fib: 0x00C1,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: 0,
+            ccp_ftn: 0,
+            ccp_hdd: 0,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb::default(),
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        };
+        let fmt =
+            DocFormattingCatalog::parse(&[], &[], &[], &fib).expect("empty formatting catalog");
+        let make_cell = |text: &str| DocParagraph {
+            para_props: DocParaProps {
+                in_table: true,
+                ..DocParaProps::default()
+            },
+            runs: vec![DocInlineItem::Text {
+                text: text.to_owned(),
+                chp: DocCharProps::default(),
+            }],
+            ends_cell: true,
+        };
+        let paras = vec![
+            make_cell("Merged"),
+            make_cell("Val"),
+            DocParagraph {
+                para_props: DocParaProps {
+                    in_table: true,
+                    is_ttp: true,
+                    table_col_edges_twips: vec![1200, 3200, 5200],
+                    table_row_height_twips: Some(-1440),
+                    table_cant_split: true,
+                    table_header: true,
+                    table_jc: Some(1),
+                    table_cell_props: vec![
+                        DocTableCellProps {
+                            vmerge: Some(true),
+                            valign: Some(1),
+                        },
+                        DocTableCellProps {
+                            vmerge: None,
+                            valign: Some(2),
+                        },
+                    ],
+                    ..DocParaProps::default()
+                },
+                runs: Vec::new(),
+                ends_cell: false,
+            },
+            make_cell(""),
+            make_cell("Next"),
+            DocParagraph {
+                para_props: DocParaProps {
+                    in_table: true,
+                    is_ttp: true,
+                    table_col_edges_twips: vec![0, 3200, 5200],
+                    table_row_height_twips: Some(2400),
+                    table_jc: Some(1),
+                    table_cell_props: vec![
+                        DocTableCellProps {
+                            vmerge: Some(false),
+                            valign: None,
+                        },
+                        DocTableCellProps::default(),
+                    ],
+                    ..DocParaProps::default()
+                },
+                runs: Vec::new(),
+                ends_cell: false,
+            },
+        ];
+        let mut out = String::new();
+        let mut warnings = WarningCollector::new(16);
+        render_table_group(&paras, &BTreeMap::new(), &fmt, &mut out, &mut warnings)
+            .expect("table row/cell props rendered");
+        assert!(out.contains(r#"<w:tblPr><w:tblW w:w="5200" w:type="dxa"/><w:jc w:val="center"/><w:tblBorders>"#));
+        assert!(!out.contains("<w:tblInd"));
+        assert!(out.contains(r#"<w:trPr><w:gridBefore w:val="1"/><w:cantSplit/><w:trHeight w:val="1440" w:hRule="exact"/><w:tblHeader/><w:jc w:val="center"/></w:trPr>"#));
+        assert!(out.contains(r#"<w:trHeight w:val="2400" w:hRule="atLeast"/>"#));
+        assert!(out.contains(r#"<w:vMerge w:val="restart"/><w:vAlign w:val="center"/></w:tcPr>"#));
+        assert!(out.contains(r#"<w:vAlign w:val="bottom"/></w:tcPr>"#));
+        assert!(out.contains(r#"<w:vMerge/></w:tcPr>"#));
     }
 }

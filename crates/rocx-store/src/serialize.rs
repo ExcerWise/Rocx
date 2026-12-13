@@ -506,7 +506,10 @@ fn controlled_attribute_qname(
     Ok(format!("{prefix}:{local_name}"))
 }
 
-fn sorted_unique_attributes(attrs: &[OoxmlAttribute]) -> Result<Vec<&OoxmlAttribute>, StoreError> {
+fn ordered_unique_attributes<'a>(
+    elem_ns: &XmlNamespace,
+    attrs: &'a [OoxmlAttribute],
+) -> Result<Vec<&'a OoxmlAttribute>, StoreError> {
     if attrs.is_empty() {
         return Ok(Vec::new());
     }
@@ -531,6 +534,10 @@ fn sorted_unique_attributes(attrs: &[OoxmlAttribute]) -> Result<Vec<&OoxmlAttrib
                 pair[0].local_name, pair[0].namespace
             )));
         }
+    }
+    // Word's VML parser processes attributes sequentially (`style` before `from`/`to`).
+    if *elem_ns == XmlNamespace::Vml {
+        return Ok(attrs.iter().collect());
     }
     Ok(refs)
 }
@@ -724,7 +731,7 @@ fn serialize_element(
     }
     out.push_str(&declarations);
 
-    for attr in sorted_unique_attributes(elem_attrs.as_ref())? {
+    for attr in ordered_unique_attributes(&elem.namespace, elem_attrs.as_ref())? {
         let attr_name =
             controlled_attribute_qname(&attr.namespace, &attr.local_name, ctx.prefixes)?;
         let raw_val = controlled_attribute_value(attr, elem, bindings, ctx.prefixes)?;
@@ -875,5 +882,99 @@ mod tests {
             serialize_ooxml_part(&bad_text_part),
             Err(StoreError::InvalidXmlText(_))
         ));
+    }
+
+    #[test]
+    fn vml_attribute_order_preserved_with_roundtrip_fingerprint() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:body><w:p><w:r><w:pict><v:line id="_x0000_s1" style="position:absolute;left:0" from="204pt,13pt" to="204pt,38pt"/></w:pict></w:r></w:p></w:body></w:document>"#;
+        let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).expect("raw xml");
+        let mut warnings = WarningCollector::new(32);
+        let part = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw,
+            &mut warnings,
+        )
+        .unwrap();
+
+        let bytes = serialize_ooxml_part(&part).expect("serialize");
+        let s = std::str::from_utf8(&bytes).expect("utf8");
+        let style_pos = s.find(r#"style="position:absolute;left:0""#).unwrap();
+        let from_pos = s.find(r#"from="204pt,13pt""#).unwrap();
+        let to_pos = s.find(r#"to="204pt,38pt""#).unwrap();
+        assert!(style_pos < from_pos && from_pos < to_pos);
+
+        let raw2 = read_xml_bounded(&bytes, &ResourceLimits::DEFAULT).expect("reopen xml");
+        let part2 = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw2,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(
+            canonical_ooxml_fingerprint(&part),
+            canonical_ooxml_fingerprint(&part2)
+        );
+    }
+
+    #[test]
+    fn duplicate_vml_attribute_rejected_and_non_vml_attributes_sorted() {
+        use std::sync::Arc;
+
+        use rocx_contracts::NodeId;
+
+        use crate::namespaces::{PrefixTag, XmlNamespace};
+        use crate::tree::{NodeKind, OoxmlAttribute};
+
+        let dup_vml = OoxmlPart {
+            part_id: PartId::new("word/document.xml").unwrap(),
+            content_type: "application/xml".to_owned(),
+            root: Arc::new(OoxmlElement {
+                id: NodeId(1),
+                kind: NodeKind::Generic,
+                prefix_tag: PrefixTag::V,
+                namespace: XmlNamespace::Vml,
+                local_name: Arc::from("line"),
+                meta: None,
+                attributes: Box::new([
+                    OoxmlAttribute {
+                        namespace: XmlNamespace::None,
+                        local_name: Arc::from("from"),
+                        prefix: None,
+                        value: Box::from("0,0"),
+                    },
+                    OoxmlAttribute {
+                        namespace: XmlNamespace::None,
+                        local_name: Arc::from("from"),
+                        prefix: None,
+                        value: Box::from("10,10"),
+                    },
+                ]),
+                children: Box::new([]),
+            }),
+        };
+        assert!(matches!(
+            serialize_ooxml_part(&dup_vml),
+            Err(StoreError::Xml(_))
+        ));
+
+        let non_vml_xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p w:rsidP="001" w:rsidR="002" w:rsidRDefault="003"><w:r><w:rPr><w:rFonts w:hAnsi="Arial" w:eastAsia="SimSun" w:ascii="Arial"/></w:rPr><w:t>hi</w:t></w:r></w:p></w:body></w:document>"#;
+        let raw =
+            read_xml_bounded(non_vml_xml.as_bytes(), &ResourceLimits::DEFAULT).expect("raw xml");
+        let mut warnings = WarningCollector::new(32);
+        let part = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw,
+            &mut warnings,
+        )
+        .unwrap();
+        let bytes = serialize_ooxml_part(&part).expect("serialize");
+        let s = std::str::from_utf8(&bytes).expect("utf8");
+        let ascii_pos = s.find(r#"w:ascii="Arial""#).unwrap();
+        let east_pos = s.find(r#"w:eastAsia="SimSun""#).unwrap();
+        let hansi_pos = s.find(r#"w:hAnsi="Arial""#).unwrap();
+        assert!(ascii_pos < east_pos && east_pos < hansi_pos);
     }
 }
