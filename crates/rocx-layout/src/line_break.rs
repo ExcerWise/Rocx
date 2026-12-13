@@ -4731,9 +4731,20 @@ fn build_single_line_box_in_bounds(
             emit_list_marker_on_line(ctx, marker, start_rel, &mut all_runs, &mut max_line_gap_pt)?;
     }
 
-    for (seg_idx, (tab_opt, seg_atoms)) in segments.iter().enumerate() {
+    let mut has_anchored_tab = false;
+    for (tab_opt, seg_atoms) in segments.iter() {
         if let Some(tab) = tab_opt {
             let stop = resolve_tab_stop_for_atom(tab, pen_rel, ctx);
+            if tab.positional.is_some()
+                || matches!(
+                    stop.alignment,
+                    TabStopAlignment::Center
+                        | TabStopAlignment::Right
+                        | TabStopAlignment::Decimal
+                )
+            {
+                has_anchored_tab = true;
+            }
             let stop_pos = if stop.alignment == TabStopAlignment::Right && tab.positional.is_none() {
                 stop.position_pt.min(end_rel)
             } else {
@@ -4839,47 +4850,24 @@ fn build_single_line_box_in_bounds(
                 },
             )?;
             pen_rel += seg_w;
-            if seg_idx == 0 && !has_tabs {
-                let mut effective_align = effective_line_alignment(ctx.para_style);
-                if let Some(d_align) = ctx.display_math_align
-                    && atoms
-                        .iter()
-                        .any(|a| matches!(a, LineAtom::Math(m) if m.is_display))
-                {
-                    effective_align = match d_align {
-                        OmmlParaAlign::Left => ParagraphAlignment::Left,
-                        OmmlParaAlign::Center => ParagraphAlignment::Center,
-                        OmmlParaAlign::Right => ParagraphAlignment::Right,
-                    };
-                }
-                apply_line_horizontal_alignment(
-                    LineAlignSpec {
-                        align: effective_align,
-                        is_rtl: ctx.para_style.bidi(),
-                        start_rel,
-                        end_rel,
-                        is_last_line,
-                        ended_by_manual_break,
-                        unstretched_manual_breaks: ctx
-                            .compat
-                            .applies(CompatibilityRule::UnstretchedManualBreakLines),
-                        allow_justified_shrink: ctx.paragraph_composer
-                            == ParagraphComposerMode::MultiLine
-                            && ctx.compat.applies(CompatibilityRule::JustifiedSpaceShrink),
-                        word_spacing: ctx.hyphenation.word_spacing,
-                    },
-                    &word_space_glyphs,
-                    LineAlignTargets {
-                        runs: &mut all_runs,
-                        spacers: &mut all_spacers,
-                        shadings: &mut shadings,
-                        inline_borders: &mut inline_borders,
-                        point_marks: &mut line_marks.point_marks,
-                    },
-                );
-            }
         }
     }
+
+    apply_post_segments_horizontal_alignment(
+        ctx,
+        atoms,
+        (has_tabs, has_anchored_tab, is_last_line, ended_by_manual_break),
+        (start_rel, end_rel),
+        &word_space_glyphs,
+        LineAlignTargets {
+            runs: &mut all_runs,
+            spacers: &mut all_spacers,
+            shadings: &mut shadings,
+            inline_borders: &mut inline_borders,
+            point_marks: &mut line_marks.point_marks,
+            tab_leaders: &mut tab_leaders,
+        },
+    );
 
     for stop in ctx.para_style.tab_stops.iter() {
         if stop.alignment == TabStopAlignment::Bar {
@@ -6679,6 +6667,57 @@ struct LineAlignTargets<'a> {
     shadings: &'a mut [ShadingBox],
     inline_borders: &'a mut [BorderBox],
     point_marks: &'a mut [PointMarkRef],
+    tab_leaders: &'a mut [TabLeaderBox],
+}
+
+fn apply_post_segments_horizontal_alignment(
+    ctx: &LineBuildCtx<'_>,
+    atoms: &[LineAtom],
+    flags: (bool, bool, bool, bool),
+    bounds: (f64, f64),
+    word_space_glyphs: &BTreeSet<(usize, usize)>,
+    targets: LineAlignTargets<'_>,
+) {
+    let (has_tabs, has_anchored_tab, is_last_line, ended_by_manual_break) = flags;
+    let (start_rel, end_rel) = bounds;
+    let mut effective_align = effective_line_alignment(ctx.para_style);
+    if let Some(d_align) = ctx.display_math_align
+        && atoms
+            .iter()
+            .any(|a| matches!(a, LineAtom::Math(m) if m.is_display))
+    {
+        effective_align = match d_align {
+            OmmlParaAlign::Left => ParagraphAlignment::Left,
+            OmmlParaAlign::Center => ParagraphAlignment::Center,
+            OmmlParaAlign::Right => ParagraphAlignment::Right,
+        };
+    }
+    let align_tabbed_line = !has_anchored_tab
+        && matches!(
+            effective_align,
+            ParagraphAlignment::Center | ParagraphAlignment::Right
+        );
+    if !has_tabs || align_tabbed_line {
+        apply_line_horizontal_alignment(
+            LineAlignSpec {
+                align: effective_align,
+                is_rtl: ctx.para_style.bidi(),
+                start_rel,
+                end_rel,
+                is_last_line,
+                ended_by_manual_break,
+                unstretched_manual_breaks: ctx
+                    .compat
+                    .applies(CompatibilityRule::UnstretchedManualBreakLines),
+                allow_justified_shrink: ctx.paragraph_composer
+                    == ParagraphComposerMode::MultiLine
+                    && ctx.compat.applies(CompatibilityRule::JustifiedSpaceShrink),
+                word_spacing: ctx.hyphenation.word_spacing,
+            },
+            word_space_glyphs,
+            targets,
+        );
+    }
 }
 
 fn apply_line_horizontal_alignment(
@@ -6844,6 +6883,10 @@ fn shift_line_horizontal_items(dx: f64, targets: &mut LineAlignTargets<'_>) {
     }
     for pm in targets.point_marks.iter_mut() {
         pm.x_pt += dx;
+    }
+    for tl in targets.tab_leaders.iter_mut() {
+        tl.rect.x0 += dx;
+        tl.rect.x1 += dx;
     }
 }
 
@@ -18082,6 +18125,78 @@ mod tests {
             p_trail.lines.len(),
             1,
             "trailing whitespace/tabs at end of line must not create a blank line"
+        );
+    }
+
+    #[test]
+    fn center_and_right_alignment_shift_lines_with_left_or_default_tabs_not_anchored_tabs() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:defaultTabStop w:val="720"/></w:settings>"#);
+        // Content width = 10000 - 2*1000 = 8000 twips = 400pt (x=50..450 relative to page, 0..400 relative to col).
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="left" w:pos="2000" w:leader="dot"/></w:tabs><w:jc w:val="center"/></w:pPr>
+                    <w:r><w:t>Start</w:t><w:tab/><w:t>End</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:jc w:val="right"/></w:pPr>
+                    <w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:tabs><w:tab w:val="right" w:pos="6000"/></w:tabs><w:jc w:val="center"/></w:pPr>
+                    <w:r><w:t>Left</w:t><w:tab/><w:t>RightAnchored</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="10000" w:h="14000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("tabbed alignment layout");
+
+        let blocks = &layout.pages[0].columns[0].blocks;
+        // 1) Centered paragraph with left dot-leader tab: symmetric in col [50..450] and leader moves with run.
+        let BlockBox::Paragraph(p_ctr) = &blocks[0] else {
+            panic!("expected p0");
+        };
+        let line0 = &p_ctr.lines[0];
+        let x0 = line0.runs.first().unwrap().x_pt;
+        let x1 = line0.runs.last().map(|r| r.x_pt + r.width_pt).unwrap();
+        let left_gap = x0 - 50.0;
+        let right_gap = 450.0 - x1;
+        assert!(
+            (left_gap - right_gap).abs() < 1.0 && left_gap > 100.0,
+            "centered tabbed line must center symetrically in [50..450]: x0={x0}, x1={x1}"
+        );
+        assert_eq!(line0.tab_leaders.len(), 1);
+        let tl = &line0.tab_leaders[0];
+        assert!(
+            tl.rect.x0 > x0 && tl.rect.x1 <= line0.runs.last().unwrap().x_pt + 0.5,
+            "tab leader must shift along with centered runs"
+        );
+
+        // 2) Right-aligned paragraph with default tab: last run aligns flush to right margin x=450.
+        let BlockBox::Paragraph(p_rgt) = &blocks[1] else {
+            panic!("expected p1");
+        };
+        let r_end = p_rgt.lines[0].runs.last().map(|r| r.x_pt + r.width_pt).unwrap();
+        assert!(
+            (r_end - 450.0).abs() < 1.0,
+            "right-aligned tabbed line must end at right margin 450.0, got {r_end}"
+        );
+
+        // 3) Centered paragraph with anchored right tab at 6000 twips (300pt from col left = x=350): must stay at 350.
+        let BlockBox::Paragraph(p_anc) = &blocks[2] else {
+            panic!("expected p2");
+        };
+        let first_x0 = p_anc.lines[0].runs.first().unwrap().x_pt;
+        let anchored_x1 = p_anc.lines[0].runs.last().map(|r| r.x_pt + r.width_pt).unwrap();
+        assert!(
+            (first_x0 - 50.0).abs() < 0.5 && (anchored_x1 - 350.0).abs() < 1.0,
+            "anchored right tab must not be double-shifted: first_x0={first_x0}, anchored_x1={anchored_x1}"
         );
     }
 }

@@ -130,11 +130,12 @@ pub(crate) struct DocListTables {
 }
 
 /// Decoded primary section geometry (`Sepx`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DocSectionProps {
     pub(crate) width_twips: u16,
     pub(crate) height_twips: u16,
     pub(crate) landscape: bool,
+    pub(crate) bkc: u8,
     pub(crate) mar_top: u16,
     pub(crate) mar_bottom: u16,
     pub(crate) mar_left: u16,
@@ -147,12 +148,20 @@ impl Default for DocSectionProps {
             width_twips: 12_240,
             height_twips: 15_840,
             landscape: false,
+            bkc: 2,
             mar_top: 1_440,
             mar_bottom: 1_440,
             mar_left: 1_440,
             mar_right: 1_440,
         }
     }
+}
+
+/// Decoded section break boundary (`end_cp`) and geometry (`props`) from `PlcfSed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DocSectionRange {
+    pub(crate) end_cp: u32,
+    pub(crate) props: DocSectionProps,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +179,7 @@ pub(crate) struct DocFormattingCatalog {
     pub(crate) chpx_runs: Vec<FcRun<DocCharProps>>,
     pub(crate) lists: DocListTables,
     pub(crate) section: DocSectionProps,
+    pub(crate) sections: Vec<DocSectionRange>,
 }
 
 impl DocFormattingCatalog {
@@ -190,6 +200,7 @@ impl DocFormattingCatalog {
                     lfo_to_lsid: Vec::new(),
                 },
                 section: DocSectionProps::default(),
+                sections: Vec::new(),
             });
         }
         let fonts = fib
@@ -213,10 +224,11 @@ impl DocFormattingCatalog {
             fib.slice_table(table, fib.plf_lst),
             fib.slice_table(table, fib.plf_lfo),
         );
-        let section = fib
+        let sections = fib
             .slice_table(table, fib.plcfsed)
-            .map(|b| parse_first_section(word_doc, b))
+            .map(|b| parse_sections(word_doc, b))
             .unwrap_or_default();
+        let section = sections.first().map(|s| s.props).unwrap_or_default();
 
         Ok(Self {
             fonts,
@@ -225,6 +237,7 @@ impl DocFormattingCatalog {
             chpx_runs,
             lists,
             section,
+            sections,
         })
     }
 
@@ -864,24 +877,33 @@ fn parse_list_tables(plf_lst: Option<&[u8]>, plf_lfo: Option<&[u8]>) -> DocListT
     DocListTables { lists, lfo_to_lsid }
 }
 
-fn parse_first_section(word_doc: &[u8], plcfsed: &[u8]) -> DocSectionProps {
-    let mut section = DocSectionProps::default();
-    let Some((_, payload)) = parse_plcf(plcfsed, 12) else {
-        return section;
+fn parse_sections(word_doc: &[u8], plcfsed: &[u8]) -> Vec<DocSectionRange> {
+    let Some((cps, payload)) = parse_plcf(plcfsed, 12) else {
+        return Vec::new();
     };
-    if payload.len() < 12 {
-        return section;
+    let count = (payload.len() / 12).min(MAX_DOC_STYLES);
+    let mut sections = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut props = DocSectionProps::default();
+        let fc_sepx = read_u32_le(payload, i * 12 + 2).unwrap_or(u32::MAX);
+        if fc_sepx != u32::MAX {
+            decode_sepx_at(word_doc, fc_sepx, &mut props);
+        }
+        sections.push(DocSectionRange {
+            end_cp: cps[i + 1],
+            props,
+        });
     }
-    let fc_sepx = read_u32_le(payload, 2).unwrap_or(u32::MAX);
-    if fc_sepx == u32::MAX {
-        return section;
-    }
+    sections
+}
+
+fn decode_sepx_at(word_doc: &[u8], fc_sepx: u32, section: &mut DocSectionProps) {
     let off = usize::try_from(fc_sepx).unwrap_or(usize::MAX);
     let Some(cb) = read_u16_le(word_doc, off).map(usize::from) else {
-        return section;
+        return;
     };
     let Some(grpprl) = word_doc.get(off + 2..off + 2 + cb) else {
-        return section;
+        return;
     };
     let mut pos = 0usize;
     while pos + 2 <= grpprl.len() {
@@ -894,6 +916,7 @@ fn parse_first_section(word_doc: &[u8], plcfsed: &[u8]) -> DocSectionProps {
             break;
         };
         match opcode {
+            0x3009 => section.bkc = op[0],
             0x301D => section.landscape = op[0] != 0,
             0xB01F => section.width_twips = read_u16_le(op, 0).unwrap_or(section.width_twips),
             0xB020 => section.height_twips = read_u16_le(op, 0).unwrap_or(section.height_twips),
@@ -905,7 +928,6 @@ fn parse_first_section(word_doc: &[u8], plcfsed: &[u8]) -> DocSectionProps {
         }
         pos += 2 + len;
     }
-    section
 }
 
 #[cfg(test)]
@@ -1061,5 +1083,69 @@ mod tests {
         edge_sprms.extend_from_slice(&[0x45, 0x66, 0xFF, 0xFF, 0x00, 0x00]);
         apply_papx_sprms(&edge_sprms, &data_stream, 0, &mut edge);
         assert_eq!(edge.table_row_height_twips, Some(i16::MIN));
+    }
+
+    #[test]
+    fn decodes_multi_section_plcfsed_with_landscape_and_bkc() {
+        use super::{DocSectionProps, parse_sections};
+
+        // Two SEPX records inside WordDocument stream:
+        // sepx0 at offset 4: portrait 11906x16838, bkc=2
+        let mut word_doc = vec![0u8; 4];
+        let sepx0: Vec<u8> = [
+            0x09, 0x30, 2, // sprmSBkc = 2
+            0x1F, 0xB0, 0x82, 0x2E, // w = 11906
+            0x20, 0xB0, 0xC6, 0x41, // h = 16838
+        ]
+        .to_vec();
+        word_doc.extend_from_slice(&u16::try_from(sepx0.len()).unwrap().to_le_bytes());
+        word_doc.extend_from_slice(&sepx0);
+
+        let sepx1_off = u32::try_from(word_doc.len()).unwrap();
+        let sepx1: Vec<u8> = [
+            0x09, 0x30, 0, // sprmSBkc = 0 (continuous)
+            0x1D, 0x30, 2, // sprmSBOrientation = landscape
+            0x1F, 0xB0, 0xC6, 0x41, // w = 16838
+            0x20, 0xB0, 0x82, 0x2E, // h = 11906
+        ]
+        .to_vec();
+        word_doc.extend_from_slice(&u16::try_from(sepx1.len()).unwrap().to_le_bytes());
+        word_doc.extend_from_slice(&sepx1);
+
+        // PlcfSed: 3 CPs (0, 50, 100) + 2 12-byte SED entries
+        let mut plcfsed = Vec::new();
+        for cp in [0u32, 50, 100] {
+            plcfsed.extend_from_slice(&cp.to_le_bytes());
+        }
+        for fc in [4u32, sepx1_off] {
+            let mut sed = [0u8; 12];
+            sed[2..6].copy_from_slice(&fc.to_le_bytes());
+            plcfsed.extend_from_slice(&sed);
+        }
+
+        let sections = parse_sections(&word_doc, &plcfsed);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].end_cp, 50);
+        assert_eq!(
+            sections[0].props,
+            DocSectionProps {
+                width_twips: 11_906,
+                height_twips: 16_838,
+                landscape: false,
+                bkc: 2,
+                ..DocSectionProps::default()
+            }
+        );
+        assert_eq!(sections[1].end_cp, 100);
+        assert_eq!(
+            sections[1].props,
+            DocSectionProps {
+                width_twips: 16_838,
+                height_twips: 11_906,
+                landscape: true,
+                bkc: 0,
+                ..DocSectionProps::default()
+            }
+        );
     }
 }

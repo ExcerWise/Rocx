@@ -1071,9 +1071,9 @@ pub(crate) fn resolve_anchor_placement(
     let mut y0 = resolve_coord_v(parsed, &ctx);
 
     let clamp_to_body_margins = !ctx.in_header_footer
-        && !matches!(
+        && matches!(
             parsed.rel_v,
-            DrawingAnchorRelV::TopMargin | DrawingAnchorRelV::BottomMargin | DrawingAnchorRelV::Page
+            DrawingAnchorRelV::Paragraph | DrawingAnchorRelV::Line
         );
     if parsed.wrap_kind != DrawingWrapKind::None && clamp_to_body_margins {
         if compat.applies(CompatibilityRule::WrappedAnchorsStayBelowTopMargin) {
@@ -5779,6 +5779,20 @@ mod tests {
         let (body_page_place, _) =
             resolve_anchor_placement(&body_page_anchor, body_top_ctx, &compat);
         assert!((body_page_place.rect.y0 - 10.0).abs() < 1e-4);
+
+        // Margin-relative anchor with negative offset sits above margin_rect.y0 without clamping.
+        let body_margin_anchor = make_parsed(
+            DrawingAnchorRelV::Margin,
+            AnchorPosCoordV::OffsetPt(-38.0),
+            DrawingWrapKind::Square,
+        );
+        let (body_margin_place, _) =
+            resolve_anchor_placement(&body_margin_anchor, body_top_ctx, &compat);
+        assert!(
+            (body_margin_place.rect.y0 - 47.05).abs() < 1e-4,
+            "margin-relative anchor y0 should be margin(85.05) - 38.0 = 47.05, got {}",
+            body_margin_place.rect.y0
+        );
 
         // Body paragraph-relative wrapped anchor with negative offset STILL clamps to top margin.
         let body_para_anchor = make_parsed(

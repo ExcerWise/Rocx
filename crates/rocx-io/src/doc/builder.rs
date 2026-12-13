@@ -96,7 +96,14 @@ impl<'a> DocBuilderCtx<'a> {
 struct DocParagraph {
     para_props: DocParaProps,
     ends_cell: bool,
+    sect_pr: Option<DocSectionProps>,
     runs: Vec<DocInlineItem>,
+}
+
+struct SectionHdrFtr<'a> {
+    header_rid: Option<&'a str>,
+    footer_rid: Option<&'a str>,
+    consumed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -163,7 +170,6 @@ pub(crate) fn build_ooxml_from_doc(
     let (header_xml, footer_xml) = extract_header_footer_xml(&mut ctx, fib, table)?;
 
     let body_paras = collect_story_paragraphs(&mut ctx, 0, fib.ccp_text, true)?;
-    let body_inner = render_story_blocks(&body_paras, &ctx.fmt.styles, ctx.fmt, ctx.warnings)?;
 
     let header_rid = header_xml
         .as_ref()
@@ -172,12 +178,26 @@ pub(crate) fn build_ooxml_from_doc(
         .as_ref()
         .map(|_| ctx.alloc_rel(REL_TYPE_FOOTER, "footer1.xml".to_owned(), false));
 
-    let doc_xml = wrap_document_xml(
-        &body_inner,
-        &fmt.section,
-        header_rid.as_deref(),
-        footer_rid.as_deref(),
-    );
+    let mut sec_hdr_ftr = SectionHdrFtr {
+        header_rid: header_rid.as_deref(),
+        footer_rid: footer_rid.as_deref(),
+        consumed: false,
+    };
+    let body_inner = render_story_blocks_with_sections(
+        &body_paras,
+        &ctx.fmt.styles,
+        ctx.fmt,
+        Some(&mut sec_hdr_ftr),
+        ctx.warnings,
+    )?;
+    let (final_hdr, final_ftr) = if sec_hdr_ftr.consumed {
+        (None, None)
+    } else {
+        (header_rid.as_deref(), footer_rid.as_deref())
+    };
+    let final_section = fmt.sections.last().map(|s| s.props).unwrap_or(fmt.section);
+
+    let doc_xml = wrap_document_xml(&body_inner, &final_section, final_hdr, final_ftr);
     let styles_xml = build_styles_xml(fmt, ctx.warnings)?;
     let settings_xml = format!(r#"{XML_HEADER}<w:settings xmlns:w="{WML_NS}"/>"#);
     let numbering_xml = build_numbering_xml(fmt, ctx.warnings)?;
@@ -477,12 +497,29 @@ fn collect_story_paragraphs(
 ) -> Result<Vec<DocParagraph>, IoError> {
     let mut out = Vec::new();
     let max_cp = end_cp.min(u32::try_from(ctx.text.units.len()).unwrap_or(u32::MAX));
+    let mut section_breaks = BTreeMap::new();
+    if allow_notes && ctx.fmt.sections.len() > 1 {
+        for sec in &ctx.fmt.sections[..ctx.fmt.sections.len() - 1] {
+            if sec.end_cp > 0 && sec.end_cp <= max_cp {
+                section_breaks.insert(sec.end_cp - 1, sec.props);
+            }
+        }
+    }
     let mut para_start = start_cp;
     let mut cp = start_cp;
     while cp < max_cp {
         ctx.cancel.check()?;
         let u = ctx.text.units[cp as usize];
-        if u == 0x000D || u == 0x0007 {
+        if allow_notes
+            && (u == 0x000C || u == 0x000D)
+            && let Some(&sec_props) = section_breaks.get(&cp)
+        {
+            let mut para = build_one_paragraph(ctx, para_start, cp, false, allow_notes)?;
+            para.para_props.in_table = false;
+            para.sect_pr = Some(sec_props);
+            out.push(para);
+            para_start = cp + 1;
+        } else if u == 0x000D || u == 0x0007 {
             let para = build_one_paragraph(ctx, para_start, cp, u == 0x0007, allow_notes)?;
             out.push(para);
             para_start = cp + 1;
@@ -502,6 +539,7 @@ fn collect_story_paragraphs(
         out.push(DocParagraph {
             para_props: DocParaProps::default(),
             ends_cell: false,
+            sect_pr: None,
             runs: Vec::new(),
         });
     }
@@ -652,6 +690,7 @@ fn build_one_paragraph(
     Ok(DocParagraph {
         para_props,
         ends_cell: is_cell_or_row_mark,
+        sect_pr: None,
         runs: items,
     })
 }
@@ -742,6 +781,16 @@ fn render_story_blocks(
     fmt: &DocFormattingCatalog,
     warnings: &mut WarningCollector,
 ) -> Result<String, IoError> {
+    render_story_blocks_with_sections(paras, styles, fmt, None, warnings)
+}
+
+fn render_story_blocks_with_sections(
+    paras: &[DocParagraph],
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    fmt: &DocFormattingCatalog,
+    mut sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
+    warnings: &mut WarningCollector,
+) -> Result<String, IoError> {
     let mut out = String::new();
     let mut i = 0usize;
     while i < paras.len() {
@@ -752,7 +801,14 @@ fn render_story_blocks(
             }
             render_table_group(&paras[start..i], styles, fmt, &mut out, warnings)?;
         } else {
-            render_paragraph(&paras[i], styles, fmt, &mut out, warnings)?;
+            render_paragraph(
+                &paras[i],
+                styles,
+                fmt,
+                sec_hdr_ftr.as_deref_mut(),
+                &mut out,
+                warnings,
+            )?;
             i += 1;
         }
     }
@@ -1012,7 +1068,7 @@ fn emit_table_cell(
         out.push_str("<w:p/>");
     } else {
         for cp in cell_paras {
-            render_paragraph(cp, styles, fmt, out, warnings)?;
+            render_paragraph(cp, styles, fmt, None, out, warnings)?;
         }
     }
     out.push_str("</w:tc>");
@@ -1061,11 +1117,12 @@ fn render_paragraph(
     p: &DocParagraph,
     styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
     fmt: &DocFormattingCatalog,
+    sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
     out: &mut String,
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
     out.push_str("<w:p>");
-    write_ppr_xml(&p.para_props, styles, out);
+    write_ppr_xml(&p.para_props, styles, p.sect_pr.as_ref(), sec_hdr_ftr, out);
     for item in &p.runs {
         match item {
             DocInlineItem::Text { text, chp } => {
@@ -1222,11 +1279,15 @@ fn write_common_ppr_fields(
 fn write_ppr_xml(
     pp: &DocParaProps,
     styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    sect_pr: Option<&DocSectionProps>,
+    sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
     out: &mut String,
 ) {
     let style_id = styles.get(&pp.istd).map(ooxml_style_id_for);
-    let has_props =
-        style_id.is_some() || pp.ilfo.is_some_and(|v| v > 0) || has_common_ppr_fields(pp, None);
+    let has_props = style_id.is_some()
+        || pp.ilfo.is_some_and(|v| v > 0)
+        || has_common_ppr_fields(pp, None)
+        || sect_pr.is_some();
     if !has_props {
         return;
     }
@@ -1237,6 +1298,16 @@ fn write_ppr_xml(
         let _ = write!(out, r#"<w:pStyle w:val="{esc}"/>"#);
     }
     write_common_ppr_fields(pp, None, out);
+    if let Some(sec) = sect_pr {
+        let (hdr, ftr) = match sec_hdr_ftr {
+            Some(hf) if !hf.consumed => {
+                hf.consumed = true;
+                (hf.header_rid, hf.footer_rid)
+            }
+            _ => (None, None),
+        };
+        write_sect_pr_xml(sec, hdr, ftr, out);
+    }
     out.push_str("</w:pPr>");
 }
 
@@ -1383,24 +1454,34 @@ fn ooxml_style_id_for(st: &crate::doc::sprm::DocStyleEntry) -> String {
     }
 }
 
-fn wrap_document_xml(
-    body_inner: &str,
+fn write_sect_pr_xml(
     sec: &DocSectionProps,
     header_rid: Option<&str>,
     footer_rid: Option<&str>,
-) -> String {
-    let mut sect_pr = String::from("<w:sectPr>");
+    out: &mut String,
+) {
+    out.push_str("<w:sectPr>");
     if let Some(rid) = header_rid {
         let _ = write!(
-            sect_pr,
+            out,
             r#"<w:headerReference w:type="default" r:id="{rid}"/>"#
         );
     }
     if let Some(rid) = footer_rid {
         let _ = write!(
-            sect_pr,
+            out,
             r#"<w:footerReference w:type="default" r:id="{rid}"/>"#
         );
+    }
+    let sec_type = match sec.bkc {
+        0 => Some("continuous"),
+        1 => Some("nextColumn"),
+        3 => Some("evenPage"),
+        4 => Some("oddPage"),
+        _ => None,
+    };
+    if let Some(t) = sec_type {
+        let _ = write!(out, r#"<w:type w:val="{t}"/>"#);
     }
     let orient = if sec.landscape {
         r#" w:orient="landscape""#
@@ -1408,10 +1489,20 @@ fn wrap_document_xml(
         ""
     };
     let _ = write!(
-        sect_pr,
+        out,
         r#"<w:pgSz w:w="{}" w:h="{}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
         sec.width_twips, sec.height_twips, sec.mar_top, sec.mar_right, sec.mar_bottom, sec.mar_left
     );
+}
+
+fn wrap_document_xml(
+    body_inner: &str,
+    sec: &DocSectionProps,
+    header_rid: Option<&str>,
+    footer_rid: Option<&str>,
+) -> String {
+    let mut sect_pr = String::new();
+    write_sect_pr_xml(sec, header_rid, footer_rid, &mut sect_pr);
     format!(
         r#"{XML_HEADER}<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}"><w:body>{body_inner}{sect_pr}</w:body></w:document>"#
     )
@@ -1985,7 +2076,7 @@ mod tests {
             ..DocParaProps::default()
         };
         let mut out = String::new();
-        write_ppr_xml(&pp, &BTreeMap::new(), &mut out);
+        write_ppr_xml(&pp, &BTreeMap::new(), None, None, &mut out);
         assert_eq!(
             out,
             r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="2880"/><w:tab w:val="right" w:pos="8640" w:leader="dot"/></w:tabs></w:pPr>"#
@@ -2117,6 +2208,7 @@ mod tests {
                 text: text.to_owned(),
                 chp: DocCharProps::default(),
             }],
+            sect_pr: None,
             ends_cell: true,
         };
         let make_ttp = |edges: Vec<i32>| DocParagraph {
@@ -2126,6 +2218,7 @@ mod tests {
                 table_col_edges_twips: edges,
                 ..DocParaProps::default()
             },
+            sect_pr: None,
             runs: Vec::new(),
             ends_cell: false,
         };
@@ -2193,6 +2286,7 @@ mod tests {
                 text: text.to_owned(),
                 chp: DocCharProps::default(),
             }],
+            sect_pr: None,
             ends_cell: true,
         };
         let paras = vec![
@@ -2219,6 +2313,7 @@ mod tests {
                     ],
                     ..DocParaProps::default()
                 },
+                sect_pr: None,
                 runs: Vec::new(),
                 ends_cell: false,
             },
@@ -2240,6 +2335,7 @@ mod tests {
                     ],
                     ..DocParaProps::default()
                 },
+                sect_pr: None,
                 runs: Vec::new(),
                 ends_cell: false,
             },
@@ -2255,5 +2351,133 @@ mod tests {
         assert!(out.contains(r#"<w:vMerge w:val="restart"/><w:vAlign w:val="center"/></w:tcPr>"#));
         assert!(out.contains(r#"<w:vAlign w:val="bottom"/></w:tcPr>"#));
         assert!(out.contains(r#"<w:vMerge/></w:tcPr>"#));
+    }
+
+    #[test]
+    fn builds_multi_section_doc_with_inline_sectpr_header_once_and_non_section_page_breaks() {
+        use rocx_contracts::{PartId, ResourceLimits};
+
+        use crate::doc::sprm::{DocSectionProps, DocSectionRange};
+
+        // Story CPs:
+        // "Sec1\x0C" (0..5: 0x0C at cp=4 is section break 0)
+        // "Mid\x0CPage\x0D" (5..14: 0x0C at cp=8 is ordinary page break; 0x0D at cp=13)
+        // "Sec2Land\x0D" (14..23: trailing section 1 is landscape)
+        let story = "Sec1\u{000C}Mid\u{000C}Page\rSec2Land\r";
+        let units: Vec<u16> = story.encode_utf16().collect();
+        let pieces: Vec<_> = (0..u32::try_from(units.len()).unwrap())
+            .map(|cp| crate::doc::text::TextPiece {
+                cp_start: cp,
+                cp_end: cp + 1,
+                fc_start: cp,
+                compressed: true,
+            })
+            .collect();
+
+        // Build PlcfHdd + header text right after body text so header_xml is produced cleanly.
+        let full_units: Vec<u16> = format!("{story}Hdr\r").encode_utf16().collect();
+        let body_len = u32::try_from(units.len()).unwrap();
+        let hdr_len = u32::try_from(full_units.len()).unwrap() - body_len;
+        let mut hdd_table = Vec::new();
+        // 10 CPs (indices 0..=9), index 6 = 0..hdr_len
+        for i in 0..=9 {
+            let v = if i <= 6 { 0u32 } else { hdr_len };
+            hdd_table.extend_from_slice(&v.to_le_bytes());
+        }
+
+        let sec0 = DocSectionProps {
+            width_twips: 11_906,
+            height_twips: 16_838,
+            landscape: false,
+            bkc: 2,
+            ..DocSectionProps::default()
+        };
+        let sec1 = DocSectionProps {
+            width_twips: 16_838,
+            height_twips: 11_906,
+            landscape: true,
+            bkc: 0,
+            ..DocSectionProps::default()
+        };
+        let fib = WordFib {
+            is_ww8: true,
+            n_fib: 0x00C1,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: body_len,
+            ccp_ftn: 0,
+            ccp_hdd: hdr_len,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb {
+                fc: 0,
+                lcb: u32::try_from(hdd_table.len()).unwrap(),
+            },
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        };
+        let mut fmt =
+            DocFormattingCatalog::parse(&[], &[], &[], &fib).expect("empty formatting catalog");
+        fmt.section = sec0;
+        fmt.sections = vec![
+            DocSectionRange {
+                end_cp: 5,
+                props: sec0,
+            },
+            DocSectionRange {
+                end_cp: body_len,
+                props: sec1,
+            },
+        ];
+
+        let text = DocTextStream {
+            units: full_units,
+            pieces,
+        };
+        let meta = DocCoreMetadata::default();
+        let limits = ResourceLimits::DEFAULT;
+        let cancel = CancellationToken::new();
+        let mut warnings = WarningCollector::new(32);
+        let pkg = build_ooxml_from_doc(
+            &DocBuildInput {
+                fib: &fib,
+                table: &hdd_table,
+                data_stream: &[],
+                text: &text,
+                fmt: &fmt,
+                meta: &meta,
+                limits: &limits,
+                cancel: &cancel,
+            },
+            &mut warnings,
+        )
+        .expect("multi-section DOC package builds cleanly");
+        pkg.validate_invariants().expect("valid OPC invariants");
+
+        let doc_bytes = rocx_store::serialize_ooxml_part(
+            pkg.part(&PartId::new("word/document.xml").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let xml = std::str::from_utf8(&doc_bytes).unwrap();
+        assert_eq!(xml.matches("<w:sectPr>").count(), 2);
+        assert_eq!(xml.matches("<w:headerReference").count(), 1);
+        assert_eq!(xml.matches(r#"<w:br w:type="page"/>"#).count(), 1);
+        assert!(xml.contains(r#"<w:pPr><w:sectPr><w:headerReference"#));
+        assert!(xml.contains(r#"<w:type w:val="continuous"/>"#));
+        assert!(xml.contains(r#"w:orient="landscape""#));
     }
 }
