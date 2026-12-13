@@ -93,6 +93,30 @@ impl DocTableFloatProps {
     }
 }
 
+/// Positioned paragraph frame properties decoded from WW8 `PAPX` (`<w:framePr>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DocFrameProps {
+    pub(crate) width_twips: Option<i16>,    // 0x841A sprmPDxaWidth
+    pub(crate) height_abs_raw: Option<u16>, // 0x442B sprmPWHeightAbs
+    pub(crate) h_space_twips: Option<i16>,  // 0x842F sprmPDxaFromText
+    pub(crate) v_space_twips: Option<i16>,  // 0x842E sprmPDyaFromText
+    pub(crate) wrap: Option<u8>,            // 0x2423 sprmPWr
+    pub(crate) pc: Option<u8>,              // 0x261B sprmPPc
+    pub(crate) dxa_abs: Option<i16>,        // 0x8418 sprmPDxaAbs
+    pub(crate) dya_abs: Option<i16>,        // 0x8419 sprmPDyaAbs
+    pub(crate) lock_anchor: Option<bool>,   // 0x2430 sprmPFLockAnchor
+}
+
+impl DocFrameProps {
+    pub(crate) fn is_active(self) -> bool {
+        self.width_twips.is_some_and(|w| w > 0)
+            || self.height_abs_raw.is_some_and(|h| (h & 0x7FFF) > 0)
+            || self.dxa_abs.is_some()
+            || self.dya_abs.is_some()
+            || self.pc.is_some()
+    }
+}
+
 /// Paragraph & table-row formatting properties decoded from WW8 `PAPX` / `STSH`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DocParaProps {
@@ -122,6 +146,7 @@ pub(crate) struct DocParaProps {
     pub(crate) table_header: bool,
     pub(crate) table_jc: Option<u8>,
     pub(crate) table_float: DocTableFloatProps,
+    pub(crate) frame: DocFrameProps,
     pub(crate) table_cell_props: Vec<DocTableCellProps>,
     pub(crate) tab_stops: Vec<DocTabStop>,
 }
@@ -819,6 +844,35 @@ fn apply_one_pap_sprm(
                 &mut out.table_cell_props,
             );
         }
+        _ => apply_frame_sprm(opcode, op, &mut out.frame),
+    }
+}
+
+fn apply_frame_sprm(opcode: u16, op: &[u8], frame: &mut DocFrameProps) {
+    match opcode {
+        0x8418 => frame.dxa_abs = read_u16_le(op, 0).map(|v| v as i16),
+        0x8419 => frame.dya_abs = read_u16_le(op, 0).map(|v| v as i16),
+        0x841A => frame.width_twips = read_u16_le(op, 0).map(|v| v as i16),
+        0x261B => {
+            let raw = op[0];
+            let prev = frame.pc.unwrap_or(0x20);
+            let vert = if ((raw >> 4) & 3) == 3 {
+                prev & 0x30
+            } else {
+                raw & 0x30
+            };
+            let horz = if ((raw >> 6) & 3) == 3 {
+                prev & 0xC0
+            } else {
+                raw & 0xC0
+            };
+            frame.pc = Some(vert | horz);
+        }
+        0x2423 => frame.wrap = Some(op[0]),
+        0x442B => frame.height_abs_raw = read_u16_le(op, 0),
+        0x842E => frame.v_space_twips = read_u16_le(op, 0).map(|v| v as i16),
+        0x842F => frame.h_space_twips = read_u16_le(op, 0).map(|v| v as i16),
+        0x2430 => frame.lock_anchor = Some(op[0] != 0),
         _ => {}
     }
 }
@@ -1730,5 +1784,53 @@ mod tests {
         assert_eq!(empty.keep_next, None);
         assert_eq!(empty.page_break_before, None);
         assert_eq!(empty.ilfo, None);
+    }
+
+    #[test]
+    fn decodes_frame_pr_sprms_and_partial_pc_axes() {
+        use super::{DocFrameProps, DocParaProps, apply_papx_sprms};
+
+        // wrap + hSpace alone do not activate a frame until dimensions/position/pc appear.
+        let mut inactive = DocParaProps::default();
+        let inert = [
+            0x23, 0x24, 2, // sprmPWr = 2 (around)
+            0x2F, 0x84, 0xB4, 0x00, // sprmPDxaFromText = 180
+        ];
+        apply_papx_sprms(&inert, &[], 0, &mut inactive);
+        assert!(!inactive.frame.is_active());
+
+        let mut props = DocParaProps::default();
+        let grpprl = [
+            0x1A, 0x84, 0xD0, 0x06, // sprmPDxaWidth = 1744
+            0x2B, 0x44, 0xC1, 0x86, // sprmPWHeightAbs = 0x86C1 (fMinHeight + 1729)
+            0x1B, 0x26, 0x60, // sprmPPc = 0x60 (pcVert=2 text, pcHorz=1 margin)
+            0x1B, 0x26, 0xF0, // sprmPPc: pcVert=3 & pcHorz=3 preserve both axes (stays 0x60)
+            0x18, 0x84, 0xFC, 0xFF, // sprmPDxaAbs = -4 (center)
+            0x19, 0x84, 0xF8, 0xFF, // sprmPDyaAbs = -8 (center)
+            0x2E, 0x84, 0x78, 0x00, // sprmPDyaFromText = 120
+            0x2F, 0x84, 0xB4, 0x00, // sprmPDxaFromText = 180
+            0x23, 0x24, 1, // sprmPWr = 1 (notBeside)
+            0x30, 0x24, 1, // sprmPFLockAnchor = true
+        ];
+        apply_papx_sprms(&grpprl, &[], 0, &mut props);
+        assert_eq!(
+            props.frame,
+            DocFrameProps {
+                width_twips: Some(1744),
+                height_abs_raw: Some(0x86C1),
+                h_space_twips: Some(180),
+                v_space_twips: Some(120),
+                wrap: Some(1),
+                pc: Some(0x60),
+                dxa_abs: Some(-4),
+                dya_abs: Some(-8),
+                lock_anchor: Some(true),
+            }
+        );
+        assert!(props.frame.is_active());
+
+        // Partial axis update: pcVert=0 (margin), pcHorz=3 (preserve prior margin 0x40 -> 0x40)
+        apply_papx_sprms(&[0x1B, 0x26, 0xC0], &[], 0, &mut props);
+        assert_eq!(props.frame.pc, Some(0x40));
     }
 }

@@ -1320,6 +1320,7 @@ fn has_common_ppr_fields(pp: &DocParaProps, outline_fallback: Option<u8>) -> boo
     pp.keep_next.is_some()
         || pp.keep_lines.is_some()
         || pp.page_break_before.is_some()
+        || pp.frame.is_active()
         || pp.ilfo.is_some()
         || !pp.tab_stops.is_empty()
         || pp.space_before_twips.is_some()
@@ -1344,6 +1345,86 @@ fn write_on_off_ppr_flag(out: &mut String, tag: &str, val: Option<bool>) {
     }
 }
 
+fn write_frame_pr_xml(frame: crate::doc::sprm::DocFrameProps, out: &mut String) {
+    if !frame.is_active() {
+        return;
+    }
+    out.push_str("<w:framePr");
+    if let Some(w) = frame.width_twips.filter(|&w| w > 0) {
+        let _ = write!(out, r#" w:w="{w}""#);
+    }
+    if let Some(raw_h) = frame.height_abs_raw {
+        let h = raw_h & 0x7FFF;
+        if h > 0 {
+            let rule = if (raw_h & 0x8000) != 0 {
+                "atLeast"
+            } else {
+                "exact"
+            };
+            let _ = write!(out, r#" w:h="{h}" w:hRule="{rule}""#);
+        } else {
+            out.push_str(r#" w:hRule="auto""#);
+        }
+    }
+    if let Some(hs) = frame.h_space_twips.filter(|&v| v >= 0) {
+        let _ = write!(out, r#" w:hSpace="{hs}""#);
+    }
+    if let Some(vs) = frame.v_space_twips.filter(|&v| v >= 0) {
+        let _ = write!(out, r#" w:vSpace="{vs}""#);
+    }
+    let wrap = match frame.wrap.unwrap_or(0) {
+        1 => "notBeside",
+        2 => "around",
+        3 => "none",
+        4 => "tight",
+        5 => "through",
+        _ => "auto",
+    };
+    let pc = frame.pc.unwrap_or(0x20);
+    let v_anchor = match (pc >> 4) & 3 {
+        0 => "margin",
+        1 => "page",
+        _ => "text",
+    };
+    let h_anchor = match (pc >> 6) & 3 {
+        1 => "margin",
+        2 => "page",
+        _ => "text",
+    };
+    let _ = write!(
+        out,
+        r#" w:wrap="{wrap}" w:vAnchor="{v_anchor}" w:hAnchor="{h_anchor}""#
+    );
+    match frame.dxa_abs {
+        Some(0) => out.push_str(r#" w:xAlign="left""#),
+        Some(-4) => out.push_str(r#" w:xAlign="center""#),
+        Some(-8) => out.push_str(r#" w:xAlign="right""#),
+        Some(-12) => out.push_str(r#" w:xAlign="inside""#),
+        Some(-16) => out.push_str(r#" w:xAlign="outside""#),
+        Some(x) => {
+            let _ = write!(out, r#" w:x="{x}""#);
+        }
+        None => {}
+    }
+    match frame.dya_abs {
+        Some(-4) => out.push_str(r#" w:yAlign="top""#),
+        Some(-8) => out.push_str(r#" w:yAlign="center""#),
+        Some(-12) => out.push_str(r#" w:yAlign="bottom""#),
+        Some(-16) => out.push_str(r#" w:yAlign="inside""#),
+        Some(-20) => out.push_str(r#" w:yAlign="outside""#),
+        Some(y) => {
+            let _ = write!(out, r#" w:y="{y}""#);
+        }
+        None => {}
+    }
+    match frame.lock_anchor {
+        Some(true) => out.push_str(r#" w:anchorLock="1""#),
+        Some(false) => out.push_str(r#" w:anchorLock="0""#),
+        None => {}
+    }
+    out.push_str("/>");
+}
+
 fn write_common_ppr_fields(
     pp: &DocParaProps,
     outline_fallback: Option<u8>,
@@ -1352,6 +1433,7 @@ fn write_common_ppr_fields(
     write_on_off_ppr_flag(out, "keepNext", pp.keep_next);
     write_on_off_ppr_flag(out, "keepLines", pp.keep_lines);
     write_on_off_ppr_flag(out, "pageBreakBefore", pp.page_break_before);
+    write_frame_pr_xml(pp.frame, out);
     if let Some(ilfo) = pp.ilfo {
         let ilvl = if ilfo == 0 {
             0
@@ -3537,5 +3619,69 @@ mod tests {
         let mut out_empty = String::new();
         write_ppr_xml(&DocParaProps::default(), &style_ids, None, None, &mut out_empty);
         assert!(out_empty.is_empty());
+    }
+
+    #[test]
+    fn write_ppr_xml_emits_schema_ordered_frame_pr_numeric_and_symbolic() {
+        use crate::doc::sprm::DocFrameProps;
+
+        let style_ids = BTreeMap::new();
+        let pp_num = DocParaProps {
+            page_break_before: Some(true),
+            ilfo: Some(2),
+            ilvl: Some(0),
+            frame: DocFrameProps {
+                width_twips: Some(1744),
+                height_abs_raw: Some(0x86C1), // atLeast 1729
+                h_space_twips: Some(180),
+                v_space_twips: Some(120),
+                wrap: Some(2), // around
+                pc: Some(0x60), // vert=text (2), horz=margin (1)
+                dxa_abs: Some(360),
+                dya_abs: Some(1),
+                lock_anchor: Some(true),
+            },
+            ..Default::default()
+        };
+        let mut out_num = String::new();
+        write_ppr_xml(&pp_num, &style_ids, None, None, &mut out_num);
+        assert_eq!(
+            out_num,
+            r#"<w:pPr><w:pageBreakBefore/><w:framePr w:w="1744" w:h="1729" w:hRule="atLeast" w:hSpace="180" w:vSpace="120" w:wrap="around" w:vAnchor="text" w:hAnchor="margin" w:x="360" w:y="1" w:anchorLock="1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>"#
+        );
+
+        for (dx, x_attr, dy, y_attr, h_raw, h_attr, pc, v_a, h_a, wrap_v, w_attr, lock, l_attr) in [
+            (Some(0), r#"w:xAlign="left""#, Some(-4), r#"w:yAlign="top""#, Some(400), r#"w:h="400" w:hRule="exact""#, Some(0x90), "page", "page", Some(1), "notBeside", Some(false), r#" w:anchorLock="0""#),
+            (Some(-4), r#"w:xAlign="center""#, Some(-8), r#"w:yAlign="center""#, Some(0), r#"w:hRule="auto""#, Some(0x00), "margin", "text", Some(3), "none", None, ""),
+            (Some(-8), r#"w:xAlign="right""#, Some(-12), r#"w:yAlign="bottom""#, None, "", Some(0x20), "text", "text", Some(4), "tight", None, ""),
+            (Some(-12), r#"w:xAlign="inside""#, Some(-16), r#"w:yAlign="inside""#, None, "", None, "text", "text", Some(5), "through", None, ""),
+            (Some(-16), r#"w:xAlign="outside""#, Some(-20), r#"w:yAlign="outside""#, None, "", None, "text", "text", Some(0), "auto", None, ""),
+        ] {
+            let pp = DocParaProps {
+                frame: DocFrameProps {
+                    width_twips: Some(1200),
+                    height_abs_raw: h_raw,
+                    h_space_twips: None,
+                    v_space_twips: None,
+                    wrap: wrap_v,
+                    pc,
+                    dxa_abs: dx,
+                    dya_abs: dy,
+                    lock_anchor: lock,
+                },
+                ..Default::default()
+            };
+            let mut out = String::new();
+            write_ppr_xml(&pp, &style_ids, None, None, &mut out);
+            assert!(out.contains(x_attr), "missing {x_attr} in {out}");
+            assert!(out.contains(y_attr), "missing {y_attr} in {out}");
+            if !h_attr.is_empty() {
+                assert!(out.contains(h_attr), "missing {h_attr} in {out}");
+            }
+            assert!(out.contains(&format!(r#"w:wrap="{w_attr}" w:vAnchor="{v_a}" w:hAnchor="{h_a}""#)));
+            if !l_attr.is_empty() {
+                assert!(out.contains(l_attr), "missing {l_attr} in {out}");
+            }
+        }
     }
 }
