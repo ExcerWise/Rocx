@@ -106,15 +106,20 @@ struct SectionHdrFtr<'a> {
     consumed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocBreakKind {
+    Line,
+    Page,
+    Column,
+}
+
 #[derive(Debug, Clone)]
 enum DocInlineItem {
     Text {
         text: String,
         chp: DocCharProps,
     },
-    Break {
-        is_page: bool,
-    },
+    Break(DocBreakKind),
     Tab {
         chp: DocCharProps,
     },
@@ -659,11 +664,15 @@ fn build_one_paragraph(
             }
             0x000B => {
                 flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
-                items.push(DocInlineItem::Break { is_page: false });
+                items.push(DocInlineItem::Break(DocBreakKind::Line));
             }
             0x000C => {
                 flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
-                items.push(DocInlineItem::Break { is_page: true });
+                items.push(DocInlineItem::Break(DocBreakKind::Page));
+            }
+            0x000E => {
+                flush_text_buf(&mut text_buf, &mut cur_chp, &mut items, &mut field_stack);
+                items.push(DocInlineItem::Break(DocBreakKind::Column));
             }
             0x0000..=0x001F => {}
             other => {
@@ -1187,13 +1196,11 @@ fn render_paragraph(
             DocInlineItem::Text { text, chp } => {
                 write_text_run(text, chp, fmt, out, warnings)?;
             }
-            DocInlineItem::Break { is_page } => {
-                if *is_page {
-                    out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#);
-                } else {
-                    out.push_str("<w:r><w:br/></w:r>");
-                }
-            }
+            DocInlineItem::Break(kind) => match kind {
+                DocBreakKind::Line => out.push_str("<w:r><w:br/></w:r>"),
+                DocBreakKind::Page => out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#),
+                DocBreakKind::Column => out.push_str(r#"<w:r><w:br w:type="column"/></w:r>"#),
+            },
             DocInlineItem::Tab { chp } => {
                 out.push_str("<w:r>");
                 write_rpr_xml(chp, fmt, out);
@@ -1524,7 +1531,7 @@ fn write_sect_pr_xml(
     };
     let _ = write!(
         out,
-        r#"<w:pgSz w:w="{}" w:h="{}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="0"/></w:sectPr>"#,
+        r#"<w:pgSz w:w="{}" w:h="{}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="0"/>"#,
         sec.width_twips,
         sec.height_twips,
         sec.mar_top,
@@ -1534,6 +1541,16 @@ fn write_sect_pr_xml(
         sec.mar_header,
         sec.mar_footer
     );
+    if sec.col_count > 1 || sec.col_sep {
+        let sep = if sec.col_sep { r#" w:sep="1""# } else { "" };
+        let _ = write!(
+            out,
+            r#"<w:cols w:num="{}" w:space="{}"{sep}/>"#,
+            sec.col_count.max(1),
+            sec.col_space
+        );
+    }
+    out.push_str("</w:sectPr>");
 }
 
 fn wrap_document_xml(
@@ -2922,5 +2939,67 @@ mod tests {
         assert!(styles_xml.contains(
             r#"<w:style w:type="paragraph" w:styleId="OnlyAlias"><w:name w:val="OnlyAlias"/><w:aliases w:val="OnlyAlias"/>"#
         ));
+    }
+
+    #[test]
+    fn emits_section_cols_and_column_break_characters() {
+        use super::{DocBreakKind, DocFormattingCatalog, DocInlineItem, DocParagraph, WordFib, render_paragraph, write_sect_pr_xml};
+        use crate::doc::sprm::{DocParaProps, DocSectionProps};
+
+        let sec = DocSectionProps {
+            col_count: 2,
+            col_space: 425,
+            col_sep: true,
+            ..DocSectionProps::default()
+        };
+        let mut sect_out = String::new();
+        write_sect_pr_xml(&sec, None, None, &mut sect_out);
+        assert!(sect_out.ends_with(r#"<w:cols w:num="2" w:space="425" w:sep="1"/></w:sectPr>"#));
+
+        // Single-column default omits <w:cols>.
+        let mut single_out = String::new();
+        write_sect_pr_xml(&DocSectionProps::default(), None, None, &mut single_out);
+        assert!(!single_out.contains("<w:cols"));
+
+        // Column break item renders <w:br w:type="column"/>.
+        let fib = WordFib {
+            is_ww8: false,
+            n_fib: 0,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: 0,
+            ccp_ftn: 0,
+            ccp_hdd: 0,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb::default(),
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        };
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let para = DocParagraph {
+            para_props: DocParaProps::default(),
+            ends_cell: false,
+            sect_pr: None,
+            runs: vec![DocInlineItem::Break(DocBreakKind::Column)],
+        };
+        let mut p_out = String::new();
+        let mut warnings = WarningCollector::new(8);
+        render_paragraph(&para, &fmt.styles, &fmt, None, &mut p_out, &mut warnings).unwrap();
+        assert_eq!(p_out, r#"<w:p><w:r><w:br w:type="column"/></w:r></w:p>"#);
     }
 }

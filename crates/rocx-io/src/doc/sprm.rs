@@ -164,6 +164,9 @@ pub(crate) struct DocSectionProps {
     pub(crate) mar_right: u16,
     pub(crate) mar_header: u16,
     pub(crate) mar_footer: u16,
+    pub(crate) col_count: u16,
+    pub(crate) col_space: u16,
+    pub(crate) col_sep: bool,
 }
 
 impl Default for DocSectionProps {
@@ -179,6 +182,9 @@ impl Default for DocSectionProps {
             mar_right: 1_440,
             mar_header: 720,
             mar_footer: 720,
+            col_count: 1,
+            col_space: 720,
+            col_sep: false,
         }
     }
 }
@@ -987,7 +993,18 @@ fn decode_sepx_at(word_doc: &[u8], fc_sepx: u32, section: &mut DocSectionProps) 
         };
         match opcode {
             0x3009 => section.bkc = op[0],
+            0x3019 => section.col_sep = op[0] != 0,
             0x301D => section.landscape = op[0] != 0,
+            0x500B => {
+                if let Some(v) = read_u16_le(op, 0) {
+                    section.col_count = (v as i16).clamp(0, 44) as u16 + 1;
+                }
+            }
+            0x900C => {
+                if let Some(v) = read_u16_le(op, 0) {
+                    section.col_space = (v as i16).max(0) as u16;
+                }
+            }
             0xB017 => section.mar_header = read_u16_le(op, 0).unwrap_or(section.mar_header),
             0xB018 => section.mar_footer = read_u16_le(op, 0).unwrap_or(section.mar_footer),
             0xB01F => section.width_twips = read_u16_le(op, 0).unwrap_or(section.width_twips),
@@ -1426,5 +1443,43 @@ mod tests {
         );
         assert!(float_props.table_float.is_floating());
         assert!(!DocTableFloatProps::default().is_floating());
+    }
+
+    #[test]
+    fn decodes_sepx_column_count_spacing_and_separator_with_clamps() {
+        use super::{DocSectionProps, decode_sepx_at};
+
+        let make_doc = |grpprl: &[u8]| -> Vec<u8> {
+            let mut buf = vec![0u8; 4];
+            buf.extend_from_slice(&u16::try_from(grpprl.len()).unwrap().to_le_bytes());
+            buf.extend_from_slice(grpprl);
+            buf
+        };
+
+        // 0x500B=1 (2 cols), 0x900C=425 twips, 0x3019=1 (col_sep=true)
+        let mut s2 = DocSectionProps::default();
+        let d2 = make_doc(&[0x0B, 0x50, 1, 0, 0x0C, 0x90, 0xA9, 0x01, 0x19, 0x30, 1]);
+        decode_sepx_at(&d2, 4, &mut s2);
+        assert_eq!(s2.col_count, 2);
+        assert_eq!(s2.col_space, 425);
+        assert!(s2.col_sep);
+
+        // Edge cases: 0x500B=2 -> 3 cols; negative & >44 clamp cleanly; negative space clamps to 0.
+        let mut s_clamp = DocSectionProps::default();
+        let mut clamp_bytes = vec![0x0B, 0x50];
+        clamp_bytes.extend_from_slice(&(-5i16).to_le_bytes());
+        clamp_bytes.extend_from_slice(&[0x0C, 0x90]);
+        clamp_bytes.extend_from_slice(&(-120i16).to_le_bytes());
+        decode_sepx_at(&make_doc(&clamp_bytes), 4, &mut s_clamp);
+        assert_eq!(s_clamp.col_count, 1);
+        assert_eq!(s_clamp.col_space, 0);
+
+        let mut s_max = DocSectionProps::default();
+        let d_max = make_doc(&[0x0B, 0x50, 100, 0, 0x0B, 0x50, 2, 0]);
+        decode_sepx_at(&d_max, 4, &mut s_max);
+        assert_eq!(s_max.col_count, 3);
+        let mut s_over = DocSectionProps::default();
+        decode_sepx_at(&make_doc(&[0x0B, 0x50, 99, 0]), 4, &mut s_over);
+        assert_eq!(s_over.col_count, 45);
     }
 }

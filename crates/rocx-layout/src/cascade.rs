@@ -3185,6 +3185,12 @@ pub(crate) fn parse_twips_measure(raw: &str) -> Option<i32> {
     {
         return Some((pt * 20.0).round() as i32);
     }
+    if trimmed.contains('.')
+        && let Ok(f) = trimmed.parse::<f64>()
+        && f.is_finite()
+    {
+        return Some(f.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32);
+    }
     None
 }
 
@@ -3648,6 +3654,12 @@ mod tests {
         assert!(on_off_str("1"));
         assert!(!on_off_str("0"));
         assert_eq!(parse_twips_measure(" 720 "), Some(720));
+        assert_eq!(parse_twips_measure("10803.999999999998"), Some(10804));
+        assert_eq!(parse_twips_measure("-108.0"), Some(-108));
+        assert_eq!(parse_twips_measure("12.5pt"), Some(250));
+        assert_eq!(parse_twips_measure("NaN"), None);
+        assert_eq!(parse_twips_measure("inf"), None);
+        assert_eq!(parse_twips_measure("99999999999999"), None);
         assert_eq!(parse_twips_measure("bad"), None);
         assert!(clamp_pt(-5.0) >= 0.0);
         assert!(clamp_signed_pt(100_000.0) <= 5000.0);
