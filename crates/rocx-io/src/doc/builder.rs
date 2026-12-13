@@ -1148,7 +1148,7 @@ fn wrap_document_xml(
 
 fn build_styles_xml(
     fmt: &DocFormattingCatalog,
-    _warnings: &mut WarningCollector,
+    warnings: &mut WarningCollector,
 ) -> Result<String, IoError> {
     let mut out = format!(
         r#"{XML_HEADER}<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#
@@ -1169,7 +1169,8 @@ fn build_styles_xml(
         } else {
             st.name.clone()
         };
-        let esc_name = escape_xml_attr(&disp)?;
+        let clean_disp = sanitize_xml_chars(&disp, warnings);
+        let esc_name = escape_xml_attr(&clean_disp)?;
         let _ = write!(
             out,
             r#"<w:style w:type="paragraph" w:styleId="{esc_id}"><w:name w:val="{esc_name}"/>"#
@@ -1190,7 +1191,7 @@ fn build_styles_xml(
 
 fn build_numbering_xml(
     fmt: &DocFormattingCatalog,
-    _warnings: &mut WarningCollector,
+    warnings: &mut WarningCollector,
 ) -> Result<Option<String>, IoError> {
     if fmt.lists.lists.is_empty() || fmt.lists.lfo_to_lsid.is_empty() {
         return Ok(None);
@@ -1202,7 +1203,7 @@ fn build_numbering_xml(
         lsid_to_abs.insert(lsid, abs_id);
         let _ = write!(out, r#"<w:abstractNum w:abstractNumId="{abs_id}">"#);
         for (ilvl, lvl) in levels.iter().enumerate() {
-            write_num_level(ilvl, lvl, &mut out)?;
+            write_num_level(ilvl, lvl, &mut out, warnings)?;
         }
         out.push_str("</w:abstractNum>");
     }
@@ -1219,7 +1220,12 @@ fn build_numbering_xml(
     Ok(Some(out))
 }
 
-fn write_num_level(ilvl: usize, lvl: &DocListLevel, out: &mut String) -> Result<(), IoError> {
+fn write_num_level(
+    ilvl: usize,
+    lvl: &DocListLevel,
+    out: &mut String,
+    warnings: &mut WarningCollector,
+) -> Result<(), IoError> {
     let num_fmt = match lvl.nfc {
         0 => "decimal",
         1 => "upperRoman",
@@ -1246,7 +1252,8 @@ fn write_num_level(ilvl: usize, lvl: &DocListLevel, out: &mut String) -> Result<
             })
             .collect()
     };
-    let esc_txt = escape_xml_attr(&txt)?;
+    let clean_txt = sanitize_xml_chars(&txt, warnings);
+    let esc_txt = escape_xml_attr(&clean_txt)?;
     let _ = write!(
         out,
         r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="{}"/><w:numFmt w:val="{num_fmt}"/><w:lvlText w:val="{esc_txt}"/><w:pPr><w:ind w:left="{}" w:hanging="360"/></w:pPr></w:lvl>"#,
@@ -1301,11 +1308,12 @@ fn write_core_field(
 
 fn build_doc_rels_xml(
     rels: &[(String, String, String, bool)],
-    _warnings: &mut WarningCollector,
+    warnings: &mut WarningCollector,
 ) -> Result<String, IoError> {
     let mut out = format!(r#"{XML_HEADER}<Relationships xmlns="{OPC_RELS_NS}">"#);
     for (id, ty, target, external) in rels {
-        let esc_t = escape_xml_attr(target)?;
+        let clean_target = sanitize_xml_chars(target, warnings);
+        let esc_t = escape_xml_attr(&clean_target)?;
         let mode = if *external {
             r#" TargetMode="External""#
         } else {
@@ -1563,5 +1571,86 @@ mod tests {
                 "expected external hyperlink `{url}` owned by `{owner}` in {ext:?}"
             );
         }
+    }
+
+    #[test]
+    fn sanitizes_forbidden_xml_control_chars_in_styles_numbering_and_rels() {
+        use super::{
+            DocFormattingCatalog, WordFib, build_doc_rels_xml, build_numbering_xml,
+            build_styles_xml,
+        };
+        use crate::doc::sprm::{DocListLevel, DocStyleEntry};
+
+        let fib = WordFib {
+            is_ww8: true,
+            n_fib: 0x00C1,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: 0,
+            ccp_ftn: 0,
+            ccp_hdd: 0,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb::default(),
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        };
+        let mut fmt = DocFormattingCatalog::parse(&[], &[], &fib).expect("empty formatting catalog");
+        fmt.styles.insert(
+            20,
+            DocStyleEntry {
+                istd: 20,
+                sti: 0x0FFE,
+                is_para: true,
+                name: "Bad\x0BName\x1F".to_owned(),
+                chp: Default::default(),
+            },
+        );
+        fmt.lists.lists.insert(
+            7,
+            vec![DocListLevel {
+                nfc: 0,
+                start_at: 1,
+                text: "\u{0000}.\x0B\x0C".to_owned(),
+            }],
+        );
+        fmt.lists.lfo_to_lsid.push(7);
+
+        let mut warnings = WarningCollector::new(32);
+        let styles_xml = build_styles_xml(&fmt, &mut warnings).expect("styles XML sanitized");
+        assert!(styles_xml.contains("BadName"));
+        let num_xml = build_numbering_xml(&fmt, &mut warnings)
+            .expect("numbering XML sanitized")
+            .expect("numbering present");
+        assert!(num_xml.contains("%1.") || num_xml.contains("1."));
+        let rels = vec![(
+            "rId1".to_owned(),
+            REL_TYPE_HYPERLINK.to_owned(),
+            "https://example.com/\x0Bbad".to_owned(),
+            true,
+        )];
+        let rels_xml = build_doc_rels_xml(&rels, &mut warnings).expect("rels XML sanitized");
+        assert!(rels_xml.contains("https://example.com/bad"));
+        let built_warnings = warnings.into_warnings();
+        assert_eq!(built_warnings.len(), 3);
+        assert!(
+            built_warnings
+                .iter()
+                .all(|w| w.kind == ImportWarningKind::Repair)
+        );
     }
 }

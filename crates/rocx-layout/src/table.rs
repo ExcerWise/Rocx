@@ -22,6 +22,10 @@ const MAX_TABLE_ROWS: usize = 16_384;
 const MAX_TABLE_CELLS: usize = 65_536;
 const MIN_COLUMN_PT: f64 = 1.0;
 
+pub(super) fn ordered_pair(a: f64, b: f64) -> (f64, f64) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
 /// Shared pass-level services threaded from `line_break::run_layout_pass` into table preparation.
 pub(crate) struct TablePassServices<'a> {
     pub(crate) pkg: &'a OoxmlPackage,
@@ -233,6 +237,7 @@ mod grid {
         pub(super) table_style_id: Option<String>,
         pub(super) tbl_w: TblWidth,
         pub(super) is_fixed_layout: bool,
+        pub(super) bidi_visual: bool,
         pub(super) align: TableAlign,
         pub(super) indent_pt: f64,
         pub(super) float_spec: Option<TableFloatSpec>,
@@ -274,6 +279,7 @@ mod grid {
 
         let tbl_w = read_table_width(tbl_pr, &style_chain);
         let is_fixed_layout = read_is_fixed_layout(tbl_pr, &style_chain);
+        let bidi_visual = read_bidi_visual(tbl_pr, &style_chain);
         let align = read_table_align(tbl_pr, &style_chain);
         let indent_pt = read_table_indent(tbl_pr, &style_chain, depth);
         let float_spec = if depth == 0 {
@@ -333,6 +339,7 @@ mod grid {
             table_style_id: style_id,
             tbl_w,
             is_fixed_layout,
+            bidi_visual,
             align,
             indent_pt,
             float_spec,
@@ -1258,10 +1265,12 @@ mod grid {
         };
 
         let total_w: f64 = widths.iter().sum();
-        let x0_offset = match parsed.align {
-            TableAlign::Left => parsed.indent_pt,
-            TableAlign::Center => ((container_width - total_w) * 0.5).max(0.0),
-            TableAlign::Right => (container_width - total_w).max(0.0),
+        let x0_offset = match (parsed.bidi_visual, parsed.align) {
+            (false, TableAlign::Left) => parsed.indent_pt,
+            (true, TableAlign::Left) => container_width - total_w - parsed.indent_pt,
+            (_, TableAlign::Center) => ((container_width - total_w) * 0.5).max(0.0),
+            (false, TableAlign::Right) => (container_width - total_w).max(0.0),
+            (true, TableAlign::Right) => 0.0,
         };
         (widths, x0_offset)
     }
@@ -1619,6 +1628,31 @@ mod grid {
         fixed
     }
 
+    fn read_bidi_visual(
+        tbl_pr: Option<&OoxmlElement>,
+        style_chain: &[(
+            &rocx_store::StyleDefinition,
+            &crate::cascade::StyleTableMargins,
+        )],
+    ) -> bool {
+        let mut bidi = false;
+        for (def, _) in style_chain {
+            for prop in &def.tbl_pr {
+                if prop.local_name == "bidiVisual" {
+                    bidi = prop
+                        .attributes
+                        .get("val")
+                        .map(String::as_str)
+                        .is_none_or(on_off_str);
+                }
+            }
+        }
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "bidiVisual")) {
+            return wml_attr(el, "val").is_none_or(on_off_str);
+        }
+        bidi
+    }
+
     fn read_table_align(
         tbl_pr: Option<&OoxmlElement>,
         style_chain: &[(
@@ -1667,10 +1701,26 @@ mod grid {
                 }
             }
         }
-        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "tblInd"))
-            && let TblWidth::Dxa(pt) = parse_width_elem(el)
-        {
-            ind = pt;
+        if let Some(el) = tbl_pr.and_then(|p| find_wml_child(p, "tblInd")) {
+            let ty = wml_attr(el, "type").unwrap_or("dxa");
+            match ty {
+                "nil" | "auto" => {}
+                "dxa" => {
+                    if let Some(raw) = wml_attr(el, "w")
+                        && let Some(tw) = parse_twips_measure(raw)
+                    {
+                        ind = Twips(tw)
+                            .to_points()
+                            .value()
+                            .clamp(-MAX_PARAGRAPH_SPACING_PT, MAX_PARAGRAPH_SPACING_PT);
+                    }
+                }
+                _ => {
+                    if let TblWidth::Dxa(pt) = parse_width_elem(el) {
+                        ind = pt;
+                    }
+                }
+            }
         }
         if depth > 0 { ind.max(0.0) } else { ind }
     }
@@ -2528,13 +2578,15 @@ mod borders {
                     continue;
                 }
                 if let Some(prev) = active_spec.take() {
-                    push_horiz_border(&mut out, &prev, col_xs[run_start_col], col_xs[c], y);
+                    let (bx0, bx1) = super::ordered_pair(col_xs[run_start_col], col_xs[c]);
+                    push_horiz_border(&mut out, &prev, bx0, bx1, y);
                 }
                 run_start_col = c;
                 active_spec = spec;
             }
             if let Some(prev) = active_spec {
-                push_horiz_border(&mut out, &prev, col_xs[run_start_col], col_xs[col_count], y);
+                let (bx0, bx1) = super::ordered_pair(col_xs[run_start_col], col_xs[col_count]);
+                push_horiz_border(&mut out, &prev, bx0, bx1, y);
             }
         }
 
@@ -4254,7 +4306,7 @@ mod row_pagination {
     ) -> TableBox {
         let table_x0 = pos.x0;
         let table_y0 = pos.y0;
-        let col_xs = build_col_xs(table_x0, &table.col_widths_pt);
+        let col_xs = build_col_xs(table_x0, &table.col_widths_pt, table.parsed.bidi_visual);
         let mut row_boxes = Vec::with_capacity(frag_rows.len());
         let mut border_slices = Vec::with_capacity(frag_rows.len());
 
@@ -4337,8 +4389,10 @@ mod row_pagination {
             return materialize_vmerge_continue_cell(ctx, fr_idx, cell, mstate);
         }
 
-        let cx0 = ctx.col_xs[cell.col_start];
-        let cx1 = ctx.col_xs[cell.col_start + cell.grid_span];
+        let (cx0, cx1) = super::ordered_pair(
+            ctx.col_xs[cell.col_start],
+            ctx.col_xs[cell.col_start + cell.grid_span],
+        );
         let (span_rows, span_y1, ends_group) = if fr.is_repeated_header {
             (1, row_y1, true)
         } else {
@@ -4512,8 +4566,10 @@ mod row_pagination {
             fr_idx,
             anchor_cell.vmerge_end_row,
         );
-        let cx0 = ctx.col_xs[cell.col_start];
-        let cx1 = ctx.col_xs[cell.col_start + cell.grid_span];
+        let (cx0, cx1) = super::ordered_pair(
+            ctx.col_xs[cell.col_start],
+            ctx.col_xs[cell.col_start + cell.grid_span],
+        );
         let crect = Rect::new(cx0, row_y0, cx1, span_y1);
         if let Some(shd) = cell.shading.or(anchor_cell.shading) {
             mstate.shadings.push(ShadingBox {
@@ -4852,13 +4908,22 @@ mod row_pagination {
         (span, end_y1, last_src >= vmerge_end_row)
     }
 
-    fn build_col_xs(table_x0: f64, col_widths: &[f64]) -> Vec<f64> {
+    fn build_col_xs(table_x0: f64, col_widths: &[f64], bidi_visual: bool) -> Vec<f64> {
         let mut xs = Vec::with_capacity(col_widths.len() + 1);
-        let mut x = table_x0;
-        xs.push(x);
-        for &w in col_widths {
-            x += w;
+        if bidi_visual {
+            let mut x = table_x0 + col_widths.iter().sum::<f64>();
             xs.push(x);
+            for &w in col_widths {
+                x -= w;
+                xs.push(x);
+            }
+        } else {
+            let mut x = table_x0;
+            xs.push(x);
+            for &w in col_widths {
+                x += w;
+                xs.push(x);
+            }
         }
         xs
     }
@@ -4939,10 +5004,70 @@ mod tests {
         assert_eq!(t.rows[0].cells.len(), 2);
         assert_eq!(t.rows[0].cells[0].grid_span, 2);
         assert_eq!(t.rows[0].cells[1].row_span, 2);
-        assert!(t.rows[0].cells[1].rect.x0 > t.rows[0].cells[0].rect.x0);
+        assert!(t.rows[0].cells[0].rect.x0 > t.rows[0].cells[1].rect.x0);
+        assert!(t.rows[0].cells[0].rect.x0 < t.rows[0].cells[0].rect.x1);
+        assert!(t.rows[0].cells[1].rect.x0 < t.rows[0].cells[1].rect.x1);
         assert!((t.rows[0].rect.height() - 36.0).abs() < 0.2);
         assert!(!t.borders.is_empty());
         assert!(!t.shadings.is_empty());
+    }
+
+    #[test]
+    fn bidi_visual_reverses_columns_applies_rtl_indent_and_respects_val_zero() {
+        let rtl_tbl = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:bidiVisual/>
+                    <w:tblW w:w="6000" w:type="dxa"/>
+                    <w:tblInd w:w="-400" w:type="dxa"/>
+                    <w:tblLayout w:type="fixed"/>
+                    <w:tblBorders>
+                        <w:top w:val="single" w:sz="4" w:color="000000"/>
+                        <w:bottom w:val="single" w:sz="4" w:color="000000"/>
+                    </w:tblBorders>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="4000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:shd w:val="clear" w:fill="DDDDDD"/></w:tcPr><w:p><w:r><w:t>FirstLogical</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>SecondLogical</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(rtl_tbl, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let t = tables[0].1;
+        // Letter width = 612pt, 1in margins => content x = 72..540; tblW = 300pt; tblInd = -20pt => right edge at 560, left edge at 260.
+        assert!((t.rect.x1 - 560.0).abs() < 0.2, "got rect {:?}", t.rect);
+        assert!((t.rect.x0 - 260.0).abs() < 0.2, "got rect {:?}", t.rect);
+        let c0 = &t.rows[0].cells[0];
+        let c1 = &t.rows[0].cells[1];
+        assert!((c0.rect.x0 - 460.0).abs() < 0.2 && (c0.rect.x1 - 560.0).abs() < 0.2);
+        assert!((c1.rect.x0 - 260.0).abs() < 0.2 && (c1.rect.x1 - 460.0).abs() < 0.2);
+        assert!(
+            t.borders
+                .iter()
+                .all(|b| b.rect.x0 <= b.rect.x1 && b.rect.y0 <= b.rect.y1)
+        );
+        assert!(t.shadings.iter().all(|s| s.rect.x0 < s.rect.x1));
+
+        let off_tbl = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:bidiVisual w:val="0"/>
+                    <w:tblW w:w="6000" w:type="dxa"/>
+                    <w:tblLayout w:type="fixed"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="4000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:p><w:r><w:t>LeftLogical</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>RightLogical</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let off_layout = layout_wml(off_tbl, "", "");
+        let off_tables = collect_tables(&off_layout);
+        let t_off = off_tables[0].1;
+        assert!((t_off.rect.x0 - 72.0).abs() < 0.2);
+        assert!(t_off.rows[0].cells[0].rect.x0 < t_off.rows[0].cells[1].rect.x0);
     }
 
     #[test]
