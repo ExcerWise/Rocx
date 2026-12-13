@@ -6305,6 +6305,7 @@ dependencies = [
  "base64 0.22.1",
  "chardetng",
  "encoding_rs",
+ "flate2",
  "hayro-interpret",
  "hayro-syntax",
  "image",

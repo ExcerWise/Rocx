@@ -9,6 +9,7 @@ publish = false
 base64 = { workspace = true }
 chardetng = { workspace = true }
 encoding_rs = { workspace = true }
+flate2 = { workspace = true }
 rocx-contracts = { workspace = true }
 rocx-fonts = { workspace = true }
 rocx-layout = { workspace = true }
