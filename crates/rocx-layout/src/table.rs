@@ -293,13 +293,13 @@ mod grid {
         if raw_rows.is_empty() {
             return None;
         }
-        let float_spec = if depth == 0 {
-            tbl_pr
-                .and_then(parse_tbl_p_pr)
-                .or_else(|| infer_framed_table_float_spec(&raw_rows, mode))
-        } else {
-            None
-        };
+        let float_spec = tbl_pr.and_then(parse_tbl_p_pr).or_else(|| {
+            if depth == 0 {
+                infer_framed_table_float_spec(&raw_rows, mode)
+            } else {
+                None
+            }
+        });
 
         let col_count = if has_explicit_grid {
             raw_grid_cols.len().min(MAX_TABLE_COLS)
@@ -5020,6 +5020,8 @@ mod row_pagination {
             CellBoxOrigin {
                 x0: content_x0,
                 x1: content_x1,
+                cell_x0: cx0,
+                cell_x1: cx1,
                 y0: content_y0,
                 max_y1: span_y1,
             },
@@ -5211,6 +5213,8 @@ mod row_pagination {
             CellBoxOrigin {
                 x0: content_x0,
                 x1: content_x1,
+                cell_x0: cx0,
+                cell_x1: cx1,
                 y0: row_y0 + valign_dy,
                 max_y1: span_y1,
             },
@@ -5227,8 +5231,25 @@ mod row_pagination {
     struct CellBoxOrigin {
         x0: f64,
         x1: f64,
+        cell_x0: f64,
+        cell_x1: f64,
         y0: f64,
         max_y1: f64,
+    }
+
+    /// Word positions nested floating tables (`<w:tblpPr>`) relative to the enclosing cell outer box.
+    fn compute_nested_float_x(
+        cell_x0: f64,
+        cell_x1: f64,
+        fp: TableFloatSpec,
+        table_w: f64,
+    ) -> f64 {
+        match fp.x_spec {
+            Some(FloatXSpec::Left) => cell_x0,
+            Some(FloatXSpec::Center) => cell_x0 + ((cell_x1 - cell_x0) - table_w) * 0.5,
+            Some(FloatXSpec::Right) => cell_x1 - table_w,
+            None => cell_x0 + fp.x_pt,
+        }
     }
 
     struct CellLayoutFlags {
@@ -5300,7 +5321,12 @@ mod row_pagination {
                     if let Some(pr) = prev_para {
                         cur_y += pr.para_style.space_after_pt;
                     }
-                    let nested_x0 = origin.x0 + nt.table_x0_offset_pt;
+                    let nested_x0 = match nt.parsed.float_spec {
+                        Some(fp) => {
+                            compute_nested_float_x(origin.cell_x0, origin.cell_x1, fp, nt.table_width_pt)
+                        }
+                        None => origin.x0 + nt.table_x0_offset_pt,
+                    };
                     let slices: Vec<RowFragBuild> = (0..nt.parsed.rows.len())
                         .map(|r| RowFragBuild {
                             src_row_idx: r,
@@ -6185,5 +6211,65 @@ mod tests {
             fill_line_w <= 525.0,
             "autofit fill-in underscore table must stay capped at tblGrid/avail_w (<= 525pt), got {fill_line_w}"
         );
+    }
+
+    #[test]
+    fn nested_floating_tables_align_to_enclosing_cell_regardless_of_horz_anchor() {
+        let body = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="9000" w:type="dxa"/>
+                    <w:tblLayout w:type="fixed"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>LeftCol</w:t></w:r></w:p></w:tc>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>
+                        <w:tbl>
+                            <w:tblPr><w:tblpPr w:horzAnchor="page" w:vertAnchor="text" w:tblpX="1000" w:tblpY="0"/><w:tblW w:w="2000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                            <w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Num</w:t></w:r></w:p></w:tc></w:tr>
+                        </w:tbl>
+                        <w:p><w:r><w:t>Gap1</w:t></w:r></w:p>
+                        <w:tbl>
+                            <w:tblPr><w:tblpPr w:horzAnchor="text" w:vertAnchor="text" w:tblpXSpec="center" w:tblpY="0"/><w:tblW w:w="2000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                            <w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Center</w:t></w:r></w:p></w:tc></w:tr>
+                        </w:tbl>
+                        <w:p><w:r><w:t>Gap2</w:t></w:r></w:p>
+                        <w:tbl>
+                            <w:tblPr><w:tblpPr w:horzAnchor="margin" w:vertAnchor="text" w:tblpXSpec="right" w:tblpY="0"/><w:tblW w:w="2000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                            <w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:tc></w:tr>
+                        </w:tbl>
+                        <w:p><w:r><w:t>Gap3</w:t></w:r></w:p>
+                        <w:tbl>
+                            <w:tblPr><w:tblpPr w:horzAnchor="text" w:vertAnchor="text" w:tblpXSpec="left" w:tblpY="0"/><w:tblW w:w="2000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                            <w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Left</w:t></w:r></w:p></w:tc></w:tr>
+                        </w:tbl>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let cell = &tables[0].1.rows[0].cells[1];
+        let cell_x0 = cell.rect.x0;
+        let cell_x1 = cell.rect.x1;
+        let nested: Vec<_> = cell
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                BlockBox::Table(t) => Some(t.as_ref()),
+                BlockBox::Paragraph(_) | BlockBox::SubDocument(_) => None,
+            })
+            .collect();
+        assert_eq!(nested.len(), 4);
+        assert!((nested[0].rect.x0 - (cell_x0 + 50.0)).abs() < 0.2);
+        assert!((nested[1].rect.x0 - (cell_x0 + ((cell_x1 - cell_x0) - 100.0) * 0.5)).abs() < 0.2);
+        assert!((nested[2].rect.x1 - cell_x1).abs() < 0.2);
+        assert!((nested[3].rect.x0 - cell_x0).abs() < 0.2);
     }
 }
