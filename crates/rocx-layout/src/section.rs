@@ -295,8 +295,22 @@ pub(crate) fn r_attr<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a str> {
 
 pub(crate) fn attr_signed_twips_f64(el: &OoxmlElement, name: &str) -> Option<f64> {
     let raw = wml_attr(el, name)?;
-    let parsed = raw.trim().parse::<i64>().ok()?;
-    let pt = parsed as f64 / 20.0;
+    let trimmed = raw.trim();
+    let pt = if let Ok(parsed) = trimmed.parse::<i64>() {
+        parsed as f64 / 20.0
+    } else if let Some(pt_str) = trimmed.strip_suffix("pt") {
+        let val = pt_str.trim().parse::<f64>().ok()?;
+        if !val.is_finite() {
+            return None;
+        }
+        val
+    } else {
+        let tw = trimmed.parse::<f64>().ok()?;
+        if !tw.is_finite() {
+            return None;
+        }
+        tw / 20.0
+    };
     Some(pt.clamp(
         -MAX_PARAGRAPH_SPACING_PT * 2.0,
         MAX_PARAGRAPH_SPACING_PT * 2.0,
@@ -618,7 +632,7 @@ fn parse_line_numbering(el: &OoxmlElement) -> LineNumberingSpec {
             ) as u32
         });
     let distance_twips = wml_attr(el, "distance")
-        .and_then(|v| v.trim().parse::<i32>().ok())
+        .and_then(crate::cascade::parse_twips_measure)
         .map(|v| v.clamp(0, LineNumberingSpec::MAX_DISTANCE_TWIPS));
     let restart = wml_attr(el, "restart")
         .and_then(LineNumberRestart::from_wml_str)
@@ -1583,5 +1597,49 @@ mod tests {
             layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
         assert!((layout.pages[0].width_pt - 420.95).abs() < 0.2);
         assert!((layout.pages[0].height_pt - 595.30).abs() < 0.2);
+    }
+
+    #[test]
+    fn parse_pg_mar_and_pg_sz_accept_decimal_twips_and_pt_units() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Decimal section margins</w:t></w:r></w:p>
+                <w:sectPr>
+                    <w:pgSz w:w="11909.0" w:h="16834.5"/>
+                    <w:pgMar w:top="566.9291338582677" w:right="566.9291338582677" w:bottom="566.9291338582677" w:left="566.9291338582677" w:header="36pt" w:footer="720.0"/>
+                </w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let page = &layout.pages[0];
+        let col = &page.columns[0];
+        assert!((page.width_pt - 595.45).abs() < 0.1, "got {}", page.width_pt);
+        assert!((page.height_pt - 841.725).abs() < 0.1, "got {}", page.height_pt);
+        assert!((col.rect.x0 - 28.346).abs() < 0.1, "got x0={}", col.rect.x0);
+        assert!(
+            (col.rect.x1 - (595.45 - 28.346)).abs() < 0.1,
+            "got x1={}",
+            col.rect.x1
+        );
+        assert!((col.rect.y0 - 28.346).abs() < 0.1, "got y0={}", col.rect.y0);
+
+        let invalid_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Fallback on non-finite</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="infpt" w:bottom="720" w:left="NaN"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let invalid_pkg = build_test_pkg(&invalid_doc, &styles, &settings, None, None);
+        let invalid_layout = layout_document_full(&invalid_pkg, &measurer, None, &LayoutOptions::default())
+            .expect("non-finite margins fall back safely");
+        assert!((invalid_layout.pages[0].columns[0].rect.x0 - 72.0).abs() < 0.1);
+        assert!(
+            (invalid_layout.pages[0].columns[0].rect.x1 - (612.0 - 72.0)).abs() < 0.1
+        );
     }
 }
