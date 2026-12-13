@@ -1588,7 +1588,7 @@ fn write_sect_pr_xml(
     if let Some(t) = sec_type {
         let _ = write!(out, r#"<w:type w:val="{t}"/>"#);
     }
-    let orient = if sec.landscape {
+    let orient = if sec.landscape && sec.width_twips > sec.height_twips {
         r#" w:orient="landscape""#
     } else {
         ""
@@ -2790,6 +2790,27 @@ mod tests {
         assert!(sec_out.contains(
             r#"<w:pgMar w:top="1000" w:right="1440" w:bottom="1200" w:left="1440" w:header="567" w:footer="425" w:gutter="0"/>"#
         ));
+
+        let mismatched_land = DocSectionProps {
+            width_twips: 8419,
+            height_twips: 11906,
+            landscape: true,
+            ..DocSectionProps::default()
+        };
+        let mut land_out = String::new();
+        write_sect_pr_xml(&mismatched_land, None, None, &mut land_out);
+        assert!(land_out.contains(r#"<w:pgSz w:w="8419" w:h="11906"/>"#));
+        assert!(!land_out.contains(r#"w:orient="landscape""#));
+
+        let true_land = DocSectionProps {
+            width_twips: 16838,
+            height_twips: 11906,
+            landscape: true,
+            ..DocSectionProps::default()
+        };
+        let mut true_land_out = String::new();
+        write_sect_pr_xml(&true_land, None, None, &mut true_land_out);
+        assert!(true_land_out.contains(r#"<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>"#));
     }
 
     #[test]

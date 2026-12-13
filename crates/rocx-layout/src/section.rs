@@ -699,11 +699,6 @@ fn parse_pg_sz(el: &OoxmlElement, width_pt: &mut f64, height_pt: &mut f64) {
     if let Some(h) = attr_signed_twips_f64(el, "h") {
         *height_pt = h.max(72.0);
     }
-    match wml_attr(el, "orient") {
-        Some("landscape") if *height_pt > *width_pt => std::mem::swap(width_pt, height_pt),
-        Some("portrait") if *width_pt > *height_pt => std::mem::swap(width_pt, height_pt),
-        _ => {}
-    }
 }
 
 fn parse_break_type(val: Option<&str>) -> SectionBreakType {
@@ -1570,5 +1565,23 @@ mod tests {
         assert!((s2.margin_width_pt - 451.3).abs() < 0.5);
         assert!((s2.margin_height_pt - 697.9).abs() < 0.5);
         assert!((s2.column_width_pt - (451.3 - 36.0) * 0.5).abs() < 0.5);
+    }
+
+    #[test]
+    fn parse_pg_sz_honors_explicit_dimensions_when_orient_mismatches() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>A5 booklet</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="8419" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert!((layout.pages[0].width_pt - 420.95).abs() < 0.2);
+        assert!((layout.pages[0].height_pt - 595.30).abs() < 0.2);
     }
 }
