@@ -822,6 +822,7 @@ struct DocTableRow<'a> {
     cant_split: bool,
     is_header: bool,
     jc: Option<u8>,
+    table_float: crate::doc::sprm::DocTableFloatProps,
     cell_props: Vec<crate::doc::sprm::DocTableCellProps>,
 }
 
@@ -850,6 +851,7 @@ fn collect_table_rows<'a>(paras: &'a [DocParagraph]) -> Vec<DocTableRow<'a>> {
                     cant_split: p.para_props.table_cant_split,
                     is_header: p.para_props.table_header,
                     jc: p.para_props.table_jc,
+                    table_float: p.para_props.table_float,
                     cell_props: p.para_props.table_cell_props.clone(),
                 });
             }
@@ -871,6 +873,7 @@ fn collect_table_rows<'a>(paras: &'a [DocParagraph]) -> Vec<DocTableRow<'a>> {
             cant_split: false,
             is_header: false,
             jc: None,
+            table_float: crate::doc::sprm::DocTableFloatProps::default(),
             cell_props: Vec::new(),
         });
     }
@@ -1075,6 +1078,62 @@ fn emit_table_cell(
     Ok(())
 }
 
+fn write_tblp_pr_xml(fp: crate::doc::sprm::DocTableFloatProps, out: &mut String) {
+    if !fp.is_floating() {
+        return;
+    }
+    out.push_str("<w:tblpPr");
+    for (attr, val) in [
+        ("leftFromText", fp.left_from_text),
+        ("rightFromText", fp.right_from_text),
+        ("topFromText", fp.top_from_text),
+        ("bottomFromText", fp.bottom_from_text),
+    ] {
+        if let Some(v) = val
+            && v >= 0
+        {
+            let _ = write!(out, r#" w:{attr}="{v}""#);
+        }
+    }
+    let pc = fp.pc.unwrap_or(0);
+    let vert_anchor = match (pc >> 4) & 3 {
+        0 => "margin",
+        1 => "page",
+        _ => "text",
+    };
+    let horz_anchor = match (pc >> 6) & 3 {
+        1 => "margin",
+        2 => "page",
+        _ => "text",
+    };
+    let _ = write!(
+        out,
+        r#" w:vertAnchor="{vert_anchor}" w:horzAnchor="{horz_anchor}""#
+    );
+    match fp.dxa_abs {
+        Some(-4) => out.push_str(r#" w:tblpXSpec="center""#),
+        Some(-8) => out.push_str(r#" w:tblpXSpec="right""#),
+        Some(-12) => out.push_str(r#" w:tblpXSpec="inside""#),
+        Some(-16) => out.push_str(r#" w:tblpXSpec="outside""#),
+        Some(x) => {
+            let _ = write!(out, r#" w:tblpX="{x}""#);
+        }
+        None => {}
+    }
+    match fp.dya_abs {
+        Some(-4) => out.push_str(r#" w:tblpYSpec="top""#),
+        Some(-8) => out.push_str(r#" w:tblpYSpec="center""#),
+        Some(-12) => out.push_str(r#" w:tblpYSpec="bottom""#),
+        Some(-16) => out.push_str(r#" w:tblpYSpec="inside""#),
+        Some(-20) => out.push_str(r#" w:tblpYSpec="outside""#),
+        Some(y) => {
+            let _ = write!(out, r#" w:tblpY="{y}""#);
+        }
+        None => {}
+    }
+    out.push_str("/>");
+}
+
 fn render_table_group(
     paras: &[DocParagraph],
     styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
@@ -1091,10 +1150,10 @@ fn render_table_group(
     let left_edge = grid_edges[0];
     let total_w = (grid_edges[grid_cols] - left_edge).max(180);
     let tbl_jc = doc_table_jc_name(rows.first().and_then(|r| r.jc));
-    let _ = write!(
-        out,
-        r#"<w:tbl><w:tblPr><w:tblW w:w="{total_w}" w:type="dxa"/>"#
-    );
+    let tbl_float = rows.first().map(|r| r.table_float).unwrap_or_default();
+    out.push_str("<w:tbl><w:tblPr>");
+    write_tblp_pr_xml(tbl_float, out);
+    let _ = write!(out, r#"<w:tblW w:w="{total_w}" w:type="dxa"/>"#);
     if let Some(jc) = tbl_jc {
         let _ = write!(out, r#"<w:jc w:val="{jc}"/>"#);
     } else if left_edge != 0 {
@@ -1549,11 +1608,24 @@ fn build_styles_xml(
             st.name.clone()
         };
         let clean_disp = sanitize_xml_chars(&disp, warnings);
-        let esc_name = escape_xml_attr(&clean_disp)?;
+        let (raw_primary, raw_aliases) = match clean_disp.split_once(',') {
+            Some((p, a)) => (p.trim(), Some(a.trim())),
+            None => (clean_disp.as_str(), None),
+        };
+        let primary = if raw_primary.is_empty() {
+            sid.as_str()
+        } else {
+            raw_primary
+        };
+        let esc_name = escape_xml_attr(primary)?;
         let _ = write!(
             out,
             r#"<w:style w:type="paragraph" w:styleId="{esc_id}"><w:name w:val="{esc_name}"/>"#
         );
+        if let Some(aliases) = raw_aliases.filter(|a| !a.is_empty()) {
+            let esc_aliases = escape_xml_attr(aliases)?;
+            let _ = write!(out, r#"<w:aliases w:val="{esc_aliases}"/>"#);
+        }
         if let Some(base_istd) = st.based_on
             && !istd_has_cycle(istd, base_istd, &fmt.styles)
             && let Some(base_sid) = id_by_istd.get(&base_istd)
@@ -1611,15 +1683,20 @@ fn write_tabs_xml(stops: &[crate::doc::sprm::DocTabStop], out: &mut String) {
             2 => "right",
             3 => "decimal",
             4 => "bar",
+            5 => "clear",
             6 => "num",
             _ => "left",
         };
-        let leader = match stop.leader {
-            1 => Some("dot"),
-            2 => Some("hyphen"),
-            3 | 4 => Some("underscore"),
-            5 => Some("middleDot"),
-            _ => None,
+        let leader = if stop.jc == 5 {
+            None
+        } else {
+            match stop.leader {
+                1 => Some("dot"),
+                2 => Some("hyphen"),
+                3 | 4 => Some("underscore"),
+                5 => Some("middleDot"),
+                _ => None,
+            }
         };
         let _ = write!(out, r#"<w:tab w:val="{val}" w:pos="{}""#, stop.pos_twips);
         if let Some(l) = leader {
@@ -2690,6 +2767,160 @@ mod tests {
         ));
         assert!(xml.contains(
             r#"<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:suff w:val="nothing"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>"#
+        ));
+    }
+
+    #[test]
+    fn emits_clear_tab_floating_tblp_pr_and_splits_style_name_aliases() {
+        use super::{
+            DocFormattingCatalog, DocInlineItem, DocParagraph, WordFib, build_styles_xml,
+            render_table_group, write_ppr_xml, write_tblp_pr_xml,
+        };
+        use crate::doc::sprm::{
+            DocCharProps, DocParaProps, DocStyleEntry, DocTabStop, DocTableFloatProps,
+        };
+
+        // 1) Clear tab stop (jc=5) omits leader and emits w:val="clear".
+        let pp = DocParaProps {
+            tab_stops: vec![
+                DocTabStop {
+                    pos_twips: 4320,
+                    jc: 5,
+                    leader: 1,
+                },
+                DocTabStop {
+                    pos_twips: 8640,
+                    jc: 2,
+                    leader: 1,
+                },
+            ],
+            ..DocParaProps::default()
+        };
+        let mut ppr_out = String::new();
+        write_ppr_xml(&pp, &BTreeMap::new(), None, None, &mut ppr_out);
+        assert!(ppr_out.contains(
+            r#"<w:tabs><w:tab w:val="clear" w:pos="4320"/><w:tab w:val="right" w:pos="8640" w:leader="dot"/></w:tabs>"#
+        ));
+
+        // 2) Floating table emits <w:tblpPr .../> immediately before <w:tblW .../> for numeric & symbolic specs.
+        let mut sym_out = String::new();
+        write_tblp_pr_xml(
+            DocTableFloatProps {
+                pc: Some(0x50), // horzAnchor=margin (1), vertAnchor=page (1)
+                dxa_abs: Some(-8),
+                dya_abs: Some(-12),
+                left_from_text: Some(180),
+                top_from_text: None,
+                right_from_text: Some(180),
+                bottom_from_text: Some(-1),
+            },
+            &mut sym_out,
+        );
+        assert_eq!(
+            sym_out,
+            r#"<w:tblpPr w:leftFromText="180" w:rightFromText="180" w:vertAnchor="page" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpYSpec="bottom"/>"#
+        );
+
+        let fib = WordFib {
+            is_ww8: false,
+            n_fib: 0,
+            table_stream_name: "1Table",
+            f_complex: false,
+            ww6_fc_min: 0,
+            ww6_fc_mac: 0,
+            ccp_text: 0,
+            ccp_ftn: 0,
+            ccp_hdd: 0,
+            ccp_atn: 0,
+            ccp_edn: 0,
+            stsh: FcLcb::default(),
+            plcffnd_ref: FcLcb::default(),
+            plcffnd_txt: FcLcb::default(),
+            plcfand_ref: FcLcb::default(),
+            plcfand_txt: FcLcb::default(),
+            plcfsed: FcLcb::default(),
+            plcfhdd: FcLcb::default(),
+            plcfbte_chpx: FcLcb::default(),
+            plcfbte_papx: FcLcb::default(),
+            sttbf_ffn: FcLcb::default(),
+            clx: FcLcb::default(),
+            plcfend_ref: FcLcb::default(),
+            plcfend_txt: FcLcb::default(),
+            plf_lst: FcLcb::default(),
+            plf_lfo: FcLcb::default(),
+        };
+        let mut fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let paras = vec![
+            DocParagraph {
+                para_props: DocParaProps {
+                    in_table: true,
+                    ..DocParaProps::default()
+                },
+                ends_cell: true,
+                sect_pr: None,
+                runs: vec![DocInlineItem::Text {
+                    text: "Date Revised:".to_owned(),
+                    chp: DocCharProps::default(),
+                }],
+            },
+            DocParagraph {
+                para_props: DocParaProps {
+                    in_table: true,
+                    is_ttp: true,
+                    table_col_edges_twips: vec![-108, 1163],
+                    table_col_widths_twips: vec![1271],
+                    table_float: DocTableFloatProps {
+                        pc: Some(0xA0),
+                        dxa_abs: Some(7921),
+                        dya_abs: Some(6029),
+                        left_from_text: Some(180),
+                        ..DocTableFloatProps::default()
+                    },
+                    ..DocParaProps::default()
+                },
+                ends_cell: false,
+                sect_pr: None,
+                runs: Vec::new(),
+            },
+        ];
+        let mut warnings = WarningCollector::new(16);
+        let mut tbl_out = String::new();
+        render_table_group(&paras, &fmt.styles, &fmt, &mut tbl_out, &mut warnings).unwrap();
+        assert!(tbl_out.starts_with(
+            r#"<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:vertAnchor="text" w:horzAnchor="page" w:tblpX="7921" w:tblpY="6029"/><w:tblW w:w="1271" w:type="dxa"/>"#
+        ));
+
+        // 3) Comma-separated style names split into <w:name> + <w:aliases>.
+        fmt.styles.insert(
+            15,
+            DocStyleEntry {
+                istd: 15,
+                sti: 0x0FFE,
+                based_on: None,
+                is_para: true,
+                name: "List Paragraph,Parágrafo".to_owned(),
+                pap: DocParaProps::default(),
+                chp: DocCharProps::default(),
+            },
+        );
+        fmt.styles.insert(
+            16,
+            DocStyleEntry {
+                istd: 16,
+                sti: 0x0FFE,
+                based_on: None,
+                is_para: true,
+                name: ",OnlyAlias".to_owned(),
+                pap: DocParaProps::default(),
+                chp: DocCharProps::default(),
+            },
+        );
+        let styles_xml = build_styles_xml(&fmt, &mut warnings).unwrap();
+        assert!(
+            styles_xml.contains(r#"<w:name w:val="List Paragraph"/><w:aliases w:val="Parágrafo"/>"#)
+        );
+        assert!(styles_xml.contains(
+            r#"<w:style w:type="paragraph" w:styleId="OnlyAlias"><w:name w:val="OnlyAlias"/><w:aliases w:val="OnlyAlias"/>"#
         ));
     }
 }

@@ -72,6 +72,24 @@ pub(crate) struct DocTableCellProps {
     pub(crate) valign: Option<u8>,
 }
 
+/// Floating-table positioning and wrapping distances decoded from WW8 `TAP`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DocTableFloatProps {
+    pub(crate) pc: Option<u8>,
+    pub(crate) dxa_abs: Option<i16>,
+    pub(crate) dya_abs: Option<i16>,
+    pub(crate) left_from_text: Option<i16>,
+    pub(crate) top_from_text: Option<i16>,
+    pub(crate) right_from_text: Option<i16>,
+    pub(crate) bottom_from_text: Option<i16>,
+}
+
+impl DocTableFloatProps {
+    pub(crate) const fn is_floating(self) -> bool {
+        self.pc.is_some() || self.dxa_abs.is_some() || self.dya_abs.is_some()
+    }
+}
+
 /// Paragraph & table-row formatting properties decoded from WW8 `PAPX` / `STSH`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DocParaProps {
@@ -98,6 +116,7 @@ pub(crate) struct DocParaProps {
     pub(crate) table_cant_split: bool,
     pub(crate) table_header: bool,
     pub(crate) table_jc: Option<u8>,
+    pub(crate) table_float: DocTableFloatProps,
     pub(crate) table_cell_props: Vec<DocTableCellProps>,
     pub(crate) tab_stops: Vec<DocTabStop>,
 }
@@ -685,6 +704,13 @@ fn apply_one_pap_sprm(
         0x9407 => {
             out.table_row_height_twips = read_u16_le(op, 0).map(|v| v as i16);
         }
+        0x360D => out.table_float.pc = Some(op[0]),
+        0x940E => out.table_float.dxa_abs = read_u16_le(op, 0).map(|v| v as i16),
+        0x940F => out.table_float.dya_abs = read_u16_le(op, 0).map(|v| v as i16),
+        0x9410 => out.table_float.left_from_text = read_u16_le(op, 0).map(|v| v as i16),
+        0x9417 => out.table_float.top_from_text = read_u16_le(op, 0).map(|v| v as i16),
+        0x941E => out.table_float.right_from_text = read_u16_le(op, 0).map(|v| v as i16),
+        0x941F => out.table_float.bottom_from_text = read_u16_le(op, 0).map(|v| v as i16),
         0xD608 if op.len() > hdr_len + 1 => {
             decode_table_def(
                 &op[hdr_len..],
@@ -725,7 +751,18 @@ fn apply_tab_changes(data: &[u8], has_close_tol: bool, stops: &mut Vec<DocTabSto
         } else {
             0
         };
+        let before_len = stops.len();
         stops.retain(|s| (i32::from(s.pos_twips) - i32::from(pos)).abs() > tol);
+        if stops.len() == before_len
+            && stops.len() < MAX_DOC_TAB_STOPS
+            && !stops.iter().any(|s| s.pos_twips == pos && s.jc == 5)
+        {
+            stops.push(DocTabStop {
+                pos_twips: pos,
+                jc: 5,
+                leader: 0,
+            });
+        }
     }
 
     let c_add = usize::from(raw_add).min(MAX_DOC_TAB_STOPS);
@@ -1308,5 +1345,86 @@ mod tests {
         assert!(empty.lfo_to_lsid.is_empty());
         let trunc = parse_list_tables(Some(&table[fc_lst as usize..fc_lst as usize + 35]), None, &[]);
         assert!(trunc.lists.is_empty());
+    }
+
+    #[test]
+    fn decodes_style_inherited_tab_clear_and_floating_table_sprms() {
+        use super::{DocParaProps, DocTabStop, DocTableFloatProps, apply_papx_sprms};
+
+        // 0xC60D: cb=6, cDel=2 (4320, 8640), cAdd=0 -> records two jc=5 clear stops.
+        let mut clear_grpprl = vec![0x0D, 0xC6, 6, 2];
+        clear_grpprl.extend_from_slice(&4320i16.to_le_bytes());
+        clear_grpprl.extend_from_slice(&8640i16.to_le_bytes());
+        clear_grpprl.push(0); // cAdd = 0
+
+        let mut props = DocParaProps::default();
+        apply_papx_sprms(&clear_grpprl, &[], 0, &mut props);
+        assert_eq!(
+            props.tab_stops,
+            vec![
+                DocTabStop {
+                    pos_twips: 4320,
+                    jc: 5,
+                    leader: 0,
+                },
+                DocTabStop {
+                    pos_twips: 8640,
+                    jc: 5,
+                    leader: 0,
+                },
+            ]
+        );
+
+        // Subsequent cAdd at 4320 replaces the clear stop cleanly while preserving 8640 clear.
+        let mut add_grpprl = vec![0x0D, 0xC6, 5, 0, 1];
+        add_grpprl.extend_from_slice(&4320i16.to_le_bytes());
+        add_grpprl.push(0x02); // right
+        apply_papx_sprms(&add_grpprl, &[], 0, &mut props);
+        assert_eq!(
+            props.tab_stops,
+            vec![
+                DocTabStop {
+                    pos_twips: 4320,
+                    jc: 2,
+                    leader: 0,
+                },
+                DocTabStop {
+                    pos_twips: 8640,
+                    jc: 5,
+                    leader: 0,
+                },
+            ]
+        );
+
+        // Floating table SPRMs matching 4eb6e7be962c byte sequence plus right/top/bottom padding.
+        let mut float_sprms = vec![
+            0x0D, 0x36, 0xA0, // sprmTPc = 0xA0
+            0x0E, 0x94, 0xF1, 0x1E, // sprmTDxaAbs = 7921
+            0x0F, 0x94, 0x8D, 0x17, // sprmTDyaAbs = 6029
+            0x10, 0x94, 0xB4, 0x00, // sprmTDxaFromText = 180
+        ];
+        float_sprms.extend_from_slice(&[0x17, 0x94]);
+        float_sprms.extend_from_slice(&60i16.to_le_bytes()); // topFromText
+        float_sprms.extend_from_slice(&[0x1E, 0x94]);
+        float_sprms.extend_from_slice(&120i16.to_le_bytes()); // rightFromText
+        float_sprms.extend_from_slice(&[0x1F, 0x94]);
+        float_sprms.extend_from_slice(&90i16.to_le_bytes()); // bottomFromText
+
+        let mut float_props = DocParaProps::default();
+        apply_papx_sprms(&float_sprms, &[], 0, &mut float_props);
+        assert_eq!(
+            float_props.table_float,
+            DocTableFloatProps {
+                pc: Some(0xA0),
+                dxa_abs: Some(7921),
+                dya_abs: Some(6029),
+                left_from_text: Some(180),
+                top_from_text: Some(60),
+                right_from_text: Some(120),
+                bottom_from_text: Some(90),
+            }
+        );
+        assert!(float_props.table_float.is_floating());
+        assert!(!DocTableFloatProps::default().is_floating());
     }
 }
