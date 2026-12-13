@@ -3653,7 +3653,7 @@ fn consume_next_line_atoms(
                 *atom_idx += 1;
             }
             LineAtom::Tab(tab) => {
-                cur_w = advance_cur_w_for_tab(
+                let next_w = advance_cur_w_for_tab(
                     ctx,
                     &tab,
                     line_idx,
@@ -3662,6 +3662,13 @@ fn consume_next_line_atoms(
                     &work[*atom_idx + 1..],
                     line_start_override,
                 )?;
+                if cur_w > 1e-6
+                    && next_w > avail + 1e-6
+                    && has_visible_content_before_break(&work[*atom_idx + 1..])
+                {
+                    return Ok(ConsumedLineStep::plain(cur, false, false));
+                }
+                cur_w = next_w;
                 cur.push(LineAtom::Tab(tab));
                 prev_text_end = None;
                 *atom_idx += 1;
@@ -3785,6 +3792,21 @@ pub(crate) fn initial_line0_cursor_offset(ctx: &LineBuildCtx<'_>) -> Result<f64,
     let start_rel = line_start_rel(ctx, 0);
     let (pen_next, _, _) = compute_list_marker_metrics(ctx, marker, start_rel)?;
     Ok((pen_next - start_rel).max(0.0))
+}
+
+fn has_visible_content_before_break(atoms: &[LineAtom]) -> bool {
+    for atom in atoms {
+        match atom {
+            LineAtom::Break(_) => return false,
+            LineAtom::Drawing(_)
+            | LineAtom::AttachmentCard(_)
+            | LineAtom::Math(_)
+            | LineAtom::NoteRef(_) => return true,
+            LineAtom::Text(t) if !t.text.trim().is_empty() => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn advance_cur_w_for_tab(
@@ -18015,6 +18037,51 @@ mod tests {
         assert!(
             chars[first_end - 1] != ' ' && chars[first_end] != ' ',
             "expected syllable-level break when wordWrap=0"
+        );
+    }
+
+    #[test]
+    fn overflowing_tabs_with_following_text_wrap_while_trailing_tabs_stay() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:defaultTabStop w:val="708"/></w:settings>"#);
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:r><w:t>Left text filling almost the full line width before tabs ___________________________</w:t><w:tab/><w:tab/><w:tab/><w:tab/><w:tab/><w:tab/><w:tab/><w:tab/><w:t>RightLabel</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:r><w:t>Trailing text filling almost the full line width ___________________________</w:t><w:tab/><w:tab/><w:t>   </w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("tab wrap layout");
+
+        let BlockBox::Paragraph(p_wrap) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected paragraph 0");
+        };
+        assert_eq!(p_wrap.lines.len(), 2, "overflowing tabs must wrap to line 2");
+        let last_run = p_wrap.lines[1].runs.last().expect("RightLabel run");
+        // Tab 1 lands on the final stop on line 1; the remaining 7 tabs (7 * 35.4pt = 247.8pt from left margin 72pt => 319.8pt) wrap onto line 2.
+        assert!(
+            (last_run.x_pt - 319.8).abs() < 1.0,
+            "wrapped tabs should position RightLabel at ~319.8pt on line 2, got x_pt={}",
+            last_run.x_pt
+        );
+
+        let BlockBox::Paragraph(p_trail) = &layout.pages[0].columns[0].blocks[1] else {
+            panic!("expected paragraph 1");
+        };
+        assert_eq!(
+            p_trail.lines.len(),
+            1,
+            "trailing whitespace/tabs at end of line must not create a blank line"
         );
     }
 }

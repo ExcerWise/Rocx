@@ -908,7 +908,8 @@ fn write_ppr_xml(
         || pp.page_break_before
         || pp.keep_next
         || pp.keep_lines
-        || pp.outline_lvl.is_some();
+        || pp.outline_lvl.is_some()
+        || !pp.tab_stops.is_empty();
     if !has_props {
         return;
     }
@@ -933,6 +934,31 @@ fn write_ppr_xml(
             out,
             r#"<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{ilfo}"/></w:numPr>"#
         );
+    }
+    if !pp.tab_stops.is_empty() {
+        out.push_str("<w:tabs>");
+        for stop in &pp.tab_stops {
+            let val = match stop.jc {
+                1 => "center",
+                2 => "right",
+                3 => "decimal",
+                4 => "bar",
+                _ => "left",
+            };
+            let leader = match stop.leader {
+                1 => Some("dot"),
+                2 => Some("hyphen"),
+                3 | 4 => Some("underscore"),
+                5 => Some("middleDot"),
+                _ => None,
+            };
+            let _ = write!(out, r#"<w:tab w:val="{val}" w:pos="{}""#, stop.pos_twips);
+            if let Some(l) = leader {
+                let _ = write!(out, r#" w:leader="{l}""#);
+            }
+            out.push_str("/>");
+        }
+        out.push_str("</w:tabs>");
     }
     if pp.space_before_twips.is_some() || pp.space_after_twips.is_some() {
         out.push_str("<w:spacing");
@@ -1651,6 +1677,34 @@ mod tests {
             built_warnings
                 .iter()
                 .all(|w| w.kind == ImportWarningKind::Repair)
+        );
+    }
+
+    #[test]
+    fn write_ppr_xml_emits_tabs_element_for_doc_tab_stops() {
+        use super::write_ppr_xml;
+        use crate::doc::sprm::{DocParaProps, DocTabStop};
+
+        let pp = DocParaProps {
+            tab_stops: vec![
+                DocTabStop {
+                    pos_twips: 2880,
+                    jc: 0,
+                    leader: 0,
+                },
+                DocTabStop {
+                    pos_twips: 8640,
+                    jc: 2,
+                    leader: 1,
+                },
+            ],
+            ..DocParaProps::default()
+        };
+        let mut out = String::new();
+        write_ppr_xml(&pp, &BTreeMap::new(), &mut out);
+        assert_eq!(
+            out,
+            r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="2880"/><w:tab w:val="right" w:pos="8640" w:leader="dot"/></w:tabs></w:pPr>"#
         );
     }
 }

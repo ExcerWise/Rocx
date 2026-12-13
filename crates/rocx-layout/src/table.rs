@@ -1360,8 +1360,18 @@ mod grid {
 
         for (start, span, s_min, s_max) in spans {
             let end = (start + span).min(n);
-            distribute_span_deficit(&mut mins[start..end], s_min);
-            distribute_span_deficit(&mut maxs[start..end], s_max);
+            distribute_span_deficit(
+                &mut mins[start..end],
+                &pref_cols[start..end],
+                &grid_cols[start..end],
+                s_min,
+            );
+            distribute_span_deficit(
+                &mut maxs[start..end],
+                &pref_cols[start..end],
+                &grid_cols[start..end],
+                s_max,
+            );
         }
 
         let mut desired = Vec::with_capacity(n);
@@ -1425,7 +1435,12 @@ mod grid {
         desired
     }
 
-    fn distribute_span_deficit(slice: &mut [f64], needed: f64) {
+    fn distribute_span_deficit(
+        slice: &mut [f64],
+        pref: &[Option<f64>],
+        grid: &[f64],
+        needed: f64,
+    ) {
         if slice.is_empty() {
             return;
         }
@@ -1433,9 +1448,34 @@ mod grid {
         if needed <= cur {
             return;
         }
-        let extra = (needed - cur) / slice.len() as f64;
-        for w in slice.iter_mut() {
-            *w += extra;
+        let mut deficit = needed - cur;
+        let mut targets = Vec::with_capacity(slice.len());
+        let mut headroom = Vec::with_capacity(slice.len());
+        for i in 0..slice.len() {
+            let target_c = pref[i].unwrap_or(grid[i]).max(slice[i]);
+            headroom.push((target_c - slice[i]).max(0.0));
+            targets.push(target_c);
+        }
+        let total_headroom: f64 = headroom.iter().sum();
+        if total_headroom > 0.001 {
+            let fill = deficit.min(total_headroom);
+            for (w, &h) in slice.iter_mut().zip(headroom.iter()) {
+                *w += fill * (h / total_headroom);
+            }
+            deficit -= fill;
+        }
+        if deficit > 0.001 {
+            let target_sum: f64 = targets.iter().sum();
+            if target_sum > 0.001 {
+                for (w, &t) in slice.iter_mut().zip(targets.iter()) {
+                    *w += deficit * (t / target_sum);
+                }
+            } else {
+                let extra = deficit / slice.len() as f64;
+                for w in slice.iter_mut() {
+                    *w += extra;
+                }
+            }
         }
     }
 
@@ -5068,6 +5108,36 @@ mod tests {
         let t_off = off_tables[0].1;
         assert!((t_off.rect.x0 - 72.0).abs() < 0.2);
         assert!(t_off.rows[0].cells[0].rect.x0 < t_off.rows[0].cells[1].rect.x0);
+    }
+
+    #[test]
+    fn autofit_spanning_nowrap_header_respects_narrow_column_preferred_width() {
+        let body = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="8926" w:type="dxa"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="876"/><w:gridCol w:w="8050"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="8926" w:type="dxa"/><w:gridSpan w:val="2"/><w:noWrap/></w:tcPr>
+                        <w:p><w:r><w:t>Very wide spanning table header title inside a two column table</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="876" w:type="dxa"/><w:noWrap/></w:tcPr><w:p><w:r><w:t>AP1</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="8050" w:type="dxa"/><w:noWrap/></w:tcPr><w:p><w:r><w:t>33 000 Kč měsíčně</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 1);
+        let row1 = &tables[0].1.rows[1];
+        let col0_w = row1.cells[0].rect.width();
+        let col1_w = row1.cells[1].rect.width();
+        assert!(
+            (col0_w - 43.8).abs() < 1.0,
+            "narrow col 0 should stay near 876 dxa (43.8pt), got {col0_w}pt (col1={col1_w}pt)"
+        );
     }
 
     #[test]

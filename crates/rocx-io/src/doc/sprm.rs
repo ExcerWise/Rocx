@@ -55,6 +55,14 @@ pub(crate) struct DocCharProps {
     pub(crate) pic_offset: Option<u32>,
 }
 
+/// Explicit custom tab stop decoded from WW8 `sprmPChgTabs` / `sprmPChgTabsPapx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DocTabStop {
+    pub(crate) pos_twips: i16,
+    pub(crate) jc: u8,
+    pub(crate) leader: u8,
+}
+
 /// Paragraph & table-row formatting properties decoded from WW8 `PAPX` / `STSH`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DocParaProps {
@@ -76,6 +84,7 @@ pub(crate) struct DocParaProps {
     pub(crate) keep_lines: bool,
     pub(crate) outline_lvl: Option<u8>,
     pub(crate) table_col_widths_twips: Vec<i32>,
+    pub(crate) tab_stops: Vec<DocTabStop>,
 }
 
 /// Decoded named or built-in style entry from `STSH`.
@@ -474,7 +483,7 @@ fn sprm_operand_len(opcode: u16, rest: &[u8]) -> Option<(usize, usize)> {
                     let del = usize::from(rest[1]);
                     let add_off = 2 + del * 4;
                     let add = usize::from(*rest.get(add_off)?);
-                    return Some((2 + del * 4 + 1 + add * 2, 0));
+                    return Some((2 + del * 4 + 1 + add * 3, 0));
                 }
                 Some((len + 1, 1))
             }
@@ -589,11 +598,81 @@ fn apply_one_pap_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaP
             let mult = read_u16_le(op, 2).unwrap_or(1);
             out.line_spacing_raw = Some((dya, mult));
         }
+        0xC60D => {
+            if let Some(data) = op.get(hdr_len..) {
+                apply_tab_changes(data, false, &mut out.tab_stops);
+            }
+        }
+        0xC615 => {
+            // Both `cb != 255` (`hdr_len == 1`) and `cb == 255` (`hdr_len == 0`) start at `cDel` at byte 1.
+            if let Some(data) = op.get(1..) {
+                apply_tab_changes(data, true, &mut out.tab_stops);
+            }
+        }
         0xD608 if op.len() > hdr_len + 1 => {
             decode_table_widths(&op[hdr_len..], &mut out.table_col_widths_twips);
         }
         _ => {}
     }
+}
+
+const MAX_DOC_TAB_STOPS: usize = 64;
+
+fn apply_tab_changes(data: &[u8], has_close_tol: bool, stops: &mut Vec<DocTabStop>) {
+    let Some(&raw_del) = data.first() else {
+        return;
+    };
+    let c_del = usize::from(raw_del);
+    let del_pos_base = 1usize;
+    let del_stride = if has_close_tol { 4 } else { 2 };
+    let Some(c_add_off) = del_pos_base.checked_add(c_del * del_stride) else {
+        return;
+    };
+    let Some(&raw_add) = data.get(c_add_off) else {
+        return;
+    };
+
+    for i in 0..c_del {
+        let Some(pos_u16) = read_u16_le(data, del_pos_base + i * 2) else {
+            return;
+        };
+        let pos = pos_u16 as i16;
+        let tol = if has_close_tol {
+            read_u16_le(data, del_pos_base + c_del * 2 + i * 2)
+                .map(|v| i32::from(v as i16).abs())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        stops.retain(|s| (i32::from(s.pos_twips) - i32::from(pos)).abs() > tol);
+    }
+
+    let c_add = usize::from(raw_add).min(MAX_DOC_TAB_STOPS);
+    let add_pos_base = c_add_off + 1;
+    let add_tbd_base = add_pos_base + c_add * 2;
+    if data.len() < add_tbd_base + c_add {
+        return;
+    }
+    for i in 0..c_add {
+        let Some(pos_u16) = read_u16_le(data, add_pos_base + i * 2) else {
+            break;
+        };
+        let pos_twips = pos_u16 as i16;
+        let tbd = data[add_tbd_base + i];
+        let jc = tbd & 0x07;
+        let leader = (tbd >> 3) & 0x07;
+        if let Some(existing) = stops.iter_mut().find(|s| s.pos_twips == pos_twips) {
+            existing.jc = jc;
+            existing.leader = leader;
+        } else if stops.len() < MAX_DOC_TAB_STOPS {
+            stops.push(DocTabStop {
+                pos_twips,
+                jc,
+                leader,
+            });
+        }
+    }
+    stops.sort_by_key(|s| s.pos_twips);
 }
 
 fn decode_table_widths(data: &[u8], widths: &mut Vec<i32>) {
@@ -738,4 +817,90 @@ fn parse_first_section(word_doc: &[u8], plcfsed: &[u8]) -> DocSectionProps {
         pos += 2 + len;
     }
     section
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DocParaProps, DocTabStop, apply_papx_sprms, sprm_operand_len};
+
+    #[test]
+    fn decodes_pchg_tabs_add_delete_and_long_255_operand_length() {
+        let mut props = DocParaProps::default();
+        // sprmPChgTabs (0xC615): cb=11, cDel=0, cAdd=3 at positions 1440 (left), 4500 (right+dot), 9000 (center)
+        let mut grpprl = vec![
+            0x15, 0xC6, 11, // opcode + cb
+            0,  // cDel
+            3,  // cAdd
+        ];
+        grpprl.extend_from_slice(&1440i16.to_le_bytes());
+        grpprl.extend_from_slice(&4500i16.to_le_bytes());
+        grpprl.extend_from_slice(&9000i16.to_le_bytes());
+        grpprl.push(0x00); // left, no leader
+        grpprl.push(0x02 | (1 << 3)); // right, dot leader
+        grpprl.push(0x01 | (3 << 3)); // center, underscore leader
+        // Follow with sprmPJc (0x2403 = 2) to prove operand framing stayed aligned.
+        grpprl.extend_from_slice(&[0x03, 0x24, 2]);
+        apply_papx_sprms(&grpprl, &mut props);
+        assert_eq!(props.jc, Some(2));
+        assert_eq!(
+            props.tab_stops,
+            vec![
+                DocTabStop {
+                    pos_twips: 1440,
+                    jc: 0,
+                    leader: 0
+                },
+                DocTabStop {
+                    pos_twips: 4500,
+                    jc: 2,
+                    leader: 1
+                },
+                DocTabStop {
+                    pos_twips: 9000,
+                    jc: 1,
+                    leader: 3
+                },
+            ]
+        );
+
+        // Delete ~4500 with close tolerance 100 via sprmPChgTabs (0xC615, long form cb=255) and add 7200.
+        let mut del_grpprl = vec![0x15, 0xC6, 255, 1];
+        del_grpprl.extend_from_slice(&4480i16.to_le_bytes());
+        del_grpprl.extend_from_slice(&100i16.to_le_bytes());
+        del_grpprl.push(1); // cAdd
+        del_grpprl.extend_from_slice(&7200i16.to_le_bytes());
+        del_grpprl.push(0x03); // decimal
+        assert_eq!(sprm_operand_len(0xC615, &del_grpprl[2..]), Some((10, 0)));
+        del_grpprl.extend_from_slice(&[0x03, 0x24, 1]);
+        apply_papx_sprms(&del_grpprl, &mut props);
+        assert_eq!(props.jc, Some(1));
+        assert_eq!(
+            props.tab_stops,
+            vec![
+                DocTabStop {
+                    pos_twips: 1440,
+                    jc: 0,
+                    leader: 0
+                },
+                DocTabStop {
+                    pos_twips: 7200,
+                    jc: 3,
+                    leader: 0
+                },
+                DocTabStop {
+                    pos_twips: 9000,
+                    jc: 1,
+                    leader: 3
+                },
+            ]
+        );
+
+        // sprmPChgTabsPapx (0xC60D) without close tolerance deletes 1440.
+        let mut papx_del = vec![0x0D, 0xC6, 4, 1];
+        papx_del.extend_from_slice(&1440i16.to_le_bytes());
+        papx_del.push(0); // cAdd
+        apply_papx_sprms(&papx_del, &mut props);
+        assert_eq!(props.tab_stops.len(), 2);
+        assert_eq!(props.tab_stops[0].pos_twips, 7200);
+    }
 }
