@@ -805,7 +805,7 @@ fn para_table_depth(p: &DocParagraph) -> u32 {
 
 #[derive(Clone, Copy)]
 struct TableRenderCtx<'a> {
-    styles: &'a BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    style_ids: &'a BTreeMap<u16, String>,
     fmt: &'a DocFormattingCatalog,
     depth: u32,
 }
@@ -817,6 +817,7 @@ fn render_story_blocks_with_sections(
     mut sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
     warnings: &mut WarningCollector,
 ) -> Result<String, IoError> {
+    let style_ids = build_style_id_map(styles);
     let mut out = String::new();
     let mut i = 0usize;
     while i < paras.len() {
@@ -825,11 +826,17 @@ fn render_story_blocks_with_sections(
             while i < paras.len() && para_table_depth(&paras[i]) > 0 {
                 i += 1;
             }
-            render_table_group(&paras[start..i], styles, fmt, &mut out, warnings)?;
+            let para_refs: Vec<&DocParagraph> = paras[start..i].iter().collect();
+            let ctx = TableRenderCtx {
+                style_ids: &style_ids,
+                fmt,
+                depth: 1,
+            };
+            render_table_group_at_depth(&para_refs, &ctx, &mut out, warnings)?;
         } else {
             render_paragraph(
                 &paras[i],
-                styles,
+                &style_ids,
                 fmt,
                 sec_hdr_ftr.as_deref_mut(),
                 &mut out,
@@ -1105,7 +1112,7 @@ fn emit_table_cell(
                 idx += 1;
             }
             let nested_ctx = TableRenderCtx {
-                styles: ctx.styles,
+                style_ids: ctx.style_ids,
                 fmt: ctx.fmt,
                 depth: nested_depth.min(MAX_DOC_NESTED_TABLE_DEPTH),
             };
@@ -1115,7 +1122,7 @@ fn emit_table_cell(
                 ends_with_para = false;
             }
         } else {
-            render_paragraph(cell_paras[idx], ctx.styles, ctx.fmt, None, out, warnings)?;
+            render_paragraph(cell_paras[idx], ctx.style_ids, ctx.fmt, None, out, warnings)?;
             ends_with_para = true;
             idx += 1;
         }
@@ -1183,6 +1190,7 @@ fn write_tblp_pr_xml(fp: crate::doc::sprm::DocTableFloatProps, out: &mut String)
     out.push_str("/>");
 }
 
+#[cfg(test)]
 fn render_table_group(
     paras: &[DocParagraph],
     styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
@@ -1190,9 +1198,10 @@ fn render_table_group(
     out: &mut String,
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
+    let style_ids = build_style_id_map(styles);
     let para_refs: Vec<&DocParagraph> = paras.iter().collect();
     let ctx = TableRenderCtx {
-        styles,
+        style_ids: &style_ids,
         fmt,
         depth: 1,
     };
@@ -1238,14 +1247,14 @@ fn render_table_group_at_depth(
 
 fn render_paragraph(
     p: &DocParagraph,
-    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    style_ids: &BTreeMap<u16, String>,
     fmt: &DocFormattingCatalog,
     sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
     out: &mut String,
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
     out.push_str("<w:p>");
-    write_ppr_xml(&p.para_props, styles, p.sect_pr.as_ref(), sec_hdr_ftr, out);
+    write_ppr_xml(&p.para_props, style_ids, p.sect_pr.as_ref(), sec_hdr_ftr, out);
     for item in &p.runs {
         match item {
             DocInlineItem::Text { text, chp } => {
@@ -1374,12 +1383,12 @@ fn write_common_ppr_fields(
 
 fn write_ppr_xml(
     pp: &DocParaProps,
-    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    style_ids: &BTreeMap<u16, String>,
     sect_pr: Option<&DocSectionProps>,
     sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
     out: &mut String,
 ) {
-    let style_id = styles.get(&pp.istd).map(ooxml_style_id_for);
+    let style_id = style_ids.get(&pp.istd).map(String::as_str);
     let has_props = style_id.is_some()
         || pp.ilfo.is_some_and(|v| v > 0)
         || has_common_ppr_fields(pp, None)
@@ -1389,7 +1398,7 @@ fn write_ppr_xml(
     }
     out.push_str("<w:pPr>");
     if let Some(sid) = style_id
-        && let Ok(esc) = escape_xml_attr(&sid)
+        && let Ok(esc) = escape_xml_attr(sid)
     {
         let _ = write!(out, r#"<w:pStyle w:val="{esc}"/>"#);
     }
@@ -1469,11 +1478,11 @@ fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut Strin
     if let Some(hex) = &chp.color_hex {
         let _ = write!(out, r#"<w:color w:val="{hex}"/>"#);
     }
-    if let Some(hl) = chp.highlight {
-        let _ = write!(out, r#"<w:highlight w:val="{hl}"/>"#);
-    }
     if let Some(sz) = chp.size_hp.filter(|&s| s > 0) {
         let _ = write!(out, r#"<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>"#);
+    }
+    if let Some(hl) = chp.highlight {
+        let _ = write!(out, r#"<w:highlight w:val="{hl}"/>"#);
     }
     if let Some(kul) = chp.underline {
         let val = match kul {
@@ -1639,25 +1648,48 @@ fn istd_has_cycle(
     true
 }
 
+fn build_style_id_map(
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+) -> BTreeMap<u16, String> {
+    let mut id_by_istd: BTreeMap<u16, String> = BTreeMap::new();
+    let mut seen_lower = BTreeSet::new();
+    seen_lower.insert("normal".to_owned());
+    if styles.contains_key(&0) {
+        id_by_istd.insert(0, "Normal".to_owned());
+    }
+    for st in styles.values() {
+        if !st.is_para || st.istd == 0 {
+            continue;
+        }
+        let base = ooxml_style_id_for(st);
+        let sid = if seen_lower.insert(base.to_ascii_lowercase()) {
+            base
+        } else {
+            let mut candidate = format!("DocStyle{}", st.istd);
+            if !seen_lower.insert(candidate.to_ascii_lowercase()) {
+                let mut suffix = 1usize;
+                loop {
+                    candidate = format!("DocStyle{}_{suffix}", st.istd);
+                    if seen_lower.insert(candidate.to_ascii_lowercase()) {
+                        break;
+                    }
+                    suffix += 1;
+                }
+            }
+            candidate
+        };
+        id_by_istd.insert(st.istd, sid);
+    }
+    id_by_istd
+}
+
 fn build_styles_xml(
     fmt: &DocFormattingCatalog,
     warnings: &mut WarningCollector,
 ) -> Result<String, IoError> {
     let mut out = format!(r#"{XML_HEADER}<w:styles xmlns:w="{WML_NS}">"#);
-    let mut id_by_istd: BTreeMap<u16, String> = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    id_by_istd.insert(0, "Normal".to_owned());
-    seen.insert("Normal".to_owned());
-
-    for st in fmt.styles.values() {
-        if !st.is_para || st.istd == 0 {
-            continue;
-        }
-        let sid = ooxml_style_id_for(st);
-        if seen.insert(sid.clone()) {
-            id_by_istd.insert(st.istd, sid);
-        }
-    }
+    let mut id_by_istd = build_style_id_map(&fmt.styles);
+    id_by_istd.entry(0).or_insert_with(|| "Normal".to_owned());
 
     out.push_str(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>"#);
     if let Some(normal) = fmt.styles.get(&0) {
@@ -3054,7 +3086,8 @@ mod tests {
         };
         let mut p_out = String::new();
         let mut warnings = WarningCollector::new(8);
-        render_paragraph(&para, &fmt.styles, &fmt, None, &mut p_out, &mut warnings).unwrap();
+        let style_ids = super::build_style_id_map(&fmt.styles);
+        render_paragraph(&para, &style_ids, &fmt, None, &mut p_out, &mut warnings).unwrap();
         assert_eq!(p_out, r#"<w:p><w:r><w:br w:type="column"/></w:r></w:p>"#);
     }
 
@@ -3179,8 +3212,9 @@ mod tests {
             false,
         )];
         let para_refs: Vec<&DocParagraph> = paras.iter().collect();
+        let style_ids = super::build_style_id_map(&fmt.styles);
         let ctx = TableRenderCtx {
-            styles: &fmt.styles,
+            style_ids: &style_ids,
             fmt: &fmt,
             depth: MAX_DOC_NESTED_TABLE_DEPTH,
         };
@@ -3189,5 +3223,88 @@ mod tests {
         render_table_group_at_depth(&para_refs, &ctx, &mut out, &mut warnings).unwrap();
         assert_eq!(out.matches("<w:tbl>").count(), 1);
         assert!(out.contains("DeepText"));
+    }
+
+    #[test]
+    fn colliding_ww8_style_ids_disambiguate_consistently_between_styles_and_ppr() {
+        let fib = empty_test_fib();
+        let mut fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        fmt.styles.insert(
+            37,
+            crate::doc::sprm::DocStyleEntry {
+                istd: 37,
+                sti: 0x0FFE,
+                based_on: Some(0),
+                is_para: true,
+                name: "正文文本 2".to_owned(),
+                pap: DocParaProps {
+                    jc: Some(1), // centered
+                    ..Default::default()
+                },
+                chp: DocCharProps::default(),
+            },
+        );
+        fmt.styles.insert(
+            53,
+            crate::doc::sprm::DocStyleEntry {
+                istd: 53,
+                sti: 0x0FFE,
+                based_on: Some(0),
+                is_para: true,
+                name: "正文首行缩进 2".to_owned(),
+                pap: DocParaProps {
+                    jc: Some(0), // left
+                    first_indent_twips: Some(480),
+                    ..Default::default()
+                },
+                chp: DocCharProps::default(),
+            },
+        );
+        fmt.styles.insert(
+            54,
+            crate::doc::sprm::DocStyleEntry {
+                istd: 54,
+                sti: 0x0FFE,
+                based_on: Some(53),
+                is_para: true,
+                name: "DerivedFrom53".to_owned(),
+                pap: DocParaProps::default(),
+                chp: DocCharProps::default(),
+            },
+        );
+
+        let mut warnings = WarningCollector::new(8);
+        let styles_xml = build_styles_xml(&fmt, &mut warnings).expect("styles xml");
+        assert!(styles_xml.contains(r#"w:styleId="2""#));
+        assert!(styles_xml.contains(r#"w:styleId="DocStyle53""#));
+        assert!(styles_xml.contains(r#"<w:basedOn w:val="DocStyle53"/>"#));
+
+        let style_ids = super::build_style_id_map(&fmt.styles);
+        let mut p_out = String::new();
+        let pp = DocParaProps {
+            istd: 53,
+            ..Default::default()
+        };
+        write_ppr_xml(&pp, &style_ids, None, None, &mut p_out);
+        assert_eq!(p_out, r#"<w:pPr><w:pStyle w:val="DocStyle53"/></w:pPr>"#);
+    }
+
+    #[test]
+    fn write_rpr_xml_emits_highlight_after_sz_and_before_underline() {
+        let fib = empty_test_fib();
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let chp = DocCharProps {
+            color_hex: Some("112233".to_owned()),
+            size_hp: Some(24),
+            highlight: Some("yellow"),
+            underline: Some(1),
+            ..Default::default()
+        };
+        let mut rpr_out = String::new();
+        super::write_rpr_xml(&chp, &fmt, &mut rpr_out);
+        assert_eq!(
+            rpr_out,
+            r#"<w:rPr><w:color w:val="112233"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:highlight w:val="yellow"/><w:u w:val="single"/></w:rPr>"#
+        );
     }
 }
