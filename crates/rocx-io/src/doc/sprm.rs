@@ -111,9 +111,9 @@ pub(crate) struct DocParaProps {
     pub(crate) itap: u32,
     pub(crate) ilvl: Option<u8>,
     pub(crate) ilfo: Option<u16>,
-    pub(crate) page_break_before: bool,
-    pub(crate) keep_next: bool,
-    pub(crate) keep_lines: bool,
+    pub(crate) page_break_before: Option<bool>,
+    pub(crate) keep_next: Option<bool>,
+    pub(crate) keep_lines: Option<bool>,
     pub(crate) outline_lvl: Option<u8>,
     pub(crate) table_col_widths_twips: Vec<i32>,
     pub(crate) table_col_edges_twips: Vec<i32>,
@@ -748,9 +748,9 @@ fn apply_one_pap_sprm(
     match opcode {
         0x4600 => out.istd = read_u16_le(op, 0).unwrap_or(out.istd),
         0x2403 | 0x2461 => out.jc = Some(op[0]),
-        0x2405 => out.keep_lines = op[0] != 0,
-        0x2406 => out.keep_next = op[0] != 0,
-        0x2407 => out.page_break_before = op[0] != 0,
+        0x2405 => out.keep_lines = Some(op[0] != 0),
+        0x2406 => out.keep_next = Some(op[0] != 0),
+        0x2407 => out.page_break_before = Some(op[0] != 0),
         0x2416 => out.in_table = op[0] != 0,
         0x2417 => out.is_ttp = op[0] != 0,
         0x260A => out.ilvl = Some(op[0]),
@@ -1705,5 +1705,30 @@ mod tests {
                 do_not_expand_shift_return: false,
             }
         );
+    }
+
+    #[test]
+    fn decodes_ilfo_zero_and_tristate_keep_break_sprms() {
+        use super::{DocParaProps, apply_papx_sprms};
+
+        let mut props = DocParaProps::default();
+        // sprmPKeep=0 (0x2405), sprmPKeepFollow=0 (0x2406), sprmPPageBreakBefore=1 (0x2407), sprmPIlfo=0 (0x460B)
+        let grpprl = [
+            0x05, 0x24, 0, // keep_lines = Some(false)
+            0x06, 0x24, 0, // keep_next = Some(false)
+            0x07, 0x24, 1, // page_break_before = Some(true)
+            0x0B, 0x46, 0, 0, // ilfo = Some(0)
+        ];
+        apply_papx_sprms(&grpprl, &[], 0, &mut props);
+        assert_eq!(props.keep_lines, Some(false));
+        assert_eq!(props.keep_next, Some(false));
+        assert_eq!(props.page_break_before, Some(true));
+        assert_eq!(props.ilfo, Some(0));
+
+        let empty = DocParaProps::default();
+        assert_eq!(empty.keep_lines, None);
+        assert_eq!(empty.keep_next, None);
+        assert_eq!(empty.page_break_before, None);
+        assert_eq!(empty.ilfo, None);
     }
 }

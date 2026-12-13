@@ -1317,9 +1317,10 @@ fn doc_line_spacing_attrs(raw: Option<(i16, u16)>) -> Option<(u32, &'static str)
 }
 
 fn has_common_ppr_fields(pp: &DocParaProps, outline_fallback: Option<u8>) -> bool {
-    pp.keep_next
-        || pp.keep_lines
-        || pp.page_break_before
+    pp.keep_next.is_some()
+        || pp.keep_lines.is_some()
+        || pp.page_break_before.is_some()
+        || pp.ilfo.is_some()
         || !pp.tab_stops.is_empty()
         || pp.space_before_twips.is_some()
         || pp.space_after_twips.is_some()
@@ -1331,22 +1332,32 @@ fn has_common_ppr_fields(pp: &DocParaProps, outline_fallback: Option<u8>) -> boo
         || pp.outline_lvl.or(outline_fallback).is_some_and(|l| l <= 8)
 }
 
+fn write_on_off_ppr_flag(out: &mut String, tag: &str, val: Option<bool>) {
+    match val {
+        Some(true) => {
+            let _ = write!(out, "<w:{tag}/>");
+        }
+        Some(false) => {
+            let _ = write!(out, r#"<w:{tag} w:val="0"/>"#);
+        }
+        None => {}
+    }
+}
+
 fn write_common_ppr_fields(
     pp: &DocParaProps,
     outline_fallback: Option<u8>,
     out: &mut String,
 ) {
-    if pp.keep_next {
-        out.push_str("<w:keepNext/>");
-    }
-    if pp.keep_lines {
-        out.push_str("<w:keepLines/>");
-    }
-    if pp.page_break_before {
-        out.push_str("<w:pageBreakBefore/>");
-    }
-    if let Some(ilfo) = pp.ilfo.filter(|&v| v > 0) {
-        let ilvl = pp.ilvl.unwrap_or(0).min(8);
+    write_on_off_ppr_flag(out, "keepNext", pp.keep_next);
+    write_on_off_ppr_flag(out, "keepLines", pp.keep_lines);
+    write_on_off_ppr_flag(out, "pageBreakBefore", pp.page_break_before);
+    if let Some(ilfo) = pp.ilfo {
+        let ilvl = if ilfo == 0 {
+            0
+        } else {
+            pp.ilvl.unwrap_or(0).min(8)
+        };
         let _ = write!(
             out,
             r#"<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{ilfo}"/></w:numPr>"#
@@ -1391,7 +1402,6 @@ fn write_ppr_xml(
 ) {
     let style_id = style_ids.get(&pp.istd).map(String::as_str);
     let has_props = style_id.is_some()
-        || pp.ilfo.is_some_and(|v| v > 0)
         || has_common_ppr_fields(pp, None)
         || sect_pr.is_some();
     if !has_props {
@@ -1419,7 +1429,7 @@ fn write_ppr_xml(
 
 fn write_style_ppr_xml(pp: &DocParaProps, sti: u16, out: &mut String) {
     let outline_fallback = (1..=9).contains(&sti).then(|| (sti - 1) as u8);
-    if !pp.ilfo.is_some_and(|v| v > 0) && !has_common_ppr_fields(pp, outline_fallback) {
+    if !has_common_ppr_fields(pp, outline_fallback) {
         return;
     }
     out.push_str("<w:pPr>");
@@ -3489,5 +3499,43 @@ mod tests {
         assert!(settings.contains(
             "<w:compat><w:spaceForUL/><w:balanceSingleByteDoubleByteWidth/><w:ulTrailSpace/><w:doNotExpandShiftReturn/><w:noTabHangInd/></w:compat>"
         ));
+    }
+
+    #[test]
+    fn write_ppr_xml_emits_ilfo_zero_and_explicit_false_keep_break_flags() {
+        let style_ids = BTreeMap::new();
+        let pp_clear = DocParaProps {
+            keep_next: Some(false),
+            keep_lines: Some(false),
+            page_break_before: Some(false),
+            ilfo: Some(0),
+            ilvl: Some(3),
+            ..Default::default()
+        };
+        let mut out_clear = String::new();
+        write_ppr_xml(&pp_clear, &style_ids, None, None, &mut out_clear);
+        assert_eq!(
+            out_clear,
+            r#"<w:pPr><w:keepNext w:val="0"/><w:keepLines w:val="0"/><w:pageBreakBefore w:val="0"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr></w:pPr>"#
+        );
+
+        let pp_set = DocParaProps {
+            keep_next: Some(true),
+            keep_lines: Some(true),
+            page_break_before: Some(true),
+            ilfo: Some(2),
+            ilvl: Some(3),
+            ..Default::default()
+        };
+        let mut out_set = String::new();
+        write_ppr_xml(&pp_set, &style_ids, None, None, &mut out_set);
+        assert_eq!(
+            out_set,
+            r#"<w:pPr><w:keepNext/><w:keepLines/><w:pageBreakBefore/><w:numPr><w:ilvl w:val="3"/><w:numId w:val="2"/></w:numPr></w:pPr>"#
+        );
+
+        let mut out_empty = String::new();
+        write_ppr_xml(&DocParaProps::default(), &style_ids, None, None, &mut out_empty);
+        assert!(out_empty.is_empty());
     }
 }
