@@ -8220,8 +8220,9 @@ fn transition_section_page(
         }
         SectionBreakType::EvenPage | SectionBreakType::OddPage => {
             let want_even = sec_spec.break_type == SectionBreakType::EvenPage;
-            *page_num_counter = sec_spec.pg_num_start.unwrap_or(*page_num_counter + 1);
-            if page_num_counter.is_multiple_of(2) != want_even {
+            let next_physical_even = (pages_in_prog.len() + 1).is_multiple_of(2);
+            if next_physical_even != want_even {
+                *page_num_counter += 1;
                 let filler_sec_idx = sec_idx.saturating_sub(1);
                 let filler_sec_page = pages_in_prog
                     .iter()
@@ -8236,8 +8237,8 @@ fn transition_section_page(
                     true,
                     Some(oracle),
                 )?;
-                *page_num_counter += 1;
             }
+            *page_num_counter = sec_spec.pg_num_start.unwrap_or(*page_num_counter + 1);
             *sec_page_idx = 0;
             start_new_page_with_oracle(
                 pages_in_prog,
@@ -18799,5 +18800,50 @@ mod tests {
         };
         assert!((t.rect.x0 - 5.4).abs() < 0.5);
         assert!((t.rect.height() - 36.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn odd_page_break_checks_physical_page_parity_across_pg_num_restart() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:mirrorMargins/></w:settings>"#);
+        let doc1 = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:sectPr><w:type w:val="oddPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1077" w:bottom="1440" w:left="2160"/><w:pgNumType w:fmt="upperRoman"/></w:sectPr></w:pPr><w:r><w:t>Sec 1 odd</w:t></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:type w:val="oddPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1077" w:bottom="1440" w:left="2160"/><w:pgNumType w:start="1"/></w:sectPr></w:pPr><w:r><w:t>Sec 2 restart 1</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Sec 3 odd no restart</w:t></w:r></w:p>
+                <w:sectPr><w:type w:val="oddPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1077" w:bottom="1440" w:left="2160"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg1 = crate::tests::build_test_pkg(&doc1, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let lay1 = layout_document_full(&pkg1, &measurer, None, &LayoutOptions::default())
+            .expect("oddPage restart layout");
+        assert_eq!(lay1.pages.len(), 5, "expected 5 pages with fillers");
+        assert!(!lay1.pages[0].is_blank_filler);
+        assert!(lay1.pages[1].is_blank_filler);
+        assert!(!lay1.pages[2].is_blank_filler);
+        assert_eq!(lay1.pages[2].display_page_number, 1);
+        assert!((lay1.pages[2].columns[0].rect.x0 - 108.0).abs() < 0.5);
+        assert!(lay1.pages[3].is_blank_filler);
+        assert!(!lay1.pages[4].is_blank_filler);
+        assert_eq!(lay1.pages[4].display_page_number, 3);
+
+        // Two-page Sec 1 ends on physical page 2 (even), so oddPage + w:start="1" must NOT insert a blank filler.
+        let doc2 = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Sec 1 p1</w:t><w:br w:type="page"/><w:t>Sec 1 p2</w:t></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:type w:val="oddPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1077" w:bottom="1440" w:left="2160"/></w:sectPr></w:pPr></w:p>
+                <w:p><w:r><w:t>Sec 2 restart 1 on p3</w:t></w:r></w:p>
+                <w:sectPr><w:type w:val="oddPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1077" w:bottom="1440" w:left="2160"/><w:pgNumType w:start="1"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg2 = crate::tests::build_test_pkg(&doc2, &styles, &settings, None, None);
+        let lay2 = layout_document_full(&pkg2, &measurer, None, &LayoutOptions::default())
+            .expect("even-ending oddPage layout");
+        assert_eq!(lay2.pages.len(), 3, "no filler after 2-page Sec 1");
+        assert!(!lay2.pages[2].is_blank_filler);
+        assert_eq!(lay2.pages[2].display_page_number, 1);
     }
 }
