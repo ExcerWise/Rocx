@@ -1172,6 +1172,19 @@ fn render_paragraph(
     Ok(())
 }
 
+fn doc_line_spacing_attrs(raw: Option<(i16, u16)>) -> Option<(u32, &'static str)> {
+    let (dya, mult) = raw?;
+    if mult != 0 {
+        (dya > 0).then(|| (u32::from(dya as u16), "auto"))
+    } else if dya > 0 {
+        Some((u32::from(dya as u16), "atLeast"))
+    } else if dya < 0 {
+        Some((i32::from(dya).unsigned_abs(), "exact"))
+    } else {
+        None
+    }
+}
+
 fn has_common_ppr_fields(pp: &DocParaProps, outline_fallback: Option<u8>) -> bool {
     pp.keep_next
         || pp.keep_lines
@@ -1179,6 +1192,7 @@ fn has_common_ppr_fields(pp: &DocParaProps, outline_fallback: Option<u8>) -> boo
         || !pp.tab_stops.is_empty()
         || pp.space_before_twips.is_some()
         || pp.space_after_twips.is_some()
+        || doc_line_spacing_attrs(pp.line_spacing_raw).is_some()
         || pp.left_indent_twips.is_some()
         || pp.right_indent_twips.is_some()
         || pp.first_indent_twips.is_some()
@@ -1232,13 +1246,17 @@ fn write_common_ppr_fields(
         }
         out.push_str("</w:tabs>");
     }
-    if pp.space_before_twips.is_some() || pp.space_after_twips.is_some() {
+    let line_attr = doc_line_spacing_attrs(pp.line_spacing_raw);
+    if pp.space_before_twips.is_some() || pp.space_after_twips.is_some() || line_attr.is_some() {
         out.push_str("<w:spacing");
         if let Some(b) = pp.space_before_twips {
             let _ = write!(out, r#" w:before="{b}""#);
         }
         if let Some(a) = pp.space_after_twips {
             let _ = write!(out, r#" w:after="{a}""#);
+        }
+        if let Some((line, rule)) = line_attr {
+            let _ = write!(out, r#" w:line="{line}" w:lineRule="{rule}""#);
         }
         out.push_str("/>");
     }
@@ -1490,8 +1508,15 @@ fn write_sect_pr_xml(
     };
     let _ = write!(
         out,
-        r#"<w:pgSz w:w="{}" w:h="{}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
-        sec.width_twips, sec.height_twips, sec.mar_top, sec.mar_right, sec.mar_bottom, sec.mar_left
+        r#"<w:pgSz w:w="{}" w:h="{}"{orient}/><w:pgMar w:top="{}" w:right="{}" w:bottom="{}" w:left="{}" w:header="{}" w:footer="{}" w:gutter="0"/></w:sectPr>"#,
+        sec.width_twips,
+        sec.height_twips,
+        sec.mar_top,
+        sec.mar_right,
+        sec.mar_bottom,
+        sec.mar_left,
+        sec.mar_header,
+        sec.mar_footer
     );
 }
 
@@ -2479,5 +2504,54 @@ mod tests {
         assert!(xml.contains(r#"<w:pPr><w:sectPr><w:headerReference"#));
         assert!(xml.contains(r#"<w:type w:val="continuous"/>"#));
         assert!(xml.contains(r#"w:orient="landscape""#));
+    }
+
+    #[test]
+    fn write_ppr_and_sectpr_emit_line_spacing_and_section_margins() {
+        use super::{write_ppr_xml, write_sect_pr_xml};
+        use crate::doc::sprm::{DocParaProps, DocSectionProps};
+
+        for (raw, expected) in [
+            (Some((360, 1)), r#"w:line="360" w:lineRule="auto""#),
+            (Some((300, 0)), r#"w:line="300" w:lineRule="atLeast""#),
+            (Some((-240, 0)), r#"w:line="240" w:lineRule="exact""#),
+            (Some((i16::MIN, 0)), r#"w:line="32768" w:lineRule="exact""#),
+        ] {
+            let pp = DocParaProps {
+                space_before_twips: Some(120),
+                space_after_twips: Some(80),
+                line_spacing_raw: raw,
+                ..DocParaProps::default()
+            };
+            let mut out = String::new();
+            write_ppr_xml(&pp, &BTreeMap::new(), None, None, &mut out);
+            assert!(
+                out.contains(&format!(
+                    r#"<w:spacing w:before="120" w:after="80" {expected}/>"#
+                )),
+                "unexpected pPr output for {raw:?}: {out}"
+            );
+        }
+
+        let zero_pp = DocParaProps {
+            line_spacing_raw: Some((0, 0)),
+            ..DocParaProps::default()
+        };
+        let mut zero_out = String::new();
+        write_ppr_xml(&zero_pp, &BTreeMap::new(), None, None, &mut zero_out);
+        assert!(zero_out.is_empty());
+
+        let sec = DocSectionProps {
+            mar_top: 1000,
+            mar_bottom: 1200,
+            mar_header: 567,
+            mar_footer: 425,
+            ..DocSectionProps::default()
+        };
+        let mut sec_out = String::new();
+        write_sect_pr_xml(&sec, None, None, &mut sec_out);
+        assert!(sec_out.contains(
+            r#"<w:pgMar w:top="1000" w:right="1440" w:bottom="1200" w:left="1440" w:header="567" w:footer="425" w:gutter="0"/>"#
+        ));
     }
 }

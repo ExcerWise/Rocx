@@ -6736,16 +6736,20 @@ fn apply_line_horizontal_alignment(
         return;
     };
     let content_w = (content_max - spec.start_rel).max(0.0);
+    let align_max =
+        trimmed_line_content_max(targets.runs, targets.spacers, word_space_glyphs)
+            .unwrap_or(content_max);
+    let align_w = (align_max - spec.start_rel).max(0.0);
     let avail_w = (spec.end_rel - spec.start_rel).max(0.0);
 
     match spec.align {
         ParagraphAlignment::Left => {}
         ParagraphAlignment::Center => {
-            let dx = ((avail_w - content_w) * 0.5).max(0.0);
+            let dx = ((avail_w - align_w) * 0.5).max(0.0);
             shift_line_horizontal_items(dx, &mut targets);
         }
         ParagraphAlignment::Right => {
-            let dx = (spec.end_rel - content_max).max(0.0);
+            let dx = (spec.end_rel - align_max).max(0.0);
             shift_line_horizontal_items(dx, &mut targets);
         }
         ParagraphAlignment::Both
@@ -6756,7 +6760,7 @@ fn apply_line_horizontal_alignment(
         | ParagraphAlignment::ThaiDistribute => {
             let align_unjustified_rtl = |targets: &mut LineAlignTargets<'_>| {
                 if spec.is_rtl {
-                    let dx = (spec.end_rel - content_max).max(0.0);
+                    let dx = (spec.end_rel - align_max).max(0.0);
                     shift_line_horizontal_items(dx, targets);
                 }
             };
@@ -6890,14 +6894,19 @@ fn shift_line_horizontal_items(dx: f64, targets: &mut LineAlignTargets<'_>) {
     }
 }
 
-fn collect_eligible_word_spaces(
+fn trimmed_line_content_max(
     runs: &[PositionedRun],
     spacers: &[InlineSpacerBox],
     word_space_glyphs: &BTreeSet<(usize, usize)>,
-) -> Option<(BTreeSet<(usize, usize)>, f64)> {
+) -> Option<f64> {
     let mut non_space_max: Option<f64> = None;
     for (r_idx, r) in runs.iter().enumerate() {
         if r.kind == PositionedRunKind::Hidden {
+            continue;
+        }
+        if r.glyphs.is_empty() && r.width_pt > 0.0 {
+            let end_x = r.x_pt + r.width_pt;
+            non_space_max = Some(non_space_max.map_or(end_x, |m| m.max(end_x)));
             continue;
         }
         for (g_idx, g) in r.glyphs.iter().enumerate() {
@@ -6919,7 +6928,15 @@ fn collect_eligible_word_spaces(
             non_space_max = Some(non_space_max.map_or(end_x, |m| m.max(end_x)));
         }
     }
-    let cutoff = non_space_max?;
+    non_space_max
+}
+
+fn collect_eligible_word_spaces(
+    runs: &[PositionedRun],
+    spacers: &[InlineSpacerBox],
+    word_space_glyphs: &BTreeSet<(usize, usize)>,
+) -> Option<(BTreeSet<(usize, usize)>, f64)> {
+    let cutoff = trimmed_line_content_max(runs, spacers, word_space_glyphs)?;
     let mut eligible = BTreeSet::new();
     for &(r_idx, g_idx) in word_space_glyphs {
         if let Some(g) = runs.get(r_idx).and_then(|r| r.glyphs.get(g_idx))
@@ -18197,6 +18214,47 @@ mod tests {
         assert!(
             (first_x0 - 50.0).abs() < 0.5 && (anchored_x1 - 350.0).abs() < 1.0,
             "anchored right tab must not be double-shifted: first_x0={first_x0}, anchored_x1={anchored_x1}"
+        );
+    }
+
+    #[test]
+    fn center_and_right_alignment_ignore_trailing_spaces() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>Hello</w:t></w:r></w:p>
+                <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t xml:space="preserve">Hello                    </w:t></w:r></w:p>
+                <w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>End</w:t></w:r></w:p>
+                <w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t xml:space="preserve">End          </w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="10000" w:h="14000"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("trailing spaces layout");
+
+        let blocks = &layout.pages[0].columns[0].blocks;
+        let x0_of = |idx: usize| -> f64 {
+            let BlockBox::Paragraph(p) = &blocks[idx] else {
+                panic!("expected para {idx}");
+            };
+            p.lines[0].runs[0].x_pt
+        };
+        assert!(
+            (x0_of(0) - x0_of(1)).abs() < 0.5,
+            "centered line with trailing spaces shifted: {} vs {}",
+            x0_of(0),
+            x0_of(1)
+        );
+        assert!(
+            (x0_of(2) - x0_of(3)).abs() < 0.5,
+            "right line with trailing spaces shifted: {} vs {}",
+            x0_of(2),
+            x0_of(3)
         );
     }
 }

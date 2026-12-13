@@ -136,10 +136,12 @@ pub(crate) struct DocSectionProps {
     pub(crate) height_twips: u16,
     pub(crate) landscape: bool,
     pub(crate) bkc: u8,
-    pub(crate) mar_top: u16,
-    pub(crate) mar_bottom: u16,
+    pub(crate) mar_top: i16,
+    pub(crate) mar_bottom: i16,
     pub(crate) mar_left: u16,
     pub(crate) mar_right: u16,
+    pub(crate) mar_header: u16,
+    pub(crate) mar_footer: u16,
 }
 
 impl Default for DocSectionProps {
@@ -153,6 +155,8 @@ impl Default for DocSectionProps {
             mar_bottom: 1_440,
             mar_left: 1_440,
             mar_right: 1_440,
+            mar_header: 720,
+            mar_footer: 720,
         }
     }
 }
@@ -918,12 +922,18 @@ fn decode_sepx_at(word_doc: &[u8], fc_sepx: u32, section: &mut DocSectionProps) 
         match opcode {
             0x3009 => section.bkc = op[0],
             0x301D => section.landscape = op[0] != 0,
+            0xB017 => section.mar_header = read_u16_le(op, 0).unwrap_or(section.mar_header),
+            0xB018 => section.mar_footer = read_u16_le(op, 0).unwrap_or(section.mar_footer),
             0xB01F => section.width_twips = read_u16_le(op, 0).unwrap_or(section.width_twips),
             0xB020 => section.height_twips = read_u16_le(op, 0).unwrap_or(section.height_twips),
             0xB021 => section.mar_left = read_u16_le(op, 0).unwrap_or(section.mar_left),
             0xB022 => section.mar_right = read_u16_le(op, 0).unwrap_or(section.mar_right),
-            0xB023 => section.mar_top = read_u16_le(op, 0).unwrap_or(section.mar_top),
-            0xB024 => section.mar_bottom = read_u16_le(op, 0).unwrap_or(section.mar_bottom),
+            0x9023 | 0xB023 => {
+                section.mar_top = read_u16_le(op, 0).map_or(section.mar_top, |v| v as i16);
+            }
+            0x9024 | 0xB024 => {
+                section.mar_bottom = read_u16_le(op, 0).map_or(section.mar_bottom, |v| v as i16);
+            }
             _ => {}
         }
         pos += 2 + len;
@@ -1096,19 +1106,25 @@ mod tests {
             0x09, 0x30, 2, // sprmSBkc = 2
             0x1F, 0xB0, 0x82, 0x2E, // w = 11906
             0x20, 0xB0, 0xC6, 0x41, // h = 16838
+            0x23, 0x90, 0x8A, 0x05, // sprmSDyaTop = 1418
+            0x24, 0x90, 0x18, 0x06, // sprmSDyaBottom = 1560
+            0x17, 0xB0, 0xC4, 0x02, // sprmSDyaHdrTop = 708
+            0x18, 0xB0, 0x2C, 0x01, // sprmSDyaHdrBottom = 300
         ]
         .to_vec();
         word_doc.extend_from_slice(&u16::try_from(sepx0.len()).unwrap().to_le_bytes());
         word_doc.extend_from_slice(&sepx0);
 
         let sepx1_off = u32::try_from(word_doc.len()).unwrap();
-        let sepx1: Vec<u8> = [
+        let mut sepx1: Vec<u8> = [
             0x09, 0x30, 0, // sprmSBkc = 0 (continuous)
             0x1D, 0x30, 2, // sprmSBOrientation = landscape
             0x1F, 0xB0, 0xC6, 0x41, // w = 16838
             0x20, 0xB0, 0x82, 0x2E, // h = 11906
         ]
         .to_vec();
+        sepx1.extend_from_slice(&[0x23, 0x90]);
+        sepx1.extend_from_slice(&(-720i16).to_le_bytes()); // negative exact top margin
         word_doc.extend_from_slice(&u16::try_from(sepx1.len()).unwrap().to_le_bytes());
         word_doc.extend_from_slice(&sepx1);
 
@@ -1133,6 +1149,10 @@ mod tests {
                 height_twips: 16_838,
                 landscape: false,
                 bkc: 2,
+                mar_top: 1_418,
+                mar_bottom: 1_560,
+                mar_header: 708,
+                mar_footer: 300,
                 ..DocSectionProps::default()
             }
         );
@@ -1144,6 +1164,7 @@ mod tests {
                 height_twips: 11_906,
                 landscape: true,
                 bkc: 0,
+                mar_top: -720,
                 ..DocSectionProps::default()
             }
         );
