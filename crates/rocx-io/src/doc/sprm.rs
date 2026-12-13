@@ -998,7 +998,7 @@ fn decode_sepx_at(word_doc: &[u8], fc_sepx: u32, section: &mut DocSectionProps) 
         match opcode {
             0x3009 => section.bkc = op[0],
             0x3019 => section.col_sep = op[0] != 0,
-            0x301D => section.landscape = op[0] != 0,
+            0x301D => section.landscape = op[0] == 2,
             0x500B => {
                 if let Some(v) = read_u16_le(op, 0) {
                     section.col_count = (v as i16).clamp(0, 44) as u16 + 1;
@@ -1191,6 +1191,7 @@ mod tests {
         let mut word_doc = vec![0u8; 4];
         let sepx0: Vec<u8> = [
             0x09, 0x30, 2, // sprmSBkc = 2
+            0x1D, 0x30, 1, // sprmSBOrientation = portrait (dmOrientPortrait = 1)
             0x1F, 0xB0, 0x82, 0x2E, // w = 11906
             0x20, 0xB0, 0xC6, 0x41, // h = 16838
             0x23, 0x90, 0x8A, 0x05, // sprmSDyaTop = 1418
