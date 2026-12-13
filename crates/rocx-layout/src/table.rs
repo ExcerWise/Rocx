@@ -1250,8 +1250,11 @@ mod grid {
             base_widths.push(gw);
         }
 
-        let pref_cols =
-            collect_preferred_column_widths(parsed, target_w.unwrap_or(container_width));
+        let pref_cols = collect_preferred_column_widths(
+            parsed,
+            target_w.unwrap_or(container_width),
+            &base_widths,
+        );
 
         let widths = if parsed.is_fixed_layout {
             solve_fixed_widths(&base_widths, &pref_cols, target_w, avail_after_indent)
@@ -1277,23 +1280,124 @@ mod grid {
         (widths, x0_offset)
     }
 
-    fn collect_preferred_column_widths(parsed: &ParsedTable, basis_w: f64) -> Vec<Option<f64>> {
+    fn cell_preferred_width_pt(cell: &ParsedCell, basis_w: f64) -> Option<f64> {
+        match cell.preferred_w {
+            TblWidth::Dxa(pt) if pt > 0.0 => Some(pt),
+            TblWidth::Pct(frac) if frac > 0.0 => Some(basis_w * frac),
+            _ => None,
+        }
+    }
+
+    fn deduce_single_unknown_spans(spanned: &[(usize, usize, f64)], prefs: &mut [Option<f64>]) {
+        for _ in 0..prefs.len() {
+            let mut round_updates: Vec<Option<f64>> = vec![None; prefs.len()];
+            for &(start, end, span_w) in spanned {
+                let mut unknown_col = None;
+                let mut unknown_count = 0usize;
+                let mut known_sum = 0.0;
+                for (c, pref) in prefs.iter().enumerate().take(end).skip(start) {
+                    match pref {
+                        Some(v) => known_sum += *v,
+                        None => {
+                            unknown_col = Some(c);
+                            unknown_count += 1;
+                        }
+                    }
+                }
+                if unknown_count == 1
+                    && let Some(u) = unknown_col
+                    && span_w > known_sum + 0.5
+                {
+                    let rem = (span_w - known_sum).max(MIN_COLUMN_PT);
+                    let cur: f64 = round_updates[u].unwrap_or(0.0);
+                    round_updates[u] = Some(cur.max(rem));
+                }
+            }
+            let mut changed = false;
+            for (c, upd) in round_updates.into_iter().enumerate() {
+                if let Some(v) = upd {
+                    prefs[c] = Some(v);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn resolve_spanned_preferred_widths(
+        parsed: &ParsedTable,
+        basis_w: f64,
+        grid_cols: &[f64],
+        prefs: &mut [Option<f64>],
+    ) {
+        let mut spanned: Vec<(usize, usize, f64)> = Vec::new();
+        for row in &parsed.rows {
+            for cell in &row.cells {
+                if cell.is_vmerge_continue || cell.grid_span <= 1 {
+                    continue;
+                }
+                let end = (cell.col_start + cell.grid_span).min(prefs.len());
+                if end > cell.col_start + 1
+                    && let Some(span_w) = cell_preferred_width_pt(cell, basis_w)
+                {
+                    spanned.push((cell.col_start, end, span_w));
+                }
+            }
+        }
+        if spanned.is_empty() {
+            return;
+        }
+        spanned.sort_by_key(|&(s, e, _)| (e - s, s));
+        deduce_single_unknown_spans(&spanned, prefs);
+        if !prefs.iter().any(Option::is_none) {
+            return;
+        }
+        for &(start, end, span_w) in &spanned {
+            let unknowns: Vec<usize> = (start..end).filter(|&c| prefs[c].is_none()).collect();
+            if unknowns.is_empty() {
+                continue;
+            }
+            let known_sum: f64 = (start..end).filter_map(|c| prefs[c]).sum();
+            let rem = span_w - known_sum;
+            if rem <= 0.5 {
+                continue;
+            }
+            let grid_sum: f64 = unknowns
+                .iter()
+                .map(|&c| grid_cols.get(c).copied().unwrap_or(0.0).max(0.0))
+                .sum();
+            for &u in &unknowns {
+                let share = if grid_sum > 0.001 {
+                    rem * (grid_cols.get(u).copied().unwrap_or(0.0).max(0.0) / grid_sum)
+                } else {
+                    rem / unknowns.len() as f64
+                };
+                prefs[u] = Some(share.max(MIN_COLUMN_PT));
+            }
+        }
+    }
+
+    fn collect_preferred_column_widths(
+        parsed: &ParsedTable,
+        basis_w: f64,
+        grid_cols: &[f64],
+    ) -> Vec<Option<f64>> {
         let mut prefs = vec![None; parsed.col_count];
         for row in &parsed.rows {
             for cell in &row.cells {
                 if cell.is_vmerge_continue || cell.grid_span != 1 {
                     continue;
                 }
-                let w = match cell.preferred_w {
-                    TblWidth::Dxa(pt) if pt > 0.0 => Some(pt),
-                    TblWidth::Pct(frac) if frac > 0.0 => Some(basis_w * frac),
-                    _ => None,
-                };
-                if let Some(val) = w {
+                if let Some(val) = cell_preferred_width_pt(cell, basis_w) {
                     let cur: f64 = prefs[cell.col_start].unwrap_or(0.0);
                     prefs[cell.col_start] = Some(cur.max(val));
                 }
             }
+        }
+        if prefs.iter().any(Option::is_none) {
+            resolve_spanned_preferred_widths(parsed, basis_w, grid_cols, &mut prefs);
         }
         prefs
     }
@@ -6271,5 +6375,103 @@ mod tests {
         assert!((nested[1].rect.x0 - (cell_x0 + ((cell_x1 - cell_x0) - 100.0) * 0.5)).abs() < 0.2);
         assert!((nested[2].rect.x1 - cell_x1).abs() < 0.2);
         assert!((nested[3].rect.x0 - cell_x0).abs() < 0.2);
+    }
+
+    #[test]
+    fn autofit_deduces_and_distributes_spanned_tc_w_columns() {
+        // 1) 1-unknown deduction matching 5-column form where cols 1 & 2 never appear unspanned.
+        let body_deduce = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="10689" w:type="dxa"/>
+                    <w:tblLayout w:type="autofit"/>
+                </w:tblPr>
+                <w:tblGrid>
+                    <w:gridCol w:w="1446"/>
+                    <w:gridCol w:w="2210"/>
+                    <w:gridCol w:w="1644"/>
+                    <w:gridCol w:w="2129"/>
+                    <w:gridCol w:w="3260"/>
+                </w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="1446" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Col0</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="3854" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Span12</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="2129" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Col3</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="3260" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Col4</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="3656" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Long header text spanning col0 and col1</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="3773" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Header23</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="3260" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>S</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout_deduce = layout_wml(body_deduce, "", "");
+        let tables_deduce = collect_tables(&layout_deduce);
+        assert_eq!(tables_deduce.len(), 1);
+        let row0 = &tables_deduce[0].1.rows[0];
+        let expected_row0 = [72.3, 192.7, 106.45, 163.0];
+        for (i, (cell, exp)) in row0.cells.iter().zip(expected_row0).enumerate() {
+            let w = cell.rect.width();
+            assert!(
+                (w - exp).abs() < 0.5,
+                "row0 cell[{i}] width expected {exp}, got {w}"
+            );
+        }
+        let span01_w = tables_deduce[0].1.rows[1].cells[0].rect.width();
+        assert!(
+            (span01_w - 182.8).abs() < 0.5,
+            "row1 spanned cell [0..2] expected 182.8pt, got {span01_w}"
+        );
+
+        // 2) Multi-unknown spanned distribution: gridCol 3:1 ratio + equal split fallback when gridCols absent,
+        //    plus edges (tcW < known_sum, w:type="auto").
+        let body_multi = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="5000" w:type="dxa"/>
+                    <w:tblLayout w:type="autofit"/>
+                </w:tblPr>
+                <w:tblGrid>
+                    <w:gridCol w:w="1000"/>
+                    <w:gridCol w:w="3000"/>
+                    <w:gridCol w:w="1000"/>
+                </w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Span12</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A2</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+            <w:p/>
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="5000" w:type="dxa"/>
+                    <w:tblLayout w:type="autofit"/>
+                </w:tblPr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>X</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A2</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout_multi = layout_wml(body_multi, "", "");
+        let tables_multi = collect_tables(&layout_multi);
+        assert_eq!(tables_multi.len(), 2);
+        let row1_grid = &tables_multi[0].1.rows[1];
+        assert!((row1_grid.cells[0].rect.width() - 50.0).abs() < 0.5);
+        assert!((row1_grid.cells[1].rect.width() - 150.0).abs() < 0.5);
+        assert!((row1_grid.cells[2].rect.width() - 50.0).abs() < 0.5);
+        let row1_nogrid = &tables_multi[1].1.rows[1];
+        assert!((row1_nogrid.cells[0].rect.width() - 50.0).abs() < 0.5);
+        assert!((row1_nogrid.cells[1].rect.width() - 100.0).abs() < 0.5);
+        assert!((row1_nogrid.cells[2].rect.width() - 100.0).abs() < 0.5);
     }
 }
