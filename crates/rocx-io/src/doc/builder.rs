@@ -856,6 +856,7 @@ struct DocTableRow<'a> {
     cant_split: bool,
     is_header: bool,
     autofit: bool,
+    bidi_visual: bool,
     dxa_gap_half: Option<i16>,
     table_cell_margins: crate::doc::sprm::DocCellMargins,
     jc: Option<u8>,
@@ -905,6 +906,7 @@ fn collect_table_rows_at_depth<'a>(
                     cant_split: p.para_props.table_cant_split,
                     is_header: p.para_props.table_header,
                     autofit: p.para_props.table_autofit,
+                    bidi_visual: p.para_props.table_bidi,
                     dxa_gap_half: p.para_props.table_dxa_gap_half,
                     table_cell_margins: p.para_props.table_cell_margins,
                     jc: p.para_props.table_jc,
@@ -930,6 +932,7 @@ fn collect_table_rows_at_depth<'a>(
             cant_split: false,
             is_header: false,
             autofit: false,
+            bidi_visual: false,
             dxa_gap_half: None,
             table_cell_margins: crate::doc::sprm::DocCellMargins::default(),
             jc: None,
@@ -1258,6 +1261,7 @@ fn render_table_group_at_depth(
     let tbl_jc = doc_table_jc_name(rows.first().and_then(|r| r.jc));
     let tbl_float = rows.first().map(|r| r.table_float).unwrap_or_default();
     let tbl_autofit = rows.first().is_some_and(|r| r.autofit);
+    let tbl_bidi = rows.first().is_some_and(|r| r.bidi_visual);
     let resolved_cell_mar = rows
         .first()
         .map(|r| {
@@ -1272,6 +1276,9 @@ fn render_table_group_at_depth(
         .unwrap_or_default();
     out.push_str("<w:tbl><w:tblPr>");
     write_tblp_pr_xml(tbl_float, out);
+    if tbl_bidi {
+        out.push_str("<w:bidiVisual/>");
+    }
     let _ = write!(out, r#"<w:tblW w:w="{total_w}" w:type="dxa"/>"#);
     if let Some(jc) = tbl_jc {
         let _ = write!(out, r#"<w:jc w:val="{jc}"/>"#);
@@ -1305,7 +1312,15 @@ fn render_paragraph(
     warnings: &mut WarningCollector,
 ) -> Result<(), IoError> {
     out.push_str("<w:p>");
-    write_ppr_xml(&p.para_props, style_ids, p.sect_pr.as_ref(), sec_hdr_ftr, out);
+    let inherited_bidi = style_effective_bidi(p.para_props.istd, &fmt.styles);
+    write_ppr_xml_with_bidi(
+        &p.para_props,
+        style_ids,
+        inherited_bidi,
+        p.sect_pr.as_ref(),
+        sec_hdr_ftr,
+        out,
+    );
     for item in &p.runs {
         match item {
             DocInlineItem::Text { text, chp } => {
@@ -1373,6 +1388,7 @@ fn has_common_ppr_fields(pp: &DocParaProps, outline_fallback: Option<u8>) -> boo
         || pp.frame.is_active()
         || pp.ilfo.is_some()
         || !pp.tab_stops.is_empty()
+        || pp.bidi.is_some()
         || pp.space_before_twips.is_some()
         || pp.space_after_twips.is_some()
         || doc_line_spacing_attrs(pp.line_spacing_raw).is_some()
@@ -1475,8 +1491,29 @@ fn write_frame_pr_xml(frame: crate::doc::sprm::DocFrameProps, out: &mut String) 
     out.push_str("/>");
 }
 
+fn style_effective_bidi(
+    istd: u16,
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+) -> bool {
+    let mut cur = Some(istd);
+    for _ in 0..32 {
+        let Some(id) = cur else {
+            break;
+        };
+        let Some(st) = styles.get(&id) else {
+            break;
+        };
+        if let Some(b) = st.pap.bidi {
+            return b;
+        }
+        cur = st.based_on;
+    }
+    false
+}
+
 fn write_common_ppr_fields(
     pp: &DocParaProps,
+    inherited_bidi: bool,
     outline_fallback: Option<u8>,
     out: &mut String,
 ) {
@@ -1496,6 +1533,7 @@ fn write_common_ppr_fields(
         );
     }
     write_tabs_xml(&pp.tab_stops, out);
+    write_on_off_ppr_flag(out, "bidi", pp.bidi);
     let line_attr = doc_line_spacing_attrs(pp.line_spacing_raw);
     if pp.space_before_twips.is_some() || pp.space_after_twips.is_some() || line_attr.is_some() {
         out.push_str("<w:spacing");
@@ -1511,8 +1549,18 @@ fn write_common_ppr_fields(
         out.push_str("/>");
     }
     write_ind_xml(pp, out);
-    if let Some(jc) = pp.jc {
-        let val = match jc {
+    if let Some(raw_jc) = pp.jc {
+        let effective_bidi = pp.bidi.unwrap_or(inherited_bidi);
+        let logical_jc = if !pp.jc_is_logical && effective_bidi {
+            match raw_jc {
+                0 => 2,
+                2 => 0,
+                other => other,
+            }
+        } else {
+            raw_jc
+        };
+        let val = match logical_jc {
             1 => "center",
             2 => "right",
             3 => "both",
@@ -1525,9 +1573,21 @@ fn write_common_ppr_fields(
     }
 }
 
+#[cfg(test)]
 fn write_ppr_xml(
     pp: &DocParaProps,
     style_ids: &BTreeMap<u16, String>,
+    sect_pr: Option<&DocSectionProps>,
+    sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
+    out: &mut String,
+) {
+    write_ppr_xml_with_bidi(pp, style_ids, false, sect_pr, sec_hdr_ftr, out);
+}
+
+fn write_ppr_xml_with_bidi(
+    pp: &DocParaProps,
+    style_ids: &BTreeMap<u16, String>,
+    inherited_bidi: bool,
     sect_pr: Option<&DocSectionProps>,
     sec_hdr_ftr: Option<&mut SectionHdrFtr<'_>>,
     out: &mut String,
@@ -1545,7 +1605,7 @@ fn write_ppr_xml(
     {
         let _ = write!(out, r#"<w:pStyle w:val="{esc}"/>"#);
     }
-    write_common_ppr_fields(pp, None, out);
+    write_common_ppr_fields(pp, inherited_bidi, None, out);
     if let Some(sec) = sect_pr {
         let (hdr, ftr) = match sec_hdr_ftr {
             Some(hf) if !hf.consumed => {
@@ -1559,13 +1619,20 @@ fn write_ppr_xml(
     out.push_str("</w:pPr>");
 }
 
-fn write_style_ppr_xml(pp: &DocParaProps, sti: u16, out: &mut String) {
-    let outline_fallback = (1..=9).contains(&sti).then(|| (sti - 1) as u8);
-    if !has_common_ppr_fields(pp, outline_fallback) {
+fn write_style_ppr_xml(
+    st: &crate::doc::sprm::DocStyleEntry,
+    styles: &BTreeMap<u16, crate::doc::sprm::DocStyleEntry>,
+    out: &mut String,
+) {
+    let outline_fallback = (1..=9).contains(&st.sti).then(|| (st.sti - 1) as u8);
+    if !has_common_ppr_fields(&st.pap, outline_fallback) {
         return;
     }
+    let inherited_bidi = st
+        .based_on
+        .is_some_and(|b| style_effective_bidi(b, styles));
     out.push_str("<w:pPr>");
-    write_common_ppr_fields(pp, outline_fallback, out);
+    write_common_ppr_fields(&st.pap, inherited_bidi, outline_fallback, out);
     out.push_str("</w:pPr>");
 }
 
@@ -1674,24 +1741,30 @@ fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut Strin
         || east_asia.is_some()
         || cs.is_some()
         || chp.bold.is_some()
+        || chp.bold_cs.is_some()
         || chp.italic.is_some()
+        || chp.italic_cs.is_some()
         || chp.strike.is_some()
         || chp.dstrike.is_some()
         || chp.underline.is_some()
         || chp.size_hp.is_some()
+        || chp.size_cs_hp.is_some()
         || chp.vert_align.is_some()
         || chp.color_hex.is_some()
         || chp.highlight.is_some()
         || chp.small_caps.is_some()
         || chp.all_caps.is_some()
-        || chp.vanish.is_some();
+        || chp.vanish.is_some()
+        || chp.rtl.is_some();
     if !has_props {
         return;
     }
     out.push_str("<w:rPr>");
     write_rfonts_xml(ascii, h_ansi, east_asia, cs, out);
     write_bool_rpr(out, "w:b", chp.bold);
+    write_bool_rpr(out, "w:bCs", chp.bold_cs);
     write_bool_rpr(out, "w:i", chp.italic);
+    write_bool_rpr(out, "w:iCs", chp.italic_cs);
     write_bool_rpr(out, "w:caps", chp.all_caps);
     write_bool_rpr(out, "w:smallCaps", chp.small_caps);
     write_bool_rpr(out, "w:strike", chp.strike);
@@ -1701,7 +1774,10 @@ fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut Strin
         let _ = write!(out, r#"<w:color w:val="{hex}"/>"#);
     }
     if let Some(sz) = chp.size_hp.filter(|&s| s > 0) {
-        let _ = write!(out, r#"<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>"#);
+        let _ = write!(out, r#"<w:sz w:val="{sz}"/>"#);
+    }
+    if let Some(sz_cs) = chp.size_cs_hp.or(chp.size_hp).filter(|&s| s > 0) {
+        let _ = write!(out, r#"<w:szCs w:val="{sz_cs}"/>"#);
     }
     if let Some(hl) = chp.highlight {
         let _ = write!(out, r#"<w:highlight w:val="{hl}"/>"#);
@@ -1725,6 +1801,7 @@ fn write_rpr_xml(chp: &DocCharProps, fmt: &DocFormattingCatalog, out: &mut Strin
             _ => {}
         }
     }
+    write_bool_rpr(out, "w:rtl", chp.rtl);
     out.push_str("</w:rPr>");
 }
 
@@ -1836,6 +1913,9 @@ fn write_sect_pr_xml(
             sec.col_space
         );
     }
+    if sec.bidi {
+        out.push_str("<w:bidi/>");
+    }
     out.push_str("</w:sectPr>");
 }
 
@@ -1934,7 +2014,7 @@ fn build_styles_xml(
 
     out.push_str(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>"#);
     if let Some(normal) = fmt.styles.get(&0) {
-        write_style_ppr_xml(&normal.pap, normal.sti, &mut out);
+        write_style_ppr_xml(normal, &fmt.styles, &mut out);
         write_rpr_xml(&normal.chp, fmt, &mut out);
     }
     out.push_str("</w:style>");
@@ -1978,7 +2058,7 @@ fn build_styles_xml(
             let esc_base = escape_xml_attr(base_sid)?;
             let _ = write!(out, r#"<w:basedOn w:val="{esc_base}"/>"#);
         }
-        write_style_ppr_xml(&st.pap, st.sti, &mut out);
+        write_style_ppr_xml(st, &fmt.styles, &mut out);
         write_rpr_xml(&st.chp, fmt, &mut out);
         out.push_str("</w:style>");
     }
@@ -3823,5 +3903,127 @@ mod tests {
         assert!(!autofit_out.contains("<w:tblLayout"));
         assert!(!autofit_out.contains("<w:tblCellMar"));
         assert!(!autofit_out.contains("<w:tcMar"));
+    }
+
+    #[test]
+    fn emits_schema_ordered_bidi_rtl_jc_swaps_and_cs_run_props() {
+        use super::{write_ppr_xml_with_bidi, write_rpr_xml, write_sect_pr_xml};
+        use crate::doc::sprm::{DocCharProps, DocSectionProps, DocTabStop};
+
+        let style_ids = BTreeMap::new();
+        // Physical sprmPJc80=2 (right) + bidi=Some(true) swaps to jc="left"; <w:bidi/> sits between <w:tabs> and <w:spacing>.
+        let pp_bidi = DocParaProps {
+            tab_stops: vec![DocTabStop {
+                pos_twips: 1440,
+                jc: 0,
+                leader: 0,
+            }],
+            bidi: Some(true),
+            space_after_twips: Some(120),
+            jc: Some(2),
+            jc_is_logical: false,
+            ..Default::default()
+        };
+        let mut out = String::new();
+        write_ppr_xml_with_bidi(&pp_bidi, &style_ids, false, None, None, &mut out);
+        assert_eq!(
+            out,
+            r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs><w:bidi/><w:spacing w:after="120"/><w:jc w:val="left"/></w:pPr>"#
+        );
+
+        // Inherited bidi from style with pp.bidi=None swaps physical jc=0 -> jc="right".
+        let pp_inh = DocParaProps {
+            jc: Some(0),
+            jc_is_logical: false,
+            ..Default::default()
+        };
+        let mut out_inh = String::new();
+        write_ppr_xml_with_bidi(&pp_inh, &style_ids, true, None, None, &mut out_inh);
+        assert_eq!(out_inh, r#"<w:pPr><w:jc w:val="right"/></w:pPr>"#);
+
+        // Explicit pp.bidi=Some(false) overrides inherited bidi; logical sprmPJc is never swapped.
+        let pp_override = DocParaProps {
+            bidi: Some(false),
+            jc: Some(2),
+            jc_is_logical: false,
+            ..Default::default()
+        };
+        let mut out_ovr = String::new();
+        write_ppr_xml_with_bidi(&pp_override, &style_ids, true, None, None, &mut out_ovr);
+        assert_eq!(
+            out_ovr,
+            r#"<w:pPr><w:bidi w:val="0"/><w:jc w:val="right"/></w:pPr>"#
+        );
+
+        let pp_logical = DocParaProps {
+            bidi: Some(true),
+            jc: Some(2),
+            jc_is_logical: true,
+            ..Default::default()
+        };
+        let mut out_log = String::new();
+        write_ppr_xml_with_bidi(&pp_logical, &style_ids, false, None, None, &mut out_log);
+        assert_eq!(out_log, r#"<w:pPr><w:bidi/><w:jc w:val="right"/></w:pPr>"#);
+
+        // Table bidiVisual sits between tblpPr and tblW; section bidi sits after cols and before </w:sectPr>.
+        let fib = empty_test_fib();
+        let fmt = DocFormattingCatalog::parse(&[], &[], &[], &fib).unwrap();
+        let mut warnings = WarningCollector::new(8);
+        let tbl_paras = vec![
+            make_table_para("RtlCell", DocParaProps::default(), true),
+            DocParagraph {
+                para_props: DocParaProps {
+                    in_table: true,
+                    is_ttp: true,
+                    table_col_edges_twips: vec![0, 2000],
+                    table_col_widths_twips: vec![2000],
+                    table_bidi: true,
+                    ..DocParaProps::default()
+                },
+                ends_cell: false,
+                sect_pr: None,
+                runs: Vec::new(),
+            },
+        ];
+        let mut tbl_out = String::new();
+        render_table_group(&tbl_paras, &fmt.styles, &fmt, &mut tbl_out, &mut warnings).unwrap();
+        assert!(tbl_out.starts_with(r#"<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="2000" w:type="dxa"/>"#));
+
+        let sec = DocSectionProps {
+            col_count: 2,
+            col_space: 360,
+            bidi: true,
+            ..DocSectionProps::default()
+        };
+        let mut sec_out = String::new();
+        write_sect_pr_xml(&sec, None, None, &mut sec_out);
+        assert!(sec_out.ends_with(r#"<w:cols w:num="2" w:space="360"/><w:bidi/></w:sectPr>"#));
+
+        // Run complex-script & RTL formatting: bCs, iCs, szCs override, standalone szCs, and rtl on/off.
+        let chp_cs = DocCharProps {
+            bold: Some(false),
+            bold_cs: Some(true),
+            italic: Some(true),
+            italic_cs: Some(false),
+            size_hp: Some(20),
+            size_cs_hp: Some(28),
+            rtl: Some(true),
+            ..DocCharProps::default()
+        };
+        let mut rpr_out = String::new();
+        write_rpr_xml(&chp_cs, &fmt, &mut rpr_out);
+        assert_eq!(
+            rpr_out,
+            r#"<w:rPr><w:b w:val="0"/><w:bCs/><w:i/><w:iCs w:val="0"/><w:sz w:val="20"/><w:szCs w:val="28"/><w:rtl/></w:rPr>"#
+        );
+
+        let chp_cs_only = DocCharProps {
+            size_cs_hp: Some(32),
+            rtl: Some(false),
+            ..DocCharProps::default()
+        };
+        let mut rpr_only_out = String::new();
+        write_rpr_xml(&chp_cs_only, &fmt, &mut rpr_only_out);
+        assert_eq!(rpr_only_out, r#"<w:rPr><w:szCs w:val="32"/><w:rtl w:val="0"/></w:rPr>"#);
     }
 }

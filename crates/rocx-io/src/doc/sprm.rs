@@ -39,11 +39,15 @@ const HIGHLIGHT_ICO_NAME: [&str; 17] = [
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DocCharProps {
     pub(crate) bold: Option<bool>,
+    pub(crate) bold_cs: Option<bool>,
     pub(crate) italic: Option<bool>,
+    pub(crate) italic_cs: Option<bool>,
     pub(crate) strike: Option<bool>,
     pub(crate) dstrike: Option<bool>,
     pub(crate) underline: Option<u8>,
     pub(crate) size_hp: Option<u16>,
+    pub(crate) size_cs_hp: Option<u16>,
+    pub(crate) rtl: Option<bool>,
     pub(crate) vert_align: Option<u8>,
     pub(crate) color_hex: Option<String>,
     pub(crate) highlight: Option<&'static str>,
@@ -141,6 +145,8 @@ impl DocFrameProps {
 pub(crate) struct DocParaProps {
     pub(crate) istd: u16,
     pub(crate) jc: Option<u8>,
+    pub(crate) jc_is_logical: bool,
+    pub(crate) bidi: Option<bool>,
     pub(crate) left_indent_twips: Option<i32>,
     pub(crate) right_indent_twips: Option<i32>,
     pub(crate) first_indent_twips: Option<i32>,
@@ -164,6 +170,7 @@ pub(crate) struct DocParaProps {
     pub(crate) table_cant_split: bool,
     pub(crate) table_header: bool,
     pub(crate) table_autofit: bool,
+    pub(crate) table_bidi: bool,
     pub(crate) table_dxa_gap_half: Option<i16>,
     pub(crate) table_cell_margins: DocCellMargins,
     pub(crate) table_jc: Option<u8>,
@@ -219,6 +226,7 @@ pub(crate) struct DocSectionProps {
     pub(crate) col_count: u16,
     pub(crate) col_space: u16,
     pub(crate) col_sep: bool,
+    pub(crate) bidi: bool,
 }
 
 impl Default for DocSectionProps {
@@ -237,6 +245,7 @@ impl Default for DocSectionProps {
             col_count: 1,
             col_space: 720,
             col_sep: false,
+            bidi: false,
         }
     }
 }
@@ -740,6 +749,9 @@ fn apply_one_chp_sprm(opcode: u16, op: &[u8], out: &mut DocCharProps) {
         0x083B => out.all_caps = toggle(op[0]),
         0x083C => out.vanish = toggle(op[0]),
         0x0855 => out.is_special = op[0] != 0,
+        0x085A => out.rtl = toggle(op[0]),
+        0x085C => out.bold_cs = toggle(op[0]),
+        0x085D => out.italic_cs = toggle(op[0]),
         0x2A53 => out.dstrike = toggle(op[0]),
         0x2A3E => out.underline = Some(op[0]),
         0x2A48 => out.vert_align = Some(op[0]),
@@ -754,6 +766,7 @@ fn apply_one_chp_sprm(opcode: u16, op: &[u8], out: &mut DocCharProps) {
             }
         }
         0x4A43 => out.size_hp = read_u16_le(op, 0),
+        0x4A61 => out.size_cs_hp = read_u16_le(op, 0),
         0x4A4F => out.ftc_ascii = read_u16_le(op, 0),
         0x4A50 => out.ftc_east_asia = read_u16_le(op, 0),
         0x4A51 => out.ftc_h_ansi = read_u16_le(op, 0),
@@ -794,7 +807,16 @@ fn apply_one_pap_sprm(
 ) {
     match opcode {
         0x4600 => out.istd = read_u16_le(op, 0).unwrap_or(out.istd),
-        0x2403 | 0x2461 => out.jc = Some(op[0]),
+        0x2403 => {
+            if !out.jc_is_logical {
+                out.jc = Some(op[0]);
+            }
+        }
+        0x2461 => {
+            out.jc = Some(op[0]);
+            out.jc_is_logical = true;
+        }
+        0x2441 => out.bidi = Some(op[0] != 0),
         0x2405 => out.keep_lines = Some(op[0] != 0),
         0x2406 => out.keep_next = Some(op[0] != 0),
         0x2407 => out.page_break_before = Some(op[0] != 0),
@@ -893,6 +915,7 @@ fn apply_cssa_margins(grfbrc: u8, fts_width: u8, w_width: u16, target: &mut DocC
 fn apply_table_layout_sprm(opcode: u16, op: &[u8], hdr_len: usize, out: &mut DocParaProps) {
     match opcode {
         0x3615 => out.table_autofit = op[0] != 0,
+        0x560B => out.table_bidi = read_u16_le(op, 0).is_some_and(|v| v != 0),
         0x9602 => out.table_dxa_gap_half = read_u16_le(op, 0).map(|v| v as i16),
         0xD634 => {
             if let Some(data) = op.get(hdr_len..)
@@ -1222,6 +1245,7 @@ fn decode_sepx_at(word_doc: &[u8], fc_sepx: u32, section: &mut DocSectionProps) 
             0x3009 => section.bkc = op[0],
             0x3019 => section.col_sep = op[0] != 0,
             0x301D => section.landscape = op[0] == 2,
+            0x3228 => section.bidi = op[0] != 0,
             0x500B => {
                 if let Some(v) = read_u16_le(op, 0) {
                     section.col_count = (v as i16).clamp(0, 44) as u16 + 1;
@@ -1998,5 +2022,65 @@ mod tests {
                 right: None,
             }
         );
+    }
+
+    #[test]
+    fn decodes_bidi_rtl_complex_script_and_jc_precedence_sprms() {
+        use super::{DocCharProps, DocSectionProps, apply_chpx_sprms, decode_sepx_at};
+
+        let mut p1 = DocParaProps::default();
+        // sprmPJc80=2 (physical right), sprmPFBiDi=1, sprmTFBiDi=1
+        apply_papx_sprms(
+            &[0x03, 0x24, 2, 0x41, 0x24, 1, 0x0B, 0x56, 1, 0],
+            &[],
+            0,
+            &mut p1,
+        );
+        assert_eq!(p1.jc, Some(2));
+        assert!(!p1.jc_is_logical);
+        assert_eq!(p1.bidi, Some(true));
+        assert!(p1.table_bidi);
+
+        // sprmPFBiDi=0, sprmTFBiDi=0, sprmPJc=0 (logical left) followed by sprmPJc80=2 must NOT overwrite logical jc!
+        apply_papx_sprms(
+            &[
+                0x41, 0x24, 0, // bidi = Some(false)
+                0x0B, 0x56, 0, 0, // table_bidi = false
+                0x61, 0x24, 0, // sprmPJc = 0 (logical)
+                0x03, 0x24, 2, // sprmPJc80 = 2 (ignored once jc_is_logical)
+            ],
+            &[],
+            0,
+            &mut p1,
+        );
+        assert_eq!(p1.jc, Some(0));
+        assert!(p1.jc_is_logical);
+        assert_eq!(p1.bidi, Some(false));
+        assert!(!p1.table_bidi);
+
+        // Complex-script & RTL CHPX SPRMs
+        let mut chp = DocCharProps::default();
+        apply_chpx_sprms(
+            &[
+                0x5A, 0x08, 1, // sprmCFBiDi = true
+                0x5C, 0x08, 1, // sprmCFBoldBi = true
+                0x5D, 0x08, 0, // sprmCFItalicBi = false
+                0x61, 0x4A, 32, 0, // sprmCHpsBi = 32 (16pt)
+            ],
+            &mut chp,
+        );
+        assert_eq!(chp.rtl, Some(true));
+        assert_eq!(chp.bold_cs, Some(true));
+        assert_eq!(chp.italic_cs, Some(false));
+        assert_eq!(chp.size_cs_hp, Some(32));
+
+        // Section BiDi: sprmSFBiDi (0x3228 = 1)
+        let mut word_doc = vec![0u8; 2];
+        let sepx = [0x28, 0x32, 1];
+        word_doc.extend_from_slice(&u16::try_from(sepx.len()).unwrap().to_le_bytes());
+        word_doc.extend_from_slice(&sepx);
+        let mut sec = DocSectionProps::default();
+        decode_sepx_at(&word_doc, 2, &mut sec);
+        assert!(sec.bidi);
     }
 }
