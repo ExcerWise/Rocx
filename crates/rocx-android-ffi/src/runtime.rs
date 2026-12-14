@@ -81,45 +81,7 @@ impl AndroidAppRuntime {
         transport: Box<dyn AndroidSandboxTransport>,
         audit_sink: Option<Box<dyn AndroidAuditSink>>,
     ) -> Result<Self, AndroidFfiError> {
-        let trimmed_dir = files_dir.trim();
-        if trimmed_dir.is_empty() {
-            return Err(AndroidFfiError::invalid_input(
-                "files_dir must not be empty",
-            ));
-        }
-
-        let profile = ProfilePaths::from_root(PathBuf::from(trimmed_dir));
-        profile.ensure_dirs_and_templates()?;
-
-        let hooks = build_edition_hooks();
-        hooks
-            .on_startup(&profile)
-            .map_err(AndroidFfiError::internal)?;
-
-        let mut fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
-        hooks.register_fonts(&mut fonts);
-
-        let mut formats = FormatRegistry::with_builtin_codecs();
-        hooks.configure_formats(&mut formats);
-
-        let transport_adapter = Arc::new(AndroidSandboxTransportAdapter::new(transport));
-        let mut loader = SandboxedDocumentLoader::with_transport(transport_adapter);
-        hooks.configure_sandbox_loader(&mut loader);
-
-        let adapted_sink: Option<Arc<dyn AuditSink>> =
-            audit_sink.map(|sink| Arc::new(AndroidAuditSinkAdapter::new(sink)) as Arc<dyn AuditSink>);
-
-        Ok(Self {
-            profile,
-            hooks,
-            fonts: Arc::new(fonts),
-            formats: Arc::new(formats),
-            loader: Arc::new(loader),
-            state: Mutex::new(RuntimeMutableState {
-                policy: SessionPolicy::default(),
-                audit_sink: adapted_sink,
-            }),
-        })
+        Self::new_with_hooks(files_dir, transport, audit_sink, build_edition_hooks())
     }
 
     /// Returns identity and capability metadata for the compiled `Rocx` edition.
@@ -364,6 +326,53 @@ impl AndroidAppRuntime {
 }
 
 impl AndroidAppRuntime {
+    pub(crate) fn new_with_hooks(
+        files_dir: String,
+        transport: Box<dyn AndroidSandboxTransport>,
+        audit_sink: Option<Box<dyn AndroidAuditSink>>,
+        hooks: Arc<dyn EditionHooks>,
+    ) -> Result<Self, AndroidFfiError> {
+        let trimmed_dir = files_dir.trim();
+        if trimmed_dir.is_empty() {
+            return Err(AndroidFfiError::invalid_input(
+                "files_dir must not be empty",
+            ));
+        }
+
+        let profile = ProfilePaths::from_root(PathBuf::from(trimmed_dir));
+        profile.ensure_dirs_and_templates()?;
+
+        hooks
+            .on_startup(&profile)
+            .map_err(AndroidFfiError::internal)?;
+
+        let mut fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        hooks.register_fonts(&mut fonts);
+
+        let mut formats = FormatRegistry::with_builtin_codecs();
+        hooks.configure_formats(&mut formats);
+        hooks.configure_security_providers(formats.security_providers_mut());
+
+        let transport_adapter = Arc::new(AndroidSandboxTransportAdapter::new(transport));
+        let mut loader = SandboxedDocumentLoader::with_transport(transport_adapter);
+        hooks.configure_sandbox_loader(&mut loader);
+
+        let adapted_sink: Option<Arc<dyn AuditSink>> =
+            audit_sink.map(|sink| Arc::new(AndroidAuditSinkAdapter::new(sink)) as Arc<dyn AuditSink>);
+
+        Ok(Self {
+            profile,
+            hooks,
+            fonts: Arc::new(fonts),
+            formats: Arc::new(formats),
+            loader: Arc::new(loader),
+            state: Mutex::new(RuntimeMutableState {
+                policy: SessionPolicy::default(),
+                audit_sink: adapted_sink,
+            }),
+        })
+    }
+
     fn build_session_config(&self) -> SessionConfig {
         let root = self.profile.root().to_path_buf();
         SessionConfig {
@@ -550,6 +559,90 @@ mod tests {
         let captured = events.lock().expect("lock");
         assert_eq!(captured.len(), 1);
         assert_eq!(captured[0].kind, "mock.reload");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct SecurityHookCrypto;
+    impl rocx_contracts::OoxmlCryptoProvider for SecurityHookCrypto {
+        fn is_supported(&self) -> bool {
+            true
+        }
+
+        fn is_encrypted_container(&self, _bytes: &[u8]) -> bool {
+            false
+        }
+
+        fn decrypt_package(
+            &self,
+            _bytes: &[u8],
+            _credential: &rocx_contracts::SecretCredential,
+            _limits: &rocx_contracts::ResourceLimits,
+        ) -> Result<Vec<u8>, rocx_contracts::EngineError> {
+            Err(rocx_contracts::EngineError::EncryptedDocumentUnsupported)
+        }
+
+        fn encrypt_package(
+            &self,
+            _package_bytes: &[u8],
+            _credential: &rocx_contracts::SecretCredential,
+            _limits: &rocx_contracts::ResourceLimits,
+        ) -> Result<Vec<u8>, rocx_contracts::EngineError> {
+            Err(rocx_contracts::EngineError::EncryptedDocumentUnsupported)
+        }
+    }
+
+    struct SecurityWiringHooks;
+    impl EditionHooks for SecurityWiringHooks {
+        fn configure_security_providers(&self, providers: &mut rocx_contracts::SecurityProviders) {
+            providers.crypto = Arc::new(SecurityHookCrypto);
+        }
+
+        fn execute_ui_action(
+            &self,
+            action_id: &str,
+            ctx: EditionActionContext<'_>,
+        ) -> Result<EditionActionOutcome, String> {
+            if action_id == "check.security" {
+                return Ok(EditionActionOutcome {
+                    status_message: ctx
+                        .session
+                        .security_providers()
+                        .crypto()
+                        .is_supported()
+                        .to_string(),
+                    details: Vec::new(),
+                    updated_docx_bytes: None,
+                });
+            }
+            Err("unsupported".to_owned())
+        }
+    }
+
+    #[test]
+    fn runtime_startup_invokes_configure_security_providers_and_propagates_to_sessions() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "rocx-android-rt-security-{}-{nanos}",
+            std::process::id()
+        ));
+
+        let runtime = AndroidAppRuntime::new_with_hooks(
+            dir.to_string_lossy().into_owned(),
+            Box::new(InProcessTransport),
+            None,
+            Arc::new(SecurityWiringHooks),
+        )
+        .expect("runtime init");
+        assert!(runtime.formats.security_providers().crypto().is_supported());
+
+        let doc = runtime.new_blank_document().expect("blank doc");
+        let outcome = runtime
+            .execute_ui_action(&doc, "check.security".to_owned(), String::new())
+            .expect("action");
+        assert_eq!(outcome.status_message, "true");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

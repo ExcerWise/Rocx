@@ -110,6 +110,7 @@ fn start_control_bridge(
 pub(crate) fn build_format_registry_with_hooks(hooks: &dyn EditionHooks) -> Arc<FormatRegistry> {
     let mut registry = FormatRegistry::with_builtin_codecs();
     hooks.configure_formats(&mut registry);
+    hooks.configure_security_providers(registry.security_providers_mut());
     Arc::new(registry)
 }
 
@@ -498,17 +499,50 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use rocx_commands::{CommandRequest, EditorSession};
-    use rocx_contracts::{CommandId, EditionInfo};
+    use rocx_contracts::{
+        CommandId, EditionInfo, EngineError, OoxmlCryptoProvider, ResourceLimits,
+        SecretCredential, SecurityProviders,
+    };
     use rocx_fonts::{DiscoveryMode, FontRegistry};
     use rocx_io::FormatRegistry;
 
     use super::{
-        CommunityHooks, DesktopAppConfig, EditionHooks, prepare_startup_with_hooks,
-        prepare_startup_with_runtime, run_headless_probe,
+        CommunityHooks, DesktopAppConfig, EditionHooks, build_format_registry_with_hooks,
+        prepare_startup_with_hooks, prepare_startup_with_runtime, run_headless_probe,
     };
     use crate::cli::CliArgs;
     use crate::profile::{ProfilePaths, ProfilePathsDesktopExt as _};
     use crate::state::{ActiveDialog, DocumentWindowState, PendingLifecycleAction};
+
+    struct RecordingProCrypto;
+
+    impl OoxmlCryptoProvider for RecordingProCrypto {
+        fn is_supported(&self) -> bool {
+            true
+        }
+
+        fn is_encrypted_container(&self, _bytes: &[u8]) -> bool {
+            false
+        }
+
+        fn decrypt_package(
+            &self,
+            _bytes: &[u8],
+            _credential: &SecretCredential,
+            _limits: &ResourceLimits,
+        ) -> Result<Vec<u8>, EngineError> {
+            Err(EngineError::EncryptedDocumentUnsupported)
+        }
+
+        fn encrypt_package(
+            &self,
+            _package_bytes: &[u8],
+            _credential: &SecretCredential,
+            _limits: &ResourceLimits,
+        ) -> Result<Vec<u8>, EngineError> {
+            Err(EngineError::EncryptedDocumentUnsupported)
+        }
+    }
 
     struct RecordingHooks {
         events: Arc<Mutex<Vec<&'static str>>>,
@@ -541,6 +575,14 @@ mod tests {
 
         fn configure_formats(&self, _registry: &mut FormatRegistry) {
             self.events.lock().unwrap().push("configure_formats");
+        }
+
+        fn configure_security_providers(&self, providers: &mut SecurityProviders) {
+            self.events
+                .lock()
+                .unwrap()
+                .push("configure_security_providers");
+            providers.crypto = Arc::new(RecordingProCrypto);
         }
 
         fn configure_sandbox_loader(
@@ -670,9 +712,17 @@ mod tests {
                 "on_startup",
                 "register_fonts",
                 "configure_formats",
+                "configure_security_providers",
                 "configure_sandbox_loader",
                 "configure_session",
             ]
+        );
+        assert!(startup.session.security_providers().crypto().is_supported());
+        assert!(
+            build_format_registry_with_hooks(&hooks)
+                .security_providers()
+                .crypto()
+                .is_supported()
         );
         assert!(
             format!("{:?}", startup.session.sandbox_loader()).contains("hooked-worker.exe")
@@ -733,6 +783,7 @@ mod tests {
                 "on_startup",
                 "register_fonts",
                 "configure_formats",
+                "configure_security_providers",
                 "configure_sandbox_loader",
                 "configure_session",
             ]

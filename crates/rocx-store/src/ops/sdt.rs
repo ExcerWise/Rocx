@@ -128,6 +128,8 @@ pub enum ContentControlKind {
     },
     /// Picture content control (`<w:picture/>`).
     Picture,
+    /// Digital signature line content control (`<w:docPartObj><w:docPartGallery w:val="Signature Line"/></w:docPartObj>`).
+    SignatureLine,
 }
 
 /// Typed value payload accepted by `TreeDocOp::SetContentControlValue`.
@@ -344,7 +346,8 @@ fn validate_sdt_kind_inputs(kind: &ContentControlKind) -> Result<(), StoreReject
         ContentControlKind::PlainText
         | ContentControlKind::RichText
         | ContentControlKind::Checkbox { .. }
-        | ContentControlKind::Picture => Ok(()),
+        | ContentControlKind::Picture
+        | ContentControlKind::SignatureLine => Ok(()),
         ContentControlKind::Dropdown { items, .. } => {
             if items.len() > MAX_LIST_ITEMS {
                 return Err(StoreRejection::InvalidArgs(format!(
@@ -480,6 +483,20 @@ fn build_kind_pr_elem(
             Vec::new(),
             Vec::new(),
         ),
+        ContentControlKind::SignatureLine => {
+            let gallery = builder.generic_wml(
+                alloc.alloc(),
+                "docPartGallery",
+                vec![builder.attr("val", "Signature Line")],
+                Vec::new(),
+            );
+            builder.generic_wml(
+                alloc.alloc(),
+                "docPartObj",
+                Vec::new(),
+                vec![OoxmlNode::Element(gallery)],
+            )
+        }
     }
 }
 
@@ -648,7 +665,8 @@ fn kind_accepts_initial_placeholder(kind: &ContentControlKind) -> bool {
         ContentControlKind::PlainText
         | ContentControlKind::RichText
         | ContentControlKind::Date { .. }
-        | ContentControlKind::Picture => true,
+        | ContentControlKind::Picture
+        | ContentControlKind::SignatureLine => true,
         ContentControlKind::Dropdown { items, .. } => items.is_empty(),
         ContentControlKind::Checkbox { .. } => false,
     }
@@ -676,7 +694,8 @@ fn default_inline_nodes_for_kind(
         ContentControlKind::PlainText
         | ContentControlKind::RichText
         | ContentControlKind::Date { .. }
-        | ContentControlKind::Picture => placeholder.unwrap_or(""),
+        | ContentControlKind::Picture
+        | ContentControlKind::SignatureLine => placeholder.unwrap_or(""),
     };
     let run_children = if text.is_empty() {
         vec![OoxmlNode::Element(builder.elem(
@@ -1086,6 +1105,9 @@ fn apply_insert_content_control_inline(
         .ok_or(StoreRejection::NodeNotFound)?
         .clone();
     check_signature_sdt_ancestor(&part, index, args.anchor_id, args.signature_provider)?;
+    if matches!(args.kind, ContentControlKind::SignatureLine) {
+        authorize_signature_sdt_provider(args.signature_provider)?;
+    }
     let para = require_paragraph_editable(&part, index, args.anchor_id, start, end, true)?;
     let builder = WmlBuilder::for_part(&part);
     let showing_placeholder =
@@ -1203,6 +1225,9 @@ fn apply_insert_content_control_block(
         ));
     }
     check_signature_sdt_ancestor(&part, index, args.anchor_id, args.signature_provider)?;
+    if matches!(args.kind, ContentControlKind::SignatureLine) {
+        authorize_signature_sdt_provider(args.signature_provider)?;
+    }
     if has_revision_ancestor(&part, index, args.anchor_id) {
         return Err(StoreRejection::TrackedChangesUnsupported);
     }
@@ -2247,6 +2272,7 @@ fn is_sdt_type_elem(elem: &OoxmlElement) -> bool {
         || elem.is_wml("dropDownList")
         || elem.is_wml("comboBox")
         || elem.is_w14("checkbox")
+        || elem_is_signature_marker(elem)
 }
 
 fn sdt_pr_seq_rank(elem: &OoxmlElement) -> usize {
@@ -2399,6 +2425,12 @@ fn apply_set_content_control_properties(
         return Err(StoreRejection::InvalidOperation(
             "SetContentControlProperties target must be a content control".to_owned(),
         ));
+    }
+    if matches!(
+        args.kind,
+        Some(ContentControlKind::SignatureLine)
+    ) {
+        authorize_signature_sdt_provider(args.signature_provider)?;
     }
     check_signature_sdt_target(&sdt, args.signature_provider)?;
     if has_revision_ancestor(&part, index, sdt_id) || subtree_has_revision_markup(&sdt) {
@@ -2912,6 +2944,7 @@ fn read_sdt_kind_and_meta(sdt: &OoxmlElement) -> (ContentControlKind, Option<Str
                     .map(str::to_owned);
                 return (ContentControlKind::Date { format, locale }, full_date);
             }
+            _ if elem_is_signature_marker(ce) => return (ContentControlKind::SignatureLine, None),
             _ if ce.is_wml("richText") => return (ContentControlKind::RichText, None),
             _ if ce.is_wml("text") => return (ContentControlKind::PlainText, None),
             _ if ce.is_wml("picture") => return (ContentControlKind::Picture, None),
@@ -3244,16 +3277,6 @@ pub fn inline_sdt_start_utf16(paragraph: &OoxmlElement, sdt_id: NodeId) -> Optio
     find_inline_sdt_start_in_children(&paragraph.children, 0, sdt_id, 0)
 }
 
-pub(crate) fn apply_sdt_op(
-    pkg: &mut OoxmlPackage,
-    index: &mut PartIndex,
-    target_part: &PartId,
-    op: &TreeDocOp,
-    alloc: &mut NodeIdAllocator,
-) -> Result<AppliedOpSummary, StoreRejection> {
-    apply_sdt_op_inner(pkg, index, target_part, op, alloc, None)
-}
-
 /// Applies an SDT [`TreeDocOp`] while authorizing Signature Line SDT access against
 /// an optional [`OoxmlSignatureProvider`].
 pub fn apply_sdt_op_with_signature_provider(
@@ -3267,7 +3290,7 @@ pub fn apply_sdt_op_with_signature_provider(
     apply_sdt_op_inner(pkg, index, target_part, op, alloc, signature_provider).map(|_| ())
 }
 
-fn apply_sdt_op_inner(
+pub(crate) fn apply_sdt_op_inner(
     pkg: &mut OoxmlPackage,
     index: &mut PartIndex,
     target_part: &PartId,

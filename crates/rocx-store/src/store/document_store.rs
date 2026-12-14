@@ -1,14 +1,17 @@
 //! Atomic single-story transaction engine backed by `OoxmlPackage` + `PartIndex`.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use rocx_contracts::{NodeId, PartId, RevisionId};
+use rocx_contracts::{NodeId, OoxmlSignatureProvider, PartId, RevisionId};
 
 use crate::errors::{StoreError, StoreRejection};
 use crate::ops::section::governing_section_for_paragraph;
-use crate::ops::{CompressedImageTarget, ImpactClass, TreeDocOp, apply_tree_op};
+use crate::ops::{
+    CompressedImageTarget, ImpactClass, TreeDocOp, apply_tree_op_with_signature_provider,
+};
 use crate::package::OoxmlPackage;
 use crate::package_edit::validate_package_invariants;
 use crate::revision_view::{
@@ -33,6 +36,7 @@ pub struct TransactionContext<'a> {
     touched_parts: Vec<PartId>,
     selection_before: Option<SelectionMark>,
     selection_after: Option<SelectionMark>,
+    signature_provider: Option<&'a dyn OoxmlSignatureProvider>,
 }
 
 impl TransactionContext<'_> {
@@ -64,11 +68,25 @@ impl TransactionContext<'_> {
         };
 
         let summary = if part_id == self.target_part {
-            apply_tree_op(&mut self.pkg, &mut self.index, part_id, op, alloc)?
+            apply_tree_op_with_signature_provider(
+                &mut self.pkg,
+                &mut self.index,
+                part_id,
+                op,
+                alloc,
+                self.signature_provider,
+            )?
         } else {
             let part_ref = self.pkg.part(part_id).ok_or(StoreRejection::NodeNotFound)?;
             let mut working_index = PartIndex::build(part_ref);
-            apply_tree_op(&mut self.pkg, &mut working_index, part_id, op, alloc)?
+            apply_tree_op_with_signature_provider(
+                &mut self.pkg,
+                &mut working_index,
+                part_id,
+                op,
+                alloc,
+                self.signature_provider,
+            )?
         };
 
         self.impact = Some(
@@ -103,6 +121,17 @@ impl TransactionContext<'_> {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct SignatureProviderSlot(pub(crate) Option<Arc<dyn OoxmlSignatureProvider>>);
+
+impl fmt::Debug for SignatureProviderSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SignatureProviderSlot")
+            .field(&self.0.as_ref().is_some_and(|p| p.is_supported()))
+            .finish()
+    }
+}
+
 /// Atomic canonical tree document store for one story part inside an [`OoxmlPackage`].
 #[derive(Debug, Clone)]
 pub struct TreeDocumentStore {
@@ -111,6 +140,7 @@ pub struct TreeDocumentStore {
     index: Arc<PartIndex>,
     revision: RevisionId,
     history: HistoryState,
+    signature_provider: SignatureProviderSlot,
 }
 
 impl TreeDocumentStore {
@@ -125,6 +155,7 @@ impl TreeDocumentStore {
             index,
             revision: RevisionId(0),
             history: HistoryState::new(DEFAULT_HISTORY_LIMIT),
+            signature_provider: SignatureProviderSlot::default(),
         }
     }
 
@@ -147,7 +178,20 @@ impl TreeDocumentStore {
             index,
             revision: RevisionId(0),
             history: HistoryState::new(history_limit),
+            signature_provider: SignatureProviderSlot::default(),
         })
+    }
+
+    /// Attaches or clears the optional [`OoxmlSignatureProvider`] used to authorize
+    /// Signature Line SDT authoring and mutations inside transactions.
+    pub fn set_signature_provider(&mut self, provider: Option<Arc<dyn OoxmlSignatureProvider>>) {
+        self.signature_provider = SignatureProviderSlot(provider);
+    }
+
+    /// Returns the attached [`OoxmlSignatureProvider`], if any.
+    #[must_use]
+    pub fn signature_provider(&self) -> Option<&dyn OoxmlSignatureProvider> {
+        self.signature_provider.0.as_deref()
     }
 
     /// Returns the target story [`PartId`] owned by this store.
@@ -260,6 +304,7 @@ impl TreeDocumentStore {
             touched_parts: Vec::new(),
             selection_before: opts.selection_before,
             selection_after: opts.selection_after,
+            signature_provider: self.signature_provider.0.as_deref(),
         };
 
         let result = catch_unwind(AssertUnwindSafe(|| {

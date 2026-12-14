@@ -9039,6 +9039,9 @@ fn exec_form_toggle_checkbox(
                         session.security_providers().signature(),
                     ))
                     .map_err(CommandError::Rejected)?;
+                    return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
+                        "form.toggleCheckbox target must be a checkbox content control".to_owned(),
+                    )));
                 }
             }
             return Err(CommandError::Rejected(StoreRejection::NodeNotFound));
@@ -9062,6 +9065,7 @@ fn control_summary_to_json(c: &ContentControlSummary) -> Value {
         ContentControlKind::PlainText => ("plainText", None, None, None, None, None),
         ContentControlKind::RichText => ("richText", None, None, None, None, None),
         ContentControlKind::Picture => ("picture", None, None, None, None, None),
+        ContentControlKind::SignatureLine => ("signatureLine", None, None, None, None, None),
         ContentControlKind::Checkbox { checked } => {
             ("checkbox", Some(*checked), None, None, None, None)
         }
@@ -12307,6 +12311,8 @@ fn parse_content_control_kind(
             format: opt_str(map, "format")?.map(ToOwned::to_owned),
             locale: opt_str(map, "locale")?.map(ToOwned::to_owned),
         }),
+        "signature" | "signatureLine" | "signature_line" | "digitalSignature"
+        | "digital_signature" | "sig" => Ok(ContentControlKind::SignatureLine),
         other => Err(CommandError::BadRequest(format!(
             "unsupported content control kind `{other}`"
         ))),

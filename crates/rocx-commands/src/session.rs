@@ -838,7 +838,8 @@ impl EditorSession {
             .sandbox_loader
             .unwrap_or_else(|| Arc::new(SandboxedDocumentLoader::new()));
 
-        let store = TreePackageStore::new(args.package);
+        let mut store = TreePackageStore::new(args.package);
+        store.set_signature_provider(Some(Arc::clone(&security_providers.signature)));
         if fonts.mode() == DiscoveryMode::BundledAndSystem {
             let doc_fonts = rocx_store::collect_document_font_families(store.package());
             let _ = fonts.prewarm_families(&doc_fonts);
@@ -1607,6 +1608,7 @@ impl EditorSession {
             )
         });
 
+        self.sync_store_signature_provider();
         let res = self.store.transact_story(scope.clone(), ops_slice, opts);
         let mutated_story = res
             .as_ref()
@@ -2151,6 +2153,7 @@ impl EditorSession {
         if ops.is_empty() {
             return Ok(None);
         }
+        self.sync_store_signature_provider();
         let mc = self.store.transact_story(
             entry.public.story.clone(),
             ops,
@@ -2563,6 +2566,18 @@ impl EditorSession {
     /// Replaces the session's active [`SecurityProviders`].
     pub fn set_security_providers(&mut self, providers: SecurityProviders) {
         self.security_providers = providers;
+        self.sync_store_signature_provider();
+    }
+
+    fn sync_store_signature_provider(&mut self) {
+        let needs_sync = self
+            .store
+            .signature_provider_arc()
+            .is_none_or(|cur| !Arc::ptr_eq(cur, &self.security_providers.signature));
+        if needs_sync {
+            self.store
+                .set_signature_provider(Some(Arc::clone(&self.security_providers.signature)));
+        }
     }
 
     /// Returns `true` when the active package contains OPC digital signatures (`_xmlsignatures/*`).
@@ -3086,6 +3101,7 @@ impl EditorSession {
         self.master_expansion_undo = backup.master_expansion_undo;
         self.master_expansion_redo = backup.master_expansion_redo;
         self.last_master_history_group = backup.last_master_history_group;
+        self.sync_store_signature_provider();
     }
 
     pub(crate) fn last_clipboard_arc(&self) -> Option<Arc<ClipboardPayload>> {
@@ -3283,7 +3299,8 @@ impl EditorSession {
         lossy_source: bool,
         import_warnings: Vec<ImportWarning>,
     ) -> Result<(), CommandError> {
-        let store = TreePackageStore::new(package);
+        let mut store = TreePackageStore::new(package);
+        store.set_signature_provider(Some(Arc::clone(&self.security_providers.signature)));
         let initial_rev = store.revision();
         let main_part_id = store.package().main_part_id().clone();
         let first_para = store
@@ -4204,7 +4221,13 @@ impl EditorSession {
                 .export_bytes(&fmt, &ctx, &export_opts)?
         };
         let saved_fmt = fmt.clone();
-        let _ = self.finalize_save_state(fmt, artifact.bytes.clone(), &stripped_categories, None)?;
+        let _ = self.finalize_save_state(
+            fmt,
+            artifact.bytes.clone(),
+            &stripped_categories,
+            None,
+            strip_digital_signatures,
+        )?;
         self.record_signature_warning_on_save(&saved_fmt, had_signatures, was_dirty);
         Ok(artifact.bytes)
     }
@@ -4302,6 +4325,7 @@ impl EditorSession {
             artifact.bytes,
             &stripped_categories,
             Some((&written_path, bind_source)),
+            strip_digital_signatures,
         )?;
         self.record_signature_warning_on_save(&saved_fmt, had_signatures, was_dirty);
         Ok(SavePathOutcome {
@@ -4340,6 +4364,7 @@ impl EditorSession {
         artifact_bytes: Vec<u8>,
         stripped_categories: &[String],
         write_target: Option<(&Path, bool)>,
+        strip_digital_signatures: bool,
     ) -> Result<(bool, bool), CommandError> {
         let saved_fmt = fmt.clone();
         let is_lossy_sync_fmt = matches!(
@@ -4356,7 +4381,9 @@ impl EditorSession {
                     matches!(fmt, FormatId::Odt | FormatId::Fodt),
                 )
             } else {
-                self.sync_ooxml_store_on_save(&fmt)?;
+                let strip_store_sigs =
+                    strip_digital_signatures && write_target.is_none_or(|(_, bind)| bind);
+                self.sync_ooxml_store_on_save(&fmt, strip_store_sigs)?;
                 let new_source = write_target.and_then(|(written_path, bind_source)| {
                     bind_source.then(|| (written_path.to_path_buf(), fmt))
                 });
@@ -4377,7 +4404,11 @@ impl EditorSession {
         Ok((synced_from_markdown, synced_from_odt))
     }
 
-    fn sync_ooxml_store_on_save(&mut self, fmt: &FormatId) -> Result<(), CommandError> {
+    fn sync_ooxml_store_on_save(
+        &mut self,
+        fmt: &FormatId,
+        strip_signatures: bool,
+    ) -> Result<(), CommandError> {
         let (target_kind, strip_vba, strip_attached_tpl) = match fmt {
             FormatId::Docx => (PackageKind::Document, true, false),
             FormatId::Dotx => (PackageKind::Template, true, true),
@@ -4386,7 +4417,12 @@ impl EditorSession {
             _ => return Ok(()),
         };
         self.store
-            .sync_ooxml_flavor_for_save(target_kind, strip_vba, strip_attached_tpl)
+            .sync_ooxml_flavor_and_signatures_for_save(
+                target_kind,
+                strip_vba,
+                strip_attached_tpl,
+                strip_signatures,
+            )
             .map_err(|e| CommandError::Io(rocx_io::IoError::Store(e)))
     }
 
@@ -9181,10 +9217,33 @@ mod tests {
             .save_to_path_stripping_signatures(&stripped_path)
             .unwrap();
         assert!(session.last_signature_warning().is_none());
+        assert!(!session.has_digital_signatures());
+        assert!(session.list_digital_signature_parts().is_empty());
+        assert!(!session.will_save_invalidate_signatures());
         let written_bytes = std::fs::read(&written).unwrap();
         let (reopened, _) =
             OoxmlPackage::from_bytes(&written_bytes, &ResourceLimits::DEFAULT).unwrap();
         assert!(!reopened.has_digital_signatures());
+
+        // Subsequent edit + regular save on the stripped bound file stays unsigned with no false warning.
+        session
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::InsertText {
+                    paragraph_id: p0,
+                    offset: 0,
+                    text: "Clean ".to_owned(),
+                }],
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+        assert!(!session.will_save_invalidate_signatures());
+        let resaved = session.save_to_path(&stripped_path).unwrap();
+        assert!(session.last_signature_warning().is_none());
+        let resaved_bytes = std::fs::read(&resaved).unwrap();
+        let (reopened_clean, _) =
+            OoxmlPackage::from_bytes(&resaved_bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert!(!reopened_clean.has_digital_signatures());
 
         // Pro provider wiring on EditorSession (encrypted open + protection verifier).
         let pro_providers = SecurityProviders::community()
@@ -9254,5 +9313,173 @@ mod tests {
                 .unwrap()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_signature_line_sdt_command_delegates_to_signature_provider() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{
+            CommandId, EngineError, OoxmlSignatureProvider, OoxmlSignatureSummary,
+            OoxmlSigningRequest, SecretCredential, SecurityProviders,
+        };
+        use rocx_store::{
+            StoreRejection,
+            ops::{find_element_in_part, sdt::is_signature_sdt},
+        };
+        use serde_json::json;
+
+        use crate::CommandError;
+        use crate::commands::{CommandRequest, builtin_registry};
+
+        struct AllowSigProvider;
+        impl OoxmlSignatureProvider for AllowSigProvider {
+            fn inspect_signatures(
+                &self,
+                _package_bytes: &[u8],
+                _limits: &ResourceLimits,
+            ) -> Result<OoxmlSignatureSummary, EngineError> {
+                Ok(OoxmlSignatureSummary::default())
+            }
+
+            fn verify_signatures(
+                &self,
+                _package_bytes: &[u8],
+                _limits: &ResourceLimits,
+            ) -> Result<OoxmlSignatureSummary, EngineError> {
+                Ok(OoxmlSignatureSummary::default())
+            }
+
+            fn sign_package(
+                &self,
+                package_bytes: &[u8],
+                _request: &OoxmlSigningRequest,
+                _credential: Option<&SecretCredential>,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                Ok(package_bytes.to_vec())
+            }
+
+            fn authorize_signature_line_sdt(&self) -> Result<(), EngineError> {
+                Ok(())
+            }
+        }
+
+        let reg = builtin_registry();
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+
+        // Community rejects Signature Line SDT insertion at command boundary.
+        let comm_err = reg
+            .execute(
+                &mut session,
+                CommandRequest::new(
+                    CommandId::new("insert.contentControl").unwrap(),
+                    json!({
+                        "kind": "signatureLine",
+                        "inline": false,
+                        "alias": "Sig1"
+                    }),
+                ),
+            )
+            .expect_err("community must reject signatureLine command");
+        assert!(matches!(
+            comm_err,
+            CommandError::Rejected(StoreRejection::InvalidOperation(ref m))
+                if m == "digital signature content controls are not supported"
+        ));
+
+        // Attaching Pro OoxmlSignatureProvider enables full lifecycle via EditorSession + CommandRegistry.
+        session.set_security_providers(
+            SecurityProviders::community().with_signature(Arc::new(AllowSigProvider)),
+        );
+        let insert_out = reg
+            .execute(
+                &mut session,
+                CommandRequest::new(
+                    CommandId::new("insert.contentControl").unwrap(),
+                    json!({
+                        "kind": "signatureLine",
+                        "inline": false,
+                        "alias": "Signer"
+                    }),
+                ),
+            )
+            .expect("pro must authorize signatureLine insertion");
+        let sdt_id_u64 = insert_out.data["sdtId"].as_u64().expect("sdtId");
+        let sdt_id = rocx_contracts::NodeId(sdt_id_u64);
+        let sdt_el = find_element_in_part(session.package().main_part(), sdt_id).unwrap();
+        assert!(is_signature_sdt(sdt_el));
+
+        // form.toggleCheckbox on a signature SDT in Pro rejects as non-checkbox (not NodeNotFound).
+        let toggle_pro_err = reg
+            .execute(
+                &mut session,
+                CommandRequest::new(
+                    CommandId::new("form.toggleCheckbox").unwrap(),
+                    json!({ "sdtId": sdt_id_u64 }),
+                ),
+            )
+            .expect_err("toggleCheckbox on signature SDT must reject");
+        assert!(matches!(
+            toggle_pro_err,
+            CommandError::Rejected(StoreRejection::InvalidOperation(ref m))
+                if m == "form.toggleCheckbox target must be a checkbox content control"
+        ));
+
+        // Property update and removal succeed via EditorSession when Pro provider is attached.
+        reg.execute(
+            &mut session,
+            CommandRequest::new(
+                CommandId::new("form.setProperties").unwrap(),
+                json!({
+                    "sdtId": sdt_id_u64,
+                    "alias": "Updated Signer"
+                }),
+            ),
+        )
+        .expect("pro must authorize signature SDT property update");
+
+        // Switching back to Community blocks toggleCheckbox and removal of existing signature SDT.
+        session.set_security_providers(SecurityProviders::community());
+        let toggle_comm_err = reg
+            .execute(
+                &mut session,
+                CommandRequest::new(
+                    CommandId::new("form.toggleCheckbox").unwrap(),
+                    json!({ "sdtId": sdt_id_u64 }),
+                ),
+            )
+            .expect_err("community must reject signature SDT in toggleCheckbox");
+        assert!(matches!(
+            toggle_comm_err,
+            CommandError::Rejected(StoreRejection::InvalidOperation(ref m))
+                if m == "digital signature content controls are not supported"
+        ));
+        let remove_comm_err = reg
+            .execute(
+                &mut session,
+                CommandRequest::new(
+                    CommandId::new("form.removeControl").unwrap(),
+                    json!({ "sdtId": sdt_id_u64, "keepContent": false }),
+                ),
+            )
+            .expect_err("community must reject signature SDT removal");
+        assert!(matches!(
+            remove_comm_err,
+            CommandError::Rejected(StoreRejection::InvalidOperation(ref m))
+                if m == "digital signature content controls are not supported"
+        ));
+
+        // Re-attaching Pro provider via security_providers_mut() also syncs and allows removal.
+        session.security_providers_mut().signature = Arc::new(AllowSigProvider);
+        reg.execute(
+            &mut session,
+            CommandRequest::new(
+                CommandId::new("form.removeControl").unwrap(),
+                json!({ "sdtId": sdt_id_u64, "keepContent": false }),
+            ),
+        )
+        .expect("pro must authorize signature SDT removal");
+        assert!(find_element_in_part(session.package().main_part(), sdt_id).is_none());
     }
 }

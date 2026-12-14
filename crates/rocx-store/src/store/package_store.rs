@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use rocx_contracts::{PartId, PrivacyScrubOptions, PrivacyScrubReport, RevisionId};
+use rocx_contracts::{
+    OoxmlSignatureProvider, PartId, PrivacyScrubOptions, PrivacyScrubReport, RevisionId,
+};
 
 use crate::errors::{StoreError, StoreRejection};
 use crate::opc::{
@@ -17,7 +19,9 @@ use crate::package_edit::{set_main_document_content_type, strip_vba_macros};
 use crate::revision_view::{
     DocumentProtectionEdit, read_document_protection, read_tracking_settings,
 };
-use crate::store::document_store::{TreeDocumentStore, validate_staged_package};
+use crate::store::document_store::{
+    SignatureProviderSlot, TreeDocumentStore, validate_staged_package,
+};
 use crate::store::history::{DEFAULT_HISTORY_LIMIT, HistoryGroup, SelectionMark};
 use crate::store::{ModelChange, NoteKind, StoryScope, TransactionOptions, TransactionOrigin};
 use crate::styles::StyleOp;
@@ -51,6 +55,7 @@ pub struct TreePackageStore {
     redo_order: Vec<PackageUndoEntry>,
     revision: RevisionId,
     suppress_history: bool,
+    signature_provider: SignatureProviderSlot,
 }
 
 impl TreePackageStore {
@@ -67,7 +72,27 @@ impl TreePackageStore {
             redo_order: Vec::new(),
             revision: RevisionId(0),
             suppress_history: false,
+            signature_provider: SignatureProviderSlot::default(),
         }
+    }
+
+    /// Attaches or clears the [`OoxmlSignatureProvider`] propagated to the body and all
+    /// header/footer/note story stores.
+    pub fn set_signature_provider(&mut self, provider: Option<Arc<dyn OoxmlSignatureProvider>>) {
+        self.signature_provider = SignatureProviderSlot(provider.clone());
+        self.body.set_signature_provider(provider.clone());
+        for store in self.header_footer_stores.values_mut() {
+            store.set_signature_provider(provider.clone());
+        }
+        for store in self.notes_stores.values_mut() {
+            store.set_signature_provider(provider.clone());
+        }
+    }
+
+    /// Returns the attached [`OoxmlSignatureProvider`] `Arc`, if any.
+    #[must_use]
+    pub fn signature_provider_arc(&self) -> Option<&Arc<dyn OoxmlSignatureProvider>> {
+        self.signature_provider.0.as_ref()
     }
 
     /// Returns the primary body [`TreeDocumentStore`].
@@ -180,7 +205,8 @@ impl TreePackageStore {
                         "maximum open editable story parts ({DEFAULT_MAX_EDITABLE_STORY_PARTS}) exceeded"
                     )));
                 }
-                let store = TreeDocumentStore::for_part(self.package.clone(), part_id)?;
+                let mut store = TreeDocumentStore::for_part(self.package.clone(), part_id)?;
+                store.set_signature_provider(self.signature_provider.0.clone());
                 self.header_footer_stores.insert(rel_id.clone(), store);
                 Ok(())
             }
@@ -195,7 +221,8 @@ impl TreePackageStore {
                         "maximum open editable story parts ({DEFAULT_MAX_EDITABLE_STORY_PARTS}) exceeded"
                     )));
                 }
-                let store = TreeDocumentStore::for_part(self.package.clone(), part_id)?;
+                let mut store = TreeDocumentStore::for_part(self.package.clone(), part_id)?;
+                store.set_signature_provider(self.signature_provider.0.clone());
                 self.notes_stores.insert(*note_kind, store);
                 Ok(())
             }
@@ -651,30 +678,84 @@ impl TreePackageStore {
         strip_vba: bool,
         strip_attached_tpl: bool,
     ) -> Result<(), StoreError> {
+        self.sync_ooxml_flavor_and_signatures_for_save(
+            target_kind,
+            strip_vba,
+            strip_attached_tpl,
+            false,
+        )
+    }
+
+    /// Synchronizes the active package and all retained undo/redo snapshots to the saved OOXML
+    /// flavor (`target_kind`, optional VBA stripping, optional `<w:attachedTemplate>` stripping,
+    /// and optional OPC digital signature stripping) without discarding undo/redo history.
+    pub fn sync_ooxml_flavor_and_signatures_for_save(
+        &mut self,
+        target_kind: PackageKind,
+        strip_vba: bool,
+        strip_attached_tpl: bool,
+        strip_signatures: bool,
+    ) -> Result<(), StoreError> {
         let mut next_pkg = self.package.clone();
-        apply_ooxml_flavor_sync(&mut next_pkg, target_kind, strip_vba, strip_attached_tpl)?;
+        apply_ooxml_save_sync(
+            &mut next_pkg,
+            target_kind,
+            strip_vba,
+            strip_attached_tpl,
+            strip_signatures,
+        )?;
         self.package = next_pkg;
         self.body.map_history_packages(|pkg| {
-            apply_ooxml_flavor_sync(pkg, target_kind, strip_vba, strip_attached_tpl)
+            apply_ooxml_save_sync(
+                pkg,
+                target_kind,
+                strip_vba,
+                strip_attached_tpl,
+                strip_signatures,
+            )
         })?;
         for store in self.header_footer_stores.values_mut() {
             store.map_history_packages(|pkg| {
-                apply_ooxml_flavor_sync(pkg, target_kind, strip_vba, strip_attached_tpl)
+                apply_ooxml_save_sync(
+                    pkg,
+                    target_kind,
+                    strip_vba,
+                    strip_attached_tpl,
+                    strip_signatures,
+                )
             })?;
         }
         for store in self.notes_stores.values_mut() {
             store.map_history_packages(|pkg| {
-                apply_ooxml_flavor_sync(pkg, target_kind, strip_vba, strip_attached_tpl)
+                apply_ooxml_save_sync(
+                    pkg,
+                    target_kind,
+                    strip_vba,
+                    strip_attached_tpl,
+                    strip_signatures,
+                )
             })?;
         }
         for entry in &mut self.undo_order {
             if let PackageUndoEntry::Package { snapshot, .. } = entry {
-                apply_ooxml_flavor_sync(snapshot, target_kind, strip_vba, strip_attached_tpl)?;
+                apply_ooxml_save_sync(
+                    snapshot,
+                    target_kind,
+                    strip_vba,
+                    strip_attached_tpl,
+                    strip_signatures,
+                )?;
             }
         }
         for entry in &mut self.redo_order {
             if let PackageUndoEntry::Package { snapshot, .. } = entry {
-                apply_ooxml_flavor_sync(snapshot, target_kind, strip_vba, strip_attached_tpl)?;
+                apply_ooxml_save_sync(
+                    snapshot,
+                    target_kind,
+                    strip_vba,
+                    strip_attached_tpl,
+                    strip_signatures,
+                )?;
             }
         }
         self.sync_all_stores_with_package();
@@ -1067,17 +1148,21 @@ fn check_protection_only(pkg: &OoxmlPackage) -> Result<(), StoreRejection> {
     }
 }
 
-fn apply_ooxml_flavor_sync(
+fn apply_ooxml_save_sync(
     pkg: &mut OoxmlPackage,
     target_kind: PackageKind,
     strip_vba: bool,
     strip_attached_tpl: bool,
+    strip_signatures: bool,
 ) -> Result<(), StoreError> {
     if strip_vba {
         let _ = strip_vba_macros(pkg)?;
     }
     if strip_attached_tpl {
         strip_attached_template(pkg)?;
+    }
+    if strip_signatures {
+        let _ = pkg.strip_digital_signatures();
     }
     if pkg.package_kind() != target_kind {
         set_main_document_content_type(pkg, target_kind)?;
@@ -1753,5 +1838,113 @@ mod tests {
         let bytes = store.snapshot().to_bytes().unwrap();
         let (reopened, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
         crate::package_edit::validate_package_invariants(&reopened).unwrap();
+    }
+
+    #[test]
+    fn package_store_delegates_signature_line_sdts_to_attached_provider() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{
+            CommunitySignatureProvider, EngineError, OoxmlSignatureProvider, OoxmlSignatureSummary,
+            OoxmlSigningRequest, SecretCredential,
+        };
+
+        use crate::ops::sdt::{ContentControlKind, is_signature_sdt};
+
+        struct AllowSigProvider;
+        impl OoxmlSignatureProvider for AllowSigProvider {
+            fn inspect_signatures(
+                &self,
+                _package_bytes: &[u8],
+                _limits: &ResourceLimits,
+            ) -> Result<OoxmlSignatureSummary, EngineError> {
+                Ok(OoxmlSignatureSummary::default())
+            }
+
+            fn verify_signatures(
+                &self,
+                _package_bytes: &[u8],
+                _limits: &ResourceLimits,
+            ) -> Result<OoxmlSignatureSummary, EngineError> {
+                Ok(OoxmlSignatureSummary::default())
+            }
+
+            fn sign_package(
+                &self,
+                package_bytes: &[u8],
+                _request: &OoxmlSigningRequest,
+                _credential: Option<&SecretCredential>,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                Ok(package_bytes.to_vec())
+            }
+
+            fn authorize_signature_line_sdt(&self) -> Result<(), EngineError> {
+                Ok(())
+            }
+        }
+
+        let mut store = TreePackageStore::new(OoxmlPackage::new_blank());
+        let p0 = store.body().index().paragraphs()[0];
+        let insert_sig = TreeDocOp::InsertContentControl {
+            anchor_id: p0,
+            range: None,
+            kind: ContentControlKind::SignatureLine,
+            alias: Some("Signer".to_owned()),
+            tag: Some("sig1".to_owned()),
+            lock: None,
+            insert_after: false,
+            placeholder: None,
+            tab_index: None,
+            required: false,
+            validation: None,
+        };
+
+        // Community default (None or CommunitySignatureProvider) strictly rejects.
+        assert_eq!(
+            store.transact_story(
+                StoryScope::Body,
+                [insert_sig.clone()],
+                TransactionOptions::interactive(),
+            ),
+            Err(StoreRejection::InvalidOperation(
+                "digital signature content controls are not supported".to_owned()
+            ))
+        );
+        store.set_signature_provider(Some(Arc::new(CommunitySignatureProvider)));
+        assert_eq!(
+            store.transact_story(
+                StoryScope::Body,
+                [insert_sig.clone()],
+                TransactionOptions::interactive(),
+            ),
+            Err(StoreRejection::InvalidOperation(
+                "digital signature content controls are not supported".to_owned()
+            ))
+        );
+
+        // Authorized Pro provider allows inserting, modifying, and removing Signature Line SDTs.
+        store.set_signature_provider(Some(Arc::new(AllowSigProvider)));
+        let chg = store
+            .transact_story(
+                StoryScope::Body,
+                [insert_sig],
+                TransactionOptions::interactive(),
+            )
+            .expect("pro provider authorizes SignatureLine SDT insert");
+        let sdt_id = chg.created_nodes[0];
+        let sdt_el = find_element_in_part(store.package().main_part(), sdt_id).unwrap();
+        assert!(is_signature_sdt(sdt_el));
+
+        store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::RemoveContentControl {
+                    sdt_id,
+                    keep_content: false,
+                }],
+                TransactionOptions::interactive(),
+            )
+            .expect("pro provider authorizes SignatureLine SDT removal");
     }
 }

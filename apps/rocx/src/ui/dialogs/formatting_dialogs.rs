@@ -21558,6 +21558,7 @@ impl ContentControlDialogKind {
             } => Self::DropDownList,
             ContentControlKind::Date { .. } => Self::Date,
             ContentControlKind::Picture => Self::Picture,
+            ContentControlKind::SignatureLine => Self::PlainText,
         }
     }
 }

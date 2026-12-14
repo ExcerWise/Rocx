@@ -672,6 +672,7 @@ fn build_form_control_nav_item(
         } => "Drop-Down",
         ContentControlKind::Date { .. } => "Date",
         ContentControlKind::Picture => "Picture",
+        ContentControlKind::SignatureLine => "Signature Line",
     };
     let label = ctl
         .alias

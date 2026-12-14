@@ -1871,12 +1871,13 @@ impl WmlBuilder {
 }
 
 /// Executes one `TreeDocOp` against `pkg` and `target_part`.
-pub(crate) fn apply_tree_op(
+pub(crate) fn apply_tree_op_with_signature_provider(
     pkg: &mut OoxmlPackage,
     index: &mut PartIndex,
     target_part: &PartId,
     op: &TreeDocOp,
     alloc: &mut NodeIdAllocator,
+    signature_provider: Option<&dyn rocx_contracts::OoxmlSignatureProvider>,
 ) -> Result<AppliedOpSummary, StoreRejection> {
     match op {
         TreeDocOp::InsertText { .. }
@@ -1974,7 +1975,7 @@ pub(crate) fn apply_tree_op(
         | TreeDocOp::SetContentControlValue { .. }
         | TreeDocOp::SetContentControlProperties { .. }
         | TreeDocOp::RemoveContentControl { .. } => {
-            sdt::apply_sdt_op(pkg, index, target_part, op, alloc)
+            sdt::apply_sdt_op_inner(pkg, index, target_part, op, alloc, signature_provider)
         }
         TreeDocOp::InsertDrawing { .. }
         | TreeDocOp::ReplaceDrawingResource { .. }
