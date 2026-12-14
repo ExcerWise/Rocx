@@ -282,7 +282,7 @@ fn collect_rels_ids_in_element(elem: &OoxmlElement, out: &mut HashSet<String>) {
     }
 }
 
-fn strip_attached_template(pkg: &mut OoxmlPackage) -> Result<(), StoreError> {
+pub(crate) fn strip_attached_template(pkg: &mut OoxmlPackage) -> Result<(), StoreError> {
     let Some(settings_id) = settings_part_id(pkg) else {
         return Ok(());
     };

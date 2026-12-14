@@ -8,10 +8,12 @@ use rocx_contracts::{PartId, PrivacyScrubOptions, PrivacyScrubReport, RevisionId
 
 use crate::errors::{StoreError, StoreRejection};
 use crate::opc::{
-    REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER, TargetMode,
+    PackageKind, REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER,
+    TargetMode,
 };
 use crate::ops::{ImpactClass, LifecycleOp, TreeDocOp};
 use crate::package::OoxmlPackage;
+use crate::package_edit::{set_main_document_content_type, strip_vba_macros};
 use crate::revision_view::{
     DocumentProtectionEdit, read_document_protection, read_tracking_settings,
 };
@@ -19,6 +21,7 @@ use crate::store::document_store::{TreeDocumentStore, validate_staged_package};
 use crate::store::history::{DEFAULT_HISTORY_LIMIT, HistoryGroup, SelectionMark};
 use crate::store::{ModelChange, NoteKind, StoryScope, TransactionOptions, TransactionOrigin};
 use crate::styles::StyleOp;
+use crate::templates::strip_attached_template;
 
 /// Maximum editable story stores retained simultaneously by [`TreePackageStore`].
 pub const DEFAULT_MAX_EDITABLE_STORY_PARTS: usize = 64;
@@ -639,6 +642,45 @@ impl TreePackageStore {
         })
     }
 
+    /// Synchronizes the active package and all retained undo/redo snapshots to the saved OOXML
+    /// flavor (`target_kind`, optional VBA stripping, optional `<w:attachedTemplate>` stripping)
+    /// without discarding undo/redo history or story indices.
+    pub fn sync_ooxml_flavor_for_save(
+        &mut self,
+        target_kind: PackageKind,
+        strip_vba: bool,
+        strip_attached_tpl: bool,
+    ) -> Result<(), StoreError> {
+        let mut next_pkg = self.package.clone();
+        apply_ooxml_flavor_sync(&mut next_pkg, target_kind, strip_vba, strip_attached_tpl)?;
+        self.package = next_pkg;
+        self.body.map_history_packages(|pkg| {
+            apply_ooxml_flavor_sync(pkg, target_kind, strip_vba, strip_attached_tpl)
+        })?;
+        for store in self.header_footer_stores.values_mut() {
+            store.map_history_packages(|pkg| {
+                apply_ooxml_flavor_sync(pkg, target_kind, strip_vba, strip_attached_tpl)
+            })?;
+        }
+        for store in self.notes_stores.values_mut() {
+            store.map_history_packages(|pkg| {
+                apply_ooxml_flavor_sync(pkg, target_kind, strip_vba, strip_attached_tpl)
+            })?;
+        }
+        for entry in &mut self.undo_order {
+            if let PackageUndoEntry::Package { snapshot, .. } = entry {
+                apply_ooxml_flavor_sync(snapshot, target_kind, strip_vba, strip_attached_tpl)?;
+            }
+        }
+        for entry in &mut self.redo_order {
+            if let PackageUndoEntry::Package { snapshot, .. } = entry {
+                apply_ooxml_flavor_sync(snapshot, target_kind, strip_vba, strip_attached_tpl)?;
+            }
+        }
+        self.sync_all_stores_with_package();
+        Ok(())
+    }
+
     /// Applies one [`StyleOp`] atomically against `word/styles.xml` (and re-keyed references),
     /// recording a unified package undo entry and emitting [`ImpactClass::Global`].
     pub fn apply_style_op(&mut self, op: StyleOp) -> Result<ModelChange, StoreRejection> {
@@ -1023,6 +1065,24 @@ fn check_protection_only(pkg: &OoxmlPackage) -> Result<(), StoreRejection> {
         | DocumentProtectionEdit::Comments
         | DocumentProtectionEdit::Forms => Err(StoreRejection::DocumentProtected),
     }
+}
+
+fn apply_ooxml_flavor_sync(
+    pkg: &mut OoxmlPackage,
+    target_kind: PackageKind,
+    strip_vba: bool,
+    strip_attached_tpl: bool,
+) -> Result<(), StoreError> {
+    if strip_vba {
+        let _ = strip_vba_macros(pkg)?;
+    }
+    if strip_attached_tpl {
+        strip_attached_template(pkg)?;
+    }
+    if pkg.package_kind() != target_kind {
+        set_main_document_content_type(pkg, target_kind)?;
+    }
+    Ok(())
 }
 
 fn check_document_edit_guards(pkg: &OoxmlPackage) -> Result<(), StoreRejection> {

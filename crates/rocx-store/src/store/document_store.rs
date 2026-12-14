@@ -502,6 +502,16 @@ impl TreeDocumentStore {
         }
     }
 
+    pub(crate) fn map_history_packages<F>(
+        &mut self,
+        f: F,
+    ) -> Result<(), crate::errors::StoreError>
+    where
+        F: FnMut(&mut OoxmlPackage) -> Result<(), crate::errors::StoreError>,
+    {
+        self.history.map_packages(f)
+    }
+
     #[must_use]
     pub(crate) const fn is_composing(&self) -> bool {
         self.history.is_composing()

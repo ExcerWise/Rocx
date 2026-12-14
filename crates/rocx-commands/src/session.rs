@@ -4130,15 +4130,38 @@ impl EditorSession {
                     matches!(fmt, FormatId::Odt | FormatId::Fodt),
                 )
             } else {
+                self.sync_ooxml_store_on_save(&fmt)?;
                 let new_source = write_target.and_then(|(written_path, bind_source)| {
                     bind_source.then(|| (written_path.to_path_buf(), fmt))
                 });
+                let update_opened_fmt_only = new_source.is_none()
+                    && write_target.is_none()
+                    && matches!(
+                        saved_fmt,
+                        FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm
+                    );
                 self.mark_explicit_save(new_source)?;
+                if update_opened_fmt_only {
+                    self.lifecycle.opened_format = saved_fmt.clone();
+                }
                 (false, false)
             };
         self.finalize_original_backup_after_save(artifact_bytes.clone(), saved_fmt);
         self.record_auto_save_after_write(version_bytes, &artifact_bytes);
         Ok((synced_from_markdown, synced_from_odt))
+    }
+
+    fn sync_ooxml_store_on_save(&mut self, fmt: &FormatId) -> Result<(), CommandError> {
+        let (target_kind, strip_vba, strip_attached_tpl) = match fmt {
+            FormatId::Docx => (PackageKind::Document, true, false),
+            FormatId::Dotx => (PackageKind::Template, true, true),
+            FormatId::Docm => (PackageKind::MacroDocument, false, false),
+            FormatId::Dotm => (PackageKind::MacroTemplate, false, true),
+            _ => return Ok(()),
+        };
+        self.store
+            .sync_ooxml_flavor_for_save(target_kind, strip_vba, strip_attached_tpl)
+            .map_err(|e| CommandError::Io(rocx_io::IoError::Store(e)))
     }
 
     fn sync_reimported_after_lossy_save(
@@ -8626,6 +8649,20 @@ mod tests {
                 .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("inactive"))
         );
 
+        let p0 = session.store().body().index().paragraphs()[0];
+        session
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::InsertText {
+                    paragraph_id: p0,
+                    offset: 0,
+                    text: "Edited ".to_owned(),
+                }],
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+        assert!(session.store().can_undo());
+
         let saved_docm = session.save_to_bytes(FormatId::Docm).unwrap();
         let (reopened_docm, _) =
             OoxmlPackage::from_bytes(&saved_docm, &ResourceLimits::DEFAULT).unwrap();
@@ -8640,6 +8677,15 @@ mod tests {
             save_as_docx.stripped_categories,
             vec!["embeddedObjectsAndMacros".to_owned()]
         );
+        // In-memory session and undo history must also reflect the macro-free .docx target.
+        assert_eq!(session.lifecycle().opened_format, FormatId::Docx);
+        assert_eq!(session.package().package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(session.package()));
+        assert!(super::inspect_save_loss_categories(&FormatId::Docx, session.package()).is_empty());
+        assert!(session.store().can_undo());
+        session.undo().expect("undo preserved across OOXML Save As");
+        assert_eq!(session.package().package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(session.package()));
         let saved_docx_bytes = std::fs::read(&docx_path).unwrap();
         let (reopened_docx, _) =
             OoxmlPackage::from_bytes(&saved_docx_bytes, &ResourceLimits::DEFAULT).unwrap();
@@ -8689,7 +8735,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let dotm_edit_session =
+        let mut dotm_edit_session =
             EditorSession::from_import_result(dotm_edit, Some(dotm_path), cfg).unwrap();
         assert_eq!(dotm_edit_session.lifecycle().opened_format, FormatId::Dotm);
         assert_eq!(
@@ -8700,6 +8746,25 @@ mod tests {
         assert_eq!(
             dotm_edit_session.package().raw_part(&vba_id),
             Some(vba_bytes.as_slice())
+        );
+
+        let dotm_as_docx = dir.join("from_dotm.docx");
+        let dotm_save_as_docx = dotm_edit_session
+            .save_to_path_with_format_detailed(&dotm_as_docx, FormatId::Docx, true)
+            .unwrap();
+        assert_eq!(
+            dotm_save_as_docx.stripped_categories,
+            vec!["embeddedObjectsAndMacros".to_owned()]
+        );
+        assert_eq!(dotm_edit_session.lifecycle().opened_format, FormatId::Docx);
+        assert_eq!(
+            dotm_edit_session.package().package_kind(),
+            PackageKind::Document
+        );
+        assert!(!has_vba_macros(dotm_edit_session.package()));
+        assert!(
+            super::inspect_save_loss_categories(&FormatId::Docx, dotm_edit_session.package())
+                .is_empty()
         );
 
         let _ = std::fs::remove_dir_all(&dir);

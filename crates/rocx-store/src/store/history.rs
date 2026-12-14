@@ -194,6 +194,22 @@ impl HistoryState {
         self.composition.take().filter(|comp| comp.has_changes)
     }
 
+    pub(crate) fn map_packages<F>(&mut self, mut f: F) -> Result<(), crate::errors::StoreError>
+    where
+        F: FnMut(&mut OoxmlPackage) -> Result<(), crate::errors::StoreError>,
+    {
+        for entry in &mut self.undo {
+            f(&mut entry.package)?;
+        }
+        for entry in &mut self.redo {
+            f(&mut entry.package)?;
+        }
+        if let Some(comp) = self.composition.as_mut() {
+            f(&mut comp.before_package)?;
+        }
+        Ok(())
+    }
+
     pub fn pop_undo_push_redo(
         &mut self,
         current_pkg: OoxmlPackage,
