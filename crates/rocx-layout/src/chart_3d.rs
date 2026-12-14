@@ -1614,7 +1614,7 @@ pub(crate) fn render_series_error_bars_scaled(
             path.line_to(b);
             if !err.no_end_cap {
                 let cap = 3.0;
-                if err.err_dir_x {
+                if (a.x - b.x).abs() >= (a.y - b.y).abs() {
                     if err.show_plus {
                         path.move_to(Point::new(a.x, a.y - cap));
                         path.line_to(Point::new(a.x, a.y + cap));

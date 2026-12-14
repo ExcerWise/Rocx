@@ -1862,12 +1862,18 @@ fn pick_first_plot_xy_axis_ids(
     }
     let y_id = candidates
         .iter()
-        .find(|(_, kind, _)| *kind == "valAx")
+        .find(|(_, kind, pos)| *kind == "valAx" && matches!(pos, Some("l" | "r")))
+        .or_else(|| candidates.iter().find(|(_, kind, _)| *kind == "valAx"))
         .or_else(|| candidates.iter().find(|(_, _, pos)| matches!(pos, Some("l" | "r"))))
         .map(|(id, _, _)| *id);
     let x_id = candidates
         .iter()
         .find(|(id, kind, _)| Some(*id) != y_id && *kind != "valAx")
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|(id, _, pos)| Some(*id) != y_id && matches!(pos, Some("b" | "t")))
+        })
         .or_else(|| candidates.iter().find(|(id, _, _)| Some(*id) != y_id))
         .map(|(id, _, _)| *id);
     (x_id, y_id)
@@ -2864,5 +2870,77 @@ mod tests {
         let sc_after = read_chart_summary(s2.package(), s2.package().main_part_id(), did2).unwrap();
         assert_eq!(sc_after.axes.iter().find(|a| a.ax_id == 20).unwrap().max, Some(100.0));
         assert_eq!(sc_after.axes.iter().find(|a| a.ax_id == 10).unwrap().min, Some(1.0));
+    }
+
+    #[test]
+    fn scatter_to_bubble_and_col_preserves_xy_axis_ids_bounds_and_titles() {
+        let scatter_xml = format!(
+            r#"<c:chartSpace xmlns:c="{CHART_NS}" xmlns:a="{DRAWINGML_NS}">
+  <c:chart><c:plotArea>
+    <c:scatterChart>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:xVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>5</c:v></c:pt></c:numLit></c:xVal>
+        <c:yVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>50</c:v></c:pt></c:numLit></c:yVal>
+      </c:ser>
+      <c:axId val="11"/><c:axId val="22"/>
+    </c:scatterChart>
+    <c:valAx><c:axId val="11"/><c:scaling><c:min val="0"/><c:max val="10"/></c:scaling><c:axPos val="b"/>
+      <c:title><c:tx><c:rich><a:p><a:r><a:t>XAxis</a:t></a:r></a:p></c:rich></c:tx></c:title>
+    </c:valAx>
+    <c:valAx><c:axId val="22"/><c:scaling><c:min val="0"/><c:max val="100"/></c:scaling><c:axPos val="l"/>
+      <c:title><c:tx><c:rich><a:p><a:r><a:t>YAxis</a:t></a:r></a:p></c:rich></c:tx></c:title>
+    </c:valAx>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let (pkg, did) = build_chart_test_pkg(&scatter_xml, false);
+        let mut store = TreePackageStore::new(pkg);
+
+        // Scatter -> Bubble keeps X(11, "b") & Y(22, "l") with bounds & titles intact.
+        store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::SetChartType {
+                    drawing_id: did,
+                    kind: ChartPlotKind::Bubble,
+                }],
+                TransactionOptions::interactive(),
+            )
+            .expect("scatter -> bubble");
+        let bub = read_chart_summary(store.package(), store.package().main_part_id(), did).unwrap();
+        assert_eq!(bub.plot_kind, Some(ChartPlotKind::Bubble));
+        let bx = bub.axes.iter().find(|a| a.ax_id == 11).unwrap();
+        let by = bub.axes.iter().find(|a| a.ax_id == 22).unwrap();
+        assert_eq!(bx.kind, "valAx");
+        assert_eq!(bx.pos.as_deref(), Some("b"));
+        assert_eq!(bx.max, Some(10.0));
+        assert_eq!(bx.title.as_deref(), Some("XAxis"));
+        assert_eq!(by.kind, "valAx");
+        assert_eq!(by.pos.as_deref(), Some("l"));
+        assert_eq!(by.max, Some(100.0));
+        assert_eq!(by.title.as_deref(), Some("YAxis"));
+
+        // Bubble -> Col keeps X(11, "b") as catAx & Y(22, "l") as valAx without swapping!
+        store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::SetChartType {
+                    drawing_id: did,
+                    kind: ChartPlotKind::Col,
+                }],
+                TransactionOptions::interactive(),
+            )
+            .expect("bubble -> col");
+        let col = read_chart_summary(store.package(), store.package().main_part_id(), did).unwrap();
+        assert_eq!(col.plot_kind, Some(ChartPlotKind::Col));
+        let cx = col.axes.iter().find(|a| a.ax_id == 11).unwrap();
+        let cy = col.axes.iter().find(|a| a.ax_id == 22).unwrap();
+        assert_eq!(cx.kind, "catAx");
+        assert_eq!(cx.pos.as_deref(), Some("b"));
+        assert_eq!(cx.title.as_deref(), Some("XAxis"));
+        assert_eq!(cy.kind, "valAx");
+        assert_eq!(cy.pos.as_deref(), Some("l"));
+        assert_eq!(cy.max, Some(100.0));
+        assert_eq!(cy.title.as_deref(), Some("YAxis"));
     }
 }

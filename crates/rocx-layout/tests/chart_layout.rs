@@ -1196,10 +1196,11 @@ mod extended_charts {
             .collect();
         for bar in &bars {
             assert!(
-                err_strokes
-                    .iter()
-                    .any(|e| (e.rect.center().y - bar.rect.center().y).abs() < 1.5),
-                "missing horizontal error bar aligned to bar at y={}",
+                err_strokes.iter().any(|e| {
+                    (e.rect.center().y - bar.rect.center().y).abs() < 1.5
+                        && (e.rect.height() - 6.0).abs() < 0.5
+                }),
+                "missing horizontal error bar with 6pt vertical caps aligned to bar at y={}",
                 bar.rect.center().y
             );
         }
