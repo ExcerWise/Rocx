@@ -14863,6 +14863,7 @@ mod tests {
             diagram_shapes: std::sync::Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         };
         let _ = ShapePresetKind::Rect;
         let _ = compute_textbox_badge_geometry(0, &box_sample, rect, 1.0);

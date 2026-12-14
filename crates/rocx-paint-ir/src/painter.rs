@@ -30,6 +30,7 @@ use rocx_store::{
 };
 
 pub use crate::PaintError;
+use crate::effects::{RunEffectPaintInput, paint_styled_glyph_run};
 use crate::images::{
     apply_image_effects, decode_raster_image, drawing_placement_transform, hash_image_effects,
     parse_svg_tree, translate_svg_tree_to_commands,
@@ -38,6 +39,7 @@ use crate::semantics::SemanticCollector;
 pub use crate::semantics::{
     GlyphRunSemantics, PagePdfSemantics, PdfBlockRole, PdfLinkTarget, PdfSemanticNode,
 };
+use crate::wordart::{WordArtWarpContext, paint_warped_run};
 use crate::{
     BrushFillPath, ClipPathCommand, DisplayCommand, PageDisplayList, PaintBrush, PaintFillRule,
     PositionedGlyph, PredecodedMediaCache, PredecodedMediaEntry, RasterImageData, Rgba8,
@@ -324,6 +326,7 @@ struct PaintCtx<'a> {
     style_spotlight_indices: BTreeMap<String, usize>,
     language_tag: LanguageTagPaintState,
     line_number_color: Rgba8,
+    active_text_warp: Option<WordArtWarpContext>,
 }
 
 impl PaintCtx<'_> {
@@ -393,6 +396,7 @@ pub fn paint_document_layout(
         style_spotlight_indices,
         language_tag,
         line_number_color,
+        active_text_warp: None,
     };
     let mut pages = Vec::with_capacity(layout.pages.len());
     for page in layout.pages.iter() {
@@ -439,6 +443,7 @@ pub fn paint_single_page_layout(
         style_spotlight_indices,
         language_tag,
         line_number_color,
+        active_text_warp: None,
     };
     paint_single_page(&mut ctx, page)
 }
@@ -497,6 +502,7 @@ fn paint_document_layout_with_semantics_inner(
         style_spotlight_indices,
         language_tag,
         line_number_color,
+        active_text_warp: None,
     };
     let mut pages = Vec::with_capacity(layout.pages.len());
     let mut semantics = Vec::with_capacity(layout.pages.len());
@@ -698,7 +704,7 @@ fn paint_comment_balloons_margin(
                 run.font_size_pt,
                 color,
                 flags,
-                run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
+                run.variation_coords(),
                 glyphs,
                 list,
             );
@@ -2798,9 +2804,14 @@ fn paint_paragraph_line(
         if inline_form && let Some(sem) = ctx.semantics.as_mut() {
             sem.begin_scope(PdfBlockRole::Form, run_start, None);
         }
+        let mut env = RunPaintEnv {
+            options: ctx.options,
+            fonts: Some(ctx.fonts),
+            semantics: ctx.semantics.as_mut(),
+            active_warp: ctx.active_text_warp.as_mut(),
+        };
         paint_run_inner(
-            ctx.options,
-            ctx.semantics.as_mut(),
+            &mut env,
             run,
             line.vertical_mode,
             line_link_floor,
@@ -2866,9 +2877,14 @@ fn paint_run(
     line_link_floor: usize,
     list: &mut PageDisplayList,
 ) {
+    let mut env = RunPaintEnv {
+        options: ctx.options,
+        fonts: Some(ctx.fonts),
+        semantics: ctx.semantics.as_mut(),
+        active_warp: ctx.active_text_warp.as_mut(),
+    };
     paint_run_inner(
-        ctx.options,
-        ctx.semantics.as_mut(),
+        &mut env,
         run,
         VerticalLayoutMode::Horizontal,
         line_link_floor,
@@ -2929,9 +2945,49 @@ pub(crate) fn positioned_run_page_rect(
     })
 }
 
+struct RunPaintEnv<'a, 's> {
+    options: &'a PaintOptions,
+    fonts: Option<&'a FontRegistry>,
+    semantics: Option<&'a mut SemanticCollector<'s>>,
+    active_warp: Option<&'a mut WordArtWarpContext>,
+}
+
+fn emit_run_glyphs_with_effects(
+    env: &mut RunPaintEnv<'_, '_>,
+    run: &PositionedRun,
+    glyphs: &[PositionedGlyph],
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) -> Option<usize> {
+    let dark_canvas = env.options.dark_canvas;
+    if let (Some(warp_ctx), Some(fonts)) = (env.active_warp.as_deref_mut(), env.fonts) {
+        return paint_warped_run(warp_ctx, fonts, run, glyphs, color, dark_canvas, list);
+    }
+    if let Some(fonts) = env.fonts {
+        let input = RunEffectPaintInput {
+            run,
+            glyphs,
+            base_color: color,
+            fonts,
+            dark_canvas,
+        };
+        return paint_styled_glyph_run(&input, list);
+    }
+    let cmd_idx = list.commands.len();
+    push_glyph_run(
+        run.font_key.0,
+        run.font_size_pt,
+        color,
+        pack_synthesis_flags(run.synthesis),
+        run.variation_coords(),
+        glyphs.to_vec(),
+        list,
+    );
+    (list.commands.len() > cmd_idx).then_some(cmd_idx)
+}
+
 fn paint_run_inner(
-    options: &PaintOptions,
-    mut semantics: Option<&mut SemanticCollector<'_>>,
+    env: &mut RunPaintEnv<'_, '_>,
     run: &PositionedRun,
     line_vertical_mode: VerticalLayoutMode,
     line_link_floor: usize,
@@ -2941,9 +2997,9 @@ fn paint_run_inner(
     if run.kind == PositionedRunKind::Hidden {
         return;
     }
-    let dark_canvas = options.dark_canvas;
+    let dark_canvas = env.options.dark_canvas;
     let cmd_start = list.commands.len();
-    let active_rev = (options.markup_mode == MarkupViewMode::AllMarkup)
+    let active_rev = (env.options.markup_mode == MarkupViewMode::AllMarkup)
         .then_some(run.revision_decoration)
         .flatten();
     let color = if muted_placeholder && active_rev.is_none() {
@@ -2954,7 +3010,6 @@ fn paint_run_inner(
             dark_canvas,
         )
     };
-    let flags = pack_synthesis_flags(run.synthesis);
     let shift = if run.baseline_shift_pt.is_finite() {
         run.baseline_shift_pt
     } else {
@@ -2962,36 +3017,16 @@ fn paint_run_inner(
     };
     let is_vflow = line_vertical_mode.is_vertical_flow();
     if is_vflow && run.vertical_orientation.is_rotated() {
-        paint_rotated_vertical_run(
-            run,
-            active_rev,
-            color,
-            (flags, shift, dark_canvas),
-            semantics.as_deref_mut(),
-            list,
-        );
+        paint_rotated_vertical_run(env, run, active_rev, color, shift, list);
     } else if is_vflow && run.vertical_orientation == VerticalRunOrientation::UprightVertical {
-        paint_upright_vertical_run(
-            run,
-            active_rev,
-            color,
-            (flags, shift, dark_canvas),
-            semantics.as_deref_mut(),
-            list,
-        );
+        paint_upright_vertical_run(env, run, active_rev, color, shift, list);
     } else if !is_vflow
         && line_vertical_mode == VerticalLayoutMode::HorizontalRotatedCcw
         && run.vertical_orientation == VerticalRunOrientation::RotatedCcw90
     {
-        paint_lrtbv_rotated_run(
-            run,
-            active_rev,
-            color,
-            (flags, shift, dark_canvas),
-            semantics.as_deref_mut(),
-            list,
-        );
+        paint_lrtbv_rotated_run(env, run, active_rev, color, shift, list);
     } else {
+        let is_warped = env.active_warp.is_some();
         if let Some(dec) = active_rev {
             paint_revision_format_tint(run, dec, shift, dark_canvas, list);
         }
@@ -3005,29 +3040,21 @@ fn paint_run_inner(
                     y: g.y_pt - shift,
                 })
                 .collect();
-            let glyph_cmd_idx = list.commands.len();
-            push_glyph_run(
-                run.font_key.0,
-                run.font_size_pt,
-                color,
-                flags,
-                run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
-                glyphs,
-                list,
-            );
-            if list.commands.len() > glyph_cmd_idx
-                && let Some(sem) = semantics.as_mut()
+            if let Some(glyph_cmd_idx) = emit_run_glyphs_with_effects(env, run, &glyphs, color, list)
+                && let Some(sem) = env.semantics.as_deref_mut()
             {
                 sem.record_glyph_run(run, glyph_cmd_idx);
             }
         }
-        paint_run_decorations(run, color, shift, dark_canvas, list);
-        paint_emphasis_marks_horizontal(run, color, shift, list);
+        if !is_warped {
+            paint_run_decorations(run, color, shift, dark_canvas, list);
+            paint_emphasis_marks_horizontal(run, color, shift, list);
+        }
         if let Some(dec) = active_rev {
             paint_revision_decoration(run, dec, shift, dark_canvas, list);
         }
     }
-    if let Some(sem) = semantics {
+    if let Some(sem) = env.semantics.as_deref_mut() {
         sem.record_link_run(run, is_vflow, cmd_start, list.commands.len(), line_link_floor);
     }
 }
@@ -3041,13 +3068,14 @@ fn build_local_horizontal_run(run: &PositionedRun) -> PositionedRun {
 }
 
 fn paint_rotated_vertical_run(
+    env: &mut RunPaintEnv<'_, '_>,
     run: &PositionedRun,
     active_rev: Option<RevisionDecoration>,
     color: Rgba8,
-    (flags, shift, dark_canvas): (u8, f32, bool),
-    semantics: Option<&mut SemanticCollector<'_>>,
+    shift: f32,
     list: &mut PageDisplayList,
 ) {
+    let dark_canvas = env.options.dark_canvas;
     let is_cw = run.vertical_orientation == VerticalRunOrientation::RotatedCw90;
     let angle = if is_cw {
         std::f64::consts::FRAC_PI_2
@@ -3083,18 +3111,8 @@ fn paint_rotated_vertical_run(
                 }
             })
             .collect();
-        let glyph_cmd_idx = list.commands.len();
-        push_glyph_run(
-            run.font_key.0,
-            run.font_size_pt,
-            color,
-            flags,
-            run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
-            glyphs,
-            list,
-        );
-        if list.commands.len() > glyph_cmd_idx
-            && let Some(sem) = semantics
+        if let Some(glyph_cmd_idx) = emit_run_glyphs_with_effects(env, &local, &glyphs, color, list)
+            && let Some(sem) = env.semantics.as_deref_mut()
         {
             sem.record_glyph_run(run, glyph_cmd_idx);
         }
@@ -3108,13 +3126,14 @@ fn paint_rotated_vertical_run(
 }
 
 fn paint_upright_vertical_run(
+    env: &mut RunPaintEnv<'_, '_>,
     run: &PositionedRun,
     active_rev: Option<RevisionDecoration>,
     color: Rgba8,
-    (flags, shift, dark_canvas): (u8, f32, bool),
-    semantics: Option<&mut SemanticCollector<'_>>,
+    shift: f32,
     list: &mut PageDisplayList,
 ) {
+    let dark_canvas = env.options.dark_canvas;
     if let Some(dec) = active_rev
         && matches!(
             dec.kind,
@@ -3140,18 +3159,8 @@ fn paint_upright_vertical_run(
                 y: g.y_pt,
             })
             .collect();
-        let glyph_cmd_idx = list.commands.len();
-        push_glyph_run(
-            run.font_key.0,
-            run.font_size_pt,
-            color,
-            flags,
-            run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
-            glyphs,
-            list,
-        );
-        if list.commands.len() > glyph_cmd_idx
-            && let Some(sem) = semantics
+        if let Some(glyph_cmd_idx) = emit_run_glyphs_with_effects(env, run, &glyphs, color, list)
+            && let Some(sem) = env.semantics.as_deref_mut()
         {
             sem.record_glyph_run(run, glyph_cmd_idx);
         }
@@ -3179,18 +3188,18 @@ fn paint_upright_vertical_run(
 }
 
 fn paint_lrtbv_rotated_run(
+    env: &mut RunPaintEnv<'_, '_>,
     run: &PositionedRun,
     active_rev: Option<RevisionDecoration>,
     color: Rgba8,
-    (flags, shift, dark_canvas): (u8, f32, bool),
-    mut semantics: Option<&mut SemanticCollector<'_>>,
+    shift: f32,
     list: &mut PageDisplayList,
 ) {
+    let dark_canvas = env.options.dark_canvas;
     if let Some(dec) = active_rev {
         paint_revision_format_tint(run, dec, shift, dark_canvas, list);
     }
     let size = f64::from(run.font_size_pt.max(1.0));
-    let vars = run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice);
     for (idx, g) in run.glyphs.iter().enumerate() {
         let half_adv = f64::from(g.advance_pt).max(size * 0.5) * 0.5;
         let gx = f64::from(g.x_pt);
@@ -3200,22 +3209,13 @@ fn paint_lrtbv_rotated_run(
         list.push(DisplayCommand::PushTransform(
             kurbo::Affine::translate((cx, cy)) * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2),
         ));
-        let glyph_cmd_idx = list.commands.len();
-        push_glyph_run(
-            run.font_key.0,
-            run.font_size_pt,
-            color,
-            flags,
-            vars,
-            vec![PositionedGlyph {
-                glyph_id: g.glyph_id,
-                x: (-half_adv) as f32,
-                y: (size * 0.35) as f32,
-            }],
-            list,
-        );
-        if list.commands.len() > glyph_cmd_idx
-            && let Some(sem) = semantics.as_deref_mut()
+        let single = [PositionedGlyph {
+            glyph_id: g.glyph_id,
+            x: (-half_adv) as f32,
+            y: (size * 0.35) as f32,
+        }];
+        if let Some(glyph_cmd_idx) = emit_run_glyphs_with_effects(env, run, &single, color, list)
+            && let Some(sem) = env.semantics.as_deref_mut()
         {
             sem.record_single_glyph_from_run(run, idx, glyph_cmd_idx);
         }
@@ -3371,7 +3371,7 @@ fn paint_revision_decoration(
     }
 }
 
-fn push_glyph_run(
+pub(crate) fn push_glyph_run(
     font_key: u64,
     size_pt: f32,
     color: Rgba8,
@@ -4274,7 +4274,14 @@ fn paint_drawing_box(
     }
 
     if !drawing.textbox_blocks.is_empty() {
-        paint_blocks(ctx, &drawing.textbox_blocks, depth + 1, list)?;
+        let prev_warp = ctx.active_text_warp.take();
+        if let Some(warp) = drawing.text_warp.as_deref() {
+            ctx.active_text_warp =
+                WordArtWarpContext::from_blocks(warp, drawing.rect, &drawing.textbox_blocks);
+        }
+        let res = paint_blocks(ctx, &drawing.textbox_blocks, depth + 1, list);
+        ctx.active_text_warp = prev_warp;
+        res?;
     }
     if let Some(sem) = ctx.semantics.as_mut() {
         sem.end_scope(drawing_role, list.commands.len());
@@ -4311,6 +4318,7 @@ fn paint_diagram_run(
     run: &PositionedRun,
     effective_fill: Option<Rgba8>,
     dark_canvas: bool,
+    warp: Option<(&FontRegistry, &mut WordArtWarpContext)>,
     semantics: Option<&mut SemanticCollector<'_>>,
     list: &mut PageDisplayList,
 ) {
@@ -4328,13 +4336,21 @@ fn paint_diagram_run(
             y: g.y_pt,
         })
         .collect();
+    if let Some((freg, wctx)) = warp {
+        if let Some(cmd_idx) = paint_warped_run(wctx, freg, run, &glyphs, color, dark_canvas, list)
+            && let Some(sem) = semantics
+        {
+            sem.record_glyph_run(run, cmd_idx);
+        }
+        return;
+    }
     let glyph_cmd_idx = list.commands.len();
     push_glyph_run(
         run.font_key.0,
         run.font_size_pt,
         color,
         flags,
-        run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
+        run.variation_coords(),
         glyphs,
         list,
     );
@@ -4367,6 +4383,7 @@ fn rect_to_closed_path(r: kurbo::Rect) -> kurbo::BezPath {
 fn paint_single_diagram_shape(
     shape: &DiagramShapeBox,
     dark_canvas: bool,
+    fonts: Option<&FontRegistry>,
     mut semantics: Option<&mut SemanticCollector<'_>>,
     list: &mut PageDisplayList,
 ) {
@@ -4427,8 +4444,20 @@ fn paint_single_diagram_shape(
             }
         }
     }
+    let mut shape_warp = shape
+        .text_warp
+        .as_deref()
+        .and_then(|w| WordArtWarpContext::from_runs(w, shape.rect, &shape.runs));
     for run in &shape.runs {
-        paint_diagram_run(run, effective_fill, dark_canvas, semantics.as_deref_mut(), list);
+        let warp = fonts.zip(shape_warp.as_mut());
+        paint_diagram_run(
+            run,
+            effective_fill,
+            dark_canvas,
+            warp,
+            semantics.as_deref_mut(),
+            list,
+        );
     }
 }
 
@@ -4463,6 +4492,7 @@ fn paint_diagram_shapes_for_drawing(
                 diagram_shapes: Arc::from([]),
                 attachment_card: None,
                 shape_fill: None,
+                text_warp: None,
             };
             paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
         }
@@ -4475,7 +4505,7 @@ fn paint_diagram_shapes_for_drawing(
                 list,
             )?;
         }
-        paint_single_diagram_shape(shape, dark_canvas, ctx.semantics.as_mut(), list);
+        paint_single_diagram_shape(shape, dark_canvas, Some(ctx.fonts), ctx.semantics.as_mut(), list);
     }
     Ok(())
 }
@@ -4489,7 +4519,7 @@ fn paint_diagram_shape_slice(
         if let Some(shape_fill) = shape.shape_fill.as_deref() {
             paint_procedural_shape_fill(shape.rect, shape.vector_path.as_ref(), shape_fill, list);
         }
-        paint_single_diagram_shape(shape, dark_canvas, None, list);
+        paint_single_diagram_shape(shape, dark_canvas, None, None, list);
     }
 }
 
@@ -4697,9 +4727,9 @@ fn paint_attachment_card(
                 path: rounded_card_path(pill_rect, 3.0),
                 color: accent,
             });
-            paint_diagram_run(run, Some(accent), false, None, list);
+            paint_diagram_run(run, Some(accent), false, None, None, list);
         } else {
-            paint_diagram_run(run, Some(run_bg), effective_dark, None, list);
+            paint_diagram_run(run, Some(run_bg), effective_dark, None, None, list);
         }
     }
 }
@@ -5106,6 +5136,7 @@ fn paint_list_bullet_image(
         diagram_shapes: Arc::from([]),
         attachment_card: None,
         shape_fill: None,
+        text_warp: None,
     };
     paint_embedded_drawing_media(ctx, &bullet_drawing, &bullet_img.rel_id, list)
 }
@@ -5389,22 +5420,19 @@ fn looks_like_svg(target: &str, bytes: &[u8]) -> bool {
 }
 
 fn paint_ruby_box(ctx: &mut PaintCtx<'_>, ruby: &RubyLayoutBox, list: &mut PageDisplayList) {
-    paint_ruby_box_inner(ctx.options, ctx.semantics.as_mut(), ruby, list);
-}
-
-fn paint_ruby_box_inner(
-    options: &PaintOptions,
-    mut semantics: Option<&mut SemanticCollector<'_>>,
-    ruby: &RubyLayoutBox,
-    list: &mut PageDisplayList,
-) {
-    let ruby_link_floor = semantics
+    let mut env = RunPaintEnv {
+        options: ctx.options,
+        fonts: Some(ctx.fonts),
+        semantics: ctx.semantics.as_mut(),
+        active_warp: None,
+    };
+    let ruby_link_floor = env
+        .semantics
         .as_deref()
         .map_or(0, SemanticCollector::link_count);
     for run in ruby.base_runs.iter() {
         paint_run_inner(
-            options,
-            semantics.as_deref_mut(),
+            &mut env,
             run,
             ruby.vertical_mode,
             ruby_link_floor,
@@ -5414,8 +5442,7 @@ fn paint_ruby_box_inner(
     }
     for run in ruby.rt_runs.iter() {
         paint_run_inner(
-            options,
-            semantics.as_deref_mut(),
+            &mut env,
             run,
             ruby.vertical_mode,
             ruby_link_floor,
@@ -5586,12 +5613,13 @@ fn paint_emphasis_marks_upright_vertical(
 }
 
 fn paint_math_box(ctx: &mut PaintCtx<'_>, math: &MathLayoutBox, list: &mut PageDisplayList) {
-    paint_math_box_inner(ctx.options, ctx.semantics.as_mut(), math, list);
+    paint_math_box_inner(ctx.options, Some(ctx.fonts), ctx.semantics.as_mut(), math, list);
 }
 
 fn paint_math_box_inner(
     options: &PaintOptions,
-    mut semantics: Option<&mut SemanticCollector<'_>>,
+    fonts: Option<&FontRegistry>,
+    semantics: Option<&mut SemanticCollector<'_>>,
     math: &MathLayoutBox,
     list: &mut PageDisplayList,
 ) {
@@ -5611,13 +5639,19 @@ fn paint_math_box_inner(
             width_pt: 0.75,
         });
     }
-    let math_link_floor = semantics
+    let mut env = RunPaintEnv {
+        options,
+        fonts,
+        semantics,
+        active_warp: None,
+    };
+    let math_link_floor = env
+        .semantics
         .as_deref()
         .map_or(0, SemanticCollector::link_count);
     for run in math.runs.iter() {
         paint_run_inner(
-            options,
-            semantics.as_deref_mut(),
+            &mut env,
             run,
             VerticalLayoutMode::Horizontal,
             math_link_floor,
@@ -5661,7 +5695,7 @@ pub fn paint_math_box_preview(
         dark_canvas,
         ..PaintOptions::default()
     };
-    paint_math_box_inner(&options, None, math, &mut list);
+    paint_math_box_inner(&options, None, None, math, &mut list);
     list.push(DisplayCommand::PopTransform);
     Ok(list)
 }
@@ -6580,7 +6614,7 @@ fn fill_positive_rect(rect: kurbo::Rect, color: Rgba8, list: &mut PageDisplayLis
     }
 }
 
-const fn rgb_to_rgba8(c: RgbColor) -> Rgba8 {
+pub(crate) const fn rgb_to_rgba8(c: RgbColor) -> Rgba8 {
     Rgba8::rgb(c.r, c.g, c.b)
 }
 
@@ -6854,6 +6888,7 @@ mod tests {
             style_spotlight_indices: BTreeMap::new(),
             language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
+            active_text_warp: None,
         };
         let part_id = PartId::new("word/document.xml").unwrap();
 
@@ -6880,6 +6915,7 @@ mod tests {
             diagram_shapes: Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         };
 
         let d1 = make_drawing(kurbo::Rect::new(72.0, 72.0, 152.0, 112.0), 0.0, false);
@@ -9016,6 +9052,7 @@ mod tests {
             style_spotlight_indices: std::collections::BTreeMap::new(),
             language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::rgb(0x66, 0x66, 0x66),
+            active_text_warp: None,
         };
         let mut page = PageDisplayList::new(0, 612.0, 792.0).expect("page");
         let run = PositionedRun {
@@ -9050,12 +9087,16 @@ mod tests {
                 advance_pt: 8.0,
                 utf16_len: 1,
             }]),
-            variation_coords: Some(Arc::new(vec![
-                FontVariationCoord::new(*b"wght", 625.0).unwrap()
-            ])),
-            synthetic_text: None,
+            extras: rocx_layout::PositionedRunExtras::pack(
+                Some(Arc::new(vec![
+                    FontVariationCoord::new(*b"wght", 625.0).unwrap(),
+                ])),
+                None,
+                None,
+            ),
             vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
             emphasis_mark: rocx_contracts::EmphasisMark::None,
+            legacy_effects: rocx_layout::LegacyTextEffects::default(),
         };
         super::paint_run(&mut ctx, &run, 0, &mut page);
         assert!(matches!(
@@ -9466,6 +9507,7 @@ mod tests {
             diagram_shapes: Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         };
         let rel_id = layout_fx.pages[0]
             .columns
@@ -9498,6 +9540,7 @@ mod tests {
             style_spotlight_indices: std::collections::BTreeMap::new(),
             language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::BLACK,
+            active_text_warp: None,
         };
         let mut list1 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
         super::paint_embedded_drawing_media(&mut ctx, &drawing_box, &rel_id, &mut list1).unwrap();
@@ -9579,6 +9622,7 @@ mod tests {
             style_spotlight_indices: BTreeMap::new(),
             language_tag: super::LanguageTagPaintState::default(),
             line_number_color: crate::Rgba8::BLACK,
+            active_text_warp: None,
         };
         let rect = kurbo::Rect::new(10.0, 20.0, 110.0, 70.0);
         let base = DrawingBox {
@@ -9604,6 +9648,7 @@ mod tests {
             diagram_shapes: Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         };
 
         let mut list_solid = PageDisplayList::new(0, 612.0, 792.0).unwrap();
@@ -10206,6 +10251,7 @@ mod tests {
             style_spotlight_indices: BTreeMap::new(),
             language_tag: super::LanguageTagPaintState::default(),
             line_number_color: Rgba8::BLACK,
+            active_text_warp: None,
         };
         let drawing = DrawingBox {
             node_id: rocx_contracts::NodeId(1),
@@ -10230,6 +10276,7 @@ mod tests {
             diagram_shapes: Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         };
         let mut list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
         paint_embedded_drawing_media(&mut ctx, &drawing, &rid, &mut list)
@@ -10259,6 +10306,7 @@ mod tests {
             style_spotlight_indices: BTreeMap::new(),
             language_tag: super::LanguageTagPaintState::default(),
             line_number_color: Rgba8::BLACK,
+            active_text_warp: None,
         };
         let mut empty_list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
         paint_embedded_drawing_media(&mut strict_ctx, &drawing, &rid, &mut empty_list)
@@ -10873,11 +10921,11 @@ mod tests {
             double_strike: false,
             vertical_align: VerticalAlign::Baseline,
             hyperlink_target: None,
-            synthetic_text: None,
+            extras: None,
             revision_decoration: None,
-            variation_coords: None,
             vertical_orientation: VerticalRunOrientation::RotatedCcw90,
             emphasis_mark: rocx_contracts::EmphasisMark::None,
+            legacy_effects: rocx_layout::LegacyTextEffects::default(),
             glyphs: Arc::from([
                 GlyphPositionSlot {
                     glyph_id: 1,

@@ -18,6 +18,7 @@ use crate::cascade::{TabStopLeader, UnderlineStyle, VerticalAlign};
 use crate::compat::CompatibilityModeClass;
 use crate::drawing::CropRectFraction;
 use crate::smartart::DiagramShapeBox;
+use crate::text_effects::{EffectHashSink, LegacyTextEffects, TextEffectsSpec, TextWarpSpec};
 use crate::theme::RgbColor;
 
 /// Pattern preset parsed from `<w:shd w:val="..."/>` for non-solid hatches and stripes.
@@ -856,6 +857,36 @@ pub enum PositionedRunKind {
     SyntheticHyphen = 5,
 }
 
+/// Out-of-line optional payload keeping [`PositionedRun`] within 160 bytes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PositionedRunExtras {
+    /// Active variable-font axis coordinates for outline rendering (`None` for static runs).
+    pub variation_coords: Option<Arc<Vec<FontVariationCoord>>>,
+    /// Literal UTF-8 text backing synthetic, field, list marker, chart, diagram, and balloon runs.
+    pub synthetic_text: Option<Arc<String>>,
+    /// Cascaded Word 2010 `w14:*` rich text effects (`glow`, `shadow`, `reflection`, etc.).
+    pub text_effects: Option<Arc<TextEffectsSpec>>,
+}
+
+impl PositionedRunExtras {
+    /// Packs optional run extras, returning `None` when every field is `None`.
+    #[must_use]
+    pub fn pack(
+        variation_coords: Option<Arc<Vec<FontVariationCoord>>>,
+        synthetic_text: Option<Arc<String>>,
+        text_effects: Option<Arc<TextEffectsSpec>>,
+    ) -> Option<Arc<Self>> {
+        if variation_coords.is_none() && synthetic_text.is_none() && text_effects.is_none() {
+            return None;
+        }
+        Some(Arc::new(Self {
+            variation_coords,
+            synthetic_text,
+            text_effects,
+        }))
+    }
+}
+
 /// Single homogeneous positioned glyph run inside a [`LineBox`].
 ///
 /// Every slice preserves exact per-sub-run `font_key` and `synthesis` from
@@ -911,14 +942,42 @@ pub struct PositionedRun {
     pub hyperlink_target: Option<Arc<String>>,
     /// Visual left-to-right positioned glyph slots.
     pub glyphs: Arc<[GlyphPositionSlot]>,
-    /// Active variable-font axis coordinates for outline rendering (`None` for static runs).
-    pub variation_coords: Option<Arc<Vec<FontVariationCoord>>>,
-    /// Literal UTF-8 text backing synthetic, field, list marker, chart, diagram, and balloon runs.
-    pub synthetic_text: Option<Arc<String>>,
+    /// Out-of-line variable-font coordinates, synthetic text, and `w14:*` text effects.
+    pub extras: Option<Arc<PositionedRunExtras>>,
     /// Vertical glyph orientation for runs inside vertical lines or rotated table cells.
     pub vertical_orientation: VerticalRunOrientation,
     /// East Asian emphasis mark (`w:rPr/w:em`).
     pub emphasis_mark: EmphasisMark,
+    /// Legacy WordprocessingML run effect flags (`w:shadow`, `w:emboss`, `w:imprint`, `w:outline`).
+    pub legacy_effects: LegacyTextEffects,
+}
+
+impl PositionedRun {
+    /// Active variable-font axis coordinates for outline rendering.
+    #[must_use]
+    pub fn variation_coords(&self) -> &[FontVariationCoord] {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.variation_coords.as_deref())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Literal UTF-8 text backing synthetic, field, list marker, chart, diagram, and balloon runs.
+    #[must_use]
+    pub fn synthetic_text(&self) -> Option<&str> {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.synthetic_text.as_deref())
+            .map(String::as_str)
+    }
+
+    /// Cascaded Word 2010 `w14:*` rich text effects (`None` when no `w14` effects apply).
+    #[must_use]
+    pub fn text_effects(&self) -> Option<&TextEffectsSpec> {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.text_effects.as_deref())
+    }
 }
 
 /// Compact positioned glyph slot (`<= 32` bytes on 64-bit).
@@ -1431,6 +1490,8 @@ pub struct DrawingBox {
     pub attachment_card: Option<Arc<InlineAttachmentCard>>,
     /// Optional gradient, pattern, or bitmap shape fill (`a:gradFill`, `a:pattFill`, `a:blipFill`).
     pub shape_fill: Option<Box<ShapeFill>>,
+    /// Optional DrawingML WordArt text warp (`a:bodyPr/a:prstTxWarp`).
+    pub text_warp: Option<Arc<TextWarpSpec>>,
 }
 
 /// OMML equation layout box (Task 8).
@@ -1759,6 +1820,20 @@ fn hash_comment_anchors(h: &mut LayoutHasher, anchors: &[PageCommentAnchor]) {
     }
 }
 
+struct LayoutEffectSink<'a>(&'a mut LayoutHasher);
+
+impl EffectHashSink for LayoutEffectSink<'_> {
+    fn put_u8(&mut self, v: u8) {
+        self.0.write_u8(v);
+    }
+    fn put_u32(&mut self, v: u32) {
+        self.0.write_bytes(&v.to_le_bytes());
+    }
+    fn put_u64(&mut self, v: u64) {
+        self.0.write_u64(v);
+    }
+}
+
 fn hash_run(h: &mut LayoutHasher, run: &PositionedRun) {
     h.write_u64(run.paragraph_id.0);
     h.write_u32(run.utf16_start);
@@ -1788,15 +1863,15 @@ fn hash_run(h: &mut LayoutHasher, run: &PositionedRun) {
         None => h.write_u8(0),
     }
     hash_opt_str(h, run.hyperlink_target.as_deref().map(String::as_str));
-    match run.variation_coords.as_deref() {
-        None => h.write_u8(0),
-        Some(coords) => {
-            h.write_u8(1);
-            h.write_u64(coords.len() as u64);
-            for coord in coords {
-                h.write_bytes(&coord.tag);
-                h.write_f32(coord.value);
-            }
+    let var_coords = run.variation_coords();
+    if var_coords.is_empty() {
+        h.write_u8(0);
+    } else {
+        h.write_u8(1);
+        h.write_u64(var_coords.len() as u64);
+        for coord in var_coords {
+            h.write_bytes(&coord.tag);
+            h.write_f32(coord.value);
         }
     }
     h.write_u64(run.glyphs.len() as u64);
@@ -1813,6 +1888,14 @@ fn hash_run(h: &mut LayoutHasher, run: &PositionedRun) {
     }
     if run.emphasis_mark != EmphasisMark::None {
         h.write_u8(run.emphasis_mark as u8);
+    }
+    if !run.legacy_effects.is_empty() {
+        h.write_u8(0xEB);
+        h.write_u8(run.legacy_effects.0);
+    }
+    if let Some(fx) = run.text_effects() {
+        h.write_u8(0xEC);
+        fx.update_hash(&mut LayoutEffectSink(h));
     }
 }
 
@@ -2251,6 +2334,10 @@ fn hash_drawing_box(h: &mut LayoutHasher, d: &DrawingBox) {
                 h.write_u8(0xEA);
                 h.write_u8(shape.stroke_dash as u8);
             }
+            if let Some(warp) = &shape.text_warp {
+                h.write_u8(0xED);
+                warp.update_hash(&mut LayoutEffectSink(h));
+            }
         }
     }
     // Hash `attachment_card` ONLY when `Some` so non-media golden hashes stay bit-identical.
@@ -2261,6 +2348,10 @@ fn hash_drawing_box(h: &mut LayoutHasher, d: &DrawingBox) {
     if let Some(fill) = &d.shape_fill {
         h.write_u8(0xE6);
         hash_shape_fill(h, fill);
+    }
+    if let Some(warp) = &d.text_warp {
+        h.write_u8(0xEE);
+        warp.update_hash(&mut LayoutEffectSink(h));
     }
 }
 
@@ -2485,10 +2576,10 @@ mod tests {
             revision_decoration: None,
             hyperlink_target: None,
             glyphs: Arc::from([]),
-            variation_coords: None,
-            synthetic_text: None,
+            extras: None,
             vertical_orientation: VerticalRunOrientation::Horizontal,
             emphasis_mark: rocx_contracts::EmphasisMark::None,
+            legacy_effects: crate::text_effects::LegacyTextEffects::default(),
         };
         let tl = TabLeaderBox {
             rect: kurbo::Rect::new(96.0, 72.0, 200.0, 86.0),
@@ -2653,11 +2744,14 @@ mod tests {
         assert_diff("run.variation_coords", |p| {
             mutate_line(p, |l| {
                 let mut runs = l.runs.to_vec();
-                runs[0].variation_coords =
-                    Some(Arc::new(vec![rocx_contracts::FontVariationCoord::new(
-                        *b"wght", 700.0,
-                    )
-                    .expect("valid coord")]));
+                runs[0].extras = super::PositionedRunExtras::pack(
+                    Some(Arc::new(vec![
+                        rocx_contracts::FontVariationCoord::new(*b"wght", 700.0)
+                            .expect("valid coord"),
+                    ])),
+                    None,
+                    None,
+                );
                 l.runs = Arc::from(runs);
             });
         });
@@ -2853,6 +2947,7 @@ mod tests {
             diagram_shapes: Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         };
         let make_page = |db: DrawingBox| {
             let mut page = sample_page(base_paragraph());

@@ -3971,4 +3971,96 @@ mod tests {
         .expect("bounded hostile rasterization");
         assert_eq!(tile.pixels.len(), 64 * 64 * 4);
     }
+
+    #[test]
+    fn rasterizes_text_effects_and_wordart_deterministically_into_non_blank_pixels() {
+        use std::collections::BTreeMap;
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_paint_ir::painter::{PaintOptions, paint_document_layout};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, DRAWINGML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, W14_NS, WML_NS, WPS_NS,
+            write_zip_deterministic,
+        };
+        use super::FontRegistryGlyphProvider;
+
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}" xmlns:wp="{wp_ns}" xmlns:a="{DRAWINGML_NS}" xmlns:wps="{WPS_NS}">
+                <w:body>
+                    <w:p>
+                        <w:r><w:rPr>
+                            <w:sz w:val="44"/>
+                            <w14:glow w14:rad="101600"><w14:srgbClr w14:val="FFB300"><w14:alpha w14:val="80000"/></w14:srgbClr></w14:glow>
+                            <w14:reflection w14:stA="65000" w14:endA="0" w14:dist="12700"/>
+                            <w14:textOutline w14:w="19050"><w14:solidFill><w14:srgbClr w14:val="002266"/></w14:solidFill></w14:textOutline>
+                            <w14:textFill><w14:gradFill>
+                                <w14:gsLst>
+                                    <w14:gs w14:pos="0"><w14:srgbClr w14:val="FF2200"/></w14:gs>
+                                    <w14:gs w14:pos="100000"><w14:srgbClr w14:val="0055FF"/></w14:gs>
+                                </w14:gsLst>
+                                <w14:lin w14:ang="0"/>
+                            </w14:gradFill></w14:textFill>
+                        </w:rPr><w:t>FX</w:t></w:r>
+                    </w:p>
+                    <w:p><w:r><w:drawing><wp:inline>
+                        <wp:extent cx="3657600" cy="1097280"/>
+                        <a:graphic><a:graphicData uri="{WPS_NS}">
+                            <wps:wsp>
+                                <wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                                <wps:txbx><w:txbxContent><w:p><w:r>
+                                    <w:rPr><w:sz w:val="40"/><w14:textOutline w14:w="12700"><w14:solidFill><w14:srgbClr w14:val="116622"/></w14:solidFill></w14:textOutline></w:rPr>
+                                    <w:t>ARCH</w:t>
+                                </w:r></w:p></w:txbxContent></wps:txbx>
+                                <wps:bodyPr><a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp></wps:bodyPr>
+                            </wps:wsp>
+                        </a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r></w:p>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr></w:style></w:styles>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#);
+        let root_rels = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#);
+        let doc_rels = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#);
+        let mut parts = BTreeMap::new();
+        parts.insert("[Content_Types].xml".to_owned(), ct.into_bytes());
+        parts.insert("_rels/.rels".to_owned(), root_rels.into_bytes());
+        parts.insert("word/_rels/document.xml.rels".to_owned(), doc_rels.into_bytes());
+        parts.insert("word/document.xml".to_owned(), doc_xml.into_bytes());
+        parts.insert("word/styles.xml".to_owned(), styles_xml.into_bytes());
+        parts.insert("word/settings.xml".to_owned(), settings_xml.into_bytes());
+        let borrowed: Vec<(String, &[u8])> = parts.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+        let zip = write_zip_deterministic(&borrowed).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg").0;
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let pages = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+
+        let provider = FontRegistryGlyphProvider(&fonts);
+        let req = TileRequest {
+            scale_factor: 1.0,
+            origin_px: (50, 50),
+            width_px: 360,
+            height_px: 260,
+        };
+        let t1 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 1");
+        let t2 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 2");
+        assert_eq!(t1.pixel_hash(), t2.pixel_hash(), "RGBA rasterization must be deterministic");
+        let colored_px = t1
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
+            .count();
+        assert!(colored_px > 400, "expected substantial colored ink for glow/gradient/wordart, got {colored_px}");
+    }
 }

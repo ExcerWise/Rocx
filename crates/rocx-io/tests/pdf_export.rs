@@ -2177,4 +2177,82 @@ mod pdf_export {
             );
         }
     }
+
+    #[test]
+    fn pdf_export_preserves_searchability_for_outlined_gradient_and_wordart_text() {
+        let w14_ns = rocx_store::W14_NS;
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w14="{w14_ns}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}">
+              <w:body>
+                <w:p>
+                  <w:r><w:rPr><w:outline/></w:rPr><w:t>LegacyOutlineWord </w:t></w:r>
+                  <w:r><w:rPr>
+                    <w14:glow w14:rad="50800"><w14:srgbClr w14:val="FFCC00"/></w14:glow>
+                    <w14:textFill><w14:gradFill>
+                      <w14:gsLst>
+                        <w14:gs w14:pos="0"><w14:srgbClr w14:val="FF0000"/></w14:gs>
+                        <w14:gs w14:pos="100000"><w14:srgbClr w14:val="0000FF"/></w14:gs>
+                      </w14:gsLst>
+                      <w14:lin w14:ang="0"/>
+                    </w14:gradFill></w14:textFill>
+                  </w:rPr><w:t>GradientFillWord</w:t></w:r>
+                </w:p>
+                <w:p><w:r><w:drawing><wp:inline>
+                  <wp:extent cx="3657600" cy="1097280"/>
+                  <a:graphic><a:graphicData uri="{WPS_NS}">
+                    <wps:wsp>
+                      <wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                      <wps:txbx><w:txbxContent><w:p><w:r>
+                        <w:rPr><w:sz w:val="36"/><w14:textOutline w14:w="12700"><w14:solidFill><w14:srgbClr w14:val="224488"/></w14:solidFill></w14:textOutline></w:rPr>
+                        <w:t>ArchWordArt</w:t>
+                      </w:r></w:p></w:txbxContent></wps:txbx>
+                      <wps:bodyPr><a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp></wps:bodyPr>
+                    </wps:wsp>
+                  </a:graphicData></a:graphic>
+                </wp:inline></w:drawing></w:r></w:p>
+              </w:body>
+            </w:document>"#
+        );
+        let pkg = build_docx_package(&doc_xml, None, None);
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer =
+            ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let (pdf_bytes, warnings) = export_document_to_pdf(
+            &ExportContext {
+                package: &pkg,
+                layout: Some(&layout),
+                fonts: Some(&fonts),
+            },
+            &ExportOptions::default(),
+        )
+        .expect("export styled pdf");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(pdf_bytes.starts_with(b"%PDF-1."));
+        assert!(pdf_bytes.windows(5).any(|w| w == b"%%EOF"));
+
+        // Standard stroked glyphs remain searchable via ToUnicode CMap.
+        let extracted = extract_pdf_text_via_cmaps(&pdf_bytes);
+        assert!(
+            extracted.contains("LegacyOutlineWord"),
+            "missing stroked outline word in PDF CMap extraction: {extracted:?}"
+        );
+
+        // Path-outlined gradient fill & warped WordArt paths carry /ActualText in content streams.
+        let streams = extract_flate_text_streams(&pdf_bytes);
+        let joined = streams.join("\n");
+        assert!(
+            joined.contains("ActualText"),
+            "expected /ActualText marked content tag for path-outlined WordArt/gradient text"
+        );
+        assert!(
+            joined.contains("GradientFillWord") || extracted.contains("GradientFillWord"),
+            "missing GradientFillWord in PDF ActualText/CMap"
+        );
+        assert!(
+            joined.contains("ArchWordArt"),
+            "missing ArchWordArt in PDF ActualText"
+        );
+    }
 }

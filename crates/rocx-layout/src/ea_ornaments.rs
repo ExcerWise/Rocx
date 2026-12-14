@@ -18,7 +18,9 @@ use crate::line_break::{
     LineAtom, TextAtom, effective_run_font_size, shape_slice_with_vertical, split_by_script,
     split_vertical_runs_in_slice,
 };
-use crate::model::{GlyphPositionSlot, PositionedRun, PositionedRunKind, RubyLayoutBox};
+use crate::model::{
+    GlyphPositionSlot, PositionedRun, PositionedRunExtras, PositionedRunKind, RubyLayoutBox,
+};
 use crate::theme::RgbColor;
 use crate::walker::{RubyRunPart, RubyWalkData};
 
@@ -354,10 +356,14 @@ fn append_shaped_spans(
             revision_decoration: None,
             hyperlink_target: None,
             glyphs: Arc::from(glyphs),
-            variation_coords: style.variations().map(|v| Arc::new(v.to_vec())),
-            synthetic_text,
+            extras: PositionedRunExtras::pack(
+                style.variations().map(|v| Arc::new(v.to_vec())),
+                synthetic_text,
+                style.text_effects_arc(),
+            ),
             vertical_orientation: orient,
             emphasis_mark: style.emphasis_mark(),
+            legacy_effects: style.legacy_effects(),
         });
         *cur_x += span_w;
     }

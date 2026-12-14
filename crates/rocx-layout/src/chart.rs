@@ -14,8 +14,11 @@ use crate::cascade::{UnderlineStyle, VerticalAlign};
 use crate::drawing::{
     find_child_local, resolve_drawingml_color, resolve_fill_and_stroke_full, resolve_rel_target,
 };
-use crate::model::{GlyphPositionSlot, PositionedRun, PositionedRunKind, ShapeFill};
+use crate::model::{
+    GlyphPositionSlot, PositionedRun, PositionedRunExtras, PositionedRunKind, ShapeFill,
+};
 use crate::smartart::{DiagramShapeBox, shape_text_line};
+use crate::text_effects::LegacyTextEffects;
 use crate::theme::{RgbColor, ThemeCatalog};
 
 const MAX_CHART_SERIES: usize = 64;
@@ -206,6 +209,7 @@ fn make_box(
         runs: Vec::new(),
         image: None,
         shape_fill,
+        text_warp: None,
     }
 }
 
@@ -403,10 +407,10 @@ fn shape_text_run(
         revision_decoration: None,
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
-        variation_coords: None,
-        synthetic_text: Some(Arc::new(clean.to_owned())),
+        extras: PositionedRunExtras::pack(None, Some(Arc::new(clean.to_owned())), None),
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
         emphasis_mark: rocx_contracts::EmphasisMark::None,
+        legacy_effects: LegacyTextEffects::default(),
     })
 }
 

@@ -25,6 +25,7 @@ pub mod query;
 pub mod section;
 pub mod smartart;
 pub mod table;
+pub mod text_effects;
 pub mod theme;
 pub mod walker;
 
@@ -72,9 +73,17 @@ pub use model::{
     HeaderFooterRole, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
     ListMarkerImage, MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
     PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber, PositionedProofSpan,
-    PositionedRun, PositionedRunKind, RubyLayoutBox, SdtControlBox, SectionColumnBox, ShadingBox,
+    PositionedRun, PositionedRunExtras, PositionedRunKind, RubyLayoutBox, SdtControlBox,
+    SectionColumnBox, ShadingBox,
     ShadingKind, ShadingPattern, ShadingPatternSpec, ShapeFill, SubDocumentBox, TabLeaderBox,
     TableBox, TableCellBox, TableRowBox, VmlBackgroundFill, WatermarkBox,
+};
+pub use text_effects::{
+    BevelPreset3d, CameraPreset3d, EffectRectAlign, LegacyTextEffects, LightRig3d,
+    MaterialPreset3d, TextBevelSpec, TextEffectsSpec, TextFillEffect, TextGlowEffect,
+    TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineEffect, TextOutlineFill,
+    TextOutlineJoin, TextProps3dEffect, TextReflectionEffect, TextScene3dEffect, TextShadowEffect,
+    TextWarpPreset, TextWarpSpec,
 };
 pub use rocx_contracts::{
     CombineBrackets, EastAsianLayoutSpec, EmphasisMark, FitTextSpec, RubyAlign,
@@ -1068,10 +1077,7 @@ pub(crate) mod tests {
 
         let typo_paras = collect_paragraphs(&layout_typo, 0);
         let first_run = &typo_paras[0].lines[0].runs[0];
-        assert_eq!(
-            first_run.variation_coords.as_deref().map(Vec::as_slice),
-            Some(&[expected_var][..])
-        );
+        assert_eq!(first_run.variation_coords(), &[expected_var][..]);
     }
 
     fn assert_caption_tof_parsing() {

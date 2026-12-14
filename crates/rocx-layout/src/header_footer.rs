@@ -621,6 +621,7 @@ pub(crate) fn resolve_page_header_footer(
                                 diagram_shapes: Arc::from([]),
                                 attachment_card: None,
                                 shape_fill: None,
+                                text_warp: None,
                             })),
                         });
                     }

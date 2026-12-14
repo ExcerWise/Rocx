@@ -11,7 +11,10 @@ use rocx_store::{OoxmlPackage, SmartArtNode, SmartArtSpec, read_smartart_spec};
 use unicode_script::Script;
 
 use crate::cascade::{UnderlineStyle, VerticalAlign};
-use crate::model::{GlyphPositionSlot, PositionedRun, PositionedRunKind, ShapeFill};
+use crate::model::{
+    GlyphPositionSlot, PositionedRun, PositionedRunExtras, PositionedRunKind, ShapeFill,
+};
+use crate::text_effects::{LegacyTextEffects, TextWarpSpec};
 use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade};
 
 /// Embedded image metadata for a `<pic:pic>` child inside a composite `<wpg:wgp>` / `<wpc:wpc>` drawing.
@@ -54,6 +57,8 @@ pub struct DiagramShapeBox {
     pub image: Option<Box<DiagramShapeImage>>,
     /// Optional non-solid gradient, pattern, or bitmap fill.
     pub shape_fill: Option<Box<ShapeFill>>,
+    /// Optional DrawingML WordArt text warp (`a:bodyPr/a:prstTxWarp`).
+    pub text_warp: Option<Arc<TextWarpSpec>>,
 }
 
 /// Shifts a slice of [`DiagramShapeBox`]es by `(dx, dy)` in page points.
@@ -305,10 +310,14 @@ fn build_positioned_line(
         revision_decoration: None,
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
-        variation_coords: None,
-        synthetic_text: (!text.is_empty()).then(|| Arc::new(text.to_owned())),
+        extras: PositionedRunExtras::pack(
+            None,
+            (!text.is_empty()).then(|| Arc::new(text.to_owned())),
+            None,
+        ),
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
         emphasis_mark: rocx_contracts::EmphasisMark::None,
+        legacy_effects: LegacyTextEffects::default(),
     }
 }
 
@@ -436,6 +445,7 @@ fn rounded_card_box(
         runs,
         image: None,
         shape_fill: None,
+        text_warp: None,
     }
 }
 
@@ -476,6 +486,7 @@ fn build_arrow_shapes(from: Point, to: Point, color: RgbColor) -> Vec<DiagramSha
             runs: Vec::new(),
             image: None,
             shape_fill: None,
+            text_warp: None,
         },
         DiagramShapeBox {
             rect: head.bounding_box(),
@@ -487,6 +498,7 @@ fn build_arrow_shapes(from: Point, to: Point, color: RgbColor) -> Vec<DiagramSha
             runs: Vec::new(),
             image: None,
             shape_fill: None,
+            text_warp: None,
         },
     ]
 }
@@ -735,6 +747,7 @@ fn collect_hier_shapes(
             runs: Vec::new(),
             image: None,
             shape_fill: None,
+            text_warp: None,
         });
         collect_hier_shapes(child, ctx, connectors, cards);
     }
@@ -815,6 +828,7 @@ fn synthesize_matrix(
             runs: Vec::new(),
             image: None,
             shape_fill: None,
+            text_warp: None,
         });
     }
 
@@ -886,6 +900,7 @@ fn synthesize_pyramid(
             runs,
             image: None,
             shape_fill: None,
+            text_warp: None,
         });
     }
     out

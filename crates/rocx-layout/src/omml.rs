@@ -10,7 +10,9 @@ use unicode_script::Script;
 
 use crate::cascade::{ResolvedRunStyle, UnderlineStyle, VerticalAlign};
 use crate::limits::{MAX_MATH_DEPTH, MAX_MATH_NODES};
-use crate::model::{GlyphPositionSlot, MathLayoutBox, PositionedRun, PositionedRunKind};
+use crate::model::{
+    GlyphPositionSlot, MathLayoutBox, PositionedRun, PositionedRunExtras, PositionedRunKind,
+};
 use crate::theme::RgbColor;
 
 #[derive(Clone, Copy)]
@@ -1516,10 +1518,14 @@ fn shape_math_text_box(
         revision_decoration: None,
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
-        variation_coords: None,
-        synthetic_text: None,
+        extras: PositionedRunExtras::pack(
+            ctx.base_style.variations().map(|v| Arc::new(v.to_vec())),
+            None,
+            ctx.base_style.text_effects_arc(),
+        ),
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
         emphasis_mark: rocx_contracts::EmphasisMark::None,
+        legacy_effects: ctx.base_style.legacy_effects(),
     };
 
     SubMathBox {

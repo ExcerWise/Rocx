@@ -26,6 +26,7 @@ use crate::limits::{
     MAX_STYLE_ID_LEN, MAX_TABS_PER_LINE,
 };
 use crate::model::{ShadingPattern, ShadingPatternSpec};
+use crate::text_effects::{EffectHashSink, LegacyTextEffects, TextEffectsSpec, parse_w14_text_effects};
 use crate::theme::{RgbColor, ThemeCatalog};
 
 const TOGGLE_BIT_B: u16 = 1 << 0;
@@ -384,6 +385,7 @@ pub struct RunStyleExtras {
     pub variations: Option<Arc<[FontVariationCoord]>>,
     pub fit_text: Option<FitTextSpec>,
     pub east_asian_layout: Option<EastAsianLayoutSpec>,
+    pub text_effects: Option<Arc<TextEffectsSpec>>,
 }
 
 /// Fully cascaded run formatting (`<= 96` bytes on 64-bit).
@@ -607,6 +609,30 @@ impl ResolvedRunStyle {
     #[must_use]
     pub fn variations(&self) -> Option<&Arc<[FontVariationCoord]>> {
         self.extras.as_deref().and_then(|e| e.variations.as_ref())
+    }
+
+    #[must_use]
+    pub const fn legacy_effects(&self) -> LegacyTextEffects {
+        LegacyTextEffects::from_flags(
+            self.is_shadow(),
+            self.is_emboss(),
+            self.is_imprint(),
+            self.is_outline(),
+        )
+    }
+
+    #[must_use]
+    pub fn text_effects(&self) -> Option<&TextEffectsSpec> {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.text_effects.as_deref())
+    }
+
+    #[must_use]
+    pub fn text_effects_arc(&self) -> Option<Arc<TextEffectsSpec>> {
+        self.extras
+            .as_deref()
+            .and_then(|e| e.text_effects.as_ref().map(Arc::clone))
     }
 
     pub fn set_opentype(&mut self, opentype: OpenTypeFeatureSettings) {
@@ -1135,11 +1161,13 @@ struct StyleEntry {
     table_margins: StyleTableMargins,
     r_pr_opentype: OpenTypeFeatureSettings,
     r_pr_variations: Vec<FontVariationCoord>,
+    r_pr_text_effects: Option<Arc<TextEffectsSpec>>,
     cond_r_pr_typo: Vec<(
         TableStyleRegion,
         OpenTypeFeatureSettings,
         Vec<FontVariationCoord>,
     )>,
+    cond_r_pr_effects: Vec<(TableStyleRegion, Arc<TextEffectsSpec>)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1157,6 +1185,7 @@ struct DocDefaults {
     r_pr: Vec<OoxmlProperty>,
     opentype: OpenTypeFeatureSettings,
     variations: Vec<FontVariationCoord>,
+    text_effects: Option<Arc<TextEffectsSpec>>,
 }
 
 /// Indexed, immutable document style cascade built once per package revision.
@@ -1191,10 +1220,12 @@ impl StyleCascade {
             .and_then(|id| pkg.part(&id))
             .map(|p| p.root.as_ref());
 
-        let doc_defaults = styles_root.map(parse_doc_defaults).unwrap_or_default();
+        let doc_defaults = styles_root
+            .map(|root| parse_doc_defaults(root, theme))
+            .unwrap_or_default();
         let raw_defs = list_styles(pkg);
         let style_extras = styles_root
-            .map(collect_style_xml_extras)
+            .map(|root| collect_style_xml_extras(root, theme))
             .unwrap_or_default();
 
         let mut styles = BTreeMap::new();
@@ -1222,7 +1253,9 @@ impl StyleCascade {
             let r_pr_opentype =
                 extra.map_or_else(OpenTypeFeatureSettings::default, |e| e.r_pr_opentype);
             let r_pr_variations = extra.map(|e| e.r_pr_variations.clone()).unwrap_or_default();
+            let r_pr_text_effects = extra.and_then(|e| e.r_pr_text_effects.clone());
             let cond_r_pr_typo = extra.map(|e| e.cond_r_pr_typo.clone()).unwrap_or_default();
+            let cond_r_pr_effects = extra.map(|e| e.cond_r_pr_effects.clone()).unwrap_or_default();
             let style_id_arc: Arc<str> = Arc::from(def.style_id.as_str());
             styles.insert(
                 def.style_id.clone(),
@@ -1235,7 +1268,9 @@ impl StyleCascade {
                     table_margins,
                     r_pr_opentype,
                     r_pr_variations,
+                    r_pr_text_effects,
                     cond_r_pr_typo,
+                    cond_r_pr_effects,
                 },
             );
         }
@@ -1533,25 +1568,28 @@ impl StyleCascade {
         let explicit_r_style = r_style_id
             .filter(|id| is_valid_style_id(id))
             .or_else(|| style_id_from_props(direct_props, "rStyle"));
-        let char_props = explicit_r_style
-            .map(|id| self.character_chain_props(id))
-            .unwrap_or_default();
-        let char_typo = explicit_r_style
-            .map(|id| self.character_chain_typo(id))
+        let char_chain = explicit_r_style
+            .map(|id| self.style_chain(id, StyleKind::Character))
             .unwrap_or_default();
 
         let mut acc = RunAccumulator::from_inherited(inherited_run);
-        if !char_props.is_empty() {
-            acc.apply_level(&char_props, ToggleRole::Xor, &self.theme);
-        }
-        for (ot, vars) in char_typo {
-            acc.apply_typography(ot, &vars);
+        for entry in char_chain {
+            if self.default_character_style_id.as_deref() == Some(entry.def.style_id.as_str()) {
+                continue;
+            }
+            if !entry.def.r_pr.is_empty() {
+                acc.apply_level(&entry.def.r_pr, ToggleRole::Xor, &self.theme);
+            }
+            acc.apply_typography(entry.r_pr_opentype, &entry.r_pr_variations);
+            if let Some(fx) = &entry.r_pr_text_effects {
+                acc.apply_text_effects(fx);
+            }
         }
         if !direct_props.is_empty() {
             acc.apply_level(direct_props, ToggleRole::Direct, &self.theme);
         }
         if let Some(rpr) = effective_r_pr {
-            acc.apply_r_pr_element(rpr);
+            acc.apply_r_pr_element(rpr, &self.theme);
         }
         acc.finish(&self.theme)
     }
@@ -1563,6 +1601,9 @@ impl StyleCascade {
             RunAccumulator::new(self.compat.applies(CompatibilityRule::OptionalLigatures));
         acc.apply_level(&self.doc_defaults.r_pr, ToggleRole::Defaults, &self.theme);
         acc.apply_typography(self.doc_defaults.opentype, &self.doc_defaults.variations);
+        if let Some(fx) = &self.doc_defaults.text_effects {
+            acc.apply_text_effects(fx);
+        }
         acc.finish(&self.theme)
     }
 
@@ -1589,45 +1630,43 @@ impl StyleCascade {
             RunAccumulator::new(self.compat.applies(CompatibilityRule::OptionalLigatures));
         acc.apply_level(&self.doc_defaults.r_pr, ToggleRole::Defaults, &self.theme);
         acc.apply_typography(self.doc_defaults.opentype, &self.doc_defaults.variations);
+        if let Some(fx) = &self.doc_defaults.text_effects {
+            acc.apply_text_effects(fx);
+        }
         if let Some(tbl) = table_layers {
-            if !tbl.r_pr.is_empty() {
-                acc.apply_level(&tbl.r_pr, ToggleRole::Xor, &self.theme);
+            for layer in &tbl.run_layers {
+                if !layer.r_pr.is_empty() {
+                    acc.apply_level(&layer.r_pr, ToggleRole::Xor, &self.theme);
+                }
+                acc.apply_typography(layer.opentype, &layer.variations);
+                if let Some(fx) = &layer.text_effects {
+                    acc.apply_text_effects(fx);
+                }
             }
-            for (ot, vars) in &tbl.typo_layers {
-                acc.apply_typography(*ot, vars);
-            }
         }
-        let para_r_props = self.collect_paragraph_run_props(p_chain, legacy_filter);
-        if !para_r_props.is_empty() {
-            acc.apply_level(&para_r_props, ToggleRole::Xor, &self.theme);
-        }
-        for entry in p_chain {
-            acc.apply_typography(entry.r_pr_opentype, &entry.r_pr_variations);
-        }
-        acc.finish(&self.theme)
-    }
-
-    fn collect_paragraph_run_props(
-        &self,
-        p_chain: &[&StyleEntry],
-        legacy_filter: LegacyTableFilter,
-    ) -> Vec<OoxmlProperty> {
-        let mut out = Vec::new();
         for entry in p_chain {
             let is_default_para =
                 self.default_paragraph_style_id.as_deref() == Some(entry.def.style_id.as_str());
             if legacy_filter.enabled && is_default_para {
-                for prop in &entry.def.r_pr {
-                    if should_drop_legacy_default_run_prop(prop, legacy_filter) {
-                        continue;
-                    }
-                    out.push(prop.clone());
+                let filtered: Vec<OoxmlProperty> = entry
+                    .def
+                    .r_pr
+                    .iter()
+                    .filter(|prop| !should_drop_legacy_default_run_prop(prop, legacy_filter))
+                    .cloned()
+                    .collect();
+                if !filtered.is_empty() {
+                    acc.apply_level(&filtered, ToggleRole::Xor, &self.theme);
                 }
-            } else {
-                out.extend(entry.def.r_pr.iter().cloned());
+            } else if !entry.def.r_pr.is_empty() {
+                acc.apply_level(&entry.def.r_pr, ToggleRole::Xor, &self.theme);
+            }
+            acc.apply_typography(entry.r_pr_opentype, &entry.r_pr_variations);
+            if let Some(fx) = &entry.r_pr_text_effects {
+                acc.apply_text_effects(fx);
             }
         }
-        out
+        acc.finish(&self.theme)
     }
 
     fn paragraph_chain(&self, style_id: Option<&str>) -> Vec<&StyleEntry> {
@@ -1641,35 +1680,6 @@ impl StyleCascade {
             return self.style_chain(default_id, StyleKind::Paragraph);
         }
         Vec::new()
-    }
-
-    fn character_chain_props(&self, style_id: &str) -> Vec<OoxmlProperty> {
-        let chain = self.style_chain(style_id, StyleKind::Character);
-        let mut out = Vec::new();
-        for entry in chain {
-            if self.default_character_style_id.as_deref() == Some(entry.def.style_id.as_str()) {
-                continue;
-            }
-            out.extend(entry.def.r_pr.iter().cloned());
-        }
-        out
-    }
-
-    fn character_chain_typo(
-        &self,
-        style_id: &str,
-    ) -> Vec<(OpenTypeFeatureSettings, Vec<FontVariationCoord>)> {
-        let chain = self.style_chain(style_id, StyleKind::Character);
-        let mut out = Vec::new();
-        for entry in chain {
-            if self.default_character_style_id.as_deref() == Some(entry.def.style_id.as_str()) {
-                continue;
-            }
-            if !entry.r_pr_opentype.is_default() || !entry.r_pr_variations.is_empty() {
-                out.push((entry.r_pr_opentype, entry.r_pr_variations.clone()));
-            }
-        }
-        out
     }
 
     fn style_chain(&self, style_id: &str, expected_kind: StyleKind) -> Vec<&StyleEntry> {
@@ -1713,11 +1723,12 @@ impl StyleCascade {
             layers.p_pr.extend(entry.def.p_pr.iter().cloned());
             layers.p_borders.extend(entry.def.p_borders.iter().cloned());
             layers.r_pr.extend(entry.def.r_pr.iter().cloned());
-            if !entry.r_pr_opentype.is_default() || !entry.r_pr_variations.is_empty() {
-                layers
-                    .typo_layers
-                    .push((entry.r_pr_opentype, entry.r_pr_variations.clone()));
-            }
+            layers.run_layers.push(TableRunLayer {
+                r_pr: entry.def.r_pr.clone(),
+                opentype: entry.r_pr_opentype,
+                variations: entry.r_pr_variations.clone(),
+                text_effects: entry.r_pr_text_effects.clone(),
+            });
         }
         for &region in regions {
             for entry in &chain {
@@ -1725,11 +1736,25 @@ impl StyleCascade {
                     if cond.region == region {
                         layers.p_pr.extend(cond.p_pr.iter().cloned());
                         layers.r_pr.extend(cond.r_pr.iter().cloned());
-                    }
-                }
-                for (cond_region, ot, vars) in &entry.cond_r_pr_typo {
-                    if *cond_region == region && (!ot.is_default() || !vars.is_empty()) {
-                        layers.typo_layers.push((*ot, vars.clone()));
+                        let (ot, vars) = entry
+                            .cond_r_pr_typo
+                            .iter()
+                            .find(|(r, _, _)| *r == region)
+                            .map_or_else(
+                                || (OpenTypeFeatureSettings::default(), Vec::new()),
+                                |(_, o, v)| (*o, v.clone()),
+                            );
+                        let fx = entry
+                            .cond_r_pr_effects
+                            .iter()
+                            .find(|(r, _)| *r == region)
+                            .map(|(_, f)| Arc::clone(f));
+                        layers.run_layers.push(TableRunLayer {
+                            r_pr: cond.r_pr.clone(),
+                            opentype: ot,
+                            variations: vars,
+                            text_effects: fx,
+                        });
                     }
                 }
             }
@@ -1810,11 +1835,19 @@ struct LegacyTableFilter {
 }
 
 #[derive(Debug, Default)]
+struct TableRunLayer {
+    r_pr: Vec<OoxmlProperty>,
+    opentype: OpenTypeFeatureSettings,
+    variations: Vec<FontVariationCoord>,
+    text_effects: Option<Arc<TextEffectsSpec>>,
+}
+
+#[derive(Debug, Default)]
 struct TableCellLayers {
     p_pr: Vec<OoxmlProperty>,
     p_borders: Vec<BorderEdgeWrite>,
     r_pr: Vec<OoxmlProperty>,
-    typo_layers: Vec<(OpenTypeFeatureSettings, Vec<FontVariationCoord>)>,
+    run_layers: Vec<TableRunLayer>,
 }
 
 #[derive(Debug, Default)]
@@ -1825,11 +1858,13 @@ struct StyleXmlExtras {
     table_margins: StyleTableMargins,
     r_pr_opentype: OpenTypeFeatureSettings,
     r_pr_variations: Vec<FontVariationCoord>,
+    r_pr_text_effects: Option<Arc<TextEffectsSpec>>,
     cond_r_pr_typo: Vec<(
         TableStyleRegion,
         OpenTypeFeatureSettings,
         Vec<FontVariationCoord>,
     )>,
+    cond_r_pr_effects: Vec<(TableStyleRegion, Arc<TextEffectsSpec>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1851,6 +1886,7 @@ struct RunAccumulator {
     variations: Option<Arc<[FontVariationCoord]>>,
     fit_text: Option<FitTextSpec>,
     east_asian_layout: Option<EastAsianLayoutSpec>,
+    text_effects: Option<Arc<TextEffectsSpec>>,
 }
 
 impl RunAccumulator {
@@ -1871,6 +1907,7 @@ impl RunAccumulator {
             variations: None,
             fit_text: None,
             east_asian_layout: None,
+            text_effects: None,
         }
     }
 
@@ -1890,6 +1927,7 @@ impl RunAccumulator {
         let variations = extras.and_then(|e| e.variations.clone());
         let fit_text = extras.and_then(|e| e.fit_text);
         let east_asian_layout = extras.and_then(|e| e.east_asian_layout);
+        let text_effects = extras.and_then(|e| e.text_effects.clone());
         Self {
             style,
             font_family_cs,
@@ -1902,13 +1940,39 @@ impl RunAccumulator {
             variations,
             fit_text,
             east_asian_layout,
+            text_effects,
         }
     }
 
-    fn apply_r_pr_element(&mut self, rpr: &OoxmlElement) {
+    fn apply_r_pr_element(&mut self, rpr: &OoxmlElement, theme: &ThemeCatalog) {
         let ot = read_rpr_opentype(rpr);
         let vars = read_rpr_variations(rpr);
         self.apply_typography(ot, &vars);
+        if let Some(fx) = parse_w14_text_effects(rpr, theme) {
+            self.apply_text_effects(&fx);
+        }
+    }
+
+    fn apply_text_effects(&mut self, higher: &TextEffectsSpec) {
+        if higher.is_empty() {
+            return;
+        }
+        match &mut self.text_effects {
+            None => self.text_effects = Some(Arc::new(higher.clone())),
+            Some(arc) => Arc::make_mut(arc).merge_from(higher),
+        }
+    }
+
+    fn clear_text_fill(&mut self) {
+        if let Some(arc) = &mut self.text_effects
+            && arc.text_fill.is_some()
+        {
+            let mut_fx = Arc::make_mut(arc);
+            mut_fx.text_fill = None;
+            if mut_fx.is_empty() {
+                self.text_effects = None;
+            }
+        }
     }
 
     fn apply_typography(&mut self, ot: OpenTypeFeatureSettings, vars: &[FontVariationCoord]) {
@@ -1969,7 +2033,10 @@ impl RunAccumulator {
                     self.font_size_cs_pt = Some(HalfPoints(hp).to_points().value() as f32);
                 }
             }
-            "color" => self.style.color = resolve_wml_color_attr(prop, theme),
+            "color" => {
+                self.style.color = resolve_wml_color_attr(prop, theme);
+                self.clear_text_fill();
+            }
             _ => self.apply_secondary_run_prop(prop, theme),
         }
     }
@@ -2217,7 +2284,8 @@ impl RunAccumulator {
             || !self.opentype.is_default()
             || self.variations.is_some()
             || self.fit_text.is_some()
-            || self.east_asian_layout.is_some();
+            || self.east_asian_layout.is_some()
+            || self.text_effects.is_some();
 
         if has_extras {
             let ex = self.style.extras_mut();
@@ -2231,6 +2299,7 @@ impl RunAccumulator {
             ex.variations = self.variations;
             ex.fit_text = self.fit_text;
             ex.east_asian_layout = self.east_asian_layout;
+            ex.text_effects = self.text_effects;
         }
 
         if self.style.is_rtl() || self.style.is_cs() {
@@ -2887,7 +2956,7 @@ pub(crate) fn merge_cnf_style_regions(
         .collect()
 }
 
-fn parse_doc_defaults(styles_root: &OoxmlElement) -> DocDefaults {
+fn parse_doc_defaults(styles_root: &OoxmlElement, theme: &ThemeCatalog) -> DocDefaults {
     let mut defaults = DocDefaults::default();
     let Some(dd) = find_wml_child(styles_root, "docDefaults") else {
         return defaults;
@@ -2909,11 +2978,15 @@ fn parse_doc_defaults(styles_root: &OoxmlElement) -> DocDefaults {
         defaults.r_pr = extract_simple_wml_props(rpr, &["rPrChange"]);
         defaults.opentype = read_rpr_opentype(rpr);
         defaults.variations = read_rpr_variations(rpr);
+        defaults.text_effects = parse_w14_text_effects(rpr, theme).map(Arc::new);
     }
     defaults
 }
 
-fn collect_style_xml_extras(styles_root: &OoxmlElement) -> BTreeMap<String, StyleXmlExtras> {
+fn collect_style_xml_extras(
+    styles_root: &OoxmlElement,
+    theme: &ThemeCatalog,
+) -> BTreeMap<String, StyleXmlExtras> {
     let mut map = BTreeMap::new();
     for node in &styles_root.children {
         let Some(elem) = node.as_element() else {
@@ -2952,6 +3025,7 @@ fn collect_style_xml_extras(styles_root: &OoxmlElement) -> BTreeMap<String, Styl
         if let Some(r_pr) = find_wml_child(elem, "rPr") {
             extras.r_pr_opentype = read_rpr_opentype(r_pr);
             extras.r_pr_variations = read_rpr_variations(r_pr);
+            extras.r_pr_text_effects = parse_w14_text_effects(r_pr, theme).map(Arc::new);
         }
         for child in &elem.children {
             let Some(ce) = child.as_element() else {
@@ -2973,6 +3047,9 @@ fn collect_style_xml_extras(styles_root: &OoxmlElement) -> BTreeMap<String, Styl
                     let vars = read_rpr_variations(r_pr);
                     if !ot.is_default() || !vars.is_empty() {
                         extras.cond_r_pr_typo.push((region, ot, vars));
+                    }
+                    if let Some(fx) = parse_w14_text_effects(r_pr, theme) {
+                        extras.cond_r_pr_effects.push((region, Arc::new(fx)));
                     }
                 }
             }
@@ -3942,12 +4019,30 @@ fn hash_opentype_and_vars(
     }
 }
 
+struct Sha256EffectSink<'a>(&'a mut Sha256);
+
+impl EffectHashSink for Sha256EffectSink<'_> {
+    fn put_u8(&mut self, v: u8) {
+        self.0.update([v]);
+    }
+    fn put_u32(&mut self, v: u32) {
+        self.0.update(v.to_le_bytes());
+    }
+    fn put_u64(&mut self, v: u64) {
+        self.0.update(v.to_le_bytes());
+    }
+}
+
 fn hash_doc_defaults(hasher: &mut Sha256, defaults: &DocDefaults) {
     hash_props(hasher, &defaults.p_pr);
     hash_border_writes(hasher, &defaults.p_borders);
     hash_tab_edits(hasher, &defaults.tabs);
     hash_props(hasher, &defaults.r_pr);
     hash_opentype_and_vars(hasher, &defaults.opentype, &defaults.variations);
+    if let Some(fx) = &defaults.text_effects {
+        hasher.update([0xF1]);
+        fx.update_hash(&mut Sha256EffectSink(hasher));
+    }
 }
 
 fn hash_table_border_writes(hasher: &mut Sha256, borders: &[TableBorderWrite]) {
@@ -4022,6 +4117,24 @@ fn hash_style_entry(hasher: &mut Sha256, id: &str, entry: &StyleEntry) {
     hash_opt_u32(hasher, entry.ilvl.map(u32::from));
     hash_props(hasher, &entry.def.r_pr);
     hash_opentype_and_vars(hasher, &entry.r_pr_opentype, &entry.r_pr_variations);
+    if let Some(fx) = &entry.r_pr_text_effects {
+        hasher.update([0xF2]);
+        fx.update_hash(&mut Sha256EffectSink(hasher));
+    }
+    if !entry.cond_r_pr_effects.is_empty() {
+        let mut ordered: Vec<(u8, &TextEffectsSpec)> = entry
+            .cond_r_pr_effects
+            .iter()
+            .map(|(reg, fx)| (table_style_region_rank(*reg), fx.as_ref()))
+            .collect();
+        ordered.sort_by_key(|(rank, _)| *rank);
+        hasher.update([0xF3]);
+        hasher.update((ordered.len() as u64).to_le_bytes());
+        for (rank, fx) in ordered {
+            hasher.update([rank]);
+            fx.update_hash(&mut Sha256EffectSink(hasher));
+        }
+    }
     let mut cond_typo: Vec<(u8, &OpenTypeFeatureSettings, &[FontVariationCoord])> = entry
         .cond_r_pr_typo
         .iter()
@@ -4083,7 +4196,7 @@ pub fn resolve_document_main_language(pkg: &OoxmlPackage) -> String {
         .and_then(|id| pkg.part(&id))
         .map(|p| p.root.as_ref())
     {
-        let defaults = parse_doc_defaults(styles_root);
+        let defaults = parse_doc_defaults(styles_root, &ThemeCatalog::default());
         if let Some(val) = lang_val_from_r_pr(&defaults.r_pr) {
             return normalize_bcp47_tag(val);
         }

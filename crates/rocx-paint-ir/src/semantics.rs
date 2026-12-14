@@ -357,9 +357,9 @@ impl<'a> SemanticCollector<'a> {
     }
 
     pub(crate) fn record_glyph_run(&mut self, run: &PositionedRun, command_index: usize) {
-        let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text.is_none() {
+        let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text().is_none() {
             self.extract_text_run_semantics(run, command_index)
-        } else if let Some(text) = run.synthetic_text.as_deref().filter(|s| !s.is_empty()) {
+        } else if let Some(text) = run.synthetic_text().filter(|s| !s.is_empty()) {
             build_synthetic_run_semantics(command_index, text, run.glyphs.len(), run.paragraph_id)
         } else {
             empty_run_semantics(command_index, run.glyphs.len(), Some(run.paragraph_id))
@@ -373,9 +373,9 @@ impl<'a> SemanticCollector<'a> {
         glyph_idx: usize,
         command_index: usize,
     ) {
-        let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text.is_none() {
+        let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text().is_none() {
             self.extract_single_glyph_semantics(run, glyph_idx, command_index)
-        } else if let Some(text) = run.synthetic_text.as_deref().filter(|s| !s.is_empty()) {
+        } else if let Some(text) = run.synthetic_text().filter(|s| !s.is_empty()) {
             let char_ranges: Vec<(usize, usize)> = text
                 .char_indices()
                 .map(|(i, c)| (i, i + c.len_utf8()))

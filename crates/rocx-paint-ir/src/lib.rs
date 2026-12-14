@@ -19,11 +19,13 @@ pub use peniko;
 pub use rocx_layout::MAX_IMAGE_DIMENSION_PX;
 use thiserror::Error;
 
+mod effects;
 mod fills;
 pub mod images;
 mod metafile;
 pub mod painter;
 pub mod semantics;
+mod wordart;
 
 pub use painter::{
     AUTHOR_MARKUP_PALETTE, DARK_CANVAS_PAPER_RGBA, LANGUAGE_TAG_PALETTE, PaintOptions,

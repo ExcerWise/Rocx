@@ -28,12 +28,18 @@ use crate::limits::{
 };
 use crate::model::{
     AnchorPlacement, AttachmentCardKind, BlockBox, DrawingBox, GlyphPositionSlot, GradientStop,
-    InlineAttachmentCard, PositionedRun, PositionedRunKind, ShapeFill,
+    InlineAttachmentCard, LineBox, ParagraphBox, PositionedRun, PositionedRunExtras,
+    PositionedRunKind, ShapeFill,
 };
 use crate::header_footer::{any_rel_attr, parse_css_length_pt, parse_css_props};
 use crate::section::parse_vml_color;
 use crate::smartart::{
     DiagramShapeBox, DiagramShapeImage, resolve_smartart_diagram_shapes, shift_diagram_shapes,
+};
+use crate::text_effects::{
+    LegacyTextEffects, TextEffectsSpec, TextFillEffect, TextOutlineCap, TextOutlineCompound,
+    TextOutlineDash, TextOutlineEffect, TextOutlineFill, TextOutlineJoin, TextWarpSpec,
+    parse_prst_tx_warp, resolve_w14_color_rgba,
 };
 use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade, hsl_to_rgb, rgb_to_hsl};
 
@@ -962,6 +968,7 @@ pub(crate) fn resolve_inline_drawing(
         diagram_shapes: resolved.diagram_shapes,
         attachment_card: resolved.attachment_card,
         shape_fill: resolved.shape_fill,
+        text_warp: resolved.text_warp,
     };
 
     Some(ResolvedInlineDrawing {
@@ -1048,6 +1055,7 @@ pub(crate) fn parse_anchored_drawing(
         diagram_shapes: resolved.diagram_shapes,
         attachment_card: resolved.attachment_card,
         shape_fill: resolved.shape_fill,
+        text_warp: resolved.text_warp,
     };
 
     Some(ParsedAnchoredDrawing {
@@ -1383,6 +1391,7 @@ struct CommonDrawingSpec<'a> {
     image_effects: Option<ImageEffectsSpec>,
     diagram_shapes: Arc<[DiagramShapeBox]>,
     attachment_card: Option<Arc<InlineAttachmentCard>>,
+    text_warp: Option<Arc<TextWarpSpec>>,
 }
 
 struct ShapeSpec<'a> {
@@ -1480,16 +1489,38 @@ fn resolve_common_drawing<'a>(
     let shape_spec = sp_pr.and_then(parse_shape_spec);
     let (linked_txbx_id, linked_txbx_seq) = resolve_linked_textbox_meta(container, part_id, pkg);
 
+    let body_pr_for_warp = if is_composite {
+        None
+    } else {
+        find_descendant_named(container, "wsp")
+            .and_then(|wsp| find_child_local(wsp, "bodyPr"))
+            .or_else(|| find_descendant_named(container, "bodyPr"))
+    };
+    let text_warp = body_pr_for_warp.and_then(parse_prst_tx_warp).map(Arc::new);
+
     let (textbox_blocks, has_overflow) = if is_composite {
         (Arc::from([]), false)
     } else {
-        resolve_textbox_blocks(
+        let (blocks, overflow) = resolve_textbox_blocks(
             container,
             unrotated_w,
             unrotated_h,
             opts.textbox_depth,
             opts.layout_tbx,
-        )
+        );
+        if blocks.is_empty() {
+            resolve_dml_txbody_blocks(
+                container,
+                part_id,
+                drawing_id,
+                unrotated_w,
+                unrotated_h,
+                theme,
+                opts.measurer,
+            )
+        } else {
+            (blocks, overflow)
+        }
     };
     let diagram_shapes = if is_composite {
         resolve_composite_vector_shapes(
@@ -1559,6 +1590,7 @@ fn resolve_common_drawing<'a>(
         image_effects,
         diagram_shapes,
         attachment_card,
+        text_warp,
     })
 }
 
@@ -1621,6 +1653,7 @@ fn resolve_composite_vector_shapes(
                 runs: Vec::new(),
                 image: None,
                 shape_fill: None,
+                text_warp: None,
             });
         }
         collect_composite_child_shapes(wpc, root_tx, 0, ctx, &mut out);
@@ -1784,6 +1817,7 @@ fn resolve_composite_pic(
             image_effects,
         })),
         shape_fill,
+        text_warp: None,
     })
 }
 
@@ -1844,6 +1878,7 @@ fn build_line_end_arrow_shape(
                 runs: Vec::new(),
                 image: None,
                 shape_fill: None,
+                text_warp: None,
             },
         );
     }
@@ -1863,6 +1898,7 @@ fn build_line_end_arrow_shape(
                 runs: Vec::new(),
                 image: None,
                 shape_fill: None,
+                text_warp: None,
             },
         );
     }
@@ -1887,6 +1923,7 @@ fn build_line_end_arrow_shape(
                 runs: Vec::new(),
                 image: None,
                 shape_fill: None,
+                text_warp: None,
             },
         );
     }
@@ -1912,6 +1949,7 @@ fn build_line_end_arrow_shape(
             runs: Vec::new(),
             image: None,
             shape_fill: None,
+            text_warp: None,
         },
     )
 }
@@ -2043,6 +2081,10 @@ fn resolve_composite_wsp_into(
         _ => Vec::new(),
     };
 
+    let text_warp = find_child_local(wsp, "bodyPr")
+        .and_then(parse_prst_tx_warp)
+        .map(Arc::new);
+
     out.push(DiagramShapeBox {
         rect: child_rect,
         vector_path,
@@ -2053,6 +2095,7 @@ fn resolve_composite_wsp_into(
         runs,
         image: None,
         shape_fill,
+        text_warp,
     });
     for head in arrow_heads {
         if out.len() >= MAX_COMPOSITE_SHAPES {
@@ -2404,10 +2447,14 @@ fn build_card_positioned_run(
         revision_decoration: None,
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
-        variation_coords: None,
-        synthetic_text: (!spec.text.is_empty()).then(|| Arc::new(spec.text.to_owned())),
+        extras: PositionedRunExtras::pack(
+            None,
+            (!spec.text.is_empty()).then(|| Arc::new(spec.text.to_owned())),
+            None,
+        ),
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
         emphasis_mark: rocx_contracts::EmphasisMark::None,
+        legacy_effects: LegacyTextEffects::default(),
     }
 }
 
@@ -2781,6 +2828,7 @@ pub(crate) fn resolve_inline_embedded_object_preview(
             diagram_shapes: Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         },
     })
 }
@@ -4066,6 +4114,315 @@ fn resolve_textbox_blocks(
     (Arc::from(blocks), has_overflow)
 }
 
+fn parse_dml_rpr_effects(
+    rpr: Option<&OoxmlElement>,
+    theme: &ThemeCatalog,
+) -> (f32, bool, RgbColor, Option<Arc<TextEffectsSpec>>) {
+    let Some(el) = rpr else {
+        return (18.0, false, RgbColor::new(0, 0, 0), None);
+    };
+    let size_pt = attr_opt_i64(Some(el), "sz")
+        .filter(|&v| v > 0)
+        .map_or(18.0_f32, |v| ((v as f32) / 100.0).clamp(4.0, 200.0));
+    let bold = attr_bool(el, "b");
+    let mut color = RgbColor::new(0, 0, 0);
+    let mut effects = TextEffectsSpec::default();
+    let mut has_fx = false;
+    if find_child_local(el, "noFill").is_some() {
+        effects.text_fill = Some(TextFillEffect::NoFill);
+        has_fx = true;
+    } else if let Some(sf) = find_child_local(el, "solidFill")
+        && let Some((c, alpha)) = resolve_w14_color_rgba(sf, theme)
+    {
+        color = c;
+        if alpha < 0.999 {
+            effects.text_fill = Some(TextFillEffect::Solid { color: c, alpha });
+            has_fx = true;
+        }
+    } else if let Some(gf) = find_child_local(el, "gradFill")
+        && let Some(fill) = parse_grad_fill(gf, theme)
+    {
+        match fill {
+            ShapeFill::LinearGradient { angle_deg, stops } => {
+                if let Some(first) = stops.first() {
+                    color = first.color;
+                }
+                effects.text_fill = Some(TextFillEffect::LinearGradient { angle_deg, stops });
+                has_fx = true;
+            }
+            ShapeFill::RadialGradient {
+                center_x,
+                center_y,
+                stops,
+            } => {
+                if let Some(first) = stops.first() {
+                    color = first.color;
+                }
+                effects.text_fill = Some(TextFillEffect::RadialGradient {
+                    center_x,
+                    center_y,
+                    stops,
+                });
+                has_fx = true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(ln) = find_child_local(el, "ln") {
+        let width_pt = attr_opt_i64(Some(ln), "w")
+            .map_or(0.75_f32, |w| (emu_i64_to_pt(w) as f32).clamp(0.0, 144.0));
+        let fill = if find_child_local(ln, "noFill").is_some() {
+            TextOutlineFill::None
+        } else if let Some(sf) = find_child_local(ln, "solidFill")
+            && let Some((c, alpha)) = resolve_w14_color_rgba(sf, theme)
+        {
+            TextOutlineFill::Solid { color: c, alpha }
+        } else {
+            TextOutlineFill::None
+        };
+        if !matches!(fill, TextOutlineFill::None) {
+            effects.text_outline = Some(TextOutlineEffect {
+                width_pt,
+                cap: TextOutlineCap::Butt,
+                join: TextOutlineJoin::default(),
+                compound: TextOutlineCompound::Single,
+                dash: TextOutlineDash::Solid,
+                fill,
+            });
+            has_fx = true;
+        }
+    }
+    (size_pt, bold, color, has_fx.then(|| Arc::new(effects)))
+}
+
+fn collect_dml_para_runs(
+    para: &OoxmlElement,
+    part_id: &PartId,
+    drawing_id: NodeId,
+    theme: &ThemeCatalog,
+    measurer: &dyn TextMeasurer,
+) -> (Vec<PositionedRun>, f64, f64, f64) {
+    let mut runs = Vec::new();
+    let mut cur_x = 0.0_f64;
+    let mut max_asc = 0.0_f64;
+    let mut max_desc = 0.0_f64;
+    for ch in &para.children {
+        let Some(r_el) = ch.as_element() else {
+            continue;
+        };
+        if r_el.local_name.as_ref() != "r" {
+            continue;
+        }
+        let text = find_child_local(r_el, "t").map(elem_text).unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
+        let (size_pt, bold, color, fx) = parse_dml_rpr_effects(find_child_local(r_el, "rPr"), theme);
+        let Some(shaped) = crate::smartart::shape_text_line(measurer, &text, f64::from(size_pt), bold)
+        else {
+            continue;
+        };
+        let mut pen_x = cur_x;
+        let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+        for g in &shaped.glyphs {
+            glyphs.push(GlyphPositionSlot {
+                glyph_id: g.glyph_id,
+                cluster_utf16: 0,
+                x_pt: (pen_x + g.x_offset_pt) as f32,
+                y_pt: g.y_offset_pt as f32,
+                advance_pt: g.x_advance_pt as f32,
+                utf16_len: 0,
+            });
+            pen_x += g.x_advance_pt;
+        }
+        let w = if glyphs.is_empty() {
+            shaped.width_pt
+        } else {
+            pen_x - cur_x
+        };
+        let asc = shaped.ascent_pt.max(0.7 * f64::from(size_pt));
+        let desc = shaped.descent_pt.max(0.18 * f64::from(size_pt));
+        max_asc = max_asc.max(asc);
+        max_desc = max_desc.max(desc);
+        runs.push(PositionedRun {
+            part_id: part_id.clone(),
+            paragraph_id: drawing_id,
+            utf16_start: 0,
+            utf16_len: 0,
+            is_rtl: false,
+            x_pt: cur_x,
+            baseline_y_pt: 0.0,
+            width_pt: w,
+            ascent_pt: asc,
+            descent_pt: desc,
+            font_key: shaped.font_key,
+            font_size_pt: size_pt,
+            synthesis: shaped.synthesis,
+            color,
+            underline: UnderlineStyle::None,
+            underline_color: None,
+            strike: false,
+            double_strike: false,
+            baseline_shift_pt: 0.0,
+            vertical_align: VerticalAlign::Baseline,
+            kind: PositionedRunKind::Text,
+            revision_decoration: None,
+            hyperlink_target: None,
+            glyphs: Arc::from(glyphs),
+            extras: PositionedRunExtras::pack(None, Some(Arc::new(text)), fx),
+            vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+            emphasis_mark: rocx_contracts::EmphasisMark::None,
+            legacy_effects: LegacyTextEffects::default(),
+        });
+        cur_x += w;
+    }
+    (runs, cur_x, max_asc, max_desc)
+}
+
+fn resolve_dml_txbody_blocks(
+    container: &OoxmlElement,
+    part_id: &PartId,
+    drawing_id: NodeId,
+    shape_w: f64,
+    shape_h: f64,
+    theme: &ThemeCatalog,
+    measurer: Option<&dyn TextMeasurer>,
+) -> (Arc<[BlockBox]>, bool) {
+    let Some(measurer) = measurer else {
+        return (Arc::from([]), false);
+    };
+    let Some(tx_body) = find_descendant_named(container, "txBody") else {
+        return (Arc::from([]), false);
+    };
+    let body_pr = find_child_local(tx_body, "bodyPr");
+    let l_ins = body_pr
+        .and_then(|bp| attr_opt_i64(Some(bp), "lIns"))
+        .map_or(DEFAULT_TBX_LR_INSET_PT, emu_i64_to_pt)
+        .max(0.0);
+    let t_ins = body_pr
+        .and_then(|bp| attr_opt_i64(Some(bp), "tIns"))
+        .map_or(DEFAULT_TBX_TB_INSET_PT, emu_i64_to_pt)
+        .max(0.0);
+    let r_ins = body_pr
+        .and_then(|bp| attr_opt_i64(Some(bp), "rIns"))
+        .map_or(DEFAULT_TBX_LR_INSET_PT, emu_i64_to_pt)
+        .max(0.0);
+    let b_ins = body_pr
+        .and_then(|bp| attr_opt_i64(Some(bp), "bIns"))
+        .map_or(DEFAULT_TBX_TB_INSET_PT, emu_i64_to_pt)
+        .max(0.0);
+    let inner_w = (shape_w - l_ins - r_ins).max(1.0);
+    let inner_h = (shape_h - t_ins - b_ins).max(0.0);
+
+    let mut lines = Vec::new();
+    let mut cur_y = 0.0_f64;
+    for ch in &tx_body.children {
+        let Some(p_el) = ch.as_element() else {
+            continue;
+        };
+        if p_el.local_name.as_ref() != "p" {
+            continue;
+        }
+        let (mut runs, line_w, asc, desc) =
+            collect_dml_para_runs(p_el, part_id, drawing_id, theme, measurer);
+        if runs.is_empty() {
+            continue;
+        }
+        let align = find_child_local(p_el, "pPr")
+            .and_then(|pp| attr_str(pp, "algn"))
+            .unwrap_or("l");
+        let dx = match align {
+            "ctr" => ((inner_w - line_w) * 0.5).max(0.0),
+            "r" => (inner_w - line_w).max(0.0),
+            _ => 0.0,
+        };
+        let baseline_y = cur_y + asc;
+        for run in &mut runs {
+            run.x_pt += dx;
+            run.baseline_y_pt = baseline_y;
+            let mut gs: Vec<GlyphPositionSlot> = run.glyphs.to_vec();
+            for g in &mut gs {
+                g.x_pt += dx as f32;
+                g.y_pt += baseline_y as f32;
+            }
+            run.glyphs = Arc::from(gs);
+        }
+        let line_h = (asc + desc).max(1.0);
+        let line_rect = Rect::new(0.0, cur_y, inner_w, cur_y + line_h);
+        let idx = lines.len();
+        lines.push(LineBox {
+            line_index: idx,
+            rect: line_rect,
+            baseline_y_pt: baseline_y,
+            ascent_pt: asc,
+            descent_pt: desc,
+            is_rtl: false,
+            is_last_line_of_paragraph: true,
+            ended_by_manual_break: false,
+            ended_by_page_break: false,
+            ended_with_hyphen: false,
+            utf16_start: 0,
+            utf16_end: 0,
+            runs: Arc::from(runs),
+            spacers: Arc::from([]),
+            list_bullet_image: None,
+            tab_leaders: Arc::from([]),
+            shadings: Arc::from([]),
+            inline_borders: Arc::from([]),
+            formatting_marks: Arc::from([]),
+            proof_squiggles: Arc::from([]),
+            language_spans: Arc::from([]),
+            has_change_bar: false,
+            change_bar_author_color: None,
+            vertical_mode: VerticalLayoutMode::Horizontal,
+        });
+        cur_y += line_h;
+    }
+    if lines.is_empty() {
+        return (Arc::from([]), false);
+    }
+    let valign = body_pr
+        .and_then(|bp| attr_str(bp, "anchor"))
+        .map_or(TextboxVAlign::Top, |s| match s {
+            "ctr" => TextboxVAlign::Center,
+            "b" => TextboxVAlign::Bottom,
+            _ => TextboxVAlign::Top,
+        });
+    let v_shift = match valign {
+        TextboxVAlign::Top => 0.0,
+        TextboxVAlign::Center => ((inner_h - cur_y) * 0.5).max(0.0),
+        TextboxVAlign::Bottom => (inner_h - cur_y).max(0.0),
+    };
+    let para_rect = Rect::new(0.0, 0.0, inner_w, cur_y);
+    let mut blocks = vec![BlockBox::Paragraph(Arc::new(ParagraphBox {
+        part_id: part_id.clone(),
+        paragraph_id: drawing_id,
+        style_id: None,
+        rect: para_rect,
+        content_rect: para_rect,
+        utf16_len: 0,
+        is_rtl: false,
+        empty_line_height_pt: 12.0,
+        empty_baseline_y_pt: 10.0,
+        empty_caret_x_pt: 0.0,
+        lines: Arc::from(lines),
+        borders: Arc::from([]),
+        shadings: Arc::from([]),
+        proof_spans: Arc::from([]),
+        proof_squiggles: Arc::from([]),
+        space_before_collapsed_pt: 0.0,
+        space_after_collapsed_pt: 0.0,
+        contextual_spacing_applied: false,
+        keep_next: false,
+        keep_lines: false,
+        page_break_before: false,
+        vertical_mode: VerticalLayoutMode::Horizontal,
+        sdt_controls: Arc::from([]),
+    }))];
+    crate::section::shift_blocks_xy(&mut blocks, l_ins, t_ins + v_shift);
+    (Arc::from(blocks), cur_y > inner_h + 0.01)
+}
+
 fn parse_position_h(anchor_el: &OoxmlElement) -> (DrawingAnchorRelH, AnchorPosCoordH) {
     let Some(pos_h) = find_child_local(anchor_el, "positionH") else {
         return (DrawingAnchorRelH::Column, AnchorPosCoordH::OffsetPt(0.0));
@@ -4692,6 +5049,7 @@ fn resolve_vml_pict_shape(
             diagram_shapes: Arc::from([]),
             attachment_card: None,
             shape_fill: None,
+            text_warp: None,
         },
     })
 }
@@ -5482,6 +5840,7 @@ mod tests {
                 diagram_shapes: Arc::from([]),
                 attachment_card: None,
                 shape_fill: None,
+                text_warp: None,
             },
         };
         let (alt_even, alt_obs) = resolve_anchor_placement(
@@ -5864,6 +6223,7 @@ mod tests {
                     diagram_shapes: Arc::from([]),
                     attachment_card: None,
                     shape_fill: None,
+                    text_warp: None,
                 },
             }
         };

@@ -74,10 +74,11 @@ use crate::model::{
     InlineSpacerBox, InlineSpacerKind, LineBox, ListMarkerImage, MathLayoutBox, PageCommentAnchor,
     PageLayout,
     ParagraphBox, PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber,
-    PositionedProofSpan, PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox,
-    ShadingBox, ShadingKind,
+    PositionedProofSpan, PositionedRun, PositionedRunExtras, PositionedRunKind, SdtControlBox,
+    SectionColumnBox, ShadingBox, ShadingKind,
     SubDocumentBox, TabLeaderBox, TableBox,
 };
+use crate::text_effects::LegacyTextEffects;
 use crate::notes::{
     BENEATH_TEXT_GAP_PT, EndnotePos, FootnoteNegotiationState, FootnotePos, NOTE_SEP_HEIGHT_PT,
     NoteCatalog, NoteRefSite, ParsedNoteEntry, ResolvedNoteMarks, build_note_separator_rule,
@@ -7769,10 +7770,10 @@ fn layout_visual_segment(
             revision_decoration: None,
             hyperlink_target: None,
             glyphs: Arc::from(Vec::new()),
-            variation_coords: None,
-            synthetic_text: None,
+            extras: None,
             vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
             emphasis_mark: EmphasisMark::None,
+            legacy_effects: LegacyTextEffects::default(),
         });
         out.spacers.push(InlineSpacerBox {
             part_id: ctx.part_id.clone(),
@@ -8594,10 +8595,14 @@ fn emit_shaped_subruns(
             revision_decoration: spec.revision_decoration,
             hyperlink_target: spec.hyperlink.map(|s| Arc::new(s.as_ref().to_owned())),
             glyphs: Arc::from(span_glyphs),
-            variation_coords: spec.style.variations().map(|v| Arc::new(v.to_vec())),
-            synthetic_text,
+            extras: PositionedRunExtras::pack(
+                spec.style.variations().map(|v| Arc::new(v.to_vec())),
+                synthetic_text,
+                spec.style.text_effects_arc(),
+            ),
             vertical_orientation: spec.vertical_orientation,
             emphasis_mark: spec.style.emphasis_mark(),
+            legacy_effects: spec.style.legacy_effects(),
         });
         cur_x += span_w;
     }
@@ -14396,10 +14401,14 @@ fn shape_comment_balloon_runs(
                 revision_decoration: None,
                 hyperlink_target: None,
                 glyphs: Arc::from(glyphs),
-                variation_coords: None,
-                synthetic_text: (!text.is_empty()).then(|| Arc::new(text.to_owned())),
+                extras: PositionedRunExtras::pack(
+                    None,
+                    (!text.is_empty()).then(|| Arc::new(text.to_owned())),
+                    None,
+                ),
                 vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
                 emphasis_mark: EmphasisMark::None,
+                legacy_effects: LegacyTextEffects::default(),
             });
         }
     };
@@ -15207,6 +15216,7 @@ fn paginate_frame_pr_group(
         diagram_shapes: Arc::from([]),
         attachment_card: None,
         shape_fill: None,
+        text_warp: None,
     });
     ap.floating_anchors.push(AnchorPlacement {
         node_id: first_p.paragraph_id,

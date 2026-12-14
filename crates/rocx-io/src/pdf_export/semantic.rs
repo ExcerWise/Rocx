@@ -800,6 +800,11 @@ fn command_needs_actual_text(
                 || has_non_monotonic_ranges(&sem.glyph_byte_ranges)
                 || has_special_actual_text_chars(&sem.text)
         }
+        DisplayCommand::FillPath { .. }
+        | DisplayCommand::FillPathBrush(_)
+        | DisplayCommand::StrokePath { .. }
+        | DisplayCommand::StrokePathStyled { .. }
+        | DisplayCommand::StrokePathBrush(_) => true,
         _ => false,
     }
 }

@@ -332,10 +332,10 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
             revision_decoration: None,
             hyperlink_target: None,
             glyphs: Arc::from(glyphs),
-            variation_coords: None,
-            synthetic_text: None,
+            extras: None,
             vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
             emphasis_mark: rocx_contracts::EmphasisMark::None,
+            legacy_effects: rocx_layout::LegacyTextEffects::default(),
         };
 
     // Run 0: ligature "fi" (2 UTF-16 units) + surrogate emoji "😀" (2 UTF-16 units)
