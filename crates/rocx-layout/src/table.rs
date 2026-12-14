@@ -3150,7 +3150,7 @@ mod row_pagination {
         FieldEvalCtx, FieldSettlementState, ResolvedInlinePiece,
         resolve_paragraph_tokens_with_citation_positions,
     };
-    use crate::limits::MAX_TABLE_DEPTH;
+    use crate::limits::{MAX_PARAGRAPH_SPACING_PT, MAX_TABLE_DEPTH};
     use crate::line_break::{
         ActiveColumnPage, BuildParagraphInput, BuiltParagraphLines, NoteMarkContext,
         PaginationCursor, ParagraphBorderSuppression, PrewalkedParagraph,
@@ -3724,18 +3724,32 @@ mod row_pagination {
         heights
     }
 
+    fn cell_para_gap(
+        prev_para: Option<&BuiltParagraphLines>,
+        curr: &BuiltParagraphLines,
+        suppress_before: bool,
+        fixed_spacing: bool,
+    ) -> (f64, f64, bool) {
+        if prev_para.is_some() {
+            return compute_inter_paragraph_gap(prev_para, curr, false, fixed_spacing);
+        }
+        if suppress_before {
+            return (0.0, 0.0, false);
+        }
+        let before = curr
+            .para_style
+            .space_before_pt
+            .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+        (before, before, false)
+    }
+
     fn measure_cell_blocks_height(blocks: &[CellBuiltBlock], fixed_spacing: bool) -> f64 {
         let mut y = 0.0_f64;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
         for (idx, blk) in blocks.iter().enumerate() {
             match blk {
                 CellBuiltBlock::Paragraph(p) => {
-                    let (gap, _, _) = compute_inter_paragraph_gap(
-                        prev_para,
-                        p,
-                        prev_para.is_none(),
-                        fixed_spacing,
-                    );
+                    let (gap, _, _) = cell_para_gap(prev_para, p, false, fixed_spacing);
                     let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
                     let next_para = blocks.get(idx + 1).and_then(|n| match n {
                         CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
@@ -3755,6 +3769,12 @@ mod row_pagination {
                     prev_para = None;
                 }
             }
+        }
+        if let Some(pr) = prev_para {
+            y += pr
+                .para_style
+                .space_after_pt
+                .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
         }
         y
     }
@@ -4436,10 +4456,16 @@ mod row_pagination {
             let first_blk_h = table.cell_blocks[row_idx][c_idx]
                 .first()
                 .map_or(0.0, |b| match b {
-                    CellBuiltBlock::Paragraph(p) => p
-                        .lines
-                        .first()
-                        .map_or(p.empty_line_height_pt, |l| l.rect.height()),
+                    CellBuiltBlock::Paragraph(p) => {
+                        let before = p
+                            .para_style
+                            .space_before_pt
+                            .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+                        before
+                            + p.lines
+                                .first()
+                                .map_or(p.empty_line_height_pt, |l| l.rect.height())
+                    }
                     CellBuiltBlock::NestedTable(nt) => {
                         if !nt.parsed.rows.is_empty() && can_row_split_across_pages(nt, 0) {
                             min_row_slice_height(nt, 0, fixed_spacing)
@@ -4878,12 +4904,8 @@ mod row_pagination {
                     };
                     let is_first = l_idx == 0;
                     let (gap, _, _) = if is_first {
-                        compute_inter_paragraph_gap(
-                            prev_para,
-                            p,
-                            prev_para.is_none(),
-                            fixed_spacing,
-                        )
+                        let suppress_before = out.is_empty() && b_idx > 0;
+                        cell_para_gap(prev_para, p, suppress_before, fixed_spacing)
                     } else {
                         (0.0, 0.0, false)
                     };
@@ -4895,16 +4917,23 @@ mod row_pagination {
                     });
                     let suppress_bottom_at_end = next_para_continues_border_group(p, next_para);
                     let final_pad_b = para_bottom_border_pad_pt(p, suppress_bottom_at_end);
+                    let trailing_after = if b_idx + 1 == blocks.len() {
+                        p.para_style
+                            .space_after_pt
+                            .clamp(0.0, MAX_PARAGRAPH_SPACING_PT)
+                    } else {
+                        0.0
+                    };
                     let rem = (avail_inner - cur_y - gap - pad_t).max(0.0);
                     if p.lines.is_empty() {
                         let eh = p.empty_line_height_pt;
-                        if cur_y + gap + pad_t + eh + final_pad_b > avail_inner + 0.5
+                        if cur_y + gap + pad_t + eh + final_pad_b + trailing_after > avail_inner + 0.5
                             && !(force_progress && out.is_empty())
                         {
                             break;
                         }
                         out.push(CellBuiltBlock::Paragraph(p.clone()));
-                        cur_y += gap + pad_t + eh + final_pad_b;
+                        cur_y += gap + pad_t + eh + final_pad_b + trailing_after;
                         prev_para = Some(p);
                         b_idx += 1;
                         cur = CellBlockCursor::Line(0);
@@ -4912,9 +4941,9 @@ mod row_pagination {
                     }
                     let rem_len = p.lines.len() - l_idx;
                     let mut fitting = count_fitting_lines(&p.lines[l_idx..], rem);
-                    if fitting == rem_len && final_pad_b > 0.0 {
+                    if fitting == rem_len && (final_pad_b + trailing_after) > 0.0 {
                         let rem_h: f64 = p.lines[l_idx..].iter().map(|l| l.rect.height()).sum();
-                        if rem_h + final_pad_b > rem + 0.5 {
+                        if rem_h + final_pad_b + trailing_after > rem + 0.5 {
                             fitting = fitting.saturating_sub(1);
                         }
                     }
@@ -4929,7 +4958,7 @@ mod row_pagination {
                     frag_p.lines = p.lines[l_idx..l_idx + take].to_vec();
                     let frag_h: f64 = frag_p.lines.iter().map(|l| l.rect.height()).sum();
                     let pad_b = if l_idx + take >= p.lines.len() {
-                        final_pad_b
+                        final_pad_b + trailing_after
                     } else {
                         0.0
                     };
@@ -5181,6 +5210,7 @@ mod row_pagination {
                 collect_tc: ctx.pos.collect_tc,
                 record_settlement: !fr.is_repeated_header,
                 clip_exact: matches!(src_row.height_spec, RowHeightSpec::Exact(_)),
+                suppress_leading_before: fr.is_row_continuation,
             },
             mstate.settlement,
         );
@@ -5325,7 +5355,8 @@ mod row_pagination {
         };
         let (cx0, cx1, row_y0, span_y1) = bounds;
         let full_blocks = &ctx.table.cell_blocks[anchor.0][anchor.1];
-        let top_mar = if cursor_is_start(&sc) {
+        let starts_at_top = cursor_is_start(&sc);
+        let top_mar = if starts_at_top {
             anchor_cell.margins.top
         } else {
             0.0
@@ -5374,6 +5405,7 @@ mod row_pagination {
                 collect_tc: ctx.pos.collect_tc,
                 record_settlement: true,
                 clip_exact: false,
+                suppress_leading_before: !starts_at_top,
             },
             mstate.settlement,
         )
@@ -5408,6 +5440,7 @@ mod row_pagination {
         collect_tc: bool,
         record_settlement: bool,
         clip_exact: bool,
+        suppress_leading_before: bool,
     }
 
     fn layout_cell_blocks(
@@ -5424,10 +5457,10 @@ mod row_pagination {
         for (idx, blk) in blocks.iter().enumerate() {
             match blk {
                 CellBuiltBlock::Paragraph(p) => {
-                    let (gap, space_before_col, ctx_applied) = compute_inter_paragraph_gap(
+                    let (gap, space_before_col, ctx_applied) = cell_para_gap(
                         prev_para,
                         p,
-                        prev_para.is_none(),
+                        idx == 0 && flags.suppress_leading_before,
                         flags.fixed_spacing,
                     );
                     let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
@@ -6617,6 +6650,110 @@ mod tests {
         assert!(
             ((wb - nb) - 1.0).abs() < 0.05,
             "two 0.5pt-bordered auto rows must add 1.0pt over borderless ({nb} vs {wb})"
+        );
+    }
+
+    #[test]
+    fn cell_paragraphs_honor_leading_space_before_and_trailing_space_after() {
+        // 1) Single-paragraph cell: before=120 (6pt) + after=120 (6pt) adds 12pt to row height
+        //    and shifts paragraph line 6pt down.
+        let single_doc = |before_twips: u32, after_twips: u32| -> String {
+            format!(
+                r#"<w:tbl>
+                    <w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>
+                    <w:tr><w:tc><w:p>
+                        <w:pPr><w:spacing w:before="{before_twips}" w:after="{after_twips}"/></w:pPr>
+                        <w:r><w:t>Cell</w:t></w:r>
+                    </w:p></w:tc></w:tr>
+                </w:tbl>"#
+            )
+        };
+        let t0 = collect_tables(&layout_wml(&single_doc(0, 0), "", ""))[0]
+            .1
+            .clone();
+        let t12 = collect_tables(&layout_wml(&single_doc(120, 120), "", ""))[0]
+            .1
+            .clone();
+        let h0 = t0.rect.height();
+        let h12 = t12.rect.height();
+        assert!(
+            ((h12 - h0) - 12.0).abs() < 0.25,
+            "before=6pt + after=6pt must add 12pt to single-para cell row height: h0={h0}, h12={h12}"
+        );
+        let BlockBox::Paragraph(p0) = &t0.rows[0].cells[0].blocks[0] else {
+            panic!("expected p0");
+        };
+        let BlockBox::Paragraph(p12) = &t12.rows[0].cells[0].blocks[0] else {
+            panic!("expected p12");
+        };
+        assert!(
+            ((p12.rect.y0 - p0.rect.y0) - 6.0).abs() < 0.25,
+            "before=120 must shift first paragraph line 6pt down inside cell: p0={}, p12={}",
+            p0.rect.y0,
+            p12.rect.y0
+        );
+
+        // 2) Multi-paragraph cell: P1(before=100=5pt, after=120=6pt), P2(before=80=4pt, after=140=7pt)
+        //    total spacing = 5 + max(6, 4) + 7 = 18pt.
+        let multi_doc = |with_spacing: bool| -> String {
+            let (p1s, p2s) = if with_spacing {
+                (r#"w:before="100" w:after="120""#, r#"w:before="80" w:after="140""#)
+            } else {
+                (r#"w:before="0" w:after="0""#, r#"w:before="0" w:after="0""#)
+            };
+            format!(
+                r#"<w:tbl>
+                    <w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>
+                    <w:tr><w:tc>
+                        <w:p><w:pPr><w:spacing {p1s}/></w:pPr><w:r><w:t>P1</w:t></w:r></w:p>
+                        <w:p><w:pPr><w:spacing {p2s}/></w:pPr><w:r><w:t>P2</w:t></w:r></w:p>
+                    </w:tc></w:tr>
+                </w:tbl>"#
+            )
+        };
+        let mh0 = collect_tables(&layout_wml(&multi_doc(false), "", ""))[0]
+            .1
+            .rect
+            .height();
+        let mh18 = collect_tables(&layout_wml(&multi_doc(true), "", ""))[0]
+            .1
+            .rect
+            .height();
+        assert!(
+            ((mh18 - mh0) - 18.0).abs() < 0.25,
+            "multi-para cell must collapse P1.after/P2.before and keep P1.before+P2.after (18pt): {mh0} vs {mh18}"
+        );
+
+        // 3) Nested table followed by trailing paragraph honors both before and after spacing.
+        let nested_doc = |before_twips: u32, after_twips: u32| -> String {
+            format!(
+                r#"<w:tbl>
+                    <w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+                    <w:tr><w:tc>
+                        <w:tbl>
+                            <w:tblPr><w:tblW w:w="2000" w:type="dxa"/></w:tblPr>
+                            <w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+                            <w:tr><w:tc><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:t>N</w:t></w:r></w:p></w:tc></w:tr>
+                        </w:tbl>
+                        <w:p><w:pPr><w:spacing w:before="{before_twips}" w:after="{after_twips}"/></w:pPr><w:r><w:t>Tail</w:t></w:r></w:p>
+                    </w:tc></w:tr>
+                </w:tbl>"#
+            )
+        };
+        let nt0 = collect_tables(&layout_wml(&nested_doc(0, 0), "", ""))[0]
+            .1
+            .rect
+            .height();
+        let nt16 = collect_tables(&layout_wml(&nested_doc(160, 160), "", ""))[0]
+            .1
+            .rect
+            .height();
+        assert!(
+            ((nt16 - nt0) - 16.0).abs() < 0.25,
+            "paragraph after nested table must honor before+after spacing (16pt): {nt0} vs {nt16}"
         );
     }
 }
