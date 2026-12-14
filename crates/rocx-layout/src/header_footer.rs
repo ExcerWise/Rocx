@@ -15,9 +15,9 @@ use rocx_store::{
 
 use crate::LayoutError;
 use crate::cascade::FrameVAnchor;
-use crate::compat::CompatibilityRule;
+use crate::compat::{CompatibilityProfile, CompatibilityRule};
 use crate::drawing::{
-    AnchorResolveCtx, ParsedAnchoredDrawing, WrapObstacle, drawing_is_anchored,
+    AnchorResolveCtx, DrawingWrapKind, ParsedAnchoredDrawing, WrapObstacle, drawing_is_anchored,
     parse_anchored_drawing, resolve_anchor_placement,
 };
 use crate::fields::{FieldSettlementState, ParagraphPageInfo};
@@ -407,7 +407,7 @@ pub(crate) fn resolve_page_header_footer(
         display_page_number: args.page_info.display_page_number,
     };
 
-    let (hdr_blocks_raw, hdr_h, hdr_frames, mut hdr_float_tables, mut hdr_comments) =
+    let (mut hdr_blocks_raw, mut hdr_h, hdr_frames, mut hdr_float_tables, mut hdr_comments) =
         if let Some(part) = hdr_part {
             layout_hf_part(
                 part,
@@ -447,6 +447,27 @@ pub(crate) fn resolve_page_header_footer(
         0.0
     };
     let hdr_y0 = (args.spec.header_distance_pt + top_gutter).max(0.0);
+    let hdr_pre_shift_origins = if let Some(part) = hdr_part
+        && !hdr_blocks_raw.is_empty()
+    {
+        apply_header_top_and_bottom_wraps(
+            part,
+            &mut hdr_blocks_raw,
+            &mut hdr_h,
+            HeaderWrapGeom {
+                hdr_y0,
+                eff_left,
+                content_w,
+                width_pt: args.spec.width_pt,
+                height_pt: args.spec.height_pt,
+                margin_top_pt: args.spec.margin_top_pt,
+                margin_bottom_pt: args.spec.margin_bottom_pt,
+            },
+            read.compat,
+        )
+    } else {
+        BTreeMap::new()
+    };
     shift_hf_floating_tables(&mut hdr_float_tables, hdr_y0);
     let hdr_float_bottom_pt = hdr_float_tables
         .iter()
@@ -536,13 +557,15 @@ pub(crate) fn resolve_page_header_footer(
     let hf_anchors_wrap = read
         .compat
         .applies(CompatibilityRule::HeaderFooterAnchorsWrapText);
-    for (slot_pid, anchor_y, slot_blocks) in [
+    for (slot_idx, slot_pid, anchor_y, slot_blocks) in [
         (
+            0usize,
             slots[hdr_role as usize].as_ref(),
             hdr_y0,
             headers.first().map(|h| h.blocks.as_ref()),
         ),
         (
+            1usize,
             slots[ftr_role as usize].as_ref(),
             ftr_y0,
             footers.first().map(|f| f.blocks.as_ref()),
@@ -603,8 +626,16 @@ pub(crate) fn resolve_page_header_footer(
                 }
             }
             for hf_anchor in &part.floating_anchors {
-                let origin =
-                    slot_blocks.and_then(|bs| find_hf_anchor_origin(bs, hf_anchor.para_id, None));
+                let origin = if slot_idx == 0 {
+                    hdr_pre_shift_origins
+                        .get(&hf_anchor.para_id)
+                        .copied()
+                        .or_else(|| {
+                            slot_blocks.and_then(|bs| find_hf_anchor_origin(bs, hf_anchor.para_id, None))
+                        })
+                } else {
+                    slot_blocks.and_then(|bs| find_hf_anchor_origin(bs, hf_anchor.para_id, None))
+                };
                 let ctx = match origin {
                     Some((para_rect, Some(cell_rect)))
                         if hf_anchor.in_table_cell && hf_anchor.parsed.layout_in_cell =>
@@ -671,6 +702,90 @@ pub(crate) fn resolve_page_header_footer(
         wrap_obstacles,
         comment_spans: hdr_comments,
     })
+}
+
+#[derive(Clone, Copy)]
+struct HeaderWrapGeom {
+    hdr_y0: f64,
+    eff_left: f64,
+    content_w: f64,
+    width_pt: f64,
+    height_pt: f64,
+    margin_top_pt: f64,
+    margin_bottom_pt: f64,
+}
+
+fn shift_opt_rect(rect: Option<Rect>, dx: f64, dy: f64) -> Option<Rect> {
+    rect.map(|r| Rect::new(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy))
+}
+
+fn apply_header_top_and_bottom_wraps(
+    hdr_part: &ParsedHfPart,
+    hdr_blocks_raw: &mut [BlockBox],
+    hdr_h: &mut f64,
+    geom: HeaderWrapGeom,
+    compat: &CompatibilityProfile,
+) -> BTreeMap<NodeId, (Rect, Option<Rect>)> {
+    let mut pre_shift_origins = BTreeMap::new();
+    let page_rect = Rect::new(0.0, 0.0, geom.width_pt, geom.height_pt);
+    let prov_bottom = (geom.height_pt - geom.margin_bottom_pt).max(geom.margin_top_pt + 18.0);
+    let prov_margin_rect = Rect::new(
+        geom.eff_left,
+        geom.margin_top_pt,
+        geom.eff_left + geom.content_w,
+        prov_bottom,
+    );
+
+    for hf_anchor in &hdr_part.floating_anchors {
+        if hf_anchor.in_table_cell || hf_anchor.parsed.wrap_kind != DrawingWrapKind::TopAndBottom {
+            continue;
+        }
+        let Some((para_local, cell_local)) =
+            find_hf_anchor_origin(hdr_blocks_raw, hf_anchor.para_id, None)
+        else {
+            continue;
+        };
+        let para_page = Rect::new(
+            para_local.x0 + geom.eff_left,
+            para_local.y0 + geom.hdr_y0,
+            para_local.x1 + geom.eff_left,
+            para_local.y1 + geom.hdr_y0,
+        );
+        let cell_page = shift_opt_rect(cell_local, geom.eff_left, geom.hdr_y0);
+        let ctx = AnchorResolveCtx {
+            page_rect,
+            margin_rect: prov_margin_rect,
+            col_rect: prov_margin_rect,
+            anchor_para_y_pt: para_page.y0,
+            anchor_line_y_pt: para_page.y0,
+            anchor_char_x_pt: para_page.x0,
+            page_index: 0,
+            mirror_margins: false,
+            in_header_footer: true,
+        };
+        let (_, obs_opt) = resolve_anchor_placement(&hf_anchor.parsed, ctx, compat);
+        let Some(obs) = obs_opt else {
+            continue;
+        };
+        if obs.outer_rect.y0 < para_page.y1 - 0.5 && obs.outer_rect.y1 > para_page.y0 + 0.5 {
+            pre_shift_origins
+                .entry(hf_anchor.para_id)
+                .or_insert((para_page, cell_page));
+            let dy = (obs.outer_rect.y1 - para_page.y0).max(0.0);
+            if dy > 1e-4 {
+                for blk in hdr_blocks_raw.iter_mut() {
+                    if blk.rect().y0 >= para_local.y0 - 0.5 {
+                        shift_blocks_xy(std::slice::from_mut(blk), 0.0, dy);
+                    }
+                }
+                *hdr_h = hdr_blocks_raw
+                    .iter()
+                    .map(|b| b.rect().y1)
+                    .fold(*hdr_h, f64::max);
+            }
+        }
+    }
+    pre_shift_origins
 }
 
 fn find_hf_anchor_origin(
@@ -1621,6 +1736,97 @@ mod tests {
             body_y0 >= tbl_blk.rect.y1 - 0.5,
             "body top ({body_y0}) must clear floating header table bottom ({})",
             tbl_blk.rect.y1
+        );
+    }
+
+    #[test]
+    fn header_wrap_top_and_bottom_pushes_header_flow_below_logo_while_wrap_none_does_not() {
+        let wp_ns = rocx_store::WP_NS;
+        let a_ns = rocx_store::DRAWINGML_NS;
+        let run_case = |wrap_tag: &str| {
+            let hdr_xml = format!(
+                r#"<w:hdr xmlns:w="{WML_NS}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}">
+                    <w:p>
+                        <w:r><w:t>HEADER TOP LINE</w:t></w:r>
+                        <w:r><w:drawing><wp:anchor allowOverlap="1" behindDoc="0" distT="0" distB="0" distL="0" distR="0" relativeHeight="0" simplePos="0">
+                            <wp:simplePos x="0" y="0"/>
+                            <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                            <wp:positionV relativeFrom="paragraph"><wp:posOffset>-124459</wp:posOffset></wp:positionV>
+                            <wp:extent cx="1022985" cy="991235"/>
+                            <wp:effectExtent l="0" t="0" r="0" b="0"/>
+                            {wrap_tag}
+                            <wp:docPr id="1" name="Seal"/>
+                            <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/2006/picture"/></a:graphic>
+                        </wp:anchor></w:drawing></w:r>
+                    </w:p>
+                    <w:p><w:r><w:t>SECOND HEADER LINE</w:t></w:r></w:p>
+                </w:hdr>"#
+            );
+            let doc = format!(
+                r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+                    <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+                    <w:sectPr>
+                        <w:headerReference w:type="default" r:id="rIdH1"/>
+                        <w:pgSz w:w="11907" w:h="16840"/>
+                        <w:pgMar w:top="1418" w:right="1701" w:bottom="1078" w:left="1701" w:header="567" w:footer="709"/>
+                    </w:sectPr>
+                </w:body></w:document>"#
+            );
+            let styles = format!(
+                r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+            );
+            let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+            let pkg = build_test_pkg_extra(
+                &doc,
+                &styles,
+                &settings,
+                None,
+                None,
+                &[ExtraTestPart {
+                    part_path: "word/header1.xml",
+                    content_type: CONTENT_TYPE_HEADER,
+                    rel_id: "rIdH1",
+                    rel_type: REL_TYPE_HEADER,
+                    target: "header1.xml",
+                    xml: &hdr_xml,
+                }],
+            );
+            let measurer = bundled_measurer();
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("hdr wrap")
+        };
+
+        let tb_layout = run_case(r#"<wp:wrapTopAndBottom distT="0" distB="0"/>"#);
+        let none_layout = run_case(r#"<wp:wrapNone/>"#);
+
+        let tb_page = &tb_layout.pages[0];
+        let none_page = &none_layout.pages[0];
+        let tb_logo = &tb_page.floating_anchors[0].rect;
+        let none_logo = &none_page.floating_anchors[0].rect;
+        assert!(
+            (tb_logo.y0 - none_logo.y0).abs() < 0.25,
+            "wrapTopAndBottom logo must stay anchored at pre-shift y ({} vs {})",
+            tb_logo.y0,
+            none_logo.y0
+        );
+
+        let tb_hdr_p0_y0 = tb_page.headers[0].blocks[0].rect().y0;
+        let tb_hdr_p1_y0 = tb_page.headers[0].blocks[1].rect().y0;
+        let none_hdr_p0_y0 = none_page.headers[0].blocks[0].rect().y0;
+        assert!(
+            tb_hdr_p0_y0 >= tb_logo.y1 - 0.5 && tb_hdr_p0_y0 > none_hdr_p0_y0 + 50.0,
+            "wrapTopAndBottom must push header p0 ({tb_hdr_p0_y0}) below logo y1 ({}) vs wrapNone ({none_hdr_p0_y0})",
+            tb_logo.y1
+        );
+        assert!(
+            tb_hdr_p1_y0 > tb_hdr_p0_y0 + 5.0,
+            "subsequent header p1 ({tb_hdr_p1_y0}) must shift cleanly below p0 ({tb_hdr_p0_y0})"
+        );
+        let tb_body_y0 = tb_page.columns[0].blocks[0].rect().y0;
+        let none_body_y0 = none_page.columns[0].blocks[0].rect().y0;
+        assert!(
+            tb_body_y0 > none_body_y0 + 40.0 && tb_body_y0 >= tb_page.headers[0].rect.y1 - 0.5,
+            "body top ({tb_body_y0}) must expand below shifted header ({}) vs wrapNone ({none_body_y0})",
+            tb_page.headers[0].rect.y1
         );
     }
 }

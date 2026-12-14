@@ -4143,21 +4143,23 @@ mod row_pagination {
         content_height_pt: f64,
     }
 
-    /// Computes the horizontal origin for an inline table, wrapping beside active
-    /// floating obstacles when a single clear segment can fit `table.table_width_pt`.
-    fn inline_table_x0_for_obstacles(
+    /// Computes the `(x0, y0)` origin for an inline table, wrapping beside active
+    /// floating obstacles when a clear horizontal segment fits `table.table_width_pt`,
+    /// or advancing vertically past blocking obstacles when no segment fits.
+    fn inline_table_origin_for_obstacles(
         ap: &ActiveColumnPage,
         table: &PreparedTable,
         row_idx: usize,
         virtual_unbounded: bool,
         compat: &CompatibilityProfile,
-    ) -> f64 {
+    ) -> (f64, f64) {
         let col = &ap.spec.columns[ap.cur_col_idx];
         let col_x0 = ap.spec.margin_left_pt + col.x_offset_pt;
         let col_x1 = col_x0 + col.width_pt;
         let default_x0 = col_x0 + table.table_x0_offset_pt;
+        let mut y = ap.cursor_y;
         if virtual_unbounded || ap.wrap_obstacles.is_empty() {
-            return default_x0;
+            return (default_x0, y);
         }
         let band_h = table
             .row_heights_pt
@@ -4165,36 +4167,47 @@ mod row_pagination {
             .copied()
             .unwrap_or(14.0)
             .max(1.0);
-        let segs = crate::drawing::available_segments_for_band(
-            col_x0,
-            col_x1,
-            ap.cursor_y,
-            ap.cursor_y + band_h,
-            &ap.wrap_obstacles,
-            compat,
-        );
-        let narrowed = segs.len() != 1 || segs[0].0 > col_x0 + 0.5 || segs[0].1 < col_x1 - 0.5;
-        if !narrowed {
-            return default_x0;
-        }
-        let Some((seg_x0, seg_x1)) = segs
-            .iter()
-            .copied()
-            .filter(|(s0, s1)| (s1 - s0) >= table.table_width_pt - 0.5)
-            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
-        else {
-            return default_x0;
-        };
-        let seg_w = seg_x1 - seg_x0;
-        match (table.parsed.bidi_visual, table.parsed.align) {
-            (false, TableAlign::Left) => seg_x0 + table.parsed.indent_pt.max(0.0),
-            (true, TableAlign::Left) => {
-                seg_x1 - table.table_width_pt - table.parsed.indent_pt.max(0.0)
+        for _ in 0..=ap.wrap_obstacles.len().max(1) {
+            let segs = crate::drawing::available_segments_for_band(
+                col_x0,
+                col_x1,
+                y,
+                y + band_h,
+                &ap.wrap_obstacles,
+                compat,
+            );
+            let narrowed = segs.len() != 1 || segs[0].0 > col_x0 + 0.5 || segs[0].1 < col_x1 - 0.5;
+            if !narrowed {
+                return (default_x0, y);
             }
-            (_, TableAlign::Center) => seg_x0 + (seg_w - table.table_width_pt) * 0.5,
-            (false, TableAlign::Right) => seg_x1 - table.table_width_pt,
-            (true, TableAlign::Right) => seg_x0,
+            if let Some((seg_x0, seg_x1)) = segs
+                .iter()
+                .copied()
+                .filter(|(s0, s1)| (s1 - s0) >= table.table_width_pt - 0.5)
+                .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+            {
+                let seg_w = seg_x1 - seg_x0;
+                let x0 = match (table.parsed.bidi_visual, table.parsed.align) {
+                    (false, TableAlign::Left) => seg_x0 + table.parsed.indent_pt.max(0.0),
+                    (true, TableAlign::Left) => {
+                        seg_x1 - table.table_width_pt - table.parsed.indent_pt.max(0.0)
+                    }
+                    (_, TableAlign::Center) => seg_x0 + (seg_w - table.table_width_pt) * 0.5,
+                    (false, TableAlign::Right) => seg_x1 - table.table_width_pt,
+                    (true, TableAlign::Right) => seg_x0,
+                };
+                return (x0, y);
+            }
+            let Some(next_y) = crate::drawing::next_obstacle_clear_y(y, y + band_h, &ap.wrap_obstacles)
+            else {
+                break;
+            };
+            if next_y <= y + 1e-4 {
+                break;
+            }
+            y = next_y;
         }
+        (default_x0, y)
     }
 
     fn paginate_table_fragments(
@@ -4241,15 +4254,12 @@ mod row_pagination {
                     };
                     (fx0, fy0)
                 } else {
-                    (
-                        inline_table_x0_for_obstacles(
-                            ap,
-                            table,
-                            row_idx,
-                            cursor.virtual_unbounded,
-                            compat,
-                        ),
-                        ap.cursor_y,
+                    inline_table_origin_for_obstacles(
+                        ap,
+                        table,
+                        row_idx,
+                        cursor.virtual_unbounded,
+                        compat,
                     )
                 }
             };
@@ -6754,6 +6764,70 @@ mod tests {
         assert!(
             ((nt16 - nt0) - 16.0).abs() < 0.25,
             "paragraph after nested table must honor before+after spacing (16pt): {nt0} vs {nt16}"
+        );
+    }
+
+    #[test]
+    fn inline_table_clears_blocking_wrap_obstacle_while_narrow_table_wraps_beside() {
+        let wp_ns = rocx_store::WP_NS;
+        let a_ns = rocx_store::DRAWINGML_NS;
+        let anchor_xml = |wrap_tag: &str, cx_emu: i64, cy_emu: i64| -> String {
+            format!(
+                r#"<w:p><w:r><w:drawing>
+                    <wp:anchor xmlns:wp="{wp_ns}" allowOverlap="1" behindDoc="0" distT="0" distB="0" distL="0" distR="0" relativeHeight="0" simplePos="0">
+                        <wp:simplePos x="0" y="0"/>
+                        <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="{cx_emu}" cy="{cy_emu}"/>
+                        <wp:effectExtent l="0" t="0" r="0" b="0"/>
+                        {wrap_tag}
+                        <wp:docPr id="1" name="Rect"/>
+                        <a:graphic xmlns:a="{a_ns}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/2006/picture"/></a:graphic>
+                    </wp:anchor>
+                </w:drawing></w:r></w:p>"#
+            )
+        };
+
+        // 1) Wide obstacle (cx=400pt = 5_080_000 EMU, cy=60pt = 762_000 EMU) with wrapTopAndBottom:
+        //    full-width inline table (9000 dxa = 450pt) does not fit beside it and must advance below y1.
+        let blocking_body = format!(
+            r#"{}
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>
+                <w:tr><w:tc><w:p><w:r><w:t>FullWidthTable</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>"#,
+            anchor_xml(r#"<wp:wrapTopAndBottom distT="0" distB="0"/>"#, 5_080_000, 762_000)
+        );
+        let blk_layout = layout_wml(&blocking_body, "", "");
+        let obs_bottom = blk_layout.pages[0].floating_anchors[0].rect.y1;
+        let tbl_top = collect_tables(&blk_layout)[0].1.rect.y0;
+        assert!(
+            tbl_top >= obs_bottom - 0.5,
+            "inline table ({tbl_top}) must clear blocking wrap obstacle bottom ({obs_bottom})"
+        );
+
+        // 2) Narrow inline table (2400 dxa = 120pt) beside left-aligned wrapSquare (cx=200pt = 2_540_000 EMU):
+        //    fits in the remaining ~250pt right segment and stays on the same line band rather than dropping below.
+        let side_body = format!(
+            r#"{}
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="2400" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr><w:tc><w:p><w:r><w:t>SideTable</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>"#,
+            anchor_xml(
+                r#"<wp:wrapSquare wrapText="bothSides" distT="0" distB="0" distL="0" distR="0"/>"#,
+                2_540_000,
+                762_000
+            )
+        );
+        let side_layout = layout_wml(&side_body, "", "");
+        let side_obs = &side_layout.pages[0].floating_anchors[0].rect;
+        let side_tbl = &collect_tables(&side_layout)[0].1.rect;
+        assert!(
+            side_tbl.y0 < side_obs.y1 - 10.0 && side_tbl.x0 >= side_obs.x1 - 0.5,
+            "narrow table ({side_tbl:?}) must wrap beside obstacle ({side_obs:?})"
         );
     }
 }
