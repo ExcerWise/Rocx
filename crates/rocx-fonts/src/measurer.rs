@@ -36,6 +36,40 @@ pub trait TextMeasurer: Send + Sync {
 
     /// Returns the advance width of an ASCII space `' '` in `family` at `size_pt`.
     fn space_width_pt(&self, family: &str, size_pt: f64) -> f64;
+
+    /// Returns true if the resolved font for `ch` substitutes a distinct vertical form under OpenType `vert`.
+    fn supports_vert_subst(
+        &self,
+        ch: char,
+        font_spec: &FontFallbackSpec<'_>,
+        script: Script,
+        opts: &ShapingOptions,
+    ) -> bool {
+        let mut utf8 = [0u8; 4];
+        let text = ch.encode_utf8(&mut utf8);
+        let horz_opts = ShapingOptions {
+            vertical: false,
+            use_vrt2: false,
+            optional_ligatures: false,
+            kerning_min_pt: None,
+            ..*opts
+        };
+        let vert_opts = ShapingOptions {
+            vertical: true,
+            use_vrt2: false,
+            ..horz_opts
+        };
+        let Ok(horz) = self.shape_text(text, font_spec, false, script, &horz_opts) else {
+            return false;
+        };
+        let Ok(vert) = self.shape_text(text, font_spec, false, script, &vert_opts) else {
+            return false;
+        };
+        horz.glyphs.len() == 1
+            && vert.glyphs.len() == 1
+            && vert.glyphs[0].glyph_id != 0
+            && vert.glyphs[0].glyph_id != horz.glyphs[0].glyph_id
+    }
 }
 
 /// Thread-safe [`TextMeasurer`] backed by [`FontRegistry`] and a bounded deterministic LRU cache.
@@ -417,7 +451,9 @@ fn build_shape_cache_key(
         | (u8::from(opts.bold) << 1)
         | (u8::from(opts.italic) << 2)
         | (u8::from(opts.small_caps) << 3)
-        | (u8::from(opts.all_caps) << 4);
+        | (u8::from(opts.all_caps) << 4)
+        | (u8::from(opts.vertical) << 5)
+        | (u8::from(opts.use_vrt2) << 6);
     hasher.update([flags]);
     hash_opentype_settings(&mut hasher, &opts.opentype);
     let active_vars = opts.active_variations();
@@ -573,5 +609,20 @@ mod tests {
             assert!((m_desc - shaped.descent_pt).abs() < 1e-6);
             assert!((m_gap - shaped.line_gap_pt).abs() < 1e-6);
         }
+
+        // Vertical vs horizontal shaping produce distinct cached runs.
+        let v_opts = ShapingOptions {
+            vertical: true,
+            ..opts
+        };
+        let horz = measurer
+            .shape_text("AB", &spec, false, Script::Latin, &opts)
+            .expect("horz AB");
+        let vert = measurer
+            .shape_text("AB", &spec, false, Script::Latin, &v_opts)
+            .expect("vert AB");
+        assert!(horz.width_pt > 0.0 && horz.vertical_advance_pt() == 0.0);
+        assert!(vert.vertical_advance_pt() > 0.0 && vert.width_pt == 0.0);
+        assert!(!measurer.supports_vert_subst('A', &spec, Script::Latin, &opts));
     }
 }

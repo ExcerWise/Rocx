@@ -1010,6 +1010,7 @@ fn layout_hf_part(
             settlement: eval.settlement,
             is_pass_two: eval.is_pass_two,
             note_ctx: NoteMarkContext::default(),
+            vertical_mode: rocx_fonts::VerticalLayoutMode::Horizontal,
         },
         &mut flow_ctx,
         frame_geom,

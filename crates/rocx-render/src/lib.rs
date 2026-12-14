@@ -2357,4 +2357,97 @@ mod tests {
                 .any(|px| px[0] < 255)
         );
     }
+
+    #[test]
+    fn renders_rotated_btlr_and_upright_vertical_columns_to_distinct_ink_regions() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingProvider(AtomicUsize);
+        impl super::GlyphOutlineProvider for CountingProvider {
+            fn glyph_outline(
+                &self,
+                _font_key: u64,
+                _glyph_id: u32,
+                _size_pt: f32,
+            ) -> Option<kurbo::BezPath> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                let mut p = kurbo::BezPath::new();
+                p.move_to((0.0, 0.0));
+                p.line_to((8.0, 0.0));
+                p.line_to((8.0, 8.0));
+                p.line_to((0.0, 8.0));
+                p.close_path();
+                Some(p)
+            }
+        }
+
+        let mut page = PageDisplayList::new(0, 200.0, 200.0).expect("page");
+        // Left column: rotated -90 deg CCW (`btLr`-style) advancing upward from (40, 120).
+        page.push(DisplayCommand::PushTransform(
+            kurbo::Affine::translate((40.0, 120.0))
+                * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2),
+        ));
+        page.push(DisplayCommand::DrawGlyphRun {
+            font_key: 1,
+            size_pt: 12.0,
+            color: Rgba8::BLACK,
+            glyphs: vec![
+                PositionedGlyph {
+                    glyph_id: 210,
+                    x: 0.0,
+                    y: 0.0,
+                },
+                PositionedGlyph {
+                    glyph_id: 211,
+                    x: 12.0,
+                    y: 0.0,
+                },
+            ],
+        });
+        page.push(DisplayCommand::PopTransform);
+        // Right column: upright vertical glyphs stacked downward around x=140, y=30..60.
+        page.push(DisplayCommand::DrawGlyphRun {
+            font_key: 1,
+            size_pt: 12.0,
+            color: Rgba8::BLACK,
+            glyphs: vec![
+                PositionedGlyph {
+                    glyph_id: 212,
+                    x: 140.0,
+                    y: 35.0,
+                },
+                PositionedGlyph {
+                    glyph_id: 213,
+                    x: 140.0,
+                    y: 55.0,
+                },
+            ],
+        });
+
+        let provider = CountingProvider(AtomicUsize::new(0));
+        let req = TileRequest {
+            scale_factor: 1.0,
+            origin_px: (0, 0),
+            width_px: 200,
+            height_px: 200,
+        };
+        let tile = rasterize_page_tile(&page, &req, &provider).expect("rasterize");
+        assert_eq!(provider.0.load(Ordering::Relaxed), 4);
+        let has_ink_in = |x0: usize, x1: usize, y0: usize, y1: usize| -> bool {
+            (y0..y1).any(|y| {
+                (x0..x1).any(|x| {
+                    let off = (y * 200 + x) * 4;
+                    tile.pixels[off] < 255 || tile.pixels[off + 1] < 255 || tile.pixels[off + 2] < 255
+                })
+            })
+        };
+        assert!(
+            has_ink_in(30, 55, 95, 130),
+            "expected ink in rotated btLr vertical column region"
+        );
+        assert!(
+            has_ink_in(135, 160, 20, 65),
+            "expected ink in upright vertical column region"
+        );
+    }
 }

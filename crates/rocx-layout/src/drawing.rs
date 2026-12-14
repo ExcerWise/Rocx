@@ -8,7 +8,9 @@ use kurbo::{Affine, BezPath, Ellipse, Point, Rect, RoundedRect, Shape};
 use rocx_contracts::{
     Angle60k, Emu, ImageEffectsSpec, NodeId, PartId, Percentage1000, ShapeStrokeDash,
 };
-use rocx_fonts::{FontFallbackSpec, ShapingOptions, TextMeasurer};
+use rocx_fonts::{
+    BodyTextVertical, FontFallbackSpec, ShapingOptions, TextMeasurer, VerticalLayoutMode,
+};
 use rocx_store::{
     EmbeddedObjectKind, EmbeddedObjectSummary, OLE_OFFICE_NS, OoxmlElement, OoxmlNode,
     OoxmlPackage, ROCX_EXT_NS, TargetMode, XmlNamespace, ops::find_element_in_part, part_name_key,
@@ -250,7 +252,8 @@ pub(crate) struct AnchorResolveCtx {
 }
 
 /// Callback interface for laying out nested `w:txbxContent` stories without circular imports.
-pub(crate) type TextboxLayoutFn<'a> = &'a mut dyn FnMut(&OoxmlElement, f64, usize) -> Vec<BlockBox>;
+pub(crate) type TextboxLayoutFn<'a> =
+    &'a mut dyn FnMut(&OoxmlElement, f64, usize, VerticalLayoutMode) -> Vec<BlockBox>;
 
 /// Options passed when resolving inline or anchored drawings (`TextMeasurer`, textbox recursion).
 #[derive(Default)]
@@ -2403,6 +2406,7 @@ fn build_card_positioned_run(
         glyphs: Arc::from(glyphs),
         variation_coords: None,
         synthetic_text: (!spec.text.is_empty()).then(|| Arc::new(spec.text.to_owned())),
+        vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
     }
 }
 
@@ -3885,6 +3889,7 @@ pub(crate) struct TextboxBodyProps {
     pub r_ins: f64,
     pub b_ins: f64,
     pub valign: TextboxVAlign,
+    pub vert: BodyTextVertical,
 }
 
 pub(crate) fn parse_textbox_body_layout_props(wsp: &OoxmlElement) -> TextboxBodyProps {
@@ -3912,12 +3917,17 @@ pub(crate) fn parse_textbox_body_layout_props(wsp: &OoxmlElement) -> TextboxBody
             "b" => TextboxVAlign::Bottom,
             _ => TextboxVAlign::Top,
         });
+    let vert = body_pr
+        .and_then(|bp| attr_str(bp, "vert"))
+        .and_then(BodyTextVertical::parse_dml)
+        .unwrap_or(BodyTextVertical::Horz);
     TextboxBodyProps {
         l_ins,
         t_ins,
         r_ins,
         b_ins,
         valign,
+        vert,
     }
 }
 
@@ -3991,9 +4001,48 @@ fn resolve_textbox_blocks(
     let props = parse_textbox_body_layout_props(wsp);
     let inner_w = (shape_w - props.l_ins - props.r_ins).max(1.0);
     let inner_h = (shape_h - props.t_ins - props.b_ins).max(0.0);
-    let mut blocks = layout_fn(txbx_content, inner_w, textbox_depth + 1);
+    let vert_mode = props.vert.to_layout_mode();
+    let inline_budget = if vert_mode.is_vertical_flow() {
+        inner_h.max(1.0)
+    } else {
+        inner_w
+    };
+    let mut blocks = layout_fn(txbx_content, inline_budget, textbox_depth + 1, vert_mode);
     if blocks.is_empty() {
         return (Arc::from([]), false);
+    }
+
+    if vert_mode.is_vertical_flow() {
+        let min_x = blocks
+            .iter()
+            .map(|b| b.rect().x0)
+            .fold(f64::INFINITY, f64::min);
+        let max_x = blocks
+            .iter()
+            .map(|b| b.rect().x1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let content_w = if min_x.is_finite() && max_x.is_finite() {
+            (max_x - min_x).max(0.0)
+        } else {
+            0.0
+        };
+        let has_overflow = content_w > inner_w + 0.01;
+        let h_shift = if vert_mode.stacks_right_to_left() {
+            match props.valign {
+                TextboxVAlign::Top => (inner_w - content_w).max(0.0),
+                TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
+                TextboxVAlign::Bottom => 0.0,
+            }
+        } else {
+            match props.valign {
+                TextboxVAlign::Top => 0.0,
+                TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
+                TextboxVAlign::Bottom => (inner_w - content_w).max(0.0),
+            }
+        };
+        let norm_dx = if min_x.is_finite() { -min_x } else { 0.0 };
+        crate::section::shift_blocks_xy(&mut blocks, props.l_ins + norm_dx + h_shift, props.t_ins);
+        return (Arc::from(blocks), has_overflow);
     }
 
     let content_h: f64 = blocks.iter().map(|b| b.rect().height()).sum();
@@ -4397,7 +4446,12 @@ fn parse_vml_textbox(
     let (l_ins, t_ins, r_ins, b_ins) = parse_vml_textbox_insets(tbx);
     let inner_w = (width_pt - l_ins - r_ins).max(12.0);
     let inner_h = (height_pt - t_ins - b_ins).max(0.0);
-    let mut blocks = layout_fn(txbx_content, inner_w, opts.textbox_depth + 1);
+    let mut blocks = layout_fn(
+        txbx_content,
+        inner_w,
+        opts.textbox_depth + 1,
+        VerticalLayoutMode::Horizontal,
+    );
     if blocks.is_empty() {
         return (Arc::from([]), false);
     }
@@ -5947,7 +6001,11 @@ mod tests {
         let part_id = PartId::new("word/document.xml").expect("part");
         let theme = ThemeCatalog::default();
         let mut called_tbx = false;
-        let mut layout_cb = |_el: &OoxmlElement, inner_w: f64, depth: usize| {
+        let mut layout_cb =
+            |_el: &OoxmlElement,
+             inner_w: f64,
+             depth: usize,
+             _mode: rocx_fonts::VerticalLayoutMode| {
             called_tbx = true;
             assert!((inner_w - 168.0).abs() < 1e-4);
             assert_eq!(depth, 1);

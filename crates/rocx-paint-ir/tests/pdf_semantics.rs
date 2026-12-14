@@ -334,6 +334,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
             glyphs: Arc::from(glyphs),
             variation_coords: None,
             synthetic_text: None,
+            vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
         };
 
     // Run 0: ligature "fi" (2 UTF-16 units) + surrogate emoji "😀" (2 UTF-16 units)
@@ -436,6 +437,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
         formatting_marks: Arc::from([]),
         has_change_bar: false,
         change_bar_author_color: None,
+        vertical_mode: rocx_fonts::VerticalLayoutMode::Horizontal,
     };
     let para = ParagraphBox {
         part_id: main_id,
@@ -496,6 +498,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
             comment_balloons: Vec::new(),
             author_colors: BTreeMap::new(),
             line_numbers: Arc::from([]),
+            text_direction: rocx_fonts::TextDirection::LrTb,
         })]),
         bookmarks: BTreeMap::new(),
         section_count: 1,

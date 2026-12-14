@@ -71,6 +71,9 @@ const PARA_FLAG_SUPPRESS_LINE_NUMBERS: u32 = 1 << 17;
 const PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM: u32 = 1 << 18;
 const PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM: u32 = 1 << 19;
 const PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM: u32 = 1 << 20;
+const PARA_TEXT_DIRECTION_SHIFT: u32 = 21;
+const PARA_TEXT_DIRECTION_MASK: u32 = 0b111 << PARA_TEXT_DIRECTION_SHIFT;
+const PARA_FLAG_EXPLICIT_TEXT_DIRECTION: u32 = 1 << 24;
 
 const DEFAULT_TAB_STOP_TWIPS: i32 = 720;
 const AUTO_SPACING_PT: f64 = 14.0;
@@ -766,6 +769,18 @@ impl ResolvedParagraphStyle {
     #[must_use]
     pub const fn bidi(&self) -> bool {
         (self.flags & PARA_FLAG_BIDI) != 0
+    }
+
+    #[must_use]
+    pub const fn text_direction(&self) -> rocx_fonts::TextDirection {
+        rocx_fonts::TextDirection::from_u8(
+            ((self.flags & PARA_TEXT_DIRECTION_MASK) >> PARA_TEXT_DIRECTION_SHIFT) as u8,
+        )
+    }
+
+    #[must_use]
+    pub const fn has_explicit_text_direction(&self) -> bool {
+        (self.flags & PARA_FLAG_EXPLICIT_TEXT_DIRECTION) != 0
     }
 
     #[must_use]
@@ -2183,6 +2198,17 @@ impl<'a> ParagraphAccumulator<'a> {
                     && let Some(align) = ParagraphTextAlignment::from_wml(val)
                 {
                     self.style.text_alignment = align;
+                }
+            }
+            "textDirection" => {
+                if let Some(dir) = prop
+                    .attributes
+                    .get("val")
+                    .and_then(|v| rocx_fonts::TextDirection::parse_wml(v))
+                {
+                    self.style.flags = (self.style.flags & !PARA_TEXT_DIRECTION_MASK)
+                        | ((u32::from(dir as u8)) << PARA_TEXT_DIRECTION_SHIFT)
+                        | PARA_FLAG_EXPLICIT_TEXT_DIRECTION;
                 }
             }
             "spacing" => self.apply_spacing(prop),

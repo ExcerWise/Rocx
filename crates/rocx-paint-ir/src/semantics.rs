@@ -370,6 +370,7 @@ impl<'a> SemanticCollector<'a> {
     pub(crate) fn record_link_run(
         &mut self,
         run: &PositionedRun,
+        is_vertical_flow: bool,
         cmd_start: usize,
         cmd_end: usize,
         line_link_floor: usize,
@@ -384,14 +385,9 @@ impl<'a> SemanticCollector<'a> {
             return;
         };
 
-        let y0 = run.baseline_y_pt - run.ascent_pt;
-        let y1 = run.baseline_y_pt + run.descent_pt;
-        let x0 = run.x_pt;
-        let x1 = run.x_pt + run.width_pt;
-        if !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite()) {
+        let Some(rect) = crate::painter::positioned_run_page_rect(run, is_vertical_flow) else {
             return;
-        }
-        let rect = kurbo::Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+        };
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }

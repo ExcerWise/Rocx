@@ -110,6 +110,12 @@ pub struct ShapingOptions {
     pub variations: [FontVariationCoord; MAX_VARIATION_AXES],
     /// Number of active coordinates in [`Self::variations`].
     pub variation_count: u8,
+    /// Shape glyphs upright along a vertical column (`Direction::TopToBottom` + OpenType `vert`).
+    #[serde(default)]
+    pub vertical: bool,
+    /// Enable OpenType `vrt2` vertical alternation/rotation feature in addition to `vert`.
+    #[serde(default)]
+    pub use_vrt2: bool,
 }
 
 impl Default for ShapingOptions {
@@ -127,6 +133,8 @@ impl Default for ShapingOptions {
             opentype: OpenTypeFeatureSettings::default(),
             variations: [ZERO_VARIATION; MAX_VARIATION_AXES],
             variation_count: 0,
+            vertical: false,
+            use_vrt2: false,
         }
     }
 }
@@ -186,7 +194,10 @@ pub struct ShapedRun {
     pub font_key: FontKey,
     /// Synthetic bold/italic metadata for outline rendering.
     pub synthesis: GlyphSynthesis,
-    /// Total horizontal advance width of the run in points.
+    /// True when shaped in vertical column orientation (`Direction::TopToBottom`).
+    #[serde(default)]
+    pub is_vertical: bool,
+    /// Total horizontal advance width of the run in points (`0.0` when [`Self::is_vertical`] is true).
     pub width_pt: f64,
     /// Ascent above baseline in points (positive).
     pub ascent_pt: f64,
@@ -194,10 +205,31 @@ pub struct ShapedRun {
     pub descent_pt: f64,
     /// Recommended line gap in points (non-negative).
     pub line_gap_pt: f64,
-    /// Shaped glyphs in visual left-to-right order.
+    /// Shaped glyphs in visual left-to-right order (or top-to-bottom when `is_vertical`).
     pub glyphs: Vec<ShapedGlyph>,
     /// Contiguous per-face font spans covering [`Self::glyphs`] after fallback splitting.
     pub font_spans: Vec<ShapedFontSpan>,
+}
+
+impl ShapedRun {
+    /// Total downward vertical advance in points across shaped glyphs.
+    #[must_use]
+    pub fn vertical_advance_pt(&self) -> f64 {
+        self.glyphs
+            .iter()
+            .map(|glyph| (-glyph.y_advance_pt).max(0.0))
+            .sum()
+    }
+
+    /// Returns inline reading-direction advance (`vertical_advance_pt()` if vertical, else `width_pt`).
+    #[must_use]
+    pub fn inline_advance_pt(&self) -> f64 {
+        if self.is_vertical {
+            self.vertical_advance_pt()
+        } else {
+            self.width_pt
+        }
+    }
 }
 
 struct ArcBytes(Arc<[u8]>);
@@ -270,6 +302,7 @@ pub fn shape_run(
             faux_bold: run_face.face.faux_bold,
             faux_italic: run_face.face.faux_italic,
         },
+        is_vertical: opts.vertical,
         width_pt: 0.0,
         ascent_pt: run_face.line_metrics.0,
         descent_pt: run_face.line_metrics.1,
@@ -328,6 +361,7 @@ fn empty_shaped_run(primary: &CandidateFace) -> ShapedRun {
             faux_bold: primary.face.faux_bold,
             faux_italic: primary.face.faux_italic,
         },
+        is_vertical: false,
         width_pt: 0.0,
         ascent_pt: primary.line_metrics.0,
         descent_pt: primary.line_metrics.1,
@@ -944,7 +978,9 @@ fn shape_chunk(
     out: &mut ShapedRun,
 ) -> Result<(), FontError> {
     let mut buffer = harfrust::Buffer::new();
-    buffer.set_direction(if ctx.is_rtl {
+    buffer.set_direction(if ctx.opts.vertical {
+        harfrust::Direction::TopToBottom
+    } else if ctx.is_rtl {
         harfrust::Direction::RightToLeft
     } else {
         harfrust::Direction::LeftToRight
@@ -1066,7 +1102,49 @@ fn build_opentype_features(opts: &ShapingOptions, use_smcp: bool) -> Vec<harfrus
     if use_smcp {
         push_feature(&mut features, b"smcp", 1);
     }
+    if opts.vertical {
+        push_feature(&mut features, b"vert", 1);
+        push_feature(&mut features, b"vkrn", kern_val);
+        if opts.use_vrt2 {
+            push_feature(&mut features, b"vrt2", 1);
+        }
+    }
     features
+}
+
+/// Returns true if `font_spec` shapes `ch` to a distinct vertical presentation glyph under `vert`.
+#[must_use]
+pub fn font_substitutes_vert(
+    registry: &FontRegistry,
+    font_spec: &FontFallbackSpec<'_>,
+    ch: char,
+    script: Script,
+    opts: &ShapingOptions,
+) -> bool {
+    let mut utf8 = [0u8; 4];
+    let text = ch.encode_utf8(&mut utf8);
+    let horz_opts = ShapingOptions {
+        vertical: false,
+        use_vrt2: false,
+        optional_ligatures: false,
+        kerning_min_pt: None,
+        ..*opts
+    };
+    let vert_opts = ShapingOptions {
+        vertical: true,
+        use_vrt2: false,
+        ..horz_opts
+    };
+    let Ok(horz) = shape_run(registry, text, font_spec, false, script, &horz_opts) else {
+        return false;
+    };
+    let Ok(vert) = shape_run(registry, text, font_spec, false, script, &vert_opts) else {
+        return false;
+    };
+    horz.glyphs.len() == 1
+        && vert.glyphs.len() == 1
+        && vert.glyphs[0].glyph_id != 0
+        && vert.glyphs[0].glyph_id != horz.glyphs[0].glyph_id
 }
 
 fn append_shaped_buffer(
@@ -1084,23 +1162,43 @@ fn append_shaped_buffer(
         .iter()
         .zip(buffer.glyph_positions().iter())
     {
-        let base_x_adv = f64::from(pos.x_advance) * unit_to_pt;
-        let faux_bold_extra = if cand.face.faux_bold && base_x_adv > 0.0 {
-            effective_size_pt * FAUX_BOLD_EM_RATIO
+        let (x_advance_pt, y_advance_pt, x_offset_pt, y_offset_pt) = if opts.vertical {
+            let base_y_adv = if pos.y_advance != 0 {
+                f64::from(pos.y_advance) * unit_to_pt
+            } else {
+                // Fallback vertical pitch when font lacks usable `vmtx`/`vhea` advance.
+                -(cand.line_metrics.0 + cand.line_metrics.1).max(effective_size_pt)
+            };
+            let tracking = if base_y_adv != 0.0 {
+                opts.tracking_pt
+            } else {
+                0.0
+            };
+            let y_adv = base_y_adv * char_scale - tracking;
+            let x_adv = f64::from(pos.x_advance) * unit_to_pt;
+            let x_off = f64::from(pos.x_offset) * unit_to_pt * char_scale;
+            let y_off = f64::from(pos.y_offset) * unit_to_pt;
+            (x_adv, y_adv, x_off, y_off)
         } else {
-            0.0
+            let base_x_adv = f64::from(pos.x_advance) * unit_to_pt;
+            let faux_bold_extra = if cand.face.faux_bold && base_x_adv > 0.0 {
+                effective_size_pt * FAUX_BOLD_EM_RATIO
+            } else {
+                0.0
+            };
+            let tracking = if pos.x_advance != 0 {
+                opts.tracking_pt
+            } else {
+                0.0
+            };
+            let x_adv = (base_x_adv + faux_bold_extra) * char_scale + tracking;
+            let y_adv = f64::from(pos.y_advance) * unit_to_pt;
+            let x_off = f64::from(pos.x_offset) * unit_to_pt * char_scale;
+            let y_off = f64::from(pos.y_offset) * unit_to_pt;
+            out.width_pt += x_adv;
+            (x_adv, y_adv, x_off, y_off)
         };
-        let tracking = if pos.x_advance != 0 {
-            opts.tracking_pt
-        } else {
-            0.0
-        };
-        let x_advance_pt = (base_x_adv + faux_bold_extra) * char_scale + tracking;
-        let y_advance_pt = f64::from(pos.y_advance) * unit_to_pt;
-        let x_offset_pt = f64::from(pos.x_offset) * unit_to_pt * char_scale;
-        let y_offset_pt = f64::from(pos.y_offset) * unit_to_pt;
 
-        out.width_pt += x_advance_pt;
         out.glyphs.push(ShapedGlyph {
             glyph_id: info.glyph_id,
             cluster_utf16: info.cluster,
@@ -1153,7 +1251,7 @@ mod tests {
     use super::{
         FontFallbackSpec, FontRegistry, GlyphSynthesis, SYSTEM_EA_FALLBACKS,
         SYSTEM_HANGUL_FALLBACKS, SYSTEM_SYMBOL_FALLBACKS, ShapingOptions, build_opentype_features,
-        shape_run, system_fallbacks_for,
+        font_substitutes_vert, shape_run, system_fallbacks_for,
     };
     use crate::{
         DiscoveryMode, FontCapabilities, FontResolveQuery, FontWeight, NamedFontInstance,
@@ -2090,5 +2188,304 @@ mod tests {
         assert!((asc_t - 9.0).abs() < 1e-6);
         assert!((desc_t - 3.0).abs() < 1e-6);
         assert!((gap_t - 2.64).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vertical_shaping_produces_negative_y_advances_and_nonzero_vertical_advance() {
+        let reg = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let spec = FontFallbackSpec {
+            ascii: Some("Carlito"),
+            east_asia: Some("Carlito"),
+            ..Default::default()
+        };
+        let horz_opts = ShapingOptions {
+            font_size_pt: 12.0,
+            ..Default::default()
+        };
+        let vert_opts = ShapingOptions {
+            font_size_pt: 12.0,
+            vertical: true,
+            ..Default::default()
+        };
+        let horz = shape_run(&reg, "ABC", &spec, false, Script::Latin, &horz_opts)
+            .expect("horizontal shape");
+        let vert = shape_run(&reg, "ABC", &spec, false, Script::Latin, &vert_opts)
+            .expect("vertical shape");
+        assert_eq!(horz.vertical_advance_pt(), 0.0);
+        assert!(!horz.is_vertical);
+        assert!(horz.width_pt > 0.0);
+        assert!(vert.is_vertical);
+        assert_eq!(vert.width_pt, 0.0);
+        assert!(vert.vertical_advance_pt() > 0.0);
+        assert_eq!(vert.glyphs.len(), 3);
+        for g in &vert.glyphs {
+            assert!(g.y_advance_pt < 0.0, "expected negative y_advance_pt, got {g:?}");
+        }
+        // Horizontal and vertical GIDs match on Carlito (no GSUB `vert`), so Tr fallback triggers.
+        assert!(!font_substitutes_vert(&reg, &spec, 'A', Script::Latin, &horz_opts));
+    }
+
+    fn sfnt_build_vert_gsub() -> Vec<u8> {
+        let mut t = Vec::new();
+        // GSUB v1.0 header
+        sfnt_push_u32(&mut t, 0x0001_0000);
+        sfnt_push_u16(&mut t, 10); // scriptListOffset
+        sfnt_push_u16(&mut t, 30); // featureListOffset
+        sfnt_push_u16(&mut t, 44); // lookupListOffset
+        // ScriptList (offset 10)
+        sfnt_push_u16(&mut t, 1); // scriptCount
+        t.extend_from_slice(b"DFLT");
+        sfnt_push_u16(&mut t, 8); // scriptOffset (10 + 8 = 18)
+        // Script (offset 18)
+        sfnt_push_u16(&mut t, 4); // defaultLangSysOffset (18 + 4 = 22)
+        sfnt_push_u16(&mut t, 0); // langSysCount
+        // LangSys (offset 22)
+        sfnt_push_u16(&mut t, 0); // lookupOrder
+        sfnt_push_u16(&mut t, 0xFFFF); // requiredFeatureIndex
+        sfnt_push_u16(&mut t, 1); // featureIndexCount
+        sfnt_push_u16(&mut t, 0); // featureIndices[0]
+        // FeatureList (offset 30)
+        sfnt_push_u16(&mut t, 1); // featureCount
+        t.extend_from_slice(b"vert");
+        sfnt_push_u16(&mut t, 8); // featureOffset (30 + 8 = 38)
+        // Feature (offset 38)
+        sfnt_push_u16(&mut t, 0); // featureParamsOffset
+        sfnt_push_u16(&mut t, 1); // lookupIndexCount
+        sfnt_push_u16(&mut t, 0); // lookupListIndices[0]
+        // LookupList (offset 44)
+        sfnt_push_u16(&mut t, 1); // lookupCount
+        sfnt_push_u16(&mut t, 4); // lookups[0] (44 + 4 = 48)
+        // Lookup (offset 48)
+        sfnt_push_u16(&mut t, 1); // lookupType = SingleSubst
+        sfnt_push_u16(&mut t, 0); // lookupFlag
+        sfnt_push_u16(&mut t, 1); // subTableCount
+        sfnt_push_u16(&mut t, 8); // subtableOffsets[0] (48 + 8 = 56)
+        // SingleSubstFormat1 (offset 56)
+        sfnt_push_u16(&mut t, 1); // substFormat = 1
+        sfnt_push_u16(&mut t, 6); // coverageOffset (56 + 6 = 62)
+        sfnt_push_i16(&mut t, 1); // deltaGlyphID: gid 1 -> gid 2
+        // CoverageFormat1 (offset 62)
+        sfnt_push_u16(&mut t, 1); // coverageFormat = 1
+        sfnt_push_u16(&mut t, 1); // glyphCount = 1
+        sfnt_push_u16(&mut t, 1); // glyphArray[0] = gid 1
+        t
+    }
+
+    fn build_synthetic_vert_gsub_sfnt() -> Vec<u8> {
+        // Minimal 3-glyph font ("SyntheticVert") mapping U+0028 '(' and U+300C '「' to GID 1
+        // with a GSUB `vert` lookup substituting GID 1 -> GID 2.
+        let mut head = Vec::new();
+        sfnt_push_u16(&mut head, 1);
+        sfnt_push_u16(&mut head, 0);
+        sfnt_push_u32(&mut head, 0x0001_0000);
+        sfnt_push_u32(&mut head, 0);
+        sfnt_push_u32(&mut head, 0x5F0F_3CF5);
+        sfnt_push_u16(&mut head, 0x000B);
+        sfnt_push_u16(&mut head, 1000);
+        head.extend_from_slice(&[0u8; 16]);
+        sfnt_push_i16(&mut head, 0);
+        sfnt_push_i16(&mut head, 0);
+        sfnt_push_i16(&mut head, 700);
+        sfnt_push_i16(&mut head, 700);
+        sfnt_push_u16(&mut head, 0);
+        sfnt_push_u16(&mut head, 8);
+        sfnt_push_i16(&mut head, 2);
+        sfnt_push_i16(&mut head, 0); // short loca
+        sfnt_push_i16(&mut head, 0);
+
+        let mut hhea = Vec::new();
+        sfnt_push_u16(&mut hhea, 1);
+        sfnt_push_u16(&mut hhea, 0);
+        sfnt_push_i16(&mut hhea, 800);
+        sfnt_push_i16(&mut hhea, -200);
+        sfnt_push_i16(&mut hhea, 0);
+        sfnt_push_u16(&mut hhea, 1000);
+        sfnt_push_i16(&mut hhea, 0);
+        sfnt_push_i16(&mut hhea, 0);
+        sfnt_push_i16(&mut hhea, 700);
+        sfnt_push_i16(&mut hhea, 1);
+        hhea.extend_from_slice(&[0u8; 14]);
+        sfnt_push_u16(&mut hhea, 3); // numberOfHMetrics = 3
+
+        let mut hmtx = Vec::new();
+        for adv in [500u16, 1000, 1000] {
+            sfnt_push_u16(&mut hmtx, adv);
+            sfnt_push_i16(&mut hmtx, 50);
+        }
+
+        let mut maxp = Vec::new();
+        sfnt_push_u32(&mut maxp, 0x0001_0000);
+        sfnt_push_u16(&mut maxp, 3); // numGlyphs = 3
+        sfnt_push_u16(&mut maxp, 4);
+        sfnt_push_u16(&mut maxp, 1);
+        maxp.resize(32, 0);
+
+        let mut cmap = Vec::new();
+        sfnt_push_u16(&mut cmap, 0);
+        sfnt_push_u16(&mut cmap, 1);
+        sfnt_push_u16(&mut cmap, 3);
+        sfnt_push_u16(&mut cmap, 1);
+        sfnt_push_u32(&mut cmap, 12);
+        // Format 4 with 3 segments: 0x0028, 0x300C, 0xFFFF
+        sfnt_push_u16(&mut cmap, 4);
+        sfnt_push_u16(&mut cmap, 40);
+        sfnt_push_u16(&mut cmap, 0);
+        sfnt_push_u16(&mut cmap, 6); // segCountX2 = 3*2
+        sfnt_push_u16(&mut cmap, 4);
+        sfnt_push_u16(&mut cmap, 1);
+        sfnt_push_u16(&mut cmap, 2);
+        sfnt_push_u16(&mut cmap, 0x0028);
+        sfnt_push_u16(&mut cmap, 0x300C);
+        sfnt_push_u16(&mut cmap, 0xFFFF);
+        sfnt_push_u16(&mut cmap, 0); // reservedPad
+        sfnt_push_u16(&mut cmap, 0x0028);
+        sfnt_push_u16(&mut cmap, 0x300C);
+        sfnt_push_u16(&mut cmap, 0xFFFF);
+        sfnt_push_i16(&mut cmap, 1 - 0x0028);
+        sfnt_push_i16(&mut cmap, 1 - 0x300C);
+        sfnt_push_u16(&mut cmap, 1);
+        sfnt_push_u16(&mut cmap, 0);
+        sfnt_push_u16(&mut cmap, 0);
+        sfnt_push_u16(&mut cmap, 0);
+
+        // Minimal 1-contour box shared by GID 1 and GID 2
+        let mut box_glyph = Vec::new();
+        sfnt_push_i16(&mut box_glyph, 1);
+        sfnt_push_i16(&mut box_glyph, 50);
+        sfnt_push_i16(&mut box_glyph, 0);
+        sfnt_push_i16(&mut box_glyph, 700);
+        sfnt_push_i16(&mut box_glyph, 700);
+        sfnt_push_u16(&mut box_glyph, 3);
+        sfnt_push_u16(&mut box_glyph, 0);
+        box_glyph.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+        sfnt_push_i16(&mut box_glyph, 50);
+        sfnt_push_i16(&mut box_glyph, 650);
+        sfnt_push_i16(&mut box_glyph, 0);
+        sfnt_push_i16(&mut box_glyph, -650);
+        sfnt_push_i16(&mut box_glyph, 0);
+        sfnt_push_i16(&mut box_glyph, 700);
+        sfnt_push_i16(&mut box_glyph, -650);
+        sfnt_push_i16(&mut box_glyph, 0);
+        while box_glyph.len() % 4 != 0 {
+            box_glyph.push(0);
+        }
+        let g_words = (box_glyph.len() / 2) as u16;
+        let mut glyf = Vec::new();
+        glyf.extend_from_slice(&box_glyph);
+        glyf.extend_from_slice(&box_glyph);
+        let mut loca = Vec::new();
+        sfnt_push_u16(&mut loca, 0);
+        sfnt_push_u16(&mut loca, 0);
+        sfnt_push_u16(&mut loca, g_words);
+        sfnt_push_u16(&mut loca, g_words * 2);
+
+        let mut name = Vec::new();
+        let mut storage = Vec::new();
+        let entries: &[(u16, &str)] = &[(1, "SyntheticVert"), (2, "Regular")];
+        let mut records = Vec::new();
+        for &(id, s) in entries {
+            let off = storage.len() as u16;
+            for u in s.encode_utf16() {
+                sfnt_push_u16(&mut storage, u);
+            }
+            let len = storage.len() as u16 - off;
+            records.push((id, len, off));
+        }
+        sfnt_push_u16(&mut name, 0);
+        sfnt_push_u16(&mut name, records.len() as u16);
+        sfnt_push_u16(&mut name, (6 + records.len() * 12) as u16);
+        for (id, len, off) in records {
+            sfnt_push_u16(&mut name, 3);
+            sfnt_push_u16(&mut name, 1);
+            sfnt_push_u16(&mut name, 0x0409);
+            sfnt_push_u16(&mut name, id);
+            sfnt_push_u16(&mut name, len);
+            sfnt_push_u16(&mut name, off);
+        }
+        name.extend_from_slice(&storage);
+
+        let mut post = Vec::new();
+        sfnt_push_u32(&mut post, 0x0003_0000);
+        post.resize(32, 0);
+
+        let tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+            (b"GSUB", sfnt_build_vert_gsub()),
+            (b"OS/2", sfnt_build_os2()),
+            (b"cmap", cmap),
+            (b"glyf", glyf),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+            (b"name", name),
+            (b"post", post),
+        ];
+        let mut out = Vec::new();
+        sfnt_push_u32(&mut out, 0x0001_0000);
+        sfnt_push_u16(&mut out, tables.len() as u16);
+        sfnt_push_u16(&mut out, 128);
+        sfnt_push_u16(&mut out, 3);
+        sfnt_push_u16(&mut out, 48);
+        let mut offset = 12 + tables.len() * 16;
+        let mut payload = Vec::new();
+        for (tag, mut data) in tables {
+            let len = data.len() as u32;
+            while data.len() % 4 != 0 {
+                data.push(0);
+            }
+            out.extend_from_slice(tag);
+            sfnt_push_u32(&mut out, 0);
+            sfnt_push_u32(&mut out, offset as u32);
+            sfnt_push_u32(&mut out, len);
+            offset += data.len();
+            payload.extend_from_slice(&data);
+        }
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    #[test]
+    fn gsub_vert_feature_substitutes_glyph_and_isolates_cache_keys() {
+        let mut reg = FontRegistry::new(DiscoveryMode::BundledOnly);
+        reg.register_font_bytes(None, build_synthetic_vert_gsub_sfnt(), 0)
+            .expect("register SyntheticVert");
+        let spec = FontFallbackSpec {
+            ascii: Some("SyntheticVert"),
+            h_ansi: Some("SyntheticVert"),
+            east_asia: Some("SyntheticVert"),
+            ..Default::default()
+        };
+        let horz_opts = ShapingOptions {
+            font_size_pt: 12.0,
+            ..Default::default()
+        };
+        let vert_opts = ShapingOptions {
+            font_size_pt: 12.0,
+            vertical: true,
+            ..Default::default()
+        };
+        let vrt2_opts = ShapingOptions {
+            font_size_pt: 12.0,
+            vertical: true,
+            use_vrt2: true,
+            ..Default::default()
+        };
+
+        assert!(font_substitutes_vert(&reg, &spec, '「', Script::Han, &horz_opts));
+        let h_run = shape_run(&reg, "「", &spec, false, Script::Han, &horz_opts).expect("h");
+        let v_run = shape_run(&reg, "「", &spec, false, Script::Han, &vert_opts).expect("v");
+        assert_eq!(h_run.glyphs[0].glyph_id, 1);
+        assert_eq!(v_run.glyphs[0].glyph_id, 2);
+
+        let measurer = ShapedTextMeasurer::new(Arc::new(reg));
+        assert!(measurer.supports_vert_subst('「', &spec, Script::Han, &horz_opts));
+        let m_h = measurer.shape_text("「", &spec, false, Script::Han, &horz_opts).unwrap();
+        let m_v = measurer.shape_text("「", &spec, false, Script::Han, &vert_opts).unwrap();
+        let m_v2 = measurer.shape_text("「", &spec, false, Script::Han, &vrt2_opts).unwrap();
+        assert_eq!(measurer.cache_len(), 3);
+        assert_eq!(m_h.glyphs[0].glyph_id, 1);
+        assert_eq!(m_v.glyphs[0].glyph_id, 2);
+        assert_eq!(m_v2.glyphs[0].glyph_id, 2);
     }
 }

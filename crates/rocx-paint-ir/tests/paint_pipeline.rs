@@ -777,6 +777,7 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         formatting_marks: Arc::from([]),
         has_change_bar: false,
         change_bar_author_color: None,
+        vertical_mode: rocx_fonts::VerticalLayoutMode::Horizontal,
     };
     let para = ParagraphBox {
         part_id: part_id.clone(),
@@ -836,6 +837,7 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         comment_balloons: Vec::new(),
         author_colors: BTreeMap::new(),
         line_numbers: Arc::from([]),
+        text_direction: rocx_fonts::TextDirection::LrTb,
     };
     let doc_layout = DocumentLayout {
         pages: Arc::from([Arc::new(page)]),

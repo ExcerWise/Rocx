@@ -214,6 +214,7 @@ mod grid {
         pub(super) shading: Option<RgbColor>,
         pub(super) shading_pattern: Option<crate::model::ShadingPatternSpec>,
         pub(super) v_align: CellVAlign,
+        pub(super) text_direction: rocx_fonts::TextDirection,
         pub(super) no_wrap: bool,
         pub(super) fit_text: bool,
         pub(super) hide_mark: bool,
@@ -1114,6 +1115,8 @@ mod grid {
             ctx.cascade.theme(),
         );
         let v_align = super::cell_style::resolve_cell_valign(tc_pr, &regions, ctx.style_chain);
+        let text_direction =
+            super::cell_style::resolve_cell_text_direction(tc_pr, &regions, ctx.style_chain);
         let no_wrap = tc_pr.is_some_and(|p| find_wml_child(p, "noWrap").is_some());
         let fit_text =
             super::cell_style::resolve_cell_flag(tc_pr, "tcFitText", &regions, ctx.style_chain);
@@ -1167,6 +1170,7 @@ mod grid {
             shading,
             shading_pattern,
             v_align,
+            text_direction,
             no_wrap,
             fit_text,
             hide_mark,
@@ -2489,6 +2493,52 @@ mod cell_style {
             align = parse_valign_str(wml_attr(va, "val"));
         }
         align
+    }
+
+    pub(super) fn resolve_cell_text_direction(
+        tc_pr: Option<&OoxmlElement>,
+        regions: &[TableStyleRegion],
+        style_chain: &[(&StyleDefinition, &StyleTableMargins)],
+    ) -> rocx_fonts::TextDirection {
+        let mut dir = rocx_fonts::TextDirection::LrTb;
+        for (def, _) in style_chain {
+            for prop in &def.tc_pr {
+                if prop.local_name == "textDirection"
+                    && let Some(parsed) = prop
+                        .attributes
+                        .get("val")
+                        .and_then(|s| rocx_fonts::TextDirection::parse_wml(s))
+                {
+                    dir = parsed;
+                }
+            }
+        }
+        for &reg in regions {
+            for (def, _) in style_chain {
+                for cond in &def.tbl_style_pr {
+                    if cond.region == reg {
+                        for prop in &cond.tc_pr {
+                            if prop.local_name == "textDirection"
+                                && let Some(parsed) = prop
+                                    .attributes
+                                    .get("val")
+                                    .and_then(|s| rocx_fonts::TextDirection::parse_wml(s))
+                            {
+                                dir = parsed;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(parsed) = tc_pr
+            .and_then(|p| find_wml_child(p, "textDirection"))
+            .and_then(|el| wml_attr(el, "val"))
+            .and_then(rocx_fonts::TextDirection::parse_wml)
+        {
+            dir = parsed;
+        }
+        dir
     }
 
     fn parse_valign_str(raw: Option<&str>) -> CellVAlign {
@@ -3914,6 +3964,15 @@ mod row_pagination {
                 let pad_h = cell.margins.left + cell.margins.right + 2.0 * row.cell_spacing_pt;
                 let mut cell_min = 0.0_f64;
                 let mut cell_max = 0.0_f64;
+                let is_vert_cell = cell.text_direction.is_vertical_flow();
+                let vert_wrap_h = match row.height_spec {
+                    RowHeightSpec::Exact(h) | RowHeightSpec::AtLeast(h) if !cell.no_wrap => (h
+                        - 2.0 * row.cell_spacing_pt
+                        - cell.margins.top
+                        - cell.margins.bottom)
+                        .max(12.0),
+                    _ => f64::INFINITY,
+                };
                 for item in &raw_items[r_idx][c_idx] {
                     match item {
                         CellRawItem::Paragraph(raw) => {
@@ -3929,8 +3988,24 @@ mod row_pagination {
                                     active_note_id: services.active_note_id,
                                 },
                             )?;
-                            cell_min = cell_min.max(if cell.no_wrap { pmax } else { pmin });
-                            cell_max = cell_max.max(pmax);
+                            if is_vert_cell {
+                                let rs = raw.pre.para_style.mark_run_style();
+                                let fam = rs.font_family.as_deref().unwrap_or("Calibri");
+                                let sz = f64::from(rs.font_size_pt.max(1.0));
+                                let (a, d, g) =
+                                    services.measurer.font_line_metrics(fam, sz, rs.is_bold());
+                                let line_t = (a + d + g).max(sz);
+                                let est_lines = if vert_wrap_h.is_finite() {
+                                    (pmax / vert_wrap_h).ceil().max(1.0)
+                                } else {
+                                    1.0
+                                };
+                                cell_min += line_t;
+                                cell_max += est_lines * line_t;
+                            } else {
+                                cell_min = cell_min.max(if cell.no_wrap { pmax } else { pmin });
+                                cell_max = cell_max.max(pmax);
+                            }
                         }
                         CellRawItem::NestedTable(_) => {
                             if depth + 1 < MAX_TABLE_DEPTH {
@@ -4046,13 +4121,26 @@ mod row_pagination {
                     - cell.margins.left
                     - cell.margins.right)
                     .max(1.0);
+                let inline_budget = if cell.text_direction.is_vertical_flow() {
+                    match row.height_spec {
+                        RowHeightSpec::Exact(h) if !cell.no_wrap => (h
+                            - 2.0 * row.cell_spacing_pt
+                            - cell.margins.top
+                            - cell.margins.bottom)
+                            .max(12.0),
+                        _ => services.section_spec.content_height_pt().max(12.0),
+                    }
+                } else {
+                    inner_w
+                };
                 let mut built_list = build_single_cell_blocks(
                     cell_items,
-                    inner_w,
+                    inline_budget,
                     CellBuildFlags {
                         no_wrap: cell.no_wrap,
                         fit_text: cell.fit_text,
                         depth,
+                        text_direction: cell.text_direction,
                     },
                     services,
                 )?;
@@ -4083,6 +4171,7 @@ mod row_pagination {
         no_wrap: bool,
         fit_text: bool,
         depth: usize,
+        text_direction: rocx_fonts::TextDirection,
     }
 
     fn max_line_fit_ratio(built: &BuiltParagraphLines, inner_w: f64) -> f64 {
@@ -4255,8 +4344,9 @@ mod row_pagination {
                         settlement: services.prev_settlement,
                         is_pass_two: services.is_pass_two,
                         no_wrap: flags.no_wrap || flags.fit_text,
+                        vertical_mode: flags.text_direction.to_layout_mode(),
                     })?;
-                    if flags.fit_text {
+                    if flags.fit_text && !flags.text_direction.is_vertical_flow() {
                         let ratio = max_line_fit_ratio(&built, inner_w);
                         if ratio > 1.0 + 1e-4 {
                             let scaled_pieces = scale_pieces_horizontally(&raw.pieces, 1.0 / ratio);
@@ -4284,6 +4374,7 @@ mod row_pagination {
                                 settlement: services.prev_settlement,
                                 is_pass_two: services.is_pass_two,
                                 no_wrap: true,
+                                vertical_mode: flags.text_direction.to_layout_mode(),
                             })?;
                             clamp_fitted_lines_to_width(&mut built, inner_w);
                         }
@@ -4437,6 +4528,26 @@ mod row_pagination {
     ) -> f64 {
         if hide_mark && cell_has_only_empty_paras(blocks) {
             return 0.0;
+        }
+        if blocks.iter().any(|blk| {
+            matches!(blk, CellBuiltBlock::Paragraph(p) if p.vertical_mode.is_vertical_flow())
+        }) {
+            return blocks
+                .iter()
+                .map(|blk| match blk {
+                    CellBuiltBlock::Paragraph(p) => {
+                        if p.lines.is_empty() {
+                            p.empty_line_height_pt
+                        } else {
+                            p.lines
+                                .iter()
+                                .map(|l| l.rect.height())
+                                .fold(0.0_f64, f64::max)
+                        }
+                    }
+                    CellBuiltBlock::NestedTable(nt) => nt.row_heights_pt.iter().sum::<f64>(),
+                })
+                .fold(0.0_f64, f64::max);
         }
         let mut y = 0.0_f64;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
@@ -6183,10 +6294,14 @@ mod row_pagination {
         let cell_box_h = cy1 - cy0;
         let avail_interior = (cell_box_h - top_mar - cell.margins.bottom).max(0.0);
         let extra_y = (avail_interior - content_h).max(0.0);
-        let valign_dy = match effective_valign {
-            CellVAlign::Top => top_mar,
-            CellVAlign::Center => top_mar + extra_y * 0.5,
-            CellVAlign::Bottom => top_mar + extra_y,
+        let valign_dy = if cell.text_direction.is_vertical_flow() {
+            top_mar
+        } else {
+            match effective_valign {
+                CellVAlign::Top => top_mar,
+                CellVAlign::Center => top_mar + extra_y * 0.5,
+                CellVAlign::Bottom => top_mar + extra_y,
+            }
         };
         let (vis_mar_l, vis_mar_r) = if ctx.table.parsed.bidi_visual {
             (cell.margins.right, cell.margins.left)
@@ -6206,7 +6321,7 @@ mod row_pagination {
                 cell_x0: cx0,
                 cell_x1: cx1,
                 y0: content_y0,
-                max_y1: cy1,
+                max_y1: (cy1 - cell.margins.bottom).max(content_y0),
             },
             CellLayoutFlags {
                 fixed_spacing: ctx.pos.fixed_spacing,
@@ -6216,6 +6331,8 @@ mod row_pagination {
                 clip_exact: matches!(src_row.height_spec, RowHeightSpec::Exact(_)),
                 suppress_leading_before: fr.is_row_continuation,
                 hide_mark: cell.hide_mark,
+                text_direction: cell.text_direction,
+                v_align: effective_valign,
             },
             mstate.settlement,
         );
@@ -6227,6 +6344,7 @@ mod row_pagination {
             row_span: span_rows,
             rect: crect,
             blocks: Arc::from(laid_blocks),
+            text_direction: cell.text_direction,
         })
     }
 
@@ -6379,6 +6497,7 @@ mod row_pagination {
             row_span: span_rows,
             rect: crect,
             blocks: Arc::from(laid_blocks),
+            text_direction: cell.text_direction,
         })
     }
 
@@ -6449,7 +6568,7 @@ mod row_pagination {
                 cell_x0: cx0,
                 cell_x1: cx1,
                 y0: row_y0 + valign_dy,
-                max_y1: span_y1,
+                max_y1: (span_y1 - anchor_cell.margins.bottom).max(row_y0 + valign_dy),
             },
             CellLayoutFlags {
                 fixed_spacing: ctx.pos.fixed_spacing,
@@ -6459,6 +6578,8 @@ mod row_pagination {
                 clip_exact: false,
                 suppress_leading_before: !starts_at_top,
                 hide_mark: anchor_cell.hide_mark,
+                text_direction: anchor_cell.text_direction,
+                v_align: anchor_cell.v_align,
             },
             mstate.settlement,
         )
@@ -6496,6 +6617,195 @@ mod row_pagination {
         clip_exact: bool,
         suppress_leading_before: bool,
         hide_mark: bool,
+        text_direction: rocx_fonts::TextDirection,
+        v_align: CellVAlign,
+    }
+
+    fn vertical_para_thickness(p: &BuiltParagraphLines) -> f64 {
+        if p.lines.is_empty() {
+            p.empty_line_height_pt.max(1.0)
+        } else {
+            p.lines.iter().map(|l| l.rect.width().max(1.0)).sum()
+        }
+    }
+
+    fn vertical_inline_align_factor(
+        mode: rocx_fonts::VerticalLayoutMode,
+        align: crate::cascade::ParagraphAlignment,
+    ) -> f64 {
+        use crate::cascade::ParagraphAlignment;
+        let is_btt = mode.flows_bottom_to_top();
+        match (is_btt, align) {
+            (_, ParagraphAlignment::Center | ParagraphAlignment::Distribute) => 0.5,
+            (true, ParagraphAlignment::Right) => 0.0,
+            (true, _) => 1.0,
+            (false, ParagraphAlignment::Right) => 1.0,
+            (false, _) => 0.0,
+        }
+    }
+
+    fn layout_vertical_cell_blocks(
+        ap: &ActiveColumnPage,
+        blocks: &[CellBuiltBlock],
+        origin: CellBoxOrigin,
+        flags: CellLayoutFlags,
+        settlement: &mut FieldSettlementState,
+    ) -> Vec<BlockBox> {
+        let mut out: Vec<BlockBox> = Vec::with_capacity(blocks.len());
+        let cell_inner_h = (origin.max_y1 - origin.y0).max(1.0);
+        let stacks_rl = flags.text_direction.stacks_right_to_left();
+        let mut content_w = 0.0_f64;
+        let mut prev_p: Option<&BuiltParagraphLines> = None;
+        for (idx, blk) in blocks.iter().enumerate() {
+            if let CellBuiltBlock::Paragraph(p) = blk {
+                if is_suppressed_hide_mark_para(blocks, idx, p, flags.hide_mark) {
+                    continue;
+                }
+                let (gap, _, _) = cell_para_gap(
+                    prev_p,
+                    p,
+                    idx == 0 && flags.suppress_leading_before,
+                    flags.fixed_spacing,
+                    flags.allow_same_style_space,
+                );
+                content_w += gap + vertical_para_thickness(p);
+                prev_p = Some(p);
+            }
+        }
+        let avail_w = (origin.x1 - origin.x0).max(0.0);
+        let extra_x = (avail_w - content_w).max(0.0);
+        let mut cur_x = if stacks_rl {
+            match flags.v_align {
+                CellVAlign::Top => origin.x1,
+                CellVAlign::Center => origin.x1 - extra_x * 0.5,
+                CellVAlign::Bottom => (origin.x0 + content_w).min(origin.x1),
+            }
+        } else {
+            match flags.v_align {
+                CellVAlign::Top => origin.x0,
+                CellVAlign::Center => origin.x0 + extra_x * 0.5,
+                CellVAlign::Bottom => (origin.x1 - content_w).max(origin.x0),
+            }
+        };
+        let mut prev_para: Option<&BuiltParagraphLines> = None;
+        for (idx, blk) in blocks.iter().enumerate() {
+            let CellBuiltBlock::Paragraph(p) = blk else {
+                continue;
+            };
+            let suppress_empty_mark = is_suppressed_hide_mark_para(blocks, idx, p, flags.hide_mark);
+            let (gap, sb_col, ctx_applied) = if suppress_empty_mark {
+                (0.0, 0.0, false)
+            } else {
+                cell_para_gap(
+                    prev_para,
+                    p,
+                    idx == 0 && flags.suppress_leading_before,
+                    flags.fixed_spacing,
+                    flags.allow_same_style_space,
+                )
+            };
+            let start_x = if stacks_rl { cur_x - gap } else { cur_x + gap };
+            let v_mode = if p.vertical_mode.is_vertical_flow() {
+                p.vertical_mode
+            } else {
+                flags.text_direction.to_layout_mode()
+            };
+            let factor = vertical_inline_align_factor(v_mode, p.para_style.alignment);
+            let dy = origin.y0 + factor * (cell_inner_h - p.inline_budget_pt);
+            let (para_box, next_x) = if p.lines.is_empty() {
+                let w = if suppress_empty_mark {
+                    0.0
+                } else {
+                    p.empty_line_height_pt.max(1.0)
+                };
+                let (x0, x1) = if stacks_rl {
+                    (start_x - w, start_x)
+                } else {
+                    (start_x, start_x + w)
+                };
+                let r = Rect::new(x0, origin.y0, x1, origin.y0 + cell_inner_h);
+                let pb = ParagraphBox {
+                    part_id: p.part_id.clone(),
+                    paragraph_id: p.paragraph_id,
+                    style_id: p.style_id.clone(),
+                    rect: r,
+                    content_rect: r,
+                    utf16_len: p.utf16_len,
+                    is_rtl: p.is_rtl,
+                    empty_line_height_pt: p.empty_line_height_pt,
+                    empty_baseline_y_pt: origin.y0 + factor * cell_inner_h,
+                    empty_caret_x_pt: x0 + 0.5 * w,
+                    lines: Arc::from(Vec::new()),
+                    borders: Arc::from(Vec::new()),
+                    shadings: Arc::from(Vec::new()),
+                    proof_spans: Arc::from(Vec::new()),
+                    proof_squiggles: Arc::from(Vec::new()),
+                    space_before_collapsed_pt: sb_col,
+                    space_after_collapsed_pt: p.para_style.space_after_pt,
+                    contextual_spacing_applied: ctx_applied,
+                    keep_next: p.para_style.keep_next(),
+                    keep_lines: p.para_style.keep_lines(),
+                    page_break_before: p.para_style.page_break_before(),
+                    sdt_controls: Arc::from(Vec::new()),
+                };
+                (pb, if stacks_rl { x0 } else { x1 })
+            } else {
+                let mut x_cursor = start_x;
+                let mut shifted_lines = Vec::with_capacity(p.lines.len());
+                for src in &p.lines {
+                    let lw = src.rect.width().max(1.0);
+                    let lx0 = if stacks_rl { x_cursor - lw } else { x_cursor };
+                    let mut l = src.clone();
+                    crate::section::shift_line_contents_xy(&mut l, lx0, dy, false);
+                    shifted_lines.push(l);
+                    x_cursor = if stacks_rl {
+                        x_cursor - lw
+                    } else {
+                        x_cursor + lw
+                    };
+                }
+                let r = Rect::new(
+                    start_x.min(x_cursor),
+                    origin.y0,
+                    start_x.max(x_cursor),
+                    origin.y0 + cell_inner_h,
+                );
+                let pb = ParagraphBox {
+                    part_id: p.part_id.clone(),
+                    paragraph_id: p.paragraph_id,
+                    style_id: p.style_id.clone(),
+                    rect: r,
+                    content_rect: r,
+                    utf16_len: p.utf16_len,
+                    is_rtl: p.is_rtl,
+                    empty_line_height_pt: p.empty_line_height_pt,
+                    empty_baseline_y_pt: origin.y0 + factor * cell_inner_h,
+                    empty_caret_x_pt: r.x0 + 0.5 * r.width(),
+                    lines: Arc::from(shifted_lines),
+                    borders: Arc::from(Vec::new()),
+                    shadings: Arc::from(Vec::new()),
+                    proof_spans: Arc::from(Vec::new()),
+                    proof_squiggles: Arc::from(Vec::new()),
+                    space_before_collapsed_pt: sb_col,
+                    space_after_collapsed_pt: p.para_style.space_after_pt,
+                    contextual_spacing_applied: ctx_applied,
+                    keep_next: p.para_style.keep_next(),
+                    keep_lines: p.para_style.keep_lines(),
+                    page_break_before: p.para_style.page_break_before(),
+                    sdt_controls: Arc::from(Vec::new()),
+                };
+                (pb, x_cursor)
+            };
+            out.push(BlockBox::Paragraph(Arc::new(para_box)));
+            if flags.record_settlement && !settlement.paragraph_pages.contains_key(&p.paragraph_id) {
+                record_settled_para_metadata(Some(ap), p, flags.collect_tc, settlement);
+            }
+            cur_x = next_x;
+            if !suppress_empty_mark {
+                prev_para = Some(p);
+            }
+        }
+        out
     }
 
     fn layout_cell_blocks(
@@ -6505,6 +6815,9 @@ mod row_pagination {
         flags: CellLayoutFlags,
         settlement: &mut FieldSettlementState,
     ) -> Vec<BlockBox> {
+        if flags.text_direction.is_vertical_flow() {
+            return layout_vertical_cell_blocks(ap, blocks, origin, flags, settlement);
+        }
         let mut out: Vec<BlockBox> = Vec::with_capacity(blocks.len());
         let mut cur_y = origin.y0;
         let mut prev_para: Option<&BuiltParagraphLines> = None;

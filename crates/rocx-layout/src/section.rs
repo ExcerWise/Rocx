@@ -8,6 +8,7 @@ use kurbo::Rect;
 use rocx_contracts::{
     DocumentViewMode, LineNumberRestart, LineNumberingSpec, NodeId, PageMargins, PageSize,
 };
+use rocx_fonts::TextDirection;
 use rocx_store::{OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace, settings_part_id};
 
 use crate::LayoutError;
@@ -277,6 +278,7 @@ pub(crate) struct SectionSpec {
     pub(crate) hf_rels: [Option<Arc<str>>; 6],
     pub(crate) footnote_pr: RawNotePr,
     pub(crate) endnote_pr: RawNotePr,
+    pub(crate) text_direction: TextDirection,
 }
 
 impl SectionSpec {
@@ -318,7 +320,12 @@ impl SectionSpec {
             hf_rels: Default::default(),
             footnote_pr: RawNotePr::default(),
             endnote_pr: RawNotePr::default(),
+            text_direction: TextDirection::LrTb,
         }
+    }
+
+    pub(crate) fn content_height_pt(&self) -> f64 {
+        (self.height_pt - self.margin_top_pt - self.margin_bottom_pt).max(18.0)
     }
 }
 
@@ -536,6 +543,7 @@ pub(crate) fn parse_section_spec(
     let mut footnote_pr = RawNotePr::default();
     let mut endnote_pr = RawNotePr::default();
     let mut sec_bidi = false;
+    let mut text_direction = TextDirection::LrTb;
 
     if let Some(sp) = sect_pr {
         for child in &sp.children {
@@ -575,6 +583,11 @@ pub(crate) fn parse_section_spec(
                 "titlePg" => title_pg = wml_attr(el, "val").is_none_or(on_off_str),
                 "noEndnote" => no_endnote = wml_attr(el, "val").is_none_or(on_off_str),
                 "bidi" => sec_bidi = wml_attr(el, "val").is_none_or(on_off_str),
+                "textDirection" => {
+                    if let Some(dir) = wml_attr(el, "val").and_then(TextDirection::parse_wml) {
+                        text_direction = dir;
+                    }
+                }
                 "type" => break_type = parse_break_type(wml_attr(el, "val")),
                 "pgNumType" => {
                     if let Some(s) = wml_attr(el, "start").and_then(|v| v.parse::<u32>().ok()) {
@@ -688,6 +701,7 @@ pub(crate) fn parse_section_spec(
         hf_rels,
         footnote_pr,
         endnote_pr,
+        text_direction,
     };
     apply_view_mode_section_overrides(options, sec_bidi, &mut spec);
     spec
@@ -1255,7 +1269,8 @@ fn shift_table_xy(t: &mut TableBox, dx: f64, dy: f64) {
 
 /// Shared line-coordinate shifter used both by initial placement (`reset_y0 = true`) and post-layout shifts (`reset_y0 = false`).
 pub(crate) fn shift_line_contents_xy(line: &mut LineBox, dx: f64, dy: f64, reset_y0: bool) {
-    line.rect = if reset_y0 {
+    let is_vert = line.vertical_mode.is_vertical_flow();
+    line.rect = if reset_y0 && !is_vert {
         Rect::new(
             line.rect.x0 + dx,
             dy,
@@ -1265,7 +1280,11 @@ pub(crate) fn shift_line_contents_xy(line: &mut LineBox, dx: f64, dy: f64, reset
     } else {
         shift_rect(line.rect, dx, dy)
     };
-    line.baseline_y_pt += dy;
+    if is_vert {
+        line.baseline_y_pt += dx;
+    } else {
+        line.baseline_y_pt += dy;
+    }
 
     for r in Arc::make_mut(&mut line.runs) {
         r.x_pt += dx;

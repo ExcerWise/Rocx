@@ -307,6 +307,7 @@ fn build_positioned_line(
         glyphs: Arc::from(glyphs),
         variation_coords: None,
         synthetic_text: (!text.is_empty()).then(|| Arc::new(text.to_owned())),
+        vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
     }
 }
 

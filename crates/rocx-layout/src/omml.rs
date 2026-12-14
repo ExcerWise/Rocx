@@ -1518,6 +1518,7 @@ fn shape_math_text_box(
         glyphs: Arc::from(glyphs),
         variation_coords: None,
         synthetic_text: None,
+        vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
     };
 
     SubMathBox {

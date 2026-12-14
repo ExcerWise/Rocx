@@ -14,6 +14,7 @@ pub mod registry;
 pub mod script;
 pub mod shaper;
 pub mod symbol;
+pub mod vertical;
 
 pub use limits::{
     DEFAULT_SHAPE_CACHE_CAPACITY, MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES,
@@ -32,9 +33,14 @@ pub use registry::{
 };
 pub use script::{FontFallbackSpec, ScriptRun, WordFontSlot, segment_paragraph_runs};
 pub use shaper::{
-    GlyphSynthesis, ShapedFontSpan, ShapedGlyph, ShapedRun, ShapingOptions, shape_run,
+    GlyphSynthesis, ShapedFontSpan, ShapedGlyph, ShapedRun, ShapingOptions, font_substitutes_vert,
+    shape_run,
 };
 pub use symbol::{SymbolEncoding, detect_symbol_encoding, remap_symbol_char};
+pub use vertical::{
+    BodyTextVertical, TextDirection, VerticalLayoutMode, VerticalOrientation,
+    VerticalRunOrientation, resolve_char_run_orientation, uax50_vertical_orientation,
+};
 
 /// Errors produced by font decoding, validation, and registry operations.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

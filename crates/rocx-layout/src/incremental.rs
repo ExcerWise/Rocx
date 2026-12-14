@@ -7,7 +7,7 @@ use rocx_contracts::{
     HyphenationSettings, MarkupFilter, MarkupViewMode, NodeId, PartId, RevisionId,
 };
 use rocx_fonts::script::FontFallbackSpec;
-use rocx_fonts::{ShapingOptions, TextMeasurer};
+use rocx_fonts::{ShapingOptions, TextDirection, TextMeasurer, VerticalLayoutMode};
 use rocx_proof::ProofEngine;
 use rocx_store::{
     BibliographyStore, ImpactClass, ModelChange, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
@@ -809,23 +809,17 @@ impl<'a> IncrementalRunHooks<'a> {
         &mut self,
         args: BuiltItemQueryArgs<'_>,
     ) -> Option<BuiltItemReuse> {
+        let (build_key, flags, node_id, needs_num, has_dyn) =
+            self.compute_block_build_key(&args);
         let BuiltItemQueryArgs {
             section_index,
-            col_width,
-            grid_pitch_pt,
+            col_width: _,
+            grid_pitch_pt: _,
             blk,
-            numbering,
-            seq_counters,
-            pass,
+            numbering: _,
+            seq_counters: _,
+            pass: _,
         } = args;
-        let (build_key, flags, node_id, needs_num, has_dyn) = self.compute_block_build_key(
-            col_width,
-            grid_pitch_pt,
-            blk,
-            numbering,
-            seq_counters,
-            pass,
-        );
         self.seen_build_keys.insert(build_key);
         if matches!(
             blk,
@@ -885,11 +879,11 @@ impl<'a> IncrementalRunHooks<'a> {
         let pre_num_hash = args.pre_numbering.stable_hash();
         let pre_seq_hash = hash_seq_counters(&args.pre_seq);
         let (build_key, flags, node_id, needs_num, has_dyn) = self.compute_block_build_key_hashes(
+            args.section_index,
             args.col_width,
             args.grid_pitch_pt,
             args.block,
-            pre_num_hash,
-            pre_seq_hash,
+            (pre_num_hash, pre_seq_hash),
             args.pass,
         );
         self.seen_build_keys.insert(build_key);
@@ -961,13 +955,9 @@ impl<'a> IncrementalRunHooks<'a> {
 
     fn compute_block_build_key(
         &mut self,
-        col_width: f64,
-        grid_pitch_pt: Option<f64>,
-        blk: &PrewalkedBlock,
-        numbering: &NumberingResolver,
-        seq_counters: &BTreeMap<String, u32>,
-        pass: &LayoutPassContext<'_>,
+        args: &BuiltItemQueryArgs<'_>,
     ) -> ([u8; 32], BlockScanFlags, NodeId, bool, bool) {
+        let blk = args.blk;
         let (needs_num, has_dyn) = match blk {
             PrewalkedBlock::Paragraph(pre) => {
                 let (_, flags) = element_digest_cached(self.element_digests, &pre.story.element);
@@ -980,32 +970,32 @@ impl<'a> IncrementalRunHooks<'a> {
             PrewalkedBlock::SubDocument(_) => (false, false),
         };
         let pre_num_hash = if needs_num {
-            numbering.snapshot().stable_hash()
+            args.numbering.snapshot().stable_hash()
         } else {
             0
         };
         let pre_seq_hash = if has_dyn {
-            hash_seq_counters(seq_counters)
+            hash_seq_counters(args.seq_counters)
         } else {
             0
         };
         self.compute_block_build_key_hashes(
-            col_width,
-            grid_pitch_pt,
+            args.section_index,
+            args.col_width,
+            args.grid_pitch_pt,
             blk,
-            pre_num_hash,
-            pre_seq_hash,
-            pass,
+            (pre_num_hash, pre_seq_hash),
+            args.pass,
         )
     }
 
     fn compute_block_build_key_hashes(
         &mut self,
+        section_index: usize,
         col_width: f64,
         grid_pitch_pt: Option<f64>,
         blk: &PrewalkedBlock,
-        pre_num_hash: u64,
-        pre_seq_hash: u64,
+        (pre_num_hash, pre_seq_hash): (u64, u64),
         pass: &LayoutPassContext<'_>,
     ) -> ([u8; 32], BlockScanFlags, NodeId, bool, bool) {
         let (kind_tag, part_id, node_id, elem_digest, flags, needs_num, extra_enclosing_digest) =
@@ -1063,6 +1053,12 @@ impl<'a> IncrementalRunHooks<'a> {
         hash_opt_f64(&mut h, grid_pitch_pt);
         h.update(self.env.shaping_env_digest);
         hash_hyphenation_settings(&mut h, self.env.hyphenation);
+        if let Some(sec_spec) = pass.section_specs.get(section_index)
+            && sec_spec.text_direction != TextDirection::LrTb
+        {
+            let mode: VerticalLayoutMode = sec_spec.text_direction.to_layout_mode();
+            h.update([mode as u8]);
+        }
         if needs_num {
             h.update([1]);
             h.update(pre_num_hash.to_le_bytes());
@@ -4436,6 +4432,9 @@ fn hash_section_spec(spec: &SectionSpec) -> [u8; 32] {
         spec.form_prot.map_or(0, |b| if b { 2 } else { 1 }),
         spec.v_align as u8,
     ]);
+    if spec.text_direction != TextDirection::LrTb {
+        h.update([spec.text_direction as u8]);
+    }
     match spec.paper_src {
         Some(ps) => {
             h.update([1, u8::from(ps.first_page_tray.is_some()), u8::from(ps.other_pages_tray.is_some())]);

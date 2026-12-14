@@ -1752,4 +1752,78 @@ mod pdf_export {
             "expected table summary attribute in tagged PDF"
         );
     }
+
+    #[test]
+    fn pdf_export_renders_btlr_table_cell_and_tbrl_vertical_section_cleanly() {
+        let wml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>縦書見出し ABC</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tblGrid><w:gridCol w:w="720"/><w:gridCol w:w="2880"/></w:tblGrid>
+      <w:tr>
+        <w:tc>
+          <w:tcPr><w:textDirection w:val="btLr"/></w:tcPr>
+          <w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>Quarter 1 Header</w:t></w:r></w:p>
+        </w:tc>
+        <w:tc>
+          <w:tcPr><w:textDirection w:val="tbRlV"/></w:tcPr>
+          <w:p><w:r><w:t>RightRotated</w:t></w:r></w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:sectPr>
+      <w:pgSz w:w="7200" w:h="7200"/>
+      <w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/>
+      <w:textDirection w:val="tbRl"/>
+    </w:sectPr>
+  </w:body>
+</w:document>"#;
+        let pkg = build_docx_package(wml, None, None);
+        let fonts_a = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let fonts_b = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let opts = ExportOptions {
+            pdf: PdfExportOptions {
+                include_tags: true,
+                ..PdfExportOptions::default()
+            },
+            ..ExportOptions::default()
+        };
+        let (pdf_a, warnings_a) = export_document_to_pdf(
+            &ExportContext {
+                package: &pkg,
+                layout: None,
+                fonts: Some(&fonts_a),
+            },
+            &opts,
+        )
+        .expect("export vertical PDF A");
+        let (pdf_b, warnings_b) = export_document_to_pdf(
+            &ExportContext {
+                package: &pkg,
+                layout: None,
+                fonts: Some(&fonts_b),
+            },
+            &opts,
+        )
+        .expect("export vertical PDF B");
+        assert!(warnings_a.is_empty(), "warnings A: {warnings_a:?}");
+        assert!(warnings_b.is_empty(), "warnings B: {warnings_b:?}");
+        assert!(pdf_a.starts_with(b"%PDF-1."));
+        assert!(pdf_a.windows(5).any(|w| w == b"%%EOF"));
+        assert_eq!(pdf_a, pdf_b, "vertical PDF export must be deterministic");
+
+        let streams = extract_flate_text_streams(&pdf_a);
+        let joined = streams.join("\n");
+        let tokens: Vec<&str> = joined.split_whitespace().collect();
+        // Rotated `btLr`/`tbRlV` runs push 90-deg transforms (`cm`) and emit text (`Tj`/`TJ`) or vector paths.
+        assert!(
+            tokens.contains(&"cm"),
+            "expected transformation matrix `cm` in rotated vertical PDF stream"
+        );
+        assert!(
+            tokens.contains(&"BT") && tokens.contains(&"ET"),
+            "expected text objects in vertical PDF stream"
+        );
+    }
 }

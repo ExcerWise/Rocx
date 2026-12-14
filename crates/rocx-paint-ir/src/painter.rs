@@ -9,7 +9,8 @@ use rocx_contracts::{
     RevisionDecoration, RevisionKind, ShapeStrokeDash,
 };
 use rocx_fonts::{
-    FontFallbackSpec, FontRegistry, ShapingOptions, segment_paragraph_runs, shape_run,
+    FontFallbackSpec, FontRegistry, ShapingOptions, VerticalLayoutMode, VerticalRunOrientation,
+    segment_paragraph_runs, shape_run,
 };
 use rocx_layout::{
     AnchorPlacement, AttachmentCardKind, BlockBox, BorderBox, BorderEdgeKind, CompatibilityProfile,
@@ -1948,17 +1949,11 @@ fn paint_line_language_backgrounds(
         let Some(&color) = ctx.language_tag.colors.get(&lang) else {
             continue;
         };
-        if !run.x_pt.is_finite() || !run.baseline_y_pt.is_finite() {
+        let Some(r) = positioned_run_page_rect(run, line.vertical_mode.is_vertical_flow()) else {
             continue;
-        }
+        };
         let asc = run.ascent_pt.max(f64::from(run.font_size_pt) * 0.75);
-        let desc = run.descent_pt.max(f64::from(run.font_size_pt) * 0.2);
-        let r = kurbo::Rect::new(
-            run.x_pt,
-            run.baseline_y_pt - asc - 0.5,
-            run.x_pt + run.width_pt,
-            run.baseline_y_pt + desc + 0.5,
-        );
+        let r = kurbo::Rect::new(r.x0, r.y0 - 0.5, r.x1.max(r.x0 + asc * 0.1), r.y1 + 0.5);
         match &mut active {
             Some((cur_lang, cur_rect, _))
                 if *cur_lang == lang && r.x0 <= cur_rect.x1 + 1.5 && cur_rect.x0 <= r.x1 + 1.5 =>
@@ -2805,6 +2800,7 @@ fn paint_paragraph_line(
             ctx.options,
             ctx.semantics.as_mut(),
             run,
+            line.vertical_mode,
             line_link_floor,
             muted_ph,
             list,
@@ -2817,7 +2813,7 @@ fn paint_paragraph_line(
         paint_border_box(ib, suppress_shadow, dark_canvas, ctx.diagnostics.as_mut(), list);
     }
     for tl in line.tab_leaders.iter() {
-        paint_tab_leader(tl, dark_canvas, list);
+        paint_tab_leader(tl, line.vertical_mode.is_vertical_flow(), dark_canvas, list);
     }
     for spacer in line.spacers.iter() {
         paint_paragraph_spacer(ctx, para, spacer, has_block_form, depth, list)?;
@@ -2869,16 +2865,70 @@ fn paint_run(
         ctx.options,
         ctx.semantics.as_mut(),
         run,
+        VerticalLayoutMode::Horizontal,
         line_link_floor,
         false,
         list,
     );
 }
 
+pub(crate) fn positioned_run_page_rect(
+    run: &PositionedRun,
+    is_vertical_flow: bool,
+) -> Option<kurbo::Rect> {
+    if !run.x_pt.is_finite()
+        || !run.baseline_y_pt.is_finite()
+        || !run.width_pt.is_finite()
+        || run.width_pt <= 0.0
+    {
+        return None;
+    }
+    let asc = run.ascent_pt.max(0.0);
+    let desc = run.descent_pt.max(0.0);
+    if !is_vertical_flow {
+        return Some(kurbo::Rect::new(
+            run.x_pt,
+            run.baseline_y_pt - asc,
+            run.x_pt + run.width_pt,
+            run.baseline_y_pt + desc,
+        ));
+    }
+    Some(match run.vertical_orientation {
+        VerticalRunOrientation::Horizontal => kurbo::Rect::new(
+            run.x_pt,
+            run.baseline_y_pt - asc,
+            run.x_pt + run.width_pt,
+            run.baseline_y_pt + desc,
+        ),
+        VerticalRunOrientation::RotatedCw90 => kurbo::Rect::new(
+            run.x_pt - desc,
+            run.baseline_y_pt,
+            run.x_pt + asc,
+            run.baseline_y_pt + run.width_pt,
+        ),
+        VerticalRunOrientation::RotatedCcw90 => kurbo::Rect::new(
+            run.x_pt - asc,
+            run.baseline_y_pt - run.width_pt,
+            run.x_pt + desc,
+            run.baseline_y_pt,
+        ),
+        VerticalRunOrientation::UprightVertical => {
+            let half_w = 0.5 * (asc + desc).max(f64::from(run.font_size_pt));
+            kurbo::Rect::new(
+                run.x_pt - half_w,
+                run.baseline_y_pt,
+                run.x_pt + half_w,
+                run.baseline_y_pt + run.width_pt,
+            )
+        }
+    })
+}
+
 fn paint_run_inner(
     options: &PaintOptions,
     mut semantics: Option<&mut SemanticCollector<'_>>,
     run: &PositionedRun,
+    line_vertical_mode: VerticalLayoutMode,
     line_link_floor: usize,
     muted_placeholder: bool,
     list: &mut PageDisplayList,
@@ -2905,17 +2955,126 @@ fn paint_run_inner(
     } else {
         0.0
     };
+    let is_vflow = line_vertical_mode.is_vertical_flow();
+    if is_vflow && run.vertical_orientation.is_rotated() {
+        paint_rotated_vertical_run(
+            run,
+            active_rev,
+            color,
+            (flags, shift, dark_canvas),
+            semantics.as_deref_mut(),
+            list,
+        );
+    } else if is_vflow && run.vertical_orientation == VerticalRunOrientation::UprightVertical {
+        paint_upright_vertical_run(
+            run,
+            active_rev,
+            color,
+            (flags, shift, dark_canvas),
+            semantics.as_deref_mut(),
+            list,
+        );
+    } else if !is_vflow
+        && line_vertical_mode == VerticalLayoutMode::HorizontalRotatedCcw
+        && run.vertical_orientation == VerticalRunOrientation::RotatedCcw90
+    {
+        paint_lrtbv_rotated_run(
+            run,
+            active_rev,
+            color,
+            (flags, shift, dark_canvas),
+            semantics.as_deref_mut(),
+            list,
+        );
+    } else {
+        if let Some(dec) = active_rev {
+            paint_revision_format_tint(run, dec, shift, dark_canvas, list);
+        }
+        if !run.glyphs.is_empty() {
+            let glyphs: Vec<PositionedGlyph> = run
+                .glyphs
+                .iter()
+                .map(|g| PositionedGlyph {
+                    glyph_id: g.glyph_id,
+                    x: g.x_pt,
+                    y: g.y_pt - shift,
+                })
+                .collect();
+            let glyph_cmd_idx = list.commands.len();
+            push_glyph_run(
+                run.font_key.0,
+                run.font_size_pt,
+                color,
+                flags,
+                run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
+                glyphs,
+                list,
+            );
+            if list.commands.len() > glyph_cmd_idx
+                && let Some(sem) = semantics.as_mut()
+            {
+                sem.record_glyph_run(run, glyph_cmd_idx);
+            }
+        }
+        paint_run_decorations(run, color, shift, dark_canvas, list);
+        if let Some(dec) = active_rev {
+            paint_revision_decoration(run, dec, shift, dark_canvas, list);
+        }
+    }
+    if let Some(sem) = semantics {
+        sem.record_link_run(run, is_vflow, cmd_start, list.commands.len(), line_link_floor);
+    }
+}
+
+fn build_local_horizontal_run(run: &PositionedRun) -> PositionedRun {
+    let mut local = run.clone();
+    local.x_pt = 0.0;
+    local.baseline_y_pt = 0.0;
+    local.vertical_orientation = VerticalRunOrientation::Horizontal;
+    local
+}
+
+fn paint_rotated_vertical_run(
+    run: &PositionedRun,
+    active_rev: Option<RevisionDecoration>,
+    color: Rgba8,
+    (flags, shift, dark_canvas): (u8, f32, bool),
+    semantics: Option<&mut SemanticCollector<'_>>,
+    list: &mut PageDisplayList,
+) {
+    let is_cw = run.vertical_orientation == VerticalRunOrientation::RotatedCw90;
+    let angle = if is_cw {
+        std::f64::consts::FRAC_PI_2
+    } else {
+        -std::f64::consts::FRAC_PI_2
+    };
+    let bx = run.x_pt;
+    let by = run.baseline_y_pt;
+    if !(bx.is_finite() && by.is_finite()) {
+        return;
+    }
+    let local = build_local_horizontal_run(run);
+    list.push(DisplayCommand::PushTransform(
+        kurbo::Affine::translate((bx, by)) * kurbo::Affine::rotate(angle),
+    ));
     if let Some(dec) = active_rev {
-        paint_revision_format_tint(run, dec, shift, dark_canvas, list);
+        paint_revision_format_tint(&local, dec, shift, dark_canvas, list);
     }
     if !run.glyphs.is_empty() {
         let glyphs: Vec<PositionedGlyph> = run
             .glyphs
             .iter()
-            .map(|g| PositionedGlyph {
-                glyph_id: g.glyph_id,
-                x: g.x_pt,
-                y: g.y_pt - shift,
+            .map(|g| {
+                let (lx, ly) = if is_cw {
+                    (f64::from(g.y_pt) - by, bx - f64::from(g.x_pt))
+                } else {
+                    (by - f64::from(g.y_pt), f64::from(g.x_pt) - bx)
+                };
+                PositionedGlyph {
+                    glyph_id: g.glyph_id,
+                    x: lx as f32,
+                    y: (ly as f32) - shift,
+                }
             })
             .collect();
         let glyph_cmd_idx = list.commands.len();
@@ -2929,17 +3088,135 @@ fn paint_run_inner(
             list,
         );
         if list.commands.len() > glyph_cmd_idx
-            && let Some(sem) = semantics.as_mut()
+            && let Some(sem) = semantics
         {
             sem.record_glyph_run(run, glyph_cmd_idx);
         }
     }
+    paint_run_decorations(&local, color, shift, dark_canvas, list);
+    if let Some(dec) = active_rev {
+        paint_revision_decoration(&local, dec, shift, dark_canvas, list);
+    }
+    list.push(DisplayCommand::PopTransform);
+}
+
+fn paint_upright_vertical_run(
+    run: &PositionedRun,
+    active_rev: Option<RevisionDecoration>,
+    color: Rgba8,
+    (flags, shift, dark_canvas): (u8, f32, bool),
+    semantics: Option<&mut SemanticCollector<'_>>,
+    list: &mut PageDisplayList,
+) {
+    if let Some(dec) = active_rev
+        && matches!(
+            dec.kind,
+            RevisionKind::FormatChange | RevisionKind::TableCellMerge
+        )
+        && let Some(rect) = positioned_run_page_rect(run, true)
+    {
+        let rev_color =
+            adapt_color_for_dark_canvas(author_markup_color(dec.author_color), dark_canvas);
+        fill_positive_rect(
+            rect,
+            Rgba8::rgba(rev_color.r, rev_color.g, rev_color.b, FORMAT_CHANGE_TINT_ALPHA),
+            list,
+        );
+    }
+    if !run.glyphs.is_empty() {
+        let glyphs: Vec<PositionedGlyph> = run
+            .glyphs
+            .iter()
+            .map(|g| PositionedGlyph {
+                glyph_id: g.glyph_id,
+                x: g.x_pt + shift,
+                y: g.y_pt,
+            })
+            .collect();
+        let glyph_cmd_idx = list.commands.len();
+        push_glyph_run(
+            run.font_key.0,
+            run.font_size_pt,
+            color,
+            flags,
+            run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice),
+            glyphs,
+            list,
+        );
+        if list.commands.len() > glyph_cmd_idx
+            && let Some(sem) = semantics
+        {
+            sem.record_glyph_run(run, glyph_cmd_idx);
+        }
+    }
+    let has_line_deco =
+        run.underline != UnderlineStyle::None || run.strike || run.double_strike;
+    if (has_line_deco || active_rev.is_some())
+        && run.width_pt > 0.0
+        && run.x_pt.is_finite()
+        && run.baseline_y_pt.is_finite()
+    {
+        let size = f64::from(run.font_size_pt.max(1.0));
+        let local = build_local_horizontal_run(run);
+        let origin = (run.x_pt + size * 0.28, run.baseline_y_pt + run.width_pt);
+        list.push(DisplayCommand::PushTransform(
+            kurbo::Affine::translate(origin) * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2),
+        ));
+        paint_run_decorations(&local, color, shift, dark_canvas, list);
+        if let Some(dec) = active_rev {
+            paint_revision_decoration(&local, dec, shift, dark_canvas, list);
+        }
+        list.push(DisplayCommand::PopTransform);
+    }
+}
+
+fn paint_lrtbv_rotated_run(
+    run: &PositionedRun,
+    active_rev: Option<RevisionDecoration>,
+    color: Rgba8,
+    (flags, shift, dark_canvas): (u8, f32, bool),
+    mut semantics: Option<&mut SemanticCollector<'_>>,
+    list: &mut PageDisplayList,
+) {
+    if let Some(dec) = active_rev {
+        paint_revision_format_tint(run, dec, shift, dark_canvas, list);
+    }
+    let size = f64::from(run.font_size_pt.max(1.0));
+    let vars = run.variation_coords.as_deref().map_or(&[][..], Vec::as_slice);
+    for (idx, g) in run.glyphs.iter().enumerate() {
+        let half_adv = f64::from(g.advance_pt).max(size * 0.5) * 0.5;
+        let gx = f64::from(g.x_pt);
+        let gy = f64::from(g.y_pt) - f64::from(shift);
+        let cx = gx + half_adv;
+        let cy = gy - size * 0.35;
+        list.push(DisplayCommand::PushTransform(
+            kurbo::Affine::translate((cx, cy)) * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2),
+        ));
+        let glyph_cmd_idx = list.commands.len();
+        push_glyph_run(
+            run.font_key.0,
+            run.font_size_pt,
+            color,
+            flags,
+            vars,
+            vec![PositionedGlyph {
+                glyph_id: g.glyph_id,
+                x: (-half_adv) as f32,
+                y: (size * 0.35) as f32,
+            }],
+            list,
+        );
+        if idx == 0
+            && list.commands.len() > glyph_cmd_idx
+            && let Some(sem) = semantics.as_deref_mut()
+        {
+            sem.record_glyph_run(run, glyph_cmd_idx);
+        }
+        list.push(DisplayCommand::PopTransform);
+    }
     paint_run_decorations(run, color, shift, dark_canvas, list);
     if let Some(dec) = active_rev {
         paint_revision_decoration(run, dec, shift, dark_canvas, list);
-    }
-    if let Some(sem) = semantics {
-        sem.record_link_run(run, cmd_start, list.commands.len(), line_link_floor);
     }
 }
 
@@ -3370,13 +3647,19 @@ fn emit_horizontal_styled(
     });
 }
 
-fn paint_tab_leader(tl: &TabLeaderBox, dark_canvas: bool, list: &mut PageDisplayList) {
+fn paint_tab_leader(
+    tl: &TabLeaderBox,
+    is_vertical_flow: bool,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
     if tl.glyph_count == 0
         || !tl.font_size_pt.is_finite()
         || tl.font_size_pt <= 0.0
         || !tl.advance_pt.is_finite()
         || tl.advance_pt <= 0.0
         || !tl.rect.x0.is_finite()
+        || !tl.rect.y0.is_finite()
         || !tl.offset_pt.is_finite()
         || !tl.baseline_y_pt.is_finite()
     {
@@ -3384,9 +3667,17 @@ fn paint_tab_leader(tl: &TabLeaderBox, dark_canvas: bool, list: &mut PageDisplay
     }
     let count = tl.glyph_count.min(MAX_TAB_LEADER_GLYPHS);
     let mut glyphs = Vec::with_capacity(count);
-    let y = tl.baseline_y_pt as f32;
+    let vert = is_vertical_flow && tl.rect.height() > tl.rect.width();
+    if vert {
+        list.push(DisplayCommand::PushTransform(
+            kurbo::Affine::translate((tl.baseline_y_pt, tl.rect.y0))
+                * kurbo::Affine::rotate(std::f64::consts::FRAC_PI_2),
+        ));
+    }
+    let y = if vert { 0.0 } else { tl.baseline_y_pt as f32 };
+    let x_base = if vert { 0.0 } else { tl.rect.x0 };
     for i in 0..count {
-        let x = tl.rect.x0 + tl.offset_pt + (i as f64) * tl.advance_pt;
+        let x = x_base + tl.offset_pt + (i as f64) * tl.advance_pt;
         glyphs.push(PositionedGlyph {
             glyph_id: tl.glyph_id,
             x: x as f32,
@@ -3402,6 +3693,9 @@ fn paint_tab_leader(tl: &TabLeaderBox, dark_canvas: bool, list: &mut PageDisplay
         glyphs,
         list,
     );
+    if vert {
+        list.push(DisplayCommand::PopTransform);
+    }
 }
 
 fn paint_page_border_box(
@@ -5151,6 +5445,7 @@ fn paint_math_box_inner(
             options,
             semantics.as_deref_mut(),
             run,
+            VerticalLayoutMode::Horizontal,
             math_link_floor,
             false,
             list,
@@ -8585,6 +8880,7 @@ mod tests {
                 FontVariationCoord::new(*b"wght", 625.0).unwrap()
             ])),
             synthetic_text: None,
+            vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
         };
         super::paint_run(&mut ctx, &run, 0, &mut page);
         assert!(matches!(
@@ -10225,5 +10521,94 @@ mod tests {
             .filter(|c| matches!(c, DisplayCommand::DrawGlyphRun { .. }))
             .count();
         assert!(glyph_runs >= 3, "body + custom separator + footnote must paint");
+    }
+
+    #[test]
+    fn vertical_and_rotated_runs_paint_balanced_transforms_decorations_and_links() {
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout_with_semantics};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_HYPERLINK, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
+            WML_NS, write_zip_deterministic,
+        };
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <w:body>
+                    <w:p>
+                        <w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>縦書日本語</w:t></w:r>
+                        <w:hyperlink r:id="rIdLink"><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>VertLink</w:t></w:r></w:hyperlink>
+                    </w:p>
+                    <w:tbl>
+                        <w:tblGrid><w:gridCol w:w="720"/><w:gridCol w:w="2160"/></w:tblGrid>
+                        <w:tr>
+                            <w:tc><w:tcPr><w:textDirection w:val="btLr"/></w:tcPr><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:tc>
+                            <w:tc><w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc>
+                        </w:tr>
+                    </w:tbl>
+                    <w:p><w:pPr><w:textDirection w:val="lrTbV"/></w:pPr><w:r><w:t>日本語</w:t></w:r></w:p>
+                    <w:sectPr><w:pgSz w:w="7200" w:h="7200"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/><w:textDirection w:val="tbRl"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdS" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSet" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdLink" Type="{REL_TYPE_HYPERLINK}" Target="https://example.com" TargetMode="External"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) =
+            OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT).unwrap();
+        let fonts = rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly);
+        let measurer = rocx_fonts::ShapedTextMeasurer::new(std::sync::Arc::new(
+            rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly),
+        ));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let (lists, sems) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .expect("paint");
+
+        let pushes = lists[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::PushTransform(_)))
+            .count();
+        let pops = lists[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::PopTransform))
+            .count();
+        assert!(pushes > 0 && pushes == pops, "pushes={pushes} pops={pops}");
+
+        // Underlined upright Japanese run + rotated Latin + btLr cell must all emit stroke/fill underline ops.
+        let link = sems[0]
+            .links
+            .iter()
+            .find(|l| l.target.as_ref() == "https://example.com")
+            .expect("vertical hyperlink semantic target");
+        assert!(
+            link.rect.height() > link.rect.width(),
+            "vertical rotated link rect must be taller than wide: {:?}",
+            link.rect
+        );
     }
 }

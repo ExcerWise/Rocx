@@ -7,7 +7,9 @@ use rocx_contracts::{
     AuthorColorIndex, DocumentViewMode, FontVariationCoord, ImageEffectsSpec, MarkupFilter,
     MarkupViewMode, NodeId, ParagraphComposerMode, PartId, RevisionDecoration, ShapeStrokeDash,
 };
-use rocx_fonts::{FontKey, GlyphSynthesis};
+use rocx_fonts::{
+    FontKey, GlyphSynthesis, TextDirection, VerticalLayoutMode, VerticalRunOrientation,
+};
 use rocx_proof::ProofSpan;
 use serde::{Deserialize, Serialize};
 
@@ -457,6 +459,8 @@ pub struct PageLayout {
     pub author_colors: BTreeMap<String, AuthorColorIndex>,
     /// Margin line numbers emitted for this page (`w:sectPr/w:lnNumType`).
     pub line_numbers: Arc<[PositionedLineNumber]>,
+    /// Section writing and column flow direction (`w:sectPr/w:textDirection`).
+    pub text_direction: TextDirection,
 }
 
 /// Positioned line number rendered in the column margin (`w:sectPr/w:lnNumType`).
@@ -600,6 +604,9 @@ impl PageLayout {
                 h.write_str(&ln.font_family);
                 h.write_f32(ln.font_size_pt);
             }
+        }
+        if self.text_direction != TextDirection::LrTb {
+            h.write_u8(self.text_direction as u8);
         }
         h.finish()
     }
@@ -785,6 +792,8 @@ pub struct LineBox {
     pub has_change_bar: bool,
     /// Author color for the margin change bar when `has_change_bar` is true.
     pub change_bar_author_color: Option<AuthorColorIndex>,
+    /// Vertical line-flow / glyph-orientation mode active on this line.
+    pub vertical_mode: VerticalLayoutMode,
 }
 
 /// Semantic kind of non-printing formatting mark attached to a [`LineBox`].
@@ -903,6 +912,8 @@ pub struct PositionedRun {
     pub variation_coords: Option<Arc<Vec<FontVariationCoord>>>,
     /// Literal UTF-8 text backing synthetic, field, list marker, chart, diagram, and balloon runs.
     pub synthetic_text: Option<Arc<String>>,
+    /// Vertical glyph orientation for runs inside vertical lines or rotated table cells.
+    pub vertical_orientation: VerticalRunOrientation,
 }
 
 /// Compact positioned glyph slot (`<= 32` bytes on 64-bit).
@@ -1318,6 +1329,8 @@ pub struct TableCellBox {
     pub rect: kurbo::Rect,
     /// Content blocks laid out inside this cell.
     pub blocks: Arc<[BlockBox]>,
+    /// Cell text direction (`w:tcPr/w:textDirection`).
+    pub text_direction: TextDirection,
 }
 
 /// Header/footer variant role (Task 7).
@@ -1658,6 +1671,9 @@ fn hash_line(h: &mut LayoutHasher, line: &LineBox) {
             h.write_rect(img.rect);
         }
     }
+    if line.vertical_mode != VerticalLayoutMode::Horizontal {
+        h.write_u8(line.vertical_mode as u8);
+    }
 }
 
 fn hash_comment_highlights(h: &mut LayoutHasher, highlights: &[PositionedCommentHighlight]) {
@@ -1731,6 +1747,9 @@ fn hash_run(h: &mut LayoutHasher, run: &PositionedRun) {
         h.write_f32(g.advance_pt);
         h.write_u16(g.utf16_len);
     }
+    if run.vertical_orientation != VerticalRunOrientation::Horizontal {
+        h.write_u8(run.vertical_orientation as u8);
+    }
 }
 
 fn hash_table(h: &mut LayoutHasher, t: &TableBox) {
@@ -1750,6 +1769,9 @@ fn hash_table(h: &mut LayoutHasher, t: &TableBox) {
             h.write_u64(cell.row_span as u64);
             h.write_rect(cell.rect);
             hash_blocks(h, &cell.blocks);
+            if cell.text_direction != TextDirection::LrTb {
+                h.write_u8(cell.text_direction as u8);
+            }
         }
     }
     hash_borders(h, &t.borders);
@@ -2275,7 +2297,9 @@ mod tests {
         AuthorColorIndex, DocumentViewMode, MarkupFilter, MarkupViewMode, NodeId, PartId,
         RevisionDecoration,
     };
-    use rocx_fonts::{FontKey, GlyphSynthesis};
+    use rocx_fonts::{
+        FontKey, GlyphSynthesis, TextDirection, VerticalLayoutMode, VerticalRunOrientation,
+    };
     use rocx_proof::{ProofCategory, ProofSeverity, ProofSpan};
 
     use super::{
@@ -2336,6 +2360,7 @@ mod tests {
             comment_balloons: Vec::new(),
             author_colors: BTreeMap::new(),
             line_numbers: Arc::from([]),
+            text_direction: TextDirection::LrTb,
         }
     }
 
@@ -2368,6 +2393,7 @@ mod tests {
             glyphs: Arc::from([]),
             variation_coords: None,
             synthetic_text: None,
+            vertical_orientation: VerticalRunOrientation::Horizontal,
         };
         let tl = TabLeaderBox {
             rect: kurbo::Rect::new(96.0, 72.0, 200.0, 86.0),
@@ -2407,6 +2433,7 @@ mod tests {
             language_spans: Arc::from([]),
             has_change_bar: false,
             change_bar_author_color: None,
+            vertical_mode: VerticalLayoutMode::Horizontal,
         };
         ParagraphBox {
             part_id,
@@ -2553,6 +2580,16 @@ mod tests {
         });
         assert_diff("line.ended_with_hyphen", |p| {
             mutate_line(p, |l| l.ended_with_hyphen = true);
+        });
+        assert_diff("line.vertical_mode", |p| {
+            mutate_line(p, |l| l.vertical_mode = VerticalLayoutMode::VerticalUax50Rl);
+        });
+        assert_diff("run.vertical_orientation", |p| {
+            mutate_line(p, |l| {
+                let mut runs = l.runs.to_vec();
+                runs[0].vertical_orientation = VerticalRunOrientation::RotatedCcw90;
+                l.runs = Arc::from(runs);
+            });
         });
         assert_diff("line.change_bar_author_color", |p| {
             mutate_line(p, |l| l.change_bar_author_color = Some(AuthorColorIndex(1)));

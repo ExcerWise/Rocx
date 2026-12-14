@@ -117,6 +117,21 @@ pub fn caret_at(layout: &DocumentLayout, pos: &CaretPosition) -> Option<CaretRec
     let clamped = pos.utf16_offset.min(first_frag.para.utf16_len);
 
     if let Some((line_frag, line)) = select_line_for_offset(&frags, clamped) {
+        if line.vertical_mode.is_vertical_flow() {
+            let (caret_y, is_rtl) = caret_y_and_dir_on_vertical_line(line_frag.para, line, clamped);
+            let width_pt = if line.rect.width() > 0.1 {
+                line.rect.width()
+            } else {
+                line_frag.para.empty_line_height_pt.max(1.0)
+            };
+            return Some(CaretRect::new(
+                line_frag.page_index,
+                line.rect.x0,
+                caret_y,
+                width_pt,
+                is_rtl,
+            ));
+        }
         let (x_pt, is_rtl) = caret_x_and_dir_on_line(line_frag.para, line, clamped);
         let y_pt = line.rect.y0;
         let height_pt = if line.rect.height() > 0.1 {
@@ -516,6 +531,105 @@ fn collect_run_clusters(run: &PositionedRun) -> Vec<VisualCluster> {
     clusters
 }
 
+fn collect_vertical_run_clusters(run: &PositionedRun, btt: bool) -> Vec<VisualCluster> {
+    let mut clusters: Vec<VisualCluster> = Vec::new();
+    let mut cur_y = run.baseline_y_pt;
+    for g in run.glyphs.iter() {
+        let adv = f64::from(g.advance_pt).max(0.0);
+        let (gy0, gy1) = if btt {
+            (cur_y - adv, cur_y)
+        } else {
+            (cur_y, cur_y + adv)
+        };
+        cur_y = if btt { cur_y - adv } else { cur_y + adv };
+        if let Some(last) = clusters.last_mut()
+            && last.utf16_start == g.cluster_utf16
+        {
+            last.utf16_len = last.utf16_len.max(u32::from(g.utf16_len));
+            last.x0 = last.x0.min(gy0);
+            last.x1 = last.x1.max(gy1);
+        } else {
+            clusters.push(VisualCluster {
+                utf16_start: g.cluster_utf16,
+                utf16_len: u32::from(g.utf16_len.max(1)),
+                x0: gy0,
+                x1: gy1,
+            });
+        }
+    }
+    clusters
+}
+
+fn caret_y_in_vertical_run(run: &PositionedRun, offset: u32, btt: bool) -> f64 {
+    let r_end = run.utf16_start.saturating_add(run.utf16_len);
+    let (start_y, end_y) = if btt {
+        (run.baseline_y_pt, run.baseline_y_pt - run.width_pt)
+    } else {
+        (run.baseline_y_pt, run.baseline_y_pt + run.width_pt)
+    };
+    if offset <= run.utf16_start {
+        return start_y;
+    }
+    if offset >= r_end {
+        return end_y;
+    }
+    let clusters = collect_vertical_run_clusters(run, btt);
+    for cl in &clusters {
+        let c_end = cl.utf16_start.saturating_add(cl.utf16_len);
+        if cl.utf16_start <= offset && offset < c_end {
+            let t =
+                ((offset - cl.utf16_start) as f64 / cl.utf16_len.max(1) as f64).clamp(0.0, 1.0);
+            return if btt {
+                cl.x1 - t * (cl.x1 - cl.x0)
+            } else {
+                cl.x0 + t * (cl.x1 - cl.x0)
+            };
+        }
+    }
+    let raw_t = ((offset - run.utf16_start) as f64 / run.utf16_len.max(1) as f64).clamp(0.0, 1.0);
+    if btt {
+        start_y - raw_t * run.width_pt
+    } else {
+        start_y + raw_t * run.width_pt
+    }
+}
+
+fn caret_y_and_dir_on_vertical_line(p: &ParagraphBox, line: &LineBox, offset: u32) -> (f64, bool) {
+    let btt = line.vertical_mode.flows_bottom_to_top();
+    if !line_has_editable_content(line) {
+        return (p.empty_baseline_y_pt, p.is_rtl);
+    }
+    for run in line.runs.iter().filter(|r| is_editable_run(r)) {
+        let r_end = run.utf16_start.saturating_add(run.utf16_len);
+        if run.utf16_start <= offset && offset < r_end {
+            return (caret_y_in_vertical_run(run, offset, btt), run.is_rtl);
+        }
+    }
+    for sp in line.spacers.iter().filter(|s| is_visible_spacer(s)) {
+        let sp_end = sp.utf16_start.saturating_add(sp.utf16_len);
+        if sp.utf16_start <= offset && offset < sp_end {
+            let t = ((offset - sp.utf16_start) as f64 / sp.utf16_len.max(1) as f64)
+                .clamp(0.0, 1.0);
+            let y = if btt {
+                sp.y_pt + sp.width_pt - t * sp.width_pt
+            } else {
+                sp.y_pt + t * sp.width_pt
+            };
+            return (y, sp.is_rtl);
+        }
+    }
+    for run in line.runs.iter().rev().filter(|r| is_editable_run(r)) {
+        if offset >= run.utf16_start.saturating_add(run.utf16_len) {
+            return (caret_y_in_vertical_run(run, offset, btt), run.is_rtl);
+        }
+    }
+    if btt {
+        (line.rect.y1, p.is_rtl)
+    } else {
+        (line.rect.y0, p.is_rtl)
+    }
+}
+
 fn caret_x_in_run(run: &PositionedRun, offset: u32) -> f64 {
     let r_end = run.utf16_start.saturating_add(run.utf16_len);
     if offset <= run.utf16_start {
@@ -771,7 +885,118 @@ fn rect_distance_sq(r: Rect, pt: Point) -> f64 {
     dx * dx + dy * dy
 }
 
+fn hit_test_vertical_run(
+    p: &ParagraphBox,
+    run: &PositionedRun,
+    y: f64,
+    btt: bool,
+) -> HitTestResult {
+    let clusters = collect_vertical_run_clusters(run, btt);
+    let (utf16_offset, trailing) = if !clusters.is_empty() {
+        let chosen = clusters
+            .iter()
+            .find(|c| y >= c.x0 && y <= c.x1)
+            .or_else(|| {
+                clusters.iter().min_by(|a, b| {
+                    horizontal_dist(a.x0, a.x1, y).total_cmp(&horizontal_dist(b.x0, b.x1, y))
+                })
+            })
+            .expect("clusters non-empty");
+        let mid = (chosen.x0 + chosen.x1) * 0.5;
+        let is_trailing = if btt { y < mid } else { y >= mid };
+        let off = if is_trailing {
+            chosen.utf16_start.saturating_add(chosen.utf16_len)
+        } else {
+            chosen.utf16_start
+        };
+        (off, is_trailing)
+    } else if run.width_pt <= 1e-6 {
+        (run.utf16_start, false)
+    } else {
+        let (y0, y1) = if btt {
+            (run.baseline_y_pt - run.width_pt, run.baseline_y_pt)
+        } else {
+            (run.baseline_y_pt, run.baseline_y_pt + run.width_pt)
+        };
+        let raw_t = ((y - y0) / (y1 - y0).max(1e-6)).clamp(0.0, 1.0);
+        let logical_t = if btt { 1.0 - raw_t } else { raw_t };
+        let is_trailing = logical_t >= 0.5;
+        let off = run
+            .utf16_start
+            .saturating_add((logical_t * f64::from(run.utf16_len)).round() as u32);
+        (off, is_trailing)
+    };
+    HitTestResult {
+        position: CaretPosition {
+            part_id: p.part_id.clone(),
+            paragraph_id: p.paragraph_id,
+            utf16_offset,
+        },
+        trailing,
+        target_kind: HitTargetKind::Text,
+    }
+}
+
+fn vertical_run_y_span(run: &PositionedRun, btt: bool) -> (f64, f64) {
+    if btt {
+        (run.baseline_y_pt - run.width_pt, run.baseline_y_pt)
+    } else {
+        (run.baseline_y_pt, run.baseline_y_pt + run.width_pt)
+    }
+}
+
+fn hit_test_vertical_line(p: &ParagraphBox, line: &LineBox, point: Point) -> HitTestResult {
+    let btt = line.vertical_mode.flows_bottom_to_top();
+    if !line_has_editable_content(line) {
+        return HitTestResult {
+            position: CaretPosition {
+                part_id: p.part_id.clone(),
+                paragraph_id: p.paragraph_id,
+                utf16_offset: line.utf16_start,
+            },
+            trailing: false,
+            target_kind: HitTargetKind::Text,
+        };
+    }
+    if let Some(exact) = line
+        .runs
+        .iter()
+        .filter(|r| is_editable_run(r))
+        .find(|r| {
+            let (y0, y1) = vertical_run_y_span(r, btt);
+            point.y >= y0 && point.y <= y1
+        })
+    {
+        return hit_test_vertical_run(p, exact, point.y, btt);
+    }
+    if let Some(nearest) = line
+        .runs
+        .iter()
+        .filter(|r| is_editable_run(r))
+        .min_by(|a, b| {
+            let (ay0, ay1) = vertical_run_y_span(a, btt);
+            let (by0, by1) = vertical_run_y_span(b, btt);
+            horizontal_dist(ay0, ay1, point.y).total_cmp(&horizontal_dist(by0, by1, point.y))
+        })
+    {
+        return hit_test_vertical_run(p, nearest, point.y, btt);
+    }
+    HitTestResult {
+        position: CaretPosition {
+            part_id: p.part_id.clone(),
+            paragraph_id: p.paragraph_id,
+            utf16_offset: line.utf16_start,
+        },
+        trailing: false,
+        target_kind: HitTargetKind::Text,
+    }
+}
+
 fn hit_test_paragraph(p: &ParagraphBox, point: Point) -> HitTestResult {
+    let is_vert = p
+        .lines
+        .first()
+        .is_some_and(|l| l.vertical_mode.is_vertical_flow());
     let mut best_line: Option<&LineBox> = None;
     let mut best_score = f64::INFINITY;
     for line in p.lines.iter() {
@@ -789,7 +1014,11 @@ fn hit_test_paragraph(p: &ParagraphBox, point: Point) -> HitTestResult {
         } else {
             0.0
         };
-        let score = dy * 1_000_000.0 + dx;
+        let score = if is_vert {
+            dx * 1_000_000.0 + dy
+        } else {
+            dy * 1_000_000.0 + dx
+        };
         if score < best_score {
             best_score = score;
             best_line = Some(line);
@@ -807,6 +1036,10 @@ fn hit_test_paragraph(p: &ParagraphBox, point: Point) -> HitTestResult {
             target_kind: HitTargetKind::Text,
         };
     };
+
+    if line.vertical_mode.is_vertical_flow() {
+        return hit_test_vertical_line(p, line, point);
+    }
 
     if !line_has_editable_content(line) {
         return HitTestResult {
@@ -1216,6 +1449,18 @@ fn append_para_selection_rects(
 
     let line_count = p.lines.len();
     for (line_idx, line) in p.lines.iter().enumerate() {
+        if line.vertical_mode.is_vertical_flow() {
+            append_vertical_line_selection_rects(
+                page_index,
+                p,
+                line,
+                sel_s,
+                sel_e,
+                emit_para_break_mark && line_idx + 1 == line_count,
+                out,
+            );
+            continue;
+        }
         let mut x_intervals = collect_line_raw_x_intervals(line, sel_s, sel_e);
 
         if x_intervals.is_empty()
@@ -1287,6 +1532,61 @@ fn collect_line_raw_x_intervals(line: &LineBox, sel_s: u32, sel_e: u32) -> Vec<(
         }
     }
     x_intervals
+}
+
+fn append_vertical_line_selection_rects(
+    page_index: usize,
+    p: &ParagraphBox,
+    line: &LineBox,
+    sel_s: u32,
+    sel_e: u32,
+    emit_para_break_mark: bool,
+    out: &mut Vec<SelectionRect>,
+) {
+    let btt = line.vertical_mode.flows_bottom_to_top();
+    let mut y_intervals: Vec<(f64, f64)> = Vec::new();
+    for sp in line.spacers.iter().filter(|s| is_visible_spacer(s)) {
+        let sp_end = sp.utf16_start.saturating_add(sp.utf16_len);
+        let ov_s = sel_s.max(sp.utf16_start);
+        let ov_e = sel_e.min(sp_end);
+        if ov_s < ov_e && sp.width_pt > 0.0 {
+            y_intervals.push((sp.y_pt, sp.y_pt + sp.width_pt));
+        }
+    }
+    for run in line.runs.iter().filter(|r| is_editable_run(r)) {
+        let r_end = run.utf16_start.saturating_add(run.utf16_len);
+        let ov_s = sel_s.max(run.utf16_start);
+        let ov_e = sel_e.min(r_end);
+        if ov_s < ov_e {
+            let ya = caret_y_in_vertical_run(run, ov_s, btt);
+            let yb = caret_y_in_vertical_run(run, ov_e, btt);
+            let lo = ya.min(yb);
+            let hi = ya.max(yb);
+            if hi > lo + 1e-6 {
+                y_intervals.push((lo, hi));
+            }
+        }
+    }
+    if y_intervals.is_empty()
+        && emit_para_break_mark
+        && line.utf16_end >= sel_s
+        && line.utf16_start <= sel_e
+    {
+        let y0 = if line.runs.is_empty() && line.spacers.is_empty() {
+            p.empty_baseline_y_pt
+        } else if btt {
+            (line.rect.y0 - 4.0).max(0.0)
+        } else {
+            line.rect.y1
+        };
+        y_intervals.push((y0, y0 + 4.0));
+    }
+    for (y0, y1) in merge_x_intervals(y_intervals) {
+        out.push(SelectionRect {
+            page_index,
+            rect: Rect::new(line.rect.x0, y0, line.rect.x1, y1),
+        });
+    }
 }
 
 fn merge_x_intervals(mut x_intervals: Vec<(f64, f64)>) -> Vec<(f64, f64)> {

@@ -1675,6 +1675,7 @@ mod tests {
             ppr_change_author: None,
             has_section_break: false,
             no_wrap: false,
+            vertical_mode: rocx_fonts::VerticalLayoutMode::Horizontal,
             paragraph_composer: ParagraphComposerMode::MultiLine,
             hyphenation: rocx_contracts::HyphenationSettings::default(),
             hyphenators: crate::line_break::bundled_hyphenator_registry(),
