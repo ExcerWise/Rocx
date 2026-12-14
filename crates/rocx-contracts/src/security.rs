@@ -1,6 +1,418 @@
+use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+
+use crate::errors::EngineError;
+use crate::ids::PartId;
+
+const OLE2_MAGIC_PREFIX: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+/// Opaque UTF-8 credential wrapper that redacts `Debug` output and zeros its backing buffer on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretCredential {
+    bytes: Vec<u8>,
+}
+
+impl SecretCredential {
+    /// Wraps a UTF-8 credential string.
+    #[must_use]
+    pub fn new(secret: impl Into<String>) -> Self {
+        Self {
+            bytes: secret.into().into_bytes(),
+        }
+    }
+
+    /// Returns the credential as a UTF-8 string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes).unwrap_or("")
+    }
+
+    /// Returns `true` when the credential is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    fn zeroize_in_place(&mut self) {
+        self.bytes.fill(0);
+        std::hint::black_box(self.bytes.as_slice());
+    }
+}
+
+impl fmt::Debug for SecretCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretCredential(<redacted>)")
+    }
+}
+
+impl Drop for SecretCredential {
+    fn drop(&mut self) {
+        self.zeroize_in_place();
+    }
+}
+
+/// OOXML `AG_Password` XML attribute tuple read from or generated for
+/// `<w:documentProtection>` or `<w:writeProtection>`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProtectionPasswordTuple {
+    /// Hash algorithm name (`w:algorithmName`, e.g. `"SHA-512"`).
+    pub algorithm_name: Option<String>,
+    /// Cryptographic provider type (`w:cryptProviderType`, e.g. `"rsaAES"`).
+    pub crypt_provider_type: Option<String>,
+    /// Cryptographic algorithm class (`w:cryptAlgorithmClass`, e.g. `"hash"`).
+    pub crypt_algorithm_class: Option<String>,
+    /// Cryptographic algorithm type (`w:cryptAlgorithmType`, e.g. `"typeAny"`).
+    pub crypt_algorithm_type: Option<String>,
+    /// Cryptographic algorithm numeric identifier (`w:cryptAlgorithmSid`).
+    pub crypt_algorithm_sid: Option<u32>,
+    /// Hash iteration count (`w:spinCount` or legacy `w:cryptSpinCount`).
+    pub spin_count: Option<u32>,
+    /// Base64-encoded hash value (`w:hashValue`).
+    pub hash_b64: Option<String>,
+    /// Base64-encoded salt value (`w:saltValue`).
+    pub salt_b64: Option<String>,
+    /// Legacy hash value (`w:hash`).
+    pub legacy_hash: Option<String>,
+    /// Legacy salt value (`w:salt`).
+    pub legacy_salt: Option<String>,
+}
+
+impl ProtectionPasswordTuple {
+    /// Returns `true` when no password hash or algorithm attributes are populated.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.algorithm_name.is_none()
+            && self.crypt_provider_type.is_none()
+            && self.crypt_algorithm_class.is_none()
+            && self.crypt_algorithm_type.is_none()
+            && self.crypt_algorithm_sid.is_none()
+            && self.spin_count.is_none()
+            && self.hash_b64.is_none()
+            && self.salt_b64.is_none()
+            && self.legacy_hash.is_none()
+            && self.legacy_salt.is_none()
+    }
+}
+
+/// Verification outcome for OPC digital signatures in an OOXML package (`1` byte).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SignatureVerificationState {
+    /// Package contains no digital signatures.
+    #[default]
+    Unsigned = 0,
+    /// All inspected signatures verified cleanly.
+    Valid = 1,
+    /// One or more signatures failed verification or were invalidated.
+    Invalid = 2,
+    /// Signatures are present, but verification is unsupported in this edition.
+    Unsupported = 3,
+}
+
+/// Crypto-free summary returned when inspecting or verifying `_xmlsignatures/*` parts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OoxmlSignatureSummary {
+    /// Detected OPC signature part paths (e.g. `_xmlsignatures/sig1.xml`).
+    pub signature_parts: Vec<PartId>,
+    /// Overall signature verification status.
+    pub state: SignatureVerificationState,
+    /// Optional signer display label extracted from signature metadata.
+    pub signer_label: Option<String>,
+    /// Optional human-readable diagnostic or verification detail.
+    pub detail: Option<String>,
+}
+
+/// Signing parameters passed to [`OoxmlSignatureProvider::sign_package`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OoxmlSigningRequest {
+    /// Optional signer identity, certificate alias, or thumbprint selector.
+    pub signer_id: Option<String>,
+    /// Optional Signature Line setup identifier (`setupId`) being signed.
+    pub signature_line_id: Option<String>,
+    /// Optional commitment purpose or signing comment.
+    pub comment: Option<String>,
+    /// Whether to counter-sign existing signatures instead of replacing.
+    pub counter_sign: bool,
+}
+
+/// Crypto-free extension trait for detecting, decrypting, and encrypting OOXML containers.
+///
+/// Community builds provide [`CommunityCryptoProvider`], which detects OLE2 containers and
+/// fails closed with [`EngineError::EncryptedDocumentUnsupported`].
+pub trait OoxmlCryptoProvider: Send + Sync {
+    /// Returns `true` when this provider implements container encryption and decryption.
+    fn is_supported(&self) -> bool {
+        true
+    }
+
+    /// Returns `true` when `bytes` is an encrypted OOXML container (OLE2 or encrypted ZIP).
+    fn is_encrypted_container(&self, bytes: &[u8]) -> bool;
+
+    /// Decrypts an encrypted OOXML container into plain ZIP package bytes under `limits`.
+    fn decrypt_package(
+        &self,
+        bytes: &[u8],
+        credential: &SecretCredential,
+        limits: &ResourceLimits,
+    ) -> Result<Vec<u8>, EngineError>;
+
+    /// Encrypts plain OOXML ZIP package bytes into an encrypted container under `limits`.
+    fn encrypt_package(
+        &self,
+        package_bytes: &[u8],
+        credential: &SecretCredential,
+        limits: &ResourceLimits,
+    ) -> Result<Vec<u8>, EngineError>;
+}
+
+/// Crypto-free extension trait for verifying and generating OOXML `AG_Password` protection hashes.
+///
+/// Community builds provide [`CommunityPasswordVerifier`], which always leaves passwords
+/// unverified (`Ok(false)`) and rejects generation with [`EngineError::EncryptedDocumentUnsupported`].
+pub trait ProtectionPasswordVerifier: Send + Sync {
+    /// Returns `true` when this verifier implements `AG_Password` verification and generation.
+    fn is_supported(&self) -> bool {
+        true
+    }
+
+    /// Verifies `credential` against an `AG_Password` tuple read from settings.
+    fn verify_password(
+        &self,
+        tuple: &ProtectionPasswordTuple,
+        credential: &SecretCredential,
+    ) -> Result<bool, EngineError>;
+
+    /// Generates an `AG_Password` tuple for `<w:documentProtection>` or `<w:writeProtection>`.
+    fn generate_password(
+        &self,
+        credential: &SecretCredential,
+    ) -> Result<ProtectionPasswordTuple, EngineError>;
+}
+
+/// Crypto-free extension trait for OPC XML digital signatures and Signature Line SDT authoring.
+///
+/// Community builds provide [`CommunitySignatureProvider`], which fails closed with
+/// [`EngineError::DigitalSignatureUnsupported`].
+pub trait OoxmlSignatureProvider: Send + Sync {
+    /// Returns `true` when this provider implements OPC digital signatures and Signature Line SDTs.
+    fn is_supported(&self) -> bool {
+        true
+    }
+
+    /// Inspects `_xmlsignatures/*` signature parts and metadata in `package_bytes`.
+    fn inspect_signatures(
+        &self,
+        package_bytes: &[u8],
+        limits: &ResourceLimits,
+    ) -> Result<OoxmlSignatureSummary, EngineError>;
+
+    /// Cryptographically verifies OPC digital signatures in `package_bytes`.
+    fn verify_signatures(
+        &self,
+        package_bytes: &[u8],
+        limits: &ResourceLimits,
+    ) -> Result<OoxmlSignatureSummary, EngineError>;
+
+    /// Signs or counter-signs serialized OPC `package_bytes`.
+    fn sign_package(
+        &self,
+        package_bytes: &[u8],
+        request: &OoxmlSigningRequest,
+        credential: Option<&SecretCredential>,
+        limits: &ResourceLimits,
+    ) -> Result<Vec<u8>, EngineError>;
+
+    /// Checks whether authoring or modifying Signature Line SDTs is authorized in this edition.
+    fn authorize_signature_line_sdt(&self) -> Result<(), EngineError>;
+}
+
+/// Fail-closed Community default [`OoxmlCryptoProvider`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommunityCryptoProvider;
+
+impl OoxmlCryptoProvider for CommunityCryptoProvider {
+    fn is_supported(&self) -> bool {
+        false
+    }
+
+    fn is_encrypted_container(&self, bytes: &[u8]) -> bool {
+        bytes.starts_with(&OLE2_MAGIC_PREFIX)
+    }
+
+    fn decrypt_package(
+        &self,
+        _bytes: &[u8],
+        _credential: &SecretCredential,
+        _limits: &ResourceLimits,
+    ) -> Result<Vec<u8>, EngineError> {
+        Err(EngineError::EncryptedDocumentUnsupported)
+    }
+
+    fn encrypt_package(
+        &self,
+        _package_bytes: &[u8],
+        _credential: &SecretCredential,
+        _limits: &ResourceLimits,
+    ) -> Result<Vec<u8>, EngineError> {
+        Err(EngineError::EncryptedDocumentUnsupported)
+    }
+}
+
+/// Fail-closed Community default [`ProtectionPasswordVerifier`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommunityPasswordVerifier;
+
+impl ProtectionPasswordVerifier for CommunityPasswordVerifier {
+    fn is_supported(&self) -> bool {
+        false
+    }
+
+    fn verify_password(
+        &self,
+        _tuple: &ProtectionPasswordTuple,
+        _credential: &SecretCredential,
+    ) -> Result<bool, EngineError> {
+        Ok(false)
+    }
+
+    fn generate_password(
+        &self,
+        _credential: &SecretCredential,
+    ) -> Result<ProtectionPasswordTuple, EngineError> {
+        Err(EngineError::EncryptedDocumentUnsupported)
+    }
+}
+
+/// Fail-closed Community default [`OoxmlSignatureProvider`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CommunitySignatureProvider;
+
+impl OoxmlSignatureProvider for CommunitySignatureProvider {
+    fn is_supported(&self) -> bool {
+        false
+    }
+
+    fn inspect_signatures(
+        &self,
+        _package_bytes: &[u8],
+        _limits: &ResourceLimits,
+    ) -> Result<OoxmlSignatureSummary, EngineError> {
+        Err(EngineError::DigitalSignatureUnsupported)
+    }
+
+    fn verify_signatures(
+        &self,
+        _package_bytes: &[u8],
+        _limits: &ResourceLimits,
+    ) -> Result<OoxmlSignatureSummary, EngineError> {
+        Err(EngineError::DigitalSignatureUnsupported)
+    }
+
+    fn sign_package(
+        &self,
+        _package_bytes: &[u8],
+        _request: &OoxmlSigningRequest,
+        _credential: Option<&SecretCredential>,
+        _limits: &ResourceLimits,
+    ) -> Result<Vec<u8>, EngineError> {
+        Err(EngineError::DigitalSignatureUnsupported)
+    }
+
+    fn authorize_signature_line_sdt(&self) -> Result<(), EngineError> {
+        Err(EngineError::DigitalSignatureUnsupported)
+    }
+}
+
+/// Bundled optional open-core security extension providers, defaulting to fail-closed Community
+/// implementations.
+#[derive(Clone)]
+pub struct SecurityProviders {
+    /// OOXML container encryption/decryption provider.
+    pub crypto: Arc<dyn OoxmlCryptoProvider>,
+    /// OOXML `AG_Password` protection password verifier/generator.
+    pub password_verifier: Arc<dyn ProtectionPasswordVerifier>,
+    /// OOXML OPC digital signature and Signature Line SDT provider.
+    pub signature: Arc<dyn OoxmlSignatureProvider>,
+}
+
+/// Type alias highlighting the fail-closed Community [`SecurityProviders`] default.
+pub type CommunitySecurityProviders = SecurityProviders;
+
+impl SecurityProviders {
+    /// Creates fail-closed Community security providers.
+    #[must_use]
+    pub fn community() -> Self {
+        Self {
+            crypto: Arc::new(CommunityCryptoProvider),
+            password_verifier: Arc::new(CommunityPasswordVerifier),
+            signature: Arc::new(CommunitySignatureProvider),
+        }
+    }
+
+    /// Replaces the container encryption/decryption provider.
+    #[must_use]
+    pub fn with_crypto(mut self, crypto: Arc<dyn OoxmlCryptoProvider>) -> Self {
+        self.crypto = crypto;
+        self
+    }
+
+    /// Replaces the protection password verifier/generator.
+    #[must_use]
+    pub fn with_password_verifier(
+        mut self,
+        password_verifier: Arc<dyn ProtectionPasswordVerifier>,
+    ) -> Self {
+        self.password_verifier = password_verifier;
+        self
+    }
+
+    /// Replaces the digital signature provider.
+    #[must_use]
+    pub fn with_signature(mut self, signature: Arc<dyn OoxmlSignatureProvider>) -> Self {
+        self.signature = signature;
+        self
+    }
+
+    /// Returns the active [`OoxmlCryptoProvider`].
+    #[must_use]
+    pub fn crypto(&self) -> &dyn OoxmlCryptoProvider {
+        self.crypto.as_ref()
+    }
+
+    /// Returns the active [`ProtectionPasswordVerifier`].
+    #[must_use]
+    pub fn password_verifier(&self) -> &dyn ProtectionPasswordVerifier {
+        self.password_verifier.as_ref()
+    }
+
+    /// Returns the active [`OoxmlSignatureProvider`].
+    #[must_use]
+    pub fn signature(&self) -> &dyn OoxmlSignatureProvider {
+        self.signature.as_ref()
+    }
+}
+
+impl Default for SecurityProviders {
+    fn default() -> Self {
+        Self::community()
+    }
+}
+
+impl fmt::Debug for SecurityProviders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecurityProviders")
+            .field("crypto_supported", &self.crypto.is_supported())
+            .field(
+                "password_verifier_supported",
+                &self.password_verifier.is_supported(),
+            )
+            .field("signature_supported", &self.signature.is_supported())
+            .finish()
+    }
+}
 
 const ALLOWED_URL_SCHEMES: &[&str] = &["http://", "https://", "mailto:", "tel:", "ftp://"];
 
@@ -626,5 +1038,93 @@ mod tests {
                 "expected Invalid for {invalid}"
             );
         }
+    }
+
+    #[test]
+    fn secret_credential_redacts_debug_and_zeroizes_on_drop() {
+        use super::SecretCredential;
+
+        let mut cred = SecretCredential::new("S3cr3t-P@ssphrase!");
+        assert_eq!(cred.as_str(), "S3cr3t-P@ssphrase!");
+        assert!(!cred.is_empty());
+        assert!(SecretCredential::new("").is_empty());
+
+        let dbg = format!("{cred:?}");
+        assert_eq!(dbg, "SecretCredential(<redacted>)");
+        assert!(!dbg.contains("S3cr3t"));
+
+        cred.zeroize_in_place();
+        assert!(cred.bytes.iter().all(|&b| b == 0));
+        assert!(cred.as_str().chars().all(|c| c == '\0'));
+    }
+
+    #[test]
+    fn community_security_providers_fail_closed() {
+        use super::{
+            CommunitySecurityProviders, OoxmlSigningRequest, ProtectionPasswordTuple,
+            SecretCredential, SecurityProviders,
+        };
+        use crate::errors::EngineError;
+
+        let providers = CommunitySecurityProviders::default();
+        assert!(!providers.crypto().is_supported());
+        assert!(!providers.password_verifier().is_supported());
+        assert!(!providers.signature().is_supported());
+
+        let dbg = format!("{providers:?}");
+        assert!(dbg.contains("crypto_supported: false"));
+
+        let cred = SecretCredential::new("pw");
+        let limits = ResourceLimits::DEFAULT;
+        let ole2 = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00];
+        assert!(providers.crypto().is_encrypted_container(&ole2));
+        assert!(!providers.crypto().is_encrypted_container(b"PK\x03\x04"));
+        assert_eq!(
+            providers.crypto().decrypt_package(&ole2, &cred, &limits),
+            Err(EngineError::EncryptedDocumentUnsupported)
+        );
+        assert_eq!(
+            providers.crypto().encrypt_package(b"zip", &cred, &limits),
+            Err(EngineError::EncryptedDocumentUnsupported)
+        );
+
+        let tuple = ProtectionPasswordTuple {
+            algorithm_name: Some("SHA-512".to_owned()),
+            hash_b64: Some("AAAA".to_owned()),
+            ..ProtectionPasswordTuple::default()
+        };
+        assert!(!tuple.is_empty());
+        assert!(ProtectionPasswordTuple::default().is_empty());
+        assert_eq!(
+            providers.password_verifier().verify_password(&tuple, &cred),
+            Ok(false)
+        );
+        assert_eq!(
+            providers.password_verifier().generate_password(&cred),
+            Err(EngineError::EncryptedDocumentUnsupported)
+        );
+
+        assert_eq!(
+            providers.signature().inspect_signatures(b"zip", &limits),
+            Err(EngineError::DigitalSignatureUnsupported)
+        );
+        assert_eq!(
+            providers.signature().verify_signatures(b"zip", &limits),
+            Err(EngineError::DigitalSignatureUnsupported)
+        );
+        assert_eq!(
+            providers.signature().sign_package(
+                b"zip",
+                &OoxmlSigningRequest::default(),
+                Some(&cred),
+                &limits,
+            ),
+            Err(EngineError::DigitalSignatureUnsupported)
+        );
+        assert_eq!(
+            providers.signature().authorize_signature_line_sdt(),
+            Err(EngineError::DigitalSignatureUnsupported)
+        );
+        assert!(!SecurityProviders::community().crypto().is_supported());
     }
 }

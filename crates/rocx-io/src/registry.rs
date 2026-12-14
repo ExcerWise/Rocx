@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rocx_contracts::{FidelityDiagnostics, ImportWarning, ResourceLimits};
+pub use rocx_contracts::{SecretCredential, SecurityProviders};
 use rocx_fonts::FontRegistry;
 use rocx_layout::DocumentLayout;
 use rocx_store::OoxmlPackage;
@@ -196,46 +197,6 @@ pub struct CodecCapabilities {
     pub lossy_export: bool,
 }
 
-/// Opaque UTF-8 credential wrapper that redacts `Debug` output and zeros its backing buffer on drop.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SecretCredential {
-    bytes: Vec<u8>,
-}
-
-impl SecretCredential {
-    /// Wraps a UTF-8 credential string.
-    #[must_use]
-    pub fn new(secret: impl Into<String>) -> Self {
-        Self {
-            bytes: secret.into().into_bytes(),
-        }
-    }
-
-    /// Returns the credential as a UTF-8 string slice.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.bytes).unwrap_or("")
-    }
-
-    /// Returns `true` when the credential is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-}
-
-impl fmt::Debug for SecretCredential {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretCredential(<redacted>)")
-    }
-}
-
-impl Drop for SecretCredential {
-    fn drop(&mut self) {
-        self.bytes.fill(0);
-    }
-}
-
 /// Options passed to every importer.
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
@@ -251,6 +212,8 @@ pub struct ImportOptions {
     pub is_global_normal: bool,
     /// Optional password/credential passed to encrypted document importers.
     pub password: Option<SecretCredential>,
+    /// Optional open-core security extension providers (defaults to fail-closed Community).
+    pub security_providers: Option<SecurityProviders>,
 }
 
 /// Successful import output.
@@ -292,6 +255,10 @@ pub struct ExportOptions {
     pub pdf: PdfExportOptions,
     /// Optional password/credential passed to encrypted document exporters.
     pub password: Option<SecretCredential>,
+    /// Optional open-core security extension providers (defaults to fail-closed Community).
+    pub security_providers: Option<SecurityProviders>,
+    /// When `true`, strips `_xmlsignatures/*` digital signature parts during OOXML export.
+    pub strip_digital_signatures: bool,
 }
 
 /// Binary media written next to an exported artifact (for example Markdown images).
@@ -389,6 +356,7 @@ pub trait DocumentExporter: Send + Sync {
 pub struct FormatRegistry {
     importers: BTreeMap<FormatId, Box<dyn DocumentImporter>>,
     exporters: BTreeMap<FormatId, Box<dyn DocumentExporter>>,
+    security_providers: SecurityProviders,
 }
 
 impl fmt::Debug for FormatRegistry {
@@ -396,6 +364,7 @@ impl fmt::Debug for FormatRegistry {
         f.debug_struct("FormatRegistry")
             .field("importers", &self.importers.keys().collect::<Vec<_>>())
             .field("exporters", &self.exporters.keys().collect::<Vec<_>>())
+            .field("security_providers", &self.security_providers)
             .finish()
     }
 }
@@ -459,6 +428,29 @@ impl FormatRegistry {
         exporter: Box<dyn DocumentExporter>,
     ) -> Option<Box<dyn DocumentExporter>> {
         self.exporters.insert(exporter.format(), exporter)
+    }
+
+    /// Returns the registered [`SecurityProviders`].
+    #[must_use]
+    pub fn security_providers(&self) -> &SecurityProviders {
+        &self.security_providers
+    }
+
+    /// Returns mutable access to the registered [`SecurityProviders`].
+    pub fn security_providers_mut(&mut self) -> &mut SecurityProviders {
+        &mut self.security_providers
+    }
+
+    /// Replaces the active [`SecurityProviders`].
+    pub fn set_security_providers(&mut self, providers: SecurityProviders) {
+        self.security_providers = providers;
+    }
+
+    /// Builder-style setter for [`SecurityProviders`].
+    #[must_use]
+    pub fn with_security_providers(mut self, providers: SecurityProviders) -> Self {
+        self.security_providers = providers;
+        self
     }
 
     /// Formats with a registered importer, in deterministic order.
@@ -589,7 +581,13 @@ impl FormatRegistry {
             .get(format)
             .ok_or_else(|| IoError::UnsupportedFormat(format.as_str().to_owned()))?;
 
-        importer.import(bytes, opts)
+        if opts.security_providers.is_none() {
+            let mut effective = opts.clone();
+            effective.security_providers = Some(self.security_providers.clone());
+            importer.import(bytes, &effective)
+        } else {
+            importer.import(bytes, opts)
+        }
     }
 
     /// Detects the format with [`FormatRegistry::detect_format`] and imports `bytes`.
@@ -633,7 +631,13 @@ impl FormatRegistry {
             .get(format)
             .ok_or_else(|| IoError::UnsupportedFormat(format.as_str().to_owned()))?;
 
-        exporter.export(ctx, opts)
+        if opts.security_providers.is_none() {
+            let mut effective = opts.clone();
+            effective.security_providers = Some(self.security_providers.clone());
+            exporter.export(ctx, &effective)
+        } else {
+            exporter.export(ctx, opts)
+        }
     }
 
     fn format_for_extension(&self, extension: &str) -> Option<FormatId> {
@@ -1858,5 +1862,54 @@ mod tests {
 
         assert!(ImportOptions::default().password.is_none());
         assert!(ExportOptions::default().password.is_none());
+        assert!(ImportOptions::default().security_providers.is_none());
+        assert!(ExportOptions::default().security_providers.is_none());
+        assert!(!ExportOptions::default().strip_digital_signatures);
+    }
+
+    #[test]
+    fn format_registry_exposes_and_updates_security_providers() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{EngineError, OoxmlCryptoProvider, ResourceLimits};
+
+        use super::{FormatRegistry, SecretCredential, SecurityProviders};
+
+        struct StubCrypto;
+        impl OoxmlCryptoProvider for StubCrypto {
+            fn is_encrypted_container(&self, _bytes: &[u8]) -> bool {
+                false
+            }
+
+            fn decrypt_package(
+                &self,
+                bytes: &[u8],
+                _credential: &SecretCredential,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                Ok(bytes.to_vec())
+            }
+
+            fn encrypt_package(
+                &self,
+                package_bytes: &[u8],
+                _credential: &SecretCredential,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                Ok(package_bytes.to_vec())
+            }
+        }
+
+        let mut registry = FormatRegistry::new();
+        assert!(!registry.security_providers().crypto().is_supported());
+        registry.set_security_providers(
+            SecurityProviders::community().with_crypto(Arc::new(StubCrypto)),
+        );
+        assert!(registry.security_providers().crypto().is_supported());
+
+        let built = FormatRegistry::with_builtin_codecs()
+            .with_security_providers(SecurityProviders::community());
+        assert!(!built.security_providers().crypto().is_supported());
+        assert!(format!("{built:?}").contains("security_providers"));
     }
 }

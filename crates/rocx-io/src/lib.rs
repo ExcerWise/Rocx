@@ -58,7 +58,7 @@ pub use pdf_import::{PdfImporter, import_pdf_to_docx};
 pub use registry::{
     CodecCapabilities, DocumentExporter, DocumentImporter, ExportArtifact, ExportContext,
     ExportOptions, ExportedMedia, FormatId, FormatRegistry, ImportOptions, ImportResult,
-    OoxmlExportConformance, SecretCredential, TemplateOpenMode,
+    OoxmlExportConformance, SecretCredential, SecurityProviders, TemplateOpenMode,
 };
 pub use rtf::{RtfCodec, export_document_to_rtf, import_rtf_to_package};
 pub use txt::{PlainTextCodec, export_document_to_plain_text, import_plain_text_to_package};

@@ -6,13 +6,15 @@ use rocx_contracts::{PartId, ResourceLimits};
 use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
 use crate::namespaces::{CT_SETTINGS_SEQUENCE, PrefixTag, XmlNamespace};
 use crate::opc::{
-    CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_ACTIVEX_XML, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS,
-    CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, CONTENT_TYPE_VBA_DATA, CONTENT_TYPE_VBA_PROJECT,
-    ContentTypeIndex, MAX_PACKAGE_RELATIONSHIPS, PackageKind, REL_TYPE_ACTIVEX_CONTROL_BINARY,
-    REL_TYPE_CONTROL, REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
-    REL_TYPE_STYLES, REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT_SIGNATURE,
-    Relationship, RelationshipSet, TargetMode, is_conventional_mime, is_modeled_xml_part,
-    is_payload_relationship_type, is_valid_mime,
+    CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_ACTIVEX_XML, CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE,
+    CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN, CONTENT_TYPE_DIGITAL_SIGNATURE_XML,
+    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
+    CONTENT_TYPE_VBA_DATA, CONTENT_TYPE_VBA_PROJECT, ContentTypeIndex, MAX_PACKAGE_RELATIONSHIPS,
+    PackageKind, REL_TYPE_ACTIVEX_CONTROL_BINARY, REL_TYPE_CONTROL, REL_TYPE_DIGITAL_SIGNATURE,
+    REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE, REL_TYPE_DIGITAL_SIGNATURE_ORIGIN, REL_TYPE_NUMBERING,
+    REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, REL_TYPE_VBA_DATA,
+    REL_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT_SIGNATURE, Relationship, RelationshipSet, TargetMode,
+    is_conventional_mime, is_modeled_xml_part, is_payload_relationship_type, is_valid_mime,
 };
 use crate::opc_names::{
     normalize_part_name, part_name_key, rels_owner_of, rels_part_for, resolve_internal_target,
@@ -1167,6 +1169,192 @@ pub fn strip_vba_macros(pkg: &mut OoxmlPackage) -> Result<bool, StoreError> {
     Ok(changed)
 }
 
+fn is_digital_signature_rel_type(rel_type: &str) -> bool {
+    rel_type == REL_TYPE_DIGITAL_SIGNATURE_ORIGIN
+        || rel_type == REL_TYPE_DIGITAL_SIGNATURE
+        || rel_type == REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE
+}
+
+fn is_digital_signature_content_type(ct: &str) -> bool {
+    ct.eq_ignore_ascii_case(CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN)
+        || ct.eq_ignore_ascii_case(CONTENT_TYPE_DIGITAL_SIGNATURE_XML)
+        || ct.eq_ignore_ascii_case(CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE)
+}
+
+fn is_digital_signature_part_candidate(pkg: &OoxmlPackage, part_id: &PartId) -> bool {
+    let key = part_name_key(part_id.as_str());
+    if key.starts_with("_xmlsignatures/") {
+        return true;
+    }
+    pkg.content_types()
+        .resolve(part_id.as_str())
+        .is_some_and(is_digital_signature_content_type)
+}
+
+pub(crate) fn collect_digital_signature_parts(pkg: &OoxmlPackage) -> Vec<PartId> {
+    let main_key = part_name_key(pkg.main_part_id().as_str());
+    let mut by_key: BTreeMap<String, PartId> = BTreeMap::new();
+
+    for part_id in pkg.parts().keys().chain(pkg.raw_parts().keys()) {
+        let key = part_name_key(part_id.as_str());
+        if key != main_key && is_digital_signature_part_candidate(pkg, part_id) {
+            by_key.entry(key).or_insert_with(|| part_id.clone());
+        }
+    }
+
+    for rel in pkg.relationships().all() {
+        if is_digital_signature_rel_type(&rel.rel_type)
+            && rel.target_mode == TargetMode::Internal
+            && let Some(target) = &rel.resolved_target
+        {
+            let key = part_name_key(target.as_str());
+            if key != main_key && (pkg.part(target).is_some() || pkg.raw_part(target).is_some()) {
+                by_key.entry(key).or_insert_with(|| target.clone());
+            }
+        }
+    }
+
+    by_key.into_values().collect()
+}
+
+pub(crate) fn package_has_digital_signatures(pkg: &OoxmlPackage) -> bool {
+    !collect_digital_signature_parts(pkg).is_empty()
+        || pkg
+            .relationships()
+            .all()
+            .any(|rel| is_digital_signature_rel_type(&rel.rel_type))
+}
+
+fn remove_orphan_signature_parts(pkg: &mut OoxmlPackage) -> bool {
+    let orphan_ids: Vec<PartId> = collect_digital_signature_parts(pkg)
+        .into_iter()
+        .filter(|id| is_rels_part_id(id) || part_name_key(id.as_str()).starts_with("_xmlsignatures/"))
+        .collect();
+    if orphan_ids.is_empty() {
+        return false;
+    }
+
+    let mut next_parts = (*pkg.parts).clone();
+    let mut next_raw = (*pkg.raw_parts).clone();
+    let mut next_rels = (*pkg.relationships).clone();
+    let mut next_ct = (*pkg.content_types).clone();
+    let mut changed = false;
+
+    for id in orphan_ids {
+        let key = part_name_key(id.as_str());
+        if let Some(found) = find_part_key_case_insensitive(&next_parts, &key) {
+            next_parts.remove(&found);
+            changed = true;
+        }
+        if let Some(found) = find_raw_key_case_insensitive(&next_raw, &key) {
+            next_raw.remove(&found);
+            changed = true;
+        }
+        let owned_ids: Vec<String> = next_rels
+            .for_owner(Some(&id))
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        for rid in owned_ids {
+            changed |= next_rels.remove(Some(&id), &rid).is_some();
+        }
+        changed |= next_ct.remove_override(id.as_str());
+    }
+
+    if changed {
+        pkg.parts = Arc::new(next_parts);
+        pkg.raw_parts = Arc::new(next_raw);
+        pkg.relationships = Arc::new(next_rels);
+        if let Ok(next_xml) = sync_content_types_bytes(&pkg.content_types_xml, &next_ct) {
+            pkg.content_types = Arc::new(next_ct);
+            pkg.content_types_xml = Arc::new(next_xml);
+        } else {
+            pkg.content_types = Arc::new(next_ct);
+        }
+    }
+    changed
+}
+
+fn cleanup_signature_content_types(pkg: &mut OoxmlPackage) -> bool {
+    let sig_overrides: Vec<String> = pkg
+        .content_types()
+        .resolved_overrides()
+        .iter()
+        .filter(|(key, ct)| key.starts_with("_xmlsignatures/") || is_digital_signature_content_type(ct))
+        .map(|(key, _)| key.clone())
+        .collect();
+    let sig_defaults: Vec<String> = pkg
+        .content_types()
+        .resolved_defaults()
+        .iter()
+        .filter(|(_, ct)| is_digital_signature_content_type(ct))
+        .map(|(ext, _)| ext.clone())
+        .collect();
+
+    if sig_overrides.is_empty() && sig_defaults.is_empty() {
+        return false;
+    }
+
+    let mut exts_needing_default = HashSet::new();
+    for id in pkg.parts().keys().chain(pkg.raw_parts().keys()) {
+        if let Some(ext) = ContentTypeIndex::extension_of(id.as_str()) {
+            let key = part_name_key(id.as_str());
+            if !pkg.content_types().resolved_overrides().contains_key(&key) {
+                exts_needing_default.insert(ext);
+            }
+        }
+    }
+
+    let mut next_ct = (*pkg.content_types).clone();
+    let mut changed = false;
+    for key in sig_overrides {
+        changed |= next_ct.remove_override(&key);
+    }
+    for ext in sig_defaults {
+        if !exts_needing_default.contains(&ext) {
+            changed |= next_ct.remove_default(&ext);
+        }
+    }
+    if changed {
+        if let Ok(next_xml) = sync_content_types_bytes(&pkg.content_types_xml, &next_ct) {
+            pkg.content_types = Arc::new(next_ct);
+            pkg.content_types_xml = Arc::new(next_xml);
+        } else {
+            pkg.content_types = Arc::new(next_ct);
+        }
+    }
+    changed
+}
+
+pub(crate) fn strip_digital_signatures_impl(pkg: &mut OoxmlPackage) -> bool {
+    if !package_has_digital_signatures(pkg) {
+        return false;
+    }
+
+    let mut changed = false;
+    for part_id in collect_digital_signature_parts(pkg) {
+        if !is_rels_part_id(&part_id) && remove_part(pkg, &part_id).unwrap_or(false) {
+            changed = true;
+        }
+    }
+
+    let remaining_sig_rels: Vec<(Option<PartId>, String)> = pkg
+        .relationships()
+        .all()
+        .filter(|rel| is_digital_signature_rel_type(&rel.rel_type))
+        .map(|rel| (rel.owner.clone(), rel.id.clone()))
+        .collect();
+    for (owner, rid) in remaining_sig_rels {
+        if let Ok(Some(_)) = remove_relationship(pkg, owner.as_ref(), &rid) {
+            changed = true;
+        }
+    }
+
+    changed |= remove_orphan_signature_parts(pkg);
+    changed |= cleanup_signature_content_types(pkg);
+    changed
+}
+
 /// Result of a schema-ordered `word/settings.xml` child update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsEditOutcome {
@@ -1591,9 +1779,12 @@ mod tests {
     use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
     use crate::namespaces::{OPC_CONTENT_TYPES_NS, OPC_RELS_NS, WML_NS};
     use crate::opc::{
-        CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_NUMBERING,
-        CONTENT_TYPE_RELS, CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_VBA_DATA,
-        CONTENT_TYPE_VBA_PROJECT, CONTENT_TYPE_XML, PackageKind, REL_TYPE_IMAGE,
+        CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE,
+        CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN, CONTENT_TYPE_DIGITAL_SIGNATURE_XML,
+        CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS,
+        CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_VBA_DATA, CONTENT_TYPE_VBA_PROJECT,
+        CONTENT_TYPE_XML, PackageKind, REL_TYPE_DIGITAL_SIGNATURE,
+        REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE, REL_TYPE_DIGITAL_SIGNATURE_ORIGIN, REL_TYPE_IMAGE,
         REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT,
         TargetMode, write_zip_deterministic,
     };
@@ -2024,5 +2215,117 @@ mod tests {
         assert_eq!(reopened.package_kind(), PackageKind::Document);
         assert!(!has_vba_macros(&reopened));
         assert!(reopened.raw_part(&activex_id).is_some());
+    }
+
+    #[test]
+    fn digital_signature_detection_listing_and_stripping_roundtrips_cleanly() {
+        let mut pkg = OoxmlPackage::new_blank();
+        assert!(!pkg.has_digital_signatures());
+        assert!(pkg.list_digital_signature_parts().is_empty());
+        assert!(!pkg.strip_digital_signatures());
+
+        let origin_id = PartId::new("_xmlsignatures/origin.sigs").unwrap();
+        let sig1_id = PartId::new("_xmlsignatures/sig1.xml").unwrap();
+        let cert_id = PartId::new("_xmlsignatures/cert.cer").unwrap();
+
+        ensure_raw_part(
+            &mut pkg,
+            origin_id.clone(),
+            CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN,
+            Vec::new(),
+        )
+        .unwrap();
+        ensure_raw_part(
+            &mut pkg,
+            cert_id.clone(),
+            CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE,
+            b"CERT".to_vec(),
+        )
+        .unwrap();
+
+        let mut warnings = WarningCollector::new(16);
+        let sig_xml = read_xml_bounded(
+            br#"<?xml version="1.0" encoding="UTF-8"?><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>"#,
+            &ResourceLimits::DEFAULT,
+        )
+        .unwrap();
+        let sig_part = build_ooxml_part(
+            sig1_id.clone(),
+            CONTENT_TYPE_DIGITAL_SIGNATURE_XML,
+            &sig_xml,
+            &mut warnings,
+        )
+        .unwrap();
+        ensure_part(&mut pkg, sig_part).unwrap();
+
+        let _ = add_relationship(
+            &mut pkg,
+            None,
+            REL_TYPE_DIGITAL_SIGNATURE_ORIGIN,
+            "_xmlsignatures/origin.sigs",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut pkg,
+            Some(&origin_id),
+            REL_TYPE_DIGITAL_SIGNATURE,
+            "sig1.xml",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut pkg,
+            Some(&origin_id),
+            REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE,
+            "cert.cer",
+            TargetMode::Internal,
+        )
+        .unwrap();
+
+        assert!(pkg.has_digital_signatures());
+        let listed = pkg.list_digital_signature_parts();
+        assert_eq!(listed.len(), 4);
+        assert!(listed.iter().any(|p| p == &origin_id));
+        assert!(listed.iter().any(|p| p == &sig1_id));
+        assert!(listed.iter().any(|p| p == &cert_id));
+        assert!(
+            listed
+                .iter()
+                .any(|p| p.as_str() == "_xmlsignatures/_rels/origin.sigs.rels")
+        );
+
+        assert!(pkg.strip_digital_signatures());
+        assert!(!pkg.has_digital_signatures());
+        assert!(pkg.list_digital_signature_parts().is_empty());
+        assert!(!pkg.strip_digital_signatures());
+        assert!(pkg.part(&sig1_id).is_none());
+        assert!(pkg.raw_part(&origin_id).is_none());
+        assert!(pkg.raw_part(&cert_id).is_none());
+        assert!(
+            pkg.part(&PartId::new("_xmlsignatures/_rels/origin.sigs.rels").unwrap())
+                .is_none()
+        );
+        assert!(
+            pkg.relationships()
+                .find_by_type(None, REL_TYPE_DIGITAL_SIGNATURE_ORIGIN)
+                .is_none()
+        );
+        assert!(pkg.content_types().resolve("_xmlsignatures/origin.sigs").is_none());
+        assert!(pkg.content_types().resolve("_xmlsignatures/cert.cer").is_none());
+        assert_ne!(
+            pkg.content_types().resolve("_xmlsignatures/sig1.xml"),
+            Some(CONTENT_TYPE_DIGITAL_SIGNATURE_XML)
+        );
+        assert!(
+            !pkg.content_types()
+                .resolved_overrides()
+                .contains_key("_xmlsignatures/sig1.xml")
+        );
+        pkg.validate_invariants().unwrap();
+
+        let bytes = pkg.to_bytes().unwrap();
+        let (reopened, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert!(!reopened.has_digital_signatures());
     }
 }

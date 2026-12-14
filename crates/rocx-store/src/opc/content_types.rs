@@ -32,6 +32,15 @@ pub const CONTENT_TYPE_ACTIVEX_XML: &str = "application/vnd.ms-office.activeX+xm
 pub const CONTENT_TYPE_ACTIVEX_BIN: &str = "application/vnd.ms-office.activeX";
 /// Content type for OPC relationships parts (`.rels`).
 pub const CONTENT_TYPE_RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
+/// Content type for OPC digital signature origin part (`_xmlsignatures/origin.sigs`).
+pub const CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN: &str =
+    "application/vnd.openxmlformats-package.digital-signature-origin";
+/// Content type for OPC XML digital signature parts (`_xmlsignatures/sig*.xml`).
+pub const CONTENT_TYPE_DIGITAL_SIGNATURE_XML: &str =
+    "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml";
+/// Content type for OPC digital signature X.509 certificate parts (`_xmlsignatures/*.cer`).
+pub const CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE: &str =
+    "application/vnd.openxmlformats-package.digital-signature-certificate";
 /// Generic XML content type.
 pub const CONTENT_TYPE_XML: &str = "application/xml";
 /// Content type for `customXml/itemProps*.xml`.

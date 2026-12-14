@@ -27,7 +27,12 @@ pub use review::{
     MarkupViewMode, RevisionChangeId, RevisionDecoration, RevisionKind,
 };
 pub use security::{
-    ResourceLimits, TemplateTargetPolicy, classify_attached_template_target, sanitize_hyperlink_url,
+    CommunityCryptoProvider, CommunityPasswordVerifier, CommunitySecurityProviders,
+    CommunitySignatureProvider, OoxmlCryptoProvider, OoxmlSignatureProvider,
+    OoxmlSignatureSummary, OoxmlSigningRequest, ProtectionPasswordTuple,
+    ProtectionPasswordVerifier, ResourceLimits, SecretCredential, SecurityProviders,
+    SignatureVerificationState, TemplateTargetPolicy, classify_attached_template_target,
+    sanitize_hyperlink_url,
 };
 pub use shape_templates::{
     ShapeTemplateCatalog, ShapeTemplateCategory, ShapeTemplateEntry, parse_svg_to_bez_path,

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rocx_commands::EditorSession;
-use rocx_contracts::EditionInfo;
+use rocx_contracts::{EditionInfo, SecurityProviders};
 use rocx_fonts::FontRegistry;
 use rocx_io::FormatRegistry;
 use rocx_sandbox::SandboxedDocumentLoader;
@@ -178,6 +178,10 @@ pub trait EditionHooks: Send + Sync + 'static {
     /// Registers additional document importers or exporters on the session's [`FormatRegistry`].
     fn configure_formats(&self, _registry: &mut FormatRegistry) {}
 
+    /// Configures open-core [`SecurityProviders`] (encryption, protection password verification,
+    /// and digital signatures). Default is a fail-closed Community no-op.
+    fn configure_security_providers(&self, _providers: &mut SecurityProviders) {}
+
     /// Configures the [`SandboxedDocumentLoader`] used for out-of-process document imports.
     fn configure_sandbox_loader(&self, _loader: &mut SandboxedDocumentLoader) {}
 
@@ -259,6 +263,10 @@ mod tests {
         hooks.register_fonts(&mut fonts);
         let mut formats = FormatRegistry::with_builtin_codecs();
         hooks.configure_formats(&mut formats);
+        hooks.configure_security_providers(formats.security_providers_mut());
+        assert!(!formats.security_providers().crypto().is_supported());
+        assert!(!formats.security_providers().password_verifier().is_supported());
+        assert!(!formats.security_providers().signature().is_supported());
         let mut loader = SandboxedDocumentLoader::new();
         hooks.configure_sandbox_loader(&mut loader);
         hooks.configure_session(&mut session);
@@ -317,5 +325,57 @@ mod tests {
             status_hint: None,
         };
         assert_eq!(prompt.button_label, "Import");
+    }
+
+    #[test]
+    fn custom_edition_hooks_configure_security_providers_on_registry_and_session() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{
+            EngineError, OoxmlCryptoProvider, ResourceLimits, SecretCredential, SecurityProviders,
+        };
+
+        struct MockProCrypto;
+        impl OoxmlCryptoProvider for MockProCrypto {
+            fn is_encrypted_container(&self, _bytes: &[u8]) -> bool {
+                false
+            }
+
+            fn decrypt_package(
+                &self,
+                bytes: &[u8],
+                _credential: &SecretCredential,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                Ok(bytes.to_vec())
+            }
+
+            fn encrypt_package(
+                &self,
+                package_bytes: &[u8],
+                _credential: &SecretCredential,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                Ok(package_bytes.to_vec())
+            }
+        }
+
+        struct MockProHooks;
+        impl EditionHooks for MockProHooks {
+            fn configure_security_providers(&self, providers: &mut SecurityProviders) {
+                providers.crypto = Arc::new(MockProCrypto);
+            }
+        }
+
+        let hooks = MockProHooks;
+        let mut registry = FormatRegistry::with_builtin_codecs();
+        hooks.configure_security_providers(registry.security_providers_mut());
+        assert!(registry.security_providers().crypto().is_supported());
+        assert!(!registry.security_providers().signature().is_supported());
+
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        assert!(!session.security_providers().crypto().is_supported());
+        hooks.configure_security_providers(session.security_providers_mut());
+        assert!(session.security_providers().crypto().is_supported());
     }
 }

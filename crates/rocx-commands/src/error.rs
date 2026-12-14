@@ -108,6 +108,9 @@ fn worker_io_error_to_command_error(detail: String) -> CommandError {
     if detail.contains("encrypted or password-protected documents are not supported") {
         return CommandError::Io(IoError::Engine(EngineError::EncryptedDocumentUnsupported));
     }
+    if detail.contains("digital signatures are not supported") {
+        return CommandError::Io(IoError::Engine(EngineError::DigitalSignatureUnsupported));
+    }
     if let Some(rest) = detail.strip_prefix("resource limit exceeded: ") {
         return CommandError::Io(IoError::LimitExceeded(rest.to_owned()));
     }
@@ -240,6 +243,10 @@ mod tests {
         );
         assert_eq!(
             CommandError::Engine(EngineError::EncryptedDocumentUnsupported).control_error_code(),
+            ControlErrorCode::Rejected
+        );
+        assert_eq!(
+            CommandError::Engine(EngineError::DigitalSignatureUnsupported).control_error_code(),
             ControlErrorCode::Rejected
         );
         assert_eq!(

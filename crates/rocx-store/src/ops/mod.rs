@@ -56,9 +56,10 @@ pub use privacy::{
 };
 pub use sdt::{
     ContentControlKind, ContentControlListItem, ContentControlLock, ContentControlSummary,
-    ContentControlValue, SdtFormProps, inline_sdt_at_utf16, inline_sdt_start_utf16,
-    is_form_eligible_sdt, list_document_content_controls, parse_sdt_form_props,
-    reject_if_signature_control_kind, validate_form_field_value,
+    ContentControlValue, SdtFormProps, apply_sdt_op_with_signature_provider,
+    authorize_signature_control_kind, authorize_signature_sdt_provider, inline_sdt_at_utf16,
+    inline_sdt_start_utf16, is_form_eligible_sdt, list_document_content_controls,
+    parse_sdt_form_props, reject_if_signature_control_kind, validate_form_field_value,
 };
 pub use section::{
     HeaderFooterSlotSummary, MAX_SECTION_COLUMNS, PageBordersDisplay, PageBordersOffset,

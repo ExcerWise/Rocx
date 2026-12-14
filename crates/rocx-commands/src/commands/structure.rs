@@ -54,7 +54,6 @@ use rocx_store::{
 };
 use rocx_store::{
     REL_TYPE_FOOTER, REL_TYPE_HEADER, list_document_content_controls, ops::sdt::is_signature_sdt,
-    reject_if_signature_control_kind,
 };
 use serde_json::{Value, json};
 
@@ -8627,7 +8626,7 @@ fn exec_insert_content_control(
     } else {
         None
     };
-    let kind = parse_content_control_kind(map)?;
+    let kind = parse_content_control_kind(map, session.security_providers().signature())?;
     let lock = parse_opt_sdt_lock(opt_str(map, "lock")?)?;
     let alias = opt_str(map, "alias")?.map(ToOwned::to_owned);
     let tag = opt_str(map, "tag")?.map(ToOwned::to_owned);
@@ -8961,7 +8960,10 @@ fn exec_form_set_properties(
     let required = opt_bool(map, "required")?;
     let validation = parse_nullable_validation(map)?;
     let kind = if map.get("kind").is_some_and(|v| !v.is_null()) {
-        Some(parse_content_control_kind(map)?)
+        Some(parse_content_control_kind(
+            map,
+            session.security_providers().signature(),
+        )?)
     } else {
         None
     };
@@ -9033,9 +9035,10 @@ fn exec_form_toggle_checkbox(
                 if let Some(el) = find_element_in_part(part, sdt_id)
                     && is_signature_sdt(el)
                 {
-                    return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
-                        "digital signature content controls are not supported".to_owned(),
-                    )));
+                    rocx_store::authorize_signature_sdt_provider(Some(
+                        session.security_providers().signature(),
+                    ))
+                    .map_err(CommandError::Rejected)?;
                 }
             }
             return Err(CommandError::Rejected(StoreRejection::NodeNotFound));
@@ -12268,9 +12271,11 @@ fn parse_form_validation_rule_value(
 
 fn parse_content_control_kind(
     map: &serde_json::Map<String, Value>,
+    signature_provider: &dyn rocx_contracts::OoxmlSignatureProvider,
 ) -> Result<ContentControlKind, CommandError> {
     let raw_kind = opt_str(map, "kind")?.unwrap_or("plainText");
-    reject_if_signature_control_kind(raw_kind).map_err(CommandError::Rejected)?;
+    rocx_store::authorize_signature_control_kind(raw_kind, Some(signature_provider))
+        .map_err(CommandError::Rejected)?;
     match raw_kind {
         "plainText" => Ok(ContentControlKind::PlainText),
         "richText" => Ok(ContentControlKind::RichText),

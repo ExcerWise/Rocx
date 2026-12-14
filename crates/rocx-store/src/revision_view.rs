@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use rocx_contracts::{MarkupFilter, MarkupViewMode, PartId, RevisionKind};
+use rocx_contracts::{
+    EngineError, MarkupFilter, MarkupViewMode, PartId, ProtectionPasswordTuple,
+    ProtectionPasswordVerifier, RevisionKind, SecretCredential,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::StoreError;
@@ -233,6 +236,112 @@ pub fn read_document_protection(pkg: &OoxmlPackage) -> DocumentProtection {
     settings_part_of(pkg).map_or_else(DocumentProtection::default, |part| {
         read_document_protection_from_element(&part.root)
     })
+}
+
+fn non_empty_wml_attr(elem: &OoxmlElement, local: &str) -> Option<String> {
+    elem.wml_attr(local)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn parse_u32_wml_attr(elem: &OoxmlElement, local: &str) -> Option<u32> {
+    elem.wml_attr(local)?.trim().parse::<u32>().ok()
+}
+
+fn extract_ag_password_tuple(elem: &OoxmlElement) -> Option<ProtectionPasswordTuple> {
+    let tuple = ProtectionPasswordTuple {
+        algorithm_name: non_empty_wml_attr(elem, "algorithmName"),
+        crypt_provider_type: non_empty_wml_attr(elem, "cryptProviderType"),
+        crypt_algorithm_class: non_empty_wml_attr(elem, "cryptAlgorithmClass"),
+        crypt_algorithm_type: non_empty_wml_attr(elem, "cryptAlgorithmType"),
+        crypt_algorithm_sid: parse_u32_wml_attr(elem, "cryptAlgorithmSid"),
+        spin_count: parse_u32_wml_attr(elem, "spinCount")
+            .or_else(|| parse_u32_wml_attr(elem, "cryptSpinCount")),
+        hash_b64: non_empty_wml_attr(elem, "hashValue"),
+        salt_b64: non_empty_wml_attr(elem, "saltValue"),
+        legacy_hash: non_empty_wml_attr(elem, "hash"),
+        legacy_salt: non_empty_wml_attr(elem, "salt"),
+    };
+    (!tuple.is_empty()).then_some(tuple)
+}
+
+fn read_protection_tuple_by_name(
+    settings_root: &OoxmlElement,
+    local: &str,
+) -> Option<ProtectionPasswordTuple> {
+    let elem = settings_child(settings_root, local)?;
+    extract_ag_password_tuple(elem)
+}
+
+/// Reads the `AG_Password` attribute tuple from `<w:documentProtection>` in `settings_root`.
+#[must_use]
+pub fn read_document_protection_password_from_element(
+    settings_root: &OoxmlElement,
+) -> Option<ProtectionPasswordTuple> {
+    read_protection_tuple_by_name(settings_root, "documentProtection")
+}
+
+/// Reads the `AG_Password` attribute tuple from `<w:documentProtection>` in `pkg`'s `word/settings.xml`.
+#[must_use]
+pub fn read_document_protection_password(pkg: &OoxmlPackage) -> Option<ProtectionPasswordTuple> {
+    settings_part_of(pkg).and_then(|part| read_document_protection_password_from_element(&part.root))
+}
+
+/// Reads the `AG_Password` attribute tuple from `<w:writeProtection>` in `pkg`'s `word/settings.xml`.
+#[must_use]
+pub fn read_write_protection_password(pkg: &OoxmlPackage) -> Option<ProtectionPasswordTuple> {
+    settings_part_of(pkg).and_then(|part| read_protection_tuple_by_name(&part.root, "writeProtection"))
+}
+
+fn verify_optional_tuple(
+    tuple: Option<ProtectionPasswordTuple>,
+    credential: &SecretCredential,
+    verifier: Option<&dyn ProtectionPasswordVerifier>,
+) -> Result<bool, EngineError> {
+    let (Some(tuple), Some(verifier)) = (tuple, verifier) else {
+        return Ok(false);
+    };
+    verifier.verify_password(&tuple, credential)
+}
+
+/// Verifies `credential` against `<w:documentProtection>` `AG_Password` attributes using
+/// `verifier`, failing closed (`Ok(false)`) when no password or verifier is present.
+pub fn verify_document_protection_password(
+    pkg: &OoxmlPackage,
+    credential: &SecretCredential,
+    verifier: Option<&dyn ProtectionPasswordVerifier>,
+) -> Result<bool, EngineError> {
+    verify_optional_tuple(read_document_protection_password(pkg), credential, verifier)
+}
+
+/// Verifies `credential` against `<w:writeProtection>` `AG_Password` attributes using
+/// `verifier`, failing closed (`Ok(false)`) when no password or verifier is present.
+pub fn verify_write_protection_password(
+    pkg: &OoxmlPackage,
+    credential: &SecretCredential,
+    verifier: Option<&dyn ProtectionPasswordVerifier>,
+) -> Result<bool, EngineError> {
+    verify_optional_tuple(read_write_protection_password(pkg), credential, verifier)
+}
+
+/// Reads `<w:documentProtection>` and optionally verifies `credential` with `verifier`.
+///
+/// Always keeps the fail-closed unverified default (`verified == false`) when no verifier or
+/// credential is supplied.
+pub fn read_document_protection_with_verifier(
+    pkg: &OoxmlPackage,
+    credential: Option<&SecretCredential>,
+    verifier: Option<&dyn ProtectionPasswordVerifier>,
+) -> Result<(DocumentProtection, bool), EngineError> {
+    let prot = read_document_protection(pkg);
+    if !prot.password {
+        return Ok((prot, false));
+    }
+    let Some(cred) = credential else {
+        return Ok((prot, false));
+    };
+    let verified = verify_document_protection_password(pkg, cred, verifier)?;
+    Ok((prot, verified))
 }
 
 fn is_transparent_generic_inline(elem: &OoxmlElement) -> bool {
@@ -1917,5 +2026,126 @@ mod tests {
             !project_paragraph_for_markup_mode(para, MarkupViewMode::AllMarkup, &hide_ins_del)
                 .has_changes
         );
+    }
+
+    #[test]
+    fn document_and_write_protection_password_hooks_fail_closed_and_delegate_to_verifier() {
+        use rocx_contracts::{
+            CommunityPasswordVerifier, EngineError, ProtectionPasswordTuple,
+            ProtectionPasswordVerifier, SecretCredential,
+        };
+
+        use super::{
+            read_document_protection_password, read_document_protection_with_verifier,
+            read_write_protection_password, verify_document_protection_password,
+            verify_write_protection_password,
+        };
+
+        struct MockVerifier;
+        impl ProtectionPasswordVerifier for MockVerifier {
+            fn verify_password(
+                &self,
+                tuple: &ProtectionPasswordTuple,
+                credential: &SecretCredential,
+            ) -> Result<bool, EngineError> {
+                Ok(tuple.hash_b64.as_deref() == Some("aGFzaA==")
+                    && tuple.spin_count == Some(100_000)
+                    && credential.as_str() == "open-sesame"
+                    || tuple.legacy_hash.as_deref() == Some("AAAA")
+                        && credential.as_str() == "legacy-pw")
+            }
+
+            fn generate_password(
+                &self,
+                credential: &SecretCredential,
+            ) -> Result<ProtectionPasswordTuple, EngineError> {
+                Ok(ProtectionPasswordTuple {
+                    algorithm_name: Some("SHA-512".to_owned()),
+                    spin_count: Some(100_000),
+                    hash_b64: Some(format!("mock:{}", credential.as_str())),
+                    ..ProtectionPasswordTuple::default()
+                })
+            }
+        }
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:writeProtection w:hash="AAAA" w:salt="BBBB" w:cryptSpinCount="10"/><w:documentProtection w:edit="readOnly" w:enforcement="1" w:algorithmName="SHA-512" w:cryptProviderType="rsaAES" w:cryptAlgorithmClass="hash" w:cryptAlgorithmType="typeAny" w:cryptAlgorithmSid="14" w:spinCount="100000" w:hashValue="aGFzaA==" w:saltValue="c2FsdA=="/></w:settings>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+
+        let doc_tuple = read_document_protection_password(&pkg).expect("doc tuple");
+        assert_eq!(doc_tuple.algorithm_name.as_deref(), Some("SHA-512"));
+        assert_eq!(doc_tuple.crypt_algorithm_sid, Some(14));
+        assert_eq!(doc_tuple.spin_count, Some(100_000));
+        assert_eq!(doc_tuple.hash_b64.as_deref(), Some("aGFzaA=="));
+        assert_eq!(doc_tuple.salt_b64.as_deref(), Some("c2FsdA=="));
+
+        let write_tuple = read_write_protection_password(&pkg).expect("write tuple");
+        assert_eq!(write_tuple.legacy_hash.as_deref(), Some("AAAA"));
+        assert_eq!(write_tuple.legacy_salt.as_deref(), Some("BBBB"));
+        assert_eq!(write_tuple.spin_count, Some(10));
+
+        let right_pw = SecretCredential::new("open-sesame");
+        let wrong_pw = SecretCredential::new("nope");
+        assert_eq!(
+            verify_document_protection_password(&pkg, &right_pw, None),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_document_protection_password(&pkg, &right_pw, Some(&CommunityPasswordVerifier)),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_document_protection_password(&pkg, &right_pw, Some(&MockVerifier)),
+            Ok(true)
+        );
+        assert_eq!(
+            verify_document_protection_password(&pkg, &wrong_pw, Some(&MockVerifier)),
+            Ok(false)
+        );
+        assert_eq!(
+            verify_write_protection_password(
+                &pkg,
+                &SecretCredential::new("legacy-pw"),
+                Some(&MockVerifier)
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            verify_write_protection_password(
+                &pkg,
+                &SecretCredential::new("legacy-pw"),
+                Some(&CommunityPasswordVerifier)
+            ),
+            Ok(false)
+        );
+
+        let (prot, verified_none) =
+            read_document_protection_with_verifier(&pkg, None, Some(&MockVerifier)).unwrap();
+        assert!(prot.password);
+        assert!(!verified_none);
+
+        let (_, verified_ok) =
+            read_document_protection_with_verifier(&pkg, Some(&right_pw), Some(&MockVerifier))
+                .unwrap();
+        assert!(verified_ok);
     }
 }

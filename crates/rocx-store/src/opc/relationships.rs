@@ -134,6 +134,15 @@ pub const REL_TYPE_CONTROL: &str =
 /// ActiveX XML relationship type for binary persistence (`word/activeX/activeX*.bin`).
 pub const REL_TYPE_ACTIVEX_CONTROL_BINARY: &str =
     "http://schemas.microsoft.com/office/2006/relationships/activeXControlBinary";
+/// Package root relationship type for OPC digital signature origin (`_xmlsignatures/origin.sigs`).
+pub const REL_TYPE_DIGITAL_SIGNATURE_ORIGIN: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin";
+/// Digital signature origin relationship type for XML signature parts (`_xmlsignatures/sig*.xml`).
+pub const REL_TYPE_DIGITAL_SIGNATURE: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/signature";
+/// Digital signature relationship type for X.509 certificate parts.
+pub const REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/certificate";
 
 /// Maximum aggregate relationships allowed across an OPC package.
 pub const MAX_PACKAGE_RELATIONSHIPS: usize = 10_000;

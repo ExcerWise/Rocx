@@ -6,6 +6,9 @@ pub enum EngineError {
     /// Encrypted or password-protected containers are unsupported in Phase 1.
     #[error("encrypted or password-protected documents are not supported")]
     EncryptedDocumentUnsupported,
+    /// Digital signatures and signature-line authoring are unsupported in Community builds.
+    #[error("digital signatures are not supported")]
+    DigitalSignatureUnsupported,
     /// A geometric dimension or unit value was non-finite or out of range.
     #[error("invalid dimension: {0}")]
     InvalidDimension(String),
@@ -98,6 +101,9 @@ mod tests {
     fn error_types_format_cleanly() {
         let err = EngineError::EncryptedDocumentUnsupported;
         assert!(err.to_string().contains("encrypted"));
+
+        let sig_err = EngineError::DigitalSignatureUnsupported;
+        assert!(sig_err.to_string().contains("digital signatures"));
 
         let rejection = RejectionReason::NotAdjacentSiblings;
         assert!(rejection.to_string().contains("adjacent"));

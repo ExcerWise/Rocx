@@ -313,6 +313,28 @@ impl OoxmlPackage {
         &self.content_types
     }
 
+    /// Returns `true` when the package contains OPC digital signature parts (`_xmlsignatures/*`)
+    /// or digital signature relationships (`digital-signature/origin`).
+    #[must_use]
+    pub fn has_digital_signatures(&self) -> bool {
+        crate::package_edit::package_has_digital_signatures(self)
+    }
+
+    /// Lists all OPC digital signature parts (`_xmlsignatures/*` and digital signature
+    /// relationship targets) in deterministic order.
+    #[must_use]
+    pub fn list_digital_signature_parts(&self) -> Vec<PartId> {
+        crate::package_edit::collect_digital_signature_parts(self)
+    }
+
+    /// Strips `_xmlsignatures/*`, `origin.sigs.rels`, the `digital-signature/origin` relationship
+    /// in `_rels/.rels`, and unused signature `<Override>`/`<Default>` entries.
+    ///
+    /// Returns `true` if any signature part, relationship, or content-type entry was removed.
+    pub fn strip_digital_signatures(&mut self) -> bool {
+        crate::package_edit::strip_digital_signatures_impl(self)
+    }
+
     /// Verifies cross-part OPC invariants on the package.
     pub fn validate_invariants(&self) -> Result<(), StoreError> {
         validate_package_invariants(self)

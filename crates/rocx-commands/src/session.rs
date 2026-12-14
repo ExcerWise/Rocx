@@ -14,8 +14,8 @@ use rocx_contracts::{
     GridConfig, ImportWarning, LanguageToolConfig, MarkupFilter, MarkupViewMode, NodeId,
     OpenTypeFeatureSettings, PageSpreadMode, PartId, PrintPreviewGrid, PrivacyAuditReport,
     PrivacyScrubOptions, PrivacyScrubReport, ProofRuleConfig, RedactionMark, RedactionPdfOptions,
-    RedactionStyle, RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId, SplitViewMode,
-    UiScale, UiThemePreference,
+    RedactionStyle, RedactionTarget, ResourceLimits, RevisionChangeId, RevisionId,
+    SecretCredential, SecurityProviders, SplitViewMode, UiScale, UiThemePreference,
 };
 use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
 use rocx_i18n::{Locale, TextDirection};
@@ -324,6 +324,8 @@ pub struct SessionConfig {
     pub version_store: Option<Arc<VersionStore>>,
     /// Optional shared [`SandboxedDocumentLoader`] for out-of-process untrusted document imports.
     pub sandbox_loader: Option<Arc<SandboxedDocumentLoader>>,
+    /// Optional open-core security extension providers (defaults to `format_registry`'s providers).
+    pub security_providers: Option<SecurityProviders>,
 }
 
 impl Default for SessionConfig {
@@ -364,6 +366,7 @@ impl Default for SessionConfig {
             markup_filter: MarkupFilter::default(),
             version_store: None,
             sandbox_loader: None,
+            security_providers: None,
         }
     }
 }
@@ -525,6 +528,7 @@ pub struct EditorSession {
     layout_dirty: bool,
     pending_layout_change: Option<ModelChange>,
     format_registry: Arc<FormatRegistry>,
+    security_providers: SecurityProviders,
     recovery: Option<RecoveryHandle>,
     document_id: DocumentId,
     locale: Locale,
@@ -567,6 +571,7 @@ pub struct EditorSession {
     version_store: Option<Arc<VersionStore>>,
     pending_compare_package: Option<OoxmlPackage>,
     last_versioning_warning: Option<String>,
+    last_signature_warning: Option<String>,
     selection: DocumentSelection,
     hf_context: Option<(usize, HeaderFooterKind, HeaderFooterType)>,
     ime: ImeCompositionState,
@@ -657,6 +662,24 @@ impl Drop for EditorSession {
         if let Some(handle) = &self.recovery {
             let _ = handle.unregister_document(&self.document_id);
         }
+    }
+}
+
+fn infer_save_format_from_path(path: &Path) -> FormatId {
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("dotx") => FormatId::Dotx,
+        Some("docm") => FormatId::Docm,
+        Some("dotm") => FormatId::Dotm,
+        Some("md" | "markdown") => FormatId::Markdown,
+        Some("odt") => FormatId::Odt,
+        Some("fodt") => FormatId::Fodt,
+        Some("hwpx") => FormatId::Hwpx,
+        _ => FormatId::Docx,
     }
 }
 
@@ -806,6 +829,10 @@ impl EditorSession {
             .config
             .format_registry
             .unwrap_or_else(|| Arc::new(FormatRegistry::with_builtin_codecs()));
+        let security_providers = args
+            .config
+            .security_providers
+            .unwrap_or_else(|| format_registry.security_providers().clone());
         let sandbox_loader = args
             .config
             .sandbox_loader
@@ -846,6 +873,7 @@ impl EditorSession {
             layout_dirty: true,
             pending_layout_change: None,
             format_registry,
+            security_providers,
             recovery: args.config.recovery,
             document_id,
             locale: args.config.locale,
@@ -888,6 +916,7 @@ impl EditorSession {
             version_store: args.config.version_store,
             pending_compare_package: None,
             last_versioning_warning: None,
+            last_signature_warning: None,
             selection,
             hf_context: None,
             ime: ImeCompositionState::inactive(),
@@ -2520,6 +2549,74 @@ impl EditorSession {
         &self.format_registry
     }
 
+    /// Returns the session's active [`SecurityProviders`].
+    #[must_use]
+    pub fn security_providers(&self) -> &SecurityProviders {
+        &self.security_providers
+    }
+
+    /// Returns mutable access to the session's active [`SecurityProviders`].
+    pub fn security_providers_mut(&mut self) -> &mut SecurityProviders {
+        &mut self.security_providers
+    }
+
+    /// Replaces the session's active [`SecurityProviders`].
+    pub fn set_security_providers(&mut self, providers: SecurityProviders) {
+        self.security_providers = providers;
+    }
+
+    /// Returns `true` when the active package contains OPC digital signatures (`_xmlsignatures/*`).
+    #[must_use]
+    pub fn has_digital_signatures(&self) -> bool {
+        self.store.package().has_digital_signatures()
+    }
+
+    /// Lists OPC digital signature parts (`_xmlsignatures/*`) in the active package.
+    #[must_use]
+    pub fn list_digital_signature_parts(&self) -> Vec<PartId> {
+        self.store.package().list_digital_signature_parts()
+    }
+
+    fn is_dirty_for_save(&self) -> bool {
+        self.lifecycle.dirty || self.store.revision() != self.lifecycle.saved_revision
+    }
+
+    /// Returns `true` when saving the current modified document without re-signing will invalidate
+    /// existing OPC digital signatures.
+    #[must_use]
+    pub fn will_save_invalidate_signatures(&self) -> bool {
+        self.is_dirty_for_save() && self.store.package().has_digital_signatures()
+    }
+
+    /// Returns a clear user-facing warning if saving the modified document without re-signing will
+    /// invalidate existing digital signatures.
+    #[must_use]
+    pub fn signature_invalidation_warning(&self) -> Option<String> {
+        self.will_save_invalidate_signatures().then(|| {
+            "Saving edits to a digitally signed document without re-signing will invalidate existing digital signatures. Use Save As without signatures to remove them.".to_owned()
+        })
+    }
+
+    /// Returns the most recent signature invalidation warning emitted during `save_*`, if any.
+    #[must_use]
+    pub fn last_signature_warning(&self) -> Option<&str> {
+        self.last_signature_warning.as_deref()
+    }
+
+    /// Verifies `credential` against `<w:documentProtection>` using the active
+    /// [`SecurityProviders::password_verifier`].
+    pub fn verify_protection_password(
+        &self,
+        credential: &SecretCredential,
+    ) -> Result<bool, CommandError> {
+        rocx_store::verify_document_protection_password(
+            self.store.package(),
+            credential,
+            Some(self.security_providers.password_verifier()),
+        )
+        .map_err(CommandError::Engine)
+    }
+
     /// Returns a shared handle to the session's [`SandboxedDocumentLoader`].
     #[must_use]
     pub fn sandbox_loader(&self) -> &Arc<SandboxedDocumentLoader> {
@@ -2567,8 +2664,38 @@ impl EditorSession {
         opts: &ImportOptions,
         policy: &SandboxPolicy,
     ) -> Result<SandboxedImportResult, CommandError> {
+        let mut effective_bytes: Option<Vec<u8>> = None;
+        let mut effective_opts = opts.clone();
+        if effective_opts.security_providers.is_none() {
+            effective_opts.security_providers = Some(self.security_providers.clone());
+        }
+
+        let crypto = self.security_providers.crypto();
+        if crypto.is_supported() && crypto.is_encrypted_container(bytes) {
+            let credential = effective_opts.password.as_ref().ok_or_else(|| {
+                CommandError::Engine(EngineError::SecurityViolation(
+                    "password required to decrypt encrypted document".to_owned(),
+                ))
+            })?;
+            let decrypted = crypto.decrypt_package(bytes, credential, &effective_opts.limits)?;
+            if decrypted.len() > effective_opts.limits.max_package_bytes {
+                return Err(CommandError::Engine(EngineError::ResourceLimitExceeded(
+                    format!(
+                        "decrypted package ({} bytes) exceeds {} byte limit",
+                        decrypted.len(),
+                        effective_opts.limits.max_package_bytes
+                    ),
+                )));
+            }
+            effective_bytes = Some(decrypted);
+            effective_opts.password = None;
+        }
+
+        let payload = effective_bytes.as_deref().unwrap_or(bytes);
         if matches!(format, FormatId::Custom(_)) {
-            let import = self.format_registry.import_bytes(format, bytes, opts)?;
+            let import = self
+                .format_registry
+                .import_bytes(format, payload, &effective_opts)?;
             return Ok(SandboxedImportResult {
                 import,
                 predecoded_media: Arc::new(PredecodedMediaCache::new()),
@@ -2577,7 +2704,7 @@ impl EditorSession {
             });
         }
         self.sandbox_loader
-            .import_bytes(format.clone(), bytes, opts, policy)
+            .import_bytes(format.clone(), payload, &effective_opts, policy)
             .map_err(CommandError::from)
     }
 
@@ -2856,6 +2983,7 @@ impl EditorSession {
             version_history_pane_open: self.version_history_pane_open,
             pending_compare_package: self.pending_compare_package.clone(),
             last_versioning_warning: self.last_versioning_warning.clone(),
+            last_signature_warning: self.last_signature_warning.clone(),
             selection: self.selection.clone(),
             hf_context: self.hf_context,
             ime: self.ime.clone(),
@@ -2926,6 +3054,7 @@ impl EditorSession {
         self.version_history_pane_open = backup.version_history_pane_open;
         self.pending_compare_package = backup.pending_compare_package;
         self.last_versioning_warning = backup.last_versioning_warning;
+        self.last_signature_warning = backup.last_signature_warning;
         self.selection = backup.selection;
         self.hf_context = backup.hf_context;
         self.ime = backup.ime;
@@ -3213,6 +3342,7 @@ impl EditorSession {
         self.viewing_mode = false;
         self.pending_compare_package = None;
         self.last_versioning_warning = None;
+        self.last_signature_warning = None;
         self.lifecycle = DocumentLifecycleState {
             source_path,
             display_name,
@@ -3554,22 +3684,17 @@ impl EditorSession {
     /// Saves the current document to `path` inferring format from extension (`.dotx`, `.md`,
     /// `.odt`, `.fodt`, `.hwpx`, or `.docx`).
     pub fn save_to_path(&mut self, path: &Path) -> Result<PathBuf, CommandError> {
-        let fmt = match path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("dotx") => FormatId::Dotx,
-            Some("docm") => FormatId::Docm,
-            Some("dotm") => FormatId::Dotm,
-            Some("md" | "markdown") => FormatId::Markdown,
-            Some("odt") => FormatId::Odt,
-            Some("fodt") => FormatId::Fodt,
-            Some("hwpx") => FormatId::Hwpx,
-            _ => FormatId::Docx,
-        };
+        let fmt = infer_save_format_from_path(path);
         self.save_to_path_with_format(path, fmt, true)
+    }
+
+    /// Saves the current document to `path` while stripping `_xmlsignatures/*` digital signature
+    /// parts from the exported package (for Community Save As on edited signed documents).
+    pub fn save_to_path_stripping_signatures(&mut self, path: &Path) -> Result<PathBuf, CommandError> {
+        let fmt = infer_save_format_from_path(path);
+        Ok(self
+            .save_to_path_with_format_detailed_inner(path, fmt, true, true)?
+            .path)
     }
 
     /// Infers a built-in [`FormatId`] from `path`'s file extension (`.docx`, `.dotx`, `.docm`,
@@ -3669,6 +3794,34 @@ impl EditorSession {
         extension_hint: Option<&str>,
         policy: &SandboxPolicy,
     ) -> Result<Vec<ImportWarning>, CommandError> {
+        self.open_bytes_with_policy_and_password(bytes, display_name, extension_hint, policy, None)
+    }
+
+    /// Imports `bytes` inside [`Self::sandbox`] with an optional decryption credential.
+    pub fn open_bytes_with_password(
+        &mut self,
+        bytes: &[u8],
+        display_name: Option<&str>,
+        extension_hint: Option<&str>,
+        password: Option<SecretCredential>,
+    ) -> Result<Vec<ImportWarning>, CommandError> {
+        self.open_bytes_with_policy_and_password(
+            bytes,
+            display_name,
+            extension_hint,
+            &SandboxPolicy::standard(),
+            password,
+        )
+    }
+
+    fn open_bytes_with_policy_and_password(
+        &mut self,
+        bytes: &[u8],
+        display_name: Option<&str>,
+        extension_hint: Option<&str>,
+        policy: &SandboxPolicy,
+        password: Option<SecretCredential>,
+    ) -> Result<Vec<ImportWarning>, CommandError> {
         let limits = self.resource_limits;
         if bytes.len() > limits.max_package_bytes {
             return Err(CommandError::Engine(EngineError::ResourceLimitExceeded(
@@ -3695,6 +3848,8 @@ impl EditorSession {
             &ImportOptions {
                 limits,
                 source_path: None,
+                password,
+                security_providers: Some(self.security_providers.clone()),
                 ..ImportOptions::default()
             },
             policy,
@@ -3794,7 +3949,11 @@ impl EditorSession {
                 layout: layout_snapshot.as_deref(),
                 fonts: Some(self.fonts()),
             };
-            registry.export_bytes(&fmt, &ctx, &ExportOptions::default())?
+            let export_opts = ExportOptions {
+                security_providers: Some(self.security_providers.clone()),
+                ..ExportOptions::default()
+            };
+            registry.export_bytes(&fmt, &ctx, &export_opts)?
         };
         if self.policy.require_audit_logging {
             self.emit_audit_event(AuditEventKind::DocumentExported, fmt.as_str());
@@ -3987,6 +4146,23 @@ impl EditorSession {
     /// `Markdown`, `Odt`, `Fodt`, `Hwpx`), clears the dirty marker and advances the saved revision
     /// without touching `source_path`, and returns the serialized bytes.
     pub fn save_to_bytes(&mut self, fmt: FormatId) -> Result<Vec<u8>, CommandError> {
+        self.save_to_bytes_inner(fmt, false)
+    }
+
+    /// Serializes the active document in an editable format while stripping any `_xmlsignatures/*`
+    /// digital signature parts from the output bytes.
+    pub fn save_to_bytes_stripping_signatures(
+        &mut self,
+        fmt: FormatId,
+    ) -> Result<Vec<u8>, CommandError> {
+        self.save_to_bytes_inner(fmt, true)
+    }
+
+    fn save_to_bytes_inner(
+        &mut self,
+        fmt: FormatId,
+        strip_digital_signatures: bool,
+    ) -> Result<Vec<u8>, CommandError> {
         if !is_native_editable_format(&fmt) {
             return Err(CommandError::BadRequest(format!(
                 "save_to_bytes supports only `docx`, `dotx`, `docm`, `dotm`, `markdown`, `odt`, `fodt`, or `hwpx`, got `{}`; use `export_to_bytes` for other formats",
@@ -4010,6 +4186,8 @@ impl EditorSession {
         let pkg_for_save = collapsed_master_pkg
             .as_ref()
             .unwrap_or_else(|| self.store.package());
+        let had_signatures = !strip_digital_signatures && pkg_for_save.has_digital_signatures();
+        let was_dirty = self.is_dirty_for_save();
         let stripped_categories = inspect_save_loss_categories(&fmt, pkg_for_save);
         let artifact = {
             let ctx = ExportContext {
@@ -4017,10 +4195,17 @@ impl EditorSession {
                 layout: None,
                 fonts: Some(&self.fonts),
             };
+            let export_opts = ExportOptions {
+                security_providers: Some(self.security_providers.clone()),
+                strip_digital_signatures,
+                ..ExportOptions::default()
+            };
             self.format_registry
-                .export_bytes(&fmt, &ctx, &ExportOptions::default())?
+                .export_bytes(&fmt, &ctx, &export_opts)?
         };
+        let saved_fmt = fmt.clone();
         let _ = self.finalize_save_state(fmt, artifact.bytes.clone(), &stripped_categories, None)?;
+        self.record_signature_warning_on_save(&saved_fmt, had_signatures, was_dirty);
         Ok(artifact.bytes)
     }
 
@@ -4040,6 +4225,16 @@ impl EditorSession {
         path: &Path,
         fmt: FormatId,
         bind_source: bool,
+    ) -> Result<SavePathOutcome, CommandError> {
+        self.save_to_path_with_format_detailed_inner(path, fmt, bind_source, false)
+    }
+
+    fn save_to_path_with_format_detailed_inner(
+        &mut self,
+        path: &Path,
+        fmt: FormatId,
+        bind_source: bool,
+        strip_digital_signatures: bool,
     ) -> Result<SavePathOutcome, CommandError> {
         let _ = self.sandbox.resolve_write_path(path)?;
 
@@ -4075,6 +4270,8 @@ impl EditorSession {
         let pkg_for_save = collapsed_master_pkg
             .as_ref()
             .unwrap_or_else(|| self.store.package());
+        let had_signatures = !strip_digital_signatures && pkg_for_save.has_digital_signatures();
+        let was_dirty = self.is_dirty_for_save();
         let stripped_categories = inspect_save_loss_categories(&fmt, pkg_for_save);
         let artifact = {
             let ctx = ExportContext {
@@ -4082,8 +4279,13 @@ impl EditorSession {
                 layout: None,
                 fonts: Some(&self.fonts),
             };
+            let export_opts = ExportOptions {
+                security_providers: Some(self.security_providers.clone()),
+                strip_digital_signatures,
+                ..ExportOptions::default()
+            };
             self.format_registry
-                .export_bytes(&fmt, &ctx, &ExportOptions::default())?
+                .export_bytes(&fmt, &ctx, &export_opts)?
         };
         for (idx, extracted, sub_bytes) in prepared_dirty_subdocs {
             let target_path = self.master_expansion.entries[idx].resolved_path.clone();
@@ -4094,18 +4296,42 @@ impl EditorSession {
         }
         let written_path =
             crate::commands::io_ops::write_document_bytes(&self.sandbox, path, &artifact.bytes)?;
+        let saved_fmt = fmt.clone();
         let (synced_from_markdown, synced_from_odt) = self.finalize_save_state(
             fmt,
             artifact.bytes,
             &stripped_categories,
             Some((&written_path, bind_source)),
         )?;
+        self.record_signature_warning_on_save(&saved_fmt, had_signatures, was_dirty);
         Ok(SavePathOutcome {
             path: written_path,
             stripped_categories,
             synced_from_markdown,
             synced_from_odt,
         })
+    }
+
+    fn record_signature_warning_on_save(
+        &mut self,
+        fmt: &FormatId,
+        had_signatures: bool,
+        was_dirty: bool,
+    ) {
+        if had_signatures
+            && was_dirty
+            && matches!(
+                fmt,
+                FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm
+            )
+        {
+            self.last_signature_warning = Some(
+                "Document was modified and saved without re-signing; existing digital signatures are now invalid."
+                    .to_owned(),
+            );
+        } else {
+            self.last_signature_warning = None;
+        }
     }
 
     fn finalize_save_state(
@@ -5389,6 +5615,7 @@ struct SessionMutationBackup {
     version_history_pane_open: bool,
     pending_compare_package: Option<OoxmlPackage>,
     last_versioning_warning: Option<String>,
+    last_signature_warning: Option<String>,
     selection: DocumentSelection,
     hf_context: Option<(usize, HeaderFooterKind, HeaderFooterType)>,
     ime: ImeCompositionState,
@@ -8767,6 +8994,265 @@ mod tests {
                 .is_empty()
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_security_providers_and_signature_invalidation_warning_and_stripping_work() {
+        use std::sync::Arc;
+
+        use rocx_contracts::{
+            EngineError, OoxmlCryptoProvider, PartId, ProtectionPasswordTuple,
+            ProtectionPasswordVerifier, SecretCredential, SecurityProviders,
+        };
+
+        use crate::{CommandError, PathSandbox};
+        use rocx_store::{
+            CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN, CONTENT_TYPE_DIGITAL_SIGNATURE_XML,
+            REL_TYPE_DIGITAL_SIGNATURE, REL_TYPE_DIGITAL_SIGNATURE_ORIGIN, TargetMode,
+            add_relationship, ensure_part, ensure_raw_part,
+        };
+
+        struct MockSessionCrypto;
+        const HDR: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, b'S', b'S'];
+        impl OoxmlCryptoProvider for MockSessionCrypto {
+            fn is_encrypted_container(&self, bytes: &[u8]) -> bool {
+                bytes.starts_with(HDR)
+            }
+
+            fn decrypt_package(
+                &self,
+                bytes: &[u8],
+                credential: &SecretCredential,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                let body = bytes
+                    .strip_prefix(HDR)
+                    .ok_or(EngineError::EncryptedDocumentUnsupported)?;
+                if credential.as_str() != "sess-pw" {
+                    return Err(EngineError::SecurityViolation("bad password".to_owned()));
+                }
+                Ok(body.iter().map(|b| b ^ 0x33).collect())
+            }
+
+            fn encrypt_package(
+                &self,
+                package_bytes: &[u8],
+                _credential: &SecretCredential,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                let mut out = HDR.to_vec();
+                out.extend(package_bytes.iter().map(|b| b ^ 0x33));
+                Ok(out)
+            }
+        }
+
+        struct MockSessionVerifier;
+        impl ProtectionPasswordVerifier for MockSessionVerifier {
+            fn verify_password(
+                &self,
+                _tuple: &ProtectionPasswordTuple,
+                credential: &SecretCredential,
+            ) -> Result<bool, EngineError> {
+                Ok(credential.as_str() == "prot-ok")
+            }
+
+            fn generate_password(
+                &self,
+                _credential: &SecretCredential,
+            ) -> Result<ProtectionPasswordTuple, EngineError> {
+                Ok(ProtectionPasswordTuple::default())
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "rocx-session-sec-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut signed = OoxmlPackage::new_blank();
+        let origin_id = PartId::new("_xmlsignatures/origin.sigs").unwrap();
+        let sig_id = PartId::new("_xmlsignatures/sig1.xml").unwrap();
+        ensure_raw_part(
+            &mut signed,
+            origin_id.clone(),
+            CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN,
+            Vec::new(),
+        )
+        .unwrap();
+        let raw_xml = rocx_store::read_xml_bounded(
+            br#"<?xml version="1.0" encoding="UTF-8"?><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>"#,
+            &ResourceLimits::DEFAULT,
+        )
+        .unwrap();
+        let mut wc = rocx_store::WarningCollector::new(8);
+        let sig_part = rocx_store::build_ooxml_part(
+            sig_id,
+            CONTENT_TYPE_DIGITAL_SIGNATURE_XML,
+            &raw_xml,
+            &mut wc,
+        )
+        .unwrap();
+        ensure_part(&mut signed, sig_part).unwrap();
+        let _ = add_relationship(
+            &mut signed,
+            None,
+            REL_TYPE_DIGITAL_SIGNATURE_ORIGIN,
+            "_xmlsignatures/origin.sigs",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut signed,
+            Some(&origin_id),
+            REL_TYPE_DIGITAL_SIGNATURE,
+            "sig1.xml",
+            TargetMode::Internal,
+        )
+        .unwrap();
+
+        let mut session = EditorSession::from_package(
+            signed,
+            None,
+            SessionConfig {
+                sandbox: PathSandbox::confined(vec![dir.clone()], vec![dir.clone()]),
+                ..SessionConfig::default()
+            },
+        )
+        .unwrap();
+        assert!(session.has_digital_signatures());
+        assert_eq!(session.list_digital_signature_parts().len(), 3);
+        assert!(!session.will_save_invalidate_signatures());
+        assert!(session.signature_invalidation_warning().is_none());
+        assert!(session.last_signature_warning().is_none());
+
+        // Edit the signed document -> warns before saving.
+        let p0 = session.package().main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .id;
+        session
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::InsertText {
+                    paragraph_id: p0,
+                    offset: 0,
+                    text: "Modified".to_owned(),
+                }],
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+        assert!(session.will_save_invalidate_signatures());
+        assert!(
+            session
+                .signature_invalidation_warning()
+                .is_some_and(|w| w.contains("invalidate existing digital signatures"))
+        );
+
+        // Save without stripping -> emits last_signature_warning.
+        let _saved_bytes = session.save_to_bytes(FormatId::Docx).unwrap();
+        assert!(
+            session
+                .last_signature_warning()
+                .is_some_and(|w| w.contains("invalid"))
+        );
+
+        // Make dirty again and Save As stripping signatures -> clean output without signatures or warning.
+        session
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::InsertText {
+                    paragraph_id: p0,
+                    offset: 0,
+                    text: "Again ".to_owned(),
+                }],
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+        let stripped_path = dir.join("stripped.docx");
+        let written = session
+            .save_to_path_stripping_signatures(&stripped_path)
+            .unwrap();
+        assert!(session.last_signature_warning().is_none());
+        let written_bytes = std::fs::read(&written).unwrap();
+        let (reopened, _) =
+            OoxmlPackage::from_bytes(&written_bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert!(!reopened.has_digital_signatures());
+
+        // Pro provider wiring on EditorSession (encrypted open + protection verifier).
+        let pro_providers = SecurityProviders::community()
+            .with_crypto(Arc::new(MockSessionCrypto))
+            .with_password_verifier(Arc::new(MockSessionVerifier));
+        session.set_security_providers(pro_providers);
+        let enc_payload = MockSessionCrypto
+            .encrypt_package(
+                &OoxmlPackage::new_blank().to_bytes().unwrap(),
+                &SecretCredential::new("sess-pw"),
+                &ResourceLimits::DEFAULT,
+            )
+            .unwrap();
+        // Missing password fails closed before invoking sandbox worker.
+        let missing_pw_err = session
+            .open_bytes_with_password(&enc_payload, Some("enc.docx"), Some("docx"), None)
+            .expect_err("missing password must fail");
+        assert!(matches!(
+            missing_pw_err,
+            CommandError::Engine(EngineError::SecurityViolation(_))
+        ));
+
+        // Verify document protection password delegation through EditorSession.
+        let mut prot_pkg = OoxmlPackage::new_blank();
+        let settings_str = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><w:settings xmlns:w="{}"><w:documentProtection w:edit="readOnly" w:enforcement="1" w:hashValue="aGFzaA==" w:saltValue="c2FsdA=="/></w:settings>"#,
+            rocx_store::WML_NS
+        );
+        let settings_xml =
+            rocx_store::read_xml_bounded(settings_str.as_bytes(), &ResourceLimits::DEFAULT)
+                .unwrap();
+        let mut s_wc = rocx_store::WarningCollector::new(8);
+        let settings_part = rocx_store::build_ooxml_part(
+            PartId::new("word/settings.xml").unwrap(),
+            rocx_store::CONTENT_TYPE_SETTINGS,
+            &settings_xml,
+            &mut s_wc,
+        )
+        .unwrap();
+        rocx_store::ensure_part(&mut prot_pkg, settings_part).unwrap();
+        let mut prot_session = EditorSession::from_package(
+            prot_pkg,
+            None,
+            SessionConfig {
+                security_providers: Some(
+                    SecurityProviders::community()
+                        .with_password_verifier(Arc::new(MockSessionVerifier)),
+                ),
+                ..SessionConfig::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            prot_session
+                .verify_protection_password(&SecretCredential::new("prot-ok"))
+                .unwrap()
+        );
+        assert!(
+            !prot_session
+                .verify_protection_password(&SecretCredential::new("wrong"))
+                .unwrap()
+        );
+        prot_session.set_security_providers(SecurityProviders::community());
+        assert!(
+            !prot_session
+                .verify_protection_password(&SecretCredential::new("prot-ok"))
+                .unwrap()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

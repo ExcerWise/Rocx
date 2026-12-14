@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rocx_contracts::{FormValidationRule, NodeId, PartId};
+use rocx_contracts::{EngineError, FormValidationRule, NodeId, OoxmlSignatureProvider, PartId};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::StoreRejection;
@@ -215,10 +215,9 @@ pub struct ContentControlSummary {
     pub document_order: usize,
 }
 
-/// Rejects explicit requests to create or treat an SDT as a digital signature field.
-pub fn reject_if_signature_control_kind(raw_kind: &str) -> Result<(), StoreRejection> {
+fn is_signature_control_kind_str(raw_kind: &str) -> bool {
     let norm = raw_kind.trim().to_ascii_lowercase();
-    if matches!(
+    matches!(
         norm.as_str(),
         "signature"
             | "signatureline"
@@ -226,12 +225,46 @@ pub fn reject_if_signature_control_kind(raw_kind: &str) -> Result<(), StoreRejec
             | "digitalsignature"
             | "digital_signature"
             | "sig"
-    ) {
+    )
+}
+
+/// Checks whether Signature Line SDT authoring/modification is authorized by `signature_provider`.
+///
+/// Fails closed with `"digital signature content controls are not supported"` when
+/// `signature_provider` is `None` or returns [`EngineError::DigitalSignatureUnsupported`].
+pub fn authorize_signature_sdt_provider(
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
+) -> Result<(), StoreRejection> {
+    let Some(provider) = signature_provider else {
         return Err(StoreRejection::InvalidOperation(
             "digital signature content controls are not supported".to_owned(),
         ));
+    };
+    match provider.authorize_signature_line_sdt() {
+        Ok(()) => Ok(()),
+        Err(EngineError::DigitalSignatureUnsupported) => Err(StoreRejection::InvalidOperation(
+            "digital signature content controls are not supported".to_owned(),
+        )),
+        Err(err) => Err(StoreRejection::InvalidOperation(err.to_string())),
+    }
+}
+
+/// Authorizes an explicit SDT control kind string against an optional [`OoxmlSignatureProvider`].
+///
+/// Non-signature kinds always succeed; signature kinds fail closed unless authorized.
+pub fn authorize_signature_control_kind(
+    raw_kind: &str,
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
+) -> Result<(), StoreRejection> {
+    if is_signature_control_kind_str(raw_kind) {
+        return authorize_signature_sdt_provider(signature_provider);
     }
     Ok(())
+}
+
+/// Rejects explicit requests to create or treat an SDT as a digital signature field.
+pub fn reject_if_signature_control_kind(raw_kind: &str) -> Result<(), StoreRejection> {
+    authorize_signature_control_kind(raw_kind, None)
 }
 
 fn elem_is_signature_marker(elem: &OoxmlElement) -> bool {
@@ -954,6 +987,7 @@ struct InsertSdtArgs<'a> {
     tab_index: Option<u32>,
     required: bool,
     validation: Option<&'a FormValidationRule>,
+    signature_provider: Option<&'a dyn OoxmlSignatureProvider>,
 }
 
 fn validate_insert_sdt_args(args: &InsertSdtArgs<'_>) -> Result<(), StoreRejection> {
@@ -989,6 +1023,28 @@ fn has_signature_sdt_ancestor(part: &OoxmlPart, index: &PartIndex, mut node_id: 
         node_id = parent;
     }
     false
+}
+
+fn check_signature_sdt_ancestor(
+    part: &OoxmlPart,
+    index: &PartIndex,
+    node_id: NodeId,
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
+) -> Result<(), StoreRejection> {
+    if has_signature_sdt_ancestor(part, index, node_id) {
+        authorize_signature_sdt_provider(signature_provider)?;
+    }
+    Ok(())
+}
+
+fn check_signature_sdt_target(
+    sdt: &OoxmlElement,
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
+) -> Result<(), StoreRejection> {
+    if is_signature_sdt(sdt) {
+        authorize_signature_sdt_provider(signature_provider)?;
+    }
+    Ok(())
 }
 
 fn finalize_sdt_element(
@@ -1029,11 +1085,7 @@ fn apply_insert_content_control_inline(
         .part(target_part)
         .ok_or(StoreRejection::NodeNotFound)?
         .clone();
-    if has_signature_sdt_ancestor(&part, index, args.anchor_id) {
-        return Err(StoreRejection::InvalidOperation(
-            "digital signature content controls are not supported".to_owned(),
-        ));
-    }
+    check_signature_sdt_ancestor(&part, index, args.anchor_id, args.signature_provider)?;
     let para = require_paragraph_editable(&part, index, args.anchor_id, start, end, true)?;
     let builder = WmlBuilder::for_part(&part);
     let showing_placeholder =
@@ -1150,11 +1202,7 @@ fn apply_insert_content_control_block(
                 .to_owned(),
         ));
     }
-    if has_signature_sdt_ancestor(&part, index, args.anchor_id) {
-        return Err(StoreRejection::InvalidOperation(
-            "digital signature content controls are not supported".to_owned(),
-        ));
-    }
+    check_signature_sdt_ancestor(&part, index, args.anchor_id, args.signature_provider)?;
     if has_revision_ancestor(&part, index, args.anchor_id) {
         return Err(StoreRejection::TrackedChangesUnsupported);
     }
@@ -2000,6 +2048,7 @@ fn apply_set_content_control_value(
     sdt_id: NodeId,
     value: &ContentControlValue,
     alloc: &mut NodeIdAllocator,
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
 ) -> Result<AppliedOpSummary, StoreRejection> {
     let part = pkg
         .part(target_part)
@@ -2013,11 +2062,7 @@ fn apply_set_content_control_value(
             "SetContentControlValue target must be a content control".to_owned(),
         ));
     }
-    if is_signature_sdt(&sdt) {
-        return Err(StoreRejection::InvalidOperation(
-            "digital signature content controls are not supported".to_owned(),
-        ));
-    }
+    check_signature_sdt_target(&sdt, signature_provider)?;
     if has_revision_ancestor(&part, index, sdt_id) || subtree_has_revision_markup(&sdt) {
         return Err(StoreRejection::TrackedChangesUnsupported);
     }
@@ -2243,6 +2288,7 @@ struct SdtPropsUpdateArgs<'a> {
     required: Option<bool>,
     validation: Option<&'a Option<FormValidationRule>>,
     kind: Option<&'a ContentControlKind>,
+    signature_provider: Option<&'a dyn OoxmlSignatureProvider>,
 }
 
 fn validate_sdt_props_update_args(args: &SdtPropsUpdateArgs<'_>) -> Result<(), StoreRejection> {
@@ -2354,11 +2400,7 @@ fn apply_set_content_control_properties(
             "SetContentControlProperties target must be a content control".to_owned(),
         ));
     }
-    if is_signature_sdt(&sdt) {
-        return Err(StoreRejection::InvalidOperation(
-            "digital signature content controls are not supported".to_owned(),
-        ));
-    }
+    check_signature_sdt_target(&sdt, args.signature_provider)?;
     if has_revision_ancestor(&part, index, sdt_id) || subtree_has_revision_markup(&sdt) {
         return Err(StoreRejection::TrackedChangesUnsupported);
     }
@@ -2542,6 +2584,7 @@ fn apply_remove_content_control(
     target_part: &PartId,
     sdt_id: NodeId,
     keep_content: bool,
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
 ) -> Result<AppliedOpSummary, StoreRejection> {
     let part = pkg
         .part(target_part)
@@ -2555,11 +2598,7 @@ fn apply_remove_content_control(
             "RemoveContentControl target must be a content control".to_owned(),
         ));
     }
-    if is_signature_sdt(&sdt) {
-        return Err(StoreRejection::InvalidOperation(
-            "digital signature content controls are not supported".to_owned(),
-        ));
-    }
+    check_signature_sdt_target(&sdt, signature_provider)?;
     if has_revision_ancestor(&part, index, sdt_id) || subtree_has_revision_markup(&sdt) {
         return Err(StoreRejection::TrackedChangesUnsupported);
     }
@@ -3212,6 +3251,30 @@ pub(crate) fn apply_sdt_op(
     op: &TreeDocOp,
     alloc: &mut NodeIdAllocator,
 ) -> Result<AppliedOpSummary, StoreRejection> {
+    apply_sdt_op_inner(pkg, index, target_part, op, alloc, None)
+}
+
+/// Applies an SDT [`TreeDocOp`] while authorizing Signature Line SDT access against
+/// an optional [`OoxmlSignatureProvider`].
+pub fn apply_sdt_op_with_signature_provider(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    op: &TreeDocOp,
+    alloc: &mut NodeIdAllocator,
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
+) -> Result<(), StoreRejection> {
+    apply_sdt_op_inner(pkg, index, target_part, op, alloc, signature_provider).map(|_| ())
+}
+
+fn apply_sdt_op_inner(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    op: &TreeDocOp,
+    alloc: &mut NodeIdAllocator,
+    signature_provider: Option<&dyn OoxmlSignatureProvider>,
+) -> Result<AppliedOpSummary, StoreRejection> {
     match op {
         TreeDocOp::InsertContentControl {
             anchor_id,
@@ -3238,6 +3301,7 @@ pub(crate) fn apply_sdt_op(
                 tab_index: *tab_index,
                 required: *required,
                 validation: validation.as_ref(),
+                signature_provider,
             };
             validate_insert_sdt_args(&args)?;
             match args.range {
@@ -3253,9 +3317,15 @@ pub(crate) fn apply_sdt_op(
                 None => apply_insert_content_control_block(pkg, index, target_part, &args, alloc),
             }
         }
-        TreeDocOp::SetContentControlValue { sdt_id, value } => {
-            apply_set_content_control_value(pkg, index, target_part, *sdt_id, value, alloc)
-        }
+        TreeDocOp::SetContentControlValue { sdt_id, value } => apply_set_content_control_value(
+            pkg,
+            index,
+            target_part,
+            *sdt_id,
+            value,
+            alloc,
+            signature_provider,
+        ),
         TreeDocOp::SetContentControlProperties {
             sdt_id,
             alias,
@@ -3280,13 +3350,21 @@ pub(crate) fn apply_sdt_op(
                 required: *required,
                 validation: validation.as_ref(),
                 kind: kind.as_ref(),
+                signature_provider,
             },
             alloc,
         ),
         TreeDocOp::RemoveContentControl {
             sdt_id,
             keep_content,
-        } => apply_remove_content_control(pkg, index, target_part, *sdt_id, *keep_content),
+        } => apply_remove_content_control(
+            pkg,
+            index,
+            target_part,
+            *sdt_id,
+            *keep_content,
+            signature_provider,
+        ),
         _ => Err(StoreRejection::InvalidOperation(
             "unexpected non-SDT op in apply_sdt_op".to_owned(),
         )),
@@ -3305,6 +3383,7 @@ mod tests {
     };
     use crate::ops::sdt::{
         ContentControlKind, ContentControlListItem, ContentControlLock, ContentControlValue,
+        list_document_content_controls,
     };
     use crate::ops::{TreeDocOp, find_element_in_part};
     use crate::oracle::{canonical_ooxml_fingerprint, diff_semantic_digests, semantic_digest};
@@ -4581,5 +4660,133 @@ mod tests {
             None
         );
         validate_package_invariants(store.package()).expect("valid invariants");
+    }
+
+    #[test]
+    fn signature_line_sdt_authorization_fails_closed_in_community_and_delegates_to_provider() {
+        use rocx_contracts::{
+            CommunitySignatureProvider, EngineError, OoxmlSignatureProvider, OoxmlSignatureSummary,
+            OoxmlSigningRequest, SecretCredential,
+        };
+
+        use super::{
+            apply_sdt_op_with_signature_provider, authorize_signature_control_kind,
+            authorize_signature_sdt_provider,
+        };
+        use crate::tree::{NodeIdAllocator, PartIndex};
+
+        struct MockSignatureProvider {
+            allow_sdt: bool,
+        }
+        impl OoxmlSignatureProvider for MockSignatureProvider {
+            fn inspect_signatures(
+                &self,
+                _package_bytes: &[u8],
+                _limits: &ResourceLimits,
+            ) -> Result<OoxmlSignatureSummary, EngineError> {
+                Ok(OoxmlSignatureSummary::default())
+            }
+
+            fn verify_signatures(
+                &self,
+                _package_bytes: &[u8],
+                _limits: &ResourceLimits,
+            ) -> Result<OoxmlSignatureSummary, EngineError> {
+                Ok(OoxmlSignatureSummary::default())
+            }
+
+            fn sign_package(
+                &self,
+                package_bytes: &[u8],
+                _request: &OoxmlSigningRequest,
+                _credential: Option<&SecretCredential>,
+                _limits: &ResourceLimits,
+            ) -> Result<Vec<u8>, EngineError> {
+                Ok(package_bytes.to_vec())
+            }
+
+            fn authorize_signature_line_sdt(&self) -> Result<(), EngineError> {
+                if self.allow_sdt {
+                    Ok(())
+                } else {
+                    Err(EngineError::DigitalSignatureUnsupported)
+                }
+            }
+        }
+
+        // Fail closed when None or CommunitySignatureProvider.
+        for provider in [
+            None,
+            Some(&CommunitySignatureProvider as &dyn OoxmlSignatureProvider),
+        ] {
+            let err = authorize_signature_control_kind("signatureLine", provider)
+                .expect_err("community must reject signatureLine");
+            assert_eq!(
+                err,
+                StoreRejection::InvalidOperation(
+                    "digital signature content controls are not supported".to_owned()
+                )
+            );
+            assert!(authorize_signature_control_kind("plainText", provider).is_ok());
+            assert!(authorize_signature_sdt_provider(provider).is_err());
+        }
+
+        let mock_allow = MockSignatureProvider { allow_sdt: true };
+        assert!(authorize_signature_control_kind("signatureLine", Some(&mock_allow)).is_ok());
+
+        let sig_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Signature Line"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Sign here</w:t></w:r></w:p></w:sdtContent></w:sdt></w:body></w:document>"#
+        );
+        let mut pkg = pkg_with_settings(&sig_doc, &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#));
+        let main_id = pkg.main_part_id().clone();
+        let sdt_id = list_document_content_controls(&pkg)
+            .into_iter()
+            .next()
+            .map(|c| c.sdt_id);
+        assert!(sdt_id.is_none());
+
+        let raw_sdt_id = pkg
+            .main_part()
+            .root
+            .children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .id;
+
+        let mut index = PartIndex::build(pkg.main_part());
+        let mut alloc = NodeIdAllocator::from_part(pkg.main_part());
+        let remove_op = TreeDocOp::RemoveContentControl {
+            sdt_id: raw_sdt_id,
+            keep_content: true,
+        };
+
+        let comm_err = apply_sdt_op_with_signature_provider(
+            &mut pkg,
+            &mut index,
+            &main_id,
+            &remove_op,
+            &mut alloc,
+            Some(&CommunitySignatureProvider),
+        )
+        .expect_err("community must reject signature SDT removal");
+        assert_eq!(
+            comm_err,
+            StoreRejection::InvalidOperation(
+                "digital signature content controls are not supported".to_owned()
+            )
+        );
+
+        apply_sdt_op_with_signature_provider(
+            &mut pkg,
+            &mut index,
+            &main_id,
+            &remove_op,
+            &mut alloc,
+            Some(&mock_allow),
+        )
+        .expect("mock pro signature provider authorizes signature SDT removal");
     }
 }

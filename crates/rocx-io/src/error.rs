@@ -79,6 +79,21 @@ impl IoError {
                 ))
         )
     }
+
+    /// Returns `true` when the error reports unsupported digital signatures.
+    ///
+    /// Detects [`EngineError::DigitalSignatureUnsupported`] both directly and when wrapped in
+    /// [`StoreError::Contract`].
+    #[must_use]
+    pub fn is_digital_signature_unsupported(&self) -> bool {
+        matches!(
+            self,
+            Self::Engine(EngineError::DigitalSignatureUnsupported)
+                | Self::Store(StoreError::Contract(
+                    EngineError::DigitalSignatureUnsupported
+                ))
+        )
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +117,11 @@ mod tests {
                 .is_encrypted_document()
         );
         assert!(!IoError::Cancelled.is_encrypted_document());
+        assert!(
+            IoError::from(EngineError::DigitalSignatureUnsupported)
+                .is_digital_signature_unsupported()
+        );
+        assert!(!IoError::Cancelled.is_digital_signature_unsupported());
         assert_eq!(
             IoError::Hwpx("bad section".to_owned()).to_string(),
             "HWPX error: bad section"
