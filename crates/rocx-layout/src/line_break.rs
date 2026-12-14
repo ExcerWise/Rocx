@@ -13301,13 +13301,17 @@ fn maybe_sync_mirror_indents_for_page(
             hyphenators: orcl.read.hyphenators,
         };
         let rebuilt = if st.line_start == 0 {
-            let (lines, _) = break_atoms_greedy_from(
-                &line_ctx,
-                &p.reflow.atoms,
-                0,
-                &st.suppressed_boundary_lines,
-            )?;
-            Some(lines)
+            if st.suppressed_boundary_lines.is_empty() {
+                Some(break_atoms_into_lines(&line_ctx, &p.reflow.atoms)?)
+            } else {
+                let (lines, _) = break_atoms_greedy_from(
+                    &line_ctx,
+                    &p.reflow.atoms,
+                    0,
+                    &st.suppressed_boundary_lines,
+                )?;
+                Some(lines)
+            }
         } else {
             let boundary_u16 = st.cur_lines[st.line_start].utf16_start;
             slice_atoms_for_line_tail(&p.reflow.atoms, &st.cur_lines[..st.line_start], boundary_u16)
@@ -20250,7 +20254,7 @@ mod tests {
             r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
         );
         let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
-        let long_mirror = "Word ".repeat(60);
+        let long_mirror = "Word ".repeat(350);
         let doc = format!(
             r#"<w:document xmlns:w="{WML_NS}"><w:body>
                 <w:p>
@@ -20278,14 +20282,18 @@ mod tests {
                     <w:pPr><w:mirrorIndents/><w:ind w:left="1440" w:right="360"/></w:pPr>
                     <w:r><w:t>{long_mirror}</w:t></w:r>
                 </w:p>
-                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                <w:sectPr><w:pgSz w:w="12240" w:h="4320"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440"/></w:sectPr>
             </w:body></w:document>"#
         );
         let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
         let measurer = bundled_measurer();
         let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
             .expect("mirror indents layout");
-        assert_eq!(layout.pages.len(), 3);
+        assert!(
+            layout.pages.len() >= 5,
+            "long_mirror must split across odd (p3) -> even (p4) -> odd (p5), got {} pages",
+            layout.pages.len()
+        );
 
         let BlockBox::Paragraph(p_odd) = &layout.pages[0].columns[0].blocks[0] else {
             panic!("expected p_odd");
@@ -20296,17 +20304,38 @@ mod tests {
         let BlockBox::Paragraph(p_even_empty) = &layout.pages[1].columns[0].blocks[1] else {
             panic!("expected p_even_empty");
         };
-        let BlockBox::Paragraph(p_odd2) = &layout.pages[2].columns[0].blocks[0] else {
-            panic!("expected p_odd2");
+        let BlockBox::Paragraph(p_split_odd1) = &layout.pages[2].columns[0].blocks[0] else {
+            panic!("expected p_split_odd1");
         };
+        let BlockBox::Paragraph(p_split_even) = &layout.pages[3].columns[0].blocks[0] else {
+            panic!("expected p_split_even");
+        };
+        let BlockBox::Paragraph(p_split_odd2) = &layout.pages[4].columns[0].blocks[0] else {
+            panic!("expected p_split_odd2");
+        };
+
+        // Same paragraph splits across odd -> even -> odd boundaries.
+        assert_eq!(p_split_odd1.paragraph_id, p_split_even.paragraph_id);
+        assert_eq!(p_split_even.paragraph_id, p_split_odd2.paragraph_id);
 
         // Page 1 (odd): margin_left=72 + indent_left=72 = 144pt.
         assert!((p_odd.lines[0].rect.x0 - 144.0).abs() < 0.5);
         // Page 2 (even): left/right swapped -> margin_left=72 + indent_right=18 = 90pt!
         assert!((p_even.lines[0].rect.x0 - 90.0).abs() < 0.5);
         assert!((p_even_empty.empty_caret_x_pt - 90.0).abs() < 0.5);
-        // Page 3 (odd): back to 144pt.
-        assert!((p_odd2.lines[0].rect.x0 - 144.0).abs() < 0.5);
+        // Split paragraph: Page 3 (odd) x0=144pt, Page 4 (even) x0=90pt, Page 5 (odd) x0=144pt.
+        assert!((p_split_odd1.lines[0].rect.x0 - 144.0).abs() < 0.5);
+        assert!((p_split_even.lines[0].rect.x0 - 90.0).abs() < 0.5);
+        assert!((p_split_odd2.lines[0].rect.x0 - 144.0).abs() < 0.5);
+        let even_max_x1 = p_split_even
+            .lines
+            .iter()
+            .map(|l| l.rect.x1)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            even_max_x1 <= 468.5,
+            "even page swapped right indent (72pt) must keep lines <= 468pt, got {even_max_x1}"
+        );
         // Paragraph border left edge follows swapped indent on even page.
         let bdr_odd = p_odd
             .borders
@@ -20319,6 +20348,68 @@ mod tests {
             .find(|b| b.edge == crate::BorderEdgeKind::Left)
             .expect("even left border");
         assert!(bdr_even.rect.x1 < bdr_odd.rect.x1 - 40.0);
+
+        // MultiLine composer on even page matches explicit swapped indents under MultiLine.
+        let ml_text = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau.";
+        let ml_mirrored_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Page 1</w:t></w:r></w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p>
+                    <w:pPr><w:mirrorIndents/><w:ind w:left="1440" w:right="360"/></w:pPr>
+                    <w:r><w:t>{ml_text}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="6480" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let ml_swapped_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Page 1</w:t></w:r></w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p>
+                    <w:pPr><w:ind w:left="360" w:right="1440"/></w:pPr>
+                    <w:r><w:t>{ml_text}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="6480" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let ml_opts = LayoutOptions {
+            paragraph_composer: Some(rocx_contracts::ParagraphComposerMode::MultiLine),
+            ..LayoutOptions::default()
+        };
+        let ml_mirrored = layout_document_full(
+            &crate::tests::build_test_pkg(&ml_mirrored_doc, &styles, &settings, None, None),
+            &measurer,
+            None,
+            &ml_opts,
+        )
+        .expect("ml mirrored");
+        let ml_swapped = layout_document_full(
+            &crate::tests::build_test_pkg(&ml_swapped_doc, &styles, &settings, None, None),
+            &measurer,
+            None,
+            &ml_opts,
+        )
+        .expect("ml swapped");
+        let BlockBox::Paragraph(p_ml_m) = &ml_mirrored.pages[1].columns[0].blocks[0] else {
+            panic!("p_ml_m");
+        };
+        let BlockBox::Paragraph(p_ml_s) = &ml_swapped.pages[1].columns[0].blocks[0] else {
+            panic!("p_ml_s");
+        };
+        assert!(p_ml_m.lines.len() >= 3);
+        let m_breaks: Vec<(u32, u32)> = p_ml_m
+            .lines
+            .iter()
+            .map(|l| (l.utf16_start, l.utf16_end))
+            .collect();
+        let s_breaks: Vec<(u32, u32)> = p_ml_s
+            .lines
+            .iter()
+            .map(|l| (l.utf16_start, l.utf16_end))
+            .collect();
+        assert_eq!(m_breaks, s_breaks);
+        assert!((p_ml_m.lines[0].rect.x0 - 54.0).abs() < 0.5);
     }
 
     #[test]
@@ -20652,8 +20743,8 @@ mod tests {
 
         let punct_doc = format!(
             r#"<w:document xmlns:w="{WML_NS}"><w:body>
-                <w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>Alpha Beta。</w:t></w:r></w:p>
-                <w:sectPr><w:pgSz w:w="2020" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+                <w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>Alpha Beta。NextWord</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="1880" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
             </w:body></w:document>"#
         );
         let l_punct_hang = layout_document_full(
@@ -20688,7 +20779,13 @@ mod tests {
         let BlockBox::Paragraph(p_pnw) = &l_punct_nowrap.pages[0].columns[0].blocks[0] else {
             panic!("p_pnw");
         };
-        assert!(p_pnw.lines.len() >= p_ph.lines.len());
+        assert!(
+            p_pnw.lines.len() > p_ph.lines.len(),
+            "doNotWrapTextWithPunct must break before punctuation instead of hanging (hang={}, nowrap={})",
+            p_ph.lines.len(),
+            p_pnw.lines.len()
+        );
+        assert!(p_ph.lines[0].utf16_end > p_pnw.lines[0].utf16_end);
     }
 
     #[test]

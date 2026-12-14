@@ -151,6 +151,7 @@ struct SingleBlockReuseRecord {
     wrap_obstacles_sig: u64,
     col_bottom_pt: f64,
     entry_after_explicit_page_break: bool,
+    entry_is_even_page: bool,
     block: BlockBox,
     settlement_delta: SingleBlockSettlementDelta,
 }
@@ -401,6 +402,7 @@ pub(crate) struct PreItemCheckpoint {
     pre_continued_border_para: Option<Arc<BuiltParagraphLines>>,
     at_clean_fresh_page_top: bool,
     entry_after_explicit_page_break: bool,
+    entry_is_even_page: bool,
     pending_endnotes: Vec<i32>,
     seen_endnotes: BTreeSet<i32>,
     fresh_page_settlement: Option<FieldSettlementState>,
@@ -433,6 +435,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         pre_continued_border_para,
         fresh_top,
         after_explicit_pg_brk,
+        entry_is_even_page,
     ) = if let Some(ap) = pages_in_prog.last() {
         let fresh = is_ap_clean_fresh_page_top(ap);
         (
@@ -447,6 +450,7 @@ pub(crate) fn capture_pre_item_checkpoint(
             ap.continued_border_para.clone(),
             fresh,
             ap.after_explicit_page_break,
+            ap.display_page_number.is_multiple_of(2),
         )
     } else {
         (
@@ -459,6 +463,7 @@ pub(crate) fn capture_pre_item_checkpoint(
             false,
             None,
             None,
+            false,
             false,
             false,
         )
@@ -481,6 +486,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         pre_continued_border_para,
         at_clean_fresh_page_top: fresh_top,
         entry_after_explicit_page_break: after_explicit_pg_brk,
+        entry_is_even_page,
         pending_endnotes: endnotes.pending.clone(),
         seen_endnotes: endnotes.seen.clone(),
         fresh_page_settlement: need_entry_settlement.then(|| settlement.clone()),
@@ -1419,6 +1425,7 @@ impl<'a> IncrementalRunHooks<'a> {
             || ap.page_index != reuse.page_idx
             || ap.cur_col_idx != reuse.col_idx
             || ap.after_explicit_page_break != reuse.entry_after_explicit_page_break
+            || ap.display_page_number.is_multiple_of(2) != reuse.entry_is_even_page
             || (ap.cursor_y - reuse.entry_cursor_y).abs() > 1e-9
         {
             return false;
@@ -3773,6 +3780,7 @@ fn build_single_block_reuse(
         wrap_obstacles_sig: pre_ck.wrap_obstacles_sig,
         col_bottom_pt,
         entry_after_explicit_page_break: pre_ck.entry_after_explicit_page_break,
+        entry_is_even_page: pre_ck.entry_is_even_page,
         block,
         settlement_delta: delta,
     })
@@ -6866,5 +6874,108 @@ mod tests {
         assert!(!doc_layout.pages.is_empty());
         assert!(cache.prewalk_cache.len() <= super::MAX_PREWALK_CACHE);
         assert!(cache.built_items.len() <= super::MAX_BUILT_ITEM_CACHE);
+    }
+
+    #[test]
+    fn incremental_pg_num_start_parity_flip_invalidates_mirror_single_block_reuse() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+                <w:body>
+                    <w:p>
+                        <w:pPr>
+                            <w:sectPr>
+                                <w:pgSz w:w="12240" w:h="15840"/>
+                                <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+                            </w:sectPr>
+                        </w:pPr>
+                        <w:r><w:t>Section 1</w:t></w:r>
+                    </w:p>
+                    <w:p>
+                        <w:pPr>
+                            <w:mirrorIndents/>
+                            <w:ind w:left="1440" w:right="360"/>
+                            <w:pBdr><w:left w:val="single" w:sz="8" w:space="4" w:color="112233"/></w:pBdr>
+                        </w:pPr>
+                        <w:r><w:t>Section 2 mirrored paragraph</w:t></w:r>
+                    </w:p>
+                    <w:sectPr>
+                        <w:pgSz w:w="12240" w:h="15840"/>
+                        <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+                    </w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:swapBordersFacingPages/></w:compat></w:settings>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let mut store = rocx_store::TreePackageStore::new(pkg);
+        let measurer = bundled_measurer();
+        let opts = LayoutOptions::default();
+        let mut cache = IncrementalLayoutCache::new();
+
+        // Cold layout: Section 1 is display page 1 (odd), Section 2 is display page 2 (even -> x0 = 90pt, border swapped to right).
+        let inc0 = layout_document_incremental(
+            &store.snapshot(),
+            &measurer,
+            None,
+            &opts,
+            &mut cache,
+            None,
+        )
+        .expect("cold");
+        let full0 = layout_document_full(&store.snapshot(), &measurer, None, &opts).expect("full0");
+        assert_eq!(inc0.layout_hash(), full0.layout_hash());
+        assert_eq!(inc0.pages[1].display_page_number, 2);
+        let crate::BlockBox::Paragraph(p0) = &inc0.pages[1].columns[0].blocks[0] else {
+            panic!("expected sec2 paragraph on page 2");
+        };
+        assert!((p0.lines[0].rect.x0 - 90.0).abs() < 0.5);
+
+        // Flip Section 1 pgNumStart -> 2: Section 2 stays on physical page_idx 1 with unchanged sec_spec_digest,
+        // but display_page_number flips from 2 (even) to 3 (odd -> x0 = 144pt, border on left).
+        let chg1 = store
+            .transact_story(
+                rocx_store::StoryScope::Body,
+                [rocx_store::TreeDocOp::SetSectionPageNumberStart { start: Some(2) }],
+                rocx_store::TransactionOptions::interactive(),
+            )
+            .expect("set pgNumStart=2");
+        let snap1 = store.snapshot();
+        let inc1 =
+            layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg1))
+                .expect("inc1");
+        let full1 = layout_document_full(&snap1, &measurer, None, &opts).expect("full1");
+        assert_eq!(inc1.pages[1].display_page_number, 3);
+        assert_eq!(inc1.layout_hash(), full1.layout_hash());
+        assert_eq!(inc1.pages, full1.pages);
+        let crate::BlockBox::Paragraph(p1) = &inc1.pages[1].columns[0].blocks[0] else {
+            panic!("expected sec2 paragraph on page 3");
+        };
+        assert!((p1.lines[0].rect.x0 - 144.0).abs() < 0.5);
+
+        // Flip back to pgNumStart -> 1: parity flips back to even (x0 = 90pt).
+        let chg2 = store
+            .transact_story(
+                rocx_store::StoryScope::Body,
+                [rocx_store::TreeDocOp::SetSectionPageNumberStart { start: Some(1) }],
+                rocx_store::TransactionOptions::interactive(),
+            )
+            .expect("set pgNumStart=1");
+        let snap2 = store.snapshot();
+        let inc2 =
+            layout_document_incremental(&snap2, &measurer, None, &opts, &mut cache, Some(&chg2))
+                .expect("inc2");
+        let full2 = layout_document_full(&snap2, &measurer, None, &opts).expect("full2");
+        assert_eq!(inc2.pages[1].display_page_number, 2);
+        assert_eq!(inc2.layout_hash(), full2.layout_hash());
+        assert_eq!(inc2.pages, full2.pages);
+        let crate::BlockBox::Paragraph(p2) = &inc2.pages[1].columns[0].blocks[0] else {
+            panic!("expected sec2 paragraph on page 2");
+        };
+        assert!((p2.lines[0].rect.x0 - 90.0).abs() < 0.5);
     }
 }
