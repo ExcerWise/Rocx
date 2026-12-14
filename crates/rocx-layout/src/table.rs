@@ -3973,9 +3973,16 @@ mod row_pagination {
                         .max(12.0),
                     _ => f64::INFINITY,
                 };
+                let mut band_vert_min = 0.0_f64;
+                let mut band_vert_max = 0.0_f64;
                 for item in &raw_items[r_idx][c_idx] {
                     match item {
                         CellRawItem::Paragraph(raw) => {
+                            let is_vert_para = if raw.pre.para_style.has_explicit_text_direction() {
+                                raw.pre.para_style.text_direction().is_vertical_flow()
+                            } else {
+                                is_vert_cell
+                            };
                             let (pmin, pmax) = measure_pieces_min_max_width(
                                 &raw.pieces,
                                 &raw.pre.para_style,
@@ -3988,7 +3995,7 @@ mod row_pagination {
                                     active_note_id: services.active_note_id,
                                 },
                             )?;
-                            if is_vert_cell {
+                            if is_vert_para {
                                 let rs = raw.pre.para_style.mark_run_style();
                                 let fam = rs.font_family.as_deref().unwrap_or("Calibri");
                                 let sz = f64::from(rs.font_size_pt.max(1.0));
@@ -4000,14 +4007,22 @@ mod row_pagination {
                                 } else {
                                     1.0
                                 };
-                                cell_min += line_t;
-                                cell_max += est_lines * line_t;
+                                band_vert_min += line_t;
+                                band_vert_max += est_lines * line_t;
                             } else {
+                                cell_min = cell_min.max(band_vert_min);
+                                cell_max = cell_max.max(band_vert_max);
+                                band_vert_min = 0.0;
+                                band_vert_max = 0.0;
                                 cell_min = cell_min.max(if cell.no_wrap { pmax } else { pmin });
                                 cell_max = cell_max.max(pmax);
                             }
                         }
                         CellRawItem::NestedTable(_) => {
+                            cell_min = cell_min.max(band_vert_min);
+                            cell_max = cell_max.max(band_vert_max);
+                            band_vert_min = 0.0;
+                            band_vert_max = 0.0;
                             if depth + 1 < MAX_TABLE_DEPTH {
                                 cell_min = cell_min.max(12.0);
                                 cell_max = cell_max.max(72.0);
@@ -4015,6 +4030,8 @@ mod row_pagination {
                         }
                     }
                 }
+                cell_min = cell_min.max(band_vert_min);
+                cell_max = cell_max.max(band_vert_max);
                 row_mm.push(((cell_min + pad_h).max(1.0), (cell_max + pad_h).max(1.0)));
             }
             out.push(row_mm);
@@ -4121,17 +4138,13 @@ mod row_pagination {
                     - cell.margins.left
                     - cell.margins.right)
                     .max(1.0);
-                let inline_budget = if cell.text_direction.is_vertical_flow() {
-                    match row.height_spec {
-                        RowHeightSpec::Exact(h) if !cell.no_wrap => (h
-                            - 2.0 * row.cell_spacing_pt
-                            - cell.margins.top
-                            - cell.margins.bottom)
-                            .max(12.0),
-                        _ => services.section_spec.content_height_pt().max(12.0),
-                    }
-                } else {
-                    inner_w
+                let vert_budget = match row.height_spec {
+                    RowHeightSpec::Exact(h) if !cell.no_wrap => (h
+                        - 2.0 * row.cell_spacing_pt
+                        - cell.margins.top
+                        - cell.margins.bottom)
+                        .max(12.0),
+                    _ => services.section_spec.content_height_pt().max(12.0),
                 };
                 let mut built_list = build_single_cell_blocks(
                     cell_items,
@@ -4141,7 +4154,7 @@ mod row_pagination {
                         fit_text: cell.fit_text,
                         depth,
                         text_direction: cell.text_direction,
-                        vert_budget: inline_budget,
+                        vert_budget,
                     },
                     services,
                 )?;
@@ -5835,6 +5848,59 @@ mod row_pagination {
         take_cell_blocks_within_depth(blocks, start, avail_inner, force_progress, spacing, 0)
     }
 
+    fn take_vertical_band_within<'a>(
+        blocks: &'a [CellBuiltBlock],
+        band_start: usize,
+        l_idx: usize,
+        ctx: (f64, bool, Option<&'a BuiltParagraphLines>),
+        out: &mut Vec<CellBuiltBlock>,
+    ) -> Option<(usize, f64, &'a BuiltParagraphLines)> {
+        let (rem_avail, allow_overflow_empty, prev_para) = ctx;
+        let gap = prev_para.map_or(0.0, |pr| {
+            pr.para_style
+                .space_after_pt
+                .clamp(0.0, MAX_PARAGRAPH_SPACING_PT)
+        });
+        let mut band_end = band_start;
+        let mut band_h = 0.0_f64;
+        let mut last_vert: Option<&BuiltParagraphLines> = None;
+        while band_end < blocks.len()
+            && let CellBuiltBlock::Paragraph(vp) = &blocks[band_end]
+            && vp.vertical_mode.is_vertical_flow()
+        {
+            let h = if band_end == band_start && l_idx > 0 {
+                if l_idx >= vp.lines.len() {
+                    0.0
+                } else {
+                    vp.lines[l_idx..]
+                        .iter()
+                        .map(|l| l.rect.height())
+                        .fold(0.0_f64, f64::max)
+                }
+            } else {
+                vertical_para_height_pt(vp)
+            };
+            band_h = band_h.max(h);
+            last_vert = Some(vp.as_ref());
+            band_end += 1;
+        }
+        if gap + band_h > rem_avail + 0.5 && !allow_overflow_empty {
+            return None;
+        }
+        for (idx, blk) in blocks[band_start..band_end].iter().enumerate() {
+            if let CellBuiltBlock::Paragraph(vp) = blk {
+                if idx == 0 && l_idx > 0 {
+                    let mut frag_p = (**vp).clone();
+                    frag_p.lines = vp.lines.get(l_idx..).unwrap_or(&[]).to_vec();
+                    out.push(CellBuiltBlock::Paragraph(Box::new(frag_p)));
+                } else {
+                    out.push(blk.clone());
+                }
+            }
+        }
+        last_vert.map(|lv| (band_end, gap + band_h, lv))
+    }
+
     fn take_cell_blocks_within_depth(
         blocks: &[CellBuiltBlock],
         start: (usize, CellBlockCursor),
@@ -5851,6 +5917,27 @@ mod row_pagination {
 
         while b_idx < blocks.len() {
             match &blocks[b_idx] {
+                CellBuiltBlock::Paragraph(p) if p.vertical_mode.is_vertical_flow() => {
+                    let l_idx = match cur {
+                        CellBlockCursor::Line(l) => l,
+                        CellBlockCursor::NestedTable { .. } => 0,
+                    };
+                    let rem_avail = (avail_inner - cur_y).max(0.0);
+                    let allow_overflow = force_progress && out.is_empty();
+                    let Some((band_end, used_h, last_vert)) = take_vertical_band_within(
+                        blocks,
+                        b_idx,
+                        l_idx,
+                        (rem_avail, allow_overflow, prev_para),
+                        &mut out,
+                    ) else {
+                        break;
+                    };
+                    cur_y += used_h;
+                    prev_para = Some(last_vert);
+                    b_idx = band_end;
+                    cur = CellBlockCursor::Line(0);
+                }
                 CellBuiltBlock::Paragraph(p) => {
                     let mut l_idx = match cur {
                         CellBlockCursor::Line(l) => l,
@@ -5872,8 +5959,12 @@ mod row_pagination {
                     let suppress_top = !is_first || prev_para.is_some_and(|pr| border_group_matches(pr, p));
                     let pad_t = para_top_border_pad_pt(p, suppress_top);
                     let next_para = blocks.get(b_idx + 1).and_then(|n| match n {
-                        CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
-                        CellBuiltBlock::NestedTable(_) => None,
+                        CellBuiltBlock::Paragraph(np)
+                            if !np.vertical_mode.is_vertical_flow() =>
+                        {
+                            Some(np.as_ref())
+                        }
+                        _ => None,
                     });
                     let suppress_bottom_at_end = next_para_continues_border_group(p, next_para);
                     let final_pad_b = para_bottom_border_pad_pt(p, suppress_bottom_at_end);
@@ -6947,6 +7038,9 @@ mod row_pagination {
                     let mut band_flags = flags;
                     band_flags.text_direction =
                         effective_band_text_direction(first_p, flags.text_direction);
+                    if !flags.text_direction.is_vertical_flow() {
+                        band_flags.v_align = CellVAlign::Top;
+                    }
                     let band_origin = CellBoxOrigin {
                         y0: cur_y,
                         max_y1: cur_y + band_h,

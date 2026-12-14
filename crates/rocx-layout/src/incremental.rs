@@ -139,6 +139,53 @@ struct SingleBlockSettlementDelta {
     cited_tags: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+struct VerticalCursorState {
+    cursor_v_x: f64,
+    v_band_top_pt: f64,
+    v_band_bottom_pt: f64,
+    last_flow_vertical: bool,
+    last_vert_stacks_rl: bool,
+}
+
+impl VerticalCursorState {
+    fn from_page(ap: &ActiveColumnPage) -> Self {
+        Self {
+            cursor_v_x: ap.cursor_v_x,
+            v_band_top_pt: ap.v_band_top_pt,
+            v_band_bottom_pt: ap.v_band_bottom_pt,
+            last_flow_vertical: ap.last_flow_vertical,
+            last_vert_stacks_rl: ap.last_vert_stacks_rl,
+        }
+    }
+
+    fn empty() -> Self {
+        Self {
+            cursor_v_x: 0.0,
+            v_band_top_pt: 0.0,
+            v_band_bottom_pt: 0.0,
+            last_flow_vertical: false,
+            last_vert_stacks_rl: false,
+        }
+    }
+
+    fn matches_page(self, ap: &ActiveColumnPage) -> bool {
+        (ap.cursor_v_x - self.cursor_v_x).abs() <= 1e-9
+            && (ap.v_band_top_pt - self.v_band_top_pt).abs() <= 1e-9
+            && (ap.v_band_bottom_pt - self.v_band_bottom_pt).abs() <= 1e-9
+            && ap.last_flow_vertical == self.last_flow_vertical
+            && ap.last_vert_stacks_rl == self.last_vert_stacks_rl
+    }
+
+    fn apply_to(self, ap: &mut ActiveColumnPage) {
+        ap.cursor_v_x = self.cursor_v_x;
+        ap.v_band_top_pt = self.v_band_top_pt;
+        ap.v_band_bottom_pt = self.v_band_bottom_pt;
+        ap.last_flow_vertical = self.last_flow_vertical;
+        ap.last_vert_stacks_rl = self.last_vert_stacks_rl;
+    }
+}
+
 #[derive(Clone)]
 struct SingleBlockReuseRecord {
     item_sig: ItemSigRecord,
@@ -146,6 +193,8 @@ struct SingleBlockReuseRecord {
     col_idx: usize,
     entry_cursor_y: f64,
     post_cursor_y: f64,
+    entry_vert: VerticalCursorState,
+    post_vert: VerticalCursorState,
     last_para_sig: u64,
     next_para_sig: u64,
     wrap_obstacles_sig: u64,
@@ -393,6 +442,7 @@ pub(crate) struct PreItemCheckpoint {
     page_idx: usize,
     col_idx: usize,
     cursor_y: f64,
+    vert: VerticalCursorState,
     col_blocks_len: usize,
     floating_anchors_len: usize,
     wrap_obstacles_len: usize,
@@ -426,6 +476,7 @@ pub(crate) fn capture_pre_item_checkpoint(
     let (
         col_idx,
         cursor_y,
+        vert,
         col_blocks_len,
         fa_len,
         wo_len,
@@ -441,6 +492,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         (
             ap.cur_col_idx,
             ap.cursor_y,
+            VerticalCursorState::from_page(ap),
             ap.col_blocks[ap.cur_col_idx].len(),
             ap.floating_anchors.len(),
             ap.wrap_obstacles.len(),
@@ -456,6 +508,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         (
             0,
             0.0,
+            VerticalCursorState::empty(),
             0,
             0,
             0,
@@ -477,6 +530,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         page_idx,
         col_idx,
         cursor_y,
+        vert,
         col_blocks_len,
         floating_anchors_len: fa_len,
         wrap_obstacles_len: wo_len,
@@ -1457,6 +1511,7 @@ impl<'a> IncrementalRunHooks<'a> {
             || ap.after_explicit_page_break != reuse.entry_after_explicit_page_break
             || ap.display_page_number.is_multiple_of(2) != reuse.entry_is_even_page
             || (ap.cursor_y - reuse.entry_cursor_y).abs() > 1e-9
+            || !reuse.entry_vert.matches_page(ap)
         {
             return false;
         }
@@ -1486,6 +1541,7 @@ impl<'a> IncrementalRunHooks<'a> {
         let col_idx = ap.cur_col_idx;
         ap.col_blocks[col_idx].push(reuse.block.clone());
         ap.cursor_y = reuse.post_cursor_y;
+        reuse.post_vert.apply_to(ap);
         ap.continued_border_para = None;
         ap.after_explicit_page_break = false;
         ap.last_para_in_col = match item {
@@ -3825,6 +3881,8 @@ fn build_single_block_reuse(
         col_idx: pre_ck.col_idx,
         entry_cursor_y: pre_ck.cursor_y,
         post_cursor_y: ap.cursor_y,
+        entry_vert: pre_ck.vert,
+        post_vert: VerticalCursorState::from_page(ap),
         last_para_sig: compute_opt_para_sig(pre_ck.pre_last_para_in_col.as_deref()),
         next_para_sig: compute_opt_para_sig(next_para_opt),
         wrap_obstacles_sig: pre_ck.wrap_obstacles_sig,
@@ -4124,6 +4182,9 @@ fn compute_para_neighbor_sig(p: &BuiltParagraphLines) -> u64 {
             u8::from(p.para_style.mirror_indents()),
             u8::from(p.para_style.borders.is_some()),
             u8::from(p.only_page_break),
+            p.para_style.text_direction() as u8,
+            u8::from(p.para_style.has_explicit_text_direction()),
+            p.vertical_mode as u8,
         ],
     );
     mix(&mut h, &p.para_style.indent_left_pt.to_bits().to_le_bytes());
@@ -4139,6 +4200,7 @@ fn compute_para_neighbor_sig(p: &BuiltParagraphLines) -> u64 {
             .iter()
             .any(|s| s.kind == InlineSpacerKind::ColumnBreak);
         mix(&mut h, &line.rect.height().to_bits().to_le_bytes());
+        mix(&mut h, &line.rect.width().to_bits().to_le_bytes());
         mix(
             &mut h,
             &[u8::from(line.ended_by_page_break), u8::from(has_col_brk)],

@@ -4168,3 +4168,138 @@ fn d12_vertical_section_and_cell_page_height_margin_change_invalidates_build_cac
         );
     }
 }
+
+
+#[test]
+fn d12_incremental_reuse_vertical_paragraphs_on_dirty_page() {
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:r><w:t>第一列テスト</w:t></w:r></w:p>
+            <w:p><w:r><w:t>第二列テスト</w:t></w:r></w:p>
+            <w:p><w:r><w:t>第三列テキスト</w:t></w:r></w:p>
+            <w:sectPr>
+                <w:pgSz w:w="7200" w:h="7200"/>
+                <w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/>
+                <w:textDirection w:val="tbRl"/>
+            </w:sectPr>
+        </w:body></w:document>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let pkg = build_pkg_with_extras(&doc, &base_styles_xml(), &settings, &[]);
+    let mut store = TreePackageStore::new(pkg);
+    let measurer = bundled_measurer();
+    let opts = LayoutOptions::default();
+    let mut cache = IncrementalLayoutCache::new();
+
+    let snap0 = store.snapshot();
+    let paras = snap0
+        .main_part()
+        .root
+        .children
+        .first()
+        .expect("body")
+        .as_element()
+        .expect("body el")
+        .children
+        .iter()
+        .filter_map(|n| n.as_element())
+        .filter(|e| e.local_name.as_ref() == "p")
+        .map(|e| e.id)
+        .collect::<Vec<_>>();
+    assert_eq!(paras.len(), 3);
+    let (p0, p1, p2) = (paras[0], paras[1], paras[2]);
+
+    let inc0 = layout_document_incremental(&snap0, &measurer, None, &opts, &mut cache, None)
+        .expect("cold vert layout");
+    let full0 = layout_document_full(&snap0, &measurer, None, &opts).expect("full0");
+    assert_d12_exact_equivalence("vert_reuse_cold", &inc0, &full0, &[]);
+    let default_hash = full0.layout_hash();
+
+    // Edit P2 on the dirty page so P0 stays reusable via try_reuse_single_block (P1 = next_para unchanged).
+    let chg1 = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertText {
+                paragraph_id: p2,
+                offset: 0,
+                text: "追加行テキスト文字列。".repeat(4),
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("edit p2");
+    let snap1 = store.snapshot();
+    let inc1 = layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg1))
+        .expect("warm edit p2");
+    let full1 = layout_document_full(&snap1, &measurer, None, &opts).expect("full1");
+    assert_d12_exact_equivalence("vert_reuse_edit_p2", &inc1, &full1, &[]);
+    let stats1 = cache.last_stats().expect("stats1");
+    assert!(
+        stats1.reused_body_blocks_on_dirty_pages >= 1,
+        "P0 must reuse on dirty vertical page; stats={stats1:?}"
+    );
+    let page_blocks = &inc1.pages[0].columns[0].blocks;
+    assert_eq!(page_blocks.len(), 3);
+    let (BlockBox::Paragraph(b0), BlockBox::Paragraph(b1), BlockBox::Paragraph(b2)) =
+        (&page_blocks[0], &page_blocks[1], &page_blocks[2])
+    else {
+        panic!("expected 3 paragraphs");
+    };
+    assert!(
+        b1.rect.x1 <= b0.rect.x0 + 1e-6 && (b1.rect.y0 - b0.rect.y0).abs() <= 1e-6,
+        "P1 after reused vertical P0 must stack horizontally right-to-left: b0={:?} b1={:?}",
+        b0.rect,
+        b1.rect
+    );
+    assert!(
+        b2.rect.x1 <= b1.rect.x0 + 1e-6 && (b2.rect.y0 - b1.rect.y0).abs() <= 1e-6,
+        "edited P2 must stack horizontally after P1: b1={:?} b2={:?}",
+        b1.rect,
+        b2.rect
+    );
+
+    // Edit P1 directly after reused P0 -> still reuses P0 and places edited P1 beside P0.
+    let chg2 = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertText {
+                paragraph_id: p1,
+                offset: 0,
+                text: "変更済 ".to_owned(),
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("edit p1");
+    let snap2 = store.snapshot();
+    let inc2 = layout_document_incremental(&snap2, &measurer, None, &opts, &mut cache, Some(&chg2))
+        .expect("warm edit p1");
+    let full2 = layout_document_full(&snap2, &measurer, None, &opts).expect("full2");
+    assert_d12_exact_equivalence("vert_reuse_edit_p1", &inc2, &full2, &[]);
+    let (BlockBox::Paragraph(c0), BlockBox::Paragraph(c1)) =
+        (&inc2.pages[0].columns[0].blocks[0], &inc2.pages[0].columns[0].blocks[1])
+    else {
+        panic!("expected paragraphs");
+    };
+    assert_eq!(c0.paragraph_id, p0);
+    assert!(
+        c1.rect.x1 <= c0.rect.x0 + 1e-6 && (c1.rect.y0 - c0.rect.y0).abs() <= 1e-6,
+        "edited P1 after reused vertical P0 must stack right-to-left: c0={:?} c1={:?}",
+        c0.rect,
+        c1.rect
+    );
+
+    for step in 0..2 {
+        let chg_u = store.undo().expect("undo");
+        let snap_u = store.snapshot();
+        let inc_u =
+            layout_document_incremental(&snap_u, &measurer, None, &opts, &mut cache, Some(&chg_u))
+                .expect("undo inc");
+        let full_u = layout_document_full(&snap_u, &measurer, None, &opts).expect("undo full");
+        assert_d12_exact_equivalence(&format!("vert_reuse_undo_{step}"), &inc_u, &full_u, &[]);
+    }
+    assert_eq!(
+        layout_document_full(&store.snapshot(), &measurer, None, &opts)
+            .expect("restored")
+            .layout_hash(),
+        default_hash
+    );
+}

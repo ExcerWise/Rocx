@@ -14229,7 +14229,7 @@ fn fit_vertical_line_count(slice: &[LineBox], avail_w: f64, allow_overflow_one: 
 fn stack_vertical_frag_lines(
     slice: &[LineBox],
     start_x: f64,
-    col_y0: f64,
+    line_y_shift: f64,
     stacks_rl: bool,
 ) -> (Vec<LineBox>, Rect, f64) {
     let mut cur_x = start_x;
@@ -14240,16 +14240,62 @@ fn stack_vertical_frag_lines(
         let lw = src.rect.width().max(1.0);
         let line_x0 = if stacks_rl { cur_x - lw } else { cur_x };
         let mut shifted = src.clone();
-        shift_line_contents_xy(&mut shifted, line_x0, col_y0, false);
+        shift_line_contents_xy(&mut shifted, line_x0, line_y_shift, false);
         min_y = min_y.min(shifted.rect.y0);
         max_y = max_y.max(shifted.rect.y1);
         frag_lines.push(shifted);
         cur_x = if stacks_rl { cur_x - lw } else { cur_x + lw };
     }
-    let y0 = if min_y.is_finite() { min_y } else { col_y0 };
-    let y1 = if max_y.is_finite() { max_y.max(y0) } else { col_y0 };
+    let y0 = if min_y.is_finite() {
+        min_y
+    } else {
+        line_y_shift
+    };
+    let y1 = if max_y.is_finite() {
+        max_y.max(y0)
+    } else {
+        line_y_shift
+    };
     let rect = Rect::new(start_x.min(cur_x), y0, start_x.max(cur_x), y1);
     (frag_lines, rect, cur_x)
+}
+
+fn rebreak_vertical_lines_to_height(
+    p: &BuiltParagraphLines,
+    target_h: f64,
+    orcl: PageMarginOracle<'_>,
+) -> Result<Vec<LineBox>, LayoutError> {
+    let paragraph_composer = orcl
+        .read
+        .options
+        .paragraph_composer
+        .unwrap_or_else(|| orcl.read.compat.paragraph_composer());
+    let line_ctx = LineBuildCtx {
+        part_id: &p.part_id,
+        paragraph_id: p.paragraph_id,
+        para_style: &p.para_style,
+        marker: p.reflow.marker_resolved.as_ref(),
+        col_width: target_h,
+        default_tab_stop_pt: p.reflow.default_tab_stop_pt,
+        compat: orcl.read.compat,
+        measurer: orcl.read.measurer,
+        empty_ascent_pt: p.empty_baseline_y_pt,
+        empty_height_pt: p.empty_line_height_pt,
+        para_has_cjk: p.reflow.para_has_cjk,
+        grid_pitch_pt: p.reflow.effective_grid_pitch,
+        note_marks: Some(orcl.note_marks),
+        active_note_id: None,
+        display_math_align: p.reflow.display_math_align,
+        change_markers: &p.reflow.change_markers,
+        ppr_change_author: p.reflow.ppr_change_author,
+        has_section_break: p.reflow.has_section_break,
+        no_wrap: false,
+        vertical_mode: p.vertical_mode,
+        paragraph_composer,
+        hyphenation: orcl.read.hyphenation,
+        hyphenators: orcl.read.hyphenators,
+    };
+    break_atoms_into_lines(&line_ctx, &p.reflow.atoms)
 }
 
 fn place_vertical_empty_paragraph(
@@ -14269,9 +14315,14 @@ fn place_vertical_empty_paragraph(
             let col_idx = ap.cur_col_idx;
             let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
             let col_w = ap.spec.columns[col_idx].width_pt;
-            if !at_top && !ap.last_flow_vertical {
-                let rem_h = (ap.col_bottom_pt() - ap.cursor_y).max(0.0);
-                rem_h < p.inline_budget_pt.min(18.0)
+            if !at_top && (!ap.last_flow_vertical || ap.last_vert_stacks_rl != stacks_rl) {
+                let top_y = if ap.last_flow_vertical {
+                    ap.v_band_bottom_pt
+                } else {
+                    ap.cursor_y
+                };
+                let rem_h = (ap.col_bottom_pt() - top_y).max(0.0);
+                rem_h < empty_w.max(18.0)
             } else {
                 let avail = vertical_col_avail_width(ap, col_x0, col_w, stacks_rl);
                 !at_top && avail < empty_w
@@ -14392,11 +14443,13 @@ fn place_vertical_paragraph_across_pages(
     let default_compat = CompatibilityProfile::default();
     let compat = cursor.oracle.map_or(&default_compat, |o| o.read.compat);
     let stacks_rl = p.vertical_mode.stacks_right_to_left();
+    let mut active_lines = Cow::Borrowed(p.lines.as_slice());
+    let mut lines_col_len = p.inline_budget_pt;
+    let mut rebroken_here = false;
     let mut line_start = 0usize;
-    let total_lines = p.lines.len();
     let mut recorded_start = false;
 
-    while line_start < total_lines {
+    while line_start < active_lines.len() {
         let is_first_frag = line_start == 0;
         let (gap, sb_col, ctx_applied, avail_w, is_top, start_x, col_y0, band_avail_h) = {
             let ap = active_page_mut(pages)?;
@@ -14437,11 +14490,28 @@ fn place_vertical_paragraph_across_pages(
             (g, sb, ca, eff_avail, treat_as_top, sx, ap.v_band_top_pt, rem_h)
         };
         let _ = gap;
-        let rem_slice = &p.lines[line_start..];
+        if !cursor.virtual_unbounded
+            && line_start == 0
+            && !rebroken_here
+            && band_avail_h < lines_col_len - 0.5
+            && !p.reflow.atoms.is_empty()
+            && band_avail_h >= p.empty_line_height_pt.max(12.0)
+            && active_lines.iter().any(|l| l.rect.height() > band_avail_h + 0.5)
+            && let Some(orcl) = cursor.oracle
+        {
+            let rebroken = rebreak_vertical_lines_to_height(p, band_avail_h, orcl)?;
+            if !rebroken.is_empty() {
+                active_lines = Cow::Owned(rebroken);
+                lines_col_len = band_avail_h;
+                rebroken_here = true;
+            }
+        }
+        let rem_slice = &active_lines[line_start..];
         let allow_one = is_top || cursor.virtual_unbounded;
         let take = fit_vertical_line_count(rem_slice, avail_w, allow_one);
         if take == 0 {
             advance_fragment_page_break(pages, &mut cursor, false)?;
+            rebroken_here = false;
             continue;
         }
         let slice = &rem_slice[..take];
@@ -14452,11 +14522,22 @@ fn place_vertical_paragraph_across_pages(
             && slice_h > band_avail_h + 0.5
         {
             advance_fragment_page_break(pages, &mut cursor, false)?;
+            if line_start == 0 && rebroken_here {
+                active_lines = Cow::Borrowed(p.lines.as_slice());
+                lines_col_len = p.inline_budget_pt;
+            }
+            rebroken_here = false;
             continue;
         }
+        let line_y_shift = if p.vertical_mode.flows_bottom_to_top() && !cursor.virtual_unbounded {
+            (col_y0 + band_avail_h) - lines_col_len
+        } else {
+            col_y0
+        };
         let (frag_lines, content_rect, next_v_x) =
-            stack_vertical_frag_lines(slice, start_x, col_y0, stacks_rl);
+            stack_vertical_frag_lines(slice, start_x, line_y_shift, stacks_rl);
         let ended_explicit_page = slice.last().is_some_and(|l| l.ended_by_page_break);
+        let total_lines = active_lines.len();
         let is_final_frag = line_start + take == total_lines;
         let space_after_col = if is_final_frag
             && !next_para.is_some_and(|np| should_collapse_contextual(p, np))
@@ -14476,7 +14557,11 @@ fn place_vertical_paragraph_across_pages(
             utf16_len: p.utf16_len,
             is_rtl: p.is_rtl,
             empty_line_height_pt: p.empty_line_height_pt,
-            empty_baseline_y_pt: col_y0 + p.empty_caret_x_rel,
+            empty_baseline_y_pt: if p.vertical_mode.flows_bottom_to_top() {
+                content_rect.y1 - p.empty_caret_x_rel
+            } else {
+                col_y0 + p.empty_caret_x_rel
+            },
             empty_caret_x_pt: content_rect.x0 + 0.5 * p.empty_line_height_pt,
             lines: Arc::from(frag_lines),
             borders: Arc::from(Vec::new()),

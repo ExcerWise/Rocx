@@ -863,3 +863,181 @@ fn vertical_list_markers_and_formatting_marks_transform_cleanly() {
         );
     }
 }
+
+
+#[test]
+fn mixed_flow_btlr_after_horizontal_and_tbrl_stays_within_col_bottom() {
+    let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+    let long_btlr = "Vertical bottom-to-top wrapping words ".repeat(10);
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:r><w:t>Horizontal header line</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="btLr"/></w:pPr><w:r><w:t>Short btLr</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="btLr"/></w:pPr><w:r><w:t>{long_btlr}</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="tbRl"/></w:pPr><w:r><w:t>TopToBottomRight</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="btLr"/></w:pPr><w:r><w:t>FollowTbRl</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="7200" w:h="7200"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg_with_numbering(&doc, &styles, None);
+    let measurer = bundled_measurer();
+    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+        .expect("layout");
+
+    assert!(!layout.pages.is_empty());
+    for page in layout.pages.iter() {
+        let col_top = page.content_rect.y0;
+        let col_bottom = page.content_rect.y1;
+        for blk in page.columns[0].blocks.iter() {
+            if let BlockBox::Paragraph(p) = blk {
+                assert!(
+                    p.content_rect.y0 >= col_top - 0.5 && p.content_rect.y1 <= col_bottom + 0.5,
+                    "mixed-flow paragraph exceeded page content_rect [{col_top}, {col_bottom}]: p.rect={:?}",
+                    p.content_rect
+                );
+                for line in p.lines.iter() {
+                    assert!(
+                        line.rect.y0 >= col_top - 0.5 && line.rect.y1 <= col_bottom + 0.5,
+                        "mixed-flow line exceeded page bounds [{col_top}, {col_bottom}]: line={:?}",
+                        line.rect
+                    );
+                }
+            }
+        }
+    }
+
+    let p0_paras = collect_page_paragraphs(&layout.pages[0]);
+    assert!(
+        p0_paras.len() >= 3,
+        "expected horizontal + short btLr + rebroken btLr on page 0, got {}",
+        p0_paras.len()
+    );
+    let horz = p0_paras[0];
+    let short_btlr = p0_paras[1];
+    let long_btlr_p = p0_paras[2];
+    assert!(
+        short_btlr.content_rect.y0 >= horz.content_rect.y1 - 0.5,
+        "short btLr must start below horizontal paragraph: horz={:?} short_btlr={:?}",
+        horz.content_rect,
+        short_btlr.content_rect
+    );
+    assert!(
+        long_btlr_p.lines.len() >= 2,
+        "long btLr following horizontal paragraph must rebreak into remaining band height instead of overflowing: lines={}",
+        long_btlr_p.lines.len()
+    );
+}
+
+#[test]
+fn horizontal_table_cell_vertical_para_override_and_split_vmerge_vertical_slicing() {
+    let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+    let cell_vert_text = "CellWrapBudgetCheck ".repeat(8);
+    // Page 400x260pt (content_rect height = 188pt).
+    // Table 1 (lrTb) has width 260pt (`inner_w ~ 248pt`) and exact row height 72pt (`1440` twips):
+    // a vertical `tbRl` paragraph override inside `lrTb` cell MUST wrap to ~64pt height (multiple lines <= 72pt),
+    // NOT wrap at horizontal `inner_w = 248pt` into 1 tall line!
+    // Table 2 spans a page break with `<w:vMerge>` vertical `tbRl` cell containing 4 vertical columns (~55pt tall)
+    // alongside trailing paragraphs across Row 0 (~80pt on Page 0) and Row 1 (~120pt on Page 1).
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="5200" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="5200"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="1440" w:hRule="exact"/></w:trPr>
+                    <w:tc>
+                        <w:p><w:pPr><w:textDirection w:val="tbRl"/></w:pPr><w:r><w:t>{cell_vert_text}</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="5200" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="2600"/><w:gridCol w:w="2600"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="1600" w:hRule="atLeast"/></w:trPr>
+                    <w:tc>
+                        <w:tcPr><w:vMerge w:val="restart"/><w:textDirection w:val="tbRl"/></w:tcPr>
+                        <w:p><w:r><w:t>ColOneText</w:t><w:br/><w:t>ColTwoText</w:t><w:br/><w:t>ColThree</w:t><w:br/><w:t>ColFour</w:t></w:r></w:p>
+                        <w:p><w:pPr><w:textDirection w:val="lrTb"/><w:spacing w:before="600"/></w:pPr><w:r><w:t>AfterVertLine1</w:t></w:r></w:p>
+                        <w:p><w:pPr><w:textDirection w:val="lrTb"/></w:pPr><w:r><w:t>AfterVertLine2</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc><w:p><w:r><w:t>Row0Right</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="2400" w:hRule="atLeast"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                    <w:tc><w:p><w:r><w:t>Row1RightSplitToNextPage</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+            <w:sectPr><w:pgSz w:w="8000" w:h="5200"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg_with_numbering(&doc, &styles, None);
+    let measurer = bundled_measurer();
+    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+        .expect("layout");
+
+    let BlockBox::Table(t1) = &layout.pages[0].columns[0].blocks[0] else {
+        panic!("expected Table 1 on page 0");
+    };
+    let BlockBox::Paragraph(override_p) = &t1.rows[0].cells[0].blocks[0] else {
+        panic!("expected vertical override paragraph inside Table 1 horizontal cell");
+    };
+    assert!(
+        override_p.lines.len() >= 2,
+        "vertical paragraph inside horizontal 72pt exact-height cell must wrap against vertical height (~64pt), not horizontal inner_w (~248pt): lines={}",
+        override_p.lines.len()
+    );
+    for line in override_p.lines.iter() {
+        assert!(
+            line.rect.height() <= 72.5,
+            "wrapped vertical line in 72pt exact row must stay <= 72pt, got {:?}",
+            line.rect
+        );
+    }
+
+    // Table 2 must split across pages and keep ALL vertical band lines from Row 0 together cleanly
+    // instead of slicing vertical lines one-per-row by summing `line.rect.height()`.
+    assert!(
+        layout.pages.len() >= 2,
+        "expected Table 2 vMerge row split across >=2 pages, got {}",
+        layout.pages.len()
+    );
+    let p0_tbl2 = layout.pages[0].columns[0]
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            BlockBox::Table(t) => Some(t.as_ref()),
+            _ => None,
+        })
+        .nth(1)
+        .expect("Table 2 fragment on page 0");
+    let vmerge_p0_cell = &p0_tbl2.rows[0].cells[0];
+    let first_vert_p = vmerge_p0_cell
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            BlockBox::Paragraph(p) => Some(p.as_ref()),
+            _ => None,
+        })
+        .expect("vertical band in vMerge page 0 cell");
+    assert!(
+        first_vert_p.lines.len() >= 2,
+        "vertical band in split vMerge cell must keep all columns of the band together instead of splitting 1 line per page: lines={}",
+        first_vert_p.lines.len()
+    );
+    // Verify total blocks across Page 0 + Page 1 vMerge continuation preserve all 3 cell paragraphs.
+    let p1_tbl2 = layout.pages[1].columns[0]
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            BlockBox::Table(t) => Some(t.as_ref()),
+            _ => None,
+        })
+        .expect("Table 2 continuation fragment on page 1");
+    let total_vmerge_blocks: usize = vmerge_p0_cell.blocks.len() + p1_tbl2.rows[0].cells[0].blocks.len();
+    assert_eq!(
+        total_vmerge_blocks, 3,
+        "expected all 3 paragraphs (1 vertical band + 2 horizontal) across split vMerge cell fragments"
+    );
+}
