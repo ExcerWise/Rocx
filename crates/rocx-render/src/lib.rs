@@ -4019,6 +4019,19 @@ mod tests {
                             </wps:wsp>
                         </a:graphicData></a:graphic>
                     </wp:inline></w:drawing></w:r></w:p>
+                    <w:p><w:r><w:drawing><wp:inline>
+                        <wp:extent cx="1463040" cy="1828800"/>
+                        <a:graphic><a:graphicData uri="{WPS_NS}">
+                            <wps:wsp>
+                                <wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                                <wps:txbx><w:txbxContent><w:p><w:r>
+                                    <w:rPr><w:sz w:val="36"/><w14:textFill><w14:solidFill><w14:srgbClr w14:val="CC1144"/></w14:solidFill></w14:textFill></w:rPr>
+                                    <w:t>VW</w:t>
+                                </w:r></w:p></w:txbxContent></wps:txbx>
+                                <wps:bodyPr vert="vert270"><a:prstTxWarp prst="textWave1"><a:avLst/></a:prstTxWarp></wps:bodyPr>
+                            </wps:wsp>
+                        </a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r></w:p>
                     <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
                 </w:body>
             </w:document>"#
@@ -4049,7 +4062,7 @@ mod tests {
             scale_factor: 1.0,
             origin_px: (50, 50),
             width_px: 360,
-            height_px: 260,
+            height_px: 360,
         };
         let t1 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 1");
         let t2 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 2");
@@ -4062,5 +4075,18 @@ mod tests {
             .filter(|px| px[0] < 245 || px[1] < 245 || px[2] < 245)
             .count();
         assert!(colored_px > 400, "expected substantial colored ink for glow/gradient/wordart, got {colored_px}");
+        // Verify vertical vert270 WordArt fills distinct reddish pixels inside its page band (y in 210..360).
+        let vert_ink = t1
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .as_chunks::<360>()
+            .0
+            .iter()
+            .skip(160)
+            .flatten()
+            .filter(|px| px[0] > 150 && px[1] < 100)
+            .count();
+        assert!(vert_ink > 20, "expected reddish vertical WordArt ink inside vert270 tile band, got {vert_ink}");
     }
 }

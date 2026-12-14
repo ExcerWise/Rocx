@@ -37,9 +37,8 @@ use crate::smartart::{
     DiagramShapeBox, DiagramShapeImage, resolve_smartart_diagram_shapes, shift_diagram_shapes,
 };
 use crate::text_effects::{
-    LegacyTextEffects, TextEffectsSpec, TextFillEffect, TextOutlineCap, TextOutlineCompound,
-    TextOutlineDash, TextOutlineEffect, TextOutlineFill, TextOutlineJoin, TextWarpSpec,
-    parse_prst_tx_warp, resolve_w14_color_rgba,
+    LegacyTextEffects, TextEffectsSpec, TextFillEffect, TextWarpSpec, parse_prst_tx_warp,
+    parse_w14_text_outline, resolve_w14_color_rgba,
 };
 use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade, hsl_to_rgb, rgb_to_hsl};
 
@@ -4114,17 +4113,40 @@ fn resolve_textbox_blocks(
     (Arc::from(blocks), has_overflow)
 }
 
-fn parse_dml_rpr_effects(
-    rpr: Option<&OoxmlElement>,
-    theme: &ThemeCatalog,
-) -> (f32, bool, RgbColor, Option<Arc<TextEffectsSpec>>) {
+struct DmlRunStyle {
+    size_pt: f32,
+    bold: bool,
+    italic: bool,
+    font_family: Option<String>,
+    color: RgbColor,
+    effects: Option<Arc<TextEffectsSpec>>,
+}
+
+fn parse_dml_rpr_effects(rpr: Option<&OoxmlElement>, theme: &ThemeCatalog) -> DmlRunStyle {
     let Some(el) = rpr else {
-        return (18.0, false, RgbColor::new(0, 0, 0), None);
+        return DmlRunStyle {
+            size_pt: 18.0,
+            bold: false,
+            italic: false,
+            font_family: None,
+            color: RgbColor::new(0, 0, 0),
+            effects: None,
+        };
     };
     let size_pt = attr_opt_i64(Some(el), "sz")
         .filter(|&v| v > 0)
         .map_or(18.0_f32, |v| ((v as f32) / 100.0).clamp(4.0, 200.0));
     let bold = attr_bool(el, "b");
+    let italic = attr_bool(el, "i");
+    let font_family = find_child_local(el, "latin")
+        .and_then(|l| attr_str(l, "typeface"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|tf| {
+            theme
+                .resolve_font(tf)
+                .map_or_else(|| tf.to_owned(), str::to_owned)
+        });
     let mut color = RgbColor::new(0, 0, 0);
     let mut effects = TextEffectsSpec::default();
     let mut has_fx = false;
@@ -4168,31 +4190,22 @@ fn parse_dml_rpr_effects(
             _ => {}
         }
     }
-    if let Some(ln) = find_child_local(el, "ln") {
-        let width_pt = attr_opt_i64(Some(ln), "w")
-            .map_or(0.75_f32, |w| (emu_i64_to_pt(w) as f32).clamp(0.0, 144.0));
-        let fill = if find_child_local(ln, "noFill").is_some() {
-            TextOutlineFill::None
-        } else if let Some(sf) = find_child_local(ln, "solidFill")
-            && let Some((c, alpha)) = resolve_w14_color_rgba(sf, theme)
-        {
-            TextOutlineFill::Solid { color: c, alpha }
-        } else {
-            TextOutlineFill::None
-        };
-        if !matches!(fill, TextOutlineFill::None) {
-            effects.text_outline = Some(TextOutlineEffect {
-                width_pt,
-                cap: TextOutlineCap::Butt,
-                join: TextOutlineJoin::default(),
-                compound: TextOutlineCompound::Single,
-                dash: TextOutlineDash::Solid,
-                fill,
-            });
-            has_fx = true;
-        }
+    if let Some(ln) = find_child_local(el, "ln")
+        && find_child_local(ln, "noFill").is_none()
+        && (find_child_local(ln, "solidFill").is_some()
+            || find_child_local(ln, "gradFill").is_some())
+    {
+        effects.text_outline = Some(parse_w14_text_outline(ln, theme));
+        has_fx = true;
     }
-    (size_pt, bold, color, has_fx.then(|| Arc::new(effects)))
+    DmlRunStyle {
+        size_pt,
+        bold,
+        italic,
+        font_family,
+        color,
+        effects: has_fx.then(|| Arc::new(effects)),
+    }
 }
 
 fn collect_dml_para_runs(
@@ -4217,9 +4230,27 @@ fn collect_dml_para_runs(
         if text.is_empty() {
             continue;
         }
-        let (size_pt, bold, color, fx) = parse_dml_rpr_effects(find_child_local(r_el, "rPr"), theme);
-        let Some(shaped) = crate::smartart::shape_text_line(measurer, &text, f64::from(size_pt), bold)
-        else {
+        let style = parse_dml_rpr_effects(find_child_local(r_el, "rPr"), theme);
+        let family = style.font_family.as_deref().unwrap_or("Calibri");
+        let spec = FontFallbackSpec {
+            ascii: Some(family),
+            h_ansi: Some(family),
+            east_asia: None,
+            cs: Some(family),
+            hint: None,
+        };
+        let opts = ShapingOptions {
+            font_size_pt: f64::from(style.size_pt),
+            char_scale_pct: 100.0,
+            tracking_pt: 0.0,
+            optional_ligatures: false,
+            kerning_min_pt: None,
+            bold: style.bold,
+            italic: style.italic,
+            small_caps: false,
+            ..ShapingOptions::default()
+        };
+        let Ok(shaped) = measurer.shape_text(&text, &spec, false, Script::Common, &opts) else {
             continue;
         };
         let mut pen_x = cur_x;
@@ -4240,8 +4271,8 @@ fn collect_dml_para_runs(
         } else {
             pen_x - cur_x
         };
-        let asc = shaped.ascent_pt.max(0.7 * f64::from(size_pt));
-        let desc = shaped.descent_pt.max(0.18 * f64::from(size_pt));
+        let asc = shaped.ascent_pt.max(0.7 * f64::from(style.size_pt));
+        let desc = shaped.descent_pt.max(0.18 * f64::from(style.size_pt));
         max_asc = max_asc.max(asc);
         max_desc = max_desc.max(desc);
         runs.push(PositionedRun {
@@ -4256,9 +4287,9 @@ fn collect_dml_para_runs(
             ascent_pt: asc,
             descent_pt: desc,
             font_key: shaped.font_key,
-            font_size_pt: size_pt,
+            font_size_pt: style.size_pt,
             synthesis: shaped.synthesis,
-            color,
+            color: style.color,
             underline: UnderlineStyle::None,
             underline_color: None,
             strike: false,
@@ -4269,7 +4300,7 @@ fn collect_dml_para_runs(
             revision_decoration: None,
             hyperlink_target: None,
             glyphs: Arc::from(glyphs),
-            extras: PositionedRunExtras::pack(None, Some(Arc::new(text)), fx),
+            extras: PositionedRunExtras::pack(None, Some(Arc::new(text)), style.effects),
             vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
             emphasis_mark: rocx_contracts::EmphasisMark::None,
             legacy_effects: LegacyTextEffects::default(),

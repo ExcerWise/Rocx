@@ -69,6 +69,8 @@ fn rect_is_positive_finite(r: Rect) -> bool {
 }
 
 fn compute_runs_y_bounds(runs: &[PositionedRun]) -> Option<(f64, f64)> {
+    use rocx_fonts::VerticalRunOrientation;
+
     let mut y0 = f64::INFINITY;
     let mut y1 = f64::NEG_INFINITY;
     for r in runs {
@@ -80,12 +82,42 @@ fn compute_runs_y_bounds(runs: &[PositionedRun]) -> Option<(f64, f64)> {
         } else {
             0.0
         };
-        let by = r.baseline_y_pt - shift;
         let asc = r.ascent_pt.max(f64::from(r.font_size_pt) * 0.72);
         let desc = r.descent_pt.max(f64::from(r.font_size_pt) * 0.18);
-        if by.is_finite() && asc.is_finite() && desc.is_finite() {
-            y0 = y0.min(by - asc);
-            y1 = y1.max(by + desc);
+        if !(asc.is_finite() && desc.is_finite()) {
+            continue;
+        }
+        if r.vertical_orientation == VerticalRunOrientation::Horizontal {
+            let by = r.baseline_y_pt - shift;
+            if by.is_finite() {
+                y0 = y0.min(by - asc);
+                y1 = y1.max(by + desc);
+            }
+        }
+        for g in r.glyphs.iter() {
+            let gy = f64::from(g.y_pt);
+            if !gy.is_finite() {
+                continue;
+            }
+            let adv = f64::from(g.advance_pt.max(0.0));
+            match r.vertical_orientation {
+                VerticalRunOrientation::Horizontal => {
+                    y0 = y0.min(gy - shift - asc);
+                    y1 = y1.max(gy - shift + desc);
+                }
+                VerticalRunOrientation::UprightVertical => {
+                    y0 = y0.min(gy - asc);
+                    y1 = y1.max(gy + desc);
+                }
+                VerticalRunOrientation::RotatedCw90 => {
+                    y0 = y0.min(gy);
+                    y1 = y1.max(gy + adv.max(desc));
+                }
+                VerticalRunOrientation::RotatedCcw90 => {
+                    y0 = y0.min(gy - adv.max(asc));
+                    y1 = y1.max(gy);
+                }
+            }
         }
     }
     (y0.is_finite() && y1.is_finite() && y1 > y0).then_some((y0, y1))
@@ -121,24 +153,57 @@ pub(crate) fn paint_warped_run(
     if glyphs.is_empty() || warp_ctx.remaining_glyph_budget == 0 {
         return None;
     }
+    let mapped: Vec<(u32, Affine)> = glyphs
+        .iter()
+        .filter(|g| g.x.is_finite() && g.y.is_finite())
+        .map(|g| (g.glyph_id, Affine::translate((f64::from(g.x), f64::from(g.y)))))
+        .collect();
+    let input = WarpedGlyphsInput {
+        run,
+        glyphs: &mapped,
+        base_color,
+        dark_canvas,
+    };
+    paint_warped_run_glyphs(warp_ctx, fonts, &input, list)
+}
+
+/// Page-space glyph outline batch input for warped WordArt painting.
+pub(crate) struct WarpedGlyphsInput<'a> {
+    pub run: &'a PositionedRun,
+    pub glyphs: &'a [(u32, Affine)],
+    pub base_color: Rgba8,
+    pub dark_canvas: bool,
+}
+
+/// Extracts glyph outlines transformed directly into page coordinates via per-glyph
+/// `Affine` transforms, flattens/subdivides within vertex caps, warps, and paints.
+pub(crate) fn paint_warped_run_glyphs(
+    warp_ctx: &mut WordArtWarpContext,
+    fonts: &FontRegistry,
+    input: &WarpedGlyphsInput<'_>,
+    list: &mut PageDisplayList,
+) -> Option<usize> {
+    if input.glyphs.is_empty() || warp_ctx.remaining_glyph_budget == 0 {
+        return None;
+    }
     let min_dim = warp_ctx.box_rect.width().min(warp_ctx.box_rect.height());
     let max_seg_len = (min_dim.max(8.0) * 0.04).clamp(1.0, 4.0);
     let mut warped_run_path = BezPath::new();
     let mut run_vertices = 0_usize;
-    let coords = run.variation_coords();
+    let coords = input.run.variation_coords();
 
-    for g in glyphs {
+    for &(glyph_id, page_xf) in input.glyphs {
         if warp_ctx.remaining_glyph_budget == 0 || run_vertices >= MAX_WARP_VERTICES_PER_RUN {
             break;
         }
-        if !g.x.is_finite() || !g.y.is_finite() {
+        if !page_xf.as_coeffs().iter().all(|c| c.is_finite()) {
             continue;
         }
         let Some(mut outline) = fonts.glyph_outline_styled_with_variations(
-            run.font_key,
-            g.glyph_id,
-            run.font_size_pt,
-            run.synthesis,
+            input.run.font_key,
+            glyph_id,
+            input.run.font_size_pt,
+            input.run.synthesis,
             coords,
         ) else {
             continue;
@@ -147,7 +212,7 @@ pub(crate) fn paint_warped_run(
             continue;
         }
         warp_ctx.remaining_glyph_budget -= 1;
-        outline.apply_affine(Affine::translate((f64::from(g.x), f64::from(g.y))));
+        outline.apply_affine(page_xf);
 
         let remaining_run = MAX_WARP_VERTICES_PER_RUN.saturating_sub(run_vertices);
         let glyph_cap = MAX_WARP_VERTICES_PER_GLYPH.min(remaining_run);
@@ -183,7 +248,13 @@ pub(crate) fn paint_warped_run(
     if warped_run_path.elements().is_empty() {
         return None;
     }
-    paint_styled_warped_path(&warped_run_path, run, base_color, dark_canvas, list)
+    paint_styled_warped_path(
+        &warped_run_path,
+        input.run,
+        input.base_color,
+        input.dark_canvas,
+        list,
+    )
 }
 
 /// Flattens Bézier curves and subdivides long straight edges within `max_vertices`.
@@ -540,6 +611,7 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
+    use kurbo::Shape as _;
     use rocx_contracts::ResourceLimits;
     use rocx_fonts::{DiscoveryMode, ShapedTextMeasurer};
     use rocx_layout::{LayoutOptions, layout_document_full};
@@ -747,6 +819,123 @@ mod tests {
         assert!(
             semantics[0].run_texts.values().any(|s| s.text.contains("WarpArt")),
             "expected PDF ActualText semantic metadata recorded on warped WordArt command"
+        );
+    }
+
+    #[test]
+    fn vertical_wordart_textbox_warps_in_page_space_and_gates_decorations() {
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}" xmlns:wp="{wp_ns}" xmlns:a="{DRAWINGML_NS}" xmlns:wps="{WPS_NS}">
+                <w:body>
+                    <w:p><w:r><w:drawing><wp:inline>
+                        <wp:extent cx="1463040" cy="2743200"/>
+                        <a:graphic><a:graphicData uri="{WPS_NS}">
+                            <wps:wsp>
+                                <wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                                <wps:txbx><w:txbxContent><w:p><w:r>
+                                    <w:rPr>
+                                        <w:sz w:val="36"/>
+                                        <w:u w:val="single"/>
+                                        <w:strike/>
+                                        <w:em w:val="dot"/>
+                                        <w14:textFill><w14:solidFill><w14:srgbClr w14:val="2266CC"/></w14:solidFill></w14:textFill>
+                                    </w:rPr>
+                                    <w:t>VertArt</w:t>
+                                </w:r></w:p></w:txbxContent></wps:txbx>
+                                <wps:bodyPr vert="vert270">
+                                    <a:prstTxWarp prst="textWave1"><a:avLst/></a:prstTxWarp>
+                                </wps:bodyPr>
+                            </wps:wsp>
+                        </a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r>
+                    <w:r><w:drawing><wp:inline>
+                        <wp:extent cx="1463040" cy="2743200"/>
+                        <a:graphic><a:graphicData uri="{WPS_NS}">
+                            <wps:wsp>
+                                <wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                                <wps:txbx><w:txbxContent><w:p><w:r>
+                                    <w:rPr><w:sz w:val="36"/><w:u w:val="single"/><w:em w:val="dot"/></w:rPr>
+                                    <w:t>漢字Ab</w:t>
+                                </w:r></w:p></w:txbxContent></wps:txbx>
+                                <wps:bodyPr vert="eaVert">
+                                    <a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp>
+                                </wps:bodyPr>
+                            </wps:wsp>
+                        </a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r></w:p>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr></w:style></w:styles>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#);
+        let root_rels = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#);
+        let doc_rels = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#);
+        let mut parts = BTreeMap::new();
+        parts.insert("[Content_Types].xml".to_owned(), ct.into_bytes());
+        parts.insert("_rels/.rels".to_owned(), root_rels.into_bytes());
+        parts.insert("word/_rels/document.xml.rels".to_owned(), doc_rels.into_bytes());
+        parts.insert("word/document.xml".to_owned(), doc_xml.into_bytes());
+        parts.insert("word/styles.xml".to_owned(), styles_xml.into_bytes());
+        parts.insert("word/settings.xml".to_owned(), settings_xml.into_bytes());
+        let borrowed: Vec<(String, &[u8])> = parts.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+        let zip = write_zip_deterministic(&borrowed).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg").0;
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let (pages, semantics) = crate::paint_document_layout_with_semantics(
+            &layout,
+            &pkg,
+            &fonts,
+            &PaintOptions::default(),
+        )
+        .expect("paint");
+
+        // Verify compute_runs_y_bounds expands across the full vertical column for vert270.
+        let vertical_drawings: Vec<_> = layout.pages[0].columns[0].blocks.iter().filter_map(|b| match b {
+            BlockBox::Paragraph(p) => Some(p.lines.iter().flat_map(|l| l.spacers.iter())),
+            _ => None,
+        }).flatten().filter_map(|sp| match &sp.kind {
+            rocx_layout::InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+            _ => None,
+        }).collect();
+        assert_eq!(vertical_drawings.len(), 2);
+        let y_bounds_0 = compute_blocks_y_bounds(&vertical_drawings[0].textbox_blocks).expect("vert270 y bounds");
+        assert!(y_bounds_0.1 - y_bounds_0.0 > 30.0, "vert270 column y_bounds must cover glyph span: {y_bounds_0:?}");
+
+        let cmds = &pages[0].commands;
+        let warped_fills: Vec<kurbo::Rect> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::FillPath { path, .. } => Some(path.bounding_box()),
+                _ => None,
+            })
+            .collect();
+        assert!(warped_fills.len() >= 2, "expected warped FillPath commands for vertical textboxes");
+        for bb in &warped_fills {
+            assert!(
+                bb.width() > 2.0 && bb.height() > 2.0 && bb.x0 >= 40.0 && bb.y0 >= 40.0 && bb.x1 <= 560.0 && bb.y1 <= 400.0,
+                "warped vertical glyph path must live directly in page textbox bounds, got {bb:?}"
+            );
+        }
+        assert!(
+            !cmds.iter().any(|c| matches!(c, DisplayCommand::PushTransform(_))),
+            "vertical/rotated WordArt must warp directly in page space without enclosing PushTransform"
+        );
+        assert!(
+            !cmds.iter().skip(1).any(|c| matches!(
+                c,
+                DisplayCommand::FillRect { .. } | DisplayCommand::StrokePath { .. } | DisplayCommand::DrawGlyphRun { .. }
+            )),
+            "unwarped underlines, strikes, and emphasis marks must be suppressed on vertical WordArt: {cmds:#?}"
+        );
+        assert!(
+            semantics[0].run_texts.values().any(|s| s.text.contains("VertArt")),
+            "expected PDF ActualText for vert270 WordArt"
         );
     }
 }

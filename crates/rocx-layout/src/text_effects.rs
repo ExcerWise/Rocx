@@ -54,6 +54,7 @@ impl LegacyTextEffects {
     /// Hollow stroked glyph outline (`w:outline`).
     pub const OUTLINE: u8 = 1 << 3;
 
+    /// Packs boolean legacy effect toggles into a compact bitmask.
     #[must_use]
     pub const fn from_flags(shadow: bool, emboss: bool, imprint: bool, outline: bool) -> Self {
         let mut bits = 0_u8;
@@ -72,26 +73,31 @@ impl LegacyTextEffects {
         Self(bits)
     }
 
+    /// Returns `true` when no legacy run effect flags are set.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
+    /// Returns `true` when `w:shadow` is active.
     #[must_use]
     pub const fn is_shadow(self) -> bool {
         (self.0 & Self::SHADOW) != 0
     }
 
+    /// Returns `true` when `w:emboss` is active.
     #[must_use]
     pub const fn is_emboss(self) -> bool {
         (self.0 & Self::EMBOSS) != 0
     }
 
+    /// Returns `true` when `w:imprint` is active.
     #[must_use]
     pub const fn is_imprint(self) -> bool {
         (self.0 & Self::IMPRINT) != 0
     }
 
+    /// Returns `true` when `w:outline` is active.
     #[must_use]
     pub const fn is_outline(self) -> bool {
         (self.0 & Self::OUTLINE) != 0
@@ -150,59 +156,96 @@ impl EffectRectAlign {
 /// Word 2010 `w14:glow` outer halo effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextGlowEffect {
+    /// Glow blur radius in points (`w14:rad` EMUs clamped to engine limits).
     pub radius_pt: f32,
+    /// Resolved glow halo RGB color.
     pub color: RgbColor,
+    /// Glow opacity (`0.0..=1.0`).
     pub alpha: f32,
 }
 
 /// Word 2010 `w14:shadow` rich drop shadow effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextShadowEffect {
+    /// Gaussian blur radius in points (`w14:blurRad`).
     pub blur_radius_pt: f32,
+    /// Shadow offset distance from glyphs in points (`w14:dist`).
     pub dist_pt: f32,
+    /// Offset direction angle in degrees (`w14:dir`).
     pub dir_deg: f32,
+    /// Horizontal shadow scale factor (`w14:sx`).
     pub sx: f32,
+    /// Vertical shadow scale factor (`w14:sy`).
     pub sy: f32,
+    /// Horizontal skew angle in degrees (`w14:kx`).
     pub kx_deg: f32,
+    /// Vertical skew angle in degrees (`w14:ky`).
     pub ky_deg: f32,
+    /// Transform alignment anchor (`w14:algn`).
     pub align: EffectRectAlign,
+    /// Resolved shadow RGB color.
     pub color: RgbColor,
+    /// Shadow opacity (`0.0..=1.0`).
     pub alpha: f32,
 }
 
 /// Word 2010 `w14:reflection` faded mirrored reflection effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextReflectionEffect {
+    /// Reflection blur radius in points (`w14:blurRad`).
     pub blur_radius_pt: f32,
+    /// Starting gradient opacity (`w14:stA`).
     pub start_alpha: f32,
+    /// Starting fade stop position (`w14:stPos`, `0.0..=1.0`).
     pub start_pos: f32,
+    /// Ending gradient opacity (`w14:endA`).
     pub end_alpha: f32,
+    /// Ending fade stop position (`w14:endPos`, `0.0..=1.0`).
     pub end_pos: f32,
+    /// Reflection offset distance in points (`w14:dist`).
     pub dist_pt: f32,
+    /// Offset direction angle in degrees (`w14:dir`).
     pub dir_deg: f32,
+    /// Gradient fade direction angle in degrees (`w14:fadeDir`).
     pub fade_dir_deg: f32,
+    /// Horizontal reflection scale (`w14:sx`).
     pub sx: f32,
+    /// Vertical reflection scale (`w14:sy`, typically `-1.0`).
     pub sy: f32,
+    /// Horizontal skew angle in degrees (`w14:kx`).
     pub kx_deg: f32,
+    /// Vertical skew angle in degrees (`w14:ky`).
     pub ky_deg: f32,
+    /// Transform alignment anchor (`w14:algn`).
     pub align: EffectRectAlign,
 }
 
 /// Word 2010 `w14:textFill` body fill specification.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextFillEffect {
+    /// Suppresses text interior fill (`w14:noFill`).
     NoFill,
+    /// Solid fill with explicit opacity (`w14:solidFill`).
     Solid {
+        /// Fill RGB color.
         color: RgbColor,
+        /// Fill opacity (`0.0..=1.0`).
         alpha: f32,
     },
+    /// Linear gradient fill (`w14:gradFill/w14:lin`).
     LinearGradient {
+        /// Gradient angle in degrees.
         angle_deg: f64,
+        /// Ordered gradient stops.
         stops: Arc<[GradientStop]>,
     },
+    /// Radial gradient fill (`w14:gradFill/w14:path`).
     RadialGradient {
+        /// Normalized center X (`0.0..=1.0`).
         center_x: f64,
+        /// Normalized center Y (`0.0..=1.0`).
         center_y: f64,
+        /// Ordered gradient stops.
         stops: Arc<[GradientStop]>,
     },
 }
@@ -210,18 +253,29 @@ pub enum TextFillEffect {
 /// Stroke fill inside `w14:textOutline`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TextOutlineFill {
+    /// Suppresses outline stroke (`w14:noFill`).
     None,
+    /// Solid outline stroke (`w14:solidFill`).
     Solid {
+        /// Stroke RGB color.
         color: RgbColor,
+        /// Stroke opacity (`0.0..=1.0`).
         alpha: f32,
     },
+    /// Linear gradient outline stroke (`w14:gradFill/w14:lin`).
     LinearGradient {
+        /// Gradient angle in degrees.
         angle_deg: f64,
+        /// Ordered gradient stops.
         stops: Arc<[GradientStop]>,
     },
+    /// Radial gradient outline stroke (`w14:gradFill/w14:path`).
     RadialGradient {
+        /// Normalized center X (`0.0..=1.0`).
         center_x: f64,
+        /// Normalized center Y (`0.0..=1.0`).
         center_y: f64,
+        /// Ordered gradient stops.
         stops: Arc<[GradientStop]>,
     },
 }
@@ -239,9 +293,15 @@ pub enum TextOutlineCap {
 /// Line join style (`w14:round` / `w14:bevel` / `w14:miter`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TextOutlineJoin {
+    /// Rounded join (`w14:round`).
     Round,
+    /// Beveled join (`w14:bevel`).
     Bevel,
-    Miter { limit: f32 },
+    /// Mitered join with bounded miter limit (`w14:miter/@w14:lim`).
+    Miter {
+        /// Miter limit ratio (`1.0..=20.0`).
+        limit: f32,
+    },
 }
 
 impl Default for TextOutlineJoin {
@@ -283,11 +343,17 @@ pub enum TextOutlineDash {
 /// Word 2010 `w14:textOutline` glyph outline stroke effect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextOutlineEffect {
+    /// Stroke width in points (`w14:w`).
     pub width_pt: f32,
+    /// Line end cap style (`w14:cap`).
     pub cap: TextOutlineCap,
+    /// Corner join style.
     pub join: TextOutlineJoin,
+    /// Compound line count (`w14:cmpd`).
     pub compound: TextOutlineCompound,
+    /// Preset dash pattern (`w14:prstDash`).
     pub dash: TextOutlineDash,
+    /// Stroke paint brush (`w14:noFill` / `w14:solidFill` / `w14:gradFill`).
     pub fill: TextOutlineFill,
 }
 
@@ -484,32 +550,49 @@ impl MaterialPreset3d {
 /// Word 2010 `w14:scene3d` camera and lighting configuration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextScene3dEffect {
+    /// Named 3D camera projection preset (`w14:camera/@w14:prst`).
     pub camera_preset: CameraPreset3d,
+    /// Camera latitude angle in degrees (`w14:rot/@w14:lat`).
     pub lat_deg: f32,
+    /// Camera longitude angle in degrees (`w14:rot/@w14:lon`).
     pub lon_deg: f32,
+    /// Camera revolution roll angle in degrees (`w14:rot/@w14:rev`).
     pub rev_deg: f32,
+    /// Lighting rig preset (`w14:lightRig/@w14:rig`).
     pub light_rig: LightRig3d,
+    /// Primary light direction (`w14:lightRig/@w14:dir`).
     pub light_dir: EffectRectAlign,
 }
 
 /// Bevel dimensions and profile (`w14:bevelT` / `w14:bevelB`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextBevelSpec {
+    /// Bevel width in points (`w14:w`).
     pub width_pt: f32,
+    /// Bevel height in points (`w14:h`).
     pub height_pt: f32,
+    /// Bevel contour profile (`w14:prst`).
     pub preset: BevelPreset3d,
 }
 
 /// Word 2010 `w14:props3d` 2.5D extrusion, bevel, and contour properties.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextProps3dEffect {
+    /// Extrusion depth in points (`w14:extrusionH`).
     pub extrusion_h_pt: f32,
+    /// 3D contour outline width in points (`w14:contourW`).
     pub contour_w_pt: f32,
+    /// Z depth offset in points (`w14:z`).
     pub z_pt: f32,
+    /// Surface shading material (`w14:prstMaterial`).
     pub material: MaterialPreset3d,
+    /// Top face bevel specification (`w14:bevelT`).
     pub bevel_top: Option<TextBevelSpec>,
+    /// Bottom face bevel specification (`w14:bevelB`).
     pub bevel_bottom: Option<TextBevelSpec>,
+    /// Extrusion side-wall RGB color and alpha (`w14:extrusionClr`).
     pub extrusion_color: Option<(RgbColor, f32)>,
+    /// Contour rim RGB color and alpha (`w14:contourClr`).
     pub contour_color: Option<(RgbColor, f32)>,
 }
 
@@ -672,8 +755,11 @@ impl TextWarpPreset {
 /// Parsed DrawingML `<a:prstTxWarp>` specification with bounded adjustment handles.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextWarpSpec {
+    /// WordArt warp preset identifier (`@prst`).
     pub preset: TextWarpPreset,
+    /// Optional first adjustment guide (`adj` / `adj1` in OOXML units).
     pub adj1: Option<f64>,
+    /// Optional second adjustment guide (`adj2` in OOXML units).
     pub adj2: Option<f64>,
 }
 
@@ -917,7 +1003,7 @@ fn parse_w14_text_fill(el: &OoxmlElement, theme: &ThemeCatalog) -> Option<TextFi
     None
 }
 
-fn parse_w14_text_outline(el: &OoxmlElement, theme: &ThemeCatalog) -> TextOutlineEffect {
+pub(crate) fn parse_w14_text_outline(el: &OoxmlElement, theme: &ThemeCatalog) -> TextOutlineEffect {
     let width_pt = attr_w14_i64(el, "w")
         .map_or(0.75, emu_to_f32)
         .clamp(0.0, MAX_EFFECT_OUTLINE_PT);
@@ -1961,5 +2047,78 @@ mod tests {
         let warp = db1.text_warp.as_ref().expect("text_warp attached");
         assert_eq!(warp.preset, TextWarpPreset::ArchUp);
         assert_eq!(warp.adj1, Some(18_000.0));
+    }
+
+    #[test]
+    fn dml_txbody_forwards_italic_latin_typeface_and_ln_dash_cap() {
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{wp_ns}" xmlns:a="{DRAWINGML_NS}" xmlns:wps="{WPS_NS}">
+                <w:body>
+                    <w:p><w:r><w:drawing><wp:inline>
+                        <wp:extent cx="2743200" cy="914400"/>
+                        <a:graphic><a:graphicData uri="{DRAWINGML_NS}">
+                            <a:sp>
+                                <a:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></a:spPr>
+                                <a:txBody>
+                                    <a:bodyPr><a:prstTxWarp prst="textCurveUp"><a:avLst/></a:prstTxWarp></a:bodyPr>
+                                    <a:p>
+                                        <a:r>
+                                            <a:rPr sz="2400"><a:latin typeface="Calibri"/></a:rPr>
+                                            <a:t>Plain </a:t>
+                                        </a:r>
+                                        <a:r>
+                                            <a:rPr sz="2400" b="1" i="1">
+                                                <a:latin typeface="Liberation Serif"/>
+                                                <a:solidFill><a:srgbClr val="1155AA"/></a:solidFill>
+                                                <a:ln w="19050" cap="rnd">
+                                                    <a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>
+                                                    <a:prstDash val="dash"/>
+                                                </a:ln>
+                                            </a:rPr>
+                                            <a:t>DmlStyled</a:t>
+                                        </a:r>
+                                    </a:p>
+                                </a:txBody>
+                            </a:sp>
+                        </a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r></w:p>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"/></w:styles>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = crate::tests::build_test_pkg(&doc_xml, &styles, &settings, None, None);
+        let measurer = crate::tests::bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let paras = crate::tests::collect_paragraphs(&layout, 0);
+        let db = paras[0]
+            .lines
+            .iter()
+            .flat_map(|l| l.spacers.iter())
+            .find_map(|sp| match &sp.kind {
+                InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+                _ => None,
+            })
+            .expect("dml drawing");
+        assert_eq!(db.text_warp.as_ref().map(|w| w.preset), Some(TextWarpPreset::CurveUp));
+        let BlockBox::Paragraph(p) = &db.textbox_blocks[0] else {
+            panic!("expected textbox paragraph");
+        };
+        let plain_run = &p.lines[0].runs[0];
+        let styled_run = &p.lines[0].runs[1];
+        assert!(
+            styled_run.font_key != plain_run.font_key
+                || (styled_run.synthesis.faux_italic && styled_run.synthesis.faux_bold),
+            "expected a:latin typeface / bold / italic to change shaped font_key or synthesis"
+        );
+        let outline = styled_run
+            .text_effects()
+            .and_then(|fx| fx.text_outline.as_ref())
+            .expect("a:ln text_outline");
+        assert_eq!(outline.cap, TextOutlineCap::Round);
+        assert_eq!(outline.dash, TextOutlineDash::Dash);
+        assert!((outline.width_pt - 1.5).abs() < 1e-3);
     }
 }

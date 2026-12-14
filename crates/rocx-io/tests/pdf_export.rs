@@ -2210,6 +2210,19 @@ mod pdf_export {
                     </wps:wsp>
                   </a:graphicData></a:graphic>
                 </wp:inline></w:drawing></w:r></w:p>
+                <w:p><w:r><w:drawing><wp:inline>
+                  <wp:extent cx="1463040" cy="1828800"/>
+                  <a:graphic><a:graphicData uri="{WPS_NS}">
+                    <wps:wsp>
+                      <wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                      <wps:txbx><w:txbxContent><w:p><w:r>
+                        <w:rPr><w:sz w:val="36"/></w:rPr>
+                        <w:t>VertWordArt</w:t>
+                      </w:r></w:p></w:txbxContent></wps:txbx>
+                      <wps:bodyPr vert="vert270"><a:prstTxWarp prst="textWave1"><a:avLst/></a:prstTxWarp></wps:bodyPr>
+                    </wps:wsp>
+                  </a:graphicData></a:graphic>
+                </wp:inline></w:drawing></w:r></w:p>
               </w:body>
             </w:document>"#
         );
@@ -2253,6 +2266,10 @@ mod pdf_export {
         assert!(
             joined.contains("ArchWordArt"),
             "missing ArchWordArt in PDF ActualText"
+        );
+        assert!(
+            joined.contains("VertWordArt"),
+            "missing VertWordArt in PDF ActualText"
         );
     }
 }

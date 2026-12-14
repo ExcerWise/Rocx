@@ -77,7 +77,8 @@ pub(crate) fn paint_styled_glyph_run(
     if let Some(refl) = fx.and_then(|f| f.reflection)
         && let Some(path) = outline_path.as_ref()
     {
-        paint_reflection_path(path, refl, input.base_color, list);
+        let refl_color = resolve_reflection_base_color(fx, input.base_color, input.dark_canvas);
+        paint_reflection_path(path, refl, refl_color, list);
     }
 
     if let Some(glow) = fx.and_then(|f| f.glow) {
@@ -121,7 +122,8 @@ pub(crate) fn paint_styled_warped_path(
     let bounds = path.bounding_box();
 
     if let Some(refl) = fx.and_then(|f| f.reflection) {
-        paint_reflection_path(path, refl, base_color, list);
+        let refl_color = resolve_reflection_base_color(fx, base_color, dark_canvas);
+        paint_reflection_path(path, refl, refl_color, list);
     }
     if let Some(glow) = fx.and_then(|f| f.glow) {
         paint_w14_glow_path(path, glow.radius_pt, glow.color, glow.alpha, dark_canvas, list);
@@ -552,6 +554,25 @@ fn paint_relief_path(path: &BezPath, size_pt: f32, emboss: bool, list: &mut Page
         path: Affine::translate((d, d)) * path,
         color: br_color,
     });
+}
+
+fn resolve_reflection_base_color(
+    fx: Option<&TextEffectsSpec>,
+    base_color: Rgba8,
+    dark_canvas: bool,
+) -> Rgba8 {
+    match fx.and_then(|f| f.text_fill.as_ref()) {
+        Some(TextFillEffect::Solid { color, alpha }) => {
+            adapt_effect_rgba(*color, *alpha, dark_canvas)
+        }
+        Some(
+            TextFillEffect::LinearGradient { stops, .. }
+            | TextFillEffect::RadialGradient { stops, .. },
+        ) => stops
+            .first()
+            .map_or(base_color, |s| adapt_effect_rgba(s.color, s.alpha, dark_canvas)),
+        Some(TextFillEffect::NoFill) | None => base_color,
+    }
 }
 
 fn paint_reflection_path(
@@ -1185,5 +1206,34 @@ mod tests {
             glowed[0].tile_content_hash(near_bleed_tile),
             "tile within blur bleed radius must invalidate tile_content_hash"
         );
+    }
+
+    #[test]
+    fn reflection_tints_from_w14_text_fill_before_base_color() {
+        let reflected = paint_doc(&format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}"><w:body>
+                <w:p><w:r><w:rPr>
+                    <w14:textFill><w14:solidFill><w14:srgbClr w14:val="22AA44"/></w14:solidFill></w14:textFill>
+                    <w14:reflection w14:stA="70000" w14:endA="0" w14:dist="12700"/>
+                </w:rPr><w:t>Tint</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        ));
+        let refl_cmd = reflected[0]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DisplayCommand::FillPathBrush(b) => Some(&b.brush),
+                _ => None,
+            })
+            .expect("reflection FillPathBrush");
+        match refl_cmd {
+            PaintBrush::LinearGradient { stops, .. } => {
+                assert_eq!(stops[0].color.r, 0x22);
+                assert_eq!(stops[0].color.g, 0xAA);
+                assert_eq!(stops[0].color.b, 0x44);
+            }
+            other => panic!("expected linear gradient reflection brush, got {other:?}"),
+        }
     }
 }

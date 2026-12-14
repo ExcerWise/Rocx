@@ -39,7 +39,9 @@ use crate::semantics::SemanticCollector;
 pub use crate::semantics::{
     GlyphRunSemantics, PagePdfSemantics, PdfBlockRole, PdfLinkTarget, PdfSemanticNode,
 };
-use crate::wordart::{WordArtWarpContext, paint_warped_run};
+use crate::wordart::{
+    WarpedGlyphsInput, WordArtWarpContext, paint_warped_run, paint_warped_run_glyphs,
+};
 use crate::{
     BrushFillPath, ClipPathCommand, DisplayCommand, PageDisplayList, PaintBrush, PaintFillRule,
     PositionedGlyph, PredecodedMediaCache, PredecodedMediaEntry, RasterImageData, Rgba8,
@@ -3088,9 +3090,12 @@ fn paint_rotated_vertical_run(
         return;
     }
     let local = build_local_horizontal_run(run);
-    list.push(DisplayCommand::PushTransform(
-        kurbo::Affine::translate((bx, by)) * kurbo::Affine::rotate(angle),
-    ));
+    let run_xf = kurbo::Affine::translate((bx, by)) * kurbo::Affine::rotate(angle);
+    if env.active_warp.is_some() {
+        paint_rotated_vertical_warped(env, run, &local, (bx, by, is_cw, run_xf), (active_rev, color, shift), list);
+        return;
+    }
+    list.push(DisplayCommand::PushTransform(run_xf));
     if let Some(dec) = active_rev {
         paint_revision_format_tint(&local, dec, shift, dark_canvas, list);
     }
@@ -3099,11 +3104,7 @@ fn paint_rotated_vertical_run(
             .glyphs
             .iter()
             .map(|g| {
-                let (lx, ly) = if is_cw {
-                    (f64::from(g.y_pt) - by, bx - f64::from(g.x_pt))
-                } else {
-                    (by - f64::from(g.y_pt), f64::from(g.x_pt) - bx)
-                };
+                let (lx, ly) = rotated_local_xy(bx, by, is_cw, g.x_pt, g.y_pt);
                 PositionedGlyph {
                     glyph_id: g.glyph_id,
                     x: lx as f32,
@@ -3125,6 +3126,58 @@ fn paint_rotated_vertical_run(
     list.push(DisplayCommand::PopTransform);
 }
 
+fn rotated_local_xy(bx: f64, by: f64, is_cw: bool, gx: f32, gy: f32) -> (f64, f64) {
+    if is_cw {
+        (f64::from(gy) - by, bx - f64::from(gx))
+    } else {
+        (by - f64::from(gy), f64::from(gx) - bx)
+    }
+}
+
+fn paint_rotated_vertical_warped(
+    env: &mut RunPaintEnv<'_, '_>,
+    run: &PositionedRun,
+    local: &PositionedRun,
+    geom: (f64, f64, bool, kurbo::Affine),
+    style: (Option<RevisionDecoration>, Rgba8, f32),
+    list: &mut PageDisplayList,
+) {
+    let (bx, by, is_cw, run_xf) = geom;
+    let (active_rev, color, shift) = style;
+    let dark_canvas = env.options.dark_canvas;
+    if let Some(dec) = active_rev {
+        list.push(DisplayCommand::PushTransform(run_xf));
+        paint_revision_format_tint(local, dec, shift, dark_canvas, list);
+        paint_revision_decoration(local, dec, shift, dark_canvas, list);
+        list.push(DisplayCommand::PopTransform);
+    }
+    if let (Some(warp_ctx), Some(fonts)) = (env.active_warp.as_deref_mut(), env.fonts)
+        && !run.glyphs.is_empty()
+    {
+        let mapped: Vec<(u32, kurbo::Affine)> = run
+            .glyphs
+            .iter()
+            .filter(|g| g.x_pt.is_finite() && g.y_pt.is_finite())
+            .map(|g| {
+                let (lx, ly) = rotated_local_xy(bx, by, is_cw, g.x_pt, g.y_pt);
+                let page_xf = run_xf * kurbo::Affine::translate((lx, ly - f64::from(shift)));
+                (g.glyph_id, page_xf)
+            })
+            .collect();
+        let input = WarpedGlyphsInput {
+            run: local,
+            glyphs: &mapped,
+            base_color: color,
+            dark_canvas,
+        };
+        if let Some(glyph_cmd_idx) = paint_warped_run_glyphs(warp_ctx, fonts, &input, list)
+            && let Some(sem) = env.semantics.as_deref_mut()
+        {
+            sem.record_glyph_run(run, glyph_cmd_idx);
+        }
+    }
+}
+
 fn paint_upright_vertical_run(
     env: &mut RunPaintEnv<'_, '_>,
     run: &PositionedRun,
@@ -3134,6 +3187,7 @@ fn paint_upright_vertical_run(
     list: &mut PageDisplayList,
 ) {
     let dark_canvas = env.options.dark_canvas;
+    let is_warped = env.active_warp.is_some();
     if let Some(dec) = active_rev
         && matches!(
             dec.kind,
@@ -3166,7 +3220,7 @@ fn paint_upright_vertical_run(
         }
     }
     let has_line_deco =
-        run.underline != UnderlineStyle::None || run.strike || run.double_strike;
+        !is_warped && (run.underline != UnderlineStyle::None || run.strike || run.double_strike);
     if (has_line_deco || active_rev.is_some())
         && run.width_pt > 0.0
         && run.x_pt.is_finite()
@@ -3178,13 +3232,17 @@ fn paint_upright_vertical_run(
         list.push(DisplayCommand::PushTransform(
             kurbo::Affine::translate(origin) * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2),
         ));
-        paint_run_decorations(&local, color, shift, dark_canvas, list);
+        if has_line_deco {
+            paint_run_decorations(&local, color, shift, dark_canvas, list);
+        }
         if let Some(dec) = active_rev {
             paint_revision_decoration(&local, dec, shift, dark_canvas, list);
         }
         list.push(DisplayCommand::PopTransform);
     }
-    paint_emphasis_marks_upright_vertical(run, color, shift, list);
+    if !is_warped {
+        paint_emphasis_marks_upright_vertical(run, color, shift, list);
+    }
 }
 
 fn paint_lrtbv_rotated_run(
@@ -3200,29 +3258,63 @@ fn paint_lrtbv_rotated_run(
         paint_revision_format_tint(run, dec, shift, dark_canvas, list);
     }
     let size = f64::from(run.font_size_pt.max(1.0));
-    for (idx, g) in run.glyphs.iter().enumerate() {
-        let half_adv = f64::from(g.advance_pt).max(size * 0.5) * 0.5;
-        let gx = f64::from(g.x_pt);
-        let gy = f64::from(g.y_pt) - f64::from(shift);
-        let cx = gx + half_adv;
-        let cy = gy - size * 0.35;
-        list.push(DisplayCommand::PushTransform(
-            kurbo::Affine::translate((cx, cy)) * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2),
-        ));
-        let single = [PositionedGlyph {
-            glyph_id: g.glyph_id,
-            x: (-half_adv) as f32,
-            y: (size * 0.35) as f32,
-        }];
-        if let Some(glyph_cmd_idx) = emit_run_glyphs_with_effects(env, run, &single, color, list)
-            && let Some(sem) = env.semantics.as_deref_mut()
+    if env.active_warp.is_some() {
+        if let (Some(warp_ctx), Some(fonts)) = (env.active_warp.as_deref_mut(), env.fonts)
+            && !run.glyphs.is_empty()
         {
-            sem.record_single_glyph_from_run(run, idx, glyph_cmd_idx);
+            let mapped: Vec<(u32, kurbo::Affine)> = run
+                .glyphs
+                .iter()
+                .filter(|g| g.x_pt.is_finite() && g.y_pt.is_finite())
+                .map(|g| {
+                    let half_adv = f64::from(g.advance_pt).max(size * 0.5) * 0.5;
+                    let gx = f64::from(g.x_pt);
+                    let gy = f64::from(g.y_pt) - f64::from(shift);
+                    let cx = gx + half_adv;
+                    let cy = gy - size * 0.35;
+                    let page_xf = kurbo::Affine::translate((cx, cy))
+                        * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2)
+                        * kurbo::Affine::translate((-half_adv, size * 0.35));
+                    (g.glyph_id, page_xf)
+                })
+                .collect();
+            let input = WarpedGlyphsInput {
+                run,
+                glyphs: &mapped,
+                base_color: color,
+                dark_canvas,
+            };
+            if let Some(glyph_cmd_idx) = paint_warped_run_glyphs(warp_ctx, fonts, &input, list)
+                && let Some(sem) = env.semantics.as_deref_mut()
+            {
+                sem.record_glyph_run(run, glyph_cmd_idx);
+            }
         }
-        list.push(DisplayCommand::PopTransform);
+    } else {
+        for (idx, g) in run.glyphs.iter().enumerate() {
+            let half_adv = f64::from(g.advance_pt).max(size * 0.5) * 0.5;
+            let gx = f64::from(g.x_pt);
+            let gy = f64::from(g.y_pt) - f64::from(shift);
+            let cx = gx + half_adv;
+            let cy = gy - size * 0.35;
+            list.push(DisplayCommand::PushTransform(
+                kurbo::Affine::translate((cx, cy)) * kurbo::Affine::rotate(-std::f64::consts::FRAC_PI_2),
+            ));
+            let single = [PositionedGlyph {
+                glyph_id: g.glyph_id,
+                x: (-half_adv) as f32,
+                y: (size * 0.35) as f32,
+            }];
+            if let Some(glyph_cmd_idx) = emit_run_glyphs_with_effects(env, run, &single, color, list)
+                && let Some(sem) = env.semantics.as_deref_mut()
+            {
+                sem.record_single_glyph_from_run(run, idx, glyph_cmd_idx);
+            }
+            list.push(DisplayCommand::PopTransform);
+        }
+        paint_run_decorations(run, color, shift, dark_canvas, list);
+        paint_emphasis_marks_horizontal(run, color, shift, list);
     }
-    paint_run_decorations(run, color, shift, dark_canvas, list);
-    paint_emphasis_marks_horizontal(run, color, shift, list);
     if let Some(dec) = active_rev {
         paint_revision_decoration(run, dec, shift, dark_canvas, list);
     }
