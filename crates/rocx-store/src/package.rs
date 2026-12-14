@@ -214,6 +214,18 @@ impl OoxmlPackage {
         build_minimal_blank_package(PackageKind::Template)
     }
 
+    /// Creates a minimal valid blank `.docm` macro-enabled document package.
+    #[must_use]
+    pub fn new_blank_macro_document() -> Self {
+        build_minimal_blank_package(PackageKind::MacroDocument)
+    }
+
+    /// Creates a minimal valid blank `.dotm` macro-enabled template package.
+    #[must_use]
+    pub fn new_blank_macro_template() -> Self {
+        build_minimal_blank_package(PackageKind::MacroTemplate)
+    }
+
     /// Looks up a modeled XML part by [`PartId`] (case-insensitive OPC fallback).
     #[must_use]
     pub fn part(&self, part_id: &PartId) -> Option<&OoxmlPart> {
@@ -260,7 +272,7 @@ impl OoxmlPackage {
         &self.main_part_id
     }
 
-    /// Returns whether this package is a `.docx` document or `.dotx` template.
+    /// Returns whether this package is a `.docx`, `.dotx`, `.docm`, or `.dotm` package.
     #[must_use]
     pub const fn package_kind(&self) -> PackageKind {
         self.package_kind

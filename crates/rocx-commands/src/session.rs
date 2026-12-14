@@ -207,6 +207,8 @@ pub(crate) const fn is_native_editable_format(fmt: &FormatId) -> bool {
         fmt,
         FormatId::Docx
             | FormatId::Dotx
+            | FormatId::Docm
+            | FormatId::Dotm
             | FormatId::Markdown
             | FormatId::Odt
             | FormatId::Fodt
@@ -672,7 +674,9 @@ impl EditorSession {
     ) -> Result<Self, CommandError> {
         let opened_format = match package.package_kind() {
             PackageKind::Template => FormatId::Dotx,
+            PackageKind::MacroTemplate => FormatId::Dotm,
             PackageKind::Document => FormatId::Docx,
+            PackageKind::MacroDocument => FormatId::Docm,
         };
         let display_name = extract_display_name(source_path.as_deref());
         Self::init_internal(InitSessionArgs {
@@ -732,8 +736,12 @@ impl EditorSession {
         let display_name = extract_display_name(source_path.as_deref());
         let is_native = is_native_editable_format(&result.format);
         let is_lossy = !is_native
-            || (result.lossy_source && matches!(result.format, FormatId::Docx | FormatId::Dotx));
-        let is_template_as_new_doc = result.format == FormatId::Dotx
+            || (result.lossy_source
+                && matches!(
+                    result.format,
+                    FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm
+                ));
+        let is_template_as_new_doc = matches!(result.format, FormatId::Dotx | FormatId::Dotm)
             && result.package.package_kind() == PackageKind::Document;
 
         let (bound_path, opened_format, lossy_source) = if is_lossy {
@@ -3553,6 +3561,8 @@ impl EditorSession {
             .as_deref()
         {
             Some("dotx") => FormatId::Dotx,
+            Some("docm") => FormatId::Docm,
+            Some("dotm") => FormatId::Dotm,
             Some("md" | "markdown") => FormatId::Markdown,
             Some("odt") => FormatId::Odt,
             Some("fodt") => FormatId::Fodt,
@@ -3562,8 +3572,9 @@ impl EditorSession {
         self.save_to_path_with_format(path, fmt, true)
     }
 
-    /// Infers a built-in [`FormatId`] from `path`'s file extension (`.docx`, `.dotx`, `.md`,
-    /// `.markdown`, `.odt`, `.fodt`, `.hwpx`, `.pdf`, `.rtf`, `.txt`, `.html`, `.htm`, or `.epub`).
+    /// Infers a built-in [`FormatId`] from `path`'s file extension (`.docx`, `.dotx`, `.docm`,
+    /// `.dotm`, `.md`, `.markdown`, `.odt`, `.fodt`, `.hwpx`, `.pdf`, `.rtf`, `.txt`, `.html`,
+    /// `.htm`, or `.epub`).
     #[must_use]
     pub fn infer_format_from_path(path: &Path) -> Option<FormatId> {
         let ext = path
@@ -3573,6 +3584,8 @@ impl EditorSession {
         match ext.as_str() {
             "docx" => Some(FormatId::Docx),
             "dotx" => Some(FormatId::Dotx),
+            "docm" => Some(FormatId::Docm),
+            "dotm" => Some(FormatId::Dotm),
             "doc" => Some(FormatId::Doc),
             "md" | "markdown" => Some(FormatId::Markdown),
             "odt" => Some(FormatId::Odt),
@@ -3704,15 +3717,19 @@ impl EditorSession {
         let preprobed = Arc::clone(&sandboxed.preprobed_media);
         let embedded_fonts = sandboxed.validated_embedded_fonts;
         let outcome = sandboxed.import;
-        let converted_dotx_to_doc =
-            fmt == FormatId::Dotx && outcome.package.package_kind() == PackageKind::Document;
+        let converted_dotx_to_doc = matches!(fmt, FormatId::Dotx | FormatId::Dotm)
+            && outcome.package.package_kind() == PackageKind::Document;
         let opened_format = if converted_dotx_to_doc {
             FormatId::Docx
         } else {
             fmt
         };
         let lossy = !is_native_editable_format(&opened_format)
-            || (outcome.lossy_source && matches!(opened_format, FormatId::Docx | FormatId::Dotx));
+            || (outcome.lossy_source
+                && matches!(
+                    opened_format,
+                    FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm
+                ));
         let source_path = if !lossy && !converted_dotx_to_doc {
             candidate_source_path
         } else {
@@ -3966,18 +3983,21 @@ impl EditorSession {
             .map_err(CommandError::from)
     }
 
-    /// Serializes the active document in an editable format (`Docx`, `Dotx`, `Markdown`, `Odt`,
-    /// `Fodt`, `Hwpx`), clears the dirty marker and advances the saved revision without touching
-    /// `source_path`, and returns the serialized bytes.
+    /// Serializes the active document in an editable format (`Docx`, `Dotx`, `Docm`, `Dotm`,
+    /// `Markdown`, `Odt`, `Fodt`, `Hwpx`), clears the dirty marker and advances the saved revision
+    /// without touching `source_path`, and returns the serialized bytes.
     pub fn save_to_bytes(&mut self, fmt: FormatId) -> Result<Vec<u8>, CommandError> {
         if !is_native_editable_format(&fmt) {
             return Err(CommandError::BadRequest(format!(
-                "save_to_bytes supports only `docx`, `dotx`, `markdown`, `odt`, `fodt`, or `hwpx`, got `{}`; use `export_to_bytes` for other formats",
+                "save_to_bytes supports only `docx`, `dotx`, `docm`, `dotm`, `markdown`, `odt`, `fodt`, or `hwpx`, got `{}`; use `export_to_bytes` for other formats",
                 fmt.as_str()
             )));
         }
         let collapsed_master_pkg = if self.is_master_expanded()
-            && matches!(fmt, FormatId::Docx | FormatId::Dotx)
+            && matches!(
+                fmt,
+                FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm
+            )
         {
             let projections = self.master_expansion.projections();
             Some(collapse_expanded_master_package(
@@ -4025,7 +4045,10 @@ impl EditorSession {
 
         let mut prepared_dirty_subdocs: Vec<(usize, OoxmlPackage, Vec<u8>)> = Vec::new();
         let collapsed_master_pkg = if self.is_master_expanded()
-            && matches!(fmt, FormatId::Docx | FormatId::Dotx)
+            && matches!(
+                fmt,
+                FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm
+            )
         {
             for (idx, entry) in self.master_expansion.entries.iter().enumerate() {
                 if entry.dirty && !entry.locked {
@@ -5386,6 +5409,9 @@ fn inspect_save_loss_categories(fmt: &FormatId, pkg: &OoxmlPackage) -> Vec<Strin
             .into_iter()
             .map(|cat| cat.as_str().to_owned())
             .collect(),
+        FormatId::Docx | FormatId::Dotx if rocx_store::has_vba_macros(pkg) => {
+            vec!["embeddedObjectsAndMacros".to_owned()]
+        }
         _ => Vec::new(),
     }
 }
@@ -8532,5 +8558,150 @@ mod tests {
         assert_eq!(events[1].kind, AuditEventKind::DocumentExported);
         assert_eq!(events[1].detail, "html");
         assert_eq!(events[1].document_id, session.document_id().as_str());
+    }
+
+    #[test]
+    fn docm_and_dotm_session_lifecycle_preserves_inert_vba_and_strips_on_save_as_docx() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use rocx_contracts::{ImportWarningKind, PartId};
+        use rocx_store::{
+            CONTENT_TYPE_VBA_PROJECT, PackageKind, REL_TYPE_VBA_PROJECT, TargetMode,
+            add_relationship, ensure_raw_part, has_vba_macros,
+        };
+
+        use crate::PathSandbox;
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rocx_docm_session_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut docm_pkg = OoxmlPackage::new_blank_macro_document();
+        let main_id = docm_pkg.main_part_id().clone();
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        let vba_bytes = b"\xD0\xCF\x11\xE0SESSION_VBA".to_vec();
+        ensure_raw_part(
+            &mut docm_pkg,
+            vba_id.clone(),
+            CONTENT_TYPE_VBA_PROJECT,
+            vba_bytes.clone(),
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut docm_pkg,
+            Some(&main_id),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+
+        let docm_path = dir.join("macro_doc.docm");
+        let docm_bytes = docm_pkg.to_bytes().unwrap();
+        std::fs::write(&docm_path, &docm_bytes).unwrap();
+
+        let registry = FormatRegistry::with_builtin_codecs();
+        let cfg = SessionConfig {
+            sandbox: PathSandbox::confined(vec![dir.clone()], vec![dir.clone()]),
+            ..SessionConfig::default()
+        };
+        let docm_import = registry
+            .import_with_auto_detect(&docm_bytes, Some("docm"), None, &ImportOptions::default())
+            .unwrap();
+        let warnings = docm_import.warnings.clone();
+        let mut session =
+            EditorSession::from_import_result(docm_import, Some(docm_path.clone()), cfg.clone())
+                .unwrap();
+        assert_eq!(session.lifecycle().opened_format, FormatId::Docm);
+        assert_eq!(session.package().package_kind(), PackageKind::MacroDocument);
+        assert!(!session.requires_save_as());
+        assert_eq!(session.package().raw_part(&vba_id), Some(vba_bytes.as_slice()));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("inactive"))
+        );
+
+        let saved_docm = session.save_to_bytes(FormatId::Docm).unwrap();
+        let (reopened_docm, _) =
+            OoxmlPackage::from_bytes(&saved_docm, &ResourceLimits::DEFAULT).unwrap();
+        assert_eq!(reopened_docm.package_kind(), PackageKind::MacroDocument);
+        assert_eq!(reopened_docm.raw_part(&vba_id), Some(vba_bytes.as_slice()));
+
+        let docx_path = dir.join("clean.docx");
+        let save_as_docx = session
+            .save_to_path_with_format_detailed(&docx_path, FormatId::Docx, true)
+            .unwrap();
+        assert_eq!(
+            save_as_docx.stripped_categories,
+            vec!["embeddedObjectsAndMacros".to_owned()]
+        );
+        let saved_docx_bytes = std::fs::read(&docx_path).unwrap();
+        let (reopened_docx, _) =
+            OoxmlPackage::from_bytes(&saved_docx_bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert_eq!(reopened_docx.package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(&reopened_docx));
+
+        let mut dotm_pkg = OoxmlPackage::new_blank_macro_template();
+        let dotm_main = dotm_pkg.main_part_id().clone();
+        ensure_raw_part(
+            &mut dotm_pkg,
+            vba_id.clone(),
+            CONTENT_TYPE_VBA_PROJECT,
+            vba_bytes.clone(),
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut dotm_pkg,
+            Some(&dotm_main),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let dotm_path = dir.join("macro_tpl.dotm");
+        let dotm_bytes = dotm_pkg.to_bytes().unwrap();
+        std::fs::write(&dotm_path, &dotm_bytes).unwrap();
+
+        let dotm_new_doc = registry
+            .import_with_auto_detect(&dotm_bytes, Some("dotm"), None, &ImportOptions::default())
+            .unwrap();
+        let tpl_session =
+            EditorSession::from_import_result(dotm_new_doc, Some(dotm_path.clone()), cfg.clone())
+                .unwrap();
+        assert_eq!(tpl_session.lifecycle().opened_format, FormatId::Docx);
+        assert_eq!(tpl_session.package().package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(tpl_session.package()));
+        assert!(tpl_session.requires_save_as());
+
+        let dotm_edit = registry
+            .import_with_auto_detect(
+                &dotm_bytes,
+                Some("dotm"),
+                None,
+                &ImportOptions {
+                    template_open_mode: rocx_io::TemplateOpenMode::EditTemplate,
+                    ..ImportOptions::default()
+                },
+            )
+            .unwrap();
+        let dotm_edit_session =
+            EditorSession::from_import_result(dotm_edit, Some(dotm_path), cfg).unwrap();
+        assert_eq!(dotm_edit_session.lifecycle().opened_format, FormatId::Dotm);
+        assert_eq!(
+            dotm_edit_session.package().package_kind(),
+            PackageKind::MacroTemplate
+        );
+        assert!(!dotm_edit_session.requires_save_as());
+        assert_eq!(
+            dotm_edit_session.package().raw_part(&vba_id),
+            Some(vba_bytes.as_slice())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

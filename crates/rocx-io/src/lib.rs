@@ -48,7 +48,7 @@ pub use odt::{
     FodtCodec, OdtCodec, OdtLossCategory, OdtSaveInspection, export_document_to_fodt,
     export_document_to_odt, import_fodt_to_package, import_odt_to_package, inspect_odt_save_loss,
 };
-pub use ooxml::{DocxCodec, DotxCodec};
+pub use ooxml::{DocmCodec, DocxCodec, DotmCodec, DotxCodec};
 pub use pdf_export::{
     FlattenedPageBitmap, PdfComplianceProfile, PdfExportOptions, PdfExporter,
     export_display_lists_to_pdf, export_document_to_pdf, export_document_to_pdf_with_diagnostics,

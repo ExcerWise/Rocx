@@ -515,15 +515,19 @@ fn exec_open(session: &mut EditorSession, params: &Value) -> Result<(bool, Value
     let (tpl_json, tpl_warnings) = serialize_template_outcome(&tpl_update);
     outcome.warnings.extend(tpl_warnings);
 
-    let converted_dotx_to_doc =
-        fmt == FormatId::Dotx && outcome.package.package_kind() == PackageKind::Document;
+    let converted_dotx_to_doc = matches!(fmt, FormatId::Dotx | FormatId::Dotm)
+        && outcome.package.package_kind() == PackageKind::Document;
     let opened_format = if converted_dotx_to_doc {
         FormatId::Docx
     } else {
         fmt
     };
     let lossy = !crate::session::is_native_editable_format(&opened_format)
-        || (outcome.lossy_source && matches!(opened_format, FormatId::Docx | FormatId::Dotx));
+        || (outcome.lossy_source
+            && matches!(
+                opened_format,
+                FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm
+            ));
     let source_path = (!lossy && !converted_dotx_to_doc && !open_as_copy).then(|| path.clone());
     let display_name = (!converted_dotx_to_doc && !open_as_copy)
         .then(|| {
@@ -595,6 +599,8 @@ fn exec_save_as(
     let early_path = resolve_write_str(session, raw_path)?;
     let fmt = match opt_str(map, "format")? {
         Some("dotx") => FormatId::Dotx,
+        Some("docm") => FormatId::Docm,
+        Some("dotm") => FormatId::Dotm,
         Some("md" | "markdown") => FormatId::Markdown,
         Some("odt") => FormatId::Odt,
         Some("fodt") => FormatId::Fodt,
@@ -607,6 +613,8 @@ fn exec_save_as(
             .as_deref()
         {
             Some("dotx") => FormatId::Dotx,
+            Some("docm") => FormatId::Docm,
+            Some("dotm") => FormatId::Dotm,
             Some("md" | "markdown") => FormatId::Markdown,
             Some("odt") => FormatId::Odt,
             Some("fodt") => FormatId::Fodt,
@@ -615,7 +623,7 @@ fn exec_save_as(
         },
         Some(other) => {
             return Err(CommandError::BadRequest(format!(
-                "file.saveAs supports only `docx`, `dotx`, `markdown`, `odt`, `fodt`, or `hwpx`, got `{other}`; use `file.export` for other formats"
+                "file.saveAs supports only `docx`, `dotx`, `docm`, `dotm`, `markdown`, `odt`, `fodt`, or `hwpx`, got `{other}`; use `file.export` for other formats"
             )));
         }
     };
@@ -2415,6 +2423,8 @@ fn parse_import_format(raw: &str) -> Result<FormatId, CommandError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "docx" => Ok(FormatId::Docx),
         "dotx" => Ok(FormatId::Dotx),
+        "docm" => Ok(FormatId::Docm),
+        "dotm" => Ok(FormatId::Dotm),
         "doc" => Ok(FormatId::Doc),
         "md" | "markdown" => Ok(FormatId::Markdown),
         "odt" => Ok(FormatId::Odt),
@@ -2441,6 +2451,8 @@ fn parse_export_format(raw: &str) -> Result<FormatId, CommandError> {
         "pdf" => Ok(FormatId::Pdf),
         "docx" => Ok(FormatId::Docx),
         "dotx" => Ok(FormatId::Dotx),
+        "docm" => Ok(FormatId::Docm),
+        "dotm" => Ok(FormatId::Dotm),
         "rtf" => Ok(FormatId::Rtf),
         "txt" | "plaintext" | "plain_text" | "plain-text" => Ok(FormatId::PlainText),
         "html" | "htm" => Ok(FormatId::Html),

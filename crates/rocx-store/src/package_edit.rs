@@ -6,11 +6,13 @@ use rocx_contracts::{PartId, ResourceLimits};
 use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
 use crate::namespaces::{CT_SETTINGS_SEQUENCE, PrefixTag, XmlNamespace};
 use crate::opc::{
-    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
-    ContentTypeIndex, MAX_PACKAGE_RELATIONSHIPS, PackageKind, REL_TYPE_NUMBERING,
-    REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, Relationship, RelationshipSet,
-    TargetMode, is_conventional_mime, is_modeled_xml_part, is_payload_relationship_type,
-    is_valid_mime,
+    CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_ACTIVEX_XML, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS,
+    CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, CONTENT_TYPE_VBA_DATA, CONTENT_TYPE_VBA_PROJECT,
+    ContentTypeIndex, MAX_PACKAGE_RELATIONSHIPS, PackageKind, REL_TYPE_ACTIVEX_CONTROL_BINARY,
+    REL_TYPE_CONTROL, REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+    REL_TYPE_STYLES, REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT_SIGNATURE,
+    Relationship, RelationshipSet, TargetMode, is_conventional_mime, is_modeled_xml_part,
+    is_payload_relationship_type, is_valid_mime,
 };
 use crate::opc_names::{
     normalize_part_name, part_name_key, rels_owner_of, rels_part_for, resolve_internal_target,
@@ -982,7 +984,7 @@ pub fn remove_relationship(
     Ok(removed)
 }
 
-/// Switches the main document content type between `.docx` (`Document`) and `.dotx` (`Template`).
+/// Switches the main document content type across `.docx`, `.dotx`, `.docm`, and `.dotm`.
 pub fn set_main_document_content_type(
     pkg: &mut OoxmlPackage,
     kind: PackageKind,
@@ -1006,6 +1008,163 @@ pub fn set_main_document_content_type(
     pkg.package_kind = kind;
 
     Ok(())
+}
+
+fn is_vba_rel_type(rel_type: &str) -> bool {
+    rel_type == REL_TYPE_VBA_PROJECT
+        || rel_type == REL_TYPE_VBA_DATA
+        || rel_type == REL_TYPE_VBA_PROJECT_SIGNATURE
+}
+
+fn is_vba_part_candidate(pkg: &OoxmlPackage, part_id: &PartId) -> bool {
+    let key = part_name_key(part_id.as_str());
+    if matches!(
+        key.as_str(),
+        "word/vbaproject.bin" | "word/vbadata.xml" | "word/vbaprojectsignature.bin"
+    ) {
+        return true;
+    }
+    pkg.content_types().resolve(part_id.as_str()).is_some_and(|ct| {
+        ct.eq_ignore_ascii_case(CONTENT_TYPE_VBA_PROJECT)
+            || ct.eq_ignore_ascii_case(CONTENT_TYPE_VBA_DATA)
+    })
+}
+
+fn collect_vba_part_ids(pkg: &OoxmlPackage) -> Vec<PartId> {
+    let main_key = part_name_key(pkg.main_part_id().as_str());
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for part_id in pkg.parts().keys().chain(pkg.raw_parts().keys()) {
+        let key = part_name_key(part_id.as_str());
+        if key != main_key && is_vba_part_candidate(pkg, part_id) && seen.insert(key) {
+            out.push(part_id.clone());
+        }
+    }
+
+    for rel in pkg.relationships().all() {
+        if is_vba_rel_type(&rel.rel_type)
+            && rel.target_mode == TargetMode::Internal
+            && let Some(target) = &rel.resolved_target
+        {
+            let key = part_name_key(target.as_str());
+            if key != main_key
+                && (pkg.part(target).is_some() || pkg.raw_part(target).is_some())
+                && seen.insert(key)
+            {
+                out.push(target.clone());
+            }
+        }
+    }
+
+    out
+}
+
+/// Returns `true` when `pkg` contains VBA macro parts (`word/vbaProject.bin`, `word/vbaData.xml`)
+/// or VBA relationships.
+#[must_use]
+pub fn has_vba_macros(pkg: &OoxmlPackage) -> bool {
+    !collect_vba_part_ids(pkg).is_empty()
+        || pkg
+            .relationships()
+            .all()
+            .any(|rel| is_vba_rel_type(&rel.rel_type))
+}
+
+/// Lists ActiveX control parts (`word/activeX/*` or ActiveX relationship/content-type targets) in
+/// deterministic order.
+#[must_use]
+pub fn list_activex_parts(pkg: &OoxmlPackage) -> Vec<PartId> {
+    let mut by_key: BTreeMap<String, PartId> = BTreeMap::new();
+    for part_id in pkg.parts().keys().chain(pkg.raw_parts().keys()) {
+        let key = part_name_key(part_id.as_str());
+        if key.ends_with(".rels") {
+            continue;
+        }
+        let matches_path = key.starts_with("word/activex/");
+        let matches_ct = pkg.content_types().resolve(part_id.as_str()).is_some_and(|ct| {
+            ct.eq_ignore_ascii_case(CONTENT_TYPE_ACTIVEX_XML)
+                || ct.eq_ignore_ascii_case(CONTENT_TYPE_ACTIVEX_BIN)
+        });
+        if matches_path || matches_ct {
+            by_key.entry(key).or_insert_with(|| part_id.clone());
+        }
+    }
+    for rel in pkg.relationships().all() {
+        if (rel.rel_type == REL_TYPE_CONTROL || rel.rel_type == REL_TYPE_ACTIVEX_CONTROL_BINARY)
+            && rel.target_mode == TargetMode::Internal
+            && let Some(target) = &rel.resolved_target
+            && (pkg.part(target).is_some() || pkg.raw_part(target).is_some())
+        {
+            by_key
+                .entry(part_name_key(target.as_str()))
+                .or_insert_with(|| target.clone());
+        }
+    }
+    by_key.into_values().collect()
+}
+
+fn cleanup_unused_vba_default_types(pkg: &mut OoxmlPackage) -> Result<bool, StoreError> {
+    let vba_exts: Vec<String> = pkg
+        .content_types()
+        .resolved_defaults()
+        .iter()
+        .filter(|(_, ct)| {
+            ct.eq_ignore_ascii_case(CONTENT_TYPE_VBA_PROJECT)
+                || ct.eq_ignore_ascii_case(CONTENT_TYPE_VBA_DATA)
+        })
+        .map(|(ext, _)| ext.clone())
+        .collect();
+    if vba_exts.is_empty() {
+        return Ok(false);
+    }
+
+    let mut exts_needing_default = HashSet::new();
+    for id in pkg.parts().keys().chain(pkg.raw_parts().keys()) {
+        if let Some(ext) = ContentTypeIndex::extension_of(id.as_str()) {
+            let key = part_name_key(id.as_str());
+            if !pkg.content_types().resolved_overrides().contains_key(&key) {
+                exts_needing_default.insert(ext);
+            }
+        }
+    }
+
+    let mut next_ct = (*pkg.content_types).clone();
+    let mut changed = false;
+    for ext in vba_exts {
+        if !exts_needing_default.contains(&ext) {
+            changed |= next_ct.remove_default(&ext);
+        }
+    }
+    if changed {
+        let next_xml = sync_content_types_bytes(&pkg.content_types_xml, &next_ct)?;
+        pkg.content_types = Arc::new(next_ct);
+        pkg.content_types_xml = Arc::new(next_xml);
+    }
+    Ok(changed)
+}
+
+/// Strips `word/vbaProject.bin`, `word/vbaData.xml`, `word/vbaProjectSignature.bin`, and any
+/// associated VBA relationships and content-type entries from `pkg`. Returns `Ok(true)` if any
+/// VBA part, relationship, or content-type entry was removed.
+pub fn strip_vba_macros(pkg: &mut OoxmlPackage) -> Result<bool, StoreError> {
+    let mut changed = false;
+    for part_id in collect_vba_part_ids(pkg) {
+        changed |= remove_part(pkg, &part_id)?;
+    }
+
+    let remaining_vba_rels: Vec<(Option<PartId>, String)> = pkg
+        .relationships()
+        .all()
+        .filter(|rel| is_vba_rel_type(&rel.rel_type))
+        .map(|rel| (rel.owner.clone(), rel.id.clone()))
+        .collect();
+    for (owner, rid) in remaining_vba_rels {
+        changed |= remove_relationship(pkg, owner.as_ref(), &rid)?.is_some();
+    }
+
+    changed |= cleanup_unused_vba_default_types(pkg)?;
+    Ok(changed)
 }
 
 /// Result of a schema-ordered `word/settings.xml` child update.
@@ -1425,15 +1584,18 @@ mod tests {
     use rocx_contracts::{PartId, ResourceLimits};
 
     use super::{
-        add_relationship, ensure_part, ensure_raw_part, remove_part, remove_relationship,
-        set_main_document_content_type, validate_package_invariants,
+        add_relationship, ensure_part, ensure_raw_part, has_vba_macros, list_activex_parts,
+        remove_part, remove_relationship, set_main_document_content_type, strip_vba_macros,
+        validate_package_invariants,
     };
     use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
     use crate::namespaces::{OPC_CONTENT_TYPES_NS, OPC_RELS_NS, WML_NS};
     use crate::opc::{
-        CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS,
-        CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_XML, PackageKind, REL_TYPE_IMAGE,
-        REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, TargetMode, write_zip_deterministic,
+        CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_NUMBERING,
+        CONTENT_TYPE_RELS, CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_VBA_DATA,
+        CONTENT_TYPE_VBA_PROJECT, CONTENT_TYPE_XML, PackageKind, REL_TYPE_IMAGE,
+        REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT,
+        TargetMode, write_zip_deterministic,
     };
     use crate::package::OoxmlPackage;
     use crate::tree::build_ooxml_part;
@@ -1777,5 +1939,90 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn strip_vba_macros_removes_vba_parts_rels_and_content_types_cleanly() {
+        let mut pkg = OoxmlPackage::new_blank_macro_document();
+        assert_eq!(pkg.package_kind(), PackageKind::MacroDocument);
+
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        let vba_data_id = PartId::new("word/vbaData.xml").unwrap();
+        let activex_id = PartId::new("word/activeX/activeX1.bin").unwrap();
+        let main_id = pkg.main_part_id().clone();
+
+        ensure_raw_part(
+            &mut pkg,
+            vba_id.clone(),
+            CONTENT_TYPE_VBA_PROJECT,
+            b"\xD0\xCF\x11\xE0FAKE_VBA".to_vec(),
+        )
+        .unwrap();
+        let mut warnings = WarningCollector::new(16);
+        let vba_data_xml = read_xml_bounded(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><wne:vbaSuppData xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"/>"#,
+            &ResourceLimits::DEFAULT,
+        )
+        .unwrap();
+        let vba_data_part = build_ooxml_part(
+            vba_data_id.clone(),
+            CONTENT_TYPE_VBA_DATA,
+            &vba_data_xml,
+            &mut warnings,
+        )
+        .unwrap();
+        ensure_part(&mut pkg, vba_data_part).unwrap();
+        ensure_raw_part(
+            &mut pkg,
+            activex_id.clone(),
+            CONTENT_TYPE_ACTIVEX_BIN,
+            b"ACTIVEX_BIN".to_vec(),
+        )
+        .unwrap();
+
+        let _ = add_relationship(
+            &mut pkg,
+            Some(&main_id),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut pkg,
+            Some(&vba_id),
+            REL_TYPE_VBA_DATA,
+            "vbaData.xml",
+            TargetMode::Internal,
+        )
+        .unwrap();
+
+        assert!(has_vba_macros(&pkg));
+        assert_eq!(list_activex_parts(&pkg), vec![activex_id.clone()]);
+
+        let stripped = strip_vba_macros(&mut pkg).unwrap();
+        assert!(stripped);
+        assert!(!has_vba_macros(&pkg));
+        assert!(pkg.raw_part(&vba_id).is_none());
+        assert!(pkg.part(&vba_data_id).is_none());
+        assert!(pkg.raw_part(&activex_id).is_some());
+        assert!(
+            pkg.content_types()
+                .resolve("word/vbaProject.bin")
+                .is_none()
+        );
+        assert_ne!(
+            pkg.content_types().resolve("word/vbaData.xml"),
+            Some(CONTENT_TYPE_VBA_DATA)
+        );
+        assert!(!pkg.content_types().resolved_overrides().contains_key("word/vbadata.xml"));
+
+        set_main_document_content_type(&mut pkg, PackageKind::Document).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+        let (reopened, rw) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert!(rw.is_empty());
+        assert_eq!(reopened.package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(&reopened));
+        assert!(reopened.raw_part(&activex_id).is_some());
     }
 }

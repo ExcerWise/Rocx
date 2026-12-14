@@ -91,7 +91,7 @@ impl DocxClient {
                 .map_err(CommandError::from)?,
         };
 
-        if sandboxed.import.package.package_kind() == PackageKind::Document {
+        if sandboxed.import.package.package_kind().is_document() {
             let _ = apply_attached_template_on_open(
                 &mut sandboxed.import.package,
                 Path::new(""),
@@ -101,8 +101,9 @@ impl DocxClient {
             .map_err(|e| CommandError::Io(IoError::Store(e)))?;
         }
 
-        let converted_dotx_to_doc = sandboxed.import.format == FormatId::Dotx
-            && sandboxed.import.package.package_kind() == PackageKind::Document;
+        let converted_dotx_to_doc =
+            matches!(sandboxed.import.format, FormatId::Dotx | FormatId::Dotm)
+                && sandboxed.import.package.package_kind() == PackageKind::Document;
         let bound_source = (!converted_dotx_to_doc).then_some(resolved);
         let session = EditorSession::from_sandboxed_import_with_bytes(
             sandboxed,

@@ -25,7 +25,7 @@ use crate::package::OoxmlPackage;
 use crate::package_edit::{
     add_relationship, add_relationship_preserving_id, ensure_part, ensure_raw_part,
     ensure_settings_part, remove_part, remove_relationship, set_main_document_content_type,
-    settings_part_id, upsert_settings_element,
+    settings_part_id, strip_vba_macros, upsert_settings_element,
 };
 use crate::store::{PageOrientation, TreeDocOp};
 use crate::styles::model::find_wml_child;
@@ -998,9 +998,9 @@ pub fn apply_template_styles_and_page_setup(
     template_path: Option<&Path>,
     attach_rel: bool,
 ) -> Result<StyleImportReport, StoreError> {
-    if template.package_kind() != PackageKind::Template {
+    if !template.package_kind().is_template() {
         return Err(StoreError::InvalidArgs(format!(
-            "expected Template (.dotx) package, got {:?}",
+            "expected Template (.dotx/.dotm) package, got {:?}",
             template.package_kind()
         )));
     }
@@ -1070,7 +1070,7 @@ pub fn apply_template_package_with_options(
         apply_page_setup_from_package(pkg, source, &mut report.touched_parts)?;
     }
 
-    if opts.attach_template_rel && source.package_kind() == PackageKind::Template {
+    if opts.attach_template_rel && source.package_kind().is_template() {
         sync_attached_template_relationship(pkg, template_path, &mut report.touched_parts)?;
     }
 
@@ -1110,21 +1110,22 @@ pub fn apply_template_package_with_options(
     Ok(report)
 }
 
-/// Creates a new `.docx` document cloned from a `.dotx` template package.
+/// Creates a new macro-free `.docx` document cloned from a `.dotx` or `.dotm` template package.
 pub fn new_document_from_template(
     template: &OoxmlPackage,
     source_path: Option<&Path>,
     is_global_normal: bool,
 ) -> Result<OoxmlPackage, StoreError> {
-    if template.package_kind() != PackageKind::Template {
+    if !template.package_kind().is_template() {
         return Err(StoreError::InvalidArgs(format!(
-            "expected Template (.dotx) package, got {:?}",
+            "expected Template (.dotx/.dotm) package, got {:?}",
             template.package_kind()
         )));
     }
     template.validate_invariants()?;
 
     let mut doc = template.clone();
+    strip_vba_macros(&mut doc)?;
     set_main_document_content_type(&mut doc, PackageKind::Document)?;
     strip_attached_template(&mut doc)?;
 
@@ -1136,17 +1137,18 @@ pub fn new_document_from_template(
     Ok(doc)
 }
 
-/// Opens a `.dotx` template archive directly for editing, preserving `PackageKind::Template`.
+/// Opens a `.dotx` or `.dotm` template archive directly for editing, preserving its template
+/// [`PackageKind`] (`Template` or `MacroTemplate`).
 pub fn open_template_for_editing(
     bytes: &[u8],
     limits: &ResourceLimits,
 ) -> Result<(OoxmlPackage, Vec<ImportWarning>), StoreError> {
     let (pkg, warnings) = OoxmlPackage::from_bytes(bytes, limits)?;
-    if pkg.package_kind() != PackageKind::Template {
+    if !pkg.package_kind().is_template() {
         return Err(StoreError::PackageInvariant {
             code: PackageInvariantCode::InvalidContentType,
             message: format!(
-                "expected Word template (.dotx) package, found {:?}",
+                "expected Word template (.dotx or .dotm) package, found {:?}",
                 pkg.package_kind()
             ),
         });
@@ -1154,11 +1156,24 @@ pub fn open_template_for_editing(
     Ok((pkg, warnings))
 }
 
-/// Converts a document or package into a `.dotx` template and strips `<w:attachedTemplate>`.
+/// Converts a document or package into a macro-free `.dotx` template, stripping VBA macros and
+/// `<w:attachedTemplate>`.
 pub fn convert_to_template(pkg: &OoxmlPackage) -> Result<OoxmlPackage, StoreError> {
     pkg.validate_invariants()?;
     let mut out = pkg.clone();
+    strip_vba_macros(&mut out)?;
     set_main_document_content_type(&mut out, PackageKind::Template)?;
+    strip_attached_template(&mut out)?;
+    out.validate_invariants()?;
+    Ok(out)
+}
+
+/// Converts a document or package into a macro-enabled `.dotm` template, preserving VBA/ActiveX
+/// parts and stripping `<w:attachedTemplate>`.
+pub fn convert_to_macro_template(pkg: &OoxmlPackage) -> Result<OoxmlPackage, StoreError> {
+    pkg.validate_invariants()?;
+    let mut out = pkg.clone();
+    set_main_document_content_type(&mut out, PackageKind::MacroTemplate)?;
     strip_attached_template(&mut out)?;
     out.validate_invariants()?;
     Ok(out)
@@ -1398,13 +1413,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use rocx_contracts::{EngineError, ResourceLimits, TemplateTargetPolicy};
+    use rocx_contracts::{EngineError, PartId, ResourceLimits, TemplateTargetPolicy};
 
     use super::{
         TemplateUpdateOutcome, TemplatesConfig, apply_attached_template_on_open,
-        convert_to_template, default_templates_dir, default_templates_dir_with_env,
-        embedded_default_normal_dotx, inspect_attached_template, load_or_default_normal_template,
-        new_document_from_template, open_template_for_editing,
+        convert_to_macro_template, convert_to_template, default_templates_dir,
+        default_templates_dir_with_env, embedded_default_normal_dotx, inspect_attached_template,
+        load_or_default_normal_template, new_document_from_template, open_template_for_editing,
     };
     use crate::errors::StoreError;
     use crate::namespaces::{OPC_CONTENT_TYPES_NS, OPC_RELS_NS, PrefixTag, WML_NS, XmlNamespace};
@@ -1792,6 +1807,57 @@ mod tests {
         assert!(get_style(&loaded_disk, "DiskNormalOnly").is_some());
 
         let _ = default_templates_dir();
+    }
+
+    #[test]
+    fn macro_template_lifecycle_preserves_dotm_on_edit_and_strips_vba_for_new_doc_or_dotx() {
+        use crate::opc::{CONTENT_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT};
+        use crate::package_edit::{ensure_raw_part, has_vba_macros};
+
+        let mut dotm = OoxmlPackage::new_blank_macro_template();
+        let vba_id = PartId::new("word/vbaProject.bin").expect("vba part id");
+        let main_id = dotm.main_part_id().clone();
+        ensure_raw_part(
+            &mut dotm,
+            vba_id.clone(),
+            CONTENT_TYPE_VBA_PROJECT,
+            b"\xD0\xCF\x11\xE0DOTM_VBA".to_vec(),
+        )
+        .expect("attach vba");
+        let _ = add_relationship(
+            &mut dotm,
+            Some(&main_id),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .expect("attach vba rel");
+        let dotm_bytes = dotm.to_bytes().expect("serialize dotm");
+
+        let (opened_edit, warnings) =
+            open_template_for_editing(&dotm_bytes, &ResourceLimits::DEFAULT).expect("open dotm");
+        assert!(warnings.is_empty());
+        assert_eq!(opened_edit.package_kind(), PackageKind::MacroTemplate);
+        assert!(has_vba_macros(&opened_edit));
+
+        let temp = TempDirGuard::new("dotm_lifecycle");
+        let dotm_path = temp.path().join("Corporate.dotm");
+        let new_doc = new_document_from_template(&opened_edit, Some(&dotm_path), false)
+            .expect("new doc from dotm");
+        assert_eq!(new_doc.package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(&new_doc));
+        let attached = inspect_attached_template(&new_doc, temp.path())
+            .expect("new doc from dotm attaches template");
+        assert!(attached.raw_target.contains("Corporate.dotm"));
+
+        let as_dotx = convert_to_template(&opened_edit).expect("convert dotm to dotx");
+        assert_eq!(as_dotx.package_kind(), PackageKind::Template);
+        assert!(!has_vba_macros(&as_dotx));
+
+        let as_dotm = convert_to_macro_template(&opened_edit).expect("convert to macro template");
+        assert_eq!(as_dotm.package_kind(), PackageKind::MacroTemplate);
+        assert!(has_vba_macros(&as_dotm));
+        assert_eq!(as_dotm.raw_part(&vba_id), Some(b"\xD0\xCF\x11\xE0DOTM_VBA".as_slice()));
     }
 
     #[test]
@@ -2197,13 +2263,9 @@ mod tests {
         pg_w: i32,
         pg_h: i32,
     ) -> OoxmlPackage {
-        use crate::opc::{CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_THEME, REL_TYPE_THEME};
+        use crate::opc::{CONTENT_TYPE_THEME, REL_TYPE_THEME};
 
-        let main_ct = if kind == PackageKind::Template {
-            CONTENT_TYPE_TEMPLATE_MAIN
-        } else {
-            CONTENT_TYPE_DOCUMENT_MAIN
-        };
+        let main_ct = kind.main_content_type();
         let ct = format!(
             r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
                 <Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/>

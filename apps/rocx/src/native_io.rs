@@ -1068,6 +1068,8 @@ pub fn default_save_target_for_session(
             lifecycle.opened_format,
             FormatId::Docx
                 | FormatId::Dotx
+                | FormatId::Docm
+                | FormatId::Dotm
                 | FormatId::Markdown
                 | FormatId::Odt
                 | FormatId::Fodt
@@ -1084,6 +1086,10 @@ pub fn default_save_target_for_session(
         ("hwpx", FileDialogKind::SaveAsHwpx)
     } else if lifecycle.opened_format == FormatId::Dotx {
         ("dotx", FileDialogKind::SaveAs)
+    } else if lifecycle.opened_format == FormatId::Docm {
+        ("docm", FileDialogKind::SaveAs)
+    } else if lifecycle.opened_format == FormatId::Dotm {
+        ("dotm", FileDialogKind::SaveAs)
     } else {
         ("docx", FileDialogKind::SaveAs)
     };

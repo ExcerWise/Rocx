@@ -1,17 +1,26 @@
-//! Lossless `.docx` and `.dotx` OOXML codecs and Word template open semantics.
+//! Lossless `.docx`, `.dotx`, `.docm`, and `.dotm` OOXML codecs and Word template open semantics.
+
+use std::io::{Cursor, Read as _};
 
 use rocx_contracts::{
     EngineError, FidelityDiagnosticKind, FidelityDiagnostics, ImportWarning, ImportWarningKind,
+    ResourceLimits,
 };
 use rocx_store::{
-    OoxmlConformance, OoxmlPackage, PackageKind, convert_to_template, is_ole2_compound_binary,
-    new_document_from_template, open_template_for_editing, set_main_document_content_type,
+    OoxmlConformance, OoxmlPackage, PackageKind, convert_to_macro_template, convert_to_template,
+    has_vba_macros, is_ole2_compound_binary, list_activex_parts, new_document_from_template,
+    open_template_for_editing, parse_content_types, part_name_key, set_main_document_content_type,
+    strip_vba_macros,
 };
+use zip::ZipArchive;
 
 use crate::{
     DocumentExporter, DocumentImporter, ExportArtifact, ExportContext, ExportOptions, FormatId,
     ImportOptions, ImportResult, IoError, OoxmlExportConformance, TemplateOpenMode,
 };
+
+const MAX_SNIFF_CONTENT_TYPES_BYTES: u64 = 1024 * 1024;
+const MAX_SNIFF_ZIP_SCAN_ENTRIES: usize = 4096;
 
 /// Lossless WordprocessingML document codec (`.docx`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -20,6 +29,150 @@ pub struct DocxCodec;
 /// Lossless WordprocessingML template codec (`.dotx`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DotxCodec;
+
+/// Lossless inert macro-enabled WordprocessingML document codec (`.docm`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DocmCodec;
+
+/// Lossless inert macro-enabled WordprocessingML template codec (`.dotm`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DotmCodec;
+
+pub(crate) fn sniff_ooxml_zip_format(bytes: &[u8]) -> Option<FormatId> {
+    if !bytes.starts_with(b"PK\x03\x04")
+        || bytes.len() > ResourceLimits::DEFAULT.max_package_bytes
+    {
+        return None;
+    }
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let ct_index = find_content_types_entry_index(&mut archive)?;
+    let mut entry = archive.by_index(ct_index).ok()?;
+    if entry.size() > MAX_SNIFF_CONTENT_TYPES_BYTES {
+        return None;
+    }
+    let mut buf = Vec::new();
+    let read_cap = usize::try_from(MAX_SNIFF_CONTENT_TYPES_BYTES).ok()?;
+    if (&mut entry)
+        .take(MAX_SNIFF_CONTENT_TYPES_BYTES + 1)
+        .read_to_end(&mut buf)
+        .is_err()
+        || buf.len() > read_cap
+    {
+        return None;
+    }
+    let limits = ResourceLimits {
+        max_package_bytes: read_cap,
+        max_part_bytes: read_cap,
+        max_warnings: 0,
+        ..ResourceLimits::DEFAULT
+    };
+    let mut warnings = rocx_store::WarningCollector::new(0);
+    let idx = parse_content_types(&buf, &limits, &mut warnings).ok()?;
+    for ct in idx
+        .resolved_overrides()
+        .values()
+        .chain(idx.resolved_defaults().values())
+    {
+        if let Some(kind) = PackageKind::from_content_type(ct) {
+            return Some(match kind {
+                PackageKind::Document => FormatId::Docx,
+                PackageKind::Template => FormatId::Dotx,
+                PackageKind::MacroDocument => FormatId::Docm,
+                PackageKind::MacroTemplate => FormatId::Dotm,
+            });
+        }
+    }
+    None
+}
+
+fn find_content_types_entry_index(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Option<usize> {
+    let limit = archive.len().min(MAX_SNIFF_ZIP_SCAN_ENTRIES);
+    for idx in 0..limit {
+        let entry = archive.by_index(idx).ok()?;
+        if entry
+            .name()
+            .is_ok_and(|name| name.eq_ignore_ascii_case("[Content_Types].xml"))
+        {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn push_bounded_warning(
+    warnings: &mut Vec<ImportWarning>,
+    max_warnings: usize,
+    warning: ImportWarning,
+) {
+    if warnings.len() < max_warnings {
+        warnings.push(warning);
+    }
+}
+
+fn find_vba_warning_part(package: &OoxmlPackage) -> Option<String> {
+    for target in ["word/vbaproject.bin", "word/vbadata.xml"] {
+        if let Some(id) = package
+            .raw_parts()
+            .keys()
+            .chain(package.parts().keys())
+            .find(|id| part_name_key(id.as_str()) == target)
+        {
+            return Some(id.as_str().to_owned());
+        }
+    }
+    None
+}
+
+fn push_macro_inactive_warnings(
+    package: &OoxmlPackage,
+    warnings: &mut Vec<ImportWarning>,
+    max_warnings: usize,
+    opened_as_new_doc: bool,
+) {
+    let has_vba = has_vba_macros(package);
+    let activex = list_activex_parts(package);
+
+    if has_vba {
+        let message = if opened_as_new_doc {
+            "VBA macros from the .dotm template are inactive in Rocx and were omitted from the new document; no macro code is executed"
+        } else {
+            "VBA macros are inactive in Rocx and preserved as inert passthrough data without execution"
+        };
+        push_bounded_warning(
+            warnings,
+            max_warnings,
+            ImportWarning {
+                kind: ImportWarningKind::Loss,
+                part: find_vba_warning_part(package),
+                message: message.to_owned(),
+            },
+        );
+    }
+
+    if let Some(first_activex) = activex.first() {
+        push_bounded_warning(
+            warnings,
+            max_warnings,
+            ImportWarning {
+                kind: ImportWarningKind::Loss,
+                part: Some(first_activex.as_str().to_owned()),
+                message: "ActiveX controls are inactive in Rocx and preserved as inert passthrough data without execution".to_owned(),
+            },
+        );
+    }
+
+    if !has_vba && activex.is_empty() {
+        push_bounded_warning(
+            warnings,
+            max_warnings,
+            ImportWarning {
+                kind: ImportWarningKind::Loss,
+                part: Some(package.main_part_id().as_str().to_owned()),
+                message: "Macro-enabled package opened with macros inactive; no macro code is executed".to_owned(),
+            },
+        );
+    }
+}
 
 fn preflight_ooxml_import(bytes: &[u8], opts: &ImportOptions) -> Result<(), IoError> {
     opts.cancel.check()?;
@@ -138,14 +291,17 @@ impl DocumentExporter for DocxCodec {
         opts.cancel.check()?;
 
         let target_conformance = resolve_export_conformance(ctx.package, opts.ooxml_conformance);
-        let (bytes, warnings) = if ctx.package.package_kind() == PackageKind::Document {
-            ctx.package
-                .to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
-        } else {
-            let mut cloned = ctx.package.clone();
-            set_main_document_content_type(&mut cloned, PackageKind::Document)?;
-            cloned.to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
-        };
+        let (bytes, warnings) =
+            if ctx.package.package_kind() == PackageKind::Document && !has_vba_macros(ctx.package)
+            {
+                ctx.package
+                    .to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
+            } else {
+                let mut cloned = ctx.package.clone();
+                let _ = strip_vba_macros(&mut cloned)?;
+                set_main_document_content_type(&mut cloned, PackageKind::Document)?;
+                cloned.to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
+            };
 
         finalize_ooxml_export(bytes, warnings, FormatId::Docx, opts)
     }
@@ -160,6 +316,13 @@ impl DocumentImporter for DotxCodec {
         preflight_ooxml_import(bytes, opts)?;
         let (template, warnings) = open_template_for_editing(bytes, &opts.limits)?;
         opts.cancel.check()?;
+
+        if template.package_kind() != PackageKind::Template {
+            return Err(IoError::InvalidInput(format!(
+                "expected Word template (.dotx) package, found {:?}",
+                template.package_kind()
+            )));
+        }
 
         let package = match opts.template_open_mode {
             TemplateOpenMode::OpenAsNewDocument => new_document_from_template(
@@ -198,6 +361,156 @@ impl DocumentExporter for DotxCodec {
     }
 }
 
+impl DocumentImporter for DocmCodec {
+    fn format(&self) -> FormatId {
+        FormatId::Docm
+    }
+
+    fn import(&self, bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, IoError> {
+        preflight_ooxml_import(bytes, opts)?;
+        let (mut package, mut warnings) = OoxmlPackage::from_bytes(bytes, &opts.limits)?;
+        opts.cancel.check()?;
+
+        match package.package_kind() {
+            PackageKind::MacroDocument => {}
+            PackageKind::MacroTemplate => {
+                set_main_document_content_type(&mut package, PackageKind::MacroDocument)?;
+                push_bounded_warning(
+                    &mut warnings,
+                    opts.limits.max_warnings,
+                    ImportWarning {
+                        kind: ImportWarningKind::Repair,
+                        part: Some(package.main_part_id().as_str().to_owned()),
+                        message: "normalized macro-enabled template main content type to Word macro-enabled document (.docm)".to_owned(),
+                    },
+                );
+            }
+            PackageKind::Document | PackageKind::Template if has_vba_macros(&package) => {
+                set_main_document_content_type(&mut package, PackageKind::MacroDocument)?;
+                push_bounded_warning(
+                    &mut warnings,
+                    opts.limits.max_warnings,
+                    ImportWarning {
+                        kind: ImportWarningKind::Repair,
+                        part: Some(package.main_part_id().as_str().to_owned()),
+                        message: "normalized main content type to Word macro-enabled document (.docm)".to_owned(),
+                    },
+                );
+            }
+            other => {
+                return Err(IoError::InvalidInput(format!(
+                    "expected macro-enabled Word document (.docm) package, found {other:?}"
+                )));
+            }
+        }
+
+        push_macro_inactive_warnings(&package, &mut warnings, opts.limits.max_warnings, false);
+
+        Ok(ImportResult {
+            package,
+            format: FormatId::Docm,
+            warnings,
+            lossy_source: false,
+        })
+    }
+}
+
+impl DocumentExporter for DocmCodec {
+    fn format(&self) -> FormatId {
+        FormatId::Docm
+    }
+
+    fn export(
+        &self,
+        ctx: &ExportContext<'_>,
+        opts: &ExportOptions,
+    ) -> Result<ExportArtifact, IoError> {
+        opts.cancel.check()?;
+
+        let target_conformance = resolve_export_conformance(ctx.package, opts.ooxml_conformance);
+        let (bytes, warnings) = if ctx.package.package_kind() == PackageKind::MacroDocument {
+            ctx.package
+                .to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
+        } else {
+            let mut cloned = ctx.package.clone();
+            set_main_document_content_type(&mut cloned, PackageKind::MacroDocument)?;
+            cloned.to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
+        };
+
+        finalize_ooxml_export(bytes, warnings, FormatId::Docm, opts)
+    }
+}
+
+impl DocumentImporter for DotmCodec {
+    fn format(&self) -> FormatId {
+        FormatId::Dotm
+    }
+
+    fn import(&self, bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, IoError> {
+        preflight_ooxml_import(bytes, opts)?;
+        let (mut template, mut warnings) = open_template_for_editing(bytes, &opts.limits)?;
+        opts.cancel.check()?;
+
+        if template.package_kind() != PackageKind::MacroTemplate {
+            if has_vba_macros(&template) {
+                set_main_document_content_type(&mut template, PackageKind::MacroTemplate)?;
+                push_bounded_warning(
+                    &mut warnings,
+                    opts.limits.max_warnings,
+                    ImportWarning {
+                        kind: ImportWarningKind::Repair,
+                        part: Some(template.main_part_id().as_str().to_owned()),
+                        message: "normalized main content type to Word macro-enabled template (.dotm)".to_owned(),
+                    },
+                );
+            } else {
+                return Err(IoError::InvalidInput(format!(
+                    "expected macro-enabled Word template (.dotm) package, found {:?}",
+                    template.package_kind()
+                )));
+            }
+        }
+
+        let opened_as_new = matches!(opts.template_open_mode, TemplateOpenMode::OpenAsNewDocument);
+        push_macro_inactive_warnings(&template, &mut warnings, opts.limits.max_warnings, opened_as_new);
+
+        let package = match opts.template_open_mode {
+            TemplateOpenMode::OpenAsNewDocument => new_document_from_template(
+                &template,
+                opts.source_path.as_deref(),
+                opts.is_global_normal,
+            )?,
+            TemplateOpenMode::EditTemplate => template,
+        };
+
+        Ok(ImportResult {
+            package,
+            format: FormatId::Dotm,
+            warnings,
+            lossy_source: false,
+        })
+    }
+}
+
+impl DocumentExporter for DotmCodec {
+    fn format(&self) -> FormatId {
+        FormatId::Dotm
+    }
+
+    fn export(
+        &self,
+        ctx: &ExportContext<'_>,
+        opts: &ExportOptions,
+    ) -> Result<ExportArtifact, IoError> {
+        opts.cancel.check()?;
+        let target_conformance = resolve_export_conformance(ctx.package, opts.ooxml_conformance);
+        let template = convert_to_macro_template(ctx.package)?;
+        let (bytes, warnings) =
+            template.to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?;
+        finalize_ooxml_export(bytes, warnings, FormatId::Dotm, opts)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -211,7 +524,7 @@ mod tests {
         inspect_attached_template, semantic_digest, settings_part_id,
     };
 
-    use super::{DocxCodec, DotxCodec};
+    use super::{DocmCodec, DocxCodec, DotmCodec, DotxCodec};
     use crate::{
         CancellationToken, CodecCapabilities, DocumentExporter, DocumentImporter, ExportContext,
         ExportOptions, FormatId, FormatRegistry, ImportOptions, IoError, OoxmlExportConformance,
@@ -240,6 +553,8 @@ mod tests {
         let base = match kind {
             PackageKind::Document => OoxmlPackage::new_blank(),
             PackageKind::Template => OoxmlPackage::new_blank_template(),
+            PackageKind::MacroDocument => OoxmlPackage::new_blank_macro_document(),
+            PackageKind::MacroTemplate => OoxmlPackage::new_blank_macro_template(),
         };
         let mut store = TreePackageStore::new(base);
         let p0 = store.body().index().paragraphs()[0];
@@ -885,5 +1200,342 @@ mod tests {
             std::str::from_utf8(&dotx_zip.get("word/document.xml").unwrap().bytes).unwrap();
         assert!(dotx_doc.contains("http://purl.oclc.org/ooxml/wordprocessingml/main"));
         assert!(dotx_doc.contains(r#"w:conformance="strict""#));
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use std::fmt::Write as _;
+        use sha2::{Digest, Sha256};
+
+        let digest = Sha256::digest(bytes);
+        let mut out = String::with_capacity(digest.len() * 2);
+        for byte in digest {
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    }
+
+    fn attach_inert_macro_and_activex_parts(pkg: &mut OoxmlPackage) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        use rocx_store::{
+            CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_ACTIVEX_XML, CONTENT_TYPE_VBA_DATA,
+            CONTENT_TYPE_VBA_PROJECT, REL_TYPE_ACTIVEX_CONTROL_BINARY, REL_TYPE_CONTROL,
+            REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT, TargetMode, add_relationship, ensure_part,
+            read_xml_bounded,
+        };
+
+        let vba_bytes = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1INERT_VBA_PROJECT".to_vec();
+        let activex_bin = b"\xD0\xCF\x11\xE0INERT_ACTIVEX_BIN".to_vec();
+        let vba_data_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><wne:vbaSuppData xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"/>"#;
+        let activex_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><ax:ocx xmlns:ax="http://schemas.microsoft.com/office/2006/activeX" ax:classid="{8BD21D10-EC42-11CE-9E0D-00AA006002F3}"/>"#;
+
+        let main_id = pkg.main_part_id().clone();
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        let vba_data_id = PartId::new("word/vbaData.xml").unwrap();
+        let ax_xml_id = PartId::new("word/activeX/activeX1.xml").unwrap();
+        let ax_bin_id = PartId::new("word/activeX/activeX1.bin").unwrap();
+
+        ensure_raw_part(pkg, vba_id.clone(), CONTENT_TYPE_VBA_PROJECT, vba_bytes.clone()).unwrap();
+        ensure_raw_part(
+            pkg,
+            ax_bin_id.clone(),
+            CONTENT_TYPE_ACTIVEX_BIN,
+            activex_bin.clone(),
+        )
+        .unwrap();
+
+        let mut wc = rocx_store::WarningCollector::new(16);
+        let raw_vba_data = read_xml_bounded(vba_data_xml, &ResourceLimits::DEFAULT).unwrap();
+        let vba_data_part =
+            rocx_store::build_ooxml_part(vba_data_id.clone(), CONTENT_TYPE_VBA_DATA, &raw_vba_data, &mut wc)
+                .unwrap();
+        ensure_part(pkg, vba_data_part).unwrap();
+
+        let raw_ax = read_xml_bounded(activex_xml, &ResourceLimits::DEFAULT).unwrap();
+        let ax_part =
+            rocx_store::build_ooxml_part(ax_xml_id.clone(), CONTENT_TYPE_ACTIVEX_XML, &raw_ax, &mut wc)
+                .unwrap();
+        ensure_part(pkg, ax_part).unwrap();
+
+        let _ = add_relationship(
+            pkg,
+            Some(&main_id),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let _ = add_relationship(
+            pkg,
+            Some(&vba_id),
+            REL_TYPE_VBA_DATA,
+            "vbaData.xml",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let _ = add_relationship(
+            pkg,
+            Some(&main_id),
+            REL_TYPE_CONTROL,
+            "activeX/activeX1.xml",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let _ = add_relationship(
+            pkg,
+            Some(&ax_xml_id),
+            REL_TYPE_ACTIVEX_CONTROL_BINARY,
+            "activeX1.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+
+        let vba_data_serialized = pkg.part(&vba_data_id).unwrap().root.clone();
+        let _ = vba_data_serialized;
+        (vba_bytes, activex_bin, activex_xml.to_vec())
+    }
+
+    #[test]
+    fn docm_roundtrip_preserves_vba_sha256_and_activex_and_emits_inactive_warning() {
+        use rocx_store::{CONTENT_TYPE_DOCUMENT_MACRO_MAIN, list_activex_parts};
+
+        let mut pkg = build_multipart_package(PackageKind::MacroDocument);
+        let (vba_bytes, activex_bin, _) = attach_inert_macro_and_activex_parts(&mut pkg);
+        let expected_vba_sha = sha256_hex(&vba_bytes);
+        let expected_ax_sha = sha256_hex(&activex_bin);
+
+        let exported =
+            DocumentExporter::export(&DocmCodec, &export_ctx(&pkg), &ExportOptions::default())
+                .expect("export docm");
+        assert_eq!(exported.format, FormatId::Docm);
+
+        let registry = FormatRegistry::with_builtin_codecs();
+        assert_eq!(
+            registry.detect_format(&exported.bytes, None, None),
+            Some(FormatId::Docm)
+        );
+        assert_eq!(
+            registry.detect_format(&exported.bytes, Some("docx"), None),
+            Some(FormatId::Docm),
+            "macro-enabled content type wins over .docx extension"
+        );
+
+        let imported =
+            registry
+                .import_with_auto_detect(&exported.bytes, Some("docm"), None, &ImportOptions::default())
+                .expect("import docm");
+        assert_eq!(imported.format, FormatId::Docm);
+        assert!(!imported.lossy_source);
+        assert_eq!(imported.package.package_kind(), PackageKind::MacroDocument);
+        assert_eq!(
+            imported
+                .package
+                .content_types()
+                .resolve(imported.package.main_part_id().as_str()),
+            Some(CONTENT_TYPE_DOCUMENT_MACRO_MAIN)
+        );
+        assert!(
+            imported
+                .warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("inactive")),
+            "expected inactive macro warning, got: {:?}",
+            imported.warnings
+        );
+
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        let vba_data_id = PartId::new("word/vbaData.xml").unwrap();
+        let ax_bin_id = PartId::new("word/activeX/activeX1.bin").unwrap();
+        let ax_xml_id = PartId::new("word/activeX/activeX1.xml").unwrap();
+        assert_eq!(
+            sha256_hex(imported.package.raw_part(&vba_id).expect("vbaProject.bin preserved")),
+            expected_vba_sha
+        );
+        assert_eq!(
+            sha256_hex(imported.package.raw_part(&ax_bin_id).expect("activeX1.bin preserved")),
+            expected_ax_sha
+        );
+        assert!(imported.package.part(&vba_data_id).is_some());
+        assert!(imported.package.part(&ax_xml_id).is_some());
+        assert_eq!(list_activex_parts(&imported.package).len(), 2);
+
+        // Dirty edit round-trip preserves vbaProject.bin SHA-256 and MacroDocument content type.
+        let mut store = TreePackageStore::new(imported.package);
+        let p0 = store.body().index().paragraphs()[0];
+        store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::InsertText {
+                    paragraph_id: p0,
+                    offset: 0,
+                    text: "Dirty edit: ".to_owned(),
+                }],
+                TransactionOptions::interactive(),
+            )
+            .expect("dirty edit");
+        let dirty_pkg = store.snapshot();
+        let dirty_export =
+            DocumentExporter::export(&DocmCodec, &export_ctx(&dirty_pkg), &ExportOptions::default())
+                .expect("dirty docm export");
+        let dirty_reimport =
+            DocumentImporter::import(&DocmCodec, &dirty_export.bytes, &ImportOptions::default())
+                .expect("dirty docm reimport");
+        assert_eq!(dirty_reimport.package.package_kind(), PackageKind::MacroDocument);
+        assert_eq!(
+            sha256_hex(dirty_reimport.package.raw_part(&vba_id).unwrap()),
+            expected_vba_sha
+        );
+    }
+
+    #[test]
+    fn docm_export_as_docx_and_dotx_strips_vba_cleanly() {
+        use rocx_store::has_vba_macros;
+
+        let mut pkg = build_multipart_package(PackageKind::MacroDocument);
+        let _ = attach_inert_macro_and_activex_parts(&mut pkg);
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        let vba_data_id = PartId::new("word/vbaData.xml").unwrap();
+
+        // Saving/exporting .docm as macro-free .docx/.dotx strips VBA cleanly.
+        let as_docx =
+            DocumentExporter::export(&DocxCodec, &export_ctx(&pkg), &ExportOptions::default())
+                .expect("export docm as macro-free docx");
+        let docx_reimport =
+            DocumentImporter::import(&DocxCodec, &as_docx.bytes, &ImportOptions::default())
+                .expect("reimport macro-free docx");
+        assert_eq!(docx_reimport.package.package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(&docx_reimport.package));
+        assert!(docx_reimport.package.raw_part(&vba_id).is_none());
+        assert!(docx_reimport.package.part(&vba_data_id).is_none());
+        assert!(docx_reimport.package.content_types().resolve("word/vbaProject.bin").is_none());
+        assert!(!docx_reimport.package.content_types().resolved_overrides().contains_key("word/vbadata.xml"));
+        assert_ne!(
+            docx_reimport.package.content_types().resolve("word/vbaData.xml"),
+            Some(rocx_store::CONTENT_TYPE_VBA_DATA)
+        );
+        assert!(docx_reimport.warnings.is_empty());
+
+        let as_dotx =
+            DocumentExporter::export(&DotxCodec, &export_ctx(&pkg), &ExportOptions::default())
+                .expect("export docm as macro-free dotx");
+        let dotx_reimport = DocumentImporter::import(
+            &DotxCodec,
+            &as_dotx.bytes,
+            &ImportOptions {
+                template_open_mode: TemplateOpenMode::EditTemplate,
+                ..ImportOptions::default()
+            },
+        )
+        .expect("reimport macro-free dotx");
+        assert_eq!(dotx_reimport.package.package_kind(), PackageKind::Template);
+        assert!(!has_vba_macros(&dotx_reimport.package));
+    }
+
+    #[test]
+    fn dotm_codec_supports_edit_and_new_doc_modes_and_macro_stripping() {
+        use rocx_store::{CONTENT_TYPE_TEMPLATE_MACRO_MAIN, has_vba_macros};
+
+        let mut pkg = build_multipart_package(PackageKind::MacroTemplate);
+        let (vba_bytes, _, _) = attach_inert_macro_and_activex_parts(&mut pkg);
+        let expected_vba_sha = sha256_hex(&vba_bytes);
+
+        let exported =
+            DocumentExporter::export(&DotmCodec, &export_ctx(&pkg), &ExportOptions::default())
+                .expect("export dotm");
+        assert_eq!(exported.format, FormatId::Dotm);
+
+        let registry = FormatRegistry::with_builtin_codecs();
+        assert_eq!(
+            registry.detect_format(&exported.bytes, None, None),
+            Some(FormatId::Dotm)
+        );
+        assert_eq!(
+            registry.capabilities(&FormatId::Docm),
+            CodecCapabilities {
+                can_import: true,
+                can_export: true,
+                lossy_import: false,
+                lossy_export: false,
+            }
+        );
+        assert_eq!(
+            registry.capabilities(&FormatId::Dotm),
+            CodecCapabilities {
+                can_import: true,
+                can_export: true,
+                lossy_import: false,
+                lossy_export: false,
+            }
+        );
+
+        let edit_dotm = DocumentImporter::import(
+            &DotmCodec,
+            &exported.bytes,
+            &ImportOptions {
+                template_open_mode: TemplateOpenMode::EditTemplate,
+                ..ImportOptions::default()
+            },
+        )
+        .expect("open dotm for editing");
+        assert_eq!(edit_dotm.format, FormatId::Dotm);
+        assert_eq!(edit_dotm.package.package_kind(), PackageKind::MacroTemplate);
+        assert_eq!(
+            edit_dotm
+                .package
+                .content_types()
+                .resolve(edit_dotm.package.main_part_id().as_str()),
+            Some(CONTENT_TYPE_TEMPLATE_MACRO_MAIN)
+        );
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        assert_eq!(
+            sha256_hex(edit_dotm.package.raw_part(&vba_id).unwrap()),
+            expected_vba_sha
+        );
+        assert!(
+            edit_dotm
+                .warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("inactive"))
+        );
+
+        let source_path = if cfg!(windows) {
+            Path::new(r"C:\Templates\MacroCorp.dotm").to_path_buf()
+        } else {
+            Path::new("/tmp/Templates/MacroCorp.dotm").to_path_buf()
+        };
+        let new_doc = DocumentImporter::import(
+            &DotmCodec,
+            &exported.bytes,
+            &ImportOptions {
+                template_open_mode: TemplateOpenMode::OpenAsNewDocument,
+                source_path: Some(source_path),
+                is_global_normal: false,
+                ..ImportOptions::default()
+            },
+        )
+        .expect("new doc from dotm");
+        assert_eq!(new_doc.package.package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(&new_doc.package));
+        assert!(has_attached_template_element(&new_doc.package));
+        assert!(
+            new_doc
+                .warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("inactive"))
+        );
+
+        // Respects max_warnings = 0.
+        let silent = DocumentImporter::import(
+            &DotmCodec,
+            &exported.bytes,
+            &ImportOptions {
+                limits: ResourceLimits {
+                    max_warnings: 0,
+                    ..ResourceLimits::DEFAULT
+                },
+                template_open_mode: TemplateOpenMode::EditTemplate,
+                ..ImportOptions::default()
+            },
+        )
+        .expect("dotm import with max_warnings=0");
+        assert!(silent.warnings.is_empty());
     }
 }

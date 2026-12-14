@@ -22,6 +22,14 @@ pub const CONTENT_TYPE_DOCUMENT_MACRO_MAIN: &str =
 /// Content type for a macro-enabled WordprocessingML template (`.dotm`).
 pub const CONTENT_TYPE_TEMPLATE_MACRO_MAIN: &str =
     "application/vnd.ms-word.template.macroEnabledTemplate.main+xml";
+/// Content type for an embedded VBA project binary (`word/vbaProject.bin`).
+pub const CONTENT_TYPE_VBA_PROJECT: &str = "application/vnd.ms-office.vbaProject";
+/// Content type for VBA project metadata XML (`word/vbaData.xml`).
+pub const CONTENT_TYPE_VBA_DATA: &str = "application/vnd.ms-word.vbaData+xml";
+/// Content type for ActiveX control XML descriptors (`word/activeX/activeX*.xml`).
+pub const CONTENT_TYPE_ACTIVEX_XML: &str = "application/vnd.ms-office.activeX+xml";
+/// Content type for ActiveX control binary payloads (`word/activeX/activeX*.bin`).
+pub const CONTENT_TYPE_ACTIVEX_BIN: &str = "application/vnd.ms-office.activeX";
 /// Content type for OPC relationships parts (`.rels`).
 pub const CONTENT_TYPE_RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 /// Generic XML content type.
@@ -96,25 +104,30 @@ pub const CONTENT_TYPE_DIAGRAM_QUICK_STYLE: &str =
 /// Main package flavor determined from the main document's content type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PackageKind {
-    /// Standard Word document (`.docx` / `.docm`).
+    /// Standard Word document (`.docx`).
     Document,
-    /// Word template (`.dotx` / `.dotm`).
+    /// Word template (`.dotx`).
     Template,
+    /// Macro-enabled Word document (`.docm`).
+    MacroDocument,
+    /// Macro-enabled Word template (`.dotm`).
+    MacroTemplate,
 }
 
 impl PackageKind {
-    /// Classifies a main document content type as `Document` or `Template`.
+    /// Classifies a main document content type as `Document`, `Template`, `MacroDocument`, or
+    /// `MacroTemplate`.
     #[must_use]
     pub fn from_content_type(content_type: &str) -> Option<Self> {
         let essence = mime_essence(content_type);
-        if essence.eq_ignore_ascii_case(CONTENT_TYPE_DOCUMENT_MAIN)
-            || essence.eq_ignore_ascii_case(CONTENT_TYPE_DOCUMENT_MACRO_MAIN)
-        {
+        if essence.eq_ignore_ascii_case(CONTENT_TYPE_DOCUMENT_MAIN) {
             Some(Self::Document)
-        } else if essence.eq_ignore_ascii_case(CONTENT_TYPE_TEMPLATE_MAIN)
-            || essence.eq_ignore_ascii_case(CONTENT_TYPE_TEMPLATE_MACRO_MAIN)
-        {
+        } else if essence.eq_ignore_ascii_case(CONTENT_TYPE_TEMPLATE_MAIN) {
             Some(Self::Template)
+        } else if essence.eq_ignore_ascii_case(CONTENT_TYPE_DOCUMENT_MACRO_MAIN) {
+            Some(Self::MacroDocument)
+        } else if essence.eq_ignore_ascii_case(CONTENT_TYPE_TEMPLATE_MACRO_MAIN) {
+            Some(Self::MacroTemplate)
         } else {
             None
         }
@@ -126,6 +139,53 @@ impl PackageKind {
         match self {
             Self::Document => CONTENT_TYPE_DOCUMENT_MAIN,
             Self::Template => CONTENT_TYPE_TEMPLATE_MAIN,
+            Self::MacroDocument => CONTENT_TYPE_DOCUMENT_MACRO_MAIN,
+            Self::MacroTemplate => CONTENT_TYPE_TEMPLATE_MACRO_MAIN,
+        }
+    }
+
+    /// Returns `true` for template package kinds (`.dotx` or `.dotm`).
+    #[must_use]
+    pub const fn is_template(self) -> bool {
+        matches!(self, Self::Template | Self::MacroTemplate)
+    }
+
+    /// Returns `true` for document package kinds (`.docx` or `.docm`).
+    #[must_use]
+    pub const fn is_document(self) -> bool {
+        matches!(self, Self::Document | Self::MacroDocument)
+    }
+
+    /// Returns `true` for macro-enabled package kinds (`.docm` or `.dotm`).
+    #[must_use]
+    pub const fn is_macro_enabled(self) -> bool {
+        matches!(self, Self::MacroDocument | Self::MacroTemplate)
+    }
+
+    /// Returns the macro-free counterpart of this package kind (`Document` or `Template`).
+    #[must_use]
+    pub const fn as_macro_free(self) -> Self {
+        match self {
+            Self::Document | Self::MacroDocument => Self::Document,
+            Self::Template | Self::MacroTemplate => Self::Template,
+        }
+    }
+
+    /// Returns the template counterpart preserving macro-enabled status (`Template` or `MacroTemplate`).
+    #[must_use]
+    pub const fn as_template(self) -> Self {
+        match self {
+            Self::Document | Self::Template => Self::Template,
+            Self::MacroDocument | Self::MacroTemplate => Self::MacroTemplate,
+        }
+    }
+
+    /// Returns the document counterpart preserving macro-enabled status (`Document` or `MacroDocument`).
+    #[must_use]
+    pub const fn as_document(self) -> Self {
+        match self {
+            Self::Document | Self::Template => Self::Document,
+            Self::MacroDocument | Self::MacroTemplate => Self::MacroDocument,
         }
     }
 }
@@ -782,10 +842,46 @@ mod tests {
     use rocx_contracts::{ImportWarningKind, PartId, ResourceLimits};
 
     use super::{
-        CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_TEMPLATE_MAIN, PackageKind, is_conventional_mime,
-        is_modeled_xml_content_type, is_modeled_xml_part, is_valid_mime, parse_content_types,
+        CONTENT_TYPE_DOCUMENT_MACRO_MAIN, CONTENT_TYPE_DOCUMENT_MAIN,
+        CONTENT_TYPE_TEMPLATE_MACRO_MAIN, CONTENT_TYPE_TEMPLATE_MAIN, PackageKind,
+        is_conventional_mime, is_modeled_xml_content_type, is_modeled_xml_part, is_valid_mime,
+        parse_content_types,
     };
     use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
+
+    #[test]
+    fn macro_package_kinds_and_helpers_preserve_macro_and_template_semantics() {
+        assert_eq!(
+            PackageKind::from_content_type(CONTENT_TYPE_DOCUMENT_MACRO_MAIN),
+            Some(PackageKind::MacroDocument)
+        );
+        assert_eq!(
+            PackageKind::from_content_type(CONTENT_TYPE_TEMPLATE_MACRO_MAIN),
+            Some(PackageKind::MacroTemplate)
+        );
+        assert_eq!(
+            PackageKind::MacroDocument.main_content_type(),
+            CONTENT_TYPE_DOCUMENT_MACRO_MAIN
+        );
+        assert_eq!(
+            PackageKind::MacroTemplate.main_content_type(),
+            CONTENT_TYPE_TEMPLATE_MACRO_MAIN
+        );
+        assert!(PackageKind::Template.is_template());
+        assert!(PackageKind::MacroTemplate.is_template());
+        assert!(!PackageKind::Document.is_template());
+        assert!(!PackageKind::MacroDocument.is_template());
+        assert!(PackageKind::Document.is_document());
+        assert!(PackageKind::MacroDocument.is_document());
+        assert!(PackageKind::MacroDocument.is_macro_enabled());
+        assert!(PackageKind::MacroTemplate.is_macro_enabled());
+        assert!(!PackageKind::Document.is_macro_enabled());
+        assert!(!PackageKind::Template.is_macro_enabled());
+        assert_eq!(PackageKind::MacroDocument.as_macro_free(), PackageKind::Document);
+        assert_eq!(PackageKind::MacroTemplate.as_macro_free(), PackageKind::Template);
+        assert_eq!(PackageKind::MacroDocument.as_template(), PackageKind::MacroTemplate);
+        assert_eq!(PackageKind::MacroTemplate.as_document(), PackageKind::MacroDocument);
+    }
 
     #[test]
     fn distinguishes_docx_vs_dotx_and_classifies_modeled_xml_content_types() {

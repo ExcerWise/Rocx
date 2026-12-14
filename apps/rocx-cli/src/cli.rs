@@ -1015,6 +1015,8 @@ fn parse_convert_format(flag: &'static str, raw: &str) -> Result<ConvertFormat, 
     match raw {
         "docx" => Ok(ConvertFormat::Docx),
         "dotx" => Ok(ConvertFormat::Dotx),
+        "docm" => Ok(ConvertFormat::Docm),
+        "dotm" => Ok(ConvertFormat::Dotm),
         "doc" => Ok(ConvertFormat::Doc),
         "md" | "markdown" => Ok(ConvertFormat::Markdown),
         "odt" => Ok(ConvertFormat::Odt),

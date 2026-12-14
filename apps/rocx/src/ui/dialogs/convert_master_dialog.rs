@@ -35,7 +35,7 @@ use rocx_paint_ir::paint_single_page_layout;
 use rocx_paint_ir::painter::PaintOptions;
 use rocx_render::{FontRegistryGlyphProvider, TileRequest, rasterize_page_tile};
 use rocx_store::{
-    MAX_MASTER_SUBDOCS, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PackageKind,
+    MAX_MASTER_SUBDOCS, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
     package_has_subdocs, project_final_paragraph_text,
 };
 use serde_json::json;
@@ -133,8 +133,11 @@ impl ConvertToMasterPromptDialogState {
 /// Returns `true` when `session` represents a `.dotx`/`.dotm` template document.
 #[must_use]
 pub fn is_template_document(session: &EditorSession) -> bool {
-    if session.package().package_kind() == PackageKind::Template
-        || session.lifecycle().opened_format == FormatId::Dotx
+    if session.package().package_kind().is_template()
+        || matches!(
+            session.lifecycle().opened_format,
+            FormatId::Dotx | FormatId::Dotm
+        )
     {
         return true;
     }

@@ -344,6 +344,8 @@ fn resolve_input_format_with_registry(
     match registry.detect_format(bytes, ext, None) {
         Some(FormatId::Docx) => Ok(ConvertFormat::Docx),
         Some(FormatId::Dotx) => Ok(ConvertFormat::Dotx),
+        Some(FormatId::Docm) => Ok(ConvertFormat::Docm),
+        Some(FormatId::Dotm) => Ok(ConvertFormat::Dotm),
         Some(FormatId::Doc) => Ok(ConvertFormat::Doc),
         Some(FormatId::Markdown) => Ok(ConvertFormat::Markdown),
         Some(FormatId::Odt) => Ok(ConvertFormat::Odt),

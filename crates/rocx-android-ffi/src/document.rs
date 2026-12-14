@@ -824,6 +824,8 @@ fn parse_format_id(raw: &str) -> Result<FormatId, AndroidFfiError> {
         "" => Err(AndroidFfiError::invalid_input("format_id must not be empty")),
         "docx" => Ok(FormatId::Docx),
         "dotx" => Ok(FormatId::Dotx),
+        "docm" => Ok(FormatId::Docm),
+        "dotm" => Ok(FormatId::Dotm),
         "doc" => Ok(FormatId::Doc),
         "odt" => Ok(FormatId::Odt),
         "fodt" => Ok(FormatId::Fodt),

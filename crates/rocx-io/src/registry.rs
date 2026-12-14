@@ -12,9 +12,10 @@ use rocx_store::OoxmlPackage;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CancellationToken, DocImporter, DocxCodec, DotxCodec, EpubCodec, FodtCodec, HtmlCodec,
-    HwpxCodec, IoError, MarkdownExportOptions, MarkdownExporter, MarkdownImporter, OdtCodec,
-    PdfExportOptions, PdfExporter, PdfImporter, PlainTextCodec, RtfCodec, WpdImporter,
+    CancellationToken, DocImporter, DocmCodec, DocxCodec, DotmCodec, DotxCodec, EpubCodec,
+    FodtCodec, HtmlCodec, HwpxCodec, IoError, MarkdownExportOptions, MarkdownExporter,
+    MarkdownImporter, OdtCodec, PdfExportOptions, PdfExporter, PdfImporter, PlainTextCodec,
+    RtfCodec, WpdImporter,
 };
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
@@ -27,6 +28,8 @@ const RTF_SNIFF_PREFIX_BYTES: usize = 4_096;
 
 const DOCX_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const DOTX_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.template";
+const DOCM_MIME: &str = "application/vnd.ms-word.document.macroEnabled.12";
+const DOTM_MIME: &str = "application/vnd.ms-word.template.macroEnabled.12";
 const DOC_MIME: &str = "application/msword";
 const ODT_MIME: &str = crate::odt::package::ODT_MIME;
 const FODT_MIME: &str = crate::odt::fodt::FODT_MIME;
@@ -55,6 +58,10 @@ pub enum FormatId {
     Docx,
     /// Word template (`.dotx`).
     Dotx,
+    /// Macro-enabled Word document (`.docm`).
+    Docm,
+    /// Macro-enabled Word template (`.dotm`).
+    Dotm,
     /// Legacy binary Word document (`.doc`).
     Doc,
     /// OpenDocument Text (`.odt`).
@@ -88,6 +95,8 @@ impl FormatId {
         match self {
             Self::Docx => "docx",
             Self::Dotx => "dotx",
+            Self::Docm => "docm",
+            Self::Dotm => "dotm",
             Self::Doc => "doc",
             Self::Odt => "odt",
             Self::Fodt => "fodt",
@@ -109,6 +118,8 @@ impl FormatId {
         match self {
             Self::Docx => "docx",
             Self::Dotx => "dotx",
+            Self::Docm => "docm",
+            Self::Dotm => "dotm",
             Self::Doc => "doc",
             Self::Odt => "odt",
             Self::Fodt => "fodt",
@@ -130,6 +141,8 @@ impl FormatId {
         match self {
             Self::Docx => DOCX_MIME,
             Self::Dotx => DOTX_MIME,
+            Self::Docm => DOCM_MIME,
+            Self::Dotm => DOTM_MIME,
             Self::Doc => DOC_MIME,
             Self::Odt => ODT_MIME,
             Self::Fodt => FODT_MIME,
@@ -396,8 +409,8 @@ impl FormatRegistry {
 
     /// Creates a registry with every built-in codec registered.
     ///
-    /// Built-in codecs (docx/dotx, DOC, ODT, FODT, HWPX, Markdown, PDF, PlainText, RTF, HTML, EPUB,
-    /// WordPerfect) register here.
+    /// Built-in codecs (docx/dotx/docm/dotm, DOC, ODT, FODT, HWPX, Markdown, PDF, PlainText,
+    /// RTF, HTML, EPUB, WordPerfect) register here.
     #[must_use]
     pub fn with_builtin_codecs() -> Self {
         let mut registry = Self::new();
@@ -405,6 +418,10 @@ impl FormatRegistry {
         registry.register_exporter(Box::new(DocxCodec));
         registry.register_importer(Box::new(DotxCodec));
         registry.register_exporter(Box::new(DotxCodec));
+        registry.register_importer(Box::new(DocmCodec));
+        registry.register_exporter(Box::new(DocmCodec));
+        registry.register_importer(Box::new(DotmCodec));
+        registry.register_exporter(Box::new(DotmCodec));
         registry.register_importer(Box::new(DocImporter));
         registry.register_importer(Box::new(OdtCodec));
         registry.register_exporter(Box::new(OdtCodec));
@@ -516,16 +533,7 @@ impl FormatRegistry {
         }
 
         if bytes.starts_with(ZIP_MAGIC) {
-            if crate::odt::package::sniff_odt_zip_magic(bytes) {
-                return Some(FormatId::Odt);
-            }
-            if crate::epub::sniff_epub_zip_magic(bytes) {
-                return Some(FormatId::Epub);
-            }
-            if crate::hwpx::package::sniff_hwpx_zip_magic(bytes) {
-                return Some(FormatId::Hwpx);
-            }
-            return Some(zip_format(hint));
+            return Some(detect_zip_container(bytes, hint));
         }
 
         if bytes.starts_with(OLE2_MAGIC) {
@@ -639,6 +647,14 @@ impl FormatRegistry {
             return Some(FormatId::Dotx);
         }
 
+        if ext.eq_ignore_ascii_case("docm") {
+            return Some(FormatId::Docm);
+        }
+
+        if ext.eq_ignore_ascii_case("dotm") {
+            return Some(FormatId::Dotm);
+        }
+
         if ext.eq_ignore_ascii_case("doc") {
             return Some(FormatId::Doc);
         }
@@ -740,6 +756,8 @@ fn builtin_format_for_mime(essence: &str) -> Option<FormatId> {
     [
         (DOCX_MIME, FormatId::Docx),
         (DOTX_MIME, FormatId::Dotx),
+        (DOCM_MIME, FormatId::Docm),
+        (DOTM_MIME, FormatId::Dotm),
         (DOC_MIME, FormatId::Doc),
         (ODT_MIME, FormatId::Odt),
         (FODT_MIME, FormatId::Fodt),
@@ -763,18 +781,50 @@ fn builtin_format_for_mime(essence: &str) -> Option<FormatId> {
 
 fn detect_ole2_format(bytes: &[u8], hint: Option<FormatId>) -> Option<FormatId> {
     match hint {
-        Some(FormatId::Docx | FormatId::Dotx | FormatId::Odt | FormatId::Hwpx | FormatId::Doc) => {
-            hint
-        }
+        Some(
+            FormatId::Docx
+            | FormatId::Dotx
+            | FormatId::Docm
+            | FormatId::Dotm
+            | FormatId::Odt
+            | FormatId::Hwpx
+            | FormatId::Doc,
+        ) => hint,
         Some(custom @ FormatId::Custom(_)) => Some(custom),
         None if crate::doc::sniff_doc_ole2_magic(bytes) => Some(FormatId::Doc),
         _ => None,
     }
 }
 
+fn detect_zip_container(bytes: &[u8], hint: Option<FormatId>) -> FormatId {
+    if crate::odt::package::sniff_odt_zip_magic(bytes) {
+        return FormatId::Odt;
+    }
+    if crate::epub::sniff_epub_zip_magic(bytes) {
+        return FormatId::Epub;
+    }
+    if crate::hwpx::package::sniff_hwpx_zip_magic(bytes) {
+        return FormatId::Hwpx;
+    }
+    if let Some(ooxml) = crate::ooxml::sniff_ooxml_zip_format(bytes) {
+        let is_ooxml_or_none = matches!(
+            hint,
+            None | Some(FormatId::Docx | FormatId::Dotx | FormatId::Docm | FormatId::Dotm)
+        );
+        if is_ooxml_or_none
+            && (hint.is_none() || matches!(ooxml, FormatId::Docm | FormatId::Dotm))
+        {
+            return ooxml;
+        }
+    }
+    zip_format(hint)
+}
+
 fn zip_format(hint: Option<FormatId>) -> FormatId {
     match hint {
         Some(FormatId::Dotx) => FormatId::Dotx,
+        Some(FormatId::Docm) => FormatId::Docm,
+        Some(FormatId::Dotm) => FormatId::Dotm,
         Some(FormatId::Odt) => FormatId::Odt,
         Some(FormatId::Epub) => FormatId::Epub,
         Some(FormatId::Hwpx) => FormatId::Hwpx,
@@ -816,6 +866,43 @@ mod tests {
 
     const OLE2_MAGIC: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00];
     const ZIP_MAGIC: &[u8] = b"PK\x03\x04\x14\x00\x00\x00";
+
+    #[test]
+    fn detect_format_handles_docm_and_dotm_hints_and_ole2() {
+        let registry = FormatRegistry::new();
+        assert_eq!(
+            registry.detect_format(ZIP_MAGIC, Some(".DOCM"), None),
+            Some(FormatId::Docm)
+        );
+        assert_eq!(
+            registry.detect_format(ZIP_MAGIC, Some(".DOTM"), None),
+            Some(FormatId::Dotm)
+        );
+        assert_eq!(
+            registry.detect_format(
+                ZIP_MAGIC,
+                None,
+                Some("application/vnd.ms-word.document.macroEnabled.12")
+            ),
+            Some(FormatId::Docm)
+        );
+        assert_eq!(
+            registry.detect_format(
+                ZIP_MAGIC,
+                None,
+                Some("application/vnd.ms-word.template.macroEnabled.12")
+            ),
+            Some(FormatId::Dotm)
+        );
+        assert_eq!(
+            registry.detect_format(OLE2_MAGIC, Some("docm"), None),
+            Some(FormatId::Docm)
+        );
+        assert_eq!(
+            registry.detect_format(OLE2_MAGIC, Some("dotm"), None),
+            Some(FormatId::Dotm)
+        );
+    }
 
     #[test]
     fn detect_format_prefers_magic_bytes_and_handles_ole2() {

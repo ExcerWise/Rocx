@@ -119,6 +119,21 @@ pub const REL_TYPE_VIDEO: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/video";
 /// Microsoft Office 2007 relationship type for embedded media payloads (`word/media/*`).
 pub const REL_TYPE_MEDIA: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
+/// Document relationship type for `word/vbaProject.bin`.
+pub const REL_TYPE_VBA_PROJECT: &str =
+    "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
+/// VBA project relationship type for `word/vbaData.xml`.
+pub const REL_TYPE_VBA_DATA: &str =
+    "http://schemas.microsoft.com/office/2006/relationships/wordVbaData";
+/// VBA project relationship type for `word/vbaProjectSignature.bin`.
+pub const REL_TYPE_VBA_PROJECT_SIGNATURE: &str =
+    "http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature";
+/// Relationship type for ActiveX control parts (`word/activeX/activeX*.xml`).
+pub const REL_TYPE_CONTROL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/control";
+/// ActiveX XML relationship type for binary persistence (`word/activeX/activeX*.bin`).
+pub const REL_TYPE_ACTIVEX_CONTROL_BINARY: &str =
+    "http://schemas.microsoft.com/office/2006/relationships/activeXControlBinary";
 
 /// Maximum aggregate relationships allowed across an OPC package.
 pub const MAX_PACKAGE_RELATIONSHIPS: usize = 10_000;

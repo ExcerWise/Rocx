@@ -393,4 +393,100 @@ mod tests {
             other => panic!("expected SelfTestResult, got {other:?}"),
         }
     }
+
+    #[test]
+    fn handle_import_with_registry_preserves_inert_vba_and_activex_for_docm_and_dotm() {
+        use rocx_contracts::{ImportWarningKind, PartId};
+        use rocx_store::{
+            CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_VBA_PROJECT, OoxmlPackage, PackageKind,
+            REL_TYPE_VBA_PROJECT, TargetMode, add_relationship, ensure_raw_part,
+        };
+
+        let mut docm = OoxmlPackage::new_blank_macro_document();
+        let main_id = docm.main_part_id().clone();
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        let ax_id = PartId::new("word/activeX/activeX1.bin").unwrap();
+        let vba_bytes = b"\xD0\xCF\x11\xE0SANDBOX_VBA".to_vec();
+        let ax_bytes = b"SANDBOX_AX".to_vec();
+        ensure_raw_part(
+            &mut docm,
+            vba_id.clone(),
+            CONTENT_TYPE_VBA_PROJECT,
+            vba_bytes.clone(),
+        )
+        .unwrap();
+        ensure_raw_part(
+            &mut docm,
+            ax_id.clone(),
+            CONTENT_TYPE_ACTIVEX_BIN,
+            ax_bytes.clone(),
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut docm,
+            Some(&main_id),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let docm_bytes = docm.to_bytes().unwrap();
+
+        let registry = FormatRegistry::with_builtin_codecs();
+        let resp = handle_import_with_registry(sample_request(FormatId::Docm, docm_bytes), &registry);
+        match resp {
+            WorkerResponse::Ok(payload) => {
+                assert_eq!(payload.format, FormatId::Docm);
+                assert_eq!(payload.package.package_kind(), PackageKind::MacroDocument);
+                assert_eq!(payload.package.raw_part(&vba_id), Some(vba_bytes.as_slice()));
+                assert_eq!(payload.package.raw_part(&ax_id), Some(ax_bytes.as_slice()));
+                assert!(
+                    payload
+                        .warnings
+                        .iter()
+                        .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("inactive"))
+                );
+            }
+            other => panic!("expected Ok payload, got {other:?}"),
+        }
+
+        let mut dotm = OoxmlPackage::new_blank_macro_template();
+        let dotm_main = dotm.main_part_id().clone();
+        ensure_raw_part(
+            &mut dotm,
+            vba_id.clone(),
+            CONTENT_TYPE_VBA_PROJECT,
+            vba_bytes.clone(),
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut dotm,
+            Some(&dotm_main),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let dotm_bytes = dotm.to_bytes().unwrap();
+
+        let edit_req = WorkerRequest::ImportDocument {
+            format: FormatId::Dotm,
+            raw_bytes: dotm_bytes,
+            limits: ResourceLimits::DEFAULT,
+            template_open_mode: TemplateOpenMode::EditTemplate,
+            is_global_normal: false,
+            skip_embedded_media: false,
+            source_file_name: Some("Template.dotm".to_owned()),
+            password: None,
+            capability_token: None,
+        };
+        match handle_import_with_registry(edit_req, &registry) {
+            WorkerResponse::Ok(payload) => {
+                assert_eq!(payload.format, FormatId::Dotm);
+                assert_eq!(payload.package.package_kind(), PackageKind::MacroTemplate);
+                assert_eq!(payload.package.raw_part(&vba_id), Some(vba_bytes.as_slice()));
+            }
+            other => panic!("expected Ok payload, got {other:?}"),
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use rocx_store::{OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace, part_name_key};
+use rocx_store::{OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace, has_vba_macros, part_name_key};
 
 use crate::{FormatId, inspect_hwpx_save_loss, inspect_markdown_save_loss, inspect_odt_save_loss};
 
@@ -152,8 +152,27 @@ pub fn inspect_format_export_loss(pkg: &OoxmlPackage, format: &FormatId) -> Expo
                 i18n_keys: cats.iter().map(|c| c.i18n_key().to_owned()).collect(),
             }
         }
-        FormatId::Docx
-        | FormatId::Dotx
+        FormatId::Docx | FormatId::Dotx => {
+            if has_vba_macros(pkg) {
+                ExportLossReport {
+                    format: format.clone(),
+                    categories: vec![UnifiedLossCategory::EmbeddedObjectsAndMacros.as_str().to_owned()],
+                    i18n_keys: vec![
+                        UnifiedLossCategory::EmbeddedObjectsAndMacros
+                            .i18n_key()
+                            .to_owned(),
+                    ],
+                }
+            } else {
+                ExportLossReport {
+                    format: format.clone(),
+                    categories: Vec::new(),
+                    i18n_keys: Vec::new(),
+                }
+            }
+        }
+        FormatId::Docm
+        | FormatId::Dotm
         | FormatId::Doc
         | FormatId::Wpd
         | FormatId::Pdf
@@ -881,5 +900,48 @@ mod tests {
             hwpx_loss.i18n_keys,
             vec!["exportLoss.loss.mathEquations".to_owned()]
         );
+    }
+
+    #[test]
+    fn macro_enabled_package_reports_loss_only_when_exporting_to_macro_free_ooxml() {
+        use rocx_contracts::PartId;
+        use rocx_store::{
+            CONTENT_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT, TargetMode, add_relationship,
+            ensure_raw_part,
+        };
+
+        let mut pkg = OoxmlPackage::new_blank_macro_document();
+        let main_id = pkg.main_part_id().clone();
+        let vba_id = PartId::new("word/vbaProject.bin").unwrap();
+        ensure_raw_part(
+            &mut pkg,
+            vba_id,
+            CONTENT_TYPE_VBA_PROJECT,
+            b"\xD0\xCF\x11\xE0VBA".to_vec(),
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut pkg,
+            Some(&main_id),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+
+        for fmt in [FormatId::Docx, FormatId::Dotx] {
+            let report = inspect_format_export_loss(&pkg, &fmt);
+            assert!(report.has_loss());
+            assert_eq!(report.categories, vec!["embeddedObjectsAndMacros".to_owned()]);
+            assert_eq!(
+                report.i18n_keys,
+                vec!["exportLoss.loss.embeddedObjectsAndMacros".to_owned()]
+            );
+        }
+
+        for fmt in [FormatId::Docm, FormatId::Dotm] {
+            let report = inspect_format_export_loss(&pkg, &fmt);
+            assert!(!report.has_loss());
+        }
     }
 }

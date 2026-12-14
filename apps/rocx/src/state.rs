@@ -14,7 +14,7 @@ use rocx_contracts::{
 use rocx_i18n::catalog;
 use rocx_recovery::{DocumentId, RecoveryHandle};
 use rocx_sandbox::{RetryTier, SandboxFailureKind};
-use rocx_store::{PackageKind, TemplateUpdateOutcome};
+use rocx_store::TemplateUpdateOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -1048,7 +1048,7 @@ impl DocumentWindowState {
             .as_deref()
             .unwrap_or("Untitled");
         let dirty_mark = if self.is_dirty() { "*" } else { "" };
-        if self.session.package().package_kind() == PackageKind::Template {
+        if self.session.package().package_kind().is_template() {
             let badge = catalog(self.session.locale()).translate("desktop.templateBadge");
             format!(
                 "{doc_name}{dirty_mark} {badge} — {}",

@@ -4,9 +4,7 @@ use rocx_contracts::{PartId, ResourceLimits};
 
 use crate::errors::WarningCollector;
 use crate::namespaces::WML_NS;
-use crate::opc::{
-    CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_STYLES, CONTENT_TYPE_TEMPLATE_MAIN, PackageKind,
-};
+use crate::opc::CONTENT_TYPE_STYLES;
 use crate::package::OoxmlPackage;
 use crate::package_edit::ensure_part;
 use crate::tree::build_ooxml_part;
@@ -532,10 +530,7 @@ pub fn embedded_default_normal_dotx_for_lang(lang_tag: &str) -> OoxmlPackage {
     let limits = ResourceLimits::DEFAULT;
     let mut warnings = WarningCollector::new(limits.max_warnings);
     let doc_id = pkg.main_part_id().clone();
-    let doc_ct = match pkg.package_kind() {
-        PackageKind::Template => CONTENT_TYPE_TEMPLATE_MAIN,
-        PackageKind::Document => CONTENT_TYPE_DOCUMENT_MAIN,
-    };
+    let doc_ct = pkg.package_kind().main_content_type();
     let raw_doc = read_xml_bounded(document_xml.as_bytes(), &limits).expect("static document xml");
     let doc_part =
         build_ooxml_part(doc_id, doc_ct, &raw_doc, &mut warnings).expect("static document part");

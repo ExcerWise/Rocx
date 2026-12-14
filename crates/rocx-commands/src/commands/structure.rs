@@ -2516,9 +2516,12 @@ fn load_master_template_source(
             path.display()
         ))
     })?;
-    if !matches!(fmt, FormatId::Dotx | FormatId::Docx) {
+    if !matches!(
+        fmt,
+        FormatId::Dotx | FormatId::Docx | FormatId::Dotm | FormatId::Docm
+    ) {
         return Err(CommandError::BadRequest(format!(
-            "template `{}` must be a .dotx or .docx OOXML package (got `{}`)",
+            "template `{}` must be a .dotx, .dotm, .docx, or .docm OOXML package (got `{}`)",
             path.display(),
             fmt.as_str()
         )));
@@ -2535,8 +2538,8 @@ fn load_master_template_source(
         &import_opts,
         &rocx_sandbox::SandboxPolicy::standard(),
     )?;
-    let is_dotx =
-        fmt == FormatId::Dotx && sandboxed.import.package.package_kind() == PackageKind::Template;
+    let is_dotx = matches!(fmt, FormatId::Dotx | FormatId::Dotm)
+        && sandboxed.import.package.package_kind().is_template();
     Ok(MasterTemplateSource {
         pkg: sandboxed.import.package,
         resolved_path: Some(path),

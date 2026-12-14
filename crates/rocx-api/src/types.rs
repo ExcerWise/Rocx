@@ -335,6 +335,10 @@ pub enum ConvertFormat {
     Docx,
     /// Word OOXML template (`.dotx`).
     Dotx,
+    /// Macro-enabled Word OOXML document (`.docm`).
+    Docm,
+    /// Macro-enabled Word OOXML template (`.dotm`).
+    Dotm,
     /// CommonMark / GitHub Flavored Markdown (`.md`, `.markdown`).
     #[serde(alias = "md")]
     Markdown,
@@ -380,6 +384,10 @@ impl ConvertFormat {
             Some(Self::Docx)
         } else if normalized.eq_ignore_ascii_case("dotx") {
             Some(Self::Dotx)
+        } else if normalized.eq_ignore_ascii_case("docm") {
+            Some(Self::Docm)
+        } else if normalized.eq_ignore_ascii_case("dotm") {
+            Some(Self::Dotm)
         } else if normalized.eq_ignore_ascii_case("doc") {
             Some(Self::Doc)
         } else if normalized.eq_ignore_ascii_case("md")
@@ -428,6 +436,8 @@ impl ConvertFormat {
         match self {
             Self::Docx => FormatId::Docx,
             Self::Dotx => FormatId::Dotx,
+            Self::Docm => FormatId::Docm,
+            Self::Dotm => FormatId::Dotm,
             Self::Doc => FormatId::Doc,
             Self::Markdown => FormatId::Markdown,
             Self::Odt => FormatId::Odt,
@@ -443,13 +453,15 @@ impl ConvertFormat {
     }
 
     /// Returns the canonical lowercase format string accepted by `file.export` (`"docx"`,
-    /// `"dotx"`, `"doc"`, `"markdown"`, `"odt"`, `"fodt"`, `"hwpx"`, `"pdf"`, `"rtf"`, `"txt"`,
-    /// `"html"`, `"epub"`, `"wpd"`).
+    /// `"dotx"`, `"docm"`, `"dotm"`, `"doc"`, `"markdown"`, `"odt"`, `"fodt"`, `"hwpx"`, `"pdf"`,
+    /// `"rtf"`, `"txt"`, `"html"`, `"epub"`, `"wpd"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Docx => "docx",
             Self::Dotx => "dotx",
+            Self::Docm => "docm",
+            Self::Dotm => "dotm",
             Self::Doc => "doc",
             Self::Markdown => "markdown",
             Self::Odt => "odt",
@@ -465,13 +477,15 @@ impl ConvertFormat {
     }
 
     /// Returns the canonical lowercase file extension without a leading dot (`"docx"`, `"dotx"`,
-    /// `"doc"`, `"md"`, `"odt"`, `"fodt"`, `"hwpx"`, `"pdf"`, `"rtf"`, `"txt"`, `"html"`, `"epub"`,
-    /// `"wpd"`).
+    /// `"docm"`, `"dotm"`, `"doc"`, `"md"`, `"odt"`, `"fodt"`, `"hwpx"`, `"pdf"`, `"rtf"`, `"txt"`,
+    /// `"html"`, `"epub"`, `"wpd"`).
     #[must_use]
     pub const fn extension(self) -> &'static str {
         match self {
             Self::Docx => "docx",
             Self::Dotx => "dotx",
+            Self::Docm => "docm",
+            Self::Dotm => "dotm",
             Self::Doc => "doc",
             Self::Markdown => "md",
             Self::Odt => "odt",

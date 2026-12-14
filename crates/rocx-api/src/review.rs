@@ -728,6 +728,8 @@ fn parse_format_id_str(raw: &str) -> FormatId {
     match raw.trim().to_ascii_lowercase().as_str() {
         "docx" => FormatId::Docx,
         "dotx" => FormatId::Dotx,
+        "docm" => FormatId::Docm,
+        "dotm" => FormatId::Dotm,
         "doc" => FormatId::Doc,
         "odt" => FormatId::Odt,
         "fodt" => FormatId::Fodt,

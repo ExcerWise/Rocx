@@ -1654,7 +1654,7 @@ pub fn open_document_session(
         .import_with_auto_detect(&bytes, ext, None, &opts)
         .map_err(|e| ProfileError::Engine(e.to_string()))?;
 
-    let template_update = if result.package.package_kind() == PackageKind::Document {
+    let template_update = if result.package.package_kind().is_document() {
         let trusted_dir = resolve_confined_templates_dir(profile, &config.sandbox);
         apply_attached_template_on_open(
             &mut result.package,
@@ -1676,7 +1676,8 @@ pub fn open_document_session(
     }
 
     let session_source_path = if matches!(action, OpenAction::OpenAsCopy)
-        || (result.format == FormatId::Dotx && result.package.package_kind() == PackageKind::Document)
+        || (matches!(result.format, FormatId::Dotx | FormatId::Dotm)
+            && result.package.package_kind() == PackageKind::Document)
     {
         None
     } else {
