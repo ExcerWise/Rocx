@@ -986,6 +986,30 @@ pub fn remove_relationship(
     Ok(removed)
 }
 
+pub(crate) fn remove_empty_rels_part(
+    pkg: &mut OoxmlPackage,
+    owner: Option<&PartId>,
+) -> Result<Option<PartId>, StoreError> {
+    if !pkg.relationships.for_owner(owner).is_empty() {
+        return Ok(None);
+    }
+    let rels_id = rels_part_for(owner)?;
+    let rels_key = part_name_key(rels_id.as_str());
+    let Some(actual_id) = find_part_key_case_insensitive(&pkg.parts, &rels_key) else {
+        return Ok(None);
+    };
+    let mut next_parts = (*pkg.parts).clone();
+    next_parts.remove(&actual_id);
+    let mut next_ct = (*pkg.content_types).clone();
+    if next_ct.remove_override(actual_id.as_str()) {
+        let next_ct_xml = sync_content_types_bytes(&pkg.content_types_xml, &next_ct)?;
+        pkg.content_types = Arc::new(next_ct);
+        pkg.content_types_xml = Arc::from(next_ct_xml);
+    }
+    pkg.parts = Arc::new(next_parts);
+    Ok(Some(actual_id))
+}
+
 /// Switches the main document content type across `.docx`, `.dotx`, `.docm`, and `.dotm`.
 pub fn set_main_document_content_type(
     pkg: &mut OoxmlPackage,

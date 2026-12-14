@@ -1,6 +1,6 @@
 //! Structured undoable DrawingML chart (`word/charts/chart*.xml`) inspection and editing ops.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rocx_contracts::{NodeId, PartId};
@@ -19,7 +19,9 @@ use crate::ops::{
     find_element_indexed, has_revision_ancestor, subtree_has_revision_markup, validate_non_empty_xml,
 };
 use crate::package::OoxmlPackage;
-use crate::package_edit::{ensure_part, remove_part, remove_relationship};
+use crate::package_edit::{
+    ensure_part, remove_empty_rels_part, remove_part, remove_relationship,
+};
 use crate::tree::{
     ElementMeta, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart,
     OoxmlText, PartIndex,
@@ -1334,6 +1336,7 @@ fn detach_external_data_rel(
         .is_some()
         && let Ok(rels_part) = rels_part_for(Some(chart_part_id))
     {
+        remove_empty_rels_part(pkg, Some(chart_part_id)).map_err(map_store_err)?;
         push_unique_part(touched_parts, rels_part);
     }
     if let Some(rel) = rel_opt
@@ -1630,22 +1633,81 @@ fn build_default_axis(
     builder.elem(alloc, kind, Vec::new(), children)
 }
 
-fn collect_axis_ids(plot_area: &OoxmlElement) -> Vec<(u64, String)> {
-    let mut out = Vec::new();
+struct ExtractedFirstPlot {
+    converted_series: Vec<OoxmlNode>,
+    first_ax_ids: Vec<u64>,
+    other_plot_ax_ids: BTreeSet<u64>,
+    other_nodes: Vec<OoxmlNode>,
+}
+
+fn is_axis_element_name(name: &str) -> bool {
+    matches!(name, "catAx" | "valAx" | "dateAx" | "serAx")
+}
+
+fn axis_id_of(ax: &OoxmlElement) -> Option<u64> {
+    child_val_str(ax, "axId")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&id| id > 0)
+}
+
+fn collect_plot_ax_id_refs(plot_el: &OoxmlElement) -> Vec<u64> {
+    plot_el
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| e.local_name.as_ref() == "axId")
+        .filter_map(|e| attr_local(e, "val").and_then(|s| s.parse::<u64>().ok()))
+        .filter(|&id| id > 0)
+        .collect()
+}
+
+fn extract_first_plot_info(
+    plot_area: &OoxmlElement,
+    target: ChartPlotKind,
+    builder: &ChartXmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Result<ExtractedFirstPlot, StoreRejection> {
+    let mut converted_series = Vec::new();
+    let mut first_ax_ids = Vec::new();
+    let mut other_plot_ax_ids = BTreeSet::new();
+    let mut other_nodes = Vec::new();
+    let mut replaced_first_plot = false;
     for c in &plot_area.children {
         let Some(ce) = c.as_element() else {
+            other_nodes.push(c.clone());
             continue;
         };
-        if matches!(ce.local_name.as_ref(), "catAx" | "valAx" | "dateAx" | "serAx") {
-            let id = child_val_str(ce, "axId")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            if id > 0 {
-                out.push((id, ce.local_name.as_ref().to_owned()));
+        let name = ce.local_name.as_ref();
+        if is_plot_element_name(name) && !replaced_first_plot {
+            replaced_first_plot = true;
+            first_ax_ids = collect_plot_ax_id_refs(ce);
+            for sc in &ce.children {
+                if let Some(ser) = sc.as_element().filter(|e| e.local_name.as_ref() == "ser") {
+                    converted_series.push(OoxmlNode::Element(
+                        convert_series_for_target_kind(ser, target, builder, alloc),
+                    ));
+                }
             }
+        } else {
+            if is_plot_element_name(name) {
+                for id in collect_plot_ax_id_refs(ce) {
+                    other_plot_ax_ids.insert(id);
+                }
+            }
+            other_nodes.push(c.clone());
         }
     }
-    out
+    if !replaced_first_plot {
+        return Err(StoreRejection::InvalidOperation(
+            "chart plotArea does not contain a plot element".to_owned(),
+        ));
+    }
+    Ok(ExtractedFirstPlot {
+        converted_series,
+        first_ax_ids,
+        other_plot_ax_ids,
+        other_nodes,
+    })
 }
 
 fn apply_set_chart_type(
@@ -1659,58 +1721,24 @@ fn apply_set_chart_type(
     let plot_area = find_child_local(chart_el, "plotArea")
         .ok_or_else(|| StoreRejection::InvalidOperation("missing <c:plotArea>".to_owned()))?;
 
-    let (converted_series, existing_other) =
-        extract_first_plot_series(plot_area, target, builder, alloc)?;
+    let mut extracted = extract_first_plot_info(plot_area, target, builder, alloc)?;
     let mut plot_children = build_plot_header_children(target, builder, alloc);
-    plot_children.extend(converted_series);
+    plot_children.append(&mut extracted.converted_series);
     append_plot_footer_children(target, &mut plot_children, builder, alloc);
 
-    let (adjusted_other, final_axes) =
-        sync_axes_for_target_kind(plot_area, existing_other, target, &mut plot_children, builder, alloc);
+    let (adjusted_other, final_axes) = sync_axes_for_target_kind(
+        extracted,
+        target,
+        &mut plot_children,
+        builder,
+        alloc,
+    );
     let new_plot = builder.elem(alloc, target.xml_local_name(), Vec::new(), plot_children);
     let pa_children = splice_plot_and_axes(adjusted_other, new_plot, final_axes);
 
     let next_pa = plot_area.with_children(pa_children);
     let next_chart = replace_or_insert_child(chart_el, "plotArea", next_pa);
     Ok(replace_or_insert_child(root, "chart", next_chart))
-}
-
-fn extract_first_plot_series(
-    plot_area: &OoxmlElement,
-    target: ChartPlotKind,
-    builder: &ChartXmlBuilder,
-    alloc: &mut NodeIdAllocator,
-) -> Result<(Vec<OoxmlNode>, Vec<OoxmlNode>), StoreRejection> {
-    let mut converted_series = Vec::new();
-    let mut existing_other = Vec::new();
-    let mut replaced_first_plot = false;
-    for c in &plot_area.children {
-        let Some(ce) = c.as_element() else {
-            existing_other.push(c.clone());
-            continue;
-        };
-        let name = ce.local_name.as_ref();
-        if is_plot_element_name(name) && !replaced_first_plot {
-            replaced_first_plot = true;
-            for sc in &ce.children {
-                if let Some(ser) = sc.as_element().filter(|e| e.local_name.as_ref() == "ser") {
-                    converted_series.push(OoxmlNode::Element(
-                        convert_series_for_target_kind(ser, target, builder, alloc),
-                    ));
-                }
-            }
-        } else if matches!(name, "catAx" | "valAx" | "dateAx" | "serAx") && !target.uses_axes() {
-            continue;
-        } else {
-            existing_other.push(c.clone());
-        }
-    }
-    if !replaced_first_plot {
-        return Err(StoreRejection::InvalidOperation(
-            "chart plotArea does not contain a plot element".to_owned(),
-        ));
-    }
-    Ok((converted_series, existing_other))
 }
 
 fn build_plot_header_children(
@@ -1788,113 +1816,185 @@ fn append_plot_footer_children(
     }
 }
 
+fn target_axis_spec(target: ChartPlotKind) -> ((&'static str, &'static str), (&'static str, &'static str)) {
+    if target.uses_xy_values() {
+        (("valAx", "b"), ("valAx", "l"))
+    } else if target == ChartPlotKind::Bar {
+        (("catAx", "l"), ("valAx", "b"))
+    } else {
+        (("catAx", "b"), ("valAx", "l"))
+    }
+}
+
+fn rewrite_axis_element(
+    ax: &OoxmlElement,
+    tag: &str,
+    ax_pos: &str,
+    cross_id: u64,
+    builder: &ChartXmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let with_pos = replace_or_insert_child(ax, "axPos", builder.val_elem(alloc, "axPos", ax_pos));
+    let with_cross = replace_or_insert_child(
+        &with_pos,
+        "crossAx",
+        builder.val_elem(alloc, "crossAx", &cross_id.to_string()),
+    );
+    builder.elem(alloc, tag, with_cross.attributes.to_vec(), with_cross.children.to_vec())
+}
+
+fn pick_first_plot_xy_axis_ids(
+    extracted: &ExtractedFirstPlot,
+    owned_ids: &BTreeSet<u64>,
+) -> (Option<u64>, Option<u64>) {
+    let mut candidates: Vec<(u64, &str, Option<&str>)> = Vec::new();
+    for node in &extracted.other_nodes {
+        let Some(ax) = node.as_element().filter(|e| is_axis_element_name(e.local_name.as_ref()))
+        else {
+            continue;
+        };
+        let Some(id) = axis_id_of(ax) else {
+            continue;
+        };
+        if owned_ids.contains(&id) {
+            candidates.push((id, ax.local_name.as_ref(), child_val_str(ax, "axPos")));
+        }
+    }
+    let y_id = candidates
+        .iter()
+        .find(|(_, kind, _)| *kind == "valAx")
+        .or_else(|| candidates.iter().find(|(_, _, pos)| matches!(pos, Some("l" | "r"))))
+        .map(|(id, _, _)| *id);
+    let x_id = candidates
+        .iter()
+        .find(|(id, kind, _)| Some(*id) != y_id && *kind != "valAx")
+        .or_else(|| candidates.iter().find(|(id, _, _)| Some(*id) != y_id))
+        .map(|(id, _, _)| *id);
+    (x_id, y_id)
+}
+
 fn sync_axes_for_target_kind(
-    plot_area: &OoxmlElement,
-    mut existing_other: Vec<OoxmlNode>,
+    extracted: ExtractedFirstPlot,
     target: ChartPlotKind,
     plot_children: &mut Vec<OoxmlNode>,
     builder: &ChartXmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) -> (Vec<OoxmlNode>, Vec<OoxmlNode>) {
-    let mut final_axes = Vec::new();
-    if !target.uses_axes() {
-        return (existing_other, final_axes);
+    let mut owned_ids = BTreeSet::new();
+    for &id in &extracted.first_ax_ids {
+        owned_ids.insert(id);
     }
-    let mut ax_ids = collect_axis_ids(plot_area);
-    let needs_two_val = target.uses_xy_values();
-    let has_cat = ax_ids.iter().any(|(_, k)| k != "valAx");
-    let val_count = ax_ids.iter().filter(|(_, k)| k == "valAx").count();
-    if ax_ids.is_empty() {
-        ax_ids.clear();
-        let (ax1_kind, ax1_pos, ax2_pos) = if target == ChartPlotKind::Bar {
-            ("catAx", "l", "b")
-        } else if needs_two_val {
-            ("valAx", "b", "l")
-        } else {
-            ("catAx", "b", "l")
-        };
-        final_axes.push(OoxmlNode::Element(build_default_axis(
-            ax1_kind, 1, ax1_pos, 2, false, builder, alloc,
-        )));
-        final_axes.push(OoxmlNode::Element(build_default_axis(
-            "valAx", 2, ax2_pos, 1, true, builder, alloc,
-        )));
-        ax_ids.push((1, ax1_kind.to_owned()));
-        ax_ids.push((2, "valAx".to_owned()));
-    } else if needs_two_val && val_count < 2 {
-        let mut converted = false;
-        existing_other = existing_other
-            .into_iter()
-            .map(|node| {
-                let Some(ax) = node.as_element() else {
-                    return node;
-                };
-                if !converted
-                    && matches!(ax.local_name.as_ref(), "catAx" | "dateAx" | "serAx")
-                {
-                    converted = true;
-                    OoxmlNode::Element(builder.elem(
-                        alloc,
-                        "valAx",
-                        ax.attributes.to_vec(),
-                        ax.children.to_vec(),
-                    ))
-                } else {
-                    node
+    if owned_ids.is_empty() {
+        for node in &extracted.other_nodes {
+            if let Some(ax) = node.as_element().filter(|e| is_axis_element_name(e.local_name.as_ref()))
+                && let Some(id) = axis_id_of(ax)
+                && !extracted.other_plot_ax_ids.contains(&id)
+            {
+                owned_ids.insert(id);
+                if owned_ids.len() >= 2 {
+                    break;
                 }
-            })
-            .collect();
-        if !converted {
-            let next_id = ax_ids.iter().map(|(id, _)| *id).max().unwrap_or(0) + 1;
-            let cross = ax_ids.first().map_or(1, |(id, _)| *id);
-            final_axes.push(OoxmlNode::Element(build_default_axis(
-                "valAx", next_id, "b", cross, false, builder, alloc,
-            )));
-            ax_ids.push((next_id, "valAx".to_owned()));
+            }
         }
-    } else if !needs_two_val && !has_cat {
-        let mut converted = false;
-        existing_other = existing_other
+    }
+
+    if !target.uses_axes() {
+        let kept = extracted
+            .other_nodes
             .into_iter()
-            .map(|node| {
-                let Some(ax) = node.as_element() else {
-                    return node;
+            .filter(|node| {
+                let Some(ax) = node.as_element().filter(|e| is_axis_element_name(e.local_name.as_ref()))
+                else {
+                    return true;
                 };
-                let pos = child_val_str(ax, "axPos");
-                if !converted && ax.local_name.as_ref() == "valAx" && !matches!(pos, Some("l" | "r"))
-                {
-                    converted = true;
-                    OoxmlNode::Element(builder.elem(
-                        alloc,
-                        "catAx",
-                        ax.attributes.to_vec(),
-                        ax.children.to_vec(),
-                    ))
-                } else {
-                    node
-                }
+                axis_id_of(ax).is_none_or(|id| {
+                    !owned_ids.contains(&id) || extracted.other_plot_ax_ids.contains(&id)
+                })
             })
             .collect();
-        existing_other = rewrite_bar_axis_positions(
-            existing_other,
-            target == ChartPlotKind::Bar,
-            builder,
-            alloc,
-        );
-    } else {
-        existing_other = rewrite_bar_axis_positions(
-            existing_other,
-            target == ChartPlotKind::Bar,
-            builder,
-            alloc,
-        );
+        return (kept, Vec::new());
     }
-    for (id, _) in ax_ids.into_iter().take(2) {
+
+    let max_existing = extracted
+        .other_nodes
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| is_axis_element_name(e.local_name.as_ref()))
+        .filter_map(|e| axis_id_of(e))
+        .chain(extracted.first_ax_ids.iter().copied())
+        .chain(extracted.other_plot_ax_ids.iter().copied())
+        .max()
+        .unwrap_or(0);
+
+    let (x_cand, y_cand) = pick_first_plot_xy_axis_ids(&extracted, &owned_ids);
+    let mut next_id = max_existing + 1;
+    let x_shared = x_cand.is_some_and(|id| extracted.other_plot_ax_ids.contains(&id));
+    let y_shared = y_cand.is_some_and(|id| extracted.other_plot_ax_ids.contains(&id));
+
+    let ((x_tag, x_pos), (y_tag, y_pos)) = target_axis_spec(target);
+    let keep_shared_x = x_shared && !target.uses_xy_values() && target != ChartPlotKind::Bar;
+    let x_id = match x_cand {
+        Some(id) if !x_shared || keep_shared_x => id,
+        _ => {
+            let id = next_id;
+            next_id += 1;
+            id
+        }
+    };
+    let y_id = match y_cand {
+        Some(id) if !y_shared => id,
+        _ => {
+            let id = next_id;
+            let _ = next_id;
+            id
+        }
+    };
+
+    let mut found_x = false;
+    let mut found_y = false;
+    let adjusted_other: Vec<OoxmlNode> = extracted
+        .other_nodes
+        .into_iter()
+        .map(|node| {
+            let Some(ax) = node.as_element().filter(|e| is_axis_element_name(e.local_name.as_ref()))
+            else {
+                return node;
+            };
+            let Some(id) = axis_id_of(ax) else {
+                return node;
+            };
+            if id == x_id && !x_shared {
+                found_x = true;
+                OoxmlNode::Element(rewrite_axis_element(ax, x_tag, x_pos, y_id, builder, alloc))
+            } else if id == x_id && x_shared {
+                found_x = true;
+                node
+            } else if id == y_id && !y_shared {
+                found_y = true;
+                OoxmlNode::Element(rewrite_axis_element(ax, y_tag, y_pos, x_id, builder, alloc))
+            } else {
+                node
+            }
+        })
+        .collect();
+
+    let mut final_axes = Vec::new();
+    if !found_x {
+        final_axes.push(OoxmlNode::Element(build_default_axis(
+            x_tag, x_id, x_pos, y_id, false, builder, alloc,
+        )));
+    }
+    if !found_y {
+        final_axes.push(OoxmlNode::Element(build_default_axis(
+            y_tag, y_id, y_pos, x_id, true, builder, alloc,
+        )));
+    }
+    for id in [x_id, y_id] {
         plot_children.push(OoxmlNode::Element(
             builder.val_elem(alloc, "axId", &id.to_string()),
         ));
     }
-    (existing_other, final_axes)
+    (adjusted_other, final_axes)
 }
 
 fn splice_plot_and_axes(
@@ -1905,13 +2005,15 @@ fn splice_plot_and_axes(
     let mut pa_children = Vec::new();
     let mut inserted_plot = false;
     for node in existing_other {
-        let is_post_plot = node.as_element().is_some_and(|e| {
-            matches!(
-                e.local_name.as_ref(),
-                "valAx" | "catAx" | "dateAx" | "serAx" | "dTable" | "spPr" | "extLst"
-            )
+        let is_post_first_plot = node.as_element().is_some_and(|e| {
+            let name = e.local_name.as_ref();
+            is_plot_element_name(name)
+                || matches!(
+                    name,
+                    "valAx" | "catAx" | "dateAx" | "serAx" | "dTable" | "spPr" | "extLst"
+                )
         });
-        if !inserted_plot && is_post_plot {
+        if !inserted_plot && is_post_first_plot {
             pa_children.push(OoxmlNode::Element(Arc::clone(&new_plot)));
             inserted_plot = true;
         }
@@ -1922,38 +2024,6 @@ fn splice_plot_and_axes(
     }
     pa_children.extend(final_axes);
     pa_children
-}
-
-fn rewrite_bar_axis_positions(
-    nodes: Vec<OoxmlNode>,
-    horizontal_bar: bool,
-    builder: &ChartXmlBuilder,
-    alloc: &mut NodeIdAllocator,
-) -> Vec<OoxmlNode> {
-    nodes
-        .into_iter()
-        .map(|node| {
-            let Some(ax) = node.as_element() else {
-                return node;
-            };
-            let name = ax.local_name.as_ref();
-            if !matches!(name, "catAx" | "valAx" | "dateAx" | "serAx") {
-                return node;
-            }
-            let target_pos = match (name == "valAx", horizontal_bar) {
-                (true, true) => "b",
-                (true, false) => "l",
-                (false, true) => "l",
-                (false, false) => "b",
-            };
-            let next_ax = replace_or_insert_child(
-                ax,
-                "axPos",
-                builder.val_elem(alloc, "axPos", target_pos),
-            );
-            OoxmlNode::Element(next_ax)
-        })
-        .collect()
 }
 
 fn validate_axis_bounds(update: &ChartAxisBoundsUpdate) -> Result<(), StoreRejection> {
@@ -1991,21 +2061,33 @@ fn validate_axis_bounds(update: &ChartAxisBoundsUpdate) -> Result<(), StoreRejec
     Ok(())
 }
 
+fn is_horizontal_xy_val_axis(ax: &OoxmlElement, ax_idx: usize) -> bool {
+    match child_val_str(ax, "axPos") {
+        Some("b" | "t") => true,
+        Some("l" | "r") => false,
+        _ => ax_idx == 0,
+    }
+}
+
 fn axis_matches_target(
     ax: &OoxmlElement,
     cat_seen: usize,
     val_seen: usize,
+    all_val_axes: bool,
+    ax_idx: usize,
     target: ChartAxisTarget,
 ) -> bool {
-    let is_val = ax.local_name.as_ref() == "valAx";
+    let is_val_role = if all_val_axes {
+        !is_horizontal_xy_val_axis(ax, ax_idx)
+    } else {
+        ax.local_name.as_ref() == "valAx"
+    };
     match target {
-        ChartAxisTarget::PrimaryValue => is_val && val_seen == 0,
-        ChartAxisTarget::SecondaryValue => is_val && val_seen == 1,
-        ChartAxisTarget::PrimaryCategory => !is_val && cat_seen == 0,
-        ChartAxisTarget::SecondaryCategory => !is_val && cat_seen == 1,
-        ChartAxisTarget::ByAxId(id) => {
-            child_val_str(ax, "axId").and_then(|s| s.parse::<u64>().ok()) == Some(id)
-        }
+        ChartAxisTarget::PrimaryValue => is_val_role && val_seen == 0,
+        ChartAxisTarget::SecondaryValue => is_val_role && val_seen == 1,
+        ChartAxisTarget::PrimaryCategory => !is_val_role && cat_seen == 0,
+        ChartAxisTarget::SecondaryCategory => !is_val_role && cat_seen == 1,
+        ChartAxisTarget::ByAxId(id) => axis_id_of(ax) == Some(id),
     }
 }
 
@@ -2136,6 +2218,14 @@ fn apply_set_chart_axis_bounds(
     let plot_area = find_child_local(chart_el, "plotArea")
         .ok_or_else(|| StoreRejection::InvalidOperation("missing <c:plotArea>".to_owned()))?;
 
+    let all_val_axes = !plot_area
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| is_axis_element_name(e.local_name.as_ref()))
+        .any(|e| e.local_name.as_ref() != "valAx");
+
+    let mut ax_idx = 0usize;
     let mut cat_seen = 0usize;
     let mut val_seen = 0usize;
     let mut matched = false;
@@ -2147,11 +2237,13 @@ fn apply_set_chart_axis_bounds(
             continue;
         };
         let name = ax.local_name.as_ref();
-        if !matches!(name, "catAx" | "valAx" | "dateAx" | "serAx") {
+        if !is_axis_element_name(name) {
             next_children.push(c.clone());
             continue;
         }
-        if !matched && axis_matches_target(ax, cat_seen, val_seen, update.target) {
+        if !matched
+            && axis_matches_target(ax, cat_seen, val_seen, all_val_axes, ax_idx, update.target)
+        {
             matched = true;
             next_children.push(OoxmlNode::Element(update_axis_element(
                 ax, update, builder, alloc,
@@ -2159,11 +2251,17 @@ fn apply_set_chart_axis_bounds(
         } else {
             next_children.push(c.clone());
         }
-        if name == "valAx" {
+        let is_val_role = if all_val_axes {
+            !is_horizontal_xy_val_axis(ax, ax_idx)
+        } else {
+            name == "valAx"
+        };
+        if is_val_role {
             val_seen += 1;
         } else {
             cat_seen += 1;
         }
+        ax_idx += 1;
     }
 
     if !matched {
@@ -2383,6 +2481,8 @@ mod tests {
         assert_eq!(edited_sum.series[0].values, vec![12.5, 25.0, 37.5, 50.0]);
         assert!(edited_pkg.raw_part(&xlsx_id).is_none());
         assert!(edited_pkg.relationships().find_by_id(Some(&chart_id), "rIdExt1").is_none());
+        let chart_rels_id = PartId::new("word/charts/_rels/chart1.xml.rels").unwrap();
+        assert!(edited_pkg.part(&chart_rels_id).is_none());
 
         // Undo restores externalData, .rels entry, .xlsx raw part, and old series cache.
         store.undo().expect("undo");
@@ -2394,6 +2494,7 @@ mod tests {
         assert_eq!(undone_sum.series[0].values, vec![10.0, 20.0, 30.0]);
         assert!(undone_pkg.raw_part(&xlsx_id).is_some());
         assert!(undone_pkg.relationships().find_by_id(Some(&chart_id), "rIdExt1").is_some());
+        assert!(undone_pkg.part(&chart_rels_id).is_some());
 
         // Redo reapplies cleanly.
         store.redo().expect("redo");
@@ -2638,5 +2739,130 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn set_chart_type_preserves_combo_axes_and_fixes_horz_bar_to_scatter_and_xy_bounds() {
+        let chart_xml = format!(
+            r#"<c:chartSpace xmlns:c="{CHART_NS}" xmlns:a="{DRAWINGML_NS}">
+  <c:chart>
+    <c:plotArea>
+      <c:barChart>
+        <c:barDir val="bar"/><c:grouping val="clustered"/>
+        <c:ser><c:idx val="0"/><c:order val="0"/>
+          <c:tx><c:v>Horz</c:v></c:tx>
+          <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strLit></c:cat>
+          <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numLit></c:val>
+        </c:ser>
+        <c:axId val="1"/><c:axId val="2"/>
+      </c:barChart>
+      <c:lineChart>
+        <c:ser><c:idx val="1"/><c:order val="1"/>
+          <c:tx><c:v>SecLine</c:v></c:tx>
+          <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>5</c:v></c:pt><c:pt idx="1"><c:v>15</c:v></c:pt></c:numLit></c:val>
+        </c:ser>
+        <c:axId val="1"/><c:axId val="3"/>
+      </c:lineChart>
+      <c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="l"/></c:catAx>
+      <c:valAx><c:axId val="2"/><c:scaling><c:min val="0"/><c:max val="50"/></c:scaling><c:axPos val="b"/></c:valAx>
+      <c:valAx><c:axId val="3"/><c:scaling><c:min val="0"/><c:max val="30"/></c:scaling><c:axPos val="r"/></c:valAx>
+    </c:plotArea>
+  </c:chart>
+</c:chartSpace>"#
+        );
+        let (pkg, _) = build_chart_test_pkg(&chart_xml, false);
+        let did = find_first_drawing_id(&pkg);
+        let mut store = TreePackageStore::new(pkg);
+
+        // Converting first plot (BarHorz) in combo to Pie must keep shared axId=1 and secondary axId=3 untouched!
+        store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::SetChartType {
+                    drawing_id: did,
+                    kind: ChartPlotKind::Pie,
+                }],
+                TransactionOptions::interactive(),
+            )
+            .expect("combo horz -> pie");
+        let pie_sum = read_chart_summary(store.package(), store.package().main_part_id(), did).unwrap();
+        assert_eq!(pie_sum.plot_kind, Some(ChartPlotKind::Pie));
+        assert!(pie_sum.axes.iter().any(|a| a.ax_id == 1));
+        assert!(pie_sum.axes.iter().any(|a| a.ax_id == 3 && a.pos.as_deref() == Some("r")));
+        assert!(!pie_sum.axes.iter().any(|a| a.ax_id == 2));
+
+        store.undo().expect("undo to bar horz");
+
+        // Single-plot BarHorz -> Scatter converts catAx("l") -> valAx("b") and valAx("b") -> valAx("l")
+        let single_horz = format!(
+            r#"<c:chartSpace xmlns:c="{CHART_NS}" xmlns:a="{DRAWINGML_NS}">
+  <c:chart><c:plotArea>
+    <c:barChart><c:barDir val="bar"/>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:strLit></c:cat>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:axId val="10"/><c:axId val="20"/>
+    </c:barChart>
+    <c:catAx><c:axId val="10"/><c:scaling/><c:axPos val="l"/></c:catAx>
+    <c:valAx><c:axId val="20"/><c:scaling><c:min val="5"/><c:max val="25"/></c:scaling><c:axPos val="b"/></c:valAx>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let (pkg2, _) = build_chart_test_pkg(&single_horz, false);
+        let did2 = find_first_drawing_id(&pkg2);
+        let mut s2 = TreePackageStore::new(pkg2);
+        s2.transact_story(
+            StoryScope::Body,
+            [TreeDocOp::SetChartType {
+                drawing_id: did2,
+                kind: ChartPlotKind::Scatter,
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("horz -> scatter");
+        let sc_sum = read_chart_summary(s2.package(), s2.package().main_part_id(), did2).unwrap();
+        assert_eq!(sc_sum.plot_kind, Some(ChartPlotKind::Scatter));
+        let ax10 = sc_sum.axes.iter().find(|a| a.ax_id == 10).unwrap();
+        let ax20 = sc_sum.axes.iter().find(|a| a.ax_id == 20).unwrap();
+        assert_eq!(ax10.kind, "valAx");
+        assert_eq!(ax10.pos.as_deref(), Some("b"));
+        assert_eq!(ax20.kind, "valAx");
+        assert_eq!(ax20.pos.as_deref(), Some("l"));
+        assert_eq!(ax20.min, Some(5.0));
+
+        // PrimaryValue targets Y axis (20, "l") and PrimaryCategory targets X axis (10, "b") on Scatter.
+        s2.transact_story(
+            StoryScope::Body,
+            [
+                TreeDocOp::SetChartAxisBounds {
+                    drawing_id: did2,
+                    update: ChartAxisBoundsUpdate {
+                        target: ChartAxisTarget::PrimaryValue,
+                        min: Some(Some(0.0)),
+                        max: Some(Some(100.0)),
+                        reversed: None,
+                        log_base: None,
+                        title: None,
+                    },
+                },
+                TreeDocOp::SetChartAxisBounds {
+                    drawing_id: did2,
+                    update: ChartAxisBoundsUpdate {
+                        target: ChartAxisTarget::PrimaryCategory,
+                        min: Some(Some(1.0)),
+                        max: Some(Some(10.0)),
+                        reversed: None,
+                        log_base: None,
+                        title: None,
+                    },
+                },
+            ],
+            TransactionOptions::interactive(),
+        )
+        .expect("xy scatter axis targeting");
+        let sc_after = read_chart_summary(s2.package(), s2.package().main_part_id(), did2).unwrap();
+        assert_eq!(sc_after.axes.iter().find(|a| a.ax_id == 20).unwrap().max, Some(100.0));
+        assert_eq!(sc_after.axes.iter().find(|a| a.ax_id == 10).unwrap().min, Some(1.0));
     }
 }

@@ -4565,13 +4565,30 @@ fn paint_diagram_run(
     }
     let color = smartart_run_color_for_fill(run.color, effective_fill, dark_canvas);
     let flags = pack_synthesis_flags(run.synthesis);
+    let is_rotated = matches!(
+        run.vertical_orientation,
+        VerticalRunOrientation::RotatedCcw90 | VerticalRunOrientation::RotatedCw90
+    ) && run.x_pt.is_finite()
+        && run.baseline_y_pt.is_finite();
+    let is_cw = run.vertical_orientation == VerticalRunOrientation::RotatedCw90;
     let glyphs: Vec<PositionedGlyph> = run
         .glyphs
         .iter()
-        .map(|g| PositionedGlyph {
-            glyph_id: g.glyph_id,
-            x: g.x_pt,
-            y: g.y_pt,
+        .map(|g| {
+            if is_rotated && warp.is_none() {
+                let (lx, ly) = rotated_local_xy(run.x_pt, run.baseline_y_pt, is_cw, g.x_pt, g.y_pt);
+                PositionedGlyph {
+                    glyph_id: g.glyph_id,
+                    x: lx as f32,
+                    y: ly as f32,
+                }
+            } else {
+                PositionedGlyph {
+                    glyph_id: g.glyph_id,
+                    x: g.x_pt,
+                    y: g.y_pt,
+                }
+            }
         })
         .collect();
     if let Some((freg, wctx)) = warp {
@@ -4581,6 +4598,15 @@ fn paint_diagram_run(
             sem.record_glyph_run(run, cmd_idx);
         }
         return;
+    }
+    if is_rotated {
+        let angle = if is_cw {
+            std::f64::consts::FRAC_PI_2
+        } else {
+            -std::f64::consts::FRAC_PI_2
+        };
+        let run_xf = kurbo::Affine::translate((run.x_pt, run.baseline_y_pt)) * kurbo::Affine::rotate(angle);
+        list.push(DisplayCommand::PushTransform(run_xf));
     }
     let glyph_cmd_idx = list.commands.len();
     push_glyph_run(
@@ -4592,6 +4618,9 @@ fn paint_diagram_run(
         glyphs,
         list,
     );
+    if is_rotated {
+        list.push(DisplayCommand::PopTransform);
+    }
     if list.commands.len() > glyph_cmd_idx
         && let Some(sem) = semantics
     {
@@ -11767,5 +11796,78 @@ mod tests {
             panic!("expected StrokePathBrush");
         };
         assert_ne!(dark_first.style.brush, first.style.brush);
+    }
+
+    #[test]
+    fn paint_diagram_run_rotates_vertical_chart_axis_titles() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_CHART, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+        use super::{PaintOptions, paint_document_layout};
+        use crate::DisplayCommand;
+
+        const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        const C_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:c="{C_NS}">
+  <w:body>
+    <w:p><w:r><w:drawing><wp:inline><wp:extent cx="4572000" cy="3048000"/><a:graphic><a:graphicData uri="{C_NS}"><c:chart r:id="rIdC"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>"#
+        );
+        let chart_xml = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}" xmlns:a="{A_NS}"><c:chart><c:plotArea>
+  <c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart>
+  <c:lineChart><c:ser><c:idx val="1"/><c:order val="1"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>50</c:v></c:pt><c:pt idx="1"><c:v>75</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="3"/></c:lineChart>
+  <c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/></c:catAx>
+  <c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="l"/><c:title><c:tx><c:rich><a:p><a:r><a:t>LeftY</a:t></a:r></a:p></c:rich></c:tx></c:title></c:valAx>
+  <c:valAx><c:axId val="3"/><c:scaling/><c:axPos val="r"/><c:title><c:tx><c:rich><a:p><a:r><a:t>RightY</a:t></a:r></a:p></c:rich></c:tx></c:title></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>"#
+        );
+        let root_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#);
+        let doc_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdC" Type="{REL_TYPE_CHART}" Target="charts/chart1.xml"/></Relationships>"#);
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".into(), ct.as_bytes()),
+            ("_rels/.rels".into(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".into(), doc_rels.as_bytes()),
+            ("word/document.xml".into(), doc_xml.as_bytes()),
+            ("word/styles.xml".into(), format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/settings.xml".into(), format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/charts/chart1.xml".into(), chart_xml.as_bytes()),
+        ]).unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let pages = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+
+        let cmds = &pages[0].commands;
+        let rotated_glyph_runs = cmds
+            .windows(3)
+            .filter(|w| {
+                matches!(
+                    w,
+                    [
+                        DisplayCommand::PushTransform(xf),
+                        DisplayCommand::DrawGlyphRun { .. },
+                        DisplayCommand::PopTransform
+                    ] if xf.as_coeffs()[1].abs() > 0.9
+                )
+            })
+            .count();
+        assert_eq!(rotated_glyph_runs, 2, "expected -90 and +90 rotated chart axis titles");
     }
 }

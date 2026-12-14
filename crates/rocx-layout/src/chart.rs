@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use kurbo::{BezPath, Ellipse, Point, Rect, Shape};
 use rocx_contracts::{NodeId, PartId, ShapeStrokeDash};
-use rocx_fonts::TextMeasurer;
+use rocx_fonts::{TextMeasurer, VerticalRunOrientation};
 use rocx_store::{CX_NS, OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace};
 
 use crate::cascade::{UnderlineStyle, VerticalAlign};
 use crate::chart_3d::{
     PointLabelInput, TrendKind, emit_data_label, render_area_3d, render_bar_3d, render_line_3d,
-    render_pie_3d, render_series_error_bars, render_series_trendlines, render_surface_chart,
+    render_pie_3d, render_series_error_bars, render_series_error_bars_scaled,
+    render_series_trendlines, render_surface_chart,
 };
 use crate::chart_ex::render_chart_ex_space;
 use crate::drawing::{
@@ -402,7 +403,7 @@ pub(crate) struct ParsedPlot {
     pub band_colors: Vec<RgbColor>,
     scatter_has_lines: bool,
     scatter_has_markers: bool,
-    d_lbls: DataLabelSpec,
+    pub(crate) d_lbls: DataLabelSpec,
 }
 
 pub(crate) struct ChartCtx<'a> {
@@ -669,11 +670,12 @@ pub(crate) struct ChartTextStyle {
     pub align: char,
 }
 
-fn shape_text_run(
+fn shape_text_run_oriented(
     ctx: &ChartCtx<'_>,
     text: &str,
     rect: Rect,
     style: ChartTextStyle,
+    orientation: VerticalRunOrientation,
 ) -> Option<PositionedRun> {
     let measurer = ctx.measurer?;
     let clean = text.trim();
@@ -684,18 +686,44 @@ fn shape_text_run(
     let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
     let mut pen_x = 0.0_f64;
     let width = shaped.width_pt;
-    let x_pt = match style.align {
-        'l' => rect.x0,
-        'r' => rect.x1 - width,
-        _ => rect.center().x - 0.5 * width,
+    let (x_pt, baseline_y_pt) = match orientation {
+        VerticalRunOrientation::RotatedCcw90 => (
+            rect.center().x + f64::from(style.size_pt) * 0.34,
+            rect.center().y + 0.5 * width,
+        ),
+        VerticalRunOrientation::RotatedCw90 => (
+            rect.center().x - f64::from(style.size_pt) * 0.34,
+            rect.center().y - 0.5 * width,
+        ),
+        _ => (
+            match style.align {
+                'l' => rect.x0,
+                'r' => rect.x1 - width,
+                _ => rect.center().x - 0.5 * width,
+            },
+            rect.center().y + f64::from(style.size_pt) * 0.34,
+        ),
     };
-    let baseline_y_pt = rect.center().y + f64::from(style.size_pt) * 0.34;
     for g in &shaped.glyphs {
+        let (gx, gy) = match orientation {
+            VerticalRunOrientation::RotatedCcw90 => (
+                (x_pt + g.y_offset_pt) as f32,
+                (baseline_y_pt - (pen_x + g.x_offset_pt)) as f32,
+            ),
+            VerticalRunOrientation::RotatedCw90 => (
+                (x_pt - g.y_offset_pt) as f32,
+                (baseline_y_pt + (pen_x + g.x_offset_pt)) as f32,
+            ),
+            _ => (
+                (x_pt + pen_x + g.x_offset_pt) as f32,
+                (baseline_y_pt + g.y_offset_pt) as f32,
+            ),
+        };
         glyphs.push(GlyphPositionSlot {
             glyph_id: g.glyph_id,
             cluster_utf16: 0,
-            x_pt: (x_pt + pen_x + g.x_offset_pt) as f32,
-            y_pt: (baseline_y_pt + g.y_offset_pt) as f32,
+            x_pt: gx,
+            y_pt: gy,
             advance_pt: g.x_advance_pt as f32,
             utf16_len: 0,
         });
@@ -727,7 +755,7 @@ fn shape_text_run(
         hyperlink_target: None,
         glyphs: Arc::from(glyphs),
         extras: PositionedRunExtras::pack(None, Some(Arc::new(clean.to_owned())), None),
-        vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+        vertical_orientation: orientation,
         emphasis_mark: rocx_contracts::EmphasisMark::None,
         legacy_effects: LegacyTextEffects::default(),
     })
@@ -740,9 +768,77 @@ pub(crate) fn push_text_shape(
     rect: Rect,
     style: ChartTextStyle,
 ) {
-    if let Some(run) = shape_text_run(ctx, text, rect, style) {
+    if let Some(run) =
+        shape_text_run_oriented(ctx, text, rect, style, VerticalRunOrientation::Horizontal)
+    {
         let mut bx = make_box(
             rect,
+            None,
+            None,
+            None,
+            None,
+            0.0,
+            ShapeStrokeDash::Solid,
+        );
+        bx.runs.push(run);
+        push_shape(out, bx);
+    }
+}
+
+pub(crate) fn axis_tick_clearance(is_cat_ticks: bool) -> f64 {
+    if is_cat_ticks { 42.0 } else { 32.0 }
+}
+
+pub(crate) fn axis_margin_width(is_cat_ticks: bool, has_title: bool) -> f64 {
+    axis_tick_clearance(is_cat_ticks) + if has_title { 16.0 } else { 0.0 }
+}
+
+pub(crate) fn push_axis_title_shape(
+    out: &mut Vec<DiagramShapeBox>,
+    ctx: &ChartCtx<'_>,
+    ax_pos: char,
+    is_cat_ticks: bool,
+    title: &str,
+    plot_rect: Rect,
+) {
+    let tick_clear = axis_tick_clearance(is_cat_ticks);
+    let (trect, orientation) = match ax_pos {
+        'b' => (
+            Rect::new(plot_rect.x0, plot_rect.y1 + 14.0, plot_rect.x1, plot_rect.y1 + 27.0),
+            VerticalRunOrientation::Horizontal,
+        ),
+        't' => (
+            Rect::new(plot_rect.x0, plot_rect.y0 - 27.0, plot_rect.x1, plot_rect.y0 - 14.0),
+            VerticalRunOrientation::Horizontal,
+        ),
+        'r' => (
+            Rect::new(
+                plot_rect.x1 + tick_clear + 1.0,
+                plot_rect.y0,
+                plot_rect.x1 + tick_clear + 15.0,
+                plot_rect.y1,
+            ),
+            VerticalRunOrientation::RotatedCw90,
+        ),
+        _ => (
+            Rect::new(
+                plot_rect.x0 - tick_clear - 15.0,
+                plot_rect.y0,
+                plot_rect.x0 - tick_clear - 1.0,
+                plot_rect.y1,
+            ),
+            VerticalRunOrientation::RotatedCcw90,
+        ),
+    };
+    let style = ChartTextStyle {
+        size_pt: 8.5,
+        bold: true,
+        color: RgbColor::new(89, 89, 89),
+        align: 'c',
+    };
+    if let Some(run) = shape_text_run_oriented(ctx, title, trect, style, orientation) {
+        let mut bx = make_box(
+            trect,
             None,
             None,
             None,
@@ -1832,18 +1928,13 @@ fn reserve_axis_margins(
         if ax.style.deleted {
             continue;
         }
-        let title_extra = if ax.style.title.is_some() { 14.0 } else { 0.0 };
+        let has_title = ax.style.title.is_some();
+        let is_cat = ax.kind == AxisKind::Cat;
         match ax.ax_pos {
-            'l' => {
-                let w = if ax.kind == AxisKind::Cat { 42.0 } else { 30.0 };
-                left_pad = left_pad.max(w + title_extra);
-            }
-            'r' => {
-                let w = if ax.kind == AxisKind::Cat { 42.0 } else { 32.0 };
-                right_pad = right_pad.max(w + title_extra);
-            }
-            'b' => bot_pad = bot_pad.max(16.0 + title_extra),
-            't' => top_pad = top_pad.max(16.0 + title_extra),
+            'l' => left_pad = left_pad.max(axis_margin_width(is_cat, has_title)),
+            'r' => right_pad = right_pad.max(axis_margin_width(is_cat, has_title)),
+            'b' => bot_pad = bot_pad.max(16.0 + if has_title { 14.0 } else { 0.0 }),
+            't' => top_pad = top_pad.max(16.0 + if has_title { 14.0 } else { 0.0 }),
             _ => {}
         }
     }
@@ -1938,7 +2029,7 @@ fn render_all_plots(
 
         match plot.kind {
             ChartKind::Pie => render_pie_chart(ctx, plot, plot_rect, out),
-            ChartKind::Pie3D => render_pie_3d(plot, view_3d, plot_rect, out),
+            ChartKind::Pie3D => render_pie_3d(ctx, plot, view_3d, plot_rect, out),
             ChartKind::Doughnut => render_doughnut_chart(ctx, plot, plot_rect, out),
             ChartKind::OfPie => render_of_pie_chart(ctx, plot, plot_rect, out),
             ChartKind::Radar => render_radar_chart(ctx, plot, y_scale, cat_style, plot_rect, out),
@@ -2281,35 +2372,13 @@ fn emit_axis_line_and_title(
         );
     }
     if let Some(title) = &ax.style.title {
-        let (trect, align) = match ax.ax_pos {
-            'b' => (
-                Rect::new(plot_rect.x0, plot_rect.y1 + 14.0, plot_rect.x1, plot_rect.y1 + 27.0),
-                'c',
-            ),
-            't' => (
-                Rect::new(plot_rect.x0, plot_rect.y0 - 27.0, plot_rect.x1, plot_rect.y0 - 14.0),
-                'c',
-            ),
-            'r' => (
-                Rect::new(plot_rect.x1 + 22.0, plot_rect.center().y - 7.0, plot_rect.x1 + 44.0, plot_rect.center().y + 7.0),
-                'r',
-            ),
-            _ => (
-                Rect::new(plot_rect.x0 - 44.0, plot_rect.center().y - 7.0, plot_rect.x0 - 22.0, plot_rect.center().y + 7.0),
-                'l',
-            ),
-        };
-        push_text_shape(
+        push_axis_title_shape(
             out,
             ctx,
+            ax.ax_pos,
+            ax.kind == AxisKind::Cat,
             title,
-            trect,
-            ChartTextStyle {
-                size_pt: 8.5,
-                bold: true,
-                color: RgbColor::new(89, 89, 89),
-                align,
-            },
+            plot_rect,
         );
     }
 }
@@ -2535,12 +2604,14 @@ fn render_bars(
         0.0_f64.clamp(y_scale.lo, y_scale.hi)
     };
     let n_ser = plot.series.len().max(1);
+    let stacked = matches!(plot.grouping, BarGrouping::Stacked | BarGrouping::PercentStacked);
     let band = if is_horz {
         plot_rect.height() / n_pts as f64
     } else {
         plot_rect.width() / n_pts as f64
     };
     let mut series_anchors: Vec<Vec<(f64, f64, Point)>> = vec![Vec::new(); n_ser];
+    let mut err_scales: Vec<Vec<f64>> = vec![Vec::new(); n_ser];
 
     for raw_i in 0..n_pts {
         let vis_i = if cat_ax.reversed { n_pts - 1 - raw_i } else { raw_i };
@@ -2558,12 +2629,13 @@ fn render_bars(
 
         for (s_idx, ser) in plot.series.iter().enumerate() {
             let raw = ser.values.get(raw_i).copied().unwrap_or(0.0);
-            let val = if plot.grouping == BarGrouping::PercentStacked {
-                (raw / pct_total) * 100.0
+            let (val, err_scale) = if plot.grouping == BarGrouping::PercentStacked {
+                ((raw / pct_total) * 100.0, 100.0 / pct_total)
             } else {
-                raw
+                (raw, 1.0)
             };
-            let (v0, v1) = if matches!(plot.grouping, BarGrouping::Stacked | BarGrouping::PercentStacked) {
+            err_scales[s_idx].push(err_scale);
+            let (v0, v1) = if stacked {
                 if val >= 0.0 {
                     let prev = pos_acc;
                     pos_acc += val;
@@ -2576,6 +2648,11 @@ fn render_bars(
             } else {
                 (zero_v.min(val), zero_v.max(val))
             };
+            let tip_v = if stacked {
+                if val >= 0.0 { v1 } else { v0 }
+            } else {
+                val
+            };
             let p_a = if is_horz {
                 y_scale.map_horizontal(v0, plot_rect)
             } else {
@@ -2587,7 +2664,7 @@ fn render_bars(
                 y_scale.map_vertical(v1, plot_rect)
             };
 
-            let rect = if matches!(plot.grouping, BarGrouping::Stacked | BarGrouping::PercentStacked) {
+            let rect = if stacked {
                 let inset = band * 0.2;
                 if is_horz {
                     Rect::new(
@@ -2631,11 +2708,11 @@ fn render_bars(
             );
 
             let tip = if is_horz {
-                Point::new(y_scale.map_horizontal(v1, plot_rect), rect.center().y)
+                Point::new(y_scale.map_horizontal(tip_v, plot_rect), rect.center().y)
             } else {
-                Point::new(rect.center().x, y_scale.map_vertical(v1, plot_rect))
+                Point::new(rect.center().x, y_scale.map_vertical(tip_v, plot_rect))
             };
-            series_anchors[s_idx].push(((raw_i + 1) as f64, val, tip));
+            series_anchors[s_idx].push(((raw_i + 1) as f64, tip_v, tip));
 
             let cat_name = ser.categories.get(raw_i).map(String::as_str).unwrap_or("");
             emit_data_label(
@@ -2659,23 +2736,38 @@ fn render_bars(
 
     for (s_idx, ser) in plot.series.iter().enumerate() {
         let anchors = &series_anchors[s_idx];
-        let band_x = |x: f64| {
+        let sub_off = if !stacked && n_ser > 1 {
+            let group_w = band * 0.72;
+            let sub_w = (group_w / n_ser as f64).max(2.0);
+            (band - group_w) * 0.5 + (s_idx as f64 + 0.5) * sub_w
+        } else {
+            0.5 * band
+        };
+        let band_pos = |x: f64| {
             let idx = (x - 1.0).clamp(0.0, (n_pts.saturating_sub(1)) as f64);
             let vis = if cat_ax.reversed {
                 (n_pts.saturating_sub(1)) as f64 - idx
             } else {
                 idx
             };
-            plot_rect.x0 + (vis + 0.5) * band
+            let origin = if is_horz { plot_rect.y0 } else { plot_rect.x0 };
+            origin + vis * band + sub_off
         };
         let map_pt = |x: f64, y: f64| {
             if is_horz {
-                Point::new(y_scale.map_horizontal(y, plot_rect), plot_rect.y0 + (x - 0.5) * band)
+                Point::new(y_scale.map_horizontal(y, plot_rect), band_pos(x))
             } else {
-                Point::new(band_x(x), y_scale.map_vertical(y, plot_rect))
+                Point::new(band_pos(x), y_scale.map_vertical(y, plot_rect))
             }
         };
-        render_series_error_bars(ser, anchors, &map_pt, plot_rect, out);
+        render_series_error_bars_scaled(
+            ser,
+            anchors,
+            Some(&err_scales[s_idx]),
+            &map_pt,
+            plot_rect,
+            out,
+        );
         let trend_pts: Vec<(f64, f64)> = anchors.iter().map(|&(x, y, _)| (x, y)).collect();
         render_series_trendlines(ctx, ser, &trend_pts, &map_pt, plot_rect, out);
     }
@@ -2709,19 +2801,20 @@ fn render_lines(
         let mut path = BezPath::new();
         let mut pts = Vec::with_capacity(ser.values.len());
         let mut anchors = Vec::with_capacity(ser.values.len());
+        let mut err_scales = Vec::with_capacity(ser.values.len());
 
         for (i, &raw) in ser.values.iter().enumerate() {
             let vis_i = if cat_ax.reversed { n_pts - 1 - i } else { i };
-            let val = if plot.grouping == BarGrouping::PercentStacked {
+            let (val, pct_opt, scale_f) = if plot.grouping == BarGrouping::PercentStacked {
                 let sum: f64 = plot
                     .series
                     .iter()
                     .map(|s| s.values.get(i).copied().unwrap_or(0.0).abs())
                     .sum::<f64>()
                     .max(1e-9);
-                (raw / sum) * 100.0
+                ((raw / sum) * 100.0, Some(raw / sum), 100.0 / sum)
             } else {
-                raw
+                (raw, None, 1.0)
             };
             let y_val = if is_stacked {
                 acc[i] += val;
@@ -2738,8 +2831,9 @@ fn render_lines(
             } else {
                 path.line_to(pt);
             }
-            pts.push((i, raw, y_val, pt));
+            pts.push((i, raw, pct_opt, pt));
             anchors.push(((i + 1) as f64, y_val, pt));
+            err_scales.push(scale_f);
         }
 
         let col = ser
@@ -2774,11 +2868,11 @@ fn render_lines(
                 y_scale.map_vertical(y, plot_rect),
             )
         };
-        render_series_error_bars(ser, &anchors, &map_pt, plot_rect, out);
+        render_series_error_bars_scaled(ser, &anchors, Some(&err_scales), &map_pt, plot_rect, out);
         let trend_pts: Vec<(f64, f64)> = anchors.iter().map(|&(x, y, _)| (x, y)).collect();
         render_series_trendlines(ctx, ser, &trend_pts, &map_pt, plot_rect, out);
 
-        for &(i, raw, _, pt) in &pts {
+        for &(i, raw, pct_opt, pt) in &pts {
             let sym = ser.point_markers.get(&i).copied().unwrap_or(ser.marker_symbol);
             let m_fill = ser.point_fills.get(&i).copied().or(ser.marker_fill).unwrap_or(col);
             emit_marker_shape(pt, sym, ser.marker_size_pt * 0.5, m_fill, ser.marker_stroke, out);
@@ -2793,7 +2887,7 @@ fn render_lines(
                     outer_anchor: None,
                     category: cat_name,
                     val: raw,
-                    pct: None,
+                    pct: pct_opt,
                     default_pos: "t",
                     bounds: plot_rect,
                 },
@@ -2845,16 +2939,16 @@ fn render_areas(
         for (i, &raw) in ser.values.iter().enumerate() {
             let vis_i = if cat_ax.reversed { n_pts - 1 - i } else { i };
             let x = plot_rect.x0 + vis_i as f64 * step_x;
-            let val = if plot.grouping == BarGrouping::PercentStacked {
+            let (val, pct_opt) = if plot.grouping == BarGrouping::PercentStacked {
                 let sum: f64 = plot
                     .series
                     .iter()
                     .map(|s| s.values.get(i).copied().unwrap_or(0.0).abs())
                     .sum::<f64>()
                     .max(1e-9);
-                (raw / sum) * 100.0
+                ((raw / sum) * 100.0, Some(raw / sum))
             } else {
-                raw
+                (raw, None)
             };
             let top_pt = if is_stacked {
                 let b = prev_top[i];
@@ -2867,7 +2961,7 @@ fn render_areas(
                 Point::new(x, y_scale.map_vertical(val, plot_rect))
             };
             top_pts.push(top_pt);
-            label_pts.push((i, raw, top_pt));
+            label_pts.push((i, raw, pct_opt, top_pt));
         }
 
         let mut poly = BezPath::new();
@@ -2896,7 +2990,7 @@ fn render_areas(
             ),
         );
 
-        for (i, raw, pt) in label_pts {
+        for (i, raw, pct_opt, pt) in label_pts {
             let cat_name = ser.categories.get(i).map(String::as_str).unwrap_or("");
             emit_data_label(
                 ctx,
@@ -2908,7 +3002,7 @@ fn render_areas(
                     outer_anchor: None,
                     category: cat_name,
                     val: raw,
-                    pct: None,
+                    pct: pct_opt,
                     default_pos: "t",
                     bounds: plot_rect,
                 },
@@ -3236,17 +3330,20 @@ fn render_of_pie_chart(
 
     let mut angle = other_a1;
     for &i in &primary {
-        let val = ser.values[i].abs();
+        let raw = ser.values[i];
+        let val = raw.abs();
         if val <= 0.0 {
             continue;
         }
         let sweep = (val / total) * TAU;
+        let mid = angle + sweep * 0.5;
         let wedge = annular_wedge_path(c1, 0.0, r1, angle, sweep);
         let col = ser
             .point_fills
             .get(&i)
             .copied()
-            .unwrap_or_else(|| DEFAULT_PALETTE[i % DEFAULT_PALETTE.len()]);
+            .or(ser.style.fill_color)
+            .unwrap_or_else(|| theme_series_color(ctx.theme, i));
         push_shape(
             out,
             make_box(
@@ -3258,6 +3355,23 @@ fn render_of_pie_chart(
                 1.0,
                 ShapeStrokeDash::Solid,
             ),
+        );
+        let cat_name = ser.categories.get(i).map(String::as_str).unwrap_or("");
+        emit_data_label(
+            ctx,
+            &plot.d_lbls,
+            &PointLabelInput {
+                ser,
+                pt_idx: i,
+                anchor: Point::new(c1.x + r1 * 0.62 * mid.cos(), c1.y + r1 * 0.62 * mid.sin()),
+                outer_anchor: None,
+                category: cat_name,
+                val: raw,
+                pct: Some(val / total),
+                default_pos: "bestFit",
+                bounds: plot_rect,
+            },
+            out,
         );
         angle += sweep;
     }
@@ -3317,17 +3431,20 @@ fn render_of_pie_chart(
         OfPieType::Pie => {
             let mut sec_a = -FRAC_PI_2;
             for &i in &secondary {
-                let val = ser.values[i].abs();
+                let raw = ser.values[i];
+                let val = raw.abs();
                 if val <= 0.0 {
                     continue;
                 }
                 let sweep = (val / sec_sum) * TAU;
+                let mid = sec_a + sweep * 0.5;
                 let wedge = annular_wedge_path(c2, 0.0, r2, sec_a, sweep);
                 let col = ser
                     .point_fills
                     .get(&i)
                     .copied()
-                    .unwrap_or_else(|| DEFAULT_PALETTE[i % DEFAULT_PALETTE.len()]);
+                    .or(ser.style.fill_color)
+                    .unwrap_or_else(|| theme_series_color(ctx.theme, i));
                 push_shape(
                     out,
                     make_box(
@@ -3340,6 +3457,23 @@ fn render_of_pie_chart(
                         ShapeStrokeDash::Solid,
                     ),
                 );
+                let cat_name = ser.categories.get(i).map(String::as_str).unwrap_or("");
+                emit_data_label(
+                    ctx,
+                    &plot.d_lbls,
+                    &PointLabelInput {
+                        ser,
+                        pt_idx: i,
+                        anchor: Point::new(c2.x + r2 * 0.58 * mid.cos(), c2.y + r2 * 0.58 * mid.sin()),
+                        outer_anchor: None,
+                        category: cat_name,
+                        val: raw,
+                        pct: Some(val / total),
+                        default_pos: "ctr",
+                        bounds: plot_rect,
+                    },
+                    out,
+                );
                 sec_a += sweep;
             }
         }
@@ -3350,7 +3484,8 @@ fn render_of_pie_chart(
             let total_h = 2.0 * r2;
             let mut y = c2.y - r2;
             for &i in &secondary {
-                let val = ser.values[i].abs();
+                let raw = ser.values[i];
+                let val = raw.abs();
                 if val <= 0.0 {
                     continue;
                 }
@@ -3359,11 +3494,13 @@ fn render_of_pie_chart(
                     .point_fills
                     .get(&i)
                     .copied()
-                    .unwrap_or_else(|| DEFAULT_PALETTE[i % DEFAULT_PALETTE.len()]);
+                    .or(ser.style.fill_color)
+                    .unwrap_or_else(|| theme_series_color(ctx.theme, i));
+                let seg_rect = Rect::new(bar_x0, y, bar_x1, y + seg_h);
                 push_shape(
                     out,
                     make_box(
-                        Rect::new(bar_x0, y, bar_x1, y + seg_h),
+                        seg_rect,
                         None,
                         Some(col),
                         None,
@@ -3372,11 +3509,27 @@ fn render_of_pie_chart(
                         ShapeStrokeDash::Solid,
                     ),
                 );
+                let cat_name = ser.categories.get(i).map(String::as_str).unwrap_or("");
+                emit_data_label(
+                    ctx,
+                    &plot.d_lbls,
+                    &PointLabelInput {
+                        ser,
+                        pt_idx: i,
+                        anchor: seg_rect.center(),
+                        outer_anchor: None,
+                        category: cat_name,
+                        val: raw,
+                        pct: Some(val / total),
+                        default_pos: "ctr",
+                        bounds: plot_rect,
+                    },
+                    out,
+                );
                 y += seg_h;
             }
         }
     }
-    let _ = ctx;
 }
 
 fn render_radar_chart(

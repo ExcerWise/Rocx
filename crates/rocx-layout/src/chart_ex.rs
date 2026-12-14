@@ -10,10 +10,10 @@ use rocx_contracts::ShapeStrokeDash;
 use rocx_store::OoxmlElement;
 
 use crate::chart::{
-    AxisScale, ChartCtx, ChartTextStyle, DEFAULT_PALETTE, MAX_CHART_POINTS, MAX_CHART_SERIES,
-    annular_wedge_path, c_attr, child_val, extract_element_plain_text, extract_rich_text,
-    format_tick_num, make_box, nice_axis_bounds, parse_bool_child, push_shape, push_text_shape,
-    render_legend_items, shade_rgb, theme_series_color,
+    AxisScale, ChartCtx, ChartTextStyle, MAX_CHART_POINTS, MAX_CHART_SERIES, annular_wedge_path,
+    axis_margin_width, c_attr, child_val, extract_element_plain_text, extract_rich_text,
+    format_tick_num, make_box, nice_axis_bounds, parse_bool_child, push_axis_title_shape,
+    push_shape, push_text_shape, render_legend_items, shade_rgb, theme_series_color,
 };
 use crate::drawing::{find_child_local, resolve_fill_and_stroke_full};
 use crate::smartart::DiagramShapeBox;
@@ -143,7 +143,7 @@ pub(crate) fn render_chart_ex_space(
 
     if primary_layout.uses_cartesian_axes() {
         if !val_ax.deleted {
-            px0 += if val_ax.title.is_some() { 44.0 } else { 32.0 };
+            px0 += axis_margin_width(false, val_ax.title.is_some());
         }
         if !cat_ax.deleted {
             py1 -= if cat_ax.title.is_some() { 28.0 } else { 16.0 };
@@ -194,7 +194,7 @@ pub(crate) fn render_chart_ex_space(
             .map(|(i, s)| {
                 let col = s
                     .fill_color
-                    .unwrap_or(DEFAULT_PALETTE[i % DEFAULT_PALETTE.len()]);
+                    .unwrap_or_else(|| theme_series_color(ctx.theme, i));
                 (col, s.name.as_str())
             })
             .collect();
@@ -517,11 +517,28 @@ fn parse_chart_ex_series(
     out
 }
 
+fn cx_child_text_or_val(parent: &OoxmlElement, child_name: &str) -> Option<String> {
+    if let Some(v) = child_val(parent, child_name) {
+        return Some(v.trim().to_owned());
+    }
+    let child = find_child_local(parent, child_name)?;
+    let txt = extract_element_plain_text(child);
+    let trimmed = txt.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 fn parse_layout_pr(lpr: &OoxmlElement, out: &mut ChartExSeries) {
     if let Some(subs) = find_child_local(lpr, "subtotals") {
         for c in &subs.children {
             if let Some(idx_el) = c.as_element().filter(|e| e.local_name.as_ref() == "idx")
-                && let Some(idx) = c_attr(idx_el, "val").and_then(|s| s.parse::<usize>().ok())
+                && let Some(idx) = c_attr(idx_el, "val")
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let t = extract_element_plain_text(idx_el);
+                        let tr = t.trim();
+                        (!tr.is_empty()).then(|| tr.to_owned())
+                    })
+                    .and_then(|s| s.parse::<usize>().ok())
             {
                 out.subtotals.insert(idx);
             }
@@ -529,16 +546,16 @@ fn parse_layout_pr(lpr: &OoxmlElement, out: &mut ChartExSeries) {
     }
     if let Some(bin) = find_child_local(lpr, "binning") {
         out.interval_closed_left = c_attr(bin, "intervalClosed") == Some("l");
-        out.bin_size = child_val(bin, "binSize")
+        out.bin_size = cx_child_text_or_val(bin, "binSize")
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v > 0.0);
-        out.bin_count = child_val(bin, "binCount")
+        out.bin_count = cx_child_text_or_val(bin, "binCount")
             .and_then(|s| s.parse::<usize>().ok())
             .map(|c| c.clamp(1, 64));
-        out.underflow = child_val(bin, "underflow")
+        out.underflow = cx_child_text_or_val(bin, "underflow")
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite());
-        out.overflow = child_val(bin, "overflow")
+        out.overflow = cx_child_text_or_val(bin, "overflow")
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite());
     }
@@ -638,32 +655,10 @@ fn draw_cartesian_frame(
         ),
     );
     if let Some(title) = &cat_ax.title {
-        push_text_shape(
-            out,
-            ctx,
-            title,
-            Rect::new(plot_rect.x0, plot_rect.y1 + 14.0, plot_rect.x1, plot_rect.y1 + 27.0),
-            ChartTextStyle {
-                size_pt: 8.5,
-                bold: true,
-                color: RgbColor::new(89, 89, 89),
-                align: 'c',
-            },
-        );
+        push_axis_title_shape(out, ctx, 'b', false, title, plot_rect);
     }
     if let Some(title) = &val_ax.title {
-        push_text_shape(
-            out,
-            ctx,
-            title,
-            Rect::new(plot_rect.x0 - 44.0, plot_rect.center().y - 7.0, plot_rect.x0 - 22.0, plot_rect.center().y + 7.0),
-            ChartTextStyle {
-                size_pt: 8.5,
-                bold: true,
-                color: RgbColor::new(89, 89, 89),
-                align: 'l',
-            },
-        );
+        push_axis_title_shape(out, ctx, 'l', false, title, plot_rect);
     }
 }
 
@@ -1213,15 +1208,22 @@ fn render_histogram(
     let start_v = ser.underflow.unwrap_or(min_v);
     let end_v = ser.overflow.unwrap_or(max_v);
     let span = (end_v - start_v).max(1.0);
-    let (bin_count, bin_w) = if let Some(bs) = ser.bin_size {
-        let count = ((span / bs).ceil() as usize).clamp(1, 64);
-        (count, bs)
-    } else {
-        let count = ser
-            .bin_count
-            .unwrap_or_else(|| ((vals.len() as f64).log2().ceil() as usize + 1).clamp(1, 20))
-            .clamp(1, 64);
-        (count, span / count as f64)
+    let (bin_count, bin_w) = match ser.bin_size {
+        Some(bs) if bs.is_finite() && bs > 0.0 => {
+            let raw_cnt = (span / bs).ceil();
+            if !raw_cnt.is_finite() || raw_cnt > 64.0 {
+                (64, span / 64.0)
+            } else {
+                ((raw_cnt as usize).max(1), bs)
+            }
+        }
+        _ => {
+            let count = ser
+                .bin_count
+                .unwrap_or_else(|| ((vals.len() as f64).log2().ceil() as usize + 1).clamp(1, 20))
+                .clamp(1, 64);
+            (count, span / count as f64)
+        }
     };
 
     let has_under = ser.underflow.is_some();

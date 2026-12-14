@@ -7,7 +7,7 @@ use kurbo::{BezPath, Point, Rect, Shape};
 use rocx_contracts::ShapeStrokeDash;
 
 use crate::chart::{
-    AxisScale, AxisStyle, BarGrouping, ChartCtx, ChartKind, ChartTextStyle, DEFAULT_PALETTE,
+    AxisScale, AxisStyle, BarGrouping, ChartCtx, ChartKind, ChartTextStyle,
     ParsedPlot, ParsedSeries, TrendlineSpec, View3DSpec, compute_value_domain, format_tick_num,
     make_box, push_shape, push_text_shape, shade_rgb, theme_series_color,
 };
@@ -225,6 +225,190 @@ fn emit_3d_prism(proj: IsoProj, p: &PrismParams, out: &mut Vec<DiagramShapeBox>)
     );
 }
 
+struct Bar3DGeom<'a> {
+    ctx: &'a ChartCtx<'a>,
+    plot: &'a ParsedPlot,
+    proj: IsoProj,
+    y_scale: AxisScale,
+    cat_reversed: bool,
+    is_horz: bool,
+    n_pts: usize,
+    band: f64,
+    zero_v: f64,
+    plot_rect: Rect,
+}
+
+fn bar3d_series_color(ctx: &ChartCtx<'_>, ser: &ParsedSeries, raw_i: usize, s_idx: usize) -> RgbColor {
+    ser.point_fills
+        .get(&raw_i)
+        .copied()
+        .or(ser.style.fill_color)
+        .unwrap_or_else(|| theme_series_color(ctx.theme, s_idx))
+}
+
+fn bar3d_bar_bounds(g: &Bar3DGeom<'_>, vis_i: usize, inset: f64, v0: f64, v1: f64) -> (f64, f64, f64, f64) {
+    if g.is_horz {
+        (
+            g.y_scale.map_horizontal(v0, g.proj.front_rect),
+            g.y_scale.map_horizontal(v1, g.proj.front_rect),
+            g.proj.front_rect.y0 + vis_i as f64 * g.band + inset,
+            g.proj.front_rect.y0 + (vis_i + 1) as f64 * g.band - inset,
+        )
+    } else {
+        (
+            g.proj.front_rect.x0 + vis_i as f64 * g.band + inset,
+            g.proj.front_rect.x0 + (vis_i + 1) as f64 * g.band - inset,
+            g.proj.map_y(v0),
+            g.proj.map_y(v1),
+        )
+    }
+}
+
+fn bar3d_clustered_bounds(g: &Bar3DGeom<'_>, vis_i: usize, s_idx: usize, val: f64) -> (f64, f64, f64, f64) {
+    if g.plot.standard_3d_depth {
+        return bar3d_bar_bounds(g, vis_i, g.band * 0.22, g.zero_v, val);
+    }
+    let n_ser = g.plot.series.len().max(1);
+    let group_w = g.band * 0.72;
+    let sub_w = (group_w / n_ser as f64).max(2.0);
+    let start = (g.band - group_w) * 0.5;
+    if g.is_horz {
+        let ya = g.proj.front_rect.y0 + vis_i as f64 * g.band + start + s_idx as f64 * sub_w;
+        (
+            g.y_scale.map_horizontal(g.zero_v, g.proj.front_rect),
+            g.y_scale.map_horizontal(val, g.proj.front_rect),
+            ya,
+            ya + sub_w,
+        )
+    } else {
+        let xa = g.proj.front_rect.x0 + vis_i as f64 * g.band + start + s_idx as f64 * sub_w;
+        (xa, xa + sub_w, g.proj.map_y(g.zero_v), g.proj.map_y(val))
+    }
+}
+
+fn render_bar_3d_stacked(g: &Bar3DGeom<'_>, cat_order: &[usize], out: &mut Vec<DiagramShapeBox>) {
+    let is_pct = g.plot.grouping == BarGrouping::PercentStacked;
+    for &raw_i in cat_order {
+        let vis_i = if g.cat_reversed { g.n_pts - 1 - raw_i } else { raw_i };
+        let pct_total = if is_pct {
+            g.plot
+                .series
+                .iter()
+                .map(|s| s.values.get(raw_i).copied().unwrap_or(0.0).abs())
+                .sum::<f64>()
+                .max(1e-9)
+        } else {
+            1.0
+        };
+        let mut pos_acc = 0.0;
+        let mut neg_acc = 0.0;
+        for (s_idx, ser) in g.plot.series.iter().enumerate() {
+            let raw = ser.values.get(raw_i).copied().unwrap_or(0.0);
+            let val = if is_pct { (raw / pct_total) * 100.0 } else { raw };
+            let (v0, v1) = if val >= 0.0 {
+                let prev = pos_acc;
+                pos_acc += val;
+                (prev, pos_acc)
+            } else {
+                let prev = neg_acc;
+                neg_acc += val;
+                (neg_acc, prev)
+            };
+            let (x0, x1, y0, y1) = bar3d_bar_bounds(g, vis_i, g.band * 0.22, v0, v1);
+            emit_3d_prism(
+                g.proj,
+                &PrismParams {
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                    z0: 0.15,
+                    z1: 0.85,
+                    color: bar3d_series_color(g.ctx, ser, raw_i, s_idx),
+                    stroke: ser.style.stroke_color,
+                },
+                out,
+            );
+            let tip_front = if g.is_horz {
+                g.proj.pt(if val >= 0.0 { x1 } else { x0 }, 0.5 * (y0 + y1), 0.15)
+            } else {
+                g.proj.pt(0.5 * (x0 + x1), if val >= 0.0 { y1 } else { y0 }, 0.15)
+            };
+            let cat_name = ser.categories.get(raw_i).map(String::as_str).unwrap_or("");
+            emit_data_label(
+                g.ctx,
+                &g.plot.d_lbls,
+                &PointLabelInput {
+                    ser,
+                    pt_idx: raw_i,
+                    anchor: tip_front,
+                    outer_anchor: None,
+                    category: cat_name,
+                    val: raw,
+                    pct: is_pct.then_some(raw / pct_total),
+                    default_pos: if g.is_horz { "r" } else { "outEnd" },
+                    bounds: g.plot_rect,
+                },
+                out,
+            );
+        }
+    }
+}
+
+fn render_bar_3d_clustered(g: &Bar3DGeom<'_>, cat_order: &[usize], out: &mut Vec<DiagramShapeBox>) {
+    let n_ser = g.plot.series.len().max(1);
+    for s_idx in (0..n_ser).rev() {
+        let ser = &g.plot.series[s_idx];
+        let (z0, z1) = if g.plot.standard_3d_depth {
+            let slice = 1.0 / n_ser as f64;
+            (s_idx as f64 * slice + 0.05 * slice, (s_idx + 1) as f64 * slice - 0.05 * slice)
+        } else {
+            (0.15, 0.85)
+        };
+        for &raw_i in cat_order {
+            let vis_i = if g.cat_reversed { g.n_pts - 1 - raw_i } else { raw_i };
+            let val = ser.values.get(raw_i).copied().unwrap_or(0.0);
+            let (x0, x1, y0, y1) = bar3d_clustered_bounds(g, vis_i, s_idx, val);
+            emit_3d_prism(
+                g.proj,
+                &PrismParams {
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                    z0,
+                    z1,
+                    color: bar3d_series_color(g.ctx, ser, raw_i, s_idx),
+                    stroke: ser.style.stroke_color,
+                },
+                out,
+            );
+            let tip_front = if g.is_horz {
+                g.proj.pt(x1, 0.5 * (y0 + y1), z0)
+            } else {
+                g.proj.pt(0.5 * (x0 + x1), y1, z0)
+            };
+            let cat_name = ser.categories.get(raw_i).map(String::as_str).unwrap_or("");
+            emit_data_label(
+                g.ctx,
+                &g.plot.d_lbls,
+                &PointLabelInput {
+                    ser,
+                    pt_idx: raw_i,
+                    anchor: tip_front,
+                    outer_anchor: None,
+                    category: cat_name,
+                    val,
+                    pct: None,
+                    default_pos: if g.is_horz { "r" } else { "outEnd" },
+                    bounds: g.plot_rect,
+                },
+                out,
+            );
+        }
+    }
+}
+
 /// Renders `bar3DChart` (clustered, stacked, percentStacked, standard Z-depth, col & bar).
 pub(crate) fn render_bar_3d(
     ctx: &ChartCtx<'_>,
@@ -253,157 +437,33 @@ pub(crate) fn render_bar_3d(
     } else {
         0.0_f64.clamp(y_scale.lo, y_scale.hi)
     };
-    let n_ser = plot.series.len().max(1);
     let band = if is_horz {
         proj.front_rect.height() / n_pts as f64
     } else {
         proj.front_rect.width() / n_pts as f64
     };
-
     let cat_order: Vec<usize> = if cat_ax.reversed ^ (proj.dx < 0.0 && !is_horz) {
         (0..n_pts).rev().collect()
     } else {
         (0..n_pts).collect()
     };
-
+    let geom = Bar3DGeom {
+        ctx,
+        plot,
+        proj,
+        y_scale,
+        cat_reversed: cat_ax.reversed,
+        is_horz,
+        n_pts,
+        band,
+        zero_v,
+        plot_rect,
+    };
     if matches!(plot.grouping, BarGrouping::Stacked | BarGrouping::PercentStacked) {
-        for &raw_i in &cat_order {
-            let vis_i = if cat_ax.reversed { n_pts - 1 - raw_i } else { raw_i };
-            let pct_total = if plot.grouping == BarGrouping::PercentStacked {
-                plot.series
-                    .iter()
-                    .map(|s| s.values.get(raw_i).copied().unwrap_or(0.0).abs())
-                    .sum::<f64>()
-                    .max(1e-9)
-            } else {
-                1.0
-            };
-            let mut pos_acc = 0.0;
-            let mut neg_acc = 0.0;
-            for (s_idx, ser) in plot.series.iter().enumerate() {
-                let raw = ser.values.get(raw_i).copied().unwrap_or(0.0);
-                let val = if plot.grouping == BarGrouping::PercentStacked {
-                    (raw / pct_total) * 100.0
-                } else {
-                    raw
-                };
-                let (v0, v1) = if val >= 0.0 {
-                    let prev = pos_acc;
-                    pos_acc += val;
-                    (prev, pos_acc)
-                } else {
-                    let prev = neg_acc;
-                    neg_acc += val;
-                    (neg_acc, prev)
-                };
-                let col = ser
-                    .point_fills
-                    .get(&raw_i)
-                    .copied()
-                    .or(ser.style.fill_color)
-                    .unwrap_or_else(|| theme_series_color(ctx.theme, s_idx));
-                let inset = band * 0.22;
-                let (x0, x1, y0, y1) = if is_horz {
-                    let xa = y_scale.map_horizontal(v0, proj.front_rect);
-                    let xb = y_scale.map_horizontal(v1, proj.front_rect);
-                    let ya = proj.front_rect.y0 + vis_i as f64 * band + inset;
-                    let yb = proj.front_rect.y0 + (vis_i + 1) as f64 * band - inset;
-                    (xa, xb, ya, yb)
-                } else {
-                    let xa = proj.front_rect.x0 + vis_i as f64 * band + inset;
-                    let xb = proj.front_rect.x0 + (vis_i + 1) as f64 * band - inset;
-                    let ya = proj.map_y(v0);
-                    let yb = proj.map_y(v1);
-                    (xa, xb, ya, yb)
-                };
-                emit_3d_prism(
-                    proj,
-                    &PrismParams {
-                        x0,
-                        x1,
-                        y0,
-                        y1,
-                        z0: 0.15,
-                        z1: 0.85,
-                        color: col,
-                        stroke: ser.style.stroke_color,
-                    },
-                    out,
-                );
-            }
-        }
+        render_bar_3d_stacked(&geom, &cat_order, out);
     } else {
-        // Clustered or 3D standard depth: draw series back-to-front (n_ser-1 down to 0).
-        let use_z_slices = plot.standard_3d_depth;
-        for s_idx in (0..n_ser).rev() {
-            let ser = &plot.series[s_idx];
-            let (z0, z1) = if use_z_slices {
-                let slice = 1.0 / n_ser as f64;
-                (s_idx as f64 * slice + 0.05 * slice, (s_idx + 1) as f64 * slice - 0.05 * slice)
-            } else {
-                (0.15, 0.85)
-            };
-            for &raw_i in &cat_order {
-                let vis_i = if cat_ax.reversed { n_pts - 1 - raw_i } else { raw_i };
-                let val = ser.values.get(raw_i).copied().unwrap_or(0.0);
-                let col = ser
-                    .point_fills
-                    .get(&raw_i)
-                    .copied()
-                    .or(ser.style.fill_color)
-                    .unwrap_or_else(|| theme_series_color(ctx.theme, s_idx));
-                let (x0, x1, y0, y1) = if use_z_slices {
-                    let inset = band * 0.22;
-                    if is_horz {
-                        (
-                            y_scale.map_horizontal(zero_v, proj.front_rect),
-                            y_scale.map_horizontal(val, proj.front_rect),
-                            proj.front_rect.y0 + vis_i as f64 * band + inset,
-                            proj.front_rect.y0 + (vis_i + 1) as f64 * band - inset,
-                        )
-                    } else {
-                        (
-                            proj.front_rect.x0 + vis_i as f64 * band + inset,
-                            proj.front_rect.x0 + (vis_i + 1) as f64 * band - inset,
-                            proj.map_y(zero_v),
-                            proj.map_y(val),
-                        )
-                    }
-                } else {
-                    let group_w = band * 0.72;
-                    let sub_w = (group_w / n_ser as f64).max(2.0);
-                    let start = (band - group_w) * 0.5;
-                    if is_horz {
-                        let ya = proj.front_rect.y0 + vis_i as f64 * band + start + s_idx as f64 * sub_w;
-                        (
-                            y_scale.map_horizontal(zero_v, proj.front_rect),
-                            y_scale.map_horizontal(val, proj.front_rect),
-                            ya,
-                            ya + sub_w,
-                        )
-                    } else {
-                        let xa = proj.front_rect.x0 + vis_i as f64 * band + start + s_idx as f64 * sub_w;
-                        (xa, xa + sub_w, proj.map_y(zero_v), proj.map_y(val))
-                    }
-                };
-                emit_3d_prism(
-                    proj,
-                    &PrismParams {
-                        x0,
-                        x1,
-                        y0,
-                        y1,
-                        z0,
-                        z1,
-                        color: col,
-                        stroke: ser.style.stroke_color,
-                    },
-                    out,
-                );
-            }
-        }
+        render_bar_3d_clustered(&geom, &cat_order, out);
     }
-    let _ = ctx;
 }
 
 /// Renders `line3DChart` as extruded 3D ribbons back-to-front.
@@ -470,6 +530,26 @@ pub(crate) fn render_line_3d(
                 ),
             );
         }
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            let val = ser.values.get(i).copied().unwrap_or(0.0);
+            let cat_name = ser.categories.get(i).map(String::as_str).unwrap_or("");
+            emit_data_label(
+                ctx,
+                &plot.d_lbls,
+                &PointLabelInput {
+                    ser,
+                    pt_idx: i,
+                    anchor: proj.pt(x, y, z0),
+                    outer_anchor: None,
+                    category: cat_name,
+                    val,
+                    pct: None,
+                    default_pos: "t",
+                    bounds: plot_rect,
+                },
+                out,
+            );
+        }
     }
 }
 
@@ -511,6 +591,7 @@ pub(crate) fn render_area_3d(
 
     struct Area3DBand {
         pts: Vec<(f64, f64, f64)>,
+        lbls: Vec<(usize, f64, Option<f64>)>,
         z0: f64,
         z1: f64,
         col: RgbColor,
@@ -520,20 +601,21 @@ pub(crate) fn render_area_3d(
     let mut series_bands: Vec<Area3DBand> = Vec::with_capacity(n_ser);
     for (s_idx, ser) in plot.series.iter().enumerate() {
         let mut pts = Vec::with_capacity(n_pts);
+        let mut lbls = Vec::with_capacity(n_pts);
         for (i, prev_slot) in prev_top.iter_mut().enumerate().take(n_pts) {
             let vis_i = if cat_ax.reversed { n_pts - 1 - i } else { i };
             let x = proj.front_rect.x0 + vis_i as f64 * step_x;
             let raw = ser.values.get(i).copied().unwrap_or(0.0);
-            let val = if plot.grouping == BarGrouping::PercentStacked {
+            let (val, pct_opt) = if plot.grouping == BarGrouping::PercentStacked {
                 let sum: f64 = plot
                     .series
                     .iter()
                     .map(|s| s.values.get(i).copied().unwrap_or(0.0).abs())
                     .sum::<f64>()
                     .max(1e-9);
-                (raw / sum) * 100.0
+                ((raw / sum) * 100.0, Some(raw / sum))
             } else {
-                raw
+                (raw, None)
             };
             let (yb, yt) = if is_stacked {
                 let b = *prev_slot;
@@ -544,6 +626,7 @@ pub(crate) fn render_area_3d(
                 (proj.map_y(zero_v), proj.map_y(val))
             };
             pts.push((x, yt, yb));
+            lbls.push((i, raw, pct_opt));
         }
         let (z0, z1) = if is_stacked {
             (0.2, 0.8)
@@ -554,7 +637,13 @@ pub(crate) fn render_area_3d(
             .style
             .fill_color
             .unwrap_or_else(|| theme_series_color(ctx.theme, s_idx));
-        series_bands.push(Area3DBand { pts, z0, z1, col });
+        series_bands.push(Area3DBand {
+            pts,
+            lbls,
+            z0,
+            z1,
+            col,
+        });
     }
 
     let order: Vec<usize> = if is_stacked {
@@ -565,10 +654,12 @@ pub(crate) fn render_area_3d(
     for idx in order {
         let Area3DBand {
             pts,
+            lbls,
             z0,
             z1,
             col,
         } = &series_bands[idx];
+        let ser = &plot.series[idx];
         let z0 = *z0;
         let z1 = *z1;
         let col = *col;
@@ -640,11 +731,31 @@ pub(crate) fn render_area_3d(
                 ShapeStrokeDash::Solid,
             ),
         );
+        for (&(x, yt, _), &(pt_idx, raw, pct_opt)) in pts.iter().zip(lbls.iter()) {
+            let cat_name = ser.categories.get(pt_idx).map(String::as_str).unwrap_or("");
+            emit_data_label(
+                ctx,
+                &plot.d_lbls,
+                &PointLabelInput {
+                    ser,
+                    pt_idx,
+                    anchor: proj.pt(x, yt, z0),
+                    outer_anchor: None,
+                    category: cat_name,
+                    val: raw,
+                    pct: pct_opt,
+                    default_pos: "t",
+                    bounds: plot_rect,
+                },
+                out,
+            );
+        }
     }
 }
 
 /// Renders `pie3DChart` as tilted elliptical pie with extruded 3D front skirts.
 pub(crate) fn render_pie_3d(
+    ctx: &ChartCtx<'_>,
     plot: &ParsedPlot,
     view: View3DSpec,
     plot_rect: Rect,
@@ -666,6 +777,9 @@ pub(crate) fn render_pie_3d(
     let c = Point::new(plot_rect.center().x, plot_rect.center().y - thickness * 0.35);
 
     struct Slice3D {
+        pt_idx: usize,
+        raw: f64,
+        val: f64,
         a0: f64,
         a1: f64,
         col: RgbColor,
@@ -694,8 +808,12 @@ pub(crate) fn render_pie_3d(
             .point_fills
             .get(&i)
             .copied()
-            .unwrap_or_else(|| DEFAULT_PALETTE[i % DEFAULT_PALETTE.len()]);
+            .or(ser.style.fill_color)
+            .unwrap_or_else(|| theme_series_color(ctx.theme, i));
         slices.push(Slice3D {
+            pt_idx: i,
+            raw,
+            val,
             a0: angle,
             a1: angle + sweep,
             col,
@@ -759,6 +877,24 @@ pub(crate) fn render_pie_3d(
                 0.8,
                 ShapeStrokeDash::Solid,
             ),
+        );
+        let mid = 0.5 * (sl.a0 + sl.a1);
+        let cat_name = ser.categories.get(sl.pt_idx).map(String::as_str).unwrap_or("");
+        emit_data_label(
+            ctx,
+            &plot.d_lbls,
+            &PointLabelInput {
+                ser,
+                pt_idx: sl.pt_idx,
+                anchor: Point::new(sc.x + 0.62 * rx * mid.cos(), sc.y + 0.62 * ry * mid.sin()),
+                outer_anchor: Some(Point::new(sc.x + rx * 1.15 * mid.cos(), sc.y + ry * 1.15 * mid.sin())),
+                category: cat_name,
+                val: sl.raw,
+                pct: Some(sl.val / total),
+                default_pos: "bestFit",
+                bounds: plot_rect,
+            },
+            out,
         );
     }
 }
@@ -1410,14 +1546,33 @@ pub(crate) fn render_series_error_bars(
     plot_rect: Rect,
     out: &mut Vec<DiagramShapeBox>,
 ) {
+    render_series_error_bars_scaled(ser, anchors, None, map_xy, plot_rect, out);
+}
+
+/// Renders error bars with optional per-point Y scale factors (for `percentStacked` charts).
+pub(crate) fn render_series_error_bars_scaled(
+    ser: &ParsedSeries,
+    anchors: &[(f64, f64, Point)],
+    y_scales: Option<&[f64]>,
+    map_xy: &dyn Fn(f64, f64) -> Point,
+    plot_rect: Rect,
+    out: &mut Vec<DiagramShapeBox>,
+) {
     for err in &ser.error_bars {
         let deltas = compute_error_deltas(ser, err);
         let col = err.stroke_color.unwrap_or(RgbColor::new(89, 89, 89));
         let sw = err.stroke_width_pt.max(0.75);
         for (i, &(xv, yv, center)) in anchors.iter().enumerate() {
-            let Some(&(plus_d, minus_d)) = deltas.get(i) else {
+            let Some(&(raw_plus, raw_minus)) = deltas.get(i) else {
                 continue;
             };
+            let s_factor = if err.err_dir_x {
+                1.0
+            } else {
+                y_scales.and_then(|arr| arr.get(i).copied()).unwrap_or(1.0)
+            };
+            let plus_d = raw_plus * s_factor;
+            let minus_d = raw_minus * s_factor;
             let (p_hi, p_lo) = if err.err_dir_x {
                 let p_plus = if err.show_plus {
                     map_xy(xv + plus_d, yv)

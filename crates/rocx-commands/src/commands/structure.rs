@@ -11214,16 +11214,60 @@ fn chart_summary_to_json(drawing_id: NodeId, summary: &ChartSummary) -> Value {
     })
 }
 
+fn resolve_chart_story_and_part(
+    session: &EditorSession,
+    drawing_id: NodeId,
+) -> Result<(StoryScope, PartId), CommandError> {
+    let pkg = session.package();
+    let is_drawing_node = |part: &OoxmlPart| {
+        find_element_in_part(part, drawing_id)
+            .is_some_and(|e| e.kind == NodeKind::Drawing || e.is_wml("drawing"))
+    };
+    let mut scopes = Vec::with_capacity(6);
+    scopes.push(session.selection().story().clone());
+    scopes.push(StoryScope::Body);
+    scopes.push(StoryScope::NotesPart {
+        note_kind: NoteKind::Footnote,
+    });
+    scopes.push(StoryScope::NotesPart {
+        note_kind: NoteKind::Endnote,
+    });
+    for rel in pkg.relationships().for_owner(Some(pkg.main_part_id())) {
+        if rel.rel_type == rocx_store::REL_TYPE_HEADER
+            || rel.rel_type == rocx_store::REL_TYPE_FOOTER
+        {
+            scopes.push(StoryScope::HeaderFooter {
+                rel_id: rel.id.clone(),
+            });
+        }
+    }
+    let mut fallback_drawing: Option<(StoryScope, PartId)> = None;
+    for scope in scopes {
+        let Some((pid, part)) = story_part_and_id(pkg, &scope) else {
+            continue;
+        };
+        if !is_drawing_node(part) {
+            continue;
+        }
+        if read_chart_summary(pkg, &pid, drawing_id).is_some() {
+            return Ok((scope, pid));
+        }
+        if fallback_drawing.is_none() {
+            fallback_drawing = Some((scope, pid));
+        }
+    }
+    fallback_drawing.ok_or_else(|| {
+        CommandError::Rejected(StoreRejection::InvalidOperation(
+            "chart drawing not found in any story".to_owned(),
+        ))
+    })
+}
+
 fn read_chart_summary_json(
     session: &EditorSession,
     drawing_id: NodeId,
 ) -> Result<Value, CommandError> {
-    let story = session.selection().story();
-    let (part_id, _) = story_part_and_id(session.package(), story).ok_or_else(|| {
-        CommandError::Rejected(StoreRejection::InvalidOperation(
-            "active story part not found".to_owned(),
-        ))
-    })?;
+    let (_, part_id) = resolve_chart_story_and_part(session, drawing_id)?;
     let summary = read_chart_summary(session.package(), &part_id, drawing_id).ok_or_else(|| {
         CommandError::Rejected(StoreRejection::InvalidOperation(
             "selected drawing is not a chart".to_owned(),
@@ -11331,7 +11375,7 @@ fn exec_chart_update_series(
         x_values: parse_opt_f64_vec(map, "xValues")?,
         bubble_sizes: parse_opt_f64_vec(map, "bubbleSizes")?,
     };
-    let story = session.selection().story().clone();
+    let (story, _) = resolve_chart_story_and_part(session, drawing_id)?;
     session.transact_story(
         story,
         [TreeDocOp::UpdateChartSeries { drawing_id, update }],
@@ -11355,7 +11399,7 @@ fn exec_chart_set_title(
         }
         Some(inner) => inner,
     };
-    let story = session.selection().story().clone();
+    let (story, _) = resolve_chart_story_and_part(session, drawing_id)?;
     session.transact_story(
         story,
         [TreeDocOp::SetChartTitle { drawing_id, title }],
@@ -11375,7 +11419,7 @@ fn exec_chart_set_type(
     let kind = ChartPlotKind::from_id_str(raw_type).ok_or_else(|| {
         CommandError::BadRequest(format!("unsupported chart type `{raw_type}`"))
     })?;
-    let story = session.selection().story().clone();
+    let (story, _) = resolve_chart_story_and_part(session, drawing_id)?;
     session.transact_story(
         story,
         [TreeDocOp::SetChartType { drawing_id, kind }],
@@ -11406,7 +11450,7 @@ fn exec_chart_set_legend(
             ));
         }
     };
-    let story = session.selection().story().clone();
+    let (story, _) = resolve_chart_story_and_part(session, drawing_id)?;
     session.transact_story(
         story,
         [TreeDocOp::SetChartLegend {
@@ -11461,7 +11505,7 @@ fn exec_chart_set_axis_bounds(
         log_base: parse_double_opt_f64(map, "logBase")?,
         title: parse_double_opt_str(map, "title")?,
     };
-    let story = session.selection().story().clone();
+    let (story, _) = resolve_chart_story_and_part(session, drawing_id)?;
     session.transact_story(
         story,
         [TreeDocOp::SetChartAxisBounds { drawing_id, update }],
@@ -21333,6 +21377,7 @@ mod tests {
             .first()
             .expect("drawing");
         let did = drawing_id.0;
+        let layout_before = session.ensure_layout_arc().expect("initial layout cache");
 
         exec(&mut session, "chart.setTitle", json!({ "drawingId": did, "title": "Forecast" }))
             .expect("chart.setTitle");
@@ -21364,21 +21409,24 @@ mod tests {
         assert_eq!(inspected.data["hasExternalData"].as_bool(), Some(false));
         assert_eq!(inspected.data["series"][0]["values"], json!([15.0, 45.0, 90.0]));
 
-        // Layout re-evaluates cleanly after chart edits.
-        let reg = std::sync::Arc::new(rocx_fonts::FontRegistry::new(
-            rocx_fonts::DiscoveryMode::BundledOnly,
-        ));
-        let measurer = rocx_fonts::ShapedTextMeasurer::new(reg);
-        let laid = rocx_layout::layout_document_full(
-            session.package(),
-            &measurer,
-            None,
-            &rocx_layout::LayoutOptions::default(),
-        )
-        .expect("layout edited chart");
-        assert!(!laid.pages.is_empty());
+        // Live EditorSession layout cache is invalidated and re-evaluates cleanly.
+        let layout_after = session.ensure_layout_arc().expect("invalidated layout");
+        assert!(!std::sync::Arc::ptr_eq(&layout_before, &layout_after));
+        let has_shape_title = |doc: &rocx_layout::DocumentLayout, expected: &str| {
+            let rocx_layout::BlockBox::Paragraph(p) = &doc.pages[0].columns[0].blocks[0] else {
+                return false;
+            };
+            p.lines[0].spacers.iter().any(|sp| match &sp.kind {
+                rocx_layout::InlineSpacerKind::InlineDrawing(Some(db)) => db
+                    .diagram_shapes
+                    .iter()
+                    .any(|s| s.runs.iter().any(|r| r.synthetic_text() == Some(expected))),
+                _ => false,
+            })
+        };
+        assert!(has_shape_title(&layout_after, "Forecast"));
 
-        // Undo restores externalData & original type.
+        // Undo restores externalData, original type, and live session cache.
         for _ in 0..5 {
             exec(&mut session, "edit.undo", json!({})).expect("undo");
         }
@@ -21387,5 +21435,78 @@ mod tests {
         assert_eq!(restored.data["title"].as_str(), Some("Old"));
         assert_eq!(restored.data["plotKind"].as_str(), Some("col"));
         assert_eq!(restored.data["hasExternalData"].as_bool(), Some(true));
+        let layout_restored = session.ensure_layout_arc().expect("restored layout");
+        assert!(!std::sync::Arc::ptr_eq(&layout_after, &layout_restored));
+        assert!(has_shape_title(&layout_restored, "Old"));
+    }
+
+    #[test]
+    fn chart_commands_resolve_header_story_chart_from_body_selection() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, REL_TYPE_CHART,
+            REL_TYPE_HEADER, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        const C_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rIdHdr"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#
+        );
+        let hdr_xml = format!(
+            r#"<w:hdr xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:c="{C_NS}"><w:p><w:r><w:drawing><wp:inline><wp:extent cx="3000000" cy="1800000"/><a:graphic><a:graphicData uri="{C_NS}"><c:chart r:id="rIdHdrChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:hdr>"#
+        );
+        let chart_xml = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}"><c:chart><c:title><c:tx><c:v>HeaderTitle</c:v></c:tx></c:title><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>4</c:v></c:pt><c:pt idx="1"><c:v>9</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="l"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdHdr" Type="{REL_TYPE_HEADER}" Target="header1.xml"/></Relationships>"#
+        );
+        let hdr_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdHdrChart" Type="{REL_TYPE_CHART}" Target="charts/chart1.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".into(), ct.as_bytes()),
+            ("_rels/.rels".into(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".into(), doc_rels.as_bytes()),
+            ("word/_rels/header1.xml.rels".into(), hdr_rels.as_bytes()),
+            ("word/document.xml".into(), doc_xml.as_bytes()),
+            ("word/header1.xml".into(), hdr_xml.as_bytes()),
+            ("word/styles.xml".into(), format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/settings.xml".into(), format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/charts/chart1.xml".into(), chart_xml.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let mut session = EditorSession::from_package(pkg, None, SessionConfig::default()).unwrap();
+        assert_eq!(*session.selection().story(), StoryScope::Body);
+        let hdr_did = *session
+            .store_mut()
+            .story_store(StoryScope::HeaderFooter {
+                rel_id: "rIdHdr".to_owned(),
+            })
+            .expect("header story")
+            .index()
+            .drawings()
+            .first()
+            .expect("header drawing");
+        let did = hdr_did.0;
+        let insp = exec(&mut session, "chart.inspect", json!({ "drawingId": did })).expect("inspect hdr");
+        assert_eq!(insp.data["title"].as_str(), Some("HeaderTitle"));
+        exec(&mut session, "chart.setTitle", json!({ "drawingId": did, "title": "UpdatedHdr" }))
+            .expect("setTitle hdr");
+        let insp2 = exec(&mut session, "chart.inspect", json!({ "drawingId": did })).expect("inspect hdr 2");
+        assert_eq!(insp2.data["title"].as_str(), Some("UpdatedHdr"));
     }
 }

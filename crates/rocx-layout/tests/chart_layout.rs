@@ -229,7 +229,7 @@ mod extended_charts {
 
     use kurbo::PathEl;
     use rocx_contracts::{ResourceLimits, ShapeStrokeDash};
-    use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+    use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer, VerticalRunOrientation};
     use rocx_layout::{
         BlockBox, DiagramShapeBox, InlineSpacerKind, LayoutOptions, PageLayout, RgbColor,
         layout_document_full,
@@ -1145,5 +1145,264 @@ mod extended_charts {
         }
         let pkg = build_chart_pkg(Some(&hostile_xml), "rIdChart");
         assert!(!extract_shapes(&pkg).is_empty());
+    }
+
+    #[test]
+    fn reversed_horizontal_clustered_and_stacked_bars_align_error_bars_and_trendlines() {
+        let horz_clustered = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}">
+  <c:chart><c:plotArea>
+    <c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="5"/></c:errBars>
+        <c:trendline><c:trendlineType val="linear"/></c:trendline>
+        <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>Cat0</c:v></c:pt><c:pt idx="1"><c:v>Cat1</c:v></c:pt></c:strLit></c:cat>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>20</c:v></c:pt><c:pt idx="1"><c:v>40</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:ser><c:idx val="1"/><c:order val="1"/>
+        <c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="5"/></c:errBars>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>30</c:v></c:pt><c:pt idx="1"><c:v>50</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:axId val="1"/><c:axId val="2"/>
+    </c:barChart>
+    <c:catAx><c:axId val="1"/><c:scaling><c:orientation val="maxMin"/></c:scaling><c:axPos val="l"/></c:catAx>
+    <c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="b"/></c:valAx>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let h_shapes = first_drawing_shapes(Some(&horz_clustered), "rIdChart");
+        let bars: Vec<&DiagramShapeBox> = h_shapes
+            .iter()
+            .filter(|s| {
+                s.fill_color.is_some()
+                    && s.fill_color != Some(RgbColor::new(255, 255, 255))
+                    && s.vector_path.is_none()
+            })
+            .collect();
+        assert_eq!(bars.len(), 4);
+        // Cat0 series 0 vs series 1 occupy distinct Y rows (and Cat0 is BELOW Cat1 because reversed).
+        assert!(bars[0].rect.center().y > bars[2].rect.center().y);
+        assert!((bars[0].rect.center().y - bars[1].rect.center().y).abs() > 4.0);
+        // Every bar right edge has a horizontal error bar centered right on that bar's sub-row Y.
+        let err_strokes: Vec<&DiagramShapeBox> = h_shapes
+            .iter()
+            .filter(|s| {
+                s.vector_path.is_some()
+                    && s.fill_color.is_none()
+                    && s.stroke_dash == ShapeStrokeDash::Solid
+                    && s.rect.width() > 6.0
+                    && s.rect.height() < 14.0
+            })
+            .collect();
+        for bar in &bars {
+            assert!(
+                err_strokes
+                    .iter()
+                    .any(|e| (e.rect.center().y - bar.rect.center().y).abs() < 1.5),
+                "missing horizontal error bar aligned to bar at y={}",
+                bar.rect.center().y
+            );
+        }
+        // Linear trendline starts near reversed Cat0 sub-bar (bottom half) and ends near Cat1 (top half).
+        let tl = h_shapes
+            .iter()
+            .find(|s| s.stroke_dash == ShapeStrokeDash::Dash && s.vector_path.is_some())
+            .expect("horizontal linear trendline");
+        assert!(tl.rect.center().y > h_shapes[0].rect.center().y - 60.0);
+
+        // Stacked column bar chart: Series 1 error bar must sit around cumulative top (20 + 60 = 80), NOT 60!
+        let stacked_col = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}">
+  <c:chart><c:plotArea>
+    <c:barChart><c:barDir val="col"/><c:grouping val="stacked"/>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strLit></c:cat>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>20</c:v></c:pt><c:pt idx="1"><c:v>30</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:ser><c:idx val="1"/><c:order val="1"/>
+        <c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="5"/></c:errBars>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>60</c:v></c:pt><c:pt idx="1"><c:v>50</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:axId val="1"/><c:axId val="2"/>
+    </c:barChart>
+    <c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/></c:catAx>
+    <c:valAx><c:axId val="2"/><c:scaling><c:min val="0"/><c:max val="100"/></c:scaling><c:axPos val="l"/></c:valAx>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let s_shapes = first_drawing_shapes(Some(&stacked_col), "rIdChart");
+        let top_bar_0 = s_shapes
+            .iter()
+            .filter(|s| {
+                s.fill_color.is_some()
+                    && s.fill_color != Some(RgbColor::new(255, 255, 255))
+                    && s.vector_path.is_none()
+            })
+            .nth(1)
+            .expect("stacked top bar 0");
+        let stack_err = s_shapes
+            .iter()
+            .find(|s| {
+                s.vector_path.is_some()
+                    && s.fill_color.is_none()
+                    && s.rect.height() > 5.0
+                    && s.rect.width() <= 8.0
+                    && (s.rect.center().x - top_bar_0.rect.center().x).abs() < 2.0
+            })
+            .expect("stacked series 1 error bar");
+        assert!(
+            (stack_err.rect.center().y - top_bar_0.rect.y0).abs() < 2.5,
+            "stacked error bar y={} must sit at cumulative top edge y0={}",
+            stack_err.rect.center().y,
+            top_bar_0.rect.y0
+        );
+    }
+
+    #[test]
+    fn histogram_recomputes_bin_width_when_clamped_to_64_bins() {
+        let c16r2_graphic = format!(r#"<a:graphicData uri="{CX_NS}"><c16r2:chart r:id="rIdCxHist"/></a:graphicData>"#);
+        let hist_xml = format!(
+            r#"<cx:chartSpace xmlns:cx="{CX_NS}">
+  <cx:chartData><cx:data id="0">
+    <cx:numDim type="val"><cx:lvl ptCount="3">
+      <cx:pt idx="0">0</cx:pt><cx:pt idx="1">500</cx:pt><cx:pt idx="2">1000</cx:pt>
+    </cx:lvl></cx:numDim>
+  </cx:data></cx:chartData>
+  <cx:chart><cx:plotArea><cx:plotAreaRegion>
+    <cx:series layoutId="histogram"><cx:dataId val="0"/>
+      <cx:layoutPr><cx:binning><cx:binSize>1</cx:binSize></cx:binning></cx:layoutPr>
+    </cx:series>
+  </cx:plotAreaRegion></cx:plotArea></cx:chart>
+</cx:chartSpace>"#
+        );
+        let shapes = extract_shapes(&build_custom_drawing_pkg(
+            &c16r2_graphic,
+            "/word/charts/chartExHist.xml",
+            REL_TYPE_CHART_EX,
+            "charts/chartExHist.xml",
+            "rIdCxHist",
+            &hist_xml,
+        ));
+        let bars = shapes
+            .iter()
+            .filter(|s| {
+                s.fill_color.is_some()
+                    && s.fill_color != Some(RgbColor::new(255, 255, 255))
+                    && s.vector_path.is_none()
+            })
+            .count();
+        assert_eq!(bars, 64, "clamped to 64 histogram bins");
+        let texts = collect_texts(&shapes);
+        assert!(
+            texts.iter().any(|t| t.contains("1000")),
+            "bin_w must be recomputed to span [0..1000]: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn vertical_left_and_right_axis_titles_rotate_and_clear_tick_labels() {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}" xmlns:a="{A_NS}">
+  <c:chart><c:plotArea>
+    <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strLit></c:cat>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:axId val="1"/><c:axId val="2"/>
+    </c:barChart>
+    <c:lineChart>
+      <c:ser><c:idx val="1"/><c:order val="1"/>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>50</c:v></c:pt><c:pt idx="1"><c:v>75</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:axId val="1"/><c:axId val="3"/>
+    </c:lineChart>
+    <c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/></c:catAx>
+    <c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="l"/>
+      <c:title><c:tx><c:rich><a:p><a:r><a:t>LeftYTitle</a:t></a:r></a:p></c:rich></c:tx></c:title>
+    </c:valAx>
+    <c:valAx><c:axId val="3"/><c:scaling/><c:axPos val="r"/>
+      <c:title><c:tx><c:rich><a:p><a:r><a:t>RightYTitle</a:t></a:r></a:p></c:rich></c:tx></c:title>
+    </c:valAx>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let shapes = first_drawing_shapes(Some(&xml), "rIdChart");
+        let left_title = shapes.iter().find(|s| shape_text(s) == "LeftYTitle").unwrap();
+        let right_title = shapes.iter().find(|s| shape_text(s) == "RightYTitle").unwrap();
+        assert_eq!(left_title.runs[0].vertical_orientation, VerticalRunOrientation::RotatedCcw90);
+        assert_eq!(right_title.runs[0].vertical_orientation, VerticalRunOrientation::RotatedCw90);
+
+        let left_tick_min_x = shapes
+            .iter()
+            .filter(|s| matches!(shape_text(s).as_str(), "0" | "10" | "20"))
+            .map(|s| s.rect.x0)
+            .fold(f64::INFINITY, f64::min);
+        let right_tick_max_x = shapes
+            .iter()
+            .filter(|s| matches!(shape_text(s).as_str(), "50" | "75"))
+            .map(|s| s.rect.x1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(left_title.rect.x1 <= left_tick_min_x, "left title {} overlaps ticks {}", left_title.rect.x1, left_tick_min_x);
+        assert!(right_title.rect.x0 >= right_tick_max_x, "right title {} overlaps ticks {}", right_title.rect.x0, right_tick_max_x);
+    }
+
+    #[test]
+    fn of_pie_3d_and_percent_stacked_line_emit_data_labels() {
+        let of_pie_xml = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}">
+  <c:chart><c:plotArea>
+    <c:ofPieChart><c:ofPieType val="pie"/><c:splitType val="pos"/><c:splitPos val="1"/>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:dLbls><c:showVal val="1"/></c:dLbls>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>80</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+    </c:ofPieChart>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let op_texts = collect_texts(&first_drawing_shapes(Some(&of_pie_xml), "rIdChart"));
+        assert!(op_texts.iter().any(|t| t == "80") && op_texts.iter().any(|t| t == "20"));
+
+        let pct_line_xml = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}">
+  <c:chart><c:plotArea>
+    <c:lineChart><c:grouping val="percentStacked"/>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:dLbls><c:showPercent val="1"/></c:dLbls>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>25</c:v></c:pt><c:pt idx="1"><c:v>50</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:ser><c:idx val="1"/><c:order val="1"/>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>75</c:v></c:pt><c:pt idx="1"><c:v>50</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:axId val="1"/><c:axId val="2"/>
+    </c:lineChart>
+    <c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/></c:catAx>
+    <c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="l"/></c:valAx>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let line_texts = collect_texts(&first_drawing_shapes(Some(&pct_line_xml), "rIdChart"));
+        assert!(line_texts.iter().any(|t| t == "25%"), "missing percentStacked line label: {line_texts:?}");
+
+        for tag in ["bar3DChart", "line3DChart", "area3DChart", "pie3DChart"] {
+            let xml_3d = format!(
+                r#"<c:chartSpace xmlns:c="{C_NS}">
+  <c:chart><c:plotArea>
+    <{tag}>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:dLbls><c:showVal val="1"/></c:dLbls>
+        <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>34</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+      <c:axId val="1"/><c:axId val="2"/>
+    </{tag}>
+    <c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/></c:catAx>
+    <c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="l"/></c:valAx>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+            );
+            let texts_3d = collect_texts(&first_drawing_shapes(Some(&xml_3d), "rIdChart"));
+            assert!(texts_3d.iter().any(|t| t == "34"), "{tag} missing data label 34: {texts_3d:?}");
+        }
     }
 }
