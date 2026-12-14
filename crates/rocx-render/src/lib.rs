@@ -833,9 +833,15 @@ impl RenderSession<'_> {
                 spread,
                 stops,
                 transform,
-            } => Ok(self.apply_radial_gradient_brush(
-                *center0, *radius0, *center1, *radius1, *spread, stops, *transform,
-            )),
+            } => Ok(self.apply_radial_gradient_brush(&RadialBrushSpec {
+                center0: *center0,
+                radius0: *radius0,
+                center1: *center1,
+                radius1: *radius1,
+                spread: *spread,
+                stops,
+                transform: *transform,
+            })),
             PaintBrush::Pattern {
                 image,
                 tile_width_pt,
@@ -875,42 +881,37 @@ impl RenderSession<'_> {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn apply_radial_gradient_brush(
-        &mut self,
-        center0: kurbo::Point,
-        radius0: f32,
-        center1: kurbo::Point,
-        radius1: f32,
-        spread: BrushSpread,
-        stops: &[PaintGradientStop],
-        transform: kurbo::Affine,
-    ) -> bool {
-        if !point_is_finite(center0)
-            || !point_is_finite(center1)
-            || !radius_is_bounded(radius0)
-            || !radius_is_bounded(radius1)
-            || !affine_is_finite(transform)
+    fn apply_radial_gradient_brush(&mut self, spec: &RadialBrushSpec<'_>) -> bool {
+        if !point_is_finite(spec.center0)
+            || !point_is_finite(spec.center1)
+            || !radius_is_bounded(spec.radius0)
+            || !radius_is_bounded(spec.radius1)
+            || !affine_is_finite(spec.transform)
         {
             return false;
         }
-        let normalized = normalize_gradient_stops(stops);
+        let normalized = normalize_gradient_stops(spec.stops);
         let Some(last) = normalized.last().copied() else {
             return false;
         };
         let ctx = self.active_ctx();
-        let degenerate =
-            center0.distance(center1) <= 1e-6 && f64::from((radius1 - radius0).abs()) <= 1e-6;
+        let degenerate = spec.center0.distance(spec.center1) <= 1e-6
+            && f64::from((spec.radius1 - spec.radius0).abs()) <= 1e-6;
         if normalized.len() == 1 || degenerate {
             ctx.set_paint(last.color);
             ctx.reset_paint_transform();
             return true;
         }
-        let grad = peniko::Gradient::new_two_point_radial(center0, radius0, center1, radius1)
-            .with_extend(peniko_extend(spread))
-            .with_stops(normalized.as_slice());
+        let grad = peniko::Gradient::new_two_point_radial(
+            spec.center0,
+            spec.radius0,
+            spec.center1,
+            spec.radius1,
+        )
+        .with_extend(peniko_extend(spec.spread))
+        .with_stops(normalized.as_slice());
         ctx.set_paint(grad);
-        ctx.set_paint_transform(transform);
+        ctx.set_paint_transform(spec.transform);
         true
     }
 
@@ -1045,13 +1046,28 @@ impl RenderSession<'_> {
             return None;
         }
         let requested_pad = (3.0 * sigma_px).ceil().min(f64::from(MAX_BLUR_PAD_PX)) as u32;
-        let base_w = u32::from(self.tile_width_px);
-        let base_h = u32::from(self.tile_height_px);
+        let (base_origin, base_w, base_h) = self.blur_layers.last().map_or(
+            (
+                (
+                    i64::from(self.tile_origin_px.0),
+                    i64::from(self.tile_origin_px.1),
+                ),
+                u32::from(self.tile_width_px),
+                u32::from(self.tile_height_px),
+            ),
+            |outer| {
+                (
+                    outer.origin_px,
+                    u32::from(outer.width_px),
+                    u32::from(outer.height_px),
+                )
+            },
+        );
         let pad_px = bounded_blur_pad(base_w, base_h, requested_pad);
         let padded_w = u16::try_from(base_w.saturating_add(pad_px.saturating_mul(2))).ok()?;
         let padded_h = u16::try_from(base_h.saturating_add(pad_px.saturating_mul(2))).ok()?;
-        let origin_x = i64::from(self.tile_origin_px.0) - i64::from(pad_px);
-        let origin_y = i64::from(self.tile_origin_px.1) - i64::from(pad_px);
+        let origin_x = base_origin.0 - i64::from(pad_px);
+        let origin_y = base_origin.1 - i64::from(pad_px);
         let ctx = RenderContext::new(padded_w, padded_h);
         let base_transform =
             kurbo::Affine::translate((-(origin_x as f64), -(origin_y as f64)))
@@ -1424,6 +1440,16 @@ fn path_is_finite(path: &kurbo::BezPath) -> bool {
         }
         kurbo::PathEl::ClosePath => true,
     })
+}
+
+struct RadialBrushSpec<'a> {
+    center0: kurbo::Point,
+    radius0: f32,
+    center1: kurbo::Point,
+    radius1: f32,
+    spread: BrushSpread,
+    stops: &'a [PaintGradientStop],
+    transform: kurbo::Affine,
 }
 
 fn affine_is_finite(affine: kurbo::Affine) -> bool {
@@ -3660,6 +3686,192 @@ mod tests {
         )
         .expect("repeat rasterize");
         assert_eq!(tile.pixel_hash(), tile_repeat.pixel_hash());
+
+        // Non-rectangular circular "O" glyph outline (outer r=18 + inner hole r=8) with Double stroke:
+        // bbox corners stay pure white (NOT collapsed to inset rectangles), while ring edge gets ink.
+        struct CircleRingProvider;
+        impl GlyphOutlineProvider for CircleRingProvider {
+            fn glyph_outline(&self, _font_key: u64, _glyph_id: u32, _size_pt: f32) -> Option<kurbo::BezPath> {
+                let mut ring = kurbo::Circle::new((0.0, 0.0), 18.0).to_path(0.1);
+                for el in kurbo::Circle::new((0.0, 0.0), 8.0).to_path(0.1).elements() {
+                    ring.push(*el);
+                }
+                Some(ring)
+            }
+        }
+        let mut ring_page = PageDisplayList::new(0, 100.0, 100.0).expect("page");
+        ring_page.push(DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: 2,
+            size_pt: 24.0,
+            synthesis_flags: 0,
+            variations: Vec::new(),
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 79,
+                x: 50.0,
+                y: 50.0,
+            }],
+            stroke: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::rgb(20, 20, 180)),
+                width_pt: 6.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Double,
+                custom_dash: None,
+            },
+        })));
+        let ring_tile = rasterize_page_tile(
+            &ring_page,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 100,
+                height_px: 100,
+            },
+            &CircleRingProvider,
+        )
+        .expect("ring rasterize");
+        let rpx = |x: usize, y: usize| -> [u8; 3] {
+            let i = (y * 100 + x) * 4;
+            [
+                ring_tile.pixels[i],
+                ring_tile.pixels[i + 1],
+                ring_tile.pixels[i + 2],
+            ]
+        };
+        // Center hole stays white, bbox corners (31,31) outside circle stay white, circle contour has blue ink.
+        assert_eq!(rpx(50, 50), [255, 255, 255]);
+        assert_eq!(rpx(31, 31), [255, 255, 255]);
+        assert!(rpx(68, 50)[2] > rpx(68, 50)[0]);
+        assert!(rpx(58, 50)[2] > rpx(58, 50)[0]);
+    }
+
+    #[test]
+    fn nested_blur_layers_preserve_split_tile_seams_and_hidpi_transforms_work() {
+        use rocx_paint_ir::{
+            BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, LayerBlendMode,
+            PaintBrush, PaintFillRule, PaintGradientStop, StrokeCap, StrokeDash, StrokeJoin,
+        };
+
+        // Nested blur layers crossing tile boundary x=60.
+        let mut nested = PageDisplayList::new(0, 120.0, 120.0).expect("page");
+        nested.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Normal,
+            opacity: 1.0,
+            blur_radius_pt: 6.0,
+        });
+        nested.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Normal,
+            opacity: 0.9,
+            blur_radius_pt: 4.0,
+        });
+        nested.push(DisplayCommand::FillRect {
+            rect: kurbo::Rect::new(40.0, 40.0, 62.0, 80.0),
+            color: Rgba8::BLACK,
+        });
+        nested.push(DisplayCommand::PopLayer);
+        nested.push(DisplayCommand::PopLayer);
+
+        let full = rasterize_page_tile(
+            &nested,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 120,
+                height_px: 120,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("full");
+        let right = rasterize_page_tile(
+            &nested,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (60, 0),
+                width_px: 60,
+                height_px: 120,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("right");
+        let px_row = |tile: &RgbaTile, x: usize, y: usize| -> [u8; 3] {
+            let i = (y * tile.width_px as usize + x) * 4;
+            [tile.pixels[i], tile.pixels[i + 1], tile.pixels[i + 2]]
+        };
+        assert_eq!(px_row(&full, 62, 60), px_row(&right, 2, 60));
+        assert_eq!(px_row(&full, 70, 60), px_row(&right, 10, 60));
+
+        // HiDPI scale_factor=2.0 + non-identity PushTransform with FillPathBrush & StrokePathBrush.
+        let mut xf_page = PageDisplayList::new(0, 100.0, 100.0).expect("page");
+        let mut rect_path = kurbo::BezPath::new();
+        rect_path.move_to((0.0, 0.0));
+        rect_path.line_to((20.0, 0.0));
+        rect_path.line_to((20.0, 20.0));
+        rect_path.line_to((0.0, 20.0));
+        rect_path.close_path();
+        xf_page.push(DisplayCommand::PushTransform(
+            kurbo::Affine::translate((30.0, 20.0)) * kurbo::Affine::rotate(0.25),
+        ));
+        xf_page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: rect_path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::LinearGradient {
+                start: kurbo::Point::new(0.0, 0.0),
+                end: kurbo::Point::new(20.0, 0.0),
+                spread: BrushSpread::Pad,
+                stops: vec![
+                    PaintGradientStop {
+                        offset: 0.0,
+                        color: Rgba8::rgb(255, 0, 0),
+                    },
+                    PaintGradientStop {
+                        offset: 1.0,
+                        color: Rgba8::rgb(0, 255, 0),
+                    },
+                ],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+        xf_page.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path: rect_path,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::BLACK),
+                width_pt: 2.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Square,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Solid,
+                custom_dash: None,
+            },
+        })));
+        xf_page.push(DisplayCommand::PopTransform);
+
+        let hidpi_a = rasterize_page_tile(
+            &xf_page,
+            &TileRequest {
+                scale_factor: 2.0,
+                origin_px: (0, 0),
+                width_px: 200,
+                height_px: 200,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("hidpi a");
+        let hidpi_b = rasterize_page_tile(
+            &xf_page,
+            &TileRequest {
+                scale_factor: 2.0,
+                origin_px: (0, 0),
+                width_px: 200,
+                height_px: 200,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("hidpi b");
+        assert_eq!(hidpi_a.pixel_hash(), hidpi_b.pixel_hash());
+        // Translated region around (40pt, 30pt) -> pixel (80, 60) at 2x has non-white ink.
+        let sample = px_row(&hidpi_a, 78, 62);
+        assert!(sample != [255, 255, 255]);
     }
 
     #[test]

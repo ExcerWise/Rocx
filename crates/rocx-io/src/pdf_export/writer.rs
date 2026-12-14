@@ -20,10 +20,10 @@ use rocx_fonts::{FontKey, FontRegistry};
 use rocx_paint_ir::{
     BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand, DisplayCommand,
     LayerBlendMode, MAX_BRUSH_STOPS, MAX_CUSTOM_DASH_ELEMENTS, MAX_IMAGE_DIMENSION_PX,
-    MAX_PATTERN_TILE_DIM_PT, MAX_RASTER_PIXELS, PageDisplayList, PagePdfSemantics, PaintBrush,
-    PaintFillRule, PaintGradientStop, PositionedGlyph, RasterImageData, Rgba8, StrokeCap,
-    StrokeDash, StrokeJoin, StrokedGlyphRun, VariableGlyphRun, double_border_subpaths, kurbo,
-    stroke_dash_intervals, unpack_synthesis_flags,
+    MAX_PAINT_COORD_PT, MAX_PATTERN_TILE_DIM_PT, MAX_RASTER_PIXELS, PageDisplayList,
+    PagePdfSemantics, PaintBrush, PaintFillRule, PaintGradientStop, PositionedGlyph,
+    RasterImageData, Rgba8, StrokeCap, StrokeDash, StrokeJoin, StrokedGlyphRun, VariableGlyphRun,
+    double_border_subpaths, kurbo, stroke_dash_intervals, unpack_synthesis_flags,
 };
 
 use crate::error::IoError;
@@ -597,6 +597,7 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
         let Some(cid_ctx) = self.cid_ctx.as_ref() else {
             return;
         };
+        let is_double = run.stroke.custom_dash.is_none() && run.stroke.dash == StrokeDash::Double;
         if !run.variations.is_empty() {
             self.diagnostics.record(
                 FidelityDiagnosticKind::FontOutlineFallbackVariable,
@@ -606,6 +607,11 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
             self.diagnostics.record(
                 FidelityDiagnosticKind::FontOutlineFallbackSynthesized,
                 "synthesized_style",
+            );
+        } else if is_double {
+            self.diagnostics.record(
+                FidelityDiagnosticKind::FontOutlineFallbackUnsubsettable,
+                "double_stroke_outline",
             );
         } else if cid_ctx.outlined_fonts.contains(&FontKey(run.font_key)) {
             self.diagnostics.record(
@@ -1007,9 +1013,15 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
                 spread,
                 stops,
                 transform,
-            } => Ok(self.build_radial_gradient_paint(
-                *center0, *radius0, *center1, *radius1, *spread, stops, *transform,
-            )),
+            } => Ok(self.build_radial_gradient_paint(&RadialBrushSpec {
+                center0: *center0,
+                radius0: *radius0,
+                center1: *center1,
+                radius1: *radius1,
+                spread: *spread,
+                stops,
+                transform: *transform,
+            })),
             PaintBrush::Pattern {
                 image,
                 tile_width_pt,
@@ -1039,7 +1051,7 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
         let kr_transform = to_invertible_krilla_transform(transform)?;
         let kr_stops = normalize_krilla_stops(stops)?;
         let last = kr_stops.last()?.clone();
-        if kr_stops.len() == 1 || start.distance(end) <= 1e-6 {
+        if kr_stops.len() == 1 || (x2 - x1).hypot(y2 - y1) <= 1e-6 {
             return Some((last.color.into(), last.opacity));
         }
         let mut spread_method = krilla_spread(spread);
@@ -1061,42 +1073,41 @@ impl<'a, 'b, 'f, 'c, 'e, 's> PdfPageWriter<'a, 'b, 'f, 'c, 'e, 's> {
         Some((grad.into(), NormalizedF32::ONE))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_radial_gradient_paint(
         &self,
-        center0: kurbo::Point,
-        radius0: f32,
-        center1: kurbo::Point,
-        radius1: f32,
-        spread: BrushSpread,
-        stops: &[PaintGradientStop],
-        transform: kurbo::Affine,
+        spec: &RadialBrushSpec<'_>,
     ) -> Option<(KrillaPaint, NormalizedF32)> {
-        if !radius0.is_finite() || !radius1.is_finite() || radius0 < 0.0 || radius1 < 0.0 {
+        if !spec.radius0.is_finite()
+            || !spec.radius1.is_finite()
+            || spec.radius0 < 0.0
+            || spec.radius1 < 0.0
+            || f64::from(spec.radius0) > MAX_PAINT_COORD_PT
+            || f64::from(spec.radius1) > MAX_PAINT_COORD_PT
+        {
             return None;
         }
-        let (fx, fy) = self.to_f32_point(center0)?;
-        let (cx, cy) = self.to_f32_point(center1)?;
-        let kr_transform = to_invertible_krilla_transform(transform)?;
-        let kr_stops = normalize_krilla_stops(stops)?;
+        let (fx, fy) = self.to_f32_point(spec.center0)?;
+        let (cx, cy) = self.to_f32_point(spec.center1)?;
+        let kr_transform = to_invertible_krilla_transform(spec.transform)?;
+        let kr_stops = normalize_krilla_stops(spec.stops)?;
         let last = kr_stops.last()?.clone();
         let degenerate =
-            center0.distance(center1) <= 1e-6 && f64::from((radius1 - radius0).abs()) <= 1e-6;
+            (cx - fx).hypot(cy - fy) <= 1e-6 && (spec.radius1 - spec.radius0).abs() <= 1e-6;
         if kr_stops.len() == 1 || degenerate {
             return Some((last.color.into(), last.opacity));
         }
         let spread_method = if self.compliance_profile == PdfComplianceProfile::PdfA2b {
             SpreadMethod::Pad
         } else {
-            krilla_spread(spread)
+            krilla_spread(spec.spread)
         };
         let grad = RadialGradient {
             fx,
             fy,
-            fr: radius0,
+            fr: spec.radius0,
             cx,
             cy,
-            cr: radius1,
+            cr: spec.radius1,
             transform: kr_transform,
             spread_method,
             stops: kr_stops,
@@ -1427,6 +1438,16 @@ fn load_glyph_outline_for_pdf(
     } else {
         fonts.glyph_outline_styled(key, glyph_id, size_pt, synthesis)
     }
+}
+
+struct RadialBrushSpec<'a> {
+    center0: kurbo::Point,
+    radius0: f32,
+    center1: kurbo::Point,
+    radius1: f32,
+    spread: BrushSpread,
+    stops: &'a [PaintGradientStop],
+    transform: kurbo::Affine,
 }
 
 const fn krilla_fill_rule(rule: PaintFillRule) -> FillRule {
@@ -2511,7 +2532,7 @@ mod tests {
         }
         // Repeat spread gradient must clamp to Pad so PDF/A-2b rejects zero PostScript code.
         page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
-            path: rect_path,
+            path: rect_path.clone(),
             fill_rule: PaintFillRule::NonZero,
             brush: PaintBrush::LinearGradient {
                 start: kurbo::Point::new(10.0, 10.0),
@@ -2530,6 +2551,67 @@ mod tests {
                 transform: kurbo::Affine::IDENTITY,
             },
         })));
+        let tile_img = Arc::new(RasterImageData {
+            id: 77,
+            width_px: 2,
+            height_px: 2,
+            rgba8: Arc::from(vec![
+                255, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 255,
+            ]),
+        });
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: rect_path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::RadialGradient {
+                center0: kurbo::Point::new(100.0, 100.0),
+                radius0: 5.0,
+                center1: kurbo::Point::new(100.0, 100.0),
+                radius1: 75.0,
+                spread: BrushSpread::Reflect,
+                stops: vec![
+                    PaintGradientStop {
+                        offset: 0.0,
+                        color: Rgba8::rgb(255, 200, 0),
+                    },
+                    PaintGradientStop {
+                        offset: 1.0,
+                        color: Rgba8::rgb(0, 128, 64),
+                    },
+                ],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: rect_path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::Pattern {
+                image: tile_img,
+                tile_width_pt: 8.0,
+                tile_height_pt: 8.0,
+                opacity: 0.5,
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+        // Closed triangle double border must preserve triangular geometry.
+        let mut tri = kurbo::BezPath::new();
+        tri.move_to((20.0, 180.0));
+        tri.line_to((80.0, 120.0));
+        tri.line_to((140.0, 180.0));
+        tri.close_path();
+        page.push(DisplayCommand::StrokePathBrush(Box::new(
+            rocx_paint_ir::BrushStrokePath {
+                path: tri,
+                style: BrushStrokeStyle {
+                    brush: PaintBrush::Solid(Rgba8::rgb(40, 40, 40)),
+                    width_pt: 3.0,
+                    miter_limit: 4.0,
+                    cap: StrokeCap::Butt,
+                    join: StrokeJoin::Miter,
+                    dash: StrokeDash::Double,
+                    custom_dash: None,
+                },
+            },
+        )));
         page.push(DisplayCommand::PushLayer {
             blend_mode: LayerBlendMode::Multiply,
             opacity: 0.8,
@@ -2547,12 +2629,48 @@ mod tests {
                 y: 80.0,
             }],
             stroke: BrushStrokeStyle {
-                brush: PaintBrush::Solid(Rgba8::BLACK),
+                brush: PaintBrush::LinearGradient {
+                    start: kurbo::Point::new(40.0, 80.0),
+                    end: kurbo::Point::new(80.0, 80.0),
+                    spread: BrushSpread::Repeat,
+                    stops: vec![
+                        PaintGradientStop {
+                            offset: 0.0,
+                            color: Rgba8::BLACK,
+                        },
+                        PaintGradientStop {
+                            offset: 1.0,
+                            color: Rgba8::rgb(20, 40, 180),
+                        },
+                    ],
+                    transform: kurbo::Affine::IDENTITY,
+                },
                 width_pt: 1.2,
                 miter_limit: 4.0,
                 cap: StrokeCap::Butt,
                 join: StrokeJoin::Miter,
                 dash: StrokeDash::Solid,
+                custom_dash: None,
+            },
+        })));
+        let double_glyph_idx = page.commands.len();
+        page.push(DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: key.0,
+            size_pt: 20.0,
+            synthesis_flags: 0,
+            variations: Vec::new(),
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 1,
+                x: 120.0,
+                y: 80.0,
+            }],
+            stroke: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::BLACK),
+                width_pt: 3.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Double,
                 custom_dash: None,
             },
         })));
@@ -2571,11 +2689,20 @@ mod tests {
                 paragraph_id: None,
             },
         );
+        run_texts.insert(
+            double_glyph_idx,
+            GlyphRunSemantics {
+                command_index: double_glyph_idx,
+                text: Arc::from("B"),
+                glyph_byte_ranges: std::iter::once(0..1).collect(),
+                paragraph_id: None,
+            },
+        );
         let page_sem = PagePdfSemantics {
             blocks: vec![PdfSemanticNode {
                 role: PdfBlockRole::Paragraph,
                 start_cmd: stroke_cmd_idx,
-                end_cmd: stroke_cmd_idx + 1,
+                end_cmd: double_glyph_idx + 1,
                 alt_text: None,
                 children: Vec::new(),
             }],
@@ -2625,6 +2752,12 @@ mod tests {
                 .iter()
                 .any(|entry| entry.kind == FidelityDiagnosticKind::UnsupportedFillPattern
                     && entry.code == "layer_blur_fallback")
+        );
+        assert!(
+            diagnostics.entries().iter().any(|entry| {
+                entry.kind == FidelityDiagnosticKind::FontOutlineFallbackUnsubsettable
+                    && entry.code == "double_stroke_outline"
+            })
         );
 
         // Verify unwind / early Err cleanup with active open tag + clip state does not panic.

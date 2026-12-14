@@ -227,6 +227,8 @@ pub fn stroke_dash_intervals(dash: StrokeDash, width_pt: f64) -> Option<Vec<f64>
     }
 }
 
+const MAX_DOUBLE_SUBPATH_VERTICES: usize = 2_048;
+
 /// Splits a path stroked with [`StrokeDash::Double`] into sub-stroke width and two parallel paths.
 #[must_use]
 pub fn double_border_subpaths(path: &kurbo::BezPath, width_pt: f64) -> (f64, [kurbo::BezPath; 2]) {
@@ -248,17 +250,187 @@ pub fn double_border_subpaths(path: &kurbo::BezPath, width_pt: f64) -> (f64, [ku
         }
     }
 
-    let bbox = path.bounding_box();
-    let is_closed = matches!(els.last(), Some(kurbo::PathEl::ClosePath));
-    if is_closed && bbox.width() > offset * 2.0 && bbox.height() > offset * 2.0 {
-        let outer = bbox.inset(offset).to_path(0.1);
-        let inner = bbox.inset(-offset).to_path(0.1);
+    if let Some(rect) = is_axis_aligned_rect_path(els)
+        && rect.width() > offset * 2.0
+        && rect.height() > offset * 2.0
+    {
+        let outer = rect.inset(offset).to_path(0.1);
+        let inner = rect.inset(-offset).to_path(0.1);
         return (sub_w, [outer, inner]);
+    }
+
+    let bbox = path.bounding_box();
+    let subpaths = extract_flattened_subpaths(path, bbox);
+    if !subpaths.is_empty() {
+        let mut pos_out = kurbo::BezPath::new();
+        let mut neg_out = kurbo::BezPath::new();
+        for (pts, closed) in subpaths {
+            append_offset_subpaths(&pts, closed, offset, &mut pos_out, &mut neg_out);
+        }
+        if !pos_out.elements().is_empty() && !neg_out.elements().is_empty() {
+            return (sub_w, [pos_out, neg_out]);
+        }
     }
 
     let a = kurbo::Affine::translate((0.0, -offset)) * path.clone();
     let b = kurbo::Affine::translate((0.0, offset)) * path.clone();
     (sub_w, [a, b])
+}
+
+fn is_axis_aligned_rect_path(els: &[kurbo::PathEl]) -> Option<kurbo::Rect> {
+    let corners = match els {
+        [
+            kurbo::PathEl::MoveTo(p0),
+            kurbo::PathEl::LineTo(p1),
+            kurbo::PathEl::LineTo(p2),
+            kurbo::PathEl::LineTo(p3),
+            kurbo::PathEl::ClosePath,
+        ] => [*p0, *p1, *p2, *p3],
+        [
+            kurbo::PathEl::MoveTo(p0),
+            kurbo::PathEl::LineTo(p1),
+            kurbo::PathEl::LineTo(p2),
+            kurbo::PathEl::LineTo(p3),
+            kurbo::PathEl::LineTo(p4),
+            kurbo::PathEl::ClosePath,
+        ] if p4.distance(*p0) <= 1e-5 => [*p0, *p1, *p2, *p3],
+        _ => return None,
+    };
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for i in 0..4 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        let horiz = (a.y - b.y).abs() <= 1e-5 && (a.x - b.x).abs() > 1e-5;
+        let vert = (a.x - b.x).abs() <= 1e-5 && (a.y - b.y).abs() > 1e-5;
+        if !(horiz ^ vert) {
+            return None;
+        }
+        min_x = min_x.min(a.x);
+        min_y = min_y.min(a.y);
+        max_x = max_x.max(a.x);
+        max_y = max_y.max(a.y);
+    }
+    Some(kurbo::Rect::new(min_x, min_y, max_x, max_y))
+}
+
+fn extract_flattened_subpaths(
+    path: &kurbo::BezPath,
+    bbox: kurbo::Rect,
+) -> Vec<(Vec<kurbo::Point>, bool)> {
+    let extent = bbox.width().max(bbox.height()).max(1.0);
+    let tol = (extent / 512.0).max(0.25);
+    let mut subpaths: Vec<(Vec<kurbo::Point>, bool)> = Vec::new();
+    let mut cur: Vec<kurbo::Point> = Vec::new();
+    let mut total_verts = 0_usize;
+
+    kurbo::flatten(path.elements().iter().copied(), tol, |el| match el {
+        kurbo::PathEl::MoveTo(p) => {
+            if cur.len() >= 2 {
+                subpaths.push((std::mem::take(&mut cur), false));
+            } else {
+                cur.clear();
+            }
+            if total_verts < MAX_DOUBLE_SUBPATH_VERTICES {
+                cur.push(p);
+                total_verts += 1;
+            }
+        }
+        kurbo::PathEl::LineTo(p) => {
+            if total_verts < MAX_DOUBLE_SUBPATH_VERTICES
+                && cur.last().is_none_or(|prev| prev.distance(p) > 1e-5)
+            {
+                cur.push(p);
+                total_verts += 1;
+            }
+        }
+        kurbo::PathEl::ClosePath => {
+            if cur.len() >= 2 && cur.first().zip(cur.last()).is_some_and(|(a, b)| a.distance(*b) <= 1e-5) {
+                cur.pop();
+            }
+            if cur.len() >= 2 {
+                subpaths.push((std::mem::take(&mut cur), true));
+            } else {
+                cur.clear();
+            }
+        }
+        kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..) => {}
+    });
+    if cur.len() >= 2 {
+        subpaths.push((cur, false));
+    }
+    subpaths
+}
+
+fn seg_right_normal(a: kurbo::Point, b: kurbo::Point) -> kurbo::Vec2 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let len = dx.hypot(dy);
+    if len > 1e-7 {
+        kurbo::Vec2::new(-dy / len, dx / len)
+    } else {
+        kurbo::Vec2::ZERO
+    }
+}
+
+fn miter_offset_vector(
+    prev: kurbo::Point,
+    curr: kurbo::Point,
+    next: kurbo::Point,
+    offset: f64,
+) -> kurbo::Vec2 {
+    let n_prev = seg_right_normal(prev, curr);
+    let n_next = seg_right_normal(curr, next);
+    let sum = n_prev + n_next;
+    let sum_len = sum.hypot();
+    if sum_len > 1e-4 {
+        let bisect = sum / sum_len;
+        let denom = bisect.dot(n_next).max(0.4);
+        bisect * (offset / denom)
+    } else if n_next.hypot() > 1e-6 {
+        n_next * offset
+    } else {
+        n_prev * offset
+    }
+}
+
+fn append_offset_subpaths(
+    pts: &[kurbo::Point],
+    closed: bool,
+    offset: f64,
+    pos_out: &mut kurbo::BezPath,
+    neg_out: &mut kurbo::BezPath,
+) {
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    for i in 0..n {
+        let v_off = if closed {
+            miter_offset_vector(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n], offset)
+        } else if i == 0 {
+            seg_right_normal(pts[0], pts[1]) * offset
+        } else if i + 1 == n {
+            seg_right_normal(pts[n - 2], pts[n - 1]) * offset
+        } else {
+            miter_offset_vector(pts[i - 1], pts[i], pts[i + 1], offset)
+        };
+        let p_pos = pts[i] + v_off;
+        let p_neg = pts[i] - v_off;
+        if i == 0 {
+            pos_out.move_to(p_pos);
+            neg_out.move_to(p_neg);
+        } else {
+            pos_out.line_to(p_pos);
+            neg_out.line_to(p_neg);
+        }
+    }
+    if closed {
+        pos_out.close_path();
+        neg_out.close_path();
+    }
 }
 
 /// Shared straight-alpha `RGBA8` raster image payload referenced by [`DisplayCommand::DrawImage`].
@@ -756,7 +928,7 @@ impl PageDisplayList {
         hasher.write_f64(self.height_pt);
         let pad_tile = tile_rect_pt.inflate(1.0, 1.0);
         let mut transforms: Vec<kurbo::Affine> = Vec::new();
-        let mut clips: Vec<Option<kurbo::Rect>> = Vec::new();
+        let mut clips: Vec<ClipHashEntry> = Vec::new();
         let mut opacities: Vec<f32> = Vec::new();
         let mut layers: Vec<(LayerBlendMode, f32, f32)> = Vec::new();
         let mut matched_count = 0_u64;
@@ -790,6 +962,28 @@ impl PageDisplayList {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ClipHashEntry {
+    enclosing_blur_pad: f64,
+    unblurred_bbox: Option<kurbo::Rect>,
+    effective_world_bbox: Option<kurbo::Rect>,
+    kind: ClipHashKind,
+}
+
+#[derive(Clone, Copy)]
+enum ClipHashKind {
+    Rect(kurbo::Rect),
+    Path { contour_hash: u64 },
+}
+
+fn rect_overlap_intersection(a: kurbo::Rect, b: kurbo::Rect) -> Option<kurbo::Rect> {
+    let x0 = a.x0.max(b.x0);
+    let y0 = a.y0.max(b.y0);
+    let x1 = a.x1.min(b.x1);
+    let y1 = a.y1.min(b.y1);
+    (x0 <= x1 && y0 <= y1).then(|| kurbo::Rect::new(x0, y0, x1, y1))
+}
+
 fn active_layer_blur_pad_pt(layers: &[(LayerBlendMode, f32, f32)]) -> f64 {
     let mut sum = 0.0_f64;
     for &(_, _, blur_pt) in layers {
@@ -800,27 +994,54 @@ fn active_layer_blur_pad_pt(layers: &[(LayerBlendMode, f32, f32)]) -> f64 {
     sum
 }
 
-fn push_mapped_clip_bbox(
+fn compute_clip_path_contour_hash(xf: kurbo::Affine, clip: &ClipPathCommand) -> u64 {
+    let mut h = DeterministicHasher::new();
+    h.write_u8(clip.fill_rule as u8);
+    h.write_affine(xf);
+    h.write_bez_path(&clip.path);
+    h.finish()
+}
+
+fn push_mapped_clip_entry(
     transforms: &[kurbo::Affine],
-    clips: &mut Vec<Option<kurbo::Rect>>,
+    layers: &[(LayerBlendMode, f32, f32)],
+    clips: &mut Vec<ClipHashEntry>,
     local_rect: kurbo::Rect,
+    kind: ClipHashKind,
 ) {
     let xf = transforms
         .last()
         .copied()
         .unwrap_or(kurbo::Affine::IDENTITY);
-    let mapped = transform_rect_bbox(xf, local_rect);
-    let combined = match clips.last().copied().flatten() {
-        Some(prev) => Some(prev.intersect(mapped)),
-        None => Some(mapped),
+    let mapped = transform_rect_bbox(xf, local_rect.abs());
+    let enclosing_blur_pad = active_layer_blur_pad_pt(layers);
+    let unblurred_bbox = match clips.last() {
+        Some(prev) if (prev.enclosing_blur_pad - enclosing_blur_pad).abs() <= 1e-9 => {
+            prev.unblurred_bbox
+                .and_then(|prev_rect| rect_overlap_intersection(prev_rect, mapped))
+        }
+        _ => Some(mapped),
     };
-    clips.push(combined);
+    let inflated = unblurred_bbox.map(|r| r.inflate(enclosing_blur_pad, enclosing_blur_pad));
+    let effective_world_bbox = match clips.last() {
+        Some(prev) => prev
+            .effective_world_bbox
+            .zip(inflated)
+            .and_then(|(prev_eff, cur_eff)| rect_overlap_intersection(prev_eff, cur_eff)),
+        None => inflated,
+    };
+    clips.push(ClipHashEntry {
+        enclosing_blur_pad,
+        unblurred_bbox,
+        effective_world_bbox,
+        kind,
+    });
 }
 
 fn update_tile_hash_state(
     cmd: &DisplayCommand,
     transforms: &mut Vec<kurbo::Affine>,
-    clips: &mut Vec<Option<kurbo::Rect>>,
+    clips: &mut Vec<ClipHashEntry>,
     opacities: &mut Vec<f32>,
     layers: &mut Vec<(LayerBlendMode, f32, f32)>,
 ) -> bool {
@@ -839,11 +1060,27 @@ fn update_tile_hash_state(
             true
         }
         DisplayCommand::PushClip(r) => {
-            push_mapped_clip_bbox(transforms, clips, *r);
+            let xf = transforms
+                .last()
+                .copied()
+                .unwrap_or(kurbo::Affine::IDENTITY);
+            let mapped = transform_rect_bbox(xf, r.abs());
+            push_mapped_clip_entry(transforms, layers, clips, *r, ClipHashKind::Rect(mapped));
             true
         }
         DisplayCommand::PushClipPath(clip) => {
-            push_mapped_clip_bbox(transforms, clips, clip.path.bounding_box());
+            let xf = transforms
+                .last()
+                .copied()
+                .unwrap_or(kurbo::Affine::IDENTITY);
+            let contour_hash = compute_clip_path_contour_hash(xf, clip);
+            push_mapped_clip_entry(
+                transforms,
+                layers,
+                clips,
+                clip.path.bounding_box(),
+                ClipHashKind::Path { contour_hash },
+            );
             true
         }
         DisplayCommand::PopClip => {
@@ -874,12 +1111,10 @@ fn update_tile_hash_state(
     }
 }
 
-fn active_clip_excludes_tile(clips: &[Option<kurbo::Rect>], tile_rect: kurbo::Rect) -> bool {
+fn active_clip_excludes_tile(clips: &[ClipHashEntry], tile_rect: kurbo::Rect) -> bool {
     clips
         .last()
-        .copied()
-        .flatten()
-        .is_some_and(|c| !rects_overlap(c, tile_rect))
+        .is_some_and(|entry| entry.effective_world_bbox.is_none_or(|b| !rects_overlap(b, tile_rect)))
 }
 
 fn rects_overlap(a: kurbo::Rect, b: kurbo::Rect) -> bool {
@@ -992,7 +1227,7 @@ fn display_command_local_bbox(cmd: &DisplayCommand) -> Option<kurbo::Rect> {
 fn hash_active_state(
     hasher: &mut DeterministicHasher,
     transforms: &[kurbo::Affine],
-    clips: &[Option<kurbo::Rect>],
+    clips: &[ClipHashEntry],
     opacities: &[f32],
     layers: &[(LayerBlendMode, f32, f32)],
 ) {
@@ -1002,9 +1237,28 @@ fn hash_active_state(
             hasher.write_f64(coeff);
         }
     }
-    if let Some(Some(clip)) = clips.last() {
+    if !clips.is_empty() {
         hasher.write_u8(0xA2);
-        hasher.write_rect(*clip);
+        hasher.write_u64(clips.len() as u64);
+        for clip in clips {
+            match clip.effective_world_bbox {
+                Some(b) => {
+                    hasher.write_u8(1);
+                    hasher.write_rect(b);
+                }
+                None => hasher.write_u8(0),
+            }
+            match clip.kind {
+                ClipHashKind::Rect(r) => {
+                    hasher.write_u8(0);
+                    hasher.write_rect(r);
+                }
+                ClipHashKind::Path { contour_hash } => {
+                    hasher.write_u8(1);
+                    hasher.write_u64(contour_hash);
+                }
+            }
+        }
     }
     if !opacities.is_empty() {
         hasher.write_u8(0xA3);
@@ -1810,5 +2064,115 @@ mod tests {
                 .expect("deserialize unknown OpenTypeFeatureInfo");
         assert_eq!(custom_feat.tag, *b"zzzz");
         assert_eq!(custom_feat.name, "OpenType Feature");
+    }
+
+    #[test]
+    fn double_border_subpaths_handles_rects_triangles_and_multi_contour_glyphs() {
+        use kurbo::Shape as _;
+
+        // 1. Axis-aligned rect preserves rect.inset(+/-offset)
+        let rect_path = kurbo::Rect::new(20.0, 20.0, 80.0, 60.0).to_path(0.1);
+        let (sub_w, [r_outer, r_inner]) = crate::double_border_subpaths(&rect_path, 6.0);
+        assert!((sub_w - 2.0).abs() < 1e-6);
+        assert!((r_outer.bounding_box().x0 - 18.0).abs() < 1e-5);
+        assert!((r_inner.bounding_box().x0 - 22.0).abs() < 1e-5);
+
+        // 2. Closed triangle must offset triangle geometry (3 segments), NOT collapse to 4-corner rect.
+        let mut tri = kurbo::BezPath::new();
+        tri.move_to((20.0, 80.0));
+        tri.line_to((50.0, 20.0));
+        tri.line_to((80.0, 80.0));
+        tri.close_path();
+        let (_, [t_a, t_b]) = crate::double_border_subpaths(&tri, 6.0);
+        assert_eq!(t_a.elements().len(), 4); // MoveTo + 2 LineTo + ClosePath
+        assert_eq!(t_b.elements().len(), 4);
+        assert_ne!(t_a.bounding_box(), t_b.bounding_box());
+
+        // 3. Multi-contour circular "O" keeps two closed contours on both subpaths.
+        let mut ring = kurbo::Circle::new((50.0, 50.0), 30.0).to_path(0.1);
+        for el in kurbo::Circle::new((50.0, 50.0), 15.0).to_path(0.1).elements() {
+            ring.push(*el);
+        }
+        let (_, [o_a, o_b]) = crate::double_border_subpaths(&ring, 6.0);
+        let close_count_a = o_a
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, kurbo::PathEl::ClosePath))
+            .count();
+        let close_count_b = o_b
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, kurbo::PathEl::ClosePath))
+            .count();
+        assert_eq!(close_count_a, 2);
+        assert_eq!(close_count_b, 2);
+        assert!(o_a.elements().len() <= 2_100);
+    }
+
+    #[test]
+    fn tile_content_hash_accounts_for_blur_bleed_inside_clips_and_clip_contours() {
+        use crate::{ClipPathCommand, LayerBlendMode, PaintFillRule};
+
+        // (a) Clip pushed INSIDE a blurred PushLayer: blur halo bleeds from x=40 into tile [55..100].
+        let make_clipped_blur = |fill_color: Rgba8| {
+            let mut page = PageDisplayList::new(0, 120.0, 120.0).expect("page");
+            page.push(DisplayCommand::PushLayer {
+                blend_mode: LayerBlendMode::Normal,
+                opacity: 1.0,
+                blur_radius_pt: 8.0, // pad = 24pt
+            });
+            page.push(DisplayCommand::PushClip(kurbo::Rect::new(10.0, 10.0, 40.0, 60.0)));
+            page.push(DisplayCommand::FillRect {
+                rect: kurbo::Rect::new(15.0, 15.0, 38.0, 55.0),
+                color: fill_color,
+            });
+            page.push(DisplayCommand::PopClip);
+            page.push(DisplayCommand::PopLayer);
+            page
+        };
+        let tile_right = kurbo::Rect::new(55.0, 0.0, 120.0, 120.0);
+        let p_red = make_clipped_blur(Rgba8::rgb(255, 0, 0));
+        let p_blue = make_clipped_blur(Rgba8::rgb(0, 0, 255));
+        assert_ne!(
+            p_red.tile_content_hash(tile_right),
+            p_blue.tile_content_hash(tile_right),
+            "blur halo from clip inside blurred layer must reach adjacent tile"
+        );
+
+        // (b) PushClipPath with identical bounding box [10,10..90,90] but distinct contour / fill rule.
+        let mut diamond = kurbo::BezPath::new();
+        diamond.move_to((50.0, 10.0));
+        diamond.line_to((90.0, 50.0));
+        diamond.line_to((50.0, 90.0));
+        diamond.line_to((10.0, 50.0));
+        diamond.close_path();
+
+        let rect_clip = kurbo::Rect::new(10.0, 10.0, 90.0, 90.0);
+        let mut rect_path = kurbo::BezPath::new();
+        rect_path.move_to((10.0, 10.0));
+        rect_path.line_to((90.0, 10.0));
+        rect_path.line_to((90.0, 90.0));
+        rect_path.line_to((10.0, 90.0));
+        rect_path.close_path();
+
+        let build_page = |clip_path: kurbo::BezPath, fill_rule: PaintFillRule| {
+            let mut page = PageDisplayList::new(0, 100.0, 100.0).expect("page");
+            page.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+                path: clip_path,
+                fill_rule,
+            })));
+            page.push(DisplayCommand::FillRect {
+                rect: rect_clip,
+                color: Rgba8::BLACK,
+            });
+            page.push(DisplayCommand::PopClip);
+            page
+        };
+        let tile = kurbo::Rect::new(0.0, 0.0, 100.0, 100.0);
+        let h_rect = build_page(rect_path.clone(), PaintFillRule::NonZero).tile_content_hash(tile);
+        let h_diamond = build_page(diamond, PaintFillRule::NonZero).tile_content_hash(tile);
+        let h_evenodd = build_page(rect_path, PaintFillRule::EvenOdd).tile_content_hash(tile);
+        assert_ne!(h_rect, h_diamond);
+        assert_ne!(h_rect, h_evenodd);
     }
 }
