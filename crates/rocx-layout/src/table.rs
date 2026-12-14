@@ -3004,10 +3004,18 @@ mod borders {
         pub(super) y1: f64,
     }
 
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct BorderRunEdges {
+        pub(super) top_interior: bool,
+        pub(super) bottom_interior: bool,
+        pub(super) outer_sides_interior: bool,
+    }
+
     pub(super) fn emit_fragment_borders(
         parsed: &ParsedTable,
         col_xs: &[f64],
         frag_rows: &[FragRowSlice],
+        edges: BorderRunEdges,
     ) -> Vec<BorderBox> {
         if frag_rows.is_empty() || col_xs.len() < 2 {
             return Vec::new();
@@ -3026,7 +3034,7 @@ mod borders {
             let mut active_spec: Option<BorderSpec> = None;
 
             for c in 0..col_count {
-                let spec = resolve_horizontal_cell_border(parsed, frag_rows, b_idx, c);
+                let spec = resolve_horizontal_cell_border(parsed, frag_rows, b_idx, c, edges);
                 if same_border_visual(active_spec.as_ref(), spec.as_ref()) {
                     continue;
                 }
@@ -3049,7 +3057,12 @@ mod borders {
             let mut active_spec: Option<BorderSpec> = None;
 
             for (fr_idx, fr) in frag_rows.iter().enumerate() {
-                let spec = resolve_vertical_cell_border(parsed, fr.src_row_idx, c);
+                let spec = resolve_vertical_cell_border(
+                    parsed,
+                    fr.src_row_idx,
+                    c,
+                    edges.outer_sides_interior,
+                );
                 if same_border_visual(active_spec.as_ref(), spec.as_ref()) {
                     continue;
                 }
@@ -3084,6 +3097,7 @@ mod borders {
         frag_rows: &[FragRowSlice],
         boundary_idx: usize,
         col: usize,
+        edges: BorderRunEdges,
     ) -> Option<BorderSpec> {
         if boundary_idx == 0 {
             let r0 = frag_rows[0].src_row_idx;
@@ -3094,7 +3108,7 @@ mod borders {
                 &parsed.rows[r0],
                 &parsed.table_borders,
                 Side::Top,
-                false,
+                edges.top_interior,
             );
             return match eff {
                 ThreeStateBorder::Edge(spec) => Some(spec),
@@ -3110,7 +3124,7 @@ mod borders {
                 &parsed.rows[r_last],
                 &parsed.table_borders,
                 Side::Bottom,
-                false,
+                edges.bottom_interior,
             );
             return match eff {
                 ThreeStateBorder::Edge(spec) => Some(spec),
@@ -3154,6 +3168,7 @@ mod borders {
         parsed: &ParsedTable,
         row_idx: usize,
         boundary_col: usize,
+        outer_sides_interior: bool,
     ) -> Option<BorderSpec> {
         let col_count = parsed.col_count;
         if boundary_col == 0 {
@@ -3163,7 +3178,7 @@ mod borders {
                 &parsed.rows[row_idx],
                 &parsed.table_borders,
                 Side::Left,
-                false,
+                outer_sides_interior,
             );
             return match eff {
                 ThreeStateBorder::Edge(spec) => Some(spec),
@@ -3177,7 +3192,7 @@ mod borders {
                 &parsed.rows[row_idx],
                 &parsed.table_borders,
                 Side::Right,
-                false,
+                outer_sides_interior,
             );
             return match eff {
                 ThreeStateBorder::Edge(spec) => Some(spec),
@@ -3481,56 +3496,6 @@ mod borders {
         }
     }
 
-    pub(super) fn push_offset_row_cell_borders(
-        out: &mut Vec<BorderBox>,
-        parsed: &ParsedTable,
-        r_idx: usize,
-        end_r: usize,
-        cell: &super::grid::ParsedCell,
-        crect: Rect,
-    ) {
-        if crect.width() <= 0.0 || crect.height() <= 0.0 {
-            return;
-        }
-        let row_top = &parsed.rows[r_idx];
-        let row_bot = &parsed.rows[end_r];
-        if let ThreeStateBorder::Edge(spec) = effective_side(
-            cell,
-            row_top,
-            &parsed.table_borders,
-            Side::Top,
-            r_idx > 0,
-        ) {
-            push_horiz_border(out, &spec, crect.x0, crect.x1, crect.y0);
-        }
-        if let ThreeStateBorder::Edge(spec) = effective_side(
-            cell,
-            row_bot,
-            &parsed.table_borders,
-            Side::Bottom,
-            end_r + 1 < parsed.rows.len(),
-        ) {
-            push_horiz_border(out, &spec, crect.x0, crect.x1, crect.y1);
-        }
-        let left_interior = cell.col_start > 0;
-        let right_interior = cell.col_start + cell.grid_span < parsed.col_count;
-        let (l_side, l_int, r_side, r_int) = if parsed.bidi_visual {
-            (Side::Right, right_interior, Side::Left, left_interior)
-        } else {
-            (Side::Left, left_interior, Side::Right, right_interior)
-        };
-        if let ThreeStateBorder::Edge(spec) =
-            effective_side(cell, row_top, &parsed.table_borders, l_side, l_int)
-        {
-            push_vert_border(out, &spec, crect.x0, crect.y0, crect.y1);
-        }
-        if let ThreeStateBorder::Edge(spec) =
-            effective_side(cell, row_top, &parsed.table_borders, r_side, r_int)
-        {
-            push_vert_border(out, &spec, crect.x1, crect.y0, crect.y1);
-        }
-    }
-
     pub(super) fn emit_table_perimeter_borders(
         out: &mut Vec<BorderBox>,
         parsed: &ParsedTable,
@@ -3565,8 +3530,8 @@ mod row_pagination {
     use rocx_contracts::{AuthorColorIndex, NodeId, PartId};
 
     use super::borders::{
-        FragRowSlice, emit_fragment_borders, emit_table_perimeter_borders, push_diagonal_borders,
-        push_offset_row_cell_borders, push_separated_cell_borders,
+        BorderRunEdges, FragRowSlice, emit_fragment_borders, emit_table_perimeter_borders,
+        push_diagonal_borders, push_separated_cell_borders,
     };
     use super::grid::{
         CellVAlign, FloatHorzAnchor, FloatVertAnchor, FloatXSpec, FloatYSpec, ParsedRow,
@@ -5873,7 +5838,6 @@ mod row_pagination {
         row_y0s: &'a [f64],
         col_xs: &'a [f64],
         row_col_xs: &'a [Vec<f64>],
-        any_spaced_or_offset: bool,
         pos: MaterializePos,
     }
 
@@ -5887,6 +5851,86 @@ mod row_pagination {
         settlement: &'a mut FieldSettlementState,
     }
 
+    fn row_xs_for_frag<'a>(
+        col_xs: &'a [f64],
+        row_col_xs: &'a [Vec<f64>],
+        fr_idx: usize,
+    ) -> &'a [f64] {
+        row_col_xs.get(fr_idx).map_or(col_xs, Vec::as_slice)
+    }
+
+    fn contiguous_border_run_end(
+        parsed: &ParsedTable,
+        frag_rows: &[RowFragBuild],
+        col_xs: &[f64],
+        row_col_xs: &[Vec<f64>],
+        start: usize,
+    ) -> usize {
+        let run_xs = row_xs_for_frag(col_xs, row_col_xs, start);
+        let mut end = start + 1;
+        while end < frag_rows.len() {
+            let next_row = &parsed.rows[frag_rows[end].src_row_idx];
+            if next_row.cell_spacing_pt > 0.0
+                || row_xs_for_frag(col_xs, row_col_xs, end) != run_xs
+            {
+                break;
+            }
+            end += 1;
+        }
+        end
+    }
+
+    fn emit_fragment_border_runs(
+        parsed: &ParsedTable,
+        table_rect: Rect,
+        col_xs: &[f64],
+        row_col_xs: &[Vec<f64>],
+        border_slices: &[FragRowSlice],
+        frag_rows: &[RowFragBuild],
+    ) -> Vec<BorderBox> {
+        let mut borders = Vec::new();
+        let has_perim = parsed.cell_spacing_pt > 0.0;
+        if has_perim {
+            emit_table_perimeter_borders(&mut borders, parsed, table_rect);
+        }
+        let mut idx = 0usize;
+        while idx < frag_rows.len() {
+            if parsed.rows[frag_rows[idx].src_row_idx].cell_spacing_pt > 0.0 {
+                idx += 1;
+                continue;
+            }
+            let end = contiguous_border_run_end(parsed, frag_rows, col_xs, row_col_xs, idx);
+            let run_xs = row_xs_for_frag(col_xs, row_col_xs, idx);
+            borders.extend(emit_fragment_borders(
+                parsed,
+                run_xs,
+                &border_slices[idx..end],
+                BorderRunEdges {
+                    top_interior: idx > 0 || has_perim,
+                    bottom_interior: end < frag_rows.len() || has_perim,
+                    outer_sides_interior: has_perim,
+                },
+            ));
+            idx = end;
+        }
+        borders
+    }
+
+    fn compute_separated_cell_rect(
+        x_span: (f64, f64),
+        y_span: (f64, f64),
+        spacing: (f64, f64, f64),
+    ) -> Rect {
+        let (raw_cx0, raw_cx1) = x_span;
+        let (row_y0, span_y1) = y_span;
+        let (sp_x, sp_top, sp_bot) = spacing;
+        let cx0 = (raw_cx0 + sp_x).min(raw_cx1 - 0.5);
+        let cx1 = (raw_cx1 - sp_x).max(cx0 + 1.0);
+        let cy0 = (row_y0 + sp_top).min(span_y1 - 0.5);
+        let cy1 = (span_y1 - sp_bot).max(cy0 + 1.0);
+        Rect::new(cx0, cy0, cx1, cy1)
+    }
+
     fn materialize_table_box(
         ap: &ActiveColumnPage,
         table: &PreparedTable,
@@ -5898,16 +5942,14 @@ mod row_pagination {
         let table_x0 = pos.x0;
         let table_y0 = pos.y0;
         let col_xs = build_col_xs(table_x0, &table.col_widths_pt, table.parsed.bidi_visual);
-        let any_spaced_or_offset = table.parsed.cell_spacing_pt > 0.0
-            || table.parsed.rows.iter().any(|r| {
-                r.cell_spacing_pt > 0.0
-                    || r.grid_before > 0
-                    || r.grid_after > 0
-                    || row_has_x_offset(&table.parsed, r, table.table_width_pt)
-            });
+        let any_row_x_offset = table
+            .parsed
+            .rows
+            .iter()
+            .any(|r| row_has_x_offset(&table.parsed, r, table.table_width_pt));
         let mut row_boxes = Vec::with_capacity(frag_rows.len());
         let mut border_slices = Vec::with_capacity(frag_rows.len());
-        let mut row_col_xs = Vec::with_capacity(if any_spaced_or_offset {
+        let mut row_col_xs = Vec::with_capacity(if any_row_x_offset {
             frag_rows.len()
         } else {
             0
@@ -5923,12 +5965,23 @@ mod row_pagination {
                 y0: y_cursor,
                 y1: y_cursor + fr.height_pt,
             });
-            if any_spaced_or_offset {
+            if any_row_x_offset {
                 let (rxs, rx0, rx1) = row_col_xs_and_bounds(table_x0, table, fr.src_row_idx);
                 row_col_xs.push(rxs);
                 row_x_bounds.push((rx0, rx1));
             } else {
-                row_x_bounds.push((table_x0, table_x0 + table.table_width_pt));
+                let r = &table.parsed.rows[fr.src_row_idx];
+                if r.grid_before > 0 || r.grid_after > 0 {
+                    let start_c = r.grid_before.min(table.parsed.col_count);
+                    let end_c = table
+                        .parsed
+                        .col_count
+                        .saturating_sub(r.grid_after)
+                        .max(start_c);
+                    row_x_bounds.push(super::ordered_pair(col_xs[start_c], col_xs[end_c]));
+                } else {
+                    row_x_bounds.push((table_x0, table_x0 + table.table_width_pt));
+                }
             }
             y_cursor += fr.height_pt;
         }
@@ -5940,7 +5993,6 @@ mod row_pagination {
             row_y0s: &row_y0s,
             col_xs: &col_xs,
             row_col_xs: &row_col_xs,
-            any_spaced_or_offset,
             pos,
         };
         let mut mstate = MaterializeMutState {
@@ -5978,15 +6030,14 @@ mod row_pagination {
             table_x0 + table.table_width_pt,
             y_cursor,
         );
-        let mut borders = if !any_spaced_or_offset {
-            emit_fragment_borders(&table.parsed, &col_xs, &border_slices)
-        } else {
-            let mut out = Vec::new();
-            if table.parsed.cell_spacing_pt > 0.0 {
-                emit_table_perimeter_borders(&mut out, &table.parsed, table_rect);
-            }
-            out
-        };
+        let mut borders = emit_fragment_border_runs(
+            &table.parsed,
+            table_rect,
+            &col_xs,
+            &row_col_xs,
+            &border_slices,
+            frag_rows,
+        );
         borders.append(&mut mstate.extra_borders);
         TableBox {
             node_id: table.parsed.node_id,
@@ -6068,11 +6119,12 @@ mod row_pagination {
         } else {
             0.0
         };
-        let cx0 = (raw_cx0 + sp_x).min(raw_cx1 - 0.5);
-        let cx1 = (raw_cx1 - sp_x).max(cx0 + 1.0);
-        let cy0 = (row_y0 + sp_top).min(span_y1 - 0.5);
-        let cy1 = (span_y1 - sp_bot).max(cy0 + 1.0);
-        let crect = Rect::new(cx0, cy0, cx1, cy1);
+        let crect = compute_separated_cell_rect(
+            (raw_cx0, raw_cx1),
+            (row_y0, span_y1),
+            (sp_x, sp_top, sp_bot),
+        );
+        let (cx0, cy0, cx1, cy1) = (crect.x0, crect.y0, crect.x1, crect.y1);
         if let Some(shd) = cell.shading {
             mstate.shadings.push(ShadingBox {
                 rect: crect,
@@ -6084,15 +6136,6 @@ mod row_pagination {
         push_diagonal_borders(&mut mstate.extra_borders, &cell.borders, crect);
         if src_row.cell_spacing_pt > 0.0 {
             push_separated_cell_borders(
-                &mut mstate.extra_borders,
-                &ctx.table.parsed,
-                fr.src_row_idx,
-                end_r,
-                cell,
-                crect,
-            );
-        } else if ctx.any_spaced_or_offset {
-            push_offset_row_cell_borders(
                 &mut mstate.extra_borders,
                 &ctx.table.parsed,
                 fr.src_row_idx,
@@ -6286,16 +6329,22 @@ mod row_pagination {
         );
         let src_row = &ctx.table.parsed.rows[fr.src_row_idx];
         let sp_x = src_row.cell_spacing_pt;
+        let sp_top = if fr.is_row_continuation {
+            0.0
+        } else {
+            src_row.cell_spacing_pt
+        };
         let sp_bot = if ends_group {
             ctx.table.parsed.rows[end_r].cell_spacing_pt
         } else {
             0.0
         };
-        let cx0 = (raw_cx0 + sp_x).min(raw_cx1 - 0.5);
-        let cx1 = (raw_cx1 - sp_x).max(cx0 + 1.0);
-        let cy0 = row_y0;
-        let cy1 = (span_y1 - sp_bot).max(cy0 + 1.0);
-        let crect = Rect::new(cx0, cy0, cx1, cy1);
+        let crect = compute_separated_cell_rect(
+            (raw_cx0, raw_cx1),
+            (row_y0, span_y1),
+            (sp_x, sp_top, sp_bot),
+        );
+        let (cx0, cy0, cx1, cy1) = (crect.x0, crect.y0, crect.x1, crect.y1);
         if let Some(shd) = cell.shading.or(anchor_cell.shading) {
             mstate.shadings.push(ShadingBox {
                 rect: crect,
@@ -6307,15 +6356,6 @@ mod row_pagination {
         push_diagonal_borders(&mut mstate.extra_borders, &anchor_cell.borders, crect);
         if src_row.cell_spacing_pt > 0.0 {
             push_separated_cell_borders(
-                &mut mstate.extra_borders,
-                &ctx.table.parsed,
-                fr.src_row_idx,
-                end_r,
-                anchor_cell,
-                crect,
-            );
-        } else if ctx.any_spaced_or_offset {
-            push_offset_row_cell_borders(
                 &mut mstate.extra_borders,
                 &ctx.table.parsed,
                 fr.src_row_idx,
@@ -8629,6 +8669,211 @@ mod tests {
         assert_eq!(
             t.description.as_deref(),
             Some("Breakdown by product line and region")
+        );
+    }
+
+    #[test]
+    fn mixed_grid_before_w_before_and_page_split_preserve_conflict_resolution_and_top_border() {
+        let split_body = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="6000" w:type="dxa"/>
+                    <w:tblLayout w:type="fixed"/>
+                    <w:tblBorders>
+                        <w:top w:val="single" w:sz="16" w:color="00AA00"/>
+                        <w:bottom w:val="single" w:sz="16" w:color="00AA00"/>
+                        <w:insideH w:val="single" w:sz="4" w:color="888888"/>
+                        <w:insideV w:val="single" w:sz="4" w:color="888888"/>
+                    </w:tblBorders>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:wBefore w:w="720" w:type="dxa"/><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc><w:p><w:r><w:t>R0C0</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>R0C1</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc><w:p><w:r><w:t>R1C0</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>R1C1</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc>
+                        <w:tcPr>
+                            <w:tcBorders>
+                                <w:right w:val="single" w:sz="4" w:color="FF0000"/>
+                                <w:bottom w:val="single" w:sz="4" w:color="FF0000"/>
+                            </w:tcBorders>
+                        </w:tcPr>
+                        <w:p><w:r><w:t>R2C0</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr>
+                            <w:tcBorders>
+                                <w:left w:val="single" w:sz="24" w:color="0000FF"/>
+                            </w:tcBorders>
+                        </w:tcPr>
+                        <w:p><w:r><w:t>R2C1</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc>
+                        <w:tcPr>
+                            <w:tcBorders>
+                                <w:top w:val="single" w:sz="24" w:color="0000FF"/>
+                            </w:tcBorders>
+                        </w:tcPr>
+                        <w:p><w:r><w:t>R3C0</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc><w:p><w:r><w:t>R3C1</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(split_body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 2, "expected table split across two pages");
+        let t2 = tables[1].1;
+        let green = crate::theme::RgbColor::new(0x00, 0xAA, 0x00);
+        let gray = crate::theme::RgbColor::new(0x88, 0x88, 0x88);
+        let red = crate::theme::RgbColor::new(0xFF, 0x00, 0x00);
+        let blue = crate::theme::RgbColor::new(0x00, 0x00, 0xFF);
+
+        // Fragment 2 top boundary must use table outer top border, not insideH.
+        let top_edges: Vec<_> = t2
+            .borders
+            .iter()
+            .filter(|b| {
+                let yc = (b.rect.y0 + b.rect.y1) * 0.5;
+                b.rect.width() > b.rect.height() && (yc - t2.rect.y0).abs() < 0.2
+            })
+            .collect();
+        assert!(!top_edges.is_empty());
+        assert!(top_edges.iter().all(|b| b.color == green));
+        assert!(!top_edges.iter().any(|b| b.color == gray));
+
+        // Shared horizontal & vertical cell borders resolve conflicts without duplicate losing edges.
+        let seam_y = t2.rows[0].rect.y1;
+        let seam_x = t2.rows[0].cells[0].rect.x1;
+        let col0_x1 = t2.rows[0].cells[0].rect.x1;
+        let horiz_at_seam: Vec<_> = t2
+            .borders
+            .iter()
+            .filter(|b| {
+                let yc = (b.rect.y0 + b.rect.y1) * 0.5;
+                b.rect.width() > b.rect.height()
+                    && (yc - seam_y).abs() < 0.2
+                    && b.rect.x0 < col0_x1 - 1.0
+            })
+            .collect();
+        assert_eq!(horiz_at_seam.len(), 1);
+        assert_eq!(horiz_at_seam[0].color, blue);
+
+        let vert_at_r2: Vec<_> = t2
+            .borders
+            .iter()
+            .filter(|b| {
+                let xc = (b.rect.x0 + b.rect.x1) * 0.5;
+                b.rect.height() > b.rect.width()
+                    && (xc - seam_x).abs() < 0.2
+                    && b.rect.y0 <= t2.rows[0].rect.y0 + 2.0
+            })
+            .collect();
+        assert_eq!(vert_at_r2.len(), 1);
+        assert_eq!(vert_at_r2[0].color, blue);
+        assert!(!t2.borders.iter().any(|b| b.color == red));
+
+        // GridBefore-only tables must also retain conflict resolution without duplicate borders.
+        let grid_before_body = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="6000" w:type="dxa"/>
+                    <w:tblLayout w:type="fixed"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:gridBefore w:val="1"/></w:trPr>
+                    <w:tc>
+                        <w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="4" w:color="FF0000"/></w:tcBorders></w:tcPr>
+                        <w:p><w:r><w:t>Skip0</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc>
+                        <w:tcPr><w:tcBorders><w:right w:val="single" w:sz="4" w:color="FF0000"/></w:tcBorders></w:tcPr>
+                        <w:p><w:r><w:t>Row1C0</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr>
+                            <w:tcBorders>
+                                <w:top w:val="single" w:sz="24" w:color="0000FF"/>
+                                <w:left w:val="single" w:sz="24" w:color="0000FF"/>
+                            </w:tcBorders>
+                        </w:tcPr>
+                        <w:p><w:r><w:t>Row1C1</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let gb_layout = layout_wml(grid_before_body, "", "");
+        let gb_tbl = collect_tables(&gb_layout)[0].1;
+        assert!(!gb_tbl.borders.iter().any(|b| b.color == red));
+        assert_eq!(gb_tbl.borders.iter().filter(|b| b.color == blue).count(), 2);
+    }
+
+    #[test]
+    fn split_vmerge_continue_cell_aligns_top_with_siblings_under_tbl_cell_spacing() {
+        let body = r#"
+            <w:tbl>
+                <w:tblPr>
+                    <w:tblW w:w="6000" w:type="dxa"/>
+                    <w:tblLayout w:type="fixed"/>
+                    <w:tblCellSpacing w:w="80" w:type="dxa"/>
+                    <w:tblBorders>
+                        <w:top w:val="single" w:sz="8" w:color="111111"/>
+                        <w:bottom w:val="single" w:sz="8" w:color="111111"/>
+                        <w:insideH w:val="single" w:sz="4" w:color="777777"/>
+                        <w:insideV w:val="single" w:sz="4" w:color="777777"/>
+                    </w:tblBorders>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>M0</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>S0</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                    <w:tc><w:p><w:r><w:t>S1</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                    <w:tc><w:p><w:r><w:t>S2</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:trPr><w:trHeight w:val="4500" w:hRule="exact"/></w:trPr>
+                    <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+                    <w:tc><w:p><w:r><w:t>S3</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>"#;
+        let layout = layout_wml(body, "", "");
+        let tables = collect_tables(&layout);
+        assert_eq!(tables.len(), 2, "expected vMerge table to split across two pages");
+        let t2 = tables[1].1;
+        let cont_cell = &t2.rows[0].cells[0];
+        let sibling_cell = &t2.rows[0].cells[1];
+        assert!(
+            (cont_cell.rect.y0 - sibling_cell.rect.y0).abs() < 0.05,
+            "continued vMerge cell y0={} should align with sibling y0={}",
+            cont_cell.rect.y0,
+            sibling_cell.rect.y0
+        );
+        assert!(
+            (cont_cell.rect.y0 - (t2.rect.y0 + 4.0)).abs() < 0.2,
+            "expected 4pt tblCellSpacing top inset on fragment top: cell y0={} vs table y0={}",
+            cont_cell.rect.y0,
+            t2.rect.y0
         );
     }
 }
