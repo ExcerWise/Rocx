@@ -805,6 +805,8 @@ pub fn slot_icon(slot_id: &str) -> IconName {
         "format.paragraph" => IconName::SquarePilcrow,
         "format.tabs" => IconName::ListIndentIncrease,
         "format.bordersAndShading" => IconName::Grid2x2,
+        "format.emphasisMark" => IconName::Sparkles,
+        "format.ruby" => IconName::Type,
         "design.themes" => IconName::SwatchBook,
         "design.colors" => IconName::Palette,
         "design.fonts" => IconName::Type,

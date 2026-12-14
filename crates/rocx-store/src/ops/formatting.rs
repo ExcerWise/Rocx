@@ -24,7 +24,8 @@ use crate::ops::{
     ACCEPTED_PARAGRAPH_PROPERTIES, ACCEPTED_RUN_PROPERTIES, ADDITIVE_RUN_PROPERTIES,
     AppliedOpSummary, BorderEdgeName, BorderEdgeWrite, ImpactClass, ListKind, MAX_TWIPS_SIGNED,
     OoxmlProperty, TabStopWrite, TreeDocOp, WmlBuilder, ancestor_sdt_lock, clone_subtree_fresh_ids,
-    commit_part_to_package, find_element_indexed, find_ppr, find_rpr, has_revision_ancestor,
+    collect_subtree_ids, commit_part_to_package, find_element_indexed, find_ppr, find_rpr,
+    has_revision_ancestor,
     is_ppr, is_rpr, ppr_has_revision_markup, replace_element_in_part, sdt_own_lock_state,
     subtree_has_locked_sdt, subtree_has_revision_markup, validate_ncname, validate_non_empty_xml,
 };
@@ -1813,7 +1814,12 @@ fn apply_update_ruby(
     })
 }
 
-fn unwrap_ruby_in_run(run: &Arc<OoxmlElement>, ruby_idx: usize) -> Vec<OoxmlNode> {
+fn unwrap_ruby_in_run(
+    run: &Arc<OoxmlElement>,
+    ruby_idx: usize,
+    alloc: &mut NodeIdAllocator,
+    created: &mut Vec<NodeId>,
+) -> Vec<OoxmlNode> {
     let ruby_elem = run.children[ruby_idx].as_element().expect("ruby");
     let base_nodes: Vec<OoxmlNode> = ruby_elem
         .children
@@ -1822,26 +1828,54 @@ fn unwrap_ruby_in_run(run: &Arc<OoxmlElement>, ruby_idx: usize) -> Vec<OoxmlNode
         .find(|c| c.kind == NodeKind::RubyBase || c.is_wml("rubyBase"))
         .map(|b| b.children.to_vec())
         .unwrap_or_default();
-    let has_other_content = run.children.iter().enumerate().any(|(i, c)| {
-        i != ruby_idx && c.as_element().is_some_and(|e| !is_rpr(e))
-    });
-    if !has_other_content {
+    let left: Vec<OoxmlNode> = run.children[..ruby_idx].to_vec();
+    let has_left = left.iter().any(|c| c.as_element().is_some_and(|e| !is_rpr(e)));
+    let right = &run.children[ruby_idx + 1..];
+    let has_right = right
+        .iter()
+        .any(|c| c.as_element().is_some_and(|e| !is_rpr(e)));
+    if !has_left && !has_right {
         return base_nodes;
     }
     let mut unwrapped = Vec::new();
-    let left: Vec<OoxmlNode> = run.children[..ruby_idx].to_vec();
-    if left.iter().any(|c| c.as_element().is_some_and(|e| !is_rpr(e))) {
+    if has_left {
         unwrapped.push(OoxmlNode::Element(run.with_children(left)));
     }
     unwrapped.extend(base_nodes);
-    let right = &run.children[ruby_idx + 1..];
-    if !right.is_empty() {
+    if has_right {
         let mut r_ch = Vec::new();
         if let Some((_, rp)) = find_rpr(run) {
-            r_ch.push(OoxmlNode::Element(Arc::clone(rp)));
+            if has_left {
+                let cloned_rp = clone_subtree_fresh_ids(rp, alloc);
+                collect_subtree_ids(&cloned_rp, created);
+                r_ch.push(OoxmlNode::Element(cloned_rp));
+            } else {
+                r_ch.push(OoxmlNode::Element(Arc::clone(rp)));
+            }
         }
-        r_ch.extend_from_slice(right);
-        unwrapped.push(OoxmlNode::Element(run.with_children(r_ch)));
+        r_ch.extend(
+            right
+                .iter()
+                .filter(|c| !c.as_element().is_some_and(|e| is_rpr(e)))
+                .cloned(),
+        );
+        let right_run = if has_left {
+            let new_id = alloc.alloc();
+            created.push(new_id);
+            Arc::new(OoxmlElement {
+                id: new_id,
+                kind: run.kind,
+                prefix_tag: run.prefix_tag,
+                namespace: run.namespace.clone(),
+                local_name: Arc::clone(&run.local_name),
+                meta: run.meta.clone(),
+                attributes: run.attributes.clone(),
+                children: r_ch.into_boxed_slice(),
+            })
+        } else {
+            run.with_children(r_ch)
+        };
+        unwrapped.push(OoxmlNode::Element(right_run));
     }
     unwrapped
 }
@@ -1849,6 +1883,8 @@ fn unwrap_ruby_in_run(run: &Arc<OoxmlElement>, ruby_idx: usize) -> Vec<OoxmlNode
 fn remove_ruby_from_nodes(
     nodes: &[OoxmlNode],
     ruby_node_id: NodeId,
+    alloc: &mut NodeIdAllocator,
+    created: &mut Vec<NodeId>,
 ) -> Result<(Vec<OoxmlNode>, bool), StoreRejection> {
     let mut out = Vec::with_capacity(nodes.len());
     let mut found = false;
@@ -1864,12 +1900,13 @@ fn remove_ruby_from_nodes(
                     .is_some_and(|e| e.id == ruby_node_id && (e.kind == NodeKind::Ruby || e.is_wml("ruby")))
             })
         {
-            out.extend(unwrap_ruby_in_run(elem, ruby_idx));
+            out.extend(unwrap_ruby_in_run(elem, ruby_idx, alloc, created));
             found = true;
             continue;
         }
         if !found && !elem.children.is_empty() {
-            let (next_ch, child_found) = remove_ruby_from_nodes(&elem.children, ruby_node_id)?;
+            let (next_ch, child_found) =
+                remove_ruby_from_nodes(&elem.children, ruby_node_id, alloc, created)?;
             found = child_found;
             out.push(OoxmlNode::Element(if child_found {
                 elem.with_children(next_ch)
@@ -1889,6 +1926,7 @@ fn apply_remove_ruby(
     target_part: &PartId,
     paragraph_id: NodeId,
     ruby_node_id: NodeId,
+    alloc: &mut NodeIdAllocator,
 ) -> Result<AppliedOpSummary, StoreRejection> {
     let part = pkg
         .part(target_part)
@@ -1900,7 +1938,9 @@ fn apply_remove_ruby(
         paragraph_utf16_len(p)
     };
     let para = require_paragraph_editable(&part, index, paragraph_id, 0, para_len, true)?;
-    let (next_children, found) = remove_ruby_from_nodes(&para.children, ruby_node_id)?;
+    let mut created = Vec::new();
+    let (next_children, found) =
+        remove_ruby_from_nodes(&para.children, ruby_node_id, alloc, &mut created)?;
     if !found {
         return Err(StoreRejection::NodeNotFound);
     }
@@ -1911,7 +1951,7 @@ fn apply_remove_ruby(
     Ok(AppliedOpSummary {
         impact: ImpactClass::ParagraphLocal,
         dirty_nodes: vec![paragraph_id],
-        created_nodes: Vec::new(),
+        created_nodes: created,
         deleted_nodes: vec![ruby_node_id],
         touched_parts: vec![target_part.clone()],
     })
@@ -3059,7 +3099,7 @@ pub(crate) fn apply_formatting_op(
         TreeDocOp::RemoveRuby {
             paragraph_id,
             ruby_node_id,
-        } => apply_remove_ruby(pkg, index, target_part, *paragraph_id, *ruby_node_id),
+        } => apply_remove_ruby(pkg, index, target_part, *paragraph_id, *ruby_node_id, alloc),
         TreeDocOp::SetParagraphProperties {
             paragraph_id,
             properties,
@@ -5707,5 +5747,45 @@ mod tests {
             String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
                 .unwrap();
         assert!(!after_redo_remove.contains("<w:ruby>"));
+    }
+
+    #[test]
+    fn remove_ruby_with_surrounding_run_content_allocates_unique_node_ids() {
+        use crate::{NodeKind, validate_package_invariants};
+        let xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t><w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt><w:r><w:t>rt</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby><w:t>b</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let mut store = TreeDocumentStore::new(make_pkg(&xml));
+        let pid = store.index().paragraphs()[0];
+        let para = find_element_in_part(store.package().main_part(), pid).unwrap();
+        let run = para.children[0].as_element().unwrap();
+        let ruby_node_id = run
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::Ruby)
+            .expect("ruby element")
+            .id;
+
+        store
+            .transact([TreeDocOp::RemoveRuby {
+                paragraph_id: pid,
+                ruby_node_id,
+            }])
+            .expect("remove ruby with surrounding run content must not duplicate NodeIds");
+        validate_package_invariants(store.package()).expect("valid package after split unwrap");
+        let after_xml =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(!after_xml.contains("<w:ruby>"));
+        assert!(after_xml.contains(">a<"));
+        assert!(after_xml.contains(">base<"));
+        assert!(after_xml.contains(">b<"));
+        assert_eq!(after_xml.matches("<w:b/>").count(), 2);
+
+        assert!(store.undo().is_some());
+        validate_package_invariants(store.package()).expect("valid after undo");
+        assert!(store.redo().is_some());
+        validate_package_invariants(store.package()).expect("valid after redo");
     }
 }

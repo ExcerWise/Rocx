@@ -889,6 +889,24 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         Some("paragraph.borders"),
         None,
     ),
+    slot(
+        "format.emphasisMark",
+        SlotDispatchKind::Command,
+        SlotShape::Dropdown,
+        "desktop.formatEmphasisMark",
+        None,
+        Some("format.emphasisMark"),
+        None,
+    ),
+    slot(
+        "format.ruby",
+        SlotDispatchKind::Command,
+        SlotShape::Icon,
+        "desktop.formatRuby",
+        None,
+        Some("format.ruby"),
+        None,
+    ),
     // Insert & References
     slot(
         "insert.table",
@@ -4912,6 +4930,10 @@ fn build_slot_params(
         "text.color" | "text.highlight" => {
             require_scalar_or_object(slot_id, "color", value, false, false, true)
         }
+        "format.emphasisMark" => {
+            require_scalar_or_object(slot_id, "mark", value, false, false, true)
+        }
+        "format.ruby" => require_scalar_or_object(slot_id, "rubyText", value, false, false, true),
         "font.family" => require_scalar_or_object(slot_id, "family", value, false, false, true),
         "font.size" => require_scalar_or_object(slot_id, "sizePt", value, false, true, false),
         "paragraph.alignLeft" => Ok(json!({ "align": "left" })),
@@ -8039,5 +8061,61 @@ mod tests {
         let sync_outcome = execute_slot(&mut session, "master.applyTemplateToAll", None).unwrap();
         assert_eq!(sync_outcome.data["masterUpdated"], serde_json::json!(false));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn format_ruby_and_emphasis_mark_slots_execute_and_report_state() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        assert!(slot_state(&session, "format.emphasisMark").enabled);
+        assert!(slot_state(&session, "format.ruby").enabled);
+
+        session
+            .execute_command(crate::CommandRequest::new(
+                rocx_contracts::CommandId::new("edit.insertText").unwrap(),
+                serde_json::json!({ "text": "東京" }),
+            ))
+            .unwrap();
+        let pid = session.store().body().index().paragraphs()[0];
+        let part_id = session.package().main_part().part_id.clone();
+        session
+            .set_selection(
+                crate::selection::DocumentSelection::new(
+                    rocx_store::StoryScope::Body,
+                    rocx_layout::CaretPosition {
+                        part_id: part_id.clone(),
+                        paragraph_id: pid,
+                        utf16_offset: 0,
+                    },
+                    rocx_layout::CaretPosition {
+                        part_id,
+                        paragraph_id: pid,
+                        utf16_offset: 2,
+                    },
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let em_out = execute_slot(
+            &mut session,
+            "format.emphasisMark",
+            Some(serde_json::json!("dot")),
+        )
+        .expect("execute format.emphasisMark slot");
+        assert_eq!(em_out.data["mark"], serde_json::json!("dot"));
+
+        let ruby_out = execute_slot(
+            &mut session,
+            "format.ruby",
+            Some(serde_json::json!({ "rubyText": "とうきょう" })),
+        )
+        .expect("execute format.ruby slot");
+        assert_eq!(ruby_out.data["action"], serde_json::json!("insert"));
+        let xml = String::from_utf8(
+            rocx_store::serialize_ooxml_part(session.package().main_part()).unwrap(),
+        )
+        .unwrap();
+        assert!(xml.contains(r#"<w:em w:val="dot"/>"#));
+        assert!(xml.contains("<w:ruby>"));
     }
 }

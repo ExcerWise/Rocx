@@ -846,7 +846,7 @@ pub(crate) fn leaf_char_atom(elem: &OoxmlElement) -> Option<char> {
                 "noBreakHyphen" => Some('\u{2011}'),
                 "softHyphen" => Some('\u{00AD}'),
                 "sym" => Some('('),
-                "object" => Some('\u{FFFC}'),
+                "object" | "ruby" => Some('\u{FFFC}'),
                 _ => None,
             };
         }
@@ -861,7 +861,9 @@ pub(crate) fn leaf_char_atom(elem: &OoxmlElement) -> Option<char> {
                 Some('\n')
             }
         }
-        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference => Some('\u{FFFC}'),
+        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference | NodeKind::Ruby => {
+            Some('\u{FFFC}')
+        }
         _ => None,
     }
 }
@@ -1144,6 +1146,69 @@ mod tests {
                     "DelRow search visibility mismatch in {mode:?} / {filter:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn offset_map_accounts_for_ruby_unit_atom_in_all_markup_and_original() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p>
+                <w:r><w:t>A</w:t></w:r>
+                <w:del w:id="1" w:author="Bob"><w:r><w:delText>old</w:delText></w:r></w:del>
+                <w:r><w:ruby>
+                    <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                    <w:rt><w:r><w:t>かん</w:t></w:r></w:rt>
+                    <w:rubyBase><w:r><w:t>漢</w:t></w:r></w:rubyBase>
+                </w:ruby></w:r>
+                <w:r><w:t>Tail</w:t></w:r>
+            </w:p></w:body></w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let body = pkg.main_part().root.children[0].as_element().unwrap();
+        let para = body.children[0].as_element().unwrap();
+        let final_text = project_final_paragraph_text(para);
+        assert_eq!(final_text, "A\u{FFFC}Tail");
+        let final_len = final_text.encode_utf16().count();
+
+        for mode in [
+            MarkupViewMode::NoMarkup,
+            MarkupViewMode::AllMarkup,
+            MarkupViewMode::Original,
+        ] {
+            let store_proj =
+                project_paragraph_for_markup_mode(para, mode, &MarkupFilter::default());
+            let map = ParagraphOffsetMap::build(para, mode, &MarkupFilter::default());
+            assert_eq!(map.total_proj(), store_proj.text.encode_utf16().count());
+            assert_eq!(map.total_final(), final_len);
+            let tail_proj_start = store_proj.text.find("Tail").expect("Tail in projected");
+            let tail_proj_utf16 = store_proj.text[..tail_proj_start].encode_utf16().count();
+            assert_eq!(
+                map.proj_to_final_after(tail_proj_utf16),
+                2,
+                "Tail start must map to final offset 2 after A + ruby in {mode:?}"
+            );
+            assert_eq!(
+                map.final_to_proj(2),
+                tail_proj_utf16,
+                "final offset 2 must map back to Tail start in {mode:?}"
+            );
+            assert_eq!(
+                map.proj_to_final_ranges(tail_proj_utf16, tail_proj_utf16 + 4),
+                vec![(2, 6)],
+                "Tail range must map to (2, 6) in {mode:?}"
+            );
         }
     }
 }

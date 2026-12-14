@@ -364,6 +364,7 @@ fn repaired_property_children(
         local_name,
         "pPr"
             | "rPr"
+            | "rubyPr"
             | "tblPr"
             | "tblPrEx"
             | "trPr"
@@ -419,6 +420,7 @@ pub(crate) fn serialized_property_order(
         elem.local_name.as_ref(),
         "pPr"
             | "rPr"
+            | "rubyPr"
             | "tblPr"
             | "tblPrEx"
             | "trPr"
@@ -2121,5 +2123,66 @@ mod tests {
         // Check serialized_property_order path mirrors repair on cell margins & borders too.
         let ser_borders = super::serialized_property_order(tc_borders, tc_borders.children.to_vec());
         assert_eq!(ser_borders.len(), 4);
+    }
+
+    #[test]
+    fn repairs_out_of_order_ruby_pr_into_schema_sequence() {
+        let child_names = |el: &super::OoxmlElement| -> Vec<String> {
+            el.children
+                .iter()
+                .filter_map(|c| {
+                    c.as_element()
+                        .map(|e| format!("{}:{}", e.namespace.as_str(), e.local_name))
+                })
+                .collect()
+        };
+        let xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:ruby><w:rubyPr><w:lid w:val="ja-JP"/><w:hpsBaseText w:val="20"/><w:hpsRaise w:val="18"/><w:hps w:val="10"/><w:rubyAlign w:val="center"/></w:rubyPr><w:rt><w:r><w:t>rt</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p></w:body></w:document>"#
+        );
+        let raw = read_xml_bounded(xml.as_bytes(), &ResourceLimits::DEFAULT).unwrap();
+        let mut w = WarningCollector::new(32);
+        let part = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw,
+            &mut w,
+        )
+        .unwrap();
+        let warns = w.into_warnings();
+        assert!(warns.iter().any(|item| item.message.contains("reordered w:rubyPr")));
+
+        let ruby = part.root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+        let ruby_pr = ruby.children[0].as_element().unwrap();
+        let expected = vec![
+            format!("{WML_NS}:rubyAlign"),
+            format!("{WML_NS}:hps"),
+            format!("{WML_NS}:hpsRaise"),
+            format!("{WML_NS}:hpsBaseText"),
+            format!("{WML_NS}:lid"),
+        ];
+        assert_eq!(child_names(ruby_pr), expected);
+        let ser_ordered = super::serialized_property_order(
+            ruby_pr,
+            ruby_pr.children.iter().rev().cloned().collect(),
+        );
+        let ser_names: Vec<String> = ser_ordered
+            .iter()
+            .filter_map(|c| {
+                c.as_element()
+                    .map(|e| format!("{}:{}", e.namespace.as_str(), e.local_name))
+            })
+            .collect();
+        assert_eq!(ser_names, expected);
     }
 }

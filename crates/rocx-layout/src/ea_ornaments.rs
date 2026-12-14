@@ -623,7 +623,7 @@ fn build_combined_lines_group(
         r.kind = PositionedRunKind::Text;
     }
 
-    let (up_w, _, _, mut up_runs) = shape_text_to_positioned_runs(
+    let (up_w, up_asc, _, mut up_runs) = shape_text_to_positioned_runs(
         RunShapeSpec {
             part_id: env.part_id,
             paragraph_id: env.paragraph_id,
@@ -637,7 +637,7 @@ fn build_combined_lines_group(
         0.0,
         env,
     )?;
-    let (lo_w, _, _, mut lo_runs) = shape_text_to_positioned_runs(
+    let (lo_w, _, lo_desc, mut lo_runs) = shape_text_to_positioned_runs(
         RunShapeSpec {
             part_id: env.part_id,
             paragraph_id: env.paragraph_id,
@@ -687,15 +687,25 @@ fn build_combined_lines_group(
     runs.extend(up_runs);
     runs.extend(lo_runs);
     runs.extend(close_runs);
+    let hyperlink_target = first
+        .hyperlink
+        .as_ref()
+        .map(|h| Arc::new(h.as_ref().to_owned()));
+    for r in &mut runs {
+        r.hyperlink_target = hyperlink_target.clone();
+        r.revision_decoration = first.revision_decoration;
+    }
 
     let full_asc = f64::from(base_size) * 0.85;
     let full_desc = f64::from(base_size) * 0.25;
+    let shifted_up_asc = up_asc + f64::from(upper_style.baseline_shift_pt).max(0.0);
+    let shifted_lo_desc = lo_desc + (-f64::from(lower_style.baseline_shift_pt)).max(0.0);
     Ok(OrnamentGroupAtom {
         utf16_start: u16_start,
         utf16_len: u16_end.saturating_sub(u16_start),
         width_pt: open_w + row_w + close_w,
-        ascent_pt: full_asc.max(open_asc).max(close_asc),
-        descent_pt: full_desc.max(open_desc).max(close_desc),
+        ascent_pt: full_asc.max(open_asc).max(close_asc).max(shifted_up_asc),
+        descent_pt: full_desc.max(open_desc).max(close_desc).max(shifted_lo_desc),
         runs: Arc::from(runs),
     })
 }

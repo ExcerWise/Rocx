@@ -9556,13 +9556,15 @@ fn compute_line_vertical_metrics(
             | EmphasisMark::Comma
             | EmphasisMark::Circle => 0.0,
         };
-        max_asc = max_asc.max(r.ascent_pt + em_top);
+        let shift_up = f64::from(r.baseline_shift_pt).max(0.0);
+        let shift_dn = (-f64::from(r.baseline_shift_pt)).max(0.0);
+        max_asc = max_asc.max(r.ascent_pt + shift_up + em_top);
         let ul_extra = if space_for_ul && r.underline != UnderlineStyle::None {
             (f64::from(r.font_size_pt) * 0.1).max(1.5)
         } else {
             0.0
         };
-        max_desc = max_desc.max(r.descent_pt + ul_extra + em_bot);
+        max_desc = max_desc.max(r.descent_pt + shift_dn + ul_extra + em_bot);
     }
     for sp in spacers {
         match &sp.kind {

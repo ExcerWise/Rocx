@@ -1320,6 +1320,10 @@ fn emit_leaf_element(
             state.push_char('(', active_rev);
             return true;
         }
+        if elem.is_wml("ruby") {
+            state.push_char('\u{FFFC}', active_rev);
+            return true;
+        }
         return false;
     }
     match elem.kind {
@@ -1336,7 +1340,7 @@ fn emit_leaf_element(
             state.push_char(ch, active_rev);
             true
         }
-        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference => {
+        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference | NodeKind::Ruby => {
             state.push_char('\u{FFFC}', active_rev);
             true
         }
@@ -2268,5 +2272,70 @@ mod tests {
 
         let pkg_readonly = mk_pkg("readOnly", "1", body);
         assert!(!is_section_forms_protected(&pkg_readonly, None));
+    }
+
+    #[test]
+    fn project_paragraph_treats_ruby_as_unit_atom_in_all_markup_modes() {
+        use rocx_contracts::{MarkupFilter, MarkupViewMode};
+        use super::project_paragraph_for_markup_mode;
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p>
+                <w:r><w:t>A</w:t></w:r>
+                <w:ins w:id="1" w:author="Alice"><w:r><w:ruby>
+                    <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                    <w:rt><w:r><w:t>かん</w:t></w:r></w:rt>
+                    <w:rubyBase><w:r><w:t>漢</w:t></w:r></w:rubyBase>
+                </w:ruby></w:r></w:ins>
+                <w:del w:id="2" w:author="Bob"><w:r><w:ruby>
+                    <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                    <w:rt><w:r><w:t>きゅう</w:t></w:r></w:rt>
+                    <w:rubyBase><w:r><w:t>旧</w:t></w:r></w:rubyBase>
+                </w:ruby></w:r></w:del>
+                <w:r><w:t>Z</w:t></w:r>
+            </w:p></w:body></w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let body = pkg.main_part().root.children[0].as_element().unwrap();
+        let para = body.children[0].as_element().unwrap();
+
+        assert_eq!(project_final_paragraph_text(para), "A\u{FFFC}Z");
+        let no_markup = project_paragraph_for_markup_mode(
+            para,
+            MarkupViewMode::NoMarkup,
+            &MarkupFilter::default(),
+        );
+        assert_eq!(no_markup.text, "A\u{FFFC}Z");
+
+        let all_markup = project_paragraph_for_markup_mode(
+            para,
+            MarkupViewMode::AllMarkup,
+            &MarkupFilter::default(),
+        );
+        assert_eq!(all_markup.text, "A\u{FFFC}\u{FFFC}Z");
+        assert_eq!(all_markup.spans.len(), 4);
+        assert_eq!(
+            all_markup.spans.iter().filter(|s| s.revision_id.is_some()).count(),
+            2
+        );
+        assert!(all_markup.has_changes);
+
+        let original = project_paragraph_for_markup_mode(
+            para,
+            MarkupViewMode::Original,
+            &MarkupFilter::default(),
+        );
+        assert_eq!(original.text, "A\u{FFFC}Z");
     }
 }

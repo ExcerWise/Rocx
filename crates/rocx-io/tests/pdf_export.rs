@@ -2112,4 +2112,69 @@ mod pdf_export {
         assert!(extracted.contains("rubytxt"), "missing ruby rt in PDF: {extracted:?}");
         assert!(extracted.contains("MarkWord"), "missing emphasis text in PDF: {extracted:?}");
     }
+
+    #[test]
+    fn pdf_text_extraction_preserves_runs_following_ruby_in_all_markup_and_no_markup() {
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p>
+                  <w:r><w:t>LeadWord </w:t></w:r>
+                  <w:ins w:id="1" w:author="Alice">
+                    <w:r>
+                      <w:ruby>
+                        <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                        <w:rt><w:r><w:t>rubytxt</w:t></w:r></w:rt>
+                        <w:rubyBase><w:r><w:t>basetxt</w:t></w:r></w:rubyBase>
+                      </w:ruby>
+                    </w:r>
+                  </w:ins>
+                  <w:r><w:t> AfterRubyTail</w:t></w:r>
+                </w:p>
+              </w:body>
+            </w:document>"#
+        );
+        let pkg = build_docx_package(&doc_xml, None, None);
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer =
+            ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+        for mode in [
+            rocx_contracts::MarkupViewMode::NoMarkup,
+            rocx_contracts::MarkupViewMode::AllMarkup,
+        ] {
+            let layout = layout_document_full(
+                &pkg,
+                &measurer,
+                None,
+                &LayoutOptions {
+                    markup_mode: mode,
+                    ..LayoutOptions::default()
+                },
+            )
+            .expect("layout");
+            let (pdf_bytes, warnings) = export_document_to_pdf(
+                &ExportContext {
+                    package: &pkg,
+                    layout: Some(&layout),
+                    fonts: Some(&fonts),
+                },
+                &ExportOptions::default(),
+            )
+            .expect("export pdf");
+            assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+            let extracted = extract_pdf_text_via_cmaps(&pdf_bytes);
+            assert!(
+                extracted.contains("LeadWord"),
+                "missing LeadWord in {mode:?}: {extracted:?}"
+            );
+            assert!(
+                extracted.contains("basetxt"),
+                "missing ruby base in {mode:?}: {extracted:?}"
+            );
+            assert!(
+                extracted.contains("AfterRubyTail"),
+                "missing AfterRubyTail after ruby in {mode:?}: {extracted:?}"
+            );
+        }
+    }
 }

@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use rocx_contracts::{
-    DocumentViewMode, EmphasisMark, ParagraphComposerMode, ResourceLimits, RubyAlign,
+    DocumentViewMode, EmphasisMark, MarkupViewMode, ParagraphComposerMode, ResourceLimits,
+    RubyAlign,
 };
 use rocx_fonts::{
     DiscoveryMode, FontRegistry, ShapedTextMeasurer, VerticalLayoutMode, VerticalRunOrientation,
@@ -469,4 +470,76 @@ fn spec_vanish_empty_collapse_and_run_in_paragraph_mark() {
         p4_start_y >= p3_end_y - 0.5,
         "non-fitting run-in fallback must start below prev paragraph: p3_end={p3_end_y}, p4_start={p4_start_y}"
     );
+}
+
+#[test]
+fn combined_lines_none_brackets_large_font_vertical_bounds_and_metadata() {
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+            <w:body>
+                <w:p>
+                    <w:pPr><w:rPr><w:sz w:val="20"/></w:rPr></w:pPr>
+                    <w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>Lead </w:t></w:r>
+                    <w:ins w:id="1" w:author="Alice">
+                        <w:hyperlink w:anchor="sec1">
+                            <w:r>
+                                <w:rPr><w:sz w:val="64"/><w:eastAsianLayout w:id="9" w:combine="1" w:combineBrackets="none"/></w:rPr>
+                                <w:t>ABCD</w:t>
+                            </w:r>
+                        </w:hyperlink>
+                    </w:ins>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg = build_pkg(&doc);
+    let measurer = bundled_measurer();
+    let opts = LayoutOptions {
+        markup_mode: MarkupViewMode::AllMarkup,
+        ..LayoutOptions::default()
+    };
+    let layout = layout_document_full(&pkg, &measurer, None, &opts).expect("layout");
+    let paras = collect_paragraphs(&layout);
+    assert_eq!(paras.len(), 1);
+    let line = &paras[0].lines[0];
+
+    let max_shifted_asc = line
+        .runs
+        .iter()
+        .map(|r| r.ascent_pt + f64::from(r.baseline_shift_pt).max(0.0))
+        .fold(0.0_f64, f64::max);
+    let max_shifted_desc = line
+        .runs
+        .iter()
+        .map(|r| r.descent_pt + (-f64::from(r.baseline_shift_pt)).max(0.0))
+        .fold(0.0_f64, f64::max);
+    assert!(
+        line.ascent_pt + 1e-6 >= max_shifted_asc,
+        "line ascent {} must cover shifted upper row {}",
+        line.ascent_pt,
+        max_shifted_asc
+    );
+    assert!(
+        line.descent_pt + 1e-6 >= max_shifted_desc,
+        "line descent {} must cover shifted lower row {}",
+        line.descent_pt,
+        max_shifted_desc
+    );
+    assert!(
+        line.rect.height() >= 28.0,
+        "large 32pt combine=none line must expand beyond 10pt paragraph default, got {}",
+        line.rect.height()
+    );
+
+    let combined_runs: Vec<&PositionedRun> = line
+        .runs
+        .iter()
+        .filter(|r| r.font_size_pt < 20.0 && r.baseline_shift_pt.abs() > 1.0)
+        .collect();
+    assert_eq!(combined_runs.len(), 2, "expected upper + lower combined runs");
+    for r in combined_runs {
+        assert!(r.hyperlink_target.is_some(), "combined run lost hyperlink_target");
+        assert!(r.revision_decoration.is_some(), "combined run lost revision_decoration");
+    }
 }

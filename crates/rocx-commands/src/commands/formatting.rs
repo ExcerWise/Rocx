@@ -1502,15 +1502,7 @@ fn find_ruby_node_near_offset(elem: &OoxmlElement, target_u16: usize, cursor: &m
             }
             continue;
         }
-        if ce.is_wml("tab")
-            || ce.is_wml("br")
-            || ce.is_wml("cr")
-            || ce.is_wml("noBreakHyphen")
-            || ce.is_wml("drawing")
-            || ce.is_wml("object")
-            || ce.is_wml("pict")
-            || ce.is_wml("sym")
-        {
+        if is_unit_atom_elem(ce) || ce.is_wml("pict") {
             *cursor += 1;
             continue;
         }
@@ -4154,6 +4146,7 @@ fn is_unit_atom_elem(elem: &OoxmlElement) -> bool {
             | NodeKind::Drawing
             | NodeKind::EmbeddedObject
             | NodeKind::NoteReference
+            | NodeKind::Ruby
     ) || (elem.namespace == XmlNamespace::Wml
         && matches!(
             elem.local_name.as_ref(),
@@ -4167,6 +4160,7 @@ fn is_unit_atom_elem(elem: &OoxmlElement) -> bool {
                 | "noBreakHyphen"
                 | "softHyphen"
                 | "sym"
+                | "ruby"
         ))
 }
 
@@ -7026,6 +7020,105 @@ mod tests {
                 ))
                 .is_err()
         );
+        validate_package_invariants(session.package()).expect("valid package");
+    }
+
+    #[test]
+    fn formatting_utf16_offsets_and_ruby_lookup_handle_unit_atoms_after_ruby() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, WML_NS, validate_package_invariants,
+            write_zip_deterministic,
+        };
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+                <w:body>
+                    <w:p>
+                        <w:r><w:t>A</w:t><w:softHyphen/><w:footnoteReference w:id="1"/></w:r>
+                        <w:r>
+                            <w:ruby>
+                                <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                                <w:rt><w:r><w:t>かん</w:t></w:r></w:rt>
+                                <w:rubyBase><w:r><w:t>漢</w:t></w:r></w:rubyBase>
+                            </w:ruby>
+                        </w:r>
+                        <w:r><w:t>Tail</w:t></w:r>
+                    </w:p>
+                    <w:sectPr/>
+                </w:body>
+            </w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let mut session = EditorSession::from_package(pkg, None, SessionConfig::default())
+            .expect("session");
+        let pid = session.store().body().index().paragraphs()[0];
+        let part_id = session.package().main_part().part_id.clone();
+
+        // Offsets: 0='A', 1=softHyphen, 2=footnoteReference, 3=ruby, 4..8="Tail".
+        session
+            .set_selection(
+                crate::selection::DocumentSelection::new(
+                    rocx_store::StoryScope::Body,
+                    rocx_layout::CaretPosition {
+                        part_id: part_id.clone(),
+                        paragraph_id: pid,
+                        utf16_offset: 4,
+                    },
+                    rocx_layout::CaretPosition {
+                        part_id: part_id.clone(),
+                        paragraph_id: pid,
+                        utf16_offset: 8,
+                    },
+                )
+                .unwrap(),
+            )
+            .expect("select Tail after ruby");
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("text.bold").unwrap(),
+                json!({ "value": true }),
+            ))
+            .expect("bold Tail");
+        let bold_xml =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert_eq!(bold_xml.matches("<w:b/>").count(), 1);
+        assert!(bold_xml.contains("<w:b/></w:rPr><w:t>Tail</w:t>"));
+
+        // Caret at offset 3 (preceded by softHyphen and footnoteReference) resolves ruby cleanly.
+        session
+            .set_selection(crate::selection::DocumentSelection::collapsed(
+                rocx_store::StoryScope::Body,
+                rocx_layout::CaretPosition {
+                    part_id,
+                    paragraph_id: pid,
+                    utf16_offset: 3,
+                },
+            ))
+            .expect("caret at ruby after softHyphen and footnoteReference");
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("format.ruby").unwrap(),
+                json!({ "action": "update", "rubyText": "カン" }),
+            ))
+            .expect("update ruby after softHyphen and footnoteReference");
+        let updated_xml =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert!(updated_xml.contains("カン"));
         validate_package_invariants(session.package()).expect("valid package");
     }
 }
