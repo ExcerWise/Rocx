@@ -140,6 +140,20 @@ impl ProfilePaths {
         Ok(dir)
     }
 
+    /// Returns `<profile>/updates`.
+    #[must_use]
+    pub fn updates_dir(&self) -> PathBuf {
+        self.root.join("updates")
+    }
+
+    /// Ensures `<profile>/updates` exists without symbolic links.
+    pub fn ensure_updates_dir(&self) -> Result<PathBuf, ProfileError> {
+        ensure_dir_no_symlink(&self.root)?;
+        let dir = self.updates_dir();
+        ensure_dir_no_symlink(&dir)?;
+        Ok(dir)
+    }
+
     /// Returns `<profile>/versions`.
     #[must_use]
     pub fn versions_dir(&self) -> PathBuf {
@@ -978,5 +992,45 @@ mod tests {
                 .expect_err("symlinked template path must be rejected");
             assert!(matches!(err, ProfileError::UnsafePath { .. }));
         }
+    }
+
+    #[test]
+    fn updates_dir_creates_directory_and_rejects_symlinks() {
+        let temp = TempDirGuard::new("updates_dir");
+        let profile = ProfilePaths::from_root(temp.path().join("profile"));
+        assert_eq!(
+            profile.updates_dir(),
+            temp.path().join("profile").join("updates")
+        );
+
+        let created = profile.ensure_updates_dir().expect("create updates dir");
+        assert!(created.is_dir());
+        assert_eq!(created, profile.updates_dir());
+
+        let sym_profile = ProfilePaths::from_root(temp.path().join("sym_updates_profile"));
+        std::fs::create_dir_all(sym_profile.root()).expect("mkdir sym profile");
+        let real_target = temp.path().join("real_updates_target");
+        std::fs::create_dir_all(&real_target).expect("mkdir target");
+
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(sym_profile.updates_dir())
+                .arg(&real_target)
+                .status()
+                .expect("mklink /J");
+            assert!(status.success());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real_target, sym_profile.updates_dir())
+                .expect("symlink updates");
+        }
+        #[cfg(any(windows, unix))]
+        assert!(matches!(
+            sym_profile.ensure_updates_dir(),
+            Err(ProfileError::UnsafePath { .. })
+        ));
     }
 }

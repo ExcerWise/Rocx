@@ -21,6 +21,7 @@ pub mod shell_dialogs;
 pub mod steppers_previews;
 pub mod style_dialogs;
 pub mod style_format_editors;
+pub mod update_dialog;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -166,6 +167,7 @@ pub(crate) struct DialogHost {
     pub(crate) import_notices: shell_dialogs::ImportNoticesDialogState,
     pub(crate) font_viewer: font_viewer::FontViewerDialogState,
     pub(crate) about: proofing_templates::AboutDialogState,
+    pub(crate) update: update_dialog::UpdateDialogState,
 }
 
 impl DialogHost {
@@ -473,6 +475,7 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::BatchExport => "batch_export",
         ActiveDialog::ImportNotices => "import_notices",
         ActiveDialog::FontViewer => "font_viewer",
+        ActiveDialog::UpdateCheck => "update_check",
     }
 }
 
@@ -533,6 +536,7 @@ const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32 {
         | ActiveDialog::OdtSaveLossPrompt
         | ActiveDialog::ExportLossPrompt => 360.0,
         ActiveDialog::About => 440.0,
+        ActiveDialog::UpdateCheck => 440.0,
         ActiveDialog::TableFormula => 330.0,
         ActiveDialog::MarkTocEntry => 320.0,
         ActiveDialog::Hyperlink => 310.0,
@@ -580,6 +584,15 @@ fn resolve_dialog_window_title(
             .action
             .as_ref()
             .map_or_else(|| "Edition Action".to_owned(), |a| a.label.clone())
+    } else if dialog == ActiveDialog::UpdateCheck
+        && matches!(
+            ws.dialog_host.update.phase,
+            update_dialog::UpdateDialogPhase::Available(_)
+                | update_dialog::UpdateDialogPhase::Downloading { .. }
+                | update_dialog::UpdateDialogPhase::ReadyToInstall { .. }
+        )
+    {
+        cat.translate("update.titleAvailable")
     } else {
         dialog_title_for_kind(&dialog, cat)
     }
@@ -1891,6 +1904,7 @@ fn prepare_dialog_state_and_inputs(
             None
         }
         ActiveDialog::None
+        | ActiveDialog::UpdateCheck
         | ActiveDialog::RecoveryPrompt
         | ActiveDialog::UnsavedChangesPrompt
         | ActiveDialog::MarkdownSaveLossPrompt
@@ -4278,6 +4292,7 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::FontViewer => cat.translate("fontViewer.title"),
         ActiveDialog::InsertTable => cat.translate("dialogs.insertTable.dialogTitle"),
         ActiveDialog::ColorPicker => cat.translate("colorPicker.dialogTitle"),
+        ActiveDialog::UpdateCheck => cat.translate("update.title"),
         ActiveDialog::EditionAction => "Edition Action".to_owned(),
         ActiveDialog::None => String::new(),
     }
@@ -4337,6 +4352,7 @@ const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         | ActiveDialog::PasteSpecial
         | ActiveDialog::UnsavedChangesPrompt => 520.0,
         ActiveDialog::About => 560.0,
+        ActiveDialog::UpdateCheck => 540.0,
         ActiveDialog::ColorPicker => color_picker::COLOR_PICKER_DIALOG_WIDTH_PX,
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_WIDTH_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_WIDTH_PX,
@@ -4596,6 +4612,9 @@ fn build_dialog_content_and_footer(
         ActiveDialog::EditionAction => {
             edition_action_dialog::build_edition_action_dialog(ws, weak, cat, cx)
         }
+        ActiveDialog::UpdateCheck => {
+            update_dialog::build_update_check_dialog(ws, weak, cat, cx)
+        }
         ActiveDialog::None => (Vec::new(), div().into_any_element()),
     }
 }
@@ -4655,6 +4674,9 @@ fn cancel_pending_prompt_state_for_dialog(
         );
         onboarding_dialog::commit_onboarding_visibility(ws, committed);
     }
+    if closed_dialog == ActiveDialog::UpdateCheck {
+        ws.dialog_host.update.cancel_active_download();
+    }
 }
 
 fn cleanup_closed_dialog(
@@ -4687,6 +4709,24 @@ fn cleanup_closed_dialog(
     }
     focus_workspace_canvas_deferred(ws, window, cx);
     cx.notify();
+    maybe_open_pending_startup_update(ws, closed_dialog, cx);
+}
+
+fn maybe_open_pending_startup_update(
+    ws: &mut AppWorkspaceView,
+    closed_dialog: ActiveDialog,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    if closed_dialog != ActiveDialog::UpdateCheck
+        && ws.state.chrome.active_dialog == ActiveDialog::None
+        && let Some(update) = ws.dialog_host.update.pending_startup_update.take()
+    {
+        ws.dialog_host.update.phase = update_dialog::UpdateDialogPhase::Available(update);
+        ws.dialog_host.update.triggered_manually = false;
+        run_on_workspace_window(ws, cx, |view, ws_win, ws_cx| {
+            view.open_dialog_for_kind(ActiveDialog::UpdateCheck, ws_win, ws_cx);
+        });
+    }
 }
 
 pub(super) fn close_active_modal(
@@ -4694,6 +4734,7 @@ pub(super) fn close_active_modal(
     window: &mut Window,
     cx: &mut Context<AppWorkspaceView>,
 ) {
+    let closing_dialog = ws.dialog_host.mounted_dialog;
     ws.state.chrome.active_dialog = ActiveDialog::None;
     ws.dialog_host.release_print_preview();
     ws.dialog_host.release_smartart_preview();
@@ -4703,6 +4744,7 @@ pub(super) fn close_active_modal(
     persist_and_close_dialog_window(ws, window, cx);
     focus_workspace_canvas_deferred(ws, window, cx);
     cx.notify();
+    maybe_open_pending_startup_update(ws, closing_dialog, cx);
 }
 
 #[cfg(test)]
@@ -5135,6 +5177,7 @@ fn confirm_non_form_dialog(
             ws.execute_active_edition_action(window, cx);
             false
         }
+        ActiveDialog::UpdateCheck => false,
         _ => {
             ws.state.chrome.active_dialog = ActiveDialog::None;
             ws.dialog_host.mounted_dialog = ActiveDialog::None;
@@ -6726,6 +6769,7 @@ mod tests {
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
             ActiveDialog::LanguagesOverview,
+            ActiveDialog::UpdateCheck,
         ];
         for locale in Locale::ALL {
             let cat = catalog(locale);
@@ -6965,6 +7009,7 @@ mod tests {
             ActiveDialog::OdtSaveLossPrompt,
             ActiveDialog::ExportLossPrompt,
             ActiveDialog::FontViewer,
+            ActiveDialog::UpdateCheck,
         ] {
             assert!(confirm_dialog_commands(&host, &session, non_form, cat).is_none());
         }
@@ -8174,6 +8219,7 @@ mod tests {
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
             ActiveDialog::LanguagesOverview,
+            ActiveDialog::UpdateCheck,
         ];
         for dlg in all_dialogs {
             let expected = matches!(dlg, ActiveDialog::Print | ActiveDialog::ImportNotices);
@@ -8549,6 +8595,7 @@ mod tests {
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
             ActiveDialog::LanguagesOverview,
+            ActiveDialog::UpdateCheck,
         ];
         for dlg in all_dialogs {
             let key = super::dialog_persistence_key(&dlg);

@@ -47,6 +47,8 @@ pub struct CliArgs {
     pub no_start_screen: bool,
     /// Bypasses the first-run Onboarding Wizard (`--no-onboarding`).
     pub no_onboarding: bool,
+    /// Skips automatic GitHub Releases update checks on startup (`--no-update-check`).
+    pub no_update_check: bool,
 }
 
 impl CliArgs {
@@ -54,6 +56,15 @@ impl CliArgs {
     #[must_use]
     pub const fn should_show_splash(&self) -> bool {
         !self.no_splash && !self.headless_probe && self.smoke_exit_ms.is_none()
+    }
+
+    /// Returns `true` when startup should automatically check GitHub Releases for updates.
+    #[must_use]
+    pub const fn should_check_updates_on_startup(&self) -> bool {
+        !self.no_update_check
+            && !self.headless_probe
+            && self.smoke_exit_ms.is_none()
+            && self.control_port.is_none()
     }
 }
 
@@ -153,6 +164,7 @@ where
         "--no-splash" => out.no_splash = true,
         "--no-start-screen" => out.no_start_screen = true,
         "--no-onboarding" => out.no_onboarding = true,
+        "--no-update-check" => out.no_update_check = true,
         "--new-from-template" => {
             out.new_from_template = Some(next_path_value("--new-from-template", iter)?);
         }
@@ -439,6 +451,7 @@ mod tests {
                 no_splash: false,
                 no_start_screen: false,
                 no_onboarding: false,
+                no_update_check: false,
             }
         );
 
@@ -557,6 +570,17 @@ mod tests {
         let no_start =
             parse_cli_args(args(&["rocx", "--no-start-screen"])).expect("parse --no-start-screen");
         assert!(no_start.no_start_screen);
+
+        assert!(interactive.should_check_updates_on_startup());
+        assert!(!probe.should_check_updates_on_startup());
+        assert!(!smoke.should_check_updates_on_startup());
+        let no_update =
+            parse_cli_args(args(&["rocx", "--no-update-check"])).expect("parse --no-update-check");
+        assert!(no_update.no_update_check);
+        assert!(!no_update.should_check_updates_on_startup());
+        let controlled =
+            parse_cli_args(args(&["rocx", "--control", "7981"])).expect("parse --control");
+        assert!(!controlled.should_check_updates_on_startup());
     }
 
     #[test]

@@ -984,6 +984,7 @@ pub fn slot_icon(slot_id: &str) -> IconName {
         "window.newWindow" | "view.newWindow" => IconName::AppWindow,
         "help.onlineHelp" => IconName::CircleQuestionMark,
         "help.howTo" => IconName::BookOpenText,
+        "help.checkForUpdates" => IconName::RefreshCw,
         "help.about" => IconName::Info,
         "edit.goTo" => IconName::TextSearch,
         "insert.symbol" => IconName::Omega,
@@ -4062,6 +4063,10 @@ mod tests {
         assert_eq!(
             super::slot_icon("help.howTo"),
             gpui_kit::assets::IconName::BookOpenText
+        );
+        assert_eq!(
+            super::slot_icon("help.checkForUpdates"),
+            gpui_kit::assets::IconName::RefreshCw
         );
         assert_eq!(
             super::slot_icon("help.about"),

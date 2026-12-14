@@ -132,6 +132,7 @@ pub const fn dialog_footer_kind(dialog: ActiveDialog) -> DialogFooterKind {
         | ActiveDialog::Compliance
         | ActiveDialog::ComplianceCorrect
         | ActiveDialog::LanguagesOverview
+        | ActiveDialog::UpdateCheck
         | ActiveDialog::RecoveryPrompt => DialogFooterKind::Custom,
         ActiveDialog::About
         | ActiveDialog::WordCount

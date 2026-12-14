@@ -22,4 +22,5 @@ pub mod recovery_bridge;
 pub mod state;
 pub mod tile_cache;
 pub mod ui;
+pub mod updater;
 pub mod win_res;

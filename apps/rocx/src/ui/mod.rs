@@ -772,6 +772,7 @@ pub struct AppWorkspaceView {
     pub(crate) regex_help_window: Option<regex_help::RegexHelpWindowHandle>,
     initial_focus_set: bool,
     recovery_scan_started: bool,
+    startup_update_check_started: bool,
     control_poller_started: bool,
     async_file_dialog_active: bool,
     zoom_slider: Entity<SliderState>,
@@ -1088,6 +1089,7 @@ impl AppWorkspaceView {
             regex_help_window: None,
             initial_focus_set: false,
             recovery_scan_started: false,
+            startup_update_check_started: false,
             control_poller_started: false,
             async_file_dialog_active: false,
             zoom_slider,
@@ -1391,6 +1393,9 @@ impl AppWorkspaceView {
                 cx.open_url(&crate::ui::help::how_to_help_url(
                     self.state.session.locale(),
                 ));
+            }
+            HostRequestedAction::CheckForUpdates => {
+                self.start_manual_update_check(window, cx);
             }
         }
     }
@@ -1750,6 +1755,14 @@ impl AppWorkspaceView {
                     self.reset_document_switch_caches();
                 }
                 self.open_start_screen_now(window, cx);
+            }
+            PendingLifecycleAction::LaunchDownloadedUpdate { installer_path } => {
+                self.launch_update_and_close(
+                    &installer_path,
+                    crate::updater::GITHUB_RELEASES_WEB_URL,
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -2604,6 +2617,297 @@ impl AppWorkspaceView {
                 }
             })
             .detach();
+        }
+        self.maybe_start_startup_update_check(window, cx);
+    }
+
+    fn maybe_start_startup_update_check(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.startup_update_check_started || !self.state.check_updates_on_startup {
+            return;
+        }
+        self.startup_update_check_started = true;
+        let Some(os) = crate::updater::TargetOs::current() else {
+            return;
+        };
+        let generation = self.dialog_host.update.check_generation;
+        let win_handle = window.window_handle();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = crate::updater::UreqUpdateClient::new();
+                    crate::updater::check_for_updates(
+                        &client,
+                        env!("CARGO_PKG_VERSION"),
+                        os,
+                        std::env::consts::ARCH,
+                    )
+                })
+                .await;
+            cx.update(|app| {
+                let _ = win_handle.update(app, |_, win, app| {
+                    let _ = weak.update(app, |view, cx| {
+                        let dismissed = view.state.settings.dismissed_update_version.clone();
+                        if let Some(update) = view
+                            .dialog_host
+                            .update
+                            .evaluate_startup_check_result(generation, res, dismissed.as_deref())
+                        {
+                            if view.state.chrome.active_dialog == ActiveDialog::None {
+                                view.dialog_host.update.phase =
+                                    dialogs::update_dialog::UpdateDialogPhase::Available(update);
+                                view.dialog_host.update.triggered_manually = false;
+                                view.open_dialog_for_kind(ActiveDialog::UpdateCheck, win, cx);
+                            } else {
+                                view.dialog_host.update.pending_startup_update = Some(update);
+                            }
+                        }
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn start_manual_update_check(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.chrome.updates_enabled {
+            return;
+        }
+        if self.state.chrome.backstage_open {
+            self.close_backstage(window, cx);
+        }
+        let Some(os) = crate::updater::TargetOs::current() else {
+            return;
+        };
+        let generation = self.dialog_host.update.begin_manual_check();
+        self.open_dialog_for_kind(ActiveDialog::UpdateCheck, window, cx);
+
+        let win_handle = window.window_handle();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = crate::updater::UreqUpdateClient::new();
+                    crate::updater::check_for_updates(
+                        &client,
+                        env!("CARGO_PKG_VERSION"),
+                        os,
+                        std::env::consts::ARCH,
+                    )
+                })
+                .await;
+            cx.update(|app| {
+                let _ = win_handle.update(app, |_, _win, app| {
+                    let _ = weak.update(app, |view, cx| {
+                        let cat = catalog(view.state.session.locale());
+                        if view
+                            .dialog_host
+                            .update
+                            .apply_manual_check_result(generation, res, cat)
+                        {
+                            cx.notify();
+                        }
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn skip_available_update(
+        &mut self,
+        version: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.settings.dismissed_update_version =
+            crate::profile::sanitize_dismissed_update_version(Some(version));
+        self.dialog_host.update.pending_startup_update = None;
+        self.dialog_host.update.phase = dialogs::update_dialog::UpdateDialogPhase::Idle;
+        let _ = self.state.sync_and_persist_settings();
+        dialogs::close_active_modal(self, window, cx);
+    }
+
+    pub(crate) fn start_update_download(
+        &mut self,
+        update: crate::updater::AvailableUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let updates_dir = match self.state.profile.ensure_updates_dir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                let cat = catalog(self.state.session.locale());
+                let msg = cat
+                    .format("update.downloadError", &[("reason", &err.to_string())])
+                    .unwrap_or_else(|_| err.to_string());
+                self.dialog_host.update.phase = dialogs::update_dialog::UpdateDialogPhase::Error {
+                    message: msg,
+                    release_url: update.html_url,
+                };
+                cx.notify();
+                return;
+            }
+        };
+        let total_bytes = update.installer_asset.as_ref().map_or(0, |a| a.size_bytes);
+        let progress = crate::updater::DownloadProgress::new(total_bytes);
+        self.dialog_host.update.active_download = Some(progress.clone());
+        self.dialog_host.update.phase = dialogs::update_dialog::UpdateDialogPhase::Downloading {
+            update: update.clone(),
+            downloaded_bytes: 0,
+            total_bytes,
+        };
+        cx.notify();
+
+        let weak_poll = cx.entity().downgrade();
+        let poll_progress = progress.clone();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep = cx.update(|app| {
+                    weak_poll
+                        .update(app, |view, cx| {
+                            if view.dialog_host.update.active_download.is_none()
+                                || poll_progress.is_cancelled()
+                            {
+                                return false;
+                            }
+                            if let dialogs::update_dialog::UpdateDialogPhase::Downloading {
+                                downloaded_bytes,
+                                total_bytes,
+                                ..
+                            } = &mut view.dialog_host.update.phase
+                            {
+                                let (dl, tot) = poll_progress.snapshot();
+                                *downloaded_bytes = dl;
+                                if tot > 0 {
+                                    *total_bytes = tot;
+                                }
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or(false)
+                });
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let win_handle = window.window_handle();
+        let weak = cx.entity().downgrade();
+        let dl_update = update.clone();
+        cx.spawn(async move |_, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = crate::updater::UreqUpdateClient::new();
+                    crate::updater::download_and_verify_update(
+                        &client,
+                        &updates_dir,
+                        &dl_update,
+                        &progress,
+                    )
+                })
+                .await;
+            cx.update(|app| {
+                let _ = win_handle.update(app, |_, win, app| {
+                    let _ = weak.update(app, |view, cx| {
+                        view.dialog_host.update.active_download = None;
+                        match res {
+                            Ok(installer_path) => {
+                                view.proceed_with_downloaded_update(
+                                    update,
+                                    installer_path,
+                                    win,
+                                    cx,
+                                );
+                            }
+                            Err(crate::updater::UpdateError::Cancelled) => {
+                                view.dialog_host.update.phase =
+                                    dialogs::update_dialog::UpdateDialogPhase::Available(update);
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                let cat = catalog(view.state.session.locale());
+                                let msg = cat
+                                    .format("update.downloadError", &[("reason", &err.to_string())])
+                                    .unwrap_or_else(|_| err.to_string());
+                                view.dialog_host.update.phase =
+                                    dialogs::update_dialog::UpdateDialogPhase::Error {
+                                        message: msg,
+                                        release_url: update.html_url,
+                                    };
+                                cx.notify();
+                            }
+                        }
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn proceed_with_downloaded_update(
+        &mut self,
+        update: crate::updater::AvailableUpdate,
+        installer_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .state
+            .request_dirty_guard(PendingLifecycleAction::LaunchDownloadedUpdate {
+                installer_path: installer_path.clone(),
+            })
+        {
+            self.launch_update_and_close(&installer_path, &update.html_url, window, cx);
+        } else {
+            self.dialog_host.update.phase =
+                dialogs::update_dialog::UpdateDialogPhase::ReadyToInstall {
+                    update,
+                    installer_path,
+                };
+            self.sync_active_dialog_to_window(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn launch_update_and_close(
+        &mut self,
+        installer_path: &Path,
+        release_url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::updater::launch_downloaded_update(installer_path) {
+            Ok(()) => {
+                dialogs::persist_and_close_dialog_window(self, window, cx);
+                self.state.close_confirmed = true;
+                window.remove_window();
+            }
+            Err(err) => {
+                let cat = catalog(self.state.session.locale());
+                let msg = cat
+                    .format("update.launchError", &[("reason", &err.to_string())])
+                    .unwrap_or_else(|_| err.to_string());
+                self.dialog_host.update.phase = dialogs::update_dialog::UpdateDialogPhase::Error {
+                    message: msg,
+                    release_url: release_url.to_owned(),
+                };
+                self.open_dialog_for_kind(ActiveDialog::UpdateCheck, window, cx);
+                cx.notify();
+            }
         }
     }
 

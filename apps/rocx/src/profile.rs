@@ -584,6 +584,8 @@ pub struct DesktopSettings {
     pub templates_section_collapsed: bool,
     #[serde(default)]
     pub document_library: DocumentLibrarySettings,
+    #[serde(default)]
+    pub dismissed_update_version: Option<String>,
 }
 
 impl Default for DesktopSettings {
@@ -647,6 +649,7 @@ impl Default for DesktopSettings {
             recent_section_collapsed: false,
             templates_section_collapsed: false,
             document_library: DocumentLibrarySettings::default(),
+            dismissed_update_version: None,
         }
     }
 }
@@ -828,6 +831,27 @@ pub fn sanitize_find_replace_history(raw: &[String]) -> Vec<String> {
     out
 }
 
+/// Sanitizes an optional persisted `dismissed_update_version` to a canonical `major.minor.patch` string.
+#[must_use]
+pub fn sanitize_dismissed_update_version(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty()
+        || raw.len() > 64
+        || raw.chars().any(|c| c.is_control() || !is_xml10_char(c))
+    {
+        return None;
+    }
+    let stripped = raw.strip_prefix('v').unwrap_or(raw);
+    let mut parts = stripped.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next()?.parse().ok()?;
+    let patch: u64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{major}.{minor}.{patch}"))
+}
+
 impl DesktopSettings {
     /// Sanitizes pane dock assignments, widths, and floating bounds loaded from or saved to disk.
     pub fn sanitize_pane_fields(&mut self) {
@@ -921,6 +945,8 @@ impl DesktopSettings {
                 parsed.sanitize_proofing_settings();
                 parsed.document_library =
                     sanitize_document_library_settings(&parsed.document_library);
+                parsed.dismissed_update_version =
+                    sanitize_dismissed_update_version(parsed.dismissed_update_version.as_deref());
                 Ok(parsed)
             }
         }
@@ -946,6 +972,8 @@ impl DesktopSettings {
         sanitized.sanitize_proofing_settings();
         sanitized.document_library =
             sanitize_document_library_settings(&sanitized.document_library);
+        sanitized.dismissed_update_version =
+            sanitize_dismissed_update_version(sanitized.dismissed_update_version.as_deref());
         let bytes = serde_json::to_vec_pretty(&sanitized)
             .map_err(|e| ProfileError::InvalidData(format!("settings.json encode failed: {e}")))?;
         if bytes.len() > MAX_SETTINGS_JSON_BYTES {
@@ -3819,5 +3847,56 @@ mod tests {
         let empty = DesktopSettings::load(&settings_path).expect("load empty qat");
         assert!(empty.qat_slots.is_empty());
         assert_eq!(empty.toolbar_layouts.get("qat").unwrap(), &Vec::<String>::new());
+    }
+
+    #[test]
+    fn dismissed_update_version_roundtrips_and_sanitizes() {
+        assert_eq!(
+            super::sanitize_dismissed_update_version(Some("  v0.2.5  ")),
+            Some("0.2.5".to_owned())
+        );
+        assert_eq!(
+            super::sanitize_dismissed_update_version(Some("1.10.3")),
+            Some("1.10.3".to_owned())
+        );
+        assert_eq!(
+            super::sanitize_dismissed_update_version(Some("not-a-version")),
+            None
+        );
+        assert_eq!(super::sanitize_dismissed_update_version(Some("1.2")), None);
+        assert_eq!(
+            super::sanitize_dismissed_update_version(Some("1.2.3-beta")),
+            None
+        );
+        assert_eq!(
+            super::sanitize_dismissed_update_version(Some("1.2.3\0")),
+            None
+        );
+        assert_eq!(
+            super::sanitize_dismissed_update_version(Some(&"9".repeat(65))),
+            None
+        );
+
+        let temp = TempDirGuard::new("dismissed_update_version");
+        let settings_path = temp.path().join("settings.json");
+        std::fs::write(&settings_path, b"{}").expect("write legacy settings");
+        let legacy = DesktopSettings::load(&settings_path).expect("load legacy");
+        assert_eq!(legacy.dismissed_update_version, None);
+
+        let custom = DesktopSettings {
+            dismissed_update_version: Some("v0.3.0".to_owned()),
+            ..Default::default()
+        };
+        custom.save(&settings_path).expect("save dismissed version");
+        let reloaded = DesktopSettings::load(&settings_path).expect("reload dismissed version");
+        assert_eq!(reloaded.dismissed_update_version.as_deref(), Some("0.3.0"));
+
+        std::fs::write(
+            &settings_path,
+            br#"{"dismissed_update_version":"invalid\u0007ver"}"#,
+        )
+        .expect("write malformed");
+        let sanitized = DesktopSettings::load(&settings_path).expect("load malformed");
+        assert_eq!(sanitized.dismissed_update_version, None);
     }
 }

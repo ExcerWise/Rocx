@@ -3563,6 +3563,9 @@ fn render_backstage_rail(props: &BackstageProps<'_>, cat: &Catalog, cx: &App) ->
         .child(slot_btn("app.settings", "desktop.settings"))
         .child(slot_btn("help.onlineHelp", "help.onlineHelp"))
         .child(slot_btn("help.howTo", "help.howTo"))
+        .when(props.state.chrome.updates_enabled, |rail| {
+            rail.child(slot_btn("help.checkForUpdates", "help.checkForUpdates"))
+        })
         .child(wrap_help_target(
             Button::new("backstage-about")
                 .icon(lucide_15_icon(IconName::Info))

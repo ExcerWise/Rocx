@@ -325,6 +325,7 @@ const fn dialog_slug(dialog: ActiveDialog) -> Option<&'static str> {
         ActiveDialog::ImportNotices => Some("import-notices"),
         ActiveDialog::FontViewer => Some("font-viewer"),
         ActiveDialog::OnboardingWizard => Some("onboarding-wizard"),
+        ActiveDialog::UpdateCheck => Some("check-for-updates"),
         ActiveDialog::EditionAction => None,
     }
 }

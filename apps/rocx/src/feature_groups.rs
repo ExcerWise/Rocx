@@ -752,6 +752,7 @@ pub const fn feature_group_for_dialog(dialog: ActiveDialog) -> Option<FeatureGro
         | ActiveDialog::ExportLossPrompt
         | ActiveDialog::ColorPicker
         | ActiveDialog::ImportNotices
+        | ActiveDialog::UpdateCheck
         | ActiveDialog::EditionAction => None,
     }
 }

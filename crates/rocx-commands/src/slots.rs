@@ -2528,6 +2528,15 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         None,
     ),
     slot(
+        "help.checkForUpdates",
+        SlotDispatchKind::Command,
+        SlotShape::Icon,
+        "help.checkForUpdates",
+        None,
+        None,
+        None,
+    ),
+    slot(
         "help.about",
         SlotDispatchKind::Dialog,
         SlotShape::Icon,
@@ -3857,6 +3866,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Slot("help.onlineHelp"),
             ClassicMenuItem::Slot("help.howTo"),
             ClassicMenuItem::Separator,
+            ClassicMenuItem::Slot("help.checkForUpdates"),
             ClassicMenuItem::Slot("help.about"),
         ],
     },
@@ -7842,6 +7852,7 @@ mod tests {
         for (id, key) in [
             ("help.onlineHelp", "help.onlineHelp"),
             ("help.howTo", "help.howTo"),
+            ("help.checkForUpdates", "help.checkForUpdates"),
         ] {
             let desc = slot_descriptor(id).expect("help slot descriptor");
             assert_eq!(desc.dispatch, SlotDispatchKind::Command);
@@ -7860,6 +7871,7 @@ mod tests {
                 ClassicMenuItem::Slot("help.onlineHelp"),
                 ClassicMenuItem::Slot("help.howTo"),
                 ClassicMenuItem::Separator,
+                ClassicMenuItem::Slot("help.checkForUpdates"),
                 ClassicMenuItem::Slot("help.about"),
             ]
         ));

@@ -156,6 +156,7 @@ pub enum ActiveDialog {
     MasterApplyTemplate = 78,
     EditionAction = 79,
     LanguagesOverview = 80,
+    UpdateCheck = 81,
 }
 
 /// Pending save/save-as/template operation paused while displaying multi-language warning overview.
@@ -249,6 +250,7 @@ pub enum PendingLifecycleAction {
     NewFromTemplate { path: Option<PathBuf> },
     CreateMasterDocument { paths: Vec<PathBuf> },
     ShowStartScreen,
+    LaunchDownloadedUpdate { installer_path: PathBuf },
 }
 
 /// Active pane receiving keyboard/scroll focus in Word-style Split View (`<= 1` byte).
@@ -319,6 +321,7 @@ pub struct DesktopChromeState {
     pub image_crop_mode: bool,
     pub show_redaction_preview: bool,
     pub feature_visibility: FeatureVisibility,
+    pub updates_enabled: bool,
 }
 
 impl DesktopChromeState {
@@ -442,6 +445,7 @@ impl DesktopChromeState {
             image_crop_mode: false,
             show_redaction_preview: false,
             feature_visibility: settings.feature_visibility,
+            updates_enabled: true,
         }
     }
 
@@ -534,6 +538,7 @@ pub struct DocumentWindowState {
     pub pending_language_save: Option<PendingLanguageSave>,
     pub pending_sandbox_retry: Option<PendingSandboxRetry>,
     pub last_master_offer_evaluated_doc_id: Option<DocumentId>,
+    pub check_updates_on_startup: bool,
 }
 
 impl DocumentWindowState {
@@ -570,6 +575,7 @@ impl DocumentWindowState {
             pending_language_save: None,
             pending_sandbox_retry: None,
             last_master_offer_evaluated_doc_id: None,
+            check_updates_on_startup: false,
         };
         state.sync_chrome_from_session();
         sync_session_review_panes_to_docks(&mut state.session, &state.chrome.pane_layout);
@@ -1018,13 +1024,16 @@ impl DocumentWindowState {
     #[must_use]
     pub fn with_edition(mut self, edition: rocx_contracts::EditionInfo) -> Self {
         self.edition_display_name = edition.display_name;
+        self.chrome.updates_enabled = edition.is_community();
         self
     }
 
     /// Attaches active [`crate::launcher::EditionHooks`] to the window state and updates the edition name.
     #[must_use]
     pub fn with_edition_hooks(mut self, hooks: Arc<dyn crate::launcher::EditionHooks>) -> Self {
-        self.edition_display_name = hooks.edition().display_name;
+        let edition = hooks.edition();
+        self.edition_display_name = edition.display_name;
+        self.chrome.updates_enabled = edition.is_community();
         self.edition_hooks = hooks;
         self
     }

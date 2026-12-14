@@ -399,6 +399,8 @@ pub fn run_desktop_app(config: DesktopAppConfig) {
     )
     .with_edition(edition)
     .with_edition_hooks(Arc::clone(&config.hooks));
+    window_state.check_updates_on_startup =
+        window_state.chrome.updates_enabled && cli.should_check_updates_on_startup();
     window_state.chrome.start_screen.visible =
         crate::ui::start_screen::should_open_start_screen_on_launch(&cli, &window_state.settings);
     if crate::ui::dialogs::onboarding_dialog::should_open_onboarding_on_launch(

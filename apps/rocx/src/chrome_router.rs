@@ -37,6 +37,7 @@ pub enum HostRequestedAction {
     InsertMasterSubDocument = 18,
     ExportHwpx = 19,
     DocumentLibrary = 20,
+    CheckForUpdates = 21,
 }
 
 /// Outcome returned by [`HostChromeRouter::activate_slot`] (`<= 128` bytes).
@@ -265,6 +266,19 @@ impl HostChromeRouter {
             "file.print" | "file.startScreen" | "file.documentLibrary" | "file.exit"
             | "window.newWindow" | "help.onlineHelp" | "help.howTo" | "help.about"
             | "app.settings" | "tools.fontViewer" => host_enabled_state(false),
+            "help.checkForUpdates" => {
+                if chrome.updates_enabled {
+                    host_enabled_state(false)
+                } else {
+                    SlotState {
+                        enabled: false,
+                        active: false,
+                        reason_key: Some("disabledReason.notWired"),
+                        disabled_reason: catalog(session.locale())
+                            .translate("disabledReason.notWired"),
+                    }
+                }
+            }
             _ => engine_slot_state(session, slot_id),
         }
     }
@@ -862,6 +876,9 @@ fn project_classic_item(
 ) -> Option<ProjectedClassicMenuItem> {
     match item {
         ClassicMenuItem::Slot(id) => {
+            if *id == "help.checkForUpdates" && !chrome.updates_enabled {
+                return None;
+            }
             if !chrome.feature_visibility.is_slot_visible(id) {
                 return None;
             }
@@ -1049,6 +1066,7 @@ fn try_host_action(
         "index.applyConcordance" => HostRequestedAction::ApplyConcordance,
         "help.onlineHelp" => HostRequestedAction::OpenOnlineHelp,
         "help.howTo" => HostRequestedAction::OpenHowToHelp,
+        "help.checkForUpdates" => HostRequestedAction::CheckForUpdates,
         _ => return None,
     };
     callbacks.on_host_action(slot_id, action);
@@ -1111,6 +1129,7 @@ pub fn slot_opens_dialog_in_menu(slot_id: &str) -> bool {
         || matches!(
             slot_id,
             "file.print"
+                | "help.checkForUpdates"
                 | "help.about"
                 | "app.settings"
                 | "tools.fontViewer"
@@ -3558,6 +3577,7 @@ mod tests {
         for (slot_id, expected_action) in [
             ("help.onlineHelp", HostRequestedAction::OpenOnlineHelp),
             ("help.howTo", HostRequestedAction::OpenHowToHelp),
+            ("help.checkForUpdates", HostRequestedAction::CheckForUpdates),
         ] {
             assert!(
                 HostChromeRouter::slot_state(&state.session, &state.chrome, slot_id).enabled,
@@ -3575,6 +3595,47 @@ mod tests {
             assert_eq!(cb.host_actions, vec![(slot_id, expected_action)]);
         }
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("rocx-router-help-test"));
+    }
+
+    #[test]
+    fn check_for_updates_menu_item_is_community_only() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let mut chrome = crate::state::DesktopChromeState::from_settings(&DesktopSettings::default());
+        assert!(chrome.updates_enabled);
+
+        let community_menus = HostChromeRouter::project_classic_menus(&session, &chrome);
+        let community_help = community_menus
+            .iter()
+            .find(|m| m.id == "help")
+            .expect("community help menu");
+        assert!(
+            community_help.items.iter().any(|item| matches!(
+                item,
+                super::ProjectedClassicMenuItem::Slot(slot) if slot.descriptor.id == "help.checkForUpdates"
+            )),
+            "Community help menu must include help.checkForUpdates"
+        );
+        assert!(
+            HostChromeRouter::slot_state(&session, &chrome, "help.checkForUpdates").enabled
+        );
+
+        chrome.updates_enabled = false;
+        let pro_menus = HostChromeRouter::project_classic_menus(&session, &chrome);
+        let pro_help = pro_menus
+            .iter()
+            .find(|m| m.id == "help")
+            .expect("pro help menu");
+        assert!(
+            !pro_help.items.iter().any(|item| matches!(
+                item,
+                super::ProjectedClassicMenuItem::Slot(slot) if slot.descriptor.id == "help.checkForUpdates"
+            )),
+            "Non-community help menu must omit help.checkForUpdates"
+        );
+        assert!(
+            !HostChromeRouter::slot_state(&session, &chrome, "help.checkForUpdates").enabled
+        );
+        let _ = &mut session;
     }
 
     #[test]
