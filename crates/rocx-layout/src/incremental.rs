@@ -7016,4 +7016,120 @@ mod tests {
         };
         assert!((p2.lines[0].rect.x0 - 90.0).abs() < 0.5);
     }
+
+    #[test]
+    fn incremental_multicolumn_footnote_removal_clears_col_reserves_and_matches_full() {
+        let mut body_paras = String::new();
+        body_paras.push_str(
+            r#"<w:p><w:r><w:t>Cited lead line.</w:t><w:footnoteReference w:id="1"/></w:r></w:p>"#,
+        );
+        for i in 0..8 {
+            body_paras.push_str(&format!(
+                "<w:p><w:r><w:t>Column body line {i} filling available column height.</w:t></w:r></w:p>"
+            ));
+        }
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>{body_paras}<w:sectPr><w:pgSz w:w="12240" w:h="4400"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440"/><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>"#
+        );
+        let footnotes_xml = format!(
+            r#"<w:footnotes xmlns:w="{WML_NS}">
+                <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+                <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+                <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t xml:space="preserve"> Multi-line footnote body occupying column zero bottom reserve cleanly across lines.</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#
+        );
+        let pkg = crate::tests::build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            &[crate::tests::ExtraTestPart {
+                part_path: "word/footnotes.xml",
+                content_type: rocx_store::CONTENT_TYPE_FOOTNOTES,
+                rel_id: "rIdFn",
+                rel_type: rocx_store::REL_TYPE_FOOTNOTES,
+                target: "footnotes.xml",
+                xml: &footnotes_xml,
+            }],
+        );
+        let mut store = rocx_store::TreePackageStore::new(pkg);
+        let measurer = rocx_fonts::ShapedTextMeasurer::new(std::sync::Arc::new(
+            rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly),
+        ));
+        let opts = LayoutOptions::default();
+        let mut cache = IncrementalLayoutCache::new();
+        let paras = store.body().index().paragraphs().to_vec();
+
+        let snap0 = store.snapshot();
+        let inc0 =
+            layout_document_incremental(&snap0, &measurer, None, &opts, &mut cache, None)
+                .expect("cold multicol fn");
+        let full0 = layout_document_full(&snap0, &measurer, None, &opts).expect("full0");
+        assert_eq!(inc0.layout_hash(), full0.layout_hash());
+        assert_eq!(inc0.pages, full0.pages);
+        assert!(!inc0.pages[0].footnotes.is_empty());
+        let col0_blocks_with_fn = inc0.pages[0].columns[0].blocks.len();
+        let fn_neg0 = &cache.prev_state.as_ref().expect("cached state").fn_negotiation;
+        assert!(
+            fn_neg0.col_reserves_pt.contains_key(&(0, 0)),
+            "expected column (0, 0) footnote reserve before deletion"
+        );
+
+        // Remove the footnote-bearing paragraph on warm-inherited page 0.
+        let chg1 = store
+            .transact_story(
+                rocx_store::StoryScope::Body,
+                [rocx_store::TreeDocOp::DeleteBlock { block_id: paras[0] }],
+                rocx_store::TransactionOptions::interactive(),
+            )
+            .expect("delete cited paragraph");
+        let snap1 = store.snapshot();
+        let inc1 =
+            layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg1))
+                .expect("warm delete footnote");
+        let full1 = layout_document_full(&snap1, &measurer, None, &opts).expect("full1");
+        assert_eq!(inc1.layout_hash(), full1.layout_hash());
+        assert_eq!(inc1.pages, full1.pages);
+        assert!(inc1.pages[0].footnotes.is_empty());
+        assert!(
+            inc1.pages[0].columns[0].blocks.len() >= col0_blocks_with_fn,
+            "removing footnote must restore full column height: with_fn={}, without_fn={}",
+            col0_blocks_with_fn,
+            inc1.pages[0].columns[0].blocks.len()
+        );
+        let fn_neg1 = &cache.prev_state.as_ref().expect("cached state").fn_negotiation;
+        assert!(
+            fn_neg1.col_reserves_pt.is_empty() && fn_neg1.col_max_body_y_pt.is_empty(),
+            "stale col_reserves_pt / col_max_body_y_pt must be cleared: reserves={:?}, caps={:?}",
+            fn_neg1.col_reserves_pt,
+            fn_neg1.col_max_body_y_pt
+        );
+
+        // Undo restores the multi-column footnote and matches full layout bit-for-bit.
+        let chg2 = store.undo().expect("undo delete");
+        let snap2 = store.snapshot();
+        let inc2 =
+            layout_document_incremental(&snap2, &measurer, None, &opts, &mut cache, Some(&chg2))
+                .expect("warm undo");
+        let full2 = layout_document_full(&snap2, &measurer, None, &opts).expect("full2");
+        assert_eq!(inc2.layout_hash(), full2.layout_hash());
+        assert_eq!(inc2.pages, full2.pages);
+        assert!(!inc2.pages[0].footnotes.is_empty());
+        assert!(
+            cache
+                .prev_state
+                .as_ref()
+                .expect("cached state")
+                .fn_negotiation
+                .col_reserves_pt
+                .contains_key(&(0, 0))
+        );
+    }
 }
