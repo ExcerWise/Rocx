@@ -298,7 +298,9 @@ fn tokenize_segment(
         }));
     }
 
-    let breaks = collect_break_boundaries(&scan_str, ctx.para_style.word_wrap());
+    let word_wrap = ctx.para_style.word_wrap()
+        && !ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
+    let breaks = collect_break_boundaries(&scan_str, word_wrap);
     if breaks.len() > MAX_COMPOSER_ITEMS {
         return Ok(None);
     }
@@ -803,7 +805,11 @@ fn measure_text_slice(
     }
 
     let full_piece_w = measure_text_advance(ctx, sub, style)?;
-    let trimmed_sub = sub.trim_end_matches(' ');
+    let trimmed_sub = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) {
+        sub
+    } else {
+        sub.trim_end_matches(' ')
+    };
     let trailing_spaces = sub.len() - trimmed_sub.len();
     let trimmed_piece_w = if trailing_spaces == 0 {
         full_piece_w

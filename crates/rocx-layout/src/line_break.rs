@@ -34,7 +34,7 @@ use crate::cascade::{
     ResolvedFramePr, ResolvedParagraphStyle, ResolvedRunStyle, ResolvedTabStop, StyleCascade,
     TabStopAlignment, TabStopLeader, UnderlineStyle, VerticalAlign, effective_p_pr_for_mode,
 };
-use crate::compat::{CompatibilityProfile, CompatibilityRule};
+use crate::compat::{CompatibilityModeClass, CompatibilityProfile, CompatibilityRule};
 use crate::drawing::{
     AnchorResolveCtx, CropRectFraction, DrawingWrapKind, DrawingWrapPaddingPt, DrawingWrapText,
     ParsedAnchoredDrawing, ResolvedInlineDrawing, TextboxVAlign, WrapObstacle,
@@ -3424,14 +3424,25 @@ fn compute_empty_line_metrics(
     let fam = rs.font_family.as_deref().unwrap_or(DEFAULT_FONT_FAMILY);
     let size = f64::from(rs.font_size_pt.max(1.0));
     let (asc_raw, desc_raw, gap_raw) = measurer.font_line_metrics(fam, size, rs.is_bold());
-    let asc = if asc_raw > 0.0 { asc_raw } else { size * 0.8 };
-    let desc = if desc_raw > 0.0 { desc_raw } else { size * 0.2 };
-    let gap = gap_raw.max(0.0);
-    let natural = if asc_raw > 0.0 || desc_raw > 0.0 {
+    let mut asc = if asc_raw > 0.0 { asc_raw } else { size * 0.8 };
+    let mut desc = if desc_raw > 0.0 { desc_raw } else { size * 0.2 };
+    let gap = if compat.applies(CompatibilityRule::NoLeading)
+        || compat.applies(CompatibilityRule::SuppressTopSpacingWP)
+    {
+        0.0
+    } else {
+        gap_raw.max(0.0)
+    };
+    let mut natural = if asc_raw > 0.0 || desc_raw > 0.0 {
         (asc + desc + gap).max(1.0)
     } else {
         (asc + desc + gap).max(DEFAULT_LINE_HEIGHT_FALLBACK * (size / 11.0))
     };
+    if compat.applies(CompatibilityRule::TruncateFontHeightsLikeWP6) {
+        asc = asc.floor().max(1.0);
+        desc = desc.floor().max(0.0);
+        natural = natural.floor().max(1.0);
+    }
     apply_line_spacing_and_grid(
         &para_style.line_spacing,
         natural,
@@ -3817,9 +3828,12 @@ fn consume_next_line_atoms(
                     })
                     .unwrap_or(0.0);
                 let full_w = measure_text_advance(ctx, &txt.text, &txt.style)?;
-                let trimmed_w =
-                    measure_text_advance(ctx, txt.text.trim_end_matches(' '), &txt.style)?;
-                if cur_w + boundary_gap + trimmed_w <= avail + 1e-6 || txt.text.is_empty() {
+                let fit_w = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) {
+                    full_w
+                } else {
+                    measure_text_advance(ctx, txt.text.trim_end_matches(' '), &txt.style)?
+                };
+                if cur_w + boundary_gap + fit_w <= avail + 1e-6 || txt.text.is_empty() {
                     cur_w += boundary_gap + full_w;
                     if let Some(last_ch) = txt.text.chars().last() {
                         prev_text_end = Some((last_ch, txt.style.clone()));
@@ -3950,7 +3964,8 @@ fn measure_first_unbreakable_after_tab(
     let mut total_w = 0.0_f64;
     let mut seen_non_space = false;
     let mut prev_text: Option<(char, ResolvedRunStyle)> = None;
-    let word_wrap = ctx.para_style.word_wrap();
+    let word_wrap = ctx.para_style.word_wrap()
+        && !ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
 
     for atom in following_atoms {
         match atom {
@@ -4189,6 +4204,40 @@ pub(crate) fn is_mid_hangul_word_break(text: &str, byte_idx: usize) -> bool {
     prev.script() == Script::Hangul && next.script() == Script::Hangul
 }
 
+fn is_ea_kinsoku_start_forbidden(ch: char) -> bool {
+    matches!(
+        ch,
+        '。' | '、'
+            | '，'
+            | '．'
+            | '」'
+            | '』'
+            | '）'
+            | '】'
+            | '〉'
+            | '》'
+            | '〕'
+            | '！'
+            | '？'
+            | '：'
+            | '；'
+            | '・'
+            | 'ー'
+            | 'っ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ッ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+    )
+}
+
+fn is_ea_kinsoku_end_forbidden(ch: char) -> bool {
+    matches!(ch, '「' | '『' | '（' | '【' | '〈' | '《' | '〔')
+}
+
 fn scan_linebreaks_for_split(
     ctx: &LineBuildCtx<'_>,
     txt: &TextAtom,
@@ -4196,7 +4245,17 @@ fn scan_linebreaks_for_split(
 ) -> Result<(Option<usize>, Option<usize>), LayoutError> {
     let mut best_fit: Option<usize> = None;
     let mut overflow_end: Option<usize> = None;
-    let word_wrap = ctx.para_style.word_wrap();
+    let word97 = ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
+    let word_wrap = ctx.para_style.word_wrap() && !word97;
+    let asian_rules =
+        ctx.compat.applies(CompatibilityRule::UseAsianBreakRules) || (ctx.para_style.kinsoku() && !word97);
+    let wrap_trail = ctx.compat.applies(CompatibilityRule::WrapTrailSpaces);
+    let no_punct_hang = ctx
+        .compat
+        .applies(CompatibilityRule::DoNotWrapTextWithPunct)
+        || !ctx.para_style.overflow_punct()
+        || word97;
+
     for (byte_idx, kind) in linebreaks(&txt.text) {
         if byte_idx == 0 || byte_idx >= txt.text.len() {
             continue;
@@ -4207,9 +4266,32 @@ fn scan_linebreaks_for_split(
         if word_wrap && is_mid_hangul_word_break(&txt.text, byte_idx) {
             continue;
         }
-        let cand = txt.text[..byte_idx].trim_end_matches(' ');
+        if asian_rules {
+            let prev_ch = txt.text[..byte_idx].chars().next_back();
+            let next_ch = txt.text[byte_idx..].chars().next();
+            if prev_ch.is_some_and(is_ea_kinsoku_end_forbidden)
+                || next_ch.is_some_and(is_ea_kinsoku_start_forbidden)
+            {
+                continue;
+            }
+        }
+        let cand = if wrap_trail {
+            &txt.text[..byte_idx]
+        } else {
+            txt.text[..byte_idx].trim_end_matches(' ')
+        };
         let w = measure_text_advance(ctx, cand, &txt.style)?;
-        if w <= remaining_w + 1e-6 {
+        let allowed_w = if !no_punct_hang
+            && cand
+                .chars()
+                .next_back()
+                .is_some_and(is_ea_kinsoku_start_forbidden)
+        {
+            remaining_w + f64::from(effective_run_font_size(&txt.style)) * 0.5
+        } else {
+            remaining_w
+        };
+        if w <= allowed_w + 1e-6 {
             best_fit = Some(byte_idx);
         } else {
             overflow_end = Some(byte_idx);
@@ -4304,7 +4386,11 @@ fn accumulate_trimmed_text_atom(
     let sp_all = measure_text_spaces_w(ctx, &t.text, &t.style)?;
     acc.all_spaces_w += sp_all;
     if Some(idx) == last_text_idx {
-        let trimmed = t.text.trim_end_matches(' ');
+        let trimmed = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) {
+            t.text.as_str()
+        } else {
+            t.text.trim_end_matches(' ')
+        };
         let tr_w = measure_text_advance(ctx, trimmed, &t.style)?;
         acc.trimmed_w = acc.w + gap + tr_w;
         acc.internal_spaces_w += measure_text_spaces_w(ctx, trimmed, &t.style)?;
@@ -4443,6 +4529,34 @@ fn find_auto_hyphen_split_byte(
     Ok(None)
 }
 
+fn wrap_trail_space_split(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+    remaining_w: f64,
+) -> Result<Option<usize>, LayoutError> {
+    if !ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) || !txt.text.ends_with(' ') {
+        return Ok(None);
+    }
+    let trimmed_end = txt.text.trim_end_matches(' ').len();
+    if trimmed_end == 0 || trimmed_end >= txt.text.len() {
+        return Ok(None);
+    }
+    let trimmed_w = measure_text_advance(ctx, &txt.text[..trimmed_end], &txt.style)?;
+    if trimmed_w > remaining_w + 1e-6 {
+        return Ok(None);
+    }
+    let mut fit_idx = trimmed_end;
+    for (i, _) in txt.text[trimmed_end..].char_indices().skip(1) {
+        let abs = trimmed_end + i;
+        if measure_text_advance(ctx, &txt.text[..abs], &txt.style)? <= remaining_w + 1e-6 {
+            fit_idx = abs;
+        } else {
+            break;
+        }
+    }
+    Ok(Some(fit_idx))
+}
+
 fn split_text_atom_at_width(
     ctx: &LineBuildCtx<'_>,
     txt: &TextAtom,
@@ -4453,13 +4567,18 @@ fn split_text_atom_at_width(
 
     let auto_hyphen_split =
         find_auto_hyphen_split_byte(ctx, txt, &split_in, best_fit, overflow_end)?;
+    let trail_space_split = if auto_hyphen_split.is_none() && best_fit.is_none() {
+        wrap_trail_space_split(ctx, txt, split_in.rem)?
+    } else {
+        None
+    };
     let mut emit_synthetic_hyphen = false;
     let mut had_emergency_break = false;
 
     let split_at = if let Some(h_split) = auto_hyphen_split {
         emit_synthetic_hyphen = true;
         h_split
-    } else if let Some(b) = best_fit {
+    } else if let Some(b) = best_fit.or(trail_space_split) {
         b
     } else if has_prior_on_line {
         return Ok(SplitTextOutcome {
@@ -4665,8 +4784,14 @@ fn shape_slice(
     if let Some(vars) = style.variations() {
         opts.with_variations(vars.as_ref());
     }
+    let cow_text: Cow<'_, str> =
+        if compat.applies(CompatibilityRule::DoNotLeaveBackslashAlone) && text.contains('\\') {
+            Cow::Owned(text.replace('\\', "\u{00A5}"))
+        } else {
+            Cow::Borrowed(text)
+        };
     measurer
-        .shape_text(text, &spec, is_rtl, script, &opts)
+        .shape_text(&cow_text, &spec, is_rtl, script, &opts)
         .map_err(|e| LayoutError::InvalidDefinition(e.to_string()))
 }
 
@@ -4794,6 +4919,22 @@ fn desired_ws_text_delta(
     delta
 }
 
+fn hangul_fixed_width_pt(style: &ResolvedRunStyle) -> f64 {
+    f64::from(effective_run_font_size(style)) * (f64::from(style.horizontal_scale_pct) / 100.0)
+}
+
+fn collect_hangul_utf16_offsets(text: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut u16 = 0u32;
+    for ch in text.chars() {
+        if ch.script() == Script::Hangul {
+            out.push(u16);
+        }
+        u16 += ch.len_utf16() as u32;
+    }
+    out
+}
+
 fn apply_cjk_and_space_adjustments(
     ctx: &LineBuildCtx<'_>,
     text: &str,
@@ -4802,6 +4943,22 @@ fn apply_cjk_and_space_adjustments(
 ) -> f64 {
     let base_w = shaped.width_pt;
     let mut delta = 0.0_f64;
+
+    if ctx.compat.applies(CompatibilityRule::DisplayHangulFixedWidth) {
+        let hangul_u16 = collect_hangul_utf16_offsets(text);
+        if !hangul_u16.is_empty() {
+            let em_w = hangul_fixed_width_pt(style);
+            if !shaped.glyphs.is_empty() {
+                for g in &shaped.glyphs {
+                    if hangul_u16.binary_search(&g.cluster_utf16).is_ok() {
+                        delta += em_w - g.x_advance_pt;
+                    }
+                }
+            } else {
+                delta += hangul_u16.len() as f64 * em_w - base_w;
+            }
+        }
+    }
 
     let balanced_target = balanced_ascii_space_target_pt(style, ctx.para_has_cjk, ctx.compat);
     if let Some(target) = balanced_target {
@@ -4997,6 +5154,8 @@ fn build_single_line_box_in_bounds(
     }
 
     let mut has_anchored_tab = false;
+    let forget_last_tab = ctx.compat.applies(CompatibilityRule::ForgetLastTabAlignment)
+        && effective_line_alignment(ctx.para_style) != ParagraphAlignment::Left;
     if ctx.para_style.bidi() && has_tabs {
         has_anchored_tab = layout_rtl_tabbed_segments(
             ctx,
@@ -5015,16 +5174,19 @@ fn build_single_line_box_in_bounds(
             },
         )?;
     } else {
-        for (tab_opt, seg_atoms) in segments.iter() {
+        let seg_count = segments.len();
+        for (seg_idx, (tab_opt, seg_atoms)) in segments.iter().enumerate() {
             if let Some(tab) = tab_opt {
                 let stop = resolve_tab_stop_for_atom(tab, pen_rel, ctx);
-                if tab.positional.is_some()
-                    || matches!(
-                        stop.alignment,
-                        TabStopAlignment::Center
-                            | TabStopAlignment::Right
-                            | TabStopAlignment::Decimal
-                    )
+                let ignore_this_anchor = forget_last_tab && seg_idx + 1 == seg_count;
+                if !ignore_this_anchor
+                    && (tab.positional.is_some()
+                        || matches!(
+                            stop.alignment,
+                            TabStopAlignment::Center
+                                | TabStopAlignment::Right
+                                | TabStopAlignment::Decimal
+                        ))
                 {
                     has_anchored_tab = true;
                 }
@@ -5092,7 +5254,13 @@ fn build_single_line_box_in_bounds(
     apply_post_segments_horizontal_alignment(
         ctx,
         atoms,
-        (has_tabs, has_anchored_tab, is_last_line, ended_by_manual_break),
+        (
+            has_tabs,
+            has_anchored_tab,
+            is_last_line,
+            ended_by_manual_break,
+            ended_by_page_break,
+        ),
         (start_rel, end_rel),
         &word_space_glyphs,
         LineAlignTargets {
@@ -6587,6 +6755,12 @@ fn emit_shaped_subruns(
 
     let ascii_space_u16 = collect_space_utf16_offsets(spec.text, false);
     let word_space_u16 = collect_space_utf16_offsets(spec.text, true);
+    let hangul_fixed = if spec.compat.applies(CompatibilityRule::DisplayHangulFixedWidth) {
+        let offs = collect_hangul_utf16_offsets(spec.text);
+        (!offs.is_empty()).then_some((offs, hangul_fixed_width_pt(spec.style)))
+    } else {
+        None
+    };
     let mark_offsets = collect_text_mark_offsets(spec.text, spec.kind);
     let mut matched_bidis: BTreeSet<u32> = BTreeSet::new();
     let balanced_space_target =
@@ -6640,6 +6814,11 @@ fn emit_shaped_subruns(
             let is_ascii_space = ascii_space_u16.binary_search(&rel_u16).is_ok();
             let is_word_space = word_space_u16.binary_search(&rel_u16).is_ok();
             let mut adv = g.x_advance_pt;
+            if let Some((ref h_offs, h_em)) = hangul_fixed
+                && h_offs.binary_search(&rel_u16).is_ok()
+            {
+                adv = h_em;
+            }
             if is_ascii_space && let Some(target) = balanced_space_target {
                 adv = target;
             }
@@ -7097,7 +7276,10 @@ struct LineAlignSpec {
     end_rel: f64,
     is_last_line: bool,
     ended_by_manual_break: bool,
+    ended_by_page_break: bool,
     unstretched_manual_breaks: bool,
+    page_break_lines_stretch: bool,
+    forget_last_tab_alignment: bool,
     allow_justified_shrink: bool,
     word_spacing: WordSpacingControl,
 }
@@ -7114,12 +7296,13 @@ struct LineAlignTargets<'a> {
 fn apply_post_segments_horizontal_alignment(
     ctx: &LineBuildCtx<'_>,
     atoms: &[LineAtom],
-    flags: (bool, bool, bool, bool),
+    flags: (bool, bool, bool, bool, bool),
     bounds: (f64, f64),
     word_space_glyphs: &BTreeSet<(usize, usize)>,
     targets: LineAlignTargets<'_>,
 ) {
-    let (has_tabs, has_anchored_tab, is_last_line, ended_by_manual_break) = flags;
+    let (has_tabs, has_anchored_tab, is_last_line, ended_by_manual_break, ended_by_page_break) =
+        flags;
     let (start_rel, end_rel) = bounds;
     let mut effective_align = effective_line_alignment(ctx.para_style);
     if let Some(d_align) = ctx.display_math_align
@@ -7154,9 +7337,16 @@ fn apply_post_segments_horizontal_alignment(
                 end_rel,
                 is_last_line,
                 ended_by_manual_break,
+                ended_by_page_break,
                 unstretched_manual_breaks: ctx
                     .compat
                     .applies(CompatibilityRule::UnstretchedManualBreakLines),
+                page_break_lines_stretch: ctx
+                    .compat
+                    .applies(CompatibilityRule::PageBreakLinesStretch),
+                forget_last_tab_alignment: ctx
+                    .compat
+                    .applies(CompatibilityRule::ForgetLastTabAlignment),
                 allow_justified_shrink: ctx.paragraph_composer
                     == ParagraphComposerMode::MultiLine
                     && ctx.compat.applies(CompatibilityRule::JustifiedSpaceShrink),
@@ -7199,7 +7389,17 @@ fn apply_line_horizontal_alignment(
         let trimmed_min = trimmed_line_content_min(targets.runs, targets.spacers, word_space_glyphs);
         (trimmed_min.unwrap_or(spec.start_rel), content_max)
     } else {
-        let trimmed_max = trimmed_line_content_max(targets.runs, targets.spacers, word_space_glyphs);
+        let ignore_trailing_tab =
+            spec.forget_last_tab_alignment && spec.align != ParagraphAlignment::Left;
+        let trimmed_max = if ignore_trailing_tab {
+            trimmed_line_content_max_ignoring_trailing_tab(
+                targets.runs,
+                targets.spacers,
+                word_space_glyphs,
+            )
+        } else {
+            trimmed_line_content_max(targets.runs, targets.spacers, word_space_glyphs)
+        };
         (spec.start_rel, trimmed_max.unwrap_or(content_max))
     };
     let align_w = (align_max - align_min).max(0.0);
@@ -7236,6 +7436,10 @@ fn apply_line_horizontal_alignment(
                 }
             };
             if spec.is_last_line && is_word_justified(spec.align) {
+                align_unjustified_rtl(&mut targets);
+                return;
+            }
+            if spec.ended_by_page_break && !spec.page_break_lines_stretch {
                 align_unjustified_rtl(&mut targets);
                 return;
             }
@@ -7370,6 +7574,43 @@ fn shift_line_horizontal_items(dx: f64, targets: &mut LineAlignTargets<'_>) {
         tl.rect.x0 += dx;
         tl.rect.x1 += dx;
     }
+}
+
+fn trimmed_line_content_max_ignoring_trailing_tab(
+    runs: &[PositionedRun],
+    spacers: &[InlineSpacerBox],
+    word_space_glyphs: &BTreeSet<(usize, usize)>,
+) -> Option<f64> {
+    let mut non_tab_max = trimmed_line_content_max(runs, &[], word_space_glyphs);
+    for sp in spacers {
+        if matches!(
+            sp.kind,
+            InlineSpacerKind::InlineDrawing(_)
+                | InlineSpacerKind::AttachmentCard(_)
+                | InlineSpacerKind::NoteReference { .. }
+        ) {
+            let end_x = sp.x_pt + sp.width_pt;
+            non_tab_max = Some(non_tab_max.map_or(end_x, |m| m.max(end_x)));
+        }
+    }
+    let last_tab = spacers
+        .iter()
+        .enumerate()
+        .rfind(|(_, s)| s.kind == InlineSpacerKind::Tab)
+        .map(|(i, _)| i);
+    let mut out = non_tab_max;
+    for (idx, sp) in spacers.iter().enumerate() {
+        if sp.kind != InlineSpacerKind::Tab {
+            continue;
+        }
+        let is_trailing_empty =
+            Some(idx) == last_tab && non_tab_max.is_none_or(|m| m <= sp.x_pt + 1e-6);
+        if !is_trailing_empty {
+            let end_x = sp.x_pt + sp.width_pt;
+            out = Some(out.map_or(end_x, |m| m.max(end_x)));
+        }
+    }
+    out
 }
 
 fn trimmed_line_content_max(
@@ -7616,6 +7857,7 @@ fn compute_line_vertical_metrics(
     max_line_gap_pt: f64,
     ctx: &LineBuildCtx<'_>,
 ) -> (f64, f64, f64, f64) {
+    let space_for_ul = ctx.compat.applies(CompatibilityRule::SpaceForUnderline);
     let mut max_asc = 0.0_f64;
     let mut max_desc = 0.0_f64;
     for r in runs {
@@ -7623,7 +7865,12 @@ fn compute_line_vertical_metrics(
             continue;
         }
         max_asc = max_asc.max(r.ascent_pt);
-        max_desc = max_desc.max(r.descent_pt);
+        let ul_extra = if space_for_ul && r.underline != UnderlineStyle::None {
+            (f64::from(r.font_size_pt) * 0.1).max(1.5)
+        } else {
+            0.0
+        };
+        max_desc = max_desc.max(r.descent_pt + ul_extra);
     }
     for sp in spacers {
         match &sp.kind {
@@ -7641,7 +7888,22 @@ fn compute_line_vertical_metrics(
         max_asc = ctx.empty_ascent_pt;
         max_desc = (ctx.empty_height_pt - ctx.empty_ascent_pt).max(2.0);
     }
-    let natural = (max_asc + max_desc + max_line_gap_pt.max(0.0)).max(1.0);
+    let eff_gap = if ctx.compat.applies(CompatibilityRule::NoLeading)
+        || ctx.compat.applies(CompatibilityRule::SuppressTopSpacingWP)
+    {
+        0.0
+    } else {
+        max_line_gap_pt.max(0.0)
+    };
+    let mut natural = (max_asc + max_desc + eff_gap).max(1.0);
+    if ctx
+        .compat
+        .applies(CompatibilityRule::TruncateFontHeightsLikeWP6)
+    {
+        max_asc = max_asc.floor().max(1.0);
+        max_desc = max_desc.floor().max(0.0);
+        natural = natural.floor().max(1.0);
+    }
     let preserve_exact_baseline = ctx
         .compat
         .applies(CompatibilityRule::PreserveExactLineBaseline);
@@ -7935,6 +8197,7 @@ pub(crate) struct ActiveColumnPage {
     pub(crate) receives_fn_overflow_from_prev: bool,
     pub(crate) drop_cap_min_clear_y: Option<f64>,
     pub(crate) drop_cap_pair_active: bool,
+    pub(crate) after_explicit_page_break: bool,
 }
 
 impl ActiveColumnPage {
@@ -7975,6 +8238,7 @@ impl ActiveColumnPage {
             receives_fn_overflow_from_prev: false,
             drop_cap_min_clear_y: None,
             drop_cap_pair_active: false,
+            after_explicit_page_break: false,
         }
     }
 }
@@ -9516,6 +9780,7 @@ fn pack_note_queue_into_height(
                                 suppress_top,
                                 suppress_bottom: next_after_front_is_border_match,
                                 allow_between: prev_same,
+                                ..ParagraphBorderSuppression::default()
                             },
                         );
                     let sdt_controls = resolve_sdt_controls_for_fragment(
@@ -9603,6 +9868,7 @@ fn pack_note_queue_into_height(
                         suppress_top,
                         suppress_bottom,
                         allow_between: prev_same,
+                        ..ParagraphBorderSuppression::default()
                     },
                 );
                 let lines_arc: Arc<[LineBox]> = Arc::from(frag_lines);
@@ -12129,6 +12395,7 @@ fn paginate_frame_pr_group(
                 suppress_top: prev_same,
                 suppress_bottom,
                 allow_between: prev_same,
+                ..ParagraphBorderSuppression::default()
             },
         );
         let ctx_after = next_p.is_some_and(|np| should_collapse_contextual(p, np));
@@ -12437,6 +12704,9 @@ fn paginate_paragraph_item(
             false,
             cursor.oracle,
         )?;
+        if let Some(ap) = pages_in_prog.last_mut() {
+            ap.after_explicit_page_break = true;
+        }
         if pg_brk_next {
             emit_empty_or_single_para_on_current_col(
                 pages_in_prog.last_mut(),
@@ -12492,6 +12762,9 @@ fn paginate_paragraph_item(
                 false,
                 cursor.oracle,
             )?;
+            if let Some(ap) = pages_in_prog.last_mut() {
+                ap.after_explicit_page_break = true;
+            }
         } else if p.lines.last().is_some_and(line_has_column_break) {
             advance_column_or_page_cursor(pages_in_prog, &mut cursor)?;
         }
@@ -12576,6 +12849,7 @@ pub(crate) fn start_new_page_with_oracle(
         receives_fn_overflow_from_prev: false,
         drop_cap_min_clear_y: None,
         drop_cap_pair_active: false,
+        after_explicit_page_break: false,
     });
     Ok(())
 }
@@ -12606,6 +12880,7 @@ pub(crate) fn advance_column_or_page_with_oracle(
         cur.continued_border_para = carried_border_para;
         cur.drop_cap_min_clear_y = None;
         cur.drop_cap_pair_active = false;
+        cur.after_explicit_page_break = false;
         cur.active_band_section_index = section_index;
         for col_sec in cur.col_section_indices.iter_mut().skip(cur.cur_col_idx) {
             *col_sec = section_index;
@@ -12662,11 +12937,19 @@ fn emit_empty_or_single_para_on_current_col(
     let col_idx = ap.cur_col_idx;
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
     let col_w = ap.spec.columns[col_idx].width_pt;
-    let (gap, _, _) = compute_inter_paragraph_gap(
-        ap.last_para_in_col.as_deref(),
+    let is_even = ap.display_page_number.is_multiple_of(2);
+    let eff_style = effective_para_style_for_page(&p.para_style, is_even);
+    let eff_caret_x_rel = if p.para_style.mirror_indents() && is_even {
+        compute_empty_caret_x_rel(&eff_style, col_w)
+    } else {
+        p.empty_caret_x_rel
+    };
+    let (gap, _, _) = compute_inter_paragraph_gap_for_page(
+        ap,
         p,
         at_column_or_drop_cap_pair_top(Some(ap)),
         fixed_spacing,
+        compat,
     );
     if !p.floating_anchors.is_empty() {
         resolve_paragraph_floating_anchors(ap, p, gap, compat);
@@ -12678,7 +12961,7 @@ fn emit_empty_or_single_para_on_current_col(
         &p.sdt_controls,
         &[],
         rect,
-        col_x0 + p.empty_caret_x_rel,
+        col_x0 + eff_caret_x_rel,
         y0 + p.empty_baseline_y_pt,
         p.empty_line_height_pt,
     );
@@ -12692,7 +12975,7 @@ fn emit_empty_or_single_para_on_current_col(
         is_rtl: p.is_rtl,
         empty_line_height_pt: p.empty_line_height_pt,
         empty_baseline_y_pt: y0 + p.empty_baseline_y_pt,
-        empty_caret_x_pt: col_x0 + p.empty_caret_x_rel,
+        empty_caret_x_pt: col_x0 + eff_caret_x_rel,
         lines: Arc::from(Vec::new()),
         borders: Arc::from(Vec::new()),
         shadings: Arc::from(Vec::new()),
@@ -12709,6 +12992,7 @@ fn emit_empty_or_single_para_on_current_col(
     ap.cursor_y = y0 + h;
     ap.last_para_in_col = Some(Arc::clone(p));
     ap.continued_border_para = None;
+    ap.after_explicit_page_break = false;
 }
 
 fn union_opt_rect(acc: Option<Rect>, next: Rect) -> Option<Rect> {
@@ -12920,8 +13204,25 @@ fn active_page_mut(pages: &mut [ActiveColumnPage]) -> Result<&mut ActiveColumnPa
     })
 }
 
+pub(crate) fn effective_para_style_for_page<'a>(
+    para_style: &'a ResolvedParagraphStyle,
+    is_even_page: bool,
+) -> Cow<'a, ResolvedParagraphStyle> {
+    if is_even_page
+        && para_style.mirror_indents()
+        && (para_style.indent_left_pt - para_style.indent_right_pt).abs() > 1e-6
+    {
+        let mut mirrored = para_style.clone();
+        std::mem::swap(&mut mirrored.indent_left_pt, &mut mirrored.indent_right_pt);
+        Cow::Owned(mirrored)
+    } else {
+        Cow::Borrowed(para_style)
+    }
+}
+
 struct AcrossPageLoopState<'a> {
     cur_lines: Cow<'a, [LineBox]>,
+    cur_lines_mirrored: bool,
     suppressed_boundary_lines: BTreeSet<usize>,
     across_page_rule: HyphenationAcrossPageRule,
     compat: &'a CompatibilityProfile,
@@ -12929,6 +13230,113 @@ struct AcrossPageLoopState<'a> {
     total_lines: usize,
     recorded_start: bool,
     first_anchors_ck: Option<AnchorCheckpoint>,
+}
+
+fn shift_tail_lines_for_mirror(
+    lines: &mut [LineBox],
+    para_style: &ResolvedParagraphStyle,
+    to_mirrored: bool,
+) {
+    let raw_dx = if para_style.bidi() {
+        para_style.indent_left_pt - para_style.indent_right_pt
+    } else {
+        para_style.indent_right_pt - para_style.indent_left_pt
+    };
+    let dx = if to_mirrored { raw_dx } else { -raw_dx };
+    if dx.abs() <= 1e-6 {
+        return;
+    }
+    for line in lines {
+        shift_line_contents_xy(line, dx, 0.0, true);
+    }
+}
+
+fn maybe_sync_mirror_indents_for_page(
+    ap: &ActiveColumnPage,
+    p: &BuiltParagraphLines,
+    oracle: Option<PageMarginOracle<'_>>,
+    st: &mut AcrossPageLoopState<'_>,
+) -> Result<(), LayoutError> {
+    if !p.para_style.mirror_indents()
+        || (p.para_style.indent_left_pt - p.para_style.indent_right_pt).abs() <= 1e-6
+    {
+        return Ok(());
+    }
+    let need_mirror = ap.display_page_number.is_multiple_of(2);
+    if need_mirror == st.cur_lines_mirrored {
+        return Ok(());
+    }
+    let col_w = ap.spec.columns[ap.cur_col_idx].width_pt;
+    if !p.reflow.atoms.is_empty()
+        && let Some(orcl) = oracle
+    {
+        let eff_style = effective_para_style_for_page(&p.para_style, need_mirror);
+        let paragraph_composer = orcl
+            .read
+            .options
+            .paragraph_composer
+            .unwrap_or_else(|| orcl.read.compat.paragraph_composer());
+        let line_ctx = LineBuildCtx {
+            part_id: &p.part_id,
+            paragraph_id: p.paragraph_id,
+            para_style: eff_style.as_ref(),
+            marker: p.reflow.marker_resolved.as_ref(),
+            col_width: col_w,
+            default_tab_stop_pt: p.reflow.default_tab_stop_pt,
+            compat: orcl.read.compat,
+            measurer: orcl.read.measurer,
+            empty_ascent_pt: p.empty_baseline_y_pt,
+            empty_height_pt: p.empty_line_height_pt,
+            para_has_cjk: p.reflow.para_has_cjk,
+            grid_pitch_pt: p.reflow.effective_grid_pitch,
+            note_marks: Some(orcl.note_marks),
+            active_note_id: None,
+            display_math_align: p.reflow.display_math_align,
+            change_markers: &p.reflow.change_markers,
+            ppr_change_author: p.reflow.ppr_change_author,
+            has_section_break: p.reflow.has_section_break,
+            no_wrap: false,
+            paragraph_composer,
+            hyphenation: orcl.read.hyphenation,
+            hyphenators: orcl.read.hyphenators,
+        };
+        let rebuilt = if st.line_start == 0 {
+            let (lines, _) = break_atoms_greedy_from(
+                &line_ctx,
+                &p.reflow.atoms,
+                0,
+                &st.suppressed_boundary_lines,
+            )?;
+            Some(lines)
+        } else {
+            let boundary_u16 = st.cur_lines[st.line_start].utf16_start;
+            slice_atoms_for_line_tail(&p.reflow.atoms, &st.cur_lines[..st.line_start], boundary_u16)
+                .map(|tail_atoms| {
+                    let (tail_lines, _) = break_atoms_greedy_from(
+                        &line_ctx,
+                        &tail_atoms,
+                        st.line_start,
+                        &st.suppressed_boundary_lines,
+                    )?;
+                    let mut combined = Vec::with_capacity(st.line_start + tail_lines.len());
+                    combined.extend_from_slice(&st.cur_lines[..st.line_start]);
+                    combined.extend(tail_lines);
+                    Ok::<Vec<LineBox>, LayoutError>(combined)
+                })
+                .transpose()?
+        };
+        if let Some(updated) = rebuilt {
+            st.total_lines = updated.len();
+            st.cur_lines = Cow::Owned(updated);
+            st.cur_lines_mirrored = need_mirror;
+            return Ok(());
+        }
+    }
+    let mut owned = st.cur_lines.as_ref().to_vec();
+    shift_tail_lines_for_mirror(&mut owned[st.line_start..], &p.para_style, need_mirror);
+    st.cur_lines = Cow::Owned(owned);
+    st.cur_lines_mirrored = need_mirror;
+    Ok(())
 }
 
 fn run_across_page_step(
@@ -12955,6 +13363,8 @@ fn run_across_page_step(
             None => {}
         }
     }
+
+    maybe_sync_mirror_indents_for_page(active_page(pages)?, p, cursor.oracle, st)?;
 
     let plan = compute_across_page_frag_plan(
         active_page(pages)?,
@@ -13008,8 +13418,14 @@ fn run_across_page_step(
         &st.cur_lines[st.line_start..st.line_start + take],
         plan.frag_y0,
         plan.col_w,
+        plan.is_top,
+        &p.para_style,
+        st.compat,
     );
     let is_final_frag = st.line_start + take == st.total_lines;
+    let swap_borders_facing_pages = st
+        .compat
+        .applies(CompatibilityRule::SwapBordersFacingPages);
     emit_paragraph_fragment_box(
         pages,
         ParagraphFragEmitParams {
@@ -13021,6 +13437,7 @@ fn run_across_page_step(
             space_before_col: plan.space_before_col,
             ctx_applied: plan.ctx_applied,
             collect_tc: cursor.collect_tc,
+            swap_borders_facing_pages,
             frag_lines,
         },
         &mut st.recorded_start,
@@ -13062,6 +13479,7 @@ fn place_paragraph_across_pages(
     });
     let mut st = AcrossPageLoopState {
         cur_lines: Cow::Borrowed(&p.lines),
+        cur_lines_mirrored: false,
         suppressed_boundary_lines: BTreeSet::new(),
         across_page_rule,
         compat,
@@ -13221,13 +13639,10 @@ fn compute_across_page_frag_plan(
 ) -> AcrossPageFragPlan {
     let col_w = ap.spec.columns[ap.cur_col_idx].width_pt;
     let is_top = at_column_or_drop_cap_pair_top(Some(ap));
+    let default_compat = CompatibilityProfile::default();
+    let compat = cursor.oracle.map_or(&default_compat, |o| o.read.compat);
     let (gap, space_before_col, ctx_applied) = if is_first_frag {
-        compute_inter_paragraph_gap(
-            ap.last_para_in_col.as_deref(),
-            p,
-            is_top,
-            cursor.fixed_spacing,
-        )
+        compute_inter_paragraph_gap_for_page(ap, p, is_top, cursor.fixed_spacing, compat)
     } else {
         (0.0, 0.0, false)
     };
@@ -13241,10 +13656,20 @@ fn compute_across_page_frag_plan(
     let (fitting, explicit_break_before_end) = if cursor.virtual_unbounded {
         (remaining, None)
     } else {
-        let mut fit = count_fitting_lines(rem_lines, avail_h);
+        let top_collapse_delta = if is_top && !rem_lines.is_empty() {
+            top_line_collapse_delta(&rem_lines[0], &p.para_style, compat)
+        } else {
+            0.0
+        };
+        let mut fit = count_fitting_lines_with_compat(
+            rem_lines,
+            avail_h + top_collapse_delta,
+            compat.applies(CompatibilityRule::SuppressBottomSpacing),
+            p.para_style.line_spacing.rule,
+        );
         if fit == remaining && final_pad_b > 0.0 {
             let total_rem_h: f64 = rem_lines.iter().map(|l| l.rect.height()).sum();
-            if total_rem_h + final_pad_b > avail_h + 0.5 {
+            if total_rem_h - top_collapse_delta + final_pad_b > avail_h + 0.5 {
                 fit = fit.saturating_sub(1);
             }
         }
@@ -13276,19 +13701,54 @@ fn compute_across_page_frag_plan(
     }
 }
 
+fn top_line_collapse_delta(
+    line: &LineBox,
+    para_style: &ResolvedParagraphStyle,
+    compat: &CompatibilityProfile,
+) -> f64 {
+    let suppress_top = compat.applies(CompatibilityRule::SuppressTopSpacing);
+    let suppress_wp = compat.applies(CompatibilityRule::SuppressTopSpacingWP);
+    if !suppress_top && !suppress_wp {
+        return 0.0;
+    }
+    if para_style.line_spacing.rule == LineSpacingRule::Auto && !suppress_wp {
+        return 0.0;
+    }
+    let lh = line.rect.height();
+    let natural_h = (line.ascent_pt + line.descent_pt).max(1.0);
+    (lh - natural_h).max(0.0)
+}
+
 fn build_shifted_frag_lines(
     ap: &ActiveColumnPage,
     slice: &[LineBox],
     frag_y0: f64,
     col_w: f64,
+    is_top: bool,
+    para_style: &ResolvedParagraphStyle,
+    compat: &CompatibilityProfile,
 ) -> (Vec<LineBox>, Rect, f64) {
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[ap.cur_col_idx].x_offset_pt;
     let mut frag_lines = Vec::with_capacity(slice.len());
     let mut cur_y = frag_y0;
-    for src_line in slice {
-        let lh = src_line.rect.height();
+    for (idx, src_line) in slice.iter().enumerate() {
+        let mut lh = src_line.rect.height();
         let mut shifted = src_line.clone();
         translate_line_box(&mut shifted, col_x0, cur_y);
+        if is_top && idx == 0 {
+            let delta = top_line_collapse_delta(src_line, para_style, compat);
+            if delta > 0.01 {
+                lh -= delta;
+                let old_base_rel = shifted.baseline_y_pt - shifted.rect.y0;
+                let new_base_rel = shifted.ascent_pt.min(lh);
+                let dy_contents = new_base_rel - old_base_rel;
+                if dy_contents.abs() > 1e-6 {
+                    shift_line_contents_xy(&mut shifted, 0.0, dy_contents, false);
+                }
+                shifted.baseline_y_pt += dy_contents;
+                shifted.rect.y1 = shifted.rect.y0 + lh;
+            }
+        }
         frag_lines.push(shifted);
         cur_y += lh;
     }
@@ -13308,6 +13768,7 @@ struct ParagraphFragEmitParams<'a> {
     space_before_col: f64,
     ctx_applied: bool,
     collect_tc: bool,
+    swap_borders_facing_pages: bool,
     frag_lines: Vec<LineBox>,
 }
 
@@ -13320,6 +13781,14 @@ fn emit_paragraph_fragment_box(
     let ap = active_page_mut(pages)?;
     let col_idx = ap.cur_col_idx;
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
+    let col_w = ap.spec.columns[col_idx].width_pt;
+    let is_even_page = ap.display_page_number.is_multiple_of(2);
+    let eff_style = effective_para_style_for_page(&params.p.para_style, is_even_page);
+    let eff_caret_x_rel = if params.p.para_style.mirror_indents() && is_even_page {
+        compute_empty_caret_x_rel(&eff_style, col_w)
+    } else {
+        params.p.empty_caret_x_rel
+    };
     let (suppress_top, allow_between) = frag_suppress_top(ap, params.p, params.is_first_frag);
     let suppress_bottom =
         !params.is_final_frag || next_para_continues_border_group(params.p, params.next_para);
@@ -13340,6 +13809,9 @@ fn emit_paragraph_fragment_box(
             suppress_top,
             suppress_bottom,
             allow_between,
+            is_even_page,
+            swap_borders_facing_pages: params.swap_borders_facing_pages,
+            suppress_contextual_collapse: false,
         },
     );
     let contextual_applied_after = params
@@ -13355,7 +13827,7 @@ fn emit_paragraph_fragment_box(
         &params.p.sdt_controls,
         &lines_arc,
         params.content_rect,
-        col_x0 + params.p.empty_caret_x_rel,
+        col_x0 + eff_caret_x_rel,
         params.content_rect.y0 + params.p.empty_baseline_y_pt,
         params.p.empty_line_height_pt,
     );
@@ -13369,7 +13841,7 @@ fn emit_paragraph_fragment_box(
         is_rtl: params.p.is_rtl,
         empty_line_height_pt: params.p.empty_line_height_pt,
         empty_baseline_y_pt: params.content_rect.y0 + params.p.empty_baseline_y_pt,
-        empty_caret_x_pt: col_x0 + params.p.empty_caret_x_rel,
+        empty_caret_x_pt: col_x0 + eff_caret_x_rel,
         lines: lines_arc,
         borders: Arc::from(borders),
         shadings: Arc::from(shadings),
@@ -13395,6 +13867,7 @@ fn emit_paragraph_fragment_box(
     ap.cursor_y = outer_rect.y1;
     ap.last_para_in_col = Some(Arc::clone(params.p));
     ap.continued_border_para = None;
+    ap.after_explicit_page_break = false;
 
     if !*recorded_start {
         *recorded_start = true;
@@ -13419,7 +13892,11 @@ fn advance_fragment_page_break(
             *cursor.page_num_counter,
             false,
             cursor.oracle,
-        )
+        )?;
+        if let Some(ap) = pages.last_mut() {
+            ap.after_explicit_page_break = true;
+        }
+        Ok(())
     } else {
         advance_column_or_page_with_oracle(
             pages,
@@ -13723,11 +14200,12 @@ fn place_empty_paragraph_across_pages(
         let (is_top, suppress_top, allow_between, suppress_bottom, pad_b, col_idx, col_x0, col_w, col_bottom, sb_col, ctx_applied, mut y0, ck) = {
             let ap = pages.last_mut().expect("active page");
             let is_top = at_column_or_drop_cap_pair_top(Some(ap));
-            let (gap, sb_col, ctx_applied) = compute_inter_paragraph_gap(
-                ap.last_para_in_col.as_deref(),
+            let (gap, sb_col, ctx_applied) = compute_inter_paragraph_gap_for_page(
+                ap,
                 p,
                 is_top,
                 cursor.fixed_spacing,
+                compat,
             );
             let (suppress_top, allow_between) = frag_suppress_top(ap, p, true);
             let suppress_bottom = next_para_continues_border_group(p, next_para);
@@ -13813,6 +14291,13 @@ fn place_empty_paragraph_across_pages(
             }
         }
         let ap = pages.last_mut().expect("active page");
+        let is_even_page = ap.display_page_number.is_multiple_of(2);
+        let eff_style = effective_para_style_for_page(&p.para_style, is_even_page);
+        let eff_caret_x_rel = if p.para_style.mirror_indents() && is_even_page {
+            compute_empty_caret_x_rel(&eff_style, col_w)
+        } else {
+            p.empty_caret_x_rel
+        };
         let content_rect = Rect::new(col_x0, y0, col_x0 + col_w, y0 + h);
         let (borders, shadings, outer_rect) = build_paragraph_decorations_with_suppression(
             ap.last_para_in_col.as_deref(),
@@ -13823,13 +14308,16 @@ fn place_empty_paragraph_across_pages(
                 suppress_top,
                 suppress_bottom,
                 allow_between,
+                is_even_page,
+                swap_borders_facing_pages: compat.applies(CompatibilityRule::SwapBordersFacingPages),
+                suppress_contextual_collapse: false,
             },
         );
         let sdt_controls = resolve_sdt_controls_for_fragment(
             &p.sdt_controls,
             &[],
             content_rect,
-            col_x0 + p.empty_caret_x_rel,
+            col_x0 + eff_caret_x_rel,
             y0 + p.empty_baseline_y_pt,
             h,
         );
@@ -13843,7 +14331,7 @@ fn place_empty_paragraph_across_pages(
             is_rtl: p.is_rtl,
             empty_line_height_pt: h,
             empty_baseline_y_pt: y0 + p.empty_baseline_y_pt,
-            empty_caret_x_pt: col_x0 + p.empty_caret_x_rel,
+            empty_caret_x_pt: col_x0 + eff_caret_x_rel,
             lines: Arc::from(Vec::new()),
             borders: Arc::from(borders),
             shadings: Arc::from(shadings),
@@ -13860,6 +14348,7 @@ fn place_empty_paragraph_across_pages(
         ap.cursor_y = outer_rect.y1;
         ap.last_para_in_col = Some(Arc::clone(p));
         ap.continued_border_para = None;
+        ap.after_explicit_page_break = false;
         record_settled_para_metadata(pages.last(), p, cursor.collect_tc, settlement);
         return Ok(());
     }
@@ -13931,6 +14420,8 @@ fn resolve_paragraph_floating_anchors(
     let col_w = ap.spec.columns[col_idx].width_pt;
     let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
     let anchor_y = ap.cursor_y + gap;
+    let eff_style =
+        effective_para_style_for_page(&p.para_style, ap.display_page_number.is_multiple_of(2));
     let ctx = AnchorResolveCtx {
         page_rect: Rect::new(0.0, 0.0, ap.spec.width_pt, ap.spec.height_pt),
         margin_rect: Rect::new(
@@ -13942,7 +14433,7 @@ fn resolve_paragraph_floating_anchors(
         col_rect: Rect::new(col_x0, ap.col_top_pt(), col_x0 + col_w, col_bottom),
         anchor_para_y_pt: anchor_y,
         anchor_line_y_pt: anchor_y,
-        anchor_char_x_pt: col_x0 + p.para_style.indent_left_pt,
+        anchor_char_x_pt: col_x0 + eff_style.indent_left_pt,
         page_index: ap.page_index,
         mirror_margins: ap.spec.mirror_margins,
         in_header_footer: false,
@@ -13984,7 +14475,8 @@ fn next_atom_min_width(ctx: &LineBuildCtx<'_>, atom: &LineAtom) -> Result<f64, L
             }
         }
         LineAtom::Text(txt) => {
-            let word_wrap = ctx.para_style.word_wrap();
+            let word_wrap = ctx.para_style.word_wrap()
+                && !ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
             for (b_idx, _) in linebreaks(&txt.text) {
                 if word_wrap && b_idx < txt.text.len() && is_mid_hangul_word_break(&txt.text, b_idx)
                 {
@@ -14406,13 +14898,16 @@ fn run_wrap_reflow_step(
 ) -> Result<Option<WrapReflowStep>, LayoutError> {
     let frag_start = state.cursor_tuple();
     let is_first_frag = !state.first_frag_emitted;
+    let is_even_page = active_page(pages)?.display_page_number.is_multiple_of(2);
+    let eff_para_style = effective_para_style_for_page(&rctx.p.para_style, is_even_page);
     let col_geom = read_wrap_reflow_col_geom(
         active_page(pages)?,
         rctx.p,
         is_first_frag,
         cursor.fixed_spacing,
+        rctx.orcl.read.compat,
     );
-    let fill = build_wrap_reflow_column_fill(rctx.p, rctx.orcl, &col_geom);
+    let fill = build_wrap_reflow_column_fill(rctx.p, eff_para_style.as_ref(), rctx.orcl, &col_geom);
     let (frag_lines, checkpoints, cur_y, need_page_break) = run_wrap_band_fill(
         &fill,
         work_atoms,
@@ -14500,6 +14995,11 @@ fn run_wrap_reflow_step(
         WrapFragEmitMeta {
             is_first_frag,
             collect_tc: cursor.collect_tc,
+            swap_borders_facing_pages: rctx
+                .orcl
+                .read
+                .compat
+                .applies(CompatibilityRule::SwapBordersFacingPages),
         },
         settlement,
     )?;
@@ -14653,6 +15153,7 @@ fn resolve_empty_reflow_frag(
 struct WrapFragEmitMeta {
     is_first_frag: bool,
     collect_tc: bool,
+    swap_borders_facing_pages: bool,
 }
 
 fn emit_wrap_reflow_frag_box(
@@ -14691,6 +15192,7 @@ fn emit_wrap_reflow_frag_box(
             },
             ctx_applied: meta.is_first_frag && col_geom.ctx_a,
             collect_tc: meta.collect_tc,
+            swap_borders_facing_pages: meta.swap_borders_facing_pages,
             frag_lines: bufs.frag_lines,
         },
         &mut bufs.state.recorded_start,
@@ -14714,6 +15216,7 @@ fn read_wrap_reflow_col_geom(
     p: &BuiltParagraphLines,
     is_first_frag: bool,
     fixed_spacing: bool,
+    compat: &CompatibilityProfile,
 ) -> WrapReflowColGeom {
     let col_idx = ap.cur_col_idx;
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
@@ -14721,7 +15224,7 @@ fn read_wrap_reflow_col_geom(
     let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
     let is_top = at_column_or_drop_cap_pair_top(Some(ap));
     let (gap, sb_col, ctx_a) = if is_first_frag {
-        compute_inter_paragraph_gap(ap.last_para_in_col.as_deref(), p, is_top, fixed_spacing)
+        compute_inter_paragraph_gap_for_page(ap, p, is_top, fixed_spacing, compat)
     } else {
         (0.0, 0.0, false)
     };
@@ -14739,6 +15242,7 @@ fn read_wrap_reflow_col_geom(
 
 fn build_wrap_reflow_column_fill<'a>(
     p: &'a BuiltParagraphLines,
+    para_style: &'a ResolvedParagraphStyle,
     orcl: PageMarginOracle<'a>,
     geom: &WrapReflowColGeom,
 ) -> ReflowColumnFill<'a> {
@@ -14747,7 +15251,7 @@ fn build_wrap_reflow_column_fill<'a>(
             line_ctx: LineBuildCtx {
                 part_id: &p.part_id,
                 paragraph_id: p.paragraph_id,
-                para_style: &p.para_style,
+                para_style,
                 marker: p.reflow.marker_resolved.as_ref(),
                 col_width: geom.col_w,
                 default_tab_stop_pt: p.reflow.default_tab_stop_pt,
@@ -15007,15 +15511,32 @@ fn adjust_wrap_reflow_widow_and_hyphen(
 }
 
 pub(crate) fn count_fitting_lines(lines: &[LineBox], avail_h: f64) -> usize {
+    count_fitting_lines_with_compat(lines, avail_h, false, LineSpacingRule::Auto)
+}
+
+fn count_fitting_lines_with_compat(
+    lines: &[LineBox],
+    avail_h: f64,
+    suppress_bottom_spacing: bool,
+    line_spacing_rule: LineSpacingRule,
+) -> usize {
     let mut sum = 0.0_f64;
     let mut count = 0usize;
     for l in lines {
         let lh = l.rect.height();
-        if sum + lh > avail_h + 0.5 {
-            break;
+        if sum + lh <= avail_h + 0.5 {
+            sum += lh;
+            count += 1;
+            continue;
         }
-        sum += lh;
-        count += 1;
+        if suppress_bottom_spacing && line_spacing_rule == LineSpacingRule::Exact {
+            let content_h = ((l.baseline_y_pt - l.rect.y0) + l.descent_pt)
+                .clamp(1.0, lh);
+            if sum + content_h <= avail_h + 0.5 {
+                count += 1;
+            }
+        }
+        break;
     }
     count
 }
@@ -15032,6 +15553,27 @@ pub(crate) fn should_collapse_contextual(a: &BuiltParagraphLines, b: &BuiltParag
         (Some(sa), Some(sb)) => sa.eq_ignore_ascii_case(sb),
         _ => false,
     }
+}
+
+fn compute_inter_paragraph_gap_for_page(
+    ap: &ActiveColumnPage,
+    curr: &BuiltParagraphLines,
+    at_col_top: bool,
+    fixed_spacing: bool,
+    compat: &CompatibilityProfile,
+) -> (f64, f64, bool) {
+    if at_col_top
+        && ap.after_explicit_page_break
+        && matches!(compat.mode_class(), CompatibilityModeClass::Legacy)
+        && !compat.applies(CompatibilityRule::SuppressSpaceBeforeAfterPageBreak)
+    {
+        let curr_before = curr
+            .para_style
+            .space_before_pt
+            .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+        return (curr_before, curr_before, false);
+    }
+    compute_inter_paragraph_gap(ap.last_para_in_col.as_deref(), curr, at_col_top, fixed_spacing)
 }
 
 pub(crate) fn compute_inter_paragraph_gap(
@@ -15086,6 +15628,9 @@ pub(crate) struct ParagraphBorderSuppression {
     pub(crate) suppress_top: bool,
     pub(crate) suppress_bottom: bool,
     pub(crate) allow_between: bool,
+    pub(crate) is_even_page: bool,
+    pub(crate) swap_borders_facing_pages: bool,
+    pub(crate) suppress_contextual_collapse: bool,
 }
 
 pub(crate) fn para_ends_with_explicit_break(p: &BuiltParagraphLines) -> bool {
@@ -15159,8 +15704,20 @@ pub(crate) fn build_paragraph_decorations(
             suppress_top: prev_same_group,
             suppress_bottom: false,
             allow_between: prev_same_group,
+            ..ParagraphBorderSuppression::default()
         },
     )
+}
+
+fn effective_lr_para_borders(
+    b: &crate::cascade::ResolvedParagraphBorders,
+    suppression: ParagraphBorderSuppression,
+) -> (&Option<ResolvedBorderEdge>, &Option<ResolvedBorderEdge>) {
+    if suppression.swap_borders_facing_pages && !suppression.is_even_page {
+        (&b.right, &b.left)
+    } else {
+        (&b.left, &b.right)
+    }
 }
 
 pub(crate) fn build_paragraph_decorations_with_suppression(
@@ -15174,12 +15731,14 @@ pub(crate) fn build_paragraph_decorations_with_suppression(
     let mut shadings = Vec::new();
 
     let prev_same_group = prev.is_some_and(|pr| border_group_matches(pr, curr));
+    let collapse_ctx = !suppression.suppress_contextual_collapse
+        && prev.is_some_and(|pr| should_collapse_contextual(pr, curr));
 
-    if let (Some(pr), Some(BlockBox::Paragraph(prev_arc))) = (prev, prev_block_opt)
-        && (should_collapse_contextual(pr, curr) || prev_same_group)
+    if let (Some(_), Some(BlockBox::Paragraph(prev_arc))) = (prev, prev_block_opt)
+        && (collapse_ctx || prev_same_group)
     {
         let prev_mut = Arc::make_mut(prev_arc);
-        if should_collapse_contextual(pr, curr) {
+        if collapse_ctx {
             prev_mut.space_after_collapsed_pt = 0.0;
             prev_mut.contextual_spacing_applied = true;
         }
@@ -15215,10 +15774,11 @@ pub(crate) fn build_paragraph_decorations_with_suppression(
         }
     }
 
-    let (left_ind, right_ind) = if curr.para_style.bidi() {
-        (curr.para_style.indent_right_pt, curr.para_style.indent_left_pt)
+    let eff_style = effective_para_style_for_page(&curr.para_style, suppression.is_even_page);
+    let (left_ind, right_ind) = if eff_style.bidi() {
+        (eff_style.indent_right_pt, eff_style.indent_left_pt)
     } else {
-        (curr.para_style.indent_left_pt, curr.para_style.indent_right_pt)
+        (eff_style.indent_left_pt, eff_style.indent_right_pt)
     };
     let x0 = content_rect.x0 + left_ind;
     let x1 = (content_rect.x1 - right_ind).max(x0 + 4.0);
@@ -15228,11 +15788,12 @@ pub(crate) fn build_paragraph_decorations_with_suppression(
     let mut shd_rect = Rect::new(x0, y0, x1, y1);
 
     if let Some(b) = curr.para_style.borders.as_deref() {
+        let (eff_left_b, eff_right_b) = effective_lr_para_borders(b, suppression);
         let draw_top = !suppression.suppress_top && b.top.as_ref().is_some_and(is_visible_border);
         let draw_bottom =
             !suppression.suppress_bottom && b.bottom.as_ref().is_some_and(is_visible_border);
-        let pad_l = b.left.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
-        let pad_r = b.right.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
+        let pad_l = eff_left_b.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
+        let pad_r = eff_right_b.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt);
         let pad_t = if !suppression.suppress_top {
             b.top.as_ref().map_or(0.0, |e| e.space_pt + e.width_pt)
         } else {
@@ -15251,12 +15812,12 @@ pub(crate) fn build_paragraph_decorations_with_suppression(
         );
 
         let bx0 = x0
-            - b.left
+            - eff_left_b
                 .as_ref()
                 .filter(|e| is_visible_border(e))
                 .map_or(0.0, |e| e.space_pt);
         let bx1 = x1
-            + b.right
+            + eff_right_b
                 .as_ref()
                 .filter(|e| is_visible_border(e))
                 .map_or(0.0, |e| e.space_pt);
@@ -15298,7 +15859,7 @@ pub(crate) fn build_paragraph_decorations_with_suppression(
                 Rect::new(bx0, by, bx1, by + bot.width_pt),
             ));
         }
-        if let Some(ref left) = b.left
+        if let Some(ref left) = *eff_left_b
             && is_visible_border(left)
         {
             borders.push(make_border_box(
@@ -15307,7 +15868,7 @@ pub(crate) fn build_paragraph_decorations_with_suppression(
                 Rect::new(bx0 - left.width_pt, sy0, bx0, sy1),
             ));
         }
-        if let Some(ref right) = b.right
+        if let Some(ref right) = *eff_right_b
             && is_visible_border(right)
         {
             borders.push(make_border_box(
@@ -18179,7 +18740,10 @@ mod tests {
             end_rel: 95.0,
             is_last_line: false,
             ended_by_manual_break: false,
+            ended_by_page_break: false,
             unstretched_manual_breaks: false,
+            page_break_lines_stretch: true,
+            forget_last_tab_alignment: false,
             allow_justified_shrink: true,
             word_spacing: WordSpacingControl {
                 enabled: true,
@@ -19678,5 +20242,557 @@ mod tests {
             (h_tnr_empty - h_tnr_text).abs() < 0.1,
             "empty 12pt TNR height ({h_tnr_empty}) must match non-empty line height ({h_tnr_text}) within 0.1pt"
         );
+    }
+
+    #[test]
+    fn mirror_indents_swaps_left_right_on_even_pages_and_across_page_splits() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let long_mirror = "Word ".repeat(60);
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr>
+                        <w:mirrorIndents/>
+                        <w:ind w:left="1440" w:right="360"/>
+                        <w:pBdr><w:left w:val="single" w:sz="8" w:space="4" w:color="112233"/></w:pBdr>
+                    </w:pPr>
+                    <w:r><w:t>Odd page mirrored paragraph</w:t></w:r>
+                </w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p>
+                    <w:pPr>
+                        <w:mirrorIndents/>
+                        <w:ind w:left="1440" w:right="360"/>
+                        <w:pBdr><w:left w:val="single" w:sz="8" w:space="4" w:color="112233"/></w:pBdr>
+                    </w:pPr>
+                    <w:r><w:t>Even page mirrored paragraph</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:mirrorIndents/><w:ind w:left="1440" w:right="360"/></w:pPr>
+                </w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p>
+                    <w:pPr><w:mirrorIndents/><w:ind w:left="1440" w:right="360"/></w:pPr>
+                    <w:r><w:t>{long_mirror}</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("mirror indents layout");
+        assert_eq!(layout.pages.len(), 3);
+
+        let BlockBox::Paragraph(p_odd) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected p_odd");
+        };
+        let BlockBox::Paragraph(p_even) = &layout.pages[1].columns[0].blocks[0] else {
+            panic!("expected p_even");
+        };
+        let BlockBox::Paragraph(p_even_empty) = &layout.pages[1].columns[0].blocks[1] else {
+            panic!("expected p_even_empty");
+        };
+        let BlockBox::Paragraph(p_odd2) = &layout.pages[2].columns[0].blocks[0] else {
+            panic!("expected p_odd2");
+        };
+
+        // Page 1 (odd): margin_left=72 + indent_left=72 = 144pt.
+        assert!((p_odd.lines[0].rect.x0 - 144.0).abs() < 0.5);
+        // Page 2 (even): left/right swapped -> margin_left=72 + indent_right=18 = 90pt!
+        assert!((p_even.lines[0].rect.x0 - 90.0).abs() < 0.5);
+        assert!((p_even_empty.empty_caret_x_pt - 90.0).abs() < 0.5);
+        // Page 3 (odd): back to 144pt.
+        assert!((p_odd2.lines[0].rect.x0 - 144.0).abs() < 0.5);
+        // Paragraph border left edge follows swapped indent on even page.
+        let bdr_odd = p_odd
+            .borders
+            .iter()
+            .find(|b| b.edge == crate::BorderEdgeKind::Left)
+            .expect("odd left border");
+        let bdr_even = p_even
+            .borders
+            .iter()
+            .find(|b| b.edge == crate::BorderEdgeKind::Left)
+            .expect("even left border");
+        assert!(bdr_even.rect.x1 < bdr_odd.rect.x1 - 40.0);
+    }
+
+    #[test]
+    fn compat_swap_borders_facing_pages_and_suppress_sp_bf_after_pg_brk() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:pBdr><w:left w:val="single" w:sz="12" w:space="4" w:color="FF0000"/></w:pBdr></w:pPr>
+                    <w:r><w:t>Odd page border</w:t></w:r>
+                </w:p>
+                <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+                <w:p>
+                    <w:pPr>
+                        <w:spacing w:before="480"/>
+                        <w:pBdr><w:left w:val="single" w:sz="12" w:space="4" w:color="FF0000"/></w:pBdr>
+                    </w:pPr>
+                    <w:r><w:t>Even page after break</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let measurer = bundled_measurer();
+
+        // Without suppressSpBfAfterPgBrk (Legacy): space_before=24pt kept after explicit page break.
+        let s_swap = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:swapBordersFacingPages/></w:compat></w:settings>"#
+        );
+        let l_swap = layout_document_full(
+            &crate::tests::build_test_pkg(&doc, &styles, &s_swap, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("swap borders layout");
+        let BlockBox::Paragraph(p_odd) = &l_swap.pages[0].columns[0].blocks[0] else {
+            panic!("expected p_odd");
+        };
+        let BlockBox::Paragraph(p_even) = &l_swap.pages[1].columns[0].blocks[0] else {
+            panic!("expected p_even");
+        };
+        assert!(p_odd.borders.iter().any(|b| b.edge == crate::BorderEdgeKind::Right));
+        assert!(!p_odd.borders.iter().any(|b| b.edge == crate::BorderEdgeKind::Left));
+        assert!(p_even.borders.iter().any(|b| b.edge == crate::BorderEdgeKind::Left));
+        assert!((p_even.space_before_collapsed_pt - 24.0).abs() < 0.1);
+
+        // With suppressSpBfAfterPgBrk: space_before is suppressed after explicit page break.
+        let s_supp = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:suppressSpBfAfterPgBrk/></w:compat></w:settings>"#
+        );
+        let l_supp = layout_document_full(
+            &crate::tests::build_test_pkg(&doc, &styles, &s_supp, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("suppress sp_bf layout");
+        let BlockBox::Paragraph(p_even_supp) = &l_supp.pages[1].columns[0].blocks[0] else {
+            panic!("expected p_even_supp");
+        };
+        assert!((p_even_supp.space_before_collapsed_pt - 0.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn compat_spacing_flags_space_for_ul_no_leading_wp6_top_and_bottom() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let ul_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>Underlined line</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let measurer = bundled_measurer();
+        let l_base = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &ul_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("base ul");
+        let l_ul = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &ul_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:spaceForUL/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("spaceForUL");
+        let BlockBox::Paragraph(p_base) = &l_base.pages[0].columns[0].blocks[0] else {
+            panic!("base p");
+        };
+        let BlockBox::Paragraph(p_ul) = &l_ul.pages[0].columns[0].blocks[0] else {
+            panic!("ul p");
+        };
+        assert!(p_ul.lines[0].rect.height() > p_base.lines[0].rect.height() + 0.5);
+
+        let l_wp6 = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &ul_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:noLeading/><w:truncateFontHeightsLikeWP6/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("wp6");
+        let BlockBox::Paragraph(p_wp6) = &l_wp6.pages[0].columns[0].blocks[0] else {
+            panic!("wp6 p");
+        };
+        assert!(
+            (p_wp6.lines[0].rect.height() - p_wp6.lines[0].rect.height().floor()).abs() < 1e-6
+        );
+
+        // suppressTopSpacing collapses exact 36pt line spacing on page top line.
+        // suppressBottomSpacing keeps last line on page when exact spacing (36pt) overflows slightly.
+        let top_bot_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:t>Line 1</w:t></w:r></w:p>
+                <w:p><w:pPr><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:t>Line 2</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="6000" w:h="2000"/><w:pgMar w:top="200" w:right="400" w:bottom="280" w:left="400"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        // Page height = 100pt, top=10pt, bottom=14pt -> avail_h = 76pt (Line1 normal=36, Line2 normal=36, both fit = 72pt).
+        // Make avail_h = 62pt (bottom=560 -> 28pt, top=200 -> 10pt, height=2000 -> 100pt => avail_h=62pt):
+        // Base: 36 + 36 = 72 > 62 -> 2 pages. With suppressTopSpacing + suppressBottomSpacing: both fit on 1 page!
+        let tight_doc = top_bot_doc.replace(r#"w:bottom="280""#, r#"w:bottom="560""#);
+        let l_tight_base = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &tight_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("tight base");
+        assert_eq!(l_tight_base.pages.len(), 2);
+
+        let l_tight_supp = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &tight_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:suppressTopSpacing/><w:suppressBottomSpacing/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("tight suppressed");
+        assert_eq!(l_tight_supp.pages.len(), 1);
+        let BlockBox::Paragraph(p_top) = &l_tight_supp.pages[0].columns[0].blocks[0] else {
+            panic!("top p");
+        };
+        assert!(p_top.lines[0].rect.height() < 25.0);
+    }
+
+    #[test]
+    fn compat_line_break_flags_wrap_trail_spaces_forget_tab_backslash_hangul_and_ea_rules() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let measurer = bundled_measurer();
+
+        // 1) wrapTrailSpaces wraps overflowing trailing spaces onto line 2.
+        let spaces = " ".repeat(40);
+        let trail_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t xml:space="preserve">Alpha{spaces}</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="2880" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let l_no_wrap = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &trail_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("no wrap trail");
+        let l_wrap_trail = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &trail_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:wrapTrailSpaces/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("wrap trail");
+        let BlockBox::Paragraph(p_no_wt) = &l_no_wrap.pages[0].columns[0].blocks[0] else {
+            panic!("p_no_wt");
+        };
+        let BlockBox::Paragraph(p_wt) = &l_wrap_trail.pages[0].columns[0].blocks[0] else {
+            panic!("p_wt");
+        };
+        assert_eq!(p_no_wt.lines.len(), 1);
+        assert!(p_wt.lines.len() >= 2);
+
+        // 2) forgetLastTabAlignment aligns right-aligned paragraph with trailing tab.
+        let tab_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:jc w:val="right"/><w:tabs><w:tab w:val="right" w:pos="2880"/></w:tabs></w:pPr>
+                    <w:r><w:t>Title</w:t><w:tab/></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let l_tab_def = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &tab_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("tab def");
+        let l_tab_forget = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &tab_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:forgetLastTabAlignment/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("tab forget");
+        let BlockBox::Paragraph(p_td) = &l_tab_def.pages[0].columns[0].blocks[0] else {
+            panic!("p_td");
+        };
+        let BlockBox::Paragraph(p_tf) = &l_tab_forget.pages[0].columns[0].blocks[0] else {
+            panic!("p_tf");
+        };
+        assert!(p_tf.lines[0].runs[0].x_pt > p_td.lines[0].runs[0].x_pt + 200.0);
+
+        // 3) doNotLeaveBackslashAlone maps `\` to `¥` with identical UTF-16 span.
+        let bs_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>C:\dir</w:t></w:r></w:p>
+                <w:p><w:r><w:t>C:¥dir</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let l_bs = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &bs_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:doNotLeaveBackslashAlone/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("backslash yen");
+        let BlockBox::Paragraph(p_bs) = &l_bs.pages[0].columns[0].blocks[0] else {
+            panic!("p_bs");
+        };
+        let BlockBox::Paragraph(p_yen) = &l_bs.pages[0].columns[0].blocks[1] else {
+            panic!("p_yen");
+        };
+        assert_eq!(p_bs.utf16_len, p_yen.utf16_len);
+        assert!((p_bs.lines[0].runs[0].width_pt - p_yen.lines[0].runs[0].width_pt).abs() < 0.01);
+
+        // 4) displayHangulFixedWidth + useWord97LineBreakRules + useAsianBreakRules + doNotWrapTextWithPunct.
+        let hangul_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>가나다라마바사아자차카타파하</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="2160" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let l_hangul_w97 = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &hangul_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:useWord97LineBreakRules/><w:displayHangulFixedWidth/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("hangul w97");
+        let BlockBox::Paragraph(p_hw97) = &l_hangul_w97.pages[0].columns[0].blocks[0] else {
+            panic!("p_hw97");
+        };
+        assert!(p_hw97.lines.len() >= 2);
+        assert!(
+            (f64::from(p_hw97.lines[0].runs[0].glyphs[0].advance_pt) - 12.0).abs() < 0.01,
+            "displayHangulFixedWidth must use 12pt (1em) advance"
+        );
+
+        let punct_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>Alpha Beta。</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="2020" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let l_punct_hang = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &punct_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:useAsianBreakRules/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("punct hang");
+        let l_punct_nowrap = layout_document_full(
+            &crate::tests::build_test_pkg(
+                &punct_doc,
+                &styles,
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:useAsianBreakRules/><w:doNotWrapTextWithPunct/></w:compat></w:settings>"#),
+                None,
+                None,
+            ),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("punct nowrap");
+        let BlockBox::Paragraph(p_ph) = &l_punct_hang.pages[0].columns[0].blocks[0] else {
+            panic!("p_ph");
+        };
+        let BlockBox::Paragraph(p_pnw) = &l_punct_nowrap.pages[0].columns[0].blocks[0] else {
+            panic!("p_pnw");
+        };
+        assert!(p_pnw.lines.len() >= p_ph.lines.len());
+    }
+
+    #[test]
+    fn compat_page_break_lines_stretch_and_expand_shift_return_modes() {
+        let word_uri = "http://schemas.microsoft.com/office/word";
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:pPr><w:jc w:val="both"/></w:pPr>
+                    <w:r><w:t>Before page break</w:t><w:br w:type="page"/><w:t>After page break</w:t></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:jc w:val="both"/></w:pPr>
+                    <w:r><w:t>Shift line one</w:t><w:br/><w:t>Shift line two</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let measurer = bundled_measurer();
+
+        let s_legacy = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat>
+                <w:compatSetting w:name="compatibilityMode" w:uri="{word_uri}" w:val="14"/>
+                <w:doNotExpandShiftReturn/>
+                <w:expandShiftReturn/>
+            </w:compat></w:settings>"#
+        );
+        let l_legacy = layout_document_full(
+            &crate::tests::build_test_pkg(&doc, &styles, &s_legacy, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("legacy stretch");
+        let BlockBox::Paragraph(p0_leg) = &l_legacy.pages[0].columns[0].blocks[0] else {
+            panic!("p0_leg");
+        };
+        let BlockBox::Paragraph(p1_leg) = &l_legacy.pages[1].columns[0].blocks[1] else {
+            panic!("p1_leg");
+        };
+        assert!(p0_leg.lines[0].rect.width() > 400.0);
+        assert!(p1_leg.lines[0].rect.width() > 400.0);
+
+        let s_modern = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat>
+                <w:compatSetting w:name="compatibilityMode" w:uri="{word_uri}" w:val="15"/>
+            </w:compat></w:settings>"#
+        );
+        let l_modern = layout_document_full(
+            &crate::tests::build_test_pkg(&doc, &styles, &s_modern, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("modern unstretched page break");
+        let BlockBox::Paragraph(p0_mod) = &l_modern.pages[0].columns[0].blocks[0] else {
+            panic!("p0_mod");
+        };
+        assert!(p0_mod.lines[0].rect.width() < 200.0);
+
+        // shapeLayoutLikeWW8 under compatibilityMode=15 disables Modern top-margin clamping on wrapped anchors.
+        let wp_ns = rocx_store::WP_NS;
+        let a_ns = rocx_store::DRAWINGML_NS;
+        let anchor_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}"><w:body>
+                <w:p><w:r><w:drawing>
+                    <wp:anchor allowOverlap="1" behindDoc="0" distT="0" distB="0" distL="0" distR="0" relativeHeight="0" simplePos="0">
+                        <wp:simplePos x="0" y="0"/>
+                        <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="paragraph"><wp:posOffset>-457200</wp:posOffset></wp:positionV>
+                        <wp:extent cx="914400" cy="457200"/>
+                        <wp:effectExtent l="0" t="0" r="0" b="0"/>
+                        <wp:wrapSquare wrapText="bothSides" distT="0" distB="0" distL="0" distR="0"/>
+                        <wp:docPr id="1" name="Shape"/>
+                        <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"/></a:graphic>
+                    </wp:anchor>
+                </w:drawing></w:r><w:r><w:t>Anchor host</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let l_anchor_mod = layout_document_full(
+            &crate::tests::build_test_pkg(&anchor_doc, &styles, &s_modern, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("modern anchor");
+        let s_ww8 = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat>
+                <w:compatSetting w:name="compatibilityMode" w:uri="{word_uri}" w:val="15"/>
+                <w:shapeLayoutLikeWW8/>
+            </w:compat></w:settings>"#
+        );
+        let l_anchor_ww8 = layout_document_full(
+            &crate::tests::build_test_pkg(&anchor_doc, &styles, &s_ww8, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("ww8 anchor");
+        assert!(l_anchor_mod.pages[0].floating_anchors[0].rect.y0 >= 71.5);
+        assert!(l_anchor_ww8.pages[0].floating_anchors[0].rect.y0 < 50.0);
     }
 }

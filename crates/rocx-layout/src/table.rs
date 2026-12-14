@@ -250,6 +250,7 @@ mod grid {
         pub(super) rows: Vec<ParsedRow>,
         pub(super) slot_map: Vec<Vec<Option<(usize, usize)>>>,
         pub(super) table_change_bar_author: Option<AuthorColorIndex>,
+        pub(super) use_single_border_for_contiguous_cells: bool,
     }
 
     pub(super) fn parse_table_structure(
@@ -354,6 +355,9 @@ mod grid {
             rows,
             slot_map,
             table_change_bar_author,
+            use_single_border_for_contiguous_cells: services
+                .compat
+                .applies(crate::compat::CompatibilityRule::UseSingleBorderForContiguousCells),
         })
     }
 
@@ -1300,6 +1304,7 @@ mod grid {
         parsed: &ParsedTable,
         cell_min_max: &[Vec<(f64, f64)>],
         container_width: f64,
+        compat: &crate::compat::CompatibilityProfile,
     ) -> (Vec<f64>, f64) {
         let col_count = parsed.col_count.max(1);
         let avail_after_indent = match parsed.align {
@@ -1320,10 +1325,17 @@ mod grid {
             base_widths.push(gw);
         }
 
+        let autofit_first_fixed = compat.applies(
+            crate::compat::CompatibilityRule::AutofitToFirstFixedWidthCell,
+        );
+        let do_not_autofit_constrained = compat.applies(
+            crate::compat::CompatibilityRule::DoNotAutofitConstrainedTables,
+        );
         let pref_cols = collect_preferred_column_widths(
             parsed,
             target_w.unwrap_or(container_width),
             &base_widths,
+            autofit_first_fixed,
         );
 
         let widths = if parsed.is_fixed_layout {
@@ -1336,6 +1348,7 @@ mod grid {
                 &pref_cols,
                 target_w,
                 avail_after_indent,
+                (autofit_first_fixed, do_not_autofit_constrained),
             )
         };
 
@@ -1453,6 +1466,7 @@ mod grid {
         parsed: &ParsedTable,
         basis_w: f64,
         grid_cols: &[f64],
+        autofit_first_fixed: bool,
     ) -> Vec<Option<f64>> {
         let mut prefs = vec![None; parsed.col_count];
         for row in &parsed.rows {
@@ -1461,8 +1475,14 @@ mod grid {
                     continue;
                 }
                 if let Some(val) = cell_preferred_width_pt(cell, basis_w) {
-                    let cur: f64 = prefs[cell.col_start].unwrap_or(0.0);
-                    prefs[cell.col_start] = Some(cur.max(val));
+                    if autofit_first_fixed && matches!(cell.preferred_w, TblWidth::Dxa(_)) {
+                        if prefs[cell.col_start].is_none() {
+                            prefs[cell.col_start] = Some(val);
+                        }
+                    } else {
+                        let cur: f64 = prefs[cell.col_start].unwrap_or(0.0);
+                        prefs[cell.col_start] = Some(cur.max(val));
+                    }
                 }
             }
         }
@@ -1509,7 +1529,9 @@ mod grid {
         pref_cols: &[Option<f64>],
         target_w: Option<f64>,
         avail_w: f64,
+        compat_flags: (bool, bool),
     ) -> Vec<f64> {
+        let (autofit_first_fixed, do_not_autofit_constrained) = compat_flags;
         let n = parsed.col_count.max(1);
         let mut mins = vec![MIN_COLUMN_PT; n];
         let mut maxs = vec![MIN_COLUMN_PT; n];
@@ -1555,8 +1577,11 @@ mod grid {
         for c in 0..n {
             maxs[c] = maxs[c].max(mins[c]);
             if let Some(pw) = pref_cols[c] {
+                if do_not_autofit_constrained {
+                    mins[c] = mins[c].max(pw);
+                }
                 desired.push(pw.max(mins[c]));
-                sized_by_content.push(false);
+                sized_by_content.push(autofit_first_fixed);
             } else {
                 let fallback_grid = if target_w.is_none() && maxs[c] <= MIN_COLUMN_PT + 1.0 {
                     grid_cols[c].max(mins[c])
@@ -1572,7 +1597,11 @@ mod grid {
         let sum_des: f64 = desired.iter().sum();
         let grid_sum: f64 = grid_cols.iter().copied().filter(|&w| w > 0.0).sum();
         let max_min_cap = avail_w.max(grid_sum).max(target_w.unwrap_or(0.0));
-        let capped_min = sum_min.min(max_min_cap);
+        let capped_min = if do_not_autofit_constrained {
+            sum_min
+        } else {
+            sum_min.min(max_min_cap)
+        };
         let effective_target = match target_w {
             Some(tw) => tw.max(capped_min),
             None => sum_des.min(avail_w).max(capped_min),
@@ -1588,7 +1617,10 @@ mod grid {
 
         // Need to compress desired widths toward mins to reach effective_target.
         if sum_min >= effective_target {
-            if sum_min > max_min_cap && max_min_cap > n as f64 * MIN_COLUMN_PT {
+            if !do_not_autofit_constrained
+                && sum_min > max_min_cap
+                && max_min_cap > n as f64 * MIN_COLUMN_PT
+            {
                 let scale = max_min_cap / sum_min;
                 return mins
                     .iter()
@@ -2808,8 +2840,18 @@ mod borders {
     pub(super) fn resolve_border_conflict(
         first: &ThreeStateBorder,
         second: &ThreeStateBorder,
+        use_single_border: bool,
     ) -> Option<BorderSpec> {
         let _ = MAX_TABLE_DEPTH;
+        if use_single_border {
+            return match (first, second) {
+                (ThreeStateBorder::Edge(a), ThreeStateBorder::Omitted)
+                | (ThreeStateBorder::Omitted, ThreeStateBorder::Edge(a))
+                | (ThreeStateBorder::None(_), ThreeStateBorder::Edge(a)) => Some(a.clone()),
+                (ThreeStateBorder::Edge(_), ThreeStateBorder::Edge(b)) => Some(b.clone()),
+                _ => None,
+            };
+        }
         match (first, second) {
             (ThreeStateBorder::Omitted, ThreeStateBorder::Edge(b))
             | (ThreeStateBorder::Edge(b), ThreeStateBorder::Omitted)
@@ -2992,7 +3034,11 @@ mod borders {
                 true,
             )
         });
-        resolve_border_conflict(&cand_a, &cand_b)
+        resolve_border_conflict(
+            &cand_a,
+            &cand_b,
+            parsed.use_single_border_for_contiguous_cells,
+        )
     }
 
     fn resolve_vertical_cell_border(
@@ -3053,7 +3099,11 @@ mod borders {
                 true,
             )
         });
-        resolve_border_conflict(&cand_l, &cand_r)
+        resolve_border_conflict(
+            &cand_l,
+            &cand_r,
+            parsed.use_single_border_for_contiguous_cells,
+        )
     }
 
     #[derive(Clone, Copy)]
@@ -3273,6 +3323,7 @@ mod row_pagination {
         cell_content_heights: Vec<Vec<f64>>,
         header_count: usize,
         header_height_pt: f64,
+        allow_space_of_same_style_in_table: bool,
     }
 
     impl PreparedTable {
@@ -3370,7 +3421,7 @@ mod row_pagination {
         let raw_items = pre_evaluate_cell_items(&parsed, &formula_results, services);
         let cell_min_max = measure_all_cells_min_max(&parsed, &raw_items, depth, services)?;
         let (col_widths_pt, table_x0_offset_pt) =
-            solve_column_widths(&parsed, &cell_min_max, available_width);
+            solve_column_widths(&parsed, &cell_min_max, available_width, services.compat);
         let table_width_pt: f64 = col_widths_pt.iter().sum();
 
         let cell_blocks =
@@ -3391,6 +3442,9 @@ mod row_pagination {
             cell_content_heights,
             header_count,
             header_height_pt,
+            allow_space_of_same_style_in_table: services
+                .compat
+                .applies(CompatibilityRule::AllowSpaceOfSameStyleInTable),
         }))
     }
 
@@ -3782,11 +3836,18 @@ mod row_pagination {
         let fixed_spacing = services
             .compat
             .applies(CompatibilityRule::FixedParagraphSpacing);
+        let allow_same_style = services
+            .compat
+            .applies(CompatibilityRule::AllowSpaceOfSameStyleInTable);
         let mut heights = Vec::with_capacity(cell_blocks.len());
         for row_cells in cell_blocks {
             let mut rh = Vec::with_capacity(row_cells.len());
             for blocks in row_cells {
-                rh.push(measure_cell_blocks_height(blocks, fixed_spacing));
+                rh.push(measure_cell_blocks_height(
+                    blocks,
+                    fixed_spacing,
+                    allow_same_style,
+                ));
             }
             heights.push(rh);
         }
@@ -3798,9 +3859,26 @@ mod row_pagination {
         curr: &BuiltParagraphLines,
         suppress_before: bool,
         fixed_spacing: bool,
+        allow_same_style_space: bool,
     ) -> (f64, f64, bool) {
-        if prev_para.is_some() {
-            return compute_inter_paragraph_gap(prev_para, curr, false, fixed_spacing);
+        if let Some(prev_p) = prev_para {
+            if allow_same_style_space {
+                let prev_after = prev_p
+                    .para_style
+                    .space_after_pt
+                    .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+                let curr_before = curr
+                    .para_style
+                    .space_before_pt
+                    .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+                let gap = if fixed_spacing {
+                    prev_after + curr_before
+                } else {
+                    prev_after.max(curr_before)
+                };
+                return (gap, curr_before, false);
+            }
+            return compute_inter_paragraph_gap(Some(prev_p), curr, false, fixed_spacing);
         }
         if suppress_before {
             return (0.0, 0.0, false);
@@ -3812,13 +3890,23 @@ mod row_pagination {
         (before, before, false)
     }
 
-    fn measure_cell_blocks_height(blocks: &[CellBuiltBlock], fixed_spacing: bool) -> f64 {
+    fn measure_cell_blocks_height(
+        blocks: &[CellBuiltBlock],
+        fixed_spacing: bool,
+        allow_same_style_space: bool,
+    ) -> f64 {
         let mut y = 0.0_f64;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
         for (idx, blk) in blocks.iter().enumerate() {
             match blk {
                 CellBuiltBlock::Paragraph(p) => {
-                    let (gap, _, _) = cell_para_gap(prev_para, p, false, fixed_spacing);
+                    let (gap, _, _) = cell_para_gap(
+                        prev_para,
+                        p,
+                        false,
+                        fixed_spacing,
+                        allow_same_style_space,
+                    );
                     let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
                     let next_para = blocks.get(idx + 1).and_then(|n| match n {
                         CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
@@ -3943,7 +4031,11 @@ mod row_pagination {
                     || fp.y_spec == Some(FloatYSpec::Inline)
             });
             if needs_flow_advance {
-                if !at_column_top(Some(ap))
+                let ignore_space_for_wrap = table.parsed.float_spec.is_none()
+                    && !ap.wrap_obstacles.is_empty()
+                    && compat.applies(CompatibilityRule::LayoutRawTableWidth);
+                if !ignore_space_for_wrap
+                    && !at_column_top(Some(ap))
                     && let Some(prev_p) = ap.last_para_in_col.as_deref()
                 {
                     ap.cursor_y += prev_p.para_style.space_after_pt;
@@ -4162,6 +4254,7 @@ mod row_pagination {
                 x0,
                 y0,
                 fixed_spacing,
+                allow_same_style_space: table.allow_space_of_same_style_in_table,
                 collect_tc,
             },
             None,
@@ -4250,11 +4343,20 @@ mod row_pagination {
             if !narrowed {
                 return (default_x0, y);
             }
-            if let Some((seg_x0, seg_x1)) = segs
-                .iter()
-                .copied()
-                .filter(|(s0, s1)| (s1 - s0) >= table.table_width_pt - 0.5)
-                .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+            let block_wrap_squeeze = compat
+                .applies(CompatibilityRule::DoNotAutofitConstrainedTables)
+                && (table.parsed.tbl_w != super::grid::TblWidth::Auto
+                    || table.parsed.rows.iter().any(|r| {
+                        r.cells
+                            .iter()
+                            .any(|c| c.preferred_w != super::grid::TblWidth::Auto)
+                    }));
+            if !block_wrap_squeeze
+                && let Some((seg_x0, seg_x1)) = segs
+                    .iter()
+                    .copied()
+                    .filter(|(s0, s1)| (s1 - s0) >= table.table_width_pt - 0.5)
+                    .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
             {
                 let seg_w = seg_x1 - seg_x0;
                 let x0 = match (table.parsed.bidi_visual, table.parsed.align) {
@@ -4389,9 +4491,27 @@ mod row_pagination {
             }
 
             let mut placed_body_on_this_page = false;
+            let mut split_for_row_obstacle = false;
+            let rows_apart = float_spec.is_none()
+                && !cursor.virtual_unbounded
+                && compat.applies(CompatibilityRule::LayoutTableRowsApart);
             while row_idx < total_rows {
                 let avail_h = (col_bottom - cur_y).max(0.0);
                 let fresh_band = col_top_initial && !placed_body_on_this_page;
+
+                if rows_apart
+                    && placed_body_on_this_page
+                    && active_split.is_none()
+                    && row_blocked_by_obstacle(
+                        pages.last().expect("active page"),
+                        (page_x0, page_x0 + table.table_width_pt),
+                        (cur_y, table.row_heights_pt[row_idx], avail_h),
+                        compat,
+                    )
+                {
+                    split_for_row_obstacle = true;
+                    break;
+                }
 
                 if let Some(mut split_cur) = active_split.take() {
                     let RowSliceResult {
@@ -4403,7 +4523,10 @@ mod row_pagination {
                         &split_cur,
                         avail_h,
                         fresh_band,
-                        cursor.fixed_spacing,
+                        CellSpacingOpts {
+                            fixed_spacing: cursor.fixed_spacing,
+                            allow_same_style_space: table.allow_space_of_same_style_in_table,
+                        },
                     );
                     if frag_h <= 0.0 && !fresh_band {
                         active_split = Some(split_cur);
@@ -4469,7 +4592,10 @@ mod row_pagination {
                         &init_cur,
                         avail_h,
                         fresh_band,
-                        cursor.fixed_spacing,
+                        CellSpacingOpts {
+                            fixed_spacing: cursor.fixed_spacing,
+                            allow_same_style_space: table.allow_space_of_same_style_in_table,
+                        },
                     );
                     if frag_h > 0.0 || fresh_band {
                         frag_rows.push(RowFragBuild {
@@ -4519,6 +4645,7 @@ mod row_pagination {
                         x0: page_x0,
                         y0: frag_y0,
                         fixed_spacing: cursor.fixed_spacing,
+                        allow_same_style_space: table.allow_space_of_same_style_in_table,
                         collect_tc: cursor.collect_tc,
                     },
                     Some(&mut vmerge_carries),
@@ -4539,11 +4666,37 @@ mod row_pagination {
                 placed_any_table_frag = true;
             }
 
-            if row_idx < total_rows || active_split.is_some() {
+            if (row_idx < total_rows || active_split.is_some()) && !split_for_row_obstacle {
                 advance_column_or_page_cursor(pages, cursor)?;
             }
         }
         Ok(())
+    }
+
+    fn row_blocked_by_obstacle(
+        ap: &ActiveColumnPage,
+        x_span: (f64, f64),
+        y_row: (f64, f64, f64),
+        compat: &CompatibilityProfile,
+    ) -> bool {
+        let (cur_y, row_h, avail_h) = y_row;
+        if ap.wrap_obstacles.is_empty() || row_h > avail_h + 0.5 {
+            return false;
+        }
+        let col = &ap.spec.columns[ap.cur_col_idx];
+        let col_x0 = ap.spec.margin_left_pt + col.x_offset_pt;
+        let col_x1 = col_x0 + col.width_pt;
+        let segs = crate::drawing::available_segments_for_band(
+            col_x0,
+            col_x1,
+            cur_y,
+            (cur_y + row_h).max(cur_y + 1.0),
+            &ap.wrap_obstacles,
+            compat,
+        );
+        !segs
+            .iter()
+            .any(|&(s0, s1)| s0 <= x_span.0 + 0.5 && s1 >= x_span.1 - 0.5)
     }
 
     fn min_row_slice_height(table: &PreparedTable, row_idx: usize, fixed_spacing: bool) -> f64 {
@@ -4621,6 +4774,12 @@ mod row_pagination {
         false
     }
 
+    #[derive(Clone, Copy)]
+    struct CellSpacingOpts {
+        fixed_spacing: bool,
+        allow_same_style_space: bool,
+    }
+
     struct RowSliceResult {
         sliced_cells: Vec<SlicedCellContent>,
         next_cursors: Option<Vec<(usize, CellBlockCursor)>>,
@@ -4632,16 +4791,9 @@ mod row_pagination {
         split_cur: &RowSplitCursor,
         avail_h: f64,
         force_progress: bool,
-        fixed_spacing: bool,
+        spacing: CellSpacingOpts,
     ) -> RowSliceResult {
-        slice_row_for_height_depth(
-            table,
-            split_cur,
-            avail_h,
-            force_progress,
-            fixed_spacing,
-            0,
-        )
+        slice_row_for_height_depth(table, split_cur, avail_h, force_progress, spacing, 0)
     }
 
     fn slice_row_for_height_depth(
@@ -4649,7 +4801,7 @@ mod row_pagination {
         split_cur: &RowSplitCursor,
         avail_h: f64,
         force_progress: bool,
-        fixed_spacing: bool,
+        spacing: CellSpacingOpts,
         depth: usize,
     ) -> RowSliceResult {
         let r = split_cur.row_idx;
@@ -4688,7 +4840,7 @@ mod row_pagination {
                 start_cur,
                 avail_inner,
                 force_progress,
-                fixed_spacing,
+                spacing,
                 depth,
             );
             if nb < blocks.len() {
@@ -4747,7 +4899,7 @@ mod row_pagination {
         start: (usize, Option<&RowSplitCursor>),
         avail_h: f64,
         force_progress: bool,
-        fixed_spacing: bool,
+        spacing: CellSpacingOpts,
         depth: usize,
     ) -> NestedSliceResult {
         let (start_row, active_row) = start;
@@ -4772,7 +4924,7 @@ mod row_pagination {
                 rc,
                 avail_h,
                 force_this,
-                fixed_spacing,
+                spacing,
                 depth + 1,
             );
             if res.frag_h <= 0.0 && !force_this {
@@ -4829,7 +4981,8 @@ mod row_pagination {
             }
             let row = &nt.parsed.rows[r_idx];
             let can_try_split = (force_this
-                || (!row.cant_split && rem >= min_row_slice_height(nt, r_idx, fixed_spacing)))
+                || (!row.cant_split
+                    && rem >= min_row_slice_height(nt, r_idx, spacing.fixed_spacing)))
                 && depth < MAX_NESTED_SPLIT_DEPTH
                 && can_row_split_across_pages_depth(nt, r_idx, depth + 1);
             if can_try_split {
@@ -4843,7 +4996,7 @@ mod row_pagination {
                     &init_cur,
                     rem,
                     force_this,
-                    fixed_spacing,
+                    spacing,
                     depth + 1,
                 );
                 if res.frag_h > 0.0 || force_this {
@@ -4965,6 +5118,7 @@ mod row_pagination {
                 cell_content_heights,
                 header_count: 0,
                 header_height_pt: 0.0,
+                allow_space_of_same_style_in_table: nt.allow_space_of_same_style_in_table,
             }),
             next_cursor,
             used_h,
@@ -4976,9 +5130,9 @@ mod row_pagination {
         start: (usize, CellBlockCursor),
         avail_inner: f64,
         force_progress: bool,
-        fixed_spacing: bool,
+        spacing: CellSpacingOpts,
     ) -> (Vec<CellBuiltBlock>, (usize, CellBlockCursor), f64) {
-        take_cell_blocks_within_depth(blocks, start, avail_inner, force_progress, fixed_spacing, 0)
+        take_cell_blocks_within_depth(blocks, start, avail_inner, force_progress, spacing, 0)
     }
 
     fn take_cell_blocks_within_depth(
@@ -4986,7 +5140,7 @@ mod row_pagination {
         start: (usize, CellBlockCursor),
         avail_inner: f64,
         force_progress: bool,
-        fixed_spacing: bool,
+        spacing: CellSpacingOpts,
         depth: usize,
     ) -> (Vec<CellBuiltBlock>, (usize, CellBlockCursor), f64) {
         let mut out = Vec::new();
@@ -5005,7 +5159,13 @@ mod row_pagination {
                     let is_first = l_idx == 0;
                     let (gap, _, _) = if is_first {
                         let suppress_before = out.is_empty() && b_idx > 0;
-                        cell_para_gap(prev_para, p, suppress_before, fixed_spacing)
+                        cell_para_gap(
+                            prev_para,
+                            p,
+                            suppress_before,
+                            spacing.fixed_spacing,
+                            spacing.allow_same_style_space,
+                        )
                     } else {
                         (0.0, 0.0, false)
                     };
@@ -5089,7 +5249,7 @@ mod row_pagination {
                         (nt_row, nt_active),
                         rem,
                         force_progress && out.is_empty(),
-                        fixed_spacing,
+                        spacing,
                         depth,
                     );
                     if let Some(frag_tbl) = sliced.fragment {
@@ -5114,6 +5274,7 @@ mod row_pagination {
         x0: f64,
         y0: f64,
         fixed_spacing: bool,
+        allow_same_style_space: bool,
         collect_tc: bool,
     }
 
@@ -5307,6 +5468,7 @@ mod row_pagination {
             },
             CellLayoutFlags {
                 fixed_spacing: ctx.pos.fixed_spacing,
+                allow_same_style_space: ctx.pos.allow_same_style_space,
                 collect_tc: ctx.pos.collect_tc,
                 record_settlement: !fr.is_repeated_header,
                 clip_exact: matches!(src_row.height_spec, RowHeightSpec::Exact(_)),
@@ -5368,7 +5530,10 @@ mod row_pagination {
             start_cur.clone(),
             avail_inner,
             ends_group,
-            ctx.pos.fixed_spacing,
+            CellSpacingOpts {
+                fixed_spacing: ctx.pos.fixed_spacing,
+                allow_same_style_space: ctx.pos.allow_same_style_space,
+            },
         );
         if !ends_group {
             carries.insert((fr.src_row_idx, c_idx), next_cur);
@@ -5471,7 +5636,10 @@ mod row_pagination {
             sc,
             avail_inner,
             ends_group,
-            ctx.pos.fixed_spacing,
+            CellSpacingOpts {
+                fixed_spacing: ctx.pos.fixed_spacing,
+                allow_same_style_space: ctx.pos.allow_same_style_space,
+            },
         );
         if !ends_group {
             carries.insert(anchor, next_cur);
@@ -5502,6 +5670,7 @@ mod row_pagination {
             },
             CellLayoutFlags {
                 fixed_spacing: ctx.pos.fixed_spacing,
+                allow_same_style_space: ctx.pos.allow_same_style_space,
                 collect_tc: ctx.pos.collect_tc,
                 record_settlement: true,
                 clip_exact: false,
@@ -5537,6 +5706,7 @@ mod row_pagination {
 
     struct CellLayoutFlags {
         fixed_spacing: bool,
+        allow_same_style_space: bool,
         collect_tc: bool,
         record_settlement: bool,
         clip_exact: bool,
@@ -5562,6 +5732,7 @@ mod row_pagination {
                         p,
                         idx == 0 && flags.suppress_leading_before,
                         flags.fixed_spacing,
+                        flags.allow_same_style_space,
                     );
                     let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
                     let next_para = blocks.get(idx + 1).and_then(|n| match n {
@@ -5585,6 +5756,8 @@ mod row_pagination {
                                 suppress_top: prev_same,
                                 suppress_bottom,
                                 allow_between: prev_same,
+                                suppress_contextual_collapse: flags.allow_same_style_space,
+                                ..ParagraphBorderSuppression::default()
                             },
                         },
                     );
@@ -5628,6 +5801,7 @@ mod row_pagination {
                             x0: nested_x0,
                             y0: cur_y,
                             fixed_spacing: flags.fixed_spacing,
+                            allow_same_style_space: nt.allow_space_of_same_style_in_table,
                             collect_tc: flags.collect_tc,
                         },
                         None,
@@ -7082,5 +7256,170 @@ mod tests {
         assert_eq!(cant_tables.len(), 1);
         assert_eq!(cant_tables[0].0, 1);
         assert!(cant_tables[0].1.rect.y0 < 100.0);
+    }
+
+    #[test]
+    fn compat_table_rules_borders_spacing_autofit_and_obstacles() {
+        // 1) useSingleBorderforContiguousCells: trailing cell's border (or none) overrides leading cell.
+        let border_body = r#"
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:tcBorders><w:right w:val="single" w:sz="48" w:color="FF0000"/></w:tcBorders></w:tcPr>
+                        <w:p><w:r><w:t>Left</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:tcBorders><w:left w:val="single" w:sz="4" w:color="0000FF"/></w:tcBorders></w:tcPr>
+                        <w:p><w:r><w:t>Right</w:t></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+            </w:tbl>
+        "#;
+        let l_bdr_def = layout_wml(border_body, "", "");
+        let t_bdr_def = collect_tables(&l_bdr_def)[0].1;
+        let mid_def = t_bdr_def.borders.first().expect("def middle border");
+        assert_eq!(mid_def.color, crate::RgbColor::new(0xFF, 0x00, 0x00));
+
+        let l_bdr_single = layout_wml(
+            border_body,
+            "",
+            "<w:compat><w:useSingleBorderforContiguousCells/></w:compat>",
+        );
+        let t_bdr_single = collect_tables(&l_bdr_single)[0].1;
+        let mid_single = t_bdr_single.borders.first().expect("single middle border");
+        assert_eq!(mid_single.color, crate::RgbColor::new(0x00, 0x00, 0xFF));
+
+        // 2) allowSpaceOfSameStyleInTable: keeps spaceBefore/spaceAfter between same-style contextualSpacing cell paragraphs.
+        let ctx_styles = r#"
+            <w:style w:type="paragraph" w:styleId="CtxCell">
+                <w:pPr><w:spacing w:before="200" w:after="200"/><w:contextualSpacing/></w:pPr>
+            </w:style>
+        "#;
+        let ctx_body = r#"
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid>
+                <w:tr><w:tc>
+                    <w:p><w:pPr><w:pStyle w:val="CtxCell"/></w:pPr><w:r><w:t>P1</w:t></w:r></w:p>
+                    <w:p><w:pPr><w:pStyle w:val="CtxCell"/></w:pPr><w:r><w:t>P2</w:t></w:r></w:p>
+                </w:tc></w:tr>
+            </w:tbl>
+        "#;
+        let l_ctx_def = layout_wml(ctx_body, ctx_styles, "");
+        let l_ctx_allow = layout_wml(
+            ctx_body,
+            ctx_styles,
+            "<w:compat><w:allowSpaceOfSameStyleInTable/></w:compat>",
+        );
+        let t_ctx_def = collect_tables(&l_ctx_def)[0].1;
+        let t_ctx_allow = collect_tables(&l_ctx_allow)[0].1;
+        assert!(t_ctx_allow.rect.height() > t_ctx_def.rect.height() + 5.0);
+
+        // 3) autofitToFirstFixedWidthCell vs doNotAutofitConstrainedTables:
+        let autofit_body = r#"
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Wider second row</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Wider second col</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+        "#;
+        let l_af_first = layout_wml(
+            autofit_body,
+            "",
+            "<w:compat><w:autofitToFirstFixedWidthCell/></w:compat>",
+        );
+        let t_af_first = collect_tables(&l_af_first)[0].1;
+        assert!((t_af_first.rect.width() - 300.0).abs() < 1.0);
+
+        let l_no_af = layout_wml(
+            autofit_body,
+            "",
+            "<w:compat><w:doNotAutofitConstrainedTables/></w:compat>",
+        );
+        let t_no_af = collect_tables(&l_no_af)[0].1;
+        assert!(t_no_af.rect.width() >= 399.0);
+
+        // 4) doNotAutofitConstrainedTables + layoutRawTableWidth + layoutTableRowsApart with wrapSquare obstacle.
+        let wp_ns = rocx_store::WP_NS;
+        let a_ns = rocx_store::DRAWINGML_NS;
+        let wrap_obs = format!(
+            r#"<w:p>
+                <w:pPr><w:spacing w:after="720"/></w:pPr>
+                <w:r><w:drawing>
+                    <wp:anchor xmlns:wp="{wp_ns}" allowOverlap="1" behindDoc="0" distT="0" distB="0" distL="0" distR="0" relativeHeight="0" simplePos="0">
+                        <wp:simplePos x="0" y="0"/>
+                        <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="paragraph"><wp:posOffset>457200</wp:posOffset></wp:positionV>
+                        <wp:extent cx="1828800" cy="914400"/>
+                        <wp:effectExtent l="0" t="0" r="0" b="0"/>
+                        <wp:wrapSquare wrapText="bothSides" distT="0" distB="0" distL="0" distR="0"/>
+                        <wp:docPr id="1" name="Obs"/>
+                        <a:graphic xmlns:a="{a_ns}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"/></a:graphic>
+                    </wp:anchor>
+                </w:drawing></w:r>
+                <w:r><w:t>Lead para</w:t></w:r>
+            </w:p>
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="3600" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3600"/></w:tblGrid>
+                <w:tr><w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr><w:tc><w:p><w:r><w:t>Row 0</w:t></w:r></w:p></w:tc></w:tr>
+                <w:tr><w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr><w:tc><w:p><w:r><w:t>Row 1</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>"#
+        );
+        let l_raw = layout_wml(&wrap_obs, "", "<w:compat><w:layoutRawTableWidth/></w:compat>");
+        let l_def_obs = layout_wml(&wrap_obs, "", "");
+        let t_raw = collect_tables(&l_raw)[0].1;
+        let t_def_obs = collect_tables(&l_def_obs)[0].1;
+        assert!(t_raw.rect.y0 < t_def_obs.rect.y0 - 10.0);
+
+        let l_no_squeeze = layout_wml(
+            &wrap_obs,
+            "",
+            "<w:compat><w:doNotAutofitConstrainedTables/><w:layoutRawTableWidth/></w:compat>",
+        );
+        let t_no_squeeze = collect_tables(&l_no_squeeze)[0].1;
+        // doNotAutofitConstrainedTables refuses to squeeze beside obstacle and clears below it.
+        assert!((t_no_squeeze.rect.x0 - 72.0).abs() < 1.0);
+        assert!(t_no_squeeze.rect.y0 >= 180.0);
+
+        // layoutTableRowsApart: row 0 fits above a mid-column obstacle while row 1 clears below it as a separate fragment.
+        let apart_obs = format!(
+            r#"<w:p>
+                <w:r><w:drawing>
+                    <wp:anchor xmlns:wp="{wp_ns}" allowOverlap="1" behindDoc="0" distT="0" distB="0" distL="0" distR="0" relativeHeight="0" simplePos="0">
+                        <wp:simplePos x="0" y="0"/>
+                        <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="paragraph"><wp:posOffset>508000</wp:posOffset></wp:positionV>
+                        <wp:extent cx="5000000" cy="600000"/>
+                        <wp:effectExtent l="0" t="0" r="0" b="0"/>
+                        <wp:wrapSquare wrapText="bothSides" distT="0" distB="0" distL="0" distR="0"/>
+                        <wp:docPr id="2" name="MidObs"/>
+                        <a:graphic xmlns:a="{a_ns}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"/></a:graphic>
+                    </wp:anchor>
+                </w:drawing></w:r>
+                <w:r><w:t>Lead</w:t></w:r>
+            </w:p>
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="3600" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3600"/></w:tblGrid>
+                <w:tr><w:trPr><w:trHeight w:val="400" w:hRule="exact"/></w:trPr><w:tc><w:p><w:r><w:t>Row 0 above</w:t></w:r></w:p></w:tc></w:tr>
+                <w:tr><w:trPr><w:trHeight w:val="400" w:hRule="exact"/></w:trPr><w:tc><w:p><w:r><w:t>Row 1 below</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>"#
+        );
+        let l_apart = layout_wml(&apart_obs, "", "<w:compat><w:layoutTableRowsApart/></w:compat>");
+        let apart_tbls = collect_tables(&l_apart);
+        assert_eq!(apart_tbls.len(), 2, "layoutTableRowsApart splits rows around mid-table obstacle on same page");
+        assert_eq!(apart_tbls[0].0, 0);
+        assert_eq!(apart_tbls[1].0, 0);
+        assert!(apart_tbls[1].1.rect.y0 > apart_tbls[0].1.rect.y1 + 20.0);
     }
 }

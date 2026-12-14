@@ -150,6 +150,7 @@ struct SingleBlockReuseRecord {
     next_para_sig: u64,
     wrap_obstacles_sig: u64,
     col_bottom_pt: f64,
+    entry_after_explicit_page_break: bool,
     block: BlockBox,
     settlement_delta: SingleBlockSettlementDelta,
 }
@@ -179,6 +180,7 @@ struct PageRecord {
     is_first_page_of_section: bool,
     wrap_obstacles_entry_empty: bool,
     ended_by_explicit_break: bool,
+    entry_after_explicit_page_break: bool,
     receives_fn_overflow_from_prev: bool,
     endnote_sites_on_page: Vec<(usize, i32)>,
     entry_pending_endnotes: Vec<i32>,
@@ -398,6 +400,7 @@ pub(crate) struct PreItemCheckpoint {
     pre_last_para_in_col: Option<Arc<BuiltParagraphLines>>,
     pre_continued_border_para: Option<Arc<BuiltParagraphLines>>,
     at_clean_fresh_page_top: bool,
+    entry_after_explicit_page_break: bool,
     pending_endnotes: Vec<i32>,
     seen_endnotes: BTreeSet<i32>,
     fresh_page_settlement: Option<FieldSettlementState>,
@@ -429,6 +432,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         pre_last_para_in_col,
         pre_continued_border_para,
         fresh_top,
+        after_explicit_pg_brk,
     ) = if let Some(ap) = pages_in_prog.last() {
         let fresh = is_ap_clean_fresh_page_top(ap);
         (
@@ -442,6 +446,7 @@ pub(crate) fn capture_pre_item_checkpoint(
             ap.last_para_in_col.clone(),
             ap.continued_border_para.clone(),
             fresh,
+            ap.after_explicit_page_break,
         )
     } else {
         (
@@ -454,6 +459,7 @@ pub(crate) fn capture_pre_item_checkpoint(
             false,
             None,
             None,
+            false,
             false,
         )
     };
@@ -474,6 +480,7 @@ pub(crate) fn capture_pre_item_checkpoint(
         pre_last_para_in_col,
         pre_continued_border_para,
         at_clean_fresh_page_top: fresh_top,
+        entry_after_explicit_page_break: after_explicit_pg_brk,
         pending_endnotes: endnotes.pending.clone(),
         seen_endnotes: endnotes.seen.clone(),
         fresh_page_settlement: need_entry_settlement.then(|| settlement.clone()),
@@ -514,6 +521,7 @@ struct DraftPageState {
     starts_mid_item: bool,
     starts_on_toc_synth: bool,
     ended_by_explicit_break: bool,
+    entry_after_explicit_page_break: bool,
     wrap_obstacles_entry_empty: bool,
     entry_pending_endnotes: Vec<i32>,
     entry_seen_endnotes: BTreeSet<i32>,
@@ -532,6 +540,7 @@ impl DraftPageState {
             starts_mid_item: false,
             starts_on_toc_synth: false,
             ended_by_explicit_break: false,
+            entry_after_explicit_page_break: false,
             wrap_obstacles_entry_empty: true,
             entry_pending_endnotes: Vec::new(),
             entry_seen_endnotes: BTreeSet::new(),
@@ -1167,6 +1176,7 @@ impl<'a> IncrementalRunHooks<'a> {
                 starts_mid_item: false,
                 starts_on_toc_synth: false,
                 ended_by_explicit_break: false,
+                entry_after_explicit_page_break: target_rec.entry_after_explicit_page_break,
                 wrap_obstacles_entry_empty: true,
                 entry_pending_endnotes: target_rec.entry_pending_endnotes.clone(),
                 entry_seen_endnotes: target_rec.entry_seen_endnotes.clone(),
@@ -1260,6 +1270,7 @@ impl<'a> IncrementalRunHooks<'a> {
             && ap.section_index == old_rec.section_index
             && ap.active_band_section_index == ap.section_index
             && ap.section_page_index == old_rec.section_page_index
+            && ap.after_explicit_page_break == old_rec.entry_after_explicit_page_break
             && *curr_sec_spec_d == old_rec.sec_spec_digest
             && curr_entry_ln_state == old_rec.entry_line_counter
             && !old_rec.receives_fn_overflow_from_prev
@@ -1407,6 +1418,7 @@ impl<'a> IncrementalRunHooks<'a> {
             || ap.raw_spec.v_align != PageVerticalAlign::Top
             || ap.page_index != reuse.page_idx
             || ap.cur_col_idx != reuse.col_idx
+            || ap.after_explicit_page_break != reuse.entry_after_explicit_page_break
             || (ap.cursor_y - reuse.entry_cursor_y).abs() > 1e-9
         {
             return false;
@@ -1438,6 +1450,7 @@ impl<'a> IncrementalRunHooks<'a> {
         ap.col_blocks[col_idx].push(reuse.block.clone());
         ap.cursor_y = reuse.post_cursor_y;
         ap.continued_border_para = None;
+        ap.after_explicit_page_break = false;
         ap.last_para_in_col = match item {
             PendingSectionItem::Paragraph { para, .. } => Some(Arc::clone(para)),
             PendingSectionItem::Table { .. } | PendingSectionItem::SubDocument { .. } => None,
@@ -1525,6 +1538,11 @@ impl<'a> IncrementalRunHooks<'a> {
                             })
                     } else {
                         pre_ck.wrap_obstacles_len == 0 && !pre_ck.drop_cap_state_active
+                    };
+                    entry.entry_after_explicit_page_break = if is_pg_brk_before_landing {
+                        false
+                    } else {
+                        pre_ck.entry_after_explicit_page_break
                     };
                     entry.entry_pending_endnotes = pre_ck.pending_endnotes.clone();
                     entry.entry_seen_endnotes = pre_ck.seen_endnotes.clone();
@@ -1679,6 +1697,8 @@ impl<'a> IncrementalRunHooks<'a> {
                 is_first_page_of_section: is_first_of_sec,
                 wrap_obstacles_entry_empty: draft.is_some_and(|d| d.wrap_obstacles_entry_empty),
                 ended_by_explicit_break,
+                entry_after_explicit_page_break: draft
+                    .is_some_and(|d| d.entry_after_explicit_page_break),
                 receives_fn_overflow_from_prev: ap.receives_fn_overflow_from_prev,
                 endnote_sites_on_page,
                 entry_pending_endnotes: entry_pending,
@@ -3610,6 +3630,7 @@ fn make_fresh_entry_active_page(
     ap.band_top_pt = res.effective_top_pt;
     ap.cursor_y = res.effective_top_pt;
     ap.wrap_obstacles = res.wrap_obstacles;
+    ap.after_explicit_page_break = rec.entry_after_explicit_page_break;
     Ok(ap)
 }
 
@@ -3751,6 +3772,7 @@ fn build_single_block_reuse(
         next_para_sig: compute_opt_para_sig(next_para_opt),
         wrap_obstacles_sig: pre_ck.wrap_obstacles_sig,
         col_bottom_pt,
+        entry_after_explicit_page_break: pre_ck.entry_after_explicit_page_break,
         block,
         settlement_delta: delta,
     })
@@ -4041,6 +4063,7 @@ fn compute_para_neighbor_sig(p: &BuiltParagraphLines) -> u64 {
             u8::from(p.para_style.widow_control()),
             u8::from(p.para_style.page_break_before()),
             u8::from(p.para_style.contextual_spacing()),
+            u8::from(p.para_style.mirror_indents()),
             u8::from(p.para_style.borders.is_some()),
             u8::from(p.only_page_break),
         ],
