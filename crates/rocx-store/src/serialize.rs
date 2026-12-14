@@ -825,6 +825,9 @@ fn days_in_month(year: u32, month: u32) -> Option<u32> {
 }
 
 fn parse_tz_suffix(raw: &str) -> Option<String> {
+    if !raw.is_ascii() {
+        return None;
+    }
     if raw.is_empty() || raw.eq_ignore_ascii_case("Z") {
         return Some("Z".to_owned());
     }
@@ -864,7 +867,7 @@ fn split_fraction_and_tz(rest: &str) -> Option<(&str, &str)> {
 }
 
 fn parse_time_part(time: &str) -> Option<(u32, u32, u32, &str, &str)> {
-    if time.len() < 5 || time.as_bytes().get(2) != Some(&b':') {
+    if !time.is_ascii() || time.len() < 5 || time.as_bytes().get(2) != Some(&b':') {
         return None;
     }
     let hour = parse_ascii_digits(&time[..2])?;
@@ -894,7 +897,8 @@ fn parse_time_part(time: &str) -> Option<(u32, u32, u32, &str, &str)> {
 #[must_use]
 pub fn normalize_iso8601_datetime(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.len() < 10
+    if !trimmed.is_ascii()
+        || trimmed.len() < 10
         || trimmed.as_bytes().get(4) != Some(&b'-')
         || trimmed.as_bytes().get(7) != Some(&b'-')
     {
@@ -1519,6 +1523,16 @@ mod tests {
         );
         assert_eq!(normalize_iso8601_datetime("2025-02-29"), None);
         assert_eq!(normalize_iso8601_datetime("not-a-date"), None);
+        for multibyte in [
+            "2026-03-€a",
+            "2026-03-15T12:€",
+            "2026-03-15T12:34:€",
+            "2026-03-15T12:30:00+€a",
+            "2026-€-15",
+            "€2026-03-15",
+        ] {
+            assert_eq!(normalize_iso8601_datetime(multibyte), None, "{multibyte}");
+        }
     }
 
     #[test]
@@ -1659,7 +1673,7 @@ mod tests {
         );
 
         let bad_date_xml = format!(
-            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:ins w:id="1" w:date="not-a-date"/></w:p></w:body></w:document>"#
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:ins w:id="1" w:date="not-a-date"/><w:ins w:id="2" w:date="2026-03-€a"/></w:p></w:body></w:document>"#
         );
         let bad_raw = read_xml_bounded(bad_date_xml.as_bytes(), &ResourceLimits::DEFAULT).unwrap();
         let bad_part = build_ooxml_part(
@@ -1673,8 +1687,9 @@ mod tests {
             serialize_ooxml_part_with_conformance(&bad_part, OoxmlConformance::Strict).unwrap();
         let bad_str = std::str::from_utf8(&bad_bytes).unwrap();
         assert!(bad_str.contains(r#"w:date="not-a-date""#));
-        assert_eq!(bad_warnings.len(), 1);
-        assert!(bad_warnings[0].message.contains("ISO 8601"));
+        assert!(bad_str.contains(r#"w:date="2026-03-€a""#));
+        assert_eq!(bad_warnings.len(), 2);
+        assert!(bad_warnings.iter().all(|w| w.message.contains("ISO 8601")));
 
         let custom_xml = format!(
             r#"<Properties xmlns="{CUSTOM_PROPS_NS}" xmlns:vt="{VT_NS}"><property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="ReviewedAt"><vt:filetime>2026-07-04 08:00:00</vt:filetime></property></Properties>"#
