@@ -695,6 +695,7 @@ struct ChunkMeasureState {
     last_char_style: Option<(char, ResolvedRunStyle)>,
     ends_with_hyphen: bool,
     has_trailing_space: bool,
+    has_leading_non_text: bool,
 }
 
 fn build_chunk_from_slices(
@@ -712,7 +713,8 @@ fn build_chunk_from_slices(
         measure_chunk_slice(ctx, seg_atoms, slice, is_last, &mut state)?;
     }
 
-    let leading_top_punct_compress_w = if ctx.para_style.top_line_punct()
+    let leading_top_punct_compress_w = if !state.has_leading_non_text
+        && ctx.para_style.top_line_punct()
         && !ctx.para_style.bidi()
         && ctx.vertical_mode == VerticalLayoutMode::Horizontal
         && let Some((first_ch, ref st)) = state.first_char_style
@@ -778,6 +780,9 @@ fn measure_chunk_slice(
             measure_text_slice(ctx, sub, &txt.style, is_last, state)
         }
         ChunkSlice::Drawing(d) => {
+            if state.first_char_style.is_none() {
+                state.has_leading_non_text = true;
+            }
             state.full_w += d.width_pt;
             state.trimmed_w = state.full_w;
             state.prev_text_end = None;
@@ -787,6 +792,9 @@ fn measure_chunk_slice(
             Ok(())
         }
         ChunkSlice::AttachmentCard(c) => {
+            if state.first_char_style.is_none() {
+                state.has_leading_non_text = true;
+            }
             state.full_w += c.card.rect.width();
             state.trimmed_w = state.full_w;
             state.prev_text_end = None;
@@ -796,6 +804,9 @@ fn measure_chunk_slice(
             Ok(())
         }
         ChunkSlice::Math(m) => {
+            if state.first_char_style.is_none() {
+                state.has_leading_non_text = true;
+            }
             state.full_w += m.math.rect.width();
             state.trimmed_w = state.full_w;
             state.prev_text_end = None;
@@ -805,6 +816,9 @@ fn measure_chunk_slice(
             Ok(())
         }
         ChunkSlice::NoteRef(nr) => {
+            if state.first_char_style.is_none() {
+                state.has_leading_non_text = true;
+            }
             let label = resolve_note_ref_label(nr, ctx.note_marks, ctx.active_note_id);
             let nr_style = note_ref_run_style(nr);
             if !label.is_empty() {
@@ -818,6 +832,9 @@ fn measure_chunk_slice(
             Ok(())
         }
         ChunkSlice::NoteSeparator(ns) => {
+            if state.first_char_style.is_none() {
+                state.has_leading_non_text = true;
+            }
             state.full_w += note_separator_rule_width(ctx.col_width, ns.is_continuation);
             state.trimmed_w = state.full_w;
             state.prev_text_end = None;

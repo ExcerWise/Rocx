@@ -751,17 +751,11 @@ impl KinsokuSettings {
 
     #[must_use]
     pub fn start_forbidden_override(&self, locale: CjkLocale, lang_tag: Option<&str>) -> Option<&str> {
-        if self.strict_first_and_last_chars {
-            return None;
-        }
         lookup_kinsoku_list(&self.no_line_breaks_before, locale, lang_tag)
     }
 
     #[must_use]
     pub fn end_forbidden_override(&self, locale: CjkLocale, lang_tag: Option<&str>) -> Option<&str> {
-        if self.strict_first_and_last_chars {
-            return None;
-        }
         lookup_kinsoku_list(&self.no_line_breaks_after, locale, lang_tag)
     }
 }
@@ -4489,5 +4483,34 @@ mod tests {
         assert!((p_override.indent_left_pt - 35.0).abs() < 1e-6);
         assert!((p_override.indent_right_pt - 14.0).abs() < 1e-6);
         assert!((p_override.indent_hanging_pt - 21.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn strict_first_and_last_chars_coexists_with_custom_kinsoku_overrides() {
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let strict_settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}">
+                <w:strictFirstAndLastChars/>
+                <w:noLineBreaksBefore w:lang="ja-JP" w:val="。、★"/>
+                <w:noLineBreaksAfter w:lang="ja-JP" w:val="「☆"/>
+            </w:settings>"#
+        );
+        let pkg_strict = build_test_pkg(&doc, &styles, &strict_settings, None, None);
+        let compat = CompatibilityProfile::from_package(&pkg_strict);
+        let c_strict = StyleCascade::from_package(&pkg_strict, &ThemeCatalog::default(), &compat);
+        assert!(c_strict.kinsoku_settings().strict_first_and_last_chars);
+        assert_eq!(
+            c_strict
+                .kinsoku_settings()
+                .start_forbidden_override(super::CjkLocale::JaJp, Some("ja-JP")),
+            Some("。、★")
+        );
+        assert_eq!(
+            c_strict
+                .kinsoku_settings()
+                .end_forbidden_override(super::CjkLocale::JaJp, Some("ja-JP")),
+            Some("「☆")
+        );
     }
 }

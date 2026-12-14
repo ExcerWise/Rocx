@@ -3867,7 +3867,7 @@ fn consume_next_line_atoms(
         0.0
     };
     let mut prev_text_end: Option<(char, ResolvedRunStyle)> = None;
-    let mut top_punct_bonus: Option<f64> = None;
+    let mut top_punct_checked = false;
 
     while *atom_idx < work.len() {
         match work[*atom_idx].clone() {
@@ -3989,23 +3989,24 @@ fn consume_next_line_atoms(
                         })
                     })
                     .unwrap_or(0.0);
-                let top_bonus =
-                    resolve_line_top_punct_bonus(ctx, &cur, &txt, &mut top_punct_bonus)?;
-                let eff_avail = avail + top_bonus;
+                if !top_punct_checked {
+                    top_punct_checked = true;
+                    cur_w -= resolve_line_top_punct_bonus(ctx, line_idx, &cur, &txt)?;
+                }
                 let full_w = measure_text_advance(ctx, &txt.text, &txt.style)?;
                 let fit_w = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) {
                     full_w
                 } else {
                     measure_text_advance(ctx, txt.text.trim_end_matches(' '), &txt.style)?
                 };
-                let fits_line = cur_w + boundary_gap + fit_w <= eff_avail + 1e-6
+                let fits_line = cur_w + boundary_gap + fit_w <= avail + 1e-6
                     || txt.text.is_empty()
                     || atom_fits_with_overflow_punct(
                         ctx,
                         &txt,
                         cur_w + boundary_gap,
                         fit_w,
-                        eff_avail,
+                        avail,
                     )?;
                 if fits_line {
                     if let Some(split) = peek_cross_atom_kinsoku_split(
@@ -4013,7 +4014,7 @@ fn consume_next_line_atoms(
                         work,
                         *atom_idx,
                         &txt,
-                        (cur_w + boundary_gap, fit_w, eff_avail),
+                        (cur_w + boundary_gap, fit_w, avail),
                     )? {
                         return apply_split_outcome(work, atom_idx, cur, split);
                     }
@@ -4024,14 +4025,14 @@ fn consume_next_line_atoms(
                     cur.push(LineAtom::Text(txt));
                     *atom_idx += 1;
                 } else {
-                    let rem = (eff_avail - cur_w - boundary_gap).max(0.0);
+                    let rem = (avail - cur_w - boundary_gap).max(0.0);
                     let split = split_text_atom_at_width(
                         ctx,
                         &txt,
                         LineSplitInputs {
                             cur_w,
                             boundary_gap,
-                            avail: eff_avail,
+                            avail,
                             rem,
                             line_idx,
                             allow_auto_hyphen,
@@ -4672,9 +4673,8 @@ pub(crate) fn collect_text_break_candidates<'a>(
         }
         out.push(byte_idx);
     }
-    let has_override = !ctx.kinsoku_settings.strict_first_and_last_chars
-        && (!ctx.kinsoku_settings.no_line_breaks_before.is_empty()
-            || !ctx.kinsoku_settings.no_line_breaks_after.is_empty());
+    let has_override = !ctx.kinsoku_settings.no_line_breaks_before.is_empty()
+        || !ctx.kinsoku_settings.no_line_breaks_after.is_empty();
     if !asian_rules || has_override {
         for (byte_idx, next_ch) in text.char_indices().skip(1) {
             let Some(prev_ch) = text[..byte_idx].chars().next_back() else {
@@ -4698,16 +4698,30 @@ pub(crate) fn collect_text_break_candidates<'a>(
     out
 }
 
+fn next_immediate_text_atom(atoms: &[LineAtom]) -> Option<&TextAtom> {
+    for atom in atoms {
+        match atom {
+            LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => continue,
+            LineAtom::Text(nt) if nt.text.is_empty() => continue,
+            LineAtom::Text(nt) => return Some(nt),
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn resolve_line_top_punct_bonus(
     ctx: &LineBuildCtx<'_>,
+    line_idx: usize,
     cur: &[LineAtom],
     txt: &TextAtom,
-    cached_bonus: &mut Option<f64>,
 ) -> Result<f64, LayoutError> {
-    if let Some(b) = *cached_bonus {
-        return Ok(b);
-    }
-    if cur.iter().any(atom_has_visible_width)
+    let has_marker_prefix = line_idx == 0
+        && ctx
+            .marker
+            .is_some_and(|m| !m.marker_text.is_empty() || m.pic_bullet.is_some());
+    if has_marker_prefix
+        || cur.iter().any(atom_has_visible_width)
         || !ctx.para_style.top_line_punct()
         || ctx.para_style.bidi()
         || ctx.vertical_mode != VerticalLayoutMode::Horizontal
@@ -4719,11 +4733,8 @@ fn resolve_line_top_punct_bonus(
     {
         let mut buf = [0u8; 4];
         let adv = measure_text_advance(ctx, first_ch.encode_utf8(&mut buf), &txt.style)?;
-        let bonus = (adv * 0.5).max(0.0);
-        *cached_bonus = Some(bonus);
-        return Ok(bonus);
+        return Ok((adv * 0.5).max(0.0));
     }
-    *cached_bonus = Some(0.0);
     Ok(0.0)
 }
 
@@ -4805,11 +4816,7 @@ fn peek_cross_atom_kinsoku_split(
     if !is_asian_break_rules_active(ctx) || txt.text.chars().count() < 2 {
         return Ok(None);
     }
-    let Some(next_txt) = work[atom_idx + 1..].iter().find_map(|a| match a {
-        LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => None,
-        LineAtom::Text(nt) if !nt.text.is_empty() => Some(nt),
-        _ => None,
-    }) else {
+    let Some(next_txt) = next_immediate_text_atom(&work[atom_idx + 1..]) else {
         return Ok(None);
     };
     let Some(last_ch) = txt.text.chars().next_back() else {
@@ -6095,6 +6102,11 @@ fn build_single_line_box_in_bounds(
                 merge_shifted_segment(seg, seg_start_rel, &mut tabbed_out);
                 pen_rel = seg_start_rel + seg_w;
             } else {
+                let run_start = all_runs.len();
+                let spacer_start = all_spacers.len();
+                let sh_start = shadings.len();
+                let bd_start = inline_borders.len();
+                let mark_start = line_marks.point_marks.len();
                 let mut unused_decimal_x: Option<f64> = None;
                 let seg_w = layout_visual_segment(
                     ctx,
@@ -6111,13 +6123,21 @@ fn build_single_line_box_in_bounds(
                         first_decimal_x_pt: &mut unused_decimal_x,
                     },
                 )?;
+                let has_prefix_item = seg_idx > 0
+                    || list_bullet_image.is_some()
+                    || spacer_start > 0
+                    || run_start > 0;
                 let compressed_w = apply_top_line_punct_if_needed(
                     ctx,
                     seg_atoms,
-                    list_bullet_image.is_some() || !all_spacers.is_empty(),
-                    &mut all_runs,
-                    &mut shadings,
-                    &mut inline_borders,
+                    has_prefix_item,
+                    TopLinePunctTargets {
+                        runs: &mut all_runs[run_start..],
+                        spacers: &mut all_spacers[spacer_start..],
+                        shadings: &mut shadings[sh_start..],
+                        inline_borders: &mut inline_borders[bd_start..],
+                        point_marks: &mut line_marks.point_marks[mark_start..],
+                    },
                 );
                 pen_rel += (seg_w - compressed_w).max(0.0);
             }
@@ -7911,33 +7931,37 @@ struct SubrunEmitSpec<'a> {
     vertical_orientation: VerticalRunOrientation,
 }
 
+struct TopLinePunctTargets<'a> {
+    runs: &'a mut [PositionedRun],
+    spacers: &'a mut [InlineSpacerBox],
+    shadings: &'a mut [ShadingBox],
+    inline_borders: &'a mut [BorderBox],
+    point_marks: &'a mut [PointMarkRef],
+}
+
 fn apply_top_line_punct_if_needed(
     ctx: &LineBuildCtx<'_>,
     seg_atoms: &[LineAtom],
     has_prefix_item: bool,
-    runs: &mut [PositionedRun],
-    shadings: &mut [ShadingBox],
-    inline_borders: &mut [BorderBox],
+    targets: TopLinePunctTargets<'_>,
 ) -> f64 {
     if has_prefix_item
-        || (ctx.marker.is_some() && !runs.is_empty() && runs[0].kind == PositionedRunKind::ListMarker)
         || !ctx.para_style.top_line_punct()
         || ctx.para_style.bidi()
         || ctx.vertical_mode != VerticalLayoutMode::Horizontal
     {
         return 0.0;
     }
-    let Some(first_ch) = seg_atoms.iter().find_map(|a| match a {
-        LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => None,
-        LineAtom::Text(t) if !t.text.is_empty() => t.text.chars().next(),
-        _ => None,
-    }) else {
+    let Some(first_txt) = next_immediate_text_atom(seg_atoms) else {
+        return 0.0;
+    };
+    let Some(first_ch) = first_txt.text.chars().next() else {
         return 0.0;
     };
     if !is_ea_opening_punct(first_ch) {
         return 0.0;
     }
-    let Some(first_run) = runs.first_mut() else {
+    let Some(first_run) = targets.runs.first_mut() else {
         return 0.0;
     };
     if first_run.kind != PositionedRunKind::Text || first_run.glyphs.is_empty() {
@@ -7953,17 +7977,23 @@ fn apply_top_line_punct_if_needed(
         g.x_pt -= compress as f32;
     }
     first_run.width_pt = (first_run.width_pt - compress).max(0.0);
-    for r in runs.iter_mut().skip(1) {
+    for r in targets.runs.iter_mut().skip(1) {
         shift_run_x(r, -compress);
     }
-    for sh in shadings.iter_mut() {
+    for sp in targets.spacers.iter_mut() {
+        sp.x_pt -= compress;
+    }
+    for pm in targets.point_marks.iter_mut() {
+        pm.x_pt -= compress;
+    }
+    for sh in targets.shadings.iter_mut() {
         if sh.rect.x0 >= first_x1 - 1e-4 {
             sh.rect = Rect::new(sh.rect.x0 - compress, sh.rect.y0, sh.rect.x1 - compress, sh.rect.y1);
         } else if (sh.rect.x0 - first_x0).abs() <= 1e-4 {
             sh.rect = Rect::new(sh.rect.x0, sh.rect.y0, (sh.rect.x1 - compress).max(sh.rect.x0), sh.rect.y1);
         }
     }
-    for b in inline_borders.iter_mut() {
+    for b in targets.inline_borders.iter_mut() {
         if b.rect.x0 >= first_x1 - 1e-4 {
             b.rect = Rect::new(b.rect.x0 - compress, b.rect.y0, b.rect.x1 - compress, b.rect.y1);
         } else if (b.rect.x0 - first_x0).abs() <= 1e-4 {

@@ -433,3 +433,170 @@ fn d12_incremental_parity_holds_for_ea_typography_and_doc_grid_edits() {
     let full1 = layout_document_full(&snap1, &measurer, None, &opts).expect("full1");
     assert_eq!(inc1.pages, full1.pages);
 }
+
+#[test]
+fn cross_atom_kinsoku_does_not_split_across_tab_break_or_inline_drawing() {
+    let styles = normal_styles_xml(24);
+    let empty_settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+
+    let probe_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:r><w:t>あいうえおかきく</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="12240" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let probe = first_para(&build_pkg(&probe_doc, &styles, &empty_settings));
+    let w_8 = probe.lines[0].runs[0].width_pt;
+    let col_8_twips = ((w_8 + 0.5 + 36.0) * 20.0).round() as u32;
+
+    // 152400 EMUs = 12pt inline drawing spacer.
+    let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    let inline_drawing = format!(
+        r#"<w:drawing><wp:inline xmlns:wp="{wp_ns}"><wp:extent cx="152400" cy="152400"/><wp:docPr id="1" name="Dot"/></wp:inline></w:drawing>"#
+    );
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:pPr><w:overflowPunct w:val="0"/></w:pPr>
+                <w:r><w:rPr><w:lang w:eastAsia="ja-JP"/></w:rPr><w:t>あいうえおかきく</w:t><w:tab/><w:t>。</w:t></w:r>
+            </w:p>
+            <w:p><w:pPr><w:overflowPunct w:val="0"/></w:pPr>
+                <w:r><w:rPr><w:lang w:eastAsia="ja-JP"/></w:rPr><w:t>あいうえおかきく</w:t><w:br/><w:t>。</w:t></w:r>
+            </w:p>
+            <w:p><w:pPr><w:overflowPunct w:val="0"/></w:pPr>
+                <w:r><w:rPr><w:lang w:eastAsia="ja-JP"/></w:rPr><w:t>あいうえおかきく</w:t>{inline_drawing}<w:t>。</w:t></w:r>
+            </w:p>
+            <w:sectPr><w:pgSz w:w="{col_8_twips}" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg(&doc, &styles, &empty_settings);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let blocks = &layout.pages[0].columns[0].blocks;
+    for (idx, label) in [(0, "tab"), (1, "br"), (2, "inline_drawing")] {
+        let BlockBox::Paragraph(p) = &blocks[idx] else {
+            panic!("expected paragraph {idx}");
+        };
+        assert_eq!(
+            p.lines[0].runs[0].glyphs.len(),
+            8,
+            "kinsoku must NOT pull 'く' across {label} onto next line"
+        );
+    }
+}
+
+#[test]
+fn top_line_punct_shifts_trailing_spacer_and_skips_leading_note_ref() {
+    let styles = normal_styles_xml(24);
+    let empty_settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+    let inline_drawing = format!(
+        r#"<w:drawing><wp:inline xmlns:wp="{wp_ns}"><wp:extent cx="152400" cy="152400"/><wp:docPr id="1" name="Dot"/></wp:inline></w:drawing>"#
+    );
+
+    // 1) Leading '「' with a trailing inline drawing spacer on the same line:
+    // topLinePunct must compress '「' AND shift the trailing inline spacer left by compress_pt.
+    let doc_on = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:pPr><w:topLinePunct/></w:pPr>
+                <w:r><w:t>「あいうえおか</w:t>{inline_drawing}</w:r>
+            </w:p>
+            <w:sectPr><w:pgSz w:w="12240" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let doc_off = doc_on.replace("<w:topLinePunct/>", "");
+    let p_on = first_para(&build_pkg(&doc_on, &styles, &empty_settings));
+    let p_off = first_para(&build_pkg(&doc_off, &styles, &empty_settings));
+    let compress = f64::from(p_off.lines[0].runs[0].glyphs[0].advance_pt) * 0.5;
+    assert!(compress > 1.0);
+    assert_eq!(p_on.lines[0].spacers.len(), 1);
+    assert_eq!(p_off.lines[0].spacers.len(), 1);
+    let sp_on_x = p_on.lines[0].spacers[0].x_pt;
+    let sp_off_x = p_off.lines[0].spacers[0].x_pt;
+    assert!(
+        ((sp_off_x - sp_on_x) - compress).abs() < 0.05,
+        "trailing inline spacer must shift left by {compress}: off={sp_off_x}, on={sp_on_x}"
+    );
+
+    // Tight column fits "「あいう" + drawing on 1 line with topLinePunct (uses width bonus).
+    let tight_w = p_on.lines[0].spacers[0].x_pt + p_on.lines[0].spacers[0].width_pt - 18.0 + 0.5;
+    let tight_twips = ((tight_w + 36.0) * 20.0).round() as u32;
+    let doc_tight_on = doc_on.replace(r#"w:w="12240""#, &format!(r#"w:w="{tight_twips}""#));
+    let doc_tight_off = doc_off.replace(r#"w:w="12240""#, &format!(r#"w:w="{tight_twips}""#));
+    let p_tight_on = first_para(&build_pkg(&doc_tight_on, &styles, &empty_settings));
+    let p_tight_off = first_para(&build_pkg(&doc_tight_off, &styles, &empty_settings));
+    assert_eq!(p_tight_on.lines.len(), 1);
+    assert_eq!(p_tight_off.lines.len(), 2);
+
+    // 2) Leading NoteRef (<w:footnoteReference w:id="1"/>) followed by "「あいう":
+    // topLinePunct must NOT compress the footnote marker run.
+    let doc_fn_on = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:pPr><w:topLinePunct/></w:pPr>
+                <w:r><w:footnoteReference w:id="1"/><w:t>「あいう</w:t></w:r>
+            </w:p>
+            <w:sectPr><w:pgSz w:w="12240" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let doc_fn_off = doc_fn_on.replace("<w:topLinePunct/>", "");
+    let p_fn_on = first_para(&build_pkg(&doc_fn_on, &styles, &empty_settings));
+    let p_fn_off = first_para(&build_pkg(&doc_fn_off, &styles, &empty_settings));
+    assert!(
+        (p_fn_on.lines[0].runs[0].width_pt - p_fn_off.lines[0].runs[0].width_pt).abs() < 1e-6,
+        "leading NoteRef run must not be compressed by topLinePunct"
+    );
+    assert!(
+        (f64::from(p_fn_on.lines[0].runs[0].glyphs[0].x_pt) - p_fn_on.lines[0].runs[0].x_pt).abs()
+            < 1e-4,
+        "leading NoteRef glyph must remain unshifted"
+    );
+}
+
+#[test]
+fn strict_first_and_last_chars_coexists_with_custom_no_line_breaks_before_and_after() {
+    let styles = normal_styles_xml(24);
+    let empty_settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let strict_custom_settings = format!(
+        r#"<w:settings xmlns:w="{WML_NS}">
+            <w:strictFirstAndLastChars/>
+            <w:noLineBreaksBefore w:lang="ja-JP" w:val="★。、"/>
+            <w:noLineBreaksAfter w:lang="ja-JP" w:val="☆「"/>
+        </w:settings>"#
+    );
+
+    let probe_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:r><w:t>あいうえおかきく</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="12240" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let probe = first_para(&build_pkg(&probe_doc, &styles, &empty_settings));
+    let w_8: f64 = probe.lines[0].runs[0].glyphs[..8]
+        .iter()
+        .map(|g| f64::from(g.advance_pt))
+        .sum();
+    let col_8_twips = ((w_8 + 0.5 + 36.0) * 20.0).round() as u32;
+
+    let before_text = "あいうえおかきく★さし";
+    let before_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:p><w:pPr><w:overflowPunct w:val="0"/></w:pPr>
+                <w:r><w:rPr><w:lang w:eastAsia="ja-JP"/></w:rPr><w:t>{before_text}</w:t></w:r>
+            </w:p>
+            <w:sectPr><w:pgSz w:w="{col_8_twips}" w:h="7200"/><w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let p_before = first_para(&build_pkg(&before_doc, &styles, &strict_custom_settings));
+    assert!(
+        !line_text(&p_before, 1, before_text).starts_with('★'),
+        "strictFirstAndLastChars must not discard noLineBreaksBefore='★'"
+    );
+
+    let after_text = "あいうえおかき☆さし";
+    let after_doc = before_doc.replace(before_text, after_text);
+    let p_after = first_para(&build_pkg(&after_doc, &styles, &strict_custom_settings));
+    assert!(
+        !line_text(&p_after, 0, after_text).ends_with('☆'),
+        "strictFirstAndLastChars must not discard noLineBreaksAfter='☆'"
+    );
+}
