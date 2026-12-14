@@ -1083,6 +1083,14 @@ impl StyleCascade {
         None
     }
 
+    /// Returns the direct `basedOn` parent style ID for `style_id`, if present.
+    #[must_use]
+    pub fn style_based_on(&self, style_id: &str) -> Option<&str> {
+        self.styles
+            .get(style_id)
+            .and_then(|e| e.def.based_on.as_deref())
+    }
+
     /// Resolves a paragraph's cascaded properties and inherited content/mark run styles.
     #[must_use]
     pub fn resolve_paragraph(

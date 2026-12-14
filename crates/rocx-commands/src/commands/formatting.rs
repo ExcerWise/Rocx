@@ -2058,6 +2058,7 @@ fn parse_level_spec_from_json(raw: &Value) -> Result<MultilevelListLevelSpec, Co
         .ok_or_else(|| CommandError::BadRequest("`ilvl` must be 0..=8".to_owned()))?;
     let start = opt_u32(map, "start")?.unwrap_or(1);
     let num_fmt = opt_str(map, "numFmt")?.unwrap_or("decimal").to_owned();
+    let custom_format = opt_str(map, "customFormat")?.map(str::to_owned);
     let lvl_text = match opt_str(map, "lvlText")? {
         Some(t) => t.to_owned(),
         None => format!("%{}.", ilvl + 1),
@@ -2080,6 +2081,7 @@ fn parse_level_spec_from_json(raw: &Value) -> Result<MultilevelListLevelSpec, Co
         ilvl,
         start,
         num_fmt,
+        custom_format,
         lvl_text,
         lvl_jc,
         suff,

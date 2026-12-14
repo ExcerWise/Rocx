@@ -62,7 +62,8 @@ use crate::model::{
     AnchorPlacement, BlockBox, BookmarkPageLocation, BorderBox, BorderEdgeKind,
     CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry, DocumentLayout, DrawingBox,
     FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, InlineAttachmentCard,
-    InlineSpacerBox, InlineSpacerKind, LineBox, MathLayoutBox, PageCommentAnchor, PageLayout,
+    InlineSpacerBox, InlineSpacerKind, LineBox, ListMarkerImage, MathLayoutBox, PageCommentAnchor,
+    PageLayout,
     ParagraphBox, PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber,
     PositionedProofSpan, PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox,
     ShadingBox, ShadingKind,
@@ -76,6 +77,7 @@ use crate::notes::{
 };
 use crate::numbering::{
     ListMarkerAlign, NumberFormat, NumberingResolver, NumberingSuffix, ResolvedListItem,
+    ResolvedPicBullet,
 };
 use crate::omml::{OmmlLayoutContext, OmmlParaAlign, layout_omml_root, shift_math_layout_box};
 pub(crate) use crate::section::SectionSpec;
@@ -3892,11 +3894,16 @@ pub(crate) fn initial_line0_cursor_offset(ctx: &LineBuildCtx<'_>) -> Result<f64,
     let Some(marker) = ctx.marker else {
         return Ok(0.0);
     };
-    if marker.marker_text.is_empty() {
+    if marker.marker_text.is_empty() && marker.pic_bullet.is_none() {
         return Ok(0.0);
     }
     let start_rel = line_start_rel(ctx, 0);
-    let (pen_next, _, _) = compute_list_marker_metrics(ctx, marker, start_rel)?;
+    let pen_next = if let Some(ref pb) = marker.pic_bullet {
+        let (w, _) = compute_pic_bullet_size_pt(pb, &marker.marker_run_style);
+        compute_marker_pen_next(ctx, marker, start_rel, w).0
+    } else {
+        compute_list_marker_metrics(ctx, marker, start_rel)?.0
+    };
     Ok((pen_next - start_rel).max(0.0))
 }
 
@@ -5146,17 +5153,21 @@ fn build_single_line_box_in_bounds(
     let mut max_line_gap_pt = 0.0_f64;
 
     let mut pen_rel = start_rel;
+    let mut list_bullet_image: Option<ListMarkerImage> = None;
     if line_index == 0
         && let Some(marker) = ctx.marker
     {
-        pen_rel =
+        let (next_pen, bullet_img) =
             emit_list_marker_on_line(ctx, marker, start_rel, &mut all_runs, &mut max_line_gap_pt)?;
+        pen_rel = next_pen;
+        list_bullet_image = bullet_img;
     }
 
     let mut has_anchored_tab = false;
     let forget_last_tab = ctx.compat.applies(CompatibilityRule::ForgetLastTabAlignment)
         && effective_line_alignment(ctx.para_style) != ParagraphAlignment::Left;
     if ctx.para_style.bidi() && has_tabs {
+        let pre_rtl_runs_empty = all_runs.is_empty();
         has_anchored_tab = layout_rtl_tabbed_segments(
             ctx,
             &segments,
@@ -5173,6 +5184,14 @@ fn build_single_line_box_in_bounds(
                 max_line_gap_pt: &mut max_line_gap_pt,
             },
         )?;
+        if pre_rtl_runs_empty
+            && pen_rel > start_rel
+            && let Some(ref mut img) = list_bullet_image
+        {
+            let dx = end_rel - img.rect.x1;
+            img.rect.x0 += dx;
+            img.rect.x1 += dx;
+        }
     } else {
         let seg_count = segments.len();
         for (seg_idx, (tab_opt, seg_atoms)) in segments.iter().enumerate() {
@@ -5270,6 +5289,7 @@ fn build_single_line_box_in_bounds(
             inline_borders: &mut inline_borders,
             point_marks: &mut line_marks.point_marks,
             tab_leaders: &mut tab_leaders,
+            list_bullet_image: list_bullet_image.as_mut(),
         },
     );
 
@@ -5291,8 +5311,18 @@ fn build_single_line_box_in_bounds(
         }
     }
 
-    let (max_asc, max_desc, line_h, baseline_rel) =
-        compute_line_vertical_metrics(&all_runs, &all_spacers, max_line_gap_pt, ctx);
+    let (max_asc, max_desc, line_h, baseline_rel) = compute_line_vertical_metrics(
+        &all_runs,
+        &all_spacers,
+        list_bullet_image.as_ref(),
+        max_line_gap_pt,
+        ctx,
+    );
+    if let Some(ref mut img) = list_bullet_image {
+        let h = img.rect.height();
+        let y0 = (baseline_rel - h).max(0.0);
+        img.rect = Rect::new(img.rect.x0, y0, img.rect.x1, y0 + h);
+    }
     for r in &mut all_runs {
         r.baseline_y_pt = baseline_rel;
         for g in Arc::make_mut(&mut r.glyphs) {
@@ -5332,7 +5362,8 @@ fn build_single_line_box_in_bounds(
         sh.rect.y1 = line_h;
     }
 
-    let (x0, x1) = line_horizontal_bounds(&all_runs, &all_spacers, start_rel);
+    let (x0, x1) =
+        line_horizontal_bounds(&all_runs, &all_spacers, list_bullet_image.as_ref(), start_rel);
     let formatting_marks = line_marks.finalize(
         ctx,
         &all_runs,
@@ -5364,6 +5395,7 @@ fn build_single_line_box_in_bounds(
         utf16_end,
         runs: Arc::from(all_runs),
         spacers: Arc::from(all_spacers),
+        list_bullet_image: list_bullet_image.map(Arc::new),
         tab_leaders: Arc::from(tab_leaders),
         shadings: Arc::from(shadings),
         inline_borders: Arc::from(inline_borders),
@@ -5825,25 +5857,28 @@ fn strip_trailing_space_underline(atoms: &mut Vec<LineAtom>) {
     }
 }
 
-fn compute_list_marker_metrics(
+fn compute_pic_bullet_size_pt(pb: &ResolvedPicBullet, style: &ResolvedRunStyle) -> (f64, f64) {
+    let font_size = f64::from(effective_run_font_size(style)).clamp(4.0, 144.0);
+    match (pb.width_pt, pb.height_pt) {
+        (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => {
+            if ah > font_size * 1.5 || aw > font_size * 1.5 {
+                let scale = (font_size / ah.max(aw)).min(1.0);
+                ((aw * scale).max(1.0), (ah * scale).max(1.0))
+            } else {
+                (aw.max(1.0), ah.max(1.0))
+            }
+        }
+        _ => (font_size, font_size),
+    }
+}
+
+fn compute_marker_pen_next(
     ctx: &LineBuildCtx<'_>,
     marker: &ResolvedListItem,
     start_rel: f64,
-) -> Result<(f64, ShapedRun, f64), LayoutError> {
+    w: f64,
+) -> (f64, f64) {
     let style = &marker.marker_run_style;
-    let is_rtl = ctx.para_style.bidi() && contains_rtl_char(&marker.marker_text);
-    let script = split_by_script(&marker.marker_text)
-        .first()
-        .map_or(Script::Latin, |(_, s)| *s);
-    let shaped = shape_slice(
-        &marker.marker_text,
-        style,
-        is_rtl,
-        script,
-        ctx.compat,
-        ctx.measurer,
-    )?;
-    let w = shaped.width_pt;
     let x_pt = match marker.marker_align {
         ListMarkerAlign::Left => start_rel,
         ListMarkerAlign::Center => start_rel - w * 0.5,
@@ -5889,6 +5924,28 @@ fn compute_list_marker_metrics(
     } else {
         pen_next_logical.max(after_marker)
     };
+    (pen_next, x_pt)
+}
+
+fn compute_list_marker_metrics(
+    ctx: &LineBuildCtx<'_>,
+    marker: &ResolvedListItem,
+    start_rel: f64,
+) -> Result<(f64, ShapedRun, f64), LayoutError> {
+    let style = &marker.marker_run_style;
+    let is_rtl = ctx.para_style.bidi() && contains_rtl_char(&marker.marker_text);
+    let script = split_by_script(&marker.marker_text)
+        .first()
+        .map_or(Script::Latin, |(_, s)| *s);
+    let shaped = shape_slice(
+        &marker.marker_text,
+        style,
+        is_rtl,
+        script,
+        ctx.compat,
+        ctx.measurer,
+    )?;
+    let (pen_next, x_pt) = compute_marker_pen_next(ctx, marker, start_rel, shaped.width_pt);
     Ok((pen_next, shaped, x_pt))
 }
 
@@ -5898,9 +5955,19 @@ fn emit_list_marker_on_line(
     start_rel: f64,
     out_runs: &mut Vec<PositionedRun>,
     max_line_gap_pt: &mut f64,
-) -> Result<f64, LayoutError> {
+) -> Result<(f64, Option<ListMarkerImage>), LayoutError> {
+    if let Some(ref pb) = marker.pic_bullet {
+        let (w, h) = compute_pic_bullet_size_pt(pb, &marker.marker_run_style);
+        let (pen_next, x_pt) = compute_marker_pen_next(ctx, marker, start_rel, w);
+        let img = ListMarkerImage {
+            numbering_part_id: pb.numbering_part_id.clone(),
+            rel_id: Arc::clone(&pb.rel_id),
+            rect: Rect::new(x_pt, 0.0, x_pt + w, h),
+        };
+        return Ok((pen_next, Some(img)));
+    }
     if marker.marker_text.is_empty() {
-        return Ok(start_rel);
+        return Ok((start_rel, None));
     }
     let style = &marker.marker_run_style;
     let is_rtl = ctx.para_style.bidi() && contains_rtl_char(&marker.marker_text);
@@ -5942,7 +6009,7 @@ fn emit_list_marker_on_line(
         },
     );
 
-    Ok(pen_next)
+    Ok((pen_next, None))
 }
 
 fn measurer_space_pt(measurer: &dyn TextMeasurer, fam: &str, style: &ResolvedRunStyle) -> f64 {
@@ -7291,6 +7358,7 @@ struct LineAlignTargets<'a> {
     inline_borders: &'a mut [BorderBox],
     point_marks: &'a mut [PointMarkRef],
     tab_leaders: &'a mut [TabLeaderBox],
+    list_bullet_image: Option<&'a mut ListMarkerImage>,
 }
 
 fn apply_post_segments_horizontal_alignment(
@@ -7574,6 +7642,10 @@ fn shift_line_horizontal_items(dx: f64, targets: &mut LineAlignTargets<'_>) {
         tl.rect.x0 += dx;
         tl.rect.x1 += dx;
     }
+    if let Some(img) = targets.list_bullet_image.as_deref_mut() {
+        img.rect.x0 += dx;
+        img.rect.x1 += dx;
+    }
 }
 
 fn trimmed_line_content_max_ignoring_trailing_tab(
@@ -7854,11 +7926,12 @@ fn apply_justification_slots(slots: &[JustificationSlot], targets: &mut LineAlig
 fn compute_line_vertical_metrics(
     runs: &[PositionedRun],
     spacers: &[InlineSpacerBox],
+    list_bullet_image: Option<&ListMarkerImage>,
     max_line_gap_pt: f64,
     ctx: &LineBuildCtx<'_>,
 ) -> (f64, f64, f64, f64) {
     let space_for_ul = ctx.compat.applies(CompatibilityRule::SpaceForUnderline);
-    let mut max_asc = 0.0_f64;
+    let mut max_asc = list_bullet_image.map_or(0.0_f64, |img| img.rect.height());
     let mut max_desc = 0.0_f64;
     for r in runs {
         if r.kind == PositionedRunKind::Hidden {
@@ -8056,10 +8129,15 @@ fn measure_text_atom_min_word_w(
 fn line_horizontal_bounds(
     runs: &[PositionedRun],
     spacers: &[InlineSpacerBox],
+    list_bullet_image: Option<&ListMarkerImage>,
     default_x: f64,
 ) -> (f64, f64) {
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
+    if let Some(img) = list_bullet_image {
+        min_x = min_x.min(img.rect.x0);
+        max_x = max_x.max(img.rect.x1);
+    }
     for r in runs {
         if r.kind == PositionedRunKind::Hidden {
             continue;

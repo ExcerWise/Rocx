@@ -14,7 +14,8 @@ use rocx_fonts::{
 use rocx_layout::{
     AnchorPlacement, AttachmentCardKind, BlockBox, BorderBox, BorderEdgeKind, CompatibilityProfile,
     CropRectFraction, DiagramShapeBox, DocumentLayout, DrawingBox, FormattingMarkBox,
-    FormattingMarkKind, InlineAttachmentCard, LineBox, MathLayoutBox, PageBackground, PageLayout,
+    FormattingMarkKind, InlineAttachmentCard, LineBox, ListMarkerImage, MathLayoutBox,
+    PageBackground, PageLayout,
     ParagraphBox, PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, SdtControlBox,
     SelectionRect, ShadingBox, ShadingKind, ShadingPatternSpec, ShapeFill, StyleCascade,
     SubDocumentBox, TabLeaderBox, TableBox, ThemeCatalog, UnderlineStyle, VmlBackgroundFill,
@@ -2784,6 +2785,9 @@ fn paint_paragraph_line(
         .semantics
         .as_ref()
         .map_or(0, SemanticCollector::link_count);
+    if let Some(bullet_img) = line.list_bullet_image.as_deref() {
+        paint_list_bullet_image(ctx, bullet_img, list)?;
+    }
     for run in line.runs.iter() {
         let inline_form = !has_block_form
             && (run.kind == PositionedRunKind::SdtControl
@@ -4794,6 +4798,41 @@ fn paint_shape_fill(
         }
     }
     Ok(())
+}
+
+fn paint_list_bullet_image(
+    ctx: &mut PaintCtx<'_>,
+    bullet_img: &ListMarkerImage,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    if bullet_img.rect.width() <= 0.0 || bullet_img.rect.height() <= 0.0 {
+        return Ok(());
+    }
+    let bullet_drawing = DrawingBox {
+        node_id: NodeId(0),
+        part_id: bullet_img.numbering_part_id.clone(),
+        embed_rel_id: Some(Arc::clone(&bullet_img.rel_id)),
+        rect: bullet_img.rect,
+        rotation_deg: 0.0,
+        flip_h: false,
+        flip_v: false,
+        opacity: 1.0,
+        crop: CropRectFraction::default(),
+        vector_path: None,
+        fill_color: None,
+        stroke_color: None,
+        stroke_width_pt: 0.0,
+        textbox_blocks: Arc::from([]),
+        image_effects: None,
+        stroke_dash: ShapeStrokeDash::Solid,
+        linked_txbx_id: None,
+        linked_txbx_seq: None,
+        has_overflow: false,
+        diagram_shapes: Arc::from([]),
+        attachment_card: None,
+        shape_fill: None,
+    };
+    paint_embedded_drawing_media(ctx, &bullet_drawing, &bullet_img.rel_id, list)
 }
 
 fn paint_embedded_drawing_media(
@@ -7007,6 +7046,142 @@ mod tests {
             paint_document_layout(&bad_layout, &pkg_bad, &fonts, &PaintOptions::default()),
             Err(PaintError::ExternalRelationshipRejected { .. })
         ));
+    }
+
+    #[test]
+    fn picture_bullet_resolves_numbering_rels_and_emits_draw_image() {
+        use std::io::Cursor;
+
+        use image::{ImageBuffer, ImageFormat, Rgba};
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, PositionedRunKind, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_IMAGE, REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
+        };
+
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout};
+
+        let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let v_ns = "urn:schemas-microsoft-com:vml";
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        let pic_ns = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>VML Picture Bullet</w:t></w:r></w:p>
+                <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>DML Picture Bullet</w:t></w:r></w:p>
+              </w:body>
+            </w:document>"#
+        );
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style>
+            </w:styles>"#
+        );
+        let num_xml = format!(
+            r#"<w:numbering xmlns:w="{WML_NS}" xmlns:r="{r_ns}" xmlns:v="{v_ns}" xmlns:wp="{wp_ns}" xmlns:a="{a_ns}" xmlns:pic="{pic_ns}">
+              <w:numPicBullet w:numPicBulletId="0">
+                <w:pict><v:shape style="width:11pt;height:11pt"><v:imagedata r:id="rIdPbVml"/></v:shape></w:pict>
+              </w:numPicBullet>
+              <w:numPicBullet w:numPicBulletId="1">
+                <w:drawing><wp:inline><wp:extent cx="152400" cy="152400"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdPbDml"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>
+              </w:numPicBullet>
+              <w:abstractNum w:abstractNumId="0">
+                <w:lvl w:ilvl="0">
+                  <w:numFmt w:val="bullet"/>
+                  <w:lvlPicBulletId w:val="0"/>
+                  <w:lvlText w:val="•"/>
+                  <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>
+                </w:lvl>
+                <w:lvl w:ilvl="1">
+                  <w:numFmt w:val="bullet"/>
+                  <w:lvlPicBulletId w:val="1"/>
+                  <w:lvlText w:val="◦"/>
+                  <w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr>
+                </w:lvl>
+              </w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+            </w:numbering>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/numbering.xml" ContentType="{CONTENT_TYPE_NUMBERING}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdNum" Type="{REL_TYPE_NUMBERING}" Target="numbering.xml"/></Relationships>"#
+        );
+        let num_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdPbVml" Type="{REL_TYPE_IMAGE}" Target="media/pb_vml.png"/><Relationship Id="rIdPbDml" Type="{REL_TYPE_IMAGE}" Target="media/pb_dml.png"/></Relationships>"#
+        );
+        let mut png_buf = Cursor::new(Vec::new());
+        ImageBuffer::<Rgba<u8>, Vec<u8>>::from_pixel(4, 4, Rgba([220, 40, 40, 255]))
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .expect("png");
+        let png_bytes = png_buf.into_inner();
+        let entries = [
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/_rels/numbering.xml.rels".to_owned(), num_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("word/numbering.xml".to_owned(), num_xml.as_bytes()),
+            ("word/media/pb_vml.png".to_owned(), png_bytes.as_slice()),
+            ("word/media/pb_dml.png".to_owned(), png_bytes.as_slice()),
+        ];
+        let zip = write_zip_deterministic(&entries).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("open pkg")
+            .0;
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+
+        let p0 = match &layout.pages[0].columns[0].blocks[0] {
+            rocx_layout::BlockBox::Paragraph(p) => p,
+            _ => panic!("expected paragraph"),
+        };
+        let p1 = match &layout.pages[0].columns[0].blocks[1] {
+            rocx_layout::BlockBox::Paragraph(p) => p,
+            _ => panic!("expected paragraph"),
+        };
+        assert!(p0.lines[0].list_bullet_image.is_some());
+        assert!(p1.lines[0].list_bullet_image.is_some());
+        assert!(
+            !p0.lines[0]
+                .runs
+                .iter()
+                .any(|r| r.kind == PositionedRunKind::ListMarker),
+            "picture bullet must override text ListMarker run"
+        );
+
+        let pages =
+            paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+        let draw_images: Vec<kurbo::Rect> = pages[0]
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DisplayCommand::DrawImage { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(draw_images.len(), 2, "expected 2 DrawImage commands for 2 picture bullets");
+        assert!((draw_images[0].width() - 11.0).abs() < 0.01);
+        assert!((draw_images[0].height() - 11.0).abs() < 0.01);
+        assert!((draw_images[1].width() - 12.0).abs() < 0.01);
+        assert!((draw_images[1].height() - 12.0).abs() < 0.01);
     }
 
     #[test]

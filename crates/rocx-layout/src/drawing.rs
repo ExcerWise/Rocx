@@ -2972,7 +2972,7 @@ pub(crate) fn resolve_rel_target<'a>(
     rel.resolved_target.as_ref()
 }
 
-fn find_svg_blip_rel_id(blip: &OoxmlElement) -> Option<String> {
+pub(crate) fn find_svg_blip_rel_id(blip: &OoxmlElement) -> Option<String> {
     let mut stack = vec![blip];
     let mut visited = 0_usize;
     while let Some(el) = stack.pop() {
@@ -4212,7 +4212,7 @@ fn rotated_aabb(w: f64, h: f64, deg: f64) -> (f64, f64) {
     (w * c + h * s, w * s + h * c)
 }
 
-fn emu_i64_to_pt(emu: i64) -> f64 {
+pub(crate) fn emu_i64_to_pt(emu: i64) -> f64 {
     Emu(emu).to_points().value()
 }
 
@@ -4221,14 +4221,14 @@ fn attr_emu_pt(el: &OoxmlElement, local: &str) -> f64 {
         .map_or(0.0, |v| emu_i64_to_pt(v).clamp(0.0, MAX_DRAWING_EXTENT_PT))
 }
 
-fn attr_str<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a str> {
+pub(crate) fn attr_str<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a str> {
     el.attributes
         .iter()
         .find(|a| a.local_name.as_ref() == local)
         .map(|a| a.value.as_ref())
 }
 
-fn attr_opt_i64(el: Option<&OoxmlElement>, local: &str) -> Option<i64> {
+pub(crate) fn attr_opt_i64(el: Option<&OoxmlElement>, local: &str) -> Option<i64> {
     attr_str(el?, local)?.trim().parse::<i64>().ok()
 }
 
@@ -4253,7 +4253,7 @@ pub(crate) fn find_child_local<'a>(el: &'a OoxmlElement, local: &str) -> Option<
     })
 }
 
-fn find_descendant_named<'a>(root: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
+pub(crate) fn find_descendant_named<'a>(root: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
     let mut queue = std::collections::VecDeque::from([root]);
     let mut visited = 0_usize;
     while let Some(el) = queue.pop_front() {

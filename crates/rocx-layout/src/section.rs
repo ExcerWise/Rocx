@@ -1226,6 +1226,10 @@ pub(crate) fn shift_line_contents_xy(line: &mut LineBox, dx: f64, dy: f64, reset
         mark.x_pt += dx;
         mark.baseline_y_pt += dy;
     }
+    if let Some(ref mut img) = line.list_bullet_image {
+        let img_mut = Arc::make_mut(img);
+        img_mut.rect = shift_rect(img_mut.rect, dx, dy);
+    }
 }
 
 pub(crate) fn shift_drawing_box(db: &mut DrawingBox, dx: f64, dy: f64) {

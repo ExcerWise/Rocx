@@ -768,6 +768,7 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         utf16_end: 0,
         runs: Arc::from([]),
         spacers: Arc::from([]),
+        list_bullet_image: None,
         tab_leaders: Arc::from([nan_tl]),
         shadings: Arc::from([]),
         inline_borders: Arc::from([]),

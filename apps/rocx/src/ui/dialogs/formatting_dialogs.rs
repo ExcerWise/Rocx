@@ -1291,6 +1291,7 @@ fn default_multilevel_levels(preset_id: &str) -> [MultilevelListLevelSpec; 9] {
         ilvl: idx as u8,
         start: 1,
         num_fmt: "decimal".to_owned(),
+        custom_format: None,
         lvl_text: format!("%{}.", idx + 1),
         lvl_jc: "left".to_owned(),
         suff: "tab".to_owned(),

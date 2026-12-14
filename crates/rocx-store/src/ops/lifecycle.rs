@@ -330,6 +330,9 @@ pub struct MultilevelListLevelSpec {
     pub start: u32,
     /// OOXML `ST_NumberFormat` token (`decimal`, `upperRoman`, `lowerLetter`, etc.).
     pub num_fmt: String,
+    /// Optional ISO/IEC 29500-1 `w:numFmt/@w:format` string when `num_fmt == "custom"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_format: Option<String>,
     /// Level marker template (`w:lvlText/@w:val`, bounded to `<= 64` characters).
     pub lvl_text: String,
     /// Marker alignment (`left`, `center`, `right`).
@@ -373,6 +376,7 @@ impl MultilevelListSpec {
                         ilvl,
                         start: 1,
                         num_fmt: "decimal".to_owned(),
+                        custom_format: None,
                         lvl_text: dotted_placeholder_pattern(ilvl),
                         lvl_jc: "left".to_owned(),
                         suff: "tab".to_owned(),
@@ -392,6 +396,7 @@ impl MultilevelListSpec {
                         ilvl,
                         start: 1,
                         num_fmt: "decimal".to_owned(),
+                        custom_format: None,
                         lvl_text: dotted_placeholder_pattern(ilvl),
                         lvl_jc: "left".to_owned(),
                         suff: "space".to_owned(),
@@ -411,6 +416,7 @@ impl MultilevelListSpec {
                         ilvl,
                         start: 1,
                         num_fmt: "decimal".to_owned(),
+                        custom_format: None,
                         lvl_text: if ilvl == 0 {
                             "Chapter %1".to_owned()
                         } else {
@@ -440,6 +446,7 @@ impl MultilevelListSpec {
                             ilvl,
                             start: 1,
                             num_fmt: num_fmt.to_owned(),
+                            custom_format: None,
                             lvl_text,
                             lvl_jc: "left".to_owned(),
                             suff: "tab".to_owned(),
@@ -479,6 +486,7 @@ impl MultilevelListSpec {
                                 ilvl,
                                 start: 1,
                                 num_fmt: FORMATS[idx].to_owned(),
+                                custom_format: None,
                                 lvl_text,
                                 lvl_jc: "left".to_owned(),
                                 suff: "tab".to_owned(),
@@ -4875,6 +4883,60 @@ const ALLOWED_NUM_FORMATS: &[&str] = &[
     "numberInDash",
     "bullet",
     "none",
+    "ganada",
+    "chosung",
+    "koreanDigital",
+    "koreanDigital2",
+    "koreanCounting",
+    "koreanLegal",
+    "aiueo",
+    "aiueoFullWidth",
+    "iroha",
+    "irohaFullWidth",
+    "japaneseCounting",
+    "japaneseDigitalTenThousand",
+    "japaneseLegal",
+    "ideographDigital",
+    "chineseCounting",
+    "chineseCountingThousand",
+    "chineseLegalSimplified",
+    "ideographTraditional",
+    "ideographZodiac",
+    "ideographZodiacTraditional",
+    "ideographLegalTraditional",
+    "taiwaneseCounting",
+    "taiwaneseCountingThousand",
+    "taiwaneseDigital",
+    "hebrew1",
+    "hebrew2",
+    "arabicAlpha",
+    "arabicAbjad",
+    "hindiVowels",
+    "hindiConsonants",
+    "hindiNumbers",
+    "hindiCounting",
+    "thaiLetters",
+    "thaiNumbers",
+    "thaiCounting",
+    "vietnameseCounting",
+    "russianLower",
+    "lowerRussian",
+    "russianUpper",
+    "upperRussian",
+    "bahtText",
+    "dollarText",
+    "bulgarian",
+    "lowerBulgarian",
+    "bulgarianLower",
+    "decimalFullWidth",
+    "decimalFullWidth2",
+    "decimalHalfWidth",
+    "decimalEnclosedCircle",
+    "decimalEnclosedCircleChinese",
+    "decimalEnclosedFullstop",
+    "decimalEnclosedParen",
+    "ideographEnclosedCircle",
+    "custom",
 ];
 
 fn validate_level_spec(
@@ -4905,6 +4967,19 @@ fn validate_level_spec(
             "unsupported numFmt `{}`",
             lvl.num_fmt
         )));
+    }
+    if let Some(ref custom_fmt) = lvl.custom_format {
+        if lvl.num_fmt != "custom" {
+            return Err(StoreRejection::InvalidArgs(
+                "custom_format is only valid when numFmt is `custom`".to_owned(),
+            ));
+        }
+        validate_non_empty_xml("custom_format", custom_fmt)?;
+        if custom_fmt.chars().count() > MAX_LVL_TEXT_CHARS {
+            return Err(StoreRejection::InvalidArgs(format!(
+                "custom_format exceeds {MAX_LVL_TEXT_CHARS} characters"
+            )));
+        }
     }
     if !is_valid_xml_text(&lvl.lvl_text) || lvl.lvl_text.chars().count() > MAX_LVL_TEXT_CHARS {
         return Err(StoreRejection::InvalidArgs(format!(
@@ -5036,10 +5111,16 @@ fn build_multilevel_lvl_element(
         vec![builder.attr("val", spec.start.to_string())],
         Vec::new(),
     )));
+    let mut num_fmt_attrs = vec![builder.attr("val", spec.num_fmt.as_str())];
+    if spec.num_fmt == "custom"
+        && let Some(ref custom_fmt) = spec.custom_format
+    {
+        num_fmt_attrs.push(builder.attr("format", custom_fmt.as_str()));
+    }
     children.push(OoxmlNode::Element(builder.generic_wml(
         alloc.alloc(),
         "numFmt",
-        vec![builder.attr("val", spec.num_fmt.as_str())],
+        num_fmt_attrs,
         Vec::new(),
     )));
     if let Some(restart) = spec.lvl_restart {
@@ -5648,6 +5729,9 @@ fn parse_lvl_summary(elem: &OoxmlElement) -> Option<MultilevelListLevelSpec> {
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(1);
     let num_fmt = child_attr("numFmt", "val").unwrap_or("decimal").to_owned();
+    let custom_format = child_attr("numFmt", "format")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let lvl_text = child_attr("lvlText", "val").unwrap_or("").to_owned();
     let lvl_jc = child_attr("lvlJc", "val").unwrap_or("left").to_owned();
     let suff = child_attr("suff", "val").unwrap_or("tab").to_owned();
@@ -5676,6 +5760,7 @@ fn parse_lvl_summary(elem: &OoxmlElement) -> Option<MultilevelListLevelSpec> {
         ilvl,
         start,
         num_fmt,
+        custom_format,
         lvl_text,
         lvl_jc,
         suff,
@@ -7405,6 +7490,7 @@ mod tests {
             ilvl: 0,
             start: 1,
             num_fmt: "decimal".to_owned(),
+            custom_format: None,
             lvl_text: "%1.".to_owned(),
             lvl_jc: "left".to_owned(),
             suff: "tab".to_owned(),
@@ -7563,6 +7649,78 @@ mod tests {
             ),
             Err(StoreRejection::InvalidArgs(_))
         ));
+
+        // 8. custom_format on non-custom numFmt rejected
+        let mut bad_custom = base_lvl;
+        bad_custom.custom_format = Some("000".to_owned());
+        assert!(matches!(
+            run_def(
+                &mut store,
+                super::MultilevelListSpec {
+                    name: None,
+                    style_id: None,
+                    levels: vec![bad_custom]
+                },
+                0
+            ),
+            Err(StoreRejection::InvalidArgs(_))
+        ));
+    }
+
+    #[test]
+    fn multilevel_list_accepts_extended_st_number_formats_and_custom_format() {
+        let mut store = TreePackageStore::new(two_section_pkg(false, false));
+        let formats = [
+            ("aiueo", None),
+            ("hebrew1", None),
+            ("arabicAlpha", None),
+            ("russianLower", None),
+            ("decimalFullWidth", None),
+            ("taiwaneseCounting", None),
+            ("bahtText", None),
+            ("dollarText", None),
+            ("custom", Some("000".to_owned())),
+        ];
+        let levels: Vec<super::MultilevelListLevelSpec> = formats
+            .iter()
+            .enumerate()
+            .map(|(i, (fmt, custom))| super::MultilevelListLevelSpec {
+                ilvl: i as u8,
+                start: 1,
+                num_fmt: (*fmt).to_owned(),
+                custom_format: custom.clone(),
+                lvl_text: format!("%{}.", i + 1),
+                lvl_jc: "left".to_owned(),
+                suff: "tab".to_owned(),
+                is_lgl: false,
+                lvl_restart: None,
+                linked_style_id: None,
+                indent_left_twips: 720 * (i as i32 + 1),
+                hanging_twips: 360,
+            })
+            .collect();
+
+        store
+            .apply_lifecycle_op(
+                &LifecycleOp::DefineMultilevelList {
+                    spec: super::MultilevelListSpec {
+                        name: Some("ExtendedFormats".to_owned()),
+                        style_id: None,
+                        levels,
+                    },
+                    apply_to_paragraphs: Vec::new(),
+                    initial_level: 0,
+                },
+                TransactionOptions::interactive(),
+            )
+            .expect("extended ST_NumberFormat values must be accepted");
+
+        let defs = super::list_numbering_definitions(store.package());
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].levels.len(), 9);
+        assert_eq!(defs[0].levels[0].num_fmt, "aiueo");
+        assert_eq!(defs[0].levels[8].num_fmt, "custom");
+        assert_eq!(defs[0].levels[8].custom_format.as_deref(), Some("000"));
     }
 
     #[test]

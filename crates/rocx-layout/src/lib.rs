@@ -69,7 +69,7 @@ pub use model::{
     DocumentLayout, DrawingBox,
     FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, GradientStop, HeaderFooterBox,
     HeaderFooterRole, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
-    MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
+    ListMarkerImage, MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
     PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber, PositionedProofSpan,
     PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox, ShadingBox, ShadingKind,
     ShadingPattern,
@@ -77,8 +77,9 @@ pub use model::{
     TableRowBox, VmlBackgroundFill, WatermarkBox,
 };
 pub use numbering::{
-    ListMarkerAlign, NumberFormat, NumberingCounterSnapshot, NumberingLevel, NumberingLevelIndent,
-    NumberingResolver, NumberingSuffix, ResolvedListItem,
+    LegacyNumberingSpec, ListMarkerAlign, MultiLevelType, NumberFormat, NumberingCounterSnapshot,
+    NumberingLevel, NumberingLevelIndent, NumberingResolver, NumberingSuffix, ResolvedListItem,
+    ResolvedPicBullet,
 };
 pub use query::{
     CaretPosition, CaretRect, HitTargetKind, HitTestResult, HitTestScope, SelectionRect, caret_at,

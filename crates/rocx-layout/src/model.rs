@@ -708,6 +708,17 @@ pub struct ParagraphBox {
     pub sdt_controls: Arc<[SdtControlBox]>,
 }
 
+/// Laid-out picture bullet image attached to a list paragraph's first [`LineBox`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListMarkerImage {
+    /// Owning numbering part (`word/numbering.xml`).
+    pub numbering_part_id: PartId,
+    /// Relationship ID inside `word/_rels/numbering.xml.rels` (`v:imagedata/@r:id` or `a:blip/@r:embed`).
+    pub rel_id: Arc<str>,
+    /// Target visual bounding rectangle in page points.
+    pub rect: kurbo::Rect,
+}
+
 /// Visual line inside a [`ParagraphBox`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineBox {
@@ -739,6 +750,8 @@ pub struct LineBox {
     pub runs: Arc<[PositionedRun]>,
     /// Inline spacers (tabs, drawings, note references, equations, breaks, hidden ranges).
     pub spacers: Arc<[InlineSpacerBox]>,
+    /// Optional picture bullet image (`w:numPicBullet` / `w:lvlPicBulletId`) on line 0.
+    pub list_bullet_image: Option<Arc<ListMarkerImage>>,
     /// Tab leader fills on this line.
     pub tab_leaders: Arc<[TabLeaderBox]>,
     /// Inline run shading and highlight rectangles.
@@ -1619,6 +1632,15 @@ fn hash_line(h: &mut LayoutHasher, line: &LineBox) {
     if line.ended_with_hyphen {
         h.write_u8(1);
     }
+    match line.list_bullet_image.as_deref() {
+        None => h.write_u8(0),
+        Some(img) => {
+            h.write_u8(1);
+            h.write_str(img.numbering_part_id.as_str());
+            h.write_str(&img.rel_id);
+            h.write_rect(img.rect);
+        }
+    }
 }
 
 fn hash_comment_highlights(h: &mut LayoutHasher, highlights: &[PositionedCommentHighlight]) {
@@ -2356,6 +2378,7 @@ mod tests {
             utf16_end: 4,
             runs: Arc::from([run]),
             spacers: Arc::from([]),
+            list_bullet_image: None,
             tab_leaders: Arc::from([tl]),
             shadings: Arc::from([]),
             inline_borders: Arc::from([]),
@@ -2523,6 +2546,15 @@ mod tests {
                     font_size_pt: 11.0,
                     advance_pt: 0.0,
                 }]);
+            });
+        });
+        assert_diff("line.list_bullet_image", |p| {
+            mutate_line(p, |l| {
+                l.list_bullet_image = Some(Arc::new(super::ListMarkerImage {
+                    numbering_part_id: PartId::new("word/numbering.xml").expect("valid part"),
+                    rel_id: Arc::from("rIdPic1"),
+                    rect: kurbo::Rect::new(54.0, 73.0, 65.0, 84.0),
+                }));
             });
         });
 

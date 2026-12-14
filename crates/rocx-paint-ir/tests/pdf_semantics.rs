@@ -427,6 +427,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
         utf16_end: 8,
         runs: Arc::from(vec![marker_run, ltr_run, rtl_run]),
         spacers: Arc::from([]),
+        list_bullet_image: None,
         tab_leaders: Arc::from([]),
         shadings: Arc::from([]),
         inline_borders: Arc::from([]),
