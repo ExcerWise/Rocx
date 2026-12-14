@@ -4320,7 +4320,14 @@ fn paint_drawing_box(
                 ShapeFill::Blip { .. } | ShapeFill::VmlPatternImage { .. }
             )
         {
-            paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
+            paint_shape_fill_with_extras(
+                ctx,
+                drawing.rect,
+                drawing.vector_path.as_ref(),
+                extras,
+                fill,
+                list,
+            )?;
         }
         record_pattern_fallback_diag(
             ctx,
@@ -4673,27 +4680,37 @@ fn paint_diagram_shapes_for_drawing(
             shape.shape_fill.as_deref(),
             shape.style_extras.as_deref().and_then(|e| e.stroke_fill.as_ref()),
         );
-        if let Some(shape_fill) = shape.shape_fill.as_deref()
-            && (shape.style_extras.is_none()
-                || matches!(
+        if let Some(shape_fill) = shape.shape_fill.as_deref() {
+            if let Some(extras) = shape.style_extras.as_deref() {
+                if matches!(
                     shape_fill,
                     ShapeFill::Blip { .. } | ShapeFill::VmlPatternImage { .. }
-                ))
-        {
-            paint_shape_fill(
-                ctx,
-                shape.rect,
-                shape.vector_path.as_ref(),
-                shape_fill,
-                list,
-            )?;
+                ) {
+                    paint_shape_fill_with_extras(
+                        ctx,
+                        shape.rect,
+                        shape.vector_path.as_ref(),
+                        extras,
+                        shape_fill,
+                        list,
+                    )?;
+                }
+            } else {
+                paint_shape_fill(
+                    ctx,
+                    shape.rect,
+                    shape.vector_path.as_ref(),
+                    shape_fill,
+                    list,
+                )?;
+            }
         }
         if let Some(img) = &shape.image {
             let pic_drawing = DrawingBox {
                 node_id: drawing.node_id,
                 part_id: drawing.part_id.clone(),
                 embed_rel_id: Some(img.embed_rel_id.clone()),
-                rect: shape.rect,
+                rect: img.unrotated_image_rect.unwrap_or(shape.rect),
                 rotation_deg: img.rotation_deg,
                 flip_h: img.flip_h,
                 flip_v: img.flip_v,
@@ -5279,6 +5296,26 @@ fn paint_procedural_shape_fill(
             emit_brush_fill(rect, vector_path, brush, list);
         }
         ShapeFill::Blip { .. } | ShapeFill::VmlPatternImage { .. } => {}
+    }
+}
+
+fn paint_shape_fill_with_extras(
+    ctx: &mut PaintCtx<'_>,
+    rect: kurbo::Rect,
+    vector_path: Option<&kurbo::BezPath>,
+    extras: &rocx_layout::DrawingStyleExtras,
+    fill: &ShapeFill,
+    list: &mut PageDisplayList,
+) -> Result<(), PaintError> {
+    if !extras.subpaths.is_empty() {
+        for sub in &extras.subpaths {
+            if sub.fill_mode != rocx_layout::ShapePathFillMode::None {
+                paint_shape_fill(ctx, rect, Some(&sub.path), fill, list)?;
+            }
+        }
+        Ok(())
+    } else {
+        paint_shape_fill(ctx, rect, vector_path, fill, list)
     }
 }
 

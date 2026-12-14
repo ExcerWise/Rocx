@@ -486,7 +486,7 @@ fn task34_vml_primitives_groups_pattern_fill_and_body_wordart_paint_cleanly() {
                     <w:r>
                         <w:pict>
                             <v:rect style="width:80pt;height:40pt" fillcolor="#224466" stroked="f">
-                                <v:fill type="pattern" r:id="rIdPng" color2="#EEF4FF"/>
+                                <v:fill type="pattern" r:id="rIdMedia" color2="#EEF4FF"/>
                             </v:rect>
                         </w:pict>
                     </w:r>
@@ -564,4 +564,69 @@ fn task34_real_corpus_vml_docx_fixtures_layout_and_paint_cleanly() {
             paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
         assert!(!painted.is_empty(), "{name}: expected painted pages");
     }
+}
+
+#[test]
+fn task34_fix1_vml_pattern_subpaths_arc_and_rotated_group_image_rect() {
+    let doc_xml = format!(
+        r##"<w:document xmlns:w="{WML_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="{R_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:pict>
+                            <v:arc style="width:80pt;height:80pt" startAngle="0" endAngle="90" filled="t" fillcolor="#112233" strokecolor="#445566">
+                                <v:fill type="pattern" r:id="rIdMedia" color2="#FFFFFF"/>
+                            </v:arc>
+                        </w:pict>
+                    </w:r>
+                    <w:r>
+                        <w:pict>
+                            <v:shape style="width:80pt;height:40pt" coordsize="80,40" path="m0,0 l60,0 l60,40 x nf e m0,0 l30,0 l30,40 x e" fillcolor="#112233" stroked="f">
+                                <v:fill type="pattern" r:id="rIdMedia" color2="#FFFFFF"/>
+                            </v:shape>
+                        </w:pict>
+                    </w:r>
+                    <w:r>
+                        <w:pict>
+                            <v:group style="width:120pt;height:80pt" coordsize="120,80">
+                                <v:shape style="left:20;top:20;width:40;height:20;rotation:45" fillcolor="#DDEEFF" strokecolor="#112233">
+                                    <v:imagedata r:id="rIdMedia"/>
+                                </v:shape>
+                            </v:group>
+                        </w:pict>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"##
+    );
+
+    let pkg = build_pkg(&doc_xml, "pat.png", solid_png_bytes(4, 4, [0, 0, 0, 255]));
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let pages =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+    let cmds = &pages[0].commands;
+
+    let brush_fills: Vec<_> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            DisplayCommand::FillPathBrush(b) => Some(b),
+            _ => None,
+        })
+        .collect();
+    // Exactly 2 pattern FillPathBrush commands: 1 for v:arc pie wedge (not open arc), 1 for 2nd subpath of v:shape (not nf 1st subpath).
+    assert_eq!(brush_fills.len(), 2, "must skip ShapePathFillMode::None subpaths for VmlPatternImage");
+
+    let draw_img = cmds
+        .iter()
+        .find_map(|c| match c {
+            DisplayCommand::DrawImage { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("grouped rotated DrawImage");
+    assert!((draw_img.width() - 40.0).abs() < 1e-3);
+    assert!((draw_img.height() - 20.0).abs() < 1e-3);
 }

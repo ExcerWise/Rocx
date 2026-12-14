@@ -35,6 +35,8 @@ pub struct DiagramShapeImage {
     pub flip_v: bool,
     /// Optional DrawingML image effects.
     pub image_effects: Option<ImageEffectsSpec>,
+    /// Optional unrotated image bounds when `DiagramShapeBox::rect` holds a rotated vector AABB.
+    pub unrotated_image_rect: Option<Rect>,
 }
 
 /// One synthesized vector node or connector shape inside a SmartArt [`crate::model::DrawingBox`].
@@ -87,6 +89,11 @@ pub(crate) fn shift_diagram_shapes(shapes: &mut [DiagramShapeBox], dx: f64, dy: 
                 g.x_pt += dx as f32;
                 g.y_pt += dy as f32;
             }
+        }
+        if let Some(img) = &mut shape.image
+            && let Some(ir) = &mut img.unrotated_image_rect
+        {
+            *ir = Rect::new(ir.x0 + dx, ir.y0 + dy, ir.x1 + dx, ir.y1 + dy);
         }
         if let Some(ex) = &mut shape.style_extras {
             shift_drawing_style_extras(Arc::make_mut(ex), dx, dy);

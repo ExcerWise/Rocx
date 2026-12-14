@@ -1296,6 +1296,11 @@ fn scale_drawing_geometry_for_resize(drawing: &mut DrawingBox, sx: f64, sy: f64)
             if let Some(vp) = &mut ds.vector_path {
                 vp.apply_affine(scale_aff);
             }
+            if let Some(img) = &mut ds.image
+                && let Some(ir) = &mut img.unrotated_image_rect
+            {
+                *ir = Rect::new(ir.x0 * sx, ir.y0 * sy, ir.x1 * sx, ir.y1 * sy);
+            }
             if let Some(ex) = &mut ds.style_extras {
                 scale_drawing_style_extras(Arc::make_mut(ex), scale_aff, sx, sy);
             }
@@ -2010,6 +2015,7 @@ fn resolve_composite_pic(
             flip_h,
             flip_v,
             image_effects,
+            unrotated_image_rect: None,
         })),
         shape_fill: app.shape_fill,
         text_warp: None,
@@ -5420,13 +5426,8 @@ pub(crate) fn resolve_vml_imagedata(
     (Some(Arc::from(rel_id)), probed)
 }
 
-pub(crate) fn parse_vml_wrap_kind(
-    shape: &OoxmlElement,
-    props: &BTreeMap<String, String>,
-) -> DrawingWrapKind {
-    let raw = find_child_local(shape, "wrap")
-        .and_then(|w| attr_str(w, "type"))
-        .or_else(|| props.get("mso-wrap-style").map(String::as_str));
+pub(crate) fn parse_vml_wrap_kind(shape: &OoxmlElement) -> DrawingWrapKind {
+    let raw = find_child_local(shape, "wrap").and_then(|w| attr_str(w, "type"));
     match raw.map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("square") => DrawingWrapKind::Square,
         Some("tight") => DrawingWrapKind::Tight,

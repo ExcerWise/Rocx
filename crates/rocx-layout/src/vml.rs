@@ -205,7 +205,7 @@ impl<'a> VmlShapetypeCatalog<'a> {
                     .entry(id.trim().to_owned())
                     .or_insert(el);
             }
-            for ch in &el.children {
+            for ch in el.children.iter().rev() {
                 if let OoxmlNode::Element(ce) = ch {
                     stack.push(ce);
                 }
@@ -1011,7 +1011,10 @@ impl VmlFormulaEnv {
             "atan2" => b.atan2(a).to_degrees() * 65_536.0,
             "sin" => a * (b / 65_536.0).to_radians().sin(),
             "cos" => a * (b / 65_536.0).to_radians().cos(),
-            "tan" => a * (b / 65_536.0).to_radians().tan(),
+            "tan" => {
+                let res = a * (b / 65_536.0).to_radians().tan();
+                if res.is_finite() { res } else { 0.0 }
+            }
             "sinatan2" => a * c.atan2(b).sin(),
             "cosatan2" => a * c.atan2(b).cos(),
             "sqrt" => {
@@ -1234,9 +1237,6 @@ impl<'a> VmlPathParser<'a> {
     fn push_move(&mut self, p: Point) {
         if self.pt_count >= MAX_VML_POINTS {
             return;
-        }
-        if self.has_cur && !self.cur_path.elements().is_empty() {
-            self.flush_subpath();
         }
         self.cur_path.move_to(p);
         self.cur_pt = p;
@@ -2370,7 +2370,7 @@ fn resolve_vml_group_root<'a, 'b>(
         .and_then(|z| z.trim().parse::<i64>().ok())
         .is_some_and(|z| z < 0);
     let (rel_h, coord_h, rel_v, coord_v) = parse_vml_anchors_with_fallback(group, &props, 0.0, 0.0);
-    let wrap_kind = parse_vml_wrap_kind(group, &props);
+    let wrap_kind = parse_vml_wrap_kind(group);
 
     Some(VmlResolvedShape {
         unrotated_w: width_pt,
@@ -2614,17 +2614,13 @@ fn emit_vml_group_leaf<'a, 'b, 'c>(
         tbx_out.transform = Some(t_aff.as_coeffs());
     }
 
-    let world_rect = vector_path.as_ref().map_or_else(
-        || {
-            Rect::new(
-                c_world.x - cw_pt * 0.5,
-                c_world.y - ch_pt * 0.5,
-                c_world.x + cw_pt * 0.5,
-                c_world.y + ch_pt * 0.5,
-            )
-        },
-        kurbo::Shape::bounding_box,
+    let unrot_image_rect = Rect::new(
+        c_world.x - cw_pt * 0.5,
+        c_world.y - ch_pt * 0.5,
+        c_world.x + cw_pt * 0.5,
+        c_world.y + ch_pt * 0.5,
     );
+    let world_rect = vector_path.as_ref().map_or(unrot_image_rect, kurbo::Shape::bounding_box);
 
     let image = embed_rel_id.map(|rel_id| {
         Box::new(crate::smartart::DiagramShapeImage {
@@ -2635,6 +2631,7 @@ fn emit_vml_group_leaf<'a, 'b, 'c>(
             flip_h: tx.net_flip_h ^ flip_h,
             flip_v: tx.net_flip_v ^ flip_v,
             image_effects: None,
+            unrotated_image_rect: Some(unrot_image_rect),
         })
     });
 
@@ -2827,7 +2824,7 @@ pub(crate) fn resolve_vml_pict_shape<'a, 'b>(
         .is_some_and(|z| z < 0);
     let (rel_h, coord_h, rel_v, coord_v) =
         parse_vml_anchors_with_fallback(shape, &props, geom.default_left, geom.default_top);
-    let wrap_kind = parse_vml_wrap_kind(shape, &props);
+    let wrap_kind = parse_vml_wrap_kind(shape);
 
     Some(VmlResolvedShape {
         unrotated_w: width_pt,
@@ -2975,6 +2972,8 @@ mod tests {
             ("atan2 0 100", 90.0 * 65_536.0, 1e-3),
             ("sin 100 5898240", 100.0, 1e-3),
             ("cos 100 0", 100.0, 1e-3),
+            ("tan 100 2949120", 100.0, 1e-3),
+            ("tan 1e308 5242880", 0.0, 1e-3),
             ("sinatan2 100 0 10", 100.0, 1e-3),
             ("cosatan2 100 10 0", 100.0, 1e-3),
             ("sumangle 5898240 45 15", 120.0 * 65_536.0, 1e-3),
@@ -3465,6 +3464,139 @@ mod tests {
         );
         let img = grp.diagram_shapes[2].image.as_ref().expect("grp image");
         assert!((img.crop.left - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn vml_path_multi_contour_subpaths_preserve_nf_ns_and_hole_contours() {
+        let env = VmlFormulaEnv::build(
+            vec![0.0; 10],
+            None,
+            (100.0, 100.0),
+            (0.0, 0.0),
+            100.0,
+            100.0,
+            1.0,
+        );
+        let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+
+        // 1. `nf` before two `m` contours inside a single `e`-delimited subpath
+        let subs_nf_lead = parse_vml_path(
+            "nf m0,0 l100,0 l100,100 x m20,20 l80,20 l80,80 x e",
+            &env,
+            (0.0, 0.0),
+            (100.0, 100.0),
+            rect,
+        );
+        assert_eq!(subs_nf_lead.len(), 1);
+        assert_eq!(subs_nf_lead[0].fill_mode, ShapePathFillMode::None);
+        let move_count = subs_nf_lead[0]
+            .path
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, PathEl::MoveTo(_)))
+            .count();
+        assert_eq!(move_count, 2);
+
+        // 2. Closed outer + inner hole contour with trailing `nf` before `e`
+        let subs_hole_trail = parse_vml_path(
+            "m0,0 l100,0 l100,100 l0,100 x m20,20 l20,80 l80,80 l80,20 x nf e",
+            &env,
+            (0.0, 0.0),
+            (100.0, 100.0),
+            rect,
+        );
+        assert_eq!(subs_hole_trail.len(), 1);
+        assert_eq!(subs_hole_trail[0].fill_mode, ShapePathFillMode::None);
+        let hole_moves = subs_hole_trail[0]
+            .path
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, PathEl::MoveTo(_)))
+            .count();
+        let hole_closes = subs_hole_trail[0]
+            .path
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, PathEl::ClosePath))
+            .count();
+        assert_eq!(hole_moves, 2);
+        assert_eq!(hole_closes, 2);
+    }
+
+    #[test]
+    fn vml_wrap_style_css_does_not_enable_page_wrap_and_rotated_group_image_preserves_unrotated_rect() {
+        let tiny_png: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let doc_xml = wrap_doc(
+            r##"
+            <w:p><w:r><w:pict>
+                <v:rect id="CssWrapOnly" style="position:absolute;width:80pt;height:40pt;mso-wrap-style:square" fillcolor="#AABBCC"/>
+            </w:pict></w:r></w:p>
+            <w:p><w:r><w:pict>
+                <v:rect id="W10Wrap" style="position:absolute;width:80pt;height:40pt" fillcolor="#AABBCC">
+                    <w10:wrap type="square"/>
+                </v:rect>
+            </w:pict></w:r></w:p>
+            <w:p><w:r><w:pict>
+                <v:group style="width:120pt;height:80pt" coordsize="120,80">
+                    <v:shape style="left:20;top:20;width:40;height:20;rotation:45" fillcolor="#DDEEFF" strokecolor="#112233">
+                        <v:imagedata r:id="rId3"/>
+                    </v:shape>
+                </v:group>
+            </w:pict></w:r></w:p>
+        "##,
+        );
+        let mut pkg = build_test_pkg(
+            &doc_xml,
+            &format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#),
+            &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+            None,
+            None,
+        );
+        let doc_part = PartId::new("word/document.xml").expect("doc part");
+        let img_part = PartId::new("word/media/img.png").expect("img part");
+        let _ = ensure_raw_part(&mut pkg, img_part, "image/png", tiny_png);
+        let rid = add_relationship(
+            &mut pkg,
+            Some(&doc_part),
+            REL_TYPE_IMAGE,
+            "media/img.png",
+            TargetMode::Internal,
+        )
+        .expect("add img rel");
+        assert_eq!(rid, "rId3");
+
+        let root = &pkg.part(&doc_part).expect("doc").root;
+        let mut picts = Vec::new();
+        let mut stack = vec![root];
+        while let Some(el) = stack.pop() {
+            if el.local_name.as_ref() == "pict" {
+                picts.push(el);
+            } else {
+                for ch in el.children.iter().rev() {
+                    if let rocx_store::OoxmlNode::Element(ce) = ch {
+                        stack.push(ce);
+                    }
+                }
+            }
+        }
+        assert_eq!(picts.len(), 3);
+        let r0 = resolve_vml_pict_shape(picts[0], &doc_part, Some(&pkg), DrawingResolveOptions::default()).unwrap();
+        assert_eq!(r0.wrap_kind, crate::drawing::DrawingWrapKind::None);
+        let r1 = resolve_vml_pict_shape(picts[1], &doc_part, Some(&pkg), DrawingResolveOptions::default()).unwrap();
+        assert_eq!(r1.wrap_kind, crate::drawing::DrawingWrapKind::Square);
+        let r2 = resolve_vml_pict_shape(picts[2], &doc_part, Some(&pkg), DrawingResolveOptions::default()).unwrap();
+        let ds = &r2.drawing.diagram_shapes[0];
+        let img = ds.image.as_ref().expect("grouped image");
+        let ir = img.unrotated_image_rect.expect("unrotated_image_rect");
+        assert!((ir.width() - 40.0).abs() < 1e-4);
+        assert!((ir.height() - 20.0).abs() < 1e-4);
+        assert!(ds.rect.width() > 42.0, "shape.rect holds rotated AABB");
     }
 }
 
