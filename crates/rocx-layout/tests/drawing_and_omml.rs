@@ -3581,7 +3581,7 @@ fn task33_wp14_size_rel_pct_pos_columns_autofit_theme_and_effects() {
         </a:theme>"#
     );
 
-    let col_paras: String = (1..=12)
+    let col_paras: String = (1..=20)
         .map(|i| format!(r#"<w:p><w:r><w:t>Col Item {i}</w:t></w:r></w:p>"#))
         .collect();
     let doc_xml = format!(
@@ -3709,4 +3709,303 @@ fn task33_wp14_size_rel_pct_pos_columns_autofit_theme_and_effects() {
         .expect("autofit inline drawing");
     assert!(inline_db.rect.height() > 20.0, "spAutoFit should expand height: {}", inline_db.rect.height());
     assert!(!inline_db.has_overflow);
+}
+
+#[test]
+fn fix_round1_lnref_omitted_fill_multicolumn_dml_txbody_rot_group_multisubpath_and_wp14() {
+    use rocx_contracts::ShapeStrokeDash;
+    use rocx_layout::TextOutlineDash;
+    use rocx_store::{CONTENT_TYPE_THEME, REL_TYPE_THEME};
+
+    const WPG_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+    const WP14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing";
+
+    let theme_xml = format!(
+        r#"<a:theme xmlns:a="{A_NS}" name="TFix1">
+            <a:themeElements>
+                <a:clrScheme name="CFix1">
+                    <a:dk1><a:srgbClr val="111111"/></a:dk1>
+                    <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+                    <a:dk2><a:srgbClr val="222222"/></a:dk2>
+                    <a:lt2><a:srgbClr val="EEEEEE"/></a:lt2>
+                    <a:accent1><a:srgbClr val="1F6FEB"/></a:accent1>
+                    <a:accent2><a:srgbClr val="ED7D31"/></a:accent2>
+                    <a:accent3><a:srgbClr val="A5A5A5"/></a:accent3>
+                    <a:accent4><a:srgbClr val="FFC000"/></a:accent4>
+                    <a:accent5><a:srgbClr val="5B9BD5"/></a:accent5>
+                    <a:accent6><a:srgbClr val="70AD47"/></a:accent6>
+                    <a:hlink><a:srgbClr val="0563C1"/></a:hlink>
+                    <a:folHlink><a:srgbClr val="954F72"/></a:folHlink>
+                </a:clrScheme>
+                <a:fontScheme name="FFix1"><a:majorFont><a:latin typeface="Calibri"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme>
+                <a:fmtScheme name="FmtFix1">
+                    <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
+                    <a:lnStyleLst><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>
+                    <a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>
+                    <a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>
+                </a:fmtScheme>
+            </a:themeElements>
+        </a:theme>"#
+    );
+
+    let dml_col_paras: String = (1..=4)
+        .map(|i| format!(r#"<a:p><a:r><a:rPr sz="1100"/><a:t>Dml Col {i}</a:t></a:r></a:p>"#))
+        .collect();
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:wp14="{WP14_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}" xmlns:wpg="{WPG_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="914400" cy="457200"/>
+                                <wp:docPr id="301" name="LnRefDashOnly"/>
+                                <a:graphic><a:graphicData uri="{WPS_NS}"><wps:wsp>
+                                    <wps:spPr>
+                                        <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm>
+                                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                        <a:ln w="38100"><a:prstDash val="dot"/></a:ln>
+                                    </wps:spPr>
+                                    <wps:style><a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef></wps:style>
+                                </wps:wsp></a:graphicData></a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="914400" cy="457200"/>
+                                <wp:docPr id="302" name="LnRefNoFill"/>
+                                <a:graphic><a:graphicData uri="{WPS_NS}"><wps:wsp>
+                                    <wps:spPr>
+                                        <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm>
+                                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                        <a:ln w="38100"><a:noFill/></a:ln>
+                                    </wps:spPr>
+                                    <wps:style><a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef></wps:style>
+                                </wps:wsp></a:graphicData></a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="127000"/>
+                                <wp:docPr id="303" name="WmlTwoColAutofit"/>
+                                <a:graphic><a:graphicData uri="{WPS_NS}"><wps:wsp>
+                                    <wps:spPr>
+                                        <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="127000"/></a:xfrm>
+                                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                    </wps:spPr>
+                                    <wps:txbx><w:txbxContent>
+                                        <w:p><w:r><w:t>WML C1 A</w:t></w:r></w:p>
+                                        <w:p><w:r><w:t>WML C1 B</w:t></w:r></w:p>
+                                        <w:p><w:r><w:t>WML C2 A</w:t></w:r></w:p>
+                                        <w:p><w:r><w:t>WML C2 B</w:t></w:r></w:p>
+                                    </w:txbxContent></wps:txbx>
+                                    <wps:bodyPr numCol="2" spcCol="144000"><a:spAutoFit/></wps:bodyPr>
+                                </wps:wsp></a:graphicData></a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="914400"/>
+                                <wp:docPr id="304" name="RotatedGroupDmlTxBody"/>
+                                <a:graphic><a:graphicData uri="{WPG_NS}"><wpg:wgp>
+                                    <wpg:cNvGrpSpPr/>
+                                    <wpg:grpSpPr>
+                                        <a:xfrm rot="5400000">
+                                            <a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/>
+                                            <a:chOff x="0" y="0"/><a:chExt cx="1828800" cy="914400"/>
+                                        </a:xfrm>
+                                    </wpg:grpSpPr>
+                                    <wps:wsp>
+                                        <wps:cNvPr id="401" name="RotDmlBox"/>
+                                        <wps:spPr>
+                                            <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="457200"/></a:xfrm>
+                                            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                            <a:solidFill><a:srgbClr val="DDEEFF"/></a:solidFill>
+                                        </wps:spPr>
+                                        <wps:txBody>
+                                            <a:bodyPr numCol="2" spcCol="144000"><a:prstTxWarp prst="textWave1"><a:avLst/></a:prstTxWarp></a:bodyPr>
+                                            {dml_col_paras}
+                                        </wps:txBody>
+                                    </wps:wsp>
+                                    <wps:wsp>
+                                        <wps:cNvPr id="402" name="RotWmlQueryBox"/>
+                                        <wps:spPr>
+                                            <a:xfrm><a:off x="0" y="457200"/><a:ext cx="1828800" cy="457200"/></a:xfrm>
+                                            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                        </wps:spPr>
+                                        <wps:txbx><w:txbxContent><w:p><w:r><w:t>Indexed Grouped Para</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+                                        <wps:bodyPr/>
+                                    </wps:wsp>
+                                </wpg:wgp></a:graphicData></a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1371600" cy="914400"/>
+                                <wp:docPr id="305" name="MultiSubpathArrow"/>
+                                <a:graphic><a:graphicData uri="{WPS_NS}"><wps:wsp>
+                                    <wps:spPr>
+                                        <a:xfrm><a:off x="0" y="0"/><a:ext cx="1371600" cy="914400"/></a:xfrm>
+                                        <a:custGeom>
+                                            <a:pathLst>
+                                                <a:path w="100" h="100" fill="norm" stroke="0">
+                                                    <a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+                                                    <a:lnTo><a:pt x="40" y="0"/></a:lnTo>
+                                                    <a:lnTo><a:pt x="40" y="40"/></a:lnTo>
+                                                    <a:lnTo><a:pt x="0" y="40"/></a:lnTo>
+                                                    <a:close/>
+                                                </a:path>
+                                                <a:path w="100" h="100" fill="none">
+                                                    <a:moveTo><a:pt x="10" y="75"/></a:moveTo>
+                                                    <a:lnTo><a:pt x="90" y="75"/></a:lnTo>
+                                                </a:path>
+                                            </a:pathLst>
+                                        </a:custGeom>
+                                        <a:solidFill><a:srgbClr val="336699"/></a:solidFill>
+                                        <a:ln w="25400"><a:solidFill><a:srgbClr val="CC0000"/></a:solidFill><a:tailEnd type="triangle" w="med" len="med"/></a:ln>
+                                    </wps:spPr>
+                                </wps:wsp></a:graphicData></a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                                <wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                                <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                                <wp:extent cx="457200" cy="457200"/>
+                                <wp14:sizeRelH relativeFrom="margin"><wp14:pctWidth>50000</wp14:pctWidth></wp14:sizeRelH>
+                                <wp14:sizeRelV relativeFrom="margin"><wp14:pctHeight>10000</wp14:pctHeight></wp14:sizeRelV>
+                                <wp:wrapNone/>
+                                <wp:docPr id="306" name="Wp14PreResizeText"/>
+                                <a:graphic><a:graphicData uri="{WPS_NS}"><wps:wsp>
+                                    <wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                                    <wps:txbx><w:txbxContent><w:p><w:r><w:t>Fits cleanly on one line inside 234pt.</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+                                    <wps:bodyPr/>
+                                </wps:wsp></a:graphicData></a:graphic>
+                            </wp:anchor>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let extras = [ExtraPart {
+        part_path: "word/theme/theme1.xml",
+        rel_id: Some("rIdTheme"),
+        rel_type: Some(REL_TYPE_THEME),
+        target: Some("theme/theme1.xml"),
+        owner_part_rels: None,
+        content_type: Some(CONTENT_TYPE_THEME),
+        bytes: theme_xml.into_bytes(),
+    }];
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let layout = layout_pkg(&pkg);
+    let p = page_paragraphs(&layout, 0)[0];
+    let inlines: Vec<_> = p
+        .lines
+        .iter()
+        .flat_map(|l| l.spacers.iter())
+        .filter_map(|s| match &s.kind {
+            InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inlines.len(), 5);
+
+    // Important #1: <a:ln w="38100"><a:prstDash val="dot"/></a:ln> inherits lnRef color.
+    let db_ln_ref = &inlines[0];
+    assert_eq!(db_ln_ref.stroke_color, Some(RgbColor::new(0x1F, 0x6F, 0xEB)));
+    assert_eq!(db_ln_ref.stroke_dash, ShapeStrokeDash::Dot);
+    assert!((db_ln_ref.stroke_width_pt - 3.0).abs() < 0.05);
+    assert_ne!(db_ln_ref.style_extras.as_ref().and_then(|e| e.stroke_prst_dash), Some(TextOutlineDash::LgDash));
+
+    // Important #1b: explicit <a:noFill/> clears stroke even when lnRef exists.
+    let db_no_fill = &inlines[1];
+    assert_eq!(db_no_fill.stroke_color, None);
+    assert_eq!(db_no_fill.stroke_width_pt, 0.0);
+
+    // Important #2: WML 2-col spAutoFit uses max column height (~24-30pt), NOT sum across 4 rows (>48pt).
+    let db_two_col = &inlines[2];
+    assert!(!db_two_col.has_overflow);
+    assert!(
+        db_two_col.rect.height() < 42.0,
+        "2-col spAutoFit height should reflect max column height, got {}",
+        db_two_col.rect.height()
+    );
+    assert!(db_two_col.textbox_blocks.len() == 4);
+    assert!(db_two_col.textbox_blocks[2].rect().x0 > db_two_col.textbox_blocks[0].rect().x0 + 40.0);
+
+    assert_fix_round1_group_and_multi(&layout, &inlines);
+}
+
+fn assert_fix_round1_group_and_multi(
+    layout: &rocx_layout::DocumentLayout,
+    inlines: &[&std::sync::Arc<rocx_layout::DrawingBox>],
+) {
+    use kurbo::Shape as _;
+    use rocx_layout::ShapePathFillMode;
+    // Important #3 & #4 & Minor #7: Rotated group with DML <txBody numCol=2> + WML grouped box in local coords + transform + query index.
+    let db_grp = &inlines[3];
+    let dml_shape = &db_grp.diagram_shapes[0];
+    let dml_ex = dml_shape.style_extras.as_ref().expect("dml composite extras");
+    assert!(!dml_ex.composite_textbox_blocks.is_empty());
+    let dml_local = dml_ex.composite_textbox_rect.expect("local unrotated rect");
+    assert!(dml_local.width() > 100.0);
+    assert!(dml_local.height() < 50.0, "expected unrotated 144x36pt local rect, got {dml_local:?}");
+    assert!(dml_ex.composite_textbox_transform.is_some());
+    assert!(
+        dml_ex.composite_textbox_blocks.last().unwrap().rect().x0
+            > dml_ex.composite_textbox_blocks[0].rect().x0 + 40.0,
+        "grouped DML txBody numCol=2 should span columns"
+    );
+    let wml_grouped_shape = &db_grp.diagram_shapes[1];
+    let wml_ex = wml_grouped_shape.style_extras.as_ref().expect("wml grouped extras");
+    if let BlockBox::Paragraph(gp) = &wml_ex.composite_textbox_blocks[0] {
+        assert_eq!(layout.page_indices_for_paragraph(gp.paragraph_id), &[0]);
+    } else {
+        panic!("expected grouped paragraph");
+    }
+
+    // Important #5: Multi-subpath custGeom preserves subpath[0] closed body while trimming only subpath[1] open line.
+    let db_multi = &inlines[4];
+    let multi_ex = db_multi.style_extras.as_ref().expect("multi subpath extras");
+    assert_eq!(multi_ex.subpaths.len(), 2);
+    assert_eq!(multi_ex.subpaths[0].fill_mode, ShapePathFillMode::Norm);
+    assert!(!multi_ex.subpaths[0].stroke);
+    let sub0_bb = multi_ex.subpaths[0].path.bounding_box();
+    let sub1_bb = multi_ex.subpaths[1].path.bounding_box();
+    assert!((sub0_bb.y1 - db_multi.rect.y0) < 35.0, "subpath[0] y1 intact: {sub0_bb:?}");
+    assert!((sub0_bb.x1 - db_multi.rect.x0) < 50.0, "subpath[0] x1 intact: {sub0_bb:?}");
+    assert!((sub1_bb.y0 - db_multi.rect.y0) > 50.0, "subpath[1] y0 at 75%: {sub1_bb:?}");
+    assert!((sub1_bb.x1 - db_multi.rect.x0) < 97.0, "subpath[1] shortened for tailEnd: {sub1_bb:?}");
+    assert!(multi_ex.subpaths[1].stroke);
+    assert_eq!(multi_ex.arrowheads.len(), 1);
+
+    // Important #7: wp14:sizeRelH (50% of 468pt margin = 234pt) applies BEFORE textbox wrapping -> text fits on 1 line!
+    let anchor_db = layout.pages[0].floating_anchors[0]
+        .drawing
+        .as_ref()
+        .expect("wp14 anchor");
+    assert!((anchor_db.rect.width() - 234.0).abs() < 0.5);
+    if let BlockBox::Paragraph(ap) = &anchor_db.textbox_blocks[0] {
+        assert_eq!(
+            ap.lines.len(),
+            1,
+            "wp14:sizeRelH 234pt width should resolve before text wrapping so sentence fits on 1 line (got {} lines)",
+            ap.lines.len()
+        );
+    } else {
+        panic!("expected anchor paragraph");
+    }
 }

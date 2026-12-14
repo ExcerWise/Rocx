@@ -4372,6 +4372,7 @@ mod row_pagination {
                         no_wrap: flags.no_wrap || flags.fit_text,
                         vertical_mode: para_v_mode,
                         first_line_start_override: None,
+                        anchor_rel_bounds: Some(services.section_spec.page_and_margin_rects()),
                     })?;
                     if flags.fit_text && !para_v_mode.is_vertical_flow() {
                         let ratio = max_line_fit_ratio(&built, inner_w);
@@ -4404,6 +4405,7 @@ mod row_pagination {
                                 no_wrap: true,
                                 vertical_mode: para_v_mode,
                                 first_line_start_override: None,
+                                anchor_rel_bounds: Some(services.section_spec.page_and_margin_rects()),
                             })?;
                             clamp_fitted_lines_to_width(&mut built, inner_w);
                         }

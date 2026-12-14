@@ -4,7 +4,7 @@
 //! (`w:pgBorders/*/@w:val` beyond standard line border styles), bounded to
 //! `MAX_ART_BORDER_TILES = 128` tiles per edge.
 
-use kurbo::{BezPath, Ellipse, Point, Rect, Shape as _};
+use kurbo::{Affine, BezPath, Ellipse, Point, Rect, Shape as _};
 use rocx_layout::BorderBox;
 
 use crate::{DisplayCommand, PageDisplayList, Rgba8};
@@ -20,10 +20,18 @@ enum ArtBorderMotif {
     Flowers,
     MapleLeaf,
     Confetti,
+    CakeSlice,
+    Lightning,
+    Earth,
+    Pyramids,
     Diamonds,
+    DoubleDiamonds,
     Checkered,
     Zigzag,
+    Sawtooth,
     Wave,
+    Swirl,
+    Gradient,
     Snowflakes,
     Sun,
     Moons,
@@ -40,25 +48,36 @@ fn classify_art_border(style_lc: &str) -> Option<ArtBorderMotif> {
             Some(ArtBorderMotif::Stars)
         }
         "hearts" | "heartsgray" | "heartballoon" => Some(ArtBorderMotif::Hearts),
-        "trees" | "christmastrees" | "palmsblack" | "palms" | "christmaswreath" | "holly" => {
-            Some(ArtBorderMotif::Trees)
+        "trees" | "christmas" | "christmastrees" | "palmsblack" | "palms"
+        | "christmaswreath" | "holly" => Some(ArtBorderMotif::Trees),
+        "flowers" | "flowersmodern1" | "flowersmodern2" | "flowersteacup"
+        | "flowersblockprint" | "poinsettias" | "pansy" | "roses" | "butterflies" => {
+            Some(ArtBorderMotif::Flowers)
         }
-        "flowersmodern1" | "flowersmodern2" | "flowersteacup" | "flowersblockprint"
-        | "poinsettias" | "pansy" | "roses" | "butterflies" => Some(ArtBorderMotif::Flowers),
-        "mapleleaf" | "maplemuffins" => Some(ArtBorderMotif::MapleLeaf),
+        "mapleleaf" | "mapleleaves" | "maplemuffins" => Some(ArtBorderMotif::MapleLeaf),
         "confetti" | "confettistreamers" | "confettiwhite" | "confettioutline"
-        | "firecrackers" | "partyfavor" | "balloons3colors" | "balloonshotair" | "cake"
+        | "firecrackers" | "partyfavor" | "balloons3colors" | "balloonshotair"
         | "icecreamcones" => Some(ArtBorderMotif::Confetti),
+        "cake" | "cakeslice" => Some(ArtBorderMotif::CakeSlice),
+        "lightning" => Some(ArtBorderMotif::Lightning),
+        "earth" => Some(ArtBorderMotif::Earth),
+        "pyramids" | "candycorn" => Some(ArtBorderMotif::Pyramids),
         "diamondsgray" | "shadowedsquares" => Some(ArtBorderMotif::Diamonds),
-        "checkered" | "checkerboard" | "chainlink" => Some(ArtBorderMotif::Checkered),
+        "doublediamonds" => Some(ArtBorderMotif::DoubleDiamonds),
+        "checkered" | "checkerboard" | "checkedbarblack" | "chainlink" => {
+            Some(ArtBorderMotif::Checkered)
+        }
         "zigzag" | "zigzagstitch" | "tornpaper" | "tornpaperblack" => Some(ArtBorderMotif::Zigzag),
+        "sawtooth" => Some(ArtBorderMotif::Sawtooth),
         "classicalwave" | "twistedlines1" | "twistedlines2" | "musicnotes" => {
             Some(ArtBorderMotif::Wave)
         }
+        "swirl" => Some(ArtBorderMotif::Swirl),
+        "gradient" => Some(ArtBorderMotif::Gradient),
         "snowflakes" | "compass" | "celticknotwork" => Some(ArtBorderMotif::Snowflakes),
         "sun" | "lightbulb" | "clocks" | "globe" => Some(ArtBorderMotif::Sun),
         "moons" | "eggs" => Some(ArtBorderMotif::Moons),
-        "tribal1" | "tribal2" | "tribal3" | "tribal4" | "tribal5" | "greek" => {
+        "tribes" | "tribal1" | "tribal2" | "tribal3" | "tribal4" | "tribal5" | "greek" => {
             Some(ArtBorderMotif::Tribal)
         }
         "weavingangles" | "weavingbraid" | "weavingribbon" | "weavingstrips" => {
@@ -114,9 +133,19 @@ pub(crate) fn paint_art_border_edge(
         } else {
             r.y0 + (idx as f64 + 0.5) * step
         };
-        paint_motif_tile(motif, idx, Point::new(cx, cy), half_t, color, list);
+        paint_motif_tile(motif, idx, Point::new(cx, cy), half_t, is_horiz, color, list);
     }
     true
+}
+
+fn orient_tile_path(mut path: BezPath, c: Point, is_horiz: bool) -> BezPath {
+    if !is_horiz {
+        let rot = Affine::translate((c.x, c.y))
+            * Affine::rotate(std::f64::consts::FRAC_PI_2)
+            * Affine::translate((-c.x, -c.y));
+        path.apply_affine(rot);
+    }
+    path
 }
 
 fn paint_motif_tile(
@@ -124,6 +153,7 @@ fn paint_motif_tile(
     idx: usize,
     c: Point,
     half: f64,
+    is_horiz: bool,
     color: Rgba8,
     list: &mut PageDisplayList,
 ) {
@@ -135,17 +165,25 @@ fn paint_motif_tile(
         ArtBorderMotif::Flowers => paint_flower_tile(c, half, color, list),
         ArtBorderMotif::MapleLeaf => paint_maple_tile(c, half, color, list),
         ArtBorderMotif::Confetti => paint_confetti_tile(idx, c, half, color, list),
+        ArtBorderMotif::CakeSlice => paint_cake_slice_tile(c, half, color, list),
+        ArtBorderMotif::Lightning => paint_lightning_tile(c, half, color, list),
+        ArtBorderMotif::Earth => paint_earth_tile(c, half, color, list),
+        ArtBorderMotif::Pyramids => paint_pyramid_tile(c, half, color, list),
         ArtBorderMotif::Diamonds => paint_diamond_tile(idx, c, half, color, list),
+        ArtBorderMotif::DoubleDiamonds => paint_double_diamond_tile(c, half, color, list),
         ArtBorderMotif::Checkered => paint_checker_tile(idx, c, half, color, list),
-        ArtBorderMotif::Zigzag => paint_zigzag_tile(c, half, color, list),
-        ArtBorderMotif::Wave => paint_wave_tile(c, half, color, list),
+        ArtBorderMotif::Zigzag => paint_zigzag_tile(c, half, is_horiz, color, list),
+        ArtBorderMotif::Sawtooth => paint_sawtooth_tile(c, half, is_horiz, color, list),
+        ArtBorderMotif::Wave => paint_wave_tile(c, half, is_horiz, color, list),
+        ArtBorderMotif::Swirl => paint_swirl_tile(c, half, is_horiz, color, list),
+        ArtBorderMotif::Gradient => paint_gradient_tile(c, half, is_horiz, color, list),
         ArtBorderMotif::Snowflakes => paint_snowflake_tile(c, half, color, list),
         ArtBorderMotif::Sun => paint_sun_tile(c, half, color, list),
         ArtBorderMotif::Moons => paint_moon_tile(c, half, color, list),
-        ArtBorderMotif::Tribal => paint_tribal_tile(c, half, color, list),
+        ArtBorderMotif::Tribal => paint_tribal_tile(c, half, is_horiz, color, list),
         ArtBorderMotif::Weaving => paint_weaving_tile(idx, c, half, color, list),
         ArtBorderMotif::PolkaDots => paint_polka_tile(c, half, color, list),
-        ArtBorderMotif::PencilsPaperclips => paint_clip_tile(c, half, color, list),
+        ArtBorderMotif::PencilsPaperclips => paint_clip_tile(c, half, is_horiz, color, list),
     }
 }
 
@@ -328,27 +366,74 @@ fn paint_checker_tile(idx: usize, c: Point, half: f64, color: Rgba8, list: &mut 
     });
 }
 
-fn paint_zigzag_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+fn paint_zigzag_tile(
+    c: Point,
+    half: f64,
+    is_horiz: bool,
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) {
     let mut p = BezPath::new();
     p.move_to((c.x - half, c.y + half * 0.5));
-    p.line_to((c.x, c.y - half * 0.5));
+    p.line_to((c.x - half * 0.35, c.y - half * 0.6));
+    p.line_to((c.x + half * 0.35, c.y + half * 0.6));
     p.line_to((c.x + half, c.y + half * 0.5));
     list.push(DisplayCommand::StrokePath {
-        path: p,
+        path: orient_tile_path(p, c, is_horiz),
         color,
         width_pt: (half * 0.3).max(0.75),
     });
 }
 
-fn paint_wave_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+fn paint_sawtooth_tile(
+    c: Point,
+    half: f64,
+    is_horiz: bool,
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    let mut p = BezPath::new();
+    p.move_to((c.x - half, c.y + half * 0.55));
+    p.line_to((c.x - half * 0.1, c.y - half * 0.6));
+    p.line_to((c.x - half * 0.1, c.y + half * 0.55));
+    p.line_to((c.x + half * 0.85, c.y - half * 0.6));
+    p.line_to((c.x + half * 0.85, c.y + half * 0.55));
+    list.push(DisplayCommand::StrokePath {
+        path: orient_tile_path(p, c, is_horiz),
+        color,
+        width_pt: (half * 0.25).max(0.75),
+    });
+}
+
+fn paint_wave_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
     let mut p = BezPath::new();
     p.move_to((c.x - half, c.y));
     p.quad_to((c.x - half * 0.5, c.y - half * 0.7), (c.x, c.y));
     p.quad_to((c.x + half * 0.5, c.y + half * 0.7), (c.x + half, c.y));
     list.push(DisplayCommand::StrokePath {
-        path: p,
+        path: orient_tile_path(p, c, is_horiz),
         color,
         width_pt: (half * 0.28).max(0.75),
+    });
+}
+
+fn paint_swirl_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
+    let mut p = BezPath::new();
+    p.move_to((c.x - half * 0.8, c.y + half * 0.1));
+    p.curve_to(
+        (c.x - half * 0.8, c.y - half * 0.85),
+        (c.x + half * 0.75, c.y - half * 0.85),
+        (c.x + half * 0.6, c.y + half * 0.15),
+    );
+    p.curve_to(
+        (c.x + half * 0.45, c.y + half * 0.7),
+        (c.x - half * 0.3, c.y + half * 0.55),
+        (c.x - half * 0.1, c.y - half * 0.1),
+    );
+    list.push(DisplayCommand::StrokePath {
+        path: orient_tile_path(p, c, is_horiz),
+        color,
+        width_pt: (half * 0.24).max(0.75),
     });
 }
 
@@ -401,7 +486,7 @@ fn paint_moon_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList
     list.push(DisplayCommand::FillPath { path: p, color });
 }
 
-fn paint_tribal_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+fn paint_tribal_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
     let mut p = BezPath::new();
     p.move_to((c.x - half * 0.8, c.y - half * 0.7));
     p.line_to((c.x, c.y));
@@ -410,7 +495,7 @@ fn paint_tribal_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayLi
     p.line_to((c.x + half * 0.9, c.y));
     p.line_to((c.x + half * 0.1, c.y + half * 0.7));
     list.push(DisplayCommand::StrokePath {
-        path: p,
+        path: orient_tile_path(p, c, is_horiz),
         color,
         width_pt: (half * 0.25).max(0.75),
     });
@@ -438,29 +523,142 @@ fn paint_polka_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayLis
     list.push(DisplayCommand::FillPath { path: dot, color });
 }
 
-fn paint_clip_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+fn paint_clip_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
     let r = Rect::new(c.x - half * 0.7, c.y - half * 0.4, c.x + half * 0.7, c.y + half * 0.4);
     list.push(DisplayCommand::StrokePath {
-        path: r.to_path(0.1),
+        path: orient_tile_path(r.to_path(0.1), c, is_horiz),
         color,
         width_pt: (half * 0.24).max(0.7),
     });
 }
 
+fn paint_lightning_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+    let bolt_rgba = if color == Rgba8::BLACK {
+        Rgba8::rgb(0xF5, 0x9E, 0x0B)
+    } else {
+        color
+    };
+    let mut p = BezPath::new();
+    p.move_to((c.x + half * 0.15, c.y - half * 0.95));
+    p.line_to((c.x - half * 0.55, c.y + half * 0.05));
+    p.line_to((c.x - half * 0.05, c.y + half * 0.05));
+    p.line_to((c.x - half * 0.25, c.y + half * 0.95));
+    p.line_to((c.x + half * 0.55, c.y - half * 0.1));
+    p.line_to((c.x + half * 0.05, c.y - half * 0.1));
+    p.close_path();
+    list.push(DisplayCommand::FillPath { path: p, color: bolt_rgba });
+}
+
+fn paint_earth_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+    let ocean = if color == Rgba8::BLACK {
+        Rgba8::rgb(0x1D, 0x4E, 0xD8)
+    } else {
+        color
+    };
+    let globe = Ellipse::new(c, (half * 0.85, half * 0.85), 0.0).to_path(0.2);
+    list.push(DisplayCommand::FillPath { path: globe, color: ocean });
+    let mut grid = BezPath::new();
+    grid.move_to((c.x - half * 0.8, c.y));
+    grid.line_to((c.x + half * 0.8, c.y));
+    grid.move_to((c.x, c.y - half * 0.8));
+    grid.line_to((c.x, c.y + half * 0.8));
+    list.push(DisplayCommand::StrokePath {
+        path: grid,
+        color: Rgba8::rgb(0xA7, 0xF3, 0xD0),
+        width_pt: (half * 0.18).max(0.6),
+    });
+}
+
+fn paint_pyramid_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+    let mut p = BezPath::new();
+    p.move_to((c.x, c.y - half * 0.85));
+    p.line_to((c.x + half * 0.85, c.y + half * 0.75));
+    p.line_to((c.x - half * 0.85, c.y + half * 0.75));
+    p.close_path();
+    list.push(DisplayCommand::FillPath { path: p, color });
+}
+
+fn paint_double_diamond_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+    let mut outer = BezPath::new();
+    outer.move_to((c.x, c.y - half * 0.9));
+    outer.line_to((c.x + half * 0.9, c.y));
+    outer.line_to((c.x, c.y + half * 0.9));
+    outer.line_to((c.x - half * 0.9, c.y));
+    outer.close_path();
+    list.push(DisplayCommand::StrokePath {
+        path: outer,
+        color,
+        width_pt: (half * 0.2).max(0.65),
+    });
+    let mut inner = BezPath::new();
+    inner.move_to((c.x, c.y - half * 0.45));
+    inner.line_to((c.x + half * 0.45, c.y));
+    inner.line_to((c.x, c.y + half * 0.45));
+    inner.line_to((c.x - half * 0.45, c.y));
+    inner.close_path();
+    list.push(DisplayCommand::FillPath { path: inner, color });
+}
+
+fn paint_cake_slice_tile(c: Point, half: f64, color: Rgba8, list: &mut PageDisplayList) {
+    let mut p = BezPath::new();
+    p.move_to((c.x - half * 0.8, c.y + half * 0.65));
+    p.line_to((c.x + half * 0.8, c.y + half * 0.65));
+    p.line_to((c.x + half * 0.8, c.y - half * 0.35));
+    p.close_path();
+    list.push(DisplayCommand::FillPath { path: p, color });
+    let berry = Ellipse::new((c.x + half * 0.35, c.y - half * 0.55), (half * 0.22, half * 0.22), 0.0)
+        .to_path(0.2);
+    list.push(DisplayCommand::FillPath {
+        path: berry,
+        color: Rgba8::rgb(0xDC, 0x26, 0x26),
+    });
+}
+
+fn paint_gradient_tile(c: Point, half: f64, is_horiz: bool, color: Rgba8, list: &mut PageDisplayList) {
+    for band in 0..3 {
+        let a = (((3 - band) as f32 / 3.0) * f32::from(color.a)).round().clamp(30.0, 255.0) as u8;
+        let band_rgba = Rgba8::rgba(color.r, color.g, color.b, a);
+        let y0 = c.y - half * 0.75 + band as f64 * (half * 0.5);
+        let r = Rect::new(c.x - half * 0.85, y0, c.x + half * 0.85, y0 + half * 0.42);
+        list.push(DisplayCommand::FillPath {
+            path: orient_tile_path(r.to_path(0.1), c, is_horiz),
+            color: band_rgba,
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use kurbo::Rect;
+    use kurbo::{Rect, Shape as _};
     use rocx_layout::{BorderBox, BorderEdgeKind, RgbColor};
 
     use super::{MAX_ART_BORDER_TILES, is_supported_art_border, paint_art_border_edge};
-    use crate::{PageDisplayList, Rgba8};
+    use crate::{DisplayCommand, PageDisplayList, Rgba8};
 
     #[test]
     fn supported_art_borders_emit_bounded_vector_tiles_and_unknown_falls_back() {
         for name in [
             "apples",
             "stars",
+            "starsTop",
+            "stars3d",
             "hearts",
+            "flowers",
+            "mapleLeaves",
+            "Christmas",
+            "cakeSlice",
+            "candyCorn",
+            "sun",
+            "lightning",
+            "earth",
+            "tribes",
+            "zigZag",
+            "sawtooth",
+            "checkedBarBlack",
+            "swirl",
+            "doubleDiamonds",
+            "pyramids",
+            "gradient",
             "trees",
             "confetti",
             "diamondsgray",
@@ -469,7 +667,8 @@ mod tests {
             "tribal1",
             "weavingbraid",
         ] {
-            assert!(is_supported_art_border(name), "expected supported art border: {name}");
+            let name_lc = name.to_ascii_lowercase();
+            assert!(is_supported_art_border(&name_lc), "expected supported art border: {name}");
             let mut list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
             let bbox = BorderBox {
                 edge: BorderEdgeKind::PageBorder,
@@ -483,6 +682,36 @@ mod tests {
             assert!(!list.commands.is_empty());
             assert!(list.commands.len() <= MAX_ART_BORDER_TILES * 10);
         }
+
+        // Verify left/right vertical border orients directional zigzag/wave vertically.
+        let mut h_list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        let h_box = BorderBox {
+            edge: BorderEdgeKind::PageBorder,
+            rect: Rect::new(24.0, 12.0, 588.0, 36.0),
+            style_val: "zigZag".into(),
+            width_pt: 24.0,
+            color: RgbColor::new(0, 0, 0),
+            shadow: false,
+        };
+        assert!(paint_art_border_edge(&h_box, Rgba8::BLACK, &mut h_list));
+        let mut v_list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        let v_box = BorderBox {
+            edge: BorderEdgeKind::PageBorder,
+            rect: Rect::new(12.0, 24.0, 36.0, 768.0),
+            style_val: "zigZag".into(),
+            width_pt: 24.0,
+            color: RgbColor::new(0, 0, 0),
+            shadow: false,
+        };
+        assert!(paint_art_border_edge(&v_box, Rgba8::BLACK, &mut v_list));
+        let v_first_bb = match &v_list.commands[0] {
+            DisplayCommand::StrokePath { path, .. } => path.bounding_box(),
+            other => panic!("expected StrokePath, got {other:?}"),
+        };
+        assert!(
+            v_first_bb.height() > v_first_bb.width(),
+            "vertical zigZag edge tile should rotate 90 deg so height > width: {v_first_bb:?}"
+        );
 
         assert!(!is_supported_art_border("customArtClipBorder"));
         let mut fallback_list = PageDisplayList::new(0, 612.0, 792.0).unwrap();

@@ -4306,11 +4306,9 @@ fn paint_drawing_box(
         sem.begin_scope(drawing_role, fig_start, alt_text);
     }
     let blip_handled_by_fill = matches!(drawing.shape_fill.as_deref(), Some(ShapeFill::Blip { .. }));
-    if !blip_handled_by_fill
-        && let Some(rel_id) = drawing.embed_rel_id.as_deref()
-    {
-        paint_embedded_drawing_media(ctx, drawing, rel_id, list)?;
-    }
+    let media_rel = (!blip_handled_by_fill)
+        .then_some(drawing.embed_rel_id.as_deref())
+        .flatten();
 
     // `DrawingBox::vector_path` already includes `rotation_deg`, `flip_h`, and `flip_v`
     // applied by `rocx-layout`; do not double-transform or emit empty transform wrappers.
@@ -4321,73 +4319,77 @@ fn paint_drawing_box(
         {
             paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
         }
-        if let Some(ShapeFill::Pattern { preset, .. }) = drawing.shape_fill.as_deref()
-            && !crate::fills::is_supported_preset_pattern(preset)
-        {
-            ctx.record_diag(
-                FidelityDiagnosticKind::UnsupportedFillPattern,
-                "pattern_fallback_pct",
-            );
-        }
-        crate::shape_paint::paint_shape_with_extras(
-            crate::shape_paint::ShapePaintArgs {
-                rect: drawing.rect,
-                vpath: drawing.vector_path.as_ref(),
-                fill_color: drawing.fill_color,
-                shape_fill: drawing.shape_fill.as_deref(),
-                stroke_color: drawing.stroke_color,
-                stroke_width_pt: drawing.stroke_width_pt,
-                stroke_dash: drawing.stroke_dash,
-                extras,
-                dark_canvas,
-            },
-            list,
+        record_pattern_fallback_diag(
+            ctx,
+            drawing.shape_fill.as_deref(),
+            extras.stroke_fill.as_ref(),
         );
+        let args = crate::shape_paint::ShapePaintArgs {
+            rect: drawing.rect,
+            vpath: drawing.vector_path.as_ref(),
+            fill_color: drawing.fill_color,
+            shape_fill: drawing.shape_fill.as_deref(),
+            stroke_color: drawing.stroke_color,
+            stroke_width_pt: drawing.stroke_width_pt,
+            stroke_dash: drawing.stroke_dash,
+            extras,
+            dark_canvas,
+        };
+        if let Some(rel_id) = media_rel {
+            crate::shape_paint::paint_shape_pre_media(args, list);
+            paint_embedded_drawing_media(ctx, drawing, rel_id, list)?;
+            crate::shape_paint::paint_shape_post_media(args, list);
+        } else {
+            crate::shape_paint::paint_shape_with_extras(args, list);
+        }
     } else {
         if let Some(fill) = drawing.shape_fill.as_deref() {
             paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
         }
-        if let Some(vpath) = &drawing.vector_path {
-            if drawing.shape_fill.is_none()
-                && let Some(fill) = drawing.fill_color
-            {
-                list.push(DisplayCommand::FillPath {
+        if let Some(vpath) = &drawing.vector_path
+            && drawing.shape_fill.is_none()
+            && let Some(fill) = drawing.fill_color
+        {
+            list.push(DisplayCommand::FillPath {
+                path: vpath.clone(),
+                color: adapt_shading_for_dark_canvas(rgb_to_rgba8(fill), dark_canvas),
+            });
+        }
+        if let Some(rel_id) = media_rel {
+            paint_embedded_drawing_media(ctx, drawing, rel_id, list)?;
+        }
+        if let Some(vpath) = &drawing.vector_path
+            && let Some(stroke) = drawing.stroke_color
+            && drawing.stroke_width_pt > 0.0
+            && drawing.stroke_width_pt.is_finite()
+        {
+            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
+            let cmd = match drawing.stroke_dash {
+                ShapeStrokeDash::Solid => DisplayCommand::StrokePath {
                     path: vpath.clone(),
-                    color: adapt_shading_for_dark_canvas(rgb_to_rgba8(fill), dark_canvas),
-                });
-            }
-            if let Some(stroke) = drawing.stroke_color
-                && drawing.stroke_width_pt > 0.0
-                && drawing.stroke_width_pt.is_finite()
-            {
-                let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
-                let cmd = match drawing.stroke_dash {
-                    ShapeStrokeDash::Solid => DisplayCommand::StrokePath {
-                        path: vpath.clone(),
-                        color,
-                        width_pt: drawing.stroke_width_pt,
-                    },
-                    ShapeStrokeDash::Dash => DisplayCommand::StrokePathStyled {
-                        path: vpath.clone(),
-                        color,
-                        width_pt: drawing.stroke_width_pt as f32,
-                        dash: StrokeDash::Dashed,
-                    },
-                    ShapeStrokeDash::Dot => DisplayCommand::StrokePathStyled {
-                        path: vpath.clone(),
-                        color,
-                        width_pt: drawing.stroke_width_pt as f32,
-                        dash: StrokeDash::Dotted,
-                    },
-                    ShapeStrokeDash::DashDot => DisplayCommand::StrokePathStyled {
-                        path: vpath.clone(),
-                        color,
-                        width_pt: drawing.stroke_width_pt as f32,
-                        dash: StrokeDash::DashDot,
-                    },
-                };
-                list.push(cmd);
-            }
+                    color,
+                    width_pt: drawing.stroke_width_pt,
+                },
+                ShapeStrokeDash::Dash => DisplayCommand::StrokePathStyled {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: drawing.stroke_width_pt as f32,
+                    dash: StrokeDash::Dashed,
+                },
+                ShapeStrokeDash::Dot => DisplayCommand::StrokePathStyled {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: drawing.stroke_width_pt as f32,
+                    dash: StrokeDash::Dotted,
+                },
+                ShapeStrokeDash::DashDot => DisplayCommand::StrokePathStyled {
+                    path: vpath.clone(),
+                    color,
+                    width_pt: drawing.stroke_width_pt as f32,
+                    dash: StrokeDash::DashDot,
+                },
+            };
+            list.push(cmd);
         }
     }
 
@@ -4602,6 +4604,23 @@ fn paint_single_diagram_shape(
     }
 }
 
+fn record_pattern_fallback_diag(
+    ctx: &mut PaintCtx<'_>,
+    shape_fill: Option<&ShapeFill>,
+    stroke_fill: Option<&ShapeFill>,
+) {
+    for sf in [shape_fill, stroke_fill].into_iter().flatten() {
+        if let ShapeFill::Pattern { preset, .. } = sf
+            && !crate::fills::is_supported_preset_pattern(preset)
+        {
+            ctx.record_diag(
+                FidelityDiagnosticKind::UnsupportedFillPattern,
+                "pattern_fallback_pct",
+            );
+        }
+    }
+}
+
 fn paint_diagram_shapes_for_drawing(
     ctx: &mut PaintCtx<'_>,
     drawing: &DrawingBox,
@@ -4609,6 +4628,22 @@ fn paint_diagram_shapes_for_drawing(
 ) -> Result<(), PaintError> {
     let dark_canvas = ctx.options.dark_canvas;
     for shape in drawing.diagram_shapes.iter() {
+        record_pattern_fallback_diag(
+            ctx,
+            shape.shape_fill.as_deref(),
+            shape.style_extras.as_deref().and_then(|e| e.stroke_fill.as_ref()),
+        );
+        if let Some(shape_fill) = shape.shape_fill.as_deref()
+            && (shape.style_extras.is_none() || matches!(shape_fill, ShapeFill::Blip { .. }))
+        {
+            paint_shape_fill(
+                ctx,
+                shape.rect,
+                shape.vector_path.as_ref(),
+                shape_fill,
+                list,
+            )?;
+        }
         if let Some(img) = &shape.image {
             let pic_drawing = DrawingBox {
                 node_id: drawing.node_id,
@@ -4636,24 +4671,62 @@ fn paint_diagram_shapes_for_drawing(
                 text_warp: None,
                 style_extras: None,
             };
-            paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
-        }
-        if let Some(shape_fill) = shape.shape_fill.as_deref()
-            && (shape.style_extras.is_none() || matches!(shape_fill, ShapeFill::Blip { .. }))
-        {
-            paint_shape_fill(
-                ctx,
-                shape.rect,
-                shape.vector_path.as_ref(),
-                shape_fill,
+            if let Some(extras) = shape.style_extras.as_deref() {
+                let args = crate::shape_paint::ShapePaintArgs {
+                    rect: shape.rect,
+                    vpath: shape.vector_path.as_ref(),
+                    fill_color: shape.fill_color,
+                    shape_fill: shape.shape_fill.as_deref(),
+                    stroke_color: shape.stroke_color,
+                    stroke_width_pt: shape.stroke_width_pt,
+                    stroke_dash: shape.stroke_dash,
+                    extras,
+                    dark_canvas,
+                };
+                crate::shape_paint::paint_shape_pre_media(args, list);
+                paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
+                crate::shape_paint::paint_shape_post_media(args, list);
+            } else {
+                paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
+                paint_single_diagram_shape(
+                    shape,
+                    dark_canvas,
+                    Some(ctx.fonts),
+                    ctx.semantics.as_mut(),
+                    list,
+                );
+            }
+        } else {
+            paint_single_diagram_shape(
+                shape,
+                dark_canvas,
+                Some(ctx.fonts),
+                ctx.semantics.as_mut(),
                 list,
-            )?;
+            );
         }
-        paint_single_diagram_shape(shape, dark_canvas, Some(ctx.fonts), ctx.semantics.as_mut(), list);
         if let Some(extras) = shape.style_extras.as_deref()
             && !extras.composite_textbox_blocks.is_empty()
         {
-            paint_blocks(ctx, &extras.composite_textbox_blocks, 1, list)?;
+            let pushed_xf = extras.composite_textbox_transform.map(kurbo::Affine::new);
+            if let Some(xf) = pushed_xf {
+                list.push(DisplayCommand::PushTransform(xf));
+            }
+            let prev_warp = ctx.active_text_warp.take();
+            if let Some(warp) = shape.text_warp.as_deref() {
+                let warp_rect = extras.composite_textbox_rect.unwrap_or(shape.rect);
+                ctx.active_text_warp = WordArtWarpContext::from_blocks(
+                    warp,
+                    warp_rect,
+                    &extras.composite_textbox_blocks,
+                );
+            }
+            let res = paint_blocks(ctx, &extras.composite_textbox_blocks, 1, list);
+            ctx.active_text_warp = prev_warp;
+            if pushed_xf.is_some() {
+                list.push(DisplayCommand::PopTransform);
+            }
+            res?;
         }
     }
     Ok(())

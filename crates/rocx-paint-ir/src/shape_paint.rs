@@ -45,18 +45,62 @@ pub(crate) struct ShapePaintArgs<'a> {
 /// gradient/pattern/compound/`custDash`/cap/join strokes, and arrowheads.
 pub(crate) fn paint_shape_with_extras(args: ShapePaintArgs<'_>, list: &mut PageDisplayList) {
     let resolved_path = args.vpath.cloned().unwrap_or_else(|| rect_path(args.rect));
-    let base_rgba = resolve_base_effect_rgba(args.fill_color, args.shape_fill, args.stroke_color, args.dark_canvas);
+    let base_rgba = resolve_base_effect_rgba(
+        args.fill_color,
+        args.shape_fill,
+        args.stroke_color,
+        args.dark_canvas,
+    );
 
     if let Some(fx) = args.extras.effects {
         paint_shape_pre_effects(&resolved_path, args.rect, base_rgba, fx, args.dark_canvas, list);
     }
 
-    let blur_r = args
-        .extras
+    let (has_body_blur, clip_blur) = push_shape_body_blur_layer(&resolved_path, args.extras, list);
+    paint_shape_fills_only(&resolved_path, &args, list);
+    paint_shape_strokes_only(&resolved_path, &args, list);
+    paint_shape_inner_shadow_and_pop(&resolved_path, &args, has_body_blur, clip_blur, list);
+    for head in &args.extras.arrowheads {
+        paint_arrowhead_box(head, args.dark_canvas, list);
+    }
+}
+
+/// Paints pre-media outer effects and fills so embedded raster/SVG media draws on top.
+pub(crate) fn paint_shape_pre_media(args: ShapePaintArgs<'_>, list: &mut PageDisplayList) {
+    let resolved_path = args.vpath.cloned().unwrap_or_else(|| rect_path(args.rect));
+    let base_rgba = resolve_base_effect_rgba(
+        args.fill_color,
+        args.shape_fill,
+        args.stroke_color,
+        args.dark_canvas,
+    );
+    if let Some(fx) = args.extras.effects {
+        paint_shape_pre_effects(&resolved_path, args.rect, base_rgba, fx, args.dark_canvas, list);
+    }
+    paint_shape_fills_only(&resolved_path, &args, list);
+}
+
+/// Paints post-media borders/strokes, inner shadow, and arrowheads over embedded media.
+pub(crate) fn paint_shape_post_media(args: ShapePaintArgs<'_>, list: &mut PageDisplayList) {
+    let resolved_path = args.vpath.cloned().unwrap_or_else(|| rect_path(args.rect));
+    let (has_body_blur, clip_blur) = push_shape_body_blur_layer(&resolved_path, args.extras, list);
+    paint_shape_strokes_only(&resolved_path, &args, list);
+    paint_shape_inner_shadow_and_pop(&resolved_path, &args, has_body_blur, clip_blur, list);
+    for head in &args.extras.arrowheads {
+        paint_arrowhead_box(head, args.dark_canvas, list);
+    }
+}
+
+fn push_shape_body_blur_layer(
+    resolved_path: &BezPath,
+    extras: &DrawingStyleExtras,
+    list: &mut PageDisplayList,
+) -> (bool, bool) {
+    let blur_r = extras
         .effects
         .map_or(0.0, |fx| fx.soft_edge_pt.max(fx.blur_pt));
     let has_body_blur = blur_r > 0.25;
-    let clip_blur = args.extras.effects.is_some_and(|fx| fx.blur_pt > 0.25 && !fx.blur_grow);
+    let clip_blur = extras.effects.is_some_and(|fx| fx.blur_pt > 0.25 && !fx.blur_grow);
     if has_body_blur {
         if clip_blur {
             list.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
@@ -70,7 +114,14 @@ pub(crate) fn paint_shape_with_extras(args: ShapePaintArgs<'_>, list: &mut PageD
             blur_radius_pt: blur_r.min(MAX_LAYER_BLUR_RADIUS_PT),
         });
     }
+    (has_body_blur, clip_blur)
+}
 
+fn paint_shape_fills_only(
+    resolved_path: &BezPath,
+    args: &ShapePaintArgs<'_>,
+    list: &mut PageDisplayList,
+) {
     if !args.extras.subpaths.is_empty() {
         for sub in &args.extras.subpaths {
             if sub.fill_mode != ShapePathFillMode::None {
@@ -84,6 +135,27 @@ pub(crate) fn paint_shape_with_extras(args: ShapePaintArgs<'_>, list: &mut PageD
                     list,
                 );
             }
+        }
+    } else {
+        paint_subpath_fill(
+            resolved_path,
+            ShapePathFillMode::Norm,
+            args.fill_color,
+            args.shape_fill,
+            args.extras.fill_alpha,
+            args.dark_canvas,
+            list,
+        );
+    }
+}
+
+fn paint_shape_strokes_only(
+    resolved_path: &BezPath,
+    args: &ShapePaintArgs<'_>,
+    list: &mut PageDisplayList,
+) {
+    if !args.extras.subpaths.is_empty() {
+        for sub in &args.extras.subpaths {
             if sub.stroke {
                 paint_styled_shape_stroke(
                     &sub.path,
@@ -97,17 +169,8 @@ pub(crate) fn paint_shape_with_extras(args: ShapePaintArgs<'_>, list: &mut PageD
             }
         }
     } else {
-        paint_subpath_fill(
-            &resolved_path,
-            ShapePathFillMode::Norm,
-            args.fill_color,
-            args.shape_fill,
-            args.extras.fill_alpha,
-            args.dark_canvas,
-            list,
-        );
         paint_styled_shape_stroke(
-            &resolved_path,
+            resolved_path,
             args.stroke_color,
             args.stroke_width_pt,
             args.stroke_dash,
@@ -116,7 +179,15 @@ pub(crate) fn paint_shape_with_extras(args: ShapePaintArgs<'_>, list: &mut PageD
             list,
         );
     }
+}
 
+fn paint_shape_inner_shadow_and_pop(
+    resolved_path: &BezPath,
+    args: &ShapePaintArgs<'_>,
+    has_body_blur: bool,
+    clip_blur: bool,
+    list: &mut PageDisplayList,
+) {
     if let Some(fx) = args.extras.effects
         && let Some(inner_sh) = fx.inner_shadow
     {
@@ -124,19 +195,14 @@ pub(crate) fn paint_shape_with_extras(args: ShapePaintArgs<'_>, list: &mut PageD
             path: resolved_path.clone(),
             fill_rule: PaintFillRule::NonZero,
         })));
-        paint_w14_shadow_path(&resolved_path, args.rect, inner_sh, args.dark_canvas, list);
+        paint_w14_shadow_path(resolved_path, args.rect, inner_sh, args.dark_canvas, list);
         list.push(DisplayCommand::PopClip);
     }
-
     if has_body_blur {
         list.push(DisplayCommand::PopLayer);
         if clip_blur {
             list.push(DisplayCommand::PopClip);
         }
-    }
-
-    for head in &args.extras.arrowheads {
-        paint_arrowhead_box(head, args.dark_canvas, list);
     }
 }
 
@@ -598,6 +664,8 @@ mod tests {
                 }),
             }),
             composite_textbox_blocks: Vec::new().into(),
+            composite_textbox_rect: None,
+            composite_textbox_transform: None,
         };
         let mut list = PageDisplayList::new(0, 400.0, 400.0).unwrap();
         paint_shape_with_extras(

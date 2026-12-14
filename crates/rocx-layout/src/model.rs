@@ -254,7 +254,7 @@ fn index_layout_blocks(
                 for line in p.lines.iter() {
                     for sp in line.spacers.iter() {
                         if let InlineSpacerKind::InlineDrawing(Some(d)) = &sp.kind {
-                            index_layout_blocks(&d.textbox_blocks, page_index, data, depth + 1);
+                            index_drawing_box(d, page_index, data, depth + 1);
                         }
                     }
                 }
@@ -285,11 +285,27 @@ fn build_layout_query_index(pages: &[Arc<PageLayout>]) -> LayoutQueryIndexData {
         }
         for anc in page.floating_anchors.iter() {
             if let Some(d) = anc.drawing.as_deref() {
-                index_layout_blocks(&d.textbox_blocks, page_index, &mut data, 0);
+                index_drawing_box(d, page_index, &mut data, 0);
             }
         }
     }
     data
+}
+
+fn index_drawing_box(
+    d: &DrawingBox,
+    page_index: usize,
+    data: &mut LayoutQueryIndexData,
+    depth: usize,
+) {
+    index_layout_blocks(&d.textbox_blocks, page_index, data, depth);
+    for shape in d.diagram_shapes.iter() {
+        if let Some(extras) = shape.style_extras.as_deref()
+            && !extras.composite_textbox_blocks.is_empty()
+        {
+            index_layout_blocks(&extras.composite_textbox_blocks, page_index, data, depth);
+        }
+    }
 }
 
 impl DocumentLayout {
@@ -1516,6 +1532,8 @@ pub struct DrawingStyleExtras {
     pub arrowheads: Vec<DiagramShapeBox>,
     pub effects: Option<ShapeEffectsSpec>,
     pub composite_textbox_blocks: Arc<[BlockBox]>,
+    pub composite_textbox_rect: Option<kurbo::Rect>,
+    pub composite_textbox_transform: Option<[f64; 6]>,
 }
 
 impl Default for DrawingStyleExtras {
@@ -1533,6 +1551,8 @@ impl Default for DrawingStyleExtras {
             arrowheads: Vec::new(),
             effects: None,
             composite_textbox_blocks: Arc::from([]),
+            composite_textbox_rect: None,
+            composite_textbox_transform: None,
         }
     }
 }
@@ -1549,7 +1569,9 @@ pub fn shift_drawing_style_extras(extras: &mut DrawingStyleExtras, dx: f64, dy: 
     if !extras.arrowheads.is_empty() {
         crate::smartart::shift_diagram_shapes(&mut extras.arrowheads, dx, dy);
     }
-    if !extras.composite_textbox_blocks.is_empty() {
+    if let Some(coeffs) = extras.composite_textbox_transform.as_mut() {
+        *coeffs = (tr * kurbo::Affine::new(*coeffs)).as_coeffs();
+    } else if !extras.composite_textbox_blocks.is_empty() {
         let mut blks: Vec<BlockBox> = extras.composite_textbox_blocks.iter().cloned().collect();
         crate::section::shift_blocks_xy(&mut blks, dx, dy);
         extras.composite_textbox_blocks = Arc::from(blks);
@@ -2487,6 +2509,20 @@ fn hash_drawing_style_extras(h: &mut LayoutHasher, extras: &DrawingStyleExtras) 
     if !extras.composite_textbox_blocks.is_empty() {
         h.write_u8(1);
         hash_blocks(h, &extras.composite_textbox_blocks);
+    } else {
+        h.write_u8(0);
+    }
+    if let Some(r) = extras.composite_textbox_rect {
+        h.write_u8(1);
+        h.write_rect(r);
+    } else {
+        h.write_u8(0);
+    }
+    if let Some(coeffs) = extras.composite_textbox_transform {
+        h.write_u8(1);
+        for c in coeffs {
+            h.write_f64(c);
+        }
     } else {
         h.write_u8(0);
     }

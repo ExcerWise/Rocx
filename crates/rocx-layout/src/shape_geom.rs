@@ -364,7 +364,14 @@ fn append_arc_to_cmd(
             break;
         }
         match *el {
-            PathEl::MoveTo(_) => {}
+            PathEl::MoveTo(p0) => {
+                if out.elements().is_empty()
+                    || matches!(out.elements().last(), Some(PathEl::ClosePath))
+                {
+                    *cur = p0;
+                    out.move_to(p0);
+                }
+            }
             PathEl::LineTo(p) => {
                 *cur = p;
                 out.line_to(p);
@@ -1305,10 +1312,17 @@ fn trim_straight_endpoints(
     {
         els[0] = PathEl::MoveTo(Point::new(p0.x - dir_start.0 * trim_start, p0.y - dir_start.1 * trim_start));
     }
-    if trim_end > 0.0
-        && let Some(PathEl::LineTo(p_last)) = els.last_mut()
-    {
-        *p_last = Point::new(p_last.x - dir_end.0 * trim_end, p_last.y - dir_end.1 * trim_end);
+    if trim_end > 0.0 && els.len() >= 2 {
+        let prev_pt = match els[els.len() - 2] {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(p),
+            PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => Some(p),
+            PathEl::ClosePath => None,
+        };
+        if let Some(PathEl::LineTo(p_last)) = els.last_mut()
+            && prev_pt.is_some_and(|p0| p0.distance(*p_last) > (trim_end * 1.5).max(1e-6))
+        {
+            *p_last = Point::new(p_last.x - dir_end.0 * trim_end, p_last.y - dir_end.1 * trim_end);
+        }
     }
 }
 

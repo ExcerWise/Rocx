@@ -303,3 +303,111 @@ fn drawingml_rich_strokes_multi_subpath_custgeom_effects_and_arrowheads_paint() 
         "expected FillPath commands for multi-subpath custGeom + arrowhead"
     );
 }
+
+#[test]
+fn fix_round1_rotated_grouped_dml_txbody_warp_media_order_and_pattern_diag() {
+    use rocx_contracts::FidelityDiagnosticKind;
+    use rocx_paint_ir::painter::paint_document_layout_with_diagnostics;
+
+    const WPG_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}" xmlns:wpg="{WPG_NS}" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="{R_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="914400"/>
+                                <wp:docPr id="401" name="RotGrpWordArt"/>
+                                <a:graphic><a:graphicData uri="{WPG_NS}"><wpg:wgp>
+                                    <wpg:cNvGrpSpPr/>
+                                    <wpg:grpSpPr>
+                                        <a:xfrm rot="5400000">
+                                            <a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/>
+                                            <a:chOff x="0" y="0"/><a:chExt cx="1828800" cy="914400"/>
+                                        </a:xfrm>
+                                    </wpg:grpSpPr>
+                                    <wps:wsp>
+                                        <wps:cNvPr id="1" name="DmlWarpBox"/>
+                                        <wps:spPr>
+                                            <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="457200"/></a:xfrm>
+                                            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                            <a:ln w="25400">
+                                                <a:pattFill prst="unknownPattern99">
+                                                    <a:fgClr><a:srgbClr val="000000"/></a:fgClr>
+                                                    <a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr>
+                                                </a:pattFill>
+                                            </a:ln>
+                                        </wps:spPr>
+                                        <wps:txBody>
+                                            <a:bodyPr><a:prstTxWarp prst="textWave1"><a:avLst/></a:prstTxWarp></a:bodyPr>
+                                            <a:p><a:r><a:rPr sz="1600"/><a:t>WarpedGroupText</a:t></a:r></a:p>
+                                        </wps:txBody>
+                                    </wps:wsp>
+                                </wpg:wgp></a:graphicData></a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="914400" cy="914400"/>
+                                <wp:docPr id="402" name="FramedPic"/>
+                                <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>
+                                    <pic:nvPicPr><pic:cNvPr id="2" name="Pic"/><pic:cNvPicPr/></pic:nvPicPr>
+                                    <pic:blipFill><a:blip r:embed="rIdMedia"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                                    <pic:spPr>
+                                        <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+                                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                        <a:solidFill><a:srgbClr val="FFCC00"/></a:solidFill>
+                                        <a:ln w="25400" cap="rnd"><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:ln>
+                                    </pic:spPr>
+                                </pic:pic></a:graphicData></a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let pkg = build_pkg(&doc_xml, "dot.png", solid_png_bytes(4, 4, [0, 0, 255, 255]));
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let (pages, _sem, diag) =
+        paint_document_layout_with_diagnostics(&layout, &pkg, &fonts, &PaintOptions::default())
+            .expect("paint");
+    let cmds = &pages[0].commands;
+
+    assert!(
+        cmds.iter().any(|c| matches!(c, DisplayCommand::PushTransform(_)))
+            && cmds.iter().any(|c| matches!(c, DisplayCommand::PopTransform)),
+        "grouped rotated textbox must emit balanced PushTransform / PopTransform"
+    );
+    assert!(
+        diag.entries()
+            .iter()
+            .any(|e| e.kind == FidelityDiagnosticKind::UnsupportedFillPattern),
+        "unknown stroke pattern in diagram_shapes must record UnsupportedFillPattern"
+    );
+
+    // Media ordering: shape fill before DrawImage, border stroke after DrawImage.
+    let img_idx = cmds
+        .iter()
+        .position(|c| matches!(c, DisplayCommand::DrawImage { .. }))
+        .expect("DrawImage");
+    let fill_before = cmds[..img_idx]
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::FillPath { color, .. } if *color == Rgba8::rgb(0xFF, 0xCC, 0x00)));
+    let stroke_after = cmds[img_idx + 1..]
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::StrokePathBrush(_)));
+    assert!(
+        fill_before && stroke_after,
+        "expected shape background fill before DrawImage and stroke border after DrawImage (fill_before={fill_before}, stroke_after={stroke_after})"
+    );
+}

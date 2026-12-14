@@ -1151,6 +1151,18 @@ fn parse_w14_text_fill(el: &OoxmlElement, theme: &ThemeCatalog) -> Option<TextFi
 }
 
 pub(crate) fn parse_w14_text_outline(el: &OoxmlElement, theme: &ThemeCatalog) -> TextOutlineEffect {
+    parse_outline_inner(el, theme, true)
+}
+
+pub(crate) fn parse_dml_ln_outline(el: &OoxmlElement, theme: &ThemeCatalog) -> TextOutlineEffect {
+    parse_outline_inner(el, theme, false)
+}
+
+fn parse_outline_inner(
+    el: &OoxmlElement,
+    theme: &ThemeCatalog,
+    default_black_when_omitted: bool,
+) -> TextOutlineEffect {
     let width_pt = attr_w14_i64(el, "w")
         .map_or(0.75, emu_to_f32)
         .clamp(0.0, MAX_EFFECT_OUTLINE_PT);
@@ -1218,11 +1230,13 @@ pub(crate) fn parse_w14_text_outline(el: &OoxmlElement, theme: &ThemeCatalog) ->
         }
     } else if let Some((color, alpha)) = resolve_w14_color_rgba(el, theme) {
         TextOutlineFill::Solid { color, alpha }
-    } else {
+    } else if default_black_when_omitted {
         TextOutlineFill::Solid {
             color: RgbColor::new(0, 0, 0),
             alpha: 1.0,
         }
+    } else {
+        TextOutlineFill::None
     };
 
     TextOutlineEffect {

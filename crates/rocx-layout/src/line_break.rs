@@ -1331,6 +1331,7 @@ fn build_pending_items_with_depth(
                     textbox_depth,
                     drop_cap_body_line_h_pt,
                     first_line_start_override: None,
+                    anchor_rel_bounds: None,
                 })?;
                 env.proof_chunks
                     .push((pre.story.element.id, built.proof_chunks.clone()));
@@ -1945,6 +1946,7 @@ fn build_single_pass_block(
                 no_wrap: false,
                 vertical_mode: eff_v_mode,
                 first_line_start_override,
+                anchor_rel_bounds: Some(sec.spec.page_and_margin_rects()),
             })?);
             state
                 .proof_chunks
@@ -2401,6 +2403,7 @@ fn build_synthesized_toc_row(
         no_wrap: false,
         vertical_mode: VerticalLayoutMode::Horizontal,
         first_line_start_override: None,
+        anchor_rel_bounds: None,
     })?;
     built.is_toc_synthesized = true;
     Ok(built)
@@ -2640,6 +2643,7 @@ pub(crate) struct BuildParagraphInput<'a> {
     pub(crate) no_wrap: bool,
     pub(crate) vertical_mode: VerticalLayoutMode,
     pub(crate) first_line_start_override: Option<f64>,
+    pub(crate) anchor_rel_bounds: Option<(kurbo::Rect, kurbo::Rect)>,
 }
 
 fn drop_cap_ref_body_line_h(
@@ -2801,6 +2805,7 @@ pub(crate) fn build_paragraph_lines(
         no_wrap,
         vertical_mode: input_vertical_mode,
         first_line_start_override,
+        anchor_rel_bounds,
     } = input;
     let base_para_style = effective_para_style_with_marker(&pre.para_style, marker);
     let vertical_mode = if base_para_style.has_explicit_text_direction() {
@@ -2917,6 +2922,7 @@ pub(crate) fn build_paragraph_lines(
             proof_chunks: &mut proof_chunks,
             web_layout,
             ea_env: &ea_env,
+            anchor_rel_bounds,
         };
         let scaled_pieces = scale_drop_cap_pieces(pieces, drop_cap_target_h, measurer);
         for (piece_idx, piece) in scaled_pieces.as_ref().iter().enumerate() {
@@ -3260,6 +3266,7 @@ struct AtomPushCtx<'a, 'b> {
     proof_chunks: &'a mut Vec<ProofChunkSpec>,
     web_layout: bool,
     ea_env: &'a EaLayoutEnv<'a>,
+    anchor_rel_bounds: Option<(kurbo::Rect, kurbo::Rect)>,
 }
 
 fn piece_web_hidden_span(piece: &ResolvedInlinePiece) -> Option<(NodeId, u32, u32, ResolvedRunStyle)> {
@@ -3458,6 +3465,8 @@ fn push_piece_as_atom(
                         layout_tbx: ctx.layout_tbx.as_mut().map(|f| &mut **f as _),
                         preprobed_media,
                         strict_sandbox_media,
+                        anchor_rel_bounds: ctx.anchor_rel_bounds,
+                        anchor_extent_override: (None, None),
                     },
                 ) {
                     ctx.floating_anchors.push(parsed);
@@ -3479,6 +3488,7 @@ fn push_piece_as_atom(
                     layout_tbx: ctx.layout_tbx.as_mut().map(|f| &mut **f as _),
                     preprobed_media,
                     strict_sandbox_media,
+                    ..Default::default()
                 },
             ) {
                 ctx.atoms.push(LineAtom::Drawing(DrawingAtom {
@@ -9715,6 +9725,7 @@ pub(crate) fn measure_pieces_min_max_width(
             proof_chunks: &mut dummy_proof,
             web_layout: false,
             ea_env: &ea_env,
+            anchor_rel_bounds: None,
         };
         for piece in pieces {
             push_piece_as_atom(piece, &mut push_ctx)?;
@@ -20215,6 +20226,7 @@ fn build_linked_para_for_width(
             no_wrap: false,
             vertical_mode: vert_mode,
             first_line_start_override: None,
+            anchor_rel_bounds: None,
         })
     } else {
         build_paragraph_lines(BuildParagraphInput {
@@ -20244,6 +20256,7 @@ fn build_linked_para_for_width(
             no_wrap: false,
             vertical_mode: vert_mode,
             first_line_start_override: None,
+            anchor_rel_bounds: None,
         })
     }
 }

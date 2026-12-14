@@ -714,6 +714,12 @@ impl ThemeFormatScheme {
                 h.update(sh.blur_rad_emu.to_le_bytes());
                 h.update(sh.dist_emu.to_le_bytes());
                 h.update(sh.dir_60k.to_le_bytes());
+                h.update(sh.sx_100k.to_le_bytes());
+                h.update(sh.sy_100k.to_le_bytes());
+                h.update(sh.kx_60k.to_le_bytes());
+                h.update(sh.ky_60k.to_le_bytes());
+                h.update((sh.align.len() as u64).to_le_bytes());
+                h.update(sh.align.as_bytes());
                 sh.color.update_hash(h);
             } else {
                 h.update([0]);

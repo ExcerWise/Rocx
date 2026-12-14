@@ -411,6 +411,14 @@ impl SectionSpec {
             char_space_raw: self.char_space_raw,
         }
     }
+
+    pub(crate) fn page_and_margin_rects(&self) -> (kurbo::Rect, kurbo::Rect) {
+        let page = kurbo::Rect::new(0.0, 0.0, self.width_pt, self.height_pt);
+        let x1 = (self.width_pt - self.margin_right_pt).max(self.margin_left_pt);
+        let y1 = (self.height_pt - self.margin_bottom_pt).max(self.margin_top_pt);
+        let margin = kurbo::Rect::new(self.margin_left_pt, self.margin_top_pt, x1, y1);
+        (page, margin)
+    }
 }
 
 /// Contiguous range of story blocks belonging to one section.

@@ -43,8 +43,8 @@ use crate::smartart::{
 use crate::text_effects::{
     LegacyTextEffects, ShapeEffectsSpec, TextEffectsSpec, TextFillEffect, TextOutlineCap,
     TextOutlineCompound, TextOutlineDash, TextOutlineFill, TextOutlineJoin, TextWarpSpec,
-    parse_dml_sp_effects, parse_prst_tx_warp, parse_w14_text_outline, resolve_color_rgba_ex,
-    shape_effects_from_fmt_style,
+    parse_dml_ln_outline, parse_dml_sp_effects, parse_prst_tx_warp, parse_w14_text_outline,
+    resolve_color_rgba_ex, shape_effects_from_fmt_style,
 };
 use crate::theme::{RgbColor, ThemeCatalog};
 use crate::theme_fmt::{ThemeFmtFill, ThemeFmtLine, parse_pct_100k};
@@ -303,6 +303,8 @@ pub(crate) struct DrawingResolveOptions<'a, 'b> {
     pub layout_tbx: Option<TextboxLayoutFn<'b>>,
     pub preprobed_media: Option<&'a MediaProbeMap>,
     pub strict_sandbox_media: bool,
+    pub anchor_rel_bounds: Option<(Rect, Rect)>,
+    pub anchor_extent_override: (Option<f64>, Option<f64>),
 }
 
 /// Returns `true` when `bytes` begins with a JPEG XL codestream or container signature.
@@ -1020,12 +1022,38 @@ pub(crate) fn parse_anchored_drawing(
     part_id: &PartId,
     pkg: Option<&OoxmlPackage>,
     theme: &ThemeCatalog,
-    opts: DrawingResolveOptions<'_, '_>,
+    mut opts: DrawingResolveOptions<'_, '_>,
 ) -> Option<ParsedAnchoredDrawing> {
     if drawing_el.is_wml("pict") {
         return parse_anchored_vml_pict(drawing_el, part_id, pkg, opts);
     }
     let anchor_el = find_child_local(drawing_el, "anchor")?;
+    let size_rel_h = parse_size_rel_h(anchor_el);
+    let size_rel_v = parse_size_rel_v(anchor_el);
+    if let Some((page_rect, margin_rect)) = opts.anchor_rel_bounds
+        && (size_rel_h.is_some() || size_rel_v.is_some())
+    {
+        let syn_ctx = AnchorResolveCtx {
+            page_rect,
+            margin_rect,
+            col_rect: margin_rect,
+            anchor_para_y_pt: margin_rect.y0,
+            anchor_line_y_pt: margin_rect.y0,
+            anchor_char_x_pt: margin_rect.x0,
+            page_index: 0,
+            mirror_margins: false,
+            in_header_footer: false,
+        };
+        let ow = size_rel_h.map(|srh| {
+            let (x0, x1, _) = anchor_rel_h_span(srh.rel, &syn_ctx);
+            ((x1 - x0).max(0.0) * srh.pct_frac).clamp(1.0, MAX_DRAWING_EXTENT_PT)
+        });
+        let oh = size_rel_v.map(|srv| {
+            let (y0, y1) = anchor_rel_v_span(srv.rel, &syn_ctx);
+            ((y1 - y0).max(0.0) * srv.pct_frac).clamp(1.0, MAX_DRAWING_EXTENT_PT)
+        });
+        opts.anchor_extent_override = (ow, oh);
+    }
     let resolved = resolve_common_drawing(drawing_el.id, anchor_el, part_id, pkg, theme, opts)?;
 
     let behind_doc = attr_bool(anchor_el, "behindDoc");
@@ -1039,8 +1067,6 @@ pub(crate) fn parse_anchored_drawing(
     };
     let (rel_h, coord_h) = parse_position_h(anchor_el);
     let (rel_v, coord_v) = parse_position_v(anchor_el);
-    let size_rel_h = parse_size_rel_h(anchor_el);
-    let size_rel_v = parse_size_rel_v(anchor_el);
     let (wrap_kind, wrap_text, norm_polygon) = parse_wrap_mode(anchor_el);
 
     let (rot_w, rot_h) = rotated_aabb(
@@ -1186,6 +1212,9 @@ pub(crate) fn resolve_anchor_placement(
                 if let Some(vp) = &mut ah.vector_path {
                     vp.apply_affine(scale_aff);
                 }
+            }
+            if let Some(coeffs) = ex_mut.composite_textbox_transform.as_mut() {
+                *coeffs = (scale_aff * Affine::new(*coeffs)).as_coeffs();
             }
         }
     }
@@ -1542,6 +1571,12 @@ fn resolve_common_drawing<'a, 'b>(
     );
     let (mut unrotated_w, mut unrotated_h) =
         resolve_extent_dimensions(cx_emu, cy_emu, natural_media_pt, crop);
+    if let Some(w) = opts.anchor_extent_override.0 {
+        unrotated_w = w;
+    }
+    if let Some(h) = opts.anchor_extent_override.1 {
+        unrotated_h = h;
+    }
 
     let shape_node = if is_composite {
         None
@@ -1926,7 +1961,12 @@ fn resolve_composite_pic(
     let flip_h = tx.net_flip_h ^ attr_bool(xfrm, "flipH");
     let flip_v = tx.net_flip_v ^ attr_bool(xfrm, "flipV");
     let app = resolve_shape_appearance(sp_pr, find_child_local(pic, "style"), part_id, theme, None);
-    let style_extras = build_style_extras_if_needed(&app, Vec::new(), Vec::new(), Arc::from([]));
+    let style_extras = build_style_extras_if_needed(
+        &app,
+        Vec::new(),
+        Vec::new(),
+        CompositeTextboxOutput::default(),
+    );
 
     Some(DiagramShapeBox {
         rect,
@@ -2034,45 +2074,63 @@ fn resolve_composite_wsp_into<'a, 'b>(
             (mapped_vp, subs)
         });
 
-    let mut arrow_heads = Vec::new();
-    let eff_stroke_rgb = app.stroke_color.or_else(|| first_color_of_shape_fill(app.stroke_fill.as_ref()));
-    if let (Some(sc), Some(ln), Some(vp)) = (eff_stroke_rgb, app.ln_el, vector_path.as_ref())
-        && app.stroke_width_pt > 0.0
-    {
-        let (trimmed, heads) = apply_open_path_arrowheads(
-            vp.clone(),
-            parse_line_end_arrow(ln, "headEnd"),
-            parse_line_end_arrow(ln, "tailEnd"),
-            sc,
-            app.stroke_width_pt,
-        );
-        if !heads.is_empty() {
-            vector_path = Some(trimmed.clone());
-            if let Some(first_sub) = subpaths.first_mut() {
-                first_sub.path = trimmed;
-            }
-            arrow_heads = heads;
-        }
-    }
+    let eff_stroke_rgb = app
+        .stroke_color
+        .or_else(|| first_color_of_shape_fill(app.stroke_fill.as_ref()));
+    let arrow_heads = apply_arrowheads_to_geom(
+        &mut vector_path,
+        &mut subpaths,
+        app.ln_el,
+        eff_stroke_rgb,
+        app.stroke_width_pt,
+    );
 
-    let mut composite_textbox_blocks: Arc<[BlockBox]> = Arc::from([]);
+    let dml_tx_body = find_child_local(wsp, "txBody");
+    let mut tbx_out = CompositeTextboxOutput::default();
     if txbx_content.is_some() && ctx.layout_tbx.is_some() {
-        let (mut blks, _, _, _) = resolve_textbox_blocks_for_wsp(
+        let (blks, _, eff_w, eff_h) = resolve_textbox_blocks_for_wsp(
             wsp,
-            child_rect.width(),
-            child_rect.height(),
+            w_pt,
+            h_pt,
             ctx.textbox_depth,
             &mut ctx.layout_tbx,
         );
         if !blks.is_empty() {
-            let mut shifted: Vec<BlockBox> = blks.iter().cloned().collect();
-            crate::section::shift_blocks_xy(&mut shifted, child_rect.x0, child_rect.y0);
-            blks = Arc::from(shifted);
-            composite_textbox_blocks = blks;
+            tbx_out.blocks = blks;
+            tbx_out.local_rect = Some(Rect::new(0.0, 0.0, eff_w, eff_h));
+        }
+    } else if txbx_content.is_none()
+        && let Some(tx_b) = dml_tx_body
+    {
+        let (blks, _, eff_w, eff_h) = resolve_dml_txbody_blocks_el(
+            tx_b,
+            ctx.part_id,
+            wsp.id,
+            w_pt,
+            h_pt,
+            ctx.theme,
+            ctx.measurer,
+        );
+        if !blks.is_empty() {
+            tbx_out.blocks = blks;
+            tbx_out.local_rect = Some(Rect::new(0.0, 0.0, eff_w, eff_h));
         }
     }
+    if !tbx_out.blocks.is_empty() {
+        let c_local = local_rect.center();
+        let c_world = map_affine * c_local;
+        let eff_rot_deg = if tx.net_flip_h ^ tx.net_flip_v {
+            tx.net_rot_deg - rot_deg
+        } else {
+            tx.net_rot_deg + rot_deg
+        };
+        let text_affine = Affine::translate((c_world.x, c_world.y))
+            * Affine::rotate(eff_rot_deg.to_radians())
+            * Affine::translate((-c_local.x, -c_local.y));
+        tbx_out.transform = Some(text_affine.as_coeffs());
+    }
 
-    let runs = if !composite_textbox_blocks.is_empty() {
+    let runs = if !tbx_out.blocks.is_empty() {
         Vec::new()
     } else if let (Some(content), Some(measurer)) = (txbx_content, ctx.measurer) {
         extract_wsp_txbx_runs(wsp, content, child_rect, ctx.part_id, measurer)
@@ -2083,7 +2141,7 @@ fn resolve_composite_wsp_into<'a, 'b>(
     let text_warp = find_child_local(wsp, "bodyPr")
         .and_then(parse_prst_tx_warp)
         .map(Arc::new);
-    let style_extras = build_style_extras_if_needed(&app, subpaths, Vec::new(), composite_textbox_blocks);
+    let style_extras = build_style_extras_if_needed(&app, subpaths, Vec::new(), tbx_out);
 
     out.push(DiagramShapeBox {
         rect: child_rect,
@@ -3535,11 +3593,45 @@ fn resolve_shape_stroke_props<'a>(
         return;
     }
 
-    let parsed_outline = parse_w14_text_outline(ln, theme);
-    app.stroke_cap = parsed_outline.cap;
-    app.stroke_join = parsed_outline.join;
-    app.stroke_compound = parsed_outline.compound;
+    let parsed_outline = parse_dml_ln_outline(ln, theme);
+    let has_cap_attr = attr_str(ln, "cap").is_some();
+    let has_cmpd_attr = attr_str(ln, "cmpd").is_some();
+    let has_join_el = find_child_local(ln, "round").is_some()
+        || find_child_local(ln, "bevel").is_some()
+        || find_child_local(ln, "miter").is_some();
     let has_w_attr = attr_opt_i64(Some(ln), "w").is_some();
+
+    app.stroke_cap = if has_cap_attr {
+        parsed_outline.cap
+    } else if let Some(fb) = &ln_ref_fallback {
+        fb.stroke_cap
+    } else {
+        parsed_outline.cap
+    };
+    app.stroke_compound = if has_cmpd_attr {
+        parsed_outline.compound
+    } else if let Some(fb) = &ln_ref_fallback {
+        fb.stroke_compound
+    } else {
+        parsed_outline.compound
+    };
+    app.stroke_join = if has_join_el {
+        parsed_outline.join
+    } else if let Some(fb) = &ln_ref_fallback {
+        fb.stroke_join
+    } else {
+        parsed_outline.join
+    };
+    if dash_val.is_none()
+        && let Some(fb) = &ln_ref_fallback
+    {
+        app.stroke_dash = fb.stroke_dash;
+        app.stroke_prst_dash = fb.stroke_prst_dash;
+    }
+
+    let has_explicit_fill_child = find_child_local(ln, "solidFill").is_some()
+        || find_child_local(ln, "gradFill").is_some()
+        || find_child_local(ln, "pattFill").is_some();
 
     if let Some(pf) = find_child_local(ln, "pattFill")
         && let Some(fill) = parse_patt_fill(pf, theme, None)
@@ -3548,10 +3640,26 @@ fn resolve_shape_stroke_props<'a>(
     } else {
         match parsed_outline.fill {
             TextOutlineFill::None => {
-                if let Some(fb) = &ln_ref_fallback {
-                    app.stroke_color = fb.stroke_color;
-                    app.stroke_alpha = fb.stroke_alpha;
-                    app.stroke_fill = fb.stroke_fill.clone();
+                if !has_explicit_fill_child {
+                    if let Some(fb) = &ln_ref_fallback
+                        && (fb.stroke_color.is_some() || fb.stroke_fill.is_some())
+                    {
+                        app.stroke_color = fb.stroke_color;
+                        app.stroke_alpha = fb.stroke_alpha;
+                        app.stroke_fill = fb.stroke_fill.clone();
+                    } else if has_w_attr
+                        || dash_val.is_some()
+                        || find_child_local(ln, "custDash").is_some()
+                        || find_child_local(ln, "headEnd").is_some()
+                        || find_child_local(ln, "tailEnd").is_some()
+                    {
+                        app.stroke_color = Some(
+                            theme
+                                .resolve_color("tx1")
+                                .unwrap_or_else(|| RgbColor::new(0, 0, 0)),
+                        );
+                        app.stroke_alpha = 1.0;
+                    }
                 }
             }
             TextOutlineFill::Solid { color, alpha } => {
@@ -3585,7 +3693,12 @@ fn resolve_shape_stroke_props<'a>(
             .as_ref()
             .map_or(0.75, |fb| if fb.stroke_width_pt > 0.0 { fb.stroke_width_pt } else { 0.75 })
     };
-    app.stroke_custom_dash = parse_custom_dash_pt(ln, app.stroke_width_pt);
+    app.stroke_custom_dash = parse_custom_dash_pt(ln, app.stroke_width_pt)
+        .or_else(|| {
+            (dash_val.is_none())
+                .then(|| ln_ref_fallback.as_ref().and_then(|fb| fb.stroke_custom_dash.clone()))
+                .flatten()
+        });
 }
 
 fn copy_stroke_props(src: &ShapeAppearance<'_>, dst: &mut ShapeAppearance<'_>) {
@@ -3611,11 +3724,27 @@ fn first_color_of_shape_fill(fill: Option<&ShapeFill>) -> Option<RgbColor> {
     }
 }
 
+struct CompositeTextboxOutput {
+    blocks: Arc<[BlockBox]>,
+    local_rect: Option<Rect>,
+    transform: Option<[f64; 6]>,
+}
+
+impl Default for CompositeTextboxOutput {
+    fn default() -> Self {
+        Self {
+            blocks: Arc::from([]),
+            local_rect: None,
+            transform: None,
+        }
+    }
+}
+
 fn build_style_extras_if_needed(
     app: &ShapeAppearance<'_>,
     subpaths: Vec<ShapeSubpath>,
     arrowheads: Vec<DiagramShapeBox>,
-    composite_textbox_blocks: Arc<[BlockBox]>,
+    tbx_out: CompositeTextboxOutput,
 ) -> Option<Arc<DrawingStyleExtras>> {
     let has_non_default_subpaths = subpaths.len() > 1
         || subpaths
@@ -3634,7 +3763,7 @@ fn build_style_extras_if_needed(
         || has_non_default_subpaths
         || !arrowheads.is_empty()
         || app.effects.is_some()
-        || !composite_textbox_blocks.is_empty();
+        || !tbx_out.blocks.is_empty();
     if !need {
         return None;
     }
@@ -3650,7 +3779,9 @@ fn build_style_extras_if_needed(
         subpaths: if has_non_default_subpaths { subpaths } else { Vec::new() },
         arrowheads,
         effects: app.effects,
-        composite_textbox_blocks,
+        composite_textbox_blocks: tbx_out.blocks,
+        composite_textbox_rect: tbx_out.local_rect,
+        composite_textbox_transform: tbx_out.transform,
     }))
 }
 
@@ -3692,6 +3823,113 @@ fn build_shape_geometry_paths(
     }
 }
 
+fn merge_subpath_elements(subpaths: &[ShapeSubpath]) -> Option<BezPath> {
+    let mut merged = BezPath::new();
+    for sub in subpaths {
+        for el in sub.path.elements() {
+            if merged.elements().len() >= MAX_SHAPE_POINTS {
+                break;
+            }
+            merged.push(*el);
+        }
+    }
+    (!merged.elements().is_empty()).then_some(merged)
+}
+
+fn apply_arrowheads_to_geom(
+    vector_path: &mut Option<BezPath>,
+    subpaths: &mut [ShapeSubpath],
+    ln_el: Option<&OoxmlElement>,
+    stroke_color: Option<RgbColor>,
+    stroke_width_pt: f64,
+) -> Vec<DiagramShapeBox> {
+    let (Some(sc), Some(ln)) = (stroke_color, ln_el) else {
+        return Vec::new();
+    };
+    if stroke_width_pt <= 0.0 {
+        return Vec::new();
+    }
+    let head = parse_line_end_arrow(ln, "headEnd");
+    let tail = parse_line_end_arrow(ln, "tailEnd");
+    if head.is_none() && tail.is_none() {
+        return Vec::new();
+    }
+
+    if subpaths.is_empty() {
+        let Some(vp) = vector_path.as_ref() else {
+            return Vec::new();
+        };
+        let (trimmed, heads) =
+            apply_open_path_arrowheads(vp.clone(), head, tail, sc, stroke_width_pt);
+        if !heads.is_empty() {
+            *vector_path = Some(trimmed);
+        }
+        return heads;
+    }
+
+    let open_indices: Vec<usize> = subpaths
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            s.stroke
+                && !s.path.elements().is_empty()
+                && !matches!(s.path.elements().last(), Some(kurbo::PathEl::ClosePath))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if open_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut all_heads = Vec::new();
+    let first_idx = open_indices[0];
+    let last_idx = open_indices[open_indices.len() - 1];
+    if first_idx == last_idx {
+        let (trimmed, heads) = apply_open_path_arrowheads(
+            subpaths[first_idx].path.clone(),
+            head,
+            tail,
+            sc,
+            stroke_width_pt,
+        );
+        if !heads.is_empty() {
+            subpaths[first_idx].path = trimmed;
+            all_heads.extend(heads);
+        }
+    } else {
+        if head.is_some() {
+            let (trimmed, heads) = apply_open_path_arrowheads(
+                subpaths[first_idx].path.clone(),
+                head,
+                None,
+                sc,
+                stroke_width_pt,
+            );
+            if !heads.is_empty() {
+                subpaths[first_idx].path = trimmed;
+                all_heads.extend(heads);
+            }
+        }
+        if tail.is_some() {
+            let (trimmed, heads) = apply_open_path_arrowheads(
+                subpaths[last_idx].path.clone(),
+                None,
+                tail,
+                sc,
+                stroke_width_pt,
+            );
+            if !heads.is_empty() {
+                subpaths[last_idx].path = trimmed;
+                all_heads.extend(heads);
+            }
+        }
+    }
+    if !all_heads.is_empty() {
+        *vector_path = merge_subpath_elements(subpaths);
+    }
+    all_heads
+}
+
 fn finalize_standalone_geom_and_extras(
     shape_spec: Option<&ShapeSpec<'_>>,
     local_rect: Rect,
@@ -3704,29 +3942,22 @@ fn finalize_standalone_geom_and_extras(
         .map_or((None, Vec::new()), |spec| {
             build_shape_geometry_paths(spec, local_rect, rotation_deg, flip_h, flip_v)
         });
-    let mut arrowheads = Vec::new();
     let eff_stroke_rgb = app
         .stroke_color
         .or_else(|| first_color_of_shape_fill(app.stroke_fill.as_ref()));
-    if let (Some(sc), Some(ln), Some(vp)) = (eff_stroke_rgb, app.ln_el, vector_path.as_ref())
-        && app.stroke_width_pt > 0.0
-    {
-        let (trimmed, heads) = apply_open_path_arrowheads(
-            vp.clone(),
-            parse_line_end_arrow(ln, "headEnd"),
-            parse_line_end_arrow(ln, "tailEnd"),
-            sc,
-            app.stroke_width_pt,
-        );
-        if !heads.is_empty() {
-            vector_path = Some(trimmed.clone());
-            if let Some(first_sub) = subpaths.first_mut() {
-                first_sub.path = trimmed;
-            }
-            arrowheads = heads;
-        }
-    }
-    let extras = build_style_extras_if_needed(app, subpaths, arrowheads, Arc::from([]));
+    let arrowheads = apply_arrowheads_to_geom(
+        &mut vector_path,
+        &mut subpaths,
+        app.ln_el,
+        eff_stroke_rgb,
+        app.stroke_width_pt,
+    );
+    let extras = build_style_extras_if_needed(
+        app,
+        subpaths,
+        arrowheads,
+        CompositeTextboxOutput::default(),
+    );
     (vector_path, extras)
 }
 
@@ -3744,8 +3975,9 @@ fn parse_grad_fill(
         if gs.local_name.as_ref() != "gs" {
             continue;
         }
-        let pos = attr_opt_i64(Some(gs), "pos")
-            .map_or(0.0, |v| (v as f64 / 100_000.0).clamp(0.0, 1.0));
+        let pos = attr_str(gs, "pos")
+            .and_then(parse_pct_100k)
+            .map_or(0.0, |v| f64::from(v.clamp(0, 100_000)) / 100_000.0);
         if let Some((color, alpha)) = resolve_color_rgba_ex(gs, theme, ph_color) {
             stops.push(GradientStop { pos, color, alpha });
         }
@@ -3867,11 +4099,12 @@ fn parse_av_lst(av_lst: Option<&OoxmlElement>) -> Vec<(String, f64)> {
         if let OoxmlNode::Element(gd) = child
             && gd.local_name.as_ref() == "gd"
             && let (Some(name), Some(fmla)) = (attr_str(gd, "name"), attr_str(gd, "fmla"))
-            && let Some(raw) = fmla.strip_prefix("val ")
+            && let Some(raw) = fmla.trim().strip_prefix("val")
+            && (raw.is_empty() || raw.starts_with(char::is_whitespace))
             && let Ok(val) = fast_float2::parse::<f64, _>(raw.trim())
             && val.is_finite()
         {
-            out.push((name.to_owned(), val / 100_000.0));
+            out.push((name.trim().to_owned(), val / 100_000.0));
         }
     }
     out
@@ -4155,11 +4388,7 @@ fn resolve_textbox_blocks_for_wsp<'b>(
     if props.num_cols > 1 {
         blocks = flow_blocks_into_columns(blocks, col_w, inner_h, props);
     }
-    let content_h = blocks
-        .iter()
-        .map(|b| b.rect().y1)
-        .fold(0.0_f64, f64::max)
-        .max(blocks.iter().map(|b| b.rect().height()).sum());
+    let content_h = compute_blocks_content_h(&blocks, props.num_cols);
     let (eff_h, has_overflow) = if props.sp_autofit && content_h > inner_h + 0.01 {
         (
             (content_h + props.t_ins + props.b_ins).clamp(shape_h, MAX_DRAWING_EXTENT_PT),
@@ -4176,6 +4405,30 @@ fn resolve_textbox_blocks_for_wsp<'b>(
     };
     crate::section::shift_blocks_xy(&mut blocks, props.l_ins, props.t_ins + v_shift);
     (Arc::from(blocks), has_overflow, shape_w, eff_h)
+}
+
+fn compute_blocks_content_h(blocks: &[BlockBox], num_cols: usize) -> f64 {
+    if num_cols > 1 {
+        let min_y = blocks
+            .iter()
+            .map(|b| b.rect().y0)
+            .fold(f64::INFINITY, f64::min);
+        let max_y = blocks
+            .iter()
+            .map(|b| b.rect().y1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if min_y.is_finite() && max_y.is_finite() {
+            (max_y - min_y).max(0.0)
+        } else {
+            0.0
+        }
+    } else {
+        blocks
+            .iter()
+            .map(|b| b.rect().y1)
+            .fold(0.0_f64, f64::max)
+            .max(blocks.iter().map(|b| b.rect().height()).sum())
+    }
 }
 
 fn flow_blocks_into_columns(
@@ -4442,16 +4695,36 @@ fn resolve_dml_txbody_blocks_expanded(
     theme: &ThemeCatalog,
     measurer: Option<&dyn TextMeasurer>,
 ) -> (Arc<[BlockBox]>, bool, f64, f64) {
-    let Some(measurer) = measurer else {
+    let Some(tx_body) = find_descendant_named(container, "txBody") else {
         return (Arc::from([]), false, shape_w, shape_h);
     };
-    let Some(tx_body) = find_descendant_named(container, "txBody") else {
+    resolve_dml_txbody_blocks_el(
+        tx_body, part_id, drawing_id, shape_w, shape_h, theme, measurer,
+    )
+}
+
+fn resolve_dml_txbody_blocks_el(
+    tx_body: &OoxmlElement,
+    part_id: &PartId,
+    drawing_id: NodeId,
+    shape_w: f64,
+    shape_h: f64,
+    theme: &ThemeCatalog,
+    measurer: Option<&dyn TextMeasurer>,
+) -> (Arc<[BlockBox]>, bool, f64, f64) {
+    let Some(measurer) = measurer else {
         return (Arc::from([]), false, shape_w, shape_h);
     };
     let body_pr = find_child_local(tx_body, "bodyPr");
     let props = parse_body_pr_props(body_pr);
     let inner_w = (shape_w - props.l_ins - props.r_ins).max(1.0);
     let inner_h = (shape_h - props.t_ins - props.b_ins).max(0.0);
+    let col_w = if props.num_cols > 1 {
+        ((inner_w - props.col_space_pt * (props.num_cols - 1) as f64) / props.num_cols as f64)
+            .max(1.0)
+    } else {
+        inner_w
+    };
     let sp_mult = (1.0 - f64::from(props.ln_spc_reduction)).clamp(0.05, 1.0);
 
     let mut lines = Vec::new();
@@ -4478,8 +4751,8 @@ fn resolve_dml_txbody_blocks_expanded(
             .and_then(|pp| attr_str(pp, "algn"))
             .unwrap_or("l");
         let dx = match align {
-            "ctr" => ((inner_w - line_w) * 0.5).max(0.0),
-            "r" => (inner_w - line_w).max(0.0),
+            "ctr" => ((col_w - line_w) * 0.5).max(0.0),
+            "r" => (col_w - line_w).max(0.0),
             _ => 0.0,
         };
         let baseline_y = cur_y + asc;
@@ -4494,7 +4767,7 @@ fn resolve_dml_txbody_blocks_expanded(
             run.glyphs = Arc::from(gs);
         }
         let line_h = ((asc + desc) * sp_mult).max(1.0);
-        let line_rect = Rect::new(0.0, cur_y, inner_w, cur_y + line_h);
+        let line_rect = Rect::new(0.0, cur_y, col_w, cur_y + line_h);
         let idx = lines.len();
         lines.push(LineBox {
             line_index: idx,
@@ -4527,21 +4800,7 @@ fn resolve_dml_txbody_blocks_expanded(
     if lines.is_empty() {
         return (Arc::from([]), false, shape_w, shape_h);
     }
-    let (eff_h, has_overflow) = if props.sp_autofit && cur_y > inner_h + 0.01 {
-        (
-            (cur_y + props.t_ins + props.b_ins).clamp(shape_h, MAX_DRAWING_EXTENT_PT),
-            false,
-        )
-    } else {
-        (shape_h, cur_y > inner_h + 0.01)
-    };
-    let eff_inner_h = (eff_h - props.t_ins - props.b_ins).max(0.0);
-    let v_shift = match props.valign {
-        TextboxVAlign::Top => 0.0,
-        TextboxVAlign::Center => ((eff_inner_h - cur_y) * 0.5).max(0.0),
-        TextboxVAlign::Bottom => (eff_inner_h - cur_y).max(0.0),
-    };
-    let para_rect = Rect::new(0.0, 0.0, inner_w, cur_y);
+    let para_rect = Rect::new(0.0, 0.0, col_w, cur_y);
     let mut blocks = vec![BlockBox::Paragraph(Arc::new(ParagraphBox {
         part_id: part_id.clone(),
         paragraph_id: drawing_id,
@@ -4567,6 +4826,24 @@ fn resolve_dml_txbody_blocks_expanded(
         vertical_mode: VerticalLayoutMode::Horizontal,
         sdt_controls: Arc::from([]),
     }))];
+    if props.num_cols > 1 {
+        blocks = flow_blocks_into_columns(blocks, col_w, inner_h, props);
+    }
+    let content_h = compute_blocks_content_h(&blocks, props.num_cols);
+    let (eff_h, has_overflow) = if props.sp_autofit && content_h > inner_h + 0.01 {
+        (
+            (content_h + props.t_ins + props.b_ins).clamp(shape_h, MAX_DRAWING_EXTENT_PT),
+            false,
+        )
+    } else {
+        (shape_h, content_h > inner_h + 0.01)
+    };
+    let eff_inner_h = (eff_h - props.t_ins - props.b_ins).max(0.0);
+    let v_shift = match props.valign {
+        TextboxVAlign::Top => 0.0,
+        TextboxVAlign::Center => ((eff_inner_h - content_h) * 0.5).max(0.0),
+        TextboxVAlign::Bottom => (eff_inner_h - content_h).max(0.0),
+    };
     crate::section::shift_blocks_xy(&mut blocks, props.l_ins, props.t_ins + v_shift);
     (Arc::from(blocks), has_overflow, shape_w, eff_h)
 }
@@ -6648,6 +6925,7 @@ mod tests {
                 layout_tbx: Some(&mut layout_cb),
                 preprobed_media: None,
                 strict_sandbox_media: false,
+                ..Default::default()
             },
         )
         .expect("anchored VML pict parses");

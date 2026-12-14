@@ -285,9 +285,10 @@ fn decorative_art_page_borders_render_bounded_vector_motifs_and_unknown_warns() 
               <w:pgSz w:w="12240" w:h="15840"/>
               <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
               <w:pgBorders w:offsetFrom="page">
-                <w:top w:val="confetti" w:sz="18" w:space="4" w:color="3366CC"/>
-                <w:left w:val="diamondsgray" w:sz="16" w:space="4" w:color="666666"/>
-                <w:right w:val="snowflakes" w:sz="16" w:space="4" w:color="0099CC"/>
+                <w:top w:val="flowers" w:sz="18" w:space="4" w:color="3366CC"/>
+                <w:bottom w:val="checkedBarBlack" w:sz="16" w:space="4" w:color="222222"/>
+                <w:left w:val="sawtooth" w:sz="16" w:space="4" w:color="666666"/>
+                <w:right w:val="lightning" w:sz="16" w:space="4" w:color="0099CC"/>
               </w:pgBorders>
             </w:sectPr>
           </w:body>
