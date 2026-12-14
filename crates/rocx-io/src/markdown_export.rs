@@ -456,7 +456,9 @@ fn inspect_block_children(
             NodeKind::Paragraph => {
                 inspect_paragraph(elem, in_table_cell, child_scope.as_ref(), state);
             }
-            NodeKind::Table => inspect_table(elem, table_depth, state),
+            NodeKind::Table => {
+                inspect_table(elem, table_depth, child_scope.as_ref(), state);
+            }
             NodeKind::ContentControl => {
                 if let Some(content) = find_sdt_content(elem) {
                     let c_scope = child_scope.push_element(content);
@@ -957,15 +959,23 @@ fn inspect_run_rpr(
     }
 }
 
-fn inspect_table(tbl: &OoxmlElement, table_depth: usize, state: &mut LossScanState) {
+fn inspect_table(
+    tbl: &OoxmlElement,
+    table_depth: usize,
+    scope: &MceScope,
+    state: &mut LossScanState,
+) {
     if table_depth > 0 {
         state.cats.insert(MarkdownLossCategory::TableFormatting);
     }
     if let Some(tbl_pr) = find_wml_child(tbl, "tblPr") {
         inspect_table_pr(tbl_pr, state);
     }
-    for child in &tbl.children {
-        let Some(row_el) = child.as_element() else {
+    let logical = state
+        .mce
+        .logical_children(&tbl.children, scope, 0, MAX_WALK_DEPTH);
+    for item in logical.iter(scope) {
+        let Some(row_el) = item.node.as_element() else {
             continue;
         };
         if is_tracked_revision_elem(row_el) {
@@ -975,7 +985,8 @@ fn inspect_table(tbl: &OoxmlElement, table_depth: usize, state: &mut LossScanSta
             continue;
         }
         if row_el.kind == NodeKind::TableRow || row_el.is_wml("tr") {
-            inspect_table_row(row_el, table_depth, state);
+            let row_scope = item.scope.push_element(row_el);
+            inspect_table_row(row_el, table_depth, row_scope.as_ref(), state);
         }
     }
 }
@@ -1039,7 +1050,12 @@ fn inspect_table_pr(tbl_pr: &OoxmlElement, state: &mut LossScanState) {
     }
 }
 
-fn inspect_table_row(row: &OoxmlElement, table_depth: usize, state: &mut LossScanState) {
+fn inspect_table_row(
+    row: &OoxmlElement,
+    table_depth: usize,
+    scope: &MceScope,
+    state: &mut LossScanState,
+) {
     let mut has_tbl_header = false;
     if let Some(tr_pr) = find_wml_child(row, "trPr") {
         has_tbl_header = find_wml_child(tr_pr, "tblHeader").is_some();
@@ -1052,12 +1068,22 @@ fn inspect_table_row(row: &OoxmlElement, table_depth: usize, state: &mut LossSca
                 .insert(MarkdownLossCategory::ReviewAndAnnotations);
         }
     }
-    for cell_node in &row.children {
-        let Some(cell_el) = cell_node.as_element() else {
+    let logical = state
+        .mce
+        .logical_children(&row.children, scope, 0, MAX_WALK_DEPTH);
+    for item in logical.iter(scope) {
+        let Some(cell_el) = item.node.as_element() else {
             continue;
         };
         if cell_el.kind == NodeKind::TableCell || cell_el.is_wml("tc") {
-            inspect_table_cell(cell_el, has_tbl_header, table_depth, state);
+            let cell_scope = item.scope.push_element(cell_el);
+            inspect_table_cell(
+                cell_el,
+                has_tbl_header,
+                table_depth,
+                cell_scope.as_ref(),
+                state,
+            );
         }
     }
 }
@@ -1066,13 +1092,13 @@ fn inspect_table_cell(
     cell: &OoxmlElement,
     has_tbl_header: bool,
     table_depth: usize,
+    scope: &MceScope,
     state: &mut LossScanState,
 ) {
     if let Some(tc_pr) = find_wml_child(cell, "tcPr") {
         inspect_cell_tcpr(tc_pr, has_tbl_header, state);
     }
-    let cell_scope = MceScope::from_part_and_container(None, cell);
-    inspect_block_children(&cell.children, 0, true, table_depth + 1, &cell_scope, state);
+    inspect_block_children(&cell.children, 0, true, table_depth + 1, scope, state);
 }
 
 fn inspect_cell_tcpr(tc_pr: &OoxmlElement, has_tbl_header: bool, state: &mut LossScanState) {
@@ -2232,10 +2258,17 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
         base_run: RunFlags,
         inside_note: bool,
     ) -> Self {
-        let root_scope = session
-            .pkg
-            .part(part_id)
-            .map_or_else(MceScope::new, MceScope::from_part);
+        let root_scope = MceScope::from_part_body(session.pkg.part(part_id));
+        Self::from_session_in_scope(session, part_id, root_scope, base_run, inside_note)
+    }
+
+    fn from_session_in_scope(
+        session: &'r mut ExportSession<'_>,
+        part_id: &'r PartId,
+        root_scope: MceScope,
+        base_run: RunFlags,
+        inside_note: bool,
+    ) -> Self {
         Self {
             pkg: session.pkg,
             styles: session.styles,
@@ -3794,12 +3827,14 @@ fn export_logical_body(session: &mut ExportSession<'_>) -> Result<String, IoErro
         return Ok(String::new());
     };
 
+    let body_scope = MceScope::from_part_body(Some(main_part));
     let mut builder = MarkdownDocumentBuilder::default();
     let mut counters = ListCounters::default();
     walk_logical_block_container(
         session,
         &main_part.part_id,
         &body.children,
+        &body_scope,
         0,
         &mut counters,
         &mut builder,
@@ -3817,6 +3852,7 @@ fn walk_logical_block_container(
     session: &mut ExportSession<'_>,
     part_id: &PartId,
     children: &[OoxmlNode],
+    mce_scope: &MceScope,
     depth: usize,
     counters: &mut ListCounters,
     builder: &mut MarkdownDocumentBuilder,
@@ -3825,12 +3861,8 @@ fn walk_logical_block_container(
         return Ok(());
     }
     let mce = MceContext::standard();
-    let scope = session
-        .pkg
-        .part(part_id)
-        .map_or_else(MceScope::new, MceScope::from_part);
-    let logical = mce.logical_children(children, &scope, depth, MAX_WALK_DEPTH);
-    for item in logical.iter(&scope) {
+    let logical = mce.logical_children(children, mce_scope, depth, MAX_WALK_DEPTH);
+    for item in logical.iter(mce_scope) {
         session.cancel().check()?;
         let Some(elem) = item.node.as_element() else {
             continue;
@@ -3838,22 +3870,33 @@ fn walk_logical_block_container(
         if is_skipped_block(elem) || elem.is_wml("sectPr") {
             continue;
         }
+        let elem_scope = item.scope.push_element(elem);
         match elem.kind {
             NodeKind::Paragraph => {
-                render_logical_paragraph(session, part_id, elem, counters, builder)?;
+                render_logical_paragraph(
+                    session,
+                    part_id,
+                    elem,
+                    elem_scope.as_ref(),
+                    counters,
+                    builder,
+                )?;
             }
             NodeKind::Table => {
-                let table_md = render_logical_table(session, part_id, elem, 0)?;
+                let table_md =
+                    render_logical_table(session, part_id, elem, elem_scope.as_ref(), 0)?;
                 if !table_md.is_empty() {
                     builder.push_block(PrevBlockKind::Normal, &table_md);
                 }
             }
             NodeKind::ContentControl => {
                 if let Some(content) = find_sdt_content(elem) {
+                    let c_scope = elem_scope.push_element(content);
                     walk_logical_block_container(
                         session,
                         part_id,
                         &content.children,
+                        c_scope.as_ref(),
                         depth + 1,
                         counters,
                         builder,
@@ -3865,6 +3908,7 @@ fn walk_logical_block_container(
                     session,
                     part_id,
                     &elem.children,
+                    elem_scope.as_ref(),
                     depth + 1,
                     counters,
                     builder,
@@ -3875,6 +3919,7 @@ fn walk_logical_block_container(
                     session,
                     part_id,
                     &elem.children,
+                    elem_scope.as_ref(),
                     depth + 1,
                     counters,
                     builder,
@@ -3890,13 +3935,20 @@ fn render_logical_paragraph(
     session: &mut ExportSession<'_>,
     part_id: &PartId,
     para: &OoxmlElement,
+    mce_scope: &MceScope,
     counters: &mut ListCounters,
     builder: &mut MarkdownDocumentBuilder,
 ) -> Result<(), IoError> {
     let p_pr = find_wml_child(para, "pPr").map(Arc::as_ref);
     let meta = session.styles.resolve_paragraph_meta(p_pr);
 
-    let mut collector = InlineCollector::from_session(session, part_id, meta.base_run, false);
+    let mut collector = InlineCollector::from_session_in_scope(
+        session,
+        part_id,
+        mce_scope.clone(),
+        meta.base_run,
+        false,
+    );
     collector.walk_children(&para.children, 0, None);
     let atoms = collector.atoms;
 
@@ -4052,33 +4104,58 @@ struct RenderedCell {
     alignment: TableColAlign,
 }
 
+fn collect_logical_table_cells_for_row<'a>(
+    mce: &MceContext,
+    row_el: &'a OoxmlElement,
+    row_scope: &MceScope,
+) -> Vec<(&'a OoxmlElement, MceScope)> {
+    mce.logical_children(&row_el.children, row_scope, 0, MAX_WALK_DEPTH)
+        .iter(row_scope)
+        .filter_map(|item| {
+            let cell_el = item.node.as_element()?;
+            if cell_el.kind != NodeKind::TableCell && !cell_el.is_wml("tc") {
+                return None;
+            }
+            Some((
+                cell_el.as_ref(),
+                item.scope.push_element(cell_el).into_owned(),
+            ))
+        })
+        .collect()
+}
+
 fn render_logical_table(
     session: &mut ExportSession<'_>,
     part_id: &PartId,
     tbl: &OoxmlElement,
+    mce_scope: &MceScope,
     table_depth: usize,
 ) -> Result<String, IoError> {
+    let mce = MceContext::standard();
+    let logical_rows = mce.logical_children(&tbl.children, mce_scope, 0, MAX_WALK_DEPTH);
     let mut rows: Vec<Vec<RenderedCell>> = Vec::new();
-    for child in &tbl.children {
+    for item in logical_rows.iter(mce_scope) {
         session.cancel().check()?;
-        let Some(row_el) = child.as_element() else {
+        let Some(row_el) = item.node.as_element() else {
             continue;
         };
-        if row_el.kind != NodeKind::TableRow && !row_el.is_wml("tr") {
+        if (row_el.kind != NodeKind::TableRow && !row_el.is_wml("tr"))
+            || is_deleted_table_row(row_el)
+        {
             continue;
         }
-        if is_deleted_table_row(row_el) {
-            continue;
-        }
+        let row_scope = item.scope.push_element(row_el);
         let mut cells = Vec::new();
-        for cell_node in &row_el.children {
-            let Some(cell_el) = cell_node.as_element() else {
-                continue;
-            };
-            if cell_el.kind != NodeKind::TableCell && !cell_el.is_wml("tc") {
-                continue;
-            }
-            cells.push(render_logical_cell(session, part_id, cell_el, table_depth)?);
+        for (cell_el, cell_scope) in
+            collect_logical_table_cells_for_row(&mce, row_el, row_scope.as_ref())
+        {
+            cells.push(render_logical_cell(
+                session,
+                part_id,
+                cell_el,
+                &cell_scope,
+                table_depth,
+            )?);
         }
         if !cells.is_empty() {
             rows.push(cells);
@@ -4092,6 +4169,7 @@ fn render_logical_cell(
     session: &mut ExportSession<'_>,
     part_id: &PartId,
     cell: &OoxmlElement,
+    mce_scope: &MceScope,
     table_depth: usize,
 ) -> Result<RenderedCell, IoError> {
     let tc_pr = find_wml_child(cell, "tcPr").map(Arc::as_ref);
@@ -4103,15 +4181,13 @@ fn render_logical_cell(
 
     let mut cell_parts = Vec::new();
     let mut alignment = TableColAlign::Unspecified;
-    collect_cell_block_parts(
-        session,
+    let mut walk_state = CellBlockWalkState {
         part_id,
-        &cell.children,
-        0,
         table_depth,
-        &mut alignment,
-        &mut cell_parts,
-    )?;
+        alignment: &mut alignment,
+        out: &mut cell_parts,
+    };
+    collect_cell_block_parts(session, &cell.children, mce_scope, 0, &mut walk_state)?;
 
     Ok(RenderedCell {
         text: cell_parts.join("<br>"),
@@ -4120,44 +4196,57 @@ fn render_logical_cell(
     })
 }
 
+struct CellBlockWalkState<'a> {
+    part_id: &'a PartId,
+    table_depth: usize,
+    alignment: &'a mut TableColAlign,
+    out: &'a mut Vec<String>,
+}
+
 fn collect_cell_block_parts(
     session: &mut ExportSession<'_>,
-    part_id: &PartId,
     children: &[OoxmlNode],
+    mce_scope: &MceScope,
     depth: usize,
-    table_depth: usize,
-    alignment: &mut TableColAlign,
-    out: &mut Vec<String>,
+    state: &mut CellBlockWalkState<'_>,
 ) -> Result<(), IoError> {
     if depth > MAX_WALK_DEPTH {
         return Ok(());
     }
-    for node in children {
+    let mce = MceContext::standard();
+    let logical = mce.logical_children(children, mce_scope, depth, MAX_WALK_DEPTH);
+    for item in logical.iter(mce_scope) {
         session.cancel().check()?;
-        let Some(el) = node.as_element() else {
+        let Some(el) = item.node.as_element() else {
             continue;
         };
         if is_skipped_block(el) {
             continue;
         }
+        let elem_scope = item.scope.push_element(el);
         match el.kind {
             NodeKind::Paragraph => {
                 let p_pr = find_wml_child(el, "pPr").map(Arc::as_ref);
                 let meta = session.styles.resolve_paragraph_meta(p_pr);
-                if *alignment == TableColAlign::Unspecified
+                if *state.alignment == TableColAlign::Unspecified
                     && meta.alignment != TableColAlign::Unspecified
                 {
-                    *alignment = meta.alignment;
+                    *state.alignment = meta.alignment;
                 }
-                let mut collector =
-                    InlineCollector::from_session(session, part_id, meta.base_run, false);
+                let mut collector = InlineCollector::from_session_in_scope(
+                    session,
+                    state.part_id,
+                    elem_scope.into_owned(),
+                    meta.base_run,
+                    false,
+                );
                 collector.walk_children(&el.children, 0, None);
                 let atoms = collector.atoms;
                 let rendered = render_inline_atoms(
                     session,
                     &atoms,
                     InlineRenderContext {
-                        part_id,
+                        part_id: state.part_id,
                         mode: InlineRenderMode::TableCell,
                         page_fields: None,
                         page_note_refs: None,
@@ -4165,52 +4254,53 @@ fn collect_cell_block_parts(
                 )?;
                 let trimmed = rendered.trim();
                 if !trimmed.is_empty() {
-                    out.push(trimmed.to_owned());
+                    state.out.push(trimmed.to_owned());
                 }
             }
             NodeKind::Table => {
                 session.warn_loss(
-                    part_id,
+                    state.part_id,
                     "nested table inside table cell linearized to plain text",
                 );
-                let linearized = linearize_nested_table(session, part_id, el, table_depth + 1)?;
+                let linearized = linearize_nested_table(
+                    session,
+                    state.part_id,
+                    el,
+                    elem_scope.as_ref(),
+                    state.table_depth + 1,
+                )?;
                 if !linearized.is_empty() {
-                    out.push(linearized);
+                    state.out.push(linearized);
                 }
             }
             NodeKind::ContentControl => {
                 if let Some(content) = find_sdt_content(el) {
+                    let c_scope = elem_scope.push_element(content);
                     collect_cell_block_parts(
                         session,
-                        part_id,
                         &content.children,
+                        c_scope.as_ref(),
                         depth + 1,
-                        table_depth,
-                        alignment,
-                        out,
+                        state,
                     )?;
                 }
             }
             NodeKind::RevisionInsert | NodeKind::RevisionMoveTo => {
                 collect_cell_block_parts(
                     session,
-                    part_id,
                     &el.children,
+                    elem_scope.as_ref(),
                     depth + 1,
-                    table_depth,
-                    alignment,
-                    out,
+                    state,
                 )?;
             }
             NodeKind::Generic if is_transparent_block_wrapper(el) => {
                 collect_cell_block_parts(
                     session,
-                    part_id,
                     &el.children,
+                    elem_scope.as_ref(),
                     depth + 1,
-                    table_depth,
-                    alignment,
-                    out,
+                    state,
                 )?;
             }
             _ => {}
@@ -4223,15 +4313,18 @@ fn linearize_nested_table(
     session: &mut ExportSession<'_>,
     part_id: &PartId,
     tbl: &OoxmlElement,
+    mce_scope: &MceScope,
     table_depth: usize,
 ) -> Result<String, IoError> {
     if table_depth > MAX_WALK_DEPTH {
         return Ok(String::new());
     }
+    let mce = MceContext::standard();
+    let logical_rows = mce.logical_children(&tbl.children, mce_scope, 0, MAX_WALK_DEPTH);
     let mut row_texts = Vec::new();
-    for child in &tbl.children {
+    for item in logical_rows.iter(mce_scope) {
         session.cancel().check()?;
-        let Some(row_el) = child.as_element() else {
+        let Some(row_el) = item.node.as_element() else {
             continue;
         };
         if (row_el.kind != NodeKind::TableRow && !row_el.is_wml("tr"))
@@ -4239,15 +4332,13 @@ fn linearize_nested_table(
         {
             continue;
         }
+        let row_scope = item.scope.push_element(row_el);
         let mut cell_texts = Vec::new();
-        for cell_node in &row_el.children {
-            let Some(cell_el) = cell_node.as_element() else {
-                continue;
-            };
-            if cell_el.kind != NodeKind::TableCell && !cell_el.is_wml("tc") {
-                continue;
-            }
-            let rendered = render_logical_cell(session, part_id, cell_el, table_depth)?;
+        for (cell_el, cell_scope) in
+            collect_logical_table_cells_for_row(&mce, row_el, row_scope.as_ref())
+        {
+            let rendered =
+                render_logical_cell(session, part_id, cell_el, &cell_scope, table_depth)?;
             if !rendered.text.is_empty() {
                 cell_texts.push(rendered.text);
             }
@@ -4357,12 +4448,14 @@ fn append_note_definitions(
         let note_part_id = entry.part_id.clone();
         let note_elem = entry.element;
 
+        let note_scope = MceScope::from_part_and_container(session.pkg.part(&note_part_id), note_elem);
         let mut note_builder = MarkdownDocumentBuilder::default();
         let mut note_counters = ListCounters::default();
         walk_note_block_container(
             session,
             &note_part_id,
             &note_elem.children,
+            &note_scope,
             0,
             &mut note_counters,
             &mut note_builder,
@@ -4378,6 +4471,7 @@ fn walk_note_block_container(
     session: &mut ExportSession<'_>,
     part_id: &PartId,
     children: &[OoxmlNode],
+    mce_scope: &MceScope,
     depth: usize,
     counters: &mut ListCounters,
     builder: &mut MarkdownDocumentBuilder,
@@ -4385,20 +4479,28 @@ fn walk_note_block_container(
     if depth > MAX_WALK_DEPTH {
         return Ok(());
     }
-    for node in children {
+    let mce = MceContext::standard();
+    let logical = mce.logical_children(children, mce_scope, depth, MAX_WALK_DEPTH);
+    for item in logical.iter(mce_scope) {
         session.cancel().check()?;
-        let Some(elem) = node.as_element() else {
+        let Some(elem) = item.node.as_element() else {
             continue;
         };
         if is_skipped_block(elem) {
             continue;
         }
+        let elem_scope = item.scope.push_element(elem);
         match elem.kind {
             NodeKind::Paragraph => {
                 let p_pr = find_wml_child(elem, "pPr").map(Arc::as_ref);
                 let meta = session.styles.resolve_paragraph_meta(p_pr);
-                let mut collector =
-                    InlineCollector::from_session(session, part_id, meta.base_run, true);
+                let mut collector = InlineCollector::from_session_in_scope(
+                    session,
+                    part_id,
+                    elem_scope.into_owned(),
+                    meta.base_run,
+                    true,
+                );
                 collector.walk_children(&elem.children, 0, None);
                 let atoms = collector.atoms;
                 emit_styled_paragraph(
@@ -4416,17 +4518,19 @@ fn walk_note_block_container(
                 )?;
             }
             NodeKind::Table => {
-                let tbl_md = render_logical_table(session, part_id, elem, 0)?;
+                let tbl_md = render_logical_table(session, part_id, elem, elem_scope.as_ref(), 0)?;
                 if !tbl_md.is_empty() {
                     builder.push_block(PrevBlockKind::Normal, &tbl_md);
                 }
             }
             NodeKind::ContentControl => {
                 if let Some(content) = find_sdt_content(elem) {
+                    let c_scope = elem_scope.push_element(content);
                     walk_note_block_container(
                         session,
                         part_id,
                         &content.children,
+                        c_scope.as_ref(),
                         depth + 1,
                         counters,
                         builder,
@@ -4438,6 +4542,18 @@ fn walk_note_block_container(
                     session,
                     part_id,
                     &elem.children,
+                    elem_scope.as_ref(),
+                    depth + 1,
+                    counters,
+                    builder,
+                )?;
+            }
+            NodeKind::Generic if is_transparent_block_wrapper(elem) => {
+                walk_note_block_container(
+                    session,
+                    part_id,
+                    &elem.children,
+                    elem_scope.as_ref(),
                     depth + 1,
                     counters,
                     builder,
@@ -4472,7 +4588,7 @@ fn format_footnote_definition(label: &str, body: &str) -> String {
 // ---------------------------------------------------------------------------
 
 struct CanonicalIndex<'a> {
-    nodes: BTreeMap<(String, NodeId), &'a OoxmlElement>,
+    nodes: BTreeMap<(String, NodeId), (&'a OoxmlElement, MceScope)>,
     math_spacer_paras: BTreeSet<(String, NodeId)>,
 }
 
@@ -4481,7 +4597,8 @@ impl<'a> CanonicalIndex<'a> {
         let mut nodes = BTreeMap::new();
         for (part_id, part) in pkg.parts() {
             let key = part_name_key(part_id.as_str());
-            index_part_nodes(&part.root, &key, 0, &mut nodes);
+            let root_scope = MceScope::new_rooted();
+            index_part_nodes(&part.root, &key, &root_scope, 0, &mut nodes);
         }
         let math_spacer_paras = collect_paragraphs_with_equation_spacers(layout);
         Self {
@@ -4490,10 +4607,10 @@ impl<'a> CanonicalIndex<'a> {
         }
     }
 
-    fn get(&self, part_id: &PartId, node_id: NodeId) -> Option<&'a OoxmlElement> {
+    fn get_with_scope(&self, part_id: &PartId, node_id: NodeId) -> Option<(&'a OoxmlElement, &MceScope)> {
         self.nodes
             .get(&(part_name_key(part_id.as_str()), node_id))
-            .copied()
+            .map(|(el, sc)| (*el, sc))
     }
 
     fn placed_math_ids_for(&self, p: &ParagraphBox) -> Option<BTreeSet<NodeId>> {
@@ -4567,21 +4684,26 @@ fn collect_fragment_equation_ids(p: &ParagraphBox) -> BTreeSet<NodeId> {
 fn index_part_nodes<'a>(
     elem: &'a OoxmlElement,
     part_key: &str,
+    parent_scope: &MceScope,
     depth: usize,
-    out: &mut BTreeMap<(String, NodeId), &'a OoxmlElement>,
+    out: &mut BTreeMap<(String, NodeId), (&'a OoxmlElement, MceScope)>,
 ) {
     if depth > MAX_WALK_DEPTH {
         return;
     }
+    let elem_scope = parent_scope.push_element(elem);
     if matches!(
         elem.kind,
         NodeKind::Paragraph | NodeKind::Table | NodeKind::TableCell
     ) {
-        out.insert((part_key.to_owned(), elem.id), elem);
+        out.insert(
+            (part_key.to_owned(), elem.id),
+            (elem, elem_scope.as_ref().clone()),
+        );
     }
     for child in &elem.children {
         if let Some(ce) = child.as_element() {
-            index_part_nodes(ce, part_key, depth + 1, out);
+            index_part_nodes(ce, part_key, elem_scope.as_ref(), depth + 1, out);
         }
     }
 }
@@ -4785,7 +4907,7 @@ fn render_layout_paragraph(
     counters: &mut ListCounters,
     builder: &mut MarkdownDocumentBuilder,
 ) -> Result<(), IoError> {
-    let Some(para_el) = index.get(&p.part_id, p.paragraph_id) else {
+    let Some((para_el, para_scope)) = index.get_with_scope(&p.part_id, p.paragraph_id) else {
         return Ok(());
     };
     let p_pr = find_wml_child(para_el, "pPr").map(Arc::as_ref);
@@ -4796,8 +4918,13 @@ fn render_layout_paragraph(
         return Ok(());
     }
 
-    let mut collector =
-        InlineCollector::from_session(session, &p.part_id, meta.base_run, ctx.inside_note);
+    let mut collector = InlineCollector::from_session_in_scope(
+        session,
+        &p.part_id,
+        para_scope.clone(),
+        meta.base_run,
+        ctx.inside_note,
+    );
     collector.walk_children(&para_el.children, 0, None);
     let placed_math = index.placed_math_ids_for(p);
     let sliced = slice_atoms_by_utf16(collector.atoms, frag_start, frag_end, placed_math.as_ref());
@@ -4872,7 +4999,8 @@ fn render_layout_cell(
         session.cancel().check()?;
         match block {
             BlockBox::Paragraph(p) => {
-                if let Some(para_el) = index.get(&p.part_id, p.paragraph_id) {
+                if let Some((para_el, para_scope)) = index.get_with_scope(&p.part_id, p.paragraph_id)
+                {
                     let p_pr = find_wml_child(para_el, "pPr").map(Arc::as_ref);
                     let meta = session.styles.resolve_paragraph_meta(p_pr);
                     if alignment == TableColAlign::Unspecified
@@ -4884,8 +5012,13 @@ fn render_layout_cell(
                     if p.lines.is_empty() && p.utf16_len > 0 {
                         continue;
                     }
-                    let mut collector =
-                        InlineCollector::from_session(session, &p.part_id, meta.base_run, false);
+                    let mut collector = InlineCollector::from_session_in_scope(
+                        session,
+                        &p.part_id,
+                        para_scope.clone(),
+                        meta.base_run,
+                        false,
+                    );
                     collector.walk_children(&para_el.children, 0, None);
                     let placed_math = index.placed_math_ids_for(p);
                     let sliced = slice_atoms_by_utf16(
@@ -6276,6 +6409,103 @@ mod tests {
         assert!(!out.markdown.contains("UnknownChoice"), "{}", out.markdown);
         assert!(!out.markdown.contains("IgnoredFallback"), "{}", out.markdown);
         assert!(!out.markdown.contains("Dropped"), "{}", out.markdown);
+    }
+
+    #[test]
+    fn markdown_export_and_loss_scan_propagate_mce_scope_to_cells_and_wrappers() {
+        let styles_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            </w:styles>"#
+        );
+        let doc_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:rootext="urn:example:root-ext" xmlns:dropext="urn:example:drop-ext"
+              mc:Ignorable="rootext dropext" mc:ProcessContent="rootext:*">
+              <w:body xmlns:bext="urn:example:body-ext" mc:Ignorable="bext" mc:ProcessContent="bext:*">
+                <w:sdt xmlns:sdtext="urn:example:sdt-ext" mc:Ignorable="sdtext" mc:ProcessContent="sdtext:*">
+                  <w:sdtContent>
+                    <w:ins w:id="1" w:author="Tester" xmlns:insext="urn:example:ins-ext" mc:Ignorable="insext" mc:ProcessContent="insext:*">
+                      <bext:outer xmlns:wrapext="urn:example:wrap-ext" mc:Ignorable="wrapext" mc:ProcessContent="wrapext:*">
+                        <w:p>
+                          <sdtext:keep><insext:keep><wrapext:keep><w:r><w:t>WrapperChain</w:t></w:r></wrapext:keep></insext:keep></sdtext:keep>
+                        </w:p>
+                      </bext:outer>
+                    </w:ins>
+                  </w:sdtContent>
+                </w:sdt>
+                <w:tbl>
+                  <w:tr>
+                    <w:tc>
+                      <rootext:cellKeep>
+                        <w:p>
+                          <w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>CellKeep</w:t></w:r>
+                          <w:r><w:footnoteReference w:id="1"/></w:r>
+                        </w:p>
+                      </rootext:cellKeep>
+                      <dropext:cellDrop>
+                        <w:p><w:r><w:t>CellDrop</w:t></w:r></w:p>
+                        <w:drawing/>
+                      </dropext:cellDrop>
+                    </w:tc>
+                  </w:tr>
+                </w:tbl>
+              </w:body>
+            </w:document>"#
+        );
+        let footnotes_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:footnotes xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:fext="urn:example:fn-ext"
+              mc:Ignorable="fext" mc:ProcessContent="fext:*">
+              <w:footnote w:id="1">
+                <w:sdt xmlns:fnsdt="urn:example:fn-sdt" mc:Ignorable="fnsdt" mc:ProcessContent="fnsdt:*">
+                  <w:sdtContent>
+                    <w:p><fext:a><fnsdt:b><w:r><w:t>NoteScope</w:t></w:r></fnsdt:b></fext:a></w:p>
+                  </w:sdtContent>
+                </w:sdt>
+              </w:footnote>
+            </w:footnotes>"#
+        );
+        let doc_rels_extra = format!(
+            r#"<Relationship Id="rId13" Type="{REL_TYPE_FOOTNOTES}" Target="footnotes.xml"/>"#
+        );
+        let pkg = build_custom_package(
+            &doc_xml,
+            &styles_xml,
+            None,
+            &doc_rels_extra,
+            &[ExtraPart {
+                path: "word/footnotes.xml",
+                content_type: CONTENT_TYPE_FOOTNOTES,
+                bytes: footnotes_xml.as_bytes(),
+            }],
+        );
+
+        // Loss scan inside table cell must unwrap rootext:* (revealing color) and drop dropext:* (omitting drawing).
+        let loss = inspect_markdown_save_loss(&pkg);
+        assert!(
+            loss.categories
+                .contains(&MarkdownLossCategory::ColorsAndHighlighting),
+            "expected color loss inside rootext:cellKeep in table cell; got {:?}",
+            loss.categories
+        );
+        assert!(
+            !loss.categories.contains(&MarkdownLossCategory::RichObjects),
+            "ignored dropext:cellDrop inside table cell must not trigger RichObjects; got {:?}",
+            loss.categories
+        );
+
+        let ctx = ExportContext {
+            package: &pkg,
+            layout: None,
+            fonts: None,
+        };
+        let out = export_document_to_markdown(&ctx, &ExportOptions::default()).expect("export");
+        assert!(out.markdown.contains("WrapperChain"), "{}", out.markdown);
+        assert!(out.markdown.contains("CellKeep"), "{}", out.markdown);
+        assert!(out.markdown.contains("NoteScope"), "{}", out.markdown);
+        assert!(!out.markdown.contains("CellDrop"), "{}", out.markdown);
     }
 
     #[test]

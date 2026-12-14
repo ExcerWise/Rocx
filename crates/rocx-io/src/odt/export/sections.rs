@@ -4,7 +4,9 @@ use std::fmt::Write as _;
 
 use rocx_contracts::{LineNumberRestart, LineNumberingSpec, PartId};
 use rocx_layout::ThemeCatalog;
-use rocx_store::{OoxmlElement, OoxmlPackage, WarningCollector, XmlNamespace, settings_part_id};
+use rocx_store::{
+    MceScope, OoxmlElement, OoxmlPackage, WarningCollector, XmlNamespace, settings_part_id,
+};
 
 use crate::IoError;
 use crate::odt::export::story::{StoryCtx, emit_story_block_slice};
@@ -436,6 +438,7 @@ fn emit_hf_slot(
     };
     let blocks: Vec<&OoxmlElement> = child_elements(&part.root).collect();
     let prev_owner = std::mem::replace(&mut ctx.owner_part, part_id.clone());
+    let prev_mce = std::mem::replace(&mut ctx.mce_scope, MceScope::from_part(part));
     let mut inner = String::new();
     let res = if blocks.is_empty() {
         inner.push_str("<text:p/>");
@@ -448,6 +451,7 @@ fn emit_hf_slot(
             ctx,
         )
     };
+    ctx.mce_scope = prev_mce;
     ctx.owner_part = prev_owner;
     res?;
 

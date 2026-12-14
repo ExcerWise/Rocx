@@ -9,7 +9,7 @@ use rocx_layout::ThemeCatalog;
 use rocx_store::{
     CommentSummary, MAX_MCE_DEPTH, MceContext, MceScope, OoxmlElement, OoxmlNode, OoxmlPackage,
     REL_TYPE_COMMENTS, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, WarningCollector, XmlNamespace,
-    is_alternate_content, list_comments,
+    list_comments,
 };
 
 use crate::limits::MAX_ODT_SPACE_COUNT;
@@ -343,6 +343,7 @@ impl RevisionCollector {
 pub(super) struct StoryCtx<'a> {
     pub(super) pkg: &'a OoxmlPackage,
     pub(super) owner_part: PartId,
+    pub(super) mce_scope: MceScope,
     pub(super) styles: &'a mut ExportStyleCatalog,
     pub(super) numbering: &'a mut NumberingCatalog,
     pub(super) media: &'a mut MediaRegistry,
@@ -409,9 +410,9 @@ fn collect_comment_marker_ids(root: &OoxmlElement, anchored: &mut BTreeSet<Strin
     }
 }
 
-fn index_bookmarks_in_blocks(blocks: &[&OoxmlElement]) -> BTreeMap<String, String> {
+fn index_bookmarks_in_blocks(blocks: &[(&OoxmlElement, MceScope)]) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    let mut stack: Vec<&OoxmlElement> = blocks.to_vec();
+    let mut stack: Vec<&OoxmlElement> = blocks.iter().map(|(el, _)| *el).collect();
     while let Some(el) = stack.pop() {
         if el.is_wml("bookmarkStart")
             && let Some(id) = el.wml_attr("id")
@@ -436,11 +437,7 @@ pub(super) fn emit_story_block_slice(
     ctx: &mut StoryCtx<'_>,
 ) -> Result<(), IoError> {
     let mce = MceContext::standard();
-    let mce_scope = ctx
-        .pkg
-        .part(&ctx.owner_part)
-        .map_or_else(MceScope::new, MceScope::from_part);
-    let logical_blocks = expand_block_slice(blocks, &mce, &mce_scope, 0);
+    let logical_blocks = mce.expand_element_slice(blocks, &ctx.mce_scope, 0, MAX_MCE_DEPTH);
     let prev_bm = std::mem::replace(
         &mut ctx.bookmarks_by_id,
         index_bookmarks_in_blocks(&logical_blocks),
@@ -450,49 +447,6 @@ pub(super) fn emit_story_block_slice(
     list_emitter.close_all(out);
     ctx.bookmarks_by_id = prev_bm;
     res
-}
-
-fn expand_block_slice<'a>(
-    blocks: &[&'a OoxmlElement],
-    mce: &MceContext,
-    scope: &MceScope,
-    depth: usize,
-) -> Vec<&'a OoxmlElement> {
-    if depth > MAX_MCE_DEPTH {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(blocks.len());
-    for &el in blocks {
-        if is_alternate_content(el) {
-            if let Some(branch) = mce.select_alternate_content(el, scope) {
-                let ac_scope = scope.push_element(el);
-                let branch_scope = ac_scope.push_element(branch);
-                let logical =
-                    mce.logical_children(&branch.children, branch_scope.as_ref(), depth + 1, MAX_MCE_DEPTH);
-                for item in logical.iter(branch_scope.as_ref()) {
-                    if let Some(ce) = item.node.as_element() {
-                        out.push(ce.as_ref());
-                    }
-                }
-            }
-            continue;
-        }
-        let child_scope = scope.push_element(el);
-        if child_scope.is_ignored_element(mce, el) {
-            if child_scope.is_process_content(el) {
-                let logical =
-                    mce.logical_children(&el.children, child_scope.as_ref(), depth + 1, MAX_MCE_DEPTH);
-                for item in logical.iter(child_scope.as_ref()) {
-                    if let Some(ce) = item.node.as_element() {
-                        out.push(ce.as_ref());
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(el);
-    }
-    out
 }
 
 fn is_standalone_page_break_para(el: &OoxmlElement) -> bool {
@@ -531,7 +485,7 @@ fn is_standalone_page_break_para(el: &OoxmlElement) -> bool {
 }
 
 fn emit_blocks_inner(
-    blocks: &[&OoxmlElement],
+    blocks: &[(&OoxmlElement, MceScope)],
     out: &mut String,
     scope: ExportStyleScope,
     list_emitter: &mut ListStreamEmitter,
@@ -541,12 +495,13 @@ fn emit_blocks_inner(
     let mut pending_tbl_break_before = false;
     while idx < blocks.len() {
         ctx.cancel.check()?;
-        let block = blocks[idx];
+        let (block, block_scope) = &blocks[idx];
+        let block = *block;
         if block.is_wml("p") {
             if idx > 0
                 && is_standalone_page_break_para(block)
                 && ctx.owner_part.as_str() == "word/document.xml"
-                && blocks.get(idx + 1).is_some_and(|n| n.is_wml("tbl"))
+                && blocks.get(idx + 1).is_some_and(|(n, _)| n.is_wml("tbl"))
             {
                 pending_tbl_break_before = true;
                 idx += 1;
@@ -561,8 +516,14 @@ fn emit_blocks_inner(
                 && ctx.owner_part.as_str() != "word/comments.xml"
                 && blocks
                     .get(idx + 1)
-                    .is_some_and(|n| is_standalone_page_break_para(n));
-            emit_paragraph_block(block, out, scope, list_emitter, break_after, ctx)?;
+                    .is_some_and(|(n, _)| is_standalone_page_break_para(n));
+            let prev_mce = std::mem::replace(
+                &mut ctx.mce_scope,
+                block_scope.push_element(block).into_owned(),
+            );
+            let res = emit_paragraph_block(block, out, scope, list_emitter, break_after, ctx);
+            ctx.mce_scope = prev_mce;
+            res?;
             if break_after {
                 idx += 1;
             }
@@ -573,8 +534,9 @@ fn emit_blocks_inner(
             let after_page = ctx.owner_part.as_str() == "word/document.xml"
                 && blocks
                     .get(idx + 1)
-                    .is_some_and(|n| is_standalone_page_break_para(n));
-            export_table(
+                    .is_some_and(|(n, _)| is_standalone_page_break_para(n));
+            let prev_mce = std::mem::replace(&mut ctx.mce_scope, block_scope.clone());
+            let res = export_table(
                 block,
                 out,
                 scope,
@@ -583,28 +545,49 @@ fn emit_blocks_inner(
                     after_page,
                 },
                 ctx,
-            )?;
+            );
+            ctx.mce_scope = prev_mce;
+            res?;
             if after_page {
                 idx += 1;
             }
         } else if block.is_wml("sdt") {
             if let Some(content) = find_wml_child(block, "sdtContent") {
+                let sdt_scope = block_scope.push_element(block);
+                let content_scope = sdt_scope.push_element(content);
                 let mce = MceContext::standard();
-                let mce_scope = ctx
-                    .pkg
-                    .part(&ctx.owner_part)
-                    .map_or_else(MceScope::new, MceScope::from_part);
-                let logical = mce.logical_children(&content.children, &mce_scope, 0, MAX_MCE_DEPTH);
-                let inner: Vec<&OoxmlElement> = logical
-                    .iter(&mce_scope)
-                    .filter_map(|item| item.node.as_element().map(std::sync::Arc::as_ref))
+                let logical = mce.logical_children(
+                    &content.children,
+                    content_scope.as_ref(),
+                    0,
+                    MAX_MCE_DEPTH,
+                );
+                let inner: Vec<(&OoxmlElement, MceScope)> = logical
+                    .iter(content_scope.as_ref())
+                    .filter_map(|item| {
+                        item.node
+                            .as_element()
+                            .map(|el| (el.as_ref(), item.scope.clone()))
+                    })
                     .collect();
                 emit_blocks_inner(&inner, out, scope, list_emitter, ctx)?;
             }
         } else if block.is_wml("ins") || block.is_wml("moveTo") {
-            emit_block_insertion(block, out, scope, list_emitter, ctx)?;
+            let prev_mce = std::mem::replace(
+                &mut ctx.mce_scope,
+                block_scope.push_element(block).into_owned(),
+            );
+            let res = emit_block_insertion(block, out, scope, list_emitter, ctx);
+            ctx.mce_scope = prev_mce;
+            res?;
         } else if block.is_wml("del") || block.is_wml("moveFrom") {
-            emit_block_deletion(block, out, scope, list_emitter, ctx)?;
+            let prev_mce = std::mem::replace(
+                &mut ctx.mce_scope,
+                block_scope.push_element(block).into_owned(),
+            );
+            let res = emit_block_deletion(block, out, scope, list_emitter, ctx);
+            ctx.mce_scope = prev_mce;
+            res?;
         } else if block.is_wml("bookmarkStart") || block.is_wml("bookmarkEnd") {
             let mut bm = String::new();
             emit_bookmark_elem(block, &mut bm, ctx)?;
@@ -680,7 +663,15 @@ fn emit_block_insertion(
     let esc_cid = esc_attr(&cid, ctx.warnings)?;
     list_emitter.close_all(out);
     let _ = write!(out, r#"<text:change-start text:change-id="{esc_cid}"/>"#);
-    let inner: Vec<&OoxmlElement> = child_elements(block).collect();
+    let inner: Vec<(&OoxmlElement, MceScope)> = MceContext::standard()
+        .logical_children(&block.children, &ctx.mce_scope, 0, MAX_MCE_DEPTH)
+        .iter(&ctx.mce_scope)
+        .filter_map(|item| {
+            item.node
+                .as_element()
+                .map(|el| (el.as_ref(), item.scope.clone()))
+        })
+        .collect();
     emit_blocks_inner(&inner, out, scope, list_emitter, ctx)?;
     list_emitter.close_all(out);
     let _ = write!(out, r#"<text:change-end text:change-id="{esc_cid}"/>"#);
@@ -701,7 +692,15 @@ fn emit_block_deletion(
             "tracked block moveFrom degraded to deletion in ODT export",
         );
     }
-    let inner: Vec<&OoxmlElement> = child_elements(block).collect();
+    let inner: Vec<(&OoxmlElement, MceScope)> = MceContext::standard()
+        .logical_children(&block.children, &ctx.mce_scope, 0, MAX_MCE_DEPTH)
+        .iter(&ctx.mce_scope)
+        .filter_map(|item| {
+            item.node
+                .as_element()
+                .map(|el| (el.as_ref(), item.scope.clone()))
+        })
+        .collect();
     let mut del_buf = String::new();
     let mut del_emitter = ListStreamEmitter::new(scope);
     emit_blocks_inner(&inner, &mut del_buf, scope, &mut del_emitter, ctx)?;
@@ -722,14 +721,14 @@ fn emit_block_deletion(
 }
 
 fn try_emit_drop_cap_pair(
-    blocks: &[&OoxmlElement],
+    blocks: &[(&OoxmlElement, MceScope)],
     idx: usize,
     out: &mut String,
     scope: ExportStyleScope,
     list_emitter: &mut ListStreamEmitter,
     ctx: &mut StoryCtx<'_>,
 ) -> Result<usize, IoError> {
-    let frame_p = blocks[idx];
+    let frame_p = blocks[idx].0;
     let Some(frame_ppr) = find_wml_child(frame_p, "pPr") else {
         return Ok(0);
     };
@@ -742,7 +741,7 @@ fn try_emit_drop_cap_pair(
     if !(1..=10).contains(&char_count) {
         return Ok(0);
     }
-    let Some(&body_p) = blocks.get(idx + 1) else {
+    let Some((body_p, body_scope)) = blocks.get(idx + 1).map(|(el, sc)| (*el, sc)) else {
         return Ok(0);
     };
     if !body_p.is_wml("p") || has_drop_cap_or_page_break(body_p) {
@@ -751,7 +750,7 @@ fn try_emit_drop_cap_pair(
     let break_after = ctx.owner_part.as_str() != "word/comments.xml"
         && blocks
             .get(idx + 2)
-            .is_some_and(|n| is_standalone_page_break_para(n));
+            .is_some_and(|(n, _)| is_standalone_page_break_para(n));
 
     dc.char_count = char_count as u8;
     if dc.mode == OdtDropCapMode::InMargin {
@@ -798,8 +797,14 @@ fn try_emit_drop_cap_pair(
 
     let frame_inline = emit_drop_cap_frame_inline(frame_p, ctx)?;
     let prev_pts = std::mem::replace(&mut ctx.para_text_spec, para_text_spec.clone());
-    let mut segments = emit_para_inline_segments(body_p, scope, ctx)?;
+    let prev_mce = std::mem::replace(
+        &mut ctx.mce_scope,
+        body_scope.push_element(body_p).into_owned(),
+    );
+    let seg_res = emit_para_inline_segments(body_p, scope, ctx);
+    ctx.mce_scope = prev_mce;
     ctx.para_text_spec = prev_pts;
+    let mut segments = seg_res?;
     if segments.is_empty() {
         segments.push((false, frame_inline));
     } else {
@@ -1298,12 +1303,7 @@ fn emit_inline_elements(
     scope: ExportStyleScope,
     ctx: &mut StoryCtx<'_>,
 ) -> Result<(), IoError> {
-    let mce = MceContext::standard();
-    let mce_scope = ctx
-        .pkg
-        .part(&ctx.owner_part)
-        .map_or_else(MceScope::new, MceScope::from_part);
-    emit_inline_elements_mce(elems, col, scope, ctx, &mce, &mce_scope, 0)
+    emit_inline_elements_mce(elems, col, scope, ctx, 0)
 }
 
 fn emit_inline_elements_mce(
@@ -1311,99 +1311,119 @@ fn emit_inline_elements_mce(
     col: &mut InlineCollector,
     scope: ExportStyleScope,
     ctx: &mut StoryCtx<'_>,
-    mce: &MceContext,
-    mce_scope: &MceScope,
     depth: usize,
 ) -> Result<(), IoError> {
     if depth > MAX_MCE_DEPTH {
         return Ok(());
     }
-    let expanded = expand_block_slice(elems, mce, mce_scope, depth);
-    for &el in &expanded {
+    let mce = MceContext::standard();
+    let expanded = mce.expand_element_slice(elems, &ctx.mce_scope, depth, MAX_MCE_DEPTH);
+    for (el, item_scope) in expanded {
         ctx.cancel.check()?;
-        let child_scope = mce_scope.push_element(el);
-        match (el.namespace.clone(), el.local_name.as_ref()) {
-            (XmlNamespace::Wml, "r") => emit_run_elem(el, col, scope, ctx, mce, child_scope.as_ref())?,
-            (XmlNamespace::Wml, "hyperlink") => emit_hyperlink_elem(el, col, scope, ctx)?,
-            (XmlNamespace::Wml, "fldSimple") => emit_fld_simple_elem(el, col, scope, ctx)?,
-            (XmlNamespace::Wml, "bookmarkStart" | "bookmarkEnd") => {
-                emit_bookmark_elem(el, col.target_buf(), ctx)?;
-            }
-            (XmlNamespace::Wml, "commentRangeStart" | "commentRangeEnd") => {
-                emit_comment_range_marker(el, col.target_buf(), scope, ctx)?;
-            }
-            (XmlNamespace::Wml, "ins" | "moveTo") => {
-                if el.is_wml("moveTo") {
-                    warn_loss(
-                        ctx.warnings,
-                        Some(ctx.owner_part.as_str()),
-                        "tracked inline moveTo degraded to insertion in ODT export",
-                    );
-                }
-                let cid = ctx.revisions.register_insertion(el);
-                let esc_cid = esc_attr(&cid, ctx.warnings)?;
-                let _ = write!(
-                    col.target_buf(),
-                    r#"<text:change-start text:change-id="{esc_cid}"/>"#
-                );
-                let children: Vec<&OoxmlElement> = child_elements(el).collect();
-                emit_inline_elements_mce(&children, col, scope, ctx, mce, child_scope.as_ref(), depth + 1)?;
-                let _ = write!(
-                    col.target_buf(),
-                    r#"<text:change-end text:change-id="{esc_cid}"/>"#
-                );
-            }
-            (XmlNamespace::Wml, "del" | "moveFrom") => {
-                emit_inline_deletion(el, col, scope, ctx)?;
-            }
-            (XmlNamespace::Wml, "sdt") => {
-                if let Some(content) = find_wml_child(el, "sdtContent") {
-                    let c_scope = child_scope.push_element(content);
-                    let children: Vec<&OoxmlElement> = child_elements(content).collect();
-                    emit_inline_elements_mce(&children, col, scope, ctx, mce, c_scope.as_ref(), depth + 1)?;
-                }
-            }
-            (XmlNamespace::Wml, "smartTag" | "customXml") => {
-                let children: Vec<&OoxmlElement> = child_elements(el).collect();
-                emit_inline_elements_mce(&children, col, scope, ctx, mce, child_scope.as_ref(), depth + 1)?;
-            }
-            (XmlNamespace::Wml, "drawing") => {
-                let mut d_ctx = DrawingEmitCtx {
-                    pkg: ctx.pkg,
-                    owner_part: &ctx.owner_part,
-                    auto_scope: ctx.styles.auto_scope_mut(scope).0,
-                    media: ctx.media,
-                    cancel: ctx.cancel,
-                    warnings: ctx.warnings,
-                };
-                let xml = export_w_drawing(el, &mut d_ctx)?;
-                col.target_buf().push_str(&xml);
-            }
-            (XmlNamespace::Wml, "pict") => {
-                let mut d_ctx = DrawingEmitCtx {
-                    pkg: ctx.pkg,
-                    owner_part: &ctx.owner_part,
-                    auto_scope: ctx.styles.auto_scope_mut(scope).0,
-                    media: ctx.media,
-                    cancel: ctx.cancel,
-                    warnings: ctx.warnings,
-                };
-                let xml = export_vml_pict(el, &mut d_ctx)?;
-                col.target_buf().push_str(&xml);
-            }
-            (XmlNamespace::Omml, _) => {
-                let txt = collect_element_text(el);
-                if !txt.is_empty() {
-                    write_odf_text_with_ws(&txt, col.target_buf(), ctx.warnings)?;
-                    warn_loss(
-                        ctx.warnings,
-                        Some(ctx.owner_part.as_str()),
-                        "OMML math expression degraded to plain text in ODT export",
-                    );
-                }
-            }
-            _ => {}
+        let elem_scope = item_scope.push_element(el).into_owned();
+        let prev_mce = std::mem::replace(&mut ctx.mce_scope, elem_scope);
+        let res = emit_single_inline_elem(el, col, scope, ctx, &mce, depth);
+        ctx.mce_scope = prev_mce;
+        res?;
+    }
+    Ok(())
+}
+
+fn emit_single_inline_elem(
+    el: &OoxmlElement,
+    col: &mut InlineCollector,
+    scope: ExportStyleScope,
+    ctx: &mut StoryCtx<'_>,
+    mce: &MceContext,
+    depth: usize,
+) -> Result<(), IoError> {
+    match (el.namespace.clone(), el.local_name.as_ref()) {
+        (XmlNamespace::Wml, "r") => {
+            let run_scope = ctx.mce_scope.clone();
+            emit_run_elem(el, col, scope, ctx, mce, &run_scope)?;
         }
+        (XmlNamespace::Wml, "hyperlink") => emit_hyperlink_elem(el, col, scope, ctx)?,
+        (XmlNamespace::Wml, "fldSimple") => emit_fld_simple_elem(el, col, scope, ctx)?,
+        (XmlNamespace::Wml, "bookmarkStart" | "bookmarkEnd") => {
+            emit_bookmark_elem(el, col.target_buf(), ctx)?;
+        }
+        (XmlNamespace::Wml, "commentRangeStart" | "commentRangeEnd") => {
+            emit_comment_range_marker(el, col.target_buf(), scope, ctx)?;
+        }
+        (XmlNamespace::Wml, "ins" | "moveTo") => {
+            if el.is_wml("moveTo") {
+                warn_loss(
+                    ctx.warnings,
+                    Some(ctx.owner_part.as_str()),
+                    "tracked inline moveTo degraded to insertion in ODT export",
+                );
+            }
+            let cid = ctx.revisions.register_insertion(el);
+            let esc_cid = esc_attr(&cid, ctx.warnings)?;
+            let _ = write!(
+                col.target_buf(),
+                r#"<text:change-start text:change-id="{esc_cid}"/>"#
+            );
+            let children: Vec<&OoxmlElement> = child_elements(el).collect();
+            emit_inline_elements_mce(&children, col, scope, ctx, depth + 1)?;
+            let _ = write!(
+                col.target_buf(),
+                r#"<text:change-end text:change-id="{esc_cid}"/>"#
+            );
+        }
+        (XmlNamespace::Wml, "del" | "moveFrom") => {
+            emit_inline_deletion(el, col, scope, ctx)?;
+        }
+        (XmlNamespace::Wml, "sdt") => {
+            if let Some(content) = find_wml_child(el, "sdtContent") {
+                let c_scope = ctx.mce_scope.push_element(content).into_owned();
+                let prev_mce = std::mem::replace(&mut ctx.mce_scope, c_scope);
+                let children: Vec<&OoxmlElement> = child_elements(content).collect();
+                let res = emit_inline_elements_mce(&children, col, scope, ctx, depth + 1);
+                ctx.mce_scope = prev_mce;
+                res?;
+            }
+        }
+        (XmlNamespace::Wml, "smartTag" | "customXml") => {
+            let children: Vec<&OoxmlElement> = child_elements(el).collect();
+            emit_inline_elements_mce(&children, col, scope, ctx, depth + 1)?;
+        }
+        (XmlNamespace::Wml, "drawing") => {
+            let mut d_ctx = DrawingEmitCtx {
+                pkg: ctx.pkg,
+                owner_part: &ctx.owner_part,
+                auto_scope: ctx.styles.auto_scope_mut(scope).0,
+                media: ctx.media,
+                cancel: ctx.cancel,
+                warnings: ctx.warnings,
+            };
+            let xml = export_w_drawing(el, &mut d_ctx)?;
+            col.target_buf().push_str(&xml);
+        }
+        (XmlNamespace::Wml, "pict") => {
+            let mut d_ctx = DrawingEmitCtx {
+                pkg: ctx.pkg,
+                owner_part: &ctx.owner_part,
+                auto_scope: ctx.styles.auto_scope_mut(scope).0,
+                media: ctx.media,
+                cancel: ctx.cancel,
+                warnings: ctx.warnings,
+            };
+            let xml = export_vml_pict(el, &mut d_ctx)?;
+            col.target_buf().push_str(&xml);
+        }
+        (XmlNamespace::Omml, _) => {
+            let txt = collect_element_text(el);
+            if !txt.is_empty() {
+                write_odf_text_with_ws(&txt, col.target_buf(), ctx.warnings)?;
+                warn_loss(
+                    ctx.warnings,
+                    Some(ctx.owner_part.as_str()),
+                    "OMML math expression degraded to plain text in ODT export",
+                );
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -2073,12 +2093,20 @@ fn emit_comment_tree(
         } else {
             let prev_owner =
                 std::mem::replace(&mut ctx.owner_part, ctx.comments.comments_part.clone());
+            let prev_mce = std::mem::replace(
+                &mut ctx.mce_scope,
+                MceScope::from_part_and_container(
+                    ctx.pkg.part(&ctx.comments.comments_part),
+                    cmt_elem,
+                ),
+            );
             let prev_ov = ctx.cell_overrides.take();
             let prev_pts = std::mem::take(&mut ctx.para_text_spec);
             let prev_mp = ctx.pending_master_page.take();
             let prev_pg = ctx.pending_page_number.take();
             let prev_unc = std::mem::take(&mut ctx.unanchored_root_comments);
             let res = emit_story_block_slice(&blocks, out, scope, ctx);
+            ctx.mce_scope = prev_mce;
             ctx.owner_part = prev_owner;
             ctx.cell_overrides = prev_ov;
             ctx.para_text_spec = prev_pts;
@@ -2150,6 +2178,10 @@ fn emit_note_ref(
 
     let blocks: Vec<&OoxmlElement> = child_elements(elem).collect();
     let prev_owner = std::mem::replace(&mut ctx.owner_part, note_part.clone());
+    let prev_mce = std::mem::replace(
+        &mut ctx.mce_scope,
+        MceScope::from_part_and_container(ctx.pkg.part(note_part), elem),
+    );
     let prev_ov = ctx.cell_overrides.take();
     let prev_pts = std::mem::take(&mut ctx.para_text_spec);
     let prev_mp = ctx.pending_master_page.take();
@@ -2163,6 +2195,7 @@ fn emit_note_ref(
         emit_story_block_slice(&blocks, out, ExportStyleScope::Content, ctx)
     };
     ctx.note_depth -= 1;
+    ctx.mce_scope = prev_mce;
     ctx.owner_part = prev_owner;
     ctx.cell_overrides = prev_ov;
     ctx.para_text_spec = prev_pts;
@@ -2325,5 +2358,76 @@ mod tests {
         assert!(!content_xml.contains("OdtBadChoice"), "{content_xml}");
         assert!(!content_xml.contains("OdtUnusedFallback"), "{content_xml}");
         assert!(!content_xml.contains("OdtHidden"), "{content_xml}");
+    }
+
+    #[test]
+    fn odt_story_export_propagates_ancestor_and_wrapper_mce_scopes() {
+        let doc_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}">
+  <w:body xmlns:bext="urn:example:body-ext" mc:Ignorable="bext" mc:ProcessContent="bext:*">
+    <w:sdt xmlns:sdtext="urn:example:sdt-ext" mc:Ignorable="sdtext" mc:ProcessContent="sdtext:*">
+      <w:sdtContent>
+        <w:ins w:id="1" w:author="Tester" xmlns:insext="urn:example:ins-ext" mc:Ignorable="insext" mc:ProcessContent="insext:*">
+          <w:p>
+            <bext:wrap><sdtext:wrap><insext:wrap>
+              <mc:AlternateContent xmlns:inner="urn:example:inner" mc:Ignorable="inner" mc:ProcessContent="inner:*">
+                <mc:Choice Requires="w">
+                  <inner:box><w:hyperlink w:anchor="bm1"><inner:inlink><w:r><w:t>OdtWrapperScope</w:t></w:r></inner:inlink></w:hyperlink></inner:box>
+                </mc:Choice>
+              </mc:AlternateContent>
+            </insext:wrap></sdtext:wrap></bext:wrap>
+          </w:p>
+        </w:ins>
+      </w:sdtContent>
+    </w:sdt>
+    <w:tbl>
+      <w:tr>
+        <w:tc>
+          <w:p>
+            <bext:cellWrap>
+              <mc:AlternateContent xmlns:cellinner="urn:example:cell-inner" mc:Ignorable="cellinner" mc:ProcessContent="cellinner:*">
+                <mc:Choice Requires="w">
+                  <cellinner:box><w:r><w:t>OdtCellScope</w:t></w:r></cellinner:box>
+                </mc:Choice>
+              </mc:AlternateContent>
+            </bext:cellWrap>
+          </w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"/>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+        let artifact = export_document_to_odt(
+            &ExportContext {
+                package: &pkg,
+                layout: None,
+                fonts: None,
+            },
+            &ExportOptions::default(),
+        )
+        .expect("odt export");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(artifact.bytes)).unwrap();
+        let mut content_xml = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("content.xml").unwrap(), &mut content_xml)
+            .unwrap();
+        assert!(content_xml.contains("OdtWrapperScope"), "{content_xml}");
+        assert!(content_xml.contains("OdtCellScope"), "{content_xml}");
     }
 }

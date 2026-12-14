@@ -90,8 +90,10 @@ pub use theme::{RgbColor, ThemeCatalog, ThemeColorSlot, ThemeFonts, apply_theme_
 pub use walker::{
     MarkupCatalog, MarkupWalkOptions, ParaChangeMarker, ParaCommentSpan, SdtKind, StoryBlock,
     StoryParagraph, StoryTable, WalkedParagraph, walk_paragraph_inlines,
-    walk_paragraph_inlines_for_mode, walk_story_blocks, walk_story_blocks_for_mode,
-    walk_story_blocks_with_package_for_mode, walk_table_cell_blocks_for_mode,
+    walk_paragraph_inlines_for_mode, walk_paragraph_inlines_for_story, walk_story_blocks,
+    walk_story_blocks_for_mode, walk_story_blocks_with_package_for_mode,
+    walk_story_blocks_with_scope_for_mode, walk_table_cell_blocks_for_mode,
+    walk_table_cell_blocks_with_scope_for_mode,
 };
 
 /// Errors produced by layout resolution and pagination passes.

@@ -86,16 +86,16 @@ use crate::section::{
     read_section_settings, shift_blocks_xy, shift_drawing_box, shift_line_contents_xy,
 };
 use crate::table::{
-    PreparedTable, TablePassServices, collect_table_cells_for_scan, paginate_table_across_pages,
-    prepare_table_for_pass,
+    PreparedTable, TablePassServices, collect_table_cells_with_scope_for_scan,
+    paginate_table_across_pages, prepare_table_for_pass,
 };
 use crate::theme::{RgbColor, ThemeCatalog};
 use crate::walker::{
     InlineBreakKind, InlineToken, MarkupCatalog, MarkupWalkOptions, ParaChangeMarker,
     ParaCommentSpan, PositionalTabSpec, StoryBlock, StoryParagraph, StoryTable, WalkedParagraph,
     is_bidi_control_char, scan_paragraph_bookmarks_and_refs_for_mode,
-    walk_paragraph_inlines_for_mode, walk_story_blocks_for_mode,
-    walk_story_blocks_with_package_for_mode, walk_table_cell_blocks_for_mode,
+    walk_paragraph_inlines_for_story, walk_story_blocks_for_mode,
+    walk_story_blocks_with_package_for_mode, walk_table_cell_blocks_with_scope_for_mode,
 };
 
 pub(crate) const DEFAULT_FONT_FAMILY: &str = "Calibri";
@@ -334,8 +334,7 @@ fn collect_block_settled_fields(
         }
         PrewalkedBlock::Table(story_tbl) => {
             collect_table_settled_fields(
-                &story_tbl.part_id,
-                &story_tbl.element,
+                story_tbl,
                 spec,
                 section_index,
                 page_info_override,
@@ -347,38 +346,35 @@ fn collect_block_settled_fields(
 }
 
 fn collect_table_settled_fields(
-    part_id: &PartId,
-    tbl: &OoxmlElement,
+    story_tbl: &StoryTable,
     spec: &SectionSpec,
     section_index: usize,
     page_info_override: Option<&ParagraphPageInfo>,
     ctx: &mut SettledFieldWalkCtx<'_>,
 ) {
     let mut dummy_comments = Vec::new();
-    for tr_node in &tbl.children {
-        let Some(tr) = tr_node.as_element().filter(|e| e.is_wml("tr")) else {
-            continue;
-        };
-        for tc_node in &tr.children {
-            let Some(tc) = tc_node.as_element().filter(|e| e.is_wml("tc")) else {
-                continue;
-            };
-            let (cell_blocks, _) = walk_story_blocks_for_mode(
-                part_id,
-                tc,
-                ctx.options.markup_mode,
-                &ctx.options.markup_filter,
-            );
-            let prewalked = prewalk_story_slice_blocks(
-                ctx.meta.pkg,
-                part_id,
-                &ctx.meta.cascade,
-                &cell_blocks,
-                (ctx.options, &ctx.meta.markup_catalog, &mut dummy_comments),
-            );
-            for cb in &prewalked {
-                collect_block_settled_fields(cb, spec, section_index, page_info_override, ctx);
-            }
+    for (tc, tc_scope) in collect_table_cells_with_scope_for_scan(
+        &story_tbl.element,
+        &story_tbl.mce_scope,
+        ctx.options.markup_mode,
+        &ctx.options.markup_filter,
+    ) {
+        let cell_blocks = walk_table_cell_blocks_with_scope_for_mode(
+            &story_tbl.part_id,
+            &tc,
+            ctx.options.markup_mode,
+            &ctx.options.markup_filter,
+            &tc_scope,
+        );
+        let prewalked = prewalk_story_slice_blocks(
+            ctx.meta.pkg,
+            &story_tbl.part_id,
+            &ctx.meta.cascade,
+            &cell_blocks,
+            (ctx.options, &ctx.meta.markup_catalog, &mut dummy_comments),
+        );
+        for cb in &prewalked {
+            collect_block_settled_fields(cb, spec, section_index, page_info_override, ctx);
         }
     }
 }
@@ -752,12 +748,11 @@ pub(crate) fn prewalk_story_slice_blocks(
                     .enclosing_block_rev
                     .as_ref()
                     .map(|(k, a)| (*k, a.as_deref()));
-                let walked = walk_paragraph_inlines_for_mode(
+                let walked = walk_paragraph_inlines_for_story(
                     pkg,
-                    part_id,
                     cascade,
                     &para_style,
-                    &sp.element,
+                    sp,
                     MarkupWalkOptions {
                         mode,
                         filter: &options.markup_filter,
@@ -948,14 +943,7 @@ pub(crate) fn collect_blocked_ref_bookmarks_for_mode(
                     }
                 }
                 PrewalkedBlock::Table(tbl) => {
-                    collect_table_bookmark_ref_edges(
-                        &tbl.part_id,
-                        &tbl.element,
-                        0,
-                        mode,
-                        filter,
-                        &mut edges,
-                    );
+                    collect_table_bookmark_ref_edges(tbl, 0, mode, filter, &mut edges);
                 }
                 PrewalkedBlock::SubDocument(_) => {}
             }
@@ -965,8 +953,7 @@ pub(crate) fn collect_blocked_ref_bookmarks_for_mode(
 }
 
 fn collect_table_bookmark_ref_edges(
-    part_id: &PartId,
-    tbl: &OoxmlElement,
+    tbl: &StoryTable,
     depth: usize,
     mode: MarkupViewMode,
     filter: &MarkupFilter,
@@ -975,8 +962,16 @@ fn collect_table_bookmark_ref_edges(
     if depth >= MAX_TABLE_DEPTH {
         return;
     }
-    for cell in collect_table_cells_for_scan(tbl, mode, filter) {
-        for blk in walk_table_cell_blocks_for_mode(part_id, &cell, mode, filter) {
+    for (cell, cell_scope) in
+        collect_table_cells_with_scope_for_scan(&tbl.element, &tbl.mce_scope, mode, filter)
+    {
+        for blk in walk_table_cell_blocks_with_scope_for_mode(
+            &tbl.part_id,
+            &cell,
+            mode,
+            filter,
+            &cell_scope,
+        ) {
             match blk {
                 StoryBlock::Paragraph(sp) => {
                     let (bms, targets) =
@@ -989,14 +984,7 @@ fn collect_table_bookmark_ref_edges(
                     }
                 }
                 StoryBlock::Table(nested) => {
-                    collect_table_bookmark_ref_edges(
-                        &nested.part_id,
-                        &nested.element,
-                        depth + 1,
-                        mode,
-                        filter,
-                        edges,
-                    );
+                    collect_table_bookmark_ref_edges(&nested, depth + 1, mode, filter, edges);
                 }
                 StoryBlock::SubDocument { .. } => {}
             }
@@ -2234,6 +2222,7 @@ fn build_synthesized_toc_row(
             block_allow_del_text: false,
             leading_block_bookmarks: Vec::new(),
             trailing_block_bookmark_ends: Vec::new(),
+            mce_scope: args.anchor.story.mce_scope.clone(),
         },
         para_style: p_style,
         walked: WalkedParagraph::default(),

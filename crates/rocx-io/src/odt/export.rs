@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 
 use rocx_contracts::PartId;
 use rocx_layout::PackageMetadata;
-use rocx_store::{OoxmlPackage, WarningCollector, read_tracking_settings};
+use rocx_store::{MceScope, OoxmlPackage, WarningCollector, read_tracking_settings};
 
 use crate::limits::{MAX_FODT_BYTES, MAX_ODT_BYTES};
 use crate::odt::export::drawings::MediaRegistry;
@@ -241,9 +241,11 @@ fn render_odf_document(
     );
     styles.set_line_numbering_xml(build_line_numbering_cfg_xml(&sections));
 
+    let mce_scope = MceScope::from_part_body(pkg.part(&doc_part));
     let mut story_ctx = StoryCtx {
         pkg,
         owner_part: doc_part,
+        mce_scope,
         styles: &mut styles,
         numbering: &mut numbering,
         media: &mut media,

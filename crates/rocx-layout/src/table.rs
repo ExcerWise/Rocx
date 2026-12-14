@@ -51,7 +51,7 @@ pub(crate) struct TablePassServices<'a> {
     pub(crate) proof_chunks: &'a mut Vec<(NodeId, Vec<ProofChunkSpec>)>,
 }
 
-pub(crate) use grid::collect_table_cells_for_scan;
+pub(crate) use grid::collect_table_cells_with_scope_for_scan;
 pub(crate) use row_pagination::{
     PreparedTable, paginate_table_across_pages, prepare_table_for_pass,
 };
@@ -62,7 +62,10 @@ mod grid {
     use rocx_contracts::{
         AuthorColorIndex, MarkupFilter, MarkupViewMode, NodeId, PartId, RevisionKind, Twips,
     };
-    use rocx_store::{NodeKind, OoxmlElement, OoxmlNode, TableStyleRegion, XmlNamespace};
+    use rocx_store::{
+        MAX_MCE_DEPTH, MceContext, MceScope, NodeKind, OoxmlElement, OoxmlNode, TableStyleRegion,
+        XmlNamespace,
+    };
 
     use super::{
         MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, MIN_COLUMN_PT, TablePassServices,
@@ -78,7 +81,7 @@ mod grid {
     use crate::theme::RgbColor;
     use crate::walker::{
         MarkupCatalog, StoryBlock, StoryTable, block_revision_kind, elem_author_opt,
-        rev_author_visible, walk_table_cell_blocks_for_mode,
+        rev_author_visible, walk_table_cell_blocks_with_scope_for_mode,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,6 +374,7 @@ mod grid {
 
     struct RawCell {
         elem: Arc<OoxmlElement>,
+        mce_scope: MceScope,
         enclosing_rev: Option<(RevisionKind, Option<String>)>,
         allow_del_text: bool,
     }
@@ -387,6 +391,7 @@ mod grid {
 
     struct UnwrappedElem {
         elem: Arc<OoxmlElement>,
+        mce_scope: MceScope,
         enclosing_rev: Option<(RevisionKind, Option<String>)>,
         allow_del_text: bool,
     }
@@ -445,11 +450,12 @@ mod grid {
             .or_else(|| detect_pr_change_author(raw_grid, "tblGridChange", mode, filter, catalog))
     }
 
-    pub(crate) fn collect_table_cells_for_scan(
+    pub(crate) fn collect_table_cells_with_scope_for_scan(
         tbl: &OoxmlElement,
+        tbl_scope: &MceScope,
         mode: MarkupViewMode,
         filter: &MarkupFilter,
-    ) -> Vec<Arc<OoxmlElement>> {
+    ) -> Vec<(Arc<OoxmlElement>, MceScope)> {
         let mut row_ctx = UnwrapCtx {
             target_kind: NodeKind::TableRow,
             target_local: "tr",
@@ -458,7 +464,7 @@ mod grid {
             out: Vec::new(),
             hidden_simple_del_authors: Vec::new(),
         };
-        unwrap_wml_elements(&tbl.children, &mut row_ctx, 0, None, false);
+        unwrap_wml_elements(&tbl.children, &mut row_ctx, 0, None, false, tbl_scope);
         let mut out = Vec::new();
         for wrapped_tr in row_ctx.out.into_iter().take(MAX_TABLE_ROWS) {
             let tr = wrapped_tr.elem;
@@ -474,9 +480,22 @@ mod grid {
                 out: Vec::new(),
                 hidden_simple_del_authors: Vec::new(),
             };
-            unwrap_wml_elements(&tr.children, &mut cell_ctx, 0, None, false);
+            unwrap_wml_elements(
+                &tr.children,
+                &mut cell_ctx,
+                0,
+                None,
+                false,
+                &wrapped_tr.mce_scope,
+            );
             let rem = MAX_TABLE_CELLS.saturating_sub(out.len());
-            out.extend(cell_ctx.out.into_iter().take(rem).map(|c| c.elem));
+            out.extend(
+                cell_ctx
+                    .out
+                    .into_iter()
+                    .take(rem)
+                    .map(|c| (c.elem, c.mce_scope)),
+            );
             if out.len() >= MAX_TABLE_CELLS {
                 break;
             }
@@ -678,7 +697,14 @@ mod grid {
             out: Vec::new(),
             hidden_simple_del_authors: Vec::new(),
         };
-        unwrap_wml_elements(&story.element.children, &mut row_ctx, 0, None, false);
+        unwrap_wml_elements(
+            &story.element.children,
+            &mut row_ctx,
+            0,
+            None,
+            false,
+            &story.mce_scope,
+        );
 
         let mut hidden_del_markers: Vec<(usize, Option<String>)> = Vec::new();
         let mut hidden_cursor = 0usize;
@@ -737,6 +763,7 @@ mod grid {
                 0,
                 row_rev.as_ref(),
                 allow_del_text,
+                &wrapped_tr.mce_scope,
             );
             total_cells = total_cells.saturating_add(cell_ctx.out.len());
             if total_cells > MAX_TABLE_CELLS {
@@ -751,6 +778,7 @@ mod grid {
                 .into_iter()
                 .map(|c| RawCell {
                     elem: c.elem,
+                    mce_scope: c.mce_scope,
                     enclosing_rev: c.enclosing_rev,
                     allow_del_text: c.allow_del_text,
                 })
@@ -786,29 +814,50 @@ mod grid {
         depth: usize,
         cur_rev: Option<&(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        scope: &MceScope,
     ) {
-        if depth > 32 {
+        if depth > MAX_MCE_DEPTH {
             return;
         }
-        for node in nodes {
-            let Some(el) = node.as_element() else {
+        let mce = MceContext::standard();
+        let logical = mce.logical_children(nodes, scope, depth, MAX_MCE_DEPTH);
+        for item in logical.iter(scope) {
+            let Some(el) = item.node.as_element() else {
                 continue;
             };
+            let el_scope = item.scope.push_element(el);
             if el.kind == ctx.target_kind || el.is_wml(ctx.target_local) {
                 ctx.out.push(UnwrappedElem {
                     elem: Arc::clone(el),
+                    mce_scope: el_scope.into_owned(),
                     enclosing_rev: cur_rev.cloned(),
                     allow_del_text,
                 });
                 continue;
             }
             if let Some(rev_kind) = block_revision_kind(el) {
-                unwrap_revision_wrapper(el, rev_kind, ctx, depth, cur_rev, allow_del_text);
+                unwrap_revision_wrapper(
+                    el,
+                    rev_kind,
+                    ctx,
+                    depth,
+                    cur_rev,
+                    allow_del_text,
+                    el_scope.as_ref(),
+                );
                 continue;
             }
             if el.kind == NodeKind::ContentControl {
                 if let Some(content) = find_wml_child_arc(el, "sdtContent") {
-                    unwrap_wml_elements(&content.children, ctx, depth + 1, cur_rev, allow_del_text);
+                    let c_scope = el_scope.push_element(&content);
+                    unwrap_wml_elements(
+                        &content.children,
+                        ctx,
+                        depth + 1,
+                        cur_rev,
+                        allow_del_text,
+                        c_scope.as_ref(),
+                    );
                 }
             } else if el.namespace == XmlNamespace::Wml
                 && matches!(
@@ -816,7 +865,14 @@ mod grid {
                     "customXml" | "smartTag" | "sdtContent"
                 )
             {
-                unwrap_wml_elements(&el.children, ctx, depth + 1, cur_rev, allow_del_text);
+                unwrap_wml_elements(
+                    &el.children,
+                    ctx,
+                    depth + 1,
+                    cur_rev,
+                    allow_del_text,
+                    el_scope.as_ref(),
+                );
             }
         }
     }
@@ -828,17 +884,18 @@ mod grid {
         depth: usize,
         cur_rev: Option<&(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        scope: &MceScope,
     ) {
         let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
         match ctx.mode {
             MarkupViewMode::NoMarkup => {
                 if is_ins_like {
-                    unwrap_wml_elements(&el.children, ctx, depth + 1, None, false);
+                    unwrap_wml_elements(&el.children, ctx, depth + 1, None, false, scope);
                 }
             }
             MarkupViewMode::Original => {
                 if !is_ins_like {
-                    unwrap_wml_elements(&el.children, ctx, depth + 1, None, true);
+                    unwrap_wml_elements(&el.children, ctx, depth + 1, None, true, scope);
                 }
             }
             MarkupViewMode::SimpleMarkup => {
@@ -850,7 +907,14 @@ mod grid {
                     } else {
                         cur_rev.cloned()
                     };
-                    unwrap_wml_elements(&el.children, ctx, depth + 1, next_rev.as_ref(), false);
+                    unwrap_wml_elements(
+                        &el.children,
+                        ctx,
+                        depth + 1,
+                        next_rev.as_ref(),
+                        false,
+                        scope,
+                    );
                 } else if visible {
                     ctx.hidden_simple_del_authors
                         .push((ctx.out.len(), elem_author_opt(el).map(str::to_owned)));
@@ -871,10 +935,11 @@ mod grid {
                         depth + 1,
                         next_rev.as_ref(),
                         allow_del_text,
+                        scope,
                     );
                 } else if visible {
                     let next_rev = (rev_kind, elem_author_opt(el).map(str::to_owned));
-                    unwrap_wml_elements(&el.children, ctx, depth + 1, Some(&next_rev), true);
+                    unwrap_wml_elements(&el.children, ctx, depth + 1, Some(&next_rev), true, scope);
                 }
             }
         }
@@ -1009,8 +1074,13 @@ mod grid {
         let preferred_w = tc_pr
             .and_then(|p| find_wml_child(p, "tcW"))
             .map_or(TblWidth::Auto, parse_width_elem);
-        let raw_blocks =
-            walk_table_cell_blocks_for_mode(part_id, &raw_tc.elem, ctx.mode, ctx.filter);
+        let raw_blocks = walk_table_cell_blocks_with_scope_for_mode(
+            part_id,
+            &raw_tc.elem,
+            ctx.mode,
+            ctx.filter,
+            &raw_tc.mce_scope,
+        );
         let enclosing_rev = raw_tc
             .enclosing_rev
             .clone()
@@ -3166,7 +3236,7 @@ mod row_pagination {
     };
     use crate::numbering::ResolvedListItem;
     use crate::walker::{
-        MarkupWalkOptions, StoryBlock, StoryParagraph, walk_paragraph_inlines_for_mode,
+        MarkupWalkOptions, StoryBlock, StoryParagraph, walk_paragraph_inlines_for_story,
     };
 
     #[derive(Debug, Clone)]
@@ -3432,12 +3502,11 @@ mod row_pagination {
             .or(cell.enclosing_rev.as_ref())
             .map(|(k, a)| (*k, a.as_deref()));
         let block_allow_del_text = sp.block_allow_del_text || cell.allow_del_text;
-        let walked = walk_paragraph_inlines_for_mode(
+        let walked = walk_paragraph_inlines_for_story(
             services.pkg,
-            &sp.part_id,
             services.cascade,
             &para_style,
-            &sp.element,
+            sp,
             MarkupWalkOptions {
                 mode,
                 filter: &services.options.markup_filter,

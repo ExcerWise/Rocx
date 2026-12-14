@@ -21,7 +21,7 @@ use crate::model::{BlockBox, BorderBox, BorderEdgeKind, InlineSpacerKind};
 use crate::numbering::NumberFormat;
 use crate::section::{RawNotePr, SectionSpec, parse_raw_note_pr};
 use crate::theme::RgbColor;
-use crate::walker::{StoryBlock, walk_story_blocks_for_mode};
+use crate::walker::{StoryBlock, walk_story_blocks_with_package_for_mode};
 
 const SEP_SHORT_WIDTH_PT: f64 = 144.0;
 const SEP_TOP_GAP_PT: f64 = 4.0;
@@ -325,7 +325,8 @@ fn parse_notes_part(
             continue;
         };
         let ntype = note_el.wml_attr("type").map(str::trim);
-        let (blocks, _) = walk_story_blocks_for_mode(
+        let (blocks, _) = walk_story_blocks_with_package_for_mode(
+            pkg,
             part_id,
             note_el,
             catalog.markup_mode,

@@ -206,7 +206,7 @@ impl Default for SectionPageSpec {
 
 struct BodySection<'a> {
     spec: SectionPageSpec,
-    blocks: Vec<&'a OoxmlElement>,
+    blocks: Vec<(&'a OoxmlElement, MceScope)>,
 }
 
 struct HwpxExportCtx<'a> {
@@ -1049,8 +1049,9 @@ fn split_body_sections<'a>(
     doc_part: &PartId,
     body_elem: &'a OoxmlElement,
 ) -> Result<Vec<BodySection<'a>>, IoError> {
-    let mut raw_sections: Vec<(Option<&'a OoxmlElement>, Vec<&'a OoxmlElement>)> = Vec::new();
-    let mut cur_blocks: Vec<&'a OoxmlElement> = Vec::new();
+    type RawSection<'a> = (Option<&'a OoxmlElement>, Vec<(&'a OoxmlElement, MceScope)>);
+    let mut raw_sections: Vec<RawSection<'a>> = Vec::new();
+    let mut cur_blocks: Vec<(&'a OoxmlElement, MceScope)> = Vec::new();
     let mut final_sect_pr: Option<&'a OoxmlElement> = None;
 
     let mce = MceContext::standard();
@@ -1065,6 +1066,7 @@ fn split_body_sections<'a>(
             final_sect_pr = Some(child);
             continue;
         }
+        let child_scope = item.scope.push_element(child).into_owned();
         let para_sect_pr = if child.is_wml("p") {
             find_wml_child(child, "pPr").and_then(|p| find_wml_child(p, "sectPr"))
         } else {
@@ -1072,11 +1074,11 @@ fn split_body_sections<'a>(
         };
         if let Some(sp) = para_sect_pr {
             if !is_bare_sect_break_para(child) || cur_blocks.is_empty() {
-                cur_blocks.push(child);
+                cur_blocks.push((child, child_scope));
             }
             raw_sections.push((Some(sp), std::mem::take(&mut cur_blocks)));
         } else {
-            cur_blocks.push(child);
+            cur_blocks.push((child, child_scope));
         }
     }
 
@@ -1205,21 +1207,48 @@ fn render_section_xml(
     let mut prefix_pending = Some(sec_prefix);
     let doc_part = ctx.doc_part.clone();
 
-    for block in &sec.blocks {
+    for (block, block_scope) in &sec.blocks {
+        let block = *block;
         ctx.cancel.check()?;
         if block.is_wml("p") {
             let leading = prefix_pending.take();
-            export_paragraph(ctx, &doc_part, block, None, leading.as_deref(), &mut xml)?;
+            export_paragraph(
+                ctx,
+                &doc_part,
+                block,
+                block_scope,
+                None,
+                leading.as_deref(),
+                &mut xml,
+            )?;
         } else if block.is_wml("tbl") {
             let leading = prefix_pending.take();
-            export_table_paragraph(ctx, &doc_part, block, leading.as_deref(), &mut xml)?;
+            export_table_paragraph(
+                ctx,
+                &doc_part,
+                block,
+                block_scope,
+                leading.as_deref(),
+                &mut xml,
+            )?;
         } else if block.is_wml("sdt")
             && let Some(content) = find_wml_child(block, "sdtContent")
         {
+            let content_scope = block_scope.push_element(content);
             export_block_container_with_prefix(
                 ctx,
                 &doc_part,
                 content,
+                content_scope.as_ref(),
+                &mut prefix_pending,
+                &mut xml,
+            )?;
+        } else if block.is_wml("ins") || block.is_wml("moveTo") {
+            export_block_container_with_prefix(
+                ctx,
+                &doc_part,
+                block,
+                block_scope,
                 &mut prefix_pending,
                 &mut xml,
             )?;
@@ -1238,22 +1267,59 @@ fn export_block_container_with_prefix(
     ctx: &mut HwpxExportCtx<'_>,
     owner_part: &PartId,
     container: &OoxmlElement,
+    scope: &MceScope,
     prefix_pending: &mut Option<String>,
     out: &mut String,
 ) -> Result<(), IoError> {
     let mce = MceContext::standard();
-    let scope = MceScope::from_part_and_container(ctx.pkg.part(owner_part), container);
-    let logical = mce.logical_children(&container.children, &scope, 0, MAX_MCE_DEPTH);
-    for item in logical.iter(&scope) {
+    let logical = mce.logical_children(&container.children, scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(scope) {
         let Some(child) = item.node.as_element() else {
             continue;
         };
+        let child_scope = item.scope.push_element(child);
         if child.is_wml("p") {
             let leading = prefix_pending.take();
-            export_paragraph(ctx, owner_part, child, None, leading.as_deref(), out)?;
+            export_paragraph(
+                ctx,
+                owner_part,
+                child,
+                child_scope.as_ref(),
+                None,
+                leading.as_deref(),
+                out,
+            )?;
         } else if child.is_wml("tbl") {
             let leading = prefix_pending.take();
-            export_table_paragraph(ctx, owner_part, child, leading.as_deref(), out)?;
+            export_table_paragraph(
+                ctx,
+                owner_part,
+                child,
+                child_scope.as_ref(),
+                leading.as_deref(),
+                out,
+            )?;
+        } else if child.is_wml("sdt")
+            && let Some(content) = find_wml_child(child, "sdtContent")
+        {
+            let content_scope = child_scope.push_element(content);
+            export_block_container_with_prefix(
+                ctx,
+                owner_part,
+                content,
+                content_scope.as_ref(),
+                prefix_pending,
+                out,
+            )?;
+        } else if child.is_wml("ins") || child.is_wml("moveTo") {
+            export_block_container_with_prefix(
+                ctx,
+                owner_part,
+                child,
+                child_scope.as_ref(),
+                prefix_pending,
+                out,
+            )?;
         }
     }
     Ok(())
@@ -1376,10 +1442,18 @@ fn export_story_children_mce(
         ctx.cancel.check()?;
         let child_scope = item.scope.push_element(child);
         if child.is_wml("p") {
-            export_paragraph(ctx, owner_part, child, None, None, out)?;
+            export_paragraph(
+                ctx,
+                owner_part,
+                child,
+                child_scope.as_ref(),
+                None,
+                None,
+                out,
+            )?;
             wrote_any = true;
         } else if child.is_wml("tbl") {
-            export_table_paragraph(ctx, owner_part, child, None, out)?;
+            export_table_paragraph(ctx, owner_part, child, child_scope.as_ref(), None, out)?;
             wrote_any = true;
         } else if child.is_wml("sdt")
             && let Some(content) = find_wml_child(child, "sdtContent")
@@ -1391,6 +1465,17 @@ fn export_story_children_mce(
                 content,
                 mce,
                 content_scope.as_ref(),
+                depth + 1,
+                out,
+            )?;
+            wrote_any = true;
+        } else if child.is_wml("ins") || child.is_wml("moveTo") {
+            export_story_children_mce(
+                ctx,
+                owner_part,
+                child,
+                mce,
+                child_scope.as_ref(),
                 depth + 1,
                 out,
             )?;
@@ -1411,6 +1496,7 @@ fn export_paragraph(
     ctx: &mut HwpxExportCtx<'_>,
     owner_part: &PartId,
     p_elem: &OoxmlElement,
+    scope: &MceScope,
     table_ctx: Option<&TableCellStyleContext<'_>>,
     leading_run_xml: Option<&str>,
     out: &mut String,
@@ -1442,10 +1528,9 @@ fn export_paragraph(
     }
 
     let mce = MceContext::standard();
-    let scope = MceScope::from_part_and_container(ctx.pkg.part(owner_part), p_elem);
     let mut runs_xml = String::new();
-    let logical = mce.logical_children(&p_elem.children, &scope, 0, MAX_MCE_DEPTH);
-    for item in logical.iter(&scope) {
+    let logical = mce.logical_children(&p_elem.children, scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(scope) {
         let Some(child) = item.node.as_element() else {
             continue;
         };
@@ -1951,6 +2036,7 @@ enum VMergeKind {
 
 struct PlannedCell<'a> {
     elem: &'a OoxmlElement,
+    mce_scope: MceScope,
     col_start: usize,
     grid_span: usize,
     row_span: usize,
@@ -1978,6 +2064,7 @@ fn export_table_paragraph(
     ctx: &mut HwpxExportCtx<'_>,
     owner_part: &PartId,
     tbl: &OoxmlElement,
+    tbl_scope: &MceScope,
     leading_run_xml: Option<&str>,
     out: &mut String,
 ) -> Result<(), IoError> {
@@ -1990,7 +2077,7 @@ fn export_table_paragraph(
         out.push_str(leading);
     }
     out.push_str("<hp:run charPrIDRef=\"0\">");
-    export_table(ctx, owner_part, tbl, out)?;
+    export_table(ctx, owner_part, tbl, tbl_scope, out)?;
     out.push_str("</hp:run></hp:p>\n");
     Ok(())
 }
@@ -1999,6 +2086,7 @@ fn export_table(
     ctx: &mut HwpxExportCtx<'_>,
     owner_part: &PartId,
     tbl: &OoxmlElement,
+    tbl_scope: &MceScope,
     out: &mut String,
 ) -> Result<(), IoError> {
     if ctx.table_depth >= MAX_HWPX_NESTING_DEPTH {
@@ -2006,7 +2094,17 @@ fn export_table(
             "HWPX table nesting depth exceeds MAX_HWPX_NESTING_DEPTH {MAX_HWPX_NESTING_DEPTH}"
         )));
     }
-    let rows_raw: Vec<&OoxmlElement> = child_elements(tbl).filter(|e| e.is_wml("tr")).collect();
+    let mce = MceContext::standard();
+    let rows_raw: Vec<(&OoxmlElement, MceScope)> = mce
+        .logical_children(&tbl.children, tbl_scope, 0, MAX_MCE_DEPTH)
+        .iter(tbl_scope)
+        .filter_map(|item| {
+            item.node
+                .as_element()
+                .filter(|e| e.is_wml("tr"))
+                .map(|e| (e.as_ref(), item.scope.push_element(e.as_ref()).into_owned()))
+        })
+        .collect();
     if rows_raw.len() > MAX_HWPX_TABLE_ROWS {
         return Err(IoError::LimitExceeded(format!(
             "HWPX table row count {} exceeds MAX_HWPX_TABLE_ROWS {MAX_HWPX_TABLE_ROWS}",
@@ -2015,7 +2113,7 @@ fn export_table(
     }
 
     let mut grid_cols = parse_tbl_grid(tbl);
-    let planned_rows = plan_table_rows(&rows_raw, grid_cols.len())?;
+    let planned_rows = plan_table_rows(&rows_raw, grid_cols.len(), &mce)?;
     let max_cols = planned_rows
         .iter()
         .filter_map(|r| r.cells.last().map(|c| c.col_start + c.grid_span))
@@ -2171,7 +2269,14 @@ fn emit_table_cell(
         col_index: cell.col_start,
         col_count: args.col_count,
     };
-    emit_cell_blocks(ctx, args.owner_part, cell.elem, &cell_style_ctx, out)?;
+    emit_cell_blocks(
+        ctx,
+        args.owner_part,
+        cell.elem,
+        &cell.mce_scope,
+        &cell_style_ctx,
+        out,
+    )?;
 
     let _ = write!(
         out,
@@ -2190,24 +2295,18 @@ fn emit_cell_blocks(
     ctx: &mut HwpxExportCtx<'_>,
     owner_part: &PartId,
     tc_elem: &OoxmlElement,
+    cell_scope: &MceScope,
     cell_style_ctx: &TableCellStyleContext<'_>,
     out: &mut String,
 ) -> Result<(), IoError> {
-    let mut wrote = false;
-    for child in child_elements(tc_elem) {
-        if child.is_wml("p") {
-            export_paragraph(ctx, owner_part, child, Some(cell_style_ctx), None, out)?;
-            wrote = true;
-        } else if child.is_wml("tbl") {
-            export_table_paragraph(ctx, owner_part, child, None, out)?;
-            wrote = true;
-        } else if child.is_wml("sdt")
-            && let Some(content) = find_wml_child(child, "sdtContent")
-        {
-            emit_cell_blocks(ctx, owner_part, content, cell_style_ctx, out)?;
-            wrote = true;
-        }
-    }
+    let wrote = emit_cell_blocks_inner(
+        ctx,
+        owner_part,
+        tc_elem,
+        cell_scope,
+        cell_style_ctx,
+        out,
+    )?;
     if !wrote {
         let pid = ctx.next_para_id();
         let _ = write!(
@@ -2216,6 +2315,62 @@ fn emit_cell_blocks(
         );
     }
     Ok(())
+}
+
+fn emit_cell_blocks_inner(
+    ctx: &mut HwpxExportCtx<'_>,
+    owner_part: &PartId,
+    container: &OoxmlElement,
+    scope: &MceScope,
+    cell_style_ctx: &TableCellStyleContext<'_>,
+    out: &mut String,
+) -> Result<bool, IoError> {
+    let mce = MceContext::standard();
+    let mut wrote = false;
+    let logical = mce.logical_children(&container.children, scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(scope) {
+        let Some(child) = item.node.as_element() else {
+            continue;
+        };
+        let child_scope = item.scope.push_element(child);
+        if child.is_wml("p") {
+            export_paragraph(
+                ctx,
+                owner_part,
+                child,
+                child_scope.as_ref(),
+                Some(cell_style_ctx),
+                None,
+                out,
+            )?;
+            wrote = true;
+        } else if child.is_wml("tbl") {
+            export_table_paragraph(ctx, owner_part, child, child_scope.as_ref(), None, out)?;
+            wrote = true;
+        } else if child.is_wml("sdt")
+            && let Some(content) = find_wml_child(child, "sdtContent")
+        {
+            let content_scope = child_scope.push_element(content);
+            wrote |= emit_cell_blocks_inner(
+                ctx,
+                owner_part,
+                content,
+                content_scope.as_ref(),
+                cell_style_ctx,
+                out,
+            )?;
+        } else if child.is_wml("ins") || child.is_wml("moveTo") {
+            wrote |= emit_cell_blocks_inner(
+                ctx,
+                owner_part,
+                child,
+                child_scope.as_ref(),
+                cell_style_ctx,
+                out,
+            )?;
+        }
+    }
+    Ok(wrote)
 }
 
 fn parse_tbl_grid(tbl: &OoxmlElement) -> Vec<i32> {
@@ -2229,13 +2384,14 @@ fn parse_tbl_grid(tbl: &OoxmlElement) -> Vec<i32> {
 }
 
 fn plan_table_rows<'a>(
-    rows_raw: &[&'a OoxmlElement],
+    rows_raw: &[(&'a OoxmlElement, MceScope)],
     grid_len: usize,
+    mce: &MceContext,
 ) -> Result<Vec<PlannedRow<'a>>, IoError> {
     let mut planned: Vec<PlannedRow<'a>> = Vec::with_capacity(rows_raw.len());
     let mut active_vmerge: Vec<Option<(usize, usize)>> = vec![None; grid_len];
 
-    for (r_idx, &tr) in rows_raw.iter().enumerate() {
+    for (r_idx, (tr, tr_scope)) in rows_raw.iter().enumerate() {
         let tr_pr = find_wml_child(tr, "trPr");
         let is_header = tr_pr.is_some_and(|p| find_wml_child(p, "tblHeader").is_some_and(wml_on_off));
         let height_hu = tr_pr
@@ -2250,7 +2406,15 @@ fn plan_table_rows<'a>(
         let mut col_cursor = grid_before;
         let mut cells = Vec::new();
 
-        for tc in child_elements(tr).filter(|e| e.is_wml("tc")) {
+        for item in mce
+            .logical_children(&tr.children, tr_scope, 0, MAX_MCE_DEPTH)
+            .iter(tr_scope)
+        {
+            let Some(tc) = item.node.as_element().filter(|e| e.is_wml("tc")) else {
+                continue;
+            };
+            let tc = tc.as_ref();
+            let tc_scope = item.scope.push_element(tc).into_owned();
             let tc_pr = find_wml_child(tc, "tcPr");
             let grid_span = tc_pr
                 .and_then(|p| find_wml_child(p, "gridSpan"))
@@ -2280,6 +2444,7 @@ fn plan_table_rows<'a>(
 
             cells.push(PlannedCell {
                 elem: tc,
+                mce_scope: tc_scope,
                 col_start,
                 grid_span,
                 row_span: 1,
@@ -3061,5 +3226,33 @@ mod tests {
         assert!(!sec0.contains("HwpxBadChoice"), "{sec0}");
         assert!(!sec0.contains("HwpxUnusedFallback"), "{sec0}");
         assert!(!sec0.contains("HwpxHidden"), "{sec0}");
+    }
+
+    #[test]
+    fn hwpx_export_propagates_ancestor_mce_scope_through_wrappers_and_cells() {
+        let pkg = minimal_docx_from_body(&format!(
+            r#"<w:sdt xmlns:mc="{}" xmlns:sdtext="urn:example:sdt-ext" mc:Ignorable="sdtext" mc:ProcessContent="sdtext:*">
+              <w:sdtContent>
+                <w:ins w:id="1" w:author="Tester" xmlns:insext="urn:example:ins-ext" mc:Ignorable="insext" mc:ProcessContent="insext:*">
+                  <w:p>
+                    <sdtext:a><insext:b><w:r><w:t>HwpxWrapperChain</w:t></w:r></insext:b></sdtext:a>
+                  </w:p>
+                </w:ins>
+                <w:tbl>
+                  <w:tr>
+                    <w:tc>
+                      <w:p>
+                        <sdtext:cellWrap><w:r><w:t>HwpxCellInherited</w:t></w:r></sdtext:cellWrap>
+                      </w:p>
+                    </w:tc>
+                  </w:tr>
+                </w:tbl>
+              </w:sdtContent>
+            </w:sdt>"#,
+            rocx_store::MC_NS
+        ));
+        let (_art, sec0) = export_section0_xml(&pkg);
+        assert!(sec0.contains("HwpxWrapperChain"), "{sec0}");
+        assert!(sec0.contains("HwpxCellInherited"), "{sec0}");
     }
 }

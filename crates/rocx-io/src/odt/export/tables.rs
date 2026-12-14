@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use rocx_layout::{TableLookFlags, ThemeCatalog};
 use rocx_store::{
-    MAX_STYLE_CHAIN_DEPTH, OoxmlElement, StyleDefinition, StyleKind, TableBorderEdge,
-    TableBorderWrite, TableStyleConditional, TableStyleRegion,
+    MAX_MCE_DEPTH, MAX_STYLE_CHAIN_DEPTH, MceContext, MceScope, OoxmlElement, StyleDefinition,
+    StyleKind, TableBorderEdge, TableBorderWrite, TableStyleConditional, TableStyleRegion,
 };
 
 use crate::IoError;
@@ -64,6 +64,7 @@ enum VMergeKind {
 
 struct PlannedCell<'a> {
     elem: &'a OoxmlElement,
+    mce_scope: MceScope,
     col_start: usize,
     grid_span: usize,
     row_span: usize,
@@ -123,9 +124,11 @@ pub(super) fn export_table(
     }
 
     let style_chain = resolve_table_style_chain(tbl_pr, ctx);
-    let rows_raw: Vec<&OoxmlElement> = child_elements(tbl).filter(|e| e.is_wml("tr")).collect();
+    let mce = MceContext::standard();
+    let tbl_scope = ctx.mce_scope.push_element(tbl).into_owned();
+    let rows_raw = collect_logical_table_children(tbl, &tbl_scope, &mce, "tr");
     let mut grid_cols = parse_grid_cols(tbl);
-    let mut planned = plan_rows(&rows_raw, grid_cols.len());
+    let mut planned = plan_rows(&rows_raw, grid_cols.len(), &mce);
     let max_cols = planned
         .iter()
         .map(|r| {
@@ -183,7 +186,10 @@ pub(super) fn export_table(
         base_margins: &base_margins,
     };
 
-    emit_planned_rows(&mut planned, out, &table_ctx, scope, ctx)?;
+    let prev_mce = std::mem::replace(&mut ctx.mce_scope, tbl_scope);
+    let emit_res = emit_planned_rows(&mut planned, out, &table_ctx, scope, ctx);
+    ctx.mce_scope = prev_mce;
+    emit_res?;
     out.push_str("</table:table>");
     Ok(())
 }
@@ -311,7 +317,9 @@ fn emit_single_cell(
         Ok(())
     } else {
         let prev = ctx.cell_overrides.replace(overrides);
+        let prev_mce = std::mem::replace(&mut ctx.mce_scope, cell.mce_scope.clone());
         let r = emit_story_block_slice(&children, out, scope, ctx);
+        ctx.mce_scope = prev_mce;
         ctx.cell_overrides = prev;
         r
     };
@@ -349,11 +357,32 @@ fn parse_grid_cols(tbl: &OoxmlElement) -> Vec<i32> {
         .collect()
 }
 
-fn plan_rows<'a>(rows: &[&'a OoxmlElement], grid_len: usize) -> Vec<PlannedRow<'a>> {
+fn collect_logical_table_children<'a>(
+    container: &'a OoxmlElement,
+    scope: &MceScope,
+    mce: &MceContext,
+    wml_local: &str,
+) -> Vec<(&'a OoxmlElement, MceScope)> {
+    mce.logical_children(&container.children, scope, 0, MAX_MCE_DEPTH)
+        .iter(scope)
+        .filter_map(|item| {
+            item.node
+                .as_element()
+                .filter(|e| e.is_wml(wml_local))
+                .map(|e| (e.as_ref(), item.scope.push_element(e.as_ref()).into_owned()))
+        })
+        .collect()
+}
+
+fn plan_rows<'a>(
+    rows: &[(&'a OoxmlElement, MceScope)],
+    grid_len: usize,
+    mce: &MceContext,
+) -> Vec<PlannedRow<'a>> {
     let mut planned: Vec<PlannedRow<'a>> = Vec::with_capacity(rows.len());
     let mut active_vmerge: Vec<Option<(usize, usize)>> = vec![None; grid_len.max(1)];
 
-    for (r_idx, &tr_elem) in rows.iter().enumerate() {
+    for (r_idx, (tr_elem, tr_scope)) in rows.iter().enumerate() {
         let tr_pr = find_wml_child(tr_elem, "trPr");
         let is_header = tr_pr
             .and_then(|p| find_wml_child(p, "tblHeader"))
@@ -371,7 +400,7 @@ fn plan_rows<'a>(rows: &[&'a OoxmlElement], grid_len: usize) -> Vec<PlannedRow<'
         let mut seen_row_origins: BTreeSet<(usize, usize)> = BTreeSet::new();
         let mut col = grid_before;
 
-        for tc in child_elements(tr_elem).filter(|e| e.is_wml("tc")) {
+        for (tc, tc_scope) in collect_logical_table_children(tr_elem, tr_scope, mce, "tc") {
             let tc_pr = find_wml_child(tc, "tcPr");
             let grid_span = tc_pr
                 .and_then(|p| find_wml_child(p, "gridSpan"))
@@ -413,6 +442,7 @@ fn plan_rows<'a>(rows: &[&'a OoxmlElement], grid_len: usize) -> Vec<PlannedRow<'
 
             cells.push(PlannedCell {
                 elem: tc,
+                mce_scope: tc_scope,
                 col_start: col,
                 grid_span,
                 row_span: 1,

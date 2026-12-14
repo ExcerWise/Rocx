@@ -35,7 +35,7 @@ use crate::section::{
     wml_attr,
 };
 use crate::theme::{RgbColor, ThemeCatalog};
-use crate::walker::{ParaCommentSpan, StoryBlock, walk_story_blocks_for_mode};
+use crate::walker::{ParaCommentSpan, StoryBlock, walk_story_blocks_with_package_for_mode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WmAlign {
@@ -225,7 +225,8 @@ pub(crate) fn build_hf_catalog(
         let Some(part) = pkg.part(&part_id) else {
             continue;
         };
-        let (raw_blocks, _) = walk_story_blocks_for_mode(
+        let (raw_blocks, _) = walk_story_blocks_with_package_for_mode(
+            pkg,
             &part_id,
             &part.root,
             options.markup_mode,

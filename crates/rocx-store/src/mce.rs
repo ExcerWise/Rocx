@@ -297,6 +297,64 @@ impl MceContext {
         LogicalChildren::Expanded(out)
     }
 
+    /// Expands a slice of element references with MCE branch selection and `ProcessContent`
+    /// unwrapping using default node budget [`MAX_MCE_NODES`], pairing each resulting logical
+    /// element with its resolved parent [`MceScope`].
+    #[must_use]
+    pub fn expand_element_slice<'a>(
+        &self,
+        elems: &[&'a OoxmlElement],
+        scope: &MceScope,
+        depth: usize,
+        max_depth: usize,
+    ) -> Vec<(&'a OoxmlElement, MceScope)> {
+        self.expand_element_slice_bounded(elems, scope, depth, max_depth, MAX_MCE_NODES)
+    }
+
+    /// Bounded variant of [`Self::expand_element_slice`].
+    #[must_use]
+    pub fn expand_element_slice_bounded<'a>(
+        &self,
+        elems: &[&'a OoxmlElement],
+        scope: &MceScope,
+        depth: usize,
+        max_depth: usize,
+        max_nodes: usize,
+    ) -> Vec<(&'a OoxmlElement, MceScope)> {
+        let mut out = Vec::with_capacity(elems.len());
+        if depth > max_depth {
+            return out;
+        }
+        let mut budget = max_nodes;
+        for &elem in elems {
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            match self.classify_mce_element(elem, scope, depth, max_depth) {
+                MceElementAction::Keep => out.push((elem, scope.clone())),
+                MceElementAction::Drop => {}
+                MceElementAction::Unwrap(children, inner_scope) => {
+                    let mut expanded = Vec::new();
+                    self.expand_nodes(
+                        children,
+                        &inner_scope,
+                        depth + 1,
+                        max_depth,
+                        &mut budget,
+                        &mut expanded,
+                    );
+                    for item in expanded {
+                        if let Some(child_el) = item.node.as_element() {
+                            out.push((child_el.as_ref(), item.scope));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Validates `mc:MustUnderstand` on all active elements in `part`.
     pub fn validate_part(
         &self,
@@ -452,6 +510,35 @@ impl MceContext {
         }
     }
 
+    fn classify_mce_element<'a>(
+        &self,
+        elem: &'a OoxmlElement,
+        scope: &MceScope,
+        depth: usize,
+        max_depth: usize,
+    ) -> MceElementAction<'a> {
+        if is_alternate_content(elem) {
+            if depth < max_depth
+                && let Some(branch) = self.select_alternate_content(elem, scope)
+            {
+                let ac_scope = scope.push_element(elem);
+                let branch_scope = ac_scope.push_element(branch).into_owned();
+                return MceElementAction::Unwrap(&branch.children, branch_scope);
+            }
+            return MceElementAction::Drop;
+        }
+        if !self.is_understood_ns(&elem.namespace) {
+            let elem_scope = scope.push_element(elem);
+            if elem_scope.is_ignorable_ns(&elem.namespace) {
+                if elem_scope.is_process_content(elem) && depth < max_depth {
+                    return MceElementAction::Unwrap(&elem.children, elem_scope.into_owned());
+                }
+                return MceElementAction::Drop;
+            }
+        }
+        MceElementAction::Keep
+    }
+
     fn expand_single_node<'a>(
         &self,
         node: &'a OoxmlNode,
@@ -468,44 +555,23 @@ impl MceContext {
             });
             return;
         };
-        if is_alternate_content(elem) {
-            if depth < max_depth
-                && let Some(branch) = self.select_alternate_content(elem, scope)
-            {
-                let ac_scope = scope.push_element(elem);
-                let branch_scope = ac_scope.push_element(branch);
-                self.expand_nodes(
-                    &branch.children,
-                    branch_scope.as_ref(),
-                    depth + 1,
-                    max_depth,
-                    budget,
-                    out,
-                );
-            }
-            return;
-        }
-        if !self.is_understood_ns(&elem.namespace) {
-            let elem_scope = scope.push_element(elem);
-            if elem_scope.is_ignorable_ns(&elem.namespace) {
-                if elem_scope.is_process_content(elem) && depth < max_depth {
-                    self.expand_nodes(
-                        &elem.children,
-                        elem_scope.as_ref(),
-                        depth + 1,
-                        max_depth,
-                        budget,
-                        out,
-                    );
-                }
-                return;
+        match self.classify_mce_element(elem, scope, depth, max_depth) {
+            MceElementAction::Keep => out.push(MceLogicalNode {
+                node,
+                scope: scope.clone(),
+            }),
+            MceElementAction::Drop => {}
+            MceElementAction::Unwrap(children, inner_scope) => {
+                self.expand_nodes(children, &inner_scope, depth + 1, max_depth, budget, out);
             }
         }
-        out.push(MceLogicalNode {
-            node,
-            scope: scope.clone(),
-        });
     }
+}
+
+enum MceElementAction<'a> {
+    Keep,
+    Drop,
+    Unwrap(&'a [OoxmlNode], MceScope),
 }
 
 fn push_child_elements_rev<'a>(
@@ -660,6 +726,26 @@ impl MceScope {
         Self::from_root(&part.root)
     }
 
+    /// Builds a scope seeded from `part.root` and its direct `<w:body>` child (if present),
+    /// or [`Self::new`] when `part` is `None`.
+    #[must_use]
+    pub fn from_part_body(part: Option<&OoxmlPart>) -> Self {
+        let Some(p) = part else {
+            return Self::new();
+        };
+        let scope = Self::from_root(&p.root);
+        let Some(body) = p
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("body"))
+        else {
+            return scope;
+        };
+        scope.push_element(body).into_owned()
+    }
+
     /// Builds a scope for walking `container` inside `part`, seeding from `part.root` (and
     /// direct `w:body` when distinct) if `part` is `Some`, or unrooted from `container` if `None`.
     #[must_use]
@@ -668,20 +754,19 @@ impl MceScope {
             return Self::new().push_element(container).into_owned();
         };
         let root_ref = p.root.as_ref();
-        let scope = Self::from_root(root_ref);
         if std::ptr::eq(container, root_ref) {
-            return scope;
+            return Self::from_root(root_ref);
         }
         let body = root_ref
             .children
             .iter()
             .filter_map(OoxmlNode::as_element)
             .find(|e| e.is_wml("body"));
-        let after_body = match body {
-            Some(b) if !std::ptr::eq(container, b.as_ref()) => scope.push_element(b).into_owned(),
-            _ => scope,
-        };
-        after_body.push_element(container).into_owned()
+        let body_scope = Self::from_part_body(part);
+        if body.is_some_and(|b| std::ptr::eq(container, b.as_ref())) {
+            return body_scope;
+        }
+        body_scope.push_element(container).into_owned()
     }
 
     /// Returns `true` when this scope originated from a part root element.
@@ -1156,5 +1241,41 @@ mod tests {
         };
         let limit_err = validate_part_mce(&part, &ctx, &tiny_limits).expect_err("node limit");
         assert!(matches!(limit_err, StoreError::Contract(_)));
+    }
+
+    #[test]
+    fn expand_element_slice_and_from_part_body_preserve_branch_and_wrapper_scopes() {
+        let part = build_part(&format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}">
+              <w:body xmlns:ext="urn:example:body-ext" mc:Ignorable="ext" mc:ProcessContent="ext:*">
+                <ext:wrap xmlns:inner="urn:example:inner" mc:Ignorable="inner" mc:ProcessContent="inner:*">
+                  <mc:AlternateContent xmlns:ac="urn:example:ac" mc:Ignorable="ac">
+                    <mc:Choice Requires="w">
+                      <inner:box><w:p><w:r><w:t>Inside</w:t></w:r></w:p></inner:box>
+                    </mc:Choice>
+                  </mc:AlternateContent>
+                </ext:wrap>
+              </w:body>
+            </w:document>"#
+        ));
+        let body = part.root.children[0].as_element().unwrap();
+        let body_scope = MceScope::from_part_body(Some(&part));
+        assert!(body_scope.is_rooted());
+        assert!(body_scope.resolve_prefix(Some("ext")).is_some());
+
+        let elems: Vec<&crate::OoxmlElement> = body
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .map(std::convert::AsRef::as_ref)
+            .collect();
+        let ctx = MceContext::standard();
+        let expanded = ctx.expand_element_slice(&elems, &body_scope, 0, MAX_MCE_DEPTH);
+        assert_eq!(expanded.len(), 1);
+        let (para, para_scope) = &expanded[0];
+        assert_eq!(para.local_name.as_ref(), "p");
+        assert!(para_scope.resolve_prefix(Some("ext")).is_some());
+        assert!(para_scope.resolve_prefix(Some("inner")).is_some());
+        assert!(para_scope.is_ignorable_ns(&crate::XmlNamespace::from_uri("urn:example:ac")));
     }
 }

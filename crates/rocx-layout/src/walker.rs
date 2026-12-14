@@ -309,6 +309,8 @@ pub struct StoryParagraph {
     pub leading_block_bookmarks: Vec<(String, String)>,
     /// Block-level `<w:bookmarkEnd>` `id` markers closing at this paragraph.
     pub trailing_block_bookmark_ends: Vec<String>,
+    /// Active MCE namespace/`Ignorable`/`ProcessContent` scope at this paragraph.
+    pub mce_scope: MceScope,
 }
 
 /// Walked table node.
@@ -322,6 +324,8 @@ pub struct StoryTable {
     pub enclosing_block_rev: Option<(RevisionKind, Option<String>)>,
     /// True when nested inside a visible block-level deletion/moveFrom wrapper.
     pub block_allow_del_text: bool,
+    /// Active MCE namespace/`Ignorable`/`ProcessContent` scope at this table.
+    pub mce_scope: MceScope,
 }
 
 /// SDT classification exposed by [`walk_story_blocks`] and inline walkers.
@@ -639,7 +643,9 @@ pub fn walk_story_blocks_for_mode(
     walk_story_blocks_with_scope_for_mode(part_id, container, mode, filter, &scope)
 }
 
-fn walk_story_blocks_with_scope_for_mode(
+/// Walks a block container recursively using an explicit ancestor [`MceScope`].
+#[must_use]
+pub fn walk_story_blocks_with_scope_for_mode(
     part_id: &PartId,
     container: &OoxmlElement,
     mode: MarkupViewMode,
@@ -678,6 +684,19 @@ fn walk_story_blocks_with_scope_for_mode(
 #[must_use]
 pub fn walk_table_cell_blocks(part_id: &PartId, cell: &OoxmlElement) -> Vec<StoryBlock> {
     walk_story_blocks(part_id, cell).0
+}
+
+/// Walks blocks inside a `<w:tc>` table cell using the requested [`MarkupViewMode`]
+/// and an explicit parent [`MceScope`] (including `<w:document>`/`<w:body>`/wrapper declarations).
+#[must_use]
+pub fn walk_table_cell_blocks_with_scope_for_mode(
+    part_id: &PartId,
+    cell: &OoxmlElement,
+    mode: MarkupViewMode,
+    filter: &MarkupFilter,
+    scope: &MceScope,
+) -> Vec<StoryBlock> {
+    walk_story_blocks_with_scope_for_mode(part_id, cell, mode, filter, scope).0
 }
 
 /// Walks blocks inside a `<w:tc>` table cell using the requested [`MarkupViewMode`].
@@ -750,7 +769,12 @@ impl<'a> BlockWalkCtx<'a> {
         }
         match elem.kind {
             NodeKind::Paragraph => {
-                self.walk_paragraph_element(elem, block_rev, allow_del_text);
+                self.walk_paragraph_element(
+                    elem,
+                    block_rev,
+                    allow_del_text,
+                    child_scope.as_ref(),
+                );
             }
             NodeKind::BookmarkStart => {
                 if let (Some(id), Some(name)) = (elem.wml_attr("id"), elem.wml_attr("name")) {
@@ -773,6 +797,7 @@ impl<'a> BlockWalkCtx<'a> {
                     element: Arc::clone(elem),
                     enclosing_block_rev: block_rev.cloned(),
                     block_allow_del_text: allow_del_text,
+                    mce_scope: child_scope.into_owned(),
                 }));
             }
             NodeKind::SubDoc => {
@@ -823,6 +848,7 @@ impl<'a> BlockWalkCtx<'a> {
         elem: &Arc<OoxmlElement>,
         block_rev: Option<&(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        scope: &MceScope,
     ) {
         let mut subdocs = Vec::new();
         let mut has_other_content = false;
@@ -849,6 +875,7 @@ impl<'a> BlockWalkCtx<'a> {
             self.mode,
             block_rev.cloned(),
             allow_del_text,
+            scope.clone(),
         );
         if subdocs.is_empty() {
             self.push_story_paragraph_with_bookmarks(sp);
@@ -992,6 +1019,7 @@ fn build_story_paragraph(
     mode: MarkupViewMode,
     enclosing_block_rev: Option<(RevisionKind, Option<String>)>,
     block_allow_del_text: bool,
+    mce_scope: MceScope,
 ) -> StoryParagraph {
     let p_pr = elem
         .children
@@ -1012,6 +1040,7 @@ fn build_story_paragraph(
         block_allow_del_text,
         leading_block_bookmarks: Vec::new(),
         trailing_block_bookmark_ends: Vec::new(),
+        mce_scope,
     }
 }
 
@@ -1655,6 +1684,30 @@ pub fn walk_paragraph_inlines(
     )
 }
 
+/// Walks a paragraph element using the ancestor [`MceScope`] preserved on [`StoryParagraph`].
+#[must_use]
+pub fn walk_paragraph_inlines_for_story(
+    pkg: &OoxmlPackage,
+    cascade: &StyleCascade,
+    para_style: &ResolvedParagraphStyle,
+    story: &StoryParagraph,
+    markup: MarkupWalkOptions<'_>,
+    open_comments: &mut Vec<String>,
+) -> WalkedParagraph {
+    walk_paragraph_inlines_inner(
+        pkg,
+        cascade,
+        para_style,
+        InlineWalkSource {
+            part_id: &story.part_id,
+            paragraph: &story.element,
+            para_scope: &story.mce_scope,
+        },
+        markup,
+        open_comments,
+    )
+}
+
 /// Walks a paragraph element aligned 1:1 with `rocx_store::project_paragraph_for_markup_mode`.
 #[must_use]
 pub fn walk_paragraph_inlines_for_mode(
@@ -1666,6 +1719,37 @@ pub fn walk_paragraph_inlines_for_mode(
     markup: MarkupWalkOptions<'_>,
     open_comments: &mut Vec<String>,
 ) -> WalkedParagraph {
+    let para_scope = MceScope::from_part_and_container(pkg.part(part_id), paragraph);
+    walk_paragraph_inlines_inner(
+        pkg,
+        cascade,
+        para_style,
+        InlineWalkSource {
+            part_id,
+            paragraph,
+            para_scope: &para_scope,
+        },
+        markup,
+        open_comments,
+    )
+}
+
+struct InlineWalkSource<'a> {
+    part_id: &'a PartId,
+    paragraph: &'a OoxmlElement,
+    para_scope: &'a MceScope,
+}
+
+fn walk_paragraph_inlines_inner(
+    pkg: &OoxmlPackage,
+    cascade: &StyleCascade,
+    para_style: &ResolvedParagraphStyle,
+    source: InlineWalkSource<'_>,
+    markup: MarkupWalkOptions<'_>,
+    open_comments: &mut Vec<String>,
+) -> WalkedParagraph {
+    let part_id = source.part_id;
+    let paragraph = source.paragraph;
     let collect_comments = matches!(
         markup.mode,
         MarkupViewMode::AllMarkup | MarkupViewMode::SimpleMarkup
@@ -1684,7 +1768,6 @@ pub fn walk_paragraph_inlines_for_mode(
 
     let (block_rev_dec, ppr_change_author) = detect_ppr_and_block_change_author(paragraph, &markup);
 
-    let para_scope = MceScope::from_part_and_container(pkg.part(part_id), paragraph);
     let mut ctx = InlineWalkContext {
         pkg,
         part_id,
@@ -1719,7 +1802,7 @@ pub fn walk_paragraph_inlines_for_mode(
             active_rev: block_rev_dec,
             allow_del_text: markup.block_allow_del_text,
         },
-        &para_scope,
+        source.para_scope,
     );
 
     if collect_comments {
@@ -3748,5 +3831,150 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, "WildQualNestedOk");
+    }
+
+    #[test]
+    fn walker_propagates_ancestor_mce_scope_into_table_cells_and_wrappers() {
+        let mc_ns = rocx_store::MC_NS;
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{mc_ns}"
+              xmlns:rootext="urn:example:root-ext" xmlns:rootdrop="urn:example:root-drop"
+              mc:Ignorable="rootext rootdrop" mc:ProcessContent="rootext:*">
+              <w:body xmlns:bodyext="urn:example:body-ext" mc:Ignorable="bodyext" mc:ProcessContent="bodyext:*">
+                <w:sdt xmlns:sdtext="urn:example:sdt-ext" mc:Ignorable="sdtext" mc:ProcessContent="sdtext:*">
+                  <w:sdtContent>
+                    <w:ins w:id="1" w:author="Tester" xmlns:insext="urn:example:ins-ext" mc:Ignorable="insext" mc:ProcessContent="insext:*">
+                      <bodyext:outer xmlns:wrapext="urn:example:wrap-ext" mc:Ignorable="wrapext" mc:ProcessContent="wrapext:*">
+                        <w:p>
+                          <sdtext:a><insext:b><wrapext:c><w:r><w:t>BodyWrapper</w:t></w:r></wrapext:c></insext:b></sdtext:a>
+                        </w:p>
+                        <w:tbl>
+                          <w:tr>
+                            <w:tc>
+                              <rootext:cellKeep><sdtext:cellSdt><w:p><w:r><w:t>CellInherited</w:t></w:r></w:p></sdtext:cellSdt></rootext:cellKeep>
+                              <rootdrop:cellDrop><w:p><w:r><w:t>CellDropped</w:t></w:r></w:p></rootdrop:cellDrop>
+                            </w:tc>
+                          </w:tr>
+                        </w:tbl>
+                      </bodyext:outer>
+                    </w:ins>
+                  </w:sdtContent>
+                </w:sdt>
+              </w:body>
+            </w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+
+        let body = pkg
+            .main_part()
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == rocx_store::NodeKind::Body)
+            .expect("body");
+        let (blocks, _) = super::walk_story_blocks_with_package_for_mode(
+            &pkg,
+            pkg.main_part_id(),
+            body,
+            MarkupViewMode::NoMarkup,
+            &MarkupFilter::default(),
+        );
+        assert_eq!(blocks.len(), 2);
+
+        let StoryBlock::Paragraph(sp) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(sp.mce_scope.is_rooted());
+        assert!(sp.mce_scope.resolve_prefix(Some("sdtext")).is_some());
+        assert!(sp.mce_scope.resolve_prefix(Some("insext")).is_some());
+        assert!(sp.mce_scope.resolve_prefix(Some("wrapext")).is_some());
+
+        let theme = crate::theme::ThemeCatalog::default();
+        let compat = crate::compat::CompatibilityProfile::default();
+        let cascade = crate::cascade::StyleCascade::from_package(&pkg, &theme, &compat);
+        let para_style = cascade.resolve_paragraph(None, None, None);
+        let mut no_comments = Vec::new();
+        let walked = super::walk_paragraph_inlines_for_story(
+            &pkg,
+            &cascade,
+            &para_style,
+            sp,
+            MarkupWalkOptions::no_markup(&MarkupFilter::default()),
+            &mut no_comments,
+        );
+        let p_text: String = walked
+            .tokens
+            .iter()
+            .filter_map(|tok| match tok {
+                InlineToken::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(p_text, "BodyWrapper");
+
+        let StoryBlock::Table(tbl) = &blocks[1] else {
+            panic!("expected table");
+        };
+        let tr = tbl.element.children[0].as_element().unwrap();
+        let tc = tr.children[0].as_element().unwrap();
+        let cell_scope = tbl.mce_scope.push_element(tr).push_element(tc).into_owned();
+        let cell_blocks = super::walk_table_cell_blocks_with_scope_for_mode(
+            &tbl.part_id,
+            tc,
+            MarkupViewMode::NoMarkup,
+            &MarkupFilter::default(),
+            &cell_scope,
+        );
+        assert_eq!(cell_blocks.len(), 1);
+        let StoryBlock::Paragraph(cell_sp) = &cell_blocks[0] else {
+            panic!("expected cell paragraph");
+        };
+        assert_eq!(
+            cell_sp
+                .element
+                .children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .filter(|e| e.is_wml("r"))
+                .count(),
+            1
+        );
+
+        // Also verify full layout pagination renders CellInherited (13 UTF-16 units) and omits CellDropped.
+        let measurer = crate::tests::bundled_measurer();
+        let layout = crate::layout_document_full(
+            &pkg,
+            &measurer,
+            None,
+            &crate::LayoutOptions::default(),
+        )
+        .expect("layout");
+        let cell_paras: Vec<&crate::ParagraphBox> = layout
+            .pages
+            .iter()
+            .flat_map(|p| p.columns.iter())
+            .flat_map(|c| c.blocks.iter())
+            .filter_map(|b| match b {
+                crate::BlockBox::Table(t) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| t.rows.iter())
+            .flat_map(|r| r.cells.iter())
+            .flat_map(|c| c.blocks.iter())
+            .filter_map(|b| match b {
+                crate::BlockBox::Paragraph(p) => Some(p.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cell_paras.len(), 1);
+        assert_eq!(
+            cell_paras[0].utf16_len,
+            "CellInherited".encode_utf16().count() as u32
+        );
     }
 }

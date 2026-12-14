@@ -49,7 +49,7 @@ use crate::section::{
 use crate::theme::ThemeCatalog;
 use crate::walker::{
     MarkupCatalog, MarkupWalkOptions, ParaCommentSpan, SdtKind, SdtMetadata, StoryBlock,
-    StoryParagraph, StoryTable, walk_paragraph_inlines_for_mode,
+    StoryParagraph, StoryTable, walk_paragraph_inlines_for_story,
     walk_story_blocks_with_package_for_mode,
 };
 
@@ -3082,12 +3082,11 @@ fn prewalk_with_cache(
                         .enclosing_block_rev
                         .as_ref()
                         .map(|(k, a)| (*k, a.as_deref()));
-                    let walked = walk_paragraph_inlines_for_mode(
+                    let walked = walk_paragraph_inlines_for_story(
                         pkg,
-                        part_id,
                         cascade,
                         &para_style,
-                        &sp.element,
+                        sp,
                         MarkupWalkOptions {
                             mode,
                             filter: &shared.markup_filter,
