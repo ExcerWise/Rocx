@@ -1,8 +1,8 @@
 //! Bounded Knuth-Plass Multi-Line Paragraph Composer (`O(N * W)` DP).
 
 use rocx_contracts::WordSpacingControl;
+use rocx_fonts::VerticalLayoutMode;
 use rocx_proof::{HyphenationWordOptions, LanguageTag};
-use unicode_linebreak::{BreakOpportunity, linebreaks};
 
 use crate::LayoutError;
 use crate::cascade::{ParagraphAlignment, ResolvedRunStyle};
@@ -10,9 +10,10 @@ use crate::compat::CompatibilityRule;
 use crate::line_break::{
     AttachmentCardAtom, BidiControlAtom, BreakAtom, DrawingAtom, HiddenAtom, LineAtom,
     LineBuildCtx, MathAtom, NoteRefAtom, NoteSeparatorAtom, SoftHyphenAtom, TextAtom,
-    cjk_boundary_gap, effective_line_alignment, extract_hyphenatable_word,
-    initial_line0_cursor_offset, line_available_width, measure_text_advance, note_ref_run_style,
-    resolve_note_ref_label,
+    cjk_boundary_gap, collect_text_break_candidates, effective_line_alignment,
+    effective_run_font_size, extract_hyphenatable_word, initial_line0_cursor_offset,
+    is_ea_opening_punct, is_ea_overflow_punct, is_overflow_punct_enabled, line_available_width,
+    measure_text_advance, note_ref_run_style, resolve_note_ref_label,
 };
 use crate::model::PositionedRunKind;
 use crate::notes::note_separator_rule_width;
@@ -99,6 +100,7 @@ pub(crate) fn compose_atoms_multi_line(
         let cfg = SegmentComposeCfg {
             is_first_segment: seg_idx == 0,
             is_para_final_seg: seg_idx + 1 == seg_count,
+            has_list_marker: ctx.marker.is_some(),
             avail_line0,
             avail_subseq,
             eff_align,
@@ -249,6 +251,8 @@ struct ComposerChunk {
     first_char_style: Option<(char, ResolvedRunStyle)>,
     last_char_style: Option<(char, ResolvedRunStyle)>,
     has_trailing_space: bool,
+    leading_top_punct_compress_w: f64,
+    trailing_overflow_punct_w: f64,
 }
 
 struct TokenizedSegment {
@@ -302,9 +306,7 @@ fn tokenize_segment(
         }));
     }
 
-    let word_wrap = ctx.para_style.word_wrap()
-        && !ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
-    let breaks = collect_break_boundaries(&scan_str, word_wrap);
+    let breaks = collect_break_boundaries(ctx, &scan_str, &units, seg.atoms);
     if breaks.len() > MAX_COMPOSER_ITEMS {
         return Ok(None);
     }
@@ -434,28 +436,32 @@ fn push_atom_to_scan(
     }
 }
 
-fn collect_break_boundaries(scan_str: &str, word_wrap: bool) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut prev = 0usize;
-    for (byte_idx, kind) in linebreaks(scan_str) {
-        if byte_idx <= prev {
-            continue;
-        }
-        if byte_idx < scan_str.len()
-            && kind == BreakOpportunity::Mandatory
-            && scan_str[..byte_idx].ends_with('\n')
-        {
-            continue;
-        }
-        if word_wrap
-            && byte_idx < scan_str.len()
-            && crate::line_break::is_mid_hangul_word_break(scan_str, byte_idx)
-        {
-            continue;
-        }
-        out.push(byte_idx);
-        prev = byte_idx;
+fn style_at_scan_byte<'a>(
+    ctx: &'a LineBuildCtx<'a>,
+    units: &[ScanUnit],
+    seg_atoms: &'a [LineAtom],
+    byte_idx: usize,
+) -> &'a ResolvedRunStyle {
+    let idx = units.partition_point(|u| u.scan_end <= byte_idx);
+    if let Some(unit) = units.get(idx)
+        && unit.scan_start <= byte_idx
+        && let ScanPiece::Text { orig_idx } = unit.piece
+        && let LineAtom::Text(txt) = &seg_atoms[orig_idx]
+    {
+        return &txt.style;
     }
+    &ctx.para_style.default_run_style
+}
+
+fn collect_break_boundaries(
+    ctx: &LineBuildCtx<'_>,
+    scan_str: &str,
+    units: &[ScanUnit],
+    seg_atoms: &[LineAtom],
+) -> Vec<usize> {
+    let mut out = collect_text_break_candidates(ctx, scan_str, |byte_idx| {
+        style_at_scan_byte(ctx, units, seg_atoms, byte_idx)
+    });
     if out.last().copied() != Some(scan_str.len()) {
         out.push(scan_str.len());
     }
@@ -706,6 +712,30 @@ fn build_chunk_from_slices(
         measure_chunk_slice(ctx, seg_atoms, slice, is_last, &mut state)?;
     }
 
+    let leading_top_punct_compress_w = if ctx.para_style.top_line_punct()
+        && !ctx.para_style.bidi()
+        && ctx.vertical_mode == VerticalLayoutMode::Horizontal
+        && let Some((first_ch, ref st)) = state.first_char_style
+        && is_ea_opening_punct(first_ch)
+    {
+        let mut buf = [0u8; 4];
+        (measure_text_advance(ctx, first_ch.encode_utf8(&mut buf), st)? * 0.5).max(0.0)
+    } else {
+        0.0
+    };
+    let trailing_overflow_punct_w = if is_overflow_punct_enabled(ctx)
+        && !state.has_trailing_space
+        && let Some((last_ch, ref st)) = state.last_char_style
+        && is_ea_overflow_punct(last_ch)
+    {
+        let mut buf = [0u8; 4];
+        let w = measure_text_advance(ctx, last_ch.encode_utf8(&mut buf), st)?;
+        let max_hang = f64::from(effective_run_font_size(st)) * 1.05;
+        if w <= max_hang + FIT_EPS { w.max(0.0) } else { 0.0 }
+    } else {
+        0.0
+    };
+
     Ok(ComposerChunk {
         scan_start,
         scan_end,
@@ -723,6 +753,8 @@ fn build_chunk_from_slices(
         first_char_style: state.first_char_style,
         last_char_style: state.last_char_style,
         has_trailing_space: state.has_trailing_space,
+        leading_top_punct_compress_w,
+        trailing_overflow_punct_w,
     })
 }
 
@@ -817,7 +849,17 @@ fn measure_text_slice(
         .and_then(|(pc, ps)| {
             sub.chars()
                 .next()
-                .map(|fc| cjk_boundary_gap(*pc, ps, fc, style, ctx.para_style, ctx.compat))
+                .map(|fc| {
+                    cjk_boundary_gap(
+                        *pc,
+                        ps,
+                        fc,
+                        style,
+                        ctx.para_style,
+                        ctx.compat,
+                        ctx.char_grid.grid_type,
+                    )
+                })
         })
         .unwrap_or(0.0);
     if state.first_char_style.is_none()
@@ -910,7 +952,15 @@ fn populate_cjk_gaps(ctx: &LineBuildCtx<'_>, chunks: &mut [ComposerChunk]) {
             chunks[i].last_char_style.as_ref(),
             chunks[i + 1].first_char_style.as_ref(),
         ) {
-            chunks[i].gap_after = cjk_boundary_gap(*lc, ls, *fc, fs, ctx.para_style, ctx.compat);
+            chunks[i].gap_after = cjk_boundary_gap(
+                *lc,
+                ls,
+                *fc,
+                fs,
+                ctx.para_style,
+                ctx.compat,
+                ctx.char_grid.grid_type,
+            );
         }
     }
 }
@@ -933,6 +983,7 @@ fn build_prefix_sums(chunks: &[ComposerChunk]) -> (Vec<f64>, Vec<f64>) {
 struct SegmentComposeCfg {
     is_first_segment: bool,
     is_para_final_seg: bool,
+    has_list_marker: bool,
     avail_line0: f64,
     avail_subseq: f64,
     eff_align: ParagraphAlignment,
@@ -1074,9 +1125,16 @@ fn expand_node_transitions(
     let max_j = (i + MAX_COMPOSER_LOOKAHEAD).min(n);
     let buckets = hyphen_bucket_count(cfg.consecutive_hyphen_limit);
 
+    let top_compress = if cfg.is_first_segment && i == 0 && cfg.has_list_marker {
+        0.0
+    } else {
+        tok.chunks[i].leading_top_punct_compress_w
+    };
+
     for (j_offset, dp_row) in dp[(i + 1)..=max_j].iter_mut().enumerate() {
         let j = i + 1 + j_offset;
-        let base_content_w = tok.content_width(i, j);
+        let base_content_w = (tok.content_width(i, j) - top_compress).max(0.0);
+        let hang_punct = tok.chunks[j - 1].trailing_overflow_punct_w;
         let spaces_w = tok.spaces_width(i, j);
         let shrink_allowance = if cfg.word_spacing.enabled {
             let desired = f64::from(cfg.word_spacing.desired_pct.max(1));
@@ -1085,7 +1143,7 @@ fn expand_node_transitions(
         } else {
             spaces_w * 0.4
         };
-        if j > i + 1 && base_content_w > avail + shrink_allowance + 1.0 {
+        if j > i + 1 && base_content_w - hang_punct > avail + shrink_allowance + 1.0 {
             break;
         }
         let extra_hyphen_w = if j < n {
@@ -1093,7 +1151,15 @@ fn expand_node_transitions(
         } else {
             0.0
         };
-        let content_w = base_content_w + extra_hyphen_w;
+        let raw_content_w = base_content_w + extra_hyphen_w;
+        let content_w = if hang_punct > 0.0
+            && raw_content_w > avail
+            && raw_content_w - hang_punct <= avail + FIT_EPS
+        {
+            avail
+        } else {
+            raw_content_w
+        };
 
         for (prev_s_idx, prev_opt) in states_i.iter().enumerate() {
             let Some(prev_node) = prev_opt else {
@@ -1599,7 +1665,8 @@ mod tests {
     use crate::cascade::{
         DropCapLayoutSpec, ParagraphAlignment, ResolvedParagraphStyle, ResolvedRunStyle,
     };
-    use crate::line_break::DEFAULT_FONT_FAMILY;
+    use crate::line_break::{DEFAULT_FONT_FAMILY, EMPTY_KINSOKU_SETTINGS};
+    use crate::section::CharGridSpec;
 
     fn test_compat(modern: bool) -> CompatibilityProfile {
         let compat_xml = if modern {
@@ -1668,6 +1735,10 @@ mod tests {
             empty_height_pt: 14.0,
             para_has_cjk: false,
             grid_pitch_pt: None,
+            char_grid: CharGridSpec::default(),
+            default_ea_font_size_pt: 10.0,
+            kinsoku_settings: EMPTY_KINSOKU_SETTINGS,
+            default_ea_lang: None,
             note_marks: None,
             active_note_id: None,
             display_math_align: None,
@@ -1981,6 +2052,7 @@ mod tests {
         let cfg_shrink = SegmentComposeCfg {
             is_first_segment: true,
             is_para_final_seg: true,
+            has_list_marker: false,
             avail_line0: 100.0,
             avail_subseq: 100.0,
             eff_align: ParagraphAlignment::Both,
@@ -2009,5 +2081,121 @@ mod tests {
         };
         let r_stretch = compute_adjustment_ratio(100.0, 80.0, 25.0, cfg_stretch);
         assert!(r_stretch.is_some());
+    }
+
+    #[test]
+    fn multiline_composer_enforces_kinsoku_overflow_punct_and_top_line_punct() {
+        let measurer =
+            ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+        let part = PartId::new("word/document.xml").expect("part");
+        let compat = test_compat(true);
+        let style = run_style(12.0);
+
+        // 1) overflowPunct lets trailing CJK period hang on line 0 when preceding text fits.
+        let p_hang = make_para_style(ParagraphAlignment::Left, style.clone(), None);
+        let ctx_probe = build_ctx(&part, &p_hang, &compat, &measurer, 400.0);
+        let w_three = measure_text_advance(&ctx_probe, "あいう", &style).expect("w3");
+        let w_four = measure_text_advance(&ctx_probe, "あいうえ", &style).expect("w4");
+        assert!(w_four > w_three);
+        let w_open_plus_2 = measure_text_advance(&ctx_probe, "「あい", &style).expect("w_open2");
+        let w_open_1 = measure_text_advance(&ctx_probe, "「", &style).expect("w_open1");
+
+        let atoms = vec![LineAtom::Text(TextAtom {
+            node_id: NodeId(10),
+            text: "あいう。えおかき".to_owned(),
+            utf16_start: 0,
+            utf16_len: 8,
+            style: style.clone(),
+            hyperlink: None,
+            kind: PositionedRunKind::Text,
+            revision_decoration: None,
+        })];
+
+        let ctx_hang = build_ctx(&part, &p_hang, &compat, &measurer, w_three + 0.5);
+        let composed_hang = compose_atoms_multi_line(&ctx_hang, &atoms)
+            .expect("compose hang")
+            .expect("multi-line hang");
+        let line0_hang: String = composed_hang[0]
+            .0
+            .iter()
+            .filter_map(|a| match a {
+                LineAtom::Text(t) => Some(t.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(line0_hang, "あいう。");
+
+        // Disabling overflowPunct while keeping kinsoku forces 'う' to wrap with '。' onto line 1.
+        let p_no_hang_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:pPr><w:overflowPunct w:val="0"/></w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let doc_xml = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let pkg_nh = crate::tests::build_test_pkg(
+            &doc_xml,
+            &p_no_hang_xml,
+            &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+            None,
+            None,
+        );
+        let cascade_nh = crate::StyleCascade::from_package(&pkg_nh, &crate::ThemeCatalog::default(), &compat);
+        let p_no_hang = cascade_nh.resolve_paragraph(Some("Normal"), None, None);
+        let ctx_no_hang = build_ctx(&part, &p_no_hang, &compat, &measurer, w_three + 0.5);
+        let composed_no_hang = compose_atoms_multi_line(&ctx_no_hang, &atoms)
+            .expect("compose no hang")
+            .expect("multi-line no hang");
+        let line1_no_hang: String = composed_no_hang[1]
+            .0
+            .iter()
+            .filter_map(|a| match a {
+                LineAtom::Text(t) => Some(t.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !line1_no_hang.starts_with('。'),
+            "kinsoku must prevent line 1 starting with '。': got {line1_no_hang:?}"
+        );
+
+        // 2) topLinePunct compresses leading opening bracket so an extra half-width fits on line 0.
+        let top_styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:pPr><w:topLinePunct/><w:overflowPunct w:val="0"/></w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let pkg_top = crate::tests::build_test_pkg(
+            &doc_xml,
+            &top_styles,
+            &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+            None,
+            None,
+        );
+        let cascade_top =
+            crate::StyleCascade::from_package(&pkg_top, &crate::ThemeCatalog::default(), &compat);
+        let p_top = cascade_top.resolve_paragraph(Some("Normal"), None, None);
+        let tight_w = w_open_plus_2 - w_open_1 * 0.45;
+        let top_atoms = vec![LineAtom::Text(TextAtom {
+            node_id: NodeId(11),
+            text: "「あいうえお".to_owned(),
+            utf16_start: 0,
+            utf16_len: 6,
+            style,
+            hyperlink: None,
+            kind: PositionedRunKind::Text,
+            revision_decoration: None,
+        })];
+        let ctx_top = build_ctx(&part, &p_top, &compat, &measurer, tight_w);
+        let composed_top = compose_atoms_multi_line(&ctx_top, &top_atoms)
+            .expect("compose top")
+            .expect("multi-line top");
+        let line0_top: String = composed_top[0]
+            .0
+            .iter()
+            .filter_map(|a| match a {
+                LineAtom::Text(t) => Some(t.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            line0_top.starts_with("「あい"),
+            "topLinePunct must compress leading '「' to fit '「あい': got {line0_top:?}"
+        );
     }
 }

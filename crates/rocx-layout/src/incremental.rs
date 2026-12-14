@@ -43,7 +43,7 @@ use crate::notes::{
 };
 use crate::numbering::{NumberingCounterSnapshot, NumberingResolver};
 use crate::section::{
-    PageBordersSpec, PageVerticalAlign, RawNotePr, SectionBreakType, SectionSpec,
+    DocGridType, PageBordersSpec, PageVerticalAlign, RawNotePr, SectionBreakType, SectionSpec,
     group_blocks_into_sections, is_section_continuous_balanced, read_section_settings,
 };
 use crate::theme::ThemeCatalog;
@@ -1133,6 +1133,13 @@ impl<'a> IncrementalRunHooks<'a> {
             }
             if needs_vert_height {
                 h.update(sec_spec.content_height_pt().to_bits().to_le_bytes());
+            }
+            if sec_spec.doc_grid_type != DocGridType::Default {
+                h.update([sec_spec.doc_grid_type as u8]);
+            }
+            if let Some(cs) = sec_spec.char_space_raw {
+                h.update([1]);
+                h.update(cs.to_le_bytes());
             }
         }
         if needs_num {
@@ -4593,6 +4600,13 @@ fn hash_section_spec(spec: &SectionSpec) -> [u8; 32] {
     h.update(spec.pg_num_start.unwrap_or(0).to_le_bytes());
     h.update([u8::from(spec.pg_num_start.is_some())]);
     hash_opt_f64(&mut h, spec.grid_pitch_pt);
+    if spec.doc_grid_type != DocGridType::Default {
+        h.update([spec.doc_grid_type as u8]);
+    }
+    if let Some(cs) = spec.char_space_raw {
+        h.update([1]);
+        h.update(cs.to_le_bytes());
+    }
     h.update((spec.columns.len() as u64).to_le_bytes());
     for col in &spec.columns {
         h.update(col.x_offset_pt.to_bits().to_le_bytes());

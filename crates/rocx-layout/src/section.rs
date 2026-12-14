@@ -120,6 +120,79 @@ impl ChapterSep {
     }
 }
 
+/// Document grid mode (`w:docGrid/@w:type`, `ST_DocGrid`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum DocGridType {
+    #[default]
+    Default = 0,
+    Lines = 1,
+    LinesAndChars = 2,
+    SnapToChars = 3,
+}
+
+impl DocGridType {
+    pub(crate) fn from_wml(raw: &str) -> Self {
+        match raw.trim() {
+            "lines" => Self::Lines,
+            "linesAndChars" => Self::LinesAndChars,
+            "snapToChars" => Self::SnapToChars,
+            _ => Self::Default,
+        }
+    }
+
+    pub(crate) const fn uses_char_grid(self) -> bool {
+        matches!(self, Self::LinesAndChars | Self::SnapToChars)
+    }
+}
+
+/// Horizontal character grid configuration derived from `w:docGrid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct CharGridSpec {
+    pub(crate) grid_type: DocGridType,
+    pub(crate) char_space_raw: Option<i32>,
+}
+
+impl CharGridSpec {
+    pub(crate) fn char_pitch_pt(self, default_ea_size_pt: f64) -> Option<f64> {
+        if !self.grid_type.uses_char_grid() {
+            return None;
+        }
+        let delta_pt = f64::from(self.char_space_raw.unwrap_or(0)) / 4096.0;
+        Some((default_ea_size_pt.max(1.0) + delta_pt).max(1.0))
+    }
+
+    pub(crate) fn char_indent_unit_pt(
+        self,
+        para_default_size_pt: f64,
+        default_ea_size_pt: f64,
+    ) -> f64 {
+        if let Some(cs) = self.char_space_raw {
+            (default_ea_size_pt.max(1.0) + f64::from(cs) / 4096.0).max(1.0)
+        } else if self.grid_type.uses_char_grid() {
+            default_ea_size_pt.max(1.0)
+        } else {
+            para_default_size_pt.max(1.0)
+        }
+    }
+}
+
+fn parse_char_space_4096(raw: &str) -> Option<i32> {
+    const MAX_CHAR_SPACE_RAW: i32 = 720 * 4096;
+    const MIN_CHAR_SPACE_RAW: i32 = -72 * 4096;
+    let trimmed = raw.trim();
+    let val = if let Ok(v) = trimmed.parse::<i32>() {
+        v
+    } else if let Ok(u) = trimmed.parse::<u32>()
+        && u >= 0x8000_0000
+    {
+        u as i32
+    } else {
+        return None;
+    };
+    Some(val.clamp(MIN_CHAR_SPACE_RAW, MAX_CHAR_SPACE_RAW))
+}
+
 /// Paper tray IDs for a section (`w:sectPr/w:paperSrc/@w:first`, `@w:other`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) struct PaperSourceSpec {
@@ -274,6 +347,8 @@ pub(crate) struct SectionSpec {
     pub(crate) line_numbering: Option<LineNumberingSpec>,
     pub(crate) v_align: PageVerticalAlign,
     pub(crate) grid_pitch_pt: Option<f64>,
+    pub(crate) doc_grid_type: DocGridType,
+    pub(crate) char_space_raw: Option<i32>,
     pub(crate) page_borders: Option<PageBordersSpec>,
     pub(crate) hf_rels: [Option<Arc<str>>; 6],
     pub(crate) footnote_pr: RawNotePr,
@@ -316,6 +391,8 @@ impl SectionSpec {
             line_numbering: None,
             v_align: PageVerticalAlign::Top,
             grid_pitch_pt: None,
+            doc_grid_type: DocGridType::Default,
+            char_space_raw: None,
             page_borders: None,
             hf_rels: Default::default(),
             footnote_pr: RawNotePr::default(),
@@ -326,6 +403,13 @@ impl SectionSpec {
 
     pub(crate) fn content_height_pt(&self) -> f64 {
         (self.height_pt - self.margin_top_pt - self.margin_bottom_pt).max(18.0)
+    }
+
+    pub(crate) const fn char_grid_spec(&self) -> CharGridSpec {
+        CharGridSpec {
+            grid_type: self.doc_grid_type,
+            char_space_raw: self.char_space_raw,
+        }
     }
 }
 
@@ -538,6 +622,8 @@ pub(crate) fn parse_section_spec(
     let mut v_align = PageVerticalAlign::Top;
     let mut cols_elem: Option<&OoxmlElement> = None;
     let mut grid_pitch_pt = None;
+    let mut doc_grid_type = DocGridType::Default;
+    let mut char_space_raw = None;
     let mut page_borders = None;
     let mut hf_rels: [Option<Arc<str>>; 6] = Default::default();
     let mut footnote_pr = RawNotePr::default();
@@ -630,13 +716,7 @@ pub(crate) fn parse_section_spec(
                 }
                 "cols" => cols_elem = Some(el.as_ref()),
                 "docGrid" => {
-                    let grid_type = wml_attr(el, "type").unwrap_or("default");
-                    if matches!(grid_type, "lines" | "linesAndChars" | "snapToChars")
-                        && let Some(pitch) = attr_signed_twips_f64(el, "linePitch")
-                        && pitch > 0.0
-                    {
-                        grid_pitch_pt = Some(pitch);
-                    }
+                    (doc_grid_type, grid_pitch_pt, char_space_raw) = parse_doc_grid(el);
                 }
                 "pgBorders" => page_borders = Some(parse_page_borders(el, theme)),
                 "headerReference" | "footerReference" => {
@@ -697,6 +777,8 @@ pub(crate) fn parse_section_spec(
         line_numbering,
         v_align,
         grid_pitch_pt,
+        doc_grid_type,
+        char_space_raw,
         page_borders,
         hf_rels,
         footnote_pr,
@@ -705,6 +787,20 @@ pub(crate) fn parse_section_spec(
     };
     apply_view_mode_section_overrides(options, sec_bidi, &mut spec);
     spec
+}
+
+fn parse_doc_grid(el: &OoxmlElement) -> (DocGridType, Option<f64>, Option<i32>) {
+    let doc_grid_type = DocGridType::from_wml(wml_attr(el, "type").unwrap_or("default"));
+    let grid_pitch_pt = if matches!(
+        doc_grid_type,
+        DocGridType::Lines | DocGridType::LinesAndChars | DocGridType::SnapToChars
+    ) {
+        attr_signed_twips_f64(el, "linePitch").filter(|&p| p > 0.0)
+    } else {
+        None
+    };
+    let char_space_raw = wml_attr(el, "charSpace").and_then(parse_char_space_4096);
+    (doc_grid_type, grid_pitch_pt, char_space_raw)
 }
 
 fn parse_line_numbering(el: &OoxmlElement) -> LineNumberingSpec {
@@ -1930,5 +2026,58 @@ mod tests {
         shift_line_contents_xy(&mut horz, 120.0, 35.0, false);
         assert!((horz.baseline_y_pt - 42.0).abs() < 1e-6);
         assert!((horz.tab_leaders[0].baseline_y_pt - 42.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn doc_grid_parses_all_types_and_char_space_units() {
+        use super::{DocGridType, parse_section_spec};
+        use crate::line_break::LayoutOptions;
+        use crate::theme::ThemeCatalog;
+
+        let parse_grid = |attrs: &str| {
+            let doc = format!(
+                r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/><w:sectPr><w:docGrid {attrs}/></w:sectPr></w:body></w:document>"#
+            );
+            let pkg = build_test_pkg(
+                &doc,
+                &format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#),
+                &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#),
+                None,
+                None,
+            );
+            let body = crate::line_break::find_body_element(pkg.main_part().root.as_ref())
+                .expect("body");
+            let sect_pr = crate::cascade::find_wml_child(body, "sectPr").expect("sectPr");
+            parse_section_spec(
+                Some(sect_pr),
+                false,
+                false,
+                &ThemeCatalog::default(),
+                &LayoutOptions::default(),
+            )
+        };
+
+        let sp_default = parse_grid(r#"w:type="default" w:linePitch="360""#);
+        assert_eq!(sp_default.doc_grid_type, DocGridType::Default);
+        assert_eq!(sp_default.grid_pitch_pt, None);
+        assert_eq!(sp_default.char_grid_spec().char_pitch_pt(10.5), None);
+
+        let sp_lines = parse_grid(r#"w:type="lines" w:linePitch="360" w:charSpace="4096""#);
+        assert_eq!(sp_lines.doc_grid_type, DocGridType::Lines);
+        assert_eq!(sp_lines.grid_pitch_pt, Some(18.0));
+        assert_eq!(sp_lines.char_space_raw, Some(4096));
+        assert_eq!(sp_lines.char_grid_spec().char_pitch_pt(10.5), None);
+
+        let sp_lac = parse_grid(r#"w:type="linesAndChars" w:linePitch="312" w:charSpace="8192""#);
+        assert_eq!(sp_lac.doc_grid_type, DocGridType::LinesAndChars);
+        assert_eq!(sp_lac.grid_pitch_pt, Some(15.6));
+        assert_eq!(sp_lac.char_grid_spec().char_pitch_pt(10.0), Some(12.0));
+
+        // Negative charSpace (two's complement u32 encoding of -4096) shrinks pitch by 1pt.
+        let sp_snap = parse_grid(r#"w:type="snapToChars" w:charSpace="4294963200""#);
+        assert_eq!(sp_snap.doc_grid_type, DocGridType::SnapToChars);
+        assert_eq!(sp_snap.grid_pitch_pt, None);
+        assert_eq!(sp_snap.char_space_raw, Some(-4096));
+        assert_eq!(sp_snap.char_grid_spec().char_pitch_pt(10.0), Some(9.0));
     }
 }

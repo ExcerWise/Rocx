@@ -49,6 +49,7 @@ const RUN_FLAG_NO_PROOF: u16 = 1 << 5;
 const RUN_FLAG_EAST_ASIAN_AUTHORED: u16 = 1 << 6;
 const RUN_FLAG_HAS_LATIN_REF: u16 = 1 << 7;
 const RUN_FLAG_CS_LANE_APPLIED: u16 = 1 << 8;
+const RUN_FLAG_NO_SNAP_TO_GRID: u16 = 1 << 9;
 
 const PARA_FLAG_KEEP_NEXT: u32 = 1 << 0;
 const PARA_FLAG_KEEP_LINES: u32 = 1 << 1;
@@ -74,8 +75,12 @@ const PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM: u32 = 1 << 20;
 const PARA_TEXT_DIRECTION_SHIFT: u32 = 21;
 const PARA_TEXT_DIRECTION_MASK: u32 = 0b111 << PARA_TEXT_DIRECTION_SHIFT;
 const PARA_FLAG_EXPLICIT_TEXT_DIRECTION: u32 = 1 << 24;
+const PARA_FLAG_TOP_LINE_PUNCT: u32 = 1 << 25;
+const PARA_FLAG_ADJUST_RIGHT_IND: u32 = 1 << 26;
 
 const DEFAULT_TAB_STOP_TWIPS: i32 = 720;
+const MAX_KINSOKU_SETTINGS_ENTRIES: usize = 32;
+const MAX_KINSOKU_CHARS_LEN: usize = 512;
 const AUTO_SPACING_PT: f64 = 14.0;
 const LINE_UNIT_DEFAULT_PT: f64 = 12.0;
 
@@ -519,6 +524,11 @@ impl ResolvedRunStyle {
     }
 
     #[must_use]
+    pub const fn snap_to_grid(&self) -> bool {
+        (self.flags & RUN_FLAG_NO_SNAP_TO_GRID) == 0
+    }
+
+    #[must_use]
     pub fn font_family_cs(&self) -> Option<&str> {
         self.extras
             .as_deref()
@@ -667,10 +677,100 @@ pub struct ResolvedFramePr {
     pub lock_anchor: bool,
 }
 
+/// Character-unit paragraph indentation overrides in hundredths of a character (`w:pPr/w:ind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CharUnitIndents {
+    pub left_chars: Option<i32>,
+    pub right_chars: Option<i32>,
+    pub first_line_chars: Option<i32>,
+    pub hanging_chars: Option<i32>,
+}
+
+impl CharUnitIndents {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.left_chars.is_none()
+            && self.right_chars.is_none()
+            && self.first_line_chars.is_none()
+            && self.hanging_chars.is_none()
+    }
+}
+
+/// Normalized East Asian kinsoku locale bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CjkLocale {
+    #[default]
+    Generic,
+    JaJp,
+    ZhCn,
+    ZhTw,
+    KoKr,
+}
+
+impl CjkLocale {
+    #[must_use]
+    pub fn from_lang_tag(tag: &str) -> Option<Self> {
+        let low = tag.trim().to_ascii_lowercase();
+        if low.is_empty() || low == "x-none" {
+            return None;
+        }
+        if low.starts_with("ja") {
+            Some(Self::JaJp)
+        } else if low.starts_with("ko") {
+            Some(Self::KoKr)
+        } else if low.starts_with("zh-tw")
+            || low.starts_with("zh-hk")
+            || low.starts_with("zh-mo")
+            || low.starts_with("zh-hant")
+        {
+            Some(Self::ZhTw)
+        } else if low.starts_with("zh") {
+            Some(Self::ZhCn)
+        } else {
+            None
+        }
+    }
+}
+
+/// Custom kinsoku line-breaking overrides parsed from `word/settings.xml`
+/// (`w:noLineBreaksBefore`, `w:noLineBreaksAfter`, `w:strictFirstAndLastChars`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KinsokuSettings {
+    pub no_line_breaks_before: Vec<(Option<String>, String)>,
+    pub no_line_breaks_after: Vec<(Option<String>, String)>,
+    pub strict_first_and_last_chars: bool,
+}
+
+impl KinsokuSettings {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.no_line_breaks_before.is_empty()
+            && self.no_line_breaks_after.is_empty()
+            && !self.strict_first_and_last_chars
+    }
+
+    #[must_use]
+    pub fn start_forbidden_override(&self, locale: CjkLocale, lang_tag: Option<&str>) -> Option<&str> {
+        if self.strict_first_and_last_chars {
+            return None;
+        }
+        lookup_kinsoku_list(&self.no_line_breaks_before, locale, lang_tag)
+    }
+
+    #[must_use]
+    pub fn end_forbidden_override(&self, locale: CjkLocale, lang_tag: Option<&str>) -> Option<&str> {
+        if self.strict_first_and_last_chars {
+            return None;
+        }
+        lookup_kinsoku_list(&self.no_line_breaks_after, locale, lang_tag)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 struct ParagraphStyleExtra {
     mark_run_style: Option<ResolvedRunStyle>,
     frame_pr: Option<ResolvedFramePr>,
+    char_indents: Option<CharUnitIndents>,
 }
 
 /// Resolved OOXML `<w:framePr w:dropCap="..."/>` drop-cap specification.
@@ -728,7 +828,8 @@ impl Default for ResolvedParagraphStyle {
                 | PARA_FLAG_WORD_WRAP
                 | PARA_FLAG_AUTO_SPACE_DN
                 | PARA_FLAG_AUTO_SPACE_DE
-                | PARA_FLAG_SNAP_TO_GRID,
+                | PARA_FLAG_SNAP_TO_GRID
+                | PARA_FLAG_ADJUST_RIGHT_IND,
             borders: None,
             tab_stops: Arc::from([]),
             num_id: None,
@@ -849,6 +950,42 @@ impl ResolvedParagraphStyle {
         (self.flags & PARA_FLAG_SUPPRESS_AUTO_HYPHENS) != 0
     }
 
+    /// Returns `true` when `<w:topLinePunct/>` compresses opening punctuation at line start.
+    #[must_use]
+    pub const fn top_line_punct(&self) -> bool {
+        (self.flags & PARA_FLAG_TOP_LINE_PUNCT) != 0
+    }
+
+    /// Returns `true` when `<w:adjustRightInd/>` snaps right indent to the document character grid.
+    #[must_use]
+    pub const fn adjust_right_ind(&self) -> bool {
+        (self.flags & PARA_FLAG_ADJUST_RIGHT_IND) != 0
+    }
+
+    #[must_use]
+    pub fn char_indents(&self) -> Option<CharUnitIndents> {
+        self.extra.as_deref().and_then(|e| e.char_indents)
+    }
+
+    pub fn apply_char_unit_indents(&mut self, char_unit_pt: f64) {
+        let Some(ci) = self.char_indents() else {
+            return;
+        };
+        let unit = char_unit_pt.max(1.0);
+        if let Some(lc) = ci.left_chars {
+            self.indent_left_pt = clamp_signed_pt((f64::from(lc) / 100.0) * unit);
+        }
+        if let Some(rc) = ci.right_chars {
+            self.indent_right_pt = clamp_signed_pt((f64::from(rc) / 100.0) * unit);
+        }
+        if let Some(hc) = ci.hanging_chars {
+            self.indent_hanging_pt = clamp_pt((f64::from(hc) / 100.0) * unit);
+        }
+        if let Some(fc) = ci.first_line_chars {
+            self.indent_first_line_pt = clamp_signed_pt((f64::from(fc) / 100.0) * unit);
+        }
+    }
+
     #[must_use]
     pub fn mark_run_style(&self) -> &ResolvedRunStyle {
         self.extra
@@ -867,7 +1004,10 @@ impl ResolvedParagraphStyle {
             (Some(arc), f) => {
                 let extra = Arc::make_mut(arc);
                 extra.frame_pr = f;
-                if extra.mark_run_style.is_none() && extra.frame_pr.is_none() {
+                if extra.mark_run_style.is_none()
+                    && extra.frame_pr.is_none()
+                    && extra.char_indents.is_none()
+                {
                     self.extra = None;
                 }
             }
@@ -875,6 +1015,7 @@ impl ResolvedParagraphStyle {
                 self.extra = Some(Arc::new(ParagraphStyleExtra {
                     mark_run_style: None,
                     frame_pr: Some(f),
+                    char_indents: None,
                 }));
             }
             (None, None) => {}
@@ -998,6 +1139,9 @@ pub struct StyleCascade {
     default_character_style_id: Option<String>,
     default_table_style_id: Option<String>,
     default_tab_stop_pt: f64,
+    kinsoku_settings: KinsokuSettings,
+    theme_east_asia_lang: Option<String>,
+    default_ea_font_size_pt: f64,
     cache_token: [u8; 32],
 }
 
@@ -1066,6 +1210,8 @@ impl StyleCascade {
         }
 
         let default_tab_stop_pt = parse_default_tab_stop_pt(settings_root);
+        let kinsoku_settings = parse_kinsoku_settings(settings_root);
+        let theme_east_asia_lang = parse_theme_east_asia_lang(settings_root);
         let mut cascade = Self {
             theme: theme.clone(),
             compat: *compat,
@@ -1075,8 +1221,19 @@ impl StyleCascade {
             default_character_style_id: default_c,
             default_table_style_id: default_t,
             default_tab_stop_pt,
+            kinsoku_settings,
+            theme_east_asia_lang,
+            default_ea_font_size_pt: 10.0,
             cache_token: [0u8; 32],
         };
+        let default_style_id = cascade.default_paragraph_style_id.clone();
+        cascade.default_ea_font_size_pt = f64::from(
+            cascade
+                .resolve_paragraph(default_style_id.as_deref(), None, None)
+                .default_run_style
+                .font_size_pt
+                .max(1.0),
+        );
         cascade.cache_token = cascade.compute_cache_token();
         cascade
     }
@@ -1091,6 +1248,24 @@ impl StyleCascade {
     #[must_use]
     pub const fn default_tab_stop_pt(&self) -> f64 {
         self.default_tab_stop_pt
+    }
+
+    /// Custom kinsoku line-breaking overrides from `word/settings.xml`.
+    #[must_use]
+    pub const fn kinsoku_settings(&self) -> &KinsokuSettings {
+        &self.kinsoku_settings
+    }
+
+    /// Document default East Asian language tag from `w:themeFontLang/@w:eastAsia`.
+    #[must_use]
+    pub fn default_east_asia_lang(&self) -> Option<&str> {
+        self.theme_east_asia_lang.as_deref()
+    }
+
+    /// Default East Asian font size (in points) from the default paragraph style / `docDefaults`.
+    #[must_use]
+    pub const fn default_ea_font_size_pt(&self) -> f64 {
+        self.default_ea_font_size_pt
     }
 
     pub(crate) const fn theme(&self) -> &ThemeCatalog {
@@ -1585,6 +1760,13 @@ impl StyleCascade {
         for (id, entry) in &self.styles {
             hash_style_entry(&mut hasher, id, entry);
         }
+        if !self.kinsoku_settings.is_empty() {
+            hash_kinsoku_settings(&mut hasher, &self.kinsoku_settings);
+        }
+        if let Some(ref ea_lang) = self.theme_east_asia_lang {
+            hasher.update([1]);
+            hash_opt_str(&mut hasher, Some(ea_lang.as_str()));
+        }
         hasher.finalize().into()
     }
 }
@@ -1831,6 +2013,13 @@ impl RunAccumulator {
             "rtl" => set_flag(&mut self.style.flags, RUN_FLAG_RTL, on_off_prop(prop)),
             "cs" => set_flag(&mut self.style.flags, RUN_FLAG_CS, on_off_prop(prop)),
             "noProof" => set_flag(&mut self.style.flags, RUN_FLAG_NO_PROOF, on_off_prop(prop)),
+            "snapToGrid" => {
+                set_flag(
+                    &mut self.style.flags,
+                    RUN_FLAG_NO_SNAP_TO_GRID,
+                    !on_off_prop(prop),
+                );
+            }
             "lang" => {
                 if let Some(v) = prop.attributes.get("val") {
                     self.style.lang = Some(Arc::from(v.as_str()));
@@ -2060,6 +2249,7 @@ struct ParagraphAccumulator<'a> {
     has_any_border: bool,
     tabs_by_pos: BTreeMap<i32, ResolvedTabStop>,
     has_num_pr: bool,
+    char_indents: CharUnitIndents,
 }
 
 impl<'a> ParagraphAccumulator<'a> {
@@ -2077,6 +2267,7 @@ impl<'a> ParagraphAccumulator<'a> {
             has_any_border: false,
             tabs_by_pos: BTreeMap::new(),
             has_num_pr: false,
+            char_indents: CharUnitIndents::default(),
         }
     }
 
@@ -2104,6 +2295,9 @@ impl<'a> ParagraphAccumulator<'a> {
         self.style.indent_left_pt = 0.0;
         self.style.indent_first_line_pt = 0.0;
         self.style.indent_hanging_pt = 0.0;
+        self.char_indents.left_chars = None;
+        self.char_indents.first_line_chars = None;
+        self.char_indents.hanging_chars = None;
         self.style.flags &= !(PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM
             | PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM);
     }
@@ -2244,6 +2438,8 @@ impl<'a> ParagraphAccumulator<'a> {
             "mirrorIndents" => PARA_FLAG_MIRROR_INDENTS,
             "snapToGrid" => PARA_FLAG_SNAP_TO_GRID,
             "suppressLineNumbers" => PARA_FLAG_SUPPRESS_LINE_NUMBERS,
+            "topLinePunct" => PARA_FLAG_TOP_LINE_PUNCT,
+            "adjustRightInd" => PARA_FLAG_ADJUST_RIGHT_IND,
             _ => return,
         };
         set_flag_u32(&mut self.style.flags, bit, on_off_prop(prop));
@@ -2300,19 +2496,55 @@ impl<'a> ParagraphAccumulator<'a> {
 
     fn apply_ind(&mut self, prop: &OoxmlProperty) {
         let attrs = &prop.attributes;
+        let has_left_tw = attrs.contains_key("left") || attrs.contains_key("start");
+        let left_chars = attrs
+            .get("leftChars")
+            .or_else(|| attrs.get("startChars"))
+            .and_then(|r| parse_i32(r))
+            .map(|c| c.clamp(-50_000, 50_000));
         if let Some(raw) = attrs.get("left").or_else(|| attrs.get("start"))
             && let Some(tw) = parse_twips_measure(raw)
         {
             self.style.indent_left_pt = clamp_signed_pt(Twips(tw).to_points().value());
             self.style.flags |= PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM;
+            if left_chars.is_none() {
+                self.char_indents.left_chars = None;
+            }
         }
+        if let Some(lc) = left_chars {
+            self.char_indents.left_chars = Some(lc);
+            self.style.flags |= PARA_FLAG_INDENT_LEFT_OVERRIDES_NUM;
+        } else if has_left_tw {
+            self.char_indents.left_chars = None;
+        }
+
+        let has_right_tw = attrs.contains_key("right") || attrs.contains_key("end");
+        let right_chars = attrs
+            .get("rightChars")
+            .or_else(|| attrs.get("endChars"))
+            .and_then(|r| parse_i32(r))
+            .map(|c| c.clamp(-50_000, 50_000));
         if let Some(raw) = attrs.get("right").or_else(|| attrs.get("end"))
             && let Some(tw) = parse_twips_measure(raw)
         {
             self.style.indent_right_pt = clamp_signed_pt(Twips(tw).to_points().value());
             self.style.flags |= PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM;
+            if right_chars.is_none() {
+                self.char_indents.right_chars = None;
+            }
         }
-        if attrs.contains_key("hanging") || attrs.contains_key("firstLine") {
+        if let Some(rc) = right_chars {
+            self.char_indents.right_chars = Some(rc);
+            self.style.flags |= PARA_FLAG_INDENT_RIGHT_OVERRIDES_NUM;
+        } else if has_right_tw {
+            self.char_indents.right_chars = None;
+        }
+
+        if attrs.contains_key("hanging")
+            || attrs.contains_key("firstLine")
+            || attrs.contains_key("hangingChars")
+            || attrs.contains_key("firstLineChars")
+        {
             let hanging = attrs
                 .get("hanging")
                 .and_then(|r| parse_twips_measure(r))
@@ -2325,6 +2557,14 @@ impl<'a> ParagraphAccumulator<'a> {
                 .unwrap_or(0.0);
             self.style.indent_hanging_pt = hanging;
             self.style.indent_first_line_pt = first_line;
+            self.char_indents.hanging_chars = attrs
+                .get("hangingChars")
+                .and_then(|r| parse_i32(r))
+                .map(|c| c.clamp(0, 50_000));
+            self.char_indents.first_line_chars = attrs
+                .get("firstLineChars")
+                .and_then(|r| parse_i32(r))
+                .map(|c| c.clamp(-50_000, 50_000));
             self.style.flags |= PARA_FLAG_INDENT_FIRST_LINE_OVERRIDES_NUM;
         }
     }
@@ -2427,6 +2667,16 @@ impl<'a> ParagraphAccumulator<'a> {
                     .get_or_insert_with(|| Arc::new(ParagraphStyleExtra::default())),
             );
             extra.mark_run_style = Some((*mrs).clone());
+        }
+        if !self.char_indents.is_empty() {
+            let extra = Arc::make_mut(
+                self.style
+                    .extra
+                    .get_or_insert_with(|| Arc::new(ParagraphStyleExtra::default())),
+            );
+            extra.char_indents = Some(self.char_indents);
+            let fallback_unit = f64::from(self.style.default_run_style.font_size_pt.max(1.0));
+            self.style.apply_char_unit_indents(fallback_unit);
         }
         if self.has_any_border {
             self.style.borders = Some(Arc::new(self.borders));
@@ -3209,6 +3459,99 @@ fn parse_default_tab_stop_pt(settings_root: Option<&OoxmlElement>) -> f64 {
         .filter(|&v| v > 0)
         .unwrap_or(DEFAULT_TAB_STOP_TWIPS);
     Twips(twips).to_points().value()
+}
+
+fn parse_theme_east_asia_lang(settings_root: Option<&OoxmlElement>) -> Option<String> {
+    settings_root
+        .and_then(|root| find_wml_child(root, "themeFontLang"))
+        .and_then(|el| el.wml_attr("eastAsia"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "x-none")
+        .map(ToOwned::to_owned)
+}
+
+fn parse_kinsoku_settings(settings_root: Option<&OoxmlElement>) -> KinsokuSettings {
+    let Some(root) = settings_root else {
+        return KinsokuSettings::default();
+    };
+    let mut out = KinsokuSettings::default();
+    for child in &root.children {
+        let Some(el) = child.as_element() else {
+            continue;
+        };
+        if el.namespace != XmlNamespace::Wml {
+            continue;
+        }
+        match el.local_name.as_ref() {
+            "strictFirstAndLastChars" => {
+                out.strict_first_and_last_chars = el.wml_attr("val").is_none_or(on_off_str);
+            }
+            "noLineBreaksBefore" if out.no_line_breaks_before.len() < MAX_KINSOKU_SETTINGS_ENTRIES => {
+                push_kinsoku_entry(el, &mut out.no_line_breaks_before);
+            }
+            "noLineBreaksAfter" if out.no_line_breaks_after.len() < MAX_KINSOKU_SETTINGS_ENTRIES => {
+                push_kinsoku_entry(el, &mut out.no_line_breaks_after);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn push_kinsoku_entry(el: &OoxmlElement, target: &mut Vec<(Option<String>, String)>) {
+    let Some(val) = el.wml_attr("val") else {
+        return;
+    };
+    let bounded_val: String = val.chars().take(MAX_KINSOKU_CHARS_LEN).collect();
+    let lang = el
+        .wml_attr("lang")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "x-none");
+    target.push((lang, bounded_val));
+}
+
+fn lookup_kinsoku_list<'a>(
+    entries: &'a [(Option<String>, String)],
+    locale: CjkLocale,
+    lang_tag: Option<&str>,
+) -> Option<&'a str> {
+    if entries.is_empty() {
+        return None;
+    }
+    if let Some(tag) = lang_tag.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) {
+        if let Some((_, v)) = entries.iter().find(|(l, _)| l.as_deref() == Some(tag.as_str())) {
+            return Some(v.as_str());
+        }
+        let primary = tag.split('-').next().unwrap_or("");
+        if let Some((_, v)) = entries.iter().find(|(l, _)| {
+            l.as_deref()
+                .is_some_and(|k| k == primary || k.split('-').next() == Some(primary))
+        }) {
+            return Some(v.as_str());
+        }
+    }
+    if locale != CjkLocale::Generic
+        && let Some((_, v)) = entries
+            .iter()
+            .find(|(l, _)| l.as_deref().and_then(CjkLocale::from_lang_tag) == Some(locale))
+    {
+        return Some(v.as_str());
+    }
+    entries
+        .iter()
+        .find(|(l, _)| l.is_none())
+        .map(|(_, v)| v.as_str())
+}
+
+fn hash_kinsoku_settings(h: &mut Sha256, ks: &KinsokuSettings) {
+    h.update([u8::from(ks.strict_first_and_last_chars)]);
+    for list in [&ks.no_line_breaks_before, &ks.no_line_breaks_after] {
+        h.update((list.len() as u64).to_le_bytes());
+        for (lang, val) in list {
+            hash_opt_str(h, lang.as_deref());
+            hash_opt_str(h, Some(val.as_str()));
+        }
+    }
 }
 
 pub(crate) fn find_wml_child<'a>(elem: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
@@ -4052,5 +4395,99 @@ mod tests {
                 < 0.1
         );
         assert!(r_bot[1].baseline_y_pt > l_bot.baseline_y_pt);
+    }
+
+    #[test]
+    fn ea_paragraph_run_indents_and_kinsoku_settings_parse_and_cascade() {
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:pPr><w:ind w:leftChars="200" w:firstLineChars="150"/></w:pPr>
+                    <w:rPr><w:sz w:val="24"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="TwipsChild">
+                    <w:basedOn w:val="Normal"/>
+                    <w:pPr><w:ind w:left="720"/><w:topLinePunct/><w:adjustRightInd w:val="0"/></w:pPr>
+                    <w:rPr><w:snapToGrid w:val="0"/></w:rPr>
+                </w:style>
+            </w:styles>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Base</w:t></w:r></w:p>
+                <w:p><w:pPr><w:pStyle w:val="TwipsChild"/></w:pPr><w:r><w:t>Child</w:t></w:r></w:p>
+                <w:p><w:pPr><w:ind w:start="360" w:startChars="250" w:endChars="100" w:hangingChars="150"/></w:pPr><w:r><w:t>Override</w:t></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let empty_settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let custom_settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}">
+                <w:themeFontLang w:val="en-US" w:eastAsia="ja-JP"/>
+                <w:noLineBreaksBefore w:lang="ja-JP" w:val="。、★"/>
+                <w:noLineBreaksAfter w:lang="ja-JP" w:val="「☆"/>
+            </w:settings>"#
+        );
+
+        let pkg_empty = build_test_pkg(&doc, &styles, &empty_settings, None, None);
+        let pkg_custom = build_test_pkg(&doc, &styles, &custom_settings, None, None);
+        let theme = ThemeCatalog::default();
+        let compat_empty = CompatibilityProfile::from_package(&pkg_empty);
+        let compat_custom = CompatibilityProfile::from_package(&pkg_custom);
+        let c_empty = StyleCascade::from_package(&pkg_empty, &theme, &compat_empty);
+        let c_custom = StyleCascade::from_package(&pkg_custom, &theme, &compat_custom);
+
+        assert_ne!(c_empty.cache_token(), c_custom.cache_token());
+        assert_eq!(c_custom.default_east_asia_lang(), Some("ja-JP"));
+        assert!((c_custom.default_ea_font_size_pt() - 12.0).abs() < 1e-6);
+        assert_eq!(
+            c_custom
+                .kinsoku_settings()
+                .start_forbidden_override(super::CjkLocale::JaJp, Some("ja-JP")),
+            Some("。、★")
+        );
+        assert_eq!(
+            c_custom
+                .kinsoku_settings()
+                .end_forbidden_override(super::CjkLocale::JaJp, Some("ja-JP")),
+            Some("「☆")
+        );
+
+        let p_normal = c_custom.resolve_paragraph(Some("Normal"), None, None);
+        assert!(!p_normal.top_line_punct());
+        assert!(p_normal.adjust_right_ind());
+        assert!(p_normal.default_run_style.snap_to_grid());
+        assert!((p_normal.indent_left_pt - 24.0).abs() < 1e-6);
+        assert!((p_normal.indent_first_line_pt - 18.0).abs() < 1e-6);
+
+        // Child overriding with twips `left="720"` clears inherited `leftChars="200"` while keeping `firstLineChars="150"`.
+        let p_child = c_custom.resolve_paragraph(Some("TwipsChild"), None, None);
+        assert!(p_child.top_line_punct());
+        assert!(!p_child.adjust_right_ind());
+        assert!(!p_child.default_run_style.snap_to_grid());
+        assert!((p_child.indent_left_pt - 36.0).abs() < 1e-6);
+        assert!((p_child.indent_first_line_pt - 18.0).abs() < 1e-6);
+
+        // Paragraph with startChars overriding start twips and hangingChars overriding inherited firstLineChars.
+        let main_part = pkg_custom.main_part();
+        let root = main_part.root.as_ref();
+        let body = crate::line_break::find_body_element(root).expect("body");
+        let p3 = body
+            .children
+            .iter()
+            .filter_map(rocx_store::OoxmlNode::as_element)
+            .nth(2)
+            .expect("p3");
+        let p3_pr = crate::cascade::find_wml_child(p3, "pPr");
+        let mut p_override = c_custom.resolve_paragraph(None, p3_pr, None);
+        assert!((p_override.indent_left_pt - 30.0).abs() < 1e-6);
+        assert!((p_override.indent_right_pt - 12.0).abs() < 1e-6);
+        assert!((p_override.indent_hanging_pt - 18.0).abs() < 1e-6);
+        assert!((p_override.indent_first_line_pt - 0.0).abs() < 1e-6);
+
+        // Re-applying with a section char_unit of 14.0 pt scales all char-unit indents cleanly.
+        p_override.apply_char_unit_indents(14.0);
+        assert!((p_override.indent_left_pt - 35.0).abs() < 1e-6);
+        assert!((p_override.indent_right_pt - 14.0).abs() < 1e-6);
+        assert!((p_override.indent_hanging_pt - 21.0).abs() < 1e-6);
     }
 }

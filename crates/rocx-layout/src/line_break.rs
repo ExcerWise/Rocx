@@ -32,11 +32,11 @@ use unicode_script::{Script, UnicodeScript};
 
 use crate::LayoutError;
 use crate::cascade::{
-    DropCapLayoutSpec, FrameAlign, FrameHAnchor, FrameHeightRule, FrameVAnchor, FrameWrap,
-    HighlightColor, LineSpacing, LineSpacingRule, ParagraphAlignment, ParagraphTextAlignment,
-    ResolvedBorderEdge, ResolvedFramePr, ResolvedParagraphStyle, ResolvedRunStyle, ResolvedTabStop,
-    StyleCascade, TabStopAlignment, TabStopLeader, UnderlineStyle, VerticalAlign,
-    effective_p_pr_for_mode,
+    CjkLocale, DropCapLayoutSpec, FrameAlign, FrameHAnchor, FrameHeightRule, FrameVAnchor,
+    FrameWrap, HighlightColor, KinsokuSettings, LineSpacing, LineSpacingRule, ParagraphAlignment,
+    ParagraphTextAlignment, ResolvedBorderEdge, ResolvedFramePr, ResolvedParagraphStyle,
+    ResolvedRunStyle, ResolvedTabStop, StyleCascade, TabStopAlignment, TabStopLeader,
+    UnderlineStyle, VerticalAlign, effective_p_pr_for_mode,
 };
 use crate::compat::{CompatibilityModeClass, CompatibilityProfile, CompatibilityRule};
 use crate::drawing::{
@@ -87,8 +87,8 @@ use crate::numbering::{
 use crate::omml::{OmmlLayoutContext, OmmlParaAlign, layout_omml_root, shift_math_layout_box};
 pub(crate) use crate::section::SectionSpec;
 use crate::section::{
-    PageBordersZOrder, PageVerticalAlign, SectionBreakType, SectionStorySlice,
-    apply_band_vertical_alignment, emit_column_separators, emit_page_borders,
+    CharGridSpec, DocGridType, PageBordersZOrder, PageVerticalAlign, SectionBreakType,
+    SectionStorySlice, apply_band_vertical_alignment, emit_column_separators, emit_page_borders,
     group_blocks_into_sections, is_section_continuous_balanced, parse_section_spec,
     read_section_settings, shift_blocks_xy, shift_drawing_box, shift_line_contents_xy, shift_rect,
 };
@@ -1123,6 +1123,8 @@ pub(crate) struct ParagraphReflowData {
     pub(crate) default_tab_stop_pt: f64,
     pub(crate) para_has_cjk: bool,
     pub(crate) effective_grid_pitch: Option<f64>,
+    pub(crate) char_grid: CharGridSpec,
+    pub(crate) default_ea_font_size_pt: f64,
     pub(crate) display_math_align: Option<OmmlParaAlign>,
     pub(crate) change_markers: Vec<ParaChangeMarker>,
     pub(crate) ppr_change_author: Option<AuthorColorIndex>,
@@ -1297,6 +1299,7 @@ fn build_pending_items_with_depth(
                     style_meta: env.read.style_meta,
                     in_table_cell: false,
                     grid_pitch_pt: None,
+                    char_grid: CharGridSpec::default(),
                     note_marks: opts.note_ctx.note_marks,
                     active_note_id: opts.note_ctx.active_note_id,
                     read_env: Some(env.read),
@@ -1845,6 +1848,7 @@ fn build_single_pass_block(
                 style_meta: pass.read.style_meta,
                 in_table_cell: false,
                 grid_pitch_pt: sec.spec.grid_pitch_pt,
+                char_grid: sec.spec.char_grid_spec(),
                 note_marks: Some(pass.note_marks),
                 active_note_id: None,
                 read_env: Some(pass.read),
@@ -2299,6 +2303,7 @@ fn build_synthesized_toc_row(
         style_meta: args.pass.read.style_meta,
         in_table_cell: false,
         grid_pitch_pt: args.grid_pitch_pt,
+        char_grid: CharGridSpec::default(),
         note_marks: Some(args.pass.note_marks),
         active_note_id: None,
         read_env: Some(args.pass.read),
@@ -2534,6 +2539,7 @@ pub(crate) struct BuildParagraphInput<'a> {
     pub(crate) style_meta: &'a StyleCatalogMeta,
     pub(crate) in_table_cell: bool,
     pub(crate) grid_pitch_pt: Option<f64>,
+    pub(crate) char_grid: CharGridSpec,
     pub(crate) note_marks: Option<&'a ResolvedNoteMarks>,
     pub(crate) active_note_id: Option<(bool, i32)>,
     pub(crate) read_env: Option<FlowReadEnv<'a>>,
@@ -2693,6 +2699,7 @@ pub(crate) fn build_paragraph_lines(
         style_meta,
         in_table_cell,
         grid_pitch_pt,
+        char_grid,
         note_marks,
         active_note_id,
         read_env,
@@ -2716,12 +2723,17 @@ pub(crate) fn build_paragraph_lines(
         });
         f64::from(dc.lines) * ref_h
     });
-    let para_style = match (base_para_style.drop_cap.as_ref(), drop_cap_target_h) {
+    let mut para_style = match (base_para_style.drop_cap.as_ref(), drop_cap_target_h) {
         (Some(dc), Some(target_h)) => {
             normalize_drop_cap_style(&base_para_style, dc, target_h, measurer)
         }
         _ => base_para_style,
     };
+    let char_indent_unit = char_grid.char_indent_unit_pt(
+        f64::from(para_style.default_run_style.font_size_pt),
+        cascade.default_ea_font_size_pt(),
+    );
+    para_style.apply_char_unit_indents(char_indent_unit);
     let is_rtl = para_style.bidi();
     let part_id = pre.story.part_id.clone();
     let paragraph_id = pre.story.element.id;
@@ -2840,7 +2852,9 @@ pub(crate) fn build_paragraph_lines(
     };
     let (empty_h, empty_asc) =
         compute_empty_line_metrics(&para_style, compat, measurer, effective_grid_pitch);
-    let empty_caret_x_rel = compute_empty_caret_x_rel(&para_style, col_width);
+    let char_grid_pitch_pt = char_grid.char_pitch_pt(cascade.default_ea_font_size_pt());
+    let empty_caret_x_rel =
+        compute_empty_caret_x_rel(&para_style, col_width, char_grid_pitch_pt);
 
     let has_section_break = pre.story.sect_pr.is_some();
     let paragraph_composer = read_env
@@ -2864,6 +2878,10 @@ pub(crate) fn build_paragraph_lines(
         empty_height_pt: empty_h,
         para_has_cjk,
         grid_pitch_pt: effective_grid_pitch,
+        char_grid,
+        default_ea_font_size_pt: cascade.default_ea_font_size_pt(),
+        kinsoku_settings: cascade.kinsoku_settings(),
+        default_ea_lang: cascade.default_east_asia_lang(),
         note_marks,
         active_note_id,
         display_math_align,
@@ -2961,6 +2979,8 @@ pub(crate) fn build_paragraph_lines(
             default_tab_stop_pt: cascade.default_tab_stop_pt(),
             para_has_cjk,
             effective_grid_pitch,
+            char_grid,
+            default_ea_font_size_pt: cascade.default_ea_font_size_pt(),
             display_math_align,
             change_markers: pre.walked.change_markers.clone(),
             ppr_change_author: pre.walked.ppr_change_author,
@@ -3056,8 +3076,13 @@ fn compute_bookmark_texts(
     out
 }
 
-fn compute_empty_caret_x_rel(para_style: &ResolvedParagraphStyle, col_width: f64) -> f64 {
-    let (start_rel, end_rel) = line_visual_horizontal_bounds(para_style, col_width, 0);
+fn compute_empty_caret_x_rel(
+    para_style: &ResolvedParagraphStyle,
+    col_width: f64,
+    char_grid_pitch_pt: Option<f64>,
+) -> f64 {
+    let (start_rel, end_rel) =
+        line_visual_horizontal_bounds(para_style, col_width, 0, char_grid_pitch_pt);
     match effective_line_alignment(para_style) {
         ParagraphAlignment::Center => start_rel + (end_rel - start_rel) * 0.5,
         ParagraphAlignment::Right => end_rel,
@@ -3621,6 +3646,10 @@ pub(crate) struct LineBuildCtx<'a> {
     pub(crate) empty_height_pt: f64,
     pub(crate) para_has_cjk: bool,
     pub(crate) grid_pitch_pt: Option<f64>,
+    pub(crate) char_grid: CharGridSpec,
+    pub(crate) default_ea_font_size_pt: f64,
+    pub(crate) kinsoku_settings: &'a KinsokuSettings,
+    pub(crate) default_ea_lang: Option<&'a str>,
     pub(crate) note_marks: Option<&'a ResolvedNoteMarks>,
     pub(crate) active_note_id: Option<(bool, i32)>,
     pub(crate) display_math_align: Option<OmmlParaAlign>,
@@ -3632,6 +3661,24 @@ pub(crate) struct LineBuildCtx<'a> {
     pub(crate) paragraph_composer: ParagraphComposerMode,
     pub(crate) hyphenation: HyphenationSettings,
     pub(crate) hyphenators: &'a HyphenatorRegistry,
+}
+
+pub(crate) static EMPTY_KINSOKU_SETTINGS: &KinsokuSettings = &KinsokuSettings {
+    no_line_breaks_before: Vec::new(),
+    no_line_breaks_after: Vec::new(),
+    strict_first_and_last_chars: false,
+};
+
+impl LineBuildCtx<'_> {
+    pub(crate) fn char_grid_pitch_pt(&self) -> Option<f64> {
+        self.char_grid.char_pitch_pt(self.default_ea_font_size_pt)
+    }
+
+    pub(crate) const fn is_char_grid_active(&self, run_style: &ResolvedRunStyle) -> bool {
+        self.char_grid.grid_type.uses_char_grid()
+            && self.para_style.snap_to_grid()
+            && run_style.snap_to_grid()
+    }
 }
 
 pub(crate) fn resolve_note_ref_label(
@@ -3820,6 +3867,7 @@ fn consume_next_line_atoms(
         0.0
     };
     let mut prev_text_end: Option<(char, ResolvedRunStyle)> = None;
+    let mut top_punct_bonus: Option<f64> = None;
 
     while *atom_idx < work.len() {
         match work[*atom_idx].clone() {
@@ -3929,17 +3977,46 @@ fn consume_next_line_atoms(
                     .as_ref()
                     .and_then(|(pc, ps)| {
                         txt.text.chars().next().map(|fc| {
-                            cjk_boundary_gap(*pc, ps, fc, &txt.style, ctx.para_style, ctx.compat)
+                            cjk_boundary_gap(
+                                *pc,
+                                ps,
+                                fc,
+                                &txt.style,
+                                ctx.para_style,
+                                ctx.compat,
+                                ctx.char_grid.grid_type,
+                            )
                         })
                     })
                     .unwrap_or(0.0);
+                let top_bonus =
+                    resolve_line_top_punct_bonus(ctx, &cur, &txt, &mut top_punct_bonus)?;
+                let eff_avail = avail + top_bonus;
                 let full_w = measure_text_advance(ctx, &txt.text, &txt.style)?;
                 let fit_w = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) {
                     full_w
                 } else {
                     measure_text_advance(ctx, txt.text.trim_end_matches(' '), &txt.style)?
                 };
-                if cur_w + boundary_gap + fit_w <= avail + 1e-6 || txt.text.is_empty() {
+                let fits_line = cur_w + boundary_gap + fit_w <= eff_avail + 1e-6
+                    || txt.text.is_empty()
+                    || atom_fits_with_overflow_punct(
+                        ctx,
+                        &txt,
+                        cur_w + boundary_gap,
+                        fit_w,
+                        eff_avail,
+                    )?;
+                if fits_line {
+                    if let Some(split) = peek_cross_atom_kinsoku_split(
+                        ctx,
+                        work,
+                        *atom_idx,
+                        &txt,
+                        (cur_w + boundary_gap, fit_w, eff_avail),
+                    )? {
+                        return apply_split_outcome(work, atom_idx, cur, split);
+                    }
                     cur_w += boundary_gap + full_w;
                     if let Some(last_ch) = txt.text.chars().last() {
                         prev_text_end = Some((last_ch, txt.style.clone()));
@@ -3947,14 +4024,14 @@ fn consume_next_line_atoms(
                     cur.push(LineAtom::Text(txt));
                     *atom_idx += 1;
                 } else {
-                    let rem = (avail - cur_w - boundary_gap).max(0.0);
+                    let rem = (eff_avail - cur_w - boundary_gap).max(0.0);
                     let split = split_text_atom_at_width(
                         ctx,
                         &txt,
                         LineSplitInputs {
                             cur_w,
                             boundary_gap,
-                            avail,
+                            avail: eff_avail,
                             rem,
                             line_idx,
                             allow_auto_hyphen,
@@ -3962,30 +4039,7 @@ fn consume_next_line_atoms(
                             cur_atoms: &cur,
                         },
                     )?;
-                    let ended_with_hyphen = split.synthetic_hyphen.is_some();
-                    if let Some(head) = split.head {
-                        cur.push(LineAtom::Text(head));
-                    }
-                    if let Some(syn_hyphen) = split.synthetic_hyphen {
-                        cur.push(LineAtom::Text(syn_hyphen));
-                    }
-                    let replaced_atom = if let Some(tail) = split.tail
-                        && !tail.text.is_empty()
-                    {
-                        let orig = std::mem::replace(&mut work[*atom_idx], LineAtom::Text(tail));
-                        Some((*atom_idx, orig))
-                    } else {
-                        *atom_idx += 1;
-                        None
-                    };
-                    return Ok(ConsumedLineStep {
-                        atoms: cur,
-                        ended_manual: false,
-                        ended_page: false,
-                        ended_with_hyphen,
-                        had_emergency_break: split.had_emergency_break,
-                        replaced_atom,
-                    });
+                    return apply_split_outcome(work, atom_idx, cur, split);
                 }
             }
         }
@@ -4134,7 +4188,15 @@ fn measure_first_unbreakable_after_tab(
                     .as_ref()
                     .and_then(|(pc, ps)| {
                         txt.text.chars().next().map(|fc| {
-                            cjk_boundary_gap(*pc, ps, fc, &txt.style, ctx.para_style, ctx.compat)
+                            cjk_boundary_gap(
+                                *pc,
+                                ps,
+                                fc,
+                                &txt.style,
+                                ctx.para_style,
+                                ctx.compat,
+                                ctx.char_grid.grid_type,
+                            )
                         })
                     })
                     .unwrap_or(0.0);
@@ -4248,7 +4310,15 @@ fn measure_following_tab_segment(
                     .as_ref()
                     .and_then(|(pc, ps)| {
                         txt.text.chars().next().map(|fc| {
-                            cjk_boundary_gap(*pc, ps, fc, &txt.style, ctx.para_style, ctx.compat)
+                            cjk_boundary_gap(
+                                *pc,
+                                ps,
+                                fc,
+                                &txt.style,
+                                ctx.para_style,
+                                ctx.compat,
+                                ctx.char_grid.grid_type,
+                            )
                         })
                     })
                     .unwrap_or(0.0);
@@ -4327,8 +4397,112 @@ pub(crate) fn is_mid_hangul_word_break(text: &str, byte_idx: usize) -> bool {
     prev.script() == Script::Hangul && next.script() == Script::Hangul
 }
 
-fn is_ea_kinsoku_start_forbidden(ch: char) -> bool {
+pub(crate) fn is_ea_opening_punct(ch: char) -> bool {
     matches!(
+        ch,
+        '「' | '『' | '（' | '【' | '〈' | '《' | '〔' | '｛' | '［' | '〘' | '〖' | '〝' | '‘' | '“'
+    )
+}
+
+pub(crate) fn is_ea_overflow_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        '、' | '。'
+            | '，'
+            | '．'
+            | '！'
+            | '？'
+            | '：'
+            | '；'
+            | '」'
+            | '』'
+            | '）'
+            | '】'
+            | '〉'
+            | '》'
+            | '〕'
+            | '｝'
+            | '］'
+            | '・'
+            | '…'
+            | '‥'
+            | '〜'
+            | '～'
+    )
+}
+
+fn is_cjk_kinsoku_candidate_char(ch: char) -> bool {
+    is_east_asian_script(ch.script())
+        || is_ea_overflow_punct(ch)
+        || is_ea_opening_punct(ch)
+        || matches!(
+            ch,
+            'ー' | 'ｰ'
+                | 'ゝ'
+                | 'ゞ'
+                | 'ヽ'
+                | 'ヾ'
+                | '々'
+                | '〻'
+                | '￥'
+                | '＄'
+                | '₩'
+                | '￦'
+                | '〒'
+                | '＃'
+        )
+}
+
+pub(crate) fn is_overflow_punct_enabled(ctx: &LineBuildCtx<'_>) -> bool {
+    let word97 = ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
+    ctx.para_style.overflow_punct()
+        && !ctx.compat.applies(CompatibilityRule::DoNotWrapTextWithPunct)
+        && !word97
+}
+
+fn is_asian_break_rules_active(ctx: &LineBuildCtx<'_>) -> bool {
+    let word97 = ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
+    ctx.compat.applies(CompatibilityRule::UseAsianBreakRules) || (ctx.para_style.kinsoku() && !word97)
+}
+
+pub(crate) fn resolve_run_cjk_locale<'a>(
+    style: &'a ResolvedRunStyle,
+    para_style: &'a ResolvedParagraphStyle,
+    doc_ea_lang: Option<&'a str>,
+    ch_hint: Option<char>,
+) -> (CjkLocale, Option<&'a str>) {
+    let raw_tag = style
+        .lang_east_asia()
+        .or_else(|| {
+            style
+                .lang
+                .as_deref()
+                .filter(|t| CjkLocale::from_lang_tag(t).is_some())
+        })
+        .or_else(|| para_style.default_run_style.lang_east_asia())
+        .or_else(|| {
+            para_style
+                .default_run_style
+                .lang
+                .as_deref()
+                .filter(|t| CjkLocale::from_lang_tag(t).is_some())
+        })
+        .or(doc_ea_lang);
+    if let Some(tag) = raw_tag
+        && let Some(loc) = CjkLocale::from_lang_tag(tag)
+    {
+        return (loc, Some(tag));
+    }
+    let fallback = match ch_hint.map(|ch| ch.script()) {
+        Some(Script::Hiragana | Script::Katakana) => CjkLocale::JaJp,
+        Some(Script::Hangul) => CjkLocale::KoKr,
+        _ => CjkLocale::Generic,
+    };
+    (fallback, raw_tag)
+}
+
+fn is_default_kinsoku_start_forbidden(ch: char, locale: CjkLocale) -> bool {
+    if matches!(
         ch,
         '。' | '、'
             | '，'
@@ -4340,25 +4514,371 @@ fn is_ea_kinsoku_start_forbidden(ch: char) -> bool {
             | '〉'
             | '》'
             | '〕'
+            | '｝'
+            | '］'
             | '！'
             | '？'
             | '：'
             | '；'
             | '・'
-            | 'ー'
-            | 'っ'
-            | 'ゃ'
-            | 'ゅ'
-            | 'ょ'
-            | 'ッ'
-            | 'ャ'
-            | 'ュ'
-            | 'ョ'
-    )
+            | '’'
+            | '”'
+            | '…'
+            | '‥'
+            | '〜'
+            | '～'
+            | '％'
+            | '‰'
+            | '°'
+            | '′'
+            | '″'
+            | '℃'
+    ) {
+        return true;
+    }
+    match locale {
+        CjkLocale::JaJp | CjkLocale::Generic => matches!(
+            ch,
+            'ー' | 'ｰ'
+                | '･'
+                | 'ゝ'
+                | 'ゞ'
+                | 'ヽ'
+                | 'ヾ'
+                | '々'
+                | '〻'
+                | 'ぁ'
+                | 'ぃ'
+                | 'ぅ'
+                | 'ぇ'
+                | 'ぉ'
+                | 'っ'
+                | 'ゃ'
+                | 'ゅ'
+                | 'ょ'
+                | 'ゎ'
+                | 'ゕ'
+                | 'ゖ'
+                | 'ァ'
+                | 'ィ'
+                | 'ゥ'
+                | 'ェ'
+                | 'ォ'
+                | 'ッ'
+                | 'ャ'
+                | 'ュ'
+                | 'ョ'
+                | 'ヮ'
+                | 'ヵ'
+                | 'ヶ'
+                | '〙'
+                | '〗'
+                | '»'
+                | '›'
+                | '｠'
+                | '‐'
+        ),
+        CjkLocale::ZhCn => matches!(ch, '·' | '—'),
+        CjkLocale::ZhTw => matches!(
+            ch,
+            '·' | '—' | '︶' | '︸' | '︹' | '︺' | '︿' | '﹀' | '︽' | '︾' | '﹁' | '﹂' | '﹃' | '﹄'
+        ),
+        CjkLocale::KoKr => matches!(ch, '·'),
+    }
 }
 
-fn is_ea_kinsoku_end_forbidden(ch: char) -> bool {
-    matches!(ch, '「' | '『' | '（' | '【' | '〈' | '《' | '〔')
+fn is_default_kinsoku_end_forbidden(ch: char, locale: CjkLocale) -> bool {
+    if matches!(
+        ch,
+        '「' | '『' | '（' | '【' | '〈' | '《' | '〔' | '｛' | '［' | '‘' | '“'
+    ) {
+        return true;
+    }
+    match locale {
+        CjkLocale::JaJp | CjkLocale::Generic => {
+            matches!(ch, '〘' | '〖' | '«' | '‹' | '｟' | '〝' | '￥' | '＄' | '£' | '€' | '〒' | '＃')
+        }
+        CjkLocale::ZhCn => matches!(ch, '￥' | '＄' | '£' | '€' | '№'),
+        CjkLocale::ZhTw => matches!(
+            ch,
+            '︵' | '︷' | '︹' | '︿' | '︽' | '﹁' | '﹃' | '￥' | '＄' | '£' | '€'
+        ),
+        CjkLocale::KoKr => matches!(ch, '₩' | '￦' | '￥' | '＄' | '£' | '€'),
+    }
+}
+
+pub(crate) fn is_kinsoku_break_forbidden(
+    ctx: &LineBuildCtx<'_>,
+    prev_ch: char,
+    prev_style: &ResolvedRunStyle,
+    next_ch: char,
+    next_style: &ResolvedRunStyle,
+) -> bool {
+    if !is_asian_break_rules_active(ctx) {
+        return false;
+    }
+    let (end_loc, end_tag) =
+        resolve_run_cjk_locale(prev_style, ctx.para_style, ctx.default_ea_lang, Some(prev_ch));
+    let end_forbid = if let Some(custom) = ctx.kinsoku_settings.end_forbidden_override(end_loc, end_tag)
+    {
+        custom.contains(prev_ch)
+    } else {
+        is_default_kinsoku_end_forbidden(prev_ch, end_loc)
+    };
+    if end_forbid {
+        return true;
+    }
+    let (start_loc, start_tag) =
+        resolve_run_cjk_locale(next_style, ctx.para_style, ctx.default_ea_lang, Some(next_ch));
+    if let Some(custom) = ctx
+        .kinsoku_settings
+        .start_forbidden_override(start_loc, start_tag)
+    {
+        custom.contains(next_ch)
+    } else {
+        is_default_kinsoku_start_forbidden(next_ch, start_loc)
+    }
+}
+
+pub(crate) fn collect_text_break_candidates<'a>(
+    ctx: &LineBuildCtx<'_>,
+    text: &str,
+    style_at_byte: impl Fn(usize) -> &'a ResolvedRunStyle,
+) -> Vec<usize> {
+    let word97 = ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
+    let word_wrap = ctx.para_style.word_wrap() && !word97;
+    let asian_rules = is_asian_break_rules_active(ctx);
+    let mut out = Vec::new();
+    for (byte_idx, kind) in linebreaks(text) {
+        if byte_idx == 0 || byte_idx >= text.len() {
+            continue;
+        }
+        if kind == BreakOpportunity::Mandatory && text[..byte_idx].ends_with('\n') {
+            continue;
+        }
+        if word_wrap && is_mid_hangul_word_break(text, byte_idx) {
+            continue;
+        }
+        let Some(prev_ch) = text[..byte_idx].chars().next_back() else {
+            continue;
+        };
+        let Some(next_ch) = text[byte_idx..].chars().next() else {
+            continue;
+        };
+        let prev_style = style_at_byte(byte_idx.saturating_sub(1));
+        let next_style = style_at_byte(byte_idx);
+        if is_kinsoku_break_forbidden(ctx, prev_ch, prev_style, next_ch, next_style) {
+            continue;
+        }
+        out.push(byte_idx);
+    }
+    let has_override = !ctx.kinsoku_settings.strict_first_and_last_chars
+        && (!ctx.kinsoku_settings.no_line_breaks_before.is_empty()
+            || !ctx.kinsoku_settings.no_line_breaks_after.is_empty());
+    if !asian_rules || has_override {
+        for (byte_idx, next_ch) in text.char_indices().skip(1) {
+            let Some(prev_ch) = text[..byte_idx].chars().next_back() else {
+                continue;
+            };
+            if !(is_cjk_kinsoku_candidate_char(prev_ch) && is_cjk_kinsoku_candidate_char(next_ch)) {
+                continue;
+            }
+            if word_wrap && is_mid_hangul_word_break(text, byte_idx) {
+                continue;
+            }
+            let prev_style = style_at_byte(byte_idx.saturating_sub(1));
+            let next_style = style_at_byte(byte_idx);
+            if !is_kinsoku_break_forbidden(ctx, prev_ch, prev_style, next_ch, next_style)
+                && let Err(pos) = out.binary_search(&byte_idx)
+            {
+                out.insert(pos, byte_idx);
+            }
+        }
+    }
+    out
+}
+
+fn resolve_line_top_punct_bonus(
+    ctx: &LineBuildCtx<'_>,
+    cur: &[LineAtom],
+    txt: &TextAtom,
+    cached_bonus: &mut Option<f64>,
+) -> Result<f64, LayoutError> {
+    if let Some(b) = *cached_bonus {
+        return Ok(b);
+    }
+    if cur.iter().any(atom_has_visible_width)
+        || !ctx.para_style.top_line_punct()
+        || ctx.para_style.bidi()
+        || ctx.vertical_mode != VerticalLayoutMode::Horizontal
+    {
+        return Ok(0.0);
+    }
+    if let Some(first_ch) = txt.text.chars().next()
+        && is_ea_opening_punct(first_ch)
+    {
+        let mut buf = [0u8; 4];
+        let adv = measure_text_advance(ctx, first_ch.encode_utf8(&mut buf), &txt.style)?;
+        let bonus = (adv * 0.5).max(0.0);
+        *cached_bonus = Some(bonus);
+        return Ok(bonus);
+    }
+    *cached_bonus = Some(0.0);
+    Ok(0.0)
+}
+
+fn atom_has_visible_width(atom: &LineAtom) -> bool {
+    match atom {
+        LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => false,
+        LineAtom::Text(t) => !t.text.is_empty(),
+        _ => true,
+    }
+}
+
+fn atom_fits_with_overflow_punct(
+    ctx: &LineBuildCtx<'_>,
+    txt: &TextAtom,
+    cur_used_w: f64,
+    fit_w: f64,
+    avail: f64,
+) -> Result<bool, LayoutError> {
+    if !is_overflow_punct_enabled(ctx) {
+        return Ok(false);
+    }
+    let trimmed = if ctx.compat.applies(CompatibilityRule::WrapTrailSpaces) {
+        txt.text.as_str()
+    } else {
+        txt.text.trim_end_matches(' ')
+    };
+    let Some(last_ch) = trimmed.chars().next_back() else {
+        return Ok(false);
+    };
+    if !is_ea_overflow_punct(last_ch) {
+        return Ok(false);
+    }
+    let prefix = &trimmed[..trimmed.len() - last_ch.len_utf8()];
+    let prefix_w = measure_text_advance(ctx, prefix, &txt.style)?;
+    let punct_w = (fit_w - prefix_w).max(0.0);
+    let max_hang = f64::from(effective_run_font_size(&txt.style)) * 1.05;
+    Ok(cur_used_w + prefix_w <= avail + 1e-6 && punct_w <= max_hang + 1e-6)
+}
+
+fn apply_split_outcome(
+    work: &mut [LineAtom],
+    atom_idx: &mut usize,
+    mut cur: Vec<LineAtom>,
+    split: SplitTextOutcome,
+) -> Result<ConsumedLineStep, LayoutError> {
+    let ended_with_hyphen = split.synthetic_hyphen.is_some();
+    if let Some(head) = split.head {
+        cur.push(LineAtom::Text(head));
+    }
+    if let Some(syn_hyphen) = split.synthetic_hyphen {
+        cur.push(LineAtom::Text(syn_hyphen));
+    }
+    let replaced_atom = if let Some(tail) = split.tail
+        && !tail.text.is_empty()
+    {
+        let orig = std::mem::replace(&mut work[*atom_idx], LineAtom::Text(tail));
+        Some((*atom_idx, orig))
+    } else {
+        *atom_idx += 1;
+        None
+    };
+    Ok(ConsumedLineStep {
+        atoms: cur,
+        ended_manual: false,
+        ended_page: false,
+        ended_with_hyphen,
+        had_emergency_break: split.had_emergency_break,
+        replaced_atom,
+    })
+}
+
+fn peek_cross_atom_kinsoku_split(
+    ctx: &LineBuildCtx<'_>,
+    work: &[LineAtom],
+    atom_idx: usize,
+    txt: &TextAtom,
+    (used_before, fit_w, avail): (f64, f64, f64),
+) -> Result<Option<SplitTextOutcome>, LayoutError> {
+    if !is_asian_break_rules_active(ctx) || txt.text.chars().count() < 2 {
+        return Ok(None);
+    }
+    let Some(next_txt) = work[atom_idx + 1..].iter().find_map(|a| match a {
+        LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => None,
+        LineAtom::Text(nt) if !nt.text.is_empty() => Some(nt),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let Some(last_ch) = txt.text.chars().next_back() else {
+        return Ok(None);
+    };
+    let Some(next_ch) = next_txt.text.chars().next() else {
+        return Ok(None);
+    };
+    if !is_kinsoku_break_forbidden(ctx, last_ch, &txt.style, next_ch, &next_txt.style) {
+        return Ok(None);
+    }
+    let gap = cjk_boundary_gap(
+        last_ch,
+        &txt.style,
+        next_ch,
+        &next_txt.style,
+        ctx.para_style,
+        ctx.compat,
+        ctx.char_grid.grid_type,
+    );
+    let rem_after = (avail - used_before - fit_w - gap).max(0.0);
+    let next_cands = collect_text_break_candidates(ctx, &next_txt.text, |_| &next_txt.style);
+    let next_first_end = next_cands.first().copied().unwrap_or(next_txt.text.len());
+    let next_first_slice = &next_txt.text[..next_first_end];
+    let next_first_w = measure_text_advance(ctx, next_first_slice, &next_txt.style)?;
+    let next_fits = next_first_w <= rem_after + 1e-6
+        || (next_first_end == next_txt.text.len()
+            && atom_fits_with_overflow_punct(
+                ctx,
+                next_txt,
+                used_before + fit_w + gap,
+                next_first_w,
+                avail,
+            )?);
+    if next_fits {
+        return Ok(None);
+    }
+    let cur_cands = collect_text_break_candidates(ctx, &txt.text, |_| &txt.style);
+    let Some(split_at) = cur_cands.last().copied() else {
+        return Ok(None);
+    };
+    let head_str = &txt.text[..split_at];
+    let tail_str = &txt.text[split_at..];
+    let head_u16 = head_str.encode_utf16().count() as u32;
+    let tail_u16 = tail_str.encode_utf16().count() as u32;
+    Ok(Some(SplitTextOutcome {
+        head: Some(TextAtom {
+            node_id: txt.node_id,
+            text: head_str.to_owned(),
+            utf16_start: txt.utf16_start,
+            utf16_len: head_u16.min(txt.utf16_len),
+            style: txt.style.clone(),
+            hyperlink: txt.hyperlink.clone(),
+            kind: txt.kind,
+            revision_decoration: txt.revision_decoration,
+        }),
+        synthetic_hyphen: None,
+        tail: Some(TextAtom {
+            node_id: txt.node_id,
+            text: tail_str.to_owned(),
+            utf16_start: txt.utf16_start.saturating_add(head_u16),
+            utf16_len: tail_u16,
+            style: txt.style.clone(),
+            hyperlink: txt.hyperlink.clone(),
+            kind: txt.kind,
+            revision_decoration: txt.revision_decoration,
+        }),
+        had_emergency_break: false,
+    }))
 }
 
 fn scan_linebreaks_for_split(
@@ -4368,53 +4888,31 @@ fn scan_linebreaks_for_split(
 ) -> Result<(Option<usize>, Option<usize>), LayoutError> {
     let mut best_fit: Option<usize> = None;
     let mut overflow_end: Option<usize> = None;
-    let word97 = ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
-    let word_wrap = ctx.para_style.word_wrap() && !word97;
-    let asian_rules =
-        ctx.compat.applies(CompatibilityRule::UseAsianBreakRules) || (ctx.para_style.kinsoku() && !word97);
     let wrap_trail = ctx.compat.applies(CompatibilityRule::WrapTrailSpaces);
-    let no_punct_hang = ctx
-        .compat
-        .applies(CompatibilityRule::DoNotWrapTextWithPunct)
-        || !ctx.para_style.overflow_punct()
-        || word97;
+    let allow_hang = is_overflow_punct_enabled(ctx);
+    let max_hang_w = f64::from(effective_run_font_size(&txt.style)) * 1.05;
 
-    for (byte_idx, kind) in linebreaks(&txt.text) {
-        if byte_idx == 0 || byte_idx >= txt.text.len() {
-            continue;
-        }
-        if kind == BreakOpportunity::Mandatory && txt.text[..byte_idx].ends_with('\n') {
-            continue;
-        }
-        if word_wrap && is_mid_hangul_word_break(&txt.text, byte_idx) {
-            continue;
-        }
-        if asian_rules {
-            let prev_ch = txt.text[..byte_idx].chars().next_back();
-            let next_ch = txt.text[byte_idx..].chars().next();
-            if prev_ch.is_some_and(is_ea_kinsoku_end_forbidden)
-                || next_ch.is_some_and(is_ea_kinsoku_start_forbidden)
-            {
-                continue;
-            }
-        }
+    for byte_idx in collect_text_break_candidates(ctx, &txt.text, |_| &txt.style) {
         let cand = if wrap_trail {
             &txt.text[..byte_idx]
         } else {
             txt.text[..byte_idx].trim_end_matches(' ')
         };
         let w = measure_text_advance(ctx, cand, &txt.style)?;
-        let allowed_w = if !no_punct_hang
-            && cand
-                .chars()
-                .next_back()
-                .is_some_and(is_ea_kinsoku_start_forbidden)
+        let fits = if w <= remaining_w + 1e-6 {
+            true
+        } else if allow_hang
+            && let Some(last_ch) = cand.chars().next_back()
+            && is_ea_overflow_punct(last_ch)
         {
-            remaining_w + f64::from(effective_run_font_size(&txt.style)) * 0.5
+            let without_last = &cand[..cand.len() - last_ch.len_utf8()];
+            let w_before = measure_text_advance(ctx, without_last, &txt.style)?;
+            let punct_w = (w - w_before).max(0.0);
+            w_before <= remaining_w + 1e-6 && punct_w <= max_hang_w + 1e-6
         } else {
-            remaining_w
+            false
         };
-        if w <= allowed_w + 1e-6 {
+        if fits {
             best_fit = Some(byte_idx);
         } else {
             overflow_end = Some(byte_idx);
@@ -4503,10 +5001,17 @@ fn accumulate_trimmed_text_atom(
         .prev_text_end
         .as_ref()
         .and_then(|(pc, ps)| {
-            t.text
-                .chars()
-                .next()
-                .map(|fc| cjk_boundary_gap(*pc, ps, fc, &t.style, ctx.para_style, ctx.compat))
+            t.text.chars().next().map(|fc| {
+                cjk_boundary_gap(
+                    *pc,
+                    ps,
+                    fc,
+                    &t.style,
+                    ctx.para_style,
+                    ctx.compat,
+                    ctx.char_grid.grid_type,
+                )
+            })
         })
         .unwrap_or(0.0);
     let tw = measure_text_advance(ctx, &t.text, &t.style)?;
@@ -4803,18 +5308,35 @@ fn line_visual_horizontal_bounds(
     para_style: &ResolvedParagraphStyle,
     col_width: f64,
     line_index: usize,
+    char_grid_pitch_pt: Option<f64>,
 ) -> (f64, f64) {
     let start_indent = line_start_indent(para_style, line_index);
     let end_indent = para_style.indent_right_pt;
-    if para_style.bidi() {
-        let left = end_indent;
-        let right = (col_width - start_indent).max(left + 12.0);
-        (left, right)
+    let (mut left, mut right) = if para_style.bidi() {
+        let l = end_indent;
+        let r = (col_width - start_indent).max(l + 12.0);
+        (l, r)
     } else {
-        let left = start_indent;
-        let right = (col_width - end_indent).max(left + 12.0);
-        (left, right)
+        let l = start_indent;
+        let r = (col_width - end_indent).max(l + 12.0);
+        (l, r)
+    };
+    if let Some(char_pitch) = char_grid_pitch_pt
+        && char_pitch > 0.0
+        && para_style.snap_to_grid()
+        && para_style.adjust_right_ind()
+    {
+        let raw_w = (right - left).max(12.0);
+        let snapped_w = ((raw_w + 1e-6) / char_pitch).floor() * char_pitch;
+        if snapped_w >= 12.0 && snapped_w < raw_w - 1e-6 {
+            if para_style.bidi() {
+                left = right - snapped_w;
+            } else {
+                right = left + snapped_w;
+            }
+        }
     }
+    (left, right)
 }
 
 fn line_start_rel(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
@@ -4822,12 +5344,12 @@ fn line_start_rel(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
 }
 
 pub(crate) fn line_available_width(ctx: &LineBuildCtx<'_>, line_index: usize) -> f64 {
-    let wrap_col_w = if ctx.no_wrap {
-        ctx.col_width.max(10_000.0)
+    let (wrap_col_w, pitch) = if ctx.no_wrap {
+        (ctx.col_width.max(10_000.0), None)
     } else {
-        ctx.col_width
+        (ctx.col_width, ctx.char_grid_pitch_pt())
     };
-    let (start, end) = line_visual_horizontal_bounds(ctx.para_style, wrap_col_w, line_index);
+    let (start, end) = line_visual_horizontal_bounds(ctx.para_style, wrap_col_w, line_index, pitch);
     (end - start).max(12.0)
 }
 
@@ -4873,7 +5395,15 @@ fn measure_text_advance_horizontal(
     let mut prev_last_char: Option<char> = None;
     for (seg_text, script) in split_by_script(text) {
         if let (Some(prev_ch), Some(first_ch)) = (prev_last_char, seg_text.chars().next()) {
-            total += cjk_boundary_gap(prev_ch, style, first_ch, style, ctx.para_style, ctx.compat);
+            total += cjk_boundary_gap(
+                prev_ch,
+                style,
+                first_ch,
+                style,
+                ctx.para_style,
+                ctx.compat,
+                ctx.char_grid.grid_type,
+            );
         }
         let shaped = shape_slice(seg_text, style, is_rtl, script, ctx.compat, ctx.measurer)?;
         total += apply_cjk_and_space_adjustments(ctx, seg_text, &shaped, style);
@@ -4905,6 +5435,7 @@ fn measure_text_advance_vertical(
                     style,
                     ctx.para_style,
                     ctx.compat,
+                    ctx.char_grid.grid_type,
                 );
             }
             let shaped = shape_slice_with_vertical(
@@ -5044,7 +5575,7 @@ fn split_vertical_runs_in_slice<'a>(
     out
 }
 
-fn effective_run_font_size(style: &ResolvedRunStyle) -> f32 {
+pub(crate) fn effective_run_font_size(style: &ResolvedRunStyle) -> f32 {
     let base = style.font_size_pt.max(1.0);
     match style.vertical_align {
         VerticalAlign::Baseline => base,
@@ -5184,6 +5715,48 @@ fn collect_hangul_utf16_offsets(text: &str) -> Vec<u32> {
     out
 }
 
+fn is_cjk_grid_char(ch: char, style: &ResolvedRunStyle, para_has_cjk: bool) -> bool {
+    is_east_asian_script(ch.script())
+        || ('\u{3000}'..='\u{303F}').contains(&ch)
+        || ('\u{FF01}'..='\u{FF60}').contains(&ch)
+        || ('\u{FFE0}'..='\u{FFE6}').contains(&ch)
+        || ((style.east_asian_font_authored() || para_has_cjk)
+            && matches!(
+                ch,
+                '\u{2014}' | '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}' | '\u{2025}' | '\u{2026}'
+            ))
+}
+
+fn collect_cjk_grid_utf16_offsets(
+    text: &str,
+    style: &ResolvedRunStyle,
+    para_has_cjk: bool,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut u16 = 0u32;
+    for ch in text.chars() {
+        if is_cjk_grid_char(ch, style, para_has_cjk) {
+            out.push(u16);
+        }
+        u16 += ch.len_utf16() as u32;
+    }
+    out
+}
+
+fn char_grid_slot_advance(
+    char_grid: CharGridSpec,
+    base_ea_size_pt: f64,
+    style: &ResolvedRunStyle,
+) -> Option<f64> {
+    let pitch = char_grid.char_pitch_pt(base_ea_size_pt)?;
+    let run_em = f64::from(effective_run_font_size(style))
+        * (f64::from(style.horizontal_scale_pct) / 100.0);
+    let slots = ((run_em - 0.01) / base_ea_size_pt.max(1.0))
+        .ceil()
+        .max(1.0);
+    Some(slots * pitch)
+}
+
 fn apply_cjk_and_space_adjustments(
     ctx: &LineBuildCtx<'_>,
     text: &str,
@@ -5193,7 +5766,24 @@ fn apply_cjk_and_space_adjustments(
     let base_w = shaped.width_pt;
     let mut delta = 0.0_f64;
 
-    if ctx.compat.applies(CompatibilityRule::DisplayHangulFixedWidth) {
+    let char_grid_slot = if ctx.is_char_grid_active(style) {
+        let offs = collect_cjk_grid_utf16_offsets(text, style, ctx.para_has_cjk);
+        let slot = char_grid_slot_advance(ctx.char_grid, ctx.default_ea_font_size_pt, style);
+        slot.filter(|_| !offs.is_empty()).map(|s| (offs, s))
+    } else {
+        None
+    };
+    if let Some((ref grid_u16, slot_w)) = char_grid_slot {
+        if !shaped.glyphs.is_empty() {
+            for g in &shaped.glyphs {
+                if grid_u16.binary_search(&g.cluster_utf16).is_ok() {
+                    delta += slot_w - g.x_advance_pt;
+                }
+            }
+        } else {
+            delta += grid_u16.len() as f64 * slot_w - base_w;
+        }
+    } else if ctx.compat.applies(CompatibilityRule::DisplayHangulFixedWidth) {
         let hangul_u16 = collect_hangul_utf16_offsets(text);
         if !hangul_u16.is_empty() {
             let em_w = hangul_fixed_width_pt(style);
@@ -5232,7 +5822,13 @@ fn apply_cjk_and_space_adjustments(
         delta += desired_ws_text_delta(ctx, text, shaped, style, balanced_target, ws_scale);
     }
 
-    delta += cjk_extra_width_only(text, style, ctx.para_style, ctx.compat);
+    delta += cjk_extra_width_only(
+        text,
+        style,
+        ctx.para_style,
+        ctx.compat,
+        ctx.char_grid.grid_type,
+    );
 
     (base_w + delta).max(0.0)
 }
@@ -5244,7 +5840,11 @@ pub(crate) fn cjk_boundary_gap(
     right_style: &ResolvedRunStyle,
     para_style: &ResolvedParagraphStyle,
     compat: &CompatibilityProfile,
+    doc_grid_type: DocGridType,
 ) -> f64 {
+    if doc_grid_type == DocGridType::SnapToChars && para_style.snap_to_grid() {
+        return 0.0;
+    }
     let a_ea = is_east_asian_script(left_char.script());
     let b_ea = is_east_asian_script(right_char.script());
     let a_lat_dig = left_char.is_ascii_alphanumeric();
@@ -5343,8 +5943,12 @@ fn build_single_line_box(
     ended_by_page_break: bool,
     atoms: &[LineAtom],
 ) -> Result<LineBox, LayoutError> {
-    let (start_rel, end_rel) =
-        line_visual_horizontal_bounds(ctx.para_style, ctx.col_width, line_index);
+    let (start_rel, end_rel) = line_visual_horizontal_bounds(
+        ctx.para_style,
+        ctx.col_width,
+        line_index,
+        ctx.char_grid_pitch_pt(),
+    );
     build_single_line_box_in_bounds(
         ctx,
         SingleLineBounds {
@@ -5507,7 +6111,15 @@ fn build_single_line_box_in_bounds(
                         first_decimal_x_pt: &mut unused_decimal_x,
                     },
                 )?;
-                pen_rel += seg_w;
+                let compressed_w = apply_top_line_punct_if_needed(
+                    ctx,
+                    seg_atoms,
+                    list_bullet_image.is_some() || !all_spacers.is_empty(),
+                    &mut all_runs,
+                    &mut shadings,
+                    &mut inline_borders,
+                );
+                pen_rel += (seg_w - compressed_w).max(0.0);
             }
         }
     }
@@ -6445,6 +7057,8 @@ fn emit_list_marker_on_line(
             para_has_cjk: ctx.para_has_cjk,
             compat: ctx.compat,
             hyphenation: HyphenationSettings::default(),
+            char_grid: ctx.char_grid,
+            default_ea_font_size_pt: ctx.default_ea_font_size_pt,
             vertical_orientation: orient,
         },
         &shaped,
@@ -7029,6 +7643,7 @@ fn emit_bidi_visual_range(
                                 span.style,
                                 ctx.para_style,
                                 ctx.compat,
+                                ctx.char_grid.grid_type,
                             );
                         }
                         let abs_bs = ov_s + sub_rel + v_rel;
@@ -7072,6 +7687,8 @@ fn emit_bidi_visual_range(
                                 para_has_cjk: ctx.para_has_cjk,
                                 compat: ctx.compat,
                                 hyphenation: ctx.hyphenation,
+                                char_grid: ctx.char_grid,
+                                default_ea_font_size_pt: ctx.default_ea_font_size_pt,
                                 vertical_orientation: run_orient,
                             },
                             &shaped,
@@ -7180,6 +7797,8 @@ fn emit_bidi_visual_range(
                             para_has_cjk: ctx.para_has_cjk,
                             compat: ctx.compat,
                             hyphenation: ctx.hyphenation,
+                            char_grid: ctx.char_grid,
+                            default_ea_font_size_pt: ctx.default_ea_font_size_pt,
                             vertical_orientation: if ctx.vertical_mode == VerticalLayoutMode::Horizontal {
                                 VerticalRunOrientation::Horizontal
                             } else {
@@ -7287,15 +7906,78 @@ struct SubrunEmitSpec<'a> {
     para_has_cjk: bool,
     compat: &'a CompatibilityProfile,
     hyphenation: HyphenationSettings,
+    char_grid: CharGridSpec,
+    default_ea_font_size_pt: f64,
     vertical_orientation: VerticalRunOrientation,
+}
+
+fn apply_top_line_punct_if_needed(
+    ctx: &LineBuildCtx<'_>,
+    seg_atoms: &[LineAtom],
+    has_prefix_item: bool,
+    runs: &mut [PositionedRun],
+    shadings: &mut [ShadingBox],
+    inline_borders: &mut [BorderBox],
+) -> f64 {
+    if has_prefix_item
+        || (ctx.marker.is_some() && !runs.is_empty() && runs[0].kind == PositionedRunKind::ListMarker)
+        || !ctx.para_style.top_line_punct()
+        || ctx.para_style.bidi()
+        || ctx.vertical_mode != VerticalLayoutMode::Horizontal
+    {
+        return 0.0;
+    }
+    let Some(first_ch) = seg_atoms.iter().find_map(|a| match a {
+        LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => None,
+        LineAtom::Text(t) if !t.text.is_empty() => t.text.chars().next(),
+        _ => None,
+    }) else {
+        return 0.0;
+    };
+    if !is_ea_opening_punct(first_ch) {
+        return 0.0;
+    }
+    let Some(first_run) = runs.first_mut() else {
+        return 0.0;
+    };
+    if first_run.kind != PositionedRunKind::Text || first_run.glyphs.is_empty() {
+        return 0.0;
+    }
+    let compress = (f64::from(first_run.glyphs[0].advance_pt) * 0.5).max(0.0);
+    if compress <= 0.0 {
+        return 0.0;
+    }
+    let first_x0 = first_run.x_pt;
+    let first_x1 = first_run.x_pt + first_run.width_pt;
+    for g in Arc::make_mut(&mut first_run.glyphs) {
+        g.x_pt -= compress as f32;
+    }
+    first_run.width_pt = (first_run.width_pt - compress).max(0.0);
+    for r in runs.iter_mut().skip(1) {
+        shift_run_x(r, -compress);
+    }
+    for sh in shadings.iter_mut() {
+        if sh.rect.x0 >= first_x1 - 1e-4 {
+            sh.rect = Rect::new(sh.rect.x0 - compress, sh.rect.y0, sh.rect.x1 - compress, sh.rect.y1);
+        } else if (sh.rect.x0 - first_x0).abs() <= 1e-4 {
+            sh.rect = Rect::new(sh.rect.x0, sh.rect.y0, (sh.rect.x1 - compress).max(sh.rect.x0), sh.rect.y1);
+        }
+    }
+    for b in inline_borders.iter_mut() {
+        if b.rect.x0 >= first_x1 - 1e-4 {
+            b.rect = Rect::new(b.rect.x0 - compress, b.rect.y0, b.rect.x1 - compress, b.rect.y1);
+        } else if (b.rect.x0 - first_x0).abs() <= 1e-4 {
+            b.rect = Rect::new(b.rect.x0, b.rect.y0, (b.rect.x1 - compress).max(b.rect.x0), b.rect.y1);
+        }
+    }
+    compress
 }
 
 fn compute_subrun_glyph_advance_and_pos(
     g: &rocx_fonts::ShapedGlyph,
     shaped_vertical: bool,
     cur_origin: f64,
-    hangul_fixed: Option<&(Vec<u32>, f64)>,
-    rel_u16: u32,
+    fixed_em: Option<f64>,
     (is_ascii_space, is_word_space, balanced_space_target, ws_scale): (
         bool,
         bool,
@@ -7307,12 +7989,7 @@ fn compute_subrun_glyph_advance_and_pos(
         let adv = (-g.y_advance_pt).max(0.0);
         return (adv, cur_origin - g.y_offset_pt, g.x_offset_pt);
     }
-    let mut adv = g.x_advance_pt;
-    if let Some((h_offs, h_em)) = hangul_fixed
-        && h_offs.binary_search(&rel_u16).is_ok()
-    {
-        adv = *h_em;
-    }
+    let mut adv = fixed_em.unwrap_or(g.x_advance_pt);
     if is_ascii_space
         && let Some(target) = balanced_space_target
     {
@@ -7358,7 +8035,21 @@ fn emit_shaped_subruns(
 
     let ascii_space_u16 = collect_space_utf16_offsets(spec.text, false);
     let word_space_u16 = collect_space_utf16_offsets(spec.text, true);
-    let hangul_fixed = if spec.compat.applies(CompatibilityRule::DisplayHangulFixedWidth) {
+    let char_grid_slot = if !shaped.is_vertical
+        && spec.char_grid.grid_type.uses_char_grid()
+        && spec.para_style.snap_to_grid()
+        && spec.style.snap_to_grid()
+    {
+        let offs = collect_cjk_grid_utf16_offsets(spec.text, spec.style, spec.para_has_cjk);
+        char_grid_slot_advance(spec.char_grid, spec.default_ea_font_size_pt, spec.style)
+            .filter(|_| !offs.is_empty())
+            .map(|s| (offs, s))
+    } else {
+        None
+    };
+    let hangul_fixed = if char_grid_slot.is_none()
+        && spec.compat.applies(CompatibilityRule::DisplayHangulFixedWidth)
+    {
         let offs = collect_hangul_utf16_offsets(spec.text);
         (!offs.is_empty()).then_some((offs, hangul_fixed_width_pt(spec.style)))
     } else {
@@ -7369,8 +8060,13 @@ fn emit_shaped_subruns(
     let balanced_space_target =
         balanced_ascii_space_target_pt(spec.style, spec.para_has_cjk, spec.compat);
     let ws_scale = desired_word_spacing_scale(spec.para_style, spec.hyphenation);
-    let internal_gaps =
-        collect_internal_cjk_gaps(spec.text, spec.style, spec.para_style, spec.compat);
+    let internal_gaps = collect_internal_cjk_gaps(
+        spec.text,
+        spec.style,
+        spec.para_style,
+        spec.compat,
+        spec.char_grid.grid_type,
+    );
     let mut gap_cursor = 0usize;
 
     let dot_rel_u16 = memchr::memchr(b'.', spec.text.as_bytes())
@@ -7416,12 +8112,19 @@ fn emit_shaped_subruns(
 
             let is_ascii_space = ascii_space_u16.binary_search(&rel_u16).is_ok();
             let is_word_space = word_space_u16.binary_search(&rel_u16).is_ok();
+            let fixed_em = char_grid_slot
+                .as_ref()
+                .and_then(|(offs, slot)| offs.binary_search(&rel_u16).ok().map(|_| *slot))
+                .or_else(|| {
+                    hangul_fixed
+                        .as_ref()
+                        .and_then(|(offs, em)| offs.binary_search(&rel_u16).ok().map(|_| *em))
+                });
             let (adv, gx, gy) = compute_subrun_glyph_advance_and_pos(
                 g,
                 shaped.is_vertical,
                 cur_x + span_w,
-                hangul_fixed.as_ref(),
-                rel_u16,
+                fixed_em,
                 (
                     is_ascii_space,
                     is_word_space,
@@ -7731,13 +8434,14 @@ fn collect_internal_cjk_gaps(
     style: &ResolvedRunStyle,
     para_style: &ResolvedParagraphStyle,
     compat: &CompatibilityProfile,
+    doc_grid_type: DocGridType,
 ) -> Vec<(u32, f64)> {
     let mut gaps = Vec::new();
     let mut prev: Option<char> = None;
     let mut u16 = 0u32;
     for ch in text.chars() {
         if let Some(p) = prev {
-            let g = cjk_boundary_gap(p, style, ch, style, para_style, compat);
+            let g = cjk_boundary_gap(p, style, ch, style, para_style, compat, doc_grid_type);
             if g > 0.0 {
                 gaps.push((u16, g));
             }
@@ -7797,8 +8501,9 @@ fn cjk_extra_width_only(
     style: &ResolvedRunStyle,
     para_style: &ResolvedParagraphStyle,
     compat: &CompatibilityProfile,
+    doc_grid_type: DocGridType,
 ) -> f64 {
-    collect_internal_cjk_gaps(text, style, para_style, compat)
+    collect_internal_cjk_gaps(text, style, para_style, compat, doc_grid_type)
         .into_iter()
         .map(|(_, g)| g)
         .sum()
@@ -8601,6 +9306,10 @@ pub(crate) fn measure_pieces_min_max_width(
         empty_height_pt: 14.0,
         para_has_cjk,
         grid_pitch_pt: None,
+        char_grid: CharGridSpec::default(),
+        default_ea_font_size_pt: 10.0,
+        kinsoku_settings: EMPTY_KINSOKU_SETTINGS,
+        default_ea_lang: None,
         note_marks: note_ctx.note_marks,
         active_note_id: note_ctx.active_note_id,
         display_math_align: None,
@@ -14291,6 +15000,10 @@ fn rebreak_vertical_lines_to_height(
         empty_height_pt: p.empty_line_height_pt,
         para_has_cjk: p.reflow.para_has_cjk,
         grid_pitch_pt: p.reflow.effective_grid_pitch,
+        char_grid: p.reflow.char_grid,
+        default_ea_font_size_pt: p.reflow.default_ea_font_size_pt,
+        kinsoku_settings: orcl.read.cascade.kinsoku_settings(),
+        default_ea_lang: orcl.read.cascade.default_east_asia_lang(),
         note_marks: Some(orcl.note_marks),
         active_note_id: None,
         display_math_align: p.reflow.display_math_align,
@@ -14959,7 +15672,8 @@ fn emit_empty_or_single_para_on_current_col(
     let is_even = ap.display_page_number.is_multiple_of(2);
     let eff_style = effective_para_style_for_page(&p.para_style, is_even);
     let eff_caret_x_rel = if p.para_style.mirror_indents() && is_even {
-        compute_empty_caret_x_rel(&eff_style, col_w)
+        let grid_pitch = ap.spec.char_grid_spec().char_pitch_pt(p.reflow.default_ea_font_size_pt);
+        compute_empty_caret_x_rel(&eff_style, col_w, grid_pitch)
     } else {
         p.empty_caret_x_rel
     };
@@ -15309,6 +16023,10 @@ fn maybe_sync_mirror_indents_for_page(
             empty_height_pt: p.empty_line_height_pt,
             para_has_cjk: p.reflow.para_has_cjk,
             grid_pitch_pt: p.reflow.effective_grid_pitch,
+            char_grid: p.reflow.char_grid,
+            default_ea_font_size_pt: p.reflow.default_ea_font_size_pt,
+            kinsoku_settings: orcl.read.cascade.kinsoku_settings(),
+            default_ea_lang: orcl.read.cascade.default_east_asia_lang(),
             note_marks: Some(orcl.note_marks),
             active_note_id: None,
             display_math_align: p.reflow.display_math_align,
@@ -15816,7 +16534,11 @@ fn emit_paragraph_fragment_box(
     let is_even_page = ap.display_page_number.is_multiple_of(2);
     let eff_style = effective_para_style_for_page(&params.p.para_style, is_even_page);
     let eff_caret_x_rel = if params.p.para_style.mirror_indents() && is_even_page {
-        compute_empty_caret_x_rel(&eff_style, col_w)
+        let grid_pitch = ap
+            .spec
+            .char_grid_spec()
+            .char_pitch_pt(params.p.reflow.default_ea_font_size_pt);
+        compute_empty_caret_x_rel(&eff_style, col_w, grid_pitch)
     } else {
         params.p.empty_caret_x_rel
     };
@@ -16028,6 +16750,10 @@ fn try_move_word_rebreak_lines(
         empty_height_pt: p.empty_line_height_pt,
         para_has_cjk: p.reflow.para_has_cjk,
         grid_pitch_pt: p.reflow.effective_grid_pitch,
+        char_grid: p.reflow.char_grid,
+        default_ea_font_size_pt: p.reflow.default_ea_font_size_pt,
+        kinsoku_settings: orcl.read.cascade.kinsoku_settings(),
+        default_ea_lang: orcl.read.cascade.default_east_asia_lang(),
         note_marks: Some(orcl.note_marks),
         active_note_id: None,
         display_math_align: p.reflow.display_math_align,
@@ -16333,7 +17059,11 @@ fn place_empty_paragraph_across_pages(
         let is_even_page = ap.display_page_number.is_multiple_of(2);
         let eff_style = effective_para_style_for_page(&p.para_style, is_even_page);
         let eff_caret_x_rel = if p.para_style.mirror_indents() && is_even_page {
-            compute_empty_caret_x_rel(&eff_style, col_w)
+            let grid_pitch = ap
+                .spec
+                .char_grid_spec()
+                .char_pitch_pt(p.reflow.default_ea_font_size_pt);
+            compute_empty_caret_x_rel(&eff_style, col_w, grid_pitch)
         } else {
             p.empty_caret_x_rel
         };
@@ -16765,8 +17495,12 @@ fn remaining_atoms_fit_single_line(
     {
         return Ok(false);
     }
-    let (start_rel, end_rel) =
-        line_visual_horizontal_bounds(band.line_ctx.para_style, band.col_w, logical_line_idx);
+    let (start_rel, end_rel) = line_visual_horizontal_bounds(
+        band.line_ctx.para_style,
+        band.col_w,
+        logical_line_idx,
+        band.line_ctx.char_grid_pitch_pt(),
+    );
     let avail_w = (end_rel - start_rel).max(12.0);
     let mut probe_work = remaining.to_vec();
     let mut probe_cursor = 0usize;
@@ -16829,6 +17563,10 @@ fn fill_reflow_column_bands(
                 empty_height_pt: fill.band.line_ctx.empty_height_pt,
                 para_has_cjk: fill.band.line_ctx.para_has_cjk,
                 grid_pitch_pt: fill.band.line_ctx.grid_pitch_pt,
+                char_grid: fill.band.line_ctx.char_grid,
+                default_ea_font_size_pt: fill.band.line_ctx.default_ea_font_size_pt,
+                kinsoku_settings: fill.band.line_ctx.kinsoku_settings,
+                default_ea_lang: fill.band.line_ctx.default_ea_lang,
                 note_marks: fill.band.line_ctx.note_marks,
                 active_note_id: fill.band.line_ctx.active_note_id,
                 display_math_align: fill.band.line_ctx.display_math_align,
@@ -17303,6 +18041,10 @@ fn build_wrap_reflow_column_fill<'a>(
                 empty_height_pt: p.empty_line_height_pt,
                 para_has_cjk: p.reflow.para_has_cjk,
                 grid_pitch_pt: p.reflow.effective_grid_pitch,
+                char_grid: p.reflow.char_grid,
+                default_ea_font_size_pt: p.reflow.default_ea_font_size_pt,
+                kinsoku_settings: orcl.read.cascade.kinsoku_settings(),
+                default_ea_lang: orcl.read.cascade.default_east_asia_lang(),
                 note_marks: Some(orcl.note_marks),
                 active_note_id: None,
                 display_math_align: p.reflow.display_math_align,
@@ -18983,6 +19725,7 @@ fn build_linked_para_for_width(
             style_meta: pass.read.style_meta,
             in_table_cell: false,
             grid_pitch_pt: None,
+            char_grid: CharGridSpec::default(),
             note_marks: Some(pass.note_marks),
             active_note_id: None,
             read_env: Some(pass.read),
@@ -19010,6 +19753,7 @@ fn build_linked_para_for_width(
             style_meta: pass.read.style_meta,
             in_table_cell: false,
             grid_pitch_pt: None,
+            char_grid: CharGridSpec::default(),
             note_marks: Some(pass.note_marks),
             active_note_id: None,
             read_env: Some(pass.read),
