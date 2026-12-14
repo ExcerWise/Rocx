@@ -1,14 +1,16 @@
 //! Lossless `.docx` and `.dotx` OOXML codecs and Word template open semantics.
 
-use rocx_contracts::{EngineError, ImportWarning, ImportWarningKind};
+use rocx_contracts::{
+    EngineError, FidelityDiagnosticKind, FidelityDiagnostics, ImportWarning, ImportWarningKind,
+};
 use rocx_store::{
-    OoxmlPackage, PackageKind, convert_to_template, is_ole2_compound_binary,
+    OoxmlConformance, OoxmlPackage, PackageKind, convert_to_template, is_ole2_compound_binary,
     new_document_from_template, open_template_for_editing, set_main_document_content_type,
 };
 
 use crate::{
     DocumentExporter, DocumentImporter, ExportArtifact, ExportContext, ExportOptions, FormatId,
-    ImportOptions, ImportResult, IoError, TemplateOpenMode,
+    ImportOptions, ImportResult, IoError, OoxmlExportConformance, TemplateOpenMode,
 };
 
 /// Lossless WordprocessingML document codec (`.docx`).
@@ -37,8 +39,20 @@ fn preflight_ooxml_import(bytes: &[u8], opts: &ImportOptions) -> Result<(), IoEr
     Ok(())
 }
 
+fn resolve_export_conformance(
+    package: &OoxmlPackage,
+    selector: OoxmlExportConformance,
+) -> OoxmlConformance {
+    match selector {
+        OoxmlExportConformance::Preserve => package.conformance(),
+        OoxmlExportConformance::Transitional => OoxmlConformance::Transitional,
+        OoxmlExportConformance::Strict => OoxmlConformance::Strict,
+    }
+}
+
 fn finalize_ooxml_export(
     bytes: Vec<u8>,
+    warnings: Vec<ImportWarning>,
     format: FormatId,
     opts: &ExportOptions,
 ) -> Result<ExportArtifact, IoError> {
@@ -52,11 +66,23 @@ fn finalize_ooxml_export(
         )));
     }
 
+    let mut diagnostics = FidelityDiagnostics::new();
+    for warning in &warnings {
+        if warning.kind == ImportWarningKind::Loss {
+            let code = if warning.message.contains("ISO 8601") {
+                "strict_invalid_datetime"
+            } else {
+                "strict_legacy_attribute_dropped"
+            };
+            diagnostics.record(FidelityDiagnosticKind::UnsupportedXmlElement, code);
+        }
+    }
+
     Ok(ExportArtifact {
         bytes,
         format,
-        warnings: Vec::new(),
-        diagnostics: rocx_contracts::FidelityDiagnostics::new(),
+        warnings,
+        diagnostics,
         sidecar_media: Vec::new(),
     })
 }
@@ -111,15 +137,17 @@ impl DocumentExporter for DocxCodec {
     ) -> Result<ExportArtifact, IoError> {
         opts.cancel.check()?;
 
-        let bytes = if ctx.package.package_kind() == PackageKind::Document {
-            ctx.package.to_bytes()?
+        let target_conformance = resolve_export_conformance(ctx.package, opts.ooxml_conformance);
+        let (bytes, warnings) = if ctx.package.package_kind() == PackageKind::Document {
+            ctx.package
+                .to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
         } else {
             let mut cloned = ctx.package.clone();
             set_main_document_content_type(&mut cloned, PackageKind::Document)?;
-            cloned.to_bytes()?
+            cloned.to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
         };
 
-        finalize_ooxml_export(bytes, FormatId::Docx, opts)
+        finalize_ooxml_export(bytes, warnings, FormatId::Docx, opts)
     }
 }
 
@@ -162,9 +190,11 @@ impl DocumentExporter for DotxCodec {
         opts: &ExportOptions,
     ) -> Result<ExportArtifact, IoError> {
         opts.cancel.check()?;
+        let target_conformance = resolve_export_conformance(ctx.package, opts.ooxml_conformance);
         let template = convert_to_template(ctx.package)?;
-        let bytes = template.to_bytes()?;
-        finalize_ooxml_export(bytes, FormatId::Dotx, opts)
+        let (bytes, warnings) =
+            template.to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?;
+        finalize_ooxml_export(bytes, warnings, FormatId::Dotx, opts)
     }
 }
 
@@ -184,7 +214,8 @@ mod tests {
     use super::{DocxCodec, DotxCodec};
     use crate::{
         CancellationToken, CodecCapabilities, DocumentExporter, DocumentImporter, ExportContext,
-        ExportOptions, FormatId, FormatRegistry, ImportOptions, IoError, TemplateOpenMode,
+        ExportOptions, FormatId, FormatRegistry, ImportOptions, IoError, OoxmlExportConformance,
+        TemplateOpenMode,
     };
 
     const TINY_PNG_BYTES: &[u8] = &[
@@ -650,5 +681,209 @@ mod tests {
             ),
             Err(IoError::LimitExceeded(_))
         ));
+    }
+
+    fn build_legacy_transitional_fixture() -> Vec<u8> {
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
+        };
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let trans_root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let trans_doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let trans_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+                <w:body>
+                    <w:tbl>
+                        <w:tblPr><w:tblLook w:val="04A0"/></w:tblPr>
+                        <w:tr><w:tc><w:p>
+                            <w:ins w:id="1" w:author="Editor" w:date="2026-06-01 12:30:00">
+                                <w:r><w:t>Hello Strict</w:t></w:r>
+                            </w:ins>
+                        </w:p></w:tc></w:tr>
+                    </w:tbl>
+                </w:body>
+            </w:document>"#
+        );
+        let trans_styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let trans_settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:writeProtection w:edit="readOnly" w:enforcement="1" w:cryptAlgorithmClass="hash" w:hash="abcd=="/></w:settings>"#
+        );
+        write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), trans_root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                trans_doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), trans_doc.as_bytes()),
+            ("word/styles.xml".to_owned(), trans_styles.as_bytes()),
+            ("word/settings.xml".to_owned(), trans_settings.as_bytes()),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn strict_ooxml_export_preserve_upgrade_and_downgrade_roundtrip() {
+        use rocx_store::{OoxmlConformance, WML_NS, read_zip_bounded};
+
+        let trans_zip = build_legacy_transitional_fixture();
+        let imported_trans =
+            DocumentImporter::import(&DocxCodec, &trans_zip, &ImportOptions::default())
+                .expect("import transitional");
+        assert_eq!(
+            imported_trans.package.conformance(),
+            OoxmlConformance::Transitional
+        );
+
+        // 1. Default (`Preserve`) keeps Transitional package Transitional with zero warnings.
+        let preserved_trans = DocumentExporter::export(
+            &DocxCodec,
+            &export_ctx(&imported_trans.package),
+            &ExportOptions::default(),
+        )
+        .expect("preserve transitional");
+        assert!(preserved_trans.warnings.is_empty());
+        assert!(preserved_trans.diagnostics.is_empty());
+        let preserved_zip =
+            read_zip_bounded(&preserved_trans.bytes, &ResourceLimits::DEFAULT).unwrap();
+        let preserved_doc =
+            std::str::from_utf8(&preserved_zip.get("word/document.xml").unwrap().bytes).unwrap();
+        assert!(preserved_doc.contains(WML_NS));
+        assert!(!preserved_doc.contains("purl.oclc.org"));
+
+        // 2. Explicit `Strict` export upgrades Transitional -> Strict, normalizes dates, and drops
+        //    Transitional legacy attributes with Loss warnings + diagnostics.
+        let strict_opts = ExportOptions {
+            ooxml_conformance: OoxmlExportConformance::Strict,
+            ..ExportOptions::default()
+        };
+        let exported_strict = DocumentExporter::export(
+            &DocxCodec,
+            &export_ctx(&imported_trans.package),
+            &strict_opts,
+        )
+        .expect("explicit strict export");
+        assert!(
+            exported_strict
+                .warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("tblLook"))
+        );
+        assert!(
+            exported_strict
+                .warnings
+                .iter()
+                .any(|w| w.kind == ImportWarningKind::Loss && w.message.contains("cryptAlgorithmClass"))
+        );
+        assert!(!exported_strict.diagnostics.is_empty());
+
+        let strict_zip =
+            read_zip_bounded(&exported_strict.bytes, &ResourceLimits::DEFAULT).unwrap();
+        let strict_rels =
+            std::str::from_utf8(&strict_zip.get("_rels/.rels").unwrap().bytes).unwrap();
+        assert!(strict_rels.contains(
+            "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"
+        ));
+        let strict_doc =
+            std::str::from_utf8(&strict_zip.get("word/document.xml").unwrap().bytes).unwrap();
+        assert!(strict_doc.contains("http://purl.oclc.org/ooxml/wordprocessingml/main"));
+        assert!(strict_doc.contains(r#"w:conformance="strict""#));
+        assert!(strict_doc.contains(r#"w:date="2026-06-01T12:30:00Z""#));
+        assert!(!strict_doc.contains(r#"w:val="04A0""#));
+        let strict_settings =
+            std::str::from_utf8(&strict_zip.get("word/settings.xml").unwrap().bytes).unwrap();
+        assert!(!strict_settings.contains("cryptAlgorithmClass"));
+        assert!(!strict_settings.contains("w:hash="));
+    }
+
+    #[test]
+    fn strict_ooxml_lossless_upgrade_downgrade_and_dotx_preserve() {
+        use rocx_store::{OoxmlConformance, read_zip_bounded};
+
+        let clean_pkg = build_multipart_package(PackageKind::Document);
+        let strict_opts = ExportOptions {
+            ooxml_conformance: OoxmlExportConformance::Strict,
+            ..ExportOptions::default()
+        };
+        let clean_strict =
+            DocumentExporter::export(&DocxCodec, &export_ctx(&clean_pkg), &strict_opts)
+                .expect("clean strict export");
+        assert!(clean_strict.warnings.is_empty());
+        assert!(clean_strict.diagnostics.is_empty());
+
+        let imported_strict =
+            DocumentImporter::import(&DocxCodec, &clean_strict.bytes, &ImportOptions::default())
+                .expect("reimport clean strict");
+        assert_eq!(imported_strict.package.conformance(), OoxmlConformance::Strict);
+        assert!(
+            diff_semantic_digests(
+                &semantic_digest(&clean_pkg),
+                &semantic_digest(&imported_strict.package)
+            )
+            .is_empty()
+        );
+
+        let preserved_strict = DocumentExporter::export(
+            &DocxCodec,
+            &export_ctx(&imported_strict.package),
+            &ExportOptions::default(),
+        )
+        .expect("preserve strict");
+        assert!(preserved_strict.warnings.is_empty());
+        let preserved_zip =
+            read_zip_bounded(&preserved_strict.bytes, &ResourceLimits::DEFAULT).unwrap();
+        let preserved_doc =
+            std::str::from_utf8(&preserved_zip.get("word/document.xml").unwrap().bytes).unwrap();
+        assert!(preserved_doc.contains("http://purl.oclc.org/ooxml/wordprocessingml/main"));
+        assert!(preserved_doc.contains(r#"w:conformance="strict""#));
+
+        // Explicit `Transitional` downgrade on Strict package produces Transitional output.
+        let downgrade_opts = ExportOptions {
+            ooxml_conformance: OoxmlExportConformance::Transitional,
+            ..ExportOptions::default()
+        };
+        let downgraded = DocumentExporter::export(
+            &DocxCodec,
+            &export_ctx(&imported_strict.package),
+            &downgrade_opts,
+        )
+        .expect("downgrade strict to transitional");
+        assert!(downgraded.warnings.is_empty());
+        let downgraded_reimport =
+            DocumentImporter::import(&DocxCodec, &downgraded.bytes, &ImportOptions::default())
+                .expect("reimport downgraded");
+        assert_eq!(
+            downgraded_reimport.package.conformance(),
+            OoxmlConformance::Transitional
+        );
+        assert!(
+            diff_semantic_digests(
+                &semantic_digest(&imported_strict.package),
+                &semantic_digest(&downgraded_reimport.package)
+            )
+            .is_empty()
+        );
+
+        // DotxCodec also respects `Preserve` on Strict packages.
+        let dotx_strict = DocumentExporter::export(
+            &DotxCodec,
+            &export_ctx(&imported_strict.package),
+            &ExportOptions::default(),
+        )
+        .expect("preserve strict dotx");
+        let dotx_zip = read_zip_bounded(&dotx_strict.bytes, &ResourceLimits::DEFAULT).unwrap();
+        let dotx_doc =
+            std::str::from_utf8(&dotx_zip.get("word/document.xml").unwrap().bytes).unwrap();
+        assert!(dotx_doc.contains("http://purl.oclc.org/ooxml/wordprocessingml/main"));
+        assert!(dotx_doc.contains(r#"w:conformance="strict""#));
     }
 }

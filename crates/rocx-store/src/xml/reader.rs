@@ -13,7 +13,7 @@ use rocx_contracts::{EngineError, ResourceLimits};
 use serde::{Deserialize, Serialize};
 
 use crate::errors::StoreError;
-use crate::namespaces::{XML_NS, XMLNS_NS, XmlNamespace};
+use crate::namespaces::{XML_NS, XMLNS_NS, XmlNamespace, is_strict_namespace_uri};
 use crate::xml_util::{is_valid_xml_text, is_xml_ncname};
 
 const MAX_DECL_PREFIX_POS: u64 = 60;
@@ -74,6 +74,7 @@ struct ParseState<'a> {
     pending_text: String,
     saw_decl: bool,
     saw_prolog_markup: bool,
+    saw_strict_namespace: bool,
     node_count: usize,
     text_chars: usize,
     estimated_bytes: usize,
@@ -89,6 +90,7 @@ impl<'a> ParseState<'a> {
             pending_text: String::new(),
             saw_decl: false,
             saw_prolog_markup: false,
+            saw_strict_namespace: false,
             node_count: 0,
             text_chars: 0,
             estimated_bytes: 0,
@@ -430,6 +432,9 @@ fn collect_tag_attributes(
 
         if key == "xmlns" {
             let ns = validate_xmlns_binding(None, &val)?;
+            if is_strict_namespace_uri(&val) {
+                state.saw_strict_namespace = true;
+            }
             state.charge_memory(size_of::<NamespaceBinding>())?;
             bindings.push(NamespaceBinding {
                 prefix: String::new(),
@@ -442,6 +447,9 @@ fn collect_tag_attributes(
                 ));
             }
             let ns = validate_xmlns_binding(Some(ns_prefix), &val)?;
+            if is_strict_namespace_uri(&val) {
+                state.saw_strict_namespace = true;
+            }
             state.charge_memory(size_of::<NamespaceBinding>().saturating_add(ns_prefix.len()))?;
             bindings.push(NamespaceBinding {
                 prefix: ns_prefix.to_owned(),
@@ -582,6 +590,15 @@ pub fn read_xml_bounded(
     bytes: &[u8],
     limits: &ResourceLimits,
 ) -> Result<RawXmlElement, StoreError> {
+    read_xml_bounded_with_strict_flag(bytes, limits).map(|(root, _)| root)
+}
+
+/// Parses raw XML bytes into a [`RawXmlElement`] root and reports whether any Strict OOXML
+/// (`http://purl.oclc.org/ooxml/...`) namespace declaration was observed before normalization.
+pub fn read_xml_bounded_with_strict_flag(
+    bytes: &[u8],
+    limits: &ResourceLimits,
+) -> Result<(RawXmlElement, bool), StoreError> {
     if bytes.len() > limits.max_part_bytes {
         return Err(StoreError::Contract(EngineError::ResourceLimitExceeded(
             format!(
@@ -647,9 +664,11 @@ pub fn read_xml_bounded(
         ));
     }
 
-    state
+    let saw_strict = state.saw_strict_namespace;
+    let root = state
         .root
-        .ok_or_else(|| StoreError::Xml("missing root XML element".to_owned()))
+        .ok_or_else(|| StoreError::Xml("missing root XML element".to_owned()))?;
+    Ok((root, saw_strict))
 }
 
 #[cfg(test)]

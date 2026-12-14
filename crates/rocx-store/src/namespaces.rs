@@ -157,12 +157,26 @@ pub enum XmlNamespace {
     Other(Arc<Box<str>>),
 }
 
+/// OOXML conformance profile of a package (ISO/IEC 29500 Transitional vs. Strict).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum OoxmlConformance {
+    /// ECMA-376 / ISO/IEC 29500 Transitional (`schemas.openxmlformats.org/wordprocessingml/2006/main`).
+    #[default]
+    Transitional,
+    /// ISO/IEC 29500 Strict (`purl.oclc.org/ooxml/wordprocessingml/main`, `w:document/@conformance="strict"`).
+    Strict,
+}
+
+/// Strict OOXML (`purl.oclc.org/ooxml/...`) prefix for ISO/IEC 29500 Strict namespaces.
+pub const STRICT_OOXML_NS_PREFIX: &str = "http://purl.oclc.org/ooxml/";
+
 /// Strict OOXML (ISO/IEC 29500 Strict) namespace URIs and their Transitional equivalents.
 ///
-/// Word opens Strict documents and LibreOffice maps them onto the Transitional vocabulary at
-/// parse time; Rocx does the same so Strict packages share one tree model and save as
-/// Transitional.
-const STRICT_TO_TRANSITIONAL_NS: &[(&str, &str)] = &[
+/// Strict packages normalize onto the canonical Transitional `XmlNamespace` tree model on load
+/// while tracking their original [`OoxmlConformance`] for lossless Strict or downgraded
+/// Transitional export.
+pub const STRICT_TO_TRANSITIONAL_NS: &[(&str, &str)] = &[
     ("http://purl.oclc.org/ooxml/wordprocessingml/main", WML_NS),
     (
         "http://purl.oclc.org/ooxml/officeDocument/relationships",
@@ -215,6 +229,57 @@ const STRICT_TO_TRANSITIONAL_NS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Transitional OOXML namespace URIs mapped to their ISO/IEC 29500 Strict equivalents.
+pub const TRANSITIONAL_TO_STRICT_NS: &[(&str, &str)] = &[
+    (WML_NS, "http://purl.oclc.org/ooxml/wordprocessingml/main"),
+    (
+        RELS_NS,
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+    ),
+    (OMML_NS, "http://purl.oclc.org/ooxml/officeDocument/math"),
+    (DRAWINGML_NS, "http://purl.oclc.org/ooxml/drawingml/main"),
+    (
+        WP_NS,
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing",
+    ),
+    (PIC_NS, "http://purl.oclc.org/ooxml/drawingml/picture"),
+    (DGM_NS, "http://purl.oclc.org/ooxml/drawingml/diagram"),
+    (CHART_NS, "http://purl.oclc.org/ooxml/drawingml/chart"),
+    (
+        CHART_DRAWING_NS,
+        "http://purl.oclc.org/ooxml/drawingml/chartDrawing",
+    ),
+    (
+        LOCKED_CANVAS_NS,
+        "http://purl.oclc.org/ooxml/drawingml/lockedCanvas",
+    ),
+    (
+        APP_PROPS_NS,
+        "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
+    ),
+    (
+        CUSTOM_PROPS_NS,
+        "http://purl.oclc.org/ooxml/officeDocument/customProperties",
+    ),
+    (
+        VT_NS,
+        "http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes",
+    ),
+    (
+        BIB_NS,
+        "http://purl.oclc.org/ooxml/officeDocument/bibliography",
+    ),
+    (DS_NS, "http://purl.oclc.org/ooxml/officeDocument/customXml"),
+    (
+        SHARED_TYPES_NS,
+        "http://purl.oclc.org/ooxml/officeDocument/sharedTypes",
+    ),
+    (
+        "http://schemas.openxmlformats.org/schemaLibrary/2006/main",
+        "http://purl.oclc.org/ooxml/schemaLibrary/main",
+    ),
+];
+
 /// Returns the Transitional namespace URI for a Strict OOXML namespace URI, if `uri` is one.
 #[must_use]
 pub fn transitional_namespace_uri(uri: &str) -> Option<&'static str> {
@@ -222,6 +287,30 @@ pub fn transitional_namespace_uri(uri: &str) -> Option<&'static str> {
         .iter()
         .find(|(strict, _)| *strict == uri)
         .map(|(_, transitional)| *transitional)
+}
+
+/// Returns the Strict OOXML namespace URI for a Transitional namespace URI, if `uri` is one.
+#[must_use]
+pub fn strict_namespace_uri(uri: &str) -> Option<&'static str> {
+    TRANSITIONAL_TO_STRICT_NS
+        .iter()
+        .find(|(transitional, _)| *transitional == uri)
+        .map(|(_, strict)| *strict)
+}
+
+/// Returns `true` when `uri` is a Strict OOXML namespace URI (`http://purl.oclc.org/ooxml/...`).
+#[must_use]
+pub fn is_strict_namespace_uri(uri: &str) -> bool {
+    transitional_namespace_uri(uri).is_some() || uri.starts_with(STRICT_OOXML_NS_PREFIX)
+}
+
+/// Maps `uri` to the URI corresponding to `conformance`, returning `uri` unchanged if unmapped.
+#[must_use]
+pub fn namespace_uri_for_conformance(uri: &str, conformance: OoxmlConformance) -> &str {
+    match conformance {
+        OoxmlConformance::Transitional => transitional_namespace_uri(uri).unwrap_or(uri),
+        OoxmlConformance::Strict => strict_namespace_uri(uri).unwrap_or(uri),
+    }
 }
 
 impl XmlNamespace {
@@ -961,5 +1050,49 @@ mod tests {
         );
         assert_eq!(transitional_namespace_uri(WML_NS), None);
         assert_eq!(transitional_namespace_uri("urn:example:custom"), None);
+    }
+
+    #[test]
+    fn maps_transitional_namespaces_to_strict_and_detects_strict_uris() {
+        use super::{
+            MC_NS, OoxmlConformance, STRICT_TO_TRANSITIONAL_NS, TRANSITIONAL_TO_STRICT_NS,
+            is_strict_namespace_uri, namespace_uri_for_conformance, strict_namespace_uri,
+            transitional_namespace_uri,
+        };
+
+        assert_eq!(
+            STRICT_TO_TRANSITIONAL_NS.len(),
+            TRANSITIONAL_TO_STRICT_NS.len()
+        );
+        for &(strict, transitional) in STRICT_TO_TRANSITIONAL_NS {
+            assert_eq!(transitional_namespace_uri(strict), Some(transitional));
+            assert_eq!(strict_namespace_uri(transitional), Some(strict));
+            assert!(is_strict_namespace_uri(strict));
+            assert!(!is_strict_namespace_uri(transitional));
+            assert_eq!(
+                namespace_uri_for_conformance(transitional, OoxmlConformance::Strict),
+                strict
+            );
+            assert_eq!(
+                namespace_uri_for_conformance(strict, OoxmlConformance::Transitional),
+                transitional
+            );
+        }
+
+        // Part 3 MCE and MS extensions keep identical URIs across Strict and Transitional.
+        assert_eq!(strict_namespace_uri(MC_NS), None);
+        assert_eq!(
+            namespace_uri_for_conformance(MC_NS, OoxmlConformance::Strict),
+            MC_NS
+        );
+        assert_eq!(
+            namespace_uri_for_conformance(W14_NS, OoxmlConformance::Strict),
+            W14_NS
+        );
+        assert!(is_strict_namespace_uri(
+            "http://purl.oclc.org/ooxml/spreadsheetml/main"
+        ));
+        assert!(!is_strict_namespace_uri("urn:example:custom"));
+        assert_eq!(OoxmlConformance::default(), OoxmlConformance::Transitional);
     }
 }

@@ -68,12 +68,15 @@ pub use namespaces::{
     CT_PPR_SEQUENCE, CT_RPR_SEQUENCE, CT_SETTINGS_SEQUENCE, CT_STYLE_SEQUENCE, CT_STYLES_SEQUENCE,
     CT_TBLPR_SEQUENCE, CT_TBLPREX_SEQUENCE, CT_TBLSTYLEPR_SEQUENCE, CT_TCPR_SEQUENCE,
     CT_TRPR_SEQUENCE, CX_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS,
-    LOCKED_CANVAS_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, PIC_NS,
-    PrefixTag, RELS_NS, ROCX_BARCODE_EXT_URI, ROCX_EXT_NS, ROCX_IMAGE_ADJUST_EXT_URI,
-    ROCX_MEDIA_EXT_URI, SHARED_TYPES_NS, VML_NS, VML_WORD_NS, W14_NS, W14_RPR_TYPOGRAPHY_SEQUENCE,
-    W15_NS, W16_NS, W16CEX_NS, W16CID_NS, W16DU_NS, W16SDTDH_NS, W16SE_NS, WML_NS, WNE_NS, WP_NS,
-    WP14_NS, WP15_NS, WPC_NS, WPG_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace,
-    property_container_sequence, property_order_rank,
+    LOCKED_CANVAS_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+    OoxmlConformance, PIC_NS, PrefixTag, RELS_NS, ROCX_BARCODE_EXT_URI, ROCX_EXT_NS,
+    ROCX_IMAGE_ADJUST_EXT_URI, ROCX_MEDIA_EXT_URI, SHARED_TYPES_NS, STRICT_OOXML_NS_PREFIX,
+    STRICT_TO_TRANSITIONAL_NS, TRANSITIONAL_TO_STRICT_NS, VML_NS, VML_WORD_NS, W14_NS,
+    W14_RPR_TYPOGRAPHY_SEQUENCE, W15_NS, W16_NS, W16CEX_NS, W16CID_NS, W16DU_NS, W16SDTDH_NS,
+    W16SE_NS, WML_NS, WNE_NS, WP_NS, WP14_NS, WP15_NS, WPC_NS, WPG_NS, WPS_NS, XML_NS, XMLNS_NS,
+    XSI_NS, XmlNamespace, is_strict_namespace_uri, namespace_uri_for_conformance,
+    property_container_sequence, property_order_rank, strict_namespace_uri,
+    transitional_namespace_uri,
 };
 pub use rocx_contracts::{PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport};
 
@@ -99,10 +102,12 @@ pub use opc::{
     REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE, REL_TYPE_PEOPLE,
     REL_TYPE_PRINTER_SETTINGS, REL_TYPE_SETTINGS, REL_TYPE_STYLES, REL_TYPE_SUBDOCUMENT,
     REL_TYPE_THEME, REL_TYPE_VIDEO,
-    RawZipEntry, RawZipPackage, Relationship, RelationshipSet, TargetMode,
-    is_modeled_xml_content_type, is_modeled_xml_part, is_ole2_compound_binary,
-    is_payload_relationship_type, parse_content_types, parse_package_relationships,
-    parse_relationships, read_zip_bounded, write_zip_deterministic,
+    RawZipEntry, RawZipPackage, Relationship, RelationshipSet, TRANSITIONAL_TO_STRICT_REL,
+    TargetMode, is_modeled_xml_content_type, is_modeled_xml_part, is_ole2_compound_binary,
+    is_payload_relationship_type, is_strict_relationship_type, parse_content_types,
+    parse_package_relationships, parse_package_relationships_with_conformance, parse_relationships,
+    read_zip_bounded, strict_relationship_type, transitional_relationship_type,
+    write_zip_deterministic,
 };
 pub use opc_names::{
     normalize_part_name, part_name_key, rels_owner_of, rels_part_for, resolve_internal_target,
@@ -147,7 +152,10 @@ pub use revision_view::{
     project_final_paragraph_text, project_paragraph_for_markup_mode, read_document_protection,
     read_tracking_settings,
 };
-pub use serialize::{serialize_ooxml_element, serialize_ooxml_part};
+pub use serialize::{
+    normalize_iso8601_datetime, serialize_ooxml_element, serialize_ooxml_element_with_conformance,
+    serialize_ooxml_part, serialize_ooxml_part_with_conformance,
+};
 pub use smartart::{
     MAX_SMARTART_DEPTH, MAX_SMARTART_LABEL_CHARS, MAX_SMARTART_NODES, SmartArtNode, SmartArtSpec,
     read_smartart_spec,

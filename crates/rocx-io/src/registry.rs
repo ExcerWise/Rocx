@@ -157,6 +157,19 @@ pub enum TemplateOpenMode {
     EditTemplate,
 }
 
+/// Target OOXML conformance profile when exporting `.docx` or `.dotx` packages.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum OoxmlExportConformance {
+    /// Preserve the source package's original conformance (`Transitional` or `Strict`).
+    #[default]
+    Preserve,
+    /// Export using ECMA-376 / ISO/IEC 29500 Transitional namespaces and relationships.
+    Transitional,
+    /// Export using ISO/IEC 29500 Strict (`purl.oclc.org/ooxml/...`) namespaces and relationships.
+    Strict,
+}
+
 /// Import and export support reported for one format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct CodecCapabilities {
@@ -258,6 +271,8 @@ pub struct ExportOptions {
     pub limits: ResourceLimits,
     /// Cooperative cancellation flag.
     pub cancel: CancellationToken,
+    /// Target OOXML conformance profile for `.docx`/`.dotx` exports.
+    pub ooxml_conformance: OoxmlExportConformance,
     /// Options specific to Markdown export.
     pub markdown: MarkdownExportOptions,
     /// Options specific to PDF export.

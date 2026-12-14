@@ -6,21 +6,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
 use crate::mce::{MceContext, validate_part_mce};
-use crate::namespaces::{OPC_CONTENT_TYPES_NS, OPC_RELS_NS, WML_NS, XmlNamespace};
+use crate::namespaces::{
+    OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlConformance, WML_NS, XmlNamespace,
+};
 use crate::opc::{
     CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, ContentTypeIndex,
     ExternalTargetRecord, PackageKind, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
     REL_TYPE_STYLES, RawZipEntry, RelationshipSet, TargetMode, is_modeled_xml_part,
-    is_payload_relationship_type, normalize_strict_relationship_types, parse_content_types,
-    parse_package_relationships, read_zip_bounded, write_zip_deterministic,
+    is_payload_relationship_type, normalize_strict_relationship_types_detecting,
+    parse_content_types, parse_package_relationships,
+    parse_package_relationships_with_conformance, read_zip_bounded, write_zip_deterministic,
 };
 use crate::opc_names::{part_name_key, rels_owner_of};
 use crate::package_edit::{
     remove_relationship, sync_content_types_bytes, validate_package_invariants,
 };
-use crate::serialize::serialize_ooxml_part;
+use crate::serialize::serialize_ooxml_part_with_warnings;
 use crate::tree::{OoxmlElement, OoxmlNode, OoxmlPart, build_ooxml_part};
-use crate::xml::read_xml_bounded;
+use crate::xml::{read_xml_bounded, read_xml_bounded_with_strict_flag};
 
 /// Maximum number of modeled XML parts allowed in a single opened OPC package.
 ///
@@ -40,6 +43,8 @@ pub struct OoxmlPackage {
     pub(crate) content_types_xml: Arc<Vec<u8>>,
     pub(crate) main_part_id: PartId,
     pub(crate) package_kind: PackageKind,
+    #[serde(default)]
+    pub(crate) conformance: OoxmlConformance,
 }
 
 impl OoxmlPackage {
@@ -68,7 +73,8 @@ impl OoxmlPackage {
                 rels_part_ids.push(entry.part_id.clone());
             }
         }
-        let relationships = parse_package_relationships(rels_inputs, limits)?;
+        let (relationships, rels_conformance) =
+            parse_package_relationships_with_conformance(rels_inputs, limits)?;
 
         let main_rel = relationships
             .find_by_type(None, REL_TYPE_OFFICE_DOCUMENT)
@@ -127,6 +133,19 @@ impl OoxmlPackage {
         let partitioned =
             partition_zip_entries(&zip, &content_types, &relationships, limits, &mut warnings)?;
 
+        let doc_attr_strict = partitioned
+            .parts
+            .get(&main_part_id)
+            .is_some_and(has_strict_document_conformance_attr);
+        let conformance = if rels_conformance == OoxmlConformance::Strict
+            || partitioned.saw_strict_xml
+            || doc_attr_strict
+        {
+            OoxmlConformance::Strict
+        } else {
+            OoxmlConformance::Transitional
+        };
+
         let mut pkg = Self {
             parts: Arc::new(partitioned.parts),
             raw_parts: Arc::new(partitioned.raw_parts),
@@ -135,6 +154,7 @@ impl OoxmlPackage {
             content_types_xml: Arc::new(content_types_xml),
             main_part_id,
             package_kind,
+            conformance,
         };
         drop_orphaned_rels_parts(&mut pkg, &mut warnings);
         drop_dangling_relationships(&mut pkg, &mut warnings)?;
@@ -142,13 +162,27 @@ impl OoxmlPackage {
         Ok((pkg, warnings.into_warnings()))
     }
 
-    /// Serializes all modeled XML parts, raw parts, and `[Content_Types].xml` into deterministic ZIP bytes.
+    /// Serializes all modeled XML parts, raw parts, and `[Content_Types].xml` into deterministic
+    /// ZIP bytes while preserving [`OoxmlPackage::conformance`].
     pub fn to_bytes(&self) -> Result<Vec<u8>, StoreError> {
+        self.to_bytes_with_conformance(self.conformance, 0)
+            .map(|(bytes, _)| bytes)
+    }
+
+    /// Serializes all modeled XML parts, raw parts, and `[Content_Types].xml` into deterministic
+    /// ZIP bytes targeting `conformance`, returning bytes plus bounded diagnostic warnings.
+    pub fn to_bytes_with_conformance(
+        &self,
+        conformance: OoxmlConformance,
+        max_warnings: usize,
+    ) -> Result<(Vec<u8>, Vec<ImportWarning>), StoreError> {
         self.validate_invariants()?;
 
+        let mut warnings = WarningCollector::new(max_warnings);
         let mut serialized_parts: Vec<(String, Vec<u8>)> = Vec::with_capacity(self.parts.len() + 1);
         for (part_id, part) in self.parts.iter() {
-            let xml_bytes = serialize_ooxml_part(part)?;
+            let xml_bytes =
+                serialize_ooxml_part_with_warnings(part, conformance, Some(&mut warnings))?;
             serialized_parts.push((part_id.as_str().to_owned(), xml_bytes));
         }
 
@@ -164,7 +198,8 @@ impl OoxmlPackage {
             entries.push((part_id.as_str().to_owned(), bytes.as_slice()));
         }
 
-        write_zip_deterministic(&entries)
+        let zip_bytes = write_zip_deterministic(&entries)?;
+        Ok((zip_bytes, warnings.into_warnings()))
     }
 
     /// Creates a minimal valid blank `.docx` document package.
@@ -229,6 +264,17 @@ impl OoxmlPackage {
     #[must_use]
     pub const fn package_kind(&self) -> PackageKind {
         self.package_kind
+    }
+
+    /// Returns the detected or configured OOXML conformance (`Transitional` vs `Strict`).
+    #[must_use]
+    pub const fn conformance(&self) -> OoxmlConformance {
+        self.conformance
+    }
+
+    /// Sets the OOXML conformance used by default when serializing via [`OoxmlPackage::to_bytes`].
+    pub fn set_conformance(&mut self, conformance: OoxmlConformance) {
+        self.conformance = conformance;
     }
 
     /// Returns all non-modeled binary/raw OPC parts keyed by [`PartId`].
@@ -372,6 +418,16 @@ fn collect_non_payload_targets(
 struct PartitionedParts {
     parts: BTreeMap<PartId, OoxmlPart>,
     raw_parts: BTreeMap<PartId, Vec<u8>>,
+    saw_strict_xml: bool,
+}
+
+fn has_strict_document_conformance_attr(main_part: &OoxmlPart) -> bool {
+    main_part.root.is_wml("document")
+        && main_part.root.attributes.iter().any(|attr| {
+            (attr.namespace == XmlNamespace::Wml || attr.namespace == XmlNamespace::None)
+                && attr.local_name.as_ref() == "conformance"
+                && attr.value.eq_ignore_ascii_case("strict")
+        })
 }
 
 /// Returns the lowercase OPC keys of every internal relationship target in the package.
@@ -392,20 +448,23 @@ fn is_malformed_xml_error(err: &StoreError) -> bool {
     )
 }
 
-/// Parses one modeled XML ZIP entry into an [`OoxmlPart`], normalizing Strict `.rels` types.
+/// Parses one modeled XML ZIP entry into an [`OoxmlPart`], normalizing Strict `.rels` types
+/// and reporting whether Strict OOXML namespace or relationship URIs were present.
 fn parse_modeled_entry(
     entry: &RawZipEntry,
     content_type: &str,
     limits: &ResourceLimits,
     warnings: &mut WarningCollector,
-) -> Result<OoxmlPart, StoreError> {
-    let mut raw_xml = read_xml_bounded(&entry.bytes, limits)?;
-    if rels_owner_of(&entry.part_id).is_some() {
-        normalize_strict_relationship_types(&mut raw_xml);
+) -> Result<(OoxmlPart, bool), StoreError> {
+    let (mut raw_xml, mut saw_strict) = read_xml_bounded_with_strict_flag(&entry.bytes, limits)?;
+    if rels_owner_of(&entry.part_id).is_some()
+        && normalize_strict_relationship_types_detecting(&mut raw_xml)
+    {
+        saw_strict = true;
     }
     let part = build_ooxml_part(entry.part_id.clone(), content_type, &raw_xml, warnings)?;
     validate_part_mce(&part, &MceContext::standard(), limits)?;
-    Ok(part)
+    Ok((part, saw_strict))
 }
 
 fn partition_zip_entries(
@@ -417,6 +476,7 @@ fn partition_zip_entries(
 ) -> Result<PartitionedParts, StoreError> {
     let mut parts = BTreeMap::new();
     let mut raw_parts = BTreeMap::new();
+    let mut saw_strict_xml = false;
     let referenced = referenced_part_keys(relationships);
 
     for entry in &zip.entries {
@@ -433,7 +493,10 @@ fn partition_zip_entries(
                 )));
             }
             match parse_modeled_entry(entry, ct, limits, warnings) {
-                Ok(part) => {
+                Ok((part, part_strict)) => {
+                    if part_strict {
+                        saw_strict_xml = true;
+                    }
                     parts.insert(entry.part_id.clone(), part);
                 }
                 // Word ignores parts nothing points to, as well as empty/malformed optional
@@ -468,7 +531,11 @@ fn partition_zip_entries(
         }
     }
 
-    Ok(PartitionedParts { parts, raw_parts })
+    Ok(PartitionedParts {
+        parts,
+        raw_parts,
+        saw_strict_xml,
+    })
 }
 
 fn is_required_rel_element(elem: &OoxmlElement) -> bool {
@@ -719,6 +786,7 @@ fn build_minimal_blank_package(kind: PackageKind) -> OoxmlPackage {
         content_types_xml: Arc::new(ct_xml.into_bytes()),
         main_part_id: doc_id,
         package_kind: kind,
+        conformance: OoxmlConformance::Transitional,
     }
 }
 
@@ -979,7 +1047,10 @@ mod tests {
     }
 
     #[test]
-    fn strict_ooxml_package_opens_as_transitional() {
+    fn strict_ooxml_package_opens_as_transitional_and_preserves_or_downgrades() {
+        use crate::namespaces::OoxmlConformance;
+        use crate::opc::read_zip_bounded;
+
         let strict_ct = format!(
             r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
         );
@@ -1007,6 +1078,7 @@ mod tests {
         let (pkg, warnings) =
             OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("Strict package opens");
         assert!(warnings.is_empty());
+        assert_eq!(pkg.conformance(), OoxmlConformance::Strict);
         assert_eq!(pkg.main_part().root.namespace, XmlNamespace::Wml);
         let doc_id = PartId::new("word/document.xml").unwrap();
         assert!(
@@ -1015,23 +1087,123 @@ mod tests {
                 .is_some()
         );
 
-        // Saved output uses Transitional URIs in parts and in `.rels` trees.
-        let saved = pkg.to_bytes().expect("save");
-        let (reopened, _) = OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).unwrap();
-        let rels_xml = crate::serialize::serialize_ooxml_part(
-            reopened.part(&PartId::new("_rels/.rels").unwrap()).unwrap(),
-        )
-        .unwrap();
-        let rels_text = String::from_utf8(rels_xml).unwrap();
-        assert!(rels_text.contains(REL_TYPE_OFFICE_DOCUMENT));
-        assert!(!rels_text.contains("purl.oclc.org"));
-        let doc_text = String::from_utf8(
-            crate::serialize::serialize_ooxml_part(reopened.main_part()).unwrap(),
-        )
-        .unwrap();
-        assert!(doc_text.contains(WML_NS));
+        // `to_bytes()` preserves Strict conformance (`purl.oclc.org` URIs & `w:conformance="strict"`).
+        let saved_strict = pkg.to_bytes().expect("save strict");
+        let strict_zip = read_zip_bounded(&saved_strict, &ResourceLimits::DEFAULT).unwrap();
+        let raw_root_rels = std::str::from_utf8(&strict_zip.get("_rels/.rels").unwrap().bytes).unwrap();
+        assert!(raw_root_rels.contains("http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"));
+        let raw_doc = std::str::from_utf8(&strict_zip.get("word/document.xml").unwrap().bytes).unwrap();
+        assert!(raw_doc.contains("http://purl.oclc.org/ooxml/wordprocessingml/main"));
+        assert!(raw_doc.contains(r#"w:conformance="strict""#));
+        let (reopened_strict, reopen_strict_warnings) =
+            OoxmlPackage::from_bytes(&saved_strict, &ResourceLimits::DEFAULT).unwrap();
+        assert!(reopen_strict_warnings.is_empty());
+        assert_eq!(reopened_strict.conformance(), OoxmlConformance::Strict);
         assert!(
-            diff_semantic_digests(&semantic_digest(&pkg), &semantic_digest(&reopened)).is_empty()
+            diff_semantic_digests(&semantic_digest(&pkg), &semantic_digest(&reopened_strict))
+                .is_empty()
+        );
+
+        // Explicit Transitional export downgrades Strict URIs and strips `w:conformance="strict"`.
+        let (saved_trans, trans_warnings) = pkg
+            .to_bytes_with_conformance(OoxmlConformance::Transitional, 32)
+            .expect("downgrade to transitional");
+        assert!(trans_warnings.is_empty());
+        let trans_zip = read_zip_bounded(&saved_trans, &ResourceLimits::DEFAULT).unwrap();
+        let trans_rels = std::str::from_utf8(&trans_zip.get("_rels/.rels").unwrap().bytes).unwrap();
+        assert!(trans_rels.contains(REL_TYPE_OFFICE_DOCUMENT));
+        assert!(!trans_rels.contains("purl.oclc.org"));
+        let trans_doc = std::str::from_utf8(&trans_zip.get("word/document.xml").unwrap().bytes).unwrap();
+        assert!(trans_doc.contains(WML_NS));
+        assert!(!trans_doc.contains("purl.oclc.org"));
+        assert!(!trans_doc.contains("conformance=\"strict\""));
+
+        let (reopened_trans, _) =
+            OoxmlPackage::from_bytes(&saved_trans, &ResourceLimits::DEFAULT).unwrap();
+        assert_eq!(reopened_trans.conformance(), OoxmlConformance::Transitional);
+        assert!(
+            diff_semantic_digests(&semantic_digest(&pkg), &semantic_digest(&reopened_trans))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn detects_strict_conformance_from_each_signal_independently() {
+        use crate::namespaces::OoxmlConformance;
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let trans_root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let strict_root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#
+        );
+        let trans_doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let strict_ns_doc = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p/></w:body></w:document>"#;
+        let attr_only_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" w:conformance="strict"><w:body><w:p/></w:body></w:document>"#
+        );
+
+        // 1. Strict namespace URI only
+        let zip_ns = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), trans_root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), strict_ns_doc.as_bytes()),
+        ])
+        .unwrap();
+        assert_eq!(
+            OoxmlPackage::from_bytes(&zip_ns, &ResourceLimits::DEFAULT)
+                .unwrap()
+                .0
+                .conformance(),
+            OoxmlConformance::Strict
+        );
+
+        // 2. Strict relationship URI only
+        let zip_rel = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), strict_root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), trans_doc.as_bytes()),
+        ])
+        .unwrap();
+        assert_eq!(
+            OoxmlPackage::from_bytes(&zip_rel, &ResourceLimits::DEFAULT)
+                .unwrap()
+                .0
+                .conformance(),
+            OoxmlConformance::Strict
+        );
+
+        // 3. `w:document/@conformance="strict"` only
+        let zip_attr = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), trans_root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), attr_only_doc.as_bytes()),
+        ])
+        .unwrap();
+        assert_eq!(
+            OoxmlPackage::from_bytes(&zip_attr, &ResourceLimits::DEFAULT)
+                .unwrap()
+                .0
+                .conformance(),
+            OoxmlConformance::Strict
+        );
+
+        // 4. Pure Transitional stays Transitional
+        let zip_trans = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), trans_root_rels.as_bytes()),
+            ("word/document.xml".to_owned(), trans_doc.as_bytes()),
+        ])
+        .unwrap();
+        assert_eq!(
+            OoxmlPackage::from_bytes(&zip_trans, &ResourceLimits::DEFAULT)
+                .unwrap()
+                .0
+                .conformance(),
+            OoxmlConformance::Transitional
         );
     }
 
@@ -1150,7 +1322,7 @@ mod tests {
     fn dangling_relationship_scrubs_stale_rid_and_required_reference_elements() {
         use crate::namespaces::{RELS_NS, VML_NS};
         use crate::opc::{CONTENT_TYPE_HEADER, REL_TYPE_HEADER};
-        use super::serialize_ooxml_part;
+        use crate::serialize::serialize_ooxml_part;
 
         let ct = format!(
             r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/header1.xml" ContentType="{CONTENT_TYPE_HEADER}"/></Types>"#

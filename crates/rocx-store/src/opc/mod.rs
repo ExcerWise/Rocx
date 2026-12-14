@@ -27,10 +27,12 @@ pub use relationships::{
     REL_TYPE_HYPERLINK, REL_TYPE_IMAGE, REL_TYPE_KEYMAP_CUSTOMIZATIONS, REL_TYPE_MEDIA,
     REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE,
     REL_TYPE_PEOPLE, REL_TYPE_PRINTER_SETTINGS, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
-    REL_TYPE_SUBDOCUMENT, REL_TYPE_THEME, REL_TYPE_VIDEO,
-    Relationship, RelationshipSet, TargetMode, is_payload_relationship_type,
-    normalize_strict_relationship_types, parse_package_relationships, parse_relationships,
-    parse_relationships_into, transitional_relationship_type,
+    REL_TYPE_SUBDOCUMENT, REL_TYPE_THEME, REL_TYPE_VIDEO, Relationship, RelationshipSet,
+    TRANSITIONAL_TO_STRICT_REL, TargetMode, is_payload_relationship_type,
+    is_strict_relationship_type, normalize_strict_relationship_types,
+    normalize_strict_relationship_types_detecting, parse_package_relationships,
+    parse_package_relationships_with_conformance, parse_relationships, parse_relationships_into,
+    strict_relationship_type, transitional_relationship_type,
 };
 pub use zip_io::{
     RawZipEntry, RawZipPackage, is_ole2_compound_binary, read_zip_bounded, write_zip_deterministic,

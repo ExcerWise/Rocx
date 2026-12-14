@@ -8,7 +8,7 @@ use rocx_contracts::{
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{PackageInvariantCode, StoreError};
-use crate::namespaces::XmlNamespace;
+use crate::namespaces::{OoxmlConformance, XmlNamespace};
 use crate::opc_names::{part_name_key, rels_owner_of, resolve_internal_target};
 use crate::xml::{RawXmlElement, RawXmlNode, read_xml_bounded};
 
@@ -332,6 +332,29 @@ const STRICT_REL_TYPE_PREFIX: &str = "http://purl.oclc.org/ooxml/officeDocument/
 const TRANSITIONAL_REL_TYPE_PREFIX: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
+/// Transitional-to-Strict relationship overrides where the local name or namespace differs.
+pub const TRANSITIONAL_TO_STRICT_REL: &[(&str, &str)] = &[
+    (
+        REL_TYPE_EXTENDED_PROPERTIES,
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/extendedProperties",
+    ),
+    (
+        REL_TYPE_CUSTOM_PROPERTIES,
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/customProperties",
+    ),
+    (
+        "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/metadata/thumbnail",
+    ),
+];
+
+/// Returns `true` when `rel_type` is a Strict OOXML relationship URI (`http://purl.oclc.org/ooxml/...`).
+#[must_use]
+pub fn is_strict_relationship_type(rel_type: &str) -> bool {
+    rel_type.starts_with(STRICT_REL_TYPE_PREFIX)
+        || rel_type.starts_with("http://purl.oclc.org/ooxml/")
+}
+
 /// Returns the Transitional relationship type for a Strict OOXML relationship type, if it is one.
 ///
 /// Strict types share the Transitional local names except for the property and thumbnail
@@ -350,19 +373,43 @@ pub fn transitional_relationship_type(rel_type: &str) -> Option<String> {
     })
 }
 
+/// Returns the Strict OOXML relationship type for a Transitional relationship type, if it maps to one.
+#[must_use]
+pub fn strict_relationship_type(rel_type: &str) -> Option<String> {
+    if let Some((_, strict)) = TRANSITIONAL_TO_STRICT_REL
+        .iter()
+        .find(|(transitional, _)| *transitional == rel_type)
+    {
+        return Some((*strict).to_owned());
+    }
+    let local = rel_type.strip_prefix(TRANSITIONAL_REL_TYPE_PREFIX)?;
+    Some(format!("{STRICT_REL_TYPE_PREFIX}{local}"))
+}
+
 /// Rewrites Strict OOXML `Relationship/@Type` values to Transitional and normalizes Windows
 /// path backslashes in internal `Relationship/@Target` values under a parsed `.rels` root.
 pub fn normalize_strict_relationship_types(elem: &mut RawXmlElement) {
+    let _ = normalize_strict_relationship_types_detecting(elem);
+}
+
+/// Rewrites Strict OOXML `Relationship/@Type` values to Transitional and normalizes Windows
+/// path backslashes in internal `Relationship/@Target` values, returning `true` if any Strict
+/// relationship URI was observed.
+pub fn normalize_strict_relationship_types_detecting(elem: &mut RawXmlElement) -> bool {
+    let mut saw_strict = false;
     if elem.namespace == XmlNamespace::OpcRels && elem.local_name.as_ref() == "Relationship" {
         let is_external = unqualified_attr(elem, "TargetMode") == Some("External");
         for attr in &mut elem.attributes {
             if attr.namespace != XmlNamespace::None {
                 continue;
             }
-            if attr.local_name.as_ref() == "Type"
-                && let Some(mapped) = transitional_relationship_type(&attr.value)
-            {
-                attr.value = mapped.into_boxed_str();
+            if attr.local_name.as_ref() == "Type" {
+                if is_strict_relationship_type(&attr.value) {
+                    saw_strict = true;
+                }
+                if let Some(mapped) = transitional_relationship_type(&attr.value) {
+                    attr.value = mapped.into_boxed_str();
+                }
             } else if attr.local_name.as_ref() == "Target"
                 && !is_external
                 && !attr.value.starts_with('#')
@@ -373,10 +420,13 @@ pub fn normalize_strict_relationship_types(elem: &mut RawXmlElement) {
         }
     }
     for child in &mut elem.children {
-        if let RawXmlNode::Element(child_elem) = child {
-            normalize_strict_relationship_types(child_elem);
+        if let RawXmlNode::Element(child_elem) = child
+            && normalize_strict_relationship_types_detecting(child_elem)
+        {
+            saw_strict = true;
         }
     }
+    saw_strict
 }
 
 fn unqualified_attr<'a>(elem: &'a RawXmlElement, local: &str) -> Option<&'a str> {
@@ -466,6 +516,16 @@ pub fn parse_relationships_into(
     bytes: &[u8],
     limits: &ResourceLimits,
 ) -> Result<(), StoreError> {
+    let _ = parse_relationships_into_detecting(set, owner, bytes, limits)?;
+    Ok(())
+}
+
+fn parse_relationships_into_detecting(
+    set: &mut RelationshipSet,
+    owner: Option<&PartId>,
+    bytes: &[u8],
+    limits: &ResourceLimits,
+) -> Result<bool, StoreError> {
     let mut root = read_xml_bounded(bytes, limits)?;
     if root.local_name.as_ref() != "Relationships" || root.namespace != XmlNamespace::OpcRels {
         return Err(StoreError::PackageInvariant {
@@ -474,7 +534,7 @@ pub fn parse_relationships_into(
                 .to_owned(),
         });
     }
-    normalize_strict_relationship_types(&mut root);
+    let saw_strict = normalize_strict_relationship_types_detecting(&mut root);
 
     let mut elems = Vec::new();
     collect_relationship_elements(&root, &mut elems);
@@ -483,7 +543,7 @@ pub fn parse_relationships_into(
         let rel = build_relationship(owner, elem, order)?;
         set.add(rel, MAX_PACKAGE_RELATIONSHIPS)?;
     }
-    Ok(())
+    Ok(saw_strict)
 }
 
 /// Parses all `.rels` parts in a package, enforcing [`MAX_PACKAGE_RELATIONSHIPS`].
@@ -494,7 +554,20 @@ pub fn parse_package_relationships<'a, I>(
 where
     I: IntoIterator<Item = (&'a PartId, &'a [u8])>,
 {
+    parse_package_relationships_with_conformance(rels_parts, limits).map(|(set, _)| set)
+}
+
+/// Parses all `.rels` parts in a package, enforcing [`MAX_PACKAGE_RELATIONSHIPS`], and reports
+/// whether any Strict OOXML relationship type URI was encountered.
+pub fn parse_package_relationships_with_conformance<'a, I>(
+    rels_parts: I,
+    limits: &ResourceLimits,
+) -> Result<(RelationshipSet, OoxmlConformance), StoreError>
+where
+    I: IntoIterator<Item = (&'a PartId, &'a [u8])>,
+{
     let mut set = RelationshipSet::new();
+    let mut saw_strict = false;
     for (part_id, bytes) in rels_parts {
         let Some(owner) = rels_owner_of(part_id) else {
             return Err(StoreError::PackageInvariant {
@@ -502,9 +575,16 @@ where
                 message: format!("`{}` is not a valid OPC `.rels` path", part_id.as_str()),
             });
         };
-        parse_relationships_into(&mut set, owner.as_ref(), bytes, limits)?;
+        if parse_relationships_into_detecting(&mut set, owner.as_ref(), bytes, limits)? {
+            saw_strict = true;
+        }
     }
-    Ok(set)
+    let conformance = if saw_strict {
+        OoxmlConformance::Strict
+    } else {
+        OoxmlConformance::Transitional
+    };
+    Ok((set, conformance))
 }
 
 #[cfg(test)]
@@ -694,6 +774,81 @@ mod tests {
             REL_TYPE_DIAGRAM_DRAWING,
             "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing"
         );
+    }
+
+    #[test]
+    fn maps_transitional_relationship_types_to_strict_and_detects_conformance() {
+        use super::{
+            REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_CORE_PROPERTIES, REL_TYPE_CUSTOM_PROPERTIES,
+            REL_TYPE_EXTENDED_PROPERTIES, REL_TYPE_HEADER, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE,
+            REL_TYPE_SETTINGS, is_strict_relationship_type,
+            parse_package_relationships_with_conformance, strict_relationship_type,
+            transitional_relationship_type,
+        };
+        use crate::namespaces::OoxmlConformance;
+
+        for (transitional, strict) in [
+            (
+                REL_TYPE_OFFICE_DOCUMENT,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument",
+            ),
+            (
+                REL_TYPE_STYLES,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/styles",
+            ),
+            (
+                REL_TYPE_SETTINGS,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/settings",
+            ),
+            (
+                REL_TYPE_HEADER,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/header",
+            ),
+            (
+                REL_TYPE_HYPERLINK,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink",
+            ),
+            (
+                REL_TYPE_IMAGE,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/image",
+            ),
+            (
+                REL_TYPE_EXTENDED_PROPERTIES,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/extendedProperties",
+            ),
+            (
+                REL_TYPE_CUSTOM_PROPERTIES,
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/customProperties",
+            ),
+            (
+                "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+                "http://purl.oclc.org/ooxml/officeDocument/relationships/metadata/thumbnail",
+            ),
+        ] {
+            assert_eq!(strict_relationship_type(transitional).as_deref(), Some(strict));
+            assert_eq!(transitional_relationship_type(strict).as_deref(), Some(transitional));
+            assert!(is_strict_relationship_type(strict));
+            assert!(!is_strict_relationship_type(transitional));
+        }
+
+        // OPC core-properties and MS extension rels remain unchanged across Strict/Transitional.
+        assert_eq!(strict_relationship_type(REL_TYPE_CORE_PROPERTIES), None);
+        assert_eq!(strict_relationship_type(REL_TYPE_COMMENTS_EXTENDED), None);
+
+        let root_id = PartId::new("_rels/.rels").unwrap();
+        let trans_xml = format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let (_, trans_conf) =
+            parse_package_relationships_with_conformance([(&root_id, trans_xml.as_bytes())], &ResourceLimits::DEFAULT)
+                .unwrap();
+        assert_eq!(trans_conf, OoxmlConformance::Transitional);
+
+        let strict_xml = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+        let (_, strict_conf) =
+            parse_package_relationships_with_conformance([(&root_id, strict_xml.as_slice())], &ResourceLimits::DEFAULT)
+                .unwrap();
+        assert_eq!(strict_conf, OoxmlConformance::Strict);
     }
 
     #[test]
