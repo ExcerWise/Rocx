@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// Logical grouping shown in the installer wizard and Settings → File Associations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AssociationGroup {
-    /// Native OOXML Word documents and templates (`.docx`, `.dotx`).
+    /// Native OOXML Word documents and templates (`.docx`, `.dotx`, `.docm`, `.dotm`).
     NativeWord,
     /// Legacy Word, OpenDocument, RTF, and WordPerfect formats.
     OfficeAndRichText,
@@ -63,7 +63,7 @@ pub enum AssociationPreset {
     Recommended,
     /// Register native Word plus Office/OpenDocument/RTF/WordPerfect formats.
     Office,
-    /// Register all 12 supported importable document formats.
+    /// Register all 15 supported importable document formats.
     All,
 }
 
@@ -108,13 +108,13 @@ pub struct DocumentAssociationSpec {
     pub macos_role: MacosTypeRole,
     /// Windows ProgID suffix (`<prefix>.<suffix>`, e.g. `Rocx.docx`).
     pub windows_prog_id_suffix: &'static str,
-    /// `true` for `.dotx` templates (registers `New` default verb + `Edit` secondary verb).
+    /// `true` for `.dotx`/`.dotm` templates (registers `New` default verb + `Edit` secondary verb).
     pub is_template: bool,
     /// `true` when the format imports into an editable document rather than native save-back.
     pub import_only: bool,
 }
 
-/// Canonical catalog of all 12 built-in importable formats in [`rocx_io::FormatRegistry`].
+/// Canonical catalog of all 15 built-in importable formats in [`rocx_io::FormatRegistry`].
 pub const ASSOCIATION_CATALOG: &[DocumentAssociationSpec] = &[
     DocumentAssociationSpec {
         format: FormatId::Docx,
@@ -139,6 +139,32 @@ pub const ASSOCIATION_CATALOG: &[DocumentAssociationSpec] = &[
         macos_utis: &["org.openxmlformats.wordprocessingml.template"],
         macos_role: MacosTypeRole::Editor,
         windows_prog_id_suffix: "dotx",
+        is_template: true,
+        import_only: false,
+    },
+    DocumentAssociationSpec {
+        format: FormatId::Docm,
+        id: "docm",
+        display_name: "Word Macro-Enabled Document",
+        group: AssociationGroup::NativeWord,
+        extensions: &["docm"],
+        mime_types: &["application/vnd.ms-word.document.macroEnabled.12"],
+        macos_utis: &["org.openxmlformats.wordprocessingml.document.macroenabled"],
+        macos_role: MacosTypeRole::Editor,
+        windows_prog_id_suffix: "docm",
+        is_template: false,
+        import_only: false,
+    },
+    DocumentAssociationSpec {
+        format: FormatId::Dotm,
+        id: "dotm",
+        display_name: "Word Macro-Enabled Template",
+        group: AssociationGroup::NativeWord,
+        extensions: &["dotm"],
+        mime_types: &["application/vnd.ms-word.template.macroEnabled.12"],
+        macos_utis: &["org.openxmlformats.wordprocessingml.template.macroenabled"],
+        macos_role: MacosTypeRole::Editor,
+        windows_prog_id_suffix: "dotm",
         is_template: true,
         import_only: false,
     },
@@ -398,7 +424,9 @@ impl AssociationSelection {
         for spec in ASSOCIATION_CATALOG {
             let include = match preset {
                 AssociationPreset::None => false,
-                AssociationPreset::Recommended => spec.group == AssociationGroup::NativeWord,
+                AssociationPreset::Recommended => {
+                    matches!(spec.format, FormatId::Docx | FormatId::Dotx)
+                }
                 AssociationPreset::Office => matches!(
                     spec.group,
                     AssociationGroup::NativeWord | AssociationGroup::OfficeAndRichText
@@ -686,7 +714,7 @@ mod tests {
             .collect();
 
         assert_eq!(catalog_formats, builtin_importers);
-        assert_eq!(ASSOCIATION_CATALOG.len(), 13);
+        assert_eq!(ASSOCIATION_CATALOG.len(), 15);
 
         let mut seen_ids = BTreeSet::new();
         let mut seen_exts = BTreeSet::new();
@@ -704,7 +732,36 @@ mod tests {
             assert_eq!(spec_for_format(&spec.format).map(|s| s.id), Some(spec.id));
             assert_eq!(spec_for_token(spec.id).map(|s| s.id), Some(spec.id));
         }
-        assert_eq!(seen_exts.len(), 18);
+        assert_eq!(seen_exts.len(), 20);
+    }
+
+    #[test]
+    fn macro_formats_have_expected_metadata_and_preset_membership() {
+        let docm = spec_for_format(&rocx_io::FormatId::Docm).expect("docm spec");
+        assert!(!docm.is_template);
+        assert!(!docm.import_only);
+        assert_eq!(docm.extensions, &["docm"]);
+
+        let dotm = spec_for_format(&rocx_io::FormatId::Dotm).expect("dotm spec");
+        assert!(dotm.is_template);
+        assert!(!dotm.import_only);
+        assert_eq!(dotm.extensions, &["dotm"]);
+
+        let rec = AssociationSelection::from_preset(AssociationPreset::Recommended);
+        assert!(!rec.contains(&rocx_io::FormatId::Docm));
+        assert!(!rec.contains(&rocx_io::FormatId::Dotm));
+
+        let office = AssociationSelection::from_preset(AssociationPreset::Office);
+        assert!(office.contains(&rocx_io::FormatId::Docm));
+        assert!(office.contains(&rocx_io::FormatId::Dotm));
+
+        let all = AssociationSelection::from_preset(AssociationPreset::All);
+        assert!(all.contains(&rocx_io::FormatId::Docm));
+        assert!(all.contains(&rocx_io::FormatId::Dotm));
+
+        let macro_csv = AssociationSelection::parse_cli_spec("docm, .dotm").expect("parse macro");
+        assert_eq!(macro_csv.format_ids(), vec!["docm", "dotm"]);
+        assert_eq!(macro_csv.extensions(), vec!["docm", "dotm"]);
     }
 
     #[test]
@@ -718,11 +775,11 @@ mod tests {
         assert_eq!(rec.matching_preset(), Some(AssociationPreset::Recommended));
 
         let office = AssociationSelection::from_preset(AssociationPreset::Office);
-        assert_eq!(office.len(), 8);
+        assert_eq!(office.len(), 10);
         assert_eq!(office.matching_preset(), Some(AssociationPreset::Office));
 
         let all = AssociationSelection::from_preset(AssociationPreset::All);
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 15);
         assert_eq!(all.matching_preset(), Some(AssociationPreset::All));
 
         let custom = AssociationSelection::parse_cli_spec(".docx, md, wp6").expect("parse csv");

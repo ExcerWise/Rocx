@@ -7365,7 +7365,12 @@ mod tests {
         cfg.apply_association_preset(rocx_install::AssociationPreset::Recommended);
         assert!(cfg.file_associations.contains(&rocx_io::FormatId::Docx));
         assert!(cfg.file_associations.contains(&rocx_io::FormatId::Dotx));
+        assert!(!cfg.file_associations.contains(&rocx_io::FormatId::Docm));
+        assert!(!cfg.file_associations.contains(&rocx_io::FormatId::Dotm));
         assert!(!cfg.file_associations.contains(&rocx_io::FormatId::Pdf));
+        cfg.apply_association_preset(rocx_install::AssociationPreset::Office);
+        assert!(cfg.file_associations.contains(&rocx_io::FormatId::Docm));
+        assert!(cfg.file_associations.contains(&rocx_io::FormatId::Dotm));
         cfg.toggle_association_format(rocx_io::FormatId::Pdf);
         assert!(cfg.file_associations.contains(&rocx_io::FormatId::Pdf));
         cfg.apply_association_preset(rocx_install::AssociationPreset::None);

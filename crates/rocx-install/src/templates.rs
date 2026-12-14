@@ -69,7 +69,7 @@ fn desktop_exec_escape(path: &Path) -> String {
 }
 
 /// Generates a complete macOS `Contents/Info.plist` declaring `CFBundleDocumentTypes` for all
-/// 12 supported document formats (`LSHandlerRank = Alternate`) and `UTImportedTypeDeclarations`.
+/// 15 supported document formats (`LSHandlerRank = Alternate`) and `UTImportedTypeDeclarations`.
 #[must_use]
 pub fn render_macos_info_plist(identity: &InstallIdentity) -> String {
     let mut out = String::with_capacity(8192);

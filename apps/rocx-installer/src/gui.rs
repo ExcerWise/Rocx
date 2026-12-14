@@ -569,7 +569,7 @@ impl InstallerWizardView {
             .child(
                 pill_btn(
                     "pre-all",
-                    "All Supported (12)",
+                    format!("All Supported ({})", ASSOCIATION_CATALOG.len()),
                     active_preset == Some(AssociationPreset::All),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -899,7 +899,7 @@ fn wizard_window_options(title: String, bounds: Bounds<Pixels>) -> WindowOptions
     }
 }
 
-fn pill_btn(id: &'static str, label: &'static str, selected: bool) -> Button {
+fn pill_btn(id: &'static str, label: impl Into<SharedString>, selected: bool) -> Button {
     let btn = Button::new(id).small().label(label);
     if selected {
         btn.primary()
@@ -1171,8 +1171,8 @@ mod tests {
             opts.window_min_size,
             Some(size(px(WIZARD_MIN_WIDTH_PX), px(WIZARD_MIN_HEIGHT_PX)))
         );
-        assert!(WIZARD_MIN_WIDTH_PX <= WIZARD_WIDTH_PX);
-        assert!(WIZARD_MIN_HEIGHT_PX <= WIZARD_HEIGHT_PX);
+        const { assert!(WIZARD_MIN_WIDTH_PX <= WIZARD_WIDTH_PX) };
+        const { assert!(WIZARD_MIN_HEIGHT_PX <= WIZARD_HEIGHT_PX) };
         assert_eq!(
             opts.titlebar.and_then(|tb| tb.title),
             Some("Rocx Setup".into())
