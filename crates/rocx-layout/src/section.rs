@@ -1312,7 +1312,11 @@ pub(crate) fn shift_line_contents_xy(line: &mut LineBox, dx: f64, dy: f64, reset
     }
     for tl in Arc::make_mut(&mut line.tab_leaders) {
         tl.rect = shift_rect(tl.rect, dx, dy);
-        tl.baseline_y_pt += dy;
+        if is_vert {
+            tl.baseline_y_pt += dx;
+        } else {
+            tl.baseline_y_pt += dy;
+        }
     }
     for sh in Arc::make_mut(&mut line.shadings) {
         sh.rect = shift_rect(sh.rect, dx, dy);
@@ -1864,5 +1868,67 @@ mod tests {
         assert!(!layout.pages[1].forms_protected);
         assert_eq!(layout.pages[2].paper_tray_id, Some(15));
         assert!(layout.pages[2].forms_protected);
+    }
+
+    #[test]
+    fn shift_line_contents_xy_shifts_vertical_tab_leader_baseline_by_dx() {
+        use std::sync::Arc;
+
+        use crate::cascade::TabStopLeader;
+        use crate::model::{LineBox, TabLeaderBox};
+        use crate::section::shift_line_contents_xy;
+        use rocx_fonts::{FontKey, GlyphSynthesis, VerticalLayoutMode};
+
+        let make_line = |vertical_mode: VerticalLayoutMode| LineBox {
+            line_index: 0,
+            rect: kurbo::Rect::new(0.0, 0.0, 14.0, 5.0),
+            baseline_y_pt: 7.0,
+            ascent_pt: 10.0,
+            descent_pt: 4.0,
+            is_rtl: false,
+            is_last_line_of_paragraph: true,
+            ended_by_manual_break: false,
+            ended_by_page_break: false,
+            ended_with_hyphen: false,
+            utf16_start: 0,
+            utf16_end: 0,
+            runs: Arc::from([]),
+            spacers: Arc::from([]),
+            shadings: Arc::from([]),
+            inline_borders: Arc::from([]),
+            tab_leaders: Arc::from([TabLeaderBox {
+                rect: kurbo::Rect::new(0.0, 1.0, 14.0, 4.0),
+                baseline_y_pt: 7.0,
+                leader: TabStopLeader::Dot,
+                leader_char: '.',
+                offset_pt: 0.0,
+                advance_pt: 1.5,
+                glyph_count: 2,
+                glyph_id: 1,
+                font_key: FontKey(1),
+                font_size_pt: 10.0,
+                synthesis: GlyphSynthesis::default(),
+                color: crate::theme::RgbColor::new(0, 0, 0),
+            }]),
+            list_bullet_image: None,
+            formatting_marks: Arc::from([]),
+            proof_squiggles: Arc::from([]),
+            language_spans: Arc::from([]),
+            has_change_bar: false,
+            change_bar_author_color: None,
+            vertical_mode,
+        };
+
+        let mut vert = make_line(VerticalLayoutMode::VerticalUax50Rl);
+        shift_line_contents_xy(&mut vert, 120.0, 35.0, false);
+        assert!((vert.baseline_y_pt - 127.0).abs() < 1e-6);
+        assert!((vert.tab_leaders[0].baseline_y_pt - 127.0).abs() < 1e-6);
+        assert!((vert.tab_leaders[0].rect.x0 - 120.0).abs() < 1e-6);
+        assert!((vert.tab_leaders[0].rect.y0 - 36.0).abs() < 1e-6);
+
+        let mut horz = make_line(VerticalLayoutMode::Horizontal);
+        shift_line_contents_xy(&mut horz, 120.0, 35.0, false);
+        assert!((horz.baseline_y_pt - 42.0).abs() < 1e-6);
+        assert!((horz.tab_leaders[0].baseline_y_pt - 42.0).abs() < 1e-6);
     }
 }

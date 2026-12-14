@@ -14665,7 +14665,9 @@ mod tests {
             top_pt,
             y_pt: top_pt,
             height_pt,
+            width_pt: 1.0,
             is_rtl: false,
+            is_vertical: false,
         };
 
         for bad in [

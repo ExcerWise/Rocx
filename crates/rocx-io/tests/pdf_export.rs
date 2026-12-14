@@ -1826,4 +1826,248 @@ mod pdf_export {
             "expected text objects in vertical PDF stream"
         );
     }
+
+    fn build_cjk_lrtbv_test_sfnt() -> Vec<u8> {
+        let u16be = |out: &mut Vec<u8>, v: u16| out.extend_from_slice(&v.to_be_bytes());
+        let i16be = |out: &mut Vec<u8>, v: i16| out.extend_from_slice(&v.to_be_bytes());
+        let u32be = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_be_bytes());
+
+        let mut head = Vec::new();
+        u16be(&mut head, 1);
+        u16be(&mut head, 0);
+        u32be(&mut head, 0x0001_0000);
+        u32be(&mut head, 0);
+        u32be(&mut head, 0x5F0F_3CF5);
+        u16be(&mut head, 0x000B);
+        u16be(&mut head, 1000);
+        head.extend_from_slice(&[0u8; 16]);
+        i16be(&mut head, 0);
+        i16be(&mut head, 0);
+        i16be(&mut head, 700);
+        i16be(&mut head, 700);
+        u16be(&mut head, 0);
+        u16be(&mut head, 8);
+        i16be(&mut head, 2);
+        i16be(&mut head, 0);
+        i16be(&mut head, 0);
+
+        let mut hhea = Vec::new();
+        u16be(&mut hhea, 1);
+        u16be(&mut hhea, 0);
+        i16be(&mut hhea, 800);
+        i16be(&mut hhea, -200);
+        i16be(&mut hhea, 0);
+        u16be(&mut hhea, 1000);
+        i16be(&mut hhea, 0);
+        i16be(&mut hhea, 0);
+        i16be(&mut hhea, 700);
+        i16be(&mut hhea, 1);
+        hhea.extend_from_slice(&[0u8; 14]);
+        u16be(&mut hhea, 4);
+
+        let mut hmtx = Vec::new();
+        for _ in 0..4 {
+            u16be(&mut hmtx, 1000);
+            i16be(&mut hmtx, 50);
+        }
+
+        let mut os2 = vec![0u8; 78];
+        os2[0..2].copy_from_slice(&4u16.to_be_bytes());
+        os2[2..4].copy_from_slice(&500i16.to_be_bytes());
+        os2[4..6].copy_from_slice(&400u16.to_be_bytes());
+        os2[6..8].copy_from_slice(&5u16.to_be_bytes());
+        os2[62..64].copy_from_slice(&0x00C0u16.to_be_bytes());
+        os2[68..70].copy_from_slice(&800i16.to_be_bytes());
+        os2[70..72].copy_from_slice(&(-200i16).to_be_bytes());
+        os2[74..76].copy_from_slice(&800u16.to_be_bytes());
+        os2[76..78].copy_from_slice(&200u16.to_be_bytes());
+
+        let mut maxp = Vec::new();
+        u32be(&mut maxp, 0x0001_0000);
+        u16be(&mut maxp, 4);
+        u16be(&mut maxp, 4);
+        u16be(&mut maxp, 1);
+        maxp.resize(32, 0);
+
+        // Map U+4E00 ('一') -> GID 1, U+4E01.. -> continuous? Map U+4E00..4E00 (1), U+4E8C ('二', 2), U+4E09 ('三', 3)
+        // Sort codepoints ascending: 0x4E00->1, 0x4E09->3, 0x4E8C->2, 0xFFFF->0
+        let mut cmap = Vec::new();
+        u16be(&mut cmap, 0);
+        u16be(&mut cmap, 1);
+        u16be(&mut cmap, 3);
+        u16be(&mut cmap, 1);
+        u32be(&mut cmap, 12);
+        u16be(&mut cmap, 4);
+        u16be(&mut cmap, 48);
+        u16be(&mut cmap, 0);
+        u16be(&mut cmap, 8); // segCountX2 = 4*2
+        u16be(&mut cmap, 8);
+        u16be(&mut cmap, 2);
+        u16be(&mut cmap, 0);
+        for e in [0x4E00u16, 0x4E09, 0x4E8C, 0xFFFF] {
+            u16be(&mut cmap, e);
+        }
+        u16be(&mut cmap, 0);
+        for s in [0x4E00u16, 0x4E09, 0x4E8C, 0xFFFF] {
+            u16be(&mut cmap, s);
+        }
+        i16be(&mut cmap, 1i16 - 0x4E00i16);
+        i16be(&mut cmap, 3i16 - 0x4E09i16);
+        i16be(&mut cmap, 2i16 - 0x4E8Ci16);
+        u16be(&mut cmap, 1);
+        for _ in 0..4 {
+            u16be(&mut cmap, 0);
+        }
+
+        let mut box_glyph = Vec::new();
+        i16be(&mut box_glyph, 1);
+        i16be(&mut box_glyph, 50);
+        i16be(&mut box_glyph, 0);
+        i16be(&mut box_glyph, 700);
+        i16be(&mut box_glyph, 700);
+        u16be(&mut box_glyph, 3);
+        u16be(&mut box_glyph, 0);
+        box_glyph.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+        for (dx, dy) in [(50i16, 650i16), (0, -650), (0, 700), (-650, 0)] {
+            i16be(&mut box_glyph, dx);
+            let _ = dy;
+        }
+        // Build simple 4-point contour properly: x deltas then y deltas
+        box_glyph.clear();
+        i16be(&mut box_glyph, 1);
+        i16be(&mut box_glyph, 50);
+        i16be(&mut box_glyph, 0);
+        i16be(&mut box_glyph, 700);
+        i16be(&mut box_glyph, 700);
+        u16be(&mut box_glyph, 3);
+        u16be(&mut box_glyph, 0);
+        box_glyph.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+        for dx in [50i16, 650, 0, -650] {
+            i16be(&mut box_glyph, dx);
+        }
+        for dy in [0i16, 0, 700, 0] {
+            i16be(&mut box_glyph, dy);
+        }
+        while box_glyph.len() % 4 != 0 {
+            box_glyph.push(0);
+        }
+        let g_words = (box_glyph.len() / 2) as u16;
+        let mut glyf = Vec::new();
+        let mut loca = Vec::new();
+        u16be(&mut loca, 0);
+        u16be(&mut loca, 0);
+        for idx in 1u16..=3 {
+            glyf.extend_from_slice(&box_glyph);
+            u16be(&mut loca, g_words * idx);
+        }
+
+        let mut name = Vec::new();
+        let mut storage = Vec::new();
+        let mut records = Vec::new();
+        for (id, s) in [(1u16, "TestCjkLrtbv"), (2u16, "Regular")] {
+            let off = storage.len() as u16;
+            for u in s.encode_utf16() {
+                u16be(&mut storage, u);
+            }
+            let len = storage.len() as u16 - off;
+            records.push((id, len, off));
+        }
+        u16be(&mut name, 0);
+        u16be(&mut name, records.len() as u16);
+        u16be(&mut name, (6 + records.len() * 12) as u16);
+        for (id, len, off) in records {
+            u16be(&mut name, 3);
+            u16be(&mut name, 1);
+            u16be(&mut name, 0x0409);
+            u16be(&mut name, id);
+            u16be(&mut name, len);
+            u16be(&mut name, off);
+        }
+        name.extend_from_slice(&storage);
+
+        let mut post = Vec::new();
+        u32be(&mut post, 0x0003_0000);
+        post.resize(32, 0);
+
+        let tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+            (b"OS/2", os2),
+            (b"cmap", cmap),
+            (b"glyf", glyf),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", hmtx),
+            (b"loca", loca),
+            (b"maxp", maxp),
+            (b"name", name),
+            (b"post", post),
+        ];
+        let mut out = Vec::new();
+        u32be(&mut out, 0x0001_0000);
+        u16be(&mut out, tables.len() as u16);
+        u16be(&mut out, 128);
+        u16be(&mut out, 3);
+        u16be(&mut out, 32);
+        let mut offset = 12 + tables.len() * 16;
+        let mut payload = Vec::new();
+        for (tag, mut data) in tables {
+            let len = data.len() as u32;
+            while data.len() % 4 != 0 {
+                data.push(0);
+            }
+            out.extend_from_slice(tag);
+            u32be(&mut out, 0);
+            u32be(&mut out, offset as u32);
+            u32be(&mut out, len);
+            offset += data.len();
+            payload.extend_from_slice(&data);
+        }
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    #[test]
+    fn pdf_export_embeds_multi_glyph_lrtbv_cid_text_without_outline_fallback() {
+        let wml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:textDirection w:val="lrTbV"/></w:pPr>
+      <w:r><w:rPr><w:rFonts w:ascii="TestCjkLrtbv" w:eastAsia="TestCjkLrtbv"/></w:rPr><w:t>一二三</w:t></w:r>
+    </w:p>
+    <w:sectPr><w:pgSz w:w="7200" w:h="7200"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+  </w:body>
+</w:document>"#;
+        let pkg = build_docx_package(wml, None, None);
+        let mut fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        fonts
+            .register_font_bytes(None, build_cjk_lrtbv_test_sfnt(), 0)
+            .expect("register CJK test font");
+        let opts = ExportOptions {
+            pdf: PdfExportOptions {
+                include_tags: true,
+                ..PdfExportOptions::default()
+            },
+            ..ExportOptions::default()
+        };
+        let (pdf_bytes, warnings) = export_document_to_pdf(
+            &ExportContext {
+                package: &pkg,
+                layout: None,
+                fonts: Some(&fonts),
+            },
+            &opts,
+        )
+        .expect("export lrTbV CID PDF");
+        assert!(
+            warnings.is_empty(),
+            "multi-glyph lrTbV must embed cleanly as CID without fallback warnings: {warnings:?}"
+        );
+        assert!(pdf_bytes.starts_with(b"%PDF-1."));
+        let streams = extract_flate_text_streams(&pdf_bytes);
+        let joined = streams.join("\n");
+        let cm_count = joined.split_whitespace().filter(|t| *t == "cm").count();
+        let bt_count = joined.split_whitespace().filter(|t| *t == "BT").count();
+        assert!(cm_count >= 3, "expected >=3 per-glyph cm transforms, got {cm_count}");
+        assert!(bt_count >= 3, "expected >=3 CID text blocks, got {bt_count}");
+    }
 }

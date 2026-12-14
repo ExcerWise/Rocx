@@ -4125,3 +4125,46 @@ fn d12_multilingual_hyphenation_across_page_word_spacing_and_suppress_parity() {
     verify_multilingual_hyphenation_for_composer(ParagraphComposerMode::Greedy);
     verify_multilingual_hyphenation_for_composer(ParagraphComposerMode::MultiLine);
 }
+
+#[test]
+fn d12_vertical_section_and_cell_page_height_margin_change_invalidates_build_cache() {
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let long_jp = "縦書きキャッシュ無効化テスト文字列。".repeat(3);
+    let make_doc = |pg_h_twips: u32, mar_b_twips: u32, dir: &str| {
+        let sect_dir = if dir == "lrTb" {
+            String::new()
+        } else {
+            format!(r#"<w:textDirection w:val="{dir}"/>"#)
+        };
+        format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:textDirection w:val="tbRl"/></w:pPr><w:r><w:t>{long_jp}</w:t></w:r></w:p>
+                <w:tbl><w:tblGrid><w:gridCol w:w="720"/><w:gridCol w:w="2160"/></w:tblGrid>
+                    <w:tr><w:tc><w:tcPr><w:textDirection w:val="btLr"/></w:tcPr><w:p><w:r><w:t>{long_jp}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>H</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:sectPr><w:pgSz w:w="7200" w:h="{pg_h_twips}"/><w:pgMar w:top="720" w:right="720" w:bottom="{mar_b_twips}" w:left="720"/>{sect_dir}</w:sectPr>
+            </w:body></w:document>"#
+        )
+    };
+
+    for dir in ["tbRl", "lrTb"] {
+        let pkg1 = build_pkg_with_extras(&make_doc(6400, 720, dir), &base_styles_xml(), &settings, &[]);
+        let pkg2 = build_pkg_with_extras(&make_doc(3200, 1440, dir), &base_styles_xml(), &settings, &[]);
+        let measurer = bundled_measurer();
+        let opts = LayoutOptions::default();
+        let mut cache = IncrementalLayoutCache::new();
+
+        let inc1 = layout_document_incremental(&pkg1, &measurer, None, &opts, &mut cache, None)
+            .expect("cold vert layout");
+        let inc2 = layout_document_incremental(&pkg2, &measurer, None, &opts, &mut cache, None)
+            .expect("warm height/margin change layout");
+        let full2 = layout_document_full(&pkg2, &measurer, None, &opts).expect("full2");
+
+        assert_d12_exact_equivalence(&format!("vertical_height_change_{dir}"), &inc2, &full2, &[]);
+        assert_ne!(
+            inc1.layout_hash(),
+            inc2.layout_hash(),
+            "height/margin edit must rewrap vertical layout for dir={dir}"
+        );
+    }
+}

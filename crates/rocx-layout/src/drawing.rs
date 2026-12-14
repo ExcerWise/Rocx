@@ -3976,6 +3976,27 @@ fn resolve_linked_textbox_meta(
     (None, None)
 }
 
+pub(crate) fn vertical_textbox_h_shift(
+    inner_w: f64,
+    content_w: f64,
+    vert_mode: rocx_fonts::VerticalLayoutMode,
+    valign: TextboxVAlign,
+) -> f64 {
+    if vert_mode.stacks_right_to_left() {
+        match valign {
+            TextboxVAlign::Top => (inner_w - content_w).max(0.0),
+            TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
+            TextboxVAlign::Bottom => 0.0,
+        }
+    } else {
+        match valign {
+            TextboxVAlign::Top => 0.0,
+            TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
+            TextboxVAlign::Bottom => (inner_w - content_w).max(0.0),
+        }
+    }
+}
+
 fn resolve_textbox_blocks(
     container: &OoxmlElement,
     shape_w: f64,
@@ -4027,19 +4048,7 @@ fn resolve_textbox_blocks(
             0.0
         };
         let has_overflow = content_w > inner_w + 0.01;
-        let h_shift = if vert_mode.stacks_right_to_left() {
-            match props.valign {
-                TextboxVAlign::Top => (inner_w - content_w).max(0.0),
-                TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
-                TextboxVAlign::Bottom => 0.0,
-            }
-        } else {
-            match props.valign {
-                TextboxVAlign::Top => 0.0,
-                TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
-                TextboxVAlign::Bottom => (inner_w - content_w).max(0.0),
-            }
-        };
+        let h_shift = vertical_textbox_h_shift(inner_w, content_w, vert_mode, props.valign);
         let norm_dx = if min_x.is_finite() { -min_x } else { 0.0 };
         crate::section::shift_blocks_xy(&mut blocks, props.l_ins + norm_dx + h_shift, props.t_ins);
         return (Arc::from(blocks), has_overflow);
@@ -6031,6 +6040,7 @@ mod tests {
                 keep_next: false,
                 keep_lines: false,
                 page_break_before: false,
+                vertical_mode: rocx_fonts::VerticalLayoutMode::Horizontal,
                 sdt_controls: Arc::from([]),
             }))]
         };

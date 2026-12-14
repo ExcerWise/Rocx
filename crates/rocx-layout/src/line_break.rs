@@ -1817,7 +1817,12 @@ fn build_single_pass_block(
                 pass.read.measurer,
                 sec.spec.grid_pitch_pt,
             );
-            let para_col_width = if sec.spec.text_direction.is_vertical_flow() {
+            let eff_v_mode = if pre.para_style.has_explicit_text_direction() {
+                pre.para_style.text_direction().to_layout_mode()
+            } else {
+                sec.spec.text_direction.to_layout_mode()
+            };
+            let para_col_width = if eff_v_mode.is_vertical_flow() {
                 sec.spec.content_height_pt()
             } else {
                 pre.para_style
@@ -1849,7 +1854,7 @@ fn build_single_pass_block(
                 settlement: pass.prev_settlement,
                 is_pass_two: pass.is_pass_two,
                 no_wrap: false,
-                vertical_mode: sec.spec.text_direction.to_layout_mode(),
+                vertical_mode: eff_v_mode,
             })?);
             state
                 .proof_chunks
@@ -5763,6 +5768,36 @@ fn orient_line_box_vertical(
         } else {
             old_x
         };
+        let sdx = sp.x_pt - old_x;
+        let sdy = sp.y_pt - old_y;
+        match &mut sp.kind {
+            InlineSpacerKind::InlineDrawing(Some(db)) => {
+                shift_drawing_box(Arc::make_mut(db), sdx, sdy);
+            }
+            InlineSpacerKind::AttachmentCard(card) => {
+                crate::drawing::shift_attachment_card(Arc::make_mut(card), sdx, sdy);
+            }
+            InlineSpacerKind::Equation(Some(mb)) => {
+                crate::omml::shift_math_layout_box(Arc::make_mut(mb), sdx, sdy);
+            }
+            _ => {}
+        }
+    }
+    for fm in Arc::make_mut(&mut line.formatting_marks) {
+        let old_x = fm.x_pt;
+        let old_y = fm.baseline_y_pt;
+        fm.x_pt = if btt {
+            old_y
+        } else if mode.all_glyphs_rotated_cw() {
+            (line_h - old_y).clamp(0.0, line_h)
+        } else {
+            0.5 * line_h
+        };
+        fm.baseline_y_pt = if btt { col_len - old_x } else { old_x };
+    }
+    if let Some(ref mut img) = line.list_bullet_image {
+        let img_mut = Arc::make_mut(img);
+        img_mut.rect = map_vertical_inline_rect(img_mut.rect, line_h, col_len, btt);
     }
 }
 
@@ -6288,26 +6323,80 @@ fn compute_marker_pen_next(
     (pen_next, x_pt)
 }
 
+fn resolve_marker_vertical_orientation(
+    ctx: &LineBuildCtx<'_>,
+    marker_text: &str,
+    marker_style: &ResolvedRunStyle,
+    script: Script,
+) -> VerticalRunOrientation {
+    if ctx.vertical_mode == VerticalLayoutMode::Horizontal {
+        return VerticalRunOrientation::Horizontal;
+    }
+    let ch = marker_text
+        .chars()
+        .find(|c| !c.is_whitespace())
+        .unwrap_or('•');
+    let has_vert = if rocx_fonts::uax50_vertical_orientation(ch)
+        == rocx_fonts::VerticalOrientation::TransformedRotated
+    {
+        let size = effective_run_font_size(marker_style);
+        let primary = primary_family_for_script(marker_style, script);
+        let spec = FontFallbackSpec {
+            ascii: marker_style.font_family.as_deref().or(Some(primary)),
+            h_ansi: marker_style.font_family.as_deref().or(Some(primary)),
+            east_asia: marker_style.font_family_east_asia.as_deref(),
+            cs: marker_style.font_family_cs(),
+            hint: None,
+        };
+        let mut opts = ShapingOptions {
+            font_size_pt: f64::from(size),
+            char_scale_pct: f64::from(marker_style.horizontal_scale_pct),
+            tracking_pt: f64::from(marker_style.letter_spacing_pt),
+            bold: marker_style.is_bold(),
+            italic: marker_style.is_italic(),
+            small_caps: marker_style.is_small_caps(),
+            all_caps: marker_style.is_caps(),
+            opentype: marker_style.opentype(),
+            vertical: false,
+            ..ShapingOptions::default()
+        };
+        if let Some(vars) = marker_style.variations() {
+            opts.with_variations(vars.as_ref());
+        }
+        ctx.measurer.supports_vert_subst(ch, &spec, script, &opts)
+    } else {
+        false
+    };
+    resolve_char_run_orientation(ch, ctx.vertical_mode, has_vert)
+}
+
 fn compute_list_marker_metrics(
     ctx: &LineBuildCtx<'_>,
     marker: &ResolvedListItem,
     start_rel: f64,
-) -> Result<(f64, ShapedRun, f64), LayoutError> {
+) -> Result<(f64, ShapedRun, f64, VerticalRunOrientation), LayoutError> {
     let style = &marker.marker_run_style;
     let is_rtl = ctx.para_style.bidi() && contains_rtl_char(&marker.marker_text);
     let script = split_by_script(&marker.marker_text)
         .first()
         .map_or(Script::Latin, |(_, s)| *s);
-    let shaped = shape_slice(
+    let orient = resolve_marker_vertical_orientation(ctx, &marker.marker_text, style, script);
+    let shaped = shape_slice_with_vertical(
         &marker.marker_text,
         style,
         is_rtl,
         script,
         ctx.compat,
         ctx.measurer,
+        orient.is_upright_vertical(),
     )?;
-    let (pen_next, x_pt) = compute_marker_pen_next(ctx, marker, start_rel, shaped.width_pt);
-    Ok((pen_next, shaped, x_pt))
+    let adv = if shaped.is_vertical {
+        shaped.vertical_advance_pt()
+    } else {
+        shaped.width_pt
+    };
+    let (pen_next, x_pt) = compute_marker_pen_next(ctx, marker, start_rel, adv);
+    Ok((pen_next, shaped, x_pt, orient))
 }
 
 fn emit_list_marker_on_line(
@@ -6332,7 +6421,7 @@ fn emit_list_marker_on_line(
     }
     let style = &marker.marker_run_style;
     let is_rtl = ctx.para_style.bidi() && contains_rtl_char(&marker.marker_text);
-    let (pen_next, shaped, x_pt) = compute_list_marker_metrics(ctx, marker, start_rel)?;
+    let (pen_next, shaped, x_pt, orient) = compute_list_marker_metrics(ctx, marker, start_rel)?;
 
     let mut dummy_sh = Vec::new();
     let mut dummy_bd = Vec::new();
@@ -6356,11 +6445,7 @@ fn emit_list_marker_on_line(
             para_has_cjk: ctx.para_has_cjk,
             compat: ctx.compat,
             hyphenation: HyphenationSettings::default(),
-            vertical_orientation: if ctx.vertical_mode == VerticalLayoutMode::Horizontal {
-                VerticalRunOrientation::Horizontal
-            } else {
-                resolve_char_run_orientation('•', ctx.vertical_mode, false)
-            },
+            vertical_orientation: orient,
         },
         &shaped,
         &mut SegmentOut {
@@ -8769,6 +8854,10 @@ pub(crate) struct ActiveColumnPage {
     pub(crate) cur_col_idx: usize,
     pub(crate) cursor_y: f64,
     pub(crate) cursor_v_x: f64,
+    pub(crate) v_band_top_pt: f64,
+    pub(crate) v_band_bottom_pt: f64,
+    pub(crate) last_flow_vertical: bool,
+    pub(crate) last_vert_stacks_rl: bool,
     pub(crate) col_blocks: Vec<Vec<BlockBox>>,
     pub(crate) committed_bands: Vec<CommittedColumnBand>,
     pub(crate) last_para_in_col: Option<Arc<BuiltParagraphLines>>,
@@ -8798,12 +8887,42 @@ impl ActiveColumnPage {
             .map_or(spec_bottom, |c| c.min(spec_bottom))
     }
 
+    pub(crate) fn sync_for_horizontal_flow(&mut self) {
+        if self.last_flow_vertical {
+            self.cursor_y = self.cursor_y.max(self.v_band_bottom_pt);
+            self.v_band_top_pt = self.cursor_y;
+            self.v_band_bottom_pt = self.cursor_y;
+            self.cursor_v_x = initial_vertical_col_x(&self.spec, self.cur_col_idx);
+            self.last_flow_vertical = false;
+            self.last_vert_stacks_rl = self.spec.text_direction.stacks_right_to_left();
+        }
+    }
+
+    pub(crate) fn sync_for_vertical_flow(&mut self, stacks_rl: bool) {
+        let at_top = at_column_top(Some(self));
+        if at_top {
+            self.v_band_top_pt = self.band_top_pt;
+            self.v_band_bottom_pt = self.band_top_pt;
+            self.cursor_v_x = initial_vertical_x_for_mode(&self.spec, self.cur_col_idx, stacks_rl);
+        } else if !self.last_flow_vertical {
+            self.v_band_top_pt = self.cursor_y;
+            self.v_band_bottom_pt = self.cursor_y;
+            self.cursor_v_x = initial_vertical_x_for_mode(&self.spec, self.cur_col_idx, stacks_rl);
+        } else if self.last_vert_stacks_rl != stacks_rl {
+            self.v_band_top_pt = self.v_band_bottom_pt;
+            self.cursor_v_x = initial_vertical_x_for_mode(&self.spec, self.cur_col_idx, stacks_rl);
+        }
+        self.last_flow_vertical = true;
+        self.last_vert_stacks_rl = stacks_rl;
+    }
+
     pub(crate) fn new_virtual(spec: SectionSpec) -> Self {
         let top = spec.margin_top_pt;
         let bottom = (spec.height_pt - spec.margin_bottom_pt).max(top + 18.0);
         let num_cols = spec.columns.len().max(1);
         let col_blocks = vec![Vec::new(); num_cols];
         let cursor_v_x = initial_vertical_col_x(&spec, 0);
+        let last_vert_stacks_rl = spec.text_direction.stacks_right_to_left();
         Self {
             page_index: 0,
             display_page_number: 1,
@@ -8822,6 +8941,10 @@ impl ActiveColumnPage {
             cur_col_idx: 0,
             cursor_y: top,
             cursor_v_x,
+            v_band_top_pt: top,
+            v_band_bottom_pt: top,
+            last_flow_vertical: false,
+            last_vert_stacks_rl,
             col_blocks,
             committed_bands: Vec::new(),
             last_para_in_col: None,
@@ -8929,6 +9052,10 @@ fn transition_continuous_stream_section(
     last_ap.band_top_pt = prev_bottom;
     last_ap.cursor_y = prev_bottom;
     last_ap.cursor_v_x = initial_vertical_col_x(&last_ap.spec, 0);
+    last_ap.v_band_top_pt = prev_bottom;
+    last_ap.v_band_bottom_pt = prev_bottom;
+    last_ap.last_flow_vertical = false;
+    last_ap.last_vert_stacks_rl = last_ap.spec.text_direction.stacks_right_to_left();
     last_ap.cur_col_idx = 0;
     last_ap.col_blocks = vec![Vec::new(); num_cols];
     last_ap.last_para_in_col = None;
@@ -9353,6 +9480,10 @@ fn transition_section_page(
                     last_ap.band_top_pt = prev_bottom;
                     last_ap.cursor_y = prev_bottom;
                     last_ap.cursor_v_x = initial_vertical_col_x(&last_ap.spec, 0);
+                    last_ap.v_band_top_pt = prev_bottom;
+                    last_ap.v_band_bottom_pt = prev_bottom;
+                    last_ap.last_flow_vertical = false;
+                    last_ap.last_vert_stacks_rl = last_ap.spec.text_direction.stacks_right_to_left();
                     last_ap.cur_col_idx = 0;
                     last_ap.col_blocks = vec![Vec::new(); num_cols];
                     last_ap.col_bottom_limits = vec![avail_bottom; num_cols];
@@ -10433,6 +10564,7 @@ fn pack_note_queue_into_height(
                         keep_next: para.para_style.keep_next(),
                         keep_lines: para.para_style.keep_lines(),
                         page_break_before: false,
+                        vertical_mode: para.vertical_mode,
                         sdt_controls,
                     })));
                     record_note_cited_tags(sink, &para.citation_tags);
@@ -10522,6 +10654,7 @@ fn pack_note_queue_into_height(
                     keep_next: para.para_style.keep_next(),
                     keep_lines: para.para_style.keep_lines(),
                     page_break_before: false,
+                    vertical_mode: para.vertical_mode,
                     sdt_controls,
                 })));
                 record_note_cited_tags(sink, &para.citation_tags);
@@ -13588,6 +13721,7 @@ fn paginate_drop_cap_paragraph(
         keep_next: p.para_style.keep_next(),
         keep_lines: p.para_style.keep_lines(),
         page_break_before: p.para_style.page_break_before(),
+        vertical_mode: p.vertical_mode,
         sdt_controls,
     })));
 
@@ -13651,6 +13785,7 @@ fn paginate_subdocument_item(
     compat: &CompatibilityProfile,
 ) -> Result<(), LayoutError> {
     if let Some(ap) = pages.last_mut() {
+        ap.sync_for_horizontal_flow();
         ap.drop_cap_pair_active = false;
         if let Some(clear_y) = ap.drop_cap_min_clear_y.take() {
             ap.cursor_y = ap.cursor_y.max(clear_y);
@@ -13866,6 +14001,7 @@ fn paginate_frame_pr_group(
             keep_next: p.para_style.keep_next(),
             keep_lines: p.para_style.keep_lines(),
             page_break_before: p.para_style.page_break_before(),
+            vertical_mode: p.vertical_mode,
             sdt_controls,
         })));
         local_y = outer_rect.y1;
@@ -14047,15 +14183,19 @@ fn paginate_frame_pr_group(
     Ok(())
 }
 
-fn initial_vertical_col_x(spec: &SectionSpec, col_idx: usize) -> f64 {
+pub(crate) fn initial_vertical_x_for_mode(
+    spec: &SectionSpec,
+    col_idx: usize,
+    stacks_rl: bool,
+) -> f64 {
     let col = spec.columns.get(col_idx);
     let col_x0 = spec.margin_left_pt + col.map_or(0.0, |c| c.x_offset_pt);
     let col_w = col.map_or(spec.width_pt, |c| c.width_pt);
-    if spec.text_direction.stacks_right_to_left() {
-        col_x0 + col_w
-    } else {
-        col_x0
-    }
+    if stacks_rl { col_x0 + col_w } else { col_x0 }
+}
+
+pub(crate) fn initial_vertical_col_x(spec: &SectionSpec, col_idx: usize) -> f64 {
+    initial_vertical_x_for_mode(spec, col_idx, spec.text_direction.stacks_right_to_left())
 }
 
 fn vertical_col_avail_width(ap: &ActiveColumnPage, col_x0: f64, col_w: f64, stacks_rl: bool) -> f64 {
@@ -14125,11 +14265,17 @@ fn place_vertical_empty_paragraph(
     if !cursor.virtual_unbounded {
         let needs_advance = {
             let ap = active_page(pages)?;
+            let at_top = at_column_top(Some(ap));
             let col_idx = ap.cur_col_idx;
             let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
             let col_w = ap.spec.columns[col_idx].width_pt;
-            let avail = vertical_col_avail_width(ap, col_x0, col_w, stacks_rl);
-            !at_column_top(Some(ap)) && avail < empty_w
+            if !at_top && !ap.last_flow_vertical {
+                let rem_h = (ap.col_bottom_pt() - ap.cursor_y).max(0.0);
+                rem_h < p.inline_budget_pt.min(18.0)
+            } else {
+                let avail = vertical_col_avail_width(ap, col_x0, col_w, stacks_rl);
+                !at_top && avail < empty_w
+            }
         };
         if needs_advance {
             advance_column_or_page_with_oracle(
@@ -14143,19 +14289,30 @@ fn place_vertical_empty_paragraph(
         }
     }
     let ap = active_page_mut(pages)?;
+    let starts_new_v_band =
+        at_column_top(Some(ap)) || !ap.last_flow_vertical || ap.last_vert_stacks_rl != stacks_rl;
+    if !at_column_top(Some(ap)) && !ap.last_flow_vertical {
+        let extra_after = ap
+            .last_para_in_col
+            .as_deref()
+            .map_or(0.0, |prev_p| prev_p.para_style.space_after_pt);
+        ap.cursor_y = (ap.cursor_y + extra_after).min(ap.col_bottom_pt());
+    }
+    ap.sync_for_vertical_flow(stacks_rl);
+    let treat_as_top = starts_new_v_band;
     let (gap, sb_col, ctx_applied) = compute_inter_paragraph_gap_for_page(
         ap,
         p,
-        at_column_or_drop_cap_pair_top(Some(ap)),
+        treat_as_top,
         cursor.fixed_spacing,
         compat,
     );
     let col_idx = ap.cur_col_idx;
-    let y0 = ap.col_top_pt();
+    let y0 = ap.v_band_top_pt;
     let y1 = if cursor.virtual_unbounded {
         y0 + p.inline_budget_pt
     } else {
-        ap.col_bottom_pt()
+        ap.col_bottom_pt().max(y0 + 12.0)
     };
     let (x0, x1, next_v_x) = if stacks_rl {
         let xr = ap.cursor_v_x - gap;
@@ -14192,9 +14349,12 @@ fn place_vertical_empty_paragraph(
         keep_next: p.para_style.keep_next(),
         keep_lines: p.para_style.keep_lines(),
         page_break_before: p.para_style.page_break_before(),
+        vertical_mode: p.vertical_mode,
         sdt_controls: Arc::from(Vec::new()),
     })));
     ap.cursor_v_x = next_v_x;
+    ap.v_band_bottom_pt = ap.v_band_bottom_pt.max(y1);
+    ap.cursor_y = ap.cursor_y.max(ap.v_band_bottom_pt);
     ap.last_para_in_col = Some(Arc::clone(p));
     ap.continued_border_para = None;
     ap.after_explicit_page_break = false;
@@ -14238,14 +14398,31 @@ fn place_vertical_paragraph_across_pages(
 
     while line_start < total_lines {
         let is_first_frag = line_start == 0;
-        let (gap, sb_col, ctx_applied, avail_w, is_top, start_x, col_y0) = {
-            let ap = active_page(pages)?;
+        let (gap, sb_col, ctx_applied, avail_w, is_top, start_x, col_y0, band_avail_h) = {
+            let ap = active_page_mut(pages)?;
+            let at_top = at_column_top(Some(ap));
+            let starts_new_v_band =
+                at_top || !ap.last_flow_vertical || ap.last_vert_stacks_rl != stacks_rl;
+            if !at_top && !ap.last_flow_vertical {
+                let extra_after = ap
+                    .last_para_in_col
+                    .as_deref()
+                    .map_or(0.0, |prev_p| prev_p.para_style.space_after_pt);
+                ap.cursor_y = (ap.cursor_y + extra_after).min(ap.col_bottom_pt());
+            }
+            ap.sync_for_vertical_flow(stacks_rl);
             let col_idx = ap.cur_col_idx;
             let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
             let col_w = ap.spec.columns[col_idx].width_pt;
-            let is_top = at_column_top(Some(ap));
+            let treat_as_top = starts_new_v_band;
             let (g, sb, ca) = if is_first_frag {
-                compute_inter_paragraph_gap_for_page(ap, p, is_top, cursor.fixed_spacing, compat)
+                compute_inter_paragraph_gap_for_page(
+                    ap,
+                    p,
+                    treat_as_top,
+                    cursor.fixed_spacing,
+                    compat,
+                )
             } else {
                 (0.0, 0.0, false)
             };
@@ -14256,7 +14433,8 @@ fn place_vertical_paragraph_across_pages(
             } else {
                 ap.cursor_v_x + g
             };
-            (g, sb, ca, eff_avail, is_top, sx, ap.col_top_pt())
+            let rem_h = (ap.col_bottom_pt() - ap.v_band_top_pt).max(0.0);
+            (g, sb, ca, eff_avail, treat_as_top, sx, ap.v_band_top_pt, rem_h)
         };
         let _ = gap;
         let rem_slice = &p.lines[line_start..];
@@ -14267,6 +14445,15 @@ fn place_vertical_paragraph_across_pages(
             continue;
         }
         let slice = &rem_slice[..take];
+        let slice_h = slice.iter().map(|l| l.rect.height()).fold(0.0_f64, f64::max);
+        if !cursor.virtual_unbounded
+            && let Some(ap) = pages.last()
+            && ap.v_band_top_pt > ap.col_top_pt() + 0.5
+            && slice_h > band_avail_h + 0.5
+        {
+            advance_fragment_page_break(pages, &mut cursor, false)?;
+            continue;
+        }
         let (frag_lines, content_rect, next_v_x) =
             stack_vertical_frag_lines(slice, start_x, col_y0, stacks_rl);
         let ended_explicit_page = slice.last().is_some_and(|l| l.ended_by_page_break);
@@ -14302,9 +14489,12 @@ fn place_vertical_paragraph_across_pages(
             keep_next: p.para_style.keep_next(),
             keep_lines: p.para_style.keep_lines(),
             page_break_before: p.para_style.page_break_before(),
+            vertical_mode: p.vertical_mode,
             sdt_controls: Arc::from(Vec::new()),
         })));
         ap.cursor_v_x = next_v_x;
+        ap.v_band_bottom_pt = ap.v_band_bottom_pt.max(content_rect.y1);
+        ap.cursor_y = ap.cursor_y.max(ap.v_band_bottom_pt);
         ap.last_para_in_col = Some(Arc::clone(p));
         ap.continued_border_para = None;
         ap.after_explicit_page_break = false;
@@ -14313,7 +14503,7 @@ fn place_vertical_paragraph_across_pages(
             record_settled_para_metadata(pages.last(), p, cursor.collect_tc, settlement);
         }
         line_start += take;
-        if line_start < total_lines || ended_explicit_page {
+        if (line_start < total_lines || ended_explicit_page) && !cursor.virtual_unbounded {
             advance_fragment_page_break(pages, &mut cursor, ended_explicit_page)?;
         }
     }
@@ -14536,6 +14726,7 @@ pub(crate) fn start_new_page_with_oracle(
 
     let col_blocks = vec![Vec::new(); num_cols];
     let cursor_v_x = initial_vertical_col_x(&eff_spec, 0);
+    let last_vert_stacks_rl = eff_spec.text_direction.stacks_right_to_left();
     pages.push(ActiveColumnPage {
         page_index,
         display_page_number,
@@ -14554,6 +14745,10 @@ pub(crate) fn start_new_page_with_oracle(
         cur_col_idx: 0,
         cursor_y: res.effective_top_pt,
         cursor_v_x,
+        v_band_top_pt: res.effective_top_pt,
+        v_band_bottom_pt: res.effective_top_pt,
+        last_flow_vertical: false,
+        last_vert_stacks_rl,
         col_blocks,
         committed_bands: Vec::new(),
         last_para_in_col: None,
@@ -14595,6 +14790,10 @@ pub(crate) fn advance_column_or_page_with_oracle(
         cur.cur_col_idx += 1;
         cur.cursor_y = cur.band_top_pt;
         cur.cursor_v_x = initial_vertical_col_x(&cur.spec, cur.cur_col_idx);
+        cur.v_band_top_pt = cur.band_top_pt;
+        cur.v_band_bottom_pt = cur.band_top_pt;
+        cur.last_flow_vertical = false;
+        cur.last_vert_stacks_rl = cur.spec.text_direction.stacks_right_to_left();
         cur.last_para_in_col = None;
         cur.continued_border_para = carried_border_para;
         cur.drop_cap_min_clear_y = None;
@@ -14706,6 +14905,7 @@ fn emit_empty_or_single_para_on_current_col(
         keep_next: p.para_style.keep_next(),
         keep_lines: p.para_style.keep_lines(),
         page_break_before: p.para_style.page_break_before(),
+        vertical_mode: p.vertical_mode,
         sdt_controls,
     })));
     ap.cursor_y = y0 + h;
@@ -15186,6 +15386,9 @@ fn place_paragraph_across_pages(
     if p.vertical_mode.is_vertical_flow() {
         return place_vertical_paragraph_across_pages(pages, cursor, p, next_para, settlement);
     }
+    if let Some(ap) = pages.last_mut() {
+        ap.sync_for_horizontal_flow();
+    }
     let default_compat = CompatibilityProfile::default();
     let compat = cursor.oracle.map_or(&default_compat, |o| o.read.compat);
 
@@ -15589,6 +15792,7 @@ fn emit_paragraph_fragment_box(
         keep_next: params.p.para_style.keep_next(),
         keep_lines: params.p.para_style.keep_lines(),
         page_break_before: params.p.para_style.page_break_before(),
+        vertical_mode: params.p.vertical_mode,
         sdt_controls,
     })));
     ap.cursor_y = outer_rect.y1;
@@ -15927,6 +16131,9 @@ fn place_empty_paragraph_across_pages(
     settlement: &mut FieldSettlementState,
     compat: &CompatibilityProfile,
 ) -> Result<(), LayoutError> {
+    if let Some(ap) = pages.last_mut() {
+        ap.sync_for_horizontal_flow();
+    }
     for _ in 0..MAX_LAYOUT_PAGES {
         let (is_top, suppress_top, allow_between, suppress_bottom, pad_b, col_idx, col_x0, col_w, col_bottom, sb_col, ctx_applied, mut y0, ck) = {
             let ap = pages.last_mut().expect("active page");
@@ -16074,6 +16281,7 @@ fn place_empty_paragraph_across_pages(
             keep_next: p.para_style.keep_next(),
             keep_lines: p.para_style.keep_lines(),
             page_break_before: p.para_style.page_break_before(),
+            vertical_mode: p.vertical_mode,
             sdt_controls,
         })));
         ap.cursor_y = outer_rect.y1;
@@ -18649,7 +18857,8 @@ fn build_linked_para_for_width(
     pass: &LayoutPassContext<'_>,
     src: &LinkedSourcePara,
     cont_utf16_start: Option<u32>,
-    inner_w: f64,
+    inline_budget: f64,
+    vert_mode: VerticalLayoutMode,
     page_info: &ParagraphPageInfo,
 ) -> Result<BuiltParagraphLines, LayoutError> {
     if let Some(cut) = cont_utf16_start {
@@ -18666,7 +18875,7 @@ fn build_linked_para_for_width(
             xe_entries: Vec::new(),
             seq_entries: Vec::new(),
             citation_positions: Vec::new(),
-            col_width: inner_w,
+            col_width: inline_budget,
             cascade: pass.read.cascade,
             compat: pass.read.compat,
             measurer: pass.read.measurer,
@@ -18682,7 +18891,7 @@ fn build_linked_para_for_width(
             settlement: pass.prev_settlement,
             is_pass_two: pass.is_pass_two,
             no_wrap: false,
-            vertical_mode: VerticalLayoutMode::Horizontal,
+            vertical_mode: vert_mode,
         })
     } else {
         build_paragraph_lines(BuildParagraphInput {
@@ -18693,7 +18902,7 @@ fn build_linked_para_for_width(
             xe_entries: src.xe_entries.clone(),
             seq_entries: src.seq_entries.clone(),
             citation_positions: src.citation_positions.clone(),
-            col_width: inner_w,
+            col_width: inline_budget,
             cascade: pass.read.cascade,
             compat: pass.read.compat,
             measurer: pass.read.measurer,
@@ -18709,7 +18918,7 @@ fn build_linked_para_for_width(
             settlement: pass.prev_settlement,
             is_pass_two: pass.is_pass_two,
             no_wrap: false,
-            vertical_mode: VerticalLayoutMode::Horizontal,
+            vertical_mode: vert_mode,
         })
     }
 }
@@ -18764,6 +18973,7 @@ fn push_empty_linked_para(
         keep_next: para.para_style.keep_next(),
         keep_lines: para.para_style.keep_lines(),
         page_break_before: false,
+        vertical_mode: para.vertical_mode,
         sdt_controls,
     })));
     *cur_y = y0 + h;
@@ -18828,9 +19038,226 @@ fn emit_fitting_para_lines(
         keep_next: para.para_style.keep_next(),
         keep_lines: para.para_style.keep_lines(),
         page_break_before: false,
+        vertical_mode: para.vertical_mode,
         sdt_controls,
     })));
     y
+}
+
+fn fill_single_vertical_linked_box(
+    pass: &LayoutPassContext<'_>,
+    part_id: &PartId,
+    slot: &LinkedChainSlot,
+    (props, vert_mode, source): (crate::drawing::TextboxBodyProps, VerticalLayoutMode, &[LinkedSourceBlock]),
+    page_info: &ParagraphPageInfo,
+    cursor: &mut LinkedFillCursor,
+) -> Result<(Arc<[BlockBox]>, bool), LayoutError> {
+    let inner_w = (slot.rect.width() - props.l_ins - props.r_ins).max(1.0);
+    let inner_h = (slot.rect.height() - props.t_ins - props.b_ins).max(1.0);
+    let fixed_spacing = pass
+        .read
+        .compat
+        .applies(CompatibilityRule::FixedParagraphSpacing);
+    let stacks_rl = vert_mode.stacks_right_to_left();
+
+    let mut placed: Vec<BlockBox> = Vec::new();
+    let mut cur_x = if stacks_rl { inner_w } else { 0.0 };
+    let mut used_w = 0.0_f64;
+    let mut prev_p: Option<Arc<BuiltParagraphLines>> = None;
+
+    while cursor.blk_idx < source.len() {
+        match &source[cursor.blk_idx] {
+            LinkedSourceBlock::Paragraph(src) => {
+                let built = Arc::new(build_linked_para_for_width(
+                    pass,
+                    src,
+                    cursor.para_utf16_start,
+                    inner_h,
+                    vert_mode,
+                    page_info,
+                )?);
+                let (gap, sb_col, ctx_a) = if cursor.para_utf16_start.is_some() {
+                    (0.0, 0.0, false)
+                } else {
+                    compute_inter_paragraph_gap(
+                        prev_p.as_deref(),
+                        &built,
+                        placed.is_empty(),
+                        fixed_spacing,
+                    )
+                };
+                if built.lines.is_empty() {
+                    let empty_w = built.empty_line_height_pt.max(1.0);
+                    if !placed.is_empty() && used_w + gap + empty_w > inner_w + 0.5 {
+                        break;
+                    }
+                    let start_x = if stacks_rl { cur_x - gap } else { cur_x + gap };
+                    let (x0, x1, next_x) = if stacks_rl {
+                        (start_x - empty_w, start_x, start_x - empty_w)
+                    } else {
+                        (start_x, start_x + empty_w, start_x + empty_w)
+                    };
+                    let rect = Rect::new(x0, 0.0, x1, inner_h);
+                    let caret_y = if vert_mode.flows_bottom_to_top() {
+                        inner_h - built.empty_caret_x_rel
+                    } else {
+                        built.empty_caret_x_rel
+                    };
+                    placed.push(BlockBox::Paragraph(Arc::new(ParagraphBox {
+                        part_id: built.part_id.clone(),
+                        paragraph_id: built.paragraph_id,
+                        style_id: built.style_id.clone(),
+                        rect,
+                        content_rect: rect,
+                        utf16_len: built.utf16_len,
+                        is_rtl: built.is_rtl,
+                        empty_line_height_pt: empty_w,
+                        empty_baseline_y_pt: caret_y,
+                        empty_caret_x_pt: x0 + 0.5 * empty_w,
+                        lines: Arc::from(Vec::new()),
+                        borders: Arc::from(Vec::new()),
+                        shadings: Arc::from(Vec::new()),
+                        proof_spans: Arc::from(Vec::new()),
+                        proof_squiggles: Arc::from(Vec::new()),
+                        space_before_collapsed_pt: sb_col,
+                        space_after_collapsed_pt: built.para_style.space_after_pt,
+                        contextual_spacing_applied: ctx_a,
+                        keep_next: built.para_style.keep_next(),
+                        keep_lines: built.para_style.keep_lines(),
+                        page_break_before: false,
+                        vertical_mode: vert_mode,
+                        sdt_controls: Arc::from(Vec::new()),
+                    })));
+                    cur_x = next_x;
+                    used_w += gap + empty_w;
+                    prev_p = Some(built);
+                    cursor.blk_idx += 1;
+                    cursor.para_utf16_start = None;
+                    continue;
+                }
+                let avail_w = (inner_w - used_w - gap).max(0.0);
+                let take = fit_vertical_line_count(&built.lines, avail_w, placed.is_empty());
+                if take == 0 {
+                    break;
+                }
+                let slice = &built.lines[..take];
+                let start_x = if stacks_rl { cur_x - gap } else { cur_x + gap };
+                let (frag_lines, content_rect, next_x) =
+                    stack_vertical_frag_lines(slice, start_x, 0.0, stacks_rl);
+                let is_complete = take == built.lines.len();
+                placed.push(BlockBox::Paragraph(Arc::new(ParagraphBox {
+                    part_id: built.part_id.clone(),
+                    paragraph_id: built.paragraph_id,
+                    style_id: built.style_id.clone(),
+                    rect: content_rect,
+                    content_rect,
+                    utf16_len: built.utf16_len,
+                    is_rtl: built.is_rtl,
+                    empty_line_height_pt: built.empty_line_height_pt,
+                    empty_baseline_y_pt: built.empty_caret_x_rel,
+                    empty_caret_x_pt: content_rect.x0 + 0.5 * built.empty_line_height_pt,
+                    lines: Arc::from(frag_lines),
+                    borders: Arc::from(Vec::new()),
+                    shadings: Arc::from(Vec::new()),
+                    proof_spans: Arc::from(Vec::new()),
+                    proof_squiggles: Arc::from(Vec::new()),
+                    space_before_collapsed_pt: sb_col,
+                    space_after_collapsed_pt: if is_complete {
+                        built.para_style.space_after_pt
+                    } else {
+                        0.0
+                    },
+                    contextual_spacing_applied: ctx_a,
+                    keep_next: built.para_style.keep_next(),
+                    keep_lines: built.para_style.keep_lines(),
+                    page_break_before: false,
+                    vertical_mode: vert_mode,
+                    sdt_controls: Arc::from(Vec::new()),
+                })));
+                cur_x = next_x;
+                used_w += gap + content_rect.width();
+                prev_p = Some(built.clone());
+                if is_complete {
+                    cursor.blk_idx += 1;
+                    cursor.para_utf16_start = None;
+                } else {
+                    cursor.para_utf16_start = Some(built.lines[take].utf16_start);
+                    break;
+                }
+            }
+            LinkedSourceBlock::Other(raw_blk) => {
+                let mut tmp_proof = Vec::new();
+                let mut flow_ctx = FlowBuildContext {
+                    read: pass.read,
+                    proof_chunks: &mut tmp_proof,
+                    comment_spans: None,
+                };
+                let out = layout_story_blocks_unbounded_with_depth(
+                    std::slice::from_ref(raw_blk),
+                    StoryFragmentOpts {
+                        part_id,
+                        col_width: inner_h,
+                        page_info,
+                        settlement: pass.prev_settlement,
+                        is_pass_two: pass.is_pass_two,
+                        note_ctx: NoteMarkContext::default(),
+                        vertical_mode: vert_mode,
+                    },
+                    &mut flow_ctx,
+                    1,
+                    None,
+                )?;
+                let mut sub_blocks = out.blocks;
+                let s_min_x = sub_blocks.iter().map(|b| b.rect().x0).fold(f64::INFINITY, f64::min);
+                let s_max_x = sub_blocks.iter().map(|b| b.rect().x1).fold(f64::NEG_INFINITY, f64::max);
+                let sub_w = if s_min_x.is_finite() && s_max_x.is_finite() {
+                    (s_max_x - s_min_x).max(0.0)
+                } else {
+                    0.0
+                };
+                if !placed.is_empty() && used_w + sub_w > inner_w + 0.5 {
+                    break;
+                }
+                let target_x0 = if stacks_rl { cur_x - sub_w } else { cur_x };
+                let dx = if s_min_x.is_finite() {
+                    target_x0 - s_min_x
+                } else {
+                    0.0
+                };
+                crate::section::shift_blocks_xy(&mut sub_blocks, dx, 0.0);
+                placed.extend(sub_blocks);
+                cur_x = if stacks_rl { cur_x - sub_w } else { cur_x + sub_w };
+                used_w += sub_w;
+                prev_p = None;
+                cursor.blk_idx += 1;
+                cursor.para_utf16_start = None;
+            }
+        }
+    }
+
+    let overflow_remains = cursor.blk_idx < source.len();
+    if !placed.is_empty() {
+        let min_x = placed.iter().map(|b| b.rect().x0).fold(f64::INFINITY, f64::min);
+        let max_x = placed.iter().map(|b| b.rect().x1).fold(f64::NEG_INFINITY, f64::max);
+        let content_w = if min_x.is_finite() && max_x.is_finite() {
+            (max_x - min_x).max(0.0)
+        } else {
+            0.0
+        };
+        let h_shift = crate::drawing::vertical_textbox_h_shift(
+            inner_w,
+            content_w,
+            vert_mode,
+            props.valign,
+        );
+        let norm_dx = if min_x.is_finite() { -min_x } else { 0.0 };
+        crate::section::shift_blocks_xy(
+            &mut placed,
+            slot.rect.x0 + props.l_ins + norm_dx + h_shift,
+            slot.rect.y0 + props.t_ins,
+        );
+    }
+    Ok((Arc::from(placed), overflow_remains))
 }
 
 fn fill_single_linked_box(
@@ -18853,6 +19280,17 @@ fn fill_single_linked_box(
         },
         parse_textbox_body_layout_props,
     );
+    let vert_mode = props.vert.to_layout_mode();
+    if vert_mode.is_vertical_flow() {
+        return fill_single_vertical_linked_box(
+            pass,
+            part_id,
+            slot,
+            (props, vert_mode, source),
+            page_info,
+            cursor,
+        );
+    }
     let inner_w = (slot.rect.width() - props.l_ins - props.r_ins).max(1.0);
     let inner_h = (slot.rect.height() - props.t_ins - props.b_ins).max(0.0);
     let fixed_spacing = pass
@@ -18872,6 +19310,7 @@ fn fill_single_linked_box(
                     src,
                     cursor.para_utf16_start,
                     inner_w,
+                    VerticalLayoutMode::Horizontal,
                     page_info,
                 )?);
                 let (gap, sb_col, ctx_a) = if cursor.para_utf16_start.is_some() {
@@ -19267,19 +19706,12 @@ fn settle_stale_unlinked_box(
                 0.0
             };
             let overflow = content_w > inner_w + 0.01;
-            let h_shift = if vert_mode.stacks_right_to_left() {
-                match props.valign {
-                    TextboxVAlign::Top => (inner_w - content_w).max(0.0),
-                    TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
-                    TextboxVAlign::Bottom => 0.0,
-                }
-            } else {
-                match props.valign {
-                    TextboxVAlign::Top => 0.0,
-                    TextboxVAlign::Center => ((inner_w - content_w) * 0.5).max(0.0),
-                    TextboxVAlign::Bottom => (inner_w - content_w).max(0.0),
-                }
-            };
+            let h_shift = crate::drawing::vertical_textbox_h_shift(
+                inner_w,
+                content_w,
+                vert_mode,
+                props.valign,
+            );
             let norm_dx = if min_x.is_finite() { -min_x } else { 0.0 };
             crate::section::shift_blocks_xy(
                 &mut blocks,

@@ -728,6 +728,8 @@ pub struct ParagraphBox {
     pub keep_lines: bool,
     /// Resolved `w:pageBreakBefore` flag.
     pub page_break_before: bool,
+    /// Vertical flow mode for this paragraph (`Horizontal` when normal `lrTb` / `horz`).
+    pub vertical_mode: VerticalLayoutMode,
     /// SDT control metadata attached to or inside this paragraph.
     pub sdt_controls: Arc<[SdtControlBox]>,
 }
@@ -1574,6 +1576,9 @@ fn hash_paragraph(h: &mut LayoutHasher, p: &ParagraphBox) {
     h.write_u8(u8::from(p.keep_next));
     h.write_u8(u8::from(p.keep_lines));
     h.write_u8(u8::from(p.page_break_before));
+    if p.vertical_mode != VerticalLayoutMode::Horizontal {
+        h.write_u8(p.vertical_mode as u8);
+    }
     h.write_u64(p.lines.len() as u64);
     for line in p.lines.iter() {
         hash_line(h, line);
@@ -2457,6 +2462,7 @@ mod tests {
             keep_next: false,
             keep_lines: false,
             page_break_before: false,
+            vertical_mode: VerticalLayoutMode::Horizontal,
             sdt_controls: Arc::from([]),
         }
     }

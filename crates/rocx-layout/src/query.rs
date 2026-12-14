@@ -32,10 +32,14 @@ pub struct CaretRect {
     pub top_pt: f64,
     /// Convenience alias preserved for callers reading `y_pt` (equals `top_pt`).
     pub y_pt: f64,
-    /// Vertical caret height in page points.
+    /// Vertical caret height in page points (`1.0` for horizontal bars on vertical lines).
     pub height_pt: f64,
+    /// Horizontal caret width in page points (`1.0` for vertical bars, column width for horizontal bars on vertical lines).
+    pub width_pt: f64,
     /// Effective BiDi visual direction at the caret (`true` = RTL).
     pub is_rtl: bool,
+    /// True when the caret renders horizontally across a vertical text column.
+    pub is_vertical: bool,
 }
 
 impl CaretRect {
@@ -46,7 +50,28 @@ impl CaretRect {
             top_pt: y_pt,
             y_pt,
             height_pt,
+            width_pt: 1.0,
             is_rtl,
+            is_vertical: false,
+        }
+    }
+
+    const fn new_vertical(
+        page_index: usize,
+        x_pt: f64,
+        y_pt: f64,
+        col_width_pt: f64,
+        is_rtl: bool,
+    ) -> Self {
+        Self {
+            page_index,
+            x_pt,
+            top_pt: y_pt,
+            y_pt,
+            height_pt: 1.0,
+            width_pt: if col_width_pt > 1.0 { col_width_pt } else { 1.0 },
+            is_rtl,
+            is_vertical: true,
         }
     }
 }
@@ -119,16 +144,16 @@ pub fn caret_at(layout: &DocumentLayout, pos: &CaretPosition) -> Option<CaretRec
     if let Some((line_frag, line)) = select_line_for_offset(&frags, clamped) {
         if line.vertical_mode.is_vertical_flow() {
             let (caret_y, is_rtl) = caret_y_and_dir_on_vertical_line(line_frag.para, line, clamped);
-            let width_pt = if line.rect.width() > 0.1 {
+            let col_w = if line.rect.width() > 0.1 {
                 line.rect.width()
             } else {
                 line_frag.para.empty_line_height_pt.max(1.0)
             };
-            return Some(CaretRect::new(
+            return Some(CaretRect::new_vertical(
                 line_frag.page_index,
                 line.rect.x0,
                 caret_y,
-                width_pt,
+                col_w,
                 is_rtl,
             ));
         }
@@ -149,6 +174,15 @@ pub fn caret_at(layout: &DocumentLayout, pos: &CaretPosition) -> Option<CaretRec
     }
 
     let p = first_frag.para;
+    if p.vertical_mode.is_vertical_flow() {
+        return Some(CaretRect::new_vertical(
+            first_frag.page_index,
+            p.content_rect.x0,
+            p.empty_baseline_y_pt,
+            p.empty_line_height_pt.max(1.0),
+            p.is_rtl,
+        ));
+    }
     Some(CaretRect::new(
         first_frag.page_index,
         p.empty_caret_x_pt,
@@ -945,6 +979,30 @@ fn vertical_run_y_span(run: &PositionedRun, btt: bool) -> (f64, f64) {
     }
 }
 
+fn direct_hit_spacer(
+    spacers: &[InlineSpacerBox],
+    coord: f64,
+    is_vertical: bool,
+) -> Option<&InlineSpacerBox> {
+    spacers.iter().find(|sp| {
+        !matches!(
+            sp.kind,
+            InlineSpacerKind::Hidden
+                | InlineSpacerKind::LineBreak
+                | InlineSpacerKind::PageBreak
+                | InlineSpacerKind::ColumnBreak
+        ) && sp.width_pt > 0.0
+            && {
+                let start = if is_vertical { sp.y_pt } else { sp.x_pt };
+                if matches!(sp.kind, InlineSpacerKind::Tab) {
+                    coord >= start && coord < start + sp.width_pt
+                } else {
+                    coord >= start - 0.5 && coord <= start + sp.width_pt + 0.5
+                }
+            }
+    })
+}
+
 fn hit_test_vertical_line(p: &ParagraphBox, line: &LineBox, point: Point) -> HitTestResult {
     let btt = line.vertical_mode.flows_bottom_to_top();
     if !line_has_editable_content(line) {
@@ -958,6 +1016,9 @@ fn hit_test_vertical_line(p: &ParagraphBox, line: &LineBox, point: Point) -> Hit
             target_kind: HitTargetKind::Text,
         };
     }
+    if let Some(sp) = direct_hit_spacer(&line.spacers, point.y, true) {
+        return hit_test_spacer_on_axis(p, sp, point.y, true, btt);
+    }
     if let Some(exact) = line
         .runs
         .iter()
@@ -969,7 +1030,7 @@ fn hit_test_vertical_line(p: &ParagraphBox, line: &LineBox, point: Point) -> Hit
     {
         return hit_test_vertical_run(p, exact, point.y, btt);
     }
-    if let Some(nearest) = line
+    let nearest_run = line
         .runs
         .iter()
         .filter(|r| is_editable_run(r))
@@ -977,18 +1038,38 @@ fn hit_test_vertical_line(p: &ParagraphBox, line: &LineBox, point: Point) -> Hit
             let (ay0, ay1) = vertical_run_y_span(a, btt);
             let (by0, by1) = vertical_run_y_span(b, btt);
             horizontal_dist(ay0, ay1, point.y).total_cmp(&horizontal_dist(by0, by1, point.y))
-        })
-    {
-        return hit_test_vertical_run(p, nearest, point.y, btt);
-    }
-    HitTestResult {
-        position: CaretPosition {
-            part_id: p.part_id.clone(),
-            paragraph_id: p.paragraph_id,
-            utf16_offset: line.utf16_start,
+        });
+    let nearest_spacer = line
+        .spacers
+        .iter()
+        .filter(|s| is_visible_spacer(s))
+        .min_by(|a, b| {
+            let da = horizontal_dist(a.y_pt, a.y_pt + a.width_pt, point.y);
+            let db = horizontal_dist(b.y_pt, b.y_pt + b.width_pt, point.y);
+            da.total_cmp(&db)
+        });
+    match (nearest_run, nearest_spacer) {
+        (Some(run), Some(sp)) => {
+            let (ry0, ry1) = vertical_run_y_span(run, btt);
+            let r_dist = horizontal_dist(ry0, ry1, point.y);
+            let s_dist = horizontal_dist(sp.y_pt, sp.y_pt + sp.width_pt, point.y);
+            if s_dist < r_dist {
+                hit_test_spacer_on_axis(p, sp, point.y, true, btt)
+            } else {
+                hit_test_vertical_run(p, run, point.y, btt)
+            }
+        }
+        (Some(run), None) => hit_test_vertical_run(p, run, point.y, btt),
+        (None, Some(sp)) => hit_test_spacer_on_axis(p, sp, point.y, true, btt),
+        (None, None) => HitTestResult {
+            position: CaretPosition {
+                part_id: p.part_id.clone(),
+                paragraph_id: p.paragraph_id,
+                utf16_offset: line.utf16_start,
+            },
+            trailing: false,
+            target_kind: HitTargetKind::Text,
         },
-        trailing: false,
-        target_kind: HitTargetKind::Text,
     }
 }
 
@@ -1054,29 +1135,8 @@ fn hit_test_paragraph(p: &ParagraphBox, point: Point) -> HitTestResult {
     }
 
     // 1. Direct horizontal hit on a non-hidden, positive-width inline spacer (NoteRef / InlineDrawing / Equation / Tab).
-    for sp in line.spacers.iter() {
-        if !matches!(
-            sp.kind,
-            InlineSpacerKind::Hidden
-                | InlineSpacerKind::LineBreak
-                | InlineSpacerKind::PageBreak
-                | InlineSpacerKind::ColumnBreak
-        ) && sp.width_pt > 0.0
-        {
-            let margin = if matches!(sp.kind, InlineSpacerKind::Tab) {
-                0.0
-            } else {
-                0.5
-            };
-            let inside = if margin == 0.0 {
-                point.x >= sp.x_pt && point.x < sp.x_pt + sp.width_pt
-            } else {
-                point.x >= sp.x_pt - margin && point.x <= sp.x_pt + sp.width_pt + margin
-            };
-            if inside {
-                return hit_test_spacer(p, sp, point.x);
-            }
-        }
+    if let Some(sp) = direct_hit_spacer(&line.spacers, point.x, false) {
+        return hit_test_spacer(p, sp, point.x);
     }
 
     // 2. Hit on an editable PositionedRun (containing or nearest horizontally).
@@ -1139,8 +1199,20 @@ fn pick_run_on_line(line: &LineBox, x: f64) -> Option<&PositionedRun> {
 }
 
 fn hit_test_spacer(p: &ParagraphBox, sp: &InlineSpacerBox, x: f64) -> HitTestResult {
-    let mid = sp.x_pt + sp.width_pt * 0.5;
-    let trailing = if sp.is_rtl { x < mid } else { x >= mid };
+    hit_test_spacer_on_axis(p, sp, x, false, false)
+}
+
+fn hit_test_spacer_on_axis(
+    p: &ParagraphBox,
+    sp: &InlineSpacerBox,
+    coord: f64,
+    is_vertical: bool,
+    btt: bool,
+) -> HitTestResult {
+    let origin = if is_vertical { sp.y_pt } else { sp.x_pt };
+    let mid = origin + sp.width_pt * 0.5;
+    let invert = (is_vertical && btt) != sp.is_rtl;
+    let trailing = if invert { coord < mid } else { coord >= mid };
     let utf16_offset = if trailing {
         sp.utf16_start.saturating_add(sp.utf16_len)
     } else {
@@ -1438,11 +1510,24 @@ fn append_para_selection_rects(
     if p.lines.is_empty() {
         if emit_para_break_mark || sel_s < sel_e {
             let h = p.empty_line_height_pt.max(1.0);
-            let x0 = p.empty_caret_x_pt;
-            out.push(SelectionRect {
-                page_index,
-                rect: Rect::new(x0, p.content_rect.y0, x0 + 4.0, p.content_rect.y0 + h),
-            });
+            if p.vertical_mode.is_vertical_flow() {
+                let y = p.empty_baseline_y_pt;
+                let (y0, y1) = if p.vertical_mode.flows_bottom_to_top() {
+                    ((y - 4.0).max(p.content_rect.y0), y.max(p.content_rect.y0 + 4.0))
+                } else {
+                    (y, y + 4.0)
+                };
+                out.push(SelectionRect {
+                    page_index,
+                    rect: Rect::new(p.content_rect.x0, y0, p.content_rect.x0 + h, y1),
+                });
+            } else {
+                let x0 = p.empty_caret_x_pt;
+                out.push(SelectionRect {
+                    page_index,
+                    rect: Rect::new(x0, p.content_rect.y0, x0 + 4.0, p.content_rect.y0 + h),
+                });
+            }
         }
         return;
     }

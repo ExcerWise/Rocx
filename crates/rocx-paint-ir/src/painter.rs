@@ -3206,11 +3206,10 @@ fn paint_lrtbv_rotated_run(
             }],
             list,
         );
-        if idx == 0
-            && list.commands.len() > glyph_cmd_idx
+        if list.commands.len() > glyph_cmd_idx
             && let Some(sem) = semantics.as_deref_mut()
         {
-            sem.record_glyph_run(run, glyph_cmd_idx);
+            sem.record_single_glyph_from_run(run, idx, glyph_cmd_idx);
         }
         list.push(DisplayCommand::PopTransform);
     }
@@ -3667,7 +3666,7 @@ fn paint_tab_leader(
     }
     let count = tl.glyph_count.min(MAX_TAB_LEADER_GLYPHS);
     let mut glyphs = Vec::with_capacity(count);
-    let vert = is_vertical_flow && tl.rect.height() > tl.rect.width();
+    let vert = is_vertical_flow;
     if vert {
         list.push(DisplayCommand::PushTransform(
             kurbo::Affine::translate((tl.baseline_y_pt, tl.rect.y0))
@@ -10610,5 +10609,306 @@ mod tests {
             "vertical rotated link rect must be taller than wide: {:?}",
             link.rect
         );
+    }
+
+    #[test]
+    fn multi_glyph_lrtbv_records_per_glyph_semantics_and_short_vertical_tab_leader_rotates() {
+        use std::collections::BTreeMap;
+
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout_with_semantics};
+        use rocx_contracts::{
+            DocumentViewMode, MarkupFilter, MarkupViewMode, ParagraphComposerMode,
+        };
+        use rocx_fonts::{
+            FontKey, GlyphSynthesis, VerticalLayoutMode, VerticalRunOrientation,
+        };
+        use rocx_layout::{
+            BlockBox, CompatibilityModeClass, DocumentLayout, GlyphPositionSlot, LineBox,
+            PageLayout, ParagraphBox, PositionedRun, PositionedRunKind, RgbColor, SectionColumnBox,
+            TabLeaderBox, TabStopLeader, UnderlineStyle, VerticalAlign,
+        };
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        // 1. Multi-glyph lrTbV East Asian text ("漢字表示") emits one 1-glyph DrawGlyphRun per glyph
+        // and records a matching 1-glyph GlyphRunSemantics for EVERY emitted command.
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:textDirection w:val="lrTbV"/></w:pPr><w:r><w:t>漢字表示</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="7200" w:h="7200"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdS" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSet" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) =
+            OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT).unwrap();
+        let fonts = rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly);
+        let part_id = pkg.main_part_id().clone();
+        let para_id = pkg.main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .id;
+
+        let run = PositionedRun {
+            part_id: part_id.clone(),
+            paragraph_id: para_id,
+            utf16_start: 0,
+            utf16_len: 4,
+            is_rtl: false,
+            kind: PositionedRunKind::Text,
+            font_key: FontKey(1),
+            font_size_pt: 12.0,
+            x_pt: 72.0,
+            baseline_y_pt: 82.0,
+            baseline_shift_pt: 0.0,
+            width_pt: 48.0,
+            ascent_pt: 10.0,
+            descent_pt: 3.0,
+            color: RgbColor::new(0, 0, 0),
+            synthesis: GlyphSynthesis::default(),
+            underline: UnderlineStyle::None,
+            underline_color: None,
+            strike: false,
+            double_strike: false,
+            vertical_align: VerticalAlign::Baseline,
+            hyperlink_target: None,
+            synthetic_text: None,
+            revision_decoration: None,
+            variation_coords: None,
+            vertical_orientation: VerticalRunOrientation::RotatedCcw90,
+            glyphs: Arc::from([
+                GlyphPositionSlot {
+                    glyph_id: 1,
+                    cluster_utf16: 0,
+                    x_pt: 72.0,
+                    y_pt: 82.0,
+                    advance_pt: 12.0,
+                    utf16_len: 1,
+                },
+                GlyphPositionSlot {
+                    glyph_id: 2,
+                    cluster_utf16: 1,
+                    x_pt: 84.0,
+                    y_pt: 82.0,
+                    advance_pt: 12.0,
+                    utf16_len: 1,
+                },
+                GlyphPositionSlot {
+                    glyph_id: 3,
+                    cluster_utf16: 2,
+                    x_pt: 96.0,
+                    y_pt: 82.0,
+                    advance_pt: 12.0,
+                    utf16_len: 1,
+                },
+                GlyphPositionSlot {
+                    glyph_id: 4,
+                    cluster_utf16: 3,
+                    x_pt: 108.0,
+                    y_pt: 82.0,
+                    advance_pt: 12.0,
+                    utf16_len: 1,
+                },
+            ]),
+        };
+        let vert_line_short_tab = LineBox {
+            line_index: 0,
+            rect: kurbo::Rect::new(120.0, 30.0, 134.0, 35.0),
+            baseline_y_pt: 127.0,
+            ascent_pt: 10.0,
+            descent_pt: 4.0,
+            is_rtl: false,
+            is_last_line_of_paragraph: true,
+            ended_by_manual_break: false,
+            ended_by_page_break: false,
+            ended_with_hyphen: false,
+            utf16_start: 0,
+            utf16_end: 0,
+            runs: Arc::from([]),
+            spacers: Arc::from([]),
+            shadings: Arc::from([]),
+            inline_borders: Arc::from([]),
+            tab_leaders: Arc::from([TabLeaderBox {
+                rect: kurbo::Rect::new(120.0, 30.0, 134.0, 35.0),
+                baseline_y_pt: 127.0,
+                leader: TabStopLeader::Dot,
+                leader_char: '.',
+                offset_pt: 0.5,
+                glyph_count: 2,
+                glyph_id: 10,
+                font_key: FontKey(1),
+                font_size_pt: 10.0,
+                advance_pt: 2.0,
+                color: RgbColor::new(0, 0, 0),
+                synthesis: GlyphSynthesis::default(),
+            }]),
+            list_bullet_image: None,
+            formatting_marks: Arc::from([]),
+            proof_squiggles: Arc::from([]),
+            language_spans: Arc::from([]),
+            has_change_bar: false,
+            change_bar_author_color: None,
+            vertical_mode: VerticalLayoutMode::VerticalUax50Rl,
+        };
+
+        let lrtbv_line = LineBox {
+            line_index: 0,
+            rect: kurbo::Rect::new(72.0, 72.0, 120.0, 86.0),
+            baseline_y_pt: 82.0,
+            ascent_pt: 10.0,
+            descent_pt: 4.0,
+            is_rtl: false,
+            is_last_line_of_paragraph: true,
+            ended_by_manual_break: false,
+            ended_by_page_break: false,
+            ended_with_hyphen: false,
+            utf16_start: 0,
+            utf16_end: 4,
+            runs: Arc::from([run]),
+            spacers: Arc::from([]),
+            shadings: Arc::from([]),
+            inline_borders: Arc::from([]),
+            tab_leaders: Arc::from([]),
+            list_bullet_image: None,
+            formatting_marks: Arc::from([]),
+            proof_squiggles: Arc::from([]),
+            language_spans: Arc::from([]),
+            has_change_bar: false,
+            change_bar_author_color: None,
+            vertical_mode: VerticalLayoutMode::HorizontalRotatedCcw,
+        };
+        let para = ParagraphBox {
+            part_id: part_id.clone(),
+            paragraph_id: para_id,
+            style_id: None,
+            rect: kurbo::Rect::new(72.0, 72.0, 200.0, 100.0),
+            content_rect: kurbo::Rect::new(72.0, 72.0, 200.0, 100.0),
+            utf16_len: 4,
+            is_rtl: false,
+            empty_line_height_pt: 14.0,
+            empty_baseline_y_pt: 10.0,
+            empty_caret_x_pt: 72.0,
+            lines: Arc::from([lrtbv_line, vert_line_short_tab]),
+            borders: Arc::from([]),
+            shadings: Arc::from([]),
+            proof_spans: Arc::from([]),
+            proof_squiggles: Arc::from([]),
+            space_before_collapsed_pt: 0.0,
+            space_after_collapsed_pt: 0.0,
+            contextual_spacing_applied: false,
+            keep_next: false,
+            keep_lines: false,
+            page_break_before: false,
+            vertical_mode: VerticalLayoutMode::HorizontalRotatedCcw,
+            sdt_controls: Arc::from([]),
+        };
+        let layout = DocumentLayout {
+            pages: Arc::from([Arc::new(PageLayout {
+                page_index: 0,
+                display_page_number: 1,
+                formatted_page_number: Arc::from("1"),
+                section_index: 0,
+                section_page_index: 0,
+                section_page_count: 1,
+                width_pt: 400.0,
+                height_pt: 400.0,
+                content_rect: kurbo::Rect::new(36.0, 36.0, 364.0, 364.0),
+                is_blank_filler: false,
+                columns: Arc::from([SectionColumnBox {
+                    column_index: 0,
+                    rect: kurbo::Rect::new(36.0, 36.0, 364.0, 364.0),
+                    blocks: Arc::from([BlockBox::Paragraph(Arc::new(para))]),
+                }]),
+                column_separators: Arc::from([]),
+                headers: Arc::from([]),
+                footers: Arc::from([]),
+                watermarks: Arc::from([]),
+                footnotes: Arc::from([]),
+                endnotes: Arc::from([]),
+                note_separators: Arc::from([]),
+                note_separator_blocks: Arc::from([]),
+                page_borders: Arc::from([]),
+                page_borders_in_front: true,
+                paper_tray_id: None,
+                forms_protected: false,
+                floating_anchors: Arc::from([]),
+                comment_highlights: Vec::new(),
+                comment_anchors: Vec::new(),
+                comment_balloons: Vec::new(),
+                author_colors: BTreeMap::new(),
+                line_numbers: Arc::from([]),
+                text_direction: rocx_fonts::TextDirection::LrTb,
+            })]),
+            bookmarks: Default::default(),
+            section_count: 1,
+            style_cache_token: [0; 32],
+            compat_mode_class: CompatibilityModeClass::Modern,
+            toc_entries: Default::default(),
+            caption_entries: Default::default(),
+            index_entries: Default::default(),
+            cited_tags: Default::default(),
+            markup_mode: MarkupViewMode::NoMarkup,
+            markup_filter: MarkupFilter::default(),
+            view_mode: DocumentViewMode::PrintLayout,
+            viewport_width_pt: None,
+            paragraph_composer: ParagraphComposerMode::Greedy,
+            page_background: None,
+            query_index: Default::default(),
+        };
+
+        let (lists, sems) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .expect("paint");
+        // First 4 DrawGlyphRun commands come from `漢字表示` lrTbV; each must have a 1-glyph run_texts entry.
+        let glyph_cmd_indices: Vec<usize> = lists[0]
+            .commands
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| matches!(c, DisplayCommand::DrawGlyphRun { .. }).then_some(i))
+            .collect();
+        assert_eq!(glyph_cmd_indices.len(), 5);
+        for (idx, expected_char) in ["漢", "字", "表", "示"].iter().enumerate() {
+            let cmd_i = glyph_cmd_indices[idx];
+            let sem = sems[0]
+                .run_texts
+                .get(&cmd_i)
+                .expect("lrTbV per-glyph semantic record");
+            assert_eq!(sem.text.as_ref(), *expected_char);
+            assert_eq!(
+                sem.glyph_byte_ranges.as_ref(),
+                std::slice::from_ref(&(0..expected_char.len()))
+            );
+        }
+        // Short vertical tab leader (height 5pt < width 14pt) still pushes rotation transform at x=127.0!
+        assert!(lists[0].commands.iter().any(|c| matches!(
+            c,
+            DisplayCommand::PushTransform(a)
+                if (a.as_coeffs()[4] - 127.0).abs() < 1e-6 && a.as_coeffs()[1].abs() > 0.99
+        )));
     }
 }

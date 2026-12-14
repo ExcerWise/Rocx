@@ -367,6 +367,44 @@ impl<'a> SemanticCollector<'a> {
         self.current.run_texts.insert(command_index, sem);
     }
 
+    pub(crate) fn record_single_glyph_from_run(
+        &mut self,
+        run: &PositionedRun,
+        glyph_idx: usize,
+        command_index: usize,
+    ) {
+        let sem = if run.kind == PositionedRunKind::Text && run.synthetic_text.is_none() {
+            self.extract_single_glyph_semantics(run, glyph_idx, command_index)
+        } else if let Some(text) = run.synthetic_text.as_deref().filter(|s| !s.is_empty()) {
+            let char_ranges: Vec<(usize, usize)> = text
+                .char_indices()
+                .map(|(i, c)| (i, i + c.len_utf8()))
+                .collect();
+            if char_ranges.len() == run.glyphs.len()
+                && let Some(&(s, e)) = char_ranges.get(glyph_idx)
+            {
+                let sub = &text[s..e];
+                GlyphRunSemantics {
+                    command_index,
+                    text: Arc::from(sub),
+                    glyph_byte_ranges: Box::from([Range { start: 0, end: sub.len() }]),
+                    paragraph_id: (run.paragraph_id.0 != 0).then_some(run.paragraph_id),
+                }
+            } else if glyph_idx == 0 {
+                build_synthetic_run_semantics(command_index, text, 1, run.paragraph_id)
+            } else {
+                empty_run_semantics(
+                    command_index,
+                    1,
+                    (run.paragraph_id.0 != 0).then_some(run.paragraph_id),
+                )
+            }
+        } else {
+            empty_run_semantics(command_index, 1, Some(run.paragraph_id))
+        };
+        self.current.run_texts.insert(command_index, sem);
+    }
+
     pub(crate) fn record_link_run(
         &mut self,
         run: &PositionedRun,
@@ -499,6 +537,41 @@ impl<'a> SemanticCollector<'a> {
             command_index,
             text: sliced,
             glyph_byte_ranges: glyph_byte_ranges.into_boxed_slice(),
+            paragraph_id: Some(run.paragraph_id),
+        }
+    }
+
+    fn extract_single_glyph_semantics(
+        &mut self,
+        run: &PositionedRun,
+        glyph_idx: usize,
+        command_index: usize,
+    ) -> GlyphRunSemantics {
+        let Some(g) = run.glyphs.get(glyph_idx) else {
+            return empty_run_semantics(command_index, 1, Some(run.paragraph_id));
+        };
+        let is_dup_cluster = glyph_idx > 0
+            && run.glyphs[glyph_idx - 1].cluster_utf16 == g.cluster_utf16
+            && run.glyphs[glyph_idx - 1].utf16_len == g.utf16_len;
+        if is_dup_cluster {
+            return empty_run_semantics(command_index, 1, Some(run.paragraph_id));
+        }
+        let cluster = g.cluster_utf16;
+        let len = g.utf16_len;
+        let Some(cached) = self.ensure_paragraph_text(&run.part_id, run.paragraph_id) else {
+            return empty_run_semantics(command_index, 1, Some(run.paragraph_id));
+        };
+        let Some((s, e)) = cached.utf16_slice_to_bytes(cluster, len) else {
+            return empty_run_semantics(command_index, 1, Some(run.paragraph_id));
+        };
+        if s >= e || e > cached.text.len() {
+            return empty_run_semantics(command_index, 1, Some(run.paragraph_id));
+        }
+        let sliced: Arc<str> = Arc::from(&cached.text[s..e]);
+        GlyphRunSemantics {
+            command_index,
+            text: sliced,
+            glyph_byte_ranges: Box::from([Range { start: 0, end: e - s }]),
             paragraph_id: Some(run.paragraph_id),
         }
     }

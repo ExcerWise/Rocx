@@ -4135,12 +4135,13 @@ mod row_pagination {
                 };
                 let mut built_list = build_single_cell_blocks(
                     cell_items,
-                    inline_budget,
+                    inner_w,
                     CellBuildFlags {
                         no_wrap: cell.no_wrap,
                         fit_text: cell.fit_text,
                         depth,
                         text_direction: cell.text_direction,
+                        vert_budget: inline_budget,
                     },
                     services,
                 )?;
@@ -4172,6 +4173,7 @@ mod row_pagination {
         fit_text: bool,
         depth: usize,
         text_direction: rocx_fonts::TextDirection,
+        vert_budget: f64,
     }
 
     fn max_line_fit_ratio(built: &BuiltParagraphLines, inner_w: f64) -> f64 {
@@ -4320,6 +4322,16 @@ mod row_pagination {
                         services.section_spec,
                         services.section_index,
                     );
+                    let para_v_mode = if raw.pre.para_style.has_explicit_text_direction() {
+                        raw.pre.para_style.text_direction().to_layout_mode()
+                    } else {
+                        flags.text_direction.to_layout_mode()
+                    };
+                    let para_col_w = if para_v_mode.is_vertical_flow() {
+                        flags.vert_budget
+                    } else {
+                        inner_w
+                    };
                     let mut built = build_paragraph_lines(BuildParagraphInput {
                         pre: &raw.pre,
                         pieces: &raw.pieces,
@@ -4328,7 +4340,7 @@ mod row_pagination {
                         xe_entries: raw.xe_entries.clone(),
                         seq_entries: raw.seq_entries.clone(),
                         citation_positions: raw.citation_positions.clone(),
-                        col_width: inner_w,
+                        col_width: para_col_w,
                         cascade: services.cascade,
                         compat: services.compat,
                         measurer: services.measurer,
@@ -4344,9 +4356,9 @@ mod row_pagination {
                         settlement: services.prev_settlement,
                         is_pass_two: services.is_pass_two,
                         no_wrap: flags.no_wrap || flags.fit_text,
-                        vertical_mode: flags.text_direction.to_layout_mode(),
+                        vertical_mode: para_v_mode,
                     })?;
-                    if flags.fit_text && !flags.text_direction.is_vertical_flow() {
+                    if flags.fit_text && !para_v_mode.is_vertical_flow() {
                         let ratio = max_line_fit_ratio(&built, inner_w);
                         if ratio > 1.0 + 1e-4 {
                             let scaled_pieces = scale_pieces_horizontally(&raw.pieces, 1.0 / ratio);
@@ -4374,7 +4386,7 @@ mod row_pagination {
                                 settlement: services.prev_settlement,
                                 is_pass_two: services.is_pass_two,
                                 no_wrap: true,
-                                vertical_mode: flags.text_direction.to_layout_mode(),
+                                vertical_mode: para_v_mode,
                             })?;
                             clamp_fitted_lines_to_width(&mut built, inner_w);
                         }
@@ -4520,6 +4532,17 @@ mod row_pagination {
             && (idx + 1 == blocks.len() || cell_has_only_empty_paras(blocks))
     }
 
+    fn vertical_para_height_pt(p: &BuiltParagraphLines) -> f64 {
+        if p.lines.is_empty() {
+            p.empty_line_height_pt
+        } else {
+            p.lines
+                .iter()
+                .map(|l| l.rect.height())
+                .fold(0.0_f64, f64::max)
+        }
+    }
+
     fn measure_cell_blocks_height(
         blocks: &[CellBuiltBlock],
         fixed_spacing: bool,
@@ -4529,32 +4552,36 @@ mod row_pagination {
         if hide_mark && cell_has_only_empty_paras(blocks) {
             return 0.0;
         }
-        if blocks.iter().any(|blk| {
-            matches!(blk, CellBuiltBlock::Paragraph(p) if p.vertical_mode.is_vertical_flow())
-        }) {
-            return blocks
-                .iter()
-                .map(|blk| match blk {
-                    CellBuiltBlock::Paragraph(p) => {
-                        if p.lines.is_empty() {
-                            p.empty_line_height_pt
-                        } else {
-                            p.lines
-                                .iter()
-                                .map(|l| l.rect.height())
-                                .fold(0.0_f64, f64::max)
-                        }
-                    }
-                    CellBuiltBlock::NestedTable(nt) => nt.row_heights_pt.iter().sum::<f64>(),
-                })
-                .fold(0.0_f64, f64::max);
-        }
         let mut y = 0.0_f64;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
-        for (idx, blk) in blocks.iter().enumerate() {
-            match blk {
+        let mut idx = 0usize;
+        while idx < blocks.len() {
+            match &blocks[idx] {
+                CellBuiltBlock::Paragraph(p) if p.vertical_mode.is_vertical_flow() => {
+                    if let Some(pr) = prev_para {
+                        y += pr
+                            .para_style
+                            .space_after_pt
+                            .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+                    }
+                    let mut band_h = 0.0_f64;
+                    let mut last_vert: Option<&BuiltParagraphLines> = None;
+                    while idx < blocks.len()
+                        && let CellBuiltBlock::Paragraph(vp) = &blocks[idx]
+                        && vp.vertical_mode.is_vertical_flow()
+                    {
+                        if !is_suppressed_hide_mark_para(blocks, idx, vp, hide_mark) {
+                            band_h = band_h.max(vertical_para_height_pt(vp));
+                            last_vert = Some(vp);
+                        }
+                        idx += 1;
+                    }
+                    y += band_h;
+                    prev_para = last_vert;
+                }
                 CellBuiltBlock::Paragraph(p) => {
                     if is_suppressed_hide_mark_para(blocks, idx, p, hide_mark) {
+                        idx += 1;
                         continue;
                     }
                     let (gap, _, _) = cell_para_gap(
@@ -4566,14 +4593,19 @@ mod row_pagination {
                     );
                     let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
                     let next_para = blocks.get(idx + 1).and_then(|n| match n {
-                        CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
-                        CellBuiltBlock::NestedTable(_) => None,
+                        CellBuiltBlock::Paragraph(np)
+                            if !np.vertical_mode.is_vertical_flow() =>
+                        {
+                            Some(np.as_ref())
+                        }
+                        _ => None,
                     });
                     let next_same = next_para_continues_border_group(p, next_para);
                     let pad_t = para_top_border_pad_pt(p, prev_same);
                     let pad_b = para_bottom_border_pad_pt(p, next_same);
                     y += gap + pad_t + paragraph_natural_height(p) + pad_b;
                     prev_para = Some(p);
+                    idx += 1;
                 }
                 CellBuiltBlock::NestedTable(tbl) => {
                     if let Some(pr) = prev_para {
@@ -4581,10 +4613,13 @@ mod row_pagination {
                     }
                     y += tbl.total_height_pt();
                     prev_para = None;
+                    idx += 1;
                 }
             }
         }
-        if let Some(pr) = prev_para {
+        if let Some(pr) = prev_para
+            && !pr.vertical_mode.is_vertical_flow()
+        {
             y += pr
                 .para_style
                 .space_after_pt
@@ -4695,6 +4730,7 @@ mod row_pagination {
                     || fp.y_spec == Some(FloatYSpec::Inline)
             });
             if needs_flow_advance {
+                ap.sync_for_horizontal_flow();
                 let ignore_space_for_wrap = table.parsed.float_spec.is_none()
                     && !ap.wrap_obstacles.is_empty()
                     && compat.applies(CompatibilityRule::LayoutRawTableWidth);
@@ -6497,7 +6533,7 @@ mod row_pagination {
             row_span: span_rows,
             rect: crect,
             blocks: Arc::from(laid_blocks),
-            text_direction: cell.text_direction,
+            text_direction: anchor_cell.text_direction,
         })
     }
 
@@ -6550,7 +6586,7 @@ mod row_pagination {
         let content_x1 = (cx1 - vis_mar_r).max(content_x0 + 1.0);
         let avail_interior = (span_y1 - row_y0 - top_mar - anchor_cell.margins.bottom).max(0.0);
         let extra_y = (avail_interior - taken_h).max(0.0);
-        let valign_dy = if ends_group {
+        let valign_dy = if ends_group && !anchor_cell.text_direction.is_vertical_flow() {
             match anchor_cell.v_align {
                 CellVAlign::Top => top_mar,
                 CellVAlign::Center => top_mar + extra_y * 0.5,
@@ -6585,6 +6621,7 @@ mod row_pagination {
         )
     }
 
+    #[derive(Clone, Copy)]
     struct CellBoxOrigin {
         x0: f64,
         x1: f64,
@@ -6609,6 +6646,7 @@ mod row_pagination {
         }
     }
 
+    #[derive(Clone, Copy)]
     struct CellLayoutFlags {
         fixed_spacing: bool,
         allow_same_style_space: bool,
@@ -6746,6 +6784,7 @@ mod row_pagination {
                     keep_next: p.para_style.keep_next(),
                     keep_lines: p.para_style.keep_lines(),
                     page_break_before: p.para_style.page_break_before(),
+                    vertical_mode: v_mode,
                     sdt_controls: Arc::from(Vec::new()),
                 };
                 (pb, if stacks_rl { x0 } else { x1 })
@@ -6792,6 +6831,7 @@ mod row_pagination {
                     keep_next: p.para_style.keep_next(),
                     keep_lines: p.para_style.keep_lines(),
                     page_break_before: p.para_style.page_break_before(),
+                    vertical_mode: v_mode,
                     sdt_controls: Arc::from(Vec::new()),
                 };
                 (pb, x_cursor)
@@ -6808,6 +6848,64 @@ mod row_pagination {
         out
     }
 
+    fn materialize_cell_nested_table(
+        ap: &ActiveColumnPage,
+        nt: &PreparedTable,
+        origin: CellBoxOrigin,
+        cur_y: f64,
+        flags: CellLayoutFlags,
+        settlement: &mut FieldSettlementState,
+    ) -> TableBox {
+        let nested_x0 = match nt.parsed.float_spec {
+            Some(fp) => {
+                compute_nested_float_x(origin.cell_x0, origin.cell_x1, fp, nt.table_width_pt)
+            }
+            None => origin.x0 + nt.table_x0_offset_pt,
+        };
+        let slices: Vec<RowFragBuild> = (0..nt.parsed.rows.len())
+            .map(|r| RowFragBuild {
+                src_row_idx: r,
+                is_repeated_header: false,
+                is_row_continuation: false,
+                height_pt: nt.row_heights_pt[r],
+                cell_slices: None,
+            })
+            .collect();
+        materialize_table_box(
+            ap,
+            nt,
+            &slices,
+            MaterializePos {
+                x0: nested_x0,
+                y0: cur_y,
+                fixed_spacing: flags.fixed_spacing,
+                allow_same_style_space: nt.allow_space_of_same_style_in_table,
+                collect_tc: flags.collect_tc,
+            },
+            None,
+            settlement,
+        )
+    }
+
+    fn effective_band_text_direction(
+        first_p: &BuiltParagraphLines,
+        fallback: rocx_fonts::TextDirection,
+    ) -> rocx_fonts::TextDirection {
+        if first_p.para_style.has_explicit_text_direction() {
+            first_p.para_style.text_direction()
+        } else {
+            fallback
+        }
+    }
+
+    fn cell_is_pure_vertical(blocks: &[CellBuiltBlock], flags: CellLayoutFlags) -> bool {
+        flags.text_direction.is_vertical_flow()
+            && !blocks.is_empty()
+            && blocks
+                .iter()
+                .all(|b| matches!(b, CellBuiltBlock::Paragraph(p) if p.vertical_mode.is_vertical_flow()))
+    }
+
     fn layout_cell_blocks(
         ap: &ActiveColumnPage,
         blocks: &[CellBuiltBlock],
@@ -6815,15 +6913,57 @@ mod row_pagination {
         flags: CellLayoutFlags,
         settlement: &mut FieldSettlementState,
     ) -> Vec<BlockBox> {
-        if flags.text_direction.is_vertical_flow() {
+        if cell_is_pure_vertical(blocks, flags) {
             return layout_vertical_cell_blocks(ap, blocks, origin, flags, settlement);
         }
         let mut out: Vec<BlockBox> = Vec::with_capacity(blocks.len());
         let mut cur_y = origin.y0;
         let mut prev_para: Option<&BuiltParagraphLines> = None;
+        let mut idx = 0usize;
 
-        for (idx, blk) in blocks.iter().enumerate() {
-            match blk {
+        while idx < blocks.len() {
+            match &blocks[idx] {
+                CellBuiltBlock::Paragraph(first_p) if first_p.vertical_mode.is_vertical_flow() => {
+                    if let Some(pr) = prev_para {
+                        cur_y += pr
+                            .para_style
+                            .space_after_pt
+                            .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+                    }
+                    let band_start = idx;
+                    let mut band_h = 0.0_f64;
+                    let mut last_v: Option<&BuiltParagraphLines> = None;
+                    while idx < blocks.len()
+                        && let CellBuiltBlock::Paragraph(vp) = &blocks[idx]
+                        && vp.vertical_mode.is_vertical_flow()
+                    {
+                        if !is_suppressed_hide_mark_para(blocks, idx, vp, flags.hide_mark) {
+                            band_h = band_h.max(vertical_para_height_pt(vp));
+                            last_v = Some(vp);
+                        }
+                        idx += 1;
+                    }
+                    let band_h = band_h.max(1.0);
+                    let mut band_flags = flags;
+                    band_flags.text_direction =
+                        effective_band_text_direction(first_p, flags.text_direction);
+                    let band_origin = CellBoxOrigin {
+                        y0: cur_y,
+                        max_y1: cur_y + band_h,
+                        ..origin
+                    };
+                    if !flags.clip_exact || cur_y < origin.max_y1 {
+                        out.extend(layout_vertical_cell_blocks(
+                            ap,
+                            &blocks[band_start..idx],
+                            band_origin,
+                            band_flags,
+                            settlement,
+                        ));
+                    }
+                    cur_y += band_h;
+                    prev_para = last_v;
+                }
                 CellBuiltBlock::Paragraph(p) => {
                     let suppress_empty_mark =
                         is_suppressed_hide_mark_para(blocks, idx, p, flags.hide_mark);
@@ -6840,8 +6980,12 @@ mod row_pagination {
                     };
                     let prev_same = prev_para.is_some_and(|pr| border_group_matches(pr, p));
                     let next_para = blocks.get(idx + 1).and_then(|n| match n {
-                        CellBuiltBlock::Paragraph(np) => Some(np.as_ref()),
-                        CellBuiltBlock::NestedTable(_) => None,
+                        CellBuiltBlock::Paragraph(np)
+                            if !np.vertical_mode.is_vertical_flow() =>
+                        {
+                            Some(np.as_ref())
+                        }
+                        _ => None,
                     });
                     let suppress_bottom = next_para_continues_border_group(p, next_para);
                     let pad_t = if suppress_empty_mark {
@@ -6884,43 +7028,18 @@ mod row_pagination {
                     if !suppress_empty_mark {
                         prev_para = Some(p);
                     }
+                    idx += 1;
                 }
                 CellBuiltBlock::NestedTable(nt) => {
                     if let Some(pr) = prev_para {
                         cur_y += pr.para_style.space_after_pt;
                     }
-                    let nested_x0 = match nt.parsed.float_spec {
-                        Some(fp) => {
-                            compute_nested_float_x(origin.cell_x0, origin.cell_x1, fp, nt.table_width_pt)
-                        }
-                        None => origin.x0 + nt.table_x0_offset_pt,
-                    };
-                    let slices: Vec<RowFragBuild> = (0..nt.parsed.rows.len())
-                        .map(|r| RowFragBuild {
-                            src_row_idx: r,
-                            is_repeated_header: false,
-                            is_row_continuation: false,
-                            height_pt: nt.row_heights_pt[r],
-                            cell_slices: None,
-                        })
-                        .collect();
-                    let nested_box = materialize_table_box(
-                        ap,
-                        nt,
-                        &slices,
-                        MaterializePos {
-                            x0: nested_x0,
-                            y0: cur_y,
-                            fixed_spacing: flags.fixed_spacing,
-                            allow_same_style_space: nt.allow_space_of_same_style_in_table,
-                            collect_tc: flags.collect_tc,
-                        },
-                        None,
-                        settlement,
-                    );
+                    let nested_box =
+                        materialize_cell_nested_table(ap, nt, origin, cur_y, flags, settlement);
                     cur_y = nested_box.rect.y1;
                     prev_para = None;
                     out.push(BlockBox::Table(Arc::new(nested_box)));
+                    idx += 1;
                 }
             }
         }
@@ -6995,6 +7114,7 @@ mod row_pagination {
                 keep_next: p.para_style.keep_next(),
                 keep_lines: p.para_style.keep_lines(),
                 page_break_before: p.para_style.page_break_before(),
+                vertical_mode: p.vertical_mode,
                 sdt_controls,
             };
         }
@@ -7047,6 +7167,7 @@ mod row_pagination {
             keep_next: p.para_style.keep_next(),
             keep_lines: p.para_style.keep_lines(),
             page_break_before: p.para_style.page_break_before(),
+            vertical_mode: p.vertical_mode,
             sdt_controls,
         }
     }

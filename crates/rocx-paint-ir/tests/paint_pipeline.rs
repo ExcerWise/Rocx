@@ -801,6 +801,7 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         keep_next: false,
         keep_lines: false,
         page_break_before: false,
+        vertical_mode: Default::default(),
         sdt_controls: Arc::from([]),
     };
     let page = PageLayout {

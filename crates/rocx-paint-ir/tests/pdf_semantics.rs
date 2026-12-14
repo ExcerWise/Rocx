@@ -461,6 +461,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
         keep_next: false,
         keep_lines: false,
         page_break_before: false,
+        vertical_mode: Default::default(),
         sdt_controls: Arc::from([]),
     };
     let layout = DocumentLayout {

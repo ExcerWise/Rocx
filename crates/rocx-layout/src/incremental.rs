@@ -31,8 +31,8 @@ use crate::line_break::{
     collect_blocked_ref_bookmarks_for_mode, collect_page_all_endnote_sites,
     collect_story_toc_regions, collect_style_catalog_meta, collect_suppressed_line_para_ids,
     effective_counter_entering_page, effective_viewport_width_pt, extract_outline_level,
-    find_body_element, find_wml_child, push_unique_tags, resolve_subdoc_target_from_pkg,
-    run_layout_pass, should_collapse_contextual, wml_attr,
+    find_body_element, find_wml_child, initial_vertical_col_x, push_unique_tags,
+    resolve_subdoc_target_from_pkg, run_layout_pass, should_collapse_contextual, wml_attr,
 };
 use crate::model::{
     BlockBox, BookmarkPageLocation, CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry,
@@ -1053,11 +1053,33 @@ impl<'a> IncrementalRunHooks<'a> {
         hash_opt_f64(&mut h, grid_pitch_pt);
         h.update(self.env.shaping_env_digest);
         hash_hyphenation_settings(&mut h, self.env.hyphenation);
-        if let Some(sec_spec) = pass.section_specs.get(section_index)
-            && sec_spec.text_direction != TextDirection::LrTb
-        {
-            let mode: VerticalLayoutMode = sec_spec.text_direction.to_layout_mode();
-            h.update([mode as u8]);
+        if let Some(sec_spec) = pass.section_specs.get(section_index) {
+            let mut needs_vert_height = sec_spec.text_direction != TextDirection::LrTb;
+            if sec_spec.text_direction != TextDirection::LrTb {
+                let mode: VerticalLayoutMode = sec_spec.text_direction.to_layout_mode();
+                h.update([mode as u8]);
+            }
+            match blk {
+                PrewalkedBlock::Paragraph(pre)
+                    if pre.para_style.has_explicit_text_direction() =>
+                {
+                    let p_dir = pre.para_style.text_direction();
+                    h.update([2u8, p_dir as u8]);
+                    if p_dir.is_vertical_flow() {
+                        needs_vert_height = true;
+                    }
+                }
+                PrewalkedBlock::Table(tbl)
+                    if !needs_vert_height
+                        && table_uses_vertical_flow(&tbl.element, pass.read.cascade) =>
+                {
+                    needs_vert_height = true;
+                }
+                _ => {}
+            }
+            if needs_vert_height {
+                h.update(sec_spec.content_height_pt().to_bits().to_le_bytes());
+            }
         }
         if needs_num {
             h.update([1]);
@@ -3659,6 +3681,11 @@ fn make_fresh_entry_active_page(
     ap.raw_eff_bottom_pt = res.effective_bottom_pt;
     ap.band_top_pt = res.effective_top_pt;
     ap.cursor_y = res.effective_top_pt;
+    ap.cursor_v_x = initial_vertical_col_x(&ap.spec, 0);
+    ap.v_band_top_pt = res.effective_top_pt;
+    ap.v_band_bottom_pt = res.effective_top_pt;
+    ap.last_flow_vertical = false;
+    ap.last_vert_stacks_rl = ap.spec.text_direction.stacks_right_to_left();
     ap.wrap_obstacles = res.wrap_obstacles;
     ap.after_explicit_page_break = rec.entry_after_explicit_page_break;
     Ok(ap)
@@ -4398,6 +4425,55 @@ fn hash_relationship(h: &mut Sha256, rel: &rocx_store::Relationship) {
     hash_str(h, &rel.raw_target);
     hash_opt_str(h, rel.resolved_target.as_ref().map(PartId::as_str));
     h.update((rel.order as u64).to_le_bytes());
+}
+
+fn table_uses_vertical_flow(tbl_el: &OoxmlElement, cascade: &StyleCascade) -> bool {
+    if let Some(tbl_pr) = find_wml_child(tbl_el, "tblPr")
+        && let Some(style_id) = find_wml_child(tbl_pr, "tblStyle").and_then(|s| wml_attr(s, "val"))
+    {
+        for (def, _) in cascade.table_style_chain_entries(Some(style_id)) {
+            let direct_vert = def.tc_pr.iter().any(|p| {
+                p.local_name == "textDirection"
+                    && p.attributes
+                        .get("val")
+                        .and_then(|s| TextDirection::parse_wml(s))
+                        .is_some_and(TextDirection::is_vertical_flow)
+            });
+            let cond_vert = def.tbl_style_pr.iter().any(|c| {
+                c.tc_pr.iter().any(|p| {
+                    p.local_name == "textDirection"
+                        && p.attributes
+                            .get("val")
+                            .and_then(|s| TextDirection::parse_wml(s))
+                            .is_some_and(TextDirection::is_vertical_flow)
+                })
+            });
+            if direct_vert || cond_vert {
+                return true;
+            }
+        }
+    }
+    let mut stack = vec![(tbl_el, 0usize)];
+    let mut visited = 0usize;
+    while let Some((el, depth)) = stack.pop() {
+        visited += 1;
+        if visited > 4096 || depth > 16 {
+            break;
+        }
+        if el.is_wml("textDirection")
+            && wml_attr(el, "val")
+                .and_then(TextDirection::parse_wml)
+                .is_some_and(TextDirection::is_vertical_flow)
+        {
+            return true;
+        }
+        for child in el.children.iter().rev() {
+            if let OoxmlNode::Element(cel) = child {
+                stack.push((cel, depth + 1));
+            }
+        }
+    }
+    false
 }
 
 fn hash_section_spec(spec: &SectionSpec) -> [u8; 32] {
