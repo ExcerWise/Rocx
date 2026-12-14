@@ -8,10 +8,14 @@ use std::sync::Arc;
 use rocx_contracts::{EngineError, FontVariationCoord, Points};
 use rocx_fonts::{FontKey, FontRegistry};
 use rocx_paint_ir::kurbo::Shape as _;
+use rocx_paint_ir::peniko::color::PremulRgba8;
 use rocx_paint_ir::{
-    DisplayCommand, MAX_IMAGE_DIMENSION_PX, MAX_RASTER_PIXELS, PageDisplayList, PositionedGlyph,
-    RasterImageData, Rgba8, StrokeDash, VariableGlyphRun, double_border_subpaths, kurbo, peniko,
-    stroke_dash_intervals, unpack_synthesis_flags,
+    BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand, DisplayCommand,
+    LayerBlendMode, MAX_BRUSH_STOPS, MAX_CUSTOM_DASH_ELEMENTS, MAX_IMAGE_DIMENSION_PX,
+    MAX_LAYER_BLUR_RADIUS_PT, MAX_PATTERN_TILE_DIM_PT, MAX_RASTER_PIXELS, PageDisplayList,
+    PaintBrush, PaintFillRule, PaintGradientStop, PositionedGlyph, RasterImageData, Rgba8,
+    StrokeCap, StrokeDash, StrokeJoin, StrokedGlyphRun, VariableGlyphRun, double_border_subpaths,
+    kurbo, peniko, stroke_dash_intervals, unpack_synthesis_flags,
 };
 use thiserror::Error;
 use vello_cpu::{
@@ -33,6 +37,15 @@ pub const MAX_STROKE_WIDTH_PT: f64 = 10_000.0;
 
 /// Maximum distinct raster images retained in per-tile render cache.
 const MAX_CACHED_IMAGES: usize = 1_024;
+
+/// Maximum nesting depth for blurred offscreen layers.
+const MAX_BLUR_LAYER_DEPTH: usize = 8;
+
+/// Maximum per-edge pixel padding allocated around a tile for Gaussian blur.
+const MAX_BLUR_PAD_PX: u32 = 384;
+
+/// Standard deviation cutoff (in pixels) above which separable 3-pass box blur approximates Gaussian.
+const EXACT_GAUSSIAN_SIGMA_THRESHOLD: f64 = 12.0;
 
 const SQUIGGLE_HALF_PERIOD_PT: f64 = 2.0;
 const SQUIGGLE_AMPLITUDE_PT: f64 = 1.0;
@@ -237,12 +250,17 @@ pub fn rasterize_page_tile(
 
     let tile_bounds_pt = compute_tile_bounds_pt(req);
     let mut session = RenderSession {
-        ctx: &mut ctx,
+        root_ctx: &mut ctx,
         base_transform,
+        tile_origin_px: req.origin_px,
+        tile_width_px: width_u16,
+        tile_height_px: height_u16,
+        scale_factor: req.scale_factor,
         tile_bounds_pt,
         glyphs,
         current_local_transform: kurbo::Affine::IDENTITY,
         push_stack: Vec::new(),
+        blur_layers: Vec::new(),
         pixmap_cache: BTreeMap::new(),
         glyph_outline_cache: BTreeMap::new(),
     };
@@ -343,19 +361,38 @@ const MAX_STATE_DEPTH: usize = 256;
 enum RenderPushKind {
     Clip,
     Opacity,
+    Layer,
+    BlurLayer,
     Transform(kurbo::Affine),
+}
+
+struct BlurLayerState {
+    ctx: RenderContext,
+    base_transform: kurbo::Affine,
+    origin_px: (i64, i64),
+    width_px: u16,
+    height_px: u16,
+    saved_tile_bounds_pt: kurbo::Rect,
+    blend_mode: LayerBlendMode,
+    opacity: f32,
+    sigma_px: f64,
 }
 
 /// Maximum distinct glyph outlines retained per rasterized tile cache.
 const MAX_TILE_GLYPH_OUTLINES: usize = 4_096;
 
 struct RenderSession<'a> {
-    ctx: &'a mut RenderContext,
+    root_ctx: &'a mut RenderContext,
     base_transform: kurbo::Affine,
+    tile_origin_px: (u32, u32),
+    tile_width_px: u16,
+    tile_height_px: u16,
+    scale_factor: f64,
     tile_bounds_pt: kurbo::Rect,
     glyphs: &'a dyn GlyphOutlineProvider,
     current_local_transform: kurbo::Affine,
     push_stack: Vec<RenderPushKind>,
+    blur_layers: Vec<BlurLayerState>,
     pixmap_cache: BTreeMap<u64, Arc<Pixmap>>,
     glyph_outline_cache: BTreeMap<(u64, u32, u32, u8), Option<Arc<kurbo::BezPath>>>,
 }
@@ -367,8 +404,20 @@ impl Drop for RenderSession<'_> {
 }
 
 impl RenderSession<'_> {
+    fn active_ctx(&mut self) -> &mut RenderContext {
+        self.blur_layers
+            .last_mut()
+            .map_or(&mut *self.root_ctx, |layer| &mut layer.ctx)
+    }
+
+    fn active_base_transform(&self) -> kurbo::Affine {
+        self.blur_layers
+            .last()
+            .map_or(self.base_transform, |layer| layer.base_transform)
+    }
+
     fn current_transform(&self) -> kurbo::Affine {
-        self.base_transform * self.current_local_transform
+        self.active_base_transform() * self.current_local_transform
     }
 
     fn replay_command(&mut self, cmd: &DisplayCommand) -> Result<(), RenderError> {
@@ -380,6 +429,7 @@ impl RenderSession<'_> {
                 width_pt,
             } => self.draw_stroke_rect(*rect, *color, *width_pt),
             DisplayCommand::FillPath { path, color } => self.draw_fill_path(path, *color),
+            DisplayCommand::FillPathBrush(fill) => return self.draw_fill_path_brush(fill),
             DisplayCommand::StrokePath {
                 path,
                 color,
@@ -391,6 +441,7 @@ impl RenderSession<'_> {
                 width_pt,
                 dash,
             } => self.draw_stroke_path_styled(path, *color, f64::from(*width_pt), *dash),
+            DisplayCommand::StrokePathBrush(stroke) => return self.draw_stroke_path_brush(stroke),
             DisplayCommand::DrawGlyphRun {
                 font_key,
                 size_pt,
@@ -405,12 +456,20 @@ impl RenderSession<'_> {
                 glyphs,
             } => self.draw_glyph_run(*font_key, *size_pt, *color, *synthesis_flags, glyphs),
             DisplayCommand::DrawGlyphRunVariable(run) => self.draw_glyph_run_variable(run),
+            DisplayCommand::StrokeGlyphRun(run) => return self.draw_stroke_glyph_run(run),
             DisplayCommand::PushClip(rect) => self.push_clip(*rect),
+            DisplayCommand::PushClipPath(clip) => self.push_clip_path(clip),
             DisplayCommand::PopClip => self.pop_clip(),
             DisplayCommand::PushTransform(affine) => self.push_transform(*affine),
             DisplayCommand::PopTransform => self.pop_transform(),
             DisplayCommand::PushOpacity(opacity) => self.push_opacity(*opacity),
             DisplayCommand::PopOpacity => self.pop_opacity(),
+            DisplayCommand::PushLayer {
+                blend_mode,
+                opacity,
+                blur_radius_pt,
+            } => self.push_layer(*blend_mode, *opacity, *blur_radius_pt),
+            DisplayCommand::PopLayer => self.pop_layer(),
             DisplayCommand::DrawImage {
                 rect,
                 image,
@@ -446,8 +505,9 @@ impl RenderSession<'_> {
         if !rect_is_finite(rect) || !self.intersects_tile(rect, 0.5) {
             return;
         }
-        self.ctx.set_paint(color.to_peniko());
-        self.ctx.fill_rect(&rect);
+        let ctx = self.active_ctx();
+        ctx.set_paint(color.to_peniko());
+        ctx.fill_rect(&rect);
     }
 
     fn draw_stroke_rect(&mut self, rect: kurbo::Rect, color: Rgba8, width_pt: f64) {
@@ -457,18 +517,35 @@ impl RenderSession<'_> {
         {
             return;
         }
-        self.ctx.set_paint(color.to_peniko());
-        self.ctx
-            .set_stroke(kurbo::Stroke::new(width_pt).with_join(kurbo::Join::Miter));
-        self.ctx.stroke_rect(&rect);
+        let ctx = self.active_ctx();
+        ctx.set_paint(color.to_peniko());
+        ctx.set_stroke(kurbo::Stroke::new(width_pt).with_join(kurbo::Join::Miter));
+        ctx.stroke_rect(&rect);
     }
 
     fn draw_fill_path(&mut self, path: &kurbo::BezPath, color: Rgba8) {
         if !is_renderable_path(path) || !self.intersects_tile(path.bounding_box(), 1.0) {
             return;
         }
-        self.ctx.set_paint(color.to_peniko());
-        self.ctx.fill_path(path);
+        let ctx = self.active_ctx();
+        ctx.set_fill_rule(peniko::Fill::NonZero);
+        ctx.set_paint(color.to_peniko());
+        ctx.fill_path(path);
+    }
+
+    fn draw_fill_path_brush(&mut self, fill: &BrushFillPath) -> Result<(), RenderError> {
+        if !is_renderable_path(&fill.path) || !self.intersects_tile(fill.path.bounding_box(), 1.0) {
+            return Ok(());
+        }
+        if !self.apply_paint_brush(&fill.brush)? {
+            return Ok(());
+        }
+        let ctx = self.active_ctx();
+        ctx.set_fill_rule(peniko_fill_rule(fill.fill_rule));
+        ctx.fill_path(&fill.path);
+        ctx.set_fill_rule(peniko::Fill::NonZero);
+        ctx.reset_paint_transform();
+        Ok(())
     }
 
     fn draw_stroke_path(&mut self, path: &kurbo::BezPath, color: Rgba8, width_pt: f64) {
@@ -478,9 +555,10 @@ impl RenderSession<'_> {
         {
             return;
         }
-        self.ctx.set_paint(color.to_peniko());
-        self.ctx.set_stroke(kurbo::Stroke::new(width_pt));
-        self.ctx.stroke_path(path);
+        let ctx = self.active_ctx();
+        ctx.set_paint(color.to_peniko());
+        ctx.set_stroke(kurbo::Stroke::new(width_pt));
+        ctx.stroke_path(path);
     }
 
     fn draw_stroke_path_styled(
@@ -502,12 +580,13 @@ impl RenderSession<'_> {
         {
             return;
         }
-        self.ctx.set_paint(color.to_peniko());
+        let ctx = self.active_ctx();
+        ctx.set_paint(color.to_peniko());
         if dash == StrokeDash::Double {
             let (sub_w, subpaths) = double_border_subpaths(path, width_pt);
-            self.ctx.set_stroke(kurbo::Stroke::new(sub_w));
+            ctx.set_stroke(kurbo::Stroke::new(sub_w));
             for sub in &subpaths {
-                self.ctx.stroke_path(sub);
+                ctx.stroke_path(sub);
             }
             return;
         }
@@ -515,8 +594,43 @@ impl RenderSession<'_> {
         if let Some(intervals) = stroke_dash_intervals(dash, width_pt) {
             stroke = stroke.with_dashes(0.0, intervals);
         }
-        self.ctx.set_stroke(stroke);
-        self.ctx.stroke_path(path);
+        ctx.set_stroke(stroke);
+        ctx.stroke_path(path);
+    }
+
+    fn draw_stroke_path_brush(&mut self, stroke_cmd: &BrushStrokePath) -> Result<(), RenderError> {
+        let Some(plan) = build_stroke_plan(&stroke_cmd.style) else {
+            return Ok(());
+        };
+        let width_pt = f64::from(stroke_cmd.style.width_pt);
+        let pad = if plan.is_double {
+            width_pt * 1.5 + 1.0
+        } else {
+            width_pt * (f64::from(stroke_cmd.style.miter_limit).clamp(1.0, 100.0) * 0.5) + 1.0
+        };
+        if !is_renderable_path(&stroke_cmd.path)
+            || !self.intersects_tile(stroke_cmd.path.bounding_box(), pad)
+        {
+            return Ok(());
+        }
+        if !self.apply_paint_brush(&stroke_cmd.style.brush)? {
+            return Ok(());
+        }
+        let ctx = self.active_ctx();
+        if plan.is_double {
+            let (sub_w, subpaths) = double_border_subpaths(&stroke_cmd.path, width_pt);
+            let mut sub_stroke = plan.stroke;
+            sub_stroke.width = sub_w;
+            ctx.set_stroke(sub_stroke);
+            for sub in &subpaths {
+                ctx.stroke_path(sub);
+            }
+        } else {
+            ctx.set_stroke(plan.stroke);
+            ctx.stroke_path(&stroke_cmd.path);
+        }
+        ctx.reset_paint_transform();
+        Ok(())
     }
 
     fn draw_glyph_run(
@@ -594,7 +708,7 @@ impl RenderSession<'_> {
         let max_x = self.tile_bounds_pt.x1 + cull_margin;
         let min_y = self.tile_bounds_pt.y0 - cull_margin;
         let max_y = self.tile_bounds_pt.y1 + cull_margin;
-        self.ctx.set_paint(color.to_peniko());
+        self.active_ctx().set_paint(color.to_peniko());
 
         for glyph in glyphs {
             let gx = f64::from(glyph.x);
@@ -615,11 +729,228 @@ impl RenderSession<'_> {
                 continue;
             };
             let glyph_transform = active_transform * kurbo::Affine::translate((gx, gy));
-            self.ctx.set_transform(glyph_transform);
-            self.ctx.fill_path(&outline);
+            let ctx = self.active_ctx();
+            ctx.set_transform(glyph_transform);
+            ctx.fill_path(&outline);
         }
 
-        self.ctx.set_transform(active_transform);
+        self.active_ctx().set_transform(active_transform);
+    }
+
+    fn draw_stroke_glyph_run(&mut self, run: &StrokedGlyphRun) -> Result<(), RenderError> {
+        let size_f64 = f64::from(run.size_pt);
+        if !size_f64.is_finite()
+            || run.size_pt <= 0.0
+            || size_f64 > MAX_COORD_PT
+            || run.glyphs.is_empty()
+        {
+            return Ok(());
+        }
+        let Some(plan) = build_stroke_plan(&run.stroke) else {
+            return Ok(());
+        };
+        if !self.apply_paint_brush(&run.stroke.brush)? {
+            return Ok(());
+        }
+        let width_pt = f64::from(run.stroke.width_pt);
+        let active_transform = self.current_transform();
+        let can_cull = self.can_cull_in_page_space();
+        let cull_margin = size_f64.mul_add(2.0, width_pt + 2.0);
+        let min_x = self.tile_bounds_pt.x0 - cull_margin;
+        let max_x = self.tile_bounds_pt.x1 + cull_margin;
+        let min_y = self.tile_bounds_pt.y0 - cull_margin;
+        let max_y = self.tile_bounds_pt.y1 + cull_margin;
+
+        {
+            let ctx = self.active_ctx();
+            ctx.set_transform(active_transform);
+            if !plan.is_double {
+                ctx.set_stroke(plan.stroke.clone());
+            }
+        }
+
+        for glyph in &run.glyphs {
+            let gx = f64::from(glyph.x);
+            let gy = f64::from(glyph.y);
+            if !coord_is_bounded(gx) || !coord_is_bounded(gy) {
+                continue;
+            }
+            if can_cull && (gx < min_x || gx > max_x || gy < min_y || gy > max_y) {
+                continue;
+            }
+            let Some(outline) = self.resolve_cached_glyph_outline(
+                run.font_key,
+                glyph.glyph_id,
+                run.size_pt,
+                run.synthesis_flags,
+                &run.variations,
+            ) else {
+                continue;
+            };
+            let mut positioned = (*outline).clone();
+            positioned.apply_affine(kurbo::Affine::translate((gx, gy)));
+            let ctx = self.active_ctx();
+            if plan.is_double {
+                let (sub_w, subpaths) = double_border_subpaths(&positioned, width_pt);
+                let mut sub_stroke = plan.stroke.clone();
+                sub_stroke.width = sub_w;
+                ctx.set_stroke(sub_stroke);
+                for sub in &subpaths {
+                    ctx.stroke_path(sub);
+                }
+            } else {
+                ctx.stroke_path(&positioned);
+            }
+        }
+
+        self.active_ctx().reset_paint_transform();
+        Ok(())
+    }
+
+    fn apply_paint_brush(&mut self, brush: &PaintBrush) -> Result<bool, RenderError> {
+        match brush {
+            PaintBrush::Solid(color) => {
+                if color.a == 0 {
+                    return Ok(false);
+                }
+                let ctx = self.active_ctx();
+                ctx.set_paint(color.to_peniko());
+                ctx.reset_paint_transform();
+                Ok(true)
+            }
+            PaintBrush::LinearGradient {
+                start,
+                end,
+                spread,
+                stops,
+                transform,
+            } => Ok(self.apply_linear_gradient_brush(*start, *end, *spread, stops, *transform)),
+            PaintBrush::RadialGradient {
+                center0,
+                radius0,
+                center1,
+                radius1,
+                spread,
+                stops,
+                transform,
+            } => Ok(self.apply_radial_gradient_brush(
+                *center0, *radius0, *center1, *radius1, *spread, stops, *transform,
+            )),
+            PaintBrush::Pattern {
+                image,
+                tile_width_pt,
+                tile_height_pt,
+                opacity,
+                transform,
+            } => self.apply_pattern_brush(image, *tile_width_pt, *tile_height_pt, *opacity, *transform),
+        }
+    }
+
+    fn apply_linear_gradient_brush(
+        &mut self,
+        start: kurbo::Point,
+        end: kurbo::Point,
+        spread: BrushSpread,
+        stops: &[PaintGradientStop],
+        transform: kurbo::Affine,
+    ) -> bool {
+        if !point_is_finite(start) || !point_is_finite(end) || !affine_is_finite(transform) {
+            return false;
+        }
+        let normalized = normalize_gradient_stops(stops);
+        let Some(last) = normalized.last().copied() else {
+            return false;
+        };
+        let ctx = self.active_ctx();
+        if normalized.len() == 1 || start.distance(end) <= 1e-6 {
+            ctx.set_paint(last.color);
+            ctx.reset_paint_transform();
+            return true;
+        }
+        let grad = peniko::Gradient::new_linear(start, end)
+            .with_extend(peniko_extend(spread))
+            .with_stops(normalized.as_slice());
+        ctx.set_paint(grad);
+        ctx.set_paint_transform(transform);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_radial_gradient_brush(
+        &mut self,
+        center0: kurbo::Point,
+        radius0: f32,
+        center1: kurbo::Point,
+        radius1: f32,
+        spread: BrushSpread,
+        stops: &[PaintGradientStop],
+        transform: kurbo::Affine,
+    ) -> bool {
+        if !point_is_finite(center0)
+            || !point_is_finite(center1)
+            || !radius_is_bounded(radius0)
+            || !radius_is_bounded(radius1)
+            || !affine_is_finite(transform)
+        {
+            return false;
+        }
+        let normalized = normalize_gradient_stops(stops);
+        let Some(last) = normalized.last().copied() else {
+            return false;
+        };
+        let ctx = self.active_ctx();
+        let degenerate =
+            center0.distance(center1) <= 1e-6 && f64::from((radius1 - radius0).abs()) <= 1e-6;
+        if normalized.len() == 1 || degenerate {
+            ctx.set_paint(last.color);
+            ctx.reset_paint_transform();
+            return true;
+        }
+        let grad = peniko::Gradient::new_two_point_radial(center0, radius0, center1, radius1)
+            .with_extend(peniko_extend(spread))
+            .with_stops(normalized.as_slice());
+        ctx.set_paint(grad);
+        ctx.set_paint_transform(transform);
+        true
+    }
+
+    fn apply_pattern_brush(
+        &mut self,
+        image: &Arc<RasterImageData>,
+        tile_width_pt: f64,
+        tile_height_pt: f64,
+        opacity: f32,
+        transform: kurbo::Affine,
+    ) -> Result<bool, RenderError> {
+        validate_raster_payload(image)?;
+        let alpha = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            return Ok(false);
+        };
+        if alpha <= 0.0
+            || !tile_dim_is_bounded(tile_width_pt)
+            || !tile_dim_is_bounded(tile_height_pt)
+            || !affine_is_finite(transform)
+        {
+            return Ok(false);
+        }
+        let pixmap = self.cached_pixmap(image)?;
+        let img_paint = VelloImage {
+            image: ImageSource::Pixmap(pixmap),
+            sampler: peniko::ImageSampler::new()
+                .with_extend(peniko::Extend::Repeat)
+                .with_alpha(alpha),
+        };
+        let paint_xform = transform
+            * kurbo::Affine::scale_non_uniform(
+                tile_width_pt / f64::from(image.width_px),
+                tile_height_pt / f64::from(image.height_px),
+            );
+        let ctx = self.active_ctx();
+        ctx.set_paint(img_paint);
+        ctx.set_paint_transform(paint_xform);
+        Ok(true)
     }
 
     fn push_transform(&mut self, affine: kurbo::Affine) {
@@ -635,14 +966,16 @@ impl RenderSession<'_> {
         };
         self.push_stack.push(RenderPushKind::Transform(prev));
         self.current_local_transform = next;
-        self.ctx.set_transform(self.current_transform());
+        let xform = self.current_transform();
+        self.active_ctx().set_transform(xform);
     }
 
     fn pop_transform(&mut self) {
         if let Some(RenderPushKind::Transform(prev)) = self.push_stack.last().copied() {
             self.push_stack.pop();
             self.current_local_transform = prev;
-            self.ctx.set_transform(self.current_transform());
+            let xform = self.current_transform();
+            self.active_ctx().set_transform(xform);
         }
     }
 
@@ -655,15 +988,156 @@ impl RenderSession<'_> {
         } else {
             1.0
         };
-        self.ctx.push_opacity_layer(clamped);
+        self.active_ctx().push_opacity_layer(clamped);
         self.push_stack.push(RenderPushKind::Opacity);
     }
 
     fn pop_opacity(&mut self) {
         if matches!(self.push_stack.last(), Some(RenderPushKind::Opacity)) {
             self.push_stack.pop();
-            self.ctx.pop_layer();
+            self.active_ctx().pop_layer();
         }
+    }
+
+    fn push_layer(&mut self, blend_mode: LayerBlendMode, opacity: f32, blur_radius_pt: f32) {
+        if self.push_stack.len() >= MAX_STATE_DEPTH {
+            return;
+        }
+        let alpha = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let radius_pt = if blur_radius_pt.is_finite() && blur_radius_pt > 0.0 {
+            blur_radius_pt.min(MAX_LAYER_BLUR_RADIUS_PT)
+        } else {
+            0.0
+        };
+        if radius_pt > 0.0
+            && self.blur_layers.len() < MAX_BLUR_LAYER_DEPTH
+            && let Some(layer) = self.build_blur_layer_state(blend_mode, alpha, radius_pt)
+        {
+            self.tile_bounds_pt = compute_rect_bounds_pt(
+                layer.origin_px,
+                layer.width_px,
+                layer.height_px,
+                self.scale_factor,
+            );
+            self.blur_layers.push(layer);
+            let xform = self.current_transform();
+            self.active_ctx().set_transform(xform);
+            self.push_stack.push(RenderPushKind::BlurLayer);
+            return;
+        }
+        self.active_ctx()
+            .push_layer(None, Some(peniko_blend_mode(blend_mode)), Some(alpha), None, None);
+        self.push_stack.push(RenderPushKind::Layer);
+    }
+
+    fn build_blur_layer_state(
+        &self,
+        blend_mode: LayerBlendMode,
+        opacity: f32,
+        radius_pt: f32,
+    ) -> Option<BlurLayerState> {
+        let sigma_px = (f64::from(radius_pt) * self.scale_factor).min(f64::from(MAX_BLUR_PAD_PX));
+        if sigma_px <= 0.25 {
+            return None;
+        }
+        let requested_pad = (3.0 * sigma_px).ceil().min(f64::from(MAX_BLUR_PAD_PX)) as u32;
+        let base_w = u32::from(self.tile_width_px);
+        let base_h = u32::from(self.tile_height_px);
+        let pad_px = bounded_blur_pad(base_w, base_h, requested_pad);
+        let padded_w = u16::try_from(base_w.saturating_add(pad_px.saturating_mul(2))).ok()?;
+        let padded_h = u16::try_from(base_h.saturating_add(pad_px.saturating_mul(2))).ok()?;
+        let origin_x = i64::from(self.tile_origin_px.0) - i64::from(pad_px);
+        let origin_y = i64::from(self.tile_origin_px.1) - i64::from(pad_px);
+        let ctx = RenderContext::new(padded_w, padded_h);
+        let base_transform =
+            kurbo::Affine::translate((-(origin_x as f64), -(origin_y as f64)))
+                * kurbo::Affine::scale(self.scale_factor);
+        Some(BlurLayerState {
+            ctx,
+            base_transform,
+            origin_px: (origin_x, origin_y),
+            width_px: padded_w,
+            height_px: padded_h,
+            saved_tile_bounds_pt: self.tile_bounds_pt,
+            blend_mode,
+            opacity,
+            sigma_px,
+        })
+    }
+
+    fn pop_layer(&mut self) {
+        match self.push_stack.last().copied() {
+            Some(RenderPushKind::Layer) => {
+                self.push_stack.pop();
+                self.active_ctx().pop_layer();
+            }
+            Some(RenderPushKind::BlurLayer) => {
+                self.push_stack.pop();
+                self.finish_blur_layer();
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_blur_layer(&mut self) {
+        let Some(mut layer) = self.blur_layers.pop() else {
+            return;
+        };
+        self.tile_bounds_pt = layer.saved_tile_bounds_pt;
+        layer.ctx.flush();
+        let mut pixmap = Pixmap::new(layer.width_px, layer.height_px);
+        let mut resources = Resources::new();
+        let settings = RasterizerSettings {
+            target_init: TargetInit::Clear(peniko::Color::TRANSPARENT),
+            ..Default::default()
+        };
+        layer.ctx.render_with(&mut pixmap, &mut resources, settings);
+        blur_pixmap_separable(&mut pixmap, layer.sigma_px);
+
+        let parent_origin_px = self.blur_layers.last().map_or(
+            (
+                i64::from(self.tile_origin_px.0),
+                i64::from(self.tile_origin_px.1),
+            ),
+            |outer| outer.origin_px,
+        );
+        let dx = (layer.origin_px.0 - parent_origin_px.0) as f64;
+        let dy = (layer.origin_px.1 - parent_origin_px.1) as f64;
+        let dest_rect = kurbo::Rect::new(
+            dx,
+            dy,
+            dx + f64::from(layer.width_px),
+            dy + f64::from(layer.height_px),
+        );
+        let restore_xform = self.current_transform();
+        let parent_ctx = self.active_ctx();
+        let needs_blend_layer = layer.blend_mode != LayerBlendMode::Normal || layer.opacity < 1.0;
+        parent_ctx.set_transform(kurbo::Affine::IDENTITY);
+        if needs_blend_layer {
+            parent_ctx.push_layer(
+                None,
+                Some(peniko_blend_mode(layer.blend_mode)),
+                Some(layer.opacity),
+                None,
+                None,
+            );
+        }
+        let img_paint = VelloImage {
+            image: ImageSource::Pixmap(Arc::new(pixmap)),
+            sampler: peniko::ImageSampler::new().with_quality(peniko::ImageQuality::Low),
+        };
+        parent_ctx.set_paint(img_paint);
+        parent_ctx.set_paint_transform(kurbo::Affine::translate((dx, dy)));
+        parent_ctx.fill_rect(&dest_rect);
+        parent_ctx.reset_paint_transform();
+        if needs_blend_layer {
+            parent_ctx.pop_layer();
+        }
+        parent_ctx.set_transform(restore_xform);
     }
 
     fn draw_image(
@@ -691,10 +1165,11 @@ impl RenderSession<'_> {
                 rect.width() / f64::from(image.width_px),
                 rect.height() / f64::from(image.height_px),
             );
-        self.ctx.set_paint(img_paint);
-        self.ctx.set_paint_transform(paint_xform);
-        self.ctx.fill_rect(&rect);
-        self.ctx.reset_paint_transform();
+        let ctx = self.active_ctx();
+        ctx.set_paint(img_paint);
+        ctx.set_paint_transform(paint_xform);
+        ctx.fill_rect(&rect);
+        ctx.reset_paint_transform();
         Ok(())
     }
 
@@ -730,29 +1205,49 @@ impl RenderSession<'_> {
         } else {
             kurbo::Rect::ZERO
         };
-        self.ctx.push_clip_rect(&safe_rect);
+        let ctx = self.active_ctx();
+        ctx.set_fill_rule(peniko::Fill::NonZero);
+        ctx.push_clip_rect(&safe_rect);
+        self.push_stack.push(RenderPushKind::Clip);
+    }
+
+    fn push_clip_path(&mut self, clip: &ClipPathCommand) {
+        if self.push_stack.len() >= MAX_STATE_DEPTH {
+            return;
+        }
+        let ctx = self.active_ctx();
+        if is_renderable_path(&clip.path) {
+            ctx.set_fill_rule(peniko_fill_rule(clip.fill_rule));
+            ctx.push_clip_path(&clip.path);
+            ctx.set_fill_rule(peniko::Fill::NonZero);
+        } else {
+            ctx.push_clip_rect(&kurbo::Rect::ZERO);
+        }
         self.push_stack.push(RenderPushKind::Clip);
     }
 
     fn pop_clip(&mut self) {
         if matches!(self.push_stack.last(), Some(RenderPushKind::Clip)) {
             self.push_stack.pop();
-            self.ctx.pop_clip();
+            self.active_ctx().pop_clip();
         }
     }
 
     fn pop_all_state(&mut self) {
         while let Some(kind) = self.push_stack.pop() {
             match kind {
-                RenderPushKind::Clip => self.ctx.pop_clip(),
-                RenderPushKind::Opacity => self.ctx.pop_layer(),
+                RenderPushKind::Clip => self.active_ctx().pop_clip(),
+                RenderPushKind::Opacity | RenderPushKind::Layer => self.active_ctx().pop_layer(),
+                RenderPushKind::BlurLayer => self.finish_blur_layer(),
                 RenderPushKind::Transform(prev) => {
                     self.current_local_transform = prev;
+                    let xform = self.current_transform();
+                    self.active_ctx().set_transform(xform);
                 }
             }
         }
         self.current_local_transform = kurbo::Affine::IDENTITY;
-        self.ctx.set_transform(self.base_transform);
+        self.root_ctx.set_transform(self.base_transform);
     }
 
     fn draw_spell_squiggle(&mut self, start_x: f64, end_x: f64, baseline_y: f64, color: Rgba8) {
@@ -769,10 +1264,10 @@ impl RenderSession<'_> {
             return;
         };
 
-        self.ctx.set_paint(color.to_peniko());
-        self.ctx
-            .set_stroke(kurbo::Stroke::new(SQUIGGLE_STROKE_WIDTH_PT));
-        self.ctx.stroke_path(&path);
+        let ctx = self.active_ctx();
+        ctx.set_paint(color.to_peniko());
+        ctx.set_stroke(kurbo::Stroke::new(SQUIGGLE_STROKE_WIDTH_PT));
+        ctx.stroke_path(&path);
     }
 }
 
@@ -931,11 +1426,338 @@ fn path_is_finite(path: &kurbo::BezPath) -> bool {
     })
 }
 
+fn affine_is_finite(affine: kurbo::Affine) -> bool {
+    affine
+        .as_coeffs()
+        .iter()
+        .all(|c| c.is_finite() && c.abs() <= MAX_COORD_PT)
+}
+
+fn radius_is_bounded(radius: f32) -> bool {
+    let r = f64::from(radius);
+    r.is_finite() && (0.0..=MAX_COORD_PT).contains(&r)
+}
+
+fn tile_dim_is_bounded(dim_pt: f64) -> bool {
+    dim_pt.is_finite() && dim_pt > 0.0 && dim_pt <= MAX_PATTERN_TILE_DIM_PT
+}
+
+const fn peniko_fill_rule(rule: PaintFillRule) -> peniko::Fill {
+    match rule {
+        PaintFillRule::NonZero => peniko::Fill::NonZero,
+        PaintFillRule::EvenOdd => peniko::Fill::EvenOdd,
+    }
+}
+
+const fn peniko_extend(spread: BrushSpread) -> peniko::Extend {
+    match spread {
+        BrushSpread::Pad => peniko::Extend::Pad,
+        BrushSpread::Repeat => peniko::Extend::Repeat,
+        BrushSpread::Reflect => peniko::Extend::Reflect,
+    }
+}
+
+fn peniko_blend_mode(mode: LayerBlendMode) -> peniko::BlendMode {
+    let mix = match mode {
+        LayerBlendMode::Normal => peniko::Mix::Normal,
+        LayerBlendMode::Multiply => peniko::Mix::Multiply,
+        LayerBlendMode::Screen => peniko::Mix::Screen,
+        LayerBlendMode::Overlay => peniko::Mix::Overlay,
+        LayerBlendMode::Darken => peniko::Mix::Darken,
+        LayerBlendMode::Lighten => peniko::Mix::Lighten,
+        LayerBlendMode::ColorDodge => peniko::Mix::ColorDodge,
+        LayerBlendMode::ColorBurn => peniko::Mix::ColorBurn,
+        LayerBlendMode::HardLight => peniko::Mix::HardLight,
+        LayerBlendMode::SoftLight => peniko::Mix::SoftLight,
+        LayerBlendMode::Difference => peniko::Mix::Difference,
+        LayerBlendMode::Exclusion => peniko::Mix::Exclusion,
+        LayerBlendMode::Hue => peniko::Mix::Hue,
+        LayerBlendMode::Saturation => peniko::Mix::Saturation,
+        LayerBlendMode::Color => peniko::Mix::Color,
+        LayerBlendMode::Luminosity => peniko::Mix::Luminosity,
+    };
+    peniko::BlendMode::from(mix)
+}
+
+const fn peniko_cap(cap: StrokeCap) -> kurbo::Cap {
+    match cap {
+        StrokeCap::Butt => kurbo::Cap::Butt,
+        StrokeCap::Round => kurbo::Cap::Round,
+        StrokeCap::Square => kurbo::Cap::Square,
+    }
+}
+
+const fn peniko_join(join: StrokeJoin) -> kurbo::Join {
+    match join {
+        StrokeJoin::Miter => kurbo::Join::Miter,
+        StrokeJoin::Round => kurbo::Join::Round,
+        StrokeJoin::Bevel => kurbo::Join::Bevel,
+    }
+}
+
+fn normalize_gradient_stops(stops: &[PaintGradientStop]) -> Vec<peniko::ColorStop> {
+    let mut out = Vec::with_capacity(stops.len().min(MAX_BRUSH_STOPS));
+    for stop in stops.iter().take(MAX_BRUSH_STOPS) {
+        if stop.offset.is_finite() {
+            out.push((stop.offset.clamp(0.0, 1.0), stop.color.to_peniko()));
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter()
+        .map(|(offset, color)| peniko::ColorStop::from((offset, color)))
+        .collect()
+}
+
+struct StrokePlan {
+    stroke: kurbo::Stroke,
+    is_double: bool,
+}
+
+fn build_stroke_plan(style: &BrushStrokeStyle) -> Option<StrokePlan> {
+    let width_pt = f64::from(style.width_pt);
+    if !stroke_width_is_bounded(width_pt) {
+        return None;
+    }
+    let miter = if style.miter_limit.is_finite() && style.miter_limit >= 1.0 {
+        f64::from(style.miter_limit).min(1_000.0)
+    } else {
+        4.0
+    };
+    let mut stroke = kurbo::Stroke::new(width_pt)
+        .with_caps(peniko_cap(style.cap))
+        .with_join(peniko_join(style.join))
+        .with_miter_limit(miter);
+
+    if let Some((intervals, offset)) = &style.custom_dash {
+        let mut clean = Vec::with_capacity(intervals.len().min(MAX_CUSTOM_DASH_ELEMENTS));
+        let mut total = 0.0_f64;
+        for &val in intervals.iter().take(MAX_CUSTOM_DASH_ELEMENTS) {
+            let d = f64::from(val);
+            if d.is_finite() && (0.0..=MAX_STROKE_WIDTH_PT).contains(&d) {
+                clean.push(d);
+                total += d;
+            }
+        }
+        if !clean.is_empty() && total > 0.0 {
+            let off = if offset.is_finite() {
+                f64::from(*offset).clamp(-MAX_STROKE_WIDTH_PT, MAX_STROKE_WIDTH_PT)
+            } else {
+                0.0
+            };
+            stroke = stroke.with_dashes(off, clean);
+        }
+        return Some(StrokePlan {
+            stroke,
+            is_double: false,
+        });
+    }
+
+    if style.dash == StrokeDash::Double {
+        return Some(StrokePlan {
+            stroke,
+            is_double: true,
+        });
+    }
+    if let Some(intervals) = stroke_dash_intervals(style.dash, width_pt) {
+        stroke = stroke.with_dashes(0.0, intervals);
+    }
+    Some(StrokePlan {
+        stroke,
+        is_double: false,
+    })
+}
+
+fn compute_rect_bounds_pt(
+    origin_px: (i64, i64),
+    width_px: u16,
+    height_px: u16,
+    scale_factor: f64,
+) -> kurbo::Rect {
+    let inv = 1.0 / scale_factor;
+    let x0 = (origin_px.0 as f64) * inv;
+    let y0 = (origin_px.1 as f64) * inv;
+    let x1 = ((origin_px.0 + i64::from(width_px)) as f64) * inv;
+    let y1 = ((origin_px.1 + i64::from(height_px)) as f64) * inv;
+    kurbo::Rect::new(x0, y0, x1, y1)
+}
+
+fn bounded_blur_pad(base_w: u32, base_h: u32, requested_pad: u32) -> u32 {
+    let mut lo = 0_u32;
+    let mut hi = requested_pad.min(MAX_BLUR_PAD_PX);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let w = u64::from(base_w).saturating_add(u64::from(mid) * 2);
+        let h = u64::from(base_h).saturating_add(u64::from(mid) * 2);
+        let fits_u16 = w <= u64::from(u16::MAX) && h <= u64::from(u16::MAX);
+        let fits_budget = w.saturating_mul(h) <= MAX_TILE_PIXELS as u64;
+        if fits_u16 && fits_budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn blur_pixmap_separable(pixmap: &mut Pixmap, sigma_px: f64) {
+    let w = usize::from(pixmap.width());
+    let h = usize::from(pixmap.height());
+    if w == 0 || h == 0 || !sigma_px.is_finite() || sigma_px <= 0.25 {
+        return;
+    }
+    let len = w.saturating_mul(h);
+    let data = pixmap.data_mut();
+    if data.len() != len {
+        return;
+    }
+    let mut buf: Vec<[f32; 4]> = data
+        .iter()
+        .map(|px| [f32::from(px.r), f32::from(px.g), f32::from(px.b), f32::from(px.a)])
+        .collect();
+    let mut scratch = vec![[0.0_f32; 4]; len];
+
+    if sigma_px <= EXACT_GAUSSIAN_SIGMA_THRESHOLD {
+        let weights = gaussian_kernel_1d(sigma_px);
+        convolve_gaussian_axis(&buf, &mut scratch, w, h, &weights, true);
+        convolve_gaussian_axis(&scratch, &mut buf, w, h, &weights, false);
+    } else {
+        for radius in boxes_for_gauss(sigma_px) {
+            if radius > 0 {
+                box_blur_axis(&buf, &mut scratch, w, h, radius, true);
+                box_blur_axis(&scratch, &mut buf, w, h, radius, false);
+            }
+        }
+    }
+
+    for (dst, src) in data.iter_mut().zip(buf.iter()) {
+        let a = src[3].round().clamp(0.0, 255.0) as u8;
+        let r = (src[0].round().clamp(0.0, 255.0) as u8).min(a);
+        let g = (src[1].round().clamp(0.0, 255.0) as u8).min(a);
+        let b = (src[2].round().clamp(0.0, 255.0) as u8).min(a);
+        *dst = PremulRgba8 { r, g, b, a };
+    }
+}
+
+fn gaussian_kernel_1d(sigma_px: f64) -> Vec<f32> {
+    let radius = (sigma_px * 3.0).ceil().clamp(1.0, 36.0) as isize;
+    let len = (radius * 2 + 1) as usize;
+    let mut weights = Vec::with_capacity(len);
+    let inv_two_sigma2 = 1.0 / (2.0 * sigma_px * sigma_px);
+    let mut sum = 0.0_f64;
+    for d in -radius..=radius {
+        let w = (-(d as f64 * d as f64) * inv_two_sigma2).exp();
+        sum += w;
+        weights.push(w);
+    }
+    let norm = if sum > 0.0 { 1.0 / sum } else { 1.0 };
+    weights.into_iter().map(|w| (w * norm) as f32).collect()
+}
+
+fn convolve_gaussian_axis(
+    src: &[[f32; 4]],
+    dst: &mut [[f32; 4]],
+    w: usize,
+    h: usize,
+    weights: &[f32],
+    horizontal: bool,
+) {
+    let radius = (weights.len() / 2) as isize;
+    let (outer_len, line_len, step, outer_step) = if horizontal {
+        (h, w, 1, w)
+    } else {
+        (w, h, w, 1)
+    };
+    let max_idx = (line_len - 1) as isize;
+    for outer in 0..outer_len {
+        let base = outer * outer_step;
+        for i in 0..line_len {
+            let mut acc = [0.0_f32; 4];
+            for (k_idx, &weight) in weights.iter().enumerate() {
+                let sample = (i as isize + k_idx as isize - radius).clamp(0, max_idx) as usize;
+                let px = src[base + sample * step];
+                acc[0] += px[0] * weight;
+                acc[1] += px[1] * weight;
+                acc[2] += px[2] * weight;
+                acc[3] += px[3] * weight;
+            }
+            dst[base + i * step] = acc;
+        }
+    }
+}
+
+fn boxes_for_gauss(sigma: f64) -> [usize; 3] {
+    let n = 3.0_f64;
+    let w_ideal = ((12.0 * sigma * sigma / n) + 1.0).sqrt();
+    let mut wl = w_ideal.floor() as usize;
+    if wl.is_multiple_of(2) {
+        wl = wl.saturating_sub(1);
+    }
+    let wl = wl.max(1);
+    let wu = wl + 2;
+    let m_ideal = (12.0 * sigma * sigma - n * (wl * wl) as f64 - 4.0 * n * wl as f64 - 3.0 * n)
+        / (-4.0 * wl as f64 - 4.0);
+    let m = m_ideal.round().clamp(0.0, n) as usize;
+    let mut radii = [0_usize; 3];
+    for (idx, radius) in radii.iter_mut().enumerate() {
+        let width = if idx < m { wl } else { wu };
+        *radius = (width.saturating_sub(1)) / 2;
+    }
+    radii
+}
+
+fn box_blur_axis(
+    src: &[[f32; 4]],
+    dst: &mut [[f32; 4]],
+    w: usize,
+    h: usize,
+    radius: usize,
+    horizontal: bool,
+) {
+    let (outer_len, line_len, step, outer_step) = if horizontal {
+        (h, w, 1, w)
+    } else {
+        (w, h, w, 1)
+    };
+    let max_idx = (line_len - 1) as isize;
+    let r = radius as isize;
+    let inv = 1.0 / (2 * radius + 1) as f64;
+    for outer in 0..outer_len {
+        let base = outer * outer_step;
+        let mut acc = [0.0_f64; 4];
+        for k in -r..=r {
+            let px = src[base + (k.clamp(0, max_idx) as usize) * step];
+            for ch in 0..4 {
+                acc[ch] += f64::from(px[ch]);
+            }
+        }
+        dst[base] = [
+            (acc[0] * inv) as f32,
+            (acc[1] * inv) as f32,
+            (acc[2] * inv) as f32,
+            (acc[3] * inv) as f32,
+        ];
+        for i in 1..line_len {
+            let rem = ((i as isize - 1 - r).clamp(0, max_idx) as usize) * step + base;
+            let add = ((i as isize + r).clamp(0, max_idx) as usize) * step + base;
+            for ch in 0..4 {
+                acc[ch] += f64::from(src[add][ch]) - f64::from(src[rem][ch]);
+            }
+            dst[base + i * step] = [
+                (acc[0] * inv) as f32,
+                (acc[1] * inv) as f32,
+                (acc[2] * inv) as f32,
+                (acc[3] * inv) as f32,
+            ];
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use rocx_contracts::EngineError;
+    use rocx_paint_ir::kurbo::Shape as _;
     use rocx_paint_ir::{
         DisplayCommand, MAX_IMAGE_DIMENSION_PX, PageDisplayList, PositionedGlyph, RasterImageData,
         Rgba8, kurbo,
@@ -2449,5 +3271,492 @@ mod tests {
             has_ink_in(135, 160, 20, 65),
             "expected ink in upright vertical column region"
         );
+    }
+
+    #[test]
+    fn push_clip_path_honors_even_odd_and_nonzero_winding_rules() {
+        use rocx_paint_ir::{ClipPathCommand, PaintFillRule};
+
+        let mut clip_path = kurbo::BezPath::new();
+        // Two concentric clockwise squares.
+        clip_path.move_to((20.0, 20.0));
+        clip_path.line_to((80.0, 20.0));
+        clip_path.line_to((80.0, 80.0));
+        clip_path.line_to((20.0, 80.0));
+        clip_path.close_path();
+        clip_path.move_to((35.0, 35.0));
+        clip_path.line_to((65.0, 35.0));
+        clip_path.line_to((65.0, 65.0));
+        clip_path.line_to((35.0, 65.0));
+        clip_path.close_path();
+
+        let render_with_rule = |rule: PaintFillRule| -> RgbaTile {
+            let mut page = PageDisplayList::new(0, 100.0, 100.0).expect("page");
+            page.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+                path: clip_path.clone(),
+                fill_rule: rule,
+            })));
+            page.push(DisplayCommand::FillRect {
+                rect: kurbo::Rect::new(0.0, 0.0, 100.0, 100.0),
+                color: Rgba8::rgb(200, 40, 40),
+            });
+            page.push(DisplayCommand::PopClip);
+            rasterize_page_tile(
+                &page,
+                &TileRequest {
+                    scale_factor: 1.0,
+                    origin_px: (0, 0),
+                    width_px: 100,
+                    height_px: 100,
+                },
+                &NoopGlyphProvider,
+            )
+            .expect("rasterize")
+        };
+
+        let even_odd = render_with_rule(PaintFillRule::EvenOdd);
+        let non_zero = render_with_rule(PaintFillRule::NonZero);
+        assert_ne!(even_odd.pixel_hash(), non_zero.pixel_hash());
+
+        let px = |tile: &RgbaTile, x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 100 + x) * 4;
+            [
+                tile.pixels[i],
+                tile.pixels[i + 1],
+                tile.pixels[i + 2],
+                tile.pixels[i + 3],
+            ]
+        };
+        // Outer ring (x=25, y=25) is filled in both.
+        assert_eq!(px(&even_odd, 25, 25), [200, 40, 40, 255]);
+        assert_eq!(px(&non_zero, 25, 25), [200, 40, 40, 255]);
+        // Inner square (x=50, y=50) stays white in EvenOdd, red in NonZero.
+        assert_eq!(px(&even_odd, 50, 50), [255, 255, 255, 255]);
+        assert_eq!(px(&non_zero, 50, 50), [200, 40, 40, 255]);
+    }
+
+    #[test]
+    fn fill_and_stroke_path_brush_render_gradients_and_tiled_patterns() {
+        use rocx_paint_ir::{
+            BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, PaintBrush,
+            PaintFillRule, PaintGradientStop, StrokeCap, StrokeDash, StrokeJoin,
+        };
+
+        let mut rect_path = kurbo::BezPath::new();
+        rect_path.move_to((10.0, 10.0));
+        rect_path.line_to((110.0, 10.0));
+        rect_path.line_to((110.0, 50.0));
+        rect_path.line_to((10.0, 50.0));
+        rect_path.close_path();
+
+        let mut page = PageDisplayList::new(0, 160.0, 160.0).expect("page");
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: rect_path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::LinearGradient {
+                start: kurbo::Point::new(10.0, 0.0),
+                end: kurbo::Point::new(110.0, 0.0),
+                spread: BrushSpread::Pad,
+                stops: vec![
+                    PaintGradientStop {
+                        offset: 0.0,
+                        color: Rgba8::rgb(255, 0, 0),
+                    },
+                    PaintGradientStop {
+                        offset: 1.0,
+                        color: Rgba8::rgb(0, 0, 255),
+                    },
+                ],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+
+        // Radial gradient circle at (40, 100)
+        let circle = kurbo::Circle::new((40.0, 100.0), 25.0).to_path(0.1);
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: circle.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::RadialGradient {
+                center0: kurbo::Point::new(40.0, 100.0),
+                radius0: 0.0,
+                center1: kurbo::Point::new(40.0, 100.0),
+                radius1: 25.0,
+                spread: BrushSpread::Pad,
+                stops: vec![
+                    PaintGradientStop {
+                        offset: 0.0,
+                        color: Rgba8::rgb(0, 255, 0),
+                    },
+                    PaintGradientStop {
+                        offset: 1.0,
+                        color: Rgba8::rgb(255, 255, 0),
+                    },
+                ],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+
+        // Pattern brush tiled 2x2 pixels over a 40x40 path
+        let pat_pixels = Arc::from(vec![
+            0_u8, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+        ]);
+        let pat_img = Arc::new(RasterImageData {
+            id: 42,
+            width_px: 2,
+            height_px: 2,
+            rgba8: pat_pixels,
+        });
+        let mut pat_path = kurbo::BezPath::new();
+        pat_path.move_to((90.0, 80.0));
+        pat_path.line_to((130.0, 80.0));
+        pat_path.line_to((130.0, 120.0));
+        pat_path.line_to((90.0, 120.0));
+        pat_path.close_path();
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: pat_path,
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::Pattern {
+                image: pat_img,
+                tile_width_pt: 8.0,
+                tile_height_pt: 8.0,
+                opacity: 1.0,
+                transform: kurbo::Affine::translate((90.0, 80.0)),
+            },
+        })));
+
+        // Brushed stroke outline around gradient rect
+        page.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path: rect_path,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::rgb(20, 20, 20)),
+                width_pt: 3.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Round,
+                join: StrokeJoin::Round,
+                dash: StrokeDash::Dashed,
+                custom_dash: None,
+            },
+        })));
+
+        let tile = rasterize_page_tile(
+            &page,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 160,
+                height_px: 160,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("rasterize");
+        let px = |x: usize, y: usize| -> [u8; 3] {
+            let i = (y * 160 + x) * 4;
+            [tile.pixels[i], tile.pixels[i + 1], tile.pixels[i + 2]]
+        };
+        // Linear gradient shifts from red on left to blue on right.
+        assert!(px(20, 30)[0] > px(20, 30)[2]);
+        assert!(px(100, 30)[2] > px(100, 30)[0]);
+        // Radial gradient center is greenish.
+        assert!(px(40, 100)[1] > 200);
+        // Pattern tile repeats alternating black & white quadrants under bilinear sampling.
+        assert!(px(92, 82)[0] < 80);
+        assert!(px(96, 82)[0] > 175);
+        assert!(px(100, 82)[0] < 80);
+        assert!(px(92, 86)[0] > 175);
+        let tile_repeat = rasterize_page_tile(
+            &page,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 160,
+                height_px: 160,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("repeat rasterize");
+        assert_eq!(tile.pixel_hash(), tile_repeat.pixel_hash());
+    }
+
+    #[test]
+    fn push_layer_applies_blend_mode_opacity_and_bounded_gaussian_blur() {
+        use rocx_paint_ir::LayerBlendMode;
+
+        // 1. Multiply + opacity blend test
+        let mut page = PageDisplayList::new(0, 100.0, 100.0).expect("page");
+        page.push(DisplayCommand::FillRect {
+            rect: kurbo::Rect::new(10.0, 10.0, 60.0, 60.0),
+            color: Rgba8::rgb(0, 200, 200),
+        });
+        page.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Multiply,
+            opacity: 1.0,
+            blur_radius_pt: 0.0,
+        });
+        page.push(DisplayCommand::FillRect {
+            rect: kurbo::Rect::new(20.0, 20.0, 70.0, 70.0),
+            color: Rgba8::rgb(200, 0, 0),
+        });
+        page.push(DisplayCommand::PopLayer);
+
+        let tile = rasterize_page_tile(
+            &page,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 100,
+                height_px: 100,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("rasterize");
+        let px = |tile: &RgbaTile, x: usize, y: usize| -> [u8; 3] {
+            let i = (y * usize::from(tile.width_px as u16) + x) * 4;
+            [tile.pixels[i], tile.pixels[i + 1], tile.pixels[i + 2]]
+        };
+        // Overlap (30, 30) multiplies cyan (0, 200, 200) * red (200, 0, 0) -> near black!
+        let overlap = px(&tile, 30, 30);
+        assert!(overlap[0] < 10 && overlap[1] < 10 && overlap[2] < 10);
+
+        // 2. Gaussian blur test (both exact sigma<=12 and 3-pass box sigma=20)
+        //    plus split-tile seam invariance check.
+        for sigma in [4.0_f32, 20.0_f32] {
+            let mut blur_page = PageDisplayList::new(0, 120.0, 120.0).expect("page");
+            blur_page.push(DisplayCommand::PushLayer {
+                blend_mode: LayerBlendMode::Normal,
+                opacity: 0.8,
+                blur_radius_pt: sigma,
+            });
+            blur_page.push(DisplayCommand::FillRect {
+                rect: kurbo::Rect::new(45.0, 45.0, 75.0, 75.0),
+                color: Rgba8::BLACK,
+            });
+            blur_page.push(DisplayCommand::PopLayer);
+
+            let full = rasterize_page_tile(
+                &blur_page,
+                &TileRequest {
+                    scale_factor: 1.0,
+                    origin_px: (0, 0),
+                    width_px: 120,
+                    height_px: 120,
+                },
+                &NoopGlyphProvider,
+            )
+            .expect("full");
+            // Blur halo bleeds outside [45, 75] onto (40, 60).
+            assert!(px(&full, 40, 60)[0] < 252);
+
+            // Compare right half tile [60..120] against right half of full tile.
+            let right = rasterize_page_tile(
+                &blur_page,
+                &TileRequest {
+                    scale_factor: 1.0,
+                    origin_px: (60, 0),
+                    width_px: 60,
+                    height_px: 120,
+                },
+                &NoopGlyphProvider,
+            )
+            .expect("right");
+            assert_eq!(px(&full, 62, 60), px(&right, 2, 60));
+        }
+    }
+
+    #[test]
+    fn stroke_glyph_run_outlines_with_brush_and_double_border() {
+        use rocx_paint_ir::{
+            BrushSpread, BrushStrokeStyle, PaintBrush, PaintGradientStop, StrokeCap, StrokeDash,
+            StrokeJoin, StrokedGlyphRun,
+        };
+
+        struct BoxGlyphProvider;
+        impl GlyphOutlineProvider for BoxGlyphProvider {
+            fn glyph_outline(&self, _font_key: u64, _glyph_id: u32, _size_pt: f32) -> Option<kurbo::BezPath> {
+                let mut p = kurbo::BezPath::new();
+                p.move_to((0.0, -16.0));
+                p.line_to((16.0, -16.0));
+                p.line_to((16.0, 0.0));
+                p.line_to((0.0, 0.0));
+                p.close_path();
+                Some(p)
+            }
+        }
+
+        let mut page = PageDisplayList::new(0, 120.0, 80.0).expect("page");
+        page.push(DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: 1,
+            size_pt: 20.0,
+            synthesis_flags: 0,
+            variations: Vec::new(),
+            glyphs: vec![
+                PositionedGlyph {
+                    glyph_id: 65,
+                    x: 20.0,
+                    y: 40.0,
+                },
+                PositionedGlyph {
+                    glyph_id: 66,
+                    x: 60.0,
+                    y: 40.0,
+                },
+            ],
+            stroke: BrushStrokeStyle {
+                brush: PaintBrush::LinearGradient {
+                    start: kurbo::Point::new(20.0, 0.0),
+                    end: kurbo::Point::new(80.0, 0.0),
+                    spread: BrushSpread::Pad,
+                    stops: vec![
+                        PaintGradientStop {
+                            offset: 0.0,
+                            color: Rgba8::rgb(255, 0, 0),
+                        },
+                        PaintGradientStop {
+                            offset: 1.0,
+                            color: Rgba8::rgb(0, 0, 255),
+                        },
+                    ],
+                    transform: kurbo::Affine::IDENTITY,
+                },
+                width_pt: 2.5,
+                miter_limit: 4.0,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Double,
+                custom_dash: None,
+            },
+        })));
+
+        let tile = rasterize_page_tile(
+            &page,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 120,
+                height_px: 80,
+            },
+            &BoxGlyphProvider,
+        )
+        .expect("rasterize");
+        let px = |x: usize, y: usize| -> [u8; 3] {
+            let i = (y * 120 + x) * 4;
+            [tile.pixels[i], tile.pixels[i + 1], tile.pixels[i + 2]]
+        };
+        // Interior of glyph box remains white (stroked only, not filled).
+        assert_eq!(px(28, 32), [255, 255, 255]);
+        // First glyph edge is red-tinted, second glyph edge is blue-tinted.
+        let left_edge = px(20, 32);
+        let right_edge = px(76, 32);
+        assert!(left_edge[0] > left_edge[2]);
+        assert!(right_edge[2] > right_edge[0]);
+        let tile_repeat = rasterize_page_tile(
+            &page,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 120,
+                height_px: 80,
+            },
+            &BoxGlyphProvider,
+        )
+        .expect("repeat rasterize");
+        assert_eq!(tile.pixel_hash(), tile_repeat.pixel_hash());
+    }
+
+    #[test]
+    fn hostile_new_paint_inputs_stay_bounded_without_panic_or_oom() {
+        use rocx_paint_ir::{
+            BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand,
+            LayerBlendMode, PaintBrush, PaintFillRule, PaintGradientStop, StrokeCap, StrokeDash,
+            StrokeJoin,
+        };
+
+        let mut extreme_path = kurbo::BezPath::new();
+        extreme_path.move_to((1e12, 1e12));
+        extreme_path.line_to((2e12, 2e12));
+        extreme_path.close_path();
+
+        let mut valid_path = kurbo::BezPath::new();
+        valid_path.move_to((5.0, 5.0));
+        valid_path.line_to((45.0, 5.0));
+        valid_path.line_to((45.0, 45.0));
+        valid_path.line_to((5.0, 45.0));
+        valid_path.close_path();
+
+        let tiny_img = Arc::new(RasterImageData {
+            id: 99,
+            width_px: 1,
+            height_px: 1,
+            rgba8: Arc::from(vec![0, 0, 0, 255]),
+        });
+
+        let mut page = PageDisplayList::new(0, 64.0, 64.0).expect("page");
+        // Unbalanced pop & extreme blur radii
+        page.push(DisplayCommand::PopLayer);
+        page.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Overlay,
+            opacity: f32::NAN,
+            blur_radius_pt: 1e9,
+        });
+        page.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Darken,
+            opacity: 1.0,
+            blur_radius_pt: f32::INFINITY,
+        });
+        page.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+            path: extreme_path.clone(),
+            fill_rule: PaintFillRule::EvenOdd,
+        })));
+        // Oversized pattern tile (> MAX_PATTERN_TILE_DIM_PT)
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: valid_path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::Pattern {
+                image: tiny_img,
+                tile_width_pt: 1e9,
+                tile_height_pt: 1e9,
+                opacity: 1.0,
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+        // Excessive stops and custom dash intervals
+        let stops = vec![
+            PaintGradientStop {
+                offset: 0.5,
+                color: Rgba8::BLACK,
+            };
+            1_000
+        ];
+        page.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path: valid_path,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::LinearGradient {
+                    start: kurbo::Point::new(0.0, 0.0),
+                    end: kurbo::Point::new(50.0, 50.0),
+                    spread: BrushSpread::Repeat,
+                    stops,
+                    transform: kurbo::Affine::IDENTITY,
+                },
+                width_pt: 2.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Solid,
+                custom_dash: Some((vec![2.0; 256], 0.0)),
+            },
+        })));
+        // Intentionally leave layers & clips unpopped to test Drop/pop_all_state cleanup.
+
+        let tile = rasterize_page_tile(
+            &page,
+            &TileRequest {
+                scale_factor: 1.0,
+                origin_px: (0, 0),
+                width_px: 64,
+                height_px: 64,
+            },
+            &NoopGlyphProvider,
+        )
+        .expect("bounded hostile rasterization");
+        assert_eq!(tile.pixels.len(), 64 * 64 * 4);
     }
 }

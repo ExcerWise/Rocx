@@ -39,8 +39,9 @@ pub use crate::semantics::{
     GlyphRunSemantics, PagePdfSemantics, PdfBlockRole, PdfLinkTarget, PdfSemanticNode,
 };
 use crate::{
-    DisplayCommand, PageDisplayList, PositionedGlyph, PredecodedMediaCache, PredecodedMediaEntry,
-    RasterImageData, Rgba8, StrokeDash, VariableGlyphRun, pack_synthesis_flags,
+    BrushFillPath, ClipPathCommand, DisplayCommand, PageDisplayList, PaintBrush, PaintFillRule,
+    PositionedGlyph, PredecodedMediaCache, PredecodedMediaEntry, RasterImageData, Rgba8,
+    StrokeDash, VariableGlyphRun, pack_synthesis_flags,
 };
 
 const MAX_BLOCK_DEPTH: usize = 32;
@@ -4803,12 +4804,28 @@ fn load_media_from_package(
     Ok(Some(media))
 }
 
+fn emit_brush_fill(
+    rect: kurbo::Rect,
+    vector_path: Option<&kurbo::BezPath>,
+    brush: PaintBrush,
+    list: &mut PageDisplayList,
+) {
+    let path = vector_path
+        .cloned()
+        .unwrap_or_else(|| rect_to_closed_path(rect));
+    list.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+        path,
+        fill_rule: PaintFillRule::NonZero,
+        brush,
+    })));
+}
+
 fn paint_shading_box(
     rect: kurbo::Rect,
     color: RgbColor,
     pattern: Option<ShadingPatternSpec>,
     dark_canvas: bool,
-    diagnostics: Option<&mut FidelityDiagnostics>,
+    _diagnostics: Option<&mut FidelityDiagnostics>,
     list: &mut PageDisplayList,
 ) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
@@ -4817,25 +4834,14 @@ fn paint_shading_box(
     if let Some(pat) = pattern
         && !dark_canvas
     {
-        if let Some(image) = crate::fills::rasterize_wml_shading_pattern(
-            rect,
+        let brush = crate::fills::build_wml_shading_pattern_brush(
             pat,
             rgb_to_rgba8(pat.fg_color),
             rgb_to_rgba8(color),
-        ) {
-            list.push(DisplayCommand::DrawImage {
-                rect,
-                image,
-                opacity: 1.0,
-            });
-            return;
-        }
-        if let Some(diag) = diagnostics {
-            diag.record(
-                FidelityDiagnosticKind::UnsupportedFillPattern,
-                "shading_pattern_fallback",
-            );
-        }
+            kurbo::Point::new(rect.x0, rect.y0),
+        );
+        emit_brush_fill(rect, None, brush, list);
+        return;
     }
     fill_positive_rect(
         rect,
@@ -4854,6 +4860,7 @@ fn paint_page_background(
     let Some(fill) = &bg.fill else {
         return Ok(());
     };
+    let origin = kurbo::Point::new(page_rect.x0, page_rect.y0);
     match fill {
         VmlBackgroundFill::PatternImage {
             part_id,
@@ -4863,19 +4870,14 @@ fn paint_page_background(
         } => {
             if let Some(CachedMedia::Raster(tile)) =
                 load_cached_media_part_rel(ctx, part_id, rel_id)?
-                && let Some(image) = crate::fills::rasterize_vml_pattern_page(
-                    page_rect.width(),
-                    page_rect.height(),
+                && let Some(brush) = crate::fills::build_vml_pattern_brush(
                     &tile,
                     rgb_to_rgba8(*fg_color),
                     rgb_to_rgba8(*bg_color),
+                    origin,
                 )
             {
-                list.push(DisplayCommand::DrawImage {
-                    rect: page_rect,
-                    image,
-                    opacity: 1.0,
-                });
+                emit_brush_fill(page_rect, None, brush, list);
             }
         }
         VmlBackgroundFill::FrameImage { part_id, rel_id } => {
@@ -4892,30 +4894,18 @@ fn paint_page_background(
         VmlBackgroundFill::TileImage { part_id, rel_id } => {
             if let Some(CachedMedia::Raster(tile)) =
                 load_cached_media_part_rel(ctx, part_id, rel_id)?
-                && let Some(image) = crate::fills::rasterize_tile_image(page_rect, &tile, 1.0, None)
+                && let Some(brush) = crate::fills::build_tile_image_brush(&tile, 1.0, origin)
             {
-                list.push(DisplayCommand::DrawImage {
-                    rect: page_rect,
-                    image,
-                    opacity: 1.0,
-                });
+                emit_brush_fill(page_rect, None, brush, list);
             }
         }
         VmlBackgroundFill::LinearGradient {
             angle_deg, stops, ..
         } => {
-            if let Some(image) = crate::fills::rasterize_linear_gradient(
-                page_rect,
-                *angle_deg,
-                true,
-                stops,
-                None,
-            ) {
-                list.push(DisplayCommand::DrawImage {
-                    rect: page_rect,
-                    image,
-                    opacity: 1.0,
-                });
+            if let Some(brush) =
+                crate::fills::build_linear_gradient_brush(page_rect, *angle_deg, true, stops)
+            {
+                emit_brush_fill(page_rect, None, brush, list);
             }
         }
         VmlBackgroundFill::RadialGradient {
@@ -4923,18 +4913,10 @@ fn paint_page_background(
             center_y,
             stops,
         } => {
-            if let Some(image) = crate::fills::rasterize_radial_gradient(
-                page_rect,
-                *center_x,
-                *center_y,
-                stops,
-                None,
+            if let Some(brush) = crate::fills::build_radial_gradient_brush(
+                page_rect, *center_x, *center_y, stops,
             ) {
-                list.push(DisplayCommand::DrawImage {
-                    rect: page_rect,
-                    image,
-                    opacity: 1.0,
-                });
+                emit_brush_fill(page_rect, None, brush, list);
             }
         }
     }
@@ -4952,18 +4934,10 @@ fn paint_procedural_shape_fill(
     }
     match fill {
         ShapeFill::LinearGradient { angle_deg, stops } => {
-            if let Some(image) = crate::fills::rasterize_linear_gradient(
-                rect,
-                *angle_deg,
-                false,
-                stops,
-                vector_path,
-            ) {
-                list.push(DisplayCommand::DrawImage {
-                    rect,
-                    image,
-                    opacity: 1.0,
-                });
+            if let Some(brush) =
+                crate::fills::build_linear_gradient_brush(rect, *angle_deg, false, stops)
+            {
+                emit_brush_fill(rect, vector_path, brush, list);
             }
         }
         ShapeFill::RadialGradient {
@@ -4971,18 +4945,10 @@ fn paint_procedural_shape_fill(
             center_y,
             stops,
         } => {
-            if let Some(image) = crate::fills::rasterize_radial_gradient(
-                rect,
-                *center_x,
-                *center_y,
-                stops,
-                vector_path,
-            ) {
-                list.push(DisplayCommand::DrawImage {
-                    rect,
-                    image,
-                    opacity: 1.0,
-                });
+            if let Some(brush) =
+                crate::fills::build_radial_gradient_brush(rect, *center_x, *center_y, stops)
+            {
+                emit_brush_fill(rect, vector_path, brush, list);
             }
         }
         ShapeFill::Pattern {
@@ -5004,15 +4970,13 @@ fn paint_procedural_shape_fill(
                 bg_color.b,
                 (bg_alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
             );
-            if let Some(image) =
-                crate::fills::rasterize_ooxml_pattern(rect, preset, fg, bg, vector_path)
-            {
-                list.push(DisplayCommand::DrawImage {
-                    rect,
-                    image,
-                    opacity: 1.0,
-                });
-            }
+            let brush = crate::fills::build_ooxml_pattern_brush(
+                preset,
+                fg,
+                bg,
+                kurbo::Point::new(rect.x0, rect.y0),
+            );
+            emit_brush_fill(rect, vector_path, brush, list);
         }
         ShapeFill::Blip { .. } => {}
     }
@@ -5051,14 +5015,13 @@ fn paint_shape_fill(
             };
             if *tile {
                 if let CachedMedia::Raster(tile_img) = media
-                    && let Some(image) =
-                        crate::fills::rasterize_tile_image(rect, &tile_img, alpha, vector_path)
+                    && let Some(brush) = crate::fills::build_tile_image_brush(
+                        &tile_img,
+                        alpha,
+                        kurbo::Point::new(rect.x0, rect.y0),
+                    )
                 {
-                    list.push(DisplayCommand::DrawImage {
-                        rect,
-                        image,
-                        opacity: 1.0,
-                    });
+                    emit_brush_fill(rect, vector_path, brush, list);
                 }
                 return Ok(());
             }
@@ -5083,7 +5046,14 @@ fn paint_shape_fill(
             };
             let needs_clip = has_crop || stretch_fill_rect.is_some();
             if needs_clip {
-                list.push(DisplayCommand::PushClip(rect));
+                if let Some(vp) = vector_path {
+                    list.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+                        path: vp.clone(),
+                        fill_rule: PaintFillRule::NonZero,
+                    })));
+                } else {
+                    list.push(DisplayCommand::PushClip(rect));
+                }
             }
             if let CachedMedia::Raster(image) = media {
                 list.push(DisplayCommand::DrawImage {

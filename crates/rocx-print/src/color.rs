@@ -4,7 +4,8 @@ use std::sync::Arc;
 use rocx_contracts::PrintColorMode;
 use rocx_paint_ir::kurbo::Shape as _;
 use rocx_paint_ir::{
-    DisplayCommand, PageDisplayList, RasterImageData, Rgba8, VariableGlyphRun, kurbo,
+    BrushFillPath, BrushStrokePath, BrushStrokeStyle, DisplayCommand, PageDisplayList, PaintBrush,
+    PaintGradientStop, RasterImageData, Rgba8, StrokedGlyphRun, VariableGlyphRun, kurbo,
 };
 
 const THIN_RULE_MAX_EXTENT_PT: f64 = 3.0;
@@ -211,12 +212,170 @@ fn transform_grayscale(cmd: &DisplayCommand, cache: &mut RasterCache) -> Display
             image: convert_raster_grayscale(image, cache),
             opacity: *opacity,
         },
+        DisplayCommand::FillPathBrush(fill) => DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: fill.path.clone(),
+            fill_rule: fill.fill_rule,
+            brush: convert_brush_grayscale(&fill.brush, cache),
+        })),
+        DisplayCommand::StrokePathBrush(stroke) => {
+            DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+                path: stroke.path.clone(),
+                style: convert_stroke_style_grayscale(&stroke.style, cache),
+            }))
+        }
+        DisplayCommand::StrokeGlyphRun(run) => {
+            DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+                font_key: run.font_key,
+                size_pt: run.size_pt,
+                synthesis_flags: run.synthesis_flags,
+                variations: run.variations.clone(),
+                glyphs: run.glyphs.clone(),
+                stroke: convert_stroke_style_grayscale(&run.stroke, cache),
+            }))
+        }
         DisplayCommand::PushClip(_)
+        | DisplayCommand::PushClipPath(_)
         | DisplayCommand::PopClip
         | DisplayCommand::PushTransform(_)
         | DisplayCommand::PopTransform
         | DisplayCommand::PushOpacity(_)
-        | DisplayCommand::PopOpacity => cmd.clone(),
+        | DisplayCommand::PopOpacity
+        | DisplayCommand::PushLayer { .. }
+        | DisplayCommand::PopLayer => cmd.clone(),
+    }
+}
+
+fn convert_brush_grayscale(brush: &PaintBrush, cache: &mut RasterCache) -> PaintBrush {
+    match brush {
+        PaintBrush::Solid(color) => PaintBrush::Solid(to_grayscale_rgba(*color)),
+        PaintBrush::LinearGradient {
+            start,
+            end,
+            spread,
+            stops,
+            transform,
+        } => PaintBrush::LinearGradient {
+            start: *start,
+            end: *end,
+            spread: *spread,
+            stops: stops
+                .iter()
+                .map(|s| PaintGradientStop {
+                    offset: s.offset,
+                    color: to_grayscale_rgba(s.color),
+                })
+                .collect(),
+            transform: *transform,
+        },
+        PaintBrush::RadialGradient {
+            center0,
+            radius0,
+            center1,
+            radius1,
+            spread,
+            stops,
+            transform,
+        } => PaintBrush::RadialGradient {
+            center0: *center0,
+            radius0: *radius0,
+            center1: *center1,
+            radius1: *radius1,
+            spread: *spread,
+            stops: stops
+                .iter()
+                .map(|s| PaintGradientStop {
+                    offset: s.offset,
+                    color: to_grayscale_rgba(s.color),
+                })
+                .collect(),
+            transform: *transform,
+        },
+        PaintBrush::Pattern {
+            image,
+            tile_width_pt,
+            tile_height_pt,
+            opacity,
+            transform,
+        } => PaintBrush::Pattern {
+            image: convert_raster_grayscale(image, cache),
+            tile_width_pt: *tile_width_pt,
+            tile_height_pt: *tile_height_pt,
+            opacity: *opacity,
+            transform: *transform,
+        },
+    }
+}
+
+fn convert_stroke_style_grayscale(
+    style: &BrushStrokeStyle,
+    cache: &mut RasterCache,
+) -> BrushStrokeStyle {
+    BrushStrokeStyle {
+        brush: convert_brush_grayscale(&style.brush, cache),
+        width_pt: style.width_pt,
+        miter_limit: style.miter_limit,
+        cap: style.cap,
+        join: style.join,
+        dash: style.dash,
+        custom_dash: style.custom_dash.clone(),
+    }
+}
+
+fn brush_to_black_text(brush: &PaintBrush) -> PaintBrush {
+    match brush {
+        PaintBrush::Solid(color) => PaintBrush::Solid(to_black_text_rgba(*color)),
+        PaintBrush::LinearGradient { stops, .. } | PaintBrush::RadialGradient { stops, .. } => {
+            if stops.iter().all(|s| s.color.a == 0) {
+                PaintBrush::Solid(Rgba8::TRANSPARENT)
+            } else {
+                PaintBrush::Solid(Rgba8::BLACK)
+            }
+        }
+        PaintBrush::Pattern { opacity, .. } => {
+            if !opacity.is_finite() || *opacity <= 0.0 {
+                PaintBrush::Solid(Rgba8::TRANSPARENT)
+            } else {
+                PaintBrush::Solid(Rgba8::BLACK)
+            }
+        }
+    }
+}
+
+fn transform_black_text_fill_brush(fill: &BrushFillPath) -> Option<DisplayCommand> {
+    match &fill.brush {
+        PaintBrush::Solid(color) => {
+            if is_opaque_or_translucent_white(*color) {
+                Some(DisplayCommand::FillPathBrush(Box::new(fill.clone())))
+            } else if is_dark_neutral_foreground(*color) || is_small_vector_mark(&fill.path) {
+                Some(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                    path: fill.path.clone(),
+                    fill_rule: fill.fill_rule,
+                    brush: PaintBrush::Solid(to_black_text_rgba(*color)),
+                })))
+            } else {
+                None
+            }
+        }
+        PaintBrush::LinearGradient { stops, .. } | PaintBrush::RadialGradient { stops, .. } => {
+            if !stops.is_empty() && stops.iter().all(|s| is_opaque_or_translucent_white(s.color)) {
+                Some(DisplayCommand::FillPathBrush(Box::new(fill.clone())))
+            } else if is_small_vector_mark(&fill.path) {
+                Some(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                    path: fill.path.clone(),
+                    fill_rule: fill.fill_rule,
+                    brush: brush_to_black_text(&fill.brush),
+                })))
+            } else {
+                None
+            }
+        }
+        PaintBrush::Pattern { .. } => is_small_vector_mark(&fill.path).then(|| {
+            DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                path: fill.path.clone(),
+                fill_rule: fill.fill_rule,
+                brush: brush_to_black_text(&fill.brush),
+            }))
+        }),
     }
 }
 
@@ -275,17 +434,34 @@ fn transform_black_text_only(
                 glyphs: run.glyphs.clone(),
             }),
         )),
+        DisplayCommand::FillPathBrush(fill) => transform_black_text_fill_brush(fill),
+        DisplayCommand::StrokeGlyphRun(run) => {
+            let mut style = run.stroke.clone();
+            style.brush = brush_to_black_text(&style.brush);
+            Some(DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+                font_key: run.font_key,
+                size_pt: run.size_pt,
+                synthesis_flags: run.synthesis_flags,
+                variations: run.variations.clone(),
+                glyphs: run.glyphs.clone(),
+                stroke: style,
+            })))
+        }
         DisplayCommand::StrokeRect { .. }
         | DisplayCommand::StrokePath { .. }
         | DisplayCommand::StrokePathStyled { .. }
+        | DisplayCommand::StrokePathBrush(_)
         | DisplayCommand::SpellSquiggle { .. }
         | DisplayCommand::DrawImage { .. }
         | DisplayCommand::PushClip(_)
+        | DisplayCommand::PushClipPath(_)
         | DisplayCommand::PopClip
         | DisplayCommand::PushTransform(_)
         | DisplayCommand::PopTransform
         | DisplayCommand::PushOpacity(_)
-        | DisplayCommand::PopOpacity => Some(transform_grayscale(cmd, cache)),
+        | DisplayCommand::PopOpacity
+        | DisplayCommand::PushLayer { .. }
+        | DisplayCommand::PopLayer => Some(transform_grayscale(cmd, cache)),
     }
 }
 
@@ -692,5 +868,140 @@ mod tests {
             DisplayCommand::FillRect { rect, color }
                 if (rect.height() - 1.0).abs() < 0.01 && *color == Rgba8::rgb(18, 18, 18)
         )));
+    }
+
+    #[test]
+    fn color_modes_handle_brush_fills_strokes_layers_clips_and_stroked_glyphs() {
+        use rocx_paint_ir::{
+            BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand,
+            LayerBlendMode, PaintBrush, PaintFillRule, PaintGradientStop, StrokeCap, StrokeJoin,
+            StrokedGlyphRun,
+        };
+
+        let mut big_path = kurbo::BezPath::new();
+        big_path.move_to((20.0, 20.0));
+        big_path.line_to((220.0, 20.0));
+        big_path.line_to((220.0, 140.0));
+        big_path.line_to((20.0, 140.0));
+        big_path.close_path();
+
+        let pat_img = Arc::new(RasterImageData {
+            id: 71,
+            width_px: 1,
+            height_px: 1,
+            rgba8: Arc::from(vec![255_u8, 0, 0, 255]),
+        });
+
+        let mut page = PageDisplayList::new(0, 300.0, 300.0).expect("page");
+        page.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+            path: big_path.clone(),
+            fill_rule: PaintFillRule::EvenOdd,
+        })));
+        page.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Multiply,
+            opacity: 0.9,
+            blur_radius_pt: 2.0,
+        });
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: big_path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::LinearGradient {
+                start: kurbo::Point::new(20.0, 0.0),
+                end: kurbo::Point::new(220.0, 0.0),
+                spread: BrushSpread::Pad,
+                stops: vec![PaintGradientStop {
+                    offset: 0.0,
+                    color: Rgba8::rgb(255, 0, 0),
+                }],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: kurbo::Circle::new((50.0, 50.0), 4.0).to_path(0.1),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::RadialGradient {
+                center0: kurbo::Point::new(50.0, 50.0),
+                radius0: 0.0,
+                center1: kurbo::Point::new(50.0, 50.0),
+                radius1: 4.0,
+                spread: BrushSpread::Pad,
+                stops: vec![PaintGradientStop {
+                    offset: 0.0,
+                    color: Rgba8::rgb(0, 128, 255),
+                }],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+        page.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path: big_path,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::Pattern {
+                    image: pat_img,
+                    tile_width_pt: 8.0,
+                    tile_height_pt: 8.0,
+                    opacity: 1.0,
+                    transform: kurbo::Affine::IDENTITY,
+                },
+                width_pt: 2.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Round,
+                join: StrokeJoin::Round,
+                dash: StrokeDash::Solid,
+                custom_dash: None,
+            },
+        })));
+        page.push(DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: 1,
+            size_pt: 18.0,
+            synthesis_flags: 0,
+            variations: Vec::new(),
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 65,
+                x: 40.0,
+                y: 80.0,
+            }],
+            stroke: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::rgb(10, 120, 220)),
+                width_pt: 1.5,
+                miter_limit: 4.0,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Solid,
+                custom_dash: None,
+            },
+        })));
+        page.push(DisplayCommand::PopLayer);
+        page.push(DisplayCommand::PopClip);
+
+        let gray = apply_print_color_mode(std::slice::from_ref(&page), PrintColorMode::Grayscale);
+        assert!(matches!(
+            &gray[0].commands[2],
+            DisplayCommand::FillPathBrush(f)
+                if matches!(&f.brush, PaintBrush::LinearGradient { stops, .. } if stops[0].color == Rgba8::rgb(54, 54, 54))
+        ));
+        assert!(matches!(
+            &gray[0].commands[4],
+            DisplayCommand::StrokePathBrush(s)
+                if matches!(&s.style.brush, PaintBrush::Pattern { image, .. } if image.rgba8.as_ref() == [54, 54, 54, 255])
+        ));
+        assert!(matches!(
+            &gray[0].commands[5],
+            DisplayCommand::StrokeGlyphRun(r)
+                if matches!(r.stroke.brush, PaintBrush::Solid(c) if c.r == c.g && c.g == c.b)
+        ));
+
+        let black = apply_print_color_mode(&[page], PrintColorMode::BlackTextOnly);
+        // Large gradient FillPathBrush was suppressed; small mark & StrokeGlyphRun kept as solid black.
+        assert_eq!(black[0].commands.len(), 7);
+        assert!(matches!(
+            &black[0].commands[2],
+            DisplayCommand::FillPathBrush(f)
+                if matches!(f.brush, PaintBrush::Solid(Rgba8::BLACK))
+        ));
+        assert!(matches!(
+            &black[0].commands[4],
+            DisplayCommand::StrokeGlyphRun(r)
+                if matches!(r.stroke.brush, PaintBrush::Solid(Rgba8::BLACK))
+        ));
     }
 }

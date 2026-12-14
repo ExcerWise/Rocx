@@ -281,6 +281,14 @@ impl SandboxedDocumentLoader {
                         tier: policy.tier,
                         skip_embedded_media: policy.skip_embedded_media,
                     })?;
+                crate::embedded::validate_predecoded_media_cache(&payload.predecoded_media)
+                    .map_err(|err| SandboxError {
+                        kind: SandboxFailureKind::ProtocolViolation,
+                        detail: format!("worker returned invalid predecoded media: {err}"),
+                        exit_status: None,
+                        tier: policy.tier,
+                        skip_embedded_media: policy.skip_embedded_media,
+                    })?;
                 let warnings: Vec<ImportWarning> = payload.warnings;
                 Ok(SandboxedImportResult {
                     import: ImportResult {

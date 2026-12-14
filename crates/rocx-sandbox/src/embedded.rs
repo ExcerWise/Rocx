@@ -7,8 +7,11 @@ use rocx_contracts::{ImportWarning, ImportWarningKind, PartId};
 use rocx_fonts::{DiscoveryMode, FontRegistry, MAX_EMBEDDED_FONT_BYTES, deobfuscate_odttf};
 use rocx_layout::{MediaProbeMap, ProbedMediaInfo, probe_raster_dpi, probe_svg_dimensions};
 use rocx_paint_ir::{
-    DisplayCommand, PredecodedMediaCache, PredecodedMediaEntry, decode_raster_image,
-    translate_svg_intrinsic,
+    BrushStrokeStyle, DisplayCommand, MAX_BRUSH_STOPS, MAX_CUSTOM_DASH_ELEMENTS,
+    MAX_IMAGE_DIMENSION_PX, MAX_LAYER_BLUR_RADIUS_PT, MAX_PAINT_COORD_PT,
+    MAX_PAINT_STROKE_WIDTH_PT, MAX_PATTERN_TILE_DIM_PT, MAX_RASTER_PIXELS, PaintBrush,
+    PaintGradientStop, PredecodedMediaCache, PredecodedMediaEntry, RasterImageData,
+    decode_raster_image, kurbo, translate_svg_intrinsic,
 };
 use rocx_store::{
     EXECUTABLE_BLOCKLIST_EXTENSIONS, MAX_EMBEDDED_OBJECT_BYTES, OoxmlElement, OoxmlNode,
@@ -20,18 +23,446 @@ use rocx_store::{
 use crate::protocol::ValidatedEmbeddedFont;
 
 const MAX_PREDECODED_MEDIA_BYTES: usize = 128 * 1024 * 1024;
+const MAX_SVG_STATE_DEPTH: usize = 256;
+const MAX_SVG_COMMANDS: usize = 100_000;
+
+fn estimate_brush_bytes(brush: &PaintBrush) -> usize {
+    match brush {
+        PaintBrush::Solid(_) => 16,
+        PaintBrush::LinearGradient { stops, .. } | PaintBrush::RadialGradient { stops, .. } => {
+            96usize.saturating_add(stops.len().saturating_mul(16))
+        }
+        PaintBrush::Pattern { image, .. } => 96usize.saturating_add(image.rgba8.len()),
+    }
+}
+
+fn estimate_stroke_style_bytes(style: &BrushStrokeStyle) -> usize {
+    let dash_bytes = style
+        .custom_dash
+        .as_ref()
+        .map_or(0, |(intervals, _)| intervals.len().saturating_mul(4));
+    64usize
+        .saturating_add(estimate_brush_bytes(&style.brush))
+        .saturating_add(dash_bytes)
+}
+
+fn estimate_command_bytes(cmd: &DisplayCommand) -> usize {
+    match cmd {
+        DisplayCommand::DrawImage { image, .. } => image.rgba8.len().saturating_add(128),
+        DisplayCommand::FillPath { path, .. }
+        | DisplayCommand::StrokePath { path, .. }
+        | DisplayCommand::StrokePathStyled { path, .. } => {
+            128usize.saturating_add(path.elements().len().saturating_mul(24))
+        }
+        DisplayCommand::PushClipPath(clip) => {
+            128usize.saturating_add(clip.path.elements().len().saturating_mul(24))
+        }
+        DisplayCommand::FillPathBrush(fill) => 128usize
+            .saturating_add(fill.path.elements().len().saturating_mul(24))
+            .saturating_add(estimate_brush_bytes(&fill.brush)),
+        DisplayCommand::StrokePathBrush(stroke) => 128usize
+            .saturating_add(stroke.path.elements().len().saturating_mul(24))
+            .saturating_add(estimate_stroke_style_bytes(&stroke.style)),
+        DisplayCommand::StrokeGlyphRun(run) => 128usize
+            .saturating_add(run.glyphs.len().saturating_mul(16))
+            .saturating_add(run.variations.len().saturating_mul(8))
+            .saturating_add(estimate_stroke_style_bytes(&run.stroke)),
+        DisplayCommand::DrawGlyphRun { glyphs, .. }
+        | DisplayCommand::DrawGlyphRunStyled { glyphs, .. } => {
+            128usize.saturating_add(glyphs.len().saturating_mul(16))
+        }
+        DisplayCommand::DrawGlyphRunVariable(run) => 128usize
+            .saturating_add(run.glyphs.len().saturating_mul(16))
+            .saturating_add(run.variations.len().saturating_mul(8)),
+        DisplayCommand::FillRect { .. }
+        | DisplayCommand::StrokeRect { .. }
+        | DisplayCommand::PushClip(_)
+        | DisplayCommand::PopClip
+        | DisplayCommand::PushTransform(_)
+        | DisplayCommand::PopTransform
+        | DisplayCommand::PushOpacity(_)
+        | DisplayCommand::PopOpacity
+        | DisplayCommand::PushLayer { .. }
+        | DisplayCommand::PopLayer
+        | DisplayCommand::SpellSquiggle { .. } => 128,
+    }
+}
 
 fn estimate_predecoded_entry_bytes(entry: &PredecodedMediaEntry) -> usize {
     match entry {
         PredecodedMediaEntry::Raster { raster, .. } => raster.rgba8.len(),
         PredecodedMediaEntry::Svg { commands, .. } => commands
             .iter()
-            .map(|cmd| match cmd {
-                DisplayCommand::DrawImage { image, .. } => image.rgba8.len().saturating_add(128),
-                _ => 128,
-            })
+            .map(estimate_command_bytes)
             .fold(0usize, usize::saturating_add),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SvgStackKind {
+    Clip,
+    Transform,
+    Opacity,
+    Layer,
+}
+
+fn validate_svg_coord(v: f64) -> Result<(), String> {
+    if v.is_finite() && v.abs() <= MAX_PAINT_COORD_PT {
+        Ok(())
+    } else {
+        Err(format!("SVG coordinate {v} outside finite bounds"))
+    }
+}
+
+fn validate_svg_point(pt: kurbo::Point) -> Result<(), String> {
+    validate_svg_coord(pt.x)?;
+    validate_svg_coord(pt.y)
+}
+
+fn validate_svg_rect(rect: kurbo::Rect) -> Result<(), String> {
+    validate_svg_coord(rect.x0)?;
+    validate_svg_coord(rect.y0)?;
+    validate_svg_coord(rect.x1)?;
+    validate_svg_coord(rect.y1)
+}
+
+fn validate_svg_affine(affine: kurbo::Affine) -> Result<(), String> {
+    for c in affine.as_coeffs() {
+        validate_svg_coord(c)?;
+    }
+    Ok(())
+}
+
+fn validate_svg_path(path: &kurbo::BezPath) -> Result<(), String> {
+    for &el in path.elements() {
+        match el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => validate_svg_point(p)?,
+            kurbo::PathEl::QuadTo(c, p) => {
+                validate_svg_point(c)?;
+                validate_svg_point(p)?;
+            }
+            kurbo::PathEl::CurveTo(c1, c2, p) => {
+                validate_svg_point(c1)?;
+                validate_svg_point(c2)?;
+                validate_svg_point(p)?;
+            }
+            kurbo::PathEl::ClosePath => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_svg_stroke_width(width_pt: f64) -> Result<(), String> {
+    if width_pt.is_finite() && width_pt > 0.0 && width_pt <= MAX_PAINT_STROKE_WIDTH_PT {
+        Ok(())
+    } else {
+        Err(format!("SVG stroke width {width_pt} out of bounds"))
+    }
+}
+
+fn validate_raster_data(image: &RasterImageData) -> Result<(), String> {
+    if image.width_px == 0 || image.height_px == 0 {
+        return Err("raster image must have non-zero dimensions".to_owned());
+    }
+    if image.width_px > MAX_IMAGE_DIMENSION_PX || image.height_px > MAX_IMAGE_DIMENSION_PX {
+        return Err(format!(
+            "raster image dimensions {}x{} exceed max edge {MAX_IMAGE_DIMENSION_PX}",
+            image.width_px, image.height_px
+        ));
+    }
+    let pixels = u64::from(image.width_px).saturating_mul(u64::from(image.height_px));
+    if pixels > MAX_RASTER_PIXELS {
+        return Err(format!(
+            "raster pixel count {pixels} exceeds {MAX_RASTER_PIXELS}"
+        ));
+    }
+    let expected = usize::try_from(pixels)
+        .ok()
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| "raster buffer size overflow".to_owned())?;
+    if image.rgba8.len() != expected {
+        return Err(format!(
+            "raster RGBA8 length {} != expected {expected}",
+            image.rgba8.len()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_brush_stops(stops: &[PaintGradientStop]) -> Result<(), String> {
+    if stops.is_empty() || stops.len() > MAX_BRUSH_STOPS {
+        return Err(format!(
+            "SVG gradient stop count {} must be in 1..={MAX_BRUSH_STOPS}",
+            stops.len()
+        ));
+    }
+    for stop in stops {
+        if !stop.offset.is_finite() || !(0.0..=1.0).contains(&stop.offset) {
+            return Err(format!("invalid SVG gradient stop offset {}", stop.offset));
+        }
+    }
+    Ok(())
+}
+
+fn validate_svg_brush(brush: &PaintBrush) -> Result<(), String> {
+    match brush {
+        PaintBrush::Solid(_) => Ok(()),
+        PaintBrush::LinearGradient {
+            start,
+            end,
+            stops,
+            transform,
+            ..
+        } => {
+            validate_svg_point(*start)?;
+            validate_svg_point(*end)?;
+            validate_svg_affine(*transform)?;
+            validate_brush_stops(stops)
+        }
+        PaintBrush::RadialGradient {
+            center0,
+            radius0,
+            center1,
+            radius1,
+            stops,
+            transform,
+            ..
+        } => {
+            validate_svg_point(*center0)?;
+            validate_svg_point(*center1)?;
+            if !radius0.is_finite()
+                || *radius0 < 0.0
+                || f64::from(*radius0) > MAX_PAINT_COORD_PT
+                || !radius1.is_finite()
+                || *radius1 < 0.0
+                || f64::from(*radius1) > MAX_PAINT_COORD_PT
+            {
+                return Err("SVG radial gradient radius out of bounds".to_owned());
+            }
+            validate_svg_affine(*transform)?;
+            validate_brush_stops(stops)
+        }
+        PaintBrush::Pattern {
+            image,
+            tile_width_pt,
+            tile_height_pt,
+            opacity,
+            transform,
+        } => {
+            validate_raster_data(image)?;
+            if !tile_width_pt.is_finite()
+                || *tile_width_pt <= 0.0
+                || *tile_width_pt > MAX_PATTERN_TILE_DIM_PT
+                || !tile_height_pt.is_finite()
+                || *tile_height_pt <= 0.0
+                || *tile_height_pt > MAX_PATTERN_TILE_DIM_PT
+            {
+                return Err(format!(
+                    "SVG pattern tile dimensions {tile_width_pt}x{tile_height_pt} exceed cap"
+                ));
+            }
+            if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                return Err(format!("invalid SVG pattern opacity {opacity}"));
+            }
+            validate_svg_affine(*transform)
+        }
+    }
+}
+
+fn validate_svg_stroke_style(style: &BrushStrokeStyle) -> Result<(), String> {
+    validate_svg_stroke_width(f64::from(style.width_pt))?;
+    if !style.miter_limit.is_finite()
+        || style.miter_limit < 0.0
+        || f64::from(style.miter_limit) > MAX_PAINT_COORD_PT
+    {
+        return Err(format!("invalid SVG miter_limit {}", style.miter_limit));
+    }
+    if let Some((intervals, offset)) = &style.custom_dash {
+        if intervals.len() > MAX_CUSTOM_DASH_ELEMENTS {
+            return Err(format!(
+                "SVG custom dash count {} exceeds {MAX_CUSTOM_DASH_ELEMENTS}",
+                intervals.len()
+            ));
+        }
+        for &val in intervals {
+            if !val.is_finite() || val < 0.0 || f64::from(val) > MAX_PAINT_STROKE_WIDTH_PT {
+                return Err(format!("invalid SVG dash interval {val}"));
+            }
+        }
+        validate_svg_coord(f64::from(*offset))?;
+    }
+    validate_svg_brush(&style.brush)
+}
+
+fn push_svg_stack(stack: &mut Vec<SvgStackKind>, kind: SvgStackKind) -> Result<(), String> {
+    if stack.len() >= MAX_SVG_STATE_DEPTH {
+        return Err(format!(
+            "predecoded SVG state depth exceeded {MAX_SVG_STATE_DEPTH}"
+        ));
+    }
+    stack.push(kind);
+    Ok(())
+}
+
+fn pop_svg_stack(stack: &mut Vec<SvgStackKind>, expected: SvgStackKind) -> Result<(), String> {
+    if stack.pop() != Some(expected) {
+        return Err(format!("unbalanced SVG pop for {expected:?}"));
+    }
+    Ok(())
+}
+
+fn validate_svg_command_step(
+    cmd: &DisplayCommand,
+    stack: &mut Vec<SvgStackKind>,
+) -> Result<(), String> {
+    match cmd {
+        DisplayCommand::FillRect { rect, .. } => validate_svg_rect(*rect),
+        DisplayCommand::StrokeRect { rect, width_pt, .. } => {
+            validate_svg_rect(*rect)?;
+            validate_svg_stroke_width(*width_pt)
+        }
+        DisplayCommand::FillPath { path, .. } => validate_svg_path(path),
+        DisplayCommand::StrokePath { path, width_pt, .. } => {
+            validate_svg_path(path)?;
+            validate_svg_stroke_width(*width_pt)
+        }
+        DisplayCommand::StrokePathStyled { path, width_pt, .. } => {
+            validate_svg_path(path)?;
+            validate_svg_stroke_width(f64::from(*width_pt))
+        }
+        DisplayCommand::FillPathBrush(fill) => {
+            validate_svg_path(&fill.path)?;
+            validate_svg_brush(&fill.brush)
+        }
+        DisplayCommand::StrokePathBrush(stroke) => {
+            validate_svg_path(&stroke.path)?;
+            validate_svg_stroke_style(&stroke.style)
+        }
+        DisplayCommand::DrawImage {
+            rect,
+            image,
+            opacity,
+        } => {
+            validate_svg_rect(*rect)?;
+            if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                return Err(format!("invalid SVG DrawImage opacity {opacity}"));
+            }
+            validate_raster_data(image)
+        }
+        DisplayCommand::PushClip(rect) => {
+            validate_svg_rect(*rect)?;
+            push_svg_stack(stack, SvgStackKind::Clip)
+        }
+        DisplayCommand::PushClipPath(clip) => {
+            validate_svg_path(&clip.path)?;
+            push_svg_stack(stack, SvgStackKind::Clip)
+        }
+        DisplayCommand::PopClip => pop_svg_stack(stack, SvgStackKind::Clip),
+        DisplayCommand::PushTransform(affine) => {
+            validate_svg_affine(*affine)?;
+            push_svg_stack(stack, SvgStackKind::Transform)
+        }
+        DisplayCommand::PopTransform => pop_svg_stack(stack, SvgStackKind::Transform),
+        DisplayCommand::PushOpacity(opacity) => {
+            if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                return Err(format!("invalid SVG opacity {opacity}"));
+            }
+            push_svg_stack(stack, SvgStackKind::Opacity)
+        }
+        DisplayCommand::PopOpacity => pop_svg_stack(stack, SvgStackKind::Opacity),
+        DisplayCommand::PushLayer {
+            opacity,
+            blur_radius_pt,
+            ..
+        } => {
+            if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                return Err(format!("invalid SVG layer opacity {opacity}"));
+            }
+            if !blur_radius_pt.is_finite()
+                || *blur_radius_pt < 0.0
+                || *blur_radius_pt > MAX_LAYER_BLUR_RADIUS_PT
+            {
+                return Err(format!(
+                    "SVG layer blur_radius_pt {blur_radius_pt} exceeds {MAX_LAYER_BLUR_RADIUS_PT}"
+                ));
+            }
+            push_svg_stack(stack, SvgStackKind::Layer)
+        }
+        DisplayCommand::PopLayer => pop_svg_stack(stack, SvgStackKind::Layer),
+        DisplayCommand::DrawGlyphRun { .. }
+        | DisplayCommand::DrawGlyphRunStyled { .. }
+        | DisplayCommand::DrawGlyphRunVariable(_)
+        | DisplayCommand::StrokeGlyphRun(_)
+        | DisplayCommand::SpellSquiggle { .. } => {
+            Err("disallowed glyph or squiggle command in predecoded SVG".to_owned())
+        }
+    }
+}
+
+/// Validates that a predecoded SVG command list stays strictly bounded and stack-balanced.
+pub(crate) fn validate_predecoded_svg_commands(commands: &[DisplayCommand]) -> Result<(), String> {
+    if commands.len() > MAX_SVG_COMMANDS {
+        return Err(format!(
+            "predecoded SVG command count {} exceeds {MAX_SVG_COMMANDS}",
+            commands.len()
+        ));
+    }
+    let mut stack = Vec::new();
+    for cmd in commands {
+        validate_svg_command_step(cmd, &mut stack)?;
+    }
+    if !stack.is_empty() {
+        return Err(format!(
+            "unclosed {} push/pop scope(s) in predecoded SVG",
+            stack.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Validates all worker-produced predecoded media cache entries across the IPC boundary.
+pub(crate) fn validate_predecoded_media_cache(cache: &PredecodedMediaCache) -> Result<(), String> {
+    let mut total_bytes = 0usize;
+    for (part_id, entry) in cache {
+        let entry_bytes = estimate_predecoded_entry_bytes(entry);
+        total_bytes = total_bytes
+            .checked_add(entry_bytes)
+            .filter(|&sum| sum <= MAX_PREDECODED_MEDIA_BYTES)
+            .ok_or_else(|| {
+                format!(
+                    "predecoded media cache exceeds {MAX_PREDECODED_MEDIA_BYTES} bytes at {part_id}"
+                )
+            })?;
+        match entry {
+            PredecodedMediaEntry::Raster { raster, dpi } => {
+                validate_raster_data(raster)?;
+                if let Some((dx, dy)) = dpi
+                    && (!dx.is_finite() || *dx <= 0.0 || !dy.is_finite() || *dy <= 0.0)
+                {
+                    return Err(format!("invalid raster DPI ({dx}, {dy}) for {part_id}"));
+                }
+            }
+            PredecodedMediaEntry::Svg {
+                width_px,
+                height_px,
+                commands,
+            } => {
+                if !width_px.is_finite()
+                    || *width_px <= 0.0
+                    || *width_px > MAX_PAINT_COORD_PT
+                    || !height_px.is_finite()
+                    || *height_px <= 0.0
+                    || *height_px > MAX_PAINT_COORD_PT
+                {
+                    return Err(format!(
+                        "invalid predecoded SVG intrinsic dimensions {width_px}x{height_px} for {part_id}"
+                    ));
+                }
+                validate_predecoded_svg_commands(commands)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn try_insert_predecoded(
@@ -208,6 +639,16 @@ fn sanitize_image_or_svg(
         };
         match translate_svg_intrinsic(bytes) {
             Ok((width_px, height_px, commands)) => {
+                if let Err(reason) = validate_predecoded_svg_commands(&commands) {
+                    warnings.push(ImportWarning {
+                        kind: ImportWarningKind::UnreadablePart,
+                        part: Some(part_id.as_str().to_owned()),
+                        message: format!(
+                            "Embedded SVG failed predecoded command validation: {reason}"
+                        ),
+                    });
+                    return;
+                }
                 out.preprobed_media.insert(
                     part_id.clone(),
                     ProbedMediaInfo::Svg {
@@ -675,5 +1116,188 @@ mod tests {
         // Adding the SVG (64 + 256 = 320 bytes) would exceed MAX_PREDECODED_MEDIA_BYTES.
         super::try_insert_predecoded(&mut artifacts, &mut used, &p2, svg_entry);
         assert!(!artifacts.predecoded_media.contains_key(&p2));
+    }
+
+    #[test]
+    fn estimate_and_validate_predecoded_svg_enforce_bounds_and_reject_hostile_commands() {
+        use std::sync::Arc;
+
+        use rocx_paint_ir::{
+            BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand,
+            DisplayCommand, LayerBlendMode, MAX_BRUSH_STOPS, MAX_LAYER_BLUR_RADIUS_PT,
+            MAX_PATTERN_TILE_DIM_PT, PaintBrush, PaintFillRule, PaintGradientStop, PositionedGlyph,
+            PredecodedMediaCache, PredecodedMediaEntry, RasterImageData, Rgba8, StrokeCap,
+            StrokeDash, StrokeJoin, StrokedGlyphRun, kurbo,
+        };
+
+        let tile_img = Arc::new(RasterImageData {
+            id: 7,
+            width_px: 2,
+            height_px: 2,
+            rgba8: Arc::from(vec![255_u8; 16]),
+        });
+        let mut rect_path = kurbo::BezPath::new();
+        rect_path.move_to((0.0, 0.0));
+        rect_path.line_to((40.0, 0.0));
+        rect_path.line_to((40.0, 40.0));
+        rect_path.close_path();
+
+        let valid_cmds = vec![
+            DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+                path: rect_path.clone(),
+                fill_rule: PaintFillRule::EvenOdd,
+            })),
+            DisplayCommand::PushLayer {
+                blend_mode: LayerBlendMode::Multiply,
+                opacity: 0.75,
+                blur_radius_pt: 8.0,
+            },
+            DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                path: rect_path.clone(),
+                fill_rule: PaintFillRule::NonZero,
+                brush: PaintBrush::LinearGradient {
+                    start: kurbo::Point::new(0.0, 0.0),
+                    end: kurbo::Point::new(40.0, 0.0),
+                    spread: BrushSpread::Pad,
+                    stops: vec![
+                        PaintGradientStop {
+                            offset: 0.0,
+                            color: Rgba8::BLACK,
+                        },
+                        PaintGradientStop {
+                            offset: 1.0,
+                            color: Rgba8::WHITE,
+                        },
+                    ],
+                    transform: kurbo::Affine::IDENTITY,
+                },
+            })),
+            DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+                path: rect_path.clone(),
+                style: BrushStrokeStyle {
+                    brush: PaintBrush::Pattern {
+                        image: Arc::clone(&tile_img),
+                        tile_width_pt: 8.0,
+                        tile_height_pt: 8.0,
+                        opacity: 1.0,
+                        transform: kurbo::Affine::IDENTITY,
+                    },
+                    width_pt: 2.0,
+                    miter_limit: 4.0,
+                    cap: StrokeCap::Round,
+                    join: StrokeJoin::Round,
+                    dash: StrokeDash::Solid,
+                    custom_dash: Some((vec![3.0, 1.5], 0.0)),
+                },
+            })),
+            DisplayCommand::PopLayer,
+            DisplayCommand::PopClip,
+        ];
+        assert!(super::validate_predecoded_svg_commands(&valid_cmds).is_ok());
+
+        let svg_entry = PredecodedMediaEntry::Svg {
+            width_px: 40.0,
+            height_px: 40.0,
+            commands: Arc::from(valid_cmds),
+        };
+        let estimated = super::estimate_predecoded_entry_bytes(&svg_entry);
+        assert!(estimated > 900);
+
+        let mut valid_cache = PredecodedMediaCache::new();
+        valid_cache.insert(PartId::new("word/media/ok.svg").expect("ok"), svg_entry);
+        assert!(super::validate_predecoded_media_cache(&valid_cache).is_ok());
+
+        // Reject excessive brush stops (> MAX_BRUSH_STOPS).
+        let bad_stops = vec![
+            PaintGradientStop {
+                offset: 0.5,
+                color: Rgba8::BLACK,
+            };
+            MAX_BRUSH_STOPS + 1
+        ];
+        assert!(super::validate_predecoded_svg_commands(&[
+            DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                path: rect_path.clone(),
+                fill_rule: PaintFillRule::NonZero,
+                brush: PaintBrush::LinearGradient {
+                    start: kurbo::Point::new(0.0, 0.0),
+                    end: kurbo::Point::new(10.0, 0.0),
+                    spread: BrushSpread::Pad,
+                    stops: bad_stops,
+                    transform: kurbo::Affine::IDENTITY,
+                },
+            }))
+        ])
+        .is_err());
+
+        // Reject excessive blur radius (> MAX_LAYER_BLUR_RADIUS_PT).
+        assert!(super::validate_predecoded_svg_commands(&[
+            DisplayCommand::PushLayer {
+                blend_mode: LayerBlendMode::Normal,
+                opacity: 1.0,
+                blur_radius_pt: MAX_LAYER_BLUR_RADIUS_PT + 1.0,
+            },
+            DisplayCommand::PopLayer,
+        ])
+        .is_err());
+
+        // Reject oversized pattern tile.
+        assert!(super::validate_predecoded_svg_commands(&[
+            DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                path: rect_path.clone(),
+                fill_rule: PaintFillRule::NonZero,
+                brush: PaintBrush::Pattern {
+                    image: tile_img,
+                    tile_width_pt: MAX_PATTERN_TILE_DIM_PT + 1.0,
+                    tile_height_pt: 8.0,
+                    opacity: 1.0,
+                    transform: kurbo::Affine::IDENTITY,
+                },
+            }))
+        ])
+        .is_err());
+
+        // Reject extreme coordinates, unbalanced push/pop, and disallowed glyph/squiggle variants.
+        let mut extreme = kurbo::BezPath::new();
+        extreme.move_to((1e9, 0.0));
+        assert!(super::validate_predecoded_svg_commands(&[DisplayCommand::FillPath {
+            path: extreme,
+            color: Rgba8::BLACK,
+        }])
+        .is_err());
+
+        assert!(super::validate_predecoded_svg_commands(&[
+            DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+                path: rect_path,
+                fill_rule: PaintFillRule::NonZero,
+            })),
+        ])
+        .is_err());
+
+        assert!(super::validate_predecoded_svg_commands(&[
+            DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+                font_key: 1,
+                size_pt: 12.0,
+                synthesis_flags: 0,
+                variations: Vec::new(),
+                glyphs: vec![PositionedGlyph {
+                    glyph_id: 1,
+                    x: 0.0,
+                    y: 0.0,
+                }],
+                stroke: BrushStrokeStyle::default(),
+            }))
+        ])
+        .is_err());
+
+        assert!(super::validate_predecoded_svg_commands(&[
+            DisplayCommand::SpellSquiggle {
+                start_x: 0.0,
+                end_x: 10.0,
+                baseline_y: 5.0,
+                color: Rgba8::BLACK,
+            }
+        ])
+        .is_err());
     }
 }

@@ -295,4 +295,99 @@ mod tests {
         assert_eq!(pdf_a, pdf_b);
         assert!(pdf_a.starts_with(b"%PDF-1."));
     }
+
+    #[test]
+    fn print_pdf_pipeline_handles_brush_layers_clip_path_and_stroked_glyphs() {
+        use rocx_paint_ir::{
+            BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand,
+            LayerBlendMode, PaintBrush, PaintFillRule, PaintGradientStop, PositionedGlyph,
+            StrokeCap, StrokeDash, StrokeJoin, StrokedGlyphRun,
+        };
+
+        let fonts = rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly);
+        let mut page = PageDisplayList::new(0, 300.0, 400.0).expect("page");
+        let mut p = kurbo::BezPath::new();
+        p.move_to((20.0, 20.0));
+        p.line_to((200.0, 20.0));
+        p.line_to((200.0, 120.0));
+        p.line_to((20.0, 120.0));
+        p.close_path();
+
+        page.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+            path: p.clone(),
+            fill_rule: PaintFillRule::EvenOdd,
+        })));
+        page.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Overlay,
+            opacity: 0.75,
+            blur_radius_pt: 2.0,
+        });
+        page.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: p.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::LinearGradient {
+                start: kurbo::Point::new(20.0, 0.0),
+                end: kurbo::Point::new(200.0, 0.0),
+                spread: BrushSpread::Pad,
+                stops: vec![
+                    PaintGradientStop {
+                        offset: 0.0,
+                        color: Rgba8::rgb(200, 50, 50),
+                    },
+                    PaintGradientStop {
+                        offset: 1.0,
+                        color: Rgba8::rgb(50, 50, 200),
+                    },
+                ],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })));
+        page.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path: p,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::rgb(10, 10, 10)),
+                width_pt: 2.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Round,
+                join: StrokeJoin::Round,
+                dash: StrokeDash::Dashed,
+                custom_dash: None,
+            },
+        })));
+        page.push(DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: 1,
+            size_pt: 18.0,
+            synthesis_flags: 0,
+            variations: Vec::new(),
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 1,
+                x: 40.0,
+                y: 80.0,
+            }],
+            stroke: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::BLACK),
+                width_pt: 1.0,
+                miter_limit: 4.0,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Solid,
+                custom_dash: None,
+            },
+        })));
+        page.push(DisplayCommand::PopLayer);
+        page.push(DisplayCommand::PopClip);
+
+        let cfg = crate::PrintPipelineConfig {
+            color_mode: PrintColorMode::Grayscale,
+            imposition: crate::ImpositionMode::NUp {
+                pages_per_sheet: crate::NUpCount::Two,
+                order: crate::NUpOrder::LeftToRightTopToBottom,
+                draw_borders: true,
+            },
+            sheet_size: Some(crate::SheetSize::LETTER_LANDSCAPE),
+            ..Default::default()
+        };
+        let bytes = crate::build_print_pdf(&[page], &fonts, &cfg).expect("print pdf");
+        assert!(bytes.starts_with(b"%PDF-1."));
+    }
 }

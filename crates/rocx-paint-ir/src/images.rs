@@ -19,7 +19,9 @@ use rocx_layout::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{DisplayCommand, PaintError, RasterImageData, Rgba8, StrokeDash};
+use crate::{
+    ClipPathCommand, DisplayCommand, PaintError, PaintFillRule, RasterImageData, Rgba8, StrokeDash,
+};
 
 /// Hard cap on decoded raster pixels (`16_777_216` px = `64 MiB` at `RGBA8`).
 pub const MAX_RASTER_PIXELS: u64 = 16_777_216;
@@ -984,14 +986,12 @@ fn emit_usvg_group(group: &usvg::Group, depth: usize, out: &mut Vec<DisplayComma
     {
         return;
     }
-    let clip_rect = if let Some(cp) = group.clip_path() {
-        let Some(rect) = clip_path_bounding_rect(cp, 0) else {
-            return;
-        };
-        Some(rect)
-    } else {
-        None
-    };
+    let mut clip_paths = Vec::new();
+    if let Some(cp) = group.clip_path()
+        && !collect_svg_clip_paths(cp, 0, &mut clip_paths)
+    {
+        return;
+    }
 
     let has_transform = group.transform() != usvg::Transform::default();
     let mask_rect = group.mask().map(|m| tiny_rect_to_kurbo(m.rect().to_rect()));
@@ -1003,8 +1003,9 @@ fn emit_usvg_group(group: &usvg::Group, depth: usize, out: &mut Vec<DisplayComma
             group.transform(),
         )));
     }
-    if let Some(rect) = clip_rect {
-        out.push(DisplayCommand::PushClip(rect));
+    let clip_count = clip_paths.len();
+    for clip_cmd in clip_paths {
+        out.push(DisplayCommand::PushClipPath(Box::new(clip_cmd)));
     }
     if let Some(rect) = mask_rect {
         out.push(DisplayCommand::PushClip(rect));
@@ -1023,7 +1024,7 @@ fn emit_usvg_group(group: &usvg::Group, depth: usize, out: &mut Vec<DisplayComma
     if mask_rect.is_some() {
         out.push(DisplayCommand::PopClip);
     }
-    if clip_rect.is_some() {
+    for _ in 0..clip_count {
         out.push(DisplayCommand::PopClip);
     }
     if has_transform {
@@ -1142,22 +1143,70 @@ fn emit_usvg_image(image: &usvg::Image, depth: usize, out: &mut Vec<DisplayComma
     }
 }
 
-fn clip_path_bounding_rect(clip: &usvg::ClipPath, depth: usize) -> Option<kurbo::Rect> {
+fn collect_svg_clip_paths(
+    clip: &usvg::ClipPath,
+    depth: usize,
+    out: &mut Vec<ClipPathCommand>,
+) -> bool {
     if depth >= MAX_SVG_WALK_DEPTH {
-        return None;
+        return false;
     }
-    let root_rect = tiny_rect_to_kurbo(clip.root().abs_bounding_box());
-    if !(root_rect.width() > 0.0 && root_rect.height() > 0.0) {
-        return None;
+    if let Some(parent_clip) = clip.clip_path()
+        && !collect_svg_clip_paths(parent_clip, depth + 1, out)
+    {
+        return false;
     }
-    let affine = usvg_transform_to_kurbo(clip.transform());
-    let transformed = affine.transform_rect_bbox(root_rect);
-    let mut final_rect = transformed;
-    if let Some(parent_clip) = clip.clip_path() {
-        let parent_rect = clip_path_bounding_rect(parent_clip, depth + 1)?;
-        final_rect = final_rect.intersect(parent_rect);
+    let mut combined = kurbo::BezPath::new();
+    let mut fill_rule = PaintFillRule::NonZero;
+    let base_xf = usvg_transform_to_kurbo(clip.transform());
+    collect_clip_group_paths(clip.root(), base_xf, depth, &mut combined, &mut fill_rule);
+    if combined.elements().is_empty() {
+        return false;
     }
-    (final_rect.width() > 0.0 && final_rect.height() > 0.0).then_some(final_rect)
+    out.push(ClipPathCommand {
+        path: combined,
+        fill_rule,
+    });
+    true
+}
+
+fn collect_clip_group_paths(
+    group: &usvg::Group,
+    parent_xf: kurbo::Affine,
+    depth: usize,
+    combined: &mut kurbo::BezPath,
+    fill_rule: &mut PaintFillRule,
+) {
+    if depth >= MAX_SVG_WALK_DEPTH {
+        return;
+    }
+    let xf = parent_xf * usvg_transform_to_kurbo(group.transform());
+    for child in group.children() {
+        match child {
+            usvg::Node::Group(sub) => {
+                collect_clip_group_paths(sub, xf, depth + 1, combined, fill_rule);
+            }
+            usvg::Node::Text(text) => {
+                collect_clip_group_paths(text.flattened(), xf, depth + 1, combined, fill_rule);
+            }
+            usvg::Node::Path(path) => {
+                if !path.is_visible() {
+                    continue;
+                }
+                if let Some(fill) = path.fill()
+                    && fill.rule() == usvg::FillRule::EvenOdd
+                {
+                    *fill_rule = PaintFillRule::EvenOdd;
+                }
+                let mut bez = tiny_path_to_kurbo(path.data());
+                if xf != kurbo::Affine::IDENTITY {
+                    bez.apply_affine(xf);
+                }
+                combined.extend(bez.elements().iter().copied());
+            }
+            usvg::Node::Image(_) => {}
+        }
+    }
 }
 
 fn usvg_transform_to_kurbo(ts: usvg::Transform) -> kurbo::Affine {
@@ -1347,6 +1396,10 @@ mod tests {
         assert!(
             cmds.iter()
                 .any(|c| matches!(c, DisplayCommand::FillPath { .. }))
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, DisplayCommand::PushClipPath(_)))
         );
         assert!(
             cmds.iter()

@@ -789,6 +789,17 @@ fn command_needs_actual_text(
                 || has_non_monotonic_ranges(&sem.glyph_byte_ranges)
                 || has_special_actual_text_chars(&sem.text)
         }
+        DisplayCommand::StrokeGlyphRun(run) => {
+            !run.variations.is_empty()
+                || run.synthesis_flags != 0
+                || (run.stroke.dash == rocx_paint_ir::StrokeDash::Double
+                    && run.stroke.custom_dash.is_none())
+                || outlined_fonts.is_some_and(|set| set.contains(&FontKey(run.font_key)))
+                || run.glyphs.iter().any(|g| g.glyph_id == 0)
+                || !crate::pdf_export::fonts::has_valid_utf8_ranges(sem, run.glyphs.len())
+                || has_non_monotonic_ranges(&sem.glyph_byte_ranges)
+                || has_special_actual_text_chars(&sem.text)
+        }
         _ => false,
     }
 }
@@ -799,11 +810,14 @@ const fn is_leaf_draw_command(cmd: &DisplayCommand) -> bool {
         DisplayCommand::FillRect { .. }
             | DisplayCommand::StrokeRect { .. }
             | DisplayCommand::FillPath { .. }
+            | DisplayCommand::FillPathBrush(_)
             | DisplayCommand::StrokePath { .. }
             | DisplayCommand::StrokePathStyled { .. }
+            | DisplayCommand::StrokePathBrush(_)
             | DisplayCommand::DrawGlyphRun { .. }
             | DisplayCommand::DrawGlyphRunStyled { .. }
             | DisplayCommand::DrawGlyphRunVariable(_)
+            | DisplayCommand::StrokeGlyphRun(_)
             | DisplayCommand::DrawImage { .. }
             | DisplayCommand::SpellSquiggle { .. }
     )

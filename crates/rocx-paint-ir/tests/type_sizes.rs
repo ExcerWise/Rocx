@@ -4,8 +4,9 @@ use std::mem::size_of;
 use std::sync::Arc;
 
 use rocx_paint_ir::{
-    DisplayCommand, PageDisplayList, PositionedGlyph, RasterImageData, Rgba8, StrokeDash,
-    VariableGlyphRun,
+    BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand, DisplayCommand,
+    LayerBlendMode, PageDisplayList, PaintBrush, PaintFillRule, PaintGradientStop, PositionedGlyph,
+    RasterImageData, Rgba8, StrokeCap, StrokeDash, StrokeJoin, StrokedGlyphRun, VariableGlyphRun,
 };
 
 #[test]
@@ -61,11 +62,102 @@ fn serde_round_trip_covers_all_display_commands() {
             dash: StrokeDash::Dashed,
         },
         DisplayCommand::StrokePathStyled {
-            path,
+            path: path.clone(),
             color: Rgba8::rgb(0x44, 0x55, 0x66),
             width_pt: 3.0,
             dash: StrokeDash::Double,
         },
+        DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+            path: path.clone(),
+            fill_rule: PaintFillRule::EvenOdd,
+        })),
+        DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Multiply,
+            opacity: 0.85,
+            blur_radius_pt: 4.5,
+        },
+        DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: path.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::LinearGradient {
+                start: kurbo::Point::new(0.0, 0.0),
+                end: kurbo::Point::new(100.0, 50.0),
+                spread: BrushSpread::Reflect,
+                stops: vec![
+                    PaintGradientStop {
+                        offset: 0.0,
+                        color: Rgba8::rgb(255, 0, 0),
+                    },
+                    PaintGradientStop {
+                        offset: 1.0,
+                        color: Rgba8::rgba(0, 0, 255, 180),
+                    },
+                ],
+                transform: kurbo::Affine::translate((5.0, 10.0)),
+            },
+        })),
+        DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: path.clone(),
+            fill_rule: PaintFillRule::EvenOdd,
+            brush: PaintBrush::RadialGradient {
+                center0: kurbo::Point::new(50.0, 50.0),
+                radius0: 0.0,
+                center1: kurbo::Point::new(50.0, 50.0),
+                radius1: 45.0,
+                spread: BrushSpread::Pad,
+                stops: vec![
+                    PaintGradientStop {
+                        offset: 0.0,
+                        color: Rgba8::WHITE,
+                    },
+                    PaintGradientStop {
+                        offset: 1.0,
+                        color: Rgba8::BLACK,
+                    },
+                ],
+                transform: kurbo::Affine::IDENTITY,
+            },
+        })),
+        DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::Pattern {
+                    image: Arc::clone(&img),
+                    tile_width_pt: 8.0,
+                    tile_height_pt: 8.0,
+                    opacity: 0.9,
+                    transform: kurbo::Affine::IDENTITY,
+                },
+                width_pt: 2.5,
+                miter_limit: 4.0,
+                cap: StrokeCap::Round,
+                join: StrokeJoin::Bevel,
+                dash: StrokeDash::Solid,
+                custom_dash: Some((vec![6.0, 2.0, 1.0, 2.0], 0.5)),
+            },
+        })),
+        DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: 42,
+            size_pt: 24.0,
+            synthesis_flags: 0b10,
+            variations: vec![(u32::from_be_bytes(*b"wght"), 600.0)],
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 9,
+                x: 72.0,
+                y: 120.0,
+            }],
+            stroke: BrushStrokeStyle {
+                brush: PaintBrush::Solid(Rgba8::rgb(20, 40, 80)),
+                width_pt: 1.25,
+                miter_limit: 6.0,
+                cap: StrokeCap::Square,
+                join: StrokeJoin::Round,
+                dash: StrokeDash::Dashed,
+                custom_dash: None,
+            },
+        })),
+        DisplayCommand::PopLayer,
+        DisplayCommand::PopClip,
         DisplayCommand::PushTransform(kurbo::Affine::rotate(std::f64::consts::FRAC_PI_4)),
         DisplayCommand::PushOpacity(0.5),
         DisplayCommand::DrawGlyphRunStyled {
@@ -129,6 +221,75 @@ fn serde_round_trip_covers_all_display_commands() {
             rgba8: Arc::from([1, 2, 3, 255]),
         });
         let mut out = PageDisplayList::new(0, 612.0, 792.0).expect("page");
+        out.push(DisplayCommand::PushClipPath(Box::new(ClipPathCommand {
+            path: p.clone(),
+            fill_rule: PaintFillRule::NonZero,
+        })));
+        out.push(DisplayCommand::PushLayer {
+            blend_mode: LayerBlendMode::Screen,
+            opacity: 0.5 + sign32,
+            blur_radius_pt: sign32,
+        });
+        out.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+            path: p.clone(),
+            fill_rule: PaintFillRule::NonZero,
+            brush: PaintBrush::LinearGradient {
+                start: kurbo::Point::new(sign, sign),
+                end: kurbo::Point::new(10.0, sign),
+                spread: BrushSpread::Pad,
+                stops: vec![PaintGradientStop {
+                    offset: sign32,
+                    color: Rgba8::BLACK,
+                }],
+                transform: kurbo::Affine::new([1.0, sign, sign, 1.0, sign, sign]),
+            },
+        })));
+        out.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path: p.clone(),
+            style: BrushStrokeStyle {
+                brush: PaintBrush::RadialGradient {
+                    center0: kurbo::Point::new(sign, sign),
+                    radius0: sign32,
+                    center1: kurbo::Point::new(5.0, sign),
+                    radius1: 5.0 + sign32,
+                    spread: BrushSpread::Pad,
+                    stops: vec![PaintGradientStop {
+                        offset: sign32,
+                        color: Rgba8::WHITE,
+                    }],
+                    transform: kurbo::Affine::IDENTITY,
+                },
+                width_pt: 1.0 + sign32,
+                miter_limit: 4.0 + sign32,
+                cap: StrokeCap::Butt,
+                join: StrokeJoin::Miter,
+                dash: StrokeDash::Solid,
+                custom_dash: Some((vec![2.0 + sign32], sign32)),
+            },
+        })));
+        out.push(DisplayCommand::StrokeGlyphRun(Box::new(StrokedGlyphRun {
+            font_key: 1,
+            size_pt: 12.0 + sign32,
+            synthesis_flags: 0,
+            variations: vec![(u32::from_be_bytes(*b"wght"), 400.0 + sign32)],
+            glyphs: vec![PositionedGlyph {
+                glyph_id: 1,
+                x: sign32,
+                y: sign32,
+            }],
+            stroke: BrushStrokeStyle {
+                brush: PaintBrush::Pattern {
+                    image: Arc::clone(&img2),
+                    tile_width_pt: 4.0 + sign,
+                    tile_height_pt: 4.0 + sign,
+                    opacity: 1.0 + sign32,
+                    transform: kurbo::Affine::new([1.0, sign, sign, 1.0, sign, sign]),
+                },
+                ..BrushStrokeStyle::default()
+            },
+        })));
+        out.push(DisplayCommand::PopLayer);
+        out.push(DisplayCommand::PopClip);
         out.push(DisplayCommand::StrokePathStyled {
             path: p,
             color: Rgba8::BLACK,

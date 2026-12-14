@@ -551,7 +551,8 @@ fn render_semantic_attempt(
                     &mut image_cache,
                     Some(cid_ctx),
                     Some(page_sem),
-                );
+                )
+                .with_compliance_profile(input.opts.pdf.compliance_profile);
                 writer.replay_page(&page.commands, tag_session.as_mut())?;
                 attempt_diagnostics.merge(&writer.take_diagnostics());
             }

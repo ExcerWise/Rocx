@@ -10,7 +10,7 @@ use rocx_layout::{
     LayoutOptions, RgbColor, layout_document_full,
 };
 use rocx_paint_ir::painter::{PaintOptions, paint_document_layout};
-use rocx_paint_ir::{DisplayCommand, Rgba8};
+use rocx_paint_ir::{DisplayCommand, PaintBrush, Rgba8};
 use rocx_store::{
     CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
     OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_IMAGE, REL_TYPE_OFFICE_DOCUMENT,
@@ -99,9 +99,12 @@ fn vml_pattern_page_background_paints_recolored_tile_image() {
 
     let painted = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
     let img_cmd = painted[0].commands.iter().find_map(|c| match c {
-        DisplayCommand::DrawImage { image, .. } => Some(image),
+        DisplayCommand::FillPathBrush(cmd) => match &cmd.brush {
+            PaintBrush::Pattern { image, .. } => Some(image),
+            _ => None,
+        },
         _ => None,
-    }).expect("pattern background must emit DrawImage");
+    }).expect("pattern background must emit FillPathBrush(Pattern)");
 
     let has_silver = img_cmd.rgba8.as_chunks::<4>().0.iter().any(|px| px[0] == 0xC0 && px[1] == 0xC0 && px[2] == 0xC0);
     let has_yellow = img_cmd.rgba8.as_chunks::<4>().0.iter().any(|px| px[0] == 0xFF && px[1] == 0xFF && px[2] == 0x00);
@@ -110,7 +113,7 @@ fn vml_pattern_page_background_paints_recolored_tile_image() {
 }
 
 #[test]
-fn shape_gradient_pattern_and_striped_shd_emit_fill_images() {
+fn shape_gradient_pattern_and_striped_shd_emit_native_brush_fills() {
     let doc_xml = format!(
         r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}" xmlns:r="{R_NS}">
             <w:body>
@@ -152,14 +155,21 @@ fn shape_gradient_pattern_and_striped_shd_emit_fill_images() {
     let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
     let painted = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
 
-    let image_count = painted[0]
-        .commands
-        .iter()
-        .filter(|c| matches!(c, DisplayCommand::DrawImage { .. }))
-        .count();
+    let has_pattern = painted[0].commands.iter().any(|c| {
+        matches!(
+            c,
+            DisplayCommand::FillPathBrush(cmd) if matches!(cmd.brush, PaintBrush::Pattern { .. })
+        )
+    });
+    let has_linear = painted[0].commands.iter().any(|c| {
+        matches!(
+            c,
+            DisplayCommand::FillPathBrush(cmd) if matches!(cmd.brush, PaintBrush::LinearGradient { .. })
+        )
+    });
     assert!(
-        image_count >= 2,
-        "expected DrawImage for both horzStripe w:shd and a:gradFill shape, got {image_count}"
+        has_pattern && has_linear,
+        "expected FillPathBrush for both horzStripe w:shd (pattern={has_pattern}) and a:gradFill shape (linear={has_linear})"
     );
     let _ = (Rgba8::WHITE, RgbColor::new(0, 0, 0));
 }

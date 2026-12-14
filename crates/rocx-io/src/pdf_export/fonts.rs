@@ -6,7 +6,7 @@ use std::ops::Range;
 use krilla::color::rgb;
 use krilla::geom::Point as KrillaPoint;
 use krilla::num::NormalizedF32;
-use krilla::paint::{Fill, FillRule};
+use krilla::paint::{Fill, FillRule, Stroke as KrillaStroke};
 use krilla::surface::Surface;
 use krilla::text::{Font as KrillaFont, Glyph as KrillaGlyphTrait, GlyphId};
 use rocx_fonts::{FontKey, FontRegistry};
@@ -124,6 +124,70 @@ pub(crate) fn try_draw_invisible_searchable_cid(
     try_draw_cid_inner(surface, fonts, cid_ctx, run, true)
 }
 
+struct PreparedCidSlices<'a> {
+    font: KrillaFont,
+    text: &'a str,
+    slices: Vec<(KrillaPoint, Vec<PreShapedGlyphAdapter>)>,
+}
+
+/// Draws a stroked glyph run as CID-embedded PDF glyphs (`1 Tr`) when eligible.
+pub(crate) fn try_draw_stroked_glyph_run_cid(
+    surface: &mut Surface<'_>,
+    fonts: &FontRegistry,
+    cid_ctx: &mut CidEmbedContext<'_>,
+    run: &CidRunInput<'_>,
+    stroke: KrillaStroke,
+) -> bool {
+    let Some(prepared) = prepare_cid_slices(fonts, cid_ctx, run, false) else {
+        return false;
+    };
+    surface.set_fill(None);
+    surface.set_stroke(Some(stroke));
+    for (start_pt, adapted) in prepared.slices {
+        surface.draw_glyphs(
+            start_pt,
+            &adapted,
+            prepared.font.clone(),
+            prepared.text,
+            run.size_pt,
+            false,
+        );
+    }
+    true
+}
+
+fn prepare_cid_slices<'a>(
+    fonts: &FontRegistry,
+    cid_ctx: &mut CidEmbedContext<'_>,
+    run: &'a CidRunInput<'a>,
+    searchable_invisible: bool,
+) -> Option<PreparedCidSlices<'a>> {
+    let sem = eligible_cid_semantics(cid_ctx, run, searchable_invisible)?;
+    let key = FontKey(run.font_key);
+    let font = cid_ctx.font_cache.get_or_load(fonts, key)?;
+
+    let mut slices = Vec::new();
+    let mut slice_start = 0usize;
+    while slice_start < run.glyphs.len() {
+        let slice_end = next_constant_y_slice_end(run.glyphs, slice_start);
+        let sub_glyphs = &run.glyphs[slice_start..slice_end];
+        let sub_ranges = &sem.glyph_byte_ranges[slice_start..slice_end];
+        if !sub_ranges.iter().any(|r| !r.is_empty()) {
+            return None;
+        }
+        let adapted = build_adapted_slice(sub_glyphs, sub_ranges, run.size_pt)?;
+        let start_pt = KrillaPoint::from_xy(sub_glyphs[0].x, sub_glyphs[0].y);
+        slices.push((start_pt, adapted));
+        slice_start = slice_end;
+    }
+
+    Some(PreparedCidSlices {
+        font,
+        text: sem.text.as_ref(),
+        slices,
+    })
+}
+
 fn try_draw_cid_inner(
     surface: &mut Surface<'_>,
     fonts: &FontRegistry,
@@ -131,30 +195,9 @@ fn try_draw_cid_inner(
     run: &CidRunInput<'_>,
     searchable_invisible: bool,
 ) -> bool {
-    let Some(sem) = eligible_cid_semantics(cid_ctx, run, searchable_invisible) else {
+    let Some(prepared) = prepare_cid_slices(fonts, cid_ctx, run, searchable_invisible) else {
         return false;
     };
-    let key = FontKey(run.font_key);
-    let Some(kr_font) = cid_ctx.font_cache.get_or_load(fonts, key) else {
-        return false;
-    };
-
-    let mut planned_slices = Vec::new();
-    let mut slice_start = 0usize;
-    while slice_start < run.glyphs.len() {
-        let slice_end = next_constant_y_slice_end(run.glyphs, slice_start);
-        let sub_glyphs = &run.glyphs[slice_start..slice_end];
-        let sub_ranges = &sem.glyph_byte_ranges[slice_start..slice_end];
-        if !sub_ranges.iter().any(|r| !r.is_empty()) {
-            return false;
-        }
-        let Some(adapted) = build_adapted_slice(sub_glyphs, sub_ranges, run.size_pt) else {
-            return false;
-        };
-        let start_pt = KrillaPoint::from_xy(sub_glyphs[0].x, sub_glyphs[0].y);
-        planned_slices.push((start_pt, adapted));
-        slice_start = slice_end;
-    }
 
     let fill_color = if searchable_invisible {
         Rgba8::rgba(0, 0, 0, 0)
@@ -163,12 +206,12 @@ fn try_draw_cid_inner(
     };
     surface.set_stroke(None);
     surface.set_fill(Some(make_cid_fill(fill_color)));
-    for (start_pt, adapted) in planned_slices {
+    for (start_pt, adapted) in prepared.slices {
         surface.draw_glyphs(
             start_pt,
             &adapted,
-            kr_font.clone(),
-            &sem.text,
+            prepared.font.clone(),
+            prepared.text,
             run.size_pt,
             false,
         );

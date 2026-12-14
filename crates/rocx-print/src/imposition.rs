@@ -476,21 +476,29 @@ fn command_primitive_weight(cmd: &DisplayCommand) -> usize {
         DisplayCommand::DrawGlyphRun { glyphs, .. }
         | DisplayCommand::DrawGlyphRunStyled { glyphs, .. } => glyphs.len().max(1),
         DisplayCommand::DrawGlyphRunVariable(run) => run.glyphs.len().max(1),
+        DisplayCommand::StrokeGlyphRun(run) => run.glyphs.len().max(1),
         DisplayCommand::FillPath { path, .. }
         | DisplayCommand::StrokePath { path, .. }
         | DisplayCommand::StrokePathStyled { path, .. } => path.elements().len().max(1),
+        DisplayCommand::FillPathBrush(fill) => fill.path.elements().len().max(1),
+        DisplayCommand::StrokePathBrush(stroke) => stroke.path.elements().len().max(1),
+        DisplayCommand::PushClipPath(clip) => clip.path.elements().len().max(1),
         _ => 1,
     }
 }
 
 fn step_slot_stack(stack: &mut Vec<SlotStackKind>, cmd: &DisplayCommand) -> bool {
     let kind_opt = match cmd {
-        DisplayCommand::PushClip(_) => Some((true, SlotStackKind::Clip)),
+        DisplayCommand::PushClip(_) | DisplayCommand::PushClipPath(_) => {
+            Some((true, SlotStackKind::Clip))
+        }
         DisplayCommand::PushTransform(_) => Some((true, SlotStackKind::Transform)),
         DisplayCommand::PushOpacity(_) => Some((true, SlotStackKind::Opacity)),
+        DisplayCommand::PushLayer { .. } => Some((true, SlotStackKind::Layer)),
         DisplayCommand::PopClip => Some((false, SlotStackKind::Clip)),
         DisplayCommand::PopTransform => Some((false, SlotStackKind::Transform)),
         DisplayCommand::PopOpacity => Some((false, SlotStackKind::Opacity)),
+        DisplayCommand::PopLayer => Some((false, SlotStackKind::Layer)),
         _ => None,
     };
     match kind_opt {
@@ -940,6 +948,7 @@ enum SlotStackKind {
     Clip,
     Transform,
     Opacity,
+    Layer,
 }
 
 fn append_balanced_slot_commands(sheet: &mut PageDisplayList, commands: &[DisplayCommand]) {
@@ -955,6 +964,7 @@ fn append_balanced_slot_commands(sheet: &mut PageDisplayList, commands: &[Displa
             SlotStackKind::Clip => sheet.push(DisplayCommand::PopClip),
             SlotStackKind::Transform => sheet.push(DisplayCommand::PopTransform),
             SlotStackKind::Opacity => sheet.push(DisplayCommand::PopOpacity),
+            SlotStackKind::Layer => sheet.push(DisplayCommand::PopLayer),
         }
     }
 }
@@ -1103,5 +1113,49 @@ mod tests {
                 ],
             }));
         assert_eq!(super::command_primitive_weight(&var_cmd), 5);
+
+        let mut unbalanced = PageDisplayList::new(0, 200.0, 200.0).expect("page");
+        let mut p = kurbo::BezPath::new();
+        p.move_to((10.0, 10.0));
+        p.line_to((80.0, 10.0));
+        p.line_to((80.0, 80.0));
+        p.close_path();
+        unbalanced.push(DisplayCommand::PopLayer); // stray unmatched pop dropped
+        unbalanced.push(DisplayCommand::PushClipPath(Box::new(
+            rocx_paint_ir::ClipPathCommand {
+                path: p.clone(),
+                fill_rule: rocx_paint_ir::PaintFillRule::EvenOdd,
+            },
+        )));
+        unbalanced.push(DisplayCommand::PushLayer {
+            blend_mode: rocx_paint_ir::LayerBlendMode::Screen,
+            opacity: 0.5,
+            blur_radius_pt: 2.0,
+        });
+        unbalanced.push(DisplayCommand::FillPathBrush(Box::new(
+            rocx_paint_ir::BrushFillPath {
+                path: p,
+                fill_rule: rocx_paint_ir::PaintFillRule::NonZero,
+                brush: rocx_paint_ir::PaintBrush::Solid(Rgba8::BLACK),
+            },
+        )));
+        // Leave both clip path and layer unpopped -> imposition closes PopLayer + PopClip.
+        let imposed = impose_display_lists(
+            &[unbalanced],
+            &[0],
+            ImpositionMode::NUp {
+                pages_per_sheet: NUpCount::Two,
+                order: NUpOrder::LeftToRightTopToBottom,
+                draw_borders: false,
+            },
+            Some(SheetSize::LETTER_LANDSCAPE),
+        )
+        .expect("imposed");
+        let cmds = &imposed[0].commands;
+        let pop_layers = cmds
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::PopLayer))
+            .count();
+        assert_eq!(pop_layers, 1);
     }
 }

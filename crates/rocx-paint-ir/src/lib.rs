@@ -298,6 +298,251 @@ pub enum PredecodedMediaEntry {
 /// Map of OPC part identifiers to pre-decoded media artifacts.
 pub type PredecodedMediaCache = BTreeMap<PartId, PredecodedMediaEntry>;
 
+/// Maximum gradient stops accepted in a [`PaintBrush`] (`LinearGradient` or `RadialGradient`).
+pub const MAX_BRUSH_STOPS: usize = 256;
+
+/// Maximum Gaussian blur radius in points accepted on [`DisplayCommand::PushLayer`].
+pub const MAX_LAYER_BLUR_RADIUS_PT: f32 = 128.0;
+
+/// Maximum intervals accepted in [`BrushStrokeStyle::custom_dash`].
+pub const MAX_CUSTOM_DASH_ELEMENTS: usize = 64;
+
+/// Maximum tile width or height in points accepted on [`PaintBrush::Pattern`].
+pub const MAX_PATTERN_TILE_DIM_PT: f64 = 16_384.0;
+
+/// Maximum absolute coordinate in points permitted by bounded paint validation.
+pub const MAX_PAINT_COORD_PT: f64 = 1_000_000.0;
+
+/// Maximum stroke width in points permitted by bounded paint validation.
+pub const MAX_PAINT_STROKE_WIDTH_PT: f64 = 10_000.0;
+
+/// Winding fill rule for vector clipping and path fill primitives.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PaintFillRule {
+    /// Non-zero winding rule.
+    #[default]
+    NonZero = 0,
+    /// Even-odd parity rule.
+    EvenOdd = 1,
+}
+
+/// Gradient spread mode outside the `[0.0, 1.0]` stop interval.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum BrushSpread {
+    /// Clamp to first/last stop colors outside `[0.0, 1.0]`.
+    #[default]
+    Pad = 0,
+    /// Repeat gradient cyclically.
+    Repeat = 1,
+    /// Mirror/reflect gradient cyclically.
+    Reflect = 2,
+}
+
+/// Single color stop in a gradient [`PaintBrush`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PaintGradientStop {
+    /// Normalized position along the gradient ramp (`0.0..=1.0`).
+    pub offset: f32,
+    /// Straight-alpha `sRGBA8` color at `offset`.
+    pub color: Rgba8,
+}
+
+/// Stroke line cap style for brushed vector strokes and stroked glyph runs.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum StrokeCap {
+    /// Flat cap flush with endpoint.
+    #[default]
+    Butt = 0,
+    /// Semicircular cap extending by half the stroke width.
+    Round = 1,
+    /// Square cap extending by half the stroke width.
+    Square = 2,
+}
+
+/// Stroke corner join style for brushed vector strokes and stroked glyph runs.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum StrokeJoin {
+    /// Sharp mitered corner up to `miter_limit`.
+    #[default]
+    Miter = 0,
+    /// Rounded corner.
+    Round = 1,
+    /// Flat beveled corner.
+    Bevel = 2,
+}
+
+/// Compositing blend mode applied when popping a [`DisplayCommand::PushLayer`].
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LayerBlendMode {
+    /// Standard source-over compositing.
+    #[default]
+    Normal = 0,
+    /// Multiplies source and backdrop colors.
+    Multiply = 1,
+    /// Screens inverse source and backdrop colors.
+    Screen = 2,
+    /// Multiplies or screens depending on backdrop luminance.
+    Overlay = 3,
+    /// Component-wise minimum of source and backdrop.
+    Darken = 4,
+    /// Component-wise maximum of source and backdrop.
+    Lighten = 5,
+    /// Brightens backdrop to reflect source.
+    ColorDodge = 6,
+    /// Darkens backdrop to reflect source.
+    ColorBurn = 7,
+    /// Multiplies or screens depending on source luminance.
+    HardLight = 8,
+    /// Softened contrast modulation based on source.
+    SoftLight = 9,
+    /// Absolute difference between source and backdrop.
+    Difference = 10,
+    /// Lower-contrast difference blend.
+    Exclusion = 11,
+    /// Hue of source with saturation and luminosity of backdrop.
+    Hue = 12,
+    /// Saturation of source with hue and luminosity of backdrop.
+    Saturation = 13,
+    /// Hue and saturation of source with luminosity of backdrop.
+    Color = 14,
+    /// Luminosity of source with hue and saturation of backdrop.
+    Luminosity = 15,
+}
+
+/// Vector paint brush supporting solid colors, native gradients, and tiled raster patterns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PaintBrush {
+    /// Uniform solid `sRGBA8` paint.
+    Solid(Rgba8),
+    /// Linear gradient ramp between `start` and `end` in brush coordinates.
+    LinearGradient {
+        /// Gradient start point in brush space.
+        start: kurbo::Point,
+        /// Gradient end point in brush space.
+        end: kurbo::Point,
+        /// Spread behavior outside `[0.0, 1.0]`.
+        spread: BrushSpread,
+        /// Sorted gradient stops (clamped to [`MAX_BRUSH_STOPS`]).
+        stops: Vec<PaintGradientStop>,
+        /// Transform mapping brush coordinates into current user space.
+        transform: kurbo::Affine,
+    },
+    /// Two-circle radial/conical gradient in brush coordinates.
+    RadialGradient {
+        /// Inner/start circle center in brush space.
+        center0: kurbo::Point,
+        /// Inner/start circle radius (`>= 0.0`).
+        radius0: f32,
+        /// Outer/end circle center in brush space.
+        center1: kurbo::Point,
+        /// Outer/end circle radius (`>= 0.0`).
+        radius1: f32,
+        /// Spread behavior outside `[0.0, 1.0]`.
+        spread: BrushSpread,
+        /// Sorted gradient stops (clamped to [`MAX_BRUSH_STOPS`]).
+        stops: Vec<PaintGradientStop>,
+        /// Transform mapping brush coordinates into current user space.
+        transform: kurbo::Affine,
+    },
+    /// Infinitely tiled straight-alpha `RGBA8` pattern brush.
+    Pattern {
+        /// Decoded tile pixel payload.
+        image: Arc<RasterImageData>,
+        /// Physical tile width in points (`> 0.0`).
+        tile_width_pt: f64,
+        /// Physical tile height in points (`> 0.0`).
+        tile_height_pt: f64,
+        /// Multiplicative tile opacity (`0.0..=1.0`).
+        opacity: f32,
+        /// Transform mapping tile space into current user space.
+        transform: kurbo::Affine,
+    },
+}
+
+/// Full stroke style descriptor for [`DisplayCommand::StrokePathBrush`] and [`DisplayCommand::StrokeGlyphRun`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrushStrokeStyle {
+    /// Paint brush used to stroke the path or glyph outline.
+    pub brush: PaintBrush,
+    /// Stroke width in typographic points.
+    pub width_pt: f32,
+    /// Miter join limit ratio (default `4.0`).
+    pub miter_limit: f32,
+    /// Line endpoint cap style.
+    pub cap: StrokeCap,
+    /// Line corner join style.
+    pub join: StrokeJoin,
+    /// Preset dash/double-line pattern (used when `custom_dash` is `None`).
+    pub dash: StrokeDash,
+    /// Optional explicit `(dash_intervals_pt, dash_offset_pt)` overriding `dash`.
+    pub custom_dash: Option<(Vec<f32>, f32)>,
+}
+
+impl Default for BrushStrokeStyle {
+    fn default() -> Self {
+        Self {
+            brush: PaintBrush::Solid(Rgba8::BLACK),
+            width_pt: 1.0,
+            miter_limit: 4.0,
+            cap: StrokeCap::Butt,
+            join: StrokeJoin::Miter,
+            dash: StrokeDash::Solid,
+            custom_dash: None,
+        }
+    }
+}
+
+/// Arbitrary vector clipping path payload boxed inside [`DisplayCommand::PushClipPath`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipPathCommand {
+    /// Clipping contour in current user-space coordinates.
+    pub path: kurbo::BezPath,
+    /// Clipping winding rule.
+    pub fill_rule: PaintFillRule,
+}
+
+/// Brush-filled path payload boxed inside [`DisplayCommand::FillPathBrush`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrushFillPath {
+    /// Path geometry in current user-space coordinates.
+    pub path: kurbo::BezPath,
+    /// Winding fill rule.
+    pub fill_rule: PaintFillRule,
+    /// Fill brush.
+    pub brush: PaintBrush,
+}
+
+/// Brush-stroked path payload boxed inside [`DisplayCommand::StrokePathBrush`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrushStrokePath {
+    /// Path geometry in current user-space coordinates.
+    pub path: kurbo::BezPath,
+    /// Stroke brush and geometry parameters.
+    pub style: BrushStrokeStyle,
+}
+
+/// Stroked/outlined glyph run payload boxed inside [`DisplayCommand::StrokeGlyphRun`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StrokedGlyphRun {
+    /// Content-addressed font face identifier.
+    pub font_key: u64,
+    /// Font size in typographic points.
+    pub size_pt: f32,
+    /// Synthesis bitflags (`SYNTHESIS_FAUX_BOLD`, `SYNTHESIS_FAUX_ITALIC`).
+    pub synthesis_flags: u8,
+    /// OpenType variation axis coordinates encoded as `(u32::from_be_bytes(tag), value)`.
+    pub variations: Vec<(u32, f32)>,
+    /// Pre-shaped glyphs positioned in current user-space coordinates.
+    pub glyphs: Vec<PositionedGlyph>,
+    /// Stroke brush and geometry parameters.
+    pub stroke: BrushStrokeStyle,
+}
+
 /// Variable-font glyph run payload boxed inside [`DisplayCommand::DrawGlyphRunVariable`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VariableGlyphRun {
@@ -419,6 +664,25 @@ pub enum DisplayCommand {
     },
     /// Draws positioned glyphs with explicit faux synthesis flags and variable-font axis coordinates.
     DrawGlyphRunVariable(Box<VariableGlyphRun>),
+    /// Pushes an arbitrary non-rectangular vector clip path onto the clip stack (paired with [`DisplayCommand::PopClip`]).
+    PushClipPath(Box<ClipPathCommand>),
+    /// Fills a vector Bézier path using a native gradient, tiled pattern, or solid [`PaintBrush`].
+    FillPathBrush(Box<BrushFillPath>),
+    /// Strokes a vector Bézier path using a styled [`BrushStrokeStyle`] and native [`PaintBrush`].
+    StrokePathBrush(Box<BrushStrokePath>),
+    /// Pushes an isolated compositing layer with blend mode, opacity, and optional bounded Gaussian blur.
+    PushLayer {
+        /// Compositing blend mode against the backdrop.
+        blend_mode: LayerBlendMode,
+        /// Multiplicative layer opacity (`0.0..=1.0`).
+        opacity: f32,
+        /// Gaussian blur standard deviation in typographic points (`0.0` = no blur, clamped to [`MAX_LAYER_BLUR_RADIUS_PT`]).
+        blur_radius_pt: f32,
+    },
+    /// Pops the most recently pushed compositing layer.
+    PopLayer,
+    /// Strokes positioned glyph outlines for `w:outline` / `w14:textOutline` and outlined text effects.
+    StrokeGlyphRun(Box<StrokedGlyphRun>),
 }
 
 /// Ordered, backend-neutral 2D display list for a single laid-out page.
@@ -494,10 +758,12 @@ impl PageDisplayList {
         let mut transforms: Vec<kurbo::Affine> = Vec::new();
         let mut clips: Vec<Option<kurbo::Rect>> = Vec::new();
         let mut opacities: Vec<f32> = Vec::new();
+        let mut layers: Vec<(LayerBlendMode, f32, f32)> = Vec::new();
         let mut matched_count = 0_u64;
 
         for cmd in &self.commands {
-            if update_tile_hash_state(cmd, &mut transforms, &mut clips, &mut opacities) {
+            if update_tile_hash_state(cmd, &mut transforms, &mut clips, &mut opacities, &mut layers)
+            {
                 continue;
             }
             if active_clip_excludes_tile(&clips, pad_tile) {
@@ -510,12 +776,13 @@ impl PageDisplayList {
             let Some(local_bbox) = display_command_local_bbox(cmd) else {
                 continue;
             };
-            let world_bbox = transform_rect_bbox(xf, local_bbox);
+            let blur_pad = active_layer_blur_pad_pt(&layers);
+            let world_bbox = transform_rect_bbox(xf, local_bbox).inflate(blur_pad, blur_pad);
             if !rects_overlap(world_bbox, pad_tile) {
                 continue;
             }
             matched_count += 1;
-            hash_active_state(&mut hasher, &transforms, &clips, &opacities);
+            hash_active_state(&mut hasher, &transforms, &clips, &opacities, &layers);
             hash_command(&mut hasher, cmd);
         }
         hasher.write_u64(matched_count);
@@ -523,11 +790,39 @@ impl PageDisplayList {
     }
 }
 
+fn active_layer_blur_pad_pt(layers: &[(LayerBlendMode, f32, f32)]) -> f64 {
+    let mut sum = 0.0_f64;
+    for &(_, _, blur_pt) in layers {
+        if blur_pt.is_finite() && blur_pt > 0.0 {
+            sum += f64::from(blur_pt.min(MAX_LAYER_BLUR_RADIUS_PT)) * 3.0;
+        }
+    }
+    sum
+}
+
+fn push_mapped_clip_bbox(
+    transforms: &[kurbo::Affine],
+    clips: &mut Vec<Option<kurbo::Rect>>,
+    local_rect: kurbo::Rect,
+) {
+    let xf = transforms
+        .last()
+        .copied()
+        .unwrap_or(kurbo::Affine::IDENTITY);
+    let mapped = transform_rect_bbox(xf, local_rect);
+    let combined = match clips.last().copied().flatten() {
+        Some(prev) => Some(prev.intersect(mapped)),
+        None => Some(mapped),
+    };
+    clips.push(combined);
+}
+
 fn update_tile_hash_state(
     cmd: &DisplayCommand,
     transforms: &mut Vec<kurbo::Affine>,
     clips: &mut Vec<Option<kurbo::Rect>>,
     opacities: &mut Vec<f32>,
+    layers: &mut Vec<(LayerBlendMode, f32, f32)>,
 ) -> bool {
     match cmd {
         DisplayCommand::PushTransform(a) => {
@@ -544,16 +839,11 @@ fn update_tile_hash_state(
             true
         }
         DisplayCommand::PushClip(r) => {
-            let xf = transforms
-                .last()
-                .copied()
-                .unwrap_or(kurbo::Affine::IDENTITY);
-            let mapped = transform_rect_bbox(xf, *r);
-            let combined = match clips.last().copied().flatten() {
-                Some(prev) => Some(prev.intersect(mapped)),
-                None => Some(mapped),
-            };
-            clips.push(combined);
+            push_mapped_clip_bbox(transforms, clips, *r);
+            true
+        }
+        DisplayCommand::PushClipPath(clip) => {
+            push_mapped_clip_bbox(transforms, clips, clip.path.bounding_box());
             true
         }
         DisplayCommand::PopClip => {
@@ -566,6 +856,18 @@ fn update_tile_hash_state(
         }
         DisplayCommand::PopOpacity => {
             let _ = opacities.pop();
+            true
+        }
+        DisplayCommand::PushLayer {
+            blend_mode,
+            opacity,
+            blur_radius_pt,
+        } => {
+            layers.push((*blend_mode, *opacity, *blur_radius_pt));
+            true
+        }
+        DisplayCommand::PopLayer => {
+            let _ = layers.pop();
             true
         }
         _ => false,
@@ -640,6 +942,7 @@ fn display_command_local_bbox(cmd: &DisplayCommand) -> Option<kurbo::Rect> {
             Some(rect.inflate(p, p))
         }
         DisplayCommand::FillPath { path, .. } => Some(path.bounding_box()),
+        DisplayCommand::FillPathBrush(cmd) => Some(cmd.path.bounding_box()),
         DisplayCommand::StrokePath { path, width_pt, .. } => {
             let p = width_pt.abs().max(0.5);
             Some(path.bounding_box().inflate(p, p))
@@ -648,6 +951,10 @@ fn display_command_local_bbox(cmd: &DisplayCommand) -> Option<kurbo::Rect> {
             let p = f64::from(width_pt.abs()).max(0.5);
             Some(path.bounding_box().inflate(p, p))
         }
+        DisplayCommand::StrokePathBrush(cmd) => {
+            let p = f64::from(cmd.style.width_pt.abs()).max(0.5);
+            Some(cmd.path.bounding_box().inflate(p, p))
+        }
         DisplayCommand::DrawGlyphRun {
             size_pt, glyphs, ..
         }
@@ -655,6 +962,10 @@ fn display_command_local_bbox(cmd: &DisplayCommand) -> Option<kurbo::Rect> {
             size_pt, glyphs, ..
         } => glyph_run_bbox(glyphs, *size_pt),
         DisplayCommand::DrawGlyphRunVariable(run) => glyph_run_bbox(&run.glyphs, run.size_pt),
+        DisplayCommand::StrokeGlyphRun(run) => {
+            let p = f64::from(run.stroke.width_pt.abs()).max(0.5);
+            glyph_run_bbox(&run.glyphs, run.size_pt).map(|b| b.inflate(p, p))
+        }
         DisplayCommand::SpellSquiggle {
             start_x,
             end_x,
@@ -667,11 +978,14 @@ fn display_command_local_bbox(cmd: &DisplayCommand) -> Option<kurbo::Rect> {
             *baseline_y + 6.0,
         )),
         DisplayCommand::PushClip(_)
+        | DisplayCommand::PushClipPath(_)
         | DisplayCommand::PopClip
         | DisplayCommand::PushTransform(_)
         | DisplayCommand::PopTransform
         | DisplayCommand::PushOpacity(_)
-        | DisplayCommand::PopOpacity => None,
+        | DisplayCommand::PopOpacity
+        | DisplayCommand::PushLayer { .. }
+        | DisplayCommand::PopLayer => None,
     }
 }
 
@@ -680,6 +994,7 @@ fn hash_active_state(
     transforms: &[kurbo::Affine],
     clips: &[Option<kurbo::Rect>],
     opacities: &[f32],
+    layers: &[(LayerBlendMode, f32, f32)],
 ) {
     if let Some(xf) = transforms.last() {
         hasher.write_u8(0xA1);
@@ -696,6 +1011,15 @@ fn hash_active_state(
         hasher.write_u64(opacities.len() as u64);
         for &alpha in opacities {
             hasher.write_f32(alpha);
+        }
+    }
+    if !layers.is_empty() {
+        hasher.write_u8(0xA4);
+        hasher.write_u64(layers.len() as u64);
+        for &(bm, alpha, blur) in layers {
+            hasher.write_u8(bm as u8);
+            hasher.write_f32(alpha);
+            hasher.write_f32(blur);
         }
     }
 }
@@ -797,6 +1121,103 @@ impl DeterministicHasher {
                     self.write_u8(4);
                 }
             }
+        }
+    }
+
+    fn write_affine(&mut self, affine: kurbo::Affine) {
+        for coeff in affine.as_coeffs() {
+            self.write_f64(coeff);
+        }
+    }
+
+    fn write_raster_image(&mut self, image: &RasterImageData) {
+        self.write_u64(image.id);
+        self.write_u32(image.width_px);
+        self.write_u32(image.height_px);
+        self.write_u64(image.rgba8.len() as u64);
+        self.write_bytes(&image.rgba8);
+    }
+
+    fn write_gradient_stops(&mut self, stops: &[PaintGradientStop]) {
+        self.write_u64(stops.len() as u64);
+        for stop in stops {
+            self.write_f32(stop.offset);
+            self.write_rgba8(stop.color);
+        }
+    }
+
+    fn write_paint_brush(&mut self, brush: &PaintBrush) {
+        match brush {
+            PaintBrush::Solid(color) => {
+                self.write_u8(0);
+                self.write_rgba8(*color);
+            }
+            PaintBrush::LinearGradient {
+                start,
+                end,
+                spread,
+                stops,
+                transform,
+            } => {
+                self.write_u8(1);
+                self.write_point(*start);
+                self.write_point(*end);
+                self.write_u8(*spread as u8);
+                self.write_gradient_stops(stops);
+                self.write_affine(*transform);
+            }
+            PaintBrush::RadialGradient {
+                center0,
+                radius0,
+                center1,
+                radius1,
+                spread,
+                stops,
+                transform,
+            } => {
+                self.write_u8(2);
+                self.write_point(*center0);
+                self.write_f32(*radius0);
+                self.write_point(*center1);
+                self.write_f32(*radius1);
+                self.write_u8(*spread as u8);
+                self.write_gradient_stops(stops);
+                self.write_affine(*transform);
+            }
+            PaintBrush::Pattern {
+                image,
+                tile_width_pt,
+                tile_height_pt,
+                opacity,
+                transform,
+            } => {
+                self.write_u8(3);
+                self.write_raster_image(image);
+                self.write_f64(*tile_width_pt);
+                self.write_f64(*tile_height_pt);
+                self.write_f32(*opacity);
+                self.write_affine(*transform);
+            }
+        }
+    }
+
+    fn write_brush_stroke_style(&mut self, style: &BrushStrokeStyle) {
+        self.write_paint_brush(&style.brush);
+        self.write_f32(style.width_pt);
+        self.write_f32(style.miter_limit);
+        self.write_u8(style.cap as u8);
+        self.write_u8(style.join as u8);
+        self.write_u8(style.dash as u8);
+        match &style.custom_dash {
+            Some((intervals, offset)) => {
+                self.write_u8(1);
+                self.write_u64(intervals.len() as u64);
+                for &v in intervals {
+                    self.write_f32(v);
+                }
+                self.write_f32(*offset);
+            }
+            None => self.write_u8(0),
         }
     }
 
@@ -929,11 +1350,7 @@ fn hash_command(hasher: &mut DeterministicHasher, cmd: &DisplayCommand) {
         } => {
             hasher.write_u8(14);
             hasher.write_rect(*rect);
-            hasher.write_u64(image.id);
-            hasher.write_u32(image.width_px);
-            hasher.write_u32(image.height_px);
-            hasher.write_u64(image.rgba8.len() as u64);
-            hasher.write_bytes(&image.rgba8);
+            hasher.write_raster_image(image);
             hasher.write_f32(*opacity);
         }
         DisplayCommand::DrawGlyphRunVariable(run) => {
@@ -948,6 +1365,48 @@ fn hash_command(hasher: &mut DeterministicHasher, cmd: &DisplayCommand) {
                 hasher.write_f32(value);
             }
             hasher.write_glyph_run(&run.glyphs);
+        }
+        DisplayCommand::PushClipPath(clip) => {
+            hasher.write_u8(16);
+            hasher.write_bez_path(&clip.path);
+            hasher.write_u8(clip.fill_rule as u8);
+        }
+        DisplayCommand::FillPathBrush(cmd) => {
+            hasher.write_u8(17);
+            hasher.write_bez_path(&cmd.path);
+            hasher.write_u8(cmd.fill_rule as u8);
+            hasher.write_paint_brush(&cmd.brush);
+        }
+        DisplayCommand::StrokePathBrush(cmd) => {
+            hasher.write_u8(18);
+            hasher.write_bez_path(&cmd.path);
+            hasher.write_brush_stroke_style(&cmd.style);
+        }
+        DisplayCommand::PushLayer {
+            blend_mode,
+            opacity,
+            blur_radius_pt,
+        } => {
+            hasher.write_u8(19);
+            hasher.write_u8(*blend_mode as u8);
+            hasher.write_f32(*opacity);
+            hasher.write_f32(*blur_radius_pt);
+        }
+        DisplayCommand::PopLayer => {
+            hasher.write_u8(20);
+        }
+        DisplayCommand::StrokeGlyphRun(run) => {
+            hasher.write_u8(21);
+            hasher.write_u64(run.font_key);
+            hasher.write_f32(run.size_pt);
+            hasher.write_u8(run.synthesis_flags);
+            hasher.write_u64(run.variations.len() as u64);
+            for &(tag, value) in &run.variations {
+                hasher.write_u32(tag);
+                hasher.write_f32(value);
+            }
+            hasher.write_glyph_run(&run.glyphs);
+            hasher.write_brush_stroke_style(&run.stroke);
         }
     }
 }

@@ -23,7 +23,7 @@ const MAX_BLOCK_TREE_CHILDREN: usize = 50_000;
 /// Exact UTF-8 text and per-glyph UTF-8 byte ranges for one shaped glyph-run display command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GlyphRunSemantics {
-    /// Zero-based index of the matching `DrawGlyphRun` / `DrawGlyphRunStyled` / `DrawGlyphRunVariable` command in `PageDisplayList::commands`.
+    /// Zero-based index of the matching `DrawGlyphRun` / `DrawGlyphRunStyled` / `DrawGlyphRunVariable` / `StrokeGlyphRun` command in `PageDisplayList::commands`.
     pub command_index: usize,
     /// Logical Unicode string sliced for this run (or empty when synthetic/unmappable).
     pub text: Arc<str>,
@@ -90,7 +90,7 @@ pub struct PdfLinkTarget {
 /// Per-page semantic sidecar emitted alongside [`crate::PageDisplayList`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PagePdfSemantics {
-    /// Map from `DrawGlyphRun` / `DrawGlyphRunStyled` / `DrawGlyphRunVariable` command index to Unicode text metadata.
+    /// Map from `DrawGlyphRun` / `DrawGlyphRunStyled` / `DrawGlyphRunVariable` / `StrokeGlyphRun` command index to Unicode text metadata.
     pub run_texts: BTreeMap<usize, GlyphRunSemantics>,
     /// Top-level logical structure tree nodes in page paint order.
     pub blocks: Vec<PdfSemanticNode>,
