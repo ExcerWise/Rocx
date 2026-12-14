@@ -9,6 +9,7 @@ pub mod customizations;
 pub mod errors;
 pub mod latex_omml;
 pub mod master_doc;
+pub mod mce;
 pub mod namespaces;
 pub mod opc;
 pub mod opc_names;
@@ -57,14 +58,21 @@ pub use master_doc::{
     extract_blocks_to_subdocument_package, list_master_subdocs, merge_subdoc_packages,
     merge_subdocs_into_master_with_spans, package_has_subdocs, validate_subdoc_target_path,
 };
+pub use mce::{
+    LogicalChildren, LogicalChildrenIter, MAX_MCE_DEPTH, MAX_MCE_NODES, MceContext,
+    MceLogicalItem, MceLogicalNode, MceScope, STANDARD_UNDERSTOOD_NAMESPACES,
+    is_alternate_content, select_alternate_content_branch, validate_part_mce,
+};
 pub use namespaces::{
-    ADEC_NS, APP_PROPS_NS, BIB_NS, CP_NS, CT_PPR_SEQUENCE, CT_RPR_SEQUENCE, CT_SETTINGS_SEQUENCE,
-    CT_STYLE_SEQUENCE, CT_STYLES_SEQUENCE, CT_TBLPR_SEQUENCE, CT_TBLPREX_SEQUENCE,
-    CT_TBLSTYLEPR_SEQUENCE, CT_TCPR_SEQUENCE, CT_TRPR_SEQUENCE, DC_NS, DCMITYPE_NS, DCTERMS_NS,
-    DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS,
-    OPC_RELS_NS, PIC_NS, PrefixTag, RELS_NS, ROCX_BARCODE_EXT_URI, ROCX_EXT_NS,
-    ROCX_IMAGE_ADJUST_EXT_URI, ROCX_MEDIA_EXT_URI, VML_NS, W14_NS, W14_RPR_TYPOGRAPHY_SEQUENCE,
-    W15_NS, WML_NS, WNE_NS, WP_NS, WP14_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace,
+    A14_NS, A16_NS, ADEC_NS, APP_PROPS_NS, ASVG_NS, BIB_NS, CHART_DRAWING_NS, CHART_NS, CP_NS,
+    CT_PPR_SEQUENCE, CT_RPR_SEQUENCE, CT_SETTINGS_SEQUENCE, CT_STYLE_SEQUENCE, CT_STYLES_SEQUENCE,
+    CT_TBLPR_SEQUENCE, CT_TBLPREX_SEQUENCE, CT_TBLSTYLEPR_SEQUENCE, CT_TCPR_SEQUENCE,
+    CT_TRPR_SEQUENCE, CX_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS,
+    LOCKED_CANVAS_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, PIC_NS,
+    PrefixTag, RELS_NS, ROCX_BARCODE_EXT_URI, ROCX_EXT_NS, ROCX_IMAGE_ADJUST_EXT_URI,
+    ROCX_MEDIA_EXT_URI, SHARED_TYPES_NS, VML_NS, VML_WORD_NS, W14_NS, W14_RPR_TYPOGRAPHY_SEQUENCE,
+    W15_NS, W16_NS, W16CEX_NS, W16CID_NS, W16DU_NS, W16SDTDH_NS, W16SE_NS, WML_NS, WNE_NS, WP_NS,
+    WP14_NS, WP15_NS, WPC_NS, WPG_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace,
     property_container_sequence, property_order_rank,
 };
 pub use rocx_contracts::{PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport};

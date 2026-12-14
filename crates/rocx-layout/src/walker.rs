@@ -10,9 +10,9 @@ use rocx_contracts::{
 };
 use rocx_fonts::{detect_symbol_encoding, remap_symbol_char};
 use rocx_store::{
-    ContentControlLock, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, REL_TYPE_HYPERLINK,
-    REL_TYPE_SUBDOCUMENT, SdtFormProps, TargetMode, XmlNamespace, is_form_eligible_sdt,
-    parse_sdt_form_props, validate_form_field_value,
+    ContentControlLock, MceContext, MceScope, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    REL_TYPE_HYPERLINK, REL_TYPE_SUBDOCUMENT, SdtFormProps, TargetMode, XmlNamespace,
+    is_form_eligible_sdt, parse_sdt_form_props, validate_form_field_value,
 };
 
 use crate::cascade::{
@@ -608,7 +608,9 @@ pub fn walk_story_blocks_with_package_for_mode(
     mode: MarkupViewMode,
     filter: &MarkupFilter,
 ) -> (Vec<StoryBlock>, Option<Arc<OoxmlElement>>) {
-    let (mut blocks, trailing) = walk_story_blocks_for_mode(part_id, container, mode, filter);
+    let scope = MceScope::from_part_and_container(pkg.part(part_id), container);
+    let (mut blocks, trailing) =
+        walk_story_blocks_with_scope_for_mode(part_id, container, mode, filter, &scope);
     for blk in &mut blocks {
         if let StoryBlock::SubDocument {
             rel_id,
@@ -633,6 +635,17 @@ pub fn walk_story_blocks_for_mode(
     mode: MarkupViewMode,
     filter: &MarkupFilter,
 ) -> (Vec<StoryBlock>, Option<Arc<OoxmlElement>>) {
+    let scope = MceScope::from_part_and_container(None, container);
+    walk_story_blocks_with_scope_for_mode(part_id, container, mode, filter, &scope)
+}
+
+fn walk_story_blocks_with_scope_for_mode(
+    part_id: &PartId,
+    container: &OoxmlElement,
+    mode: MarkupViewMode,
+    filter: &MarkupFilter,
+    scope: &MceScope,
+) -> (Vec<StoryBlock>, Option<Arc<OoxmlElement>>) {
     let mut blocks = Vec::new();
     let mut trailing_sect_pr = None;
     let mut active_sdts = Vec::new();
@@ -642,13 +655,14 @@ pub fn walk_story_blocks_for_mode(
         part_id,
         mode,
         filter,
+        mce: MceContext::standard(),
         active_sdts: &mut active_sdts,
         blocks: &mut blocks,
         trailing_sect_pr: &mut trailing_sect_pr,
         pending_bm_starts: &mut pending_bm_starts,
         pending_bm_ends: &mut pending_bm_ends,
     };
-    ctx.walk_children(&container.children, 0, None, false);
+    ctx.walk_children(&container.children, 0, None, false, scope);
     if !pending_bm_ends.is_empty()
         && let Some(StoryBlock::Paragraph(last_p)) = blocks
             .iter_mut()
@@ -681,6 +695,7 @@ struct BlockWalkCtx<'a> {
     part_id: &'a PartId,
     mode: MarkupViewMode,
     filter: &'a MarkupFilter,
+    mce: MceContext,
     active_sdts: &'a mut Vec<SdtMetadata>,
     blocks: &'a mut Vec<StoryBlock>,
     trailing_sect_pr: &'a mut Option<Arc<OoxmlElement>>,
@@ -695,15 +710,17 @@ impl<'a> BlockWalkCtx<'a> {
         depth: usize,
         block_rev: Option<&(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        scope: &MceScope,
     ) {
         if depth > MAX_WALK_DEPTH {
             return;
         }
-        for node in children {
-            let Some(elem) = node.as_element() else {
+        let logical = self.mce.logical_children(children, scope, depth, MAX_WALK_DEPTH);
+        for item in logical.iter(scope) {
+            let Some(elem) = item.node.as_element() else {
                 continue;
             };
-            self.walk_element(elem, depth, block_rev, allow_del_text);
+            self.walk_element(elem, depth, block_rev, allow_del_text, item.scope);
         }
     }
 
@@ -713,13 +730,22 @@ impl<'a> BlockWalkCtx<'a> {
         depth: usize,
         block_rev: Option<&(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        scope: &MceScope,
     ) {
         if elem.is_wml("sectPr") {
             *self.trailing_sect_pr = Some(Arc::clone(elem));
             return;
         }
+        let child_scope = scope.push_element(elem);
         if let Some(rev_kind) = block_revision_kind(elem) {
-            self.walk_block_revision(elem, rev_kind, depth, block_rev, allow_del_text);
+            self.walk_block_revision(
+                elem,
+                rev_kind,
+                depth,
+                block_rev,
+                allow_del_text,
+                child_scope.as_ref(),
+            );
             return;
         }
         match elem.kind {
@@ -753,15 +779,22 @@ impl<'a> BlockWalkCtx<'a> {
                 self.push_subdoc(elem);
             }
             NodeKind::ContentControl => {
-                self.walk_content_control_block(elem, depth, block_rev, allow_del_text);
-            }
-            NodeKind::Generic if is_alternate_content(elem) => {
-                if let Some(branch) = select_alternate_content_branch(elem) {
-                    self.walk_children(&branch.children, depth + 1, block_rev, allow_del_text);
-                }
+                self.walk_content_control_block(
+                    elem,
+                    depth,
+                    block_rev,
+                    allow_del_text,
+                    child_scope.as_ref(),
+                );
             }
             NodeKind::Generic if is_transparent_block_wrapper(elem) => {
-                self.walk_children(&elem.children, depth + 1, block_rev, allow_del_text);
+                self.walk_children(
+                    &elem.children,
+                    depth + 1,
+                    block_rev,
+                    allow_del_text,
+                    child_scope.as_ref(),
+                );
             }
             _ => {}
         }
@@ -843,17 +876,18 @@ impl<'a> BlockWalkCtx<'a> {
         depth: usize,
         block_rev: Option<&(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        scope: &MceScope,
     ) {
         let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
         match self.mode {
             MarkupViewMode::NoMarkup => {
                 if is_ins_like {
-                    self.walk_children(&elem.children, depth + 1, None, false);
+                    self.walk_children(&elem.children, depth + 1, None, false, scope);
                 }
             }
             MarkupViewMode::Original => {
                 if !is_ins_like {
-                    self.walk_children(&elem.children, depth + 1, None, true);
+                    self.walk_children(&elem.children, depth + 1, None, true, scope);
                 }
             }
             MarkupViewMode::SimpleMarkup => {
@@ -865,7 +899,13 @@ impl<'a> BlockWalkCtx<'a> {
                     } else {
                         block_rev.cloned()
                     };
-                    self.walk_children(&elem.children, depth + 1, next_rev.as_ref(), false);
+                    self.walk_children(
+                        &elem.children,
+                        depth + 1,
+                        next_rev.as_ref(),
+                        false,
+                        scope,
+                    );
                 }
             }
             MarkupViewMode::AllMarkup => {
@@ -882,10 +922,11 @@ impl<'a> BlockWalkCtx<'a> {
                         depth + 1,
                         next_rev.as_ref(),
                         allow_del_text,
+                        scope,
                     );
                 } else if visible {
                     let next_rev = (rev_kind, elem_author_opt(elem).map(str::to_owned));
-                    self.walk_children(&elem.children, depth + 1, Some(&next_rev), true);
+                    self.walk_children(&elem.children, depth + 1, Some(&next_rev), true, scope);
                 }
             }
         }
@@ -897,21 +938,37 @@ impl<'a> BlockWalkCtx<'a> {
         depth: usize,
         block_rev: Option<&(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        scope: &MceScope,
     ) {
         let mut meta = parse_sdt_metadata(sdt);
         let content = find_sdt_content(sdt);
         if let Some(m) = meta.as_mut()
             && let Some(c) = content
         {
-            m.block_full_text = Some(collect_block_sdt_plain_text(c, self.mode, allow_del_text));
-            m.block_has_picture = sdt_content_has_drawing(c, 0);
+            let content_scope = scope.push_element(c);
+            m.block_full_text = Some(collect_block_sdt_plain_text(
+                c,
+                self.mode,
+                allow_del_text,
+                &self.mce,
+                content_scope.as_ref(),
+            ));
+            m.block_has_picture =
+                sdt_content_has_drawing(c, &self.mce, content_scope.as_ref(), 0);
         }
         let pushed = meta.is_some();
         if let Some(m) = meta {
             self.active_sdts.push(m);
         }
         if let Some(c) = content {
-            self.walk_children(&c.children, depth + 1, block_rev, allow_del_text);
+            let content_scope = scope.push_element(c);
+            self.walk_children(
+                &c.children,
+                depth + 1,
+                block_rev,
+                allow_del_text,
+                content_scope.as_ref(),
+            );
         }
         if pushed {
             self.active_sdts.pop();
@@ -1132,7 +1189,11 @@ fn parse_sdt_date(date_elem: &OoxmlElement) -> SdtKind {
 
 fn parse_sdt_dropdown(list_elem: &OoxmlElement, sdt: &OoxmlElement, combo_box: bool) -> SdtKind {
     let raw_content = find_sdt_content(sdt)
-        .map(|c| collect_plain_text_shallow(c, MarkupViewMode::NoMarkup, false))
+        .map(|c| {
+            let mce = MceContext::standard();
+            let scope = MceScope::from_part_and_container(None, c);
+            collect_plain_text_shallow(c, MarkupViewMode::NoMarkup, false, &mce, &scope)
+        })
         .unwrap_or_default();
     let mut matched_display: Option<String> = None;
     let mut items = Vec::new();
@@ -1167,54 +1228,72 @@ fn collect_block_sdt_plain_text(
     content: &OoxmlElement,
     mode: MarkupViewMode,
     allow_del_text: bool,
+    mce: &MceContext,
+    scope: &MceScope,
 ) -> String {
-    let mut out = String::new();
-    let mut found_para = false;
-    collect_block_sdt_walk(content, 0, mode, allow_del_text, &mut found_para, &mut out);
-    if found_para {
-        out
+    let mut scan = SdtTextScan {
+        mce,
+        mode,
+        found_para: false,
+        out: String::new(),
+    };
+    scan.walk_block(content, 0, allow_del_text, scope);
+    if scan.found_para {
+        scan.out
     } else {
-        collect_plain_text_shallow(content, mode, allow_del_text)
+        collect_plain_text_shallow(content, mode, allow_del_text, mce, scope)
     }
 }
 
-fn collect_block_sdt_walk(
-    elem: &OoxmlElement,
-    depth: usize,
+struct SdtTextScan<'a> {
+    mce: &'a MceContext,
     mode: MarkupViewMode,
-    allow_del_text: bool,
-    found_para: &mut bool,
-    out: &mut String,
-) {
-    if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
-        return;
-    }
-    if elem.kind == NodeKind::Paragraph || elem.is_wml("p") {
-        *found_para = true;
-        let txt = collect_plain_text_shallow(elem, mode, allow_del_text);
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&txt);
-        return;
-    }
-    let next_del = if let Some(rev_kind) = block_revision_kind(elem) {
-        let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
-        let (walk, del) = match mode {
-            MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => (is_ins_like, false),
-            MarkupViewMode::Original => (!is_ins_like, true),
-            MarkupViewMode::AllMarkup => (true, allow_del_text || !is_ins_like),
-        };
-        if !walk {
+    found_para: bool,
+    out: String,
+}
+
+impl SdtTextScan<'_> {
+    fn walk_block(
+        &mut self,
+        elem: &OoxmlElement,
+        depth: usize,
+        allow_del_text: bool,
+        scope: &MceScope,
+    ) {
+        if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
             return;
         }
-        del
-    } else {
-        allow_del_text
-    };
-    for child in &elem.children {
-        if let Some(ce) = child.as_element() {
-            collect_block_sdt_walk(ce, depth + 1, mode, next_del, found_para, out);
+        if elem.kind == NodeKind::Paragraph || elem.is_wml("p") {
+            self.found_para = true;
+            let txt = collect_plain_text_shallow(elem, self.mode, allow_del_text, self.mce, scope);
+            if !self.out.is_empty() {
+                self.out.push('\n');
+            }
+            self.out.push_str(&txt);
+            return;
+        }
+        let next_del = if let Some(rev_kind) = block_revision_kind(elem) {
+            let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
+            let (walk, del) = match self.mode {
+                MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => (is_ins_like, false),
+                MarkupViewMode::Original => (!is_ins_like, true),
+                MarkupViewMode::AllMarkup => (true, allow_del_text || !is_ins_like),
+            };
+            if !walk {
+                return;
+            }
+            del
+        } else {
+            allow_del_text
+        };
+        let logical = self
+            .mce
+            .logical_children(&elem.children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            if let Some(ce) = item.node.as_element() {
+                let next_scope = item.scope.push_element(ce);
+                self.walk_block(ce, depth + 1, next_del, next_scope.as_ref());
+            }
         }
     }
 }
@@ -1223,123 +1302,90 @@ fn collect_plain_text_shallow(
     elem: &OoxmlElement,
     mode: MarkupViewMode,
     allow_del_text: bool,
+    mce: &MceContext,
+    scope: &MceScope,
 ) -> String {
-    let mut out = String::new();
-    collect_plain_text_walk(elem, 0, mode, allow_del_text, &mut out);
-    out
+    let mut scan = PlainTextScan {
+        mce,
+        mode,
+        out: String::new(),
+    };
+    scan.walk(elem, 0, allow_del_text, scope);
+    scan.out
 }
 
-fn collect_plain_text_walk(
-    elem: &OoxmlElement,
-    depth: usize,
+struct PlainTextScan<'a> {
+    mce: &'a MceContext,
     mode: MarkupViewMode,
-    allow_del_text: bool,
-    out: &mut String,
-) {
-    if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
-        return;
-    }
-    if let Some(rev_kind) = block_revision_kind(elem) {
-        let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
-        let (walk, next_del) = match mode {
-            MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => (is_ins_like, false),
-            MarkupViewMode::Original => (!is_ins_like, true),
-            MarkupViewMode::AllMarkup => (true, allow_del_text || !is_ins_like),
-        };
-        if walk {
-            for child in &elem.children {
-                if let Some(ce) = child.as_element() {
-                    collect_plain_text_walk(ce, depth + 1, mode, next_del, out);
+    out: String,
+}
+
+impl PlainTextScan<'_> {
+    fn walk(&mut self, elem: &OoxmlElement, depth: usize, allow_del_text: bool, scope: &MceScope) {
+        if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
+            return;
+        }
+        if let Some(rev_kind) = block_revision_kind(elem) {
+            let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
+            let (walk, next_del) = match self.mode {
+                MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => (is_ins_like, false),
+                MarkupViewMode::Original => (!is_ins_like, true),
+                MarkupViewMode::AllMarkup => (true, allow_del_text || !is_ins_like),
+            };
+            if walk {
+                self.walk_children(&elem.children, depth + 1, next_del, scope);
+            }
+            return;
+        }
+        if is_skipped_non_revision_inline(elem) {
+            return;
+        }
+        if elem.kind == NodeKind::Text
+            || elem.is_wml("t")
+            || (allow_del_text
+                && (elem.kind == NodeKind::DeletedText
+                    || (elem.kind == NodeKind::Generic && elem.is_wml("delText"))))
+        {
+            let logical =
+                self.mce
+                    .logical_children(&elem.children, scope, depth, MAX_INLINE_DEPTH);
+            for item in logical.iter(scope) {
+                if let Some(t) = item.node.as_text() {
+                    self.out.push_str(&t.value);
                 }
             }
+            return;
         }
-        return;
+        self.walk_children(&elem.children, depth + 1, allow_del_text, scope);
     }
-    if is_skipped_non_revision_inline(elem) {
-        return;
-    }
-    if elem.kind == NodeKind::Text
-        || (allow_del_text
-            && (elem.kind == NodeKind::DeletedText
-                || (elem.kind == NodeKind::Generic && elem.is_wml("delText"))))
-    {
-        for child in &elem.children {
-            if let Some(t) = child.as_text() {
-                out.push_str(&t.value);
+
+    fn walk_children(
+        &mut self,
+        children: &[OoxmlNode],
+        depth: usize,
+        allow_del_text: bool,
+        scope: &MceScope,
+    ) {
+        let logical = self
+            .mce
+            .logical_children(children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            if let Some(ce) = item.node.as_element() {
+                let next_scope = item.scope.push_element(ce);
+                self.walk(ce, depth, allow_del_text, next_scope.as_ref());
             }
         }
-        return;
-    }
-    for child in &elem.children {
-        if let Some(ce) = child.as_element() {
-            collect_plain_text_walk(ce, depth + 1, mode, allow_del_text, out);
-        }
     }
 }
 
-fn is_alternate_content(elem: &OoxmlElement) -> bool {
-    elem.namespace == XmlNamespace::Mc && elem.local_name.as_ref() == "AlternateContent"
-}
-
-fn is_supported_mc_requires_token(token: &str) -> bool {
-    matches!(
-        token,
-        "wps"
-            | "wpg"
-            | "wpc"
-            | "w14"
-            | "w15"
-            | "w16"
-            | "w16se"
-            | "w16cid"
-            | "w16cex"
-            | "a14"
-            | "asvg"
-            | "wp14"
-            | "cx"
-    )
-}
-
-fn select_alternate_content_branch(ac: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
-    let mut fallback: Option<&Arc<OoxmlElement>> = None;
-    for child in &ac.children {
-        let OoxmlNode::Element(ce) = child else {
-            continue;
-        };
-        if ce.namespace != XmlNamespace::Mc {
-            continue;
-        }
-        match ce.local_name.as_ref() {
-            "Choice" => {
-                let requires = ce
-                    .attributes
-                    .iter()
-                    .find(|a| a.local_name.as_ref() == "Requires")
-                    .map(|a| a.value.as_ref());
-                let supported = requires.is_none_or(|raw| {
-                    raw.split_whitespace()
-                        .all(is_supported_mc_requires_token)
-                });
-                if supported {
-                    return Some(ce);
-                }
-            }
-            "Fallback" if fallback.is_none() => {
-                fallback = Some(ce);
-            }
-            _ => {}
-        }
-    }
-    fallback
-}
-
-fn sdt_content_has_drawing(elem: &OoxmlElement, depth: usize) -> bool {
+fn sdt_content_has_drawing(
+    elem: &OoxmlElement,
+    mce: &MceContext,
+    scope: &MceScope,
+    depth: usize,
+) -> bool {
     if depth > MAX_INLINE_DEPTH {
         return false;
-    }
-    if is_alternate_content(elem) {
-        return select_alternate_content_branch(elem)
-            .is_some_and(|branch| sdt_content_has_drawing(branch, depth + 1));
     }
     if matches!(
         elem.kind,
@@ -1347,13 +1393,17 @@ fn sdt_content_has_drawing(elem: &OoxmlElement, depth: usize) -> bool {
             | NodeKind::InlineDrawing
             | NodeKind::AnchoredDrawing
             | NodeKind::PictureBlip
-    ) {
+    ) || elem.is_wml("drawing")
+    {
         return true;
     }
-    elem.children
-        .iter()
-        .filter_map(OoxmlNode::as_element)
-        .any(|c| sdt_content_has_drawing(c, depth + 1))
+    let logical = mce.logical_children(&elem.children, scope, depth, MAX_INLINE_DEPTH);
+    logical.iter(scope).any(|item| {
+        item.node.as_element().is_some_and(|c| {
+            let next_scope = item.scope.push_element(c);
+            sdt_content_has_drawing(c, mce, next_scope.as_ref(), depth + 1)
+        })
+    })
 }
 
 fn compute_sdt_validation_error(meta: &SdtMetadata, eff_val: &str) -> Option<String> {
@@ -1634,6 +1684,7 @@ pub fn walk_paragraph_inlines_for_mode(
 
     let (block_rev_dec, ppr_change_author) = detect_ppr_and_block_change_author(paragraph, &markup);
 
+    let para_scope = MceScope::from_part_and_container(pkg.part(part_id), paragraph);
     let mut ctx = InlineWalkContext {
         pkg,
         part_id,
@@ -1642,6 +1693,7 @@ pub fn walk_paragraph_inlines_for_mode(
         mode: markup.mode,
         filter: markup.filter,
         catalog: markup.catalog,
+        mce: MceContext::standard(),
         collect_comments,
         collect_changes,
         open_comments,
@@ -1667,6 +1719,7 @@ pub fn walk_paragraph_inlines_for_mode(
             active_rev: block_rev_dec,
             allow_del_text: markup.block_allow_del_text,
         },
+        &para_scope,
     );
 
     if collect_comments {
@@ -1773,14 +1826,16 @@ pub(crate) fn scan_paragraph_bookmarks_and_refs_for_mode(
     mode: MarkupViewMode,
     filter: &MarkupFilter,
 ) -> (Vec<String>, BTreeSet<String>) {
+    let scope = MceScope::from_part_and_container(None, paragraph);
     let mut scan = ParaBookmarkRefScan {
         mode,
         filter,
+        mce: MceContext::standard(),
         bookmarks: Vec::new(),
         ref_targets: BTreeSet::new(),
         field_stack: crate::fields::RefFieldInstrStack::new(),
     };
-    scan.walk_children(&paragraph.children, 0, false);
+    scan.walk_children(&paragraph.children, 0, false, &scope);
     scan.field_stack.finish(&mut scan.ref_targets);
     (scan.bookmarks, scan.ref_targets)
 }
@@ -1788,47 +1843,64 @@ pub(crate) fn scan_paragraph_bookmarks_and_refs_for_mode(
 struct ParaBookmarkRefScan<'a> {
     mode: MarkupViewMode,
     filter: &'a MarkupFilter,
+    mce: MceContext,
     bookmarks: Vec<String>,
     ref_targets: BTreeSet<String>,
     field_stack: crate::fields::RefFieldInstrStack,
 }
 
 impl<'a> ParaBookmarkRefScan<'a> {
-    fn walk_children(&mut self, children: &[OoxmlNode], depth: usize, allow_del: bool) {
+    fn walk_children(
+        &mut self,
+        children: &[OoxmlNode],
+        depth: usize,
+        allow_del: bool,
+        scope: &MceScope,
+    ) {
         if depth > MAX_INLINE_DEPTH {
             return;
         }
-        for node in children {
-            if let OoxmlNode::Element(elem) = node {
-                self.walk_element(elem, depth + 1, allow_del);
+        let logical = self
+            .mce
+            .logical_children(children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            if let Some(elem) = item.node.as_element() {
+                self.walk_element(elem, depth + 1, allow_del, item.scope);
             }
         }
     }
 
-    fn walk_element(&mut self, elem: &OoxmlElement, depth: usize, allow_del: bool) {
+    fn walk_element(
+        &mut self,
+        elem: &OoxmlElement,
+        depth: usize,
+        allow_del: bool,
+        scope: &MceScope,
+    ) {
         if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
             return;
         }
+        let child_scope = scope.push_element(elem);
         if let Some(rev_kind) = block_revision_kind(elem) {
             let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
             match self.mode {
                 MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => {
                     if is_ins_like {
-                        self.walk_children(&elem.children, depth, false);
+                        self.walk_children(&elem.children, depth, false, child_scope.as_ref());
                     }
                 }
                 MarkupViewMode::Original => {
                     if !is_ins_like {
-                        self.walk_children(&elem.children, depth, true);
+                        self.walk_children(&elem.children, depth, true, child_scope.as_ref());
                     }
                 }
                 MarkupViewMode::AllMarkup => {
                     let visible = self.filter.show_insertions_deletions
                         && rev_author_visible(elem, self.filter);
                     if is_ins_like {
-                        self.walk_children(&elem.children, depth, allow_del);
+                        self.walk_children(&elem.children, depth, allow_del, child_scope.as_ref());
                     } else if visible {
-                        self.walk_children(&elem.children, depth, true);
+                        self.walk_children(&elem.children, depth, true, child_scope.as_ref());
                     }
                 }
             }
@@ -1839,50 +1911,53 @@ impl<'a> ParaBookmarkRefScan<'a> {
         }
         match elem.kind {
             NodeKind::BookmarkStart => self.record_bookmark(elem),
-            NodeKind::Hyperlink => self.walk_children(&elem.children, depth, allow_del),
+            NodeKind::Hyperlink => {
+                self.walk_children(&elem.children, depth, allow_del, child_scope.as_ref());
+            }
             NodeKind::ContentControl => {
                 if let Some(content) = find_sdt_content(elem) {
-                    self.walk_children(&content.children, depth, allow_del);
+                    let c_scope = child_scope.push_element(content);
+                    self.walk_children(&content.children, depth, allow_del, c_scope.as_ref());
                 }
             }
             NodeKind::FldSimple => {
                 if let Some(instr) = elem.wml_attr("instr") {
                     self.field_stack.simple(instr, &mut self.ref_targets);
                 }
-                self.walk_children(&elem.children, depth, allow_del);
+                self.walk_children(&elem.children, depth, allow_del, child_scope.as_ref());
             }
-            NodeKind::Run => self.walk_run(elem, allow_del),
-            NodeKind::Generic => self.walk_generic(elem, depth, allow_del),
+            NodeKind::Run => self.walk_run(elem, depth, allow_del, child_scope.as_ref()),
+            NodeKind::Generic => self.walk_generic(elem, depth, allow_del, child_scope.as_ref()),
             _ => {}
         }
     }
 
-    fn walk_generic(&mut self, elem: &OoxmlElement, depth: usize, allow_del: bool) {
+    fn walk_generic(
+        &mut self,
+        elem: &OoxmlElement,
+        depth: usize,
+        allow_del: bool,
+        scope: &MceScope,
+    ) {
         if crate::omml::is_omml_root(elem) || elem.is_wml("drawing") {
             return;
         }
-        if is_alternate_content(elem) {
-            if let Some(branch) = select_alternate_content_branch(elem) {
-                self.walk_children(&branch.children, depth, allow_del);
-            }
-            return;
-        }
         if elem.is_wml("r") {
-            self.walk_run(elem, allow_del);
+            self.walk_run(elem, depth, allow_del, scope);
         } else if elem.is_wml("bookmarkStart") {
             self.record_bookmark(elem);
         } else if elem.is_wml("fldSimple") {
             if let Some(instr) = elem.wml_attr("instr") {
                 self.field_stack.simple(instr, &mut self.ref_targets);
             }
-            self.walk_children(&elem.children, depth, allow_del);
+            self.walk_children(&elem.children, depth, allow_del, scope);
         } else if elem.namespace == XmlNamespace::Wml
             && matches!(
                 elem.local_name.as_ref(),
                 "smartTag" | "customXml" | "dir" | "bdo"
             )
         {
-            self.walk_children(&elem.children, depth, allow_del);
+            self.walk_children(&elem.children, depth, allow_del, scope);
         }
     }
 
@@ -1894,9 +1969,12 @@ impl<'a> ParaBookmarkRefScan<'a> {
         }
     }
 
-    fn walk_run(&mut self, run: &OoxmlElement, allow_del: bool) {
-        for child in &run.children {
-            let Some(ce) = child.as_element() else {
+    fn walk_run(&mut self, run: &OoxmlElement, depth: usize, allow_del: bool, scope: &MceScope) {
+        let logical = self
+            .mce
+            .logical_children(&run.children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            let Some(ce) = item.node.as_element() else {
                 continue;
             };
             if is_skipped_non_revision_run_child(ce) {
@@ -1915,8 +1993,15 @@ impl<'a> ParaBookmarkRefScan<'a> {
                 || (ce.kind == NodeKind::Generic
                     && (ce.is_wml("instrText") || (allow_del && ce.is_wml("delInstrText"))))
             {
-                for node in &ce.children {
-                    if let Some(t) = node.as_text() {
+                let ce_scope = item.scope.push_element(ce);
+                let text_logical = self.mce.logical_children(
+                    &ce.children,
+                    ce_scope.as_ref(),
+                    depth,
+                    MAX_INLINE_DEPTH,
+                );
+                for tn in text_logical.iter(ce_scope.as_ref()) {
+                    if let Some(t) = tn.node.as_text() {
                         self.field_stack.push_instr(&t.value);
                     }
                 }
@@ -1941,6 +2026,7 @@ struct InlineWalkContext<'a> {
     mode: MarkupViewMode,
     filter: &'a MarkupFilter,
     catalog: Option<&'a MarkupCatalog>,
+    mce: MceContext,
     collect_comments: bool,
     collect_changes: bool,
     open_comments: &'a mut Vec<String>,
@@ -2012,20 +2098,26 @@ impl<'a> InlineWalkContext<'a> {
         }
     }
 
-    fn collect_comment_markers_only(&mut self, elem: &OoxmlElement, depth: usize) {
+    fn collect_comment_markers_only(
+        &mut self,
+        elem: &OoxmlElement,
+        depth: usize,
+        scope: &MceScope,
+    ) {
         if !self.collect_comments || depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
             return;
         }
-        if is_alternate_content(elem) {
-            if let Some(branch) = select_alternate_content_branch(elem) {
-                self.collect_comment_markers_only(branch, depth + 1);
-            }
-            return;
-        }
-        for child in &elem.children {
-            if let Some(ce) = child.as_element() {
+        let child_scope = scope.push_element(elem);
+        let logical = self.mce.logical_children(
+            &elem.children,
+            child_scope.as_ref(),
+            depth,
+            MAX_INLINE_DEPTH,
+        );
+        for item in logical.iter(child_scope.as_ref()) {
+            if let Some(ce) = item.node.as_element() {
                 self.handle_comment_marker(ce);
-                self.collect_comment_markers_only(ce, depth + 1);
+                self.collect_comment_markers_only(ce, depth + 1, item.scope);
             }
         }
     }
@@ -2063,15 +2155,19 @@ impl<'a> InlineWalkContext<'a> {
         children: &[OoxmlNode],
         depth: usize,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
         if depth > MAX_INLINE_DEPTH {
             return;
         }
-        for node in children {
-            let OoxmlNode::Element(elem) = node else {
+        let logical = self
+            .mce
+            .logical_children(children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            let Some(elem) = item.node.as_element() else {
                 continue;
             };
-            self.walk_element(elem, depth + 1, state);
+            self.walk_element(elem, depth + 1, state, item.scope);
         }
     }
 
@@ -2080,6 +2176,7 @@ impl<'a> InlineWalkContext<'a> {
         elem: &Arc<OoxmlElement>,
         depth: usize,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
         if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
             return;
@@ -2087,18 +2184,19 @@ impl<'a> InlineWalkContext<'a> {
         self.handle_comment_marker(elem);
 
         if let Some(rev_kind) = block_revision_kind(elem) {
-            self.walk_revision_wrapper(elem, rev_kind, depth, state);
+            self.walk_revision_wrapper(elem, rev_kind, depth, state, scope);
             return;
         }
         if is_skipped_non_revision_inline(elem) {
-            self.collect_comment_markers_only(elem, depth);
+            self.collect_comment_markers_only(elem, depth, scope);
             return;
         }
+        let child_scope = scope.push_element(elem);
         if elem.kind == NodeKind::DeletedText
             || (elem.kind == NodeKind::Generic && elem.is_wml("delText"))
         {
             if state.allow_del_text {
-                self.push_text_elem(elem, self.default_run_style, false, state);
+                self.push_text_elem(elem, self.default_run_style, false, state, child_scope.as_ref());
             }
             return;
         }
@@ -2116,12 +2214,13 @@ impl<'a> InlineWalkContext<'a> {
                         hyperlink: next_link,
                         ..state
                     },
+                    child_scope.as_ref(),
                 );
             }
-            NodeKind::ContentControl => self.walk_inline_sdt(elem, depth, state),
-            NodeKind::FldSimple => self.walk_fld_simple(elem, depth, state),
-            NodeKind::Run => self.walk_run(elem, depth, state),
-            NodeKind::Generic => self.walk_generic_inline(elem, depth, state),
+            NodeKind::ContentControl => self.walk_inline_sdt(elem, depth, state, child_scope.as_ref()),
+            NodeKind::FldSimple => self.walk_fld_simple(elem, depth, state, child_scope.as_ref()),
+            NodeKind::Run => self.walk_run(elem, depth, state, child_scope.as_ref()),
+            NodeKind::Generic => self.walk_generic_inline(elem, depth, state, child_scope.as_ref()),
             _ => {}
         }
     }
@@ -2132,7 +2231,9 @@ impl<'a> InlineWalkContext<'a> {
         rev_kind: RevisionKind,
         depth: usize,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
+        let child_scope = scope.push_element(elem);
         let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
         match self.mode {
             MarkupViewMode::NoMarkup => {
@@ -2145,6 +2246,7 @@ impl<'a> InlineWalkContext<'a> {
                             allow_del_text: false,
                             ..state
                         },
+                        child_scope.as_ref(),
                     );
                 }
             }
@@ -2161,6 +2263,7 @@ impl<'a> InlineWalkContext<'a> {
                             allow_del_text: false,
                             ..state
                         },
+                        child_scope.as_ref(),
                     );
                     if visible {
                         self.change_markers.push(ParaChangeMarker {
@@ -2177,7 +2280,7 @@ impl<'a> InlineWalkContext<'a> {
                             author_color: self.elem_author_color(elem),
                         });
                     }
-                    self.collect_comment_markers_only(elem, depth);
+                    self.collect_comment_markers_only(elem, depth, scope);
                 }
             }
             MarkupViewMode::Original => {
@@ -2190,6 +2293,7 @@ impl<'a> InlineWalkContext<'a> {
                             allow_del_text: true,
                             ..state
                         },
+                        child_scope.as_ref(),
                     );
                 }
             }
@@ -2214,6 +2318,7 @@ impl<'a> InlineWalkContext<'a> {
                             active_rev: effective,
                             ..state
                         },
+                        child_scope.as_ref(),
                     );
                     if visible {
                         self.change_markers.push(ParaChangeMarker {
@@ -2236,6 +2341,7 @@ impl<'a> InlineWalkContext<'a> {
                             allow_del_text: true,
                             ..state
                         },
+                        child_scope.as_ref(),
                     );
                     self.change_markers.push(ParaChangeMarker {
                         utf16_start: start,
@@ -2243,7 +2349,7 @@ impl<'a> InlineWalkContext<'a> {
                         author_color,
                     });
                 } else {
-                    self.collect_comment_markers_only(elem, depth);
+                    self.collect_comment_markers_only(elem, depth, scope);
                 }
             }
         }
@@ -2254,13 +2360,8 @@ impl<'a> InlineWalkContext<'a> {
         elem: &Arc<OoxmlElement>,
         depth: usize,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
-        if is_alternate_content(elem) {
-            if let Some(branch) = select_alternate_content_branch(elem) {
-                self.walk_children(&branch.children, depth, state);
-            }
-            return;
-        }
         if crate::omml::is_omml_root(elem) {
             self.push_math_token(elem, self.default_run_style, false, state.active_rev);
             return;
@@ -2270,13 +2371,13 @@ impl<'a> InlineWalkContext<'a> {
             return;
         }
         if elem.is_wml("r") {
-            self.walk_run(elem, depth, state);
+            self.walk_run(elem, depth, state, scope);
             return;
         }
         if elem.namespace == XmlNamespace::Wml
             && matches!(elem.local_name.as_ref(), "smartTag" | "customXml")
         {
-            self.walk_children(&elem.children, depth, state);
+            self.walk_children(&elem.children, depth, state, scope);
             return;
         }
         if elem.is_wml("dir") || elem.is_wml("bdo") {
@@ -2298,6 +2399,7 @@ impl<'a> InlineWalkContext<'a> {
                     bidi_dir: next_dir,
                     ..state
                 },
+                scope,
             );
         }
     }
@@ -2307,12 +2409,26 @@ impl<'a> InlineWalkContext<'a> {
         sdt: &OoxmlElement,
         depth: usize,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
         let meta = parse_sdt_metadata(sdt);
-        let fallback_text = find_sdt_content(sdt)
-            .map(|c| collect_plain_text_shallow(c, self.mode, state.allow_del_text))
+        let content = find_sdt_content(sdt);
+        let fallback_text = content
+            .map(|c| {
+                let c_scope = scope.push_element(c);
+                collect_plain_text_shallow(
+                    c,
+                    self.mode,
+                    state.allow_del_text,
+                    &self.mce,
+                    c_scope.as_ref(),
+                )
+            })
             .unwrap_or_default();
-        let has_picture = find_sdt_content(sdt).is_some_and(|c| sdt_content_has_drawing(c, 0));
+        let has_picture = content.is_some_and(|c| {
+            let c_scope = scope.push_element(c);
+            sdt_content_has_drawing(c, &self.mce, c_scope.as_ref(), 0)
+        });
         let ctrl_idx = if let Some(m) = meta
             && m.is_form_eligible
         {
@@ -2323,8 +2439,9 @@ impl<'a> InlineWalkContext<'a> {
             None
         };
         let start_u16 = self.utf16_cursor;
-        if let Some(content) = find_sdt_content(sdt) {
-            self.walk_children(&content.children, depth, state);
+        if let Some(content) = content {
+            let c_scope = scope.push_element(content);
+            self.walk_children(&content.children, depth, state, c_scope.as_ref());
         }
         let end_u16 = self.utf16_cursor;
         if let Some(idx) = ctrl_idx {
@@ -2337,11 +2454,12 @@ impl<'a> InlineWalkContext<'a> {
         elem: &OoxmlElement,
         depth: usize,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
         let instr = elem.wml_attr("instr").unwrap_or("").to_owned();
         let start_utf16 = self.utf16_cursor;
         let saved_tokens = std::mem::take(&mut self.tokens);
-        self.walk_children(&elem.children, depth, state);
+        self.walk_children(&elem.children, depth, state, scope);
         let cached_tokens = std::mem::replace(&mut self.tokens, saved_tokens);
         let cached_utf16_len = self.utf16_cursor.saturating_sub(start_utf16);
         let style =
@@ -2358,7 +2476,13 @@ impl<'a> InlineWalkContext<'a> {
         });
     }
 
-    fn walk_run(&mut self, run: &OoxmlElement, depth: usize, state: InlineInheritedState<'_>) {
+    fn walk_run(
+        &mut self,
+        run: &OoxmlElement,
+        depth: usize,
+        state: InlineInheritedState<'_>,
+        scope: &MceScope,
+    ) {
         if depth > MAX_INLINE_DEPTH {
             return;
         }
@@ -2391,9 +2515,12 @@ impl<'a> InlineWalkContext<'a> {
         };
 
         let start_u16 = self.utf16_cursor;
-        for child in &run.children {
-            if let OoxmlNode::Element(ce) = child {
-                self.walk_run_child(ce, depth, &run_style, vanish, child_state);
+        let logical = self
+            .mce
+            .logical_children(&run.children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            if let OoxmlNode::Element(ce) = item.node {
+                self.walk_run_child(ce, depth, &run_style, vanish, child_state, item.scope);
             }
         }
         if let Some(author_color) = fmt_author {
@@ -2412,6 +2539,7 @@ impl<'a> InlineWalkContext<'a> {
         run_style: &ResolvedRunStyle,
         vanish: bool,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
         if depth > MAX_INLINE_DEPTH {
             return;
@@ -2422,15 +2550,18 @@ impl<'a> InlineWalkContext<'a> {
         }
         if let Some(rev_kind) = block_revision_kind(ce) {
             if depth < MAX_INLINE_DEPTH {
-                self.walk_revision_wrapper(ce, rev_kind, depth + 1, state);
+                self.walk_revision_wrapper(ce, rev_kind, depth + 1, state, scope);
             }
             return;
         }
+        let child_scope = scope.push_element(ce);
         match ce.kind {
-            NodeKind::Text => self.push_text_elem(ce, run_style, vanish, state),
+            NodeKind::Text => {
+                self.push_text_elem(ce, run_style, vanish, state, child_scope.as_ref());
+            }
             NodeKind::DeletedText => {
                 if state.allow_del_text {
-                    self.push_text_elem(ce, run_style, vanish, state);
+                    self.push_text_elem(ce, run_style, vanish, state, child_scope.as_ref());
                 }
             }
             NodeKind::Tab => self.push_tab_token(ce.id, run_style, vanish, state),
@@ -2443,7 +2574,9 @@ impl<'a> InlineWalkContext<'a> {
             NodeKind::NoteRef => self.push_note_ref_marker_token(ce, run_style, vanish, state),
             NodeKind::FldChar => self.push_fld_char_token(ce, run_style),
             NodeKind::InstrText => self.push_instr_text_token(ce, run_style),
-            NodeKind::Generic => self.walk_generic_run_child(ce, depth, run_style, vanish, state),
+            NodeKind::Generic => {
+                self.walk_generic_run_child(ce, run_style, vanish, state, child_scope.as_ref());
+            }
             _ => {}
         }
     }
@@ -2451,80 +2584,33 @@ impl<'a> InlineWalkContext<'a> {
     fn walk_generic_run_child(
         &mut self,
         ce: &Arc<OoxmlElement>,
-        depth: usize,
         run_style: &ResolvedRunStyle,
         vanish: bool,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
-        if is_alternate_content(ce) {
-            if let Some(branch) = select_alternate_content_branch(ce) {
-                for child in &branch.children {
-                    if let OoxmlNode::Element(bce) = child {
-                        self.walk_run_child(bce, depth + 1, run_style, vanish, state);
-                    }
-                }
-            }
-            return;
-        }
-        if ce.is_wml("delText") {
+        if ce.is_wml("t") {
+            self.push_text_elem(ce, run_style, vanish, state, scope);
+        } else if ce.is_wml("tab") {
+            self.push_tab_token(ce.id, run_style, vanish, state);
+        } else if ce.is_wml("br") || ce.is_wml("cr") {
+            self.push_break_token(ce, run_style, vanish, state.active_rev);
+        } else if ce.is_wml("delText") {
             if state.allow_del_text {
-                self.push_text_elem(ce, run_style, vanish, state);
+                self.push_text_elem(ce, run_style, vanish, state, scope);
             }
         } else if ce.is_wml("delInstrText") {
             if state.allow_del_text {
                 self.push_instr_text_token(ce, run_style);
             }
         } else if ce.is_wml("noBreakHyphen") {
-            let start = self.utf16_cursor;
-            self.utf16_cursor = self.utf16_cursor.saturating_add(1);
-            self.tokens.push(InlineToken::Text {
-                node_id: ce.id,
-                text: "\u{2011}".to_owned(),
-                utf16_start: start,
-                utf16_len: 1,
-                style: run_style.clone(),
-                hyperlink: state.hyperlink.cloned(),
-                vanish,
-                bidi_dir: state.bidi_dir,
-                revision_decoration: state.active_rev,
-            });
+            self.push_no_break_hyphen_token(ce.id, run_style, vanish, state);
         } else if ce.is_wml("softHyphen") {
-            let start = self.utf16_cursor;
-            self.utf16_cursor = self.utf16_cursor.saturating_add(1);
-            self.tokens.push(InlineToken::SoftHyphen {
-                node_id: ce.id,
-                utf16_start: start,
-                style: run_style.clone(),
-                vanish,
-                revision_decoration: state.active_rev,
-            });
+            self.push_soft_hyphen_token(ce.id, run_style, vanish, state);
         } else if ce.is_wml("sym") {
-            let start = self.utf16_cursor;
-            self.utf16_cursor = self.utf16_cursor.saturating_add(1);
-            let font_family = ce.wml_attr("font").map(Arc::from);
-            let glyph_char = decode_symbol_elem(ce, font_family.as_deref());
-            self.tokens.push(InlineToken::Symbol {
-                node_id: ce.id,
-                glyph_char,
-                font_family,
-                utf16_start: start,
-                style: run_style.clone(),
-                hyperlink: state.hyperlink.cloned(),
-                vanish,
-                revision_decoration: state.active_rev,
-            });
+            self.push_sym_token(ce, run_style, vanish, state);
         } else if ce.is_wml("ptab") {
-            let start = self.utf16_cursor;
-            self.utf16_cursor = self.utf16_cursor.saturating_add(1);
-            self.tokens.push(InlineToken::PositionalTab {
-                node_id: ce.id,
-                utf16_start: start,
-                spec: PositionalTabSpec::from_wml_elem(ce),
-                style: run_style.clone(),
-                hyperlink: state.hyperlink.cloned(),
-                vanish,
-                revision_decoration: state.active_rev,
-            });
+            self.push_ptab_token(ce, run_style, vanish, state);
         } else if ce.is_wml("fldChar") {
             self.push_fld_char_token(ce, run_style);
         } else if ce.is_wml("instrText") {
@@ -2535,9 +2621,96 @@ impl<'a> InlineWalkContext<'a> {
             self.push_pict_token(ce, run_style, vanish, state.active_rev);
         } else if ce.is_wml("object") {
             self.push_embedded_object_token(ce, run_style, vanish, state.active_rev);
+        } else if ce.is_wml("footnoteReference") || ce.is_wml("endnoteReference") {
+            self.push_note_ref_token(ce, run_style, vanish, state);
+        } else if ce.is_wml("footnoteRef") || ce.is_wml("endnoteRef") {
+            self.push_note_ref_marker_token(ce, run_style, vanish, state);
         } else if crate::omml::is_omml_root(ce) {
             self.push_math_token(ce, run_style, vanish, state.active_rev);
         }
+    }
+
+    fn push_no_break_hyphen_token(
+        &mut self,
+        node_id: NodeId,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        state: InlineInheritedState<'_>,
+    ) {
+        let start = self.utf16_cursor;
+        self.utf16_cursor = self.utf16_cursor.saturating_add(1);
+        self.tokens.push(InlineToken::Text {
+            node_id,
+            text: "\u{2011}".to_owned(),
+            utf16_start: start,
+            utf16_len: 1,
+            style: run_style.clone(),
+            hyperlink: state.hyperlink.cloned(),
+            vanish,
+            bidi_dir: state.bidi_dir,
+            revision_decoration: state.active_rev,
+        });
+    }
+
+    fn push_soft_hyphen_token(
+        &mut self,
+        node_id: NodeId,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        state: InlineInheritedState<'_>,
+    ) {
+        let start = self.utf16_cursor;
+        self.utf16_cursor = self.utf16_cursor.saturating_add(1);
+        self.tokens.push(InlineToken::SoftHyphen {
+            node_id,
+            utf16_start: start,
+            style: run_style.clone(),
+            vanish,
+            revision_decoration: state.active_rev,
+        });
+    }
+
+    fn push_sym_token(
+        &mut self,
+        ce: &OoxmlElement,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        state: InlineInheritedState<'_>,
+    ) {
+        let start = self.utf16_cursor;
+        self.utf16_cursor = self.utf16_cursor.saturating_add(1);
+        let font_family = ce.wml_attr("font").map(Arc::from);
+        let glyph_char = decode_symbol_elem(ce, font_family.as_deref());
+        self.tokens.push(InlineToken::Symbol {
+            node_id: ce.id,
+            glyph_char,
+            font_family,
+            utf16_start: start,
+            style: run_style.clone(),
+            hyperlink: state.hyperlink.cloned(),
+            vanish,
+            revision_decoration: state.active_rev,
+        });
+    }
+
+    fn push_ptab_token(
+        &mut self,
+        ce: &OoxmlElement,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        state: InlineInheritedState<'_>,
+    ) {
+        let start = self.utf16_cursor;
+        self.utf16_cursor = self.utf16_cursor.saturating_add(1);
+        self.tokens.push(InlineToken::PositionalTab {
+            node_id: ce.id,
+            utf16_start: start,
+            spec: PositionalTabSpec::from_wml_elem(ce),
+            style: run_style.clone(),
+            hyperlink: state.hyperlink.cloned(),
+            vanish,
+            revision_decoration: state.active_rev,
+        });
     }
 
     fn push_text_elem(
@@ -2546,10 +2719,14 @@ impl<'a> InlineWalkContext<'a> {
         run_style: &ResolvedRunStyle,
         vanish: bool,
         state: InlineInheritedState<'_>,
+        scope: &MceScope,
     ) {
         let mut text = String::new();
-        for child in &elem.children {
-            if let Some(t) = child.as_text() {
+        let logical = self
+            .mce
+            .logical_children(&elem.children, scope, 0, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            if let Some(t) = item.node.as_text() {
                 text.push_str(&t.value);
             }
         }
@@ -3492,5 +3669,84 @@ mod tests {
                 "chapters/ch4.docx",
             ]
         );
+    }
+
+    #[test]
+    fn walker_unwraps_process_content_and_nested_alternate_content_losslessly() {
+        let mc_ns = rocx_store::MC_NS;
+        let wps_ns = rocx_store::WPS_NS;
+        let w14_ns = rocx_store::W14_NS;
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{mc_ns}" xmlns:wps="{wps_ns}" xmlns:w14="{w14_ns}"
+              xmlns:ext="urn:example:ext" xmlns:qual="urn:example:qual"
+              mc:Ignorable="ext qual" mc:ProcessContent="ext:* qual:keep">
+              <w:body>
+                <ext:blockWrap>
+                  <w:p>
+                    <ext:inlineWrap><w:r><w:t>Wild</w:t></w:r></ext:inlineWrap>
+                    <qual:keep><w:r><w:t>Qual</w:t></w:r></qual:keep>
+                    <qual:drop><w:r><w:t>Dropped</w:t></w:r></qual:drop>
+                    <mc:AlternateContent>
+                      <mc:Choice Requires="qual"><w:r><w:t>Bad1</w:t></w:r></mc:Choice>
+                      <mc:Choice Requires="wps w14">
+                        <mc:AlternateContent>
+                          <mc:Choice Requires="qual"><w:r><w:t>Bad2</w:t></w:r></mc:Choice>
+                          <mc:Fallback><w:r><w:t>NestedOk</w:t></w:r></mc:Fallback>
+                        </mc:AlternateContent>
+                      </mc:Choice>
+                      <mc:Fallback><w:r><w:t>OuterFb</w:t></w:r></mc:Fallback>
+                    </mc:AlternateContent>
+                  </w:p>
+                </ext:blockWrap>
+                <qual:dropBlock><w:p><w:r><w:t>SkippedBlock</w:t></w:r></w:p></qual:dropBlock>
+              </w:body>
+            </w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+
+        let body = pkg
+            .main_part()
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == rocx_store::NodeKind::Body)
+            .expect("body");
+        let (blocks, _) = super::walk_story_blocks_with_package_for_mode(
+            &pkg,
+            pkg.main_part_id(),
+            body,
+            MarkupViewMode::NoMarkup,
+            &MarkupFilter::default(),
+        );
+        assert_eq!(blocks.len(), 1);
+        let StoryBlock::Paragraph(sp) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        let theme = crate::theme::ThemeCatalog::default();
+        let compat = crate::compat::CompatibilityProfile::default();
+        let cascade = crate::cascade::StyleCascade::from_package(&pkg, &theme, &compat);
+        let para_style = cascade.resolve_paragraph(None, None, None);
+        let walked = super::walk_paragraph_inlines(
+            &pkg,
+            pkg.main_part_id(),
+            &cascade,
+            &para_style,
+            &sp.element,
+        );
+        let texts: String = walked
+            .tokens
+            .iter()
+            .filter_map(|tok| match tok {
+                InlineToken::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, "WildQualNestedOk");
     }
 }

@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use crate::namespaces::{WML_NS, XmlNamespace};
 use crate::serialize::{
     default_namespace_bindings, extended_bindings, inherited_preserve_of,
-    normalized_element_attributes, resolved_prefix_namespace_set, resolved_qname_token,
-    significant_children,
+    normalized_element_attributes, resolved_mc_name_match_token, resolved_prefix_namespace_set,
+    resolved_qname_token, significant_children,
 };
 use crate::tree::classify::{is_mc_prefix_list_attr, is_mc_qname_list_attr};
 use crate::tree::{NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart};
@@ -66,7 +66,7 @@ fn canonical_qname_attr_value(
     if is_mc_qname_list_attr(attr) {
         let mut tokens = Vec::new();
         for token in attr.value.split_whitespace() {
-            match resolved_qname_token(token, bindings) {
+            match resolved_mc_name_match_token(token, bindings) {
                 Ok((ns, local)) => {
                     tokens.push(json!([ns.as_str(), local]).to_string());
                 }

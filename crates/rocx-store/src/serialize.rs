@@ -11,7 +11,7 @@ use crate::namespaces::{
 };
 use crate::tree::classify::{
     is_mc_prefix_list_attr, is_mc_qname_list_attr, is_qname_valued_attr, is_xml_indentation,
-    split_qname_token,
+    split_mc_name_match_token, split_qname_token,
 };
 use crate::tree::repair::{own_xml_space, serialized_property_order};
 use crate::tree::{NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart};
@@ -164,6 +164,23 @@ pub(crate) fn resolved_qname_token(
     bindings: &BTreeMap<String, XmlNamespace>,
 ) -> Result<(XmlNamespace, String), StoreError> {
     let (prefix, local) = split_qname_token(token)?;
+    resolve_parsed_name_token(token, prefix, local, bindings)
+}
+
+pub(crate) fn resolved_mc_name_match_token(
+    token: &str,
+    bindings: &BTreeMap<String, XmlNamespace>,
+) -> Result<(XmlNamespace, String), StoreError> {
+    let (prefix, local) = split_mc_name_match_token(token)?;
+    resolve_parsed_name_token(token, prefix, local, bindings)
+}
+
+fn resolve_parsed_name_token(
+    token: &str,
+    prefix: Option<&str>,
+    local: &str,
+    bindings: &BTreeMap<String, XmlNamespace>,
+) -> Result<(XmlNamespace, String), StoreError> {
     let ns = match prefix {
         None => bindings.get("").cloned().unwrap_or(XmlNamespace::None),
         Some("xmlns") => {
@@ -250,8 +267,14 @@ fn collect_non_empty_prefix_uris(
                 }
             }
         } else if is_qname_valued_attr(attr) {
+            let is_mc_list = is_mc_qname_list_attr(attr);
             for token in attr.value.split_whitespace() {
-                if let Ok((ns, _)) = resolved_qname_token(token, bindings.as_ref())
+                let resolved = if is_mc_list {
+                    resolved_mc_name_match_token(token, bindings.as_ref())
+                } else {
+                    resolved_qname_token(token, bindings.as_ref())
+                };
+                if let Ok((ns, _)) = resolved
                     && ns != XmlNamespace::None
                 {
                     needs_non_empty.insert(ns.as_str().to_owned());
@@ -561,10 +584,17 @@ fn controlled_attribute_value(
     if !is_qname_valued_attr(attr) {
         return Ok(attr.value.as_ref().to_owned());
     }
+    let is_mc_list = is_mc_qname_list_attr(attr);
     let mut tokens = Vec::new();
     for token in attr.value.split_whitespace() {
-        let (ns, local) = resolved_qname_token(token, bindings)?;
-        assert_serializable_name(&local)?;
+        let (ns, local) = if is_mc_list {
+            resolved_mc_name_match_token(token, bindings)?
+        } else {
+            resolved_qname_token(token, bindings)?
+        };
+        if !(is_mc_list && local == "*") {
+            assert_serializable_name(&local)?;
+        }
         assert_serializable_namespace(&ns)?;
         if ns == XmlNamespace::None {
             tokens.push(local);
@@ -573,7 +603,7 @@ fn controlled_attribute_value(
             tokens.push(format!("{prefix}:{local}"));
         }
     }
-    if is_mc_qname_list_attr(attr) {
+    if is_mc_list {
         tokens.sort();
     }
     Ok(tokens.join(" "))

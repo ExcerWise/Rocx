@@ -275,53 +275,6 @@ pub(super) fn export_w_drawing(
     Ok(String::new())
 }
 
-/// Exports `<mc:AlternateContent>` (checking `<mc:Choice>` first and falling back to `<mc:Fallback>`).
-pub(super) fn export_mc_alternate_content(
-    alt_elem: &OoxmlElement,
-    ctx: &mut DrawingEmitCtx<'_>,
-) -> Result<String, IoError> {
-    ctx.cancel.check()?;
-    let choice = child_elements(alt_elem).find(|e| e.local_name.as_ref() == "Choice");
-    let fallback = child_elements(alt_elem).find(|e| e.local_name.as_ref() == "Fallback");
-
-    if let Some(ch) = choice {
-        let mut choice_warnings = WarningCollector::new(64);
-        let saved_warnings = std::mem::replace(ctx.warnings, choice_warnings);
-        let res = export_alt_branch(ch, ctx)?;
-        choice_warnings = std::mem::replace(ctx.warnings, saved_warnings);
-        if !res.is_empty() {
-            for w in choice_warnings.into_warnings() {
-                ctx.warnings.push(w);
-            }
-            return Ok(res);
-        }
-    }
-    if let Some(fb) = fallback {
-        return export_alt_branch(fb, ctx);
-    }
-    warn_loss(
-        ctx.warnings,
-        Some(ctx.owner_part.as_str()),
-        "mc:AlternateContent contained no exportable drawing content",
-    );
-    Ok(String::new())
-}
-
-fn export_alt_branch(
-    branch: &OoxmlElement,
-    ctx: &mut DrawingEmitCtx<'_>,
-) -> Result<String, IoError> {
-    let mut out = String::new();
-    for child in child_elements(branch) {
-        if child.is_wml("drawing") {
-            out.push_str(&export_w_drawing(child, ctx)?);
-        } else if child.is_wml("pict") {
-            out.push_str(&export_vml_pict(child, ctx)?);
-        }
-    }
-    Ok(out)
-}
-
 /// Exports simple VML `<w:pict>` containing `<v:imagedata r:id="..."/>`, warming on vector shapes.
 pub(super) fn export_vml_pict(
     pict: &OoxmlElement,

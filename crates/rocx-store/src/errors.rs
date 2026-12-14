@@ -117,6 +117,18 @@ pub enum StoreError {
     /// Caller supplied invalid operation or template arguments.
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
+    /// MCE `mc:MustUnderstand` requires a namespace not understood by Rocx.
+    #[error(
+        "unsupported mc:MustUnderstand namespace `{namespace}` (prefix `{prefix}`) in part `{part}`"
+    )]
+    UnsupportedMustUnderstandNamespace {
+        /// Part where the unsupported `mc:MustUnderstand` attribute appeared.
+        part: PartId,
+        /// Namespace prefix listed in `mc:MustUnderstand`.
+        prefix: String,
+        /// Resolved namespace URI that is not understood.
+        namespace: String,
+    },
 }
 
 impl From<std::io::Error> for StoreError {

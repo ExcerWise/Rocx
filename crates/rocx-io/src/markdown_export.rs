@@ -15,10 +15,10 @@ use rocx_layout::{
     TableBox, TableCellBox,
 };
 use rocx_store::{
-    MAX_STYLE_CHAIN_DEPTH, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart,
-    OoxmlProperty, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, REL_TYPE_IMAGE, REL_TYPE_NUMBERING,
-    StyleDefinition, TargetMode, WarningCollector, XmlNamespace, list_styles, part_name_key,
-    resolve_internal_target,
+    MAX_STYLE_CHAIN_DEPTH, MceContext, MceScope, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, OoxmlProperty, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, REL_TYPE_IMAGE,
+    REL_TYPE_NUMBERING, StyleDefinition, TargetMode, WarningCollector, XmlNamespace, list_styles,
+    part_name_key, resolve_internal_target,
 };
 use sha2::{Digest, Sha256};
 
@@ -238,6 +238,7 @@ impl MarkdownSaveInspection {
 struct LossScanState {
     cats: BTreeSet<MarkdownLossCategory>,
     sect_pr_count: usize,
+    mce: MceContext,
 }
 
 /// Inspects `pkg` before saving as Markdown to report unsupported styles and formatting.
@@ -254,7 +255,8 @@ pub fn inspect_markdown_save_loss(pkg: &OoxmlPackage) -> MarkdownSaveInspection 
         .filter_map(OoxmlNode::as_element)
         .find(|e| e.kind == NodeKind::Body || e.is_wml("body"))
     {
-        inspect_block_children(&body.children, 0, false, 0, &mut state);
+        let scope = MceScope::from_part_and_container(Some(main_part), body);
+        inspect_block_children(&body.children, 0, false, 0, &scope, &mut state);
     }
 
     inspect_notes_parts(pkg, &mut state);
@@ -358,7 +360,8 @@ fn inspect_notes_parts(pkg: &OoxmlPackage, state: &mut LossScanState) {
             {
                 continue;
             }
-            inspect_block_children(&el.children, 0, false, 0, state);
+            let note_scope = MceScope::from_part_and_container(Some(part), el);
+            inspect_block_children(&el.children, 0, false, 0, &note_scope, state);
         }
     }
 }
@@ -392,15 +395,20 @@ fn inspect_block_children(
     depth: usize,
     in_table_cell: bool,
     table_depth: usize,
+    scope: &MceScope,
     state: &mut LossScanState,
 ) {
     if depth > MAX_WALK_DEPTH {
         return;
     }
-    for node in children {
-        let Some(elem) = node.as_element() else {
+    let logical = state
+        .mce
+        .logical_children(children, scope, depth, MAX_WALK_DEPTH);
+    for item in logical.iter(scope) {
+        let Some(elem) = item.node.as_element() else {
             continue;
         };
+        let child_scope = item.scope.push_element(elem);
         if is_tracked_revision_elem(elem) {
             state
                 .cats
@@ -417,6 +425,7 @@ fn inspect_block_children(
                     depth + 1,
                     in_table_cell,
                     table_depth,
+                    child_scope.as_ref(),
                     state,
                 );
             }
@@ -444,15 +453,19 @@ fn inspect_block_children(
             continue;
         }
         match elem.kind {
-            NodeKind::Paragraph => inspect_paragraph(elem, in_table_cell, state),
+            NodeKind::Paragraph => {
+                inspect_paragraph(elem, in_table_cell, child_scope.as_ref(), state);
+            }
             NodeKind::Table => inspect_table(elem, table_depth, state),
             NodeKind::ContentControl => {
                 if let Some(content) = find_sdt_content(elem) {
+                    let c_scope = child_scope.push_element(content);
                     inspect_block_children(
                         &content.children,
                         depth + 1,
                         in_table_cell,
                         table_depth,
+                        c_scope.as_ref(),
                         state,
                     );
                 }
@@ -463,6 +476,7 @@ fn inspect_block_children(
                     depth + 1,
                     in_table_cell,
                     table_depth,
+                    child_scope.as_ref(),
                     state,
                 );
             }
@@ -526,11 +540,16 @@ fn inspect_sect_pr(sect: &OoxmlElement, state: &mut LossScanState) {
     }
 }
 
-fn inspect_paragraph(para: &OoxmlElement, in_table_cell: bool, state: &mut LossScanState) {
+fn inspect_paragraph(
+    para: &OoxmlElement,
+    in_table_cell: bool,
+    scope: &MceScope,
+    state: &mut LossScanState,
+) {
     if let Some(p_pr) = find_wml_child(para, "pPr") {
         inspect_paragraph_ppr(p_pr, para, in_table_cell, state);
     }
-    inspect_inline_children(&para.children, 0, state);
+    inspect_inline_children(&para.children, 0, scope, state);
 }
 
 fn paragraph_has_visible_content(para: &OoxmlElement) -> bool {
@@ -705,14 +724,23 @@ fn parse_num_pr_element_opt(p_pr: &OoxmlElement) -> bool {
         .is_some()
 }
 
-fn inspect_inline_children(children: &[OoxmlNode], depth: usize, state: &mut LossScanState) {
+fn inspect_inline_children(
+    children: &[OoxmlNode],
+    depth: usize,
+    scope: &MceScope,
+    state: &mut LossScanState,
+) {
     if depth > MAX_WALK_DEPTH {
         return;
     }
-    for node in children {
-        let Some(elem) = node.as_element() else {
+    let logical = state
+        .mce
+        .logical_children(children, scope, depth, MAX_WALK_DEPTH);
+    for item in logical.iter(scope) {
+        let Some(elem) = item.node.as_element() else {
             continue;
         };
+        let child_scope = item.scope.push_element(elem);
         if is_tracked_revision_elem(elem) {
             state
                 .cats
@@ -724,7 +752,7 @@ fn inspect_inline_children(children: &[OoxmlNode], depth: usize, state: &mut Los
                     NodeKind::RevisionInsert | NodeKind::RevisionMoveTo
                 )
             {
-                inspect_inline_children(&elem.children, depth + 1, state);
+                inspect_inline_children(&elem.children, depth + 1, child_scope.as_ref(), state);
             }
             continue;
         }
@@ -757,23 +785,18 @@ fn inspect_inline_children(children: &[OoxmlNode], depth: usize, state: &mut Los
             continue;
         }
         if elem.is_wml("hyperlink") || elem.is_wml("fldSimple") {
-            inspect_inline_children(&elem.children, depth + 1, state);
+            inspect_inline_children(&elem.children, depth + 1, child_scope.as_ref(), state);
             continue;
         }
         if elem.kind == NodeKind::ContentControl {
             if let Some(content) = find_sdt_content(elem) {
-                inspect_inline_children(&content.children, depth + 1, state);
-            }
-            continue;
-        }
-        if elem.namespace == XmlNamespace::Mc && elem.local_name.as_ref() == "AlternateContent" {
-            if let Some(branch) = select_alternate_content_branch(elem) {
-                inspect_inline_children(&branch.children, depth + 1, state);
+                let c_scope = child_scope.push_element(content);
+                inspect_inline_children(&content.children, depth + 1, c_scope.as_ref(), state);
             }
             continue;
         }
         if is_transparent_block_wrapper(elem) {
-            inspect_inline_children(&elem.children, depth + 1, state);
+            inspect_inline_children(&elem.children, depth + 1, child_scope.as_ref(), state);
         }
     }
 }
@@ -1048,7 +1071,8 @@ fn inspect_table_cell(
     if let Some(tc_pr) = find_wml_child(cell, "tcPr") {
         inspect_cell_tcpr(tc_pr, has_tbl_header, state);
     }
-    inspect_block_children(&cell.children, 0, true, table_depth + 1, state);
+    let cell_scope = MceScope::from_part_and_container(None, cell);
+    inspect_block_children(&cell.children, 0, true, table_depth + 1, &cell_scope, state);
 }
 
 fn inspect_cell_tcpr(tc_pr: &OoxmlElement, has_tbl_header: bool, state: &mut LossScanState) {
@@ -2184,6 +2208,8 @@ struct InlineCollector<'r, 'e> {
     warnings: &'r mut WarningCollector,
     suppress_warnings: bool,
     part_id: &'r PartId,
+    mce: MceContext,
+    root_scope: MceScope,
     base_run: RunFlags,
     inside_note: bool,
     utf16_cursor: u32,
@@ -2206,12 +2232,18 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
         base_run: RunFlags,
         inside_note: bool,
     ) -> Self {
+        let root_scope = session
+            .pkg
+            .part(part_id)
+            .map_or_else(MceScope::new, MceScope::from_part);
         Self {
             pkg: session.pkg,
             styles: session.styles,
             warnings: &mut session.warnings,
             suppress_warnings: session.suppress_warnings,
             part_id,
+            mce: MceContext::standard(),
+            root_scope,
             base_run,
             inside_note,
             utf16_cursor: 0,
@@ -2243,43 +2275,90 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
     }
 
     fn walk_children(&mut self, children: &'e [OoxmlNode], depth: usize, hyperlink: Option<&str>) {
+        let scope = self.root_scope.clone();
+        self.walk_children_in_scope(children, depth, hyperlink, &scope);
+    }
+
+    fn walk_children_in_scope(
+        &mut self,
+        children: &'e [OoxmlNode],
+        depth: usize,
+        hyperlink: Option<&str>,
+        scope: &MceScope,
+    ) {
         if depth > MAX_INLINE_DEPTH {
             return;
         }
-        for node in children {
-            let Some(elem) = node.as_element() else {
+        let logical = self
+            .mce
+            .logical_children(children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            let Some(elem) = item.node.as_element() else {
                 continue;
             };
-            self.walk_element(elem, depth + 1, hyperlink);
+            self.walk_element(elem.as_ref(), depth + 1, hyperlink, item.scope);
         }
     }
 
-    fn walk_element(&mut self, elem: &'e OoxmlElement, depth: usize, hyperlink: Option<&str>) {
+    fn walk_element(
+        &mut self,
+        elem: &'e OoxmlElement,
+        depth: usize,
+        hyperlink: Option<&str>,
+        scope: &MceScope,
+    ) {
         if depth > MAX_INLINE_DEPTH || is_skipped_in_final(elem) {
             return;
         }
+        let child_scope = scope.push_element(elem);
         match elem.kind {
-            NodeKind::Run => self.walk_run(elem, depth, hyperlink),
+            NodeKind::Run => self.walk_run(elem, depth, hyperlink, child_scope.as_ref()),
             NodeKind::Hyperlink => {
                 let resolved = self.resolve_hyperlink_elem(elem);
                 let next_link = resolved.as_deref().or(hyperlink);
-                self.walk_children(&elem.children, depth, next_link);
+                self.walk_children_in_scope(
+                    &elem.children,
+                    depth,
+                    next_link,
+                    child_scope.as_ref(),
+                );
             }
-            NodeKind::FldSimple => self.walk_fld_simple(elem, depth, hyperlink),
+            NodeKind::FldSimple => {
+                self.walk_fld_simple(elem, depth, hyperlink, child_scope.as_ref());
+            }
             NodeKind::ContentControl => {
                 if let Some(content) = find_sdt_content(elem) {
-                    self.walk_children(&content.children, depth, hyperlink);
+                    let c_scope = child_scope.push_element(content);
+                    self.walk_children_in_scope(
+                        &content.children,
+                        depth,
+                        hyperlink,
+                        c_scope.as_ref(),
+                    );
                 }
             }
             NodeKind::RevisionInsert | NodeKind::RevisionMoveTo => {
-                self.walk_children(&elem.children, depth, hyperlink);
+                self.walk_children_in_scope(
+                    &elem.children,
+                    depth,
+                    hyperlink,
+                    child_scope.as_ref(),
+                );
             }
-            NodeKind::Generic => self.walk_generic(elem, depth, hyperlink),
+            NodeKind::Generic => {
+                self.walk_generic(elem, depth, hyperlink, child_scope.as_ref());
+            }
             _ => {}
         }
     }
 
-    fn walk_generic(&mut self, elem: &'e OoxmlElement, depth: usize, hyperlink: Option<&str>) {
+    fn walk_generic(
+        &mut self,
+        elem: &'e OoxmlElement,
+        depth: usize,
+        hyperlink: Option<&str>,
+        scope: &MceScope,
+    ) {
         if is_omml_elem(elem) {
             self.push_atom(InlineAtom::Math {
                 elem,
@@ -2299,15 +2378,11 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
             return;
         }
         if elem.is_wml("r") {
-            self.walk_run(elem, depth, hyperlink);
+            self.walk_run(elem, depth, hyperlink, scope);
             return;
         }
         if elem.is_wml("fldSimple") {
-            self.walk_fld_simple(elem, depth, hyperlink);
-            return;
-        }
-        if elem.namespace == XmlNamespace::Mc && elem.local_name.as_ref() == "AlternateContent" {
-            self.walk_alternate_content(elem, depth, hyperlink);
+            self.walk_fld_simple(elem, depth, hyperlink, scope);
             return;
         }
         if elem.is_wml("ins")
@@ -2318,22 +2393,17 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
                     "smartTag" | "customXml" | "dir" | "bdo"
                 ))
         {
-            self.walk_children(&elem.children, depth, hyperlink);
+            self.walk_children_in_scope(&elem.children, depth, hyperlink, scope);
         }
     }
 
-    fn walk_alternate_content(
+    fn walk_fld_simple(
         &mut self,
         elem: &'e OoxmlElement,
         depth: usize,
         hyperlink: Option<&str>,
+        scope: &MceScope,
     ) {
-        if let Some(chosen) = select_alternate_content_branch(elem) {
-            self.walk_children(&chosen.children, depth, hyperlink);
-        }
-    }
-
-    fn walk_fld_simple(&mut self, elem: &'e OoxmlElement, depth: usize, hyperlink: Option<&str>) {
         let instr = elem.wml_attr("instr").unwrap_or("");
         if let Some(field_kind) = parse_dynamic_page_field(instr) {
             let start = self.utf16_cursor;
@@ -2343,6 +2413,8 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
                 warnings: self.warnings,
                 suppress_warnings: self.suppress_warnings,
                 part_id: self.part_id,
+                mce: self.mce.clone(),
+                root_scope: scope.clone(),
                 base_run: self.base_run,
                 inside_note: self.inside_note,
                 utf16_cursor: start,
@@ -2350,7 +2422,7 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
                 complex_field_stack: Vec::new(),
                 strip_leading_note_space: false,
             };
-            sub.walk_children(&elem.children, depth, hyperlink);
+            sub.walk_children_in_scope(&elem.children, depth, hyperlink, scope);
             let end = sub.utf16_cursor;
             let fallback_text = collect_plain_text_from_atoms(&sub.atoms);
             self.utf16_cursor = end;
@@ -2366,16 +2438,22 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
         }
         let field_link = self.extract_field_hyperlink(instr);
         let next_link = field_link.as_deref().or(hyperlink);
-        self.walk_children(&elem.children, depth, next_link);
+        self.walk_children_in_scope(&elem.children, depth, next_link, scope);
     }
 
-    fn walk_run(&mut self, run: &'e OoxmlElement, depth: usize, hyperlink: Option<&str>) {
+    fn walk_run(
+        &mut self,
+        run: &'e OoxmlElement,
+        depth: usize,
+        hyperlink: Option<&str>,
+        scope: &MceScope,
+    ) {
         if depth > MAX_INLINE_DEPTH {
             return;
         }
         let r_pr = find_wml_child(run, "rPr").map(Arc::as_ref);
         let flags = self.styles.resolve_run_flags(&self.base_run, r_pr);
-        self.walk_run_children(&run.children, flags, depth, hyperlink);
+        self.walk_run_children(&run.children, flags, depth, hyperlink, scope);
     }
 
     fn walk_run_children(
@@ -2384,13 +2462,17 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
         flags: RunFlags,
         depth: usize,
         hyperlink: Option<&str>,
+        scope: &MceScope,
     ) {
         if depth > MAX_INLINE_DEPTH {
             return;
         }
-        for child in children {
-            if let Some(ce) = child.as_element() {
-                self.walk_run_child(ce, flags, depth + 1, hyperlink);
+        let logical = self
+            .mce
+            .logical_children(children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            if let Some(ce) = item.node.as_element() {
+                self.walk_run_child(ce.as_ref(), flags, depth + 1, hyperlink, item.scope);
             }
         }
     }
@@ -2401,10 +2483,12 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
         flags: RunFlags,
         depth: usize,
         hyperlink: Option<&str>,
+        scope: &MceScope,
     ) {
         if depth > MAX_INLINE_DEPTH || is_skipped_revision_or_marker(ce) {
             return;
         }
+        let child_scope = scope.push_element(ce);
         match ce.kind {
             NodeKind::RunProperties
             | NodeKind::DeletedText
@@ -2420,9 +2504,11 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
             NodeKind::NoteReference => self.push_note_reference_atom(ce, flags, hyperlink),
             NodeKind::NoteRef => self.mark_note_ref_if_needed(),
             NodeKind::RevisionInsert | NodeKind::RevisionMoveTo => {
-                self.walk_run_children(&ce.children, flags, depth, hyperlink);
+                self.walk_run_children(&ce.children, flags, depth, hyperlink, child_scope.as_ref());
             }
-            NodeKind::Generic => self.walk_generic_run_child(ce, flags, depth, hyperlink),
+            NodeKind::Generic => {
+                self.walk_generic_run_child(ce, flags, depth, hyperlink, child_scope.as_ref());
+            }
             _ => {}
         }
     }
@@ -2433,11 +2519,8 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
         flags: RunFlags,
         depth: usize,
         hyperlink: Option<&str>,
+        scope: &MceScope,
     ) {
-        if ce.namespace == XmlNamespace::Mc && ce.local_name.as_ref() == "AlternateContent" {
-            self.walk_run_alternate_content(ce, flags, depth, hyperlink);
-            return;
-        }
         if is_omml_elem(ce) {
             if !flags.vanish {
                 self.push_atom(InlineAtom::Math {
@@ -2470,23 +2553,8 @@ impl<'r, 'e> InlineCollector<'r, 'e> {
                 self.push_note_reference_atom(ce, flags, hyperlink);
             }
             "footnoteRef" | "endnoteRef" => self.mark_note_ref_if_needed(),
-            "ins" | "moveTo" => self.walk_run_children(&ce.children, flags, depth, hyperlink),
+            "ins" | "moveTo" => self.walk_run_children(&ce.children, flags, depth, hyperlink, scope),
             _ => {}
-        }
-    }
-
-    fn walk_run_alternate_content(
-        &mut self,
-        elem: &'e OoxmlElement,
-        flags: RunFlags,
-        depth: usize,
-        hyperlink: Option<&str>,
-    ) {
-        if depth > MAX_INLINE_DEPTH {
-            return;
-        }
-        if let Some(chosen) = select_alternate_content_branch(elem) {
-            self.walk_run_children(&chosen.children, flags, depth, hyperlink);
         }
     }
 
@@ -2851,20 +2919,6 @@ fn find_sdt_content(sdt: &OoxmlElement) -> Option<&OoxmlElement> {
         .filter_map(OoxmlNode::as_element)
         .find(|c| c.kind == NodeKind::ContentControlContent || c.is_wml("sdtContent"))
         .map(Arc::as_ref)
-}
-
-fn select_alternate_content_branch(elem: &OoxmlElement) -> Option<&OoxmlElement> {
-    let choice = elem
-        .children
-        .iter()
-        .filter_map(OoxmlNode::as_element)
-        .find(|c| c.namespace == XmlNamespace::Mc && c.local_name.as_ref() == "Choice");
-    let fallback = elem
-        .children
-        .iter()
-        .filter_map(OoxmlNode::as_element)
-        .find(|c| c.namespace == XmlNamespace::Mc && c.local_name.as_ref() == "Fallback");
-    choice.or(fallback).map(Arc::as_ref)
 }
 
 fn is_omml_elem(el: &OoxmlElement) -> bool {
@@ -3770,9 +3824,15 @@ fn walk_logical_block_container(
     if depth > MAX_WALK_DEPTH {
         return Ok(());
     }
-    for node in children {
+    let mce = MceContext::standard();
+    let scope = session
+        .pkg
+        .part(part_id)
+        .map_or_else(MceScope::new, MceScope::from_part);
+    let logical = mce.logical_children(children, &scope, depth, MAX_WALK_DEPTH);
+    for item in logical.iter(&scope) {
         session.cancel().check()?;
-        let Some(elem) = node.as_element() else {
+        let Some(elem) = item.node.as_element() else {
             continue;
         };
         if is_skipped_block(elem) || elem.is_wml("sectPr") {
@@ -6174,6 +6234,48 @@ mod tests {
             "depth cap must drop overly deep nested AlternateContent:\n{}",
             out.markdown
         );
+    }
+
+    #[test]
+    fn markdown_export_evaluates_choice_requires_and_process_content() {
+        let styles_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:styles xmlns:w="{WML_NS}">
+              <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            </w:styles>"#
+        );
+        let doc_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:wps="{}" xmlns:ext="urn:example:ext" xmlns:qual="urn:example:qual"
+              mc:Ignorable="ext qual" mc:ProcessContent="ext:* qual:keep">
+              <w:body>
+                <ext:blockWrap>
+                  <w:p>
+                    <ext:inline><w:r><w:t xml:space="preserve">Wildcard </w:t></w:r></ext:inline>
+                    <qual:keep><w:r><w:t xml:space="preserve">Qualified </w:t></w:r></qual:keep>
+                    <qual:drop><w:r><w:t>Dropped </w:t></w:r></qual:drop>
+                    <mc:AlternateContent>
+                      <mc:Choice Requires="ext"><w:r><w:t>UnknownChoice</w:t></w:r></mc:Choice>
+                      <mc:Choice Requires="wps"><w:r><w:t>SelectedChoice</w:t></w:r></mc:Choice>
+                      <mc:Fallback><w:r><w:t>IgnoredFallback</w:t></w:r></mc:Fallback>
+                    </mc:AlternateContent>
+                  </w:p>
+                </ext:blockWrap>
+              </w:body>
+            </w:document>"#,
+            rocx_store::WPS_NS
+        );
+        let pkg = build_custom_package(&doc_xml, &styles_xml, None, "", &[]);
+        let ctx = ExportContext {
+            package: &pkg,
+            layout: None,
+            fonts: None,
+        };
+        let out = export_document_to_markdown(&ctx, &ExportOptions::default()).expect("export");
+        assert!(out.markdown.contains("Wildcard Qualified SelectedChoice"), "{}", out.markdown);
+        assert!(!out.markdown.contains("UnknownChoice"), "{}", out.markdown);
+        assert!(!out.markdown.contains("IgnoredFallback"), "{}", out.markdown);
+        assert!(!out.markdown.contains("Dropped"), "{}", out.markdown);
     }
 
     #[test]

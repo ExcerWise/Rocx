@@ -236,13 +236,22 @@ pub(crate) fn known_attributes_are_valid(kind: NodeKind, attributes: &[OoxmlAttr
 }
 
 pub(crate) fn split_qname_token(token: &str) -> Result<(Option<&str>, &str), StoreError> {
+    split_name_token(token, false)
+}
+
+pub(crate) fn split_mc_name_match_token(token: &str) -> Result<(Option<&str>, &str), StoreError> {
+    split_name_token(token, true)
+}
+
+fn split_name_token(token: &str, allow_wildcard: bool) -> Result<(Option<&str>, &str), StoreError> {
     if let Some((prefix, local)) = token.split_once(':') {
-        if local.contains(':') || !is_xml_ncname(prefix) || !is_xml_ncname(local) {
+        let local_valid = is_xml_ncname(local) || (allow_wildcard && local == "*");
+        if local.contains(':') || !is_xml_ncname(prefix) || !local_valid {
             return Err(StoreError::Xml(format!("invalid QName token `{token}`")));
         }
         return Ok((Some(prefix), local));
     }
-    if !is_xml_ncname(token) {
+    if !(is_xml_ncname(token) || (allow_wildcard && token == "*")) {
         return Err(StoreError::Xml(format!("invalid QName token `{token}`")));
     }
     Ok((None, token))
@@ -292,7 +301,7 @@ pub(crate) fn validate_qname_attribute_values(
             }
         } else if is_mc_qname_list_attr(attr) {
             for token in attr.value.split_whitespace() {
-                let (prefix, _) = split_qname_token(token)?;
+                let (prefix, _) = split_mc_name_match_token(token)?;
                 if scope.resolve_qname_prefix(prefix).is_none() {
                     return Err(StoreError::Xml(format!(
                         "undeclared QName prefix in `{token}`"

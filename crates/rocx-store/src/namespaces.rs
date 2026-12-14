@@ -74,6 +74,42 @@ pub const ROCX_BARCODE_EXT_URI: &str = "{9C3D1B2E-7A4F-4E91-8D2B-4A6C9E0F1802}";
 pub const ROCX_MEDIA_EXT_URI: &str = "{A7E4B91C-3D28-4F61-9B50-8E1C72A4D309}";
 /// Microsoft Office WordprocessingML Extensions namespace (`wne:`, `word/customizations.xml`).
 pub const WNE_NS: &str = "http://schemas.microsoft.com/office/word/2006/wordml";
+/// Word 2010 WordprocessingGroup namespace (`wpg:`).
+pub const WPG_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+/// Word 2010 WordprocessingCanvas namespace (`wpc:`).
+pub const WPC_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+/// Word 2012 WordprocessingDrawing extension namespace (`wp15:`).
+pub const WP15_NS: &str = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing";
+/// Word 2015 Symbol Extension namespace (`w16se:`).
+pub const W16SE_NS: &str = "http://schemas.microsoft.com/office/word/2015/wordml/symex";
+/// Word 2016 Comment ID extension namespace (`w16cid:`).
+pub const W16CID_NS: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
+/// Word 2018 WordprocessingML extension namespace (`w16:`).
+pub const W16_NS: &str = "http://schemas.microsoft.com/office/word/2018/wordml";
+/// Word 2018 Comments Extensible namespace (`w16cex:`).
+pub const W16CEX_NS: &str = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
+/// Word 2020 SDT Data Hash namespace (`w16sdtdh:`).
+pub const W16SDTDH_NS: &str = "http://schemas.microsoft.com/office/word/2020/wordml/sdtdatahash";
+/// Word 2023 Document Update namespace (`w16du:`).
+pub const W16DU_NS: &str = "http://schemas.microsoft.com/office/word/2023/wordml/word16du";
+/// DrawingML Chart namespace (`c:`).
+pub const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+/// DrawingML Chart Drawing namespace (`cdr:`).
+pub const CHART_DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing";
+/// DrawingML Locked Canvas namespace (`lc:`).
+pub const LOCKED_CANVAS_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas";
+/// Office 2014 ChartEx namespace (`cx:`).
+pub const CX_NS: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+/// Office 2016 SVG DrawingML extension namespace (`asvg:`).
+pub const ASVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+/// Office 2010 DrawingML extension namespace (`a14:`).
+pub const A14_NS: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
+/// Office 2014 DrawingML extension namespace (`a16:`).
+pub const A16_NS: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
+/// VML WordprocessingML companion namespace (`w10:`).
+pub const VML_WORD_NS: &str = "urn:schemas-microsoft-com:office:word";
+/// OOXML Office Document shared types namespace.
+pub const SHARED_TYPES_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/sharedTypes";
 /// Rocx custom OOXML extension namespace URI for non-ECMA attributes/elements.
 pub const ROCX_EXT_NS: &str = "https://github.com/Hefaistos68/rocx";
 
@@ -142,15 +178,15 @@ const STRICT_TO_TRANSITIONAL_NS: &[(&str, &str)] = &[
     ("http://purl.oclc.org/ooxml/drawingml/diagram", DGM_NS),
     (
         "http://purl.oclc.org/ooxml/drawingml/chart",
-        "http://schemas.openxmlformats.org/drawingml/2006/chart",
+        CHART_NS,
     ),
     (
         "http://purl.oclc.org/ooxml/drawingml/chartDrawing",
-        "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing",
+        CHART_DRAWING_NS,
     ),
     (
         "http://purl.oclc.org/ooxml/drawingml/lockedCanvas",
-        "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",
+        LOCKED_CANVAS_NS,
     ),
     (
         "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
@@ -171,7 +207,7 @@ const STRICT_TO_TRANSITIONAL_NS: &[(&str, &str)] = &[
     ("http://purl.oclc.org/ooxml/officeDocument/customXml", DS_NS),
     (
         "http://purl.oclc.org/ooxml/officeDocument/sharedTypes",
-        "http://schemas.openxmlformats.org/officeDocument/2006/sharedTypes",
+        SHARED_TYPES_NS,
     ),
     (
         "http://purl.oclc.org/ooxml/schemaLibrary/main",

@@ -5,6 +5,7 @@ use rocx_contracts::{EngineError, ImportWarning, ImportWarningKind, PartId, Reso
 use serde::{Deserialize, Serialize};
 
 use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
+use crate::mce::{MceContext, validate_part_mce};
 use crate::namespaces::{OPC_CONTENT_TYPES_NS, OPC_RELS_NS, WML_NS, XmlNamespace};
 use crate::opc::{
     CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, ContentTypeIndex,
@@ -402,7 +403,9 @@ fn parse_modeled_entry(
     if rels_owner_of(&entry.part_id).is_some() {
         normalize_strict_relationship_types(&mut raw_xml);
     }
-    build_ooxml_part(entry.part_id.clone(), content_type, &raw_xml, warnings)
+    let part = build_ooxml_part(entry.part_id.clone(), content_type, &raw_xml, warnings)?;
+    validate_part_mce(&part, &MceContext::standard(), limits)?;
+    Ok(part)
 }
 
 fn partition_zip_entries(
@@ -1329,5 +1332,82 @@ mod tests {
             .find_by_id(Some(&doc_id), "rId1")
             .unwrap();
         assert_eq!(rel2.raw_target, "media/image1.png");
+    }
+
+    fn package_zip_with_doc(doc_xml: &str) -> Vec<u8> {
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"/>"#);
+        let entries: Vec<(String, &[u8])> = vec![
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ];
+        write_zip_deterministic(&entries).unwrap()
+    }
+
+    #[test]
+    fn from_bytes_enforces_must_understand_and_preserves_ignorable_losslessly() {
+        use crate::namespaces::{MC_NS, W14_NS, W16CID_NS, WPS_NS};
+
+        // Unknown MustUnderstand returns StoreError::UnsupportedMustUnderstandNamespace.
+        let unknown_zip = package_zip_with_doc(&format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:ext="urn:example:unsupported" mc:MustUnderstand="ext"><w:body><w:p/></w:body></w:document>"#
+        ));
+        let err = OoxmlPackage::from_bytes(&unknown_zip, &ResourceLimits::DEFAULT)
+            .expect_err("unknown MustUnderstand must reject package");
+        assert!(matches!(
+            err,
+            StoreError::UnsupportedMustUnderstandNamespace {
+                ref prefix,
+                ref namespace,
+                ..
+            } if prefix == "ext" && namespace == "urn:example:unsupported"
+        ));
+
+        // Undeclared MustUnderstand returns StoreError::Xml.
+        let undeclared_zip = package_zip_with_doc(&format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" mc:MustUnderstand="ext"><w:body><w:p/></w:body></w:document>"#
+        ));
+        let err_undeclared = OoxmlPackage::from_bytes(&undeclared_zip, &ResourceLimits::DEFAULT)
+            .expect_err("undeclared MustUnderstand must fail");
+        assert!(matches!(err_undeclared, StoreError::Xml(_)));
+
+        // Standard Word extension MustUnderstand + Ignorable unknown namespace passthrough loads & round-trips losslessly.
+        let valid_zip = package_zip_with_doc(&format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:w14="{W14_NS}" xmlns:w16cid="{W16CID_NS}" xmlns:wps="{WPS_NS}" xmlns:ext="urn:example:ignorable" mc:Ignorable="w14 w16cid ext" mc:MustUnderstand="w14 w16cid wps">
+              <w:body>
+                <ext:customMeta ext:flag="1"/>
+                <w:p>
+                  <mc:AlternateContent>
+                    <mc:Choice Requires="wps"><w:r><w:t>ChoiceTxt</w:t></w:r></mc:Choice>
+                    <mc:Fallback><w:r><w:t>FallbackTxt</w:t></w:r></mc:Fallback>
+                  </mc:AlternateContent>
+                </w:p>
+              </w:body>
+            </w:document>"#
+        ));
+        let (pkg, warnings) = OoxmlPackage::from_bytes(&valid_zip, &ResourceLimits::DEFAULT)
+            .expect("valid MCE package loads");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+        let saved = pkg.to_bytes().expect("save");
+        let (reloaded, _) =
+            OoxmlPackage::from_bytes(&saved, &ResourceLimits::DEFAULT).expect("reload");
+        let saved_xml = String::from_utf8(
+            crate::serialize_ooxml_part(reloaded.main_part()).expect("serialize main"),
+        )
+        .unwrap();
+        assert!(saved_xml.contains("customMeta"));
+        assert!(saved_xml.contains("ChoiceTxt"));
+        assert!(saved_xml.contains("FallbackTxt"));
     }
 }

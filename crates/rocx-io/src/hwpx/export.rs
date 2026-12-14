@@ -12,9 +12,9 @@ use rocx_layout::{
     UnderlineStyle, VerticalAlign, probe_image_natural_size_pt,
 };
 use rocx_store::{
-    OoxmlElement, OoxmlNode, OoxmlPackage, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES,
-    REL_TYPE_NUMBERING, TargetMode, WarningCollector, XmlNamespace, escape_xml, escape_xml_attr,
-    list_styles, resolve_internal_target, settings_part_id,
+    MAX_MCE_DEPTH, MceContext, MceScope, OoxmlElement, OoxmlNode, OoxmlPackage, REL_TYPE_ENDNOTES,
+    REL_TYPE_FOOTNOTES, REL_TYPE_NUMBERING, TargetMode, WarningCollector, XmlNamespace,
+    escape_xml, escape_xml_attr, list_styles, resolve_internal_target, settings_part_id,
 };
 use sha2::{Digest, Sha256};
 
@@ -1053,7 +1053,14 @@ fn split_body_sections<'a>(
     let mut cur_blocks: Vec<&'a OoxmlElement> = Vec::new();
     let mut final_sect_pr: Option<&'a OoxmlElement> = None;
 
-    for child in child_elements(body_elem) {
+    let mce = MceContext::standard();
+    let scope = MceScope::from_part_and_container(pkg.part(doc_part), body_elem);
+    let logical = mce.logical_children(&body_elem.children, &scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(&scope) {
+        let Some(child) = item.node.as_element() else {
+            continue;
+        };
+        let child = child.as_ref();
         if child.is_wml("sectPr") {
             final_sect_pr = Some(child);
             continue;
@@ -1234,7 +1241,13 @@ fn export_block_container_with_prefix(
     prefix_pending: &mut Option<String>,
     out: &mut String,
 ) -> Result<(), IoError> {
-    for child in child_elements(container) {
+    let mce = MceContext::standard();
+    let scope = MceScope::from_part_and_container(ctx.pkg.part(owner_part), container);
+    let logical = mce.logical_children(&container.children, &scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(&scope) {
+        let Some(child) = item.node.as_element() else {
+            continue;
+        };
         if child.is_wml("p") {
             let leading = prefix_pending.take();
             export_paragraph(ctx, owner_part, child, None, leading.as_deref(), out)?;
@@ -1340,9 +1353,28 @@ fn export_story_children(
     container: &OoxmlElement,
     out: &mut String,
 ) -> Result<(), IoError> {
+    let mce = MceContext::standard();
+    let scope = MceScope::from_part_and_container(ctx.pkg.part(owner_part), container);
+    export_story_children_mce(ctx, owner_part, container, &mce, &scope, 0, out)
+}
+
+fn export_story_children_mce(
+    ctx: &mut HwpxExportCtx<'_>,
+    owner_part: &PartId,
+    container: &OoxmlElement,
+    mce: &MceContext,
+    scope: &MceScope,
+    depth: usize,
+    out: &mut String,
+) -> Result<(), IoError> {
     let mut wrote_any = false;
-    for child in child_elements(container) {
+    let logical = mce.logical_children(&container.children, scope, depth, MAX_MCE_DEPTH);
+    for item in logical.iter(scope) {
+        let Some(child) = item.node.as_element() else {
+            continue;
+        };
         ctx.cancel.check()?;
+        let child_scope = item.scope.push_element(child);
         if child.is_wml("p") {
             export_paragraph(ctx, owner_part, child, None, None, out)?;
             wrote_any = true;
@@ -1352,11 +1384,20 @@ fn export_story_children(
         } else if child.is_wml("sdt")
             && let Some(content) = find_wml_child(child, "sdtContent")
         {
-            export_story_children(ctx, owner_part, content, out)?;
+            let content_scope = child_scope.push_element(content);
+            export_story_children_mce(
+                ctx,
+                owner_part,
+                content,
+                mce,
+                content_scope.as_ref(),
+                depth + 1,
+                out,
+            )?;
             wrote_any = true;
         }
     }
-    if !wrote_any {
+    if !wrote_any && depth == 0 {
         let pid = ctx.next_para_id();
         let _ = write!(
             out,
@@ -1400,14 +1441,21 @@ fn export_paragraph(
         out.push_str(leading);
     }
 
+    let mce = MceContext::standard();
+    let scope = MceScope::from_part_and_container(ctx.pkg.part(owner_part), p_elem);
     let mut runs_xml = String::new();
-    for child in child_elements(p_elem) {
+    let logical = mce.logical_children(&p_elem.children, &scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(&scope) {
+        let Some(child) = item.node.as_element() else {
+            continue;
+        };
         ctx.cancel.check()?;
         export_para_child(
             ctx,
             owner_part,
             child,
             &resolved_para.default_run_style,
+            item.scope,
             &mut runs_xml,
         )?;
     }
@@ -1433,34 +1481,46 @@ fn export_para_child(
     owner_part: &PartId,
     child: &OoxmlElement,
     base_run: &ResolvedRunStyle,
+    scope: &MceScope,
     out: &mut String,
 ) -> Result<(), IoError> {
     if child.is_wml("pPr") || child.is_wml("del") || child.is_wml("moveFrom") {
         return Ok(());
     }
+    let child_scope = scope.push_element(child);
     if child.is_wml("r") {
-        return export_run(ctx, owner_part, child, base_run, out);
+        return export_run(ctx, owner_part, child, base_run, child_scope.as_ref(), out);
     }
     if child.is_wml("hyperlink") {
-        return export_hyperlink(ctx, owner_part, child, base_run, out);
+        return export_hyperlink(ctx, owner_part, child, base_run, child_scope.as_ref(), out);
     }
     if child.is_wml("bookmarkStart") {
         return export_bookmark_start(ctx, child, out);
     }
     if child.is_wml("fldSimple") {
-        return export_fld_simple(ctx, owner_part, child, base_run, out);
+        return export_fld_simple(ctx, owner_part, child, base_run, child_scope.as_ref(), out);
     }
     if child.is_wml("ins") || child.is_wml("moveTo") {
-        for inner in child_elements(child) {
-            export_para_child(ctx, owner_part, inner, base_run, out)?;
+        let mce = MceContext::standard();
+        let logical = mce.logical_children(&child.children, child_scope.as_ref(), 0, MAX_MCE_DEPTH);
+        for item in logical.iter(child_scope.as_ref()) {
+            if let Some(inner) = item.node.as_element() {
+                export_para_child(ctx, owner_part, inner, base_run, item.scope, out)?;
+            }
         }
         return Ok(());
     }
     if child.is_wml("sdt")
         && let Some(content) = find_wml_child(child, "sdtContent")
     {
-        for inner in child_elements(content) {
-            export_para_child(ctx, owner_part, inner, base_run, out)?;
+        let content_scope = child_scope.push_element(content);
+        let mce = MceContext::standard();
+        let logical =
+            mce.logical_children(&content.children, content_scope.as_ref(), 0, MAX_MCE_DEPTH);
+        for item in logical.iter(content_scope.as_ref()) {
+            if let Some(inner) = item.node.as_element() {
+                export_para_child(ctx, owner_part, inner, base_run, item.scope, out)?;
+            }
         }
         return Ok(());
     }
@@ -1479,6 +1539,7 @@ fn export_hyperlink(
     owner_part: &PartId,
     hl_elem: &OoxmlElement,
     base_run: &ResolvedRunStyle,
+    scope: &MceScope,
     out: &mut String,
 ) -> Result<(), IoError> {
     let raw_url = hl_elem
@@ -1488,6 +1549,8 @@ fn export_hyperlink(
         .and_then(|(mode, target)| (mode == TargetMode::External).then_some(target));
 
     let clean_url = raw_url.as_deref().and_then(sanitize_hyperlink_url);
+    let mce = MceContext::standard();
+    let logical = mce.logical_children(&hl_elem.children, scope, 0, MAX_MCE_DEPTH);
     let Some(url) = clean_url else {
         if raw_url.is_some() {
             warn_loss(
@@ -1502,8 +1565,10 @@ fn export_hyperlink(
                 "stripped internal anchor hyperlink to plain text during HWPX export",
             );
         }
-        for child in child_elements(hl_elem) {
-            export_para_child(ctx, owner_part, child, base_run, out)?;
+        for item in logical.iter(scope) {
+            if let Some(child) = item.node.as_element() {
+                export_para_child(ctx, owner_part, child, base_run, item.scope, out)?;
+            }
         }
         return Ok(());
     };
@@ -1514,8 +1579,10 @@ fn export_hyperlink(
         out,
         "<hp:run charPrIDRef=\"0\"><hp:ctrl><hp:fieldBegin id=\"{fid}\" type=\"HYPERLINK\" name=\"\" editable=\"0\" dirty=\"1\" zorder=\"-1\" fieldid=\"{fid}\"><hp:parameters count=\"2\" name=\"\"><hp:stringParam name=\"Command\">{esc_url}</hp:stringParam><hp:stringParam name=\"Path\">{esc_url}</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl></hp:run>"
     );
-    for child in child_elements(hl_elem) {
-        export_para_child(ctx, owner_part, child, base_run, out)?;
+    for item in logical.iter(scope) {
+        if let Some(child) = item.node.as_element() {
+            export_para_child(ctx, owner_part, child, base_run, item.scope, out)?;
+        }
     }
     let _ = write!(
         out,
@@ -1549,6 +1616,7 @@ fn export_fld_simple(
     owner_part: &PartId,
     fld: &OoxmlElement,
     base_run: &ResolvedRunStyle,
+    scope: &MceScope,
     out: &mut String,
 ) -> Result<(), IoError> {
     let instr = fld.wml_attr("instr").unwrap_or_default();
@@ -1557,8 +1625,12 @@ fn export_fld_simple(
         out.push_str("<hp:run charPrIDRef=\"0\"><hp:ctrl><hp:pageNum pos=\"TOP_LEFT\" formatType=\"DIGIT\" sideChar=\"\"/></hp:ctrl></hp:run>");
         return Ok(());
     }
-    for child in child_elements(fld) {
-        export_para_child(ctx, owner_part, child, base_run, out)?;
+    let mce = MceContext::standard();
+    let logical = mce.logical_children(&fld.children, scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(scope) {
+        if let Some(child) = item.node.as_element() {
+            export_para_child(ctx, owner_part, child, base_run, item.scope, out)?;
+        }
     }
     Ok(())
 }
@@ -1568,6 +1640,7 @@ fn export_run(
     owner_part: &PartId,
     r_elem: &OoxmlElement,
     base_run: &ResolvedRunStyle,
+    scope: &MceScope,
     out: &mut String,
 ) -> Result<(), IoError> {
     let r_pr = find_wml_child(r_elem, "rPr");
@@ -1577,8 +1650,13 @@ fn export_run(
     let resolved_run = ctx.cascade.resolve_run(base_run, r_style_id, r_pr);
     let char_pr_id = intern_char_pr_resolved(&mut ctx.header, &resolved_run)?;
 
+    let mce = MceContext::standard();
+    let logical = mce.logical_children(&r_elem.children, scope, 0, MAX_MCE_DEPTH);
     let mut inner = String::new();
-    for child in child_elements(r_elem) {
+    for item in logical.iter(scope) {
+        let Some(child) = item.node.as_element() else {
+            continue;
+        };
         ctx.cancel.check()?;
         export_run_child(ctx, owner_part, child, &mut inner)?;
     }
@@ -1632,9 +1710,6 @@ fn export_run_child(
         }
         return Ok(());
     }
-    if child.namespace == XmlNamespace::Mc && child.local_name.as_ref() == "AlternateContent" {
-        return export_mc_alternate_content(ctx, owner_part, child, out);
-    }
     if child.is_wml("pict") || child.is_wml("object") || child.is_wml("control") {
         warn_loss(
             &mut ctx.warnings,
@@ -1673,22 +1748,6 @@ fn flush_t_chunk(chunk: &mut String, out: &mut String) -> Result<(), IoError> {
     let esc = esc_text_val(chunk)?;
     let _ = write!(out, "<hp:t>{esc}</hp:t>");
     chunk.clear();
-    Ok(())
-}
-
-fn export_mc_alternate_content(
-    ctx: &mut HwpxExportCtx<'_>,
-    owner_part: &PartId,
-    alt: &OoxmlElement,
-    out: &mut String,
-) -> Result<(), IoError> {
-    let choice = child_elements(alt).find(|c| c.local_name.as_ref() == "Choice");
-    let fallback = child_elements(alt).find(|c| c.local_name.as_ref() == "Fallback");
-    if let Some(branch) = fallback.or(choice) {
-        for inner in child_elements(branch) {
-            export_run_child(ctx, owner_part, inner, out)?;
-        }
-    }
     Ok(())
 }
 
@@ -2974,5 +3033,33 @@ mod tests {
             "expected Loss warning for w:anchor hyperlink: {loss_msgs:?}"
         );
         assert!(sec0.contains("InternalJump"));
+    }
+
+    #[test]
+    fn hwpx_export_evaluates_choice_requires_and_process_content() {
+        let pkg = minimal_docx_from_body(&format!(
+            r#"<w:p xmlns:mc="{}" xmlns:wps="{}" xmlns:ext="urn:example:ext"
+              mc:Ignorable="ext" mc:ProcessContent="ext:*">
+              <ext:wrap><w:r><w:t>HwpxUnwrapped</w:t></w:r></ext:wrap>
+              <mc:AlternateContent>
+                <mc:Choice Requires="ext"><w:r><w:t>HwpxBadChoice</w:t></w:r></mc:Choice>
+                <mc:Choice Requires="wps"><w:r><w:t>HwpxGoodChoice</w:t></w:r></mc:Choice>
+                <mc:Fallback><w:r><w:t>HwpxUnusedFallback</w:t></w:r></mc:Fallback>
+              </mc:AlternateContent>
+              <mc:AlternateContent>
+                <mc:Choice Requires="ext"><w:r><w:t>HwpxHidden</w:t></w:r></mc:Choice>
+                <mc:Fallback><w:r><w:t>HwpxUsedFallback</w:t></w:r></mc:Fallback>
+              </mc:AlternateContent>
+            </w:p>"#,
+            rocx_store::MC_NS,
+            rocx_store::WPS_NS
+        ));
+        let (_art, sec0) = export_section0_xml(&pkg);
+        assert!(sec0.contains("HwpxUnwrapped"), "{sec0}");
+        assert!(sec0.contains("HwpxGoodChoice"), "{sec0}");
+        assert!(sec0.contains("HwpxUsedFallback"), "{sec0}");
+        assert!(!sec0.contains("HwpxBadChoice"), "{sec0}");
+        assert!(!sec0.contains("HwpxUnusedFallback"), "{sec0}");
+        assert!(!sec0.contains("HwpxHidden"), "{sec0}");
     }
 }

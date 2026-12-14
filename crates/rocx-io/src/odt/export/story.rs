@@ -7,14 +7,13 @@ use rocx_contracts::{ImportWarning, ImportWarningKind, PartId, sanitize_hyperlin
 use rocx_fonts::{detect_symbol_encoding, remap_symbol_char};
 use rocx_layout::ThemeCatalog;
 use rocx_store::{
-    CommentSummary, OoxmlElement, OoxmlNode, OoxmlPackage, REL_TYPE_COMMENTS, REL_TYPE_ENDNOTES,
-    REL_TYPE_FOOTNOTES, WarningCollector, XmlNamespace, list_comments,
+    CommentSummary, MAX_MCE_DEPTH, MceContext, MceScope, OoxmlElement, OoxmlNode, OoxmlPackage,
+    REL_TYPE_COMMENTS, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, WarningCollector, XmlNamespace,
+    is_alternate_content, list_comments,
 };
 
 use crate::limits::MAX_ODT_SPACE_COUNT;
-use crate::odt::export::drawings::{
-    DrawingEmitCtx, MediaRegistry, export_mc_alternate_content, export_vml_pict, export_w_drawing,
-};
+use crate::odt::export::drawings::{DrawingEmitCtx, MediaRegistry, export_vml_pict, export_w_drawing};
 use crate::odt::export::lists::{ListStreamEmitter, ListStreamShared, NumberingCatalog};
 use crate::odt::export::styles::{
     ExportStyleCatalog, ExportStyleScope, OdfParaStyleSpec, OdfTextStyleSpec, warn_loss,
@@ -436,12 +435,64 @@ pub(super) fn emit_story_block_slice(
     scope: ExportStyleScope,
     ctx: &mut StoryCtx<'_>,
 ) -> Result<(), IoError> {
-    let prev_bm = std::mem::replace(&mut ctx.bookmarks_by_id, index_bookmarks_in_blocks(blocks));
+    let mce = MceContext::standard();
+    let mce_scope = ctx
+        .pkg
+        .part(&ctx.owner_part)
+        .map_or_else(MceScope::new, MceScope::from_part);
+    let logical_blocks = expand_block_slice(blocks, &mce, &mce_scope, 0);
+    let prev_bm = std::mem::replace(
+        &mut ctx.bookmarks_by_id,
+        index_bookmarks_in_blocks(&logical_blocks),
+    );
     let mut list_emitter = ListStreamEmitter::new(scope);
-    let res = emit_blocks_inner(blocks, out, scope, &mut list_emitter, ctx);
+    let res = emit_blocks_inner(&logical_blocks, out, scope, &mut list_emitter, ctx);
     list_emitter.close_all(out);
     ctx.bookmarks_by_id = prev_bm;
     res
+}
+
+fn expand_block_slice<'a>(
+    blocks: &[&'a OoxmlElement],
+    mce: &MceContext,
+    scope: &MceScope,
+    depth: usize,
+) -> Vec<&'a OoxmlElement> {
+    if depth > MAX_MCE_DEPTH {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(blocks.len());
+    for &el in blocks {
+        if is_alternate_content(el) {
+            if let Some(branch) = mce.select_alternate_content(el, scope) {
+                let ac_scope = scope.push_element(el);
+                let branch_scope = ac_scope.push_element(branch);
+                let logical =
+                    mce.logical_children(&branch.children, branch_scope.as_ref(), depth + 1, MAX_MCE_DEPTH);
+                for item in logical.iter(branch_scope.as_ref()) {
+                    if let Some(ce) = item.node.as_element() {
+                        out.push(ce.as_ref());
+                    }
+                }
+            }
+            continue;
+        }
+        let child_scope = scope.push_element(el);
+        if child_scope.is_ignored_element(mce, el) {
+            if child_scope.is_process_content(el) {
+                let logical =
+                    mce.logical_children(&el.children, child_scope.as_ref(), depth + 1, MAX_MCE_DEPTH);
+                for item in logical.iter(child_scope.as_ref()) {
+                    if let Some(ce) = item.node.as_element() {
+                        out.push(ce.as_ref());
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(el);
+    }
+    out
 }
 
 fn is_standalone_page_break_para(el: &OoxmlElement) -> bool {
@@ -538,7 +589,16 @@ fn emit_blocks_inner(
             }
         } else if block.is_wml("sdt") {
             if let Some(content) = find_wml_child(block, "sdtContent") {
-                let inner: Vec<&OoxmlElement> = child_elements(content).collect();
+                let mce = MceContext::standard();
+                let mce_scope = ctx
+                    .pkg
+                    .part(&ctx.owner_part)
+                    .map_or_else(MceScope::new, MceScope::from_part);
+                let logical = mce.logical_children(&content.children, &mce_scope, 0, MAX_MCE_DEPTH);
+                let inner: Vec<&OoxmlElement> = logical
+                    .iter(&mce_scope)
+                    .filter_map(|item| item.node.as_element().map(std::sync::Arc::as_ref))
+                    .collect();
                 emit_blocks_inner(&inner, out, scope, list_emitter, ctx)?;
             }
         } else if block.is_wml("ins") || block.is_wml("moveTo") {
@@ -1238,10 +1298,32 @@ fn emit_inline_elements(
     scope: ExportStyleScope,
     ctx: &mut StoryCtx<'_>,
 ) -> Result<(), IoError> {
-    for &el in elems {
+    let mce = MceContext::standard();
+    let mce_scope = ctx
+        .pkg
+        .part(&ctx.owner_part)
+        .map_or_else(MceScope::new, MceScope::from_part);
+    emit_inline_elements_mce(elems, col, scope, ctx, &mce, &mce_scope, 0)
+}
+
+fn emit_inline_elements_mce(
+    elems: &[&OoxmlElement],
+    col: &mut InlineCollector,
+    scope: ExportStyleScope,
+    ctx: &mut StoryCtx<'_>,
+    mce: &MceContext,
+    mce_scope: &MceScope,
+    depth: usize,
+) -> Result<(), IoError> {
+    if depth > MAX_MCE_DEPTH {
+        return Ok(());
+    }
+    let expanded = expand_block_slice(elems, mce, mce_scope, depth);
+    for &el in &expanded {
         ctx.cancel.check()?;
+        let child_scope = mce_scope.push_element(el);
         match (el.namespace.clone(), el.local_name.as_ref()) {
-            (XmlNamespace::Wml, "r") => emit_run_elem(el, col, scope, ctx)?,
+            (XmlNamespace::Wml, "r") => emit_run_elem(el, col, scope, ctx, mce, child_scope.as_ref())?,
             (XmlNamespace::Wml, "hyperlink") => emit_hyperlink_elem(el, col, scope, ctx)?,
             (XmlNamespace::Wml, "fldSimple") => emit_fld_simple_elem(el, col, scope, ctx)?,
             (XmlNamespace::Wml, "bookmarkStart" | "bookmarkEnd") => {
@@ -1265,7 +1347,7 @@ fn emit_inline_elements(
                     r#"<text:change-start text:change-id="{esc_cid}"/>"#
                 );
                 let children: Vec<&OoxmlElement> = child_elements(el).collect();
-                emit_inline_elements(&children, col, scope, ctx)?;
+                emit_inline_elements_mce(&children, col, scope, ctx, mce, child_scope.as_ref(), depth + 1)?;
                 let _ = write!(
                     col.target_buf(),
                     r#"<text:change-end text:change-id="{esc_cid}"/>"#
@@ -1276,13 +1358,38 @@ fn emit_inline_elements(
             }
             (XmlNamespace::Wml, "sdt") => {
                 if let Some(content) = find_wml_child(el, "sdtContent") {
+                    let c_scope = child_scope.push_element(content);
                     let children: Vec<&OoxmlElement> = child_elements(content).collect();
-                    emit_inline_elements(&children, col, scope, ctx)?;
+                    emit_inline_elements_mce(&children, col, scope, ctx, mce, c_scope.as_ref(), depth + 1)?;
                 }
             }
             (XmlNamespace::Wml, "smartTag" | "customXml") => {
                 let children: Vec<&OoxmlElement> = child_elements(el).collect();
-                emit_inline_elements(&children, col, scope, ctx)?;
+                emit_inline_elements_mce(&children, col, scope, ctx, mce, child_scope.as_ref(), depth + 1)?;
+            }
+            (XmlNamespace::Wml, "drawing") => {
+                let mut d_ctx = DrawingEmitCtx {
+                    pkg: ctx.pkg,
+                    owner_part: &ctx.owner_part,
+                    auto_scope: ctx.styles.auto_scope_mut(scope).0,
+                    media: ctx.media,
+                    cancel: ctx.cancel,
+                    warnings: ctx.warnings,
+                };
+                let xml = export_w_drawing(el, &mut d_ctx)?;
+                col.target_buf().push_str(&xml);
+            }
+            (XmlNamespace::Wml, "pict") => {
+                let mut d_ctx = DrawingEmitCtx {
+                    pkg: ctx.pkg,
+                    owner_part: &ctx.owner_part,
+                    auto_scope: ctx.styles.auto_scope_mut(scope).0,
+                    media: ctx.media,
+                    cancel: ctx.cancel,
+                    warnings: ctx.warnings,
+                };
+                let xml = export_vml_pict(el, &mut d_ctx)?;
+                col.target_buf().push_str(&xml);
             }
             (XmlNamespace::Omml, _) => {
                 let txt = collect_element_text(el);
@@ -1295,20 +1402,7 @@ fn emit_inline_elements(
                     );
                 }
             }
-            _ => {
-                if el.local_name.as_ref() == "AlternateContent" {
-                    let mut d_ctx = DrawingEmitCtx {
-                        pkg: ctx.pkg,
-                        owner_part: &ctx.owner_part,
-                        auto_scope: ctx.styles.auto_scope_mut(scope).0,
-                        media: ctx.media,
-                        cancel: ctx.cancel,
-                        warnings: ctx.warnings,
-                    };
-                    let xml = export_mc_alternate_content(el, &mut d_ctx)?;
-                    col.target_buf().push_str(&xml);
-                }
-            }
+            _ => {}
         }
     }
     Ok(())
@@ -1358,6 +1452,8 @@ fn emit_run_elem(
     col: &mut InlineCollector,
     scope: ExportStyleScope,
     ctx: &mut StoryCtx<'_>,
+    mce: &MceContext,
+    mce_scope: &MceScope,
 ) -> Result<(), IoError> {
     let rpr = find_wml_child(r, "rPr");
     let rpr_change_id = rpr
@@ -1399,7 +1495,11 @@ fn emit_run_elem(
     }
 
     let mut run_content = String::new();
-    for child in child_elements(r) {
+    let logical = mce.logical_children(&r.children, mce_scope, 0, MAX_MCE_DEPTH);
+    for item in logical.iter(mce_scope) {
+        let Some(child) = item.node.as_element() else {
+            continue;
+        };
         if child.is_wml("rPr") {
             continue;
         }
@@ -1588,20 +1688,7 @@ fn emit_run_child(
             let xml = export_vml_pict(child, &mut d_ctx)?;
             run_content.push_str(&xml);
         }
-        _ => {
-            if child.local_name.as_ref() == "AlternateContent" {
-                let mut d_ctx = DrawingEmitCtx {
-                    pkg: ctx.pkg,
-                    owner_part: &ctx.owner_part,
-                    auto_scope: ctx.styles.auto_scope_mut(scope).0,
-                    media: ctx.media,
-                    cancel: ctx.cancel,
-                    warnings: ctx.warnings,
-                };
-                let xml = export_mc_alternate_content(child, &mut d_ctx)?;
-                run_content.push_str(&xml);
-            }
-        }
+        _ => {}
     }
     Ok(())
 }
@@ -2162,5 +2249,81 @@ fn emit_odf_spaces(mut remaining: usize, out: &mut String) {
             let _ = write!(out, r#"<text:s text:c="{step}"/>"#);
         }
         remaining -= step;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rocx_contracts::ResourceLimits;
+    use rocx_store::{
+        MC_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, WML_NS,
+        WPS_NS, write_zip_deterministic,
+    };
+
+    use crate::odt::export::export_document_to_odt;
+    use crate::{ExportContext, ExportOptions};
+
+    #[test]
+    fn odt_story_export_evaluates_choice_requires_and_process_content() {
+        let doc_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="{WML_NS}" xmlns:mc="{MC_NS}" xmlns:wps="{WPS_NS}" xmlns:ext="urn:example:ext" xmlns:qual="urn:example:qual"
+  mc:Ignorable="ext qual" mc:ProcessContent="ext:* qual:keep">
+  <w:body>
+    <ext:blockWrap>
+      <w:p>
+        <ext:inline><w:r><w:t>OdtWild</w:t></w:r></ext:inline>
+        <qual:keep><w:r><w:t>OdtQual</w:t></w:r></qual:keep>
+        <qual:drop><w:r><w:t>OdtDrop</w:t></w:r></qual:drop>
+        <mc:AlternateContent>
+          <mc:Choice Requires="ext"><w:r><w:t>OdtBadChoice</w:t></w:r></mc:Choice>
+          <mc:Choice Requires="wps"><w:r><w:t>OdtGoodChoice</w:t></w:r></mc:Choice>
+          <mc:Fallback><w:r><w:t>OdtUnusedFallback</w:t></w:r></mc:Fallback>
+        </mc:AlternateContent>
+        <mc:AlternateContent>
+          <mc:Choice Requires="ext"><w:r><w:t>OdtHidden</w:t></w:r></mc:Choice>
+          <mc:Fallback><w:r><w:t>OdtUsedFallback</w:t></w:r></mc:Fallback>
+        </mc:AlternateContent>
+      </w:p>
+    </ext:blockWrap>
+  </w:body>
+</w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"/>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+        let artifact = export_document_to_odt(
+            &ExportContext {
+                package: &pkg,
+                layout: None,
+                fonts: None,
+            },
+            &ExportOptions::default(),
+        )
+        .expect("odt export");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(artifact.bytes)).unwrap();
+        let mut content_xml = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("content.xml").unwrap(), &mut content_xml)
+            .unwrap();
+        assert!(content_xml.contains("OdtWild"), "{content_xml}");
+        assert!(content_xml.contains("OdtQual"), "{content_xml}");
+        assert!(content_xml.contains("OdtGoodChoice"), "{content_xml}");
+        assert!(content_xml.contains("OdtUsedFallback"), "{content_xml}");
+        assert!(!content_xml.contains("OdtDrop"), "{content_xml}");
+        assert!(!content_xml.contains("OdtBadChoice"), "{content_xml}");
+        assert!(!content_xml.contains("OdtUnusedFallback"), "{content_xml}");
+        assert!(!content_xml.contains("OdtHidden"), "{content_xml}");
     }
 }
