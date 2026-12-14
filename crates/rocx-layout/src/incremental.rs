@@ -1495,13 +1495,18 @@ impl<'a> IncrementalRunHooks<'a> {
             return false;
         }
         if let PendingSectionItem::Paragraph { para, .. } = item
-            && (para.para_style.drop_cap.is_some() || para.para_style.frame_pr().is_some())
+            && (para.para_style.drop_cap.is_some()
+                || para.para_style.frame_pr().is_some()
+                || para.para_style.has_spec_vanish_mark()
+                || para.run_in_from_prev_x.is_some())
         {
             return false;
         }
-        if next_para_opt
-            .is_some_and(|np| np.para_style.drop_cap.is_some() || np.para_style.frame_pr().is_some())
-        {
+        if next_para_opt.is_some_and(|np| {
+            np.para_style.drop_cap.is_some()
+                || np.para_style.frame_pr().is_some()
+                || np.para_style.has_spec_vanish_mark()
+        }) {
             return false;
         }
         let Some(ap) = pages_in_prog.last_mut() else {
@@ -3849,8 +3854,11 @@ fn build_single_block_reuse(
     if pre_ck.drop_cap_state_active
         || ap.drop_cap_min_clear_y.is_some()
         || ap.drop_cap_pair_active
-        || next_para_opt
-            .is_some_and(|np| np.para_style.drop_cap.is_some() || np.para_style.frame_pr().is_some())
+        || next_para_opt.is_some_and(|np| {
+            np.para_style.drop_cap.is_some()
+                || np.para_style.frame_pr().is_some()
+                || np.para_style.has_spec_vanish_mark()
+        })
     {
         return None;
     }
@@ -3858,6 +3866,8 @@ fn build_single_block_reuse(
         if para.only_page_break
             || para.para_style.drop_cap.is_some()
             || para.para_style.frame_pr().is_some()
+            || para.para_style.has_spec_vanish_mark()
+            || para.run_in_from_prev_x.is_some()
             || para.reflow.has_section_break
             || para.para_style.page_break_before()
             || !para.floating_anchors.is_empty()

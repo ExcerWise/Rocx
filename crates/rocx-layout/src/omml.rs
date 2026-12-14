@@ -1519,6 +1519,7 @@ fn shape_math_text_box(
         variation_coords: None,
         synthetic_text: None,
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+        emphasis_mark: rocx_contracts::EmphasisMark::None,
     };
 
     SubMathBox {

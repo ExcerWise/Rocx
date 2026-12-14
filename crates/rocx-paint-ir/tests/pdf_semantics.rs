@@ -335,6 +335,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
             variation_coords: None,
             synthetic_text: None,
             vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+            emphasis_mark: rocx_contracts::EmphasisMark::None,
         };
 
     // Run 0: ligature "fi" (2 UTF-16 units) + surrogate emoji "😀" (2 UTF-16 units)

@@ -11,6 +11,7 @@ pub(crate) mod chart;
 pub mod compat;
 pub mod composer;
 pub mod drawing;
+pub(crate) mod ea_ornaments;
 pub mod fields;
 pub mod header_footer;
 pub mod incremental;
@@ -71,10 +72,12 @@ pub use model::{
     HeaderFooterRole, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
     ListMarkerImage, MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
     PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber, PositionedProofSpan,
-    PositionedRun, PositionedRunKind, SdtControlBox, SectionColumnBox, ShadingBox, ShadingKind,
-    ShadingPattern,
-    ShadingPatternSpec, ShapeFill, SubDocumentBox, TabLeaderBox, TableBox, TableCellBox,
-    TableRowBox, VmlBackgroundFill, WatermarkBox,
+    PositionedRun, PositionedRunKind, RubyLayoutBox, SdtControlBox, SectionColumnBox, ShadingBox,
+    ShadingKind, ShadingPattern, ShadingPatternSpec, ShapeFill, SubDocumentBox, TabLeaderBox,
+    TableBox, TableCellBox, TableRowBox, VmlBackgroundFill, WatermarkBox,
+};
+pub use rocx_contracts::{
+    CombineBrackets, EastAsianLayoutSpec, EmphasisMark, FitTextSpec, RubyAlign,
 };
 pub use numbering::{
     LegacyNumberingSpec, ListMarkerAlign, MultiLevelType, NumberFormat, NumberingCounterSnapshot,

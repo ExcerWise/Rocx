@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    DropCapMode, DropCapSpec, FontVariationCoord, HalfPoints, MAX_VARIATION_AXES, MarkupViewMode,
-    OpenTypeFeatureSettings, OpenTypeNumForm, OpenTypeNumSpacing, Twips,
+    CombineBrackets, DropCapMode, DropCapSpec, EastAsianLayoutSpec, EmphasisMark, FitTextSpec,
+    FontVariationCoord, HalfPoints, MAX_VARIATION_AXES, MarkupViewMode, OpenTypeFeatureSettings,
+    OpenTypeNumForm, OpenTypeNumSpacing, Twips,
 };
 use rocx_proof::LanguageTag;
 use rocx_store::{
@@ -50,6 +51,10 @@ const RUN_FLAG_EAST_ASIAN_AUTHORED: u16 = 1 << 6;
 const RUN_FLAG_HAS_LATIN_REF: u16 = 1 << 7;
 const RUN_FLAG_CS_LANE_APPLIED: u16 = 1 << 8;
 const RUN_FLAG_NO_SNAP_TO_GRID: u16 = 1 << 9;
+const RUN_FLAG_WEB_HIDDEN: u16 = 1 << 10;
+const RUN_FLAG_SPEC_VANISH: u16 = 1 << 11;
+const RUN_EM_SHIFT: u16 = 12;
+const RUN_EM_MASK: u16 = 0b111 << RUN_EM_SHIFT;
 
 const PARA_FLAG_KEEP_NEXT: u32 = 1 << 0;
 const PARA_FLAG_KEEP_LINES: u32 = 1 << 1;
@@ -377,6 +382,8 @@ pub struct RunStyleExtras {
     pub latin_lane_italic: bool,
     pub opentype: OpenTypeFeatureSettings,
     pub variations: Option<Arc<[FontVariationCoord]>>,
+    pub fit_text: Option<FitTextSpec>,
+    pub east_asian_layout: Option<EastAsianLayoutSpec>,
 }
 
 /// Fully cascaded run formatting (`<= 96` bytes on 64-bit).
@@ -526,6 +533,31 @@ impl ResolvedRunStyle {
     #[must_use]
     pub const fn snap_to_grid(&self) -> bool {
         (self.flags & RUN_FLAG_NO_SNAP_TO_GRID) == 0
+    }
+
+    #[must_use]
+    pub const fn is_web_hidden(&self) -> bool {
+        (self.flags & RUN_FLAG_WEB_HIDDEN) != 0
+    }
+
+    #[must_use]
+    pub const fn is_spec_vanish(&self) -> bool {
+        (self.flags & RUN_FLAG_SPEC_VANISH) != 0
+    }
+
+    #[must_use]
+    pub const fn emphasis_mark(&self) -> EmphasisMark {
+        EmphasisMark::from_u8(((self.flags & RUN_EM_MASK) >> RUN_EM_SHIFT) as u8)
+    }
+
+    #[must_use]
+    pub fn fit_text(&self) -> Option<FitTextSpec> {
+        self.extras.as_deref().and_then(|e| e.fit_text)
+    }
+
+    #[must_use]
+    pub fn east_asian_layout(&self) -> Option<EastAsianLayoutSpec> {
+        self.extras.as_deref().and_then(|e| e.east_asian_layout)
     }
 
     #[must_use]
@@ -986,6 +1018,11 @@ impl ResolvedParagraphStyle {
             .as_deref()
             .and_then(|e| e.mark_run_style.as_ref())
             .unwrap_or(&self.default_run_style)
+    }
+
+    #[must_use]
+    pub fn has_spec_vanish_mark(&self) -> bool {
+        self.mark_run_style().is_spec_vanish()
     }
 
     #[must_use]
@@ -1812,6 +1849,8 @@ struct RunAccumulator {
     border: Option<ResolvedBorderEdge>,
     opentype: OpenTypeFeatureSettings,
     variations: Option<Arc<[FontVariationCoord]>>,
+    fit_text: Option<FitTextSpec>,
+    east_asian_layout: Option<EastAsianLayoutSpec>,
 }
 
 impl RunAccumulator {
@@ -1830,6 +1869,8 @@ impl RunAccumulator {
             border: None,
             opentype: OpenTypeFeatureSettings::default(),
             variations: None,
+            fit_text: None,
+            east_asian_layout: None,
         }
     }
 
@@ -1847,6 +1888,8 @@ impl RunAccumulator {
         let border = extras.and_then(|e| e.border.clone());
         let opentype = extras.map_or_else(OpenTypeFeatureSettings::default, |e| e.opentype);
         let variations = extras.and_then(|e| e.variations.clone());
+        let fit_text = extras.and_then(|e| e.fit_text);
+        let east_asian_layout = extras.and_then(|e| e.east_asian_layout);
         Self {
             style,
             font_family_cs,
@@ -1857,6 +1900,8 @@ impl RunAccumulator {
             border,
             opentype,
             variations,
+            fit_text,
+            east_asian_layout,
         }
     }
 
@@ -2028,6 +2073,28 @@ impl RunAccumulator {
             "bdr" => {
                 self.border = parse_border_from_map(&prop.attributes, Some(theme));
             }
+            "webHidden" => {
+                set_flag(&mut self.style.flags, RUN_FLAG_WEB_HIDDEN, on_off_prop(prop));
+            }
+            "specVanish" => {
+                set_flag(&mut self.style.flags, RUN_FLAG_SPEC_VANISH, on_off_prop(prop));
+            }
+            "em" => {
+                if let Some(mark) = prop
+                    .attributes
+                    .get("val")
+                    .and_then(|v| EmphasisMark::from_wml(v))
+                {
+                    self.style.flags = (self.style.flags & !RUN_EM_MASK)
+                        | ((u16::from(mark as u8)) << RUN_EM_SHIFT);
+                }
+            }
+            "fitText" => {
+                self.fit_text = parse_fit_text_prop(prop);
+            }
+            "eastAsianLayout" => {
+                self.east_asian_layout = Some(parse_east_asian_layout_prop(prop));
+            }
             _ => {}
         }
     }
@@ -2148,7 +2215,9 @@ impl RunAccumulator {
             || self.lang_bidi.is_some()
             || self.border.is_some()
             || !self.opentype.is_default()
-            || self.variations.is_some();
+            || self.variations.is_some()
+            || self.fit_text.is_some()
+            || self.east_asian_layout.is_some();
 
         if has_extras {
             let ex = self.style.extras_mut();
@@ -2160,6 +2229,8 @@ impl RunAccumulator {
             ex.border = self.border;
             ex.opentype = self.opentype;
             ex.variations = self.variations;
+            ex.fit_text = self.fit_text;
+            ex.east_asian_layout = self.east_asian_layout;
         }
 
         if self.style.is_rtl() || self.style.is_cs() {
@@ -3668,6 +3739,45 @@ fn parse_nonneg_u32_attr(prop: &OoxmlProperty, attr: &str) -> Option<u32> {
 
 fn parse_signed_i32_attr(prop: &OoxmlProperty, attr: &str) -> Option<i32> {
     parse_i32(prop.attributes.get(attr)?)
+}
+
+fn parse_fit_text_prop(prop: &OoxmlProperty) -> Option<FitTextSpec> {
+    let raw_val = prop.attributes.get("val")?;
+    let twips = parse_twips_measure(raw_val)?;
+    if twips <= 0 {
+        return None;
+    }
+    let width_pt = Twips(twips.clamp(1, 63_360)).to_points().value() as f32;
+    let id = parse_signed_i32_attr(prop, "id");
+    Some(FitTextSpec { width_pt, id })
+}
+
+fn parse_east_asian_layout_prop(prop: &OoxmlProperty) -> EastAsianLayoutSpec {
+    let id = parse_signed_i32_attr(prop, "id");
+    let combine = prop
+        .attributes
+        .get("combine")
+        .is_some_and(|raw| on_off_str(raw));
+    let combine_brackets = prop
+        .attributes
+        .get("combineBrackets")
+        .and_then(|raw| CombineBrackets::from_wml(raw))
+        .unwrap_or(CombineBrackets::None);
+    let vert = prop
+        .attributes
+        .get("vert")
+        .is_some_and(|raw| on_off_str(raw));
+    let vert_compress = prop
+        .attributes
+        .get("vertCompress")
+        .is_some_and(|raw| on_off_str(raw));
+    EastAsianLayoutSpec {
+        id,
+        combine,
+        combine_brackets,
+        vert,
+        vert_compress,
+    }
 }
 
 fn parse_i32(raw: &str) -> Option<i32> {

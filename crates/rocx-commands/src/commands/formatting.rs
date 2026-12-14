@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    DropCapMode, DropCapSpec, FontVariationCoord, LineNumberRestart, LineNumberingSpec,
+    DropCapMode, DropCapSpec, EmphasisMark, FontVariationCoord, LineNumberRestart, LineNumberingSpec,
     MAX_VARIATION_AXES, NodeId, OpenTypeFeatureSettings, OpenTypeLigatures, OpenTypeNumForm,
-    OpenTypeNumSpacing, ParagraphComposerMode,
+    OpenTypeNumSpacing, ParagraphComposerMode, RubyAlign, RubySpec,
 };
 use rocx_layout::{
     CaretPosition, ResolvedParagraphStyle, ResolvedRunStyle, StyleCascade, UnderlineStyle,
@@ -197,6 +197,22 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
         true,
         can_format_text,
         exec_text_clear_formatting,
+    );
+    register_cmd(
+        entries,
+        "format.emphasisMark",
+        true,
+        true,
+        can_format_text,
+        exec_format_emphasis_mark,
+    );
+    register_cmd(
+        entries,
+        "format.ruby",
+        true,
+        true,
+        can_format_text,
+        exec_format_ruby,
     );
 
     register_cmd(
@@ -1393,6 +1409,269 @@ fn exec_text_font_variations(
     }
     session.set_pending_run_props(None);
     Ok((true, json!({ "axes": serialized })))
+}
+
+fn parse_emphasis_mark_param(raw: &str) -> Result<EmphasisMark, CommandError> {
+    EmphasisMark::from_wml(raw)
+        .ok_or_else(|| CommandError::BadRequest(format!("invalid emphasis mark `{raw}`")))
+}
+
+fn exec_format_emphasis_mark(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["mark"])?;
+    let mark_raw = req_str(map, "mark")?;
+    let mark = parse_emphasis_mark_param(mark_raw)?;
+    let story = session.selection().story().clone();
+    let ordered = session.ordered_selection();
+    if session.selection().is_collapsed() {
+        apply_run_transform(session, |props, _| {
+            remove_props(props, &["em"]);
+            if mark != EmphasisMark::None {
+                props.push(OoxmlProperty::val("em", mark.as_wml()));
+            }
+        })?;
+        return Ok((true, json!({ "mark": mark.as_wml() })));
+    }
+    let ranges = selected_run_ranges(session, &story, &ordered)?;
+    let ops: Vec<TreeDocOp> = ranges
+        .into_iter()
+        .filter(|(_, s, e)| *s < *e)
+        .map(|(paragraph_id, start, end)| TreeDocOp::SetEmphasisMark {
+            paragraph_id,
+            start,
+            end,
+            mark,
+        })
+        .collect();
+    if !ops.is_empty() {
+        session.transact_story(story, ops, TransactionOptions::interactive())?;
+    }
+    session.set_pending_run_props(None);
+    Ok((true, json!({ "mark": mark.as_wml() })))
+}
+
+fn parse_ruby_align_param(raw: &str) -> Result<RubyAlign, CommandError> {
+    RubyAlign::from_wml(raw)
+        .ok_or_else(|| CommandError::BadRequest(format!("invalid rubyAlign `{raw}`")))
+}
+
+fn utf16_slice(text: &str, start_u16: usize, end_u16: usize) -> String {
+    let mut out = String::new();
+    let mut pos = 0usize;
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        let next = pos + len;
+        if next > start_u16 && pos < end_u16 {
+            out.push(ch);
+        }
+        pos = next;
+    }
+    out
+}
+
+fn find_ruby_node_near_offset(elem: &OoxmlElement, target_u16: usize, cursor: &mut usize) -> Option<NodeId> {
+    for child in &elem.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if ce.is_wml("pPr")
+            || ce.is_wml("rPr")
+            || ce.is_wml("del")
+            || ce.is_wml("moveFrom")
+            || ce.is_wml("instrText")
+            || ce.is_wml("delInstrText")
+        {
+            continue;
+        }
+        if ce.kind == NodeKind::Ruby || ce.is_wml("ruby") {
+            let start = *cursor;
+            *cursor += 1;
+            if target_u16 == start || target_u16 == start + 1 {
+                return Some(ce.id);
+            }
+            continue;
+        }
+        if ce.is_wml("t") {
+            for n in &ce.children {
+                if let OoxmlNode::Text(t) = n {
+                    *cursor += t.value.encode_utf16().count();
+                }
+            }
+            continue;
+        }
+        if ce.is_wml("tab")
+            || ce.is_wml("br")
+            || ce.is_wml("cr")
+            || ce.is_wml("noBreakHyphen")
+            || ce.is_wml("drawing")
+            || ce.is_wml("object")
+            || ce.is_wml("pict")
+            || ce.is_wml("sym")
+        {
+            *cursor += 1;
+            continue;
+        }
+        if let Some(found) = find_ruby_node_near_offset(ce, target_u16, cursor) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn parse_ruby_spec_from_map(
+    map: &Map<String, Value>,
+    default_base: Option<String>,
+) -> Result<RubySpec, CommandError> {
+    let rt_text = req_str(map, "rubyText")?.to_owned();
+    if rt_text.is_empty() || rt_text.chars().count() > 256 {
+        return Err(CommandError::BadRequest(
+            "`rubyText` must be 1..=256 characters".to_owned(),
+        ));
+    }
+    let base_text = match opt_str(map, "baseText")? {
+        Some(s) => {
+            if s.is_empty() || s.chars().count() > 256 {
+                return Err(CommandError::BadRequest(
+                    "`baseText` must be 1..=256 characters".to_owned(),
+                ));
+            }
+            Some(s.to_owned())
+        }
+        None => default_base,
+    };
+    let align = match opt_str(map, "align")? {
+        Some(raw) => parse_ruby_align_param(raw)?,
+        None => RubyAlign::Center,
+    };
+    let hps_u32 = opt_u32(map, "hps")?.unwrap_or(10);
+    if hps_u32 == 0 || hps_u32 > 400 {
+        return Err(CommandError::BadRequest(
+            "`hps` must be 1..=400 half-points".to_owned(),
+        ));
+    }
+    let hps_raise_i32 = opt_i32(map, "hpsRaise")?.unwrap_or(18);
+    if !(0..=800).contains(&hps_raise_i32) {
+        return Err(CommandError::BadRequest(
+            "`hpsRaise` must be 0..=800 half-points".to_owned(),
+        ));
+    }
+    let hps_base_u32 = opt_u32(map, "hpsBaseText")?.unwrap_or(20);
+    if hps_base_u32 == 0 || hps_base_u32 > 800 {
+        return Err(CommandError::BadRequest(
+            "`hpsBaseText` must be 1..=800 half-points".to_owned(),
+        ));
+    }
+    let lid = opt_str(map, "lid")?.unwrap_or("ja-JP").to_owned();
+    if lid.is_empty() || lid.len() > 32 {
+        return Err(CommandError::BadRequest(
+            "`lid` must be 1..=32 bytes".to_owned(),
+        ));
+    }
+    Ok(RubySpec {
+        rt_text,
+        base_text,
+        align,
+        hps: hps_u32 as u16,
+        hps_raise: hps_raise_i32 as u16,
+        hps_base_text: hps_base_u32 as u16,
+        lid,
+    })
+}
+
+fn resolve_ruby_target_node_id(
+    map: &Map<String, Value>,
+    para: &OoxmlElement,
+    caret_final: usize,
+) -> Result<NodeId, CommandError> {
+    if let Some(val) = map.get("rubyNodeId") {
+        let raw = val.as_u64().ok_or_else(|| {
+            CommandError::BadRequest("`rubyNodeId` must be an unsigned integer".to_owned())
+        })?;
+        return Ok(NodeId(raw));
+    }
+    let mut cursor = 0usize;
+    find_ruby_node_near_offset(para, caret_final, &mut cursor).ok_or_else(|| {
+        CommandError::BadRequest("no `<w:ruby>` element found at caret".to_owned())
+    })
+}
+
+fn exec_format_ruby(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(
+        map,
+        &[
+            "action",
+            "rubyText",
+            "baseText",
+            "align",
+            "hps",
+            "hpsRaise",
+            "hpsBaseText",
+            "lid",
+            "rubyNodeId",
+        ],
+    )?;
+    let action = opt_str(map, "action")?.unwrap_or("insert");
+    let story = session.selection().story().clone();
+    let ordered = session.ordered_selection();
+    if ordered.start.paragraph_id != ordered.end.paragraph_id {
+        return Err(CommandError::BadRequest(
+            "ruby operations require a single-paragraph selection".to_owned(),
+        ));
+    }
+    let pid = ordered.start.paragraph_id;
+    let start = session.projected_to_final_caret(&story, pid, u32_to_usize(ordered.start.utf16_offset));
+    let end = session.projected_to_final_caret(&story, pid, u32_to_usize(ordered.end.utf16_offset));
+    let part = story_part(session.package(), &story)
+        .ok_or_else(|| CommandError::BadRequest("active story missing".to_owned()))?;
+    let para = find_element_in_part(part, pid)
+        .ok_or_else(|| CommandError::BadRequest("target paragraph missing".to_owned()))?;
+
+    let op = match action {
+        "insert" => {
+            let default_base = (start < end).then(|| {
+                let text = project_final_paragraph_text(para);
+                utf16_slice(&text, start, end)
+            });
+            let spec = parse_ruby_spec_from_map(map, default_base)?;
+            TreeDocOp::InsertRuby {
+                paragraph_id: pid,
+                start,
+                end,
+                spec,
+            }
+        }
+        "update" => {
+            let ruby_node_id = resolve_ruby_target_node_id(map, para, start)?;
+            let spec = parse_ruby_spec_from_map(map, None)?;
+            TreeDocOp::UpdateRuby {
+                paragraph_id: pid,
+                ruby_node_id,
+                spec,
+            }
+        }
+        "remove" => {
+            let ruby_node_id = resolve_ruby_target_node_id(map, para, start)?;
+            TreeDocOp::RemoveRuby {
+                paragraph_id: pid,
+                ruby_node_id,
+            }
+        }
+        _ => {
+            return Err(CommandError::BadRequest(format!(
+                "invalid ruby action `{action}`"
+            )));
+        }
+    };
+    session.transact_story(story, vec![op], TransactionOptions::interactive())?;
+    session.set_pending_run_props(None);
+    Ok((true, json!({ "action": action })))
 }
 
 fn exec_text_subscript(
@@ -6610,5 +6889,143 @@ mod tests {
                 .unwrap();
         assert!(!cleared_xml.contains("outlineLvl"));
         assert!(cleared_xml.contains(r#"<w:bidi w:val="0"/>"#));
+    }
+
+    #[test]
+    fn format_emphasis_mark_and_ruby_commands_with_undo() {
+        use rocx_store::validate_package_invariants;
+        let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+        let part_id = session.package().main_part_id().clone();
+        let pid = session.selection().focus().paragraph_id;
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                json!({ "text": "東京タワー" }),
+            ))
+            .expect("insert base text");
+        session
+            .set_selection(
+                crate::selection::DocumentSelection::new(
+                    rocx_store::StoryScope::Body,
+                    rocx_layout::CaretPosition {
+                        part_id: part_id.clone(),
+                        paragraph_id: pid,
+                        utf16_offset: 0,
+                    },
+                    rocx_layout::CaretPosition {
+                        part_id: part_id.clone(),
+                        paragraph_id: pid,
+                        utf16_offset: 2,
+                    },
+                )
+                .unwrap(),
+            )
+            .expect("select 東京");
+
+        let em_cmd = CommandId::new("format.emphasisMark").unwrap();
+        session
+            .execute_command(CommandRequest::new(em_cmd.clone(), json!({ "mark": "dot" })))
+            .expect("set dot emphasisMark");
+        let xml_em =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert!(xml_em.contains(r#"<w:em w:val="dot"/>"#));
+
+        assert!(session.execute_command(CommandRequest::new(em_cmd.clone(), json!({ "mark": "bogus" }))).is_err());
+
+        let ruby_cmd = CommandId::new("format.ruby").unwrap();
+        session
+            .execute_command(CommandRequest::new(
+                ruby_cmd.clone(),
+                json!({
+                    "rubyText": "とうきょう",
+                    "align": "distributeSpace",
+                    "hps": 10,
+                    "hpsRaise": 18,
+                    "hpsBaseText": 20,
+                    "lid": "ja-JP"
+                }),
+            ))
+            .expect("insert ruby from selection");
+        let xml_ruby =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert!(xml_ruby.contains("<w:ruby>"));
+        assert!(xml_ruby.contains("とうきょう"));
+        assert!(xml_ruby.contains("東京"));
+
+        // Collapse caret onto ruby atom (offset 0) -> update then remove without passing explicit rubyNodeId!
+        session
+            .set_selection(crate::selection::DocumentSelection::collapsed(
+                rocx_store::StoryScope::Body,
+                rocx_layout::CaretPosition {
+                    part_id,
+                    paragraph_id: pid,
+                    utf16_offset: 0,
+                },
+            ))
+            .expect("caret at ruby");
+        session
+            .execute_command(CommandRequest::new(
+                ruby_cmd.clone(),
+                json!({
+                    "action": "update",
+                    "rubyText": "トウキョウ",
+                    "align": "center"
+                }),
+            ))
+            .expect("update ruby at caret");
+        let xml_updated =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert!(xml_updated.contains("トウキョウ"));
+        assert!(xml_updated.contains(r#"<w:rubyAlign w:val="center"/>"#));
+
+        session
+            .execute_command(CommandRequest::new(ruby_cmd.clone(), json!({ "action": "remove" })))
+            .expect("remove ruby at caret");
+        let xml_removed =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert!(!xml_removed.contains("<w:ruby>"));
+        assert!(xml_removed.contains("東京"));
+
+        // Undo remove restores ruby.
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.undo").unwrap(),
+                json!({}),
+            ))
+            .expect("undo remove");
+        let xml_undone =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert!(xml_undone.contains("<w:ruby>"));
+
+        // Collapsed emphasis mark queues pending run props for next typed text.
+        session
+            .execute_command(CommandRequest::new(em_cmd, json!({ "mark": "circle" })))
+            .expect("pending circle");
+        session
+            .execute_command(CommandRequest::new(
+                CommandId::new("edit.insertText").unwrap(),
+                json!({ "text": "Z" }),
+            ))
+            .expect("insert Z with pending em");
+        let xml_pending =
+            String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap())
+                .unwrap();
+        assert!(xml_pending.contains(r#"<w:em w:val="circle"/>"#));
+
+        // Invalid ruby parameters reject cleanly.
+        assert!(
+            session
+                .execute_command(CommandRequest::new(
+                    ruby_cmd,
+                    json!({ "rubyText": "x", "align": "badAlign" }),
+                ))
+                .is_err()
+        );
+        validate_package_invariants(session.package()).expect("valid package");
     }
 }

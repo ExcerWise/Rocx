@@ -7,6 +7,7 @@ use rocx_proof::{HyphenationWordOptions, LanguageTag};
 use crate::LayoutError;
 use crate::cascade::{ParagraphAlignment, ResolvedRunStyle};
 use crate::compat::CompatibilityRule;
+use crate::ea_ornaments::{OrnamentGroupAtom, RubyAtom};
 use crate::line_break::{
     AttachmentCardAtom, BidiControlAtom, BreakAtom, DrawingAtom, HiddenAtom, LineAtom,
     LineBuildCtx, MathAtom, NoteRefAtom, NoteSeparatorAtom, SoftHyphenAtom, TextAtom,
@@ -207,6 +208,8 @@ enum ScanPiece {
     Drawing(DrawingAtom),
     AttachmentCard(AttachmentCardAtom),
     Math(MathAtom),
+    Ruby(RubyAtom),
+    OrnamentGroup(OrnamentGroupAtom),
     NoteRef(NoteRefAtom),
     NoteSeparator(NoteSeparatorAtom),
 }
@@ -229,6 +232,8 @@ enum ChunkSlice {
     Drawing(DrawingAtom),
     AttachmentCard(AttachmentCardAtom),
     Math(MathAtom),
+    Ruby(RubyAtom),
+    OrnamentGroup(OrnamentGroupAtom),
     NoteRef(NoteRefAtom),
     NoteSeparator(NoteSeparatorAtom),
 }
@@ -416,6 +421,22 @@ fn push_atom_to_scan(
                 piece: ScanPiece::Math(m.clone()),
             });
         }
+        LineAtom::Ruby(r) => {
+            scan_str.push('\u{FFFC}');
+            units.push(ScanUnit {
+                scan_start,
+                scan_end: scan_str.len(),
+                piece: ScanPiece::Ruby(r.clone()),
+            });
+        }
+        LineAtom::OrnamentGroup(og) => {
+            scan_str.push('\u{FFFC}');
+            units.push(ScanUnit {
+                scan_start,
+                scan_end: scan_str.len(),
+                piece: ScanPiece::OrnamentGroup(og.clone()),
+            });
+        }
         LineAtom::NoteRef(nr) => {
             scan_str.push('\u{FFFC}');
             units.push(ScanUnit {
@@ -493,6 +514,8 @@ fn collect_span_slices(units: &[ScanUnit], span_start: usize, span_end: usize) -
             ScanPiece::Drawing(d) => slices.push(ChunkSlice::Drawing(d.clone())),
             ScanPiece::AttachmentCard(c) => slices.push(ChunkSlice::AttachmentCard(c.clone())),
             ScanPiece::Math(m) => slices.push(ChunkSlice::Math(m.clone())),
+            ScanPiece::Ruby(r) => slices.push(ChunkSlice::Ruby(r.clone())),
+            ScanPiece::OrnamentGroup(og) => slices.push(ChunkSlice::OrnamentGroup(og.clone())),
             ScanPiece::NoteRef(nr) => slices.push(ChunkSlice::NoteRef(nr.clone())),
             ScanPiece::NoteSeparator(ns) => slices.push(ChunkSlice::NoteSeparator(ns.clone())),
         }
@@ -808,6 +831,30 @@ fn measure_chunk_slice(
                 state.has_leading_non_text = true;
             }
             state.full_w += m.math.rect.width();
+            state.trimmed_w = state.full_w;
+            state.prev_text_end = None;
+            state.last_char_style = None;
+            state.ends_with_hyphen = false;
+            state.has_trailing_space = false;
+            Ok(())
+        }
+        ChunkSlice::Ruby(r) => {
+            if state.first_char_style.is_none() {
+                state.has_leading_non_text = true;
+            }
+            state.full_w += r.ruby.inline_width_pt;
+            state.trimmed_w = state.full_w;
+            state.prev_text_end = None;
+            state.last_char_style = None;
+            state.ends_with_hyphen = false;
+            state.has_trailing_space = false;
+            Ok(())
+        }
+        ChunkSlice::OrnamentGroup(og) => {
+            if state.first_char_style.is_none() {
+                state.has_leading_non_text = true;
+            }
+            state.full_w += og.width_pt;
             state.trimmed_w = state.full_w;
             state.prev_text_end = None;
             state.last_char_style = None;
@@ -1614,6 +1661,14 @@ fn emit_chunk_slice(
         ChunkSlice::Math(m) => {
             flush_open_text_span(seg_atoms, open_text_span, out);
             out.push(LineAtom::Math(m.clone()));
+        }
+        ChunkSlice::Ruby(r) => {
+            flush_open_text_span(seg_atoms, open_text_span, out);
+            out.push(LineAtom::Ruby(r.clone()));
+        }
+        ChunkSlice::OrnamentGroup(og) => {
+            flush_open_text_span(seg_atoms, open_text_span, out);
+            out.push(LineAtom::OrnamentGroup(og.clone()));
         }
         ChunkSlice::NoteRef(nr) => {
             flush_open_text_span(seg_atoms, open_text_span, out);

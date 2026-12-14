@@ -21,7 +21,7 @@ use crate::model::{
 use crate::numbering::NumberFormat;
 use crate::walker::{
     BidiOverrideDir, FldCharKind, InlineToken, LegacyFormField, LegacyFormKind, PositionalTabSpec,
-    WalkedParagraph,
+    RubyWalkData, WalkedParagraph,
 };
 
 pub(crate) const MAX_FIELD_INSTR_LEN: usize = 8_192;
@@ -649,6 +649,14 @@ pub enum ResolvedInlinePiece {
     AttachmentCard {
         node_id: NodeId,
         element: Arc<rocx_store::OoxmlElement>,
+        utf16_start: u32,
+        utf16_len: u32,
+        style: ResolvedRunStyle,
+        revision_decoration: Option<RevisionDecoration>,
+    },
+    Ruby {
+        node_id: NodeId,
+        data: Arc<RubyWalkData>,
         utf16_start: u32,
         utf16_len: u32,
         style: ResolvedRunStyle,
@@ -1930,6 +1938,10 @@ fn first_token_revision_decoration(tokens: &[InlineToken]) -> Option<RevisionDec
             revision_decoration,
             ..
         }
+        | InlineToken::Ruby {
+            revision_decoration,
+            ..
+        }
         | InlineToken::Math {
             revision_decoration,
             ..
@@ -2101,6 +2113,21 @@ fn push_resolved_pieces_to_cached_tokens(
             } => out_tokens.push(InlineToken::EmbeddedObject {
                 node_id: *node_id,
                 element: Arc::clone(element),
+                utf16_start: *utf16_start,
+                style: style.clone(),
+                vanish: false,
+                revision_decoration: *revision_decoration,
+            }),
+            ResolvedInlinePiece::Ruby {
+                node_id,
+                data,
+                utf16_start,
+                style,
+                revision_decoration,
+                ..
+            } => out_tokens.push(InlineToken::Ruby {
+                node_id: *node_id,
+                data: Arc::clone(data),
                 utf16_start: *utf16_start,
                 style: style.clone(),
                 vanish: false,
@@ -3144,6 +3171,32 @@ fn push_non_field_token(tok: &InlineToken, out: &mut Vec<ResolvedInlinePiece>) {
                 });
             }
         }
+        InlineToken::Ruby {
+            node_id,
+            data,
+            utf16_start,
+            style,
+            vanish,
+            revision_decoration,
+        } => {
+            if *vanish {
+                out.push(ResolvedInlinePiece::Hidden {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: 1,
+                    style: style.clone(),
+                });
+            } else {
+                out.push(ResolvedInlinePiece::Ruby {
+                    node_id: *node_id,
+                    data: Arc::clone(data),
+                    utf16_start: *utf16_start,
+                    utf16_len: 1,
+                    style: style.clone(),
+                    revision_decoration: *revision_decoration,
+                });
+            }
+        }
         InlineToken::Math {
             node_id,
             element,
@@ -3408,6 +3461,11 @@ fn push_piece_as_token_range(
             ..
         }
         | ResolvedInlinePiece::AttachmentCard {
+            utf16_start,
+            utf16_len,
+            ..
+        }
+        | ResolvedInlinePiece::Ruby {
             utf16_start,
             utf16_len,
             ..

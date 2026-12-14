@@ -7043,6 +7043,10 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
         | TreeDocOp::SetRunProperties { paragraph_id, .. }
         | TreeDocOp::SetRunLanguage { paragraph_id, .. }
         | TreeDocOp::SetRunTypography { paragraph_id, .. }
+        | TreeDocOp::SetEmphasisMark { paragraph_id, .. }
+        | TreeDocOp::InsertRuby { paragraph_id, .. }
+        | TreeDocOp::UpdateRuby { paragraph_id, .. }
+        | TreeDocOp::RemoveRuby { paragraph_id, .. }
         | TreeDocOp::SetParagraphProperties { paragraph_id, .. }
         | TreeDocOp::SetParagraphMarkProperties { paragraph_id, .. }
         | TreeDocOp::ClearParagraphMarkTypography { paragraph_id }

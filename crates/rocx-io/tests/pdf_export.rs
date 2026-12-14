@@ -2070,4 +2070,46 @@ mod pdf_export {
         assert!(cm_count >= 3, "expected >=3 per-glyph cm transforms, got {cm_count}");
         assert!(bt_count >= 3, "expected >=3 CID text blocks, got {bt_count}");
     }
+
+    #[test]
+    fn ruby_and_emphasis_marks_export_to_valid_pdf_with_vector_marks() {
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p>
+                  <w:r>
+                    <w:ruby>
+                      <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                      <w:rt><w:r><w:t>rubytxt</w:t></w:r></w:rt>
+                      <w:rubyBase><w:r><w:t>basetxt</w:t></w:r></w:rubyBase>
+                    </w:ruby>
+                  </w:r>
+                  <w:r><w:rPr><w:em w:val="circle"/></w:rPr><w:t>MarkWord</w:t></w:r>
+                </w:p>
+              </w:body>
+            </w:document>"#
+        );
+        let pkg = build_docx_package(&doc_xml, None, None);
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer =
+            ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let (pdf_bytes, warnings) = export_document_to_pdf(
+            &ExportContext {
+                package: &pkg,
+                layout: Some(&layout),
+                fonts: Some(&fonts),
+            },
+            &ExportOptions::default(),
+        )
+        .expect("export ruby+em pdf");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(pdf_bytes.starts_with(b"%PDF-1."));
+        assert!(pdf_bytes.windows(5).any(|w| w == b"%%EOF"));
+        let extracted = extract_pdf_text_via_cmaps(&pdf_bytes);
+        assert!(extracted.contains("basetxt"), "missing ruby base in PDF: {extracted:?}");
+        assert!(extracted.contains("rubytxt"), "missing ruby rt in PDF: {extracted:?}");
+        assert!(extracted.contains("MarkWord"), "missing emphasis text in PDF: {extracted:?}");
+    }
 }

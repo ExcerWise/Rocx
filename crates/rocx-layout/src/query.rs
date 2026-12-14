@@ -1221,6 +1221,7 @@ fn hit_test_spacer_on_axis(
     let target_kind = match sp.kind {
         InlineSpacerKind::InlineDrawing(_)
         | InlineSpacerKind::Equation(_)
+        | InlineSpacerKind::Ruby(_)
         | InlineSpacerKind::AttachmentCard(_) => HitTargetKind::InlineDrawing,
         InlineSpacerKind::NoteReference { .. } => HitTargetKind::NoteReference,
         _ => HitTargetKind::Text,

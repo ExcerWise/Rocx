@@ -65,7 +65,8 @@ pub use mce::{
 };
 pub use namespaces::{
     A14_NS, A16_NS, ADEC_NS, APP_PROPS_NS, ASVG_NS, BIB_NS, CHART_DRAWING_NS, CHART_NS, CP_NS,
-    CT_PPR_SEQUENCE, CT_RPR_SEQUENCE, CT_SETTINGS_SEQUENCE, CT_STYLE_SEQUENCE, CT_STYLES_SEQUENCE,
+    CT_PPR_SEQUENCE, CT_RPR_SEQUENCE, CT_RUBYPR_SEQUENCE, CT_SETTINGS_SEQUENCE, CT_STYLE_SEQUENCE,
+    CT_STYLES_SEQUENCE,
     CT_TBLPR_SEQUENCE, CT_TBLPREX_SEQUENCE, CT_TBLSTYLEPR_SEQUENCE, CT_TCPR_SEQUENCE,
     CT_TRPR_SEQUENCE, CX_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS,
     LOCKED_CANVAS_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
@@ -78,7 +79,9 @@ pub use namespaces::{
     property_container_sequence, property_order_rank, strict_namespace_uri,
     transitional_namespace_uri,
 };
-pub use rocx_contracts::{PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport};
+pub use rocx_contracts::{
+    EmphasisMark, PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport, RubyAlign, RubySpec,
+};
 
 pub use opc::relationships::{REL_TYPE_CHART, REL_TYPE_DIAGRAM_DRAWING};
 pub use opc::{
@@ -307,8 +310,8 @@ mod tests {
     }
 
     fn assert_m18_node_classification() {
-        assert_eq!(NodeKind::ALL_TYPED.len(), 96);
-        assert_eq!(NodeKind::Generic as u8, 96);
+        assert_eq!(NodeKind::ALL_TYPED.len(), 100);
+        assert_eq!(NodeKind::Generic as u8, 100);
 
         let xml = format!(
             r#"<w:document xmlns:w="{WML_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="{OLE_OFFICE_NS}">

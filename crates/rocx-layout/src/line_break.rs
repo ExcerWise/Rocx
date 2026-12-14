@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use kurbo::Rect;
 use rocx_contracts::{
-    AuthorColorIndex, DocumentViewMode, DropCapMode, HyphenationAcrossPageRule,
+    AuthorColorIndex, DocumentViewMode, DropCapMode, EmphasisMark, HyphenationAcrossPageRule,
     HyphenationSettings, LineNumberRestart, LineNumberingSpec, MarkupFilter, MarkupViewMode,
     NodeId, PageMargins, PageSize, ParagraphComposerMode, PartId, RevisionDecoration,
     ShapeStrokeDash, Twips, WordSpacingControl,
@@ -46,6 +46,10 @@ use crate::drawing::{
     parse_anchored_drawing, parse_textbox_body_layout_props, resolve_anchor_placement,
     resolve_inline_drawing, resolve_inline_embedded_object, resolve_inline_embedded_object_preview,
     shift_attachment_card,
+};
+use crate::ea_ornaments::{
+    EaLayoutEnv, OrnamentGroupAtom, RubyAtom, group_ea_ornament_atoms, layout_ruby_atom,
+    orient_ruby_box_vertical,
 };
 use crate::fields::{
     FieldDateTime, FieldEvalCtx, FieldSettlementState, PackageMetadata, ParagraphPageInfo,
@@ -1165,6 +1169,7 @@ pub(crate) struct BuiltParagraphLines {
     pub(crate) floating_anchors: Vec<ParsedAnchoredDrawing>,
     pub(crate) comment_spans: Vec<ParaCommentSpan>,
     pub(crate) tbx_comment_spans: Vec<((PartId, NodeId), Vec<ParaCommentSpan>)>,
+    pub(crate) run_in_from_prev_x: Option<f64>,
     pub(crate) reflow: Box<ParagraphReflowData>,
 }
 
@@ -1310,6 +1315,7 @@ fn build_pending_items_with_depth(
                     vertical_mode: container_v_mode,
                     textbox_depth,
                     drop_cap_body_line_h_pt,
+                    first_line_start_override: None,
                 })?;
                 env.proof_chunks
                     .push((pre.story.element.id, built.proof_chunks.clone()));
@@ -1756,6 +1762,11 @@ fn build_single_pass_block(
     mut hooks: Option<&mut crate::incremental::IncrementalRunHooks<'_>>,
 ) -> Result<(), LayoutError> {
     if let Some(h) = hooks.as_deref_mut()
+        && !matches!(
+            state.built_items.last(),
+            Some(PendingSectionItem::Paragraph { para: prev_p, .. })
+                if prev_p.para_style.has_spec_vanish_mark()
+        )
         && let Some(reused) = h.try_reuse_built_item(crate::incremental::BuiltItemQueryArgs {
             section_index: sec.section_index,
             col_width: sec_col_width,
@@ -1833,6 +1844,22 @@ fn build_single_pass_block(
                     .and_then(|fp| fp.width_pt)
                     .map_or(sec_col_width, |w| w.clamp(18.0, 2000.0))
             };
+            let first_line_start_override = match state.built_items.last() {
+                Some(PendingSectionItem::Paragraph { para: prev_p, .. })
+                    if prev_p.para_style.has_spec_vanish_mark()
+                        && !prev_p.vertical_mode.is_vertical_flow()
+                        && !eff_v_mode.is_vertical_flow()
+                        && pre.para_style.drop_cap.is_none() =>
+                {
+                    prev_p.lines.last().and_then(|l| {
+                        (!l.ended_by_manual_break
+                            && !l.ended_by_page_break
+                            && l.rect.x1 + 2.0 < para_col_width)
+                            .then_some(l.rect.x1)
+                    })
+                }
+                _ => None,
+            };
             let built = Arc::new(build_paragraph_lines(BuildParagraphInput {
                 pre,
                 pieces: &pieces,
@@ -1859,6 +1886,7 @@ fn build_single_pass_block(
                 is_pass_two: pass.is_pass_two,
                 no_wrap: false,
                 vertical_mode: eff_v_mode,
+                first_line_start_override,
             })?);
             state
                 .proof_chunks
@@ -2314,6 +2342,7 @@ fn build_synthesized_toc_row(
         is_pass_two: args.pass.is_pass_two,
         no_wrap: false,
         vertical_mode: VerticalLayoutMode::Horizontal,
+        first_line_start_override: None,
     })?;
     built.is_toc_synthesized = true;
     Ok(built)
@@ -2418,6 +2447,8 @@ pub(crate) enum LineAtom {
     Drawing(DrawingAtom),
     AttachmentCard(AttachmentCardAtom),
     Math(MathAtom),
+    Ruby(RubyAtom),
+    OrnamentGroup(OrnamentGroupAtom),
     NoteRef(NoteRefAtom),
     NoteSeparator(NoteSeparatorAtom),
     BidiControl(BidiControlAtom),
@@ -2550,6 +2581,7 @@ pub(crate) struct BuildParagraphInput<'a> {
     pub(crate) is_pass_two: bool,
     pub(crate) no_wrap: bool,
     pub(crate) vertical_mode: VerticalLayoutMode,
+    pub(crate) first_line_start_override: Option<f64>,
 }
 
 fn drop_cap_ref_body_line_h(
@@ -2710,6 +2742,7 @@ pub(crate) fn build_paragraph_lines(
         is_pass_two,
         no_wrap,
         vertical_mode: input_vertical_mode,
+        first_line_start_override,
     } = input;
     let base_para_style = effective_para_style_with_marker(&pre.para_style, marker);
     let vertical_mode = if base_para_style.has_explicit_text_direction() {
@@ -2803,6 +2836,16 @@ pub(crate) fn build_paragraph_lines(
         };
 
     {
+        let ea_env = EaLayoutEnv {
+            part_id: &part_id,
+            paragraph_id,
+            compat,
+            measurer,
+            vertical_mode,
+            is_rtl,
+        };
+        let web_layout =
+            read_env.is_some_and(|r| r.options.view_mode == DocumentViewMode::WebLayout);
         let mut push_ctx = AtomPushCtx {
             part_id: &part_id,
             paragraph_id,
@@ -2814,12 +2857,15 @@ pub(crate) fn build_paragraph_lines(
             atoms: &mut atoms,
             visible_text: &mut visible_text,
             proof_chunks: &mut proof_chunks,
+            web_layout,
+            ea_env: &ea_env,
         };
         let scaled_pieces = scale_drop_cap_pieces(pieces, drop_cap_target_h, measurer);
         for (piece_idx, piece) in scaled_pieces.as_ref().iter().enumerate() {
             active_piece_idx.set(piece_idx);
-            push_piece_as_atom(piece, &mut push_ctx);
+            push_piece_as_atom(piece, &mut push_ctx)?;
         }
+        group_ea_ornament_atoms(&mut atoms, &ea_env)?;
     }
     let citation_tags = merge_inline_and_tbx_citations(&citation_positions, &tbx_citation_tags);
 
@@ -2850,8 +2896,15 @@ pub(crate) fn build_paragraph_lines(
     } else {
         effective_doc_grid_pitch(&para_style, grid_pitch_pt, in_table_cell, compat)
     };
-    let (empty_h, empty_asc) =
+    let (mut empty_h, mut empty_asc) =
         compute_empty_line_metrics(&para_style, compat, measurer, effective_grid_pitch);
+    if para_style.has_spec_vanish_mark() {
+        para_style.space_after_pt = 0.0;
+        if atoms.is_empty() {
+            empty_h = 0.0;
+            empty_asc = 0.0;
+        }
+    }
     let char_grid_pitch_pt = char_grid.char_pitch_pt(cascade.default_ea_font_size_pt());
     let empty_caret_x_rel =
         compute_empty_caret_x_rel(&para_style, col_width, char_grid_pitch_pt);
@@ -2894,7 +2947,22 @@ pub(crate) fn build_paragraph_lines(
         hyphenation,
         hyphenators,
     };
-    let lines = break_atoms_into_lines(&line_ctx, &atoms)?;
+    let (lines, run_in_from_prev_x) = if let Some(x_end) = first_line_start_override {
+        let suppressed = BTreeSet::new();
+        let (candidate, emergency_flags) =
+            break_atoms_greedy_from_with_start(&line_ctx, &atoms, 0, &suppressed, Some(x_end))?;
+        let emergency_first = emergency_flags.first().copied().unwrap_or(false);
+        if !emergency_first && candidate.first().is_some_and(|l| l.rect.x1 <= col_width + 0.5) {
+            (candidate, Some(x_end))
+        } else {
+            (break_atoms_into_lines(&line_ctx, &atoms)?, None)
+        }
+    } else {
+        (break_atoms_into_lines(&line_ctx, &atoms)?, None)
+    };
+    if run_in_from_prev_x.is_some() {
+        para_style.space_before_pt = 0.0;
+    }
     let marker_text = marker
         .filter(|m| m.num_fmt != NumberFormat::Bullet)
         .map(|m| {
@@ -2973,6 +3041,7 @@ pub(crate) fn build_paragraph_lines(
         floating_anchors,
         comment_spans: pre.walked.comment_spans.clone(),
         tbx_comment_spans,
+        run_in_from_prev_x,
         reflow: Box::new(ParagraphReflowData {
             atoms,
             marker_resolved: marker.cloned(),
@@ -3131,6 +3200,35 @@ struct AtomPushCtx<'a, 'b> {
     atoms: &'a mut Vec<LineAtom>,
     visible_text: &'a mut String,
     proof_chunks: &'a mut Vec<ProofChunkSpec>,
+    web_layout: bool,
+    ea_env: &'a EaLayoutEnv<'a>,
+}
+
+fn piece_web_hidden_span(piece: &ResolvedInlinePiece) -> Option<(NodeId, u32, u32, ResolvedRunStyle)> {
+    match piece {
+        ResolvedInlinePiece::Text { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::Tab { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::Break { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::SoftHyphen { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::Math { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::AttachmentCard { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::Ruby { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::NoteReference { node_id, utf16_start, utf16_len, style, .. }
+        | ResolvedInlinePiece::NoteSeparator { node_id, utf16_start, utf16_len, style, .. }
+            if style.is_web_hidden() =>
+        {
+            Some((*node_id, *utf16_start, *utf16_len, style.clone()))
+        }
+        ResolvedInlinePiece::Drawing {
+            node_id,
+            is_anchored: false,
+            utf16_start,
+            utf16_len,
+            style,
+            ..
+        } if style.is_web_hidden() => Some((*node_id, *utf16_start, *utf16_len, style.clone())),
+        _ => None,
+    }
 }
 
 fn proof_chunk_from_piece(piece: &ResolvedInlinePiece) -> Option<ProofChunkSpec> {
@@ -3175,7 +3273,21 @@ fn proof_chunk_from_piece(piece: &ResolvedInlinePiece) -> Option<ProofChunkSpec>
     }
 }
 
-fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>) {
+fn push_piece_as_atom(
+    piece: &ResolvedInlinePiece,
+    ctx: &mut AtomPushCtx<'_, '_>,
+) -> Result<(), LayoutError> {
+    if ctx.web_layout
+        && let Some((node_id, utf16_start, utf16_len, style)) = piece_web_hidden_span(piece)
+    {
+        ctx.atoms.push(LineAtom::Hidden(HiddenAtom {
+            node_id,
+            utf16_start,
+            utf16_len,
+            style,
+        }));
+        return Ok(());
+    }
     if let Some(chunk) = proof_chunk_from_piece(piece) {
         ctx.proof_chunks.push(chunk);
     }
@@ -3406,6 +3518,26 @@ fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>
                 math: res.math,
             }));
         }
+        ResolvedInlinePiece::Ruby {
+            node_id,
+            data,
+            utf16_start,
+            style,
+            revision_decoration,
+            ..
+        } => {
+            let mut ruby_atom = layout_ruby_atom(*node_id, *utf16_start, data, style, ctx.ea_env)?;
+            if let Some(rev) = *revision_decoration {
+                for r in Arc::make_mut(&mut ruby_atom.ruby.base_runs) {
+                    r.revision_decoration = Some(rev);
+                }
+                for r in Arc::make_mut(&mut ruby_atom.ruby.rt_runs) {
+                    r.revision_decoration = Some(rev);
+                }
+            }
+            ctx.visible_text.push_str(&ruby_atom.ruby.base_text);
+            ctx.atoms.push(LineAtom::Ruby(ruby_atom));
+        }
         ResolvedInlinePiece::NoteReference {
             node_id,
             note_id,
@@ -3454,6 +3586,7 @@ fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>
             }));
         }
     }
+    Ok(())
 }
 
 fn extract_inline_drawing_extent(drawing: &OoxmlElement) -> (f64, f64) {
@@ -3754,9 +3887,24 @@ fn break_atoms_greedy_from(
     line_idx_base: usize,
     suppressed_lines: &BTreeSet<usize>,
 ) -> Result<(Vec<LineBox>, Vec<bool>), LayoutError> {
+    break_atoms_greedy_from_with_start(ctx, atoms, line_idx_base, suppressed_lines, None)
+}
+
+fn break_atoms_greedy_from_with_start(
+    ctx: &LineBuildCtx<'_>,
+    atoms: &[LineAtom],
+    line_idx_base: usize,
+    suppressed_lines: &BTreeSet<usize>,
+    first_line_start_override: Option<f64>,
+) -> Result<(Vec<LineBox>, Vec<bool>), LayoutError> {
     if atoms.is_empty() {
         return if line_idx_base == 0 && ctx.marker.is_some() {
-            let lines = materialize_line_boxes_from(ctx, &[(Vec::new(), false, false)], 0)?;
+            let lines = materialize_line_boxes_with_start(
+                ctx,
+                &[(Vec::new(), false, false)],
+                0,
+                first_line_start_override,
+            )?;
             Ok((lines, vec![false]))
         } else {
             Ok((Vec::new(), Vec::new()))
@@ -3770,7 +3918,23 @@ fn break_atoms_greedy_from(
     let mut consecutive_hyphens: u16 = 0;
 
     while atom_idx < work.len() {
-        let avail = line_available_width(ctx, line_idx);
+        let mut avail = line_available_width(ctx, line_idx);
+        let line_start_override = if line_idx == 0 {
+            if let Some(over_x) = first_line_start_override {
+                let (base_start, _) = line_visual_horizontal_bounds(
+                    ctx.para_style,
+                    ctx.col_width,
+                    0,
+                    ctx.char_grid_pitch_pt(),
+                );
+                avail = (avail - (over_x - base_start).max(0.0)).max(1.0);
+                Some(over_x.max(base_start))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let limit = ctx.hyphenation.consecutive_hyphen_limit;
         let allow_auto_hyphen = ctx.hyphenation.auto_hyphenation
             && !ctx.para_style.suppress_auto_hyphens()
@@ -3783,7 +3947,7 @@ fn break_atoms_greedy_from(
             ConsumeLineOpts {
                 line_idx,
                 avail,
-                line_start_override: None,
+                line_start_override,
                 allow_auto_hyphen,
             },
         )?;
@@ -3814,7 +3978,12 @@ fn break_atoms_greedy_from(
         .iter()
         .map(|l| l.had_emergency_break)
         .collect();
-    let boxes = materialize_line_boxes_from(ctx, &tuples, line_idx_base)?;
+    let boxes = materialize_line_boxes_with_start(
+        ctx,
+        &tuples,
+        line_idx_base,
+        first_line_start_override,
+    )?;
     Ok((boxes, emergency_flags))
 }
 
@@ -3946,6 +4115,26 @@ fn consume_next_line_atoms(
                 cur.push(LineAtom::Math(m));
                 *atom_idx += 1;
             }
+            LineAtom::Ruby(rb) => {
+                let w = rb.ruby.inline_width_pt;
+                if !cur.is_empty() && cur_w + w > avail + 1e-6 {
+                    return Ok(ConsumedLineStep::plain(cur, false, false));
+                }
+                cur_w += w;
+                prev_text_end = None;
+                cur.push(LineAtom::Ruby(rb));
+                *atom_idx += 1;
+            }
+            LineAtom::OrnamentGroup(og) => {
+                let w = og.width_pt;
+                if !cur.is_empty() && cur_w + w > avail + 1e-6 {
+                    return Ok(ConsumedLineStep::plain(cur, false, false));
+                }
+                cur_w += w;
+                prev_text_end = None;
+                cur.push(LineAtom::OrnamentGroup(og));
+                *atom_idx += 1;
+            }
             LineAtom::NoteRef(nr) => {
                 let label = resolve_note_ref_label(&nr, ctx.note_marks, ctx.active_note_id);
                 let nr_style = note_ref_run_style(&nr);
@@ -4073,6 +4262,8 @@ fn has_visible_content_before_break(atoms: &[LineAtom]) -> bool {
             LineAtom::Drawing(_)
             | LineAtom::AttachmentCard(_)
             | LineAtom::Math(_)
+            | LineAtom::Ruby(_)
+            | LineAtom::OrnamentGroup(_)
             | LineAtom::NoteRef(_)
             | LineAtom::NoteSeparator(_) => return true,
             LineAtom::Text(t) if !t.text.trim().is_empty() => return true,
@@ -4155,6 +4346,20 @@ fn measure_first_unbreakable_after_tab(
             LineAtom::Math(m) => {
                 if !seen_non_space {
                     total_w += m.math.rect.width();
+                    seen_non_space = true;
+                }
+                break;
+            }
+            LineAtom::Ruby(rb) => {
+                if !seen_non_space {
+                    total_w += rb.ruby.inline_width_pt;
+                    seen_non_space = true;
+                }
+                break;
+            }
+            LineAtom::OrnamentGroup(og) => {
+                if !seen_non_space {
+                    total_w += og.width_pt;
                     seen_non_space = true;
                 }
                 break;
@@ -4295,6 +4500,14 @@ fn measure_following_tab_segment(
             }
             LineAtom::Math(m) => {
                 seg_w += m.math.rect.width();
+                prev_text = None;
+            }
+            LineAtom::Ruby(rb) => {
+                seg_w += rb.ruby.inline_width_pt;
+                prev_text = None;
+            }
+            LineAtom::OrnamentGroup(og) => {
+                seg_w += og.width_pt;
                 prev_text = None;
             }
             LineAtom::NoteRef(nr) => {
@@ -4977,6 +5190,14 @@ fn accumulate_trimmed_atom_width(
             acc.w += m.math.rect.width();
             acc.prev_text_end = None;
         }
+        LineAtom::Ruby(rb) => {
+            acc.w += rb.ruby.inline_width_pt;
+            acc.prev_text_end = None;
+        }
+        LineAtom::OrnamentGroup(og) => {
+            acc.w += og.width_pt;
+            acc.prev_text_end = None;
+        }
         LineAtom::NoteRef(nr) => {
             let label = resolve_note_ref_label(nr, ctx.note_marks, ctx.active_note_id);
             if !label.is_empty() {
@@ -5478,7 +5699,7 @@ fn shape_slice(
     shape_slice_with_vertical(text, style, is_rtl, script, compat, measurer, false)
 }
 
-fn shape_slice_with_vertical(
+pub(crate) fn shape_slice_with_vertical(
     text: &str,
     style: &ResolvedRunStyle,
     is_rtl: bool,
@@ -5529,7 +5750,7 @@ fn shape_slice_with_vertical(
         .map_err(|e| LayoutError::InvalidDefinition(e.to_string()))
 }
 
-fn split_vertical_runs_in_slice<'a>(
+pub(crate) fn split_vertical_runs_in_slice<'a>(
     text: &'a str,
     style: &ResolvedRunStyle,
     script: Script,
@@ -5617,7 +5838,7 @@ fn primary_family_for_script(style: &ResolvedRunStyle, script: Script) -> &str {
     }
 }
 
-fn split_by_script(text: &str) -> Vec<(&str, Script)> {
+pub(crate) fn split_by_script(text: &str) -> Vec<(&str, Script)> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -5916,16 +6137,41 @@ fn materialize_line_boxes_from(
     logical_lines: &[(Vec<LineAtom>, bool, bool)],
     line_idx_base: usize,
 ) -> Result<Vec<LineBox>, LayoutError> {
+    materialize_line_boxes_with_start(ctx, logical_lines, line_idx_base, None)
+}
+
+fn materialize_line_boxes_with_start(
+    ctx: &LineBuildCtx<'_>,
+    logical_lines: &[(Vec<LineAtom>, bool, bool)],
+    line_idx_base: usize,
+    first_line_start_override: Option<f64>,
+) -> Result<Vec<LineBox>, LayoutError> {
     let total = logical_lines.len();
     let mut out = Vec::with_capacity(total);
     for (idx, (atoms, ended_manual, ended_page)) in logical_lines.iter().enumerate() {
         let is_last = idx + 1 == total;
-        let lb = build_single_line_box(
+        let line_index = line_idx_base + idx;
+        let (mut start_rel, end_rel) = line_visual_horizontal_bounds(
+            ctx.para_style,
+            ctx.col_width,
+            line_index,
+            ctx.char_grid_pitch_pt(),
+        );
+        if line_index == 0
+            && let Some(over_x) = first_line_start_override
+        {
+            start_rel = start_rel.max(over_x);
+        }
+        let lb = build_single_line_box_in_bounds(
             ctx,
-            line_idx_base + idx,
-            is_last,
-            *ended_manual,
-            *ended_page,
+            SingleLineBounds {
+                line_index,
+                is_last_line: is_last,
+                ended_by_manual_break: *ended_manual,
+                ended_by_page_break: *ended_page,
+                start_rel,
+                end_rel,
+            },
             atoms,
         )?;
         out.push(lb);
@@ -5940,34 +6186,6 @@ struct SingleLineBounds {
     ended_by_page_break: bool,
     start_rel: f64,
     end_rel: f64,
-}
-
-fn build_single_line_box(
-    ctx: &LineBuildCtx<'_>,
-    line_index: usize,
-    is_last_line: bool,
-    ended_by_manual_break: bool,
-    ended_by_page_break: bool,
-    atoms: &[LineAtom],
-) -> Result<LineBox, LayoutError> {
-    let (start_rel, end_rel) = line_visual_horizontal_bounds(
-        ctx.para_style,
-        ctx.col_width,
-        line_index,
-        ctx.char_grid_pitch_pt(),
-    );
-    build_single_line_box_in_bounds(
-        ctx,
-        SingleLineBounds {
-            line_index,
-            is_last_line,
-            ended_by_manual_break,
-            ended_by_page_break,
-            start_rel,
-            end_rel,
-        },
-        atoms,
-    )
 }
 
 fn build_single_line_box_in_bounds(
@@ -6226,6 +6444,10 @@ fn build_single_line_box_in_bounds(
                 sp.y_pt = baseline_rel - mb.ascent_pt;
                 shift_math_layout_box(Arc::make_mut(mb), sp.x_pt, sp.y_pt);
             }
+            InlineSpacerKind::Ruby(Some(rb)) => {
+                sp.y_pt = baseline_rel - rb.ascent_pt;
+                crate::model::shift_ruby_layout_box(Arc::make_mut(rb), sp.x_pt, sp.y_pt);
+            }
             _ => {
                 sp.y_pt = (baseline_rel - sp.height_pt).max(0.0);
             }
@@ -6367,7 +6589,7 @@ fn orient_line_box_vertical(
                     g.y_pt = gy as f32;
                 }
             }
-            VerticalRunOrientation::UprightVertical | VerticalRunOrientation::Horizontal => {
+            VerticalRunOrientation::UprightVertical => {
                 let cx = 0.5 * line_h;
                 r.vertical_orientation = VerticalRunOrientation::UprightVertical;
                 r.x_pt = cx;
@@ -6377,6 +6599,33 @@ fn orient_line_box_vertical(
                     let cross_x = f64::from(g.y_pt);
                     g.x_pt = (cx + cross_x) as f32;
                     g.y_pt = inline_y as f32;
+                }
+            }
+            VerticalRunOrientation::Horizontal => {
+                if r.kind == PositionedRunKind::Hidden || r.glyphs.is_empty() {
+                    let cx = 0.5 * line_h;
+                    r.vertical_orientation = VerticalRunOrientation::UprightVertical;
+                    r.x_pt = cx;
+                    r.baseline_y_pt = old_run_x;
+                } else {
+                    // Tate-chu-yoko horizontal-in-vertical run: center horizontally in the column
+                    // and place vertically inside the 1em slot.
+                    let cx = 0.5 * line_h;
+                    let new_x = cx - 0.5 * r.width_pt;
+                    let slot_h = f64::from(r.font_size_pt).max(r.ascent_pt + r.descent_pt);
+                    let slot_top = if btt {
+                        col_len - old_run_x - slot_h
+                    } else {
+                        old_run_x
+                    };
+                    let new_base_y = slot_top + 0.5 * (slot_h + r.ascent_pt - r.descent_pt);
+                    let dx = new_x - old_run_x;
+                    r.x_pt = new_x;
+                    r.baseline_y_pt = new_base_y;
+                    for g in Arc::make_mut(&mut r.glyphs) {
+                        g.x_pt = (f64::from(g.x_pt) + dx) as f32;
+                        g.y_pt = new_base_y as f32;
+                    }
                 }
             }
         }
@@ -6411,6 +6660,9 @@ fn orient_line_box_vertical(
             }
             InlineSpacerKind::Equation(Some(mb)) => {
                 crate::omml::shift_math_layout_box(Arc::make_mut(mb), sdx, sdy);
+            }
+            InlineSpacerKind::Ruby(Some(rb)) => {
+                orient_ruby_box_vertical(Arc::make_mut(rb), line_h, col_len, old_x, sp.y_pt, btt);
             }
             _ => {}
         }
@@ -6512,6 +6764,8 @@ fn line_utf16_bounds(atoms: &[LineAtom]) -> (u32, u32) {
             LineAtom::Drawing(d) => (d.utf16_start, d.utf16_len),
             LineAtom::AttachmentCard(c) => (c.utf16_start, c.utf16_len),
             LineAtom::Math(m) => (m.utf16_start, m.utf16_len),
+            LineAtom::Ruby(rb) => (rb.utf16_start, rb.utf16_len),
+            LineAtom::OrnamentGroup(og) => (og.utf16_start, og.utf16_len),
             LineAtom::NoteRef(n) => (n.utf16_start, n.utf16_len),
             LineAtom::NoteSeparator(ns) => (ns.utf16_start, ns.utf16_len),
             LineAtom::BidiControl(b) => (b.utf16_start, 0),
@@ -6827,6 +7081,8 @@ fn strip_trailing_space_underline(atoms: &mut Vec<LineAtom>) {
             | LineAtom::Drawing(_)
             | LineAtom::AttachmentCard(_)
             | LineAtom::Math(_)
+            | LineAtom::Ruby(_)
+            | LineAtom::OrnamentGroup(_)
             | LineAtom::NoteRef(_)
             | LineAtom::NoteSeparator(_) => {
                 break;
@@ -7330,6 +7586,8 @@ enum VisualEntry<'a> {
     Drawing(&'a DrawingAtom),
     AttachmentCard(&'a AttachmentCardAtom),
     Math(&'a MathAtom),
+    Ruby(&'a RubyAtom),
+    OrnamentGroup(&'a OrnamentGroupAtom),
     NoteRef(&'a NoteRefAtom),
     NoteSeparator(&'a NoteSeparatorAtom),
 }
@@ -7401,6 +7659,26 @@ fn layout_visual_segment(
                     byte_start: bs,
                     byte_end: be,
                     entry: VisualEntry::Math(m),
+                });
+            }
+            LineAtom::Ruby(rb) => {
+                let bs = seg_text.len();
+                seg_text.push('\u{FFFC}');
+                let be = seg_text.len();
+                targets.push(SegByteTarget {
+                    byte_start: bs,
+                    byte_end: be,
+                    entry: VisualEntry::Ruby(rb),
+                });
+            }
+            LineAtom::OrnamentGroup(og) => {
+                let bs = seg_text.len();
+                seg_text.push('\u{FFFC}');
+                let be = seg_text.len();
+                targets.push(SegByteTarget {
+                    byte_start: bs,
+                    byte_end: be,
+                    entry: VisualEntry::OrnamentGroup(og),
                 });
             }
             LineAtom::NoteRef(nr) => {
@@ -7494,6 +7772,7 @@ fn layout_visual_segment(
             variation_coords: None,
             synthetic_text: None,
             vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+            emphasis_mark: EmphasisMark::None,
         });
         out.spacers.push(InlineSpacerBox {
             part_id: ctx.part_id.clone(),
@@ -7781,6 +8060,33 @@ fn emit_bidi_visual_range(
                     kind: InlineSpacerKind::Equation(Some(Arc::new(m.math.clone()))),
                 });
                 pen_x += w;
+            }
+            VisualEntry::Ruby(rb) => {
+                prev_char_and_style = None;
+                let w = rb.ruby.inline_width_pt;
+                out.spacers.push(InlineSpacerBox {
+                    part_id: ctx.part_id.clone(),
+                    paragraph_id: ctx.paragraph_id,
+                    node_id: rb.node_id,
+                    utf16_start: rb.utf16_start,
+                    utf16_len: rb.utf16_len,
+                    is_rtl,
+                    x_pt: pen_x,
+                    y_pt: 0.0,
+                    width_pt: w,
+                    height_pt: rb.ruby.ascent_pt + rb.ruby.descent_pt,
+                    kind: InlineSpacerKind::Ruby(Some(Arc::new(rb.ruby.clone()))),
+                });
+                pen_x += w;
+            }
+            VisualEntry::OrnamentGroup(og) => {
+                prev_char_and_style = None;
+                for r in og.runs.iter() {
+                    let mut r = r.clone();
+                    shift_run_x(&mut r, pen_x);
+                    out.runs.push(r);
+                }
+                pen_x += og.width_pt;
             }
             VisualEntry::NoteRef(nr) => {
                 prev_char_and_style = None;
@@ -8291,6 +8597,7 @@ fn emit_shaped_subruns(
             variation_coords: spec.style.variations().map(|v| Arc::new(v.to_vec())),
             synthetic_text,
             vertical_orientation: spec.vertical_orientation,
+            emphasis_mark: spec.style.emphasis_mark(),
         });
         cur_x += span_w;
     }
@@ -9233,13 +9540,29 @@ fn compute_line_vertical_metrics(
         if r.kind == PositionedRunKind::Hidden {
             continue;
         }
-        max_asc = max_asc.max(r.ascent_pt);
+        let em_pad = if r.emphasis_mark != EmphasisMark::None {
+            f64::from(r.font_size_pt) * 0.24
+        } else {
+            0.0
+        };
+        let em_top = match r.emphasis_mark {
+            EmphasisMark::Dot | EmphasisMark::Comma | EmphasisMark::Circle => em_pad,
+            EmphasisMark::None | EmphasisMark::UnderDot => 0.0,
+        };
+        let em_bot = match r.emphasis_mark {
+            EmphasisMark::UnderDot => em_pad,
+            EmphasisMark::None
+            | EmphasisMark::Dot
+            | EmphasisMark::Comma
+            | EmphasisMark::Circle => 0.0,
+        };
+        max_asc = max_asc.max(r.ascent_pt + em_top);
         let ul_extra = if space_for_ul && r.underline != UnderlineStyle::None {
             (f64::from(r.font_size_pt) * 0.1).max(1.5)
         } else {
             0.0
         };
-        max_desc = max_desc.max(r.descent_pt + ul_extra);
+        max_desc = max_desc.max(r.descent_pt + ul_extra + em_bot);
     }
     for sp in spacers {
         match &sp.kind {
@@ -9249,6 +9572,10 @@ fn compute_line_vertical_metrics(
             InlineSpacerKind::Equation(Some(mb)) => {
                 max_asc = max_asc.max(mb.ascent_pt);
                 max_desc = max_desc.max(mb.descent_pt);
+            }
+            InlineSpacerKind::Ruby(Some(rb)) => {
+                max_asc = max_asc.max(rb.ascent_pt);
+                max_desc = max_desc.max(rb.descent_pt);
             }
             _ => {}
         }
@@ -9303,6 +9630,14 @@ pub(crate) fn measure_pieces_min_max_width(
     let mut dummy_proof = Vec::new();
     let mut dummy_anchors = Vec::new();
     {
+        let ea_env = EaLayoutEnv {
+            part_id: &dummy_part,
+            paragraph_id: NodeId(0),
+            compat,
+            measurer,
+            vertical_mode: VerticalLayoutMode::Horizontal,
+            is_rtl: eff_style.bidi(),
+        };
         let mut push_ctx = AtomPushCtx {
             part_id: &dummy_part,
             paragraph_id: NodeId(0),
@@ -9314,10 +9649,13 @@ pub(crate) fn measure_pieces_min_max_width(
             atoms: &mut atoms,
             visible_text: &mut dummy_text,
             proof_chunks: &mut dummy_proof,
+            web_layout: false,
+            ea_env: &ea_env,
         };
         for piece in pieces {
-            push_piece_as_atom(piece, &mut push_ctx);
+            push_piece_as_atom(piece, &mut push_ctx)?;
         }
+        group_ea_ornament_atoms(&mut atoms, &ea_env)?;
     }
     let para_has_cjk = atoms.iter().any(|atom| match atom {
         LineAtom::Text(t) => t.text.chars().any(|c| is_east_asian_script(c.script())),
@@ -9380,6 +9718,15 @@ pub(crate) fn measure_pieces_min_max_width(
                 let w = m.math.rect.width();
                 cur_line_w += w;
                 min_w = min_w.max(w);
+            }
+            LineAtom::Ruby(rb) => {
+                let w = rb.ruby.inline_width_pt;
+                cur_line_w += w;
+                min_w = min_w.max(w);
+            }
+            LineAtom::OrnamentGroup(og) => {
+                cur_line_w += og.width_pt;
+                min_w = min_w.max(og.width_pt);
             }
             LineAtom::NoteRef(nr) => {
                 let label = resolve_note_ref_label(nr, ctx.note_marks, ctx.active_note_id);
@@ -14050,6 +14397,7 @@ fn shape_comment_balloon_runs(
                 variation_coords: None,
                 synthetic_text: (!text.is_empty()).then(|| Arc::new(text.to_owned())),
                 vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+                emphasis_mark: EmphasisMark::None,
             });
         }
     };
@@ -16427,7 +16775,17 @@ fn compute_across_page_frag_plan(
     };
     let (suppress_top, _) = frag_suppress_top(ap, p, is_first_frag);
     let pad_t = para_top_border_pad_pt(p, suppress_top);
-    let frag_y0 = ap.cursor_y + gap + pad_t;
+    let mut frag_y0 = ap.cursor_y + gap + pad_t;
+    if is_first_frag
+        && p.run_in_from_prev_x.is_some()
+        && let Some(prev_p) = ap.last_para_in_col.as_deref()
+        && let (Some(prev_last), Some(curr_first)) = (prev_p.lines.last(), rem_lines.first())
+        && curr_first.rect.x0 >= prev_last.rect.x1 - 0.5
+    {
+        frag_y0 = (ap.cursor_y - prev_last.rect.height()
+            + (prev_last.ascent_pt - curr_first.ascent_pt))
+            .max(ap.band_top_pt);
+    }
     let avail_h = (ap.col_bottom_pt() - frag_y0).max(0.0);
     let remaining = rem_lines.len();
     let suppress_bottom_at_end = next_para_continues_border_group(p, next_para);
@@ -16648,7 +17006,7 @@ fn emit_paragraph_fragment_box(
         vertical_mode: params.p.vertical_mode,
         sdt_controls,
     })));
-    ap.cursor_y = outer_rect.y1;
+    ap.cursor_y = ap.cursor_y.max(outer_rect.y1);
     ap.last_para_in_col = Some(Arc::clone(params.p));
     ap.continued_border_para = None;
     ap.after_explicit_page_break = false;
@@ -16952,6 +17310,12 @@ fn slice_atoms_for_line_tail(
             }
             LineAtom::Math(m) if m.utf16_start.saturating_add(m.utf16_len) > cut_u16 => {
                 out.push(LineAtom::Math(m.clone()));
+            }
+            LineAtom::Ruby(rb) if rb.utf16_start.saturating_add(rb.utf16_len) > cut_u16 => {
+                out.push(LineAtom::Ruby(rb.clone()));
+            }
+            LineAtom::OrnamentGroup(og) if og.utf16_start.saturating_add(og.utf16_len) > cut_u16 => {
+                out.push(LineAtom::OrnamentGroup(og.clone()));
             }
             LineAtom::NoteRef(n) if n.utf16_start.saturating_add(n.utf16_len) > cut_u16 => {
                 out.push(LineAtom::NoteRef(n.clone()));
@@ -17266,6 +17630,8 @@ fn next_atom_min_width(ctx: &LineBuildCtx<'_>, atom: &LineAtom) -> Result<f64, L
         LineAtom::Drawing(d) => Ok(d.width_pt),
         LineAtom::AttachmentCard(c) => Ok(c.card.rect.width()),
         LineAtom::Math(m) => Ok(m.math.rect.width()),
+        LineAtom::Ruby(rb) => Ok(rb.ruby.inline_width_pt),
+        LineAtom::OrnamentGroup(og) => Ok(og.width_pt),
         LineAtom::NoteRef(nr) => {
             let label = resolve_note_ref_label(nr, ctx.note_marks, ctx.active_note_id);
             if label.is_empty() {
@@ -17307,6 +17673,8 @@ fn next_band_height_hint(atoms: &[LineAtom], cursor: usize, empty_h: f64) -> f64
             LineAtom::Drawing(d) => h = h.max(d.height_pt),
             LineAtom::AttachmentCard(c) => h = h.max(c.card.rect.height()),
             LineAtom::Math(m) => h = h.max(m.math.rect.height()),
+            LineAtom::Ruby(rb) => h = h.max(rb.ruby.ascent_pt + rb.ruby.descent_pt),
+            LineAtom::OrnamentGroup(og) => h = h.max(og.ascent_pt + og.descent_pt),
             LineAtom::Break(_) => break,
             LineAtom::Text(_) => break,
             _ => {}
@@ -18401,6 +18769,9 @@ pub(crate) fn compute_inter_paragraph_gap(
         return (0.0, 0.0, false);
     }
     let prev_p = prev.expect("prev present");
+    if prev_p.para_style.has_spec_vanish_mark() || curr.run_in_from_prev_x.is_some() {
+        return (0.0, 0.0, false);
+    }
     if should_collapse_contextual(prev_p, curr) {
         return (0.0, 0.0, true);
     }
@@ -19335,6 +19706,11 @@ fn piece_utf16_span(piece: &ResolvedInlinePiece) -> (u32, u32) {
             utf16_len,
             ..
         }
+        | ResolvedInlinePiece::Ruby {
+            utf16_start,
+            utf16_len,
+            ..
+        }
         | ResolvedInlinePiece::NoteReference {
             utf16_start,
             utf16_len,
@@ -19766,6 +20142,7 @@ fn build_linked_para_for_width(
             is_pass_two: pass.is_pass_two,
             no_wrap: false,
             vertical_mode: vert_mode,
+            first_line_start_override: None,
         })
     } else {
         build_paragraph_lines(BuildParagraphInput {
@@ -19794,6 +20171,7 @@ fn build_linked_para_for_width(
             is_pass_two: pass.is_pass_two,
             no_wrap: false,
             vertical_mode: vert_mode,
+            first_line_start_override: None,
         })
     }
 }

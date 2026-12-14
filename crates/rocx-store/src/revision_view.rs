@@ -478,7 +478,7 @@ fn walk_final_inline_elem(
             };
             push_final_char(ch, &mut out, utf16_len);
         }
-        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference => {
+        NodeKind::Drawing | NodeKind::EmbeddedObject | NodeKind::NoteReference | NodeKind::Ruby => {
             push_final_char('\u{FFFC}', &mut out, utf16_len);
         }
         NodeKind::ContentControl => {

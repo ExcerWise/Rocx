@@ -308,6 +308,7 @@ fn build_positioned_line(
         variation_coords: None,
         synthetic_text: (!text.is_empty()).then(|| Arc::new(text.to_owned())),
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+        emphasis_mark: rocx_contracts::EmphasisMark::None,
     }
 }
 

@@ -1400,6 +1400,9 @@ pub(crate) fn shift_line_contents_xy(line: &mut LineBox, dx: f64, dy: f64, reset
             InlineSpacerKind::Equation(Some(mb)) => {
                 crate::omml::shift_math_layout_box(Arc::make_mut(mb), dx, dy);
             }
+            InlineSpacerKind::Ruby(Some(rb)) => {
+                crate::model::shift_ruby_layout_box(Arc::make_mut(rb), dx, dy);
+            }
             InlineSpacerKind::AttachmentCard(card) => {
                 crate::drawing::shift_attachment_card(Arc::make_mut(card), dx, dy);
             }

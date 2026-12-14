@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    AuthorColorIndex, FormValidationRule, MarkupFilter, MarkupViewMode, NodeId, PartId,
-    RevisionDecoration, RevisionKind, sanitize_hyperlink_url,
+    AuthorColorIndex, FormValidationRule, HalfPoints, MarkupFilter, MarkupViewMode, NodeId,
+    PartId, RevisionDecoration, RevisionKind, RubyAlign, sanitize_hyperlink_url,
 };
 use rocx_fonts::{detect_symbol_encoding, remap_symbol_char};
 use rocx_store::{
@@ -429,6 +429,26 @@ impl PositionalTabSpec {
     }
 }
 
+/// Single run segment inside `<w:rt>` or `<w:rubyBase>`.
+#[derive(Debug, Clone)]
+pub struct RubyRunPart {
+    pub text: String,
+    pub style: ResolvedRunStyle,
+    pub revision_decoration: Option<RevisionDecoration>,
+}
+
+/// Extracted phonetic guide properties and runs from `<w:ruby>`.
+#[derive(Debug, Clone)]
+pub struct RubyWalkData {
+    pub align: RubyAlign,
+    pub hps_pt: Option<f32>,
+    pub hps_raise_pt: Option<f32>,
+    pub hps_base_pt: Option<f32>,
+    pub lid: Option<Arc<str>>,
+    pub rt_runs: Vec<RubyRunPart>,
+    pub base_runs: Vec<RubyRunPart>,
+}
+
 /// Single projected inline token inside a paragraph in logical order.
 #[derive(Debug, Clone)]
 pub enum InlineToken {
@@ -497,6 +517,15 @@ pub enum InlineToken {
     EmbeddedObject {
         node_id: NodeId,
         element: Arc<OoxmlElement>,
+        utf16_start: u32,
+        style: ResolvedRunStyle,
+        vanish: bool,
+        revision_decoration: Option<RevisionDecoration>,
+    },
+    /// East Asian phonetic guide (`<w:ruby>`).
+    Ruby {
+        node_id: NodeId,
+        data: Arc<RubyWalkData>,
         utf16_start: u32,
         style: ResolvedRunStyle,
         vanish: bool,
@@ -2661,6 +2690,9 @@ impl<'a> InlineWalkContext<'a> {
             NodeKind::EmbeddedObject => {
                 self.push_embedded_object_token(ce, run_style, vanish, state.active_rev);
             }
+            NodeKind::Ruby => {
+                self.push_ruby_token(ce, run_style, vanish, state, child_scope.as_ref());
+            }
             NodeKind::NoteReference => self.push_note_ref_token(ce, run_style, vanish, state),
             NodeKind::NoteRef => self.push_note_ref_marker_token(ce, run_style, vanish, state),
             NodeKind::Separator => {
@@ -2718,6 +2750,8 @@ impl<'a> InlineWalkContext<'a> {
             self.push_pict_token(ce, run_style, vanish, state.active_rev);
         } else if ce.is_wml("object") {
             self.push_embedded_object_token(ce, run_style, vanish, state.active_rev);
+        } else if ce.is_wml("ruby") {
+            self.push_ruby_token(ce, run_style, vanish, state, scope);
         } else if ce.is_wml("footnoteReference") || ce.is_wml("endnoteReference") {
             self.push_note_ref_token(ce, run_style, vanish, state);
         } else if ce.is_wml("footnoteRef") || ce.is_wml("endnoteRef") {
@@ -2981,6 +3015,167 @@ impl<'a> InlineWalkContext<'a> {
         });
     }
 
+    fn push_ruby_token(
+        &mut self,
+        ce: &Arc<OoxmlElement>,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        state: InlineInheritedState<'_>,
+        scope: &MceScope,
+    ) {
+        let start = self.utf16_cursor;
+        self.utf16_cursor = self.utf16_cursor.saturating_add(1);
+        let data = self.extract_ruby_walk_data(ce, run_style, state, scope);
+        self.tokens.push(InlineToken::Ruby {
+            node_id: ce.id,
+            data: Arc::new(data),
+            utf16_start: start,
+            style: run_style.clone(),
+            vanish,
+            revision_decoration: state.active_rev,
+        });
+    }
+
+    fn extract_ruby_walk_data(
+        &self,
+        ruby: &OoxmlElement,
+        base_style: &ResolvedRunStyle,
+        state: InlineInheritedState<'_>,
+        scope: &MceScope,
+    ) -> RubyWalkData {
+        let mut align = RubyAlign::Center;
+        let mut hps_pt = None;
+        let mut hps_raise_pt = None;
+        let mut hps_base_pt = None;
+        let mut lid = None;
+        let mut rt_elem = None;
+        let mut base_elem = None;
+
+        let logical = self.mce.logical_children(&ruby.children, scope, 0, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            let Some(child) = item.node.as_element() else {
+                continue;
+            };
+            if child.kind == NodeKind::RubyProperties || child.is_wml("rubyPr") {
+                parse_ruby_pr_elem(
+                    child,
+                    &mut align,
+                    &mut hps_pt,
+                    &mut hps_raise_pt,
+                    &mut hps_base_pt,
+                    &mut lid,
+                );
+            } else if child.kind == NodeKind::RubyText || child.is_wml("rt") {
+                rt_elem = Some((child, item.scope));
+            } else if child.kind == NodeKind::RubyBase || child.is_wml("rubyBase") {
+                base_elem = Some((child, item.scope));
+            }
+        }
+
+        let rt_runs = rt_elem
+            .map(|(el, sc)| self.collect_ruby_content_runs(el, base_style, hps_pt, state, sc, 0))
+            .unwrap_or_default();
+        let base_runs = base_elem
+            .map(|(el, sc)| {
+                self.collect_ruby_content_runs(el, base_style, hps_base_pt, state, sc, 0)
+            })
+            .unwrap_or_default();
+
+        RubyWalkData {
+            align,
+            hps_pt,
+            hps_raise_pt,
+            hps_base_pt,
+            lid,
+            rt_runs,
+            base_runs,
+        }
+    }
+
+    fn collect_ruby_content_runs(
+        &self,
+        container: &OoxmlElement,
+        parent_style: &ResolvedRunStyle,
+        fallback_size_pt: Option<f32>,
+        state: InlineInheritedState<'_>,
+        scope: &MceScope,
+        depth: usize,
+    ) -> Vec<RubyRunPart> {
+        let mut out = Vec::new();
+        if depth > MAX_INLINE_DEPTH {
+            return out;
+        }
+        let logical = self
+            .mce
+            .logical_children(&container.children, scope, depth, MAX_INLINE_DEPTH);
+        for item in logical.iter(scope) {
+            let Some(ce) = item.node.as_element() else {
+                continue;
+            };
+            if let Some(rev_kind) = block_revision_kind(ce) {
+                let is_ins_like = matches!(rev_kind, RevisionKind::Insertion | RevisionKind::MoveTo);
+                let (allow, next_rev, allow_del) = match self.mode {
+                    MarkupViewMode::NoMarkup | MarkupViewMode::SimpleMarkup => {
+                        (is_ins_like, None, false)
+                    }
+                    MarkupViewMode::Original => (!is_ins_like, None, true),
+                    MarkupViewMode::AllMarkup => {
+                        let visible = self.filter.show_insertions_deletions
+                            && rev_author_visible(ce, self.filter);
+                        let dec = visible.then(|| RevisionDecoration {
+                            kind: rev_kind,
+                            author_color: self.elem_author_color(ce),
+                        });
+                        (true, dec, !is_ins_like)
+                    }
+                };
+                if allow {
+                    let rev_state = InlineInheritedState {
+                        active_rev: next_rev.or(state.active_rev),
+                        allow_del_text: state.allow_del_text || allow_del,
+                        ..state
+                    };
+                    let child_scope = item.scope.push_element(ce);
+                    out.extend(self.collect_ruby_content_runs(
+                        ce,
+                        parent_style,
+                        fallback_size_pt,
+                        rev_state,
+                        child_scope.as_ref(),
+                        depth + 1,
+                    ));
+                }
+                continue;
+            }
+            if ce.kind == NodeKind::Run || ce.is_wml("r") {
+                let r_pr = find_wml_child(ce, "rPr");
+                let mut resolved = self
+                    .cascade
+                    .resolve_run_for_markup_mode(parent_style, None, r_pr, self.mode);
+                let has_explicit_sz =
+                    r_pr.is_some_and(|r| find_wml_child(r, "sz").is_some());
+                if !has_explicit_sz && let Some(sz) = fallback_size_pt {
+                    resolved.font_size_pt = sz;
+                }
+                let text = collect_plain_text_shallow(
+                    ce,
+                    self.mode,
+                    state.allow_del_text,
+                    &self.mce,
+                    item.scope,
+                );
+                if !text.is_empty() && !resolved.is_vanish() {
+                    out.push(RubyRunPart {
+                        text,
+                        style: resolved,
+                        revision_decoration: state.active_rev,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     fn push_note_ref_token(
         &mut self,
         ce: &OoxmlElement,
@@ -3147,6 +3342,57 @@ fn decode_symbol_elem(ce: &OoxmlElement, font_family: Option<&str>) -> char {
         remap_symbol_char(enc, raw_char)
     } else {
         raw_char
+    }
+}
+
+fn parse_ruby_pr_elem(
+    ruby_pr: &OoxmlElement,
+    align: &mut RubyAlign,
+    hps_pt: &mut Option<f32>,
+    hps_raise_pt: &mut Option<f32>,
+    hps_base_pt: &mut Option<f32>,
+    lid: &mut Option<Arc<str>>,
+) {
+    for child in &ruby_pr.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if ce.namespace != XmlNamespace::Wml {
+            continue;
+        }
+        let Some(val) = ce.wml_attr("val") else {
+            continue;
+        };
+        match ce.local_name.as_ref() {
+            "rubyAlign" => {
+                if let Some(parsed) = RubyAlign::from_wml(val) {
+                    *align = parsed;
+                }
+            }
+            "hps" => {
+                if let Ok(hp) = val.trim().parse::<u32>()
+                    && hp > 0
+                {
+                    *hps_pt = Some(HalfPoints(hp.min(3276)).to_points().value() as f32);
+                }
+            }
+            "hpsRaise" => {
+                if let Ok(hp) = val.trim().parse::<u32>() {
+                    *hps_raise_pt = Some(HalfPoints(hp.min(3276)).to_points().value() as f32);
+                }
+            }
+            "hpsBaseText" => {
+                if let Ok(hp) = val.trim().parse::<u32>()
+                    && hp > 0
+                {
+                    *hps_base_pt = Some(HalfPoints(hp.min(3276)).to_points().value() as f32);
+                }
+            }
+            "lid" if !val.trim().is_empty() => {
+                *lid = Some(Arc::from(val.trim()));
+            }
+            _ => {}
+        }
     }
 }
 

@@ -1454,6 +1454,37 @@ fn valid_sdt_kind(kind: NodeKind, children: &[OoxmlNode]) -> bool {
     }
 }
 
+fn valid_ruby_children(children: &[OoxmlNode]) -> bool {
+    let mut seen_pr = false;
+    let mut seen_rt = false;
+    let mut seen_base = false;
+    for child in children {
+        match child.kind() {
+            Some(NodeKind::RubyProperties) => {
+                if seen_pr || seen_rt || seen_base {
+                    return false;
+                }
+                seen_pr = true;
+            }
+            Some(NodeKind::RubyText) => {
+                if seen_rt || seen_base {
+                    return false;
+                }
+                seen_rt = true;
+            }
+            Some(NodeKind::RubyBase) => {
+                if seen_base {
+                    return false;
+                }
+                seen_base = true;
+            }
+            Some(NodeKind::Generic) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 pub(crate) fn valid_known_kind(kind: NodeKind, children: &[OoxmlNode]) -> bool {
     if kind.is_drawing_kind() {
         return valid_drawing_child_structure(kind, children);
@@ -1529,13 +1560,23 @@ pub(crate) fn valid_known_kind(kind: NodeKind, children: &[OoxmlNode]) -> bool {
                             | NodeKind::ContinuationSeparator
                             | NodeKind::Drawing
                             | NodeKind::EmbeddedObject
+                            | NodeKind::Ruby
                             | NodeKind::Generic
                     )
                 )
             }) && r_pr_idx.is_none_or(|i| i == 0)
                 && count_kind(children, NodeKind::RunProperties) <= 1
         }
+        NodeKind::Ruby => valid_ruby_children(children),
+        NodeKind::RubyText | NodeKind::RubyBase => children.iter().all(|c| {
+            c.kind().is_some_and(|k| {
+                matches!(k, NodeKind::Run | NodeKind::FldSimple)
+                    || k.is_content_revision_kind()
+                    || k.is_preserved_child()
+            })
+        }),
         NodeKind::RunProperties
+        | NodeKind::RubyProperties
         | NodeKind::FldChar
         | NodeKind::TableGrid
         | NodeKind::TableProperties
@@ -1829,6 +1870,34 @@ fn wml_kind_for(local: &str, parent_wml_local: Option<&str>) -> NodeKind {
         "object" => {
             return if parent_wml_local == Some("r") {
                 NodeKind::EmbeddedObject
+            } else {
+                NodeKind::Generic
+            };
+        }
+        "ruby" => {
+            return if parent_wml_local == Some("r") {
+                NodeKind::Ruby
+            } else {
+                NodeKind::Generic
+            };
+        }
+        "rubyPr" => {
+            return if parent_wml_local == Some("ruby") {
+                NodeKind::RubyProperties
+            } else {
+                NodeKind::Generic
+            };
+        }
+        "rt" => {
+            return if parent_wml_local == Some("ruby") {
+                NodeKind::RubyText
+            } else {
+                NodeKind::Generic
+            };
+        }
+        "rubyBase" => {
+            return if parent_wml_local == Some("ruby") {
+                NodeKind::RubyBase
             } else {
                 NodeKind::Generic
             };
@@ -2586,6 +2655,7 @@ mod tests {
                     </w:drawing>
                   </w:r>
                   <w:r><w:object/></w:r>
+                  <w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt><w:r><w:t>かん</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>漢</w:t></w:r></w:rubyBase></w:ruby></w:r>
                 </w:p>
                 <w:sdt><w:sdtPr><w:dataBinding w:xpath="/x"/><w:dropDownList><w:listItem w:displayText="A" w:value="A"/></w:dropDownList></w:sdtPr><w:sdtEndPr><w:rPr/></w:sdtEndPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>
                 <w:sdt><w:sdtPr><w:comboBox><w:listItem w:displayText="B" w:value="B"/></w:comboBox></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>
@@ -2735,5 +2805,43 @@ mod tests {
         let mut kinds = HashSet::new();
         collect_kinds(&OoxmlNode::Element(part_txbx.root), &mut kinds);
         assert!(kinds.contains(&NodeKind::Picture));
+    }
+
+    #[test]
+    fn ruby_classification_enforces_parent_and_children() {
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+              <w:p>
+                <w:r>
+                  <w:ruby>
+                    <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                    <w:rt><w:r><w:t>かん</w:t></w:r></w:rt>
+                    <w:rubyBase><w:r><w:t>漢</w:t></w:r></w:rubyBase>
+                  </w:ruby>
+                </w:r>
+                <w:ruby><w:rt><w:r><w:t>stray</w:t></w:r></w:rt></w:ruby>
+              </w:p>
+            </w:body></w:document>"#
+        );
+        let raw = read_xml_bounded(doc_xml.as_bytes(), &ResourceLimits::DEFAULT).expect("xml");
+        let mut w = WarningCollector::new(100);
+        let part = build_ooxml_part(
+            PartId::new("word/document.xml").unwrap(),
+            "application/xml",
+            &raw,
+            &mut w,
+        )
+        .expect("build");
+        let body = part.root.children[0].as_element().unwrap();
+        let para = body.children[0].as_element().unwrap();
+        let run = para.children[0].as_element().unwrap();
+        let ruby = run.children[0].as_element().unwrap();
+        assert_eq!(ruby.kind, NodeKind::Ruby);
+        assert_eq!(ruby.children[0].kind(), Some(NodeKind::RubyProperties));
+        assert_eq!(ruby.children[1].kind(), Some(NodeKind::RubyText));
+        assert_eq!(ruby.children[2].kind(), Some(NodeKind::RubyBase));
+        // Direct `<w:ruby>` under `<w:p>` (not inside `<w:r>`) stays Generic.
+        let stray = para.children[1].as_element().unwrap();
+        assert_eq!(stray.kind, NodeKind::Generic);
     }
 }

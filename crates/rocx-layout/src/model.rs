@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use rocx_contracts::{
-    AuthorColorIndex, DocumentViewMode, FontVariationCoord, ImageEffectsSpec, MarkupFilter,
-    MarkupViewMode, NodeId, ParagraphComposerMode, PartId, RevisionDecoration, ShapeStrokeDash,
+    AuthorColorIndex, DocumentViewMode, EmphasisMark, FontVariationCoord, ImageEffectsSpec,
+    MarkupFilter, MarkupViewMode, NodeId, ParagraphComposerMode, PartId, RevisionDecoration,
+    RubyAlign, ShapeStrokeDash,
 };
 use rocx_fonts::{
     FontKey, GlyphSynthesis, TextDirection, VerticalLayoutMode, VerticalRunOrientation,
@@ -916,6 +917,8 @@ pub struct PositionedRun {
     pub synthetic_text: Option<Arc<String>>,
     /// Vertical glyph orientation for runs inside vertical lines or rotated table cells.
     pub vertical_orientation: VerticalRunOrientation,
+    /// East Asian emphasis mark (`w:rPr/w:em`).
+    pub emphasis_mark: EmphasisMark,
 }
 
 /// Compact positioned glyph slot (`<= 32` bytes on 64-bit).
@@ -989,6 +992,8 @@ pub enum InlineSpacerKind {
     },
     /// Inline OMML math equation (`m:oMath`).
     Equation(Option<Arc<MathLayoutBox>>),
+    /// East Asian phonetic guide (`w:ruby`).
+    Ruby(Option<Arc<RubyLayoutBox>>),
     /// Hidden atom (`w:vanish` or `w:softHyphen`).
     Hidden,
     /// Manual line break (`w:br` / `w:cr`).
@@ -1447,6 +1452,57 @@ pub struct MathLayoutBox {
     pub paths: Arc<[kurbo::BezPath]>,
 }
 
+/// Laid-out East Asian phonetic guide (`w:ruby`) assembly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RubyLayoutBox {
+    /// Bounding rectangle in page points enclosing both `rubyBase` and `rt`.
+    pub rect: kurbo::Rect,
+    /// Inline advance width along the line flow axis (`max(base_w, rt_w)`).
+    pub inline_width_pt: f64,
+    /// Ascent above the base baseline in points (includes `rt` overhang when horizontal).
+    pub ascent_pt: f64,
+    /// Descent below the base baseline in points.
+    pub descent_pt: f64,
+    /// Alignment mode (`w:rubyPr/w:rubyAlign`).
+    pub align: RubyAlign,
+    /// Raise offset from base baseline to `rt` baseline (`w:hpsRaise`) in points.
+    pub raise_pt: f64,
+    /// Positioned base runs (`w:rubyBase`).
+    pub base_runs: Arc<[PositionedRun]>,
+    /// Positioned phonetic guide runs (`w:rt`).
+    pub rt_runs: Arc<[PositionedRun]>,
+    /// Line vertical flow mode active for this ruby box.
+    pub vertical_mode: VerticalLayoutMode,
+    /// Plain UTF-8 base text for semantic export.
+    pub base_text: Arc<str>,
+    /// Plain UTF-8 annotation text for semantic export.
+    pub rt_text: Arc<str>,
+}
+
+/// Shifts all coordinates inside [`RubyLayoutBox`] by `(dx, dy)` in page points.
+pub(crate) fn shift_ruby_layout_box(ruby: &mut RubyLayoutBox, dx: f64, dy: f64) {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    ruby.rect = kurbo::Rect::new(
+        ruby.rect.x0 + dx,
+        ruby.rect.y0 + dy,
+        ruby.rect.x1 + dx,
+        ruby.rect.y1 + dy,
+    );
+    for r in Arc::make_mut(&mut ruby.base_runs)
+        .iter_mut()
+        .chain(Arc::make_mut(&mut ruby.rt_runs).iter_mut())
+    {
+        r.x_pt += dx;
+        r.baseline_y_pt += dy;
+        for g in Arc::make_mut(&mut r.glyphs) {
+            g.x_pt += dx as f32;
+            g.y_pt += dy as f32;
+        }
+    }
+}
+
 struct LayoutHasher(u64);
 
 impl LayoutHasher {
@@ -1754,6 +1810,9 @@ fn hash_run(h: &mut LayoutHasher, run: &PositionedRun) {
     }
     if run.vertical_orientation != VerticalRunOrientation::Horizontal {
         h.write_u8(run.vertical_orientation as u8);
+    }
+    if run.emphasis_mark != EmphasisMark::None {
+        h.write_u8(run.emphasis_mark as u8);
     }
 }
 
@@ -2271,6 +2330,36 @@ fn hash_spacer_kind(h: &mut LayoutHasher, kind: &InlineSpacerKind) {
             h.write_u8(8);
             hash_attachment_card(h, card);
         }
+        InlineSpacerKind::Ruby(opt) => {
+            h.write_u8(9);
+            match opt {
+                None => h.write_u8(0),
+                Some(rb) => {
+                    h.write_u8(1);
+                    hash_ruby_box(h, rb);
+                }
+            }
+        }
+    }
+}
+
+fn hash_ruby_box(h: &mut LayoutHasher, rb: &RubyLayoutBox) {
+    h.write_rect(rb.rect);
+    h.write_f64(rb.inline_width_pt);
+    h.write_f64(rb.ascent_pt);
+    h.write_f64(rb.descent_pt);
+    h.write_u8(rb.align as u8);
+    h.write_f64(rb.raise_pt);
+    h.write_u8(rb.vertical_mode as u8);
+    h.write_str(&rb.base_text);
+    h.write_str(&rb.rt_text);
+    h.write_u64(rb.base_runs.len() as u64);
+    for r in rb.base_runs.iter() {
+        hash_run(h, r);
+    }
+    h.write_u64(rb.rt_runs.len() as u64);
+    for r in rb.rt_runs.iter() {
+        hash_run(h, r);
     }
 }
 
@@ -2399,6 +2488,7 @@ mod tests {
             variation_coords: None,
             synthetic_text: None,
             vertical_orientation: VerticalRunOrientation::Horizontal,
+            emphasis_mark: rocx_contracts::EmphasisMark::None,
         };
         let tl = TabLeaderBox {
             rect: kurbo::Rect::new(96.0, 72.0, 200.0, 86.0),

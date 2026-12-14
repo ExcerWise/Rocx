@@ -2407,6 +2407,7 @@ fn build_card_positioned_run(
         variation_coords: None,
         synthetic_text: (!spec.text.is_empty()).then(|| Arc::new(spec.text.to_owned())),
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+        emphasis_mark: rocx_contracts::EmphasisMark::None,
     }
 }
 

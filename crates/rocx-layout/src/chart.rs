@@ -406,6 +406,7 @@ fn shape_text_run(
         variation_coords: None,
         synthetic_text: Some(Arc::new(clean.to_owned())),
         vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+        emphasis_mark: rocx_contracts::EmphasisMark::None,
     })
 }
 

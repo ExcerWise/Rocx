@@ -785,6 +785,9 @@ pub const CT_STYLE_SEQUENCE: &[&str] = &[
 /// ECMA-376 §17.7.6.6 `CT_TblStylePr` child element sequence.
 pub const CT_TBLSTYLEPR_SEQUENCE: &[&str] = &["pPr", "rPr", "tblPr", "trPr", "tcPr"];
 
+/// ECMA-376 §17.3.3.28 `CT_RubyPr` child element sequence.
+pub const CT_RUBYPR_SEQUENCE: &[&str] = &["rubyAlign", "hps", "hpsRaise", "hpsBaseText", "lid"];
+
 /// ECMA-376 §17.4.43 `CT_TblCellMar` / `CT_TcMar` child element sequence.
 pub const CT_CELL_MAR_SEQUENCE: &[&str] = &["top", "left", "start", "bottom", "right", "end"];
 
@@ -814,6 +817,7 @@ pub fn property_container_sequence(container_local: &str) -> Option<&'static [&'
         "styles" => Some(CT_STYLES_SEQUENCE),
         "style" => Some(CT_STYLE_SEQUENCE),
         "tblStylePr" => Some(CT_TBLSTYLEPR_SEQUENCE),
+        "rubyPr" => Some(CT_RUBYPR_SEQUENCE),
         _ => None,
     }
 }

@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    DropCapMode, DropCapSpec, FontVariationCoord, MAX_VARIATION_AXES, NodeId,
+    DropCapMode, DropCapSpec, EmphasisMark, FontVariationCoord, MAX_VARIATION_AXES, NodeId,
     OpenTypeFeatureSettings, OpenTypeLigatures, OpenTypeNumForm, OpenTypeNumSpacing, PartId,
+    RubySpec,
 };
 
 use crate::errors::StoreRejection;
@@ -13,9 +14,11 @@ use crate::namespaces::{PrefixTag, ROCX_EXT_NS, XmlNamespace, property_order_ran
 use crate::opc::{CONTENT_TYPE_NUMBERING, REL_TYPE_NUMBERING, TargetMode};
 use crate::ops::section::{remove_wml_attr, upsert_wml_attr};
 use crate::ops::text::{
-    check_inline_range_not_locked, contains_section_mark, elem_utf16_len, is_run_like,
-    is_transparent_inline_wrapper, paragraph_utf16_len, require_paragraph_editable,
-    sdt_content_index, split_paragraph_runs_at,
+    InlineInsertOptions, check_inline_range_not_locked, contains_section_mark,
+    delete_range_from_children, elem_utf16_len, insert_inline_nodes_at_offset, is_run_like,
+    is_skipped_inline, is_transparent_inline_wrapper, paragraph_utf16_len,
+    require_paragraph_editable, sdt_content_index, split_paragraph_runs_at,
+    validate_inline_plain_text,
 };
 use crate::ops::{
     ACCEPTED_PARAGRAPH_PROPERTIES, ACCEPTED_RUN_PROPERTIES, ADDITIVE_RUN_PROPERTIES,
@@ -1338,6 +1341,582 @@ fn apply_set_run_typography(
     })
 }
 
+fn rewrite_run_emphasis_mark(
+    run: &Arc<OoxmlElement>,
+    mark: EmphasisMark,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Result<Arc<OoxmlElement>, StoreRejection> {
+    let existing_rpr = find_rpr(run).map(|(_, e)| e);
+    if existing_rpr.is_some_and(|r| subtree_has_revision_markup(r)) {
+        return Err(StoreRejection::TrackedChangesUnsupported);
+    }
+    let prior_children = existing_rpr.map_or(&[][..], |r| &r.children);
+    let mut next: Vec<OoxmlNode> = prior_children
+        .iter()
+        .filter(|c| !c.as_element().is_some_and(|e| e.is_wml("em")))
+        .cloned()
+        .collect();
+    if mark != EmphasisMark::None {
+        next.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "em",
+            vec![builder.attr("val", mark.as_wml())],
+            Vec::new(),
+        )));
+    }
+    let sorted = sort_property_children("rPr", next);
+    Ok(wrap_run_rpr(run, existing_rpr, sorted, builder, alloc))
+}
+
+fn apply_set_emphasis_mark(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    (paragraph_id, start, end, mark): (NodeId, usize, usize, EmphasisMark),
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    if start >= end {
+        return Err(StoreRejection::InvalidArgs(
+            "SetEmphasisMark requires start < end".to_owned(),
+        ));
+    }
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let para = require_paragraph_editable(&part, index, paragraph_id, start, end, true)?;
+    let builder = WmlBuilder::for_part(&part);
+    let split_start = split_paragraph_runs_at(para, start, &builder, alloc)?;
+    let split_both = split_paragraph_runs_at(&split_start, end, &builder, alloc)?;
+    let updated_children = rewrite_runs_in_range(&split_both.children, start, end, &mut |run| {
+        rewrite_run_emphasis_mark(run, mark, &builder, alloc)
+    })?;
+    let updated_para = split_both.with_children(updated_children);
+    let updated_part = replace_element_in_part(&part, index, paragraph_id, updated_para)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::ParagraphLocal,
+        dirty_nodes: vec![paragraph_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn validate_ruby_spec(spec: &RubySpec) -> Result<(), StoreRejection> {
+    validate_inline_plain_text("ruby rt_text", &spec.rt_text)?;
+    if spec.rt_text.is_empty() {
+        return Err(StoreRejection::InvalidArgs(
+            "ruby rt_text cannot be empty".to_owned(),
+        ));
+    }
+    if let Some(ref base) = spec.base_text {
+        validate_inline_plain_text("ruby base_text", base)?;
+        if base.is_empty() {
+            return Err(StoreRejection::InvalidArgs(
+                "ruby base_text cannot be empty when provided".to_owned(),
+            ));
+        }
+    }
+    if spec.hps == 0 || spec.hps > 3276 || spec.hps_base_text == 0 || spec.hps_base_text > 3276 {
+        return Err(StoreRejection::InvalidArgs(
+            "ruby hps/hps_base_text must be in 1..=3276 half-points".to_owned(),
+        ));
+    }
+    if spec.hps_raise > 3276 {
+        return Err(StoreRejection::InvalidArgs(
+            "ruby hps_raise must be in 0..=3276 half-points".to_owned(),
+        ));
+    }
+    validate_non_empty_xml("ruby lid", &spec.lid)?;
+    Ok(())
+}
+
+fn build_ruby_pr_elem(
+    spec: &RubySpec,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let mk = |name: &str, val: &str, alloc: &mut NodeIdAllocator| {
+        OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            name,
+            vec![builder.attr("val", val)],
+            Vec::new(),
+        ))
+    };
+    let hps_s = spec.hps.to_string();
+    let raise_s = spec.hps_raise.to_string();
+    let base_s = spec.hps_base_text.to_string();
+    let children = vec![
+        mk("rubyAlign", spec.align.as_wml(), alloc),
+        mk("hps", &hps_s, alloc),
+        mk("hpsRaise", &raise_s, alloc),
+        mk("hpsBaseText", &base_s, alloc),
+        mk("lid", &spec.lid, alloc),
+    ];
+    builder.elem(
+        alloc.alloc(),
+        NodeKind::RubyProperties,
+        "rubyPr",
+        Vec::new(),
+        children,
+    )
+}
+
+fn build_ruby_content_run(
+    text: &str,
+    size_hp: u16,
+    template_rpr: Option<&Arc<OoxmlElement>>,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let mut rpr_children: Vec<OoxmlNode> = template_rpr
+        .map(|r| {
+            r.children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .filter(|e| !e.is_wml("sz") && !e.is_wml("szCs"))
+                .map(|e| OoxmlNode::Element(clone_subtree_fresh_ids(e, alloc)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let hp_str = size_hp.to_string();
+    rpr_children.push(OoxmlNode::Element(builder.generic_wml(
+        alloc.alloc(),
+        "sz",
+        vec![builder.attr("val", hp_str.as_str())],
+        Vec::new(),
+    )));
+    rpr_children.push(OoxmlNode::Element(builder.generic_wml(
+        alloc.alloc(),
+        "szCs",
+        vec![builder.attr("val", hp_str.as_str())],
+        Vec::new(),
+    )));
+    let sorted_rpr = sort_property_children("rPr", rpr_children);
+    let rpr = builder.elem(
+        alloc.alloc(),
+        NodeKind::RunProperties,
+        "rPr",
+        Vec::new(),
+        sorted_rpr,
+    );
+    let t_elem = builder.text_elem(alloc, text);
+    builder.elem(
+        alloc.alloc(),
+        NodeKind::Run,
+        "r",
+        Vec::new(),
+        vec![OoxmlNode::Element(rpr), OoxmlNode::Element(t_elem)],
+    )
+}
+
+fn build_ruby_elem(
+    spec: &RubySpec,
+    base_text: &str,
+    template_rpr: Option<&Arc<OoxmlElement>>,
+    existing_base: Option<Arc<OoxmlElement>>,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let ruby_pr = build_ruby_pr_elem(spec, builder, alloc);
+    let rt_run = build_ruby_content_run(&spec.rt_text, spec.hps, template_rpr, builder, alloc);
+    let rt = builder.elem(
+        alloc.alloc(),
+        NodeKind::RubyText,
+        "rt",
+        Vec::new(),
+        vec![OoxmlNode::Element(rt_run)],
+    );
+    let ruby_base = existing_base.unwrap_or_else(|| {
+        let base_run =
+            build_ruby_content_run(base_text, spec.hps_base_text, template_rpr, builder, alloc);
+        builder.elem(
+            alloc.alloc(),
+            NodeKind::RubyBase,
+            "rubyBase",
+            Vec::new(),
+            vec![OoxmlNode::Element(base_run)],
+        )
+    });
+    builder.elem(
+        alloc.alloc(),
+        NodeKind::Ruby,
+        "ruby",
+        Vec::new(),
+        vec![
+            OoxmlNode::Element(ruby_pr),
+            OoxmlNode::Element(rt),
+            OoxmlNode::Element(ruby_base),
+        ],
+    )
+}
+
+fn find_first_rpr_in_range(
+    children: &[OoxmlNode],
+    start: usize,
+    end: usize,
+) -> Option<Arc<OoxmlElement>> {
+    let mut cursor = 0usize;
+    for child in children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if is_skipped_inline(ce) {
+            continue;
+        }
+        let len = elem_utf16_len(ce);
+        let c_start = cursor;
+        let c_end = cursor + len;
+        cursor = c_end;
+        if c_end <= start || c_start >= end {
+            continue;
+        }
+        if is_run_like(ce) {
+            return find_rpr(ce).map(|(_, r)| Arc::clone(r));
+        }
+        if let Some(found) =
+            find_first_rpr_in_range(&ce.children, start.saturating_sub(c_start), end - c_start)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn slice_utf16_plain_text(full: &str, start: usize, end: usize) -> Result<String, StoreRejection> {
+    if start == end {
+        return Ok(String::new());
+    }
+    let mut cur = 0usize;
+    let mut b_start = None;
+    let mut b_end = None;
+    for (idx, ch) in full.char_indices() {
+        if cur == start {
+            b_start = Some(idx);
+        }
+        cur += ch.len_utf16();
+        if cur == end {
+            b_end = Some(idx + ch.len_utf8());
+            break;
+        }
+    }
+    match (b_start, b_end) {
+        (Some(s), Some(e)) => Ok(full[s..e].to_owned()),
+        _ => Err(StoreRejection::OutOfBounds),
+    }
+}
+
+fn apply_insert_ruby(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    (paragraph_id, start, end, spec): (NodeId, usize, usize, &RubySpec),
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    if start > end {
+        return Err(StoreRejection::InvalidArgs(
+            "InsertRuby requires start <= end".to_owned(),
+        ));
+    }
+    validate_ruby_spec(spec)?;
+
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let para = require_paragraph_editable(&part, index, paragraph_id, start, end, true)?;
+    let builder = WmlBuilder::for_part(&part);
+
+    let base_text = match &spec.base_text {
+        Some(explicit) => explicit.clone(),
+        None => {
+            if start == end {
+                return Err(StoreRejection::InvalidArgs(
+                    "InsertRuby at collapsed caret requires base_text".to_owned(),
+                ));
+            }
+            let full = project_final_paragraph_text(para);
+            let sliced = slice_utf16_plain_text(&full, start, end)?;
+            if sliced.is_empty() || sliced.contains('\u{FFFC}') {
+                return Err(StoreRejection::InvalidArgs(
+                    "InsertRuby selected range must contain plain text".to_owned(),
+                ));
+            }
+            sliced
+        }
+    };
+
+    let template_rpr = if start < end {
+        find_first_rpr_in_range(&para.children, start, end)
+    } else {
+        None
+    };
+    let ruby_elem = build_ruby_elem(spec, &base_text, template_rpr.as_ref(), None, &builder, alloc);
+    let ruby_id = ruby_elem.id;
+    let wrapper_run = builder.elem(
+        alloc.alloc(),
+        NodeKind::Run,
+        "r",
+        Vec::new(),
+        vec![OoxmlNode::Element(ruby_elem)],
+    );
+
+    let base_children = if start < end {
+        delete_range_from_children(&para.children, start, end, &builder, alloc)?
+    } else {
+        para.children.to_vec()
+    };
+    let temp_para = para.with_children(base_children);
+    let updated_para = insert_inline_nodes_at_offset(
+        &temp_para,
+        start,
+        vec![OoxmlNode::Element(wrapper_run)],
+        InlineInsertOptions {
+            allow_inside_hyperlink: true,
+            allow_inside_sdt: true,
+        },
+        &builder,
+        alloc,
+    )?;
+    let updated_part = replace_element_in_part(&part, index, paragraph_id, updated_para)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::ParagraphLocal,
+        dirty_nodes: vec![paragraph_id],
+        created_nodes: vec![ruby_id],
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn rebuild_matched_ruby(
+    elem: &OoxmlElement,
+    spec: &RubySpec,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Result<Arc<OoxmlElement>, StoreRejection> {
+    let existing_base = elem
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|c| c.kind == NodeKind::RubyBase || c.is_wml("rubyBase"))
+        .cloned();
+    let template_rpr = existing_base
+        .as_ref()
+        .and_then(|b| {
+            b.children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .find(|c| is_run_like(c))
+        })
+        .and_then(|r| find_rpr(r).map(|(_, rp)| Arc::clone(rp)));
+    if let Some(ref new_base) = spec.base_text {
+        let built = build_ruby_elem(
+            spec,
+            new_base,
+            template_rpr.as_ref(),
+            None,
+            builder,
+            alloc,
+        );
+        return Ok(elem.with_children(built.children.to_vec()));
+    }
+    let keep_base = existing_base.ok_or(StoreRejection::InvalidOperation(
+        "existing w:ruby missing w:rubyBase".to_owned(),
+    ))?;
+    let built = build_ruby_elem(
+        spec,
+        "",
+        template_rpr.as_ref(),
+        Some(keep_base),
+        builder,
+        alloc,
+    );
+    Ok(elem.with_children(built.children.to_vec()))
+}
+
+fn update_ruby_in_nodes(
+    nodes: &[OoxmlNode],
+    ruby_node_id: NodeId,
+    spec: &RubySpec,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Result<(Vec<OoxmlNode>, bool), StoreRejection> {
+    let mut out = Vec::with_capacity(nodes.len());
+    let mut found = false;
+    for node in nodes {
+        let Some(elem) = node.as_element() else {
+            out.push(node.clone());
+            continue;
+        };
+        if elem.id == ruby_node_id && (elem.kind == NodeKind::Ruby || elem.is_wml("ruby")) {
+            let updated = rebuild_matched_ruby(elem, spec, builder, alloc)?;
+            out.push(OoxmlNode::Element(updated));
+            found = true;
+        } else if !found && !elem.children.is_empty() {
+            let (next_ch, child_found) =
+                update_ruby_in_nodes(&elem.children, ruby_node_id, spec, builder, alloc)?;
+            found = child_found;
+            out.push(OoxmlNode::Element(if child_found {
+                elem.with_children(next_ch)
+            } else {
+                Arc::clone(elem)
+            }));
+        } else {
+            out.push(node.clone());
+        }
+    }
+    Ok((out, found))
+}
+
+fn apply_update_ruby(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    paragraph_id: NodeId,
+    ruby_node_id: NodeId,
+    spec: &RubySpec,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    validate_ruby_spec(spec)?;
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let para_len = {
+        let p = find_element_indexed(&part, index, paragraph_id)
+            .ok_or(StoreRejection::NodeNotFound)?;
+        paragraph_utf16_len(p)
+    };
+    let para = require_paragraph_editable(&part, index, paragraph_id, 0, para_len, true)?;
+    let builder = WmlBuilder::for_part(&part);
+    let (next_children, found) =
+        update_ruby_in_nodes(&para.children, ruby_node_id, spec, &builder, alloc)?;
+    if !found {
+        return Err(StoreRejection::NodeNotFound);
+    }
+    let updated_para = para.with_children(next_children);
+    let updated_part = replace_element_in_part(&part, index, paragraph_id, updated_para)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::ParagraphLocal,
+        dirty_nodes: vec![paragraph_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn unwrap_ruby_in_run(run: &Arc<OoxmlElement>, ruby_idx: usize) -> Vec<OoxmlNode> {
+    let ruby_elem = run.children[ruby_idx].as_element().expect("ruby");
+    let base_nodes: Vec<OoxmlNode> = ruby_elem
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|c| c.kind == NodeKind::RubyBase || c.is_wml("rubyBase"))
+        .map(|b| b.children.to_vec())
+        .unwrap_or_default();
+    let has_other_content = run.children.iter().enumerate().any(|(i, c)| {
+        i != ruby_idx && c.as_element().is_some_and(|e| !is_rpr(e))
+    });
+    if !has_other_content {
+        return base_nodes;
+    }
+    let mut unwrapped = Vec::new();
+    let left: Vec<OoxmlNode> = run.children[..ruby_idx].to_vec();
+    if left.iter().any(|c| c.as_element().is_some_and(|e| !is_rpr(e))) {
+        unwrapped.push(OoxmlNode::Element(run.with_children(left)));
+    }
+    unwrapped.extend(base_nodes);
+    let right = &run.children[ruby_idx + 1..];
+    if !right.is_empty() {
+        let mut r_ch = Vec::new();
+        if let Some((_, rp)) = find_rpr(run) {
+            r_ch.push(OoxmlNode::Element(Arc::clone(rp)));
+        }
+        r_ch.extend_from_slice(right);
+        unwrapped.push(OoxmlNode::Element(run.with_children(r_ch)));
+    }
+    unwrapped
+}
+
+fn remove_ruby_from_nodes(
+    nodes: &[OoxmlNode],
+    ruby_node_id: NodeId,
+) -> Result<(Vec<OoxmlNode>, bool), StoreRejection> {
+    let mut out = Vec::with_capacity(nodes.len());
+    let mut found = false;
+    for node in nodes {
+        let Some(elem) = node.as_element() else {
+            out.push(node.clone());
+            continue;
+        };
+        if !found
+            && is_run_like(elem)
+            && let Some(ruby_idx) = elem.children.iter().position(|c| {
+                c.as_element()
+                    .is_some_and(|e| e.id == ruby_node_id && (e.kind == NodeKind::Ruby || e.is_wml("ruby")))
+            })
+        {
+            out.extend(unwrap_ruby_in_run(elem, ruby_idx));
+            found = true;
+            continue;
+        }
+        if !found && !elem.children.is_empty() {
+            let (next_ch, child_found) = remove_ruby_from_nodes(&elem.children, ruby_node_id)?;
+            found = child_found;
+            out.push(OoxmlNode::Element(if child_found {
+                elem.with_children(next_ch)
+            } else {
+                Arc::clone(elem)
+            }));
+        } else {
+            out.push(node.clone());
+        }
+    }
+    Ok((out, found))
+}
+
+fn apply_remove_ruby(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    paragraph_id: NodeId,
+    ruby_node_id: NodeId,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let para_len = {
+        let p = find_element_indexed(&part, index, paragraph_id)
+            .ok_or(StoreRejection::NodeNotFound)?;
+        paragraph_utf16_len(p)
+    };
+    let para = require_paragraph_editable(&part, index, paragraph_id, 0, para_len, true)?;
+    let (next_children, found) = remove_ruby_from_nodes(&para.children, ruby_node_id)?;
+    if !found {
+        return Err(StoreRejection::NodeNotFound);
+    }
+    let updated_para = para.with_children(next_children);
+    let updated_part = replace_element_in_part(&part, index, paragraph_id, updated_para)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::ParagraphLocal,
+        dirty_nodes: vec![paragraph_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: vec![ruby_node_id],
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
 pub(crate) fn update_paragraph_with_ppr_children(
     para: &Arc<OoxmlElement>,
     next_ppr_children: Vec<OoxmlNode>,
@@ -2440,6 +3019,47 @@ pub(crate) fn apply_formatting_op(
             },
             alloc,
         ),
+        TreeDocOp::SetEmphasisMark {
+            paragraph_id,
+            start,
+            end,
+            mark,
+        } => apply_set_emphasis_mark(
+            pkg,
+            index,
+            target_part,
+            (*paragraph_id, *start, *end, *mark),
+            alloc,
+        ),
+        TreeDocOp::InsertRuby {
+            paragraph_id,
+            start,
+            end,
+            spec,
+        } => apply_insert_ruby(
+            pkg,
+            index,
+            target_part,
+            (*paragraph_id, *start, *end, spec),
+            alloc,
+        ),
+        TreeDocOp::UpdateRuby {
+            paragraph_id,
+            ruby_node_id,
+            spec,
+        } => apply_update_ruby(
+            pkg,
+            index,
+            target_part,
+            *paragraph_id,
+            *ruby_node_id,
+            spec,
+            alloc,
+        ),
+        TreeDocOp::RemoveRuby {
+            paragraph_id,
+            ruby_node_id,
+        } => apply_remove_ruby(pkg, index, target_part, *paragraph_id, *ruby_node_id),
         TreeDocOp::SetParagraphProperties {
             paragraph_id,
             properties,
@@ -4933,5 +5553,159 @@ mod tests {
             start.elapsed()
         );
         validate_package_invariants(many_store.package()).expect("valid 2000-para package");
+    }
+
+    #[test]
+    fn set_emphasis_mark_and_undo_preserve_schema_order() {
+        use crate::validate_package_invariants;
+        let doc_head = format!(r#"<w:document xmlns:w="{WML_NS}">"#);
+        let xml = format!(
+            "{doc_head}<w:body><w:p><w:r><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr><w:t>漢字テスト</w:t></w:r></w:p></w:body></w:document>"
+        );
+        let mut store = TreeDocumentStore::new(make_pkg(&xml));
+        let pid = store.index().paragraphs()[0];
+        store
+            .transact([TreeDocOp::SetEmphasisMark {
+                paragraph_id: pid,
+                start: 0,
+                end: 2,
+                mark: rocx_contracts::EmphasisMark::Dot,
+            }])
+            .expect("apply dot emphasis mark");
+        let after_dot =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(after_dot.contains(r#"<w:em w:val="dot"/>"#));
+        validate_package_invariants(store.package()).expect("valid after dot");
+
+        store
+            .transact([TreeDocOp::SetEmphasisMark {
+                paragraph_id: pid,
+                start: 0,
+                end: 2,
+                mark: rocx_contracts::EmphasisMark::UnderDot,
+            }])
+            .expect("replace with underDot");
+        let after_under =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(after_under.contains(r#"<w:em w:val="underDot"/>"#));
+        assert!(!after_under.contains(r#"w:val="dot""#));
+
+        store
+            .transact([TreeDocOp::SetEmphasisMark {
+                paragraph_id: pid,
+                start: 0,
+                end: 2,
+                mark: rocx_contracts::EmphasisMark::None,
+            }])
+            .expect("clear emphasis mark");
+        let after_none =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(!after_none.contains("<w:em"));
+        validate_package_invariants(store.package()).expect("valid after none");
+
+        assert!(store.undo().is_some());
+        let undone_xml =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(undone_xml.contains(r#"<w:em w:val="underDot"/>"#));
+        assert!(store.redo().is_some());
+        let redone_xml =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(!redone_xml.contains("<w:em"));
+    }
+
+    #[test]
+    fn insert_update_remove_ruby_and_undo_roundtrip() {
+        use crate::{NodeKind, validate_package_invariants};
+        let doc_head = format!(r#"<w:document xmlns:w="{WML_NS}">"#);
+        let xml = format!(
+            "{doc_head}<w:body><w:p><w:r><w:t>東京タワー</w:t></w:r></w:p></w:body></w:document>"
+        );
+        let mut store = TreeDocumentStore::new(make_pkg(&xml));
+        let pid = store.index().paragraphs()[0];
+
+        let change = store
+            .transact([TreeDocOp::InsertRuby {
+                paragraph_id: pid,
+                start: 0,
+                end: 2,
+                spec: rocx_contracts::RubySpec {
+                    rt_text: "とうきょう".to_owned(),
+                    base_text: None,
+                    align: rocx_contracts::RubyAlign::DistributeSpace,
+                    hps: 10,
+                    hps_raise: 18,
+                    hps_base_text: 20,
+                    lid: "ja-JP".to_owned(),
+                },
+            }])
+            .expect("insert ruby from selection");
+        validate_package_invariants(store.package()).expect("valid after insert ruby");
+        let inserted_xml =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(inserted_xml.contains("<w:ruby>"));
+        assert!(inserted_xml.contains("とうきょう"));
+        assert!(inserted_xml.contains("東京"));
+        let ruby_node_id = *change
+            .created_nodes
+            .iter()
+            .find(|nid| {
+                find_element_in_part(store.package().main_part(), **nid)
+                    .is_some_and(|e| e.kind == NodeKind::Ruby)
+            })
+            .expect("created ruby NodeId");
+
+        store
+            .transact([TreeDocOp::UpdateRuby {
+                paragraph_id: pid,
+                ruby_node_id,
+                spec: rocx_contracts::RubySpec {
+                    rt_text: "トウキョウ".to_owned(),
+                    base_text: None,
+                    align: rocx_contracts::RubyAlign::Center,
+                    hps: 12,
+                    hps_raise: 20,
+                    hps_base_text: 22,
+                    lid: "ja-JP".to_owned(),
+                },
+            }])
+            .expect("update ruby");
+        validate_package_invariants(store.package()).expect("valid after update ruby");
+        let updated_xml =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(updated_xml.contains(r#"<w:rubyAlign w:val="center"/>"#));
+        assert!(updated_xml.contains("トウキョウ"));
+        assert!(updated_xml.contains("東京"));
+
+        store
+            .transact([TreeDocOp::RemoveRuby {
+                paragraph_id: pid,
+                ruby_node_id,
+            }])
+            .expect("remove ruby");
+        validate_package_invariants(store.package()).expect("valid after remove ruby");
+        let removed_xml =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(!removed_xml.contains("<w:ruby>"));
+        assert!(removed_xml.contains("東京"));
+        assert!(removed_xml.contains("タワー"));
+
+        assert!(store.undo().is_some());
+        let after_undo_remove =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(after_undo_remove.contains("<w:ruby>"));
+        assert!(store.redo().is_some());
+        let after_redo_remove =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(!after_redo_remove.contains("<w:ruby>"));
     }
 }

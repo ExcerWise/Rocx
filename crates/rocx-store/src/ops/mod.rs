@@ -79,8 +79,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    DropCapSpec, FontVariationCoord, FormValidationRule, ImageEffectsSpec, LineNumberingSpec,
-    NodeId, OpenTypeFeatureSettings, PartId, TextTableSeparator,
+    DropCapSpec, EmphasisMark, FontVariationCoord, FormValidationRule, ImageEffectsSpec,
+    LineNumberingSpec, NodeId, OpenTypeFeatureSettings, PartId, RubySpec, TextTableSeparator,
 };
 use serde::{Deserialize, Serialize};
 
@@ -103,7 +103,7 @@ pub const MAX_PAGE_SIZE_TWIPS: i32 = 63_360;
 const MAX_GUARD_DEPTH: usize = 256;
 
 /// Accepted WordprocessingML run property child elements (Design D8 boundary).
-pub const ACCEPTED_RUN_PROPERTIES: [&str; 19] = [
+pub const ACCEPTED_RUN_PROPERTIES: [&str; 20] = [
     "rFonts",
     "sz",
     "szCs",
@@ -123,6 +123,7 @@ pub const ACCEPTED_RUN_PROPERTIES: [&str; 19] = [
     "spacing",
     "w",
     "kern",
+    "em",
 ];
 
 /// Run property elements that are preserved if omitted rather than dropped by `SetRunProperties`.
@@ -596,6 +597,44 @@ pub enum TreeDocOp {
         char_scale_pct: Option<Option<u16>>,
         /// Optional kerning minimum threshold in half-points (`None` preserves `<w:kern>`; `Some(None)` clears; `Some(Some(hp))` sets `0..=3276`).
         kerning_min_half_pt: Option<Option<u32>>,
+    },
+    /// Sets or clears `<w:em>` emphasis mark over UTF-16 range `[start, end)` in `paragraph_id`.
+    SetEmphasisMark {
+        /// Target paragraph [`NodeId`].
+        paragraph_id: NodeId,
+        /// Inclusive UTF-16 start offset.
+        start: usize,
+        /// Exclusive UTF-16 end offset (`start < end`).
+        end: usize,
+        /// Emphasis mark variant (`EmphasisMark::None` removes `<w:em>`).
+        mark: EmphasisMark,
+    },
+    /// Inserts or wraps `[start, end)` in `paragraph_id` with a `<w:ruby>` phonetic guide.
+    InsertRuby {
+        /// Target paragraph [`NodeId`].
+        paragraph_id: NodeId,
+        /// Inclusive UTF-16 start offset.
+        start: usize,
+        /// Exclusive UTF-16 end offset (`start <= end`).
+        end: usize,
+        /// Phonetic guide specification.
+        spec: RubySpec,
+    },
+    /// Updates an existing `<w:ruby>` phonetic guide identified by `ruby_node_id` in `paragraph_id`.
+    UpdateRuby {
+        /// Target paragraph [`NodeId`].
+        paragraph_id: NodeId,
+        /// Target `<w:ruby>` [`NodeId`].
+        ruby_node_id: NodeId,
+        /// Replacement phonetic guide specification.
+        spec: RubySpec,
+    },
+    /// Unwraps an existing `<w:ruby>` phonetic guide back to its `<w:rubyBase>` content.
+    RemoveRuby {
+        /// Target paragraph [`NodeId`].
+        paragraph_id: NodeId,
+        /// Target `<w:ruby>` [`NodeId`].
+        ruby_node_id: NodeId,
     },
     /// Replaces D8 accepted paragraph formatting properties on `paragraph_id`.
     SetParagraphProperties {
@@ -1903,6 +1942,10 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::SetRunLanguage { .. }
         | TreeDocOp::SetDocumentLanguage { .. }
         | TreeDocOp::SetRunTypography { .. }
+        | TreeDocOp::SetEmphasisMark { .. }
+        | TreeDocOp::InsertRuby { .. }
+        | TreeDocOp::UpdateRuby { .. }
+        | TreeDocOp::RemoveRuby { .. }
         | TreeDocOp::SetParagraphProperties { .. }
         | TreeDocOp::SetParagraphMarkProperties { .. }
         | TreeDocOp::ClearParagraphMarkTypography { .. }

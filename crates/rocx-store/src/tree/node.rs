@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::namespaces::{PrefixTag, XmlNamespace};
 use crate::xml::NamespaceBinding;
 
-/// Canonical classification of an OOXML element node (96 typed kinds plus `Generic`).
+/// Canonical classification of an OOXML element node (100 typed kinds plus `Generic`).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NodeKind {
@@ -215,15 +215,23 @@ pub enum NodeKind {
     EmbeddedObject = 94,
     /// `w:picture` SDT property type under `w:sdtPr`.
     ContentControlPicture = 95,
+    /// `w:ruby` East Asian phonetic guide container inside `w:r`.
+    Ruby = 96,
+    /// `w:rubyPr` phonetic guide properties inside `w:ruby`.
+    RubyProperties = 97,
+    /// `w:rt` phonetic guide annotation text container inside `w:ruby`.
+    RubyText = 98,
+    /// `w:rubyBase` phonetic guide base text container inside `w:ruby`.
+    RubyBase = 99,
 
     // Lossless fallback catch-all (1)
     /// Unmodeled or demoted OOXML element preserved losslessly.
-    Generic = 96,
+    Generic = 100,
 }
 
 impl NodeKind {
-    /// All 96 typed OOXML element kinds (excluding `Generic`).
-    pub const ALL_TYPED: [Self; 96] = [
+    /// All 100 typed OOXML element kinds (excluding `Generic`).
+    pub const ALL_TYPED: [Self; 100] = [
         Self::Document,
         Self::Body,
         Self::Paragraph,
@@ -320,6 +328,10 @@ impl NodeKind {
         Self::SubDoc,
         Self::EmbeddedObject,
         Self::ContentControlPicture,
+        Self::Ruby,
+        Self::RubyProperties,
+        Self::RubyText,
+        Self::RubyBase,
     ];
 
     /// Returns `true` when `self` is one of the 34 drawing/picture kinds.
@@ -543,6 +555,10 @@ impl NodeKind {
             Self::SubDoc => Some((XmlNamespace::Wml, "subDoc")),
             Self::EmbeddedObject => Some((XmlNamespace::Wml, "object")),
             Self::ContentControlPicture => Some((XmlNamespace::Wml, "picture")),
+            Self::Ruby => Some((XmlNamespace::Wml, "ruby")),
+            Self::RubyProperties => Some((XmlNamespace::Wml, "rubyPr")),
+            Self::RubyText => Some((XmlNamespace::Wml, "rt")),
+            Self::RubyBase => Some((XmlNamespace::Wml, "rubyBase")),
             Self::Generic => None,
         }
     }
@@ -986,7 +1002,7 @@ mod tests {
     #[test]
     fn enumerates_all_96_typed_kinds_and_allocator_starts_at_one() {
         let unique: HashSet<NodeKind> = NodeKind::ALL_TYPED.iter().copied().collect();
-        assert_eq!(unique.len(), 96);
+        assert_eq!(unique.len(), 100);
         assert!(!unique.contains(&NodeKind::Generic));
 
         let mut alloc = NodeIdAllocator::new();

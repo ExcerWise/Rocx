@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    AuthorColorIndex, DocumentViewMode, FidelityDiagnosticKind, FidelityDiagnostics,
+    AuthorColorIndex, DocumentViewMode, EmphasisMark, FidelityDiagnosticKind, FidelityDiagnostics,
     FontVariationCoord, GridConfig, MarkupViewMode, NodeId, PartId, RedactionStyle,
     RevisionDecoration, RevisionKind, ShapeStrokeDash,
 };
@@ -17,7 +17,8 @@ use rocx_layout::{
     CropRectFraction, DiagramShapeBox, DocumentLayout, DrawingBox, FormattingMarkBox,
     FormattingMarkKind, InlineAttachmentCard, LineBox, ListMarkerImage, MathLayoutBox,
     PageBackground, PageLayout,
-    ParagraphBox, PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, SdtControlBox,
+    ParagraphBox, PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, RubyLayoutBox,
+    SdtControlBox,
     SelectionRect, ShadingBox, ShadingKind, ShadingPatternSpec, ShapeFill, StyleCascade,
     SubDocumentBox, TabLeaderBox, TableBox, ThemeCatalog, UnderlineStyle, VmlBackgroundFill,
     WatermarkBox, build_language_short_badges, normalize_bcp47_tag,
@@ -2846,6 +2847,9 @@ fn paint_paragraph_spacer(
         rocx_layout::InlineSpacerKind::Equation(Some(mb)) => {
             paint_math_box(ctx, mb, list);
         }
+        rocx_layout::InlineSpacerKind::Ruby(Some(rb)) => {
+            paint_ruby_box(ctx, rb, list);
+        }
         _ => {}
     }
     if sp_form && let Some(sem) = ctx.semantics.as_mut() {
@@ -3017,6 +3021,7 @@ fn paint_run_inner(
             }
         }
         paint_run_decorations(run, color, shift, dark_canvas, list);
+        paint_emphasis_marks_horizontal(run, color, shift, list);
         if let Some(dec) = active_rev {
             paint_revision_decoration(run, dec, shift, dark_canvas, list);
         }
@@ -3094,6 +3099,7 @@ fn paint_rotated_vertical_run(
         }
     }
     paint_run_decorations(&local, color, shift, dark_canvas, list);
+    paint_emphasis_marks_rotated(run, (bx, by, is_cw), color, shift, list);
     if let Some(dec) = active_rev {
         paint_revision_decoration(&local, dec, shift, dark_canvas, list);
     }
@@ -3168,6 +3174,7 @@ fn paint_upright_vertical_run(
         }
         list.push(DisplayCommand::PopTransform);
     }
+    paint_emphasis_marks_upright_vertical(run, color, shift, list);
 }
 
 fn paint_lrtbv_rotated_run(
@@ -3214,6 +3221,7 @@ fn paint_lrtbv_rotated_run(
         list.push(DisplayCommand::PopTransform);
     }
     paint_run_decorations(run, color, shift, dark_canvas, list);
+    paint_emphasis_marks_horizontal(run, color, shift, list);
     if let Some(dec) = active_rev {
         paint_revision_decoration(run, dec, shift, dark_canvas, list);
     }
@@ -5408,6 +5416,203 @@ fn looks_like_svg(target: &str, bytes: &[u8]) -> bool {
             );
     }
     rest.starts_with("<svg:svg")
+}
+
+fn paint_ruby_box(ctx: &mut PaintCtx<'_>, ruby: &RubyLayoutBox, list: &mut PageDisplayList) {
+    paint_ruby_box_inner(ctx.options, ctx.semantics.as_mut(), ruby, list);
+}
+
+fn paint_ruby_box_inner(
+    options: &PaintOptions,
+    mut semantics: Option<&mut SemanticCollector<'_>>,
+    ruby: &RubyLayoutBox,
+    list: &mut PageDisplayList,
+) {
+    let ruby_link_floor = semantics
+        .as_deref()
+        .map_or(0, SemanticCollector::link_count);
+    for run in ruby.base_runs.iter() {
+        paint_run_inner(
+            options,
+            semantics.as_deref_mut(),
+            run,
+            ruby.vertical_mode,
+            ruby_link_floor,
+            false,
+            list,
+        );
+    }
+    for run in ruby.rt_runs.iter() {
+        paint_run_inner(
+            options,
+            semantics.as_deref_mut(),
+            run,
+            ruby.vertical_mode,
+            ruby_link_floor,
+            false,
+            list,
+        );
+    }
+}
+
+fn sesame_emphasis_path(cx: f64, cy: f64, r: f64) -> kurbo::BezPath {
+    let mut p = kurbo::BezPath::new();
+    p.move_to((cx + r * 0.45, cy - r * 1.1));
+    p.curve_to(
+        (cx + r * 0.95, cy - r * 0.35),
+        (cx + r * 0.35, cy + r * 0.85),
+        (cx - r * 0.45, cy + r * 1.15),
+    );
+    p.curve_to(
+        (cx - r * 0.85, cy + r * 0.45),
+        (cx - r * 0.25, cy - r * 0.55),
+        (cx + r * 0.45, cy - r * 1.1),
+    );
+    p.close_path();
+    p
+}
+
+fn emit_single_emphasis_mark(
+    mark: EmphasisMark,
+    cx: f64,
+    cy: f64,
+    size: f64,
+    color: Rgba8,
+    list: &mut PageDisplayList,
+) {
+    if !(cx.is_finite() && cy.is_finite()) {
+        return;
+    }
+    match mark {
+        EmphasisMark::None => {}
+        EmphasisMark::Dot | EmphasisMark::UnderDot => {
+            let r = (size * 0.085).clamp(0.75, 2.5);
+            list.push(DisplayCommand::FillPath {
+                path: circle_bez_path(cx, cy, r),
+                color,
+            });
+        }
+        EmphasisMark::Circle => {
+            let r = (size * 0.11).clamp(0.95, 3.0);
+            list.push(DisplayCommand::StrokePath {
+                path: circle_bez_path(cx, cy, r),
+                color,
+                width_pt: (size * 0.055).clamp(0.5, 1.4),
+            });
+        }
+        EmphasisMark::Comma => {
+            let r = (size * 0.105).clamp(0.85, 2.8);
+            list.push(DisplayCommand::FillPath {
+                path: sesame_emphasis_path(cx, cy, r),
+                color,
+            });
+        }
+    }
+}
+
+fn collect_cluster_spans_for_emphasis(run: &PositionedRun) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < run.glyphs.len() {
+        let cid = run.glyphs[i].cluster_utf16;
+        let mut end = i + 1;
+        while end < run.glyphs.len() && run.glyphs[end].cluster_utf16 == cid {
+            end += 1;
+        }
+        out.push((i, end));
+        i = end;
+    }
+    out
+}
+
+fn paint_emphasis_marks_horizontal(
+    run: &PositionedRun,
+    color: Rgba8,
+    shift: f32,
+    list: &mut PageDisplayList,
+) {
+    if run.emphasis_mark == EmphasisMark::None || run.glyphs.is_empty() {
+        return;
+    }
+    let size = f64::from(run.font_size_pt.max(1.0));
+    let eff_y = run.baseline_y_pt - f64::from(shift);
+    let cy = match run.emphasis_mark {
+        EmphasisMark::UnderDot => eff_y + run.descent_pt.max(size * 0.18) + size * 0.12,
+        EmphasisMark::Dot | EmphasisMark::Comma | EmphasisMark::Circle => {
+            eff_y - run.ascent_pt.max(size * 0.72) - size * 0.12
+        }
+        EmphasisMark::None => return,
+    };
+    for (s, e) in collect_cluster_spans_for_emphasis(run) {
+        let x0 = f64::from(run.glyphs[s].x_pt);
+        let last = &run.glyphs[e - 1];
+        let adv = f64::from(last.advance_pt).max(size * 0.25);
+        let x1 = f64::from(last.x_pt) + adv;
+        emit_single_emphasis_mark(run.emphasis_mark, 0.5 * (x0 + x1), cy, size, color, list);
+    }
+}
+
+fn paint_emphasis_marks_rotated(
+    run: &PositionedRun,
+    (bx, by, is_cw): (f64, f64, bool),
+    color: Rgba8,
+    shift: f32,
+    list: &mut PageDisplayList,
+) {
+    if run.emphasis_mark == EmphasisMark::None || run.glyphs.is_empty() {
+        return;
+    }
+    let size = f64::from(run.font_size_pt.max(1.0));
+    let eff_y = -f64::from(shift);
+    let cy = match run.emphasis_mark {
+        EmphasisMark::UnderDot => eff_y + run.descent_pt.max(size * 0.18) + size * 0.12,
+        EmphasisMark::Dot | EmphasisMark::Comma | EmphasisMark::Circle => {
+            eff_y - run.ascent_pt.max(size * 0.72) - size * 0.12
+        }
+        EmphasisMark::None => return,
+    };
+    for (s, e) in collect_cluster_spans_for_emphasis(run) {
+        let g0 = &run.glyphs[s];
+        let gl = &run.glyphs[e - 1];
+        let lx0 = if is_cw {
+            f64::from(g0.y_pt) - by
+        } else {
+            by - f64::from(g0.y_pt)
+        };
+        let lx1 = if is_cw {
+            f64::from(gl.y_pt) - by
+        } else {
+            by - f64::from(gl.y_pt)
+        } + f64::from(gl.advance_pt).max(size * 0.25);
+        let _ = bx;
+        emit_single_emphasis_mark(run.emphasis_mark, 0.5 * (lx0 + lx1), cy, size, color, list);
+    }
+}
+
+fn paint_emphasis_marks_upright_vertical(
+    run: &PositionedRun,
+    color: Rgba8,
+    shift: f32,
+    list: &mut PageDisplayList,
+) {
+    if run.emphasis_mark == EmphasisMark::None || run.glyphs.is_empty() {
+        return;
+    }
+    let size = f64::from(run.font_size_pt.max(1.0));
+    let side_offset = match run.emphasis_mark {
+        EmphasisMark::UnderDot => -size * 0.58,
+        EmphasisMark::Dot | EmphasisMark::Comma | EmphasisMark::Circle => size * 0.58,
+        EmphasisMark::None => return,
+    };
+    for (s, e) in collect_cluster_spans_for_emphasis(run) {
+        let g0 = &run.glyphs[s];
+        let gl = &run.glyphs[e - 1];
+        let cx = f64::from(g0.x_pt) + f64::from(shift) + side_offset;
+        let y0 = f64::from(g0.y_pt);
+        let adv = f64::from(gl.advance_pt).max(size * 0.25);
+        let y1 = f64::from(gl.y_pt) + adv;
+        emit_single_emphasis_mark(run.emphasis_mark, cx, 0.5 * (y0 + y1), size, color, list);
+    }
 }
 
 fn paint_math_box(ctx: &mut PaintCtx<'_>, math: &MathLayoutBox, list: &mut PageDisplayList) {
@@ -8880,6 +9085,7 @@ mod tests {
             ])),
             synthetic_text: None,
             vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+            emphasis_mark: rocx_contracts::EmphasisMark::None,
         };
         super::paint_run(&mut ctx, &run, 0, &mut page);
         assert!(matches!(
@@ -10701,6 +10907,7 @@ mod tests {
             revision_decoration: None,
             variation_coords: None,
             vertical_orientation: VerticalRunOrientation::RotatedCcw90,
+            emphasis_mark: rocx_contracts::EmphasisMark::None,
             glyphs: Arc::from([
                 GlyphPositionSlot {
                     glyph_id: 1,
@@ -10910,5 +11117,92 @@ mod tests {
             DisplayCommand::PushTransform(a)
                 if (a.as_coeffs()[4] - 127.0).abs() < 1e-6 && a.as_coeffs()[1].abs() > 0.99
         )));
+    }
+
+    #[test]
+    fn paint_ruby_and_emphasis_marks_horizontal_and_vertical() {
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout};
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p>
+                  <w:r>
+                    <w:ruby>
+                      <w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>
+                      <w:rt><w:r><w:t>rt</w:t></w:r></w:rt>
+                      <w:rubyBase><w:r><w:t>BASE</w:t></w:r></w:rubyBase>
+                    </w:ruby>
+                  </w:r>
+                  <w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t>AB</w:t></w:r>
+                  <w:r><w:rPr><w:em w:val="comma"/></w:rPr><w:t>CD</w:t></w:r>
+                  <w:r><w:rPr><w:em w:val="circle"/></w:rPr><w:t>EF</w:t></w:r>
+                  <w:r><w:rPr><w:em w:val="underDot"/></w:rPr><w:t>GH</w:t></w:r>
+                </w:p>
+                <w:p>
+                  <w:pPr><w:textDirection w:val="tbRl"/></w:pPr>
+                  <w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t>漢字</w:t></w:r>
+                </w:p>
+              </w:body>
+            </w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let parts = [
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+        ];
+        let zip = write_zip_deterministic(&parts).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg").0;
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("layout");
+        let lists = paint_document_layout(&layout, &pkg, fonts.as_ref(), &PaintOptions::default())
+            .expect("paint");
+        assert_eq!(lists.len(), 1);
+        let fill_count = lists[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::FillPath { .. }))
+            .count();
+        let stroke_count = lists[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::StrokePath { .. }))
+            .count();
+        let glyph_runs = lists[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::DrawGlyphRun { .. }))
+            .count();
+        // Ruby base + ruby rt + 4 horizontal em runs + vertical em run => >= 7 glyph runs.
+        assert!(glyph_runs >= 7, "expected >=7 DrawGlyphRun commands, got {glyph_runs}");
+        // Dot (2) + Comma (2) + UnderDot (2) + Vertical Dot (2) => >= 8 FillPath commands.
+        assert!(fill_count >= 8, "expected >=8 FillPath commands, got {fill_count}");
+        // Circle (2) => >= 2 StrokePath commands.
+        assert!(stroke_count >= 2, "expected >=2 StrokePath commands, got {stroke_count}");
     }
 }

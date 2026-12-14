@@ -122,6 +122,7 @@ fn is_unit_atom(elem: &OoxmlElement) -> bool {
             | NodeKind::Drawing
             | NodeKind::EmbeddedObject
             | NodeKind::NoteReference
+            | NodeKind::Ruby
     ) || is_one_unit_generic(elem)
 }
 
@@ -560,6 +561,7 @@ fn run_has_non_text_markup(run: &OoxmlElement) -> bool {
                     | NodeKind::ContinuationSeparator
                     | NodeKind::Drawing
                     | NodeKind::EmbeddedObject
+                    | NodeKind::Ruby
             ) || (c.kind == NodeKind::Generic
                 && c.namespace == XmlNamespace::Wml
                 && matches!(
@@ -819,7 +821,7 @@ fn delete_range_from_run(
     }
 }
 
-fn delete_range_from_children(
+pub(crate) fn delete_range_from_children(
     children: &[OoxmlNode],
     del_start: usize,
     del_end: usize,

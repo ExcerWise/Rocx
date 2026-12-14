@@ -4371,6 +4371,7 @@ mod row_pagination {
                         is_pass_two: services.is_pass_two,
                         no_wrap: flags.no_wrap || flags.fit_text,
                         vertical_mode: para_v_mode,
+                        first_line_start_override: None,
                     })?;
                     if flags.fit_text && !para_v_mode.is_vertical_flow() {
                         let ratio = max_line_fit_ratio(&built, inner_w);
@@ -4402,6 +4403,7 @@ mod row_pagination {
                                 is_pass_two: services.is_pass_two,
                                 no_wrap: true,
                                 vertical_mode: para_v_mode,
+                                first_line_start_override: None,
                             })?;
                             clamp_fitted_lines_to_width(&mut built, inner_w);
                         }
