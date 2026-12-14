@@ -7146,6 +7146,7 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
         | TreeDocOp::SetTableColumnWidths { table_id, .. }
         | TreeDocOp::SetTableProperties { table_id, .. }
         | TreeDocOp::SetTableLookAndOptions { table_id, .. }
+        | TreeDocOp::SetTableBidiVisual { table_id, .. }
         | TreeDocOp::SetTableColumnProperties { table_id, .. }
         | TreeDocOp::SortTableRows { table_id, .. }
         | TreeDocOp::ConvertTableToText { table_id, .. }

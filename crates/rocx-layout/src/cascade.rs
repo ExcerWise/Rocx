@@ -1131,15 +1131,24 @@ impl StyleCascade {
         let effective_p_pr = effective_p_pr_for_mode(direct_p_pr, mode);
         let style_hint = if has_ppr_change { None } else { p_style_id };
         let direct_p_props = effective_p_pr
-            .map(|el| extract_simple_wml_props(el, &["pBdr", "tabs", "pPrChange"]))
+            .map(|el| extract_simple_wml_props(el, &["pBdr", "tabs", "pPrChange", "cnfStyle"]))
             .unwrap_or_default();
         let explicit_style_id = style_hint
             .filter(|id| is_valid_style_id(id))
             .or_else(|| style_id_from_props(&direct_p_props, "pStyle"));
         let p_chain = self.paragraph_chain(explicit_style_id);
 
-        let table_layers =
-            regions.map(|regs| self.collect_table_cell_layers_for_regions(table_style_id, regs));
+        let merged_regions = regions.map(|regs| {
+            effective_p_pr
+                .and_then(|p| find_wml_child(p, "cnfStyle"))
+                .map_or_else(
+                    || regs.to_vec(),
+                    |cnf| merge_cnf_style_regions(regs, cnf),
+                )
+        });
+        let table_layers = merged_regions
+            .as_deref()
+            .map(|regs| self.collect_table_cell_layers_for_regions(table_style_id, regs));
         let strict_table = self
             .compat
             .applies(CompatibilityRule::StrictTableStyleHierarchy);
@@ -2415,6 +2424,84 @@ fn active_table_regions(ctx: &TableCellStyleContext<'_>) -> Vec<TableStyleRegion
         regions.push(TableStyleRegion::SeCell);
     }
     regions
+}
+
+pub(crate) const TABLE_CONDITION_PRECEDENCE: [TableStyleRegion; 13] = [
+    TableStyleRegion::WholeTable,
+    TableStyleRegion::Band1Vert,
+    TableStyleRegion::Band2Vert,
+    TableStyleRegion::Band1Horz,
+    TableStyleRegion::Band2Horz,
+    TableStyleRegion::FirstCol,
+    TableStyleRegion::LastCol,
+    TableStyleRegion::FirstRow,
+    TableStyleRegion::LastRow,
+    TableStyleRegion::NwCell,
+    TableStyleRegion::NeCell,
+    TableStyleRegion::SwCell,
+    TableStyleRegion::SeCell,
+];
+
+const CNF_VAL_BITS: [TableStyleRegion; 12] = [
+    TableStyleRegion::FirstRow,
+    TableStyleRegion::LastRow,
+    TableStyleRegion::FirstCol,
+    TableStyleRegion::LastCol,
+    TableStyleRegion::Band1Vert,
+    TableStyleRegion::Band2Vert,
+    TableStyleRegion::Band1Horz,
+    TableStyleRegion::Band2Horz,
+    TableStyleRegion::NeCell,
+    TableStyleRegion::NwCell,
+    TableStyleRegion::SeCell,
+    TableStyleRegion::SwCell,
+];
+
+const CNF_ATTRS: [(&str, TableStyleRegion); 12] = [
+    ("firstRow", TableStyleRegion::FirstRow),
+    ("lastRow", TableStyleRegion::LastRow),
+    ("firstColumn", TableStyleRegion::FirstCol),
+    ("lastColumn", TableStyleRegion::LastCol),
+    ("oddVBand", TableStyleRegion::Band1Vert),
+    ("evenVBand", TableStyleRegion::Band2Vert),
+    ("oddHBand", TableStyleRegion::Band1Horz),
+    ("evenHBand", TableStyleRegion::Band2Horz),
+    ("firstRowFirstColumn", TableStyleRegion::NwCell),
+    ("firstRowLastColumn", TableStyleRegion::NeCell),
+    ("lastRowFirstColumn", TableStyleRegion::SwCell),
+    ("lastRowLastColumn", TableStyleRegion::SeCell),
+];
+
+pub(crate) fn read_cnf_style_into(cnf: &OoxmlElement, into: &mut BTreeSet<u8>, allow_clear: bool) {
+    if let Some(val) = cnf.wml_attr("val") {
+        for (idx, ch) in val.chars().take(CNF_VAL_BITS.len()).enumerate() {
+            if ch == '1' {
+                into.insert(CNF_VAL_BITS[idx] as u8);
+            }
+        }
+    }
+    for &(attr_name, region) in &CNF_ATTRS {
+        if let Some(raw) = cnf.wml_attr(attr_name) {
+            if on_off_str(raw) {
+                into.insert(region as u8);
+            } else if allow_clear {
+                into.remove(&(region as u8));
+            }
+        }
+    }
+}
+
+pub(crate) fn merge_cnf_style_regions(
+    base: &[TableStyleRegion],
+    cnf: &OoxmlElement,
+) -> Vec<TableStyleRegion> {
+    let mut active: BTreeSet<u8> = base.iter().map(|r| *r as u8).collect();
+    read_cnf_style_into(cnf, &mut active, true);
+    TABLE_CONDITION_PRECEDENCE
+        .iter()
+        .copied()
+        .filter(|r| active.contains(&(*r as u8)))
+        .collect()
 }
 
 fn parse_doc_defaults(styles_root: &OoxmlElement) -> DocDefaults {

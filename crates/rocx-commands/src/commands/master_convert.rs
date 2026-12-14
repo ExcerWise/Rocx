@@ -1356,6 +1356,8 @@ mod tests {
             rows: Arc::from([]),
             borders: Arc::from([]),
             shadings: Arc::from([]),
+            caption: None,
+            description: None,
         }))
     }
 

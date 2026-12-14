@@ -700,6 +700,7 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         | TreeDocOp::SetTableColumnWidths { table_id, .. }
         | TreeDocOp::SetTableProperties { table_id, .. }
         | TreeDocOp::SetTableLookAndOptions { table_id, .. }
+        | TreeDocOp::SetTableBidiVisual { table_id, .. }
         | TreeDocOp::SetTableColumnProperties { table_id, .. }
         | TreeDocOp::SortTableRows { table_id, .. }
         | TreeDocOp::ConvertTableToText { table_id, .. } => Some(*table_id),

@@ -1027,6 +1027,8 @@ pub enum BorderEdgeKind {
     PageBorder = 8,
     InlineRun = 9,
     TableCell = 10,
+    TableCellTl2Br = 11,
+    TableCellTr2Bl = 12,
 }
 
 /// Laid-out border segment in page coordinates.
@@ -1252,6 +1254,10 @@ pub struct TableBox {
     pub borders: Arc<[BorderBox]>,
     /// Table cell/row shadings.
     pub shadings: Arc<[ShadingBox]>,
+    /// Optional table title/caption (`w:tblPr/w:tblCaption/@w:val`).
+    pub caption: Option<Arc<str>>,
+    /// Optional table alt-text description (`w:tblPr/w:tblDescription/@w:val`).
+    pub description: Option<Arc<str>>,
 }
 
 /// Laid-out table row fragment (Task 6).
@@ -1709,6 +1715,8 @@ fn hash_table(h: &mut LayoutHasher, t: &TableBox) {
     }
     hash_borders(h, &t.borders);
     hash_shadings(h, &t.shadings);
+    hash_opt_str(h, t.caption.as_deref());
+    hash_opt_str(h, t.description.as_deref());
 }
 
 fn hash_borders(h: &mut LayoutHasher, borders: &[BorderBox]) {

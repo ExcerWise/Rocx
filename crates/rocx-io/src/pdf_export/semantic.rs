@@ -727,7 +727,9 @@ fn tag_kind_for_node_with_title(node: &PdfSemanticNode, heading_title: Option<St
                 NonZeroU16::new(u16::from(level.clamp(1, 6))).expect("clamped heading level >= 1");
             Tag::Hn(clamped, heading_title).into()
         }
-        PdfBlockRole::Table => Tag::Table.into(),
+        PdfBlockRole::Table => Tag::Table
+            .with_summary(node.alt_text.as_deref().map(ToOwned::to_owned))
+            .into(),
         PdfBlockRole::TableRow => Tag::TR.into(),
         PdfBlockRole::TableCell { is_header: true } => Tag::TH(TableHeaderScope::Column).into(),
         PdfBlockRole::TableCell { is_header: false } => Tag::TD.into(),

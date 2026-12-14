@@ -1670,4 +1670,86 @@ mod pdf_export {
             );
         }
     }
+
+    #[test]
+    fn pdf_export_renders_diagonal_cell_borders_and_table_summary_metadata() {
+        let wml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="6000" w:type="dxa"/>
+        <w:tblLayout w:type="fixed"/>
+        <w:tblCaption w:val="Audit Matrix"/>
+        <w:tblDescription w:val="Cross-reference diagonal cells"/>
+      </w:tblPr>
+      <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+      <w:tr>
+        <w:trPr><w:trHeight w:val="720" w:hRule="exact"/></w:trPr>
+        <w:tc>
+          <w:tcPr>
+            <w:tcBorders>
+              <w:tl2br w:val="single" w:sz="8" w:color="CC0000"/>
+              <w:tr2bl w:val="double" w:sz="12" w:color="0000CC"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p><w:r><w:t>DiagA</w:t></w:r></w:p>
+        </w:tc>
+        <w:tc>
+          <w:tcPr>
+            <w:tcBorders>
+              <w:tl2br w:val="dashed" w:sz="8" w:color="008800"/>
+            </w:tcBorders>
+          </w:tcPr>
+          <w:p><w:r><w:t>DiagB</w:t></w:r></w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+  </w:body>
+</w:document>"#;
+        let pkg = build_docx_package(wml, None, None);
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let (pdf_bytes, warnings) = export_document_to_pdf(
+            &ExportContext {
+                package: &pkg,
+                layout: None,
+                fonts: Some(&fonts),
+            },
+            &ExportOptions {
+                pdf: PdfExportOptions {
+                    include_tags: true,
+                    ..PdfExportOptions::default()
+                },
+                ..ExportOptions::default()
+            },
+        )
+        .expect("export pdf with diagonal borders");
+        assert!(warnings.is_empty());
+
+        let streams = extract_flate_text_streams(&pdf_bytes);
+        let joined = streams.join("\n");
+        let tokens: Vec<&str> = joined.split_whitespace().collect();
+        // Dashed diagonal stroke emits dash operator `d`, line-to `l`, and stroke `S`.
+        assert!(
+            tokens.contains(&"d") && tokens.contains(&"l") && tokens.contains(&"S"),
+            "expected diagonal vector stroke operators in PDF stream: {joined}"
+        );
+        // Red (CC0000 => 0.8 0 0 RG), blue (0000CC => 0 0 0.8 RG).
+        assert!(
+            joined.contains("0.8 0 0 RG") || joined.contains("0.8 0 0 rg"),
+            "expected red diagonal stroke color in PDF stream: {joined}"
+        );
+        assert!(
+            joined.contains("0 0 0.8 RG") || joined.contains("0 0 0.8 rg"),
+            "expected blue diagonal stroke color in PDF stream: {joined}"
+        );
+
+        // Tagged PDF structure tree carries Table /Summary metadata from tblCaption + tblDescription.
+        let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
+        assert!(
+            pdf_lossy.contains("Audit Matrix: Cross-reference diagonal cells"),
+            "expected table summary attribute in tagged PDF"
+        );
+    }
 }

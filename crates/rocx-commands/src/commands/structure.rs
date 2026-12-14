@@ -4559,6 +4559,7 @@ fn exec_table_advanced_properties(
             "description",
             "borders",
             "headerRowCount",
+            "bidiVisual",
         ],
     )?;
     ensure_selection_editable(session)?;
@@ -4618,6 +4619,7 @@ fn exec_table_advanced_properties(
     let floating_position = parse_floating_pos_double_opt(map, "floatingPosition")?;
     let caption = parse_double_opt_str(map, "caption")?;
     let description = parse_double_opt_str(map, "description")?;
+    let bidi_visual = opt_bool(map, "bidiVisual")?;
 
     let mut ops = Vec::new();
     if style_id.is_some() || alignment.is_some() || borders.is_some() || header_row_count.is_some()
@@ -4652,6 +4654,12 @@ fn exec_table_advanced_properties(
             floating_position,
             caption,
             description,
+        });
+    }
+    if let Some(bidi) = bidi_visual {
+        ops.push(TreeDocOp::SetTableBidiVisual {
+            table_id,
+            bidi_visual: bidi,
         });
     }
     if ops.is_empty() {

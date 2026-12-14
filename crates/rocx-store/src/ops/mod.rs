@@ -852,6 +852,13 @@ pub enum TreeDocOp {
         /// Optional `<w:tblDescription>` alt-text description (`Some(None)` removes element).
         description: Option<Option<String>>,
     },
+    /// Sets or clears `<w:bidiVisual/>` (visual RTL column ordering) on `table_id`.
+    SetTableBidiVisual {
+        /// Target table [`NodeId`].
+        table_id: NodeId,
+        /// When `true`, inserts `<w:bidiVisual/>`; when `false`, removes it.
+        bidi_visual: bool,
+    },
     /// Updates row height, page-break/header flags, row alignment, and cell alignments across `row_ids`.
     SetTableRowProperties {
         /// Target `<w:tr>` [`NodeId`]s.
@@ -1928,6 +1935,7 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::SetTableCellFill { .. }
         | TreeDocOp::SetTableCellVerticalAlignment { .. }
         | TreeDocOp::SetTableLookAndOptions { .. }
+        | TreeDocOp::SetTableBidiVisual { .. }
         | TreeDocOp::SetTableRowProperties { .. }
         | TreeDocOp::SetTableColumnProperties { .. }
         | TreeDocOp::SetTableCellProperties { .. }

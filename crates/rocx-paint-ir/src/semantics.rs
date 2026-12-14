@@ -67,7 +67,8 @@ pub struct PdfSemanticNode {
     pub start_cmd: usize,
     /// Exclusive ending index in `PageDisplayList::commands`.
     pub end_cmd: usize,
-    /// Optional alternative description for figures (`wp:docPr/@descr` or `@title`).
+    /// Optional alternative description for figures (`wp:docPr/@descr` or `@title`)
+    /// and tables (`w:tblCaption` / `w:tblDescription`).
     pub alt_text: Option<Arc<str>>,
     /// Nested child semantic nodes (for tables, rows, cells, and figure textboxes).
     pub children: Vec<PdfSemanticNode>,

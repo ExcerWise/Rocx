@@ -3597,6 +3597,51 @@ fn apply_set_table_look_and_options(
     })
 }
 
+fn apply_set_table_bidi_visual(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    table_id: NodeId,
+    bidi_visual: bool,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let tbl = require_table_editable(&part, index, table_id, false)?.clone();
+    let builder = WmlBuilder::for_part(&part);
+    let updated_tbl = update_tbl_pr(
+        &tbl,
+        |children, alloc| {
+            let mut out: Vec<OoxmlNode> = children
+                .into_iter()
+                .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("bidiVisual")))
+                .collect();
+            if bidi_visual {
+                out.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "bidiVisual",
+                    Vec::new(),
+                    Vec::new(),
+                )));
+            }
+            out
+        },
+        &builder,
+        alloc,
+    );
+    let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+    commit_part_to_package(pkg, index, updated_part);
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
 struct SetTableRowPropsArgs<'a> {
     row_ids: &'a [NodeId],
     height_twips: Option<Option<i32>>,
@@ -5077,6 +5122,10 @@ pub(crate) fn apply_table_op(
             },
             alloc,
         ),
+        TreeDocOp::SetTableBidiVisual {
+            table_id,
+            bidi_visual,
+        } => apply_set_table_bidi_visual(pkg, index, target_part, *table_id, *bidi_visual, alloc),
         TreeDocOp::SetTableRowProperties {
             row_ids,
             height_twips,
@@ -6315,5 +6364,174 @@ mod tests {
                 }])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn table_bidi_visual_diagonal_borders_spacing_and_captions_honor_schema_order() {
+        use super::{find_tbl_pr, find_tc_pr};
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+              <w:tbl>
+                <w:tblPr>
+                  <w:tblStyle w:val="TableGrid"/>
+                  <w:tblW w:w="6000" w:type="dxa"/>
+                  <w:jc w:val="left"/>
+                </w:tblPr>
+                <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                <w:tr>
+                  <w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                  <w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                </w:tr>
+              </w:tbl>
+            </w:body></w:document>"#
+        );
+        let mut store = TreeDocumentStore::new(fixture_pkg(&doc_xml));
+        let tbl_id = store.index().tables()[0];
+        let tbl = find_element_in_part(store.package().main_part(), tbl_id).unwrap();
+        let c00 = row_cells(table_rows(tbl)[0])[0].id;
+
+        // 1) SetTableBidiVisual inserts <w:bidiVisual/> in CT_TBLPR_SEQUENCE order (after tblStyle, before tblW/jc).
+        store
+            .transact([TreeDocOp::SetTableBidiVisual {
+                table_id: tbl_id,
+                bidi_visual: true,
+            }])
+            .expect("enable bidiVisual");
+        let tbl_1 = find_element_in_part(store.package().main_part(), tbl_id).unwrap();
+        let pr_1 = find_tbl_pr(tbl_1).unwrap();
+        let names_1: Vec<&str> = pr_1
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .map(|e| e.local_name.as_ref())
+            .collect();
+        assert_eq!(names_1, vec!["tblStyle", "bidiVisual", "tblW", "jc"]);
+
+        // Disable bidiVisual removes element; undo restores it.
+        store
+            .transact([TreeDocOp::SetTableBidiVisual {
+                table_id: tbl_id,
+                bidi_visual: false,
+            }])
+            .expect("disable bidiVisual");
+        let tbl_2 = find_element_in_part(store.package().main_part(), tbl_id).unwrap();
+        assert!(
+            !find_tbl_pr(tbl_2)
+                .unwrap()
+                .children
+                .iter()
+                .any(|n| n.as_element().is_some_and(|e| e.is_wml("bidiVisual")))
+        );
+        store.undo().expect("undo disable bidiVisual");
+        let tbl_2u = find_element_in_part(store.package().main_part(), tbl_id).unwrap();
+        assert!(
+            find_tbl_pr(tbl_2u)
+                .unwrap()
+                .children
+                .iter()
+                .any(|n| n.as_element().is_some_and(|e| e.is_wml("bidiVisual")))
+        );
+
+        // 2) SetTableCellBorders writes tl2br/tr2bl in CT_TC_BORDERS_SEQUENCE order, while SetTableProperties rejects them.
+        assert!(
+            store
+                .transact([TreeDocOp::SetTableProperties {
+                    table_id: tbl_id,
+                    style_id: None,
+                    alignment: None,
+                    width_twips: None,
+                    borders: Some(vec![TableBorderWrite::new(TableBorderEdge::Tl2Br, "single")]),
+                    header_row_count: None,
+                }])
+                .is_err()
+        );
+        let mut b_tl = TableBorderWrite::new(TableBorderEdge::Tl2Br, "single");
+        b_tl.color = Some("CC0000".to_owned());
+        b_tl.size_eighths_pt = Some(8);
+        let mut b_tr = TableBorderWrite::new(TableBorderEdge::Tr2Bl, "double");
+        b_tr.color = Some("00CC00".to_owned());
+        b_tr.size_eighths_pt = Some(12);
+        let b_top = TableBorderWrite::new(TableBorderEdge::Top, "single");
+        store
+            .transact([TreeDocOp::SetTableCellBorders {
+                cell_ids: vec![c00],
+                borders: vec![b_tr, b_top, b_tl],
+            }])
+            .expect("set cell diagonal borders");
+        let cell_after = find_element_in_part(store.package().main_part(), c00).unwrap();
+        let tc_borders = find_tc_pr(cell_after)
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("tcBorders"))
+            .unwrap();
+        let border_names: Vec<&str> = tc_borders
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .map(|e| e.local_name.as_ref())
+            .collect();
+        assert_eq!(border_names, vec!["top", "tl2br", "tr2bl"]);
+
+        // 3) SetTableLookAndOptions sets tblCellSpacing, tblCaption, tblDescription in schema order and clears them cleanly.
+        store
+            .transact([TreeDocOp::SetTableLookAndOptions {
+                table_id: tbl_id,
+                look: None,
+                auto_fit: None,
+                width: None,
+                indent_twips: None,
+                default_cell_margins: None,
+                cell_spacing_twips: Some(Some(80)),
+                floating_position: None,
+                caption: Some(Some("Budget Summary".to_owned())),
+                description: Some(Some("Annual figures".to_owned())),
+            }])
+            .expect("set spacing and captions");
+        let tbl_3 = find_element_in_part(store.package().main_part(), tbl_id).unwrap();
+        let pr_3 = find_tbl_pr(tbl_3).unwrap();
+        let names_3: Vec<&str> = pr_3
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .map(|e| e.local_name.as_ref())
+            .collect();
+        assert_eq!(
+            names_3,
+            vec![
+                "tblStyle",
+                "bidiVisual",
+                "tblW",
+                "jc",
+                "tblCellSpacing",
+                "tblCaption",
+                "tblDescription"
+            ]
+        );
+        store
+            .transact([TreeDocOp::SetTableLookAndOptions {
+                table_id: tbl_id,
+                look: None,
+                auto_fit: None,
+                width: None,
+                indent_twips: None,
+                default_cell_margins: None,
+                cell_spacing_twips: Some(None),
+                floating_position: None,
+                caption: Some(None),
+                description: Some(None),
+            }])
+            .expect("clear spacing and captions");
+        let tbl_4 = find_element_in_part(store.package().main_part(), tbl_id).unwrap();
+        let names_4: Vec<&str> = find_tbl_pr(tbl_4)
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .map(|e| e.local_name.as_ref())
+            .collect();
+        assert_eq!(names_4, vec!["tblStyle", "bidiVisual", "tblW", "jc"]);
     }
 }

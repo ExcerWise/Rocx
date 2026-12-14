@@ -1350,7 +1350,7 @@ fn collect_borderless_table_edges(
     let visible: Vec<&BorderBox> = table
         .borders
         .iter()
-        .filter(|b| is_visible_border(b))
+        .filter(|b| b.edge == BorderEdgeKind::TableCell && is_visible_border(b))
         .collect();
     for row in table.rows.iter() {
         for cell in row.cells.iter() {
@@ -2633,6 +2633,21 @@ fn paint_subdocument(ctx: &mut PaintCtx<'_>, subdoc: &SubDocumentBox, list: &mut
     }
 }
 
+fn format_table_alt_text(
+    caption: Option<&str>,
+    description: Option<&str>,
+) -> Option<Arc<str>> {
+    match (
+        caption.map(str::trim).filter(|s| !s.is_empty()),
+        description.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(c), Some(d)) => Some(Arc::from(format!("{c}: {d}"))),
+        (Some(c), None) => Some(Arc::from(c)),
+        (None, Some(d)) => Some(Arc::from(d)),
+        (None, None) => None,
+    }
+}
+
 fn paint_table(
     ctx: &mut PaintCtx<'_>,
     table: &TableBox,
@@ -2641,7 +2656,8 @@ fn paint_table(
 ) -> Result<(), PaintError> {
     let tbl_start = list.commands.len();
     if let Some(sem) = ctx.semantics.as_mut() {
-        sem.begin_scope(PdfBlockRole::Table, tbl_start, None);
+        let alt = format_table_alt_text(table.caption.as_deref(), table.description.as_deref());
+        sem.begin_scope(PdfBlockRole::Table, tbl_start, alt);
     }
     let dark_canvas = ctx.options.dark_canvas;
     for sh in table.shadings.iter() {
@@ -3430,7 +3446,9 @@ fn paint_border_box(
         | BorderEdgeKind::Right
         | BorderEdgeKind::PageBorder
         | BorderEdgeKind::InlineRun
-        | BorderEdgeKind::TableCell => false,
+        | BorderEdgeKind::TableCell
+        | BorderEdgeKind::TableCellTl2Br
+        | BorderEdgeKind::TableCellTr2Bl => false,
     };
     paint_border_box_inner(
         border,
@@ -3612,10 +3630,12 @@ fn emit_styled_border_geometry(
         let dy = p1.y - p0.y;
         let len = dx.hypot(dy);
         let (nx, ny) = if len > 1e-6 {
-            if dy.abs() < dx.abs() {
+            if dy.abs() < 1e-6 {
                 (0.0, 1.0)
-            } else {
+            } else if dx.abs() < 1e-6 {
                 (1.0, 0.0)
+            } else {
+                (-dy / len, dx / len)
             }
         } else {
             (0.0, 1.0)
@@ -3815,6 +3835,14 @@ fn border_rect_to_path(border: &BorderBox) -> kurbo::BezPath {
             let mid_x = (r.x0 + r.x1) * 0.5;
             path.move_to((mid_x, r.y0));
             path.line_to((mid_x, r.y1));
+        }
+        BorderEdgeKind::TableCellTl2Br => {
+            path.move_to((r.x0, r.y0));
+            path.line_to((r.x1, r.y1));
+        }
+        BorderEdgeKind::TableCellTr2Bl => {
+            path.move_to((r.x1, r.y0));
+            path.line_to((r.x0, r.y1));
         }
         BorderEdgeKind::PageBorder | BorderEdgeKind::TableCell => {
             let is_horizontal = if (r.width() - r.height()).abs() > 1e-6 && border.width_pt > 0.0 {
@@ -9789,5 +9817,164 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, DisplayCommand::StrokeRect { .. }))
         );
+    }
+
+    #[test]
+    fn diagonal_table_cell_borders_and_table_caption_semantics_paint_cleanly() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use crate::{
+            DisplayCommand, PaintOptions, PdfBlockRole, StrokeDash, VisualAidPaintConfig,
+            paint_document_layout, paint_document_layout_with_semantics,
+        };
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:tbl>
+                    <w:tblPr>
+                        <w:tblW w:w="6000" w:type="dxa"/>
+                        <w:tblLayout w:type="fixed"/>
+                        <w:tblCaption w:val="Matrix Title"/>
+                        <w:tblDescription w:val="Diagonal cross-check table"/>
+                    </w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>
+                    <w:tr>
+                        <w:trPr><w:trHeight w:val="720" w:hRule="exact"/></w:trPr>
+                        <w:tc>
+                            <w:tcPr>
+                                <w:tcBorders>
+                                    <w:tl2br w:val="single" w:sz="8" w:color="CC0000"/>
+                                    <w:tr2bl w:val="double" w:sz="12" w:color="00CC00"/>
+                                </w:tcBorders>
+                            </w:tcPr>
+                            <w:p><w:r><w:t>Cell0</w:t></w:r></w:p>
+                        </w:tc>
+                        <w:tc>
+                            <w:tcPr>
+                                <w:tcBorders>
+                                    <w:tl2br w:val="dashed" w:sz="8" w:color="0000CC"/>
+                                    <w:tr2bl w:val="dotted" w:sz="6" w:color="555555"/>
+                                </w:tcBorders>
+                            </w:tcPr>
+                            <w:p><w:r><w:t>Cell1</w:t></w:r></w:p>
+                        </w:tc>
+                    </w:tr>
+                </w:tbl>
+            </w:body></w:document>"#
+        );
+        let styles_xml = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+            </w:styles>"#
+        );
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="r1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="r2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer =
+            ShapedTextMeasurer::new(std::sync::Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+
+        let (lists, sems) =
+            paint_document_layout_with_semantics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .expect("paint with semantics");
+        let cmds = &lists[0].commands;
+        let has_single_diag = cmds.iter().any(|c| match c {
+            DisplayCommand::StrokePath { path, color, .. }
+                if *color == crate::Rgba8::rgb(0xCC, 0x00, 0x00) =>
+            {
+                matches!(
+                    path.elements(),
+                    [kurbo::PathEl::MoveTo(p0), kurbo::PathEl::LineTo(p1)]
+                        if (p1.x - p0.x) > 100.0 && (p1.y - p0.y) > 20.0
+                )
+            }
+            _ => false,
+        });
+        assert!(has_single_diag, "expected tl2br single diagonal stroke");
+
+        let has_double_diag = cmds.iter().any(|c| match c {
+            DisplayCommand::StrokePathStyled {
+                path,
+                color,
+                dash: StrokeDash::Double,
+                ..
+            } if *color == crate::Rgba8::rgb(0x00, 0xCC, 0x00) => {
+                matches!(
+                    path.elements(),
+                    [kurbo::PathEl::MoveTo(p0), kurbo::PathEl::LineTo(p1)]
+                        if (p0.x - p1.x) > 100.0 && (p1.y - p0.y) > 20.0
+                )
+            }
+            _ => false,
+        });
+        assert!(has_double_diag, "expected tr2bl double diagonal stroke");
+
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathStyled {
+                dash: StrokeDash::Dashed,
+                color,
+                ..
+            } if *color == crate::Rgba8::rgb(0x00, 0x00, 0xCC)
+        )));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathStyled {
+                dash: StrokeDash::Dotted,
+                color,
+                ..
+            } if *color == crate::Rgba8::rgb(0x55, 0x55, 0x55)
+        )));
+
+        // Table semantic node carries formatted caption + description alt_text.
+        let tbl_node = sems[0]
+            .blocks
+            .iter()
+            .find(|n| n.role == PdfBlockRole::Table)
+            .expect("table semantic node");
+        assert_eq!(
+            tbl_node.alt_text.as_deref(),
+            Some("Matrix Title: Diagonal cross-check table")
+        );
+
+        // Diagonal borders alone must NOT suppress outer dotted table boundaries aid.
+        let aid_opts = PaintOptions {
+            visual_aids: VisualAidPaintConfig {
+                show_table_boundaries: true,
+                ..VisualAidPaintConfig::default()
+            },
+            ..PaintOptions::default()
+        };
+        let aid_pages = paint_document_layout(&layout, &pkg, &fonts, &aid_opts).expect("aid");
+        assert!(aid_pages[0].commands.len() > lists[0].commands.len());
     }
 }
