@@ -8,6 +8,8 @@ use thiserror::Error;
 
 pub mod cascade;
 pub(crate) mod chart;
+pub(crate) mod chart_3d;
+pub(crate) mod chart_ex;
 pub mod compat;
 pub mod composer;
 pub mod drawing;

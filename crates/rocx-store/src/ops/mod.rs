@@ -1,5 +1,6 @@
 //! Tree operation vocabulary and pure execution primitives.
 
+pub mod chart;
 pub mod comments;
 pub mod drawing;
 pub mod fields;
@@ -16,6 +17,10 @@ pub mod table;
 pub mod text;
 
 pub use crate::barcode::read_barcode_spec;
+pub use chart::{
+    ChartAxisBoundsUpdate, ChartAxisSummary, ChartAxisTarget, ChartLegendPos, ChartPlotKind,
+    ChartSeriesSummary, ChartSeriesUpdate, ChartSummary, read_chart_summary,
+};
 pub use drawing::{
     CompressedImageTarget, DECORATIVE_EXT_URI, DrawingAnchorSpec, DrawingCrop, DrawingPositionSpec,
     DrawingWrap, DrawingWrapText, HorizontalAlign, HorizontalPlacement, HorizontalRelativeFrom,
@@ -1490,6 +1495,44 @@ pub enum TreeDocOp {
         /// Updated barcode specification.
         spec: BarcodeSpec,
     },
+    /// Updates cached values, categories, X/bubble series arrays, and/or name on a chart series,
+    /// detaching `<c:externalData>` cleanly so edited data is not overwritten by stale links.
+    UpdateChartSeries {
+        /// Target chart `<w:drawing>` [`NodeId`].
+        drawing_id: NodeId,
+        /// Series data/name update payload.
+        update: ChartSeriesUpdate,
+    },
+    /// Updates or removes `<c:chart>/<c:title>` on a DrawingML chart drawing.
+    SetChartTitle {
+        /// Target chart `<w:drawing>` [`NodeId`].
+        drawing_id: NodeId,
+        /// `Some(title)` sets chart title text; `None` deletes the title (`autoTitleDeleted="1"`).
+        title: Option<String>,
+    },
+    /// Converts the primary plot of a DrawingML chart cleanly to `kind`.
+    SetChartType {
+        /// Target chart `<w:drawing>` [`NodeId`].
+        drawing_id: NodeId,
+        /// Target chart plot kind.
+        kind: ChartPlotKind,
+    },
+    /// Shows, hides, or repositions `<c:chart>/<c:legend>`.
+    SetChartLegend {
+        /// Target chart `<w:drawing>` [`NodeId`].
+        drawing_id: NodeId,
+        /// Whether the legend is displayed.
+        visible: bool,
+        /// Optional legend placement (`"b"`, `"t"`, `"l"`, `"r"`, `"tr"`).
+        pos: Option<ChartLegendPos>,
+    },
+    /// Updates scaling bounds, orientation, log base, or title on a chart axis.
+    SetChartAxisBounds {
+        /// Target chart `<w:drawing>` [`NodeId`].
+        drawing_id: NodeId,
+        /// Axis scaling and title update payload.
+        update: ChartAxisBoundsUpdate,
+    },
     /// Inserts a security-hardened inert OLE binary attachment (`<w:object>`) at `offset` in `paragraph_id`.
     InsertOleObject {
         /// Target paragraph [`NodeId`].
@@ -2050,6 +2093,13 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::InsertBarcode { .. }
         | TreeDocOp::UpdateBarcode { .. } => {
             drawing::apply_drawing_op(pkg, index, target_part, op, alloc)
+        }
+        TreeDocOp::UpdateChartSeries { .. }
+        | TreeDocOp::SetChartTitle { .. }
+        | TreeDocOp::SetChartType { .. }
+        | TreeDocOp::SetChartLegend { .. }
+        | TreeDocOp::SetChartAxisBounds { .. } => {
+            chart::apply_chart_op(pkg, index, target_part, op)
         }
         TreeDocOp::InsertOleObject {
             paragraph_id,

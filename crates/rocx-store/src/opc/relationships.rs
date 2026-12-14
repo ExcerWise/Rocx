@@ -105,6 +105,9 @@ pub const REL_TYPE_DIAGRAM_DRAWING: &str =
 /// Relationship type for DrawingML chart parts (`word/charts/chart*.xml`).
 pub const REL_TYPE_CHART: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+/// Relationship type for Office 2014+ ChartEx parts (`word/charts/chartEx*.xml`).
+pub const REL_TYPE_CHART_EX: &str =
+    "http://schemas.microsoft.com/office/2014/relationships/chartEx";
 /// Relationship type for embedded OLE binary objects (`word/embeddings/*.bin`).
 pub const REL_TYPE_OLE_OBJECT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject";

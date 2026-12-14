@@ -7211,7 +7211,12 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
         | TreeDocOp::UpdateShapeStyle { drawing_id, .. }
         | TreeDocOp::UnlinkTextBox { drawing_id }
         | TreeDocOp::UpdateSmartArt { drawing_id, .. }
-        | TreeDocOp::UpdateBarcode { drawing_id, .. } => out.push(*drawing_id),
+        | TreeDocOp::UpdateBarcode { drawing_id, .. }
+        | TreeDocOp::UpdateChartSeries { drawing_id, .. }
+        | TreeDocOp::SetChartTitle { drawing_id, .. }
+        | TreeDocOp::SetChartType { drawing_id, .. }
+        | TreeDocOp::SetChartLegend { drawing_id, .. }
+        | TreeDocOp::SetChartAxisBounds { drawing_id, .. } => out.push(*drawing_id),
         TreeDocOp::LinkTextBoxes {
             source_drawing_id,
             target_drawing_id,

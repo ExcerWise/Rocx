@@ -98,8 +98,20 @@ pub const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/cha
 pub const CHART_DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing";
 /// DrawingML Locked Canvas namespace (`lc:`).
 pub const LOCKED_CANVAS_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas";
+/// Office 2010 Chart extension namespace (`c14:`).
+pub const C14_NS: &str = "http://schemas.microsoft.com/office/drawing/2007/8/2/chart";
+/// Office 2013 Chart extension namespace (`c15:`).
+pub const C15_NS: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
+/// Office 2016 Chart extension namespace (`c16r2:`).
+pub const C16R2_NS: &str = "http://schemas.microsoft.com/office/drawing/2015/06/chart";
 /// Office 2014 ChartEx namespace (`cx:`).
 pub const CX_NS: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+/// Office 2016 ChartEx capability namespace (`cx1:`).
+pub const CX1_NS: &str = "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex";
+/// Office 2016 ChartEx capability namespace (`cx2:`).
+pub const CX2_NS: &str = "http://schemas.microsoft.com/office/drawing/2015/10/21/chartex";
+/// Office 2016 ChartEx capability namespace (`cx3:`).
+pub const CX3_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/5/9/chartex";
 /// Office 2016 SVG DrawingML extension namespace (`asvg:`).
 pub const ASVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 /// Office 2010 DrawingML extension namespace (`a14:`).

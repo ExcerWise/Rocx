@@ -64,11 +64,13 @@ pub use mce::{
     is_alternate_content, select_alternate_content_branch, validate_part_mce,
 };
 pub use namespaces::{
-    A14_NS, A16_NS, ADEC_NS, APP_PROPS_NS, ASVG_NS, BIB_NS, CHART_DRAWING_NS, CHART_NS, CP_NS,
+    A14_NS, A16_NS, ADEC_NS, APP_PROPS_NS, ASVG_NS, BIB_NS, C14_NS, C15_NS, C16R2_NS,
+    CHART_DRAWING_NS, CHART_NS, CP_NS,
     CT_PPR_SEQUENCE, CT_RPR_SEQUENCE, CT_RUBYPR_SEQUENCE, CT_SETTINGS_SEQUENCE, CT_STYLE_SEQUENCE,
     CT_STYLES_SEQUENCE,
     CT_TBLPR_SEQUENCE, CT_TBLPREX_SEQUENCE, CT_TBLSTYLEPR_SEQUENCE, CT_TCPR_SEQUENCE,
-    CT_TRPR_SEQUENCE, CX_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS,
+    CT_TRPR_SEQUENCE, CX_NS, CX1_NS, CX2_NS, CX3_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DGM_NS,
+    DRAWINGML_NS, DS_NS, DSP_NS,
     LOCKED_CANVAS_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
     OoxmlConformance, PIC_NS, PrefixTag, RELS_NS, ROCX_BARCODE_EXT_URI, ROCX_EXT_NS,
     ROCX_IMAGE_ADJUST_EXT_URI, ROCX_MEDIA_EXT_URI, SHARED_TYPES_NS, STRICT_OOXML_NS_PREFIX,
@@ -83,7 +85,7 @@ pub use rocx_contracts::{
     EmphasisMark, PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport, RubyAlign, RubySpec,
 };
 
-pub use opc::relationships::{REL_TYPE_CHART, REL_TYPE_DIAGRAM_DRAWING};
+pub use opc::relationships::{REL_TYPE_CHART, REL_TYPE_CHART_EX, REL_TYPE_DIAGRAM_DRAWING};
 pub use opc::{
     CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_ACTIVEX_XML, CONTENT_TYPE_COMMENTS,
     CONTENT_TYPE_COMMENTS_EXTENDED, CONTENT_TYPE_COMMENTS_EXTENSIBLE, CONTENT_TYPE_COMMENTS_IDS,
@@ -121,7 +123,9 @@ pub use opc_names::{
     normalize_part_name, part_name_key, rels_owner_of, rels_part_for, resolve_internal_target,
 };
 pub use ops::{
-    AppPropertiesSummary, ContentControlSummary, DECORATIVE_EXT_URI,
+    AppPropertiesSummary, ChartAxisBoundsUpdate, ChartAxisSummary, ChartAxisTarget, ChartLegendPos,
+    ChartPlotKind, ChartSeriesSummary, ChartSeriesUpdate, ChartSummary, ContentControlSummary,
+    DECORATIVE_EXT_URI,
     EXECUTABLE_BLOCKLIST_EXTENSIONS, EmbeddedMediaSpec, EmbeddedObjectKind, EmbeddedObjectSummary,
     EmbeddedObjectUpdateSpec, HeaderFooterSlotSummary, INERT_OLE_ALLOWLIST_EXTENSIONS,
     MAX_EMBEDDED_OBJECT_BYTES, MEDIA_ALLOWLIST_EXTENSIONS, MediaPosterImage, SdtFormProps,
@@ -133,7 +137,8 @@ pub use ops::{
     inline_sdt_start_utf16, is_bibliography_sdt_updatable, is_field_updatable,
     is_form_eligible_sdt, is_index_sdt_updatable, is_inline_unit_atom, is_non_content_block_marker,
     is_table_formula_updatable, is_toc_sdt_updatable, list_document_content_controls,
-    list_embedded_objects, parse_sdt_form_props, read_app_properties_summary, read_core_language,
+    list_embedded_objects, parse_sdt_form_props, read_app_properties_summary, read_chart_summary,
+    read_core_language,
     read_core_properties, read_custom_properties, read_default_tab_stop_twips,
     read_drawing_decorative,
     read_drop_cap_spec, read_embedded_object_summary, read_first_section_page_number_start,

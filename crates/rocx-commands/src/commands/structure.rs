@@ -19,7 +19,8 @@ use rocx_layout::{
 use rocx_paint_ir::{ImageCompressionOptions, PaintError, compress_raster_image};
 use rocx_store::{
     BarcodeSpec, BibAuthor, BibSource, BibSourceType, BibliographyStore, CaptionPosition,
-    CompiledIndexParagraph, CompressedImageTarget, ContentControlKind, ContentControlListItem,
+    ChartAxisBoundsUpdate, ChartAxisTarget, ChartLegendPos, ChartPlotKind, ChartSeriesUpdate,
+    ChartSummary, CompiledIndexParagraph, CompressedImageTarget, ContentControlKind, ContentControlListItem,
     ContentControlLock, ContentControlSummary, ContentControlValue, DocumentProtectionEdit,
     DrawingAnchorSpec, DrawingCrop, DrawingPositionSpec, DrawingWrap, DrawingWrapText,
     EmbeddedMediaSpec, EmbeddedObjectKind, EmbeddedObjectSummary, EmbeddedObjectUpdateSpec,
@@ -47,7 +48,7 @@ use rocx_store::{
     ops::find_element_in_part, package_has_subdocs, paragraph_has_revision_markup,
     paragraph_touches_revision_span, parse_ec_level_str, parse_symbology_str,
     project_final_paragraph_text, read_barcode_spec, read_bibliography_from_package,
-    read_document_protection, read_drawing_effects, read_embedded_object_summary,
+    read_chart_summary, read_document_protection, read_drawing_effects, read_embedded_object_summary,
     read_section_hf_state, read_shape_summary, read_smartart_spec, read_tracking_settings,
     section_anchor_paragraph, serialize_ooxml_element, sort_bibliography_sources, symbology_id_str,
     validate_subdoc_target_path,
@@ -77,6 +78,7 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
     register_image_commands(entries);
     register_shape_commands(entries);
     register_smartart_commands(entries);
+    register_chart_commands(entries);
     register_barcode_commands(entries);
     register_media_ole_commands(entries);
     register_bibliography_commands(entries);
@@ -3615,6 +3617,57 @@ fn register_smartart_commands(entries: &mut BTreeMap<&'static str, RegisteredCom
         false,
         can_always_hf_state,
         exec_smartart_inspect,
+    );
+}
+
+fn register_chart_commands(entries: &mut BTreeMap<&'static str, RegisteredCommand>) {
+    register_cmd(
+        entries,
+        "chart.inspect",
+        false,
+        false,
+        can_always_hf_state,
+        exec_chart_inspect,
+    );
+    register_cmd(
+        entries,
+        "chart.updateSeries",
+        true,
+        true,
+        can_edit_sel,
+        exec_chart_update_series,
+    );
+    register_cmd(
+        entries,
+        "chart.setTitle",
+        true,
+        true,
+        can_edit_sel,
+        exec_chart_set_title,
+    );
+    register_cmd(
+        entries,
+        "chart.setType",
+        true,
+        true,
+        can_edit_sel,
+        exec_chart_set_type,
+    );
+    register_cmd(
+        entries,
+        "chart.setLegend",
+        true,
+        true,
+        can_edit_sel,
+        exec_chart_set_legend,
+    );
+    register_cmd(
+        entries,
+        "chart.setAxisBounds",
+        true,
+        true,
+        can_edit_sel,
+        exec_chart_set_axis_bounds,
     );
 }
 
@@ -11115,6 +11168,306 @@ fn exec_smartart_inspect(
     reject_unknown_keys(map, &["drawingId"])?;
     let drawing_id = resolve_target_drawing_id(session, map)?;
     Ok((false, read_smartart_summary_json(session, drawing_id)?))
+}
+
+fn chart_summary_to_json(drawing_id: NodeId, summary: &ChartSummary) -> Value {
+    let series: Vec<Value> = summary
+        .series
+        .iter()
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "categories": s.categories,
+                "values": s.values,
+                "xValues": s.x_values,
+                "bubbleSizes": s.bubble_sizes,
+            })
+        })
+        .collect();
+    let axes: Vec<Value> = summary
+        .axes
+        .iter()
+        .map(|a| {
+            json!({
+                "axId": a.ax_id,
+                "kind": a.kind,
+                "pos": a.pos,
+                "min": a.min,
+                "max": a.max,
+                "reversed": a.reversed,
+                "logBase": a.log_base,
+                "title": a.title,
+            })
+        })
+        .collect();
+    json!({
+        "drawingId": drawing_id.0,
+        "chartPartId": summary.chart_part_id.as_str(),
+        "isChartEx": summary.is_chart_ex,
+        "plotKind": summary.plot_kind.map(ChartPlotKind::as_id_str),
+        "title": summary.title,
+        "legendVisible": summary.legend_visible,
+        "legendPos": summary.legend_pos.map(ChartLegendPos::as_c_str),
+        "hasExternalData": summary.has_external_data,
+        "series": series,
+        "axes": axes,
+    })
+}
+
+fn read_chart_summary_json(
+    session: &EditorSession,
+    drawing_id: NodeId,
+) -> Result<Value, CommandError> {
+    let story = session.selection().story();
+    let (part_id, _) = story_part_and_id(session.package(), story).ok_or_else(|| {
+        CommandError::Rejected(StoreRejection::InvalidOperation(
+            "active story part not found".to_owned(),
+        ))
+    })?;
+    let summary = read_chart_summary(session.package(), &part_id, drawing_id).ok_or_else(|| {
+        CommandError::Rejected(StoreRejection::InvalidOperation(
+            "selected drawing is not a chart".to_owned(),
+        ))
+    })?;
+    Ok(chart_summary_to_json(drawing_id, &summary))
+}
+
+fn parse_opt_str_vec(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<String>>, CommandError> {
+    let Some(val) = map.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let arr = val
+        .as_array()
+        .ok_or_else(|| CommandError::BadRequest(format!("`{key}` must be an array of strings")))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item.as_str().ok_or_else(|| {
+            CommandError::BadRequest(format!("`{key}` elements must be strings"))
+        })?;
+        out.push(s.to_owned());
+    }
+    Ok(Some(out))
+}
+
+fn parse_opt_f64_vec(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<f64>>, CommandError> {
+    let Some(val) = map.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let arr = val
+        .as_array()
+        .ok_or_else(|| CommandError::BadRequest(format!("`{key}` must be an array of numbers")))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let n = item
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| CommandError::BadRequest(format!("`{key}` elements must be finite numbers")))?;
+        out.push(n);
+    }
+    Ok(Some(out))
+}
+
+fn parse_double_opt_f64(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<Option<f64>>, CommandError> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(v) => v
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .map(|n| Some(Some(n)))
+            .ok_or_else(|| CommandError::BadRequest(format!("`{key}` must be a finite number or null"))),
+    }
+}
+
+fn exec_chart_inspect(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["drawingId"])?;
+    let drawing_id = resolve_target_drawing_id(session, map)?;
+    Ok((false, read_chart_summary_json(session, drawing_id)?))
+}
+
+fn exec_chart_update_series(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(
+        map,
+        &[
+            "drawingId",
+            "seriesIndex",
+            "name",
+            "categories",
+            "values",
+            "xValues",
+            "bubbleSizes",
+        ],
+    )?;
+    let drawing_id = resolve_target_drawing_id(session, map)?;
+    let series_index = opt_usize(map, "seriesIndex")?.unwrap_or(0);
+    let update = ChartSeriesUpdate {
+        series_index,
+        name: opt_str(map, "name")?.map(str::to_owned),
+        categories: parse_opt_str_vec(map, "categories")?,
+        values: parse_opt_f64_vec(map, "values")?,
+        x_values: parse_opt_f64_vec(map, "xValues")?,
+        bubble_sizes: parse_opt_f64_vec(map, "bubbleSizes")?,
+    };
+    let story = session.selection().story().clone();
+    session.transact_story(
+        story,
+        [TreeDocOp::UpdateChartSeries { drawing_id, update }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, read_chart_summary_json(session, drawing_id)?))
+}
+
+fn exec_chart_set_title(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["drawingId", "title"])?;
+    let drawing_id = resolve_target_drawing_id(session, map)?;
+    let title = match parse_double_opt_str(map, "title")? {
+        None => {
+            return Err(CommandError::BadRequest(
+                "missing `title` (string or null)".to_owned(),
+            ));
+        }
+        Some(inner) => inner,
+    };
+    let story = session.selection().story().clone();
+    session.transact_story(
+        story,
+        [TreeDocOp::SetChartTitle { drawing_id, title }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, read_chart_summary_json(session, drawing_id)?))
+}
+
+fn exec_chart_set_type(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["drawingId", "type"])?;
+    let drawing_id = resolve_target_drawing_id(session, map)?;
+    let raw_type = req_str(map, "type")?;
+    let kind = ChartPlotKind::from_id_str(raw_type).ok_or_else(|| {
+        CommandError::BadRequest(format!("unsupported chart type `{raw_type}`"))
+    })?;
+    let story = session.selection().story().clone();
+    session.transact_story(
+        story,
+        [TreeDocOp::SetChartType { drawing_id, kind }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, read_chart_summary_json(session, drawing_id)?))
+}
+
+fn exec_chart_set_legend(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(map, &["drawingId", "visible", "pos"])?;
+    let drawing_id = resolve_target_drawing_id(session, map)?;
+    let pos = match opt_str(map, "pos")? {
+        Some(raw) => Some(ChartLegendPos::from_id_str(raw).ok_or_else(|| {
+            CommandError::BadRequest(format!("unknown chart legend position `{raw}`"))
+        })?),
+        None => None,
+    };
+    let visible = match opt_bool(map, "visible")? {
+        Some(v) => v,
+        None if pos.is_some() => true,
+        None => {
+            return Err(CommandError::BadRequest(
+                "chart.setLegend requires `visible` or `pos`".to_owned(),
+            ));
+        }
+    };
+    let story = session.selection().story().clone();
+    session.transact_story(
+        story,
+        [TreeDocOp::SetChartLegend {
+            drawing_id,
+            visible,
+            pos,
+        }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, read_chart_summary_json(session, drawing_id)?))
+}
+
+fn exec_chart_set_axis_bounds(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    reject_unknown_keys(
+        map,
+        &[
+            "drawingId",
+            "target",
+            "axId",
+            "min",
+            "max",
+            "reversed",
+            "logBase",
+            "title",
+        ],
+    )?;
+    let drawing_id = resolve_target_drawing_id(session, map)?;
+    let target = if let Some(ax_id) = opt_u64(map, "axId")? {
+        ChartAxisTarget::ByAxId(ax_id)
+    } else {
+        match opt_str(map, "target")? {
+            None | Some("primaryValue") => ChartAxisTarget::PrimaryValue,
+            Some("secondaryValue") => ChartAxisTarget::SecondaryValue,
+            Some("primaryCategory") => ChartAxisTarget::PrimaryCategory,
+            Some("secondaryCategory") => ChartAxisTarget::SecondaryCategory,
+            Some(other) => {
+                return Err(CommandError::BadRequest(format!(
+                    "unknown chart axis target `{other}`"
+                )));
+            }
+        }
+    };
+    let update = ChartAxisBoundsUpdate {
+        target,
+        min: parse_double_opt_f64(map, "min")?,
+        max: parse_double_opt_f64(map, "max")?,
+        reversed: opt_bool(map, "reversed")?,
+        log_base: parse_double_opt_f64(map, "logBase")?,
+        title: parse_double_opt_str(map, "title")?,
+    };
+    let story = session.selection().story().clone();
+    session.transact_story(
+        story,
+        [TreeDocOp::SetChartAxisBounds { drawing_id, update }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, read_chart_summary_json(session, drawing_id)?))
 }
 
 fn parse_barcode_symbology_arg(raw: &str) -> Result<BarcodeSymbology, CommandError> {
@@ -20898,5 +21251,141 @@ mod tests {
         assert_eq!(std::fs::read(&protected_sub).unwrap(), protected_orig);
 
         let _ = std::fs::remove_dir_all(&outside_dir);
+    }
+
+    #[test]
+    fn chart_commands_mutate_re_evaluate_layout_and_roundtrip_undo_redo() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, REL_TYPE_CHART,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_PACKAGE, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
+            WML_NS, write_zip_deterministic,
+        };
+
+        const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+        const C_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:c="{C_NS}">
+  <w:body>
+    <w:p><w:r><w:drawing><wp:inline><wp:extent cx="4572000" cy="3048000"/><wp:docPr id="1" name="Chart 1"/><a:graphic><a:graphicData uri="{C_NS}"><c:chart r:id="rIdChart"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>"#
+        );
+        let chart_xml = format!(
+            r#"<c:chartSpace xmlns:c="{C_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}">
+  <c:chart>
+    <c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Old</a:t></a:r></a:p></c:rich></c:tx></c:title>
+    <c:plotArea>
+      <c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+        <c:ser><c:idx val="0"/><c:order val="0"/>
+          <c:tx><c:strRef><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>S1</c:v></c:pt></c:strCache></c:strRef></c:tx>
+          <c:cat><c:strRef><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strCache></c:strRef></c:cat>
+          <c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val>
+        </c:ser>
+        <c:axId val="1"/><c:axId val="2"/>
+      </c:barChart>
+      <c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>
+      <c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx>
+    </c:plotArea>
+    <c:legend><c:legendPos val="b"/></c:legend>
+  </c:chart>
+  <c:externalData r:id="rIdXlsx"/>
+</c:chartSpace>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdChart" Type="{REL_TYPE_CHART}" Target="charts/chart1.xml"/></Relationships>"#
+        );
+        let chart_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdXlsx" Type="{REL_TYPE_PACKAGE}" Target="../embeddings/data1.xlsx"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".into(), ct.as_bytes()),
+            ("_rels/.rels".into(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".into(), doc_rels.as_bytes()),
+            ("word/charts/_rels/chart1.xml.rels".into(), chart_rels.as_bytes()),
+            ("word/document.xml".into(), doc_xml.as_bytes()),
+            ("word/styles.xml".into(), format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/settings.xml".into(), format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/charts/chart1.xml".into(), chart_xml.as_bytes()),
+            ("word/embeddings/data1.xlsx".into(), b"PK\x03\x04stub"),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let mut session =
+            EditorSession::from_package(pkg, None, SessionConfig::default()).unwrap();
+        let drawing_id = *session
+            .store()
+            .open_story(&rocx_store::StoryScope::Body)
+            .expect("body story")
+            .index()
+            .drawings()
+            .first()
+            .expect("drawing");
+        let did = drawing_id.0;
+
+        exec(&mut session, "chart.setTitle", json!({ "drawingId": did, "title": "Forecast" }))
+            .expect("chart.setTitle");
+        exec(
+            &mut session,
+            "chart.setLegend",
+            json!({ "drawingId": did, "visible": true, "pos": "t" }),
+        )
+        .expect("chart.setLegend");
+        exec(
+            &mut session,
+            "chart.setAxisBounds",
+            json!({ "drawingId": did, "target": "primaryValue", "min": 0, "max": 100, "reversed": true, "title": "USD" }),
+        )
+        .expect("chart.setAxisBounds");
+        exec(
+            &mut session,
+            "chart.updateSeries",
+            json!({ "drawingId": did, "seriesIndex": 0, "name": "Actual", "categories": ["X", "Y", "Z"], "values": [15, 45, 90] }),
+        )
+        .expect("chart.updateSeries");
+        exec(&mut session, "chart.setType", json!({ "drawingId": did, "type": "doughnut" }))
+            .expect("chart.setType");
+
+        let inspected = exec(&mut session, "chart.inspect", json!({ "drawingId": did }))
+            .expect("chart.inspect");
+        assert_eq!(inspected.data["title"].as_str(), Some("Forecast"));
+        assert_eq!(inspected.data["plotKind"].as_str(), Some("doughnut"));
+        assert_eq!(inspected.data["hasExternalData"].as_bool(), Some(false));
+        assert_eq!(inspected.data["series"][0]["values"], json!([15.0, 45.0, 90.0]));
+
+        // Layout re-evaluates cleanly after chart edits.
+        let reg = std::sync::Arc::new(rocx_fonts::FontRegistry::new(
+            rocx_fonts::DiscoveryMode::BundledOnly,
+        ));
+        let measurer = rocx_fonts::ShapedTextMeasurer::new(reg);
+        let laid = rocx_layout::layout_document_full(
+            session.package(),
+            &measurer,
+            None,
+            &rocx_layout::LayoutOptions::default(),
+        )
+        .expect("layout edited chart");
+        assert!(!laid.pages.is_empty());
+
+        // Undo restores externalData & original type.
+        for _ in 0..5 {
+            exec(&mut session, "edit.undo", json!({})).expect("undo");
+        }
+        let restored = exec(&mut session, "chart.inspect", json!({ "drawingId": did }))
+            .expect("chart.inspect restored");
+        assert_eq!(restored.data["title"].as_str(), Some("Old"));
+        assert_eq!(restored.data["plotKind"].as_str(), Some("col"));
+        assert_eq!(restored.data["hasExternalData"].as_bool(), Some(true));
     }
 }

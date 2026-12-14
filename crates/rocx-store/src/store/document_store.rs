@@ -759,7 +759,12 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         | TreeDocOp::UpdateShapeStyle { drawing_id, .. }
         | TreeDocOp::UnlinkTextBox { drawing_id }
         | TreeDocOp::UpdateSmartArt { drawing_id, .. }
-        | TreeDocOp::UpdateBarcode { drawing_id, .. } => Some(*drawing_id),
+        | TreeDocOp::UpdateBarcode { drawing_id, .. }
+        | TreeDocOp::UpdateChartSeries { drawing_id, .. }
+        | TreeDocOp::SetChartTitle { drawing_id, .. }
+        | TreeDocOp::SetChartType { drawing_id, .. }
+        | TreeDocOp::SetChartLegend { drawing_id, .. }
+        | TreeDocOp::SetChartAxisBounds { drawing_id, .. } => Some(*drawing_id),
         TreeDocOp::DeleteEmbeddedObject { node_id }
         | TreeDocOp::UpdateEmbeddedObject { node_id, .. } => Some(*node_id),
         TreeDocOp::LinkTextBoxes {

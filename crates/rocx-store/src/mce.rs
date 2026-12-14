@@ -18,13 +18,13 @@ use rocx_contracts::{EngineError, PartId, ResourceLimits};
 
 use crate::errors::StoreError;
 use crate::namespaces::{
-    A14_NS, A16_NS, ADEC_NS, APP_PROPS_NS, ASVG_NS, BIB_NS, CHART_DRAWING_NS, CHART_NS, CP_NS,
-    CUSTOM_PROPS_NS, CX_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS,
-    LOCKED_CANVAS_NS, MC_NS, OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, PIC_NS,
-    RELS_NS, ROCX_EXT_NS, SHARED_TYPES_NS, VML_NS, VML_WORD_NS, VT_NS, W14_NS, W15_NS, W16_NS,
-    W16CEX_NS, W16CID_NS, W16DU_NS, W16SDTDH_NS, W16SE_NS, WML_NS, WNE_NS, WP_NS, WP14_NS,
-    WP15_NS, WPC_NS, WPG_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace,
-    transitional_namespace_uri,
+    A14_NS, A16_NS, ADEC_NS, APP_PROPS_NS, ASVG_NS, BIB_NS, C14_NS, C15_NS, C16R2_NS,
+    CHART_DRAWING_NS, CHART_NS, CP_NS, CUSTOM_PROPS_NS, CX_NS, CX1_NS, CX2_NS, CX3_NS, DC_NS,
+    DCMITYPE_NS, DCTERMS_NS, DGM_NS, DRAWINGML_NS, DS_NS, DSP_NS, LOCKED_CANVAS_NS, MC_NS,
+    OLE_OFFICE_NS, OMML_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, PIC_NS, RELS_NS, ROCX_EXT_NS,
+    SHARED_TYPES_NS, VML_NS, VML_WORD_NS, VT_NS, W14_NS, W15_NS, W16_NS, W16CEX_NS, W16CID_NS,
+    W16DU_NS, W16SDTDH_NS, W16SE_NS, WML_NS, WNE_NS, WP_NS, WP14_NS, WP15_NS, WPC_NS, WPG_NS,
+    WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace, transitional_namespace_uri,
 };
 use crate::tree::classify::split_mc_name_match_token;
 use crate::tree::node::{OoxmlElement, OoxmlNode, OoxmlPart};
@@ -72,7 +72,13 @@ pub const STANDARD_UNDERSTOOD_NAMESPACES: &[&str] = &[
     WPC_NS,
     A14_NS,
     A16_NS,
+    C14_NS,
+    C15_NS,
+    C16R2_NS,
     CX_NS,
+    CX1_NS,
+    CX2_NS,
+    CX3_NS,
     ASVG_NS,
     ADEC_NS,
     ROCX_EXT_NS,
@@ -119,6 +125,12 @@ const WELL_KNOWN_PREFIX_URIS: &[(&str, &str)] = &[
     ("cdr", CHART_DRAWING_NS),
     ("lc", LOCKED_CANVAS_NS),
     ("cx", CX_NS),
+    ("cx1", CX1_NS),
+    ("cx2", CX2_NS),
+    ("cx3", CX3_NS),
+    ("c14", C14_NS),
+    ("c15", C15_NS),
+    ("c16r2", C16R2_NS),
     ("asvg", ASVG_NS),
     ("adec", ADEC_NS),
     ("a14", A14_NS),

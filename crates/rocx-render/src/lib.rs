@@ -4089,4 +4089,121 @@ mod tests {
             .count();
         assert!(vert_ink > 20, "expected reddish vertical WordArt ink inside vert270 tile band, got {vert_ink}");
     }
+
+    #[test]
+    fn rasterizes_doughnut_true_hole_and_chart_ex_deterministically() {
+        use std::collections::BTreeMap;
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{BlockBox, InlineSpacerKind, LayoutOptions, layout_document_full};
+        use rocx_paint_ir::painter::{PaintOptions, paint_document_layout};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, CX1_NS, CX_NS, DRAWINGML_NS, MC_NS, OPC_CONTENT_TYPES_NS,
+            OPC_RELS_NS, OoxmlPackage, REL_TYPE_CHART, REL_TYPE_CHART_EX,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+        use super::FontRegistryGlyphProvider;
+
+        let c_ns = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+        let r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let wp_ns = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{r_ns}" xmlns:wp="{wp_ns}" xmlns:a="{DRAWINGML_NS}" xmlns:c="{c_ns}" xmlns:mc="{MC_NS}" xmlns:cx="{CX_NS}" xmlns:cx1="{CX1_NS}">
+  <w:body>
+    <w:p><w:r><w:drawing><wp:inline>
+      <wp:extent cx="3657600" cy="2743200"/>
+      <a:graphic><a:graphicData uri="{c_ns}"><c:chart r:id="rIdDoughnut"/></a:graphicData></a:graphic>
+    </wp:inline></w:drawing></w:r></w:p>
+    <w:p><w:r><w:drawing><wp:inline>
+      <wp:extent cx="3657600" cy="2286000"/>
+      <a:graphic><a:graphicData uri="{c_ns}">
+        <mc:AlternateContent><mc:Choice Requires="cx1"><cx1:chart r:id="rIdFunnel"/></mc:Choice><mc:Fallback><c:chart r:id="rIdMissing"/></mc:Fallback></mc:AlternateContent>
+      </a:graphicData></a:graphic>
+    </wp:inline></w:drawing></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+  </w:body>
+</w:document>"#
+        );
+        let doughnut_xml = format!(
+            r#"<c:chartSpace xmlns:c="{c_ns}" xmlns:a="{DRAWINGML_NS}">
+  <c:spPr><a:solidFill><a:srgbClr val="00C0B0"/></a:solidFill></c:spPr>
+  <c:chart><c:plotArea>
+    <c:doughnutChart><c:holeSize val="60"/>
+      <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:spPr><a:solidFill><a:srgbClr val="DC2828"/></a:solidFill></c:spPr>
+        <c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>100</c:v></c:pt></c:numLit></c:val>
+      </c:ser>
+    </c:doughnutChart>
+  </c:plotArea></c:chart>
+</c:chartSpace>"#
+        );
+        let funnel_xml = format!(
+            r#"<cx:chartSpace xmlns:cx="{CX_NS}">
+  <cx:chartData><cx:data id="0">
+    <cx:strDim type="cat"><cx:lvl ptCount="3"><cx:pt idx="0">Top</cx:pt><cx:pt idx="1">Mid</cx:pt><cx:pt idx="2">Bot</cx:pt></cx:lvl></cx:strDim>
+    <cx:numDim type="val"><cx:lvl ptCount="3"><cx:pt idx="0">100</cx:pt><cx:pt idx="1">50</cx:pt><cx:pt idx="2">20</cx:pt></cx:lvl></cx:numDim>
+  </cx:data></cx:chartData>
+  <cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="funnel"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart>
+</cx:chartSpace>"#
+        );
+        let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"/></w:styles>"#);
+        let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/><Override PartName="/word/charts/chartEx1.xml" ContentType="application/vnd.ms-office.chartex+xml"/></Types>"#
+        );
+        let root_rels = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#);
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdDoughnut" Type="{REL_TYPE_CHART}" Target="charts/chart1.xml"/><Relationship Id="rIdFunnel" Type="{REL_TYPE_CHART_EX}" Target="charts/chartEx1.xml"/></Relationships>"#
+        );
+        let mut parts = BTreeMap::new();
+        parts.insert("[Content_Types].xml".to_owned(), ct.into_bytes());
+        parts.insert("_rels/.rels".to_owned(), root_rels.into_bytes());
+        parts.insert("word/_rels/document.xml.rels".to_owned(), doc_rels.into_bytes());
+        parts.insert("word/document.xml".to_owned(), doc_xml.into_bytes());
+        parts.insert("word/styles.xml".to_owned(), styles_xml.into_bytes());
+        parts.insert("word/settings.xml".to_owned(), settings_xml.into_bytes());
+        parts.insert("word/charts/chart1.xml".to_owned(), doughnut_xml.into_bytes());
+        parts.insert("word/charts/chartEx1.xml".to_owned(), funnel_xml.into_bytes());
+        let borrowed: Vec<(String, &[u8])> = parts.iter().map(|(k, v)| (k.clone(), v.as_slice())).collect();
+        let zip = write_zip_deterministic(&borrowed).expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg").0;
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let BlockBox::Paragraph(p0) = &layout.pages[0].columns[0].blocks[0] else {
+            panic!("expected paragraph 0");
+        };
+        let db0 = p0.lines[0].spacers.iter().find_map(|sp| match &sp.kind {
+            InlineSpacerKind::InlineDrawing(Some(db)) => Some(db),
+            _ => None,
+        }).expect("doughnut box");
+        let ring = db0.diagram_shapes.iter().find(|s| s.fill_color.is_some() && s.vector_path.is_some()).expect("ring");
+        let cx = ring.rect.center().x.round() as usize;
+        let cy = ring.rect.center().y.round() as usize;
+        let ring_sample_x = (ring.rect.center().x + ring.rect.width() * 0.4).round() as usize;
+
+        let pages = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+        let provider = FontRegistryGlyphProvider(&fonts);
+        let req = TileRequest {
+            scale_factor: 1.0,
+            origin_px: (0, 0),
+            width_px: 450,
+            height_px: 520,
+        };
+        let t1 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 1");
+        let t2 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 2");
+        assert_eq!(t1.pixel_hash(), t2.pixel_hash(), "chart rasterization must be deterministic");
+
+        let idx = (cy * 450 + cx) * 4;
+        let hole_px = [t1.pixels[idx], t1.pixels[idx + 1], t1.pixels[idx + 2]];
+        // Center of doughnut hole exposes teal background (G & B high, R low).
+        assert!(hole_px[0] < 30 && hole_px[1] > 170 && hole_px[2] > 155, "doughnut center hole was filled: {hole_px:?}");
+
+        let r_idx = (cy * 450 + ring_sample_x) * 4;
+        let ring_px = [t1.pixels[r_idx], t1.pixels[r_idx + 1], t1.pixels[r_idx + 2]];
+        assert!(ring_px[0] > 190 && ring_px[1] < 70, "expected red doughnut ring at ({ring_sample_x},{cy}): {ring_px:?}");
+    }
 }

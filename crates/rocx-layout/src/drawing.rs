@@ -13,9 +13,9 @@ use rocx_fonts::{
     BodyTextVertical, FontFallbackSpec, ShapingOptions, TextMeasurer, VerticalLayoutMode,
 };
 use rocx_store::{
-    EmbeddedObjectKind, EmbeddedObjectSummary, OLE_OFFICE_NS, OoxmlElement, OoxmlNode,
-    OoxmlPackage, ROCX_EXT_NS, TargetMode, XmlNamespace, ops::find_element_in_part, part_name_key,
-    read_drawing_effects, read_embedded_object_summary,
+    EmbeddedObjectKind, EmbeddedObjectSummary, MAX_MCE_DEPTH, MceContext, MceScope, OLE_OFFICE_NS,
+    OoxmlElement, OoxmlNode, OoxmlPackage, ROCX_EXT_NS, TargetMode, XmlNamespace,
+    ops::find_element_in_part, part_name_key, read_drawing_effects, read_embedded_object_summary,
 };
 use serde::{Deserialize, Serialize};
 use unicode_script::Script;
@@ -1721,8 +1721,8 @@ fn resolve_common_drawing<'a, 'b>(
             unrotated_w,
             unrotated_h,
         )
-    } else if let (Some(pkg_ref), Some(chart_el)) =
-        (pkg, find_descendant_named(container, "chart"))
+    } else if let Some(pkg_ref) = pkg
+        && let Some(chart_el) = find_chart_element_mce(container, pkg_ref, part_id)
     {
         crate::chart::resolve_chart_diagram_shapes(
             pkg_ref,
@@ -5610,6 +5610,38 @@ pub(crate) fn find_descendant_named<'a>(root: &'a OoxmlElement, local: &str) -> 
             if let OoxmlNode::Element(ce) = child {
                 queue.push_back(ce);
             }
+        }
+    }
+    None
+}
+
+fn find_chart_element_mce<'a>(
+    root: &'a OoxmlElement,
+    pkg: &'a OoxmlPackage,
+    part_id: &PartId,
+) -> Option<&'a OoxmlElement> {
+    let mce = MceContext::standard();
+    let scope = MceScope::from_part_and_container(pkg.part(part_id), root);
+    let mut stack: Vec<(&'a OoxmlElement, MceScope, usize)> = vec![(root, scope, 0)];
+    let mut visited = 0_usize;
+    while let Some((el, cur_scope, depth)) = stack.pop() {
+        visited += 1;
+        if visited > MAX_THEME_SEARCH_NODES || depth > MAX_MCE_DEPTH {
+            break;
+        }
+        if el.local_name.as_ref() == "chart" {
+            return Some(el);
+        }
+        let logical = mce.logical_children(&el.children, &cur_scope, depth, MAX_MCE_DEPTH);
+        let mut children = Vec::new();
+        for item in logical.iter(&cur_scope) {
+            if let Some(ce) = item.node.as_element() {
+                let next_scope = item.scope.push_element(ce).into_owned();
+                children.push((ce.as_ref(), next_scope, depth + 1));
+            }
+        }
+        for child in children.into_iter().rev() {
+            stack.push(child);
         }
     }
     None
