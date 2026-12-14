@@ -4315,7 +4315,10 @@ fn paint_drawing_box(
     let dark_canvas = ctx.options.dark_canvas;
     if let Some(extras) = drawing.style_extras.as_deref() {
         if let Some(fill) = drawing.shape_fill.as_deref()
-            && matches!(fill, ShapeFill::Blip { .. })
+            && matches!(
+                fill,
+                ShapeFill::Blip { .. } | ShapeFill::VmlPatternImage { .. }
+            )
         {
             paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
         }
@@ -4402,6 +4405,14 @@ fn paint_drawing_box(
     }
 
     if !drawing.textbox_blocks.is_empty() {
+        let rotated = drawing.rotation_deg.abs() > 1e-6 && drawing.rotation_deg.is_finite();
+        if rotated {
+            let c = drawing.rect.center();
+            let xf = kurbo::Affine::translate((c.x, c.y))
+                * kurbo::Affine::rotate(drawing.rotation_deg.to_radians())
+                * kurbo::Affine::translate((-c.x, -c.y));
+            list.push(DisplayCommand::PushTransform(xf));
+        }
         let prev_warp = ctx.active_text_warp.take();
         if let Some(warp) = drawing.text_warp.as_deref() {
             ctx.active_text_warp =
@@ -4409,6 +4420,9 @@ fn paint_drawing_box(
         }
         let res = paint_blocks(ctx, &drawing.textbox_blocks, depth + 1, list);
         ctx.active_text_warp = prev_warp;
+        if rotated {
+            list.push(DisplayCommand::PopTransform);
+        }
         res?;
     }
     if let Some(sem) = ctx.semantics.as_mut() {
@@ -4660,7 +4674,11 @@ fn paint_diagram_shapes_for_drawing(
             shape.style_extras.as_deref().and_then(|e| e.stroke_fill.as_ref()),
         );
         if let Some(shape_fill) = shape.shape_fill.as_deref()
-            && (shape.style_extras.is_none() || matches!(shape_fill, ShapeFill::Blip { .. }))
+            && (shape.style_extras.is_none()
+                || matches!(
+                    shape_fill,
+                    ShapeFill::Blip { .. } | ShapeFill::VmlPatternImage { .. }
+                ))
         {
             paint_shape_fill(
                 ctx,
@@ -5260,7 +5278,7 @@ fn paint_procedural_shape_fill(
             );
             emit_brush_fill(rect, vector_path, brush, list);
         }
-        ShapeFill::Blip { .. } => {}
+        ShapeFill::Blip { .. } | ShapeFill::VmlPatternImage { .. } => {}
     }
 }
 
@@ -5359,6 +5377,38 @@ fn paint_shape_fill(
             }
             if needs_clip {
                 list.push(DisplayCommand::PopClip);
+            }
+        }
+        ShapeFill::VmlPatternImage {
+            part_id,
+            rel_id,
+            fg_color,
+            fg_alpha,
+            bg_color,
+            bg_alpha,
+        } => {
+            if let Some(CachedMedia::Raster(tile)) = load_cached_media_part_rel(ctx, part_id, rel_id)?
+            {
+                let fg = Rgba8::rgba(
+                    fg_color.r,
+                    fg_color.g,
+                    fg_color.b,
+                    (fg_alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+                );
+                let bg = Rgba8::rgba(
+                    bg_color.r,
+                    bg_color.g,
+                    bg_color.b,
+                    (bg_alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+                );
+                if let Some(brush) = crate::fills::build_vml_pattern_brush(
+                    &tile,
+                    fg,
+                    bg,
+                    kurbo::Point::new(rect.x0, rect.y0),
+                ) {
+                    emit_brush_fill(rect, vector_path, brush, list);
+                }
             }
         }
     }

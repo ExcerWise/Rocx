@@ -1402,7 +1402,9 @@ pub(crate) fn any_rel_attr(el: &OoxmlElement) -> Option<&str> {
                 || a.namespace == XmlNamespace::Vml
                 || a.namespace == XmlNamespace::None
                 || a.namespace.as_str() == rocx_store::OLE_OFFICE_NS)
-                && (a.local_name.as_ref() == "id" || a.local_name.as_ref() == "relid")
+                && (a.local_name.as_ref() == "id"
+                    || a.local_name.as_ref() == "relid"
+                    || a.local_name.as_ref() == "embed")
         })
         .map(|a| a.value.as_ref())
 }

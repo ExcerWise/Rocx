@@ -112,6 +112,21 @@ pub enum ShapeFill {
         /// True when `<a:tile>` is specified rather than `<a:stretch>`.
         tile: bool,
     },
+    /// VML 1-bit pattern image fill (`<v:fill type="pattern" r:id="..." color="..." color2="..."/>`).
+    VmlPatternImage {
+        /// Owning OPC part.
+        part_id: PartId,
+        /// Image relationship ID (`r:id`, `r:embed`, or `o:relid`).
+        rel_id: Arc<str>,
+        /// Foreground tint color.
+        fg_color: RgbColor,
+        /// Foreground alpha in `0.0..=1.0`.
+        fg_alpha: f32,
+        /// Background tint color.
+        bg_color: RgbColor,
+        /// Background alpha in `0.0..=1.0`.
+        bg_alpha: f32,
+    },
 }
 
 /// Optional VML/image background fill attached to `<w:background>` / `<v:background>`.
@@ -2103,6 +2118,22 @@ fn hash_shape_fill(h: &mut LayoutHasher, fill: &ShapeFill) {
             h.write_f64(crop.bottom);
             h.write_f32(*opacity);
             h.write_u8(u8::from(*tile));
+        }
+        ShapeFill::VmlPatternImage {
+            part_id,
+            rel_id,
+            fg_color,
+            fg_alpha,
+            bg_color,
+            bg_alpha,
+        } => {
+            h.write_u8(5);
+            h.write_str(part_id.as_str());
+            h.write_str(rel_id);
+            h.write_rgb(*fg_color);
+            h.write_f32(*fg_alpha);
+            h.write_rgb(*bg_color);
+            h.write_f32(*bg_alpha);
         }
     }
 }

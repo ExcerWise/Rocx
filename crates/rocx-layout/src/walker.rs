@@ -3464,7 +3464,7 @@ fn pict_has_absolute_shape(pict: &OoxmlElement) -> bool {
         .filter(|el| {
             matches!(
                 el.local_name.as_ref(),
-                "shape" | "rect" | "roundrect" | "oval"
+                "shape" | "rect" | "roundrect" | "oval" | "line" | "polyline" | "arc" | "curve" | "group"
             )
         })
         .any(|shape| {

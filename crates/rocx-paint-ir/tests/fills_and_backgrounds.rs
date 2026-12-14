@@ -467,3 +467,101 @@ fn fix_round1_rotated_grouped_dml_txbody_warp_media_order_and_pattern_diag() {
         "expected shape background fill before DrawImage and stroke border after DrawImage (fill_before={fill_before}, stroke_after={stroke_after})"
     );
 }
+
+#[test]
+fn task34_vml_primitives_groups_pattern_fill_and_body_wordart_paint_cleanly() {
+    let doc_xml = format!(
+        r##"<w:document xmlns:w="{WML_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:r="{R_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:pict>
+                            <v:shapetype id="_x0000_t156" o:spt="156" path="m@0,c@1@2@3@4@5@6e"/>
+                            <v:shape id="WaveWordArt" type="#_x0000_t156" style="width:220pt;height:70pt;rotation:10" fillcolor="#114488" strokecolor="#CC2200" strokeweight="1pt">
+                                <v:fill type="gradient" color2="#66AAFF" angle="90"/>
+                                <v:textpath style="font-family:&quot;Arial&quot;;font-size:24pt;font-weight:bold" string="WAVE ART"/>
+                            </v:shape>
+                        </w:pict>
+                    </w:r>
+                    <w:r>
+                        <w:pict>
+                            <v:rect style="width:80pt;height:40pt" fillcolor="#224466" stroked="f">
+                                <v:fill type="pattern" r:id="rIdPng" color2="#EEF4FF"/>
+                            </v:rect>
+                        </w:pict>
+                    </w:r>
+                    <w:r>
+                        <w:pict>
+                            <v:group style="width:120pt;height:60pt" coordsize="120,60">
+                                <v:line from="0,30" to="120,30" strokecolor="#000000" strokeweight="2pt">
+                                    <v:stroke dashstyle="dash" endarrow="block"/>
+                                </v:line>
+                                <v:oval style="left:10;top:10;width:30;height:30" fillcolor="#FFAA00" strokecolor="#332200"/>
+                            </v:group>
+                        </w:pict>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"##
+    );
+
+    let pkg = build_pkg(&doc_xml, "pat.png", solid_png_bytes(4, 4, [0, 0, 0, 255]));
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let pages =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+    let cmds = &pages[0].commands;
+
+    assert!(
+        cmds.iter().any(|c| matches!(c, DisplayCommand::PushTransform(_))),
+        "rotated body WordArt must emit PushTransform"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(c, DisplayCommand::FillPathBrush(_))),
+        "VML gradient WordArt and VML pattern fill must emit FillPathBrush"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(c, DisplayCommand::StrokePathBrush(_))),
+        "VML stroke dash/outline must emit StrokePathBrush"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(c, DisplayCommand::FillPath { .. })),
+        "VML group oval + arrowhead must emit FillPath"
+    );
+}
+
+#[test]
+#[ignore = "requires local testdata/test-corpus fixtures"]
+fn task34_real_corpus_vml_docx_fixtures_layout_and_paint_cleanly() {
+    let corpus = std::path::Path::new("../../testdata/test-corpus");
+    let fixtures = [
+        "WordArt.docx",
+        "vml-adjustments.docx",
+        "tdf137678_testVmlLineShapeMirroredY.docx",
+        "tdf137765_testVmlLineShapeRotated.docx",
+        "tdf97517_testVmlLineShapeMirroredX.docx",
+        "tdf129888vml.docx",
+        "tdf41466_testVmlShapeWithTextbox.docx",
+        "clearing-break-with-fly.docx",
+        "FDO76248.docx",
+        "LineStyle_DashType_VML.docx",
+        "tdf87569_vml.docx",
+        "fdo75722-vml.docx",
+    ];
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    for name in fixtures {
+        let bytes = std::fs::read(corpus.join(name)).expect("read corpus docx");
+        let (pkg, _) =
+            OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).expect("open corpus docx");
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert!(!layout.pages.is_empty(), "{name}: expected >= 1 page");
+        let painted =
+            paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+        assert!(!painted.is_empty(), "{name}: expected painted pages");
+    }
+}

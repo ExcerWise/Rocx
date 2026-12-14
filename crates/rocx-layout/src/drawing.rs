@@ -32,7 +32,6 @@ use crate::model::{
     PositionedRunExtras, PositionedRunKind, ShapeFill,
 };
 use crate::header_footer::{any_rel_attr, parse_css_length_pt, parse_css_props};
-use crate::section::parse_vml_color;
 use crate::shape_geom::{
     ShapePathFillMode, ShapeSubpath, apply_open_path_arrowheads, apply_shape_rect_transform,
     build_custom_geometry, build_preset_bez_path_with_guides, parse_line_end_arrow,
@@ -2449,15 +2448,15 @@ fn wrap_wsp_text_lines(
     lines
 }
 
-struct CardTextRunSpec<'a> {
-    part_id: &'a PartId,
-    node_id: NodeId,
-    text: &'a str,
-    x_pt: f64,
-    baseline_y_pt: f64,
-    font_size_pt: f32,
-    bold: bool,
-    color: RgbColor,
+pub(crate) struct CardTextRunSpec<'a> {
+    pub part_id: &'a PartId,
+    pub node_id: NodeId,
+    pub text: &'a str,
+    pub x_pt: f64,
+    pub baseline_y_pt: f64,
+    pub font_size_pt: f32,
+    pub bold: bool,
+    pub color: RgbColor,
 }
 
 fn shape_card_text_line(
@@ -2489,7 +2488,7 @@ fn shape_card_text_line(
         .ok()
 }
 
-fn build_card_positioned_run(
+pub(crate) fn build_card_positioned_run(
     spec: &CardTextRunSpec<'_>,
     shaped: &rocx_fonts::ShapedRun,
 ) -> PositionedRun {
@@ -3210,22 +3209,22 @@ fn parse_effect_extent(el: Option<&OoxmlElement>) -> (f64, f64, f64, f64) {
     )
 }
 
-struct ShapeAppearance<'a> {
-    fill_color: Option<RgbColor>,
-    fill_alpha: f32,
-    shape_fill: Option<Box<ShapeFill>>,
-    stroke_color: Option<RgbColor>,
-    stroke_alpha: f32,
-    stroke_fill: Option<ShapeFill>,
-    stroke_width_pt: f64,
-    stroke_dash: ShapeStrokeDash,
-    stroke_prst_dash: Option<TextOutlineDash>,
-    stroke_custom_dash: Option<(Vec<f32>, f32)>,
-    stroke_cap: TextOutlineCap,
-    stroke_join: TextOutlineJoin,
-    stroke_compound: TextOutlineCompound,
-    effects: Option<ShapeEffectsSpec>,
-    ln_el: Option<&'a OoxmlElement>,
+pub(crate) struct ShapeAppearance<'a> {
+    pub fill_color: Option<RgbColor>,
+    pub fill_alpha: f32,
+    pub shape_fill: Option<Box<ShapeFill>>,
+    pub stroke_color: Option<RgbColor>,
+    pub stroke_alpha: f32,
+    pub stroke_fill: Option<ShapeFill>,
+    pub stroke_width_pt: f64,
+    pub stroke_dash: ShapeStrokeDash,
+    pub stroke_prst_dash: Option<TextOutlineDash>,
+    pub stroke_custom_dash: Option<(Vec<f32>, f32)>,
+    pub stroke_cap: TextOutlineCap,
+    pub stroke_join: TextOutlineJoin,
+    pub stroke_compound: TextOutlineCompound,
+    pub effects: Option<ShapeEffectsSpec>,
+    pub ln_el: Option<&'a OoxmlElement>,
 }
 
 impl Default for ShapeAppearance<'_> {
@@ -3746,20 +3745,22 @@ fn copy_stroke_props(src: &ShapeAppearance<'_>, dst: &mut ShapeAppearance<'_>) {
     dst.stroke_compound = src.stroke_compound;
 }
 
-fn first_color_of_shape_fill(fill: Option<&ShapeFill>) -> Option<RgbColor> {
+pub(crate) fn first_color_of_shape_fill(fill: Option<&ShapeFill>) -> Option<RgbColor> {
     match fill? {
         ShapeFill::LinearGradient { stops, .. } | ShapeFill::RadialGradient { stops, .. } => {
             stops.first().map(|s| s.color)
         }
-        ShapeFill::Pattern { fg_color, .. } => Some(*fg_color),
+        ShapeFill::Pattern { fg_color, .. } | ShapeFill::VmlPatternImage { fg_color, .. } => {
+            Some(*fg_color)
+        }
         ShapeFill::Blip { .. } => None,
     }
 }
 
-struct CompositeTextboxOutput {
-    blocks: Arc<[BlockBox]>,
-    local_rect: Option<Rect>,
-    transform: Option<[f64; 6]>,
+pub(crate) struct CompositeTextboxOutput {
+    pub blocks: Arc<[BlockBox]>,
+    pub local_rect: Option<Rect>,
+    pub transform: Option<[f64; 6]>,
 }
 
 impl Default for CompositeTextboxOutput {
@@ -3772,7 +3773,7 @@ impl Default for CompositeTextboxOutput {
     }
 }
 
-fn build_style_extras_if_needed(
+pub(crate) fn build_style_extras_if_needed(
     app: &ShapeAppearance<'_>,
     subpaths: Vec<ShapeSubpath>,
     arrowheads: Vec<DiagramShapeBox>,
@@ -3855,7 +3856,7 @@ fn build_shape_geometry_paths(
     }
 }
 
-fn merge_subpath_elements(subpaths: &[ShapeSubpath]) -> Option<BezPath> {
+pub(crate) fn merge_subpath_elements(subpaths: &[ShapeSubpath]) -> Option<BezPath> {
     let mut merged = BezPath::new();
     for sub in subpaths {
         for el in sub.path.elements() {
@@ -3875,15 +3876,26 @@ fn apply_arrowheads_to_geom(
     stroke_color: Option<RgbColor>,
     stroke_width_pt: f64,
 ) -> Vec<DiagramShapeBox> {
-    let (Some(sc), Some(ln)) = (stroke_color, ln_el) else {
+    let Some(ln) = ln_el else {
         return Vec::new();
     };
-    if stroke_width_pt <= 0.0 {
-        return Vec::new();
-    }
     let head = parse_line_end_arrow(ln, "headEnd");
     let tail = parse_line_end_arrow(ln, "tailEnd");
-    if head.is_none() && tail.is_none() {
+    apply_arrowheads_with_specs(vector_path, subpaths, head, tail, stroke_color, stroke_width_pt)
+}
+
+pub(crate) fn apply_arrowheads_with_specs(
+    vector_path: &mut Option<BezPath>,
+    subpaths: &mut [ShapeSubpath],
+    head: Option<crate::shape_geom::LineEndArrowSpec<'_>>,
+    tail: Option<crate::shape_geom::LineEndArrowSpec<'_>>,
+    stroke_color: Option<RgbColor>,
+    stroke_width_pt: f64,
+) -> Vec<DiagramShapeBox> {
+    let Some(sc) = stroke_color else {
+        return Vec::new();
+    };
+    if stroke_width_pt <= 0.0 || (head.is_none() && tail.is_none()) {
         return Vec::new();
     }
 
@@ -4142,6 +4154,7 @@ fn parse_av_lst(av_lst: Option<&OoxmlElement>) -> Vec<(String, f64)> {
     out
 }
 
+#[cfg(test)]
 fn build_preset_bez_path(
     preset: &str,
     rect: Rect,
@@ -5147,7 +5160,7 @@ fn resolve_coord_v(parsed: &ParsedAnchoredDrawing, rot_h_pt: f64, ctx: &AnchorRe
     }
 }
 
-fn rotated_aabb(w: f64, h: f64, deg: f64) -> (f64, f64) {
+pub(crate) fn rotated_aabb(w: f64, h: f64, deg: f64) -> (f64, f64) {
     if deg.abs() < 1e-6 {
         return (w, h);
     }
@@ -5217,88 +5230,16 @@ pub(crate) fn find_descendant_named<'a>(root: &'a OoxmlElement, local: &str) -> 
     None
 }
 
-struct VmlResolvedShape {
-    unrotated_w: f64,
-    unrotated_h: f64,
-    behind_doc: bool,
-    rel_h: DrawingAnchorRelH,
-    coord_h: AnchorPosCoordH,
-    rel_v: DrawingAnchorRelV,
-    coord_v: AnchorPosCoordV,
-    wrap_kind: DrawingWrapKind,
-    drawing: DrawingBox,
-}
-
-fn find_primary_vml_shape(pict: &OoxmlElement) -> Option<&OoxmlElement> {
-    pict.children
-        .iter()
-        .filter_map(OoxmlNode::as_element)
-        .find(|el| {
-            matches!(
-                el.local_name.as_ref(),
-                "shape" | "rect" | "roundrect" | "oval"
-            )
-        })
-        .map(AsRef::as_ref)
-}
-
-fn is_vml_watermark_shape(shape: &OoxmlElement, props: &BTreeMap<String, String>) -> bool {
-    if attr_str(shape, "id").is_some_and(|id| {
-        let low = id.to_ascii_lowercase();
-        low.contains("watermark") || low.contains("powerpluswatermark")
-    }) {
-        return true;
-    }
-    if find_child_local(shape, "textpath").is_some() {
-        return true;
-    }
-    let is_abs_back = props
-        .get("position")
-        .is_some_and(|p| p.eq_ignore_ascii_case("absolute"))
-        && props
-            .get("z-index")
-            .and_then(|z| z.trim().parse::<i64>().ok())
-            .is_some_and(|z| z < 0);
-    is_abs_back
-        && find_descendant_named(shape, "imagedata").is_some()
-        && find_descendant_named(shape, "textbox").is_none()
-}
-
-fn parse_vml_color_attr(raw: &str) -> Option<RgbColor> {
-    let base = raw.split('[').next().unwrap_or(raw).trim();
-    if base.is_empty() || base.eq_ignore_ascii_case("none") || base.eq_ignore_ascii_case("auto") {
-        return None;
-    }
-    parse_vml_color(base)
-}
-
-fn parse_vml_fill_and_stroke(shape: &OoxmlElement) -> (Option<RgbColor>, Option<RgbColor>, f64) {
-    let fill_off = matches!(attr_str(shape, "filled"), Some("f" | "false" | "0"))
-        || find_child_local(shape, "fill")
-            .is_some_and(|f| matches!(attr_str(f, "on"), Some("f" | "false" | "0")));
-    let fill_color = if fill_off {
-        None
-    } else {
-        attr_str(shape, "fillcolor").and_then(parse_vml_color_attr)
-    };
-
-    let stroke_off = matches!(attr_str(shape, "stroked"), Some("f" | "false" | "0"))
-        || find_child_local(shape, "stroke")
-            .is_some_and(|s| matches!(attr_str(s, "on"), Some("f" | "false" | "0")));
-    let stroke_color = if stroke_off {
-        None
-    } else {
-        attr_str(shape, "strokecolor").and_then(parse_vml_color_attr)
-    };
-    let stroke_weight = if stroke_color.is_some() {
-        attr_str(shape, "strokeweight")
-            .and_then(parse_css_length_pt)
-            .unwrap_or(0.75)
-            .clamp(0.1, 24.0)
-    } else {
-        0.0
-    };
-    (fill_color, stroke_color, stroke_weight)
+pub(crate) struct VmlResolvedShape {
+    pub unrotated_w: f64,
+    pub unrotated_h: f64,
+    pub behind_doc: bool,
+    pub rel_h: DrawingAnchorRelH,
+    pub coord_h: AnchorPosCoordH,
+    pub rel_v: DrawingAnchorRelV,
+    pub coord_v: AnchorPosCoordV,
+    pub wrap_kind: DrawingWrapKind,
+    pub drawing: DrawingBox,
 }
 
 fn parse_vml_textbox_insets(tbx: &OoxmlElement) -> (f64, f64, f64, f64) {
@@ -5319,17 +5260,17 @@ fn parse_vml_textbox_insets(tbx: &OoxmlElement) -> (f64, f64, f64, f64) {
     (vals[0], vals[1], vals[2], vals[3])
 }
 
-fn parse_vml_textbox(
+pub(crate) fn parse_vml_textbox(
     shape: &OoxmlElement,
     width_pt: f64,
     height_pt: f64,
     valign: TextboxVAlign,
-    opts: DrawingResolveOptions<'_, '_>,
+    opts: &mut DrawingResolveOptions<'_, '_>,
 ) -> (Arc<[BlockBox]>, bool) {
     if opts.textbox_depth >= MAX_SHAPE_TEXTBOX_DEPTH {
         return (Arc::from([]), false);
     }
-    let Some(layout_fn) = opts.layout_tbx else {
+    let Some(layout_fn) = opts.layout_tbx.as_deref_mut() else {
         return (Arc::from([]), false);
     };
     let Some(tbx) = find_descendant_named(shape, "textbox") else {
@@ -5365,16 +5306,23 @@ fn parse_vml_textbox(
     (Arc::from(blocks), has_overflow)
 }
 
-fn parse_vml_anchors(
+pub(crate) fn parse_vml_anchors_with_fallback(
+    shape: &OoxmlElement,
     props: &BTreeMap<String, String>,
+    default_left_pt: f64,
+    default_top_pt: f64,
 ) -> (
     DrawingAnchorRelH,
     AnchorPosCoordH,
     DrawingAnchorRelV,
     AnchorPosCoordV,
 ) {
-    let rel_h = match props
+    let wrap_el = find_child_local(shape, "wrap");
+    let rel_h_raw = props
         .get("mso-position-horizontal-relative")
+        .map(String::as_str)
+        .or_else(|| wrap_el.and_then(|w| attr_str(w, "anchorx")));
+    let rel_h = match rel_h_raw
         .map(|s| s.to_ascii_lowercase())
         .as_deref()
     {
@@ -5390,7 +5338,7 @@ fn parse_vml_anchors(
         .get("margin-left")
         .or_else(|| props.get("left"))
         .and_then(|v| parse_css_length_pt(v))
-        .unwrap_or(0.0);
+        .unwrap_or(default_left_pt);
     let coord_h = match props
         .get("mso-position-horizontal")
         .map(|s| s.to_ascii_lowercase())
@@ -5403,8 +5351,11 @@ fn parse_vml_anchors(
         Some("outside") => AnchorPosCoordH::Align(AnchorAlignH::Outside),
         _ => AnchorPosCoordH::OffsetPt(margin_l),
     };
-    let rel_v = match props
+    let rel_v_raw = props
         .get("mso-position-vertical-relative")
+        .map(String::as_str)
+        .or_else(|| wrap_el.and_then(|w| attr_str(w, "anchory")));
+    let rel_v = match rel_v_raw
         .map(|s| s.to_ascii_lowercase())
         .as_deref()
     {
@@ -5421,7 +5372,7 @@ fn parse_vml_anchors(
         .get("margin-top")
         .or_else(|| props.get("top"))
         .and_then(|v| parse_css_length_pt(v))
-        .unwrap_or(0.0);
+        .unwrap_or(default_top_pt);
     let coord_v = match props
         .get("mso-position-vertical")
         .map(|s| s.to_ascii_lowercase())
@@ -5437,7 +5388,7 @@ fn parse_vml_anchors(
     (rel_h, coord_h, rel_v, coord_v)
 }
 
-fn resolve_vml_imagedata(
+pub(crate) fn resolve_vml_imagedata(
     shape: &OoxmlElement,
     part_id: &PartId,
     pkg: Option<&OoxmlPackage>,
@@ -5469,14 +5420,14 @@ fn resolve_vml_imagedata(
     (Some(Arc::from(rel_id)), probed)
 }
 
-fn parse_vml_wrap_kind(shape: &OoxmlElement) -> DrawingWrapKind {
-    let Some(wrap_el) = find_child_local(shape, "wrap") else {
-        return DrawingWrapKind::None;
-    };
-    match attr_str(wrap_el, "type")
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
+pub(crate) fn parse_vml_wrap_kind(
+    shape: &OoxmlElement,
+    props: &BTreeMap<String, String>,
+) -> DrawingWrapKind {
+    let raw = find_child_local(shape, "wrap")
+        .and_then(|w| attr_str(w, "type"))
+        .or_else(|| props.get("mso-wrap-style").map(String::as_str));
+    match raw.map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("square") => DrawingWrapKind::Square,
         Some("tight") => DrawingWrapKind::Tight,
         Some("through") => DrawingWrapKind::Through,
@@ -5485,115 +5436,14 @@ fn parse_vml_wrap_kind(shape: &OoxmlElement) -> DrawingWrapKind {
     }
 }
 
-fn resolve_vml_pict_shape(
-    pict: &OoxmlElement,
-    part_id: &PartId,
-    pkg: Option<&OoxmlPackage>,
-    opts: DrawingResolveOptions<'_, '_>,
-) -> Option<VmlResolvedShape> {
-    let shape = find_primary_vml_shape(pict)?;
-    let css = attr_str(shape, "style").unwrap_or("");
-    let props = parse_css_props(css);
-    if is_vml_watermark_shape(shape, &props) {
-        return None;
-    }
-
-    let (embed_rel_id, probed_pt) = resolve_vml_imagedata(shape, part_id, pkg, &opts);
-    let (def_w, def_h) = probed_pt.unwrap_or((144.0, 72.0));
-    let width_pt = props
-        .get("width")
-        .and_then(|v| parse_css_length_pt(v))
-        .unwrap_or(def_w)
-        .clamp(1.0, MAX_DRAWING_EXTENT_PT);
-    let height_pt = props
-        .get("height")
-        .and_then(|v| parse_css_length_pt(v))
-        .unwrap_or(def_h)
-        .clamp(1.0, MAX_DRAWING_EXTENT_PT);
-
-    let valign = match props
-        .get("v-text-anchor")
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("middle") => TextboxVAlign::Center,
-        Some("bottom") => TextboxVAlign::Bottom,
-        _ => TextboxVAlign::Top,
-    };
-    let (textbox_blocks, has_overflow) = parse_vml_textbox(shape, width_pt, height_pt, valign, opts);
-    let (fill_color, stroke_color, stroke_width_pt) = parse_vml_fill_and_stroke(shape);
-    if textbox_blocks.is_empty()
-        && embed_rel_id.is_none()
-        && fill_color.is_none()
-        && stroke_color.is_none()
-    {
-        return None;
-    }
-
-    let local_rect = Rect::new(0.0, 0.0, width_pt, height_pt);
-    let vector_path = if fill_color.is_some() || stroke_color.is_some() {
-        let preset = match shape.local_name.as_ref() {
-            "oval" => "ellipse",
-            "roundrect" => "roundRect",
-            _ => "rect",
-        };
-        build_preset_bez_path(preset, local_rect, &[])
-    } else {
-        None
-    };
-
-    let behind_doc = props
-        .get("z-index")
-        .and_then(|z| z.trim().parse::<i64>().ok())
-        .is_some_and(|z| z < 0);
-    let (rel_h, coord_h, rel_v, coord_v) = parse_vml_anchors(&props);
-    let wrap_kind = parse_vml_wrap_kind(shape);
-
-    Some(VmlResolvedShape {
-        unrotated_w: width_pt,
-        unrotated_h: height_pt,
-        behind_doc,
-        rel_h,
-        coord_h,
-        rel_v,
-        coord_v,
-        wrap_kind,
-        drawing: DrawingBox {
-            node_id: pict.id,
-            part_id: part_id.clone(),
-            embed_rel_id,
-            rect: local_rect,
-            rotation_deg: 0.0,
-            flip_h: false,
-            flip_v: false,
-            opacity: 1.0,
-            crop: CropRectFraction::default(),
-            vector_path,
-            fill_color,
-            stroke_color,
-            stroke_width_pt,
-            textbox_blocks,
-            image_effects: None,
-            stroke_dash: ShapeStrokeDash::Solid,
-            linked_txbx_id: None,
-            linked_txbx_seq: None,
-            has_overflow,
-            diagram_shapes: Arc::from([]),
-            attachment_card: None,
-            shape_fill: None,
-            text_warp: None,
-            style_extras: None,
-        },
-    })
-}
-
-fn parse_anchored_vml_pict(
-    pict: &OoxmlElement,
-    part_id: &PartId,
-    pkg: Option<&OoxmlPackage>,
-    opts: DrawingResolveOptions<'_, '_>,
+fn parse_anchored_vml_pict<'a, 'b>(
+    pict: &'a OoxmlElement,
+    part_id: &'a PartId,
+    pkg: Option<&'a OoxmlPackage>,
+    opts: DrawingResolveOptions<'a, 'b>,
 ) -> Option<ParsedAnchoredDrawing> {
-    let vml = resolve_vml_pict_shape(pict, part_id, pkg, opts)?;
+    let vml = crate::vml::resolve_vml_pict_shape(pict, part_id, pkg, opts)?;
+    let (rot_w, rot_h) = rotated_aabb(vml.unrotated_w, vml.unrotated_h, vml.drawing.rotation_deg);
     Some(ParsedAnchoredDrawing {
         node_id: pict.id,
         rel_h: vml.rel_h,
@@ -5609,8 +5459,8 @@ fn parse_anchored_vml_pict(
         norm_polygon: Vec::new(),
         unrotated_w_pt: vml.unrotated_w,
         unrotated_h_pt: vml.unrotated_h,
-        rot_w_pt: vml.unrotated_w,
-        rot_h_pt: vml.unrotated_h,
+        rot_w_pt: rot_w.min(MAX_DRAWING_EXTENT_PT),
+        rot_h_pt: rot_h.min(MAX_DRAWING_EXTENT_PT),
         size_rel_h: None,
         size_rel_v: None,
         effect_extent: DrawingWrapPaddingPt::default(),
@@ -5618,18 +5468,19 @@ fn parse_anchored_vml_pict(
     })
 }
 
-fn resolve_inline_vml_pict(
-    pict: &OoxmlElement,
-    part_id: &PartId,
-    pkg: Option<&OoxmlPackage>,
-    opts: DrawingResolveOptions<'_, '_>,
+fn resolve_inline_vml_pict<'a, 'b>(
+    pict: &'a OoxmlElement,
+    part_id: &'a PartId,
+    pkg: Option<&'a OoxmlPackage>,
+    opts: DrawingResolveOptions<'a, 'b>,
 ) -> Option<ResolvedInlineDrawing> {
-    let vml = resolve_vml_pict_shape(pict, part_id, pkg, opts)?;
+    let vml = crate::vml::resolve_vml_pict_shape(pict, part_id, pkg, opts)?;
+    let (rot_w, rot_h) = rotated_aabb(vml.unrotated_w, vml.unrotated_h, vml.drawing.rotation_deg);
     Some(ResolvedInlineDrawing {
-        occupied_w_pt: vml.unrotated_w,
-        occupied_h_pt: vml.unrotated_h,
-        box_offset_x_pt: 0.0,
-        box_offset_y_pt: 0.0,
+        occupied_w_pt: rot_w.min(MAX_DRAWING_EXTENT_PT),
+        occupied_h_pt: rot_h.min(MAX_DRAWING_EXTENT_PT),
+        box_offset_x_pt: 0.5 * (rot_w - vml.unrotated_w),
+        box_offset_y_pt: 0.5 * (rot_h - vml.unrotated_h),
         drawing: vml.drawing,
     })
 }

@@ -433,7 +433,7 @@ fn shape_fill_to_brush(
                 Point::new(bounds.x0, bounds.y0),
             ))
         }
-        ShapeFill::Blip { .. } => None,
+        ShapeFill::Blip { .. } | ShapeFill::VmlPatternImage { .. } => None,
     }
 }
 
@@ -512,7 +512,8 @@ fn resolve_base_effect_rgba(
             ShapeFill::LinearGradient { stops, .. } | ShapeFill::RadialGradient { stops, .. } => {
                 stops.first().map(|s| s.color)
             }
-            ShapeFill::Pattern { fg_color, .. } => Some(*fg_color),
+            ShapeFill::Pattern { fg_color, .. }
+            | ShapeFill::VmlPatternImage { fg_color, .. } => Some(*fg_color),
             ShapeFill::Blip { .. } => None,
         })
         .or(stroke_color)

@@ -29,6 +29,7 @@ pub mod table;
 pub mod text_effects;
 pub mod theme;
 pub(crate) mod theme_fmt;
+pub(crate) mod vml;
 pub mod walker;
 
 pub use cascade::{
