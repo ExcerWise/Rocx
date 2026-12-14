@@ -2744,7 +2744,9 @@ impl<'a> InlineWalkContext<'a> {
             self.push_fld_char_token(ce, run_style);
         } else if ce.is_wml("instrText") {
             self.push_instr_text_token(ce, run_style);
-        } else if ce.is_wml("drawing") {
+        } else if ce.is_wml("drawing")
+            || (ce.namespace == XmlNamespace::W14 && ce.local_name.as_ref() == "contentPart")
+        {
             self.push_drawing_token(ce, run_style, vanish, state.active_rev);
         } else if ce.is_wml("pict") {
             self.push_pict_token(ce, run_style, vanish, state.active_rev);

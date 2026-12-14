@@ -11,7 +11,8 @@ use image::{
     Limits, Rgba,
 };
 use rocx_contracts::{
-    EngineError, ImageColorMode, ImageCompressionFormat, ImageCompressionPreset, ImageEffectsSpec,
+    ArtisticImageEffect, EngineError, ImageColorMode, ImageCompressionFormat,
+    ImageCompressionPreset, ImageEffectsSpec,
 };
 use rocx_layout::{
     CropRectFraction, MAX_IMAGE_ALLOC_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION_PX,
@@ -20,7 +21,10 @@ use rocx_layout::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ClipPathCommand, DisplayCommand, PaintError, PaintFillRule, RasterImageData, Rgba8, StrokeDash,
+    BrushFillPath, BrushSpread, BrushStrokePath, BrushStrokeStyle, ClipPathCommand, DisplayCommand,
+    MAX_BRUSH_STOPS, MAX_CUSTOM_DASH_ELEMENTS, MAX_PAINT_COORD_PT, MAX_PAINT_STROKE_WIDTH_PT,
+    MAX_PATTERN_TILE_DIM_PT, PaintBrush, PaintError, PaintFillRule, PaintGradientStop,
+    RasterImageData, Rgba8, StrokeCap, StrokeDash, StrokeJoin,
 };
 
 /// Hard cap on decoded raster pixels (`16_777_216` px = `64 MiB` at `RGBA8`).
@@ -181,7 +185,8 @@ fn validate_supported_raster_format(format: ImageFormat) -> Result<(), PaintErro
         | ImageFormat::Jpeg
         | ImageFormat::Gif
         | ImageFormat::Bmp
-        | ImageFormat::WebP => Ok(()),
+        | ImageFormat::WebP
+        | ImageFormat::Tiff => Ok(()),
         other => Err(PaintError::UnsupportedImageFormat(format!("{other:?}"))),
     }
 }
@@ -218,6 +223,16 @@ pub(crate) fn compute_raster_id(width_px: u32, height_px: u32, rgba8: &[u8]) -> 
     ])
 }
 
+fn canonical_f32_bits(v: f32) -> u32 {
+    if v == 0.0 {
+        0.0_f32.to_bits()
+    } else if v.is_nan() {
+        0x7fc0_0000
+    } else {
+        v.to_bits()
+    }
+}
+
 /// Deterministic FNV-1a cache key hash for [`ImageEffectsSpec`] using canonical `gamma.to_bits()`.
 #[must_use]
 pub fn hash_image_effects(effects: &ImageEffectsSpec) -> u64 {
@@ -230,13 +245,7 @@ pub fn hash_image_effects(effects: &ImageEffectsSpec) -> u64 {
         }
     };
     let mut h = FNV_OFFSET;
-    let gamma_bits = if effects.gamma == 0.0 {
-        0.0_f32.to_bits()
-    } else if effects.gamma.is_nan() {
-        0x7fc0_0000
-    } else {
-        effects.gamma.to_bits()
-    };
+    let gamma_bits = canonical_f32_bits(effects.gamma);
     let thresh = if effects.color_mode == ImageColorMode::BlackWhite {
         effects.bilevel_threshold
     } else {
@@ -250,6 +259,35 @@ pub fn hash_image_effects(effects: &ImageEffectsSpec) -> u64 {
     mix(&mut h, &effects.red_offset.to_le_bytes());
     mix(&mut h, &effects.green_offset.to_le_bytes());
     mix(&mut h, &effects.blue_offset.to_le_bytes());
+    match effects.duotone {
+        None => mix(&mut h, &[0]),
+        Some([c0, c1]) => {
+            mix(&mut h, &[1]);
+            mix(&mut h, &c0);
+            mix(&mut h, &c1);
+        }
+    }
+    for opt_c in [
+        effects.color_change_from,
+        effects.color_change_to,
+        effects.color_replace,
+    ] {
+        match opt_c {
+            None => mix(&mut h, &[0]),
+            Some(c) => {
+                mix(&mut h, &[1]);
+                mix(&mut h, &c);
+            }
+        }
+    }
+    mix(&mut h, &effects.hue_shift_deg.to_le_bytes());
+    mix(&mut h, &effects.lum_shift.to_le_bytes());
+    mix(&mut h, &effects.tint_hue_deg.to_le_bytes());
+    mix(&mut h, &effects.tint_amount.to_le_bytes());
+    mix(&mut h, &canonical_f32_bits(effects.blur_radius_px).to_le_bytes());
+    mix(&mut h, &[effects.artistic_effect as u8]);
+    mix(&mut h, &effects.artistic_param.to_le_bytes());
+    mix(&mut h, &effects.artistic_param2.to_le_bytes());
     h
 }
 
@@ -307,7 +345,387 @@ fn apply_pixel_color_mode(
     }
 }
 
-/// Applies non-destructive tone, gamma, color-mode, and RGB offsets deterministically on straight-alpha `RGBA8`.
+fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = 0.5 * (max + min);
+    let d = max - min;
+    if d <= 1e-9 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min).max(1e-9)
+    } else {
+        d / (max + min).max(1e-9)
+    };
+    let mut h = if (max - r).abs() <= 1e-9 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() <= 1e-9 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h /= 6.0;
+    (h.rem_euclid(1.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hue_to_rgb(p: f64, q: f64, t: f64) -> f64 {
+    let t = t.rem_euclid(1.0);
+    if t < 1.0 / 6.0 {
+        p + (q - p) * 6.0 * t
+    } else if t < 0.5 {
+        q
+    } else if t < 2.0 / 3.0 {
+        p + (q - p) * (2.0 / 3.0 - t) * 6.0
+    } else {
+        p
+    }
+}
+
+fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
+    if s <= 1e-9 {
+        return (l, l, l);
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    (
+        hue_to_rgb(p, q, h + 1.0 / 3.0).clamp(0.0, 1.0),
+        hue_to_rgb(p, q, h).clamp(0.0, 1.0),
+        hue_to_rgb(p, q, h - 1.0 / 3.0).clamp(0.0, 1.0),
+    )
+}
+
+fn box_blur_pass(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || radius == 0 || src.len() < w * h * 4 {
+        return src.to_vec();
+    }
+    let r = radius.min(w.max(h)).min(32);
+    let mut horiz = vec![0_u8; w * h * 4];
+    for y in 0..h {
+        let row = y * w * 4;
+        for c in 0..4 {
+            let mut sum: u32 = 0;
+            let mut count: u32 = 0;
+            for x in 0..=r.min(w - 1) {
+                sum += u32::from(src[row + x * 4 + c]);
+                count += 1;
+            }
+            for x in 0..w {
+                horiz[row + x * 4 + c] = (sum / count.max(1)) as u8;
+                if x + r + 1 < w {
+                    sum += u32::from(src[row + (x + r + 1) * 4 + c]);
+                    count += 1;
+                }
+                if x >= r {
+                    sum -= u32::from(src[row + (x - r) * 4 + c]);
+                    count -= 1;
+                }
+            }
+        }
+    }
+    let mut out = vec![0_u8; w * h * 4];
+    for x in 0..w {
+        for c in 0..4 {
+            let mut sum: u32 = 0;
+            let mut count: u32 = 0;
+            for y in 0..=r.min(h - 1) {
+                sum += u32::from(horiz[(y * w + x) * 4 + c]);
+                count += 1;
+            }
+            for y in 0..h {
+                out[(y * w + x) * 4 + c] = (sum / count.max(1)) as u8;
+                if y + r + 1 < h {
+                    sum += u32::from(horiz[((y + r + 1) * w + x) * 4 + c]);
+                    count += 1;
+                }
+                if y >= r {
+                    sum -= u32::from(horiz[((y - r) * w + x) * 4 + c]);
+                    count -= 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn apply_bounded_blur(src: &[u8], w: u32, h: u32, radius_px: f32) -> Vec<u8> {
+    let wu = w as usize;
+    let hu = h as usize;
+    let cap = (wu.min(hu) / 2).clamp(1, 32);
+    let r = (radius_px.round().max(1.0) as usize).min(cap);
+    let first = box_blur_pass(src, wu, hu, r);
+    box_blur_pass(&first, wu, hu, (r / 2).max(1))
+}
+
+fn pixel_lum_at(src: &[u8], w: usize, h: usize, x: isize, y: isize) -> f64 {
+    let cx = x.clamp(0, w as isize - 1) as usize;
+    let cy = y.clamp(0, h as isize - 1) as usize;
+    let off = (cy * w + cx) * 4;
+    0.2126 * f64::from(src[off]) + 0.7152 * f64::from(src[off + 1]) + 0.0722 * f64::from(src[off + 2])
+}
+
+fn sobel_edge_strength(src: &[u8], w: usize, h: usize, x: usize, y: usize) -> f64 {
+    let xi = x as isize;
+    let yi = y as isize;
+    let gx = -pixel_lum_at(src, w, h, xi - 1, yi - 1)
+        + pixel_lum_at(src, w, h, xi + 1, yi - 1)
+        - 2.0 * pixel_lum_at(src, w, h, xi - 1, yi)
+        + 2.0 * pixel_lum_at(src, w, h, xi + 1, yi)
+        - pixel_lum_at(src, w, h, xi - 1, yi + 1)
+        + pixel_lum_at(src, w, h, xi + 1, yi + 1);
+    let gy = -pixel_lum_at(src, w, h, xi - 1, yi - 1)
+        - 2.0 * pixel_lum_at(src, w, h, xi, yi - 1)
+        - pixel_lum_at(src, w, h, xi + 1, yi - 1)
+        + pixel_lum_at(src, w, h, xi - 1, yi + 1)
+        + 2.0 * pixel_lum_at(src, w, h, xi, yi + 1)
+        + pixel_lum_at(src, w, h, xi + 1, yi + 1);
+    (gx.hypot(gy) / 1020.0).clamp(0.0, 1.0)
+}
+
+fn apply_artistic_mosaic_bubbles(src: &[u8], wu: usize, hu: usize, param: i16) -> Vec<u8> {
+    let cell = usize::try_from((param.clamp(0, 100) / 8).clamp(3, 24)).unwrap_or(6);
+    let mut out = src.to_vec();
+    for by in (0..hu).step_by(cell) {
+        for bx in (0..wu).step_by(cell) {
+            let y_end = (by + cell).min(hu);
+            let x_end = (bx + cell).min(wu);
+            let mut sum = [0_u64; 3];
+            let mut cnt = 0_u64;
+            for y in by..y_end {
+                for x in bx..x_end {
+                    let off = (y * wu + x) * 4;
+                    sum[0] += u64::from(src[off]);
+                    sum[1] += u64::from(src[off + 1]);
+                    sum[2] += u64::from(src[off + 2]);
+                    cnt += 1;
+                }
+            }
+            let avg = [
+                (sum[0] / cnt.max(1)) as u8,
+                (sum[1] / cnt.max(1)) as u8,
+                (sum[2] / cnt.max(1)) as u8,
+            ];
+            for y in by..y_end {
+                for x in bx..x_end {
+                    let off = (y * wu + x) * 4;
+                    out[off..off + 3].copy_from_slice(&avg);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn apply_artistic_sharpen(src: &[u8], wu: usize, hu: usize, param: i16) -> Vec<u8> {
+    let amt = f64::from(param.clamp(0, 100)) / 100.0;
+    let mut out = Vec::with_capacity(src.len());
+    for y in 0..hu {
+        for x in 0..wu {
+            let off = (y * wu + x) * 4;
+            for c in 0..3 {
+                let sample = |sx: isize, sy: isize| -> f64 {
+                    let cx = sx.clamp(0, wu as isize - 1) as usize;
+                    let cy = sy.clamp(0, hu as isize - 1) as usize;
+                    f64::from(src[(cy * wu + cx) * 4 + c])
+                };
+                let xi = x as isize;
+                let yi = y as isize;
+                let center = sample(xi, yi);
+                let neighbors = sample(xi - 1, yi)
+                    + sample(xi + 1, yi)
+                    + sample(xi, yi - 1)
+                    + sample(xi, yi + 1);
+                let v = (center * (1.0 + 4.0 * amt) - neighbors * amt)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out.push(v);
+            }
+            out.push(src[off + 3]);
+        }
+    }
+    out
+}
+
+fn apply_artistic_pencil(src: &[u8], wu: usize, hu: usize, color_sketch: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    for y in 0..hu {
+        for x in 0..wu {
+            let off = (y * wu + x) * 4;
+            let edge = sobel_edge_strength(src, wu, hu, x, y);
+            let stroke = (1.0 - edge * 2.2).clamp(0.0, 1.0);
+            if color_sketch {
+                for c in 0..3 {
+                    let base = f64::from(src[off + c]) / 255.0;
+                    let v = ((0.45 * base + 0.55) * stroke * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    out.push(v);
+                }
+            } else {
+                let v = (stroke * 255.0).round().clamp(0.0, 255.0) as u8;
+                out.extend_from_slice(&[v, v, v]);
+            }
+            out.push(src[off + 3]);
+        }
+    }
+    out
+}
+
+fn apply_artistic_glow_edges(src: &[u8], wu: usize, hu: usize, param: i16) -> Vec<u8> {
+    let boost = 2.0 + f64::from(param.clamp(0, 10)) * 0.25;
+    let mut out = Vec::with_capacity(src.len());
+    for y in 0..hu {
+        for x in 0..wu {
+            let off = (y * wu + x) * 4;
+            let edge = sobel_edge_strength(src, wu, hu, x, y);
+            for c in 0..3 {
+                let base = f64::from(src[off + c]);
+                let v = (base * 0.15 + base * edge * boost).round().clamp(0.0, 255.0) as u8;
+                out.push(v);
+            }
+            out.push(src[off + 3]);
+        }
+    }
+    out
+}
+
+fn apply_artistic_light_screen(src: &[u8], wu: usize, hu: usize, param: i16) -> Vec<u8> {
+    let period = (usize::try_from(param.max(2)).unwrap_or(4) * 2).clamp(4, 24);
+    let mut out = Vec::with_capacity(src.len());
+    for y in 0..hu {
+        for x in 0..wu {
+            let off = (y * wu + x) * 4;
+            let on_grid = (x % period == 0) || (y % period == 0);
+            let scale = if on_grid { 1.15 } else { 0.85 };
+            for c in 0..3 {
+                let v = (f64::from(src[off + c]) * scale + if on_grid { 24.0 } else { 0.0 })
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out.push(v);
+            }
+            out.push(src[off + 3]);
+        }
+    }
+    out
+}
+
+fn apply_artistic_filter(
+    src: &[u8],
+    w: u32,
+    h: u32,
+    effect: ArtisticImageEffect,
+    param: i16,
+    param2: i16,
+) -> Option<Vec<u8>> {
+    let wu = w as usize;
+    let hu = h as usize;
+    if wu == 0 || hu == 0 || src.len() < wu * hu * 4 {
+        return None;
+    }
+    match effect {
+        ArtisticImageEffect::None => None,
+        ArtisticImageEffect::Blur => {
+            let r = (f32::from(param.max(1)) / 5.0).clamp(1.0, 20.0);
+            Some(apply_bounded_blur(src, w, h, r))
+        }
+        ArtisticImageEffect::Grayscale => {
+            let mut out = Vec::with_capacity(src.len());
+            for px in src.as_chunks::<4>().0 {
+                let l = (0.2126 * f64::from(px[0])
+                    + 0.7152 * f64::from(px[1])
+                    + 0.0722 * f64::from(px[2]))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+                out.extend_from_slice(&[l, l, l, px[3]]);
+            }
+            Some(out)
+        }
+        ArtisticImageEffect::Invert => {
+            let mut out = Vec::with_capacity(src.len());
+            for px in src.as_chunks::<4>().0 {
+                out.extend_from_slice(&[255 - px[0], 255 - px[1], 255 - px[2], px[3]]);
+            }
+            Some(out)
+        }
+        ArtisticImageEffect::LightScreen => Some(apply_artistic_light_screen(src, wu, hu, param)),
+        ArtisticImageEffect::Marker => {
+            let levels = f64::from((8 - param.clamp(0, 100) / 20).clamp(2, 8));
+            let mut out = Vec::with_capacity(src.len());
+            for px in src.as_chunks::<4>().0 {
+                for &ch in &px[..3] {
+                    let q = ((f64::from(ch) / 255.0 * levels).round() / levels * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    out.push(q);
+                }
+                out.push(px[3]);
+            }
+            Some(out)
+        }
+        ArtisticImageEffect::MosaicBubbles => Some(apply_artistic_mosaic_bubbles(src, wu, hu, param)),
+        ArtisticImageEffect::PencilGrayscale => Some(apply_artistic_pencil(src, wu, hu, false)),
+        ArtisticImageEffect::PencilSketch => Some(apply_artistic_pencil(src, wu, hu, true)),
+        ArtisticImageEffect::GlowEdges => Some(apply_artistic_glow_edges(src, wu, hu, param)),
+        ArtisticImageEffect::SharpenSoften if param < 0 => {
+            let r = (f32::from((-param).max(1)) / 25.0).clamp(1.0, 12.0);
+            Some(apply_bounded_blur(src, w, h, r))
+        }
+        ArtisticImageEffect::SharpenSoften => Some(apply_artistic_sharpen(src, wu, hu, param)),
+        ArtisticImageEffect::BrightnessContrast => {
+            let br = f64::from(param.clamp(-100, 100)) / 100.0;
+            let ct = f64::from(param2.clamp(-100, 100)) / 100.0;
+            let cf = if ct >= 0.0 {
+                1.0 / (1.0 - ct.min(0.99))
+            } else {
+                1.0 + ct
+            };
+            let mut out = Vec::with_capacity(src.len());
+            for px in src.as_chunks::<4>().0 {
+                for &ch in &px[..3] {
+                    let v = (((f64::from(ch) / 255.0 - 0.5) * cf + 0.5 + br) * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    out.push(v);
+                }
+                out.push(px[3]);
+            }
+            Some(out)
+        }
+        ArtisticImageEffect::ColorTemperature => {
+            let temp = if param <= 0 { 6500 } else { param };
+            let shift = (f64::from(temp - 6500) / 5000.0).clamp(-0.6, 0.6);
+            let mut out = Vec::with_capacity(src.len());
+            for px in src.as_chunks::<4>().0 {
+                let r = (f64::from(px[0]) * (1.0 + 0.35 * shift)).round().clamp(0.0, 255.0) as u8;
+                let g = px[1];
+                let b = (f64::from(px[2]) * (1.0 - 0.35 * shift)).round().clamp(0.0, 255.0) as u8;
+                out.extend_from_slice(&[r, g, b, px[3]]);
+            }
+            Some(out)
+        }
+        ArtisticImageEffect::Saturation => {
+            let scale = (f64::from(param.max(0)) / 100.0).clamp(0.0, 4.0);
+            let mut out = Vec::with_capacity(src.len());
+            for px in src.as_chunks::<4>().0 {
+                let r = f64::from(px[0]) / 255.0;
+                let g = f64::from(px[1]) / 255.0;
+                let b = f64::from(px[2]) / 255.0;
+                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                out.push(((lum + (r - lum) * scale) * 255.0).round().clamp(0.0, 255.0) as u8);
+                out.push(((lum + (g - lum) * scale) * 255.0).round().clamp(0.0, 255.0) as u8);
+                out.push(((lum + (b - lum) * scale) * 255.0).round().clamp(0.0, 255.0) as u8);
+                out.push(px[3]);
+            }
+            Some(out)
+        }
+    }
+}
+
+/// Applies non-destructive tone, gamma, color-mode, DrawingML, and artistic effects deterministically on straight-alpha `RGBA8`.
 #[must_use]
 pub fn apply_image_effects(
     raster: &RasterImageData,
@@ -316,6 +734,29 @@ pub fn apply_image_effects(
     if effects.is_identity() {
         return raster.clone();
     }
+    let blurred = if effects.blur_radius_px.is_finite() && effects.blur_radius_px > 0.0 {
+        Some(apply_bounded_blur(
+            &raster.rgba8,
+            raster.width_px,
+            raster.height_px,
+            effects.blur_radius_px,
+        ))
+    } else {
+        None
+    };
+    let art_buf = apply_artistic_filter(
+        blurred.as_deref().unwrap_or(&raster.rgba8),
+        raster.width_px,
+        raster.height_px,
+        effects.artistic_effect,
+        effects.artistic_param,
+        effects.artistic_param2,
+    );
+    let src_rgba: &[u8] = art_buf
+        .as_deref()
+        .or(blurred.as_deref())
+        .unwrap_or(&raster.rgba8);
+
     let bright = f64::from(
         effects
             .brightness
@@ -356,14 +797,17 @@ pub fn apply_image_effects(
     ) / 100.0;
     let has_bc = effects.brightness != 0 || effects.contrast != 0;
     let has_sat = effects.saturation != 0;
+    let has_hsl = effects.hue_shift_deg != 0 || effects.lum_shift != 0;
+    let has_tint = effects.tint_amount != 0;
     let has_rgb_off =
         effects.red_offset != 0 || effects.green_offset != 0 || effects.blue_offset != 0;
 
-    let mut out = Vec::with_capacity(raster.rgba8.len());
-    for px in raster.rgba8.as_chunks::<4>().0 {
+    let mut out = Vec::with_capacity(src_rgba.len());
+    for px in src_rgba.as_chunks::<4>().0 {
         let mut r = f64::from(px[0]) / 255.0;
         let mut g = f64::from(px[1]) / 255.0;
         let mut b = f64::from(px[2]) / 255.0;
+        let mut a = px[3];
 
         if has_bc {
             r = ((r - 0.5) * contrast_factor + 0.5 + bright).clamp(0.0, 1.0);
@@ -381,7 +825,54 @@ pub fn apply_image_effects(
             g = (lum + (g - lum) * sat_scale).clamp(0.0, 1.0);
             b = (lum + (b - lum) * sat_scale).clamp(0.0, 1.0);
         }
+        if has_hsl {
+            let (h, s, l) = rgb_to_hsl(r, g, b);
+            let nh = (h + f64::from(effects.hue_shift_deg) / 360.0).rem_euclid(1.0);
+            let nl = (l + f64::from(effects.lum_shift) / 100.0).clamp(0.0, 1.0);
+            (r, g, b) = hsl_to_rgb(nh, s, nl);
+        }
+        if has_tint {
+            let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+            let hue = f64::from(effects.tint_hue_deg.rem_euclid(360)) / 360.0;
+            let (tr, tg, tb) = hsl_to_rgb(hue, 1.0, lum.clamp(0.1, 0.9));
+            let amt = (f64::from(effects.tint_amount.abs()) / 100.0).clamp(0.0, 1.0);
+            r = (r + (tr - r) * amt).clamp(0.0, 1.0);
+            g = (g + (tg - g) * amt).clamp(0.0, 1.0);
+            b = (b + (tb - b) * amt).clamp(0.0, 1.0);
+        }
         (r, g, b) = apply_pixel_color_mode(r, g, b, effects.color_mode, effects.bilevel_threshold);
+        if let Some([c0, c1]) = effects.duotone {
+            let lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0.0, 1.0);
+            let lerp = |u: u8, v: u8| -> f64 {
+                (f64::from(u) + (f64::from(v) - f64::from(u)) * lum) / 255.0
+            };
+            r = lerp(c0[0], c1[0]).clamp(0.0, 1.0);
+            g = lerp(c0[1], c1[1]).clamp(0.0, 1.0);
+            b = lerp(c0[2], c1[2]).clamp(0.0, 1.0);
+            let da = lerp(c0[3], c1[3]).clamp(0.0, 1.0);
+            a = (f64::from(a) * da).round().clamp(0.0, 255.0) as u8;
+        }
+        if let Some(repl) = effects.color_replace {
+            r = f64::from(repl[0]) / 255.0;
+            g = f64::from(repl[1]) / 255.0;
+            b = f64::from(repl[2]) / 255.0;
+            a = ((u16::from(a) * u16::from(repl[3]) + 127) / 255) as u8;
+        }
+        if let (Some(from_c), Some(to_c)) = (effects.color_change_from, effects.color_change_to) {
+            let ru = (r * 255.0).round().clamp(0.0, 255.0) as i16;
+            let gu = (g * 255.0).round().clamp(0.0, 255.0) as i16;
+            let bu = (b * 255.0).round().clamp(0.0, 255.0) as i16;
+            let tol = 16_i16;
+            if (ru - i16::from(from_c[0])).abs() <= tol
+                && (gu - i16::from(from_c[1])).abs() <= tol
+                && (bu - i16::from(from_c[2])).abs() <= tol
+            {
+                r = f64::from(to_c[0]) / 255.0;
+                g = f64::from(to_c[1]) / 255.0;
+                b = f64::from(to_c[2]) / 255.0;
+                a = to_c[3];
+            }
+        }
         if has_rgb_off {
             r = (r + r_off).clamp(0.0, 1.0);
             g = (g + g_off).clamp(0.0, 1.0);
@@ -391,7 +882,7 @@ pub fn apply_image_effects(
         out.push((r * 255.0).round().clamp(0.0, 255.0) as u8);
         out.push((g * 255.0).round().clamp(0.0, 255.0) as u8);
         out.push((b * 255.0).round().clamp(0.0, 255.0) as u8);
-        out.push(px[3]);
+        out.push(a);
     }
 
     let id = compute_raster_id(raster.width_px, raster.height_px, &out);
@@ -899,8 +1390,7 @@ fn extract_css_url_arg(after_open: &str) -> Option<(&str, usize)> {
     Some((&trimmed[..close], leading_ws + close + 1))
 }
 
-fn decode_jxl_to_usvg_png(data: &[u8]) -> Option<usvg::ImageKind> {
-    let decoded = decode_jxl_image(data).ok()?;
+fn encode_rgba_to_usvg_png(decoded: &RasterImageData) -> Option<usvg::ImageKind> {
     let mut png_bytes = Vec::new();
     PngEncoder::new_with_quality(
         &mut png_bytes,
@@ -917,6 +1407,16 @@ fn decode_jxl_to_usvg_png(data: &[u8]) -> Option<usvg::ImageKind> {
     Some(usvg::ImageKind::PNG(Arc::new(png_bytes)))
 }
 
+fn decode_jxl_to_usvg_png(data: &[u8]) -> Option<usvg::ImageKind> {
+    let decoded = decode_jxl_image(data).ok()?;
+    encode_rgba_to_usvg_png(&decoded)
+}
+
+fn decode_tiff_to_usvg_png(data: &[u8]) -> Option<usvg::ImageKind> {
+    let decoded = decode_raster_image(data).ok()?;
+    encode_rgba_to_usvg_png(&decoded)
+}
+
 fn resolve_inline_raster_data(
     mime: &str,
     data: Arc<Vec<u8>>,
@@ -930,6 +1430,7 @@ fn resolve_inline_raster_data(
         "image/jpeg" | "image/jpg" => Some(usvg::ImageKind::JPEG(data)),
         "image/gif" => Some(usvg::ImageKind::GIF(data)),
         "image/webp" => Some(usvg::ImageKind::WEBP(data)),
+        "image/tiff" | "image/tif" => decode_tiff_to_usvg_png(&data),
         "image/jxl" => decode_jxl_to_usvg_png(&data),
         "text/plain" if is_jxl_signature(&data) => decode_jxl_to_usvg_png(&data),
         "text/plain" => match image::guess_format(&data).ok() {
@@ -937,6 +1438,7 @@ fn resolve_inline_raster_data(
             Some(ImageFormat::Jpeg) => Some(usvg::ImageKind::JPEG(data)),
             Some(ImageFormat::Gif) => Some(usvg::ImageKind::GIF(data)),
             Some(ImageFormat::WebP) => Some(usvg::ImageKind::WEBP(data)),
+            Some(ImageFormat::Tiff) => decode_tiff_to_usvg_png(&data),
             _ => None,
         },
         _ => None,
@@ -1052,68 +1554,153 @@ fn emit_usvg_path(path: &usvg::Path, out: &mut Vec<DisplayCommand>) {
 
     match path.paint_order() {
         usvg::PaintOrder::FillAndStroke => {
-            emit_svg_fill(path.fill(), &bez, out);
-            emit_svg_stroke(path.stroke(), &bez, out);
+            emit_svg_fill(path.fill(), &bez, 0, out);
+            emit_svg_stroke(path.stroke(), &bez, 0, out);
         }
         usvg::PaintOrder::StrokeAndFill => {
-            emit_svg_stroke(path.stroke(), &bez, out);
-            emit_svg_fill(path.fill(), &bez, out);
+            emit_svg_stroke(path.stroke(), &bez, 0, out);
+            emit_svg_fill(path.fill(), &bez, 0, out);
         }
     }
 }
 
-fn emit_svg_fill(fill: Option<&usvg::Fill>, bez: &kurbo::BezPath, out: &mut Vec<DisplayCommand>) {
+fn emit_svg_fill(
+    fill: Option<&usvg::Fill>,
+    bez: &kurbo::BezPath,
+    depth: usize,
+    out: &mut Vec<DisplayCommand>,
+) {
     let Some(fill) = fill else {
         return;
     };
-    let Some(color) = usvg_paint_to_rgba8(fill.paint(), fill.opacity().get()) else {
-        return;
+    let fill_rule = match fill.rule() {
+        usvg::FillRule::NonZero => PaintFillRule::NonZero,
+        usvg::FillRule::EvenOdd => PaintFillRule::EvenOdd,
     };
-    if color.a == 0 {
+    if let usvg::Paint::Color(c) = fill.paint() {
+        let alpha = (fill.opacity().get().clamp(0.0, 1.0) * 255.0).round() as u8;
+        if alpha == 0 {
+            return;
+        }
+        let color = Rgba8::rgba(c.red, c.green, c.blue, alpha);
+        if fill_rule == PaintFillRule::NonZero {
+            out.push(DisplayCommand::FillPath {
+                path: bez.clone(),
+                color,
+            });
+        } else {
+            out.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
+                path: bez.clone(),
+                fill_rule,
+                brush: PaintBrush::Solid(color),
+            })));
+        }
         return;
     }
-    out.push(DisplayCommand::FillPath {
+    let Some(brush) = usvg_paint_to_brush(fill.paint(), fill.opacity().get(), depth) else {
+        return;
+    };
+    out.push(DisplayCommand::FillPathBrush(Box::new(BrushFillPath {
         path: bez.clone(),
-        color,
-    });
+        fill_rule,
+        brush,
+    })));
 }
 
 fn emit_svg_stroke(
     stroke: Option<&usvg::Stroke>,
     bez: &kurbo::BezPath,
+    depth: usize,
     out: &mut Vec<DisplayCommand>,
 ) {
     let Some(stroke) = stroke else {
         return;
     };
     let width_pt = stroke.width().get();
-    if width_pt <= 0.0 || !width_pt.is_finite() {
+    if width_pt <= 0.0 || !width_pt.is_finite() || f64::from(width_pt) > MAX_PAINT_STROKE_WIDTH_PT {
         return;
     }
-    let Some(color) = usvg_paint_to_rgba8(stroke.paint(), stroke.opacity().get()) else {
-        return;
-    };
-    if color.a == 0 {
+    if let usvg::Paint::Color(c) = stroke.paint() {
+        let alpha = (stroke.opacity().get().clamp(0.0, 1.0) * 255.0).round() as u8;
+        if alpha == 0 {
+            return;
+        }
+        let color = Rgba8::rgba(c.red, c.green, c.blue, alpha);
+        match stroke.dasharray() {
+            Some(dashes) if !dashes.is_empty() => {
+                out.push(DisplayCommand::StrokePathStyled {
+                    path: bez.clone(),
+                    color,
+                    width_pt,
+                    dash: classify_svg_dasharray(dashes, width_pt),
+                });
+            }
+            _ => {
+                out.push(DisplayCommand::StrokePath {
+                    path: bez.clone(),
+                    color,
+                    width_pt: f64::from(width_pt),
+                });
+            }
+        }
         return;
     }
 
-    match stroke.dasharray() {
+    let Some(brush) = usvg_paint_to_brush(stroke.paint(), stroke.opacity().get(), depth) else {
+        return;
+    };
+    let cap = match stroke.linecap() {
+        usvg::LineCap::Butt => StrokeCap::Butt,
+        usvg::LineCap::Round => StrokeCap::Round,
+        usvg::LineCap::Square => StrokeCap::Square,
+    };
+    let join = match stroke.linejoin() {
+        usvg::LineJoin::Miter | usvg::LineJoin::MiterClip => StrokeJoin::Miter,
+        usvg::LineJoin::Round => StrokeJoin::Round,
+        usvg::LineJoin::Bevel => StrokeJoin::Bevel,
+    };
+    let (dash, custom_dash) = match stroke.dasharray() {
         Some(dashes) if !dashes.is_empty() => {
-            out.push(DisplayCommand::StrokePathStyled {
-                path: bez.clone(),
-                color,
-                width_pt,
-                dash: classify_svg_dasharray(dashes, width_pt),
-            });
+            let capped: Vec<f32> = dashes
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite() && *v >= 0.0 && f64::from(*v) <= MAX_PAINT_STROKE_WIDTH_PT)
+                .take(MAX_CUSTOM_DASH_ELEMENTS)
+                .collect();
+            let offset = if stroke.dashoffset().is_finite()
+                && f64::from(stroke.dashoffset().abs()) <= MAX_PAINT_COORD_PT
+            {
+                stroke.dashoffset()
+            } else {
+                0.0
+            };
+            let preset = classify_svg_dasharray(dashes, width_pt);
+            if capped.is_empty() {
+                (preset, None)
+            } else {
+                (preset, Some((capped, offset)))
+            }
         }
-        _ => {
-            out.push(DisplayCommand::StrokePath {
-                path: bez.clone(),
-                color,
-                width_pt: f64::from(width_pt),
-            });
-        }
-    }
+        _ => (StrokeDash::Solid, None),
+    };
+    let miter = stroke.miterlimit().get();
+    let miter_limit = if miter.is_finite() && miter >= 0.0 && f64::from(miter) <= MAX_PAINT_COORD_PT {
+        miter
+    } else {
+        4.0
+    };
+    out.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+        path: bez.clone(),
+        style: BrushStrokeStyle {
+            brush,
+            width_pt,
+            miter_limit,
+            cap,
+            join,
+            dash,
+            custom_dash,
+        },
+    })));
 }
 
 fn emit_usvg_image(image: &usvg::Image, depth: usize, out: &mut Vec<DisplayCommand>) {
@@ -1156,26 +1743,74 @@ fn collect_svg_clip_paths(
     {
         return false;
     }
-    let mut combined = kurbo::BezPath::new();
-    let mut fill_rule = PaintFillRule::NonZero;
+    let mut leaves: Vec<(kurbo::BezPath, PaintFillRule)> = Vec::new();
     let base_xf = usvg_transform_to_kurbo(clip.transform());
-    collect_clip_group_paths(clip.root(), base_xf, depth, &mut combined, &mut fill_rule);
+    collect_clip_group_paths(clip.root(), base_xf, depth, &mut leaves, out);
+    if leaves.is_empty() {
+        return false;
+    }
+    if leaves.len() == 1 {
+        let (path, fill_rule) = leaves.into_iter().next().unwrap_or_default();
+        if path.elements().is_empty() {
+            return false;
+        }
+        out.push(ClipPathCommand { path, fill_rule });
+        return true;
+    }
+    let mut combined = kurbo::BezPath::new();
+    for (leaf_path, _) in leaves {
+        let oriented = orient_clip_subpaths_positive(&leaf_path);
+        combined.extend(oriented.elements().iter().copied());
+    }
     if combined.elements().is_empty() {
         return false;
     }
     out.push(ClipPathCommand {
         path: combined,
-        fill_rule,
+        fill_rule: PaintFillRule::NonZero,
     });
     true
+}
+
+fn orient_clip_subpaths_positive(path: &kurbo::BezPath) -> kurbo::BezPath {
+    use kurbo::Shape as _;
+
+    let mut out = kurbo::BezPath::new();
+    let mut cur = kurbo::BezPath::new();
+    for &el in path.elements() {
+        match el {
+            kurbo::PathEl::MoveTo(_) => {
+                if !cur.elements().is_empty() {
+                    let oriented = if cur.area() < 0.0 {
+                        cur.reverse_subpaths()
+                    } else {
+                        cur.clone()
+                    };
+                    out.extend(oriented.elements().iter().copied());
+                    cur = kurbo::BezPath::new();
+                }
+                cur.push(el);
+            }
+            _ => cur.push(el),
+        }
+    }
+    if !cur.elements().is_empty() {
+        let oriented = if cur.area() < 0.0 {
+            cur.reverse_subpaths()
+        } else {
+            cur
+        };
+        out.extend(oriented.elements().iter().copied());
+    }
+    out
 }
 
 fn collect_clip_group_paths(
     group: &usvg::Group,
     parent_xf: kurbo::Affine,
     depth: usize,
-    combined: &mut kurbo::BezPath,
-    fill_rule: &mut PaintFillRule,
+    leaves: &mut Vec<(kurbo::BezPath, PaintFillRule)>,
+    nested_clips: &mut Vec<ClipPathCommand>,
 ) {
     if depth >= MAX_SVG_WALK_DEPTH {
         return;
@@ -1184,25 +1819,29 @@ fn collect_clip_group_paths(
     for child in group.children() {
         match child {
             usvg::Node::Group(sub) => {
-                collect_clip_group_paths(sub, xf, depth + 1, combined, fill_rule);
+                if let Some(sub_cp) = sub.clip_path() {
+                    let _ = collect_svg_clip_paths(sub_cp, depth + 1, nested_clips);
+                }
+                collect_clip_group_paths(sub, xf, depth + 1, leaves, nested_clips);
             }
             usvg::Node::Text(text) => {
-                collect_clip_group_paths(text.flattened(), xf, depth + 1, combined, fill_rule);
+                collect_clip_group_paths(text.flattened(), xf, depth + 1, leaves, nested_clips);
             }
             usvg::Node::Path(path) => {
                 if !path.is_visible() {
                     continue;
                 }
-                if let Some(fill) = path.fill()
-                    && fill.rule() == usvg::FillRule::EvenOdd
-                {
-                    *fill_rule = PaintFillRule::EvenOdd;
-                }
+                let rule = match path.fill().map(usvg::Fill::rule) {
+                    Some(usvg::FillRule::EvenOdd) => PaintFillRule::EvenOdd,
+                    _ => PaintFillRule::NonZero,
+                };
                 let mut bez = tiny_path_to_kurbo(path.data());
                 if xf != kurbo::Affine::IDENTITY {
                     bez.apply_affine(xf);
                 }
-                combined.extend(bez.elements().iter().copied());
+                if !bez.elements().is_empty() {
+                    leaves.push((bez, rule));
+                }
             }
             usvg::Node::Image(_) => {}
         }
@@ -1258,20 +1897,276 @@ fn tiny_path_to_kurbo(src: &usvg::tiny_skia_path::Path) -> kurbo::BezPath {
     bez
 }
 
-fn usvg_paint_to_rgba8(paint: &usvg::Paint, opacity: f32) -> Option<Rgba8> {
+fn usvg_spread_to_brush(spread: usvg::SpreadMethod) -> BrushSpread {
+    match spread {
+        usvg::SpreadMethod::Pad => BrushSpread::Pad,
+        usvg::SpreadMethod::Repeat => BrushSpread::Repeat,
+        usvg::SpreadMethod::Reflect => BrushSpread::Reflect,
+    }
+}
+
+fn convert_usvg_stops(stops: &[usvg::Stop], layer_opacity: f32) -> Vec<PaintGradientStop> {
+    stops
+        .iter()
+        .take(MAX_BRUSH_STOPS)
+        .map(|stop| PaintGradientStop {
+            offset: stop.offset().get().clamp(0.0, 1.0),
+            color: scale_stop_color(stop.color(), stop.opacity().get(), layer_opacity),
+        })
+        .collect()
+}
+
+fn point_in_paint_bounds(p: kurbo::Point) -> bool {
+    p.x.is_finite()
+        && p.y.is_finite()
+        && p.x.abs() <= MAX_PAINT_COORD_PT
+        && p.y.abs() <= MAX_PAINT_COORD_PT
+}
+
+fn affine_in_paint_bounds(xf: kurbo::Affine) -> bool {
+    xf.as_coeffs()
+        .iter()
+        .all(|c| c.is_finite() && c.abs() <= MAX_PAINT_COORD_PT)
+}
+
+fn usvg_paint_to_brush(
+    paint: &usvg::Paint,
+    opacity: f32,
+    depth: usize,
+) -> Option<PaintBrush> {
     let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     match paint {
-        usvg::Paint::Color(c) => Some(Rgba8::rgba(c.red, c.green, c.blue, alpha)),
+        usvg::Paint::Color(c) => {
+            if alpha == 0 {
+                None
+            } else {
+                Some(PaintBrush::Solid(Rgba8::rgba(c.red, c.green, c.blue, alpha)))
+            }
+        }
+        usvg::Paint::LinearGradient(lg) => {
+            let stops = convert_usvg_stops(lg.stops(), opacity);
+            if stops.is_empty() {
+                return None;
+            }
+            let start = kurbo::Point::new(f64::from(lg.x1()), f64::from(lg.y1()));
+            let end = kurbo::Point::new(f64::from(lg.x2()), f64::from(lg.y2()));
+            let transform = usvg_transform_to_kurbo(lg.transform());
+            if !point_in_paint_bounds(start)
+                || !point_in_paint_bounds(end)
+                || !affine_in_paint_bounds(transform)
+            {
+                return None;
+            }
+            Some(PaintBrush::LinearGradient {
+                start,
+                end,
+                spread: usvg_spread_to_brush(lg.spread_method()),
+                stops,
+                transform,
+            })
+        }
+        usvg::Paint::RadialGradient(rg) => {
+            let stops = convert_usvg_stops(rg.stops(), opacity);
+            if stops.is_empty() {
+                return None;
+            }
+            let center0 = kurbo::Point::new(f64::from(rg.fx()), f64::from(rg.fy()));
+            let center1 = kurbo::Point::new(f64::from(rg.cx()), f64::from(rg.cy()));
+            let radius1 = rg.r().get();
+            let transform = usvg_transform_to_kurbo(rg.transform());
+            if !point_in_paint_bounds(center0)
+                || !point_in_paint_bounds(center1)
+                || !radius1.is_finite()
+                || radius1 < 0.0
+                || f64::from(radius1) > MAX_PAINT_COORD_PT
+                || !affine_in_paint_bounds(transform)
+            {
+                return None;
+            }
+            Some(PaintBrush::RadialGradient {
+                center0,
+                radius0: 0.0,
+                center1,
+                radius1,
+                spread: usvg_spread_to_brush(rg.spread_method()),
+                stops,
+                transform,
+            })
+        }
+        usvg::Paint::Pattern(patt) => rasterize_svg_pattern_brush(patt, opacity, depth),
+    }
+}
+
+fn rasterize_svg_pattern_brush(
+    patt: &usvg::Pattern,
+    opacity: f32,
+    depth: usize,
+) -> Option<PaintBrush> {
+    if depth >= MAX_SVG_WALK_DEPTH {
+        return None;
+    }
+    let rect = patt.rect();
+    let tile_w = f64::from(rect.width());
+    let tile_h = f64::from(rect.height());
+    if !tile_w.is_finite()
+        || !tile_h.is_finite()
+        || tile_w <= 0.0
+        || tile_h <= 0.0
+        || tile_w > MAX_PATTERN_TILE_DIM_PT
+        || tile_h > MAX_PATTERN_TILE_DIM_PT
+    {
+        return None;
+    }
+    let min_dim = tile_w.min(tile_h);
+    let desired_scale = if min_dim < 8.0 {
+        (16.0 / min_dim).clamp(1.0, 8.0)
+    } else {
+        2.0
+    };
+    let max_px = 512.0_f64;
+    let scale = desired_scale.min(max_px / tile_w).min(max_px / tile_h);
+    let px_w = (tile_w * scale).round().clamp(1.0, max_px) as u32;
+    let px_h = (tile_h * scale).round().clamp(1.0, max_px) as u32;
+    let mut canvas = crate::metafile::Canvas::new(px_w, px_h);
+    let tile_xf = kurbo::Affine::scale_non_uniform(f64::from(px_w) / tile_w, f64::from(px_h) / tile_h);
+    rasterize_usvg_group_to_canvas(patt.root(), tile_xf, depth + 1, &mut canvas);
+
+    let id = compute_raster_id(px_w, px_h, &canvas.rgba);
+    let image = Arc::new(RasterImageData {
+        id,
+        width_px: px_w,
+        height_px: px_h,
+        rgba8: Arc::from(canvas.rgba),
+    });
+    let transform = usvg_transform_to_kurbo(patt.transform())
+        * kurbo::Affine::translate((f64::from(rect.x()), f64::from(rect.y())));
+    if !affine_in_paint_bounds(transform) {
+        return None;
+    }
+    Some(PaintBrush::Pattern {
+        image,
+        tile_width_pt: tile_w,
+        tile_height_pt: tile_h,
+        opacity: opacity.clamp(0.0, 1.0),
+        transform,
+    })
+}
+
+fn rasterize_usvg_group_to_canvas(
+    group: &usvg::Group,
+    parent_xf: kurbo::Affine,
+    depth: usize,
+    canvas: &mut crate::metafile::Canvas,
+) {
+    if depth >= MAX_SVG_WALK_DEPTH {
+        return;
+    }
+    let xf = parent_xf * usvg_transform_to_kurbo(group.transform());
+    let group_alpha = group.opacity().get().clamp(0.0, 1.0);
+    for child in group.children() {
+        match child {
+            usvg::Node::Group(sub) => rasterize_usvg_group_to_canvas(sub, xf, depth + 1, canvas),
+            usvg::Node::Text(text) => {
+                rasterize_usvg_group_to_canvas(text.flattened(), xf, depth + 1, canvas);
+            }
+            usvg::Node::Path(path) => {
+                if !path.is_visible() {
+                    continue;
+                }
+                let mut bez = tiny_path_to_kurbo(path.data());
+                bez.apply_affine(xf);
+                let polys = flatten_bez_polys(&bez);
+                if let Some(fill) = path.fill()
+                    && let Some(c) = usvg_paint_fallback_rgba8(fill.paint(), fill.opacity().get() * group_alpha)
+                {
+                    canvas.fill_polypolygon(&polys, fill.rule() == usvg::FillRule::NonZero, c);
+                }
+                if let Some(stroke) = path.stroke()
+                    && let Some(c) =
+                        usvg_paint_fallback_rgba8(stroke.paint(), stroke.opacity().get() * group_alpha)
+                {
+                    let [a, b, _, _, _, _] = xf.as_coeffs();
+                    let w = (f64::from(stroke.width().get()) * a.hypot(b)).clamp(0.5, 64.0);
+                    for poly in &polys {
+                        canvas.stroke_polyline(poly, false, w, c, stroke.dasharray().is_some());
+                    }
+                }
+            }
+            usvg::Node::Image(img) => {
+                if !img.is_visible() {
+                    continue;
+                }
+                let rect = tiny_rect_to_kurbo(img.bounding_box());
+                let raw: Option<&[u8]> = match img.kind() {
+                    usvg::ImageKind::PNG(d)
+                    | usvg::ImageKind::JPEG(d)
+                    | usvg::ImageKind::GIF(d)
+                    | usvg::ImageKind::WEBP(d) => Some(d.as_slice()),
+                    usvg::ImageKind::SVG(_) => None,
+                };
+                if let Some(bytes) = raw
+                    && let Ok(dec) = decode_raster_image(bytes)
+                {
+                    let p0 = xf * kurbo::Point::new(rect.x0, rect.y0);
+                    let p1 = xf * kurbo::Point::new(rect.x1, rect.y1);
+                    canvas.blit_rgba_scaled(
+                        &dec.rgba8,
+                        (dec.width_px, dec.height_px),
+                        [p0.x, p0.y, p1.x - p0.x, p1.y - p0.y],
+                        [0, 0, dec.width_px as i32, dec.height_px as i32],
+                        crate::metafile::BlitOptions::default(),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn flatten_bez_polys(bez: &kurbo::BezPath) -> Vec<Vec<(f64, f64)>> {
+    let mut polys = Vec::new();
+    let mut cur = Vec::new();
+    kurbo::flatten(bez, 0.25, |el| match el {
+        kurbo::PathEl::MoveTo(p) => {
+            if cur.len() >= 2 {
+                polys.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+            cur.push((p.x, p.y));
+        }
+        kurbo::PathEl::LineTo(p) => cur.push((p.x, p.y)),
+        kurbo::PathEl::ClosePath => {
+            if cur.len() >= 2 {
+                polys.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        }
+        _ => {}
+    });
+    if cur.len() >= 2 {
+        polys.push(cur);
+    }
+    polys
+}
+
+fn usvg_paint_fallback_rgba8(paint: &usvg::Paint, opacity: f32) -> Option<[u8; 4]> {
+    let c = match paint {
+        usvg::Paint::Color(c) => {
+            let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Rgba8::rgba(c.red, c.green, c.blue, a)
+        }
         usvg::Paint::LinearGradient(lg) => lg
             .stops()
             .first()
-            .map(|stop| scale_stop_color(stop.color(), stop.opacity().get(), opacity)),
+            .map(|stop| scale_stop_color(stop.color(), stop.opacity().get(), opacity))?,
         usvg::Paint::RadialGradient(rg) => rg
             .stops()
             .first()
-            .map(|stop| scale_stop_color(stop.color(), stop.opacity().get(), opacity)),
-        usvg::Paint::Pattern(_) => None,
-    }
+            .map(|stop| scale_stop_color(stop.color(), stop.opacity().get(), opacity))?,
+        usvg::Paint::Pattern(_) => return None,
+    };
+    Some([c.r, c.g, c.b, c.a])
 }
 
 fn scale_stop_color(c: usvg::Color, stop_opacity: f32, layer_opacity: f32) -> Rgba8 {
@@ -1395,7 +2290,7 @@ mod tests {
         let cmds = translate_svg_to_commands(rich_svg, r, 45.0, true, false).expect("rich svg");
         assert!(
             cmds.iter()
-                .any(|c| matches!(c, DisplayCommand::FillPath { .. }))
+                .any(|c| matches!(c, DisplayCommand::FillPathBrush(_)))
         );
         assert!(
             cmds.iter()
@@ -1991,5 +2886,256 @@ mod tests {
                 .any(|c| matches!(c, crate::DisplayCommand::DrawImage { .. })),
             "expected DrawImage command from inline data:image/jxl in SVG"
         );
+    }
+
+    fn build_minimal_tiff_ifd_header(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"II*\0");
+        out.extend_from_slice(&8_u32.to_le_bytes()); // IFD offset
+        out.extend_from_slice(&3_u16.to_le_bytes()); // 3 entries
+        // Tag 256 ImageWidth (LONG=4, count=1)
+        out.extend_from_slice(&256_u16.to_le_bytes());
+        out.extend_from_slice(&4_u16.to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        // Tag 257 ImageLength (LONG=4, count=1)
+        out.extend_from_slice(&257_u16.to_le_bytes());
+        out.extend_from_slice(&4_u16.to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+        // Tag 259 Compression=1 (SHORT=3, count=1)
+        out.extend_from_slice(&259_u16.to_le_bytes());
+        out.extend_from_slice(&3_u16.to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes()); // next IFD
+        out
+    }
+
+    #[test]
+    fn tiff_decoding_validates_pixels_and_enforces_limits() {
+        let tiff_bytes = encode_test_img(ImageFormat::Tiff, 10, 8);
+        let decoded = decode_raster_image(&tiff_bytes).expect("valid TIFF decodes");
+        assert_eq!((decoded.width_px, decoded.height_px), (10, 8));
+        assert_eq!(decoded.rgba8.len(), 10 * 8 * 4);
+        assert_eq!(&decoded.rgba8[0..4], &[10, 120, 220, 255]);
+
+        // Truncated TIFF fails cleanly.
+        assert!(decode_raster_image(&tiff_bytes[..tiff_bytes.len() / 3]).is_err());
+
+        // Oversized edge (> 16,384 px) and > 64 MiB pixel budget (8192x8192) fail cleanly.
+        let wide_tiff = build_minimal_tiff_ifd_header(16_385, 2);
+        assert!(decode_raster_image(&wide_tiff).is_err());
+        let bomb_tiff = build_minimal_tiff_ifd_header(8_192, 8_192);
+        assert!(decode_raster_image(&bomb_tiff).is_err());
+
+        // Inline data:image/tiff in SVG translates into DrawImage.
+        let b64 = encode_test_base64(&tiff_bytes);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="16"><image href="data:image/tiff;base64,{b64}" width="20" height="16"/></svg>"#
+        );
+        let cmds = translate_svg_to_commands(
+            svg.as_bytes(),
+            kurbo::Rect::new(0.0, 0.0, 20.0, 16.0),
+            0.0,
+            false,
+            false,
+        )
+        .expect("svg inline tiff");
+        assert!(cmds.iter().any(|c| matches!(c, DisplayCommand::DrawImage { .. })));
+    }
+
+    #[test]
+    fn drawingml_and_a14_image_effects_produce_distinct_deterministic_pixels() {
+        use rocx_contracts::{ArtisticImageEffect, ImageEffectsSpec};
+
+        use super::{apply_image_effects, hash_image_effects};
+        use crate::RasterImageData;
+
+        let mut rgba = Vec::with_capacity(4 * 4 * 4);
+        for y in 0..4_u8 {
+            for x in 0..4_u8 {
+                let r = if x < 2 { 250 } else { 30 };
+                let g = if y < 2 { 20 } else { 180 };
+                let b = 60 + x * 40;
+                rgba.extend_from_slice(&[r, g, b, if x == 3 && y == 3 { 128 } else { 255 }]);
+            }
+        }
+        let base = RasterImageData {
+            id: 42,
+            width_px: 4,
+            height_px: 4,
+            rgba8: std::sync::Arc::from(rgba),
+        };
+
+        // Duotone maps luminance between dark and light endpoints.
+        let duotone = apply_image_effects(
+            &base,
+            &ImageEffectsSpec {
+                duotone: Some([[10, 20, 30, 255], [220, 200, 180, 255]]),
+                ..ImageEffectsSpec::default()
+            },
+        );
+        assert_ne!(duotone.rgba8, base.rgba8);
+        assert_eq!(duotone.rgba8[15 * 4 + 3], 128);
+
+        // Chroma-key clrChange replaces matching color with transparent alpha.
+        let key_fx = ImageEffectsSpec {
+            color_change_from: Some([250, 20, 60, 255]),
+            color_change_to: Some([0, 0, 0, 0]),
+            ..ImageEffectsSpec::default()
+        };
+        let keyed = apply_image_effects(&base, &key_fx);
+        assert_eq!(&keyed.rgba8[0..4], &[0, 0, 0, 0]);
+        assert_ne!(keyed.rgba8[2 * 4 + 3], 0);
+
+        // clrRepl replaces solid RGB while preserving original alpha.
+        let replaced = apply_image_effects(
+            &base,
+            &ImageEffectsSpec {
+                color_replace: Some([12, 34, 56, 255]),
+                ..ImageEffectsSpec::default()
+            },
+        );
+        assert_eq!(&replaced.rgba8[0..4], &[12, 34, 56, 255]);
+        assert_eq!(&replaced.rgba8[15 * 4..15 * 4 + 4], &[12, 34, 56, 128]);
+
+        // HSL, Tint, and Blur all mutate pixels & hash deterministically.
+        let mut prev_hashes = std::collections::BTreeSet::new();
+        for fx in [
+            ImageEffectsSpec {
+                hue_shift_deg: 90,
+                lum_shift: 15,
+                ..ImageEffectsSpec::default()
+            },
+            ImageEffectsSpec {
+                tint_hue_deg: 200,
+                tint_amount: 60,
+                ..ImageEffectsSpec::default()
+            },
+            ImageEffectsSpec {
+                blur_radius_px: 2.5,
+                ..ImageEffectsSpec::default()
+            },
+            key_fx,
+        ] {
+            let h = hash_image_effects(&fx);
+            assert!(prev_hashes.insert(h));
+            let out = apply_image_effects(&base, &fx);
+            assert_ne!(out.rgba8, base.rgba8);
+        }
+
+        // All 13 core <a14:imgEffect> artistic filters execute deterministically and alter hashes.
+        for (effect, param, param2) in [
+            (ArtisticImageEffect::Blur, 15, 0),
+            (ArtisticImageEffect::Grayscale, 0, 0),
+            (ArtisticImageEffect::Invert, 0, 0),
+            (ArtisticImageEffect::LightScreen, 2, 0),
+            (ArtisticImageEffect::Marker, 40, 0),
+            (ArtisticImageEffect::MosaicBubbles, 32, 0),
+            (ArtisticImageEffect::PencilGrayscale, 20, 0),
+            (ArtisticImageEffect::PencilSketch, 50, 0),
+            (ArtisticImageEffect::GlowEdges, 4, 0),
+            (ArtisticImageEffect::SharpenSoften, 50, 0),
+            (ArtisticImageEffect::SharpenSoften, -50, 0),
+            (ArtisticImageEffect::BrightnessContrast, 20, 15),
+            (ArtisticImageEffect::ColorTemperature, 9500, 0),
+            (ArtisticImageEffect::Saturation, 180, 0),
+        ] {
+            let fx = ImageEffectsSpec {
+                artistic_effect: effect,
+                artistic_param: param,
+                artistic_param2: param2,
+                ..ImageEffectsSpec::default()
+            };
+            assert!(prev_hashes.insert(hash_image_effects(&fx)));
+            let out = apply_image_effects(&base, &fx);
+            assert_ne!(out.rgba8, base.rgba8, "effect {effect:?} must modify pixels");
+        }
+    }
+
+    #[test]
+    fn svg_emits_native_gradient_pattern_brushes_and_unions_sibling_clips() {
+        use crate::{PaintBrush, PaintFillRule};
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+            <defs>
+                <linearGradient id="lg" x1="0" y1="0" x2="100" y2="0" gradientUnits="userSpaceOnUse" spreadMethod="reflect">
+                    <stop offset="0%" stop-color="#ff0000"/>
+                    <stop offset="50%" stop-color="#00ff00" stop-opacity="0.5"/>
+                    <stop offset="100%" stop-color="#0000ff"/>
+                </linearGradient>
+                <radialGradient id="rg" cx="60" cy="40" fx="50" fy="35" r="25" gradientUnits="userSpaceOnUse" spreadMethod="repeat">
+                    <stop offset="0%" stop-color="#ffffff"/>
+                    <stop offset="100%" stop-color="#112233"/>
+                </radialGradient>
+                <pattern id="pat" width="10" height="10" patternUnits="userSpaceOnUse">
+                    <rect x="0" y="0" width="5" height="5" fill="#aa2244"/>
+                    <rect x="5" y="5" width="5" height="5" fill="#22aa44"/>
+                </pattern>
+                <clipPath id="innerClip">
+                    <rect x="5" y="5" width="90" height="70"/>
+                </clipPath>
+                <clipPath id="outerClip" clip-path="url(#innerClip)">
+                    <path d="M0,0 L60,0 L60,40 L0,40 Z" clip-rule="evenodd"/>
+                    <path d="M40,0 L40,40 L100,40 L100,0 Z"/>
+                </clipPath>
+            </defs>
+            <g clip-path="url(#outerClip)">
+                <rect x="0" y="0" width="100" height="40" fill="url(#lg)" stroke="url(#rg)" stroke-width="3" stroke-dasharray="4 2"/>
+                <circle cx="60" cy="40" r="20" fill="url(#rg)"/>
+                <rect x="0" y="40" width="50" height="30" fill="url(#pat)"/>
+            </g>
+        </svg>"##;
+
+        let cmds = translate_svg_to_commands(
+            svg,
+            kurbo::Rect::new(0.0, 0.0, 120.0, 80.0),
+            0.0,
+            false,
+            false,
+        )
+        .expect("native gradient/pattern SVG translates");
+
+        let mut saw_linear = false;
+        let mut saw_radial = false;
+        let mut saw_pattern = false;
+        let mut saw_stroke_brush = false;
+        let mut clip_cmds = Vec::new();
+
+        for cmd in &cmds {
+            match cmd {
+                DisplayCommand::FillPathBrush(fill) => match &fill.brush {
+                    PaintBrush::LinearGradient { stops, .. } => {
+                        assert_eq!(stops.len(), 3);
+                        saw_linear = true;
+                    }
+                    PaintBrush::RadialGradient { stops, .. } => {
+                        assert_eq!(stops.len(), 2);
+                        saw_radial = true;
+                    }
+                    PaintBrush::Pattern { image, .. } => {
+                        assert!(image.width_px > 0 && image.height_px > 0);
+                        assert!(image.rgba8.iter().any(|&b| b != 0));
+                        saw_pattern = true;
+                    }
+                    PaintBrush::Solid(_) => {}
+                },
+                DisplayCommand::StrokePathBrush(stroke) => {
+                    assert!(matches!(stroke.style.brush, PaintBrush::RadialGradient { .. }));
+                    assert!(stroke.style.custom_dash.is_some());
+                    saw_stroke_brush = true;
+                }
+                DisplayCommand::PushClipPath(cp) => clip_cmds.push(cp.as_ref()),
+                _ => {}
+            }
+        }
+        assert!(saw_linear, "expected LinearGradient FillPathBrush");
+        assert!(saw_radial, "expected RadialGradient FillPathBrush");
+        assert!(saw_pattern, "expected Pattern FillPathBrush");
+        assert!(saw_stroke_brush, "expected StrokePathBrush");
+        // Both nested innerClip and multi-sibling outerClip (NonZero union) must be pushed.
+        assert_eq!(clip_cmds.len(), 2);
+        assert!(clip_cmds.iter().all(|c| c.fill_rule == PaintFillRule::NonZero));
     }
 }

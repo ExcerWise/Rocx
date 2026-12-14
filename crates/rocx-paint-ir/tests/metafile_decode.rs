@@ -301,3 +301,419 @@ fn wmf_stretch_dib_and_32bit_dib_decode_and_malformed_metafiles_fail_cleanly() {
     let bad_emf = vec![1, 0, 0, 0, 88, 0, 0, 0];
     assert!(decode_raster_image(&bad_emf).is_err());
 }
+
+fn push_emfplus_rec(out: &mut Vec<u8>, rec_type: u16, flags: u16, payload: &[u8]) {
+    let padded = (payload.len() + 3) & !3;
+    let size = (12 + padded) as u32;
+    out.extend_from_slice(&rec_type.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    out.resize(out.len() + (padded - payload.len()), 0);
+}
+
+fn make_emf_comment_emfplus(stream: &[u8]) -> (u32, Vec<u8>) {
+    let mut payload = Vec::with_capacity(8 + stream.len());
+    let data_size = (4 + stream.len()) as u32;
+    payload.extend_from_slice(&data_size.to_le_bytes());
+    payload.extend_from_slice(&0x2B46_4D45_u32.to_le_bytes()); // "EMF+"
+    payload.extend_from_slice(stream);
+    (70, payload)
+}
+
+fn make_2x2_bgra_dib(pixels: [[u8; 4]; 4]) -> (Vec<u8>, Vec<u8>) {
+    let mut bmi = vec![0_u8; 40];
+    bmi[0..4].copy_from_slice(&40_u32.to_le_bytes());
+    bmi[4..8].copy_from_slice(&2_i32.to_le_bytes());
+    bmi[8..12].copy_from_slice(&(-2_i32).to_le_bytes());
+    bmi[12..14].copy_from_slice(&1_u16.to_le_bytes());
+    bmi[14..16].copy_from_slice(&32_u16.to_le_bytes());
+    let mut bits = Vec::with_capacity(16);
+    for px in pixels {
+        bits.extend_from_slice(&px);
+    }
+    (bmi, bits)
+}
+
+#[test]
+fn wmf_text_arc_pie_hatch_and_clip_decode_cleanly() {
+    let mut records = vec![
+        (0x020B, vec![0, 0]),
+        (0x020C, vec![120, 120]),
+        // META_CREATEBRUSHINDIRECT (0x02FC): BS_HATCHED(2), RGB(255,0,0), HS_DIAGCROSS(5)
+        (0x02FC, vec![2, 0x00FF, 0x0000, 5]),
+        (0x012D, vec![0]),
+        // META_RECTANGLE clipped to (10..50, 10..50) via META_INTERSECTCLIPRECT
+        (0x001E, vec![]), // SaveDC
+        (0x0416, vec![50, 50, 10, 10]),
+        (0x041B, vec![60, 60, 0, 0]),
+        (0x0127, vec![(-1_i16) as u16]), // RestoreDC
+        // META_PIE (0x081A): ey, ex, sy, sx, b, r, t, l
+        (0x02FC, vec![0, 0xFF00, 0x0000, 0]), // solid green
+        (0x012D, vec![1]),
+        (0x081A, vec![60, 90, 90, 110, 110, 110, 60, 60]),
+        // META_CREATEFONTINDIRECT (0x02FB): h=-24, esc=0, weight=700, face="Arial"
+        (
+            0x02FB,
+            vec![
+                (-24_i16) as u16,
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                0,
+                u16::from_le_bytes(*b"Ar"),
+                u16::from_le_bytes(*b"ia"),
+                u16::from_le_bytes([b'l', 0]),
+            ],
+        ),
+        (0x012D, vec![2]),
+        (0x0209, vec![0x0000, 0x00FF]), // blue text color
+    ];
+    // META_EXTTEXTOUT (0x0A32) at (10, 80) "Hi" with ETO_OPAQUE
+    let mut eto = vec![80, 10, 2, 2, 105, 60, 75, 5];
+    eto.push(u16::from_le_bytes(*b"Hi"));
+    records.push((0x0A32, eto));
+
+    let bytes = build_placeable_wmf(0, 0, 120, 120, 96, &records);
+    let img = decode_raster_image(&bytes).expect("extended WMF decodes");
+    assert_eq!((img.width_px, img.height_px), (120, 120));
+    // Outside clipped rect (5, 5) must stay untouched (transparent/blank).
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 5, 5), [0, 0, 0, 0]);
+    // Inside clipped hatched rect must have red hatch pixels.
+    assert!(
+        (10..50).any(|y| (10..50).any(|x| pixel_at(&img.rgba8, img.width_px, x, y)[0] == 255))
+    );
+    // Rendered text at (10..60, 75..105) must contain blue glyph pixels.
+    assert!(
+        (75..105).any(|y| (10..60).any(|x| pixel_at(&img.rgba8, img.width_px, x, y)[2] == 255))
+    );
+}
+
+#[test]
+fn emf_bezier_arc_path_clip_pattern_blend_and_text_decode() {
+    let mut records = Vec::new();
+    records.push((9, [0_i32, 0].iter().flat_map(|v| v.to_le_bytes()).collect()));
+    records.push((11, [160_i32, 160].iter().flat_map(|v| v.to_le_bytes()).collect()));
+
+    // Handle 1: Pattern brush (2x2 checkerboard DIB) via EMR_CREATEDIBPATTERNBRUSHPT (94)
+    let (bmi, bits) = make_2x2_bgra_dib([
+        [0, 0, 255, 255],     // red
+        [255, 255, 255, 255], // white
+        [255, 255, 255, 255],
+        [0, 0, 255, 255],
+    ]);
+    let mut pat_rec = Vec::new();
+    pat_rec.extend_from_slice(&1_u32.to_le_bytes()); // ihBrush=1
+    pat_rec.extend_from_slice(&0_u32.to_le_bytes()); // iUsage
+    pat_rec.extend_from_slice(&32_u32.to_le_bytes()); // offBmi
+    pat_rec.extend_from_slice(&(bmi.len() as u32).to_le_bytes());
+    pat_rec.extend_from_slice(&(32 + bmi.len() as u32).to_le_bytes()); // offBits
+    pat_rec.extend_from_slice(&(bits.len() as u32).to_le_bytes());
+    pat_rec.extend_from_slice(&bmi);
+    pat_rec.extend_from_slice(&bits);
+    records.push((94, pat_rec));
+    records.push((37, 1_u32.to_le_bytes().to_vec()));
+
+    // GDI Path: BeginPath (59) -> MoveToEx (27) -> PolyBezierTo16 (88) -> CloseFigure (61) -> EndPath (60) -> FillAndStroke (63)
+    records.push((59, vec![]));
+    records.push((27, [10_i32, 10].iter().flat_map(|v| v.to_le_bytes()).collect()));
+    let mut bez16 = Vec::new();
+    for v in [10_i32, 10, 60, 60] {
+        bez16.extend_from_slice(&v.to_le_bytes());
+    }
+    bez16.extend_from_slice(&3_u32.to_le_bytes());
+    for v in [50_i16, 10, 60, 30, 50, 50] {
+        bez16.extend_from_slice(&v.to_le_bytes());
+    }
+    records.push((88, bez16));
+    records.push((27, [10_i32, 50].iter().flat_map(|v| v.to_le_bytes()).collect()));
+    records.push((54, [50_i32, 50].iter().flat_map(|v| v.to_le_bytes()).collect()));
+    records.push((61, vec![]));
+    records.push((60, vec![]));
+    records.push((63, vec![]));
+
+    // EMR_CHORD (46)
+    records.push((
+        46,
+        [80_i32, 10, 140, 60, 140, 35, 80, 35]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect(),
+    ));
+
+    // EMR_ALPHABLEND (114): 2x2 semi-transparent green (premultiplied AC_SRC_ALPHA) at (10, 80, 30x30)
+    let (ab_bmi, ab_bits) = make_2x2_bgra_dib([[0, 128, 0, 128]; 4]);
+    let mut ab = Vec::new();
+    for v in [10_i32, 80, 40, 110] {
+        ab.extend_from_slice(&v.to_le_bytes());
+    }
+    ab.extend_from_slice(&10_i32.to_le_bytes());
+    ab.extend_from_slice(&80_i32.to_le_bytes());
+    ab.extend_from_slice(&30_i32.to_le_bytes());
+    ab.extend_from_slice(&30_i32.to_le_bytes());
+    ab.extend_from_slice(&0x01FF_0000_u32.to_le_bytes()); // AC_SRC_ALPHA + SCA=255
+    ab.extend_from_slice(&0_i32.to_le_bytes());
+    ab.extend_from_slice(&0_i32.to_le_bytes());
+    for _ in 0..6 {
+        ab.extend_from_slice(&0_f32.to_le_bytes());
+    }
+    ab.extend_from_slice(&0_u32.to_le_bytes());
+    ab.extend_from_slice(&0_u32.to_le_bytes());
+    ab.extend_from_slice(&108_u32.to_le_bytes());
+    ab.extend_from_slice(&(ab_bmi.len() as u32).to_le_bytes());
+    ab.extend_from_slice(&(108 + ab_bmi.len() as u32).to_le_bytes());
+    ab.extend_from_slice(&(ab_bits.len() as u32).to_le_bytes());
+    ab.extend_from_slice(&2_i32.to_le_bytes());
+    ab.extend_from_slice(&2_i32.to_le_bytes());
+    ab.extend_from_slice(&ab_bmi);
+    ab.extend_from_slice(&ab_bits);
+    records.push((114, ab));
+
+    // EMR_TRANSPARENTBLT (116): 2x2 with colorkey magenta (255,0,255) & solid blue at (60, 80, 30x30)
+    let (tb_bmi, tb_bits) = make_2x2_bgra_dib([
+        [255, 0, 255, 255],
+        [255, 0, 0, 255], // B=255, G=0, R=0
+        [255, 0, 0, 255],
+        [255, 0, 255, 255],
+    ]);
+    let mut tb = Vec::new();
+    for v in [60_i32, 80, 90, 110] {
+        tb.extend_from_slice(&v.to_le_bytes());
+    }
+    tb.extend_from_slice(&60_i32.to_le_bytes());
+    tb.extend_from_slice(&80_i32.to_le_bytes());
+    tb.extend_from_slice(&30_i32.to_le_bytes());
+    tb.extend_from_slice(&30_i32.to_le_bytes());
+    tb.extend_from_slice(&0x00FF_00FF_u32.to_le_bytes()); // crTransparent = RGB(255,0,255)
+    tb.extend_from_slice(&0_i32.to_le_bytes());
+    tb.extend_from_slice(&0_i32.to_le_bytes());
+    for _ in 0..6 {
+        tb.extend_from_slice(&0_f32.to_le_bytes());
+    }
+    tb.extend_from_slice(&0_u32.to_le_bytes());
+    tb.extend_from_slice(&0_u32.to_le_bytes());
+    tb.extend_from_slice(&108_u32.to_le_bytes());
+    tb.extend_from_slice(&(tb_bmi.len() as u32).to_le_bytes());
+    tb.extend_from_slice(&(108 + tb_bmi.len() as u32).to_le_bytes());
+    tb.extend_from_slice(&(tb_bits.len() as u32).to_le_bytes());
+    tb.extend_from_slice(&2_i32.to_le_bytes());
+    tb.extend_from_slice(&2_i32.to_le_bytes());
+    tb.extend_from_slice(&tb_bmi);
+    tb.extend_from_slice(&tb_bits);
+    records.push((116, tb));
+
+    // EMR_EXTCREATEFONTINDIRECTW (82) + EMR_EXTTEXTOUTW (84)
+    let mut lf = vec![0_u8; 96];
+    lf[0..4].copy_from_slice(&2_u32.to_le_bytes()); // ihFont=2
+    lf[4..8].copy_from_slice(&(-20_i32).to_le_bytes());
+    lf[20..24].copy_from_slice(&400_i32.to_le_bytes());
+    for (i, ch) in "Arial".encode_utf16().enumerate() {
+        lf[32 + i * 2..34 + i * 2].copy_from_slice(&ch.to_le_bytes());
+    }
+    records.push((82, lf));
+    records.push((37, 2_u32.to_le_bytes().to_vec()));
+    records.push((24, 0x0000_00FF_u32.to_le_bytes().to_vec())); // red text
+    let mut etow = vec![0_u8; 68];
+    etow[28..32].copy_from_slice(&10_i32.to_le_bytes());
+    etow[32..36].copy_from_slice(&125_i32.to_le_bytes());
+    etow[36..40].copy_from_slice(&4_u32.to_le_bytes()); // "ROCX"
+    etow[40..44].copy_from_slice(&76_u32.to_le_bytes()); // 8-byte header + 68-byte payload prefix
+    for ch in "ROCX".encode_utf16() {
+        etow.extend_from_slice(&ch.to_le_bytes());
+    }
+    records.push((84, etow));
+
+    let bytes = build_emf([0, 0, 160, 160], [0, 0, 4233, 4233], &records);
+    let img = decode_raster_image(&bytes).expect("extended EMF decodes");
+    assert_eq!((img.width_px, img.height_px), (160, 160));
+    // AlphaBlend semi-transparent green at (20, 95)
+    let ab_px = pixel_at(&img.rgba8, img.width_px, 20, 95);
+    assert_eq!(ab_px[1], 255);
+    assert!(ab_px[3] > 100 && ab_px[3] < 200);
+    // TransparentBlt: top-left quadrant (65, 85) was magenta colorkey -> transparent!
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 65, 85), [0, 0, 0, 0]);
+    // TransparentBlt: top-right quadrant (82, 85) -> opaque blue!
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 82, 85), [0, 0, 255, 255]);
+    // Text "ROCX" rendered red glyphs near y=125..155
+    assert!(
+        (120..158).any(|y| (10..100).any(|x| pixel_at(&img.rgba8, img.width_px, x, y)[0] == 255))
+    );
+}
+
+#[test]
+fn emf_plus_comment_stream_decodes_gradients_paths_transforms_images_and_text() {
+    use std::io::Cursor;
+
+    let mut ep = Vec::new();
+    // Header (0x4001): dual_mode=1, dpi=96
+    let mut hdr = vec![0_u8; 16];
+    hdr[8..12].copy_from_slice(&96.0_f32.to_le_bytes());
+    hdr[12..16].copy_from_slice(&96.0_f32.to_le_bytes());
+    push_emfplus_rec(&mut ep, 0x4001, 0x0001, &hdr);
+
+    // Object 0: LinearGradientBrush (type=4) from red to blue across (0,0,100,50)
+    let mut lg = vec![0_u8; 48];
+    lg[4..8].copy_from_slice(&4_u32.to_le_bytes());
+    lg[12..16].copy_from_slice(&4_u32.to_le_bytes()); // Clamp
+    lg[16..20].copy_from_slice(&0.0_f32.to_le_bytes());
+    lg[20..24].copy_from_slice(&0.0_f32.to_le_bytes());
+    lg[24..28].copy_from_slice(&100.0_f32.to_le_bytes());
+    lg[28..32].copy_from_slice(&50.0_f32.to_le_bytes());
+    lg[32..36].copy_from_slice(&0xFFFF_0000_u32.to_le_bytes()); // ARGB red
+    lg[36..40].copy_from_slice(&0xFF00_00FF_u32.to_le_bytes()); // ARGB blue
+    push_emfplus_rec(&mut ep, 0x4008, 1 << 8, &lg);
+
+    // Object 1: Pen (type=2), width=3, solid white
+    let mut pen = vec![0_u8; 32];
+    pen[16..20].copy_from_slice(&3.0_f32.to_le_bytes());
+    pen[24..28].copy_from_slice(&0xFFFF_FFFF_u32.to_le_bytes());
+    push_emfplus_rec(&mut ep, 0x4008, (2 << 8) | 1, &pen);
+
+    // Object 2: Path (type=3): triangle (10,60), (50,60), (30,90)
+    let mut path_obj = vec![0_u8; 12 + 3 * 8 + 3];
+    path_obj[4..8].copy_from_slice(&3_u32.to_le_bytes());
+    for (i, (x, y)) in [(10.0_f32, 60.0_f32), (50.0, 60.0), (30.0, 90.0)].into_iter().enumerate() {
+        path_obj[12 + i * 8..16 + i * 8].copy_from_slice(&x.to_le_bytes());
+        path_obj[16 + i * 8..20 + i * 8].copy_from_slice(&y.to_le_bytes());
+    }
+    path_obj[36] = 0x00; // Start
+    path_obj[37] = 0x01; // Line
+    path_obj[38] = 0x81; // Line + CloseSubpath
+    push_emfplus_rec(&mut ep, 0x4008, (3 << 8) | 2, &path_obj);
+
+    // Object 3: Continuable Image PNG (type=5) split across 2 chunks
+    let mut png_buf = Cursor::new(Vec::new());
+    image::ImageBuffer::from_pixel(4, 4, image::Rgba([0_u8, 220, 40, 255]))
+        .write_to(&mut png_buf, image::ImageFormat::Png)
+        .expect("png");
+    let png_raw = png_buf.into_inner();
+    let mut img_obj = vec![0_u8; 28 + png_raw.len()];
+    img_obj[4..8].copy_from_slice(&1_u32.to_le_bytes()); // Bitmap
+    img_obj[8..12].copy_from_slice(&4_u32.to_le_bytes());
+    img_obj[12..16].copy_from_slice(&4_u32.to_le_bytes());
+    img_obj[24..28].copy_from_slice(&1_u32.to_le_bytes()); // Compressed
+    img_obj[28..].copy_from_slice(&png_raw);
+    let mid = img_obj.len() / 2;
+    let mut chunk1 = Vec::new();
+    chunk1.extend_from_slice(&(img_obj.len() as u32).to_le_bytes());
+    chunk1.extend_from_slice(&img_obj[..mid]);
+    push_emfplus_rec(&mut ep, 0x4008, 0x8000 | (5 << 8) | 3, &chunk1);
+    push_emfplus_rec(&mut ep, 0x4008, 0x8000 | (5 << 8) | 3, &img_obj[mid..]);
+
+    // Object 4: Font (type=6) "Arial", 18pt
+    let mut font_obj = vec![0_u8; 24 + 10];
+    font_obj[4..8].copy_from_slice(&18.0_f32.to_le_bytes());
+    font_obj[8..12].copy_from_slice(&3_u32.to_le_bytes()); // Point
+    font_obj[20..24].copy_from_slice(&5_u32.to_le_bytes());
+    for (i, ch) in "Arial".encode_utf16().enumerate() {
+        font_obj[24 + i * 2..26 + i * 2].copy_from_slice(&ch.to_le_bytes());
+    }
+    push_emfplus_rec(&mut ep, 0x4008, (6 << 8) | 4, &font_obj);
+
+    // Save (1) -> SetClipRect (Replace) -> FillRects with LinearGradient brush 0 -> Restore (1)
+    push_emfplus_rec(&mut ep, 0x4021, 0, &1_u32.to_le_bytes());
+    let clip_rect: Vec<u8> = [0.0_f32, 0.0, 100.0, 50.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    push_emfplus_rec(&mut ep, 0x4032, 0, &clip_rect);
+    let mut fill_rects = Vec::new();
+    fill_rects.extend_from_slice(&0_u32.to_le_bytes()); // brush 0
+    fill_rects.extend_from_slice(&1_u32.to_le_bytes());
+    for v in [0.0_f32, 0.0, 100.0, 50.0] {
+        fill_rects.extend_from_slice(&v.to_le_bytes());
+    }
+    push_emfplus_rec(&mut ep, 0x400A, 0, &fill_rects);
+    push_emfplus_rec(&mut ep, 0x4022, 0, &1_u32.to_le_bytes());
+
+    // FillPath (0x4014) with inline green ARGB color, DrawPath (0x4015) with pen 1
+    push_emfplus_rec(&mut ep, 0x4014, 0x8000 | 2, &0xFF00_FF00_u32.to_le_bytes());
+    push_emfplus_rec(&mut ep, 0x4015, 2, &1_u32.to_le_bytes());
+
+    // TranslateWorldTransform (0x402D) -> FillEllipse (0x400E) -> ResetWorldTransform (0x402A)
+    let tr: Vec<u8> = [10.0_f32, 5.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    push_emfplus_rec(&mut ep, 0x402D, 0, &tr);
+    let mut ell = Vec::new();
+    ell.extend_from_slice(&0xFFFF_FF00_u32.to_le_bytes()); // yellow inline
+    for v in [60.0_f32, 55.0, 30.0, 30.0] {
+        ell.extend_from_slice(&v.to_le_bytes());
+    }
+    push_emfplus_rec(&mut ep, 0x400E, 0x8000, &ell);
+    push_emfplus_rec(&mut ep, 0x402A, 0, &[]);
+
+    // DrawImage (0x401A) object 3 at (10, 100, 20, 20)
+    let mut di = vec![0_u8; 40];
+    for (i, v) in [0.0_f32, 0.0, 4.0, 4.0, 10.0, 100.0, 20.0, 20.0].into_iter().enumerate() {
+        di[8 + i * 4..12 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    push_emfplus_rec(&mut ep, 0x401A, 3, &di);
+
+    // DrawString (0x401C) font 4, inline white color, "OK" at (50, 100, 60, 30)
+    let mut ds = Vec::new();
+    ds.extend_from_slice(&0xFFFF_FFFF_u32.to_le_bytes());
+    ds.extend_from_slice(&0_u32.to_le_bytes());
+    ds.extend_from_slice(&2_u32.to_le_bytes());
+    for v in [50.0_f32, 100.0, 60.0, 30.0] {
+        ds.extend_from_slice(&v.to_le_bytes());
+    }
+    for ch in "OK".encode_utf16() {
+        ds.extend_from_slice(&ch.to_le_bytes());
+    }
+    push_emfplus_rec(&mut ep, 0x401C, 0x8000 | 4, &ds);
+    push_emfplus_rec(&mut ep, 0x4002, 0, &[]); // EndOfFile
+
+    // Include a GDI fallback red rectangle covering everything: dual-mode EMF+ suppression must ignore it!
+    let mut recs = vec![make_emf_comment_emfplus(&ep)];
+    recs.push((43, [0_i32, 0, 140, 140].iter().flat_map(|v| v.to_le_bytes()).collect()));
+
+    let bytes = build_emf([0, 0, 140, 140], [0, 0, 3704, 3704], &recs);
+    let img = decode_raster_image(&bytes).expect("EMF+ decodes");
+    assert_eq!((img.width_px, img.height_px), (140, 140));
+    // Left side of gradient (10, 25) is mostly red, right side (90, 25) is mostly blue.
+    let left_px = pixel_at(&img.rgba8, img.width_px, 10, 25);
+    let right_px = pixel_at(&img.rgba8, img.width_px, 90, 25);
+    assert!(left_px[0] > left_px[2]);
+    assert!(right_px[2] > right_px[0]);
+    // Image 3 drawn at (15, 110) is green [0, 220, 40, 255].
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 15, 110), [0, 220, 40, 255]);
+    // White text "OK" rendered in (50..110, 100..130)
+    assert!(
+        (100..130).any(|y| (50..110).any(|x| pixel_at(&img.rgba8, img.width_px, x, y) == [255, 255, 255, 255]))
+    );
+}
+
+#[test]
+fn hostile_malformed_and_overflow_metafiles_never_panic() {
+    // 1. Oversized point counts, invalid string offsets, and huge continuable EMF+ sizes.
+    let mut ep = Vec::new();
+    push_emfplus_rec(&mut ep, 0x4001, 0, &[0; 16]);
+    // Malformed Object continuable claiming 0xFFFF_FFFF bytes
+    push_emfplus_rec(&mut ep, 0x4008, 0x8000 | (5 << 8), &[0xFF; 16]);
+    // Malformed FillPolygon claiming 1_000_000 points with only 8 bytes
+    let mut bad_poly = Vec::new();
+    bad_poly.extend_from_slice(&0xFFFF_0000_u32.to_le_bytes());
+    bad_poly.extend_from_slice(&1_000_000_u32.to_le_bytes());
+    push_emfplus_rec(&mut ep, 0x400C, 0x8000, &bad_poly);
+    // Truncated EMF+ record header at end
+    ep.extend_from_slice(&[0x0A, 0x40, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]);
+
+    let mut recs = vec![make_emf_comment_emfplus(&ep)];
+    // EMR_EXTTEXTOUTW with out-of-bounds offString=99999
+    let mut bad_eto = vec![0_u8; 76];
+    bad_eto[44..48].copy_from_slice(&100_u32.to_le_bytes());
+    bad_eto[48..52].copy_from_slice(&99_999_u32.to_le_bytes());
+    recs.push((84, bad_eto));
+    // EMR_POLYGON claiming u32::MAX points
+    let mut bad_gpoly = vec![0_u8; 20];
+    bad_gpoly[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+    recs.push((3, bad_gpoly));
+
+    let emf = build_emf([0, 0, 64, 64], [0, 0, 1693, 1693], &recs);
+    let img = decode_raster_image(&emf).expect("hostile records degrade gracefully");
+    assert_eq!((img.width_px, img.height_px), (64, 64));
+}

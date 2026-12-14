@@ -18128,7 +18128,7 @@ mod tests {
                                 if let InlineSpacerKind::InlineDrawing(Some(db)) = &sp.kind
                                     && db.node_id.0 == drawing_id
                                 {
-                                    return db.image_effects;
+                                    return db.image_effects.as_deref().copied();
                                 }
                             }
                         }

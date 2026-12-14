@@ -18,7 +18,7 @@ vello_cpu = { workspace = true }
 rocx-layout = { workspace = true }
 rocx-proof = { workspace = true }
 rocx-store = { workspace = true }
-image = { workspace = true, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+image = { workspace = true, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
 
 [lints]
 workspace = true

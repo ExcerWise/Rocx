@@ -15,8 +15,8 @@ use rocx_fonts::{
 use rocx_layout::{
     AnchorPlacement, AttachmentCardKind, BlockBox, BorderBox, BorderEdgeKind, CompatibilityProfile,
     CropRectFraction, DiagramShapeBox, DocumentLayout, DrawingBox, FormattingMarkBox,
-    FormattingMarkKind, InlineAttachmentCard, LineBox, ListMarkerImage, MathLayoutBox,
-    PageBackground, PageLayout,
+    FormattingMarkKind, InlineAttachmentCard, LineBox, ListMarkerImage, MAX_INK_POINTS,
+    MAX_INK_STROKES, MathLayoutBox, PageBackground, PageLayout,
     ParagraphBox, PositionedProofSpan, PositionedRun, PositionedRunKind, RgbColor, RubyLayoutBox,
     SdtControlBox,
     SelectionRect, ShadingBox, ShadingKind, ShadingPatternSpec, ShapeFill, StyleCascade,
@@ -43,9 +43,10 @@ use crate::wordart::{
     WarpedGlyphsInput, WordArtWarpContext, paint_warped_run, paint_warped_run_glyphs,
 };
 use crate::{
-    BrushFillPath, ClipPathCommand, DisplayCommand, PageDisplayList, PaintBrush, PaintFillRule,
-    PositionedGlyph, PredecodedMediaCache, PredecodedMediaEntry, RasterImageData, Rgba8,
-    StrokeDash, VariableGlyphRun, pack_synthesis_flags,
+    BrushFillPath, BrushStrokePath, BrushStrokeStyle, ClipPathCommand, DisplayCommand,
+    PageDisplayList, PaintBrush, PaintFillRule, PositionedGlyph, PredecodedMediaCache,
+    PredecodedMediaEntry, RasterImageData, Rgba8, StrokeCap, StrokeDash, StrokeJoin,
+    VariableGlyphRun, pack_synthesis_flags,
 };
 
 const MAX_BLOCK_DEPTH: usize = 32;
@@ -4407,6 +4408,12 @@ fn paint_drawing_box(
         paint_diagram_shapes_for_drawing(ctx, drawing, list)?;
     }
 
+    if let Some(extras) = drawing.style_extras.as_deref()
+        && !extras.ink_strokes.is_empty()
+    {
+        paint_ink_strokes_for_drawing(drawing, &extras.ink_strokes, dark_canvas, list);
+    }
+
     if let Some(card) = &drawing.attachment_card {
         paint_attachment_card(card, true, dark_canvas, list);
     }
@@ -4436,6 +4443,88 @@ fn paint_drawing_box(
         sem.end_scope(drawing_role, list.commands.len());
     }
     Ok(())
+}
+
+fn build_smoothed_ink_path(points: &[(f64, f64)]) -> kurbo::BezPath {
+    let mut path = kurbo::BezPath::new();
+    let Some(&first) = points.first() else {
+        return path;
+    };
+    path.move_to(first);
+    if points.len() == 1 {
+        path.line_to((first.0 + 0.01, first.1));
+        return path;
+    }
+    if points.len() == 2 {
+        path.line_to(points[1]);
+        return path;
+    }
+    for i in 1..points.len() - 1 {
+        let p = points[i];
+        let next = points[i + 1];
+        let mid = ((p.0 + next.0) * 0.5, (p.1 + next.1) * 0.5);
+        path.quad_to(p, mid);
+    }
+    if let Some(&last) = points.last() {
+        path.line_to(last);
+    }
+    path
+}
+
+fn paint_ink_strokes_for_drawing(
+    drawing: &DrawingBox,
+    ink_strokes: &[rocx_layout::InkStroke],
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let mut total_pts = 0usize;
+    let xf = drawing_placement_transform(
+        drawing.rect,
+        drawing.rotation_deg,
+        drawing.flip_h,
+        drawing.flip_v,
+    ) * kurbo::Affine::translate((drawing.rect.x0, drawing.rect.y0));
+    let layer_alpha = drawing.opacity.clamp(0.0, 1.0);
+    if layer_alpha <= 0.0 {
+        return;
+    }
+    for stroke in ink_strokes.iter().take(MAX_INK_STROKES) {
+        if total_pts >= MAX_INK_POINTS || stroke.points_pt.is_empty() {
+            break;
+        }
+        let rem = MAX_INK_POINTS.saturating_sub(total_pts);
+        let take = stroke.points_pt.len().min(rem);
+        total_pts = total_pts.saturating_add(take);
+
+        let mut path = build_smoothed_ink_path(&stroke.points_pt[..take]);
+        path.apply_affine(xf);
+
+        let eff_alpha = (stroke.alpha.clamp(0.0, 1.0) * layer_alpha * 255.0).round() as u8;
+        if eff_alpha == 0 {
+            continue;
+        }
+        let base = adapt_color_for_dark_canvas(
+            Rgba8::rgba(stroke.color.r, stroke.color.g, stroke.color.b, eff_alpha),
+            dark_canvas,
+        );
+        let width_pt = if stroke.width_pt.is_finite() && stroke.width_pt > 0.0 {
+            stroke.width_pt.clamp(0.25, 72.0) as f32
+        } else {
+            1.5
+        };
+        list.push(DisplayCommand::StrokePathBrush(Box::new(BrushStrokePath {
+            path,
+            style: BrushStrokeStyle {
+                brush: PaintBrush::Solid(base),
+                width_pt,
+                miter_limit: 4.0,
+                cap: StrokeCap::Round,
+                join: StrokeJoin::Round,
+                dash: StrokeDash::Solid,
+                custom_dash: None,
+            },
+        })));
+    }
 }
 
 fn smartart_run_color_for_fill(
@@ -4721,7 +4810,7 @@ fn paint_diagram_shapes_for_drawing(
                 stroke_color: None,
                 stroke_width_pt: 0.0,
                 textbox_blocks: Arc::from([]),
-                image_effects: img.image_effects,
+                image_effects: img.image_effects.map(Box::new),
                 stroke_dash: ShapeStrokeDash::Solid,
                 linked_txbx_id: None,
                 linked_txbx_seq: None,
@@ -5536,18 +5625,22 @@ fn paint_embedded_drawing_media(
             );
         }
         CachedMedia::Raster(base_image) => {
-            let effective_image = match drawing.image_effects.filter(|fx| !fx.is_identity()) {
+            let effective_image = match drawing
+                .image_effects
+                .as_deref()
+                .filter(|fx| !fx.is_identity())
+            {
                 None => Arc::clone(base_image),
                 Some(effects) => {
                     let fx_key = (
                         drawing.part_id.as_str().to_owned(),
                         rel_id.to_owned(),
-                        hash_image_effects(&effects),
+                        hash_image_effects(effects),
                     );
                     if let Some(cached_fx) = ctx.filtered_raster_cache.get(&fx_key) {
                         Arc::clone(cached_fx)
                     } else {
-                        let processed = Arc::new(apply_image_effects(base_image, &effects));
+                        let processed = Arc::new(apply_image_effects(base_image, effects));
                         if ctx.filtered_raster_cache.len() >= MAX_PAINT_MEDIA_CACHE_ENTRIES {
                             ctx.filtered_raster_cache.pop_first();
                         }
@@ -9848,7 +9941,7 @@ mod tests {
             stroke_color: None,
             stroke_width_pt: 0.0,
             textbox_blocks: Arc::from([]),
-            image_effects: Some(sepia),
+            image_effects: Some(Box::new(sepia)),
             stroke_dash: rocx_contracts::ShapeStrokeDash::Solid,
             linked_txbx_id: None,
             linked_txbx_seq: None,
@@ -9913,10 +10006,10 @@ mod tests {
             &extract_raster(&list2)
         ));
 
-        drawing_box.image_effects = Some(ImageEffectsSpec {
+        drawing_box.image_effects = Some(Box::new(ImageEffectsSpec {
             color_mode: ImageColorMode::Invert,
             ..ImageEffectsSpec::default()
-        });
+        }));
         let mut list3 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
         super::paint_embedded_drawing_media(&mut ctx, &drawing_box, &rel_id, &mut list3).unwrap();
         assert_eq!(ctx.filtered_raster_cache.len(), 2);
@@ -11574,5 +11667,105 @@ mod tests {
         assert!(fill_count >= 8, "expected >=8 FillPath commands, got {fill_count}");
         // Circle (2) => >= 2 StrokePath commands.
         assert!(stroke_count >= 2, "expected >=2 StrokePath commands, got {stroke_count}");
+    }
+
+    #[test]
+    fn ink_strokes_paint_smoothed_round_capped_vector_paths_within_caps() {
+        use rocx_contracts::{NodeId, PartId, ShapeStrokeDash};
+        use rocx_layout::{
+            CropRectFraction, DrawingBox, DrawingStyleExtras, InkStroke, MAX_INK_STROKES,
+        };
+
+        use crate::{DisplayCommand, PageDisplayList, StrokeCap, StrokeJoin};
+
+        let part_id = PartId::new("word/document.xml").unwrap();
+        let mut strokes = vec![
+            InkStroke {
+                points_pt: vec![(5.0, 5.0), (20.0, 15.0), (40.0, 10.0), (60.0, 25.0)],
+                width_pt: 3.0,
+                color: RgbColor::new(10, 20, 30),
+                alpha: 0.8,
+            },
+            InkStroke {
+                points_pt: vec![(12.0, 12.0)],
+                width_pt: 2.0,
+                color: RgbColor::new(200, 40, 20),
+                alpha: 1.0,
+            },
+        ];
+        // Add extra strokes past MAX_INK_STROKES to verify bounded cap enforcement.
+        for _ in 0..(MAX_INK_STROKES + 16) {
+            strokes.push(InkStroke {
+                points_pt: vec![(0.0, 0.0), (1.0, 1.0)],
+                width_pt: 1.0,
+                color: RgbColor::new(0, 0, 0),
+                alpha: 1.0,
+            });
+        }
+        let drawing = DrawingBox {
+            node_id: NodeId(99),
+            part_id,
+            embed_rel_id: None,
+            rect: kurbo::Rect::new(100.0, 120.0, 200.0, 180.0),
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            opacity: 1.0,
+            crop: CropRectFraction::default(),
+            vector_path: None,
+            fill_color: None,
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            textbox_blocks: Arc::from([]),
+            image_effects: None,
+            stroke_dash: ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow: false,
+            diagram_shapes: Arc::from([]),
+            attachment_card: None,
+            shape_fill: None,
+            text_warp: None,
+            style_extras: Some(Arc::new(DrawingStyleExtras {
+                ink_strokes: Arc::from(strokes),
+                ..DrawingStyleExtras::default()
+            })),
+        };
+        let mut list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        super::paint_ink_strokes_for_drawing(
+            &drawing,
+            &drawing.style_extras.as_ref().unwrap().ink_strokes,
+            false,
+            &mut list,
+        );
+        assert_eq!(list.commands.len(), MAX_INK_STROKES);
+        let DisplayCommand::StrokePathBrush(first) = &list.commands[0] else {
+            panic!("expected StrokePathBrush");
+        };
+        assert_eq!(first.style.cap, StrokeCap::Round);
+        assert_eq!(first.style.join, StrokeJoin::Round);
+        assert!(
+            first
+                .path
+                .elements()
+                .iter()
+                .any(|el| matches!(el, kurbo::PathEl::QuadTo(..))),
+            "expected smoothed QuadTo segments for multi-point ink stroke"
+        );
+        let bb = kurbo::Shape::bounding_box(&first.path);
+        assert!(bb.x0 >= 100.0 && bb.y0 >= 120.0);
+
+        // Dark canvas adapts dark ink color cleanly.
+        let mut dark_list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        super::paint_ink_strokes_for_drawing(
+            &drawing,
+            &drawing.style_extras.as_ref().unwrap().ink_strokes,
+            true,
+            &mut dark_list,
+        );
+        let DisplayCommand::StrokePathBrush(dark_first) = &dark_list.commands[0] else {
+            panic!("expected StrokePathBrush");
+        };
+        assert_ne!(dark_first.style.brush, first.style.brush);
     }
 }

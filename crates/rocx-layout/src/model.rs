@@ -1478,6 +1478,19 @@ pub struct WatermarkBox {
     pub rect: kurbo::Rect,
 }
 
+/// Static vector stroke parsed from embedded OOXML InkML (`<inkml:trace>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InkStroke {
+    /// Ordered stroke sample coordinates in local drawing-box points.
+    pub points_pt: Vec<(f64, f64)>,
+    /// Stroke width in typographic points (`> 0.0`).
+    pub width_pt: f64,
+    /// Stroke sRGB color.
+    pub color: RgbColor,
+    /// Stroke opacity in `0.0..=1.0`.
+    pub alpha: f32,
+}
+
 /// DrawingML shape or image layout box (Task 8).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawingBox {
@@ -1510,7 +1523,7 @@ pub struct DrawingBox {
     /// Nested textbox content blocks (`wps:txbx/w:txbxContent`).
     pub textbox_blocks: Arc<[BlockBox]>,
     /// Non-destructive pixel/color effects (`<a:blip>`), `None` when identity.
-    pub image_effects: Option<ImageEffectsSpec>,
+    pub image_effects: Option<Box<ImageEffectsSpec>>,
     /// Stroke dash pattern (`<a:prstDash>`), `Solid` by default.
     pub stroke_dash: ShapeStrokeDash,
     /// Shared DrawingML linked-textbox chain identifier (`wps:txbx/@id` or `wps:linkedTxbx/@id`).
@@ -1549,6 +1562,8 @@ pub struct DrawingStyleExtras {
     pub composite_textbox_blocks: Arc<[BlockBox]>,
     pub composite_textbox_rect: Option<kurbo::Rect>,
     pub composite_textbox_transform: Option<[f64; 6]>,
+    /// Optional InkML vector ink strokes (`<inkml:ink>` / `w14:contentPart`).
+    pub ink_strokes: Arc<[InkStroke]>,
 }
 
 impl Default for DrawingStyleExtras {
@@ -1568,6 +1583,7 @@ impl Default for DrawingStyleExtras {
             composite_textbox_blocks: Arc::from([]),
             composite_textbox_rect: None,
             composite_textbox_transform: None,
+            ink_strokes: Arc::from([]),
         }
     }
 }
@@ -2359,6 +2375,16 @@ fn hash_bez_path(h: &mut LayoutHasher, path: &kurbo::BezPath) {
     }
 }
 
+fn hash_opt_rgba(h: &mut LayoutHasher, c: Option<[u8; 4]>) {
+    match c {
+        None => h.write_u8(0),
+        Some(rgba) => {
+            h.write_u8(1);
+            h.write_bytes(&rgba);
+        }
+    }
+}
+
 fn hash_image_effects(h: &mut LayoutHasher, effects: &rocx_contracts::ImageEffectsSpec) {
     h.write_u8(effects.color_mode as u8);
     h.write_bytes(&effects.brightness.to_le_bytes());
@@ -2369,6 +2395,25 @@ fn hash_image_effects(h: &mut LayoutHasher, effects: &rocx_contracts::ImageEffec
     h.write_bytes(&effects.green_offset.to_le_bytes());
     h.write_bytes(&effects.blue_offset.to_le_bytes());
     h.write_u8(effects.bilevel_threshold);
+    match effects.duotone {
+        None => h.write_u8(0),
+        Some([c0, c1]) => {
+            h.write_u8(1);
+            h.write_bytes(&c0);
+            h.write_bytes(&c1);
+        }
+    }
+    hash_opt_rgba(h, effects.color_change_from);
+    hash_opt_rgba(h, effects.color_change_to);
+    hash_opt_rgba(h, effects.color_replace);
+    h.write_bytes(&effects.hue_shift_deg.to_le_bytes());
+    h.write_bytes(&effects.lum_shift.to_le_bytes());
+    h.write_bytes(&effects.tint_hue_deg.to_le_bytes());
+    h.write_bytes(&effects.tint_amount.to_le_bytes());
+    h.write_f32(effects.blur_radius_px);
+    h.write_u8(effects.artistic_effect as u8);
+    h.write_bytes(&effects.artistic_param.to_le_bytes());
+    h.write_bytes(&effects.artistic_param2.to_le_bytes());
 }
 
 fn hash_diagram_shape_image(h: &mut LayoutHasher, img: &crate::smartart::DiagramShapeImage) {
@@ -2590,6 +2635,22 @@ fn hash_drawing_style_extras(h: &mut LayoutHasher, extras: &DrawingStyleExtras) 
         }
     } else {
         h.write_u8(0);
+    }
+    if !extras.ink_strokes.is_empty() {
+        h.write_u8(0xF0);
+        h.write_u64(extras.ink_strokes.len() as u64);
+        for stroke in extras.ink_strokes.iter() {
+            h.write_f64(stroke.width_pt);
+            h.write_u8(stroke.color.r);
+            h.write_u8(stroke.color.g);
+            h.write_u8(stroke.color.b);
+            h.write_f32(stroke.alpha);
+            h.write_u64(stroke.points_pt.len() as u64);
+            for &(x, y) in &stroke.points_pt {
+                h.write_f64(x);
+                h.write_f64(y);
+            }
+        }
     }
 }
 
@@ -3207,7 +3268,7 @@ mod tests {
         let mut raw_h1 = super::LayoutHasher::new();
         super::hash_drawing_box(&mut raw_h1, &base_drawing);
         let mut identity_fx = base_drawing.clone();
-        identity_fx.image_effects = Some(ImageEffectsSpec::default());
+        identity_fx.image_effects = Some(Box::new(ImageEffectsSpec::default()));
         let mut raw_h2 = super::LayoutHasher::new();
         super::hash_drawing_box(&mut raw_h2, &identity_fx);
         assert_ne!(raw_h1.finish(), raw_h2.finish());
@@ -3223,9 +3284,10 @@ mod tests {
             green_offset: -2,
             blue_offset: 4,
             bilevel_threshold: 128,
+            ..ImageEffectsSpec::default()
         };
         let mut d_fx = base_drawing.clone();
-        d_fx.image_effects = Some(fx_base);
+        d_fx.image_effects = Some(Box::new(fx_base));
         let h_fx = make_page(d_fx.clone()).content_hash();
         assert_ne!(h_fx, hash_none);
 
@@ -3266,9 +3328,44 @@ mod tests {
                 bilevel_threshold: 200,
                 ..fx_base
             },
+            ImageEffectsSpec {
+                duotone: Some([[0, 0, 0, 255], [255, 200, 100, 255]]),
+                ..fx_base
+            },
+            ImageEffectsSpec {
+                color_change_from: Some([255, 0, 0, 255]),
+                color_change_to: Some([0, 0, 0, 0]),
+                ..fx_base
+            },
+            ImageEffectsSpec {
+                color_replace: Some([10, 20, 30, 255]),
+                ..fx_base
+            },
+            ImageEffectsSpec {
+                hue_shift_deg: 45,
+                ..fx_base
+            },
+            ImageEffectsSpec {
+                lum_shift: -15,
+                ..fx_base
+            },
+            ImageEffectsSpec {
+                tint_hue_deg: 120,
+                tint_amount: 35,
+                ..fx_base
+            },
+            ImageEffectsSpec {
+                blur_radius_px: 4.0,
+                ..fx_base
+            },
+            ImageEffectsSpec {
+                artistic_effect: rocx_contracts::ArtisticImageEffect::GlowEdges,
+                artistic_param: 3,
+                ..fx_base
+            },
         ] {
             let mut d = base_drawing.clone();
-            d.image_effects = Some(mutated);
+            d.image_effects = Some(Box::new(mutated));
             assert_ne!(make_page(d).content_hash(), h_fx);
         }
 

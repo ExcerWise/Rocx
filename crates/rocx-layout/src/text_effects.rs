@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::GradientStop;
 use crate::theme::{RgbColor, ThemeCatalog};
-use crate::theme_fmt::{ThemeFmtEffectStyle, parse_color_entry};
+use crate::theme_fmt::{ThemeFmtEffectStyle, parse_color_element, parse_color_entry};
 
 const EMU_PER_PT: f64 = 12_700.0;
 const MAX_EFFECT_RADIUS_PT: f32 = 64.0;
@@ -1396,6 +1396,14 @@ pub(crate) fn resolve_color_rgba_ex(
     ph_color: Option<(RgbColor, f32)>,
 ) -> Option<(RgbColor, f32)> {
     parse_color_entry(container)?.resolve(theme, ph_color)
+}
+
+/// Resolves a single DrawingML color element (`srgbClr`, `schemeClr`, etc.) directly.
+pub(crate) fn resolve_color_element_rgba(
+    color_el: &OoxmlElement,
+    theme: &ThemeCatalog,
+) -> Option<(RgbColor, f32)> {
+    parse_color_element(color_el)?.resolve(theme, None)
 }
 
 /// Resolves a `w14:*` or `a:*` color container without placeholder color substitution.

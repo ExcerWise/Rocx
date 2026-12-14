@@ -113,3 +113,18 @@ pub const MAX_IMAGE_DIMENSION_PX: u32 = 16_384;
 
 /// Maximum hypothetical decoded bitmap allocation permitted by `image::Limits`.
 pub const MAX_IMAGE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum total decoded raster pixels permitted (`16_777_216` px = `64 MiB` at `RGBA8`).
+pub const MAX_RASTER_PIXELS: u64 = 16_777_216;
+
+/// Maximum number of `<inkml:trace>` strokes parsed per embedded InkML graphic.
+pub const MAX_INK_STROKES: usize = 4_096;
+
+/// Maximum cumulative point samples parsed across all strokes in one InkML graphic.
+pub const MAX_INK_POINTS: usize = 65_536;
+
+/// Maximum embedded InkML XML payload size in bytes.
+pub const MAX_INK_XML_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum XML nodes admitted when parsing an embedded InkML part via `roxmltree`.
+pub const MAX_INK_XML_NODES: u32 = 50_000;

@@ -24,6 +24,7 @@ mod effects;
 mod fills;
 pub mod images;
 mod metafile;
+mod metafile_plus;
 pub mod painter;
 pub mod semantics;
 mod shape_paint;

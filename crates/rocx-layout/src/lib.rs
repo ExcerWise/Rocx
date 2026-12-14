@@ -15,6 +15,7 @@ pub(crate) mod ea_ornaments;
 pub mod fields;
 pub mod header_footer;
 pub mod incremental;
+mod inkml;
 pub mod limits;
 pub mod line_break;
 pub mod model;
@@ -56,10 +57,12 @@ pub use incremental::{
 pub use limits::{
     MAX_BOOKMARK_TEXT_BYTES, MAX_BORDER_SPACE_PT, MAX_BORDER_WIDTH_PT, MAX_DRAWING_EXTENT_PT,
     MAX_FIELD_EXPANSION_DEPTH, MAX_IMAGE_ALLOC_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION_PX,
+    MAX_INK_POINTS, MAX_INK_STROKES, MAX_INK_XML_BYTES, MAX_INK_XML_NODES,
     MAX_LAYOUT_PAGES, MAX_LEVEL_INDENT_PT, MAX_LINKED_TEXTBOX_CHAIN, MAX_LIST_VALUE,
     MAX_LVL_OVERRIDES, MAX_LVL_TEXT_LENGTH, MAX_MARKER_TEXT_LENGTH, MAX_MATH_DEPTH, MAX_MATH_NODES,
     MAX_NUM_STYLE_LINK_HOPS, MAX_NUMBERING_DEFINITIONS, MAX_PARAGRAPH_LINES,
-    MAX_PARAGRAPH_REF_OUTPUT_BYTES, MAX_PARAGRAPH_SPACING_PT, MAX_SECTION_COLUMNS,
+    MAX_PARAGRAPH_REF_OUTPUT_BYTES, MAX_PARAGRAPH_SPACING_PT, MAX_RASTER_PIXELS,
+    MAX_SECTION_COLUMNS,
     MAX_SHAPE_POINTS, MAX_SHAPE_TEXTBOX_DEPTH, MAX_STYLE_DEFINITIONS, MAX_STYLE_ID_LEN,
     MAX_SVG_BYTES, MAX_SVG_XML_NODES, MAX_TABLE_DEPTH, MAX_TABS_PER_LINE, MAX_THEME_SEARCH_NODES,
 };
@@ -73,7 +76,7 @@ pub use model::{
     CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry, CommentBalloonBox,
     DocumentLayout, DrawingBox, DrawingStyleExtras,
     FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, GradientStop, HeaderFooterBox,
-    HeaderFooterRole, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
+    HeaderFooterRole, InkStroke, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
     ListMarkerImage, MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
     PositionedCommentHighlight, PositionedLanguageSpan, PositionedLineNumber, PositionedProofSpan,
     PositionedRun, PositionedRunExtras, PositionedRunKind, RubyLayoutBox, SdtControlBox,

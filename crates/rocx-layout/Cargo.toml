@@ -11,7 +11,7 @@ rocx-fonts = { workspace = true }
 rocx-proof = { workspace = true }
 rocx-store = { workspace = true }
 fast-float2 = { workspace = true }
-image = { workspace = true, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+image = { workspace = true, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
 jxl = { workspace = true }
 kurbo = { workspace = true }
 memchr = { workspace = true }

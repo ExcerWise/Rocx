@@ -1047,36 +1047,41 @@ fn parse_fmt_shadow(sh: &OoxmlElement, color: ThemeColorEntry) -> ThemeFmtShadow
 
 /// Parses any OOXML DrawingML/W14 color child (`srgbClr`, `schemeClr`, `hslClr`, `sysClr`,
 /// `prstClr`, `scrgbClr`) together with its ordered child color transforms.
-pub(crate) fn parse_color_entry(container: &OoxmlElement) -> Option<ThemeColorEntry> {
-    let (source, clr_el) = if let Some(el) = find_local_child(container, "srgbClr") {
-        let hex = attr_local_str(el, "val")?.trim().trim_start_matches('#');
-        (ThemeColorSource::Srgb(RgbColor::from_hex(hex)?), el)
-    } else if let Some(el) = find_local_child(container, "schemeClr") {
-        let val = attr_local_str(el, "val")?.trim();
-        let src = if val == "phClr" {
-            ThemeColorSource::Placeholder
-        } else {
-            ThemeColorSource::Scheme(val.to_owned())
-        };
-        (src, el)
-    } else if let Some(el) = find_local_child(container, "hslClr") {
-        (ThemeColorSource::Srgb(parse_hsl_clr(el)?), el)
-    } else if let Some(el) = find_local_child(container, "sysClr") {
-        let rgb = resolve_sys_color(attr_local_str(el, "val"), attr_local_str(el, "lastClr"))?;
-        (ThemeColorSource::Srgb(rgb), el)
-    } else if let Some(el) = find_local_child(container, "prstClr") {
-        let rgb = parse_preset_color_name(attr_local_str(el, "val")?)?;
-        (ThemeColorSource::Srgb(rgb), el)
-    } else {
-        let el = find_local_child(container, "scrgbClr")?;
-        let ch = |k: &str| -> u8 {
-            let v = attr_local_str(el, k).and_then(parse_pct_100k).unwrap_or(0);
-            (Percentage1000(v).to_fraction().clamp(0.0, 1.0) * 255.0).round() as u8
-        };
-        (ThemeColorSource::Srgb(RgbColor::new(ch("r"), ch("g"), ch("b"))), el)
+/// Parses a single color node (`srgbClr`, `schemeClr`, `hslClr`, `sysClr`, `prstClr`, `scrgbClr`) with transforms.
+pub(crate) fn parse_color_element(el: &OoxmlElement) -> Option<ThemeColorEntry> {
+    let source = match el.local_name.as_ref() {
+        "srgbClr" => {
+            let hex = attr_local_str(el, "val")?.trim().trim_start_matches('#');
+            ThemeColorSource::Srgb(RgbColor::from_hex(hex)?)
+        }
+        "schemeClr" => {
+            let val = attr_local_str(el, "val")?.trim();
+            if val == "phClr" {
+                ThemeColorSource::Placeholder
+            } else {
+                ThemeColorSource::Scheme(val.to_owned())
+            }
+        }
+        "hslClr" => ThemeColorSource::Srgb(parse_hsl_clr(el)?),
+        "sysClr" => {
+            let rgb = resolve_sys_color(attr_local_str(el, "val"), attr_local_str(el, "lastClr"))?;
+            ThemeColorSource::Srgb(rgb)
+        }
+        "prstClr" => {
+            let rgb = parse_preset_color_name(attr_local_str(el, "val")?)?;
+            ThemeColorSource::Srgb(rgb)
+        }
+        "scrgbClr" => {
+            let ch = |k: &str| -> u8 {
+                let v = attr_local_str(el, k).and_then(parse_pct_100k).unwrap_or(0);
+                (Percentage1000(v).to_fraction().clamp(0.0, 1.0) * 255.0).round() as u8
+            };
+            ThemeColorSource::Srgb(RgbColor::new(ch("r"), ch("g"), ch("b")))
+        }
+        _ => return None,
     };
     let mut mods = Vec::new();
-    for ch in &clr_el.children {
+    for ch in &el.children {
         if mods.len() >= MAX_COLOR_TRANSFORMS {
             break;
         }
@@ -1087,6 +1092,17 @@ pub(crate) fn parse_color_entry(container: &OoxmlElement) -> Option<ThemeColorEn
         }
     }
     Some(ThemeColorEntry { source, mods })
+}
+
+pub(crate) fn parse_color_entry(container: &OoxmlElement) -> Option<ThemeColorEntry> {
+    for ch in &container.children {
+        if let Some(el) = ch.as_element()
+            && let Some(entry) = parse_color_element(el)
+        {
+            return Some(entry);
+        }
+    }
+    None
 }
 
 fn find_local_child<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {

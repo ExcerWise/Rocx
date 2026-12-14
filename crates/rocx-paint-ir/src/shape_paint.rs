@@ -667,6 +667,7 @@ mod tests {
             composite_textbox_blocks: Vec::new().into(),
             composite_textbox_rect: None,
             composite_textbox_transform: None,
+            ink_strokes: Vec::new().into(),
         };
         let mut list = PageDisplayList::new(0, 400.0, 400.0).unwrap();
         paint_shape_with_extras(

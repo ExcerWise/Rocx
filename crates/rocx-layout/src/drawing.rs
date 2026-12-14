@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Point, Rect};
 use rocx_contracts::{
-    Angle60k, Emu, ImageEffectsSpec, NodeId, PartId, Percentage1000, ShapeStrokeDash,
+    Angle60k, ArtisticImageEffect, Emu, ImageEffectsSpec, NodeId, PartId, Percentage1000,
+    ShapeStrokeDash,
 };
 use rocx_fonts::{
     BodyTextVertical, FontFallbackSpec, ShapingOptions, TextMeasurer, VerticalLayoutMode,
@@ -23,13 +24,13 @@ use crate::cascade::{UnderlineStyle, VerticalAlign};
 use crate::compat::{CompatibilityProfile, CompatibilityRule};
 use crate::limits::{
     MAX_DRAWING_EXTENT_PT, MAX_IMAGE_ALLOC_BYTES, MAX_IMAGE_BYTES, MAX_IMAGE_DIMENSION_PX,
-    MAX_SHAPE_POINTS, MAX_SHAPE_TEXTBOX_DEPTH, MAX_SVG_BYTES, MAX_SVG_XML_NODES,
-    MAX_THEME_SEARCH_NODES,
+    MAX_RASTER_PIXELS, MAX_SHAPE_POINTS, MAX_SHAPE_TEXTBOX_DEPTH, MAX_SVG_BYTES,
+    MAX_SVG_XML_NODES, MAX_THEME_SEARCH_NODES,
 };
 use crate::model::{
     AnchorPlacement, AttachmentCardKind, BlockBox, DrawingBox, DrawingStyleExtras,
-    GlyphPositionSlot, GradientStop, InlineAttachmentCard, LineBox, ParagraphBox, PositionedRun,
-    PositionedRunExtras, PositionedRunKind, ShapeFill,
+    GlyphPositionSlot, GradientStop, InkStroke, InlineAttachmentCard, LineBox, ParagraphBox,
+    PositionedRun, PositionedRunExtras, PositionedRunKind, ShapeFill,
 };
 use crate::header_footer::{any_rel_attr, parse_css_length_pt, parse_css_props};
 use crate::shape_geom::{
@@ -43,7 +44,7 @@ use crate::text_effects::{
     LegacyTextEffects, ShapeEffectsSpec, TextEffectsSpec, TextFillEffect, TextOutlineCap,
     TextOutlineCompound, TextOutlineDash, TextOutlineFill, TextOutlineJoin, TextWarpSpec,
     parse_dml_ln_outline, parse_dml_sp_effects, parse_prst_tx_warp, parse_w14_text_outline,
-    resolve_color_rgba_ex, shape_effects_from_fmt_style,
+    resolve_color_element_rgba, resolve_color_rgba_ex, shape_effects_from_fmt_style,
 };
 use crate::theme::{RgbColor, ThemeCatalog};
 use crate::theme_fmt::{ThemeFmtFill, ThemeFmtLine, parse_pct_100k};
@@ -381,6 +382,7 @@ pub fn probe_raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             | image::ImageFormat::Gif
             | image::ImageFormat::Bmp
             | image::ImageFormat::WebP
+            | image::ImageFormat::Tiff
     ) {
         return None;
     }
@@ -390,12 +392,11 @@ pub fn probe_raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
     reader.limits(limits);
     let (w, h) = reader.into_dimensions().ok()?;
-    let max_px = u64::from(MAX_IMAGE_DIMENSION_PX);
     let total_px = u64::from(w).checked_mul(u64::from(h))?;
     if w == 0 || h == 0 || w > MAX_IMAGE_DIMENSION_PX || h > MAX_IMAGE_DIMENSION_PX {
         return None;
     }
-    if total_px > max_px.saturating_mul(max_px) {
+    if total_px > MAX_RASTER_PIXELS {
         return None;
     }
     Some((w, h))
@@ -958,6 +959,10 @@ pub(crate) fn resolve_inline_drawing(
     if drawing_el.is_wml("pict") {
         return resolve_inline_vml_pict(drawing_el, part_id, pkg, opts);
     }
+    if drawing_el.namespace == XmlNamespace::W14 && drawing_el.local_name.as_ref() == "contentPart"
+    {
+        return parse_inline_content_part_drawing(drawing_el, part_id, pkg);
+    }
     let container = find_child_local(drawing_el, "inline").unwrap_or(drawing_el);
     let resolved = resolve_common_drawing(drawing_el.id, container, part_id, pkg, theme, opts)?;
 
@@ -970,7 +975,7 @@ pub(crate) fn resolve_inline_drawing(
     let offset_y = resolved.eff_top + 0.5 * (rot_h - unrotated_h);
 
     let local_rect = Rect::new(0.0, 0.0, unrotated_w, unrotated_h);
-    let (vector_path, style_extras) = finalize_standalone_geom_and_extras(
+    let (vector_path, mut style_extras) = finalize_standalone_geom_and_extras(
         resolved.shape_spec.as_ref(),
         local_rect,
         resolved.rotation_deg,
@@ -978,6 +983,7 @@ pub(crate) fn resolve_inline_drawing(
         resolved.flip_v,
         &resolved.appearance,
     );
+    attach_ink_strokes_to_extras(&mut style_extras, resolved.ink_strokes);
 
     let drawing_box = DrawingBox {
         node_id: drawing_el.id,
@@ -1083,7 +1089,7 @@ pub(crate) fn parse_anchored_drawing(
     };
 
     let local_rect = Rect::new(0.0, 0.0, resolved.unrotated_w, resolved.unrotated_h);
-    let (vector_path, style_extras) = finalize_standalone_geom_and_extras(
+    let (vector_path, mut style_extras) = finalize_standalone_geom_and_extras(
         resolved.shape_spec.as_ref(),
         local_rect,
         resolved.rotation_deg,
@@ -1091,6 +1097,7 @@ pub(crate) fn parse_anchored_drawing(
         resolved.flip_v,
         &resolved.appearance,
     );
+    attach_ink_strokes_to_extras(&mut style_extras, resolved.ink_strokes);
 
     let drawing = DrawingBox {
         node_id: drawing_el.id,
@@ -1279,6 +1286,32 @@ fn scale_drawing_style_extras(
     } else if !ex_mut.composite_textbox_blocks.is_empty() {
         ex_mut.composite_textbox_transform = Some(scale_aff.as_coeffs());
     }
+    if !ex_mut.ink_strokes.is_empty() {
+        let mut strokes: Vec<InkStroke> = ex_mut.ink_strokes.to_vec();
+        for stroke in &mut strokes {
+            stroke.width_pt = (stroke.width_pt * sx.min(sy).abs()).clamp(0.25, 72.0);
+            for pt in &mut stroke.points_pt {
+                pt.0 *= sx;
+                pt.1 *= sy;
+            }
+        }
+        ex_mut.ink_strokes = Arc::from(strokes);
+    }
+}
+
+fn attach_ink_strokes_to_extras(
+    style_extras: &mut Option<Arc<DrawingStyleExtras>>,
+    ink_strokes: Arc<[InkStroke]>,
+) {
+    if ink_strokes.is_empty() {
+        return;
+    }
+    let mut extras = style_extras
+        .as_deref()
+        .cloned()
+        .unwrap_or_default();
+    extras.ink_strokes = ink_strokes;
+    *style_extras = Some(Arc::new(extras));
 }
 
 fn scale_drawing_geometry_for_resize(drawing: &mut DrawingBox, sx: f64, sy: f64) {
@@ -1515,10 +1548,11 @@ struct CommonDrawingSpec<'a> {
     linked_txbx_id: Option<u32>,
     linked_txbx_seq: Option<u32>,
     has_overflow: bool,
-    image_effects: Option<ImageEffectsSpec>,
+    image_effects: Option<Box<ImageEffectsSpec>>,
     diagram_shapes: Arc<[DiagramShapeBox]>,
     attachment_card: Option<Arc<InlineAttachmentCard>>,
     text_warp: Option<Arc<TextWarpSpec>>,
+    ink_strokes: Arc<[InkStroke]>,
 }
 
 struct ShapeSpec<'a> {
@@ -1589,8 +1623,8 @@ fn resolve_common_drawing<'a, 'b>(
     let crop = parse_src_rect(src_rect);
     let opacity = parse_blip_opacity(blip);
     let image_effects = blip.and_then(|b| {
-        let parsed = read_drawing_effects(b);
-        (!parsed.is_identity()).then_some(parsed)
+        let parsed = parse_blip_effects(b, theme);
+        (!parsed.is_identity()).then(|| Box::new(parsed))
     });
 
     let (embed_rel_id, natural_media_pt) = resolve_blip_and_media(
@@ -1600,8 +1634,21 @@ fn resolve_common_drawing<'a, 'b>(
         opts.preprobed_media,
         opts.strict_sandbox_media,
     );
-    let (mut unrotated_w, mut unrotated_h) =
-        resolve_extent_dimensions(cx_emu, cy_emu, natural_media_pt, crop);
+    let explicit_extent_pt = cx_emu.zip(cy_emu).and_then(|(cx, cy)| {
+        let w = cx as f64 / EMU_PER_PT;
+        let h = cy as f64 / EMU_PER_PT;
+        (w > 0.0 && h > 0.0).then_some((w, h))
+    });
+    let ink_resolved = resolve_ink_strokes_for_container(container, part_id, pkg, explicit_extent_pt);
+    let ink_natural_pt = ink_resolved
+        .as_ref()
+        .map(|p| (p.width_pt, p.height_pt));
+    let (mut unrotated_w, mut unrotated_h) = resolve_extent_dimensions(
+        cx_emu,
+        cy_emu,
+        natural_media_pt.or(ink_natural_pt),
+        crop,
+    );
     if let Some(w) = opts.anchor_extent_override.0 {
         unrotated_w = w;
     }
@@ -1727,6 +1774,7 @@ fn resolve_common_drawing<'a, 'b>(
         diagram_shapes,
         attachment_card,
         text_warp,
+        ink_strokes: ink_resolved.map_or_else(|| Arc::from([]), |p| Arc::from(p.strokes)),
     })
 }
 
@@ -1980,7 +2028,7 @@ fn resolve_composite_pic(
     let crop = parse_src_rect(find_child_local(blip_fill, "srcRect"));
     let opacity = parse_blip_opacity(Some(blip));
     let image_effects = {
-        let parsed = read_drawing_effects(blip);
+        let parsed = parse_blip_effects(blip, theme);
         (!parsed.is_identity()).then_some(parsed)
     };
 
@@ -3821,6 +3869,7 @@ pub(crate) fn build_style_extras_if_needed(
         composite_textbox_blocks: tbx_out.blocks,
         composite_textbox_rect: tbx_out.local_rect,
         composite_textbox_transform: tbx_out.transform,
+        ink_strokes: Arc::from([]),
     }))
 }
 
@@ -4117,6 +4166,285 @@ fn parse_sp_blip_fill(bf: &OoxmlElement, part_id: &PartId) -> Option<ShapeFill> 
 
 pub(crate) fn resolve_drawingml_color(container: &OoxmlElement, theme: &ThemeCatalog) -> Option<RgbColor> {
     resolve_color_rgba_ex(container, theme, None).map(|(rgb, _)| rgb)
+}
+
+fn rgba_pair_to_bytes(rgb: RgbColor, alpha: f32) -> [u8; 4] {
+    [
+        rgb.r,
+        rgb.g,
+        rgb.b,
+        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+fn resolve_container_rgba(container: &OoxmlElement, theme: &ThemeCatalog) -> Option<[u8; 4]> {
+    resolve_color_rgba_ex(container, theme, None).map(|(rgb, a)| rgba_pair_to_bytes(rgb, a))
+}
+
+fn parse_pct_offset_100(raw: &str) -> Option<i16> {
+    let pct = parse_pct_100k(raw.trim())?;
+    let val = (f64::from(pct) / 1000.0).round();
+    Some(val.clamp(
+        f64::from(ImageEffectsSpec::MIN_OFFSET),
+        f64::from(ImageEffectsSpec::MAX_OFFSET),
+    ) as i16)
+}
+
+fn parse_a14_effect_element(el: &OoxmlElement, out: &mut ImageEffectsSpec) {
+    let Some(kind) = ArtisticImageEffect::from_a14_local_name(el.local_name.as_ref()) else {
+        return;
+    };
+    out.artistic_effect = kind;
+    match kind {
+        ArtisticImageEffect::Blur => {
+            let r = attr_opt_i64(Some(el), "radius").unwrap_or(10);
+            out.artistic_param = r.clamp(0, 100) as i16;
+        }
+        ArtisticImageEffect::LightScreen => {
+            let g = attr_opt_i64(Some(el), "gridSize").unwrap_or(4);
+            out.artistic_param = g.clamp(0, 10) as i16;
+        }
+        ArtisticImageEffect::Marker => {
+            let sz = attr_opt_i64(Some(el), "size").unwrap_or(20);
+            out.artistic_param = sz.clamp(0, 100) as i16;
+        }
+        ArtisticImageEffect::MosaicBubbles | ArtisticImageEffect::PencilSketch => {
+            let p = attr_opt_i64(Some(el), "pressure").unwrap_or(50);
+            out.artistic_param = p.clamp(0, 100) as i16;
+        }
+        ArtisticImageEffect::PencilGrayscale => {
+            let ps = attr_opt_i64(Some(el), "pencilSize").unwrap_or(20);
+            out.artistic_param = ps.clamp(0, 100) as i16;
+        }
+        ArtisticImageEffect::GlowEdges => {
+            let sm = attr_opt_i64(Some(el), "smoothness").unwrap_or(2);
+            out.artistic_param = sm.clamp(0, 10) as i16;
+        }
+        ArtisticImageEffect::SharpenSoften => {
+            let raw = attr_opt_i64(Some(el), "amount").unwrap_or(25);
+            let amt = if raw.abs() > 100 { raw / 1000 } else { raw };
+            out.artistic_param = amt.clamp(-100, 100) as i16;
+        }
+        ArtisticImageEffect::BrightnessContrast => {
+            let norm = |raw: i64| -> i16 {
+                let v = if raw.abs() > 100 { raw / 1000 } else { raw };
+                v.clamp(-100, 100) as i16
+            };
+            out.artistic_param = attr_opt_i64(Some(el), "bright").map_or(0, norm);
+            out.artistic_param2 = attr_opt_i64(Some(el), "contrast").map_or(0, norm);
+        }
+        ArtisticImageEffect::ColorTemperature => {
+            let t = attr_opt_i64(Some(el), "colorTemp").unwrap_or(6500);
+            out.artistic_param = t.clamp(1500, 12_000) as i16;
+        }
+        ArtisticImageEffect::Saturation => {
+            let raw = attr_opt_i64(Some(el), "sat").unwrap_or(100);
+            let s = if raw > 400 { raw / 1000 } else { raw };
+            out.artistic_param = s.clamp(0, 400) as i16;
+        }
+        ArtisticImageEffect::None
+        | ArtisticImageEffect::Grayscale
+        | ArtisticImageEffect::Invert => {}
+    }
+}
+
+fn scan_a14_img_effects(root: &OoxmlElement, out: &mut ImageEffectsSpec) {
+    let mut stack = vec![root];
+    let mut visited = 0usize;
+    while let Some(el) = stack.pop() {
+        visited += 1;
+        if visited > 128 {
+            break;
+        }
+        if el.local_name.as_ref() == "imgEffect" {
+            for child in &el.children {
+                if let Some(ce) = child.as_element() {
+                    parse_a14_effect_element(ce, out);
+                }
+            }
+            continue;
+        }
+        if ArtisticImageEffect::from_a14_local_name(el.local_name.as_ref()).is_some() {
+            parse_a14_effect_element(el, out);
+            continue;
+        }
+        for child in el.children.iter().rev() {
+            if let Some(ce) = child.as_element() {
+                stack.push(ce.as_ref());
+            }
+        }
+    }
+}
+
+/// Parses all DrawingML and `<a14:imgEffect>` pixel adjustments on `<a:blip>` with theme colors.
+pub(crate) fn parse_blip_effects(blip: &OoxmlElement, theme: &ThemeCatalog) -> ImageEffectsSpec {
+    let mut out = read_drawing_effects(blip);
+    for child in &blip.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        match ce.local_name.as_ref() {
+            "duotone" => {
+                let mut pair = Vec::with_capacity(2);
+                for sub in &ce.children {
+                    if let Some(clr_el) = sub.as_element()
+                        && let Some((rgb, a)) = resolve_color_element_rgba(clr_el, theme)
+                    {
+                        pair.push(rgba_pair_to_bytes(rgb, a));
+                        if pair.len() == 2 {
+                            break;
+                        }
+                    }
+                }
+                if pair.len() == 2 {
+                    out.duotone = Some([pair[0], pair[1]]);
+                }
+            }
+            "clrChange" => {
+                if let (Some(from_el), Some(to_el)) =
+                    (find_child_local(ce, "clrFrom"), find_child_local(ce, "clrTo"))
+                    && let (Some(from_c), Some(to_c)) = (
+                        resolve_container_rgba(from_el, theme),
+                        resolve_container_rgba(to_el, theme),
+                    )
+                {
+                    out.color_change_from = Some(from_c);
+                    out.color_change_to = Some(to_c);
+                }
+            }
+            "clrRepl" => {
+                if let Some(c) = resolve_container_rgba(ce, theme) {
+                    out.color_replace = Some(c);
+                }
+            }
+            "hsl" => {
+                if let Some(hue) = attr_opt_i64(Some(ce), "hue") {
+                    let deg = (hue as f64 / 60_000.0).round().clamp(-360.0, 360.0) as i16;
+                    out.hue_shift_deg = deg;
+                }
+                if let Some(raw_lum) = attr_str(ce, "lum")
+                    && let Some(lum) = parse_pct_offset_100(raw_lum)
+                {
+                    out.lum_shift = lum;
+                }
+            }
+            "tint" => {
+                if let Some(hue) = attr_opt_i64(Some(ce), "hue") {
+                    let deg = (hue as f64 / 60_000.0)
+                        .rem_euclid(360.0)
+                        .round()
+                        .clamp(0.0, 360.0) as i16;
+                    out.tint_hue_deg = deg;
+                }
+                if let Some(raw_amt) = attr_str(ce, "amt")
+                    && let Some(amt) = parse_pct_offset_100(raw_amt)
+                {
+                    out.tint_amount = amt;
+                }
+            }
+            "blur" => {
+                if let Some(rad_emu) = attr_opt_i64(Some(ce), "rad")
+                    && rad_emu > 0
+                {
+                    let px = (rad_emu as f64 / 9_525.0)
+                        .clamp(0.0, f64::from(ImageEffectsSpec::MAX_BLUR_RADIUS_PX));
+                    out.blur_radius_px = px as f32;
+                }
+            }
+            "extLst" | "AlternateContent" | "imgEffect" => {
+                scan_a14_img_effects(ce, &mut out);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn resolve_ink_strokes_for_container(
+    container: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+    extent_pt: Option<(f64, f64)>,
+) -> Option<crate::inkml::ParsedInkml> {
+    if let Some(ink_el) = find_descendant_named(container, "ink") {
+        return crate::inkml::parse_inkml_from_element(ink_el, extent_pt);
+    }
+    let cp_el = find_descendant_named(container, "contentPart")?;
+    resolve_content_part_inkml(cp_el, part_id, pkg, extent_pt)
+}
+
+fn resolve_content_part_inkml(
+    cp_el: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+    extent_pt: Option<(f64, f64)>,
+) -> Option<crate::inkml::ParsedInkml> {
+    let package = pkg?;
+    let rid = cp_el
+        .attr(&XmlNamespace::Rels, "id")
+        .or_else(|| attr_str(cp_el, "id"))?;
+    let target = resolve_rel_target(package, part_id, rid)?;
+    if let Some(part) = package.part(target) {
+        return crate::inkml::parse_inkml_from_element(&part.root, extent_pt);
+    }
+    let raw = package.raw_part(target)?;
+    crate::inkml::parse_inkml_from_xml_bytes(raw, extent_pt)
+}
+
+/// Parses an inline `<w14:contentPart>` element inside `<w:r>` as an InkML [`ResolvedInlineDrawing`].
+pub(crate) fn parse_inline_content_part_drawing(
+    cp_el: &OoxmlElement,
+    part_id: &PartId,
+    pkg: Option<&OoxmlPackage>,
+) -> Option<ResolvedInlineDrawing> {
+    let xfrm = find_child_local(cp_el, "xfrm");
+    let ext = xfrm.and_then(|x| find_child_local(x, "ext"));
+    let explicit_extent_pt = attr_opt_i64(ext, "cx")
+        .zip(attr_opt_i64(ext, "cy"))
+        .and_then(|(cx, cy)| {
+            let w = cx as f64 / EMU_PER_PT;
+            let h = cy as f64 / EMU_PER_PT;
+            (w > 0.0 && h > 0.0).then_some((w, h))
+        });
+    let parsed = resolve_content_part_inkml(cp_el, part_id, pkg, explicit_extent_pt)?;
+    let w_pt = parsed.width_pt.clamp(1.0, MAX_DRAWING_EXTENT_PT);
+    let h_pt = parsed.height_pt.clamp(1.0, MAX_DRAWING_EXTENT_PT);
+    let rect = Rect::new(0.0, 0.0, w_pt, h_pt);
+    let mut style_extras = None;
+    attach_ink_strokes_to_extras(&mut style_extras, Arc::from(parsed.strokes));
+    let drawing = DrawingBox {
+        node_id: cp_el.id,
+        part_id: part_id.clone(),
+        embed_rel_id: None,
+        rect,
+        rotation_deg: 0.0,
+        flip_h: false,
+        flip_v: false,
+        opacity: 1.0,
+        crop: CropRectFraction::default(),
+        vector_path: None,
+        fill_color: None,
+        stroke_color: None,
+        stroke_width_pt: 0.0,
+        textbox_blocks: Arc::from([]),
+        image_effects: None,
+        stroke_dash: ShapeStrokeDash::Solid,
+        linked_txbx_id: None,
+        linked_txbx_seq: None,
+        has_overflow: false,
+        diagram_shapes: Arc::from([]),
+        attachment_card: None,
+        shape_fill: None,
+        text_warp: None,
+        style_extras,
+    };
+    Some(ResolvedInlineDrawing {
+        occupied_w_pt: w_pt,
+        occupied_h_pt: h_pt,
+        box_offset_x_pt: 0.0,
+        box_offset_y_pt: 0.0,
+        drawing,
+    })
 }
 
 fn parse_shape_spec(sp_pr: &OoxmlElement) -> Option<ShapeSpec<'_>> {
@@ -7281,5 +7609,324 @@ mod tests {
             .and_then(|e| e.composite_textbox_transform)
             .expect("scaled composite transform");
         assert!((xf[4] - 20.0).abs() < 1e-6 && (xf[5] - 60.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn probe_raster_dimensions_handles_valid_truncated_and_oversized_tiff() {
+        let mut tiff_bytes = Cursor::new(Vec::new());
+        let img = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_pixel(12, 9, Rgba([10, 20, 30, 255]));
+        img.write_to(&mut tiff_bytes, ImageFormat::Tiff)
+            .expect("encode tiff");
+        assert_eq!(probe_raster_dimensions(tiff_bytes.get_ref()), Some((12, 9)));
+        assert_eq!(probe_raster_dimensions(&tiff_bytes.get_ref()[..12]), None);
+
+        let build_ifd = |w: u32, h: u32| -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"II*\0");
+            out.extend_from_slice(&8_u32.to_le_bytes());
+            out.extend_from_slice(&3_u16.to_le_bytes());
+            for (tag, val) in [(256_u16, w), (257_u16, h)] {
+                out.extend_from_slice(&tag.to_le_bytes());
+                out.extend_from_slice(&4_u16.to_le_bytes());
+                out.extend_from_slice(&1_u32.to_le_bytes());
+                out.extend_from_slice(&val.to_le_bytes());
+            }
+            out.extend_from_slice(&259_u16.to_le_bytes());
+            out.extend_from_slice(&3_u16.to_le_bytes());
+            out.extend_from_slice(&1_u32.to_le_bytes());
+            out.extend_from_slice(&1_u32.to_le_bytes());
+            out.extend_from_slice(&0_u32.to_le_bytes());
+            out
+        };
+        assert_eq!(probe_raster_dimensions(&build_ifd(16_385, 4)), None);
+        assert_eq!(probe_raster_dimensions(&build_ifd(8_192, 8_192)), None);
+    }
+
+    #[test]
+    fn parse_blip_effects_resolves_drawingml_and_a14_artistic_filters() {
+        use rocx_contracts::ArtisticImageEffect;
+        use rocx_store::{A14_NS, NodeIdAllocator};
+
+        let theme = sample_theme();
+
+        let a14_ns = XmlNamespace::from_uri(A14_NS);
+        let blip = el_n(
+            XmlNamespace::DrawingMl,
+            PrefixTag::A,
+            "blip",
+            Vec::new(),
+            vec![
+                el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "duotone",
+                    Vec::new(),
+                    vec![
+                        el_n(
+                            XmlNamespace::DrawingMl,
+                            PrefixTag::A,
+                            "srgbClr",
+                            vec![attr(XmlNamespace::None, "val", "000000")],
+                            Vec::new(),
+                        ),
+                        el_n(
+                            XmlNamespace::DrawingMl,
+                            PrefixTag::A,
+                            "schemeClr",
+                            vec![attr(XmlNamespace::None, "val", "accent1")],
+                            Vec::new(),
+                        ),
+                    ],
+                ),
+                el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "clrChange",
+                    Vec::new(),
+                    vec![
+                        el_n(
+                            XmlNamespace::DrawingMl,
+                            PrefixTag::A,
+                            "clrFrom",
+                            Vec::new(),
+                            vec![el_n(
+                                XmlNamespace::DrawingMl,
+                                PrefixTag::A,
+                                "srgbClr",
+                                vec![attr(XmlNamespace::None, "val", "FFFFFF")],
+                                Vec::new(),
+                            )],
+                        ),
+                        el_n(
+                            XmlNamespace::DrawingMl,
+                            PrefixTag::A,
+                            "clrTo",
+                            Vec::new(),
+                            vec![el_n(
+                                XmlNamespace::DrawingMl,
+                                PrefixTag::A,
+                                "srgbClr",
+                                vec![attr(XmlNamespace::None, "val", "000000")],
+                                vec![el_n(
+                                    XmlNamespace::DrawingMl,
+                                    PrefixTag::A,
+                                    "alpha",
+                                    vec![attr(XmlNamespace::None, "val", "0")],
+                                    Vec::new(),
+                                )],
+                            )],
+                        ),
+                    ],
+                ),
+                el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "hsl",
+                    vec![
+                        attr(XmlNamespace::None, "hue", "5400000"),
+                        attr(XmlNamespace::None, "sat", "50000"),
+                        attr(XmlNamespace::None, "lum", "-20000"),
+                    ],
+                    Vec::new(),
+                ),
+                el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "tint",
+                    vec![
+                        attr(XmlNamespace::None, "hue", "10800000"),
+                        attr(XmlNamespace::None, "amt", "40000"),
+                    ],
+                    Vec::new(),
+                ),
+                el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "blur",
+                    vec![attr(XmlNamespace::None, "rad", "38100")],
+                    Vec::new(),
+                ),
+                el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "extLst",
+                    Vec::new(),
+                    vec![el_n(
+                        XmlNamespace::DrawingMl,
+                        PrefixTag::A,
+                        "ext",
+                        vec![attr(
+                            XmlNamespace::None,
+                            "uri",
+                            "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}",
+                        )],
+                        vec![el_n(
+                            a14_ns.clone(),
+                            PrefixTag::Custom,
+                            "imgProps",
+                            Vec::new(),
+                            vec![el_n(
+                                a14_ns.clone(),
+                                PrefixTag::Custom,
+                                "imgLayer",
+                                Vec::new(),
+                                vec![el_n(
+                                    a14_ns.clone(),
+                                    PrefixTag::Custom,
+                                    "imgEffect",
+                                    Vec::new(),
+                                    vec![el_n(
+                                        a14_ns,
+                                        PrefixTag::Custom,
+                                        "artisticPencilSketch",
+                                        vec![attr(XmlNamespace::None, "pressure", "65")],
+                                        Vec::new(),
+                                    )],
+                                )],
+                            )],
+                        )],
+                    )],
+                ),
+            ],
+        );
+
+        let _ = NodeIdAllocator::default();
+        let blip_el = blip.as_element().unwrap();
+        let fx = super::parse_blip_effects(blip_el, &theme);
+        assert_eq!(fx.duotone, Some([[0, 0, 0, 255], [0x44, 0x72, 0xC4, 255]]));
+        assert_eq!(fx.color_change_from, Some([255, 255, 255, 255]));
+        assert_eq!(fx.color_change_to, Some([0, 0, 0, 0]));
+        assert_eq!(fx.hue_shift_deg, 90);
+        assert_eq!(fx.saturation, 50);
+        assert_eq!(fx.lum_shift, -20);
+        assert_eq!(fx.tint_hue_deg, 180);
+        assert_eq!(fx.tint_amount, 40);
+        assert!((fx.blur_radius_px - 4.0).abs() < 0.01);
+        assert_eq!(fx.artistic_effect, ArtisticImageEffect::PencilSketch);
+        assert_eq!(fx.artistic_param, 65);
+        assert!(fx.validate().is_ok());
+    }
+
+    #[test]
+    fn inkml_content_part_and_inline_ink_resolve_strokes_and_caps() {
+        use rocx_store::W14_NS;
+
+        use crate::limits::{MAX_INK_POINTS, MAX_INK_STROKES};
+
+        let mut pkg = OoxmlPackage::new_blank();
+        let main_part = pkg.main_part_id().clone();
+        let ink_part = PartId::new("word/ink/ink1.xml").expect("ink part");
+        let ink_xml = br##"<?xml version="1.0" encoding="UTF-8"?>
+            <inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML">
+                <inkml:definitions>
+                    <inkml:context xml:id="ctx1">
+                        <inkml:inkSource xml:id="src1">
+                            <inkml:traceFormat>
+                                <inkml:channel name="X" type="integer" units="himetric"/>
+                                <inkml:channel name="Y" type="integer" units="himetric"/>
+                            </inkml:traceFormat>
+                        </inkml:inkSource>
+                    </inkml:context>
+                    <inkml:brush xml:id="br1">
+                        <inkml:brushProperty name="color" value="#CC2244"/>
+                        <inkml:brushProperty name="width" value="254" units="himetric"/>
+                        <inkml:brushProperty name="transparency" value="0.25"/>
+                    </inkml:brush>
+                </inkml:definitions>
+                <inkml:trace contextRef="#ctx1" brushRef="#br1">0 0, '1270 '635, '1270 '635</inkml:trace>
+            </inkml:ink>"##;
+        let raw_ink = rocx_store::read_xml_bounded(ink_xml, &rocx_contracts::ResourceLimits::DEFAULT)
+            .expect("parse ink xml");
+        let mut ink_warnings = rocx_store::WarningCollector::new(16);
+        let modeled_ink = rocx_store::build_ooxml_part(
+            ink_part,
+            "application/inkml+xml",
+            &raw_ink,
+            &mut ink_warnings,
+        )
+        .expect("build ink part");
+        rocx_store::ensure_part(&mut pkg, modeled_ink).expect("ensure ink part");
+        let rel_id = add_relationship(
+            &mut pkg,
+            Some(&main_part),
+            "http://schemas.microsoft.com/office/2007/relationships/customXml",
+            "ink/ink1.xml",
+            TargetMode::Internal,
+        )
+        .expect("ink rel");
+
+        let w14_ns = XmlNamespace::from_uri(W14_NS);
+        let cp_node = el_n(
+            w14_ns,
+            PrefixTag::W14,
+            "contentPart",
+            vec![attr(XmlNamespace::Rels, "id", &rel_id)],
+            vec![el_n(
+                XmlNamespace::from_uri(W14_NS),
+                PrefixTag::W14,
+                "xfrm",
+                Vec::new(),
+                vec![el_n(
+                    XmlNamespace::DrawingMl,
+                    PrefixTag::A,
+                    "ext",
+                    vec![
+                        attr(XmlNamespace::None, "cx", "1270000"),
+                        attr(XmlNamespace::None, "cy", "635000"),
+                    ],
+                    Vec::new(),
+                )],
+            )],
+        );
+        let mut resolved = resolve_inline_drawing(
+            cp_node.as_element().unwrap(),
+            &main_part,
+            Some(&pkg),
+            &ThemeCatalog::default(),
+            super::DrawingResolveOptions::default(),
+        )
+        .expect("w14:contentPart resolves InkML");
+        assert!((resolved.drawing.rect.width() - 100.0).abs() < 1e-6);
+        assert!((resolved.drawing.rect.height() - 50.0).abs() < 1e-6);
+        let ink = &resolved
+            .drawing
+            .style_extras
+            .as_ref()
+            .expect("style_extras")
+            .ink_strokes;
+        assert_eq!(ink.len(), 1);
+        let stroke = &ink[0];
+        assert_eq!(stroke.color, RgbColor::new(0xCC, 0x22, 0x44));
+        assert!((stroke.alpha - 0.75).abs() < 1e-4);
+        assert!((stroke.width_pt - 7.2).abs() < 0.05);
+        assert_eq!(stroke.points_pt.len(), 3);
+        assert!((stroke.points_pt[2].0 - 72.0).abs() < 0.1);
+        assert!((stroke.points_pt[2].1 - 36.0).abs() < 0.1);
+
+        super::scale_drawing_geometry_for_resize(&mut resolved.drawing, 2.0, 2.0);
+        let scaled_ink = &resolved
+            .drawing
+            .style_extras
+            .as_ref()
+            .expect("style_extras")
+            .ink_strokes;
+        assert!((scaled_ink[0].points_pt[2].0 - 144.0).abs() < 0.2);
+
+        // Verify MAX_INK_STROKES & MAX_INK_POINTS cap enforcement on oversized InkML.
+        let mut huge_xml = String::from(
+            r#"<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML">"#,
+        );
+        for i in 0..(MAX_INK_STROKES + 10) {
+            huge_xml.push_str(&format!(
+                "<inkml:trace>0 0, 10 10, 20 {}</inkml:trace>",
+                i % 50
+            ));
+        }
+        huge_xml.push_str("</inkml:ink>");
+        let parsed = crate::inkml::parse_inkml_from_xml_bytes(huge_xml.as_bytes(), Some((100.0, 100.0)))
+            .expect("capped inkml");
+        assert!(parsed.strokes.len() <= MAX_INK_STROKES);
+        let total_pts: usize = parsed.strokes.iter().map(|s| s.points_pt.len()).sum();
+        assert!(total_pts <= MAX_INK_POINTS);
     }
 }

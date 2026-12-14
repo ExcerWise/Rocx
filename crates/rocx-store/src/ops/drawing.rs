@@ -7030,6 +7030,7 @@ mod tests {
             green_offset: -8,
             blue_offset: 5,
             bilevel_threshold: 160,
+            ..ImageEffectsSpec::default()
         };
         store
             .transact([TreeDocOp::SetDrawingEffects {

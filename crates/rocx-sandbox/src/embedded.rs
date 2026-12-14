@@ -986,6 +986,8 @@ fn is_image_part(part_id: &PartId, content_type: Option<&str>, bytes: &[u8]) -> 
         || lower.ends_with(".gif")
         || lower.ends_with(".bmp")
         || lower.ends_with(".webp")
+        || lower.ends_with(".tif")
+        || lower.ends_with(".tiff")
         || lower.ends_with(".jxl")
         || lower.ends_with(".svg")
         || lower.ends_with(".wmf")
@@ -993,6 +995,10 @@ fn is_image_part(part_id: &PartId, content_type: Option<&str>, bytes: &[u8]) -> 
     {
         return true;
     }
+    let is_tiff = bytes.starts_with(&[0x49, 0x49, 0x2A, 0x00])
+        || bytes.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
+        || bytes.starts_with(&[0x49, 0x49, 0x2B, 0x00])
+        || bytes.starts_with(&[0x4D, 0x4D, 0x00, 0x2B]);
     let is_wmf = bytes.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A])
         || (bytes.len() >= 18
             && (bytes[0..2] == [1, 0] || bytes[0..2] == [2, 0])
@@ -1007,6 +1013,7 @@ fn is_image_part(part_id: &PartId, content_type: Option<&str>, bytes: &[u8]) -> 
         || bytes.starts_with(&[
             0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
         ])
+        || is_tiff
         || is_wmf
         || is_emf
 }
@@ -1299,5 +1306,126 @@ mod tests {
             }
         ])
         .is_err());
+    }
+
+    fn minimal_rgba_tiff_4x4() -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x49, 0x49, 0x2A, 0x00]); // II + 42
+        out.extend_from_slice(&8_u32.to_le_bytes()); // IFD0 offset
+        let bps_offset = 134_u32; // 8 + 2 + 10*12 + 4
+        let px_offset = 142_u32; // bps_offset + 8
+        out.extend_from_slice(&10_u16.to_le_bytes());
+        let push_ifd = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&ty.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        };
+        push_ifd(&mut out, 256, 4, 1, 4); // ImageWidth
+        push_ifd(&mut out, 257, 4, 1, 4); // ImageLength
+        push_ifd(&mut out, 258, 3, 4, bps_offset); // BitsPerSample
+        push_ifd(&mut out, 259, 3, 1, 1); // Compression = None
+        push_ifd(&mut out, 262, 3, 1, 2); // PhotometricInterpretation = RGB
+        push_ifd(&mut out, 273, 4, 1, px_offset); // StripOffsets
+        push_ifd(&mut out, 277, 3, 1, 4); // SamplesPerPixel
+        push_ifd(&mut out, 278, 4, 1, 4); // RowsPerStrip
+        push_ifd(&mut out, 279, 4, 1, 64); // StripByteCounts
+        push_ifd(&mut out, 338, 3, 1, 2); // ExtraSamples = Unassociated alpha
+        out.extend_from_slice(&0_u32.to_le_bytes()); // Next IFD = 0
+        for _ in 0..4 {
+            out.extend_from_slice(&8_u16.to_le_bytes());
+        }
+        for _ in 0..16 {
+            out.extend_from_slice(&[20, 140, 220, 255]);
+        }
+        out
+    }
+
+    #[test]
+    fn sanitize_handles_tiff_bounds_and_native_svg_brushes() {
+        use rocx_paint_ir::{DisplayCommand, PredecodedMediaEntry};
+
+        let part_tif = PartId::new("word/media/sample.tiff").expect("part");
+        let part_bin = PartId::new("word/media/raw.bin").expect("part");
+        assert!(is_image_part(&part_tif, None, &[]));
+        assert!(is_image_part(&part_bin, Some("image/tiff"), &[]));
+        assert!(is_image_part(&part_bin, None, &[0x49, 0x49, 0x2A, 0x00, 8, 0, 0, 0]));
+        assert!(is_image_part(&part_bin, None, &[0x4D, 0x4D, 0x00, 0x2A, 0, 8, 0, 0]));
+
+        let tiff_bytes = minimal_rgba_tiff_4x4();
+        let mut out = super::SanitizedEmbeddedArtifacts::default();
+        let mut cached = 0usize;
+        let mut warnings = Vec::new();
+        super::sanitize_image_or_svg(
+            &part_tif,
+            Some("image/tiff"),
+            &tiff_bytes,
+            &mut out,
+            &mut cached,
+            &mut warnings,
+        );
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(matches!(
+            out.predecoded_media.get(&part_tif),
+            Some(PredecodedMediaEntry::Raster { raster, .. }) if raster.width_px == 4 && raster.height_px == 4
+        ));
+
+        // Truncated TIFF emits warning without panicking or populating cache.
+        let mut bad_out = super::SanitizedEmbeddedArtifacts::default();
+        let mut bad_cached = 0usize;
+        let mut bad_warnings = Vec::new();
+        super::sanitize_image_or_svg(
+            &part_tif,
+            Some("image/tiff"),
+            &[0x49, 0x49, 0x2A, 0x00, 8, 0],
+            &mut bad_out,
+            &mut bad_cached,
+            &mut bad_warnings,
+        );
+        assert_eq!(bad_warnings.len(), 1);
+        assert!(bad_out.predecoded_media.is_empty());
+
+        // SVG with linearGradient, radialGradient, pattern, and sibling clipPath passes IPC validation.
+        let svg_part = PartId::new("word/media/rich.svg").expect("svg part");
+        let rich_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+            <defs>
+                <linearGradient id="lg" x1="0" y1="0" x2="80" y2="0" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#ff0000"/>
+                    <stop offset="100%" stop-color="#0000ff"/>
+                </linearGradient>
+                <radialGradient id="rg" cx="40" cy="40" r="20" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#ffffff"/>
+                    <stop offset="100%" stop-color="#00aa00"/>
+                </radialGradient>
+                <pattern id="pat" width="8" height="8" patternUnits="userSpaceOnUse">
+                    <rect width="4" height="4" fill="#222222"/>
+                </pattern>
+                <clipPath id="cp">
+                    <rect x="0" y="0" width="50" height="50"/>
+                    <rect x="30" y="0" width="50" height="50"/>
+                </clipPath>
+            </defs>
+            <g clip-path="url(#cp)">
+                <rect x="0" y="0" width="80" height="40" fill="url(#lg)"/>
+                <circle cx="40" cy="55" r="18" fill="url(#rg)" stroke="url(#lg)" stroke-width="2"/>
+                <rect x="0" y="40" width="30" height="30" fill="url(#pat)"/>
+            </g>
+        </svg>"##;
+        let mut svg_out = super::SanitizedEmbeddedArtifacts::default();
+        let mut svg_cached = 0usize;
+        let mut svg_warnings = Vec::new();
+        super::sanitize_image_or_svg(
+            &svg_part,
+            Some("image/svg+xml"),
+            rich_svg,
+            &mut svg_out,
+            &mut svg_cached,
+            &mut svg_warnings,
+        );
+        assert!(svg_warnings.is_empty(), "unexpected svg warnings: {svg_warnings:?}");
+        assert!(matches!(
+            svg_out.predecoded_media.get(&svg_part),
+            Some(PredecodedMediaEntry::Svg { commands, .. }) if commands.iter().any(|c| matches!(c, DisplayCommand::FillPathBrush(_)))
+        ));
     }
 }
