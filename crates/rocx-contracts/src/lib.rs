@@ -2659,6 +2659,16 @@ pub enum SmartArtLayoutKind {
     BasicMatrix = 4,
     /// Stacked pyramid diagram.
     BasicPyramid = 5,
+    /// Overlapping radial Venn / relationship circles.
+    RadialVenn = 6,
+    /// Organization chart with assistant and subordinate branching.
+    OrgChart = 7,
+    /// Chevron-accent process flow.
+    ChevronProcess = 8,
+    /// Picture-accent card list.
+    PictureAccentList = 9,
+    /// Vertical spine timeline with milestone callouts.
+    VerticalTimeline = 10,
 }
 
 impl SmartArtLayoutKind {
@@ -2672,6 +2682,11 @@ impl SmartArtLayoutKind {
             Self::Hierarchy => "hierarchy",
             Self::BasicMatrix => "basicMatrix",
             Self::BasicPyramid => "basicPyramid",
+            Self::RadialVenn => "radialVenn",
+            Self::OrgChart => "orgChart",
+            Self::ChevronProcess => "chevronProcess",
+            Self::PictureAccentList => "pictureAccentList",
+            Self::VerticalTimeline => "verticalTimeline",
         }
     }
 
@@ -2685,6 +2700,26 @@ impl SmartArtLayoutKind {
             "hierarchy" => Some(Self::Hierarchy),
             "basicmatrix" | "basic_matrix" => Some(Self::BasicMatrix),
             "basicpyramid" | "basic_pyramid" => Some(Self::BasicPyramid),
+            "radialvenn" | "radial_venn" | "venn" | "basicvenn" | "basic_venn" | "radial" => {
+                Some(Self::RadialVenn)
+            }
+            "orgchart" | "org_chart" | "organizationchart" | "organization_chart" => {
+                Some(Self::OrgChart)
+            }
+            "chevronprocess"
+            | "chevron_process"
+            | "chevron"
+            | "chevronaccentprocess"
+            | "chevron_accent_process" => Some(Self::ChevronProcess),
+            "pictureaccentlist"
+            | "picture_accent_list"
+            | "accentprocess"
+            | "accent_process" => Some(Self::PictureAccentList),
+            "verticaltimeline"
+            | "vertical_timeline"
+            | "timeline"
+            | "basictimeline"
+            | "basic_timeline" => Some(Self::VerticalTimeline),
             _ => None,
         }
     }
@@ -4568,6 +4603,11 @@ mod tests {
             (3, SmartArtLayoutKind::Hierarchy, "hierarchy"),
             (4, SmartArtLayoutKind::BasicMatrix, "basicMatrix"),
             (5, SmartArtLayoutKind::BasicPyramid, "basicPyramid"),
+            (6, SmartArtLayoutKind::RadialVenn, "radialVenn"),
+            (7, SmartArtLayoutKind::OrgChart, "orgChart"),
+            (8, SmartArtLayoutKind::ChevronProcess, "chevronProcess"),
+            (9, SmartArtLayoutKind::PictureAccentList, "pictureAccentList"),
+            (10, SmartArtLayoutKind::VerticalTimeline, "verticalTimeline"),
         ] {
             assert_eq!(layout as u8, idx);
             assert_eq!(layout.as_id_str(), token);
@@ -4580,6 +4620,17 @@ mod tests {
             (" HIERARCHY ", SmartArtLayoutKind::Hierarchy),
             ("basic_matrix", SmartArtLayoutKind::BasicMatrix),
             ("BASIC_PYRAMID", SmartArtLayoutKind::BasicPyramid),
+            ("venn", SmartArtLayoutKind::RadialVenn),
+            ("basicVenn", SmartArtLayoutKind::RadialVenn),
+            ("radial", SmartArtLayoutKind::RadialVenn),
+            ("orgchart", SmartArtLayoutKind::OrgChart),
+            ("org_chart", SmartArtLayoutKind::OrgChart),
+            ("chevron", SmartArtLayoutKind::ChevronProcess),
+            ("chevronAccentProcess", SmartArtLayoutKind::ChevronProcess),
+            ("picture_accent_list", SmartArtLayoutKind::PictureAccentList),
+            ("accentProcess", SmartArtLayoutKind::PictureAccentList),
+            ("timeline", SmartArtLayoutKind::VerticalTimeline),
+            ("vertical_timeline", SmartArtLayoutKind::VerticalTimeline),
         ] {
             assert_eq!(SmartArtLayoutKind::from_id_str(alias), Some(expected));
         }

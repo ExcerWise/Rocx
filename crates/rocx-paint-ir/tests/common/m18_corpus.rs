@@ -8,7 +8,7 @@ use rocx_store::{
     BarcodeSpec, CompressedImageTarget, ContentControlKind, ContentControlListItem,
     ContentControlValue, EmbeddedMediaSpec, EquationInput, HeaderFooterKind, HeaderFooterType,
     LifecycleOp, ModelChange, NodeKind, NoteKind, OoxmlElement, REL_TYPE_FOOTER, REL_TYPE_HEADER,
-    ShapeInsertSpec, ShapeVerticalAnchor, SmartArtNode, SmartArtSpec, StoryScope,
+    ShapeInsertSpec, ShapeVerticalAnchor, SmartArtNode, SmartArtNodeRole, SmartArtSpec, StoryScope,
     TransactionOptions, TreeDocOp, TreePackageStore, embedded_default_normal_dotx,
     new_document_from_template, ops::find_element_in_part, project_final_paragraph_text,
     tree::node::OoxmlPart,
@@ -275,11 +275,13 @@ fn seed_diagrams_equations_barcodes_media(store: &mut TreePackageStore, p0: Node
                             SmartArtNode {
                                 id: "n1".to_owned(),
                                 label: "Plan".to_owned(),
+                                role: SmartArtNodeRole::Subordinate,
                                 children: Vec::new(),
                             },
                             SmartArtNode {
                                 id: "n2".to_owned(),
                                 label: "Ship".to_owned(),
+                                role: SmartArtNodeRole::Subordinate,
                                 children: Vec::new(),
                             },
                         ],

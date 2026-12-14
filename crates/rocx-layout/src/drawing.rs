@@ -38,7 +38,8 @@ use crate::shape_geom::{
     build_custom_geometry, build_preset_bez_path_with_guides, parse_line_end_arrow,
 };
 use crate::smartart::{
-    DiagramShapeBox, DiagramShapeImage, resolve_smartart_diagram_shapes, shift_diagram_shapes,
+    DiagramShapeBox, DiagramShapeImage, SmartArtResolveCtx, resolve_smartart_diagram_shapes,
+    shift_diagram_shapes,
 };
 use crate::text_effects::{
     LegacyTextEffects, ShapeEffectsSpec, TextEffectsSpec, TextFillEffect, TextOutlineCap,
@@ -1734,14 +1735,16 @@ fn resolve_common_drawing<'a, 'b>(
             opts.measurer,
         )
     } else {
-        resolve_smartart_diagram_shapes(
+        resolve_smartart_diagram_shapes(SmartArtResolveCtx {
             pkg,
             part_id,
             drawing_id,
-            Rect::new(0.0, 0.0, unrotated_w, unrotated_h),
+            local_rect: Rect::new(0.0, 0.0, unrotated_w, unrotated_h),
             theme,
-            opts.measurer,
-        )
+            measurer: opts.measurer,
+            textbox_depth: opts.textbox_depth,
+            layout_tbx: opts.layout_tbx,
+        })
     };
     let attachment_card = resolve_drawing_attachment_card(
         pkg,
@@ -1845,6 +1848,104 @@ struct CompositeCtx<'a, 'b> {
     layout_tbx: Option<TextboxLayoutFn<'b>>,
 }
 
+pub(crate) struct DspDrawingResolveCtx<'a, 'b> {
+    pub(crate) part_id: &'a PartId,
+    pub(crate) canvas_w_pt: f64,
+    pub(crate) canvas_h_pt: f64,
+    pub(crate) theme: &'a ThemeCatalog,
+    pub(crate) measurer: Option<&'a dyn TextMeasurer>,
+    pub(crate) textbox_depth: usize,
+    pub(crate) layout_tbx: Option<TextboxLayoutFn<'b>>,
+}
+
+fn compute_sp_tree_root_transform(
+    sp_tree: &OoxmlElement,
+    canvas_w_pt: f64,
+    canvas_h_pt: f64,
+) -> (CompositeTransform, bool) {
+    let xfrm = find_child_local(sp_tree, "grpSpPr").and_then(|gp| find_child_local(gp, "xfrm"));
+    let ext = xfrm.and_then(|x| find_child_local(x, "ext"));
+    let ch_ext = xfrm.and_then(|x| find_child_local(x, "chExt"));
+    let cx = attr_opt_i64(ext, "cx").unwrap_or(0) as f64;
+    let cy = attr_opt_i64(ext, "cy").unwrap_or(0) as f64;
+    let chcx = attr_opt_i64(ch_ext, "cx").unwrap_or(0) as f64;
+    let chcy = attr_opt_i64(ch_ext, "cy").unwrap_or(0) as f64;
+
+    if canvas_w_pt > 0.0 && canvas_h_pt > 0.0 {
+        let src_w = if cx > 0.0 { cx } else { chcx };
+        let src_h = if cy > 0.0 { cy } else { chcy };
+        if src_w > 0.0 && src_h > 0.0 {
+            return (
+                CompositeTransform {
+                    emu_to_pt: Affine::scale_non_uniform(canvas_w_pt / src_w, canvas_h_pt / src_h),
+                    ..CompositeTransform::default()
+                },
+                true,
+            );
+        }
+    }
+    (CompositeTransform::default(), false)
+}
+
+fn diagram_shapes_union_bounds(shapes: &[DiagramShapeBox]) -> Option<Rect> {
+    let mut union: Option<Rect> = None;
+    for s in shapes {
+        if !s.rect.x0.is_finite()
+            || !s.rect.y0.is_finite()
+            || !s.rect.x1.is_finite()
+            || !s.rect.y1.is_finite()
+        {
+            continue;
+        }
+        union = Some(match union {
+            Some(acc) => acc.union(s.rect),
+            None => s.rect,
+        });
+    }
+    union
+}
+
+pub(crate) fn resolve_dsp_drawing_shapes<'a, 'b>(
+    drawing_root: &OoxmlElement,
+    ctx_in: DspDrawingResolveCtx<'a, 'b>,
+) -> Arc<[DiagramShapeBox]> {
+    let sp_tree = find_child_local(drawing_root, "spTree").unwrap_or(drawing_root);
+    let (root_tx, has_explicit_ext) =
+        compute_sp_tree_root_transform(sp_tree, ctx_in.canvas_w_pt, ctx_in.canvas_h_pt);
+    let mut ctx = CompositeCtx {
+        part_id: ctx_in.part_id,
+        theme: ctx_in.theme,
+        measurer: ctx_in.measurer,
+        textbox_depth: ctx_in.textbox_depth,
+        layout_tbx: ctx_in.layout_tbx,
+    };
+    let mut out = Vec::new();
+    collect_wgp_shapes(sp_tree, root_tx, true, 0, None, &mut ctx, &mut out);
+    if !has_explicit_ext
+        && ctx_in.canvas_w_pt > 1.0
+        && ctx_in.canvas_h_pt > 1.0
+        && let Some(bounds) = diagram_shapes_union_bounds(&out)
+        && bounds.width() > 1.0
+        && bounds.height() > 1.0
+        && (bounds.x0 < -1.0
+            || bounds.y0 < -1.0
+            || bounds.x1 > ctx_in.canvas_w_pt + 1.0
+            || bounds.y1 > ctx_in.canvas_h_pt + 1.0)
+    {
+        let sx = ctx_in.canvas_w_pt / bounds.width();
+        let sy = ctx_in.canvas_h_pt / bounds.height();
+        let scaled_tx = CompositeTransform {
+            emu_to_pt: Affine::scale_non_uniform(sx, sy)
+                * Affine::translate((-bounds.x0, -bounds.y0))
+                * root_tx.emu_to_pt,
+            ..root_tx
+        };
+        out.clear();
+        collect_wgp_shapes(sp_tree, scaled_tx, true, 0, None, &mut ctx, &mut out);
+    }
+    Arc::from(out)
+}
+
 fn resolve_composite_vector_shapes<'a, 'b>(
     wpc_el: Option<&OoxmlElement>,
     wgp_el: Option<&OoxmlElement>,
@@ -1909,7 +2010,7 @@ fn collect_composite_child_shapes<'a, 'b>(
             continue;
         };
         match ce.local_name.as_ref() {
-            "wsp" | "cxnSp" => {
+            "wsp" | "sp" | "cxnSp" => {
                 resolve_composite_wsp_into(ce, tx, grp_fill, ctx, out);
             }
             "pic" => {
@@ -1917,7 +2018,7 @@ fn collect_composite_child_shapes<'a, 'b>(
                     out.push(pic_shape);
                 }
             }
-            "wgp" => {
+            "wgp" | "grpSp" => {
                 collect_wgp_shapes(ce, tx, false, depth + 1, grp_fill, ctx, out);
             }
             _ => {}
@@ -2057,6 +2158,7 @@ fn resolve_composite_pic(
         runs: Vec::new(),
         image: Some(Box::new(DiagramShapeImage {
             embed_rel_id,
+            source_part_id: Some(part_id.clone()),
             crop,
             opacity,
             rotation_deg,
@@ -2069,6 +2171,86 @@ fn resolve_composite_pic(
         text_warp: None,
         style_extras,
     })
+}
+
+fn compute_textbox_affine(
+    local_rect: Rect,
+    map_affine: Affine,
+    tx: CompositeTransform,
+    rot_deg: f64,
+) -> [f64; 6] {
+    let c_local = local_rect.center();
+    let c_world = map_affine * c_local;
+    let eff_rot_deg = if tx.net_flip_h ^ tx.net_flip_v {
+        tx.net_rot_deg - rot_deg
+    } else {
+        tx.net_rot_deg + rot_deg
+    };
+    let text_affine = Affine::translate((c_world.x, c_world.y))
+        * Affine::rotate(eff_rot_deg.to_radians())
+        * Affine::translate((-c_local.x, -c_local.y));
+    text_affine.as_coeffs()
+}
+
+fn resolve_tx_xfrm_or_shape(
+    tx_xfrm: Option<&OoxmlElement>,
+    tx: CompositeTransform,
+    fallback_local: Rect,
+    fallback_map: Affine,
+    fallback_rot: f64,
+) -> (Rect, Affine, f64) {
+    let Some(xfrm) = tx_xfrm else {
+        return (fallback_local, fallback_map, fallback_rot);
+    };
+    let Some(off) = find_child_local(xfrm, "off") else {
+        return (fallback_local, fallback_map, fallback_rot);
+    };
+    let Some(ext) = find_child_local(xfrm, "ext") else {
+        return (fallback_local, fallback_map, fallback_rot);
+    };
+    let (Some(x), Some(y), Some(cx), Some(cy)) = (
+        attr_opt_i64(Some(off), "x").map(|v| v as f64),
+        attr_opt_i64(Some(off), "y").map(|v| v as f64),
+        attr_opt_i64(Some(ext), "cx").map(|v| v.max(0) as f64),
+        attr_opt_i64(Some(ext), "cy").map(|v| v.max(0) as f64),
+    ) else {
+        return (fallback_local, fallback_map, fallback_rot);
+    };
+    let (eff_sx, eff_sy) = tx.axis_scales_pt();
+    let tw = cx * eff_sx;
+    let th = cy * eff_sy;
+    if tw <= 0.0 || th <= 0.0 {
+        return (fallback_local, fallback_map, fallback_rot);
+    }
+    let tx_rot = attr_opt_i64(Some(xfrm), "rot").map_or(0.0, |v| {
+        let deg = Angle60k(v as i32).to_degrees();
+        if deg.is_finite() { deg } else { 0.0 }
+    });
+    let tx_local = Rect::new(0.0, 0.0, tw, th);
+    let tx_map = tx.transform_pt_delta_scale(x, y, cx, cy, tw, th);
+    (tx_local, tx_map, tx_rot)
+}
+
+#[derive(Default)]
+struct DmlTextStyleDefaults {
+    color: Option<RgbColor>,
+    font_family: Option<String>,
+}
+
+fn resolve_style_text_defaults(
+    style_el: Option<&OoxmlElement>,
+    theme: &ThemeCatalog,
+) -> DmlTextStyleDefaults {
+    let Some(font_ref) = style_el.and_then(|st| find_child_local(st, "fontRef")) else {
+        return DmlTextStyleDefaults::default();
+    };
+    let color = resolve_color_rgba_ex(font_ref, theme, None).map(|(c, _)| c);
+    let font_family = match attr_str(font_ref, "idx") {
+        Some("major") => theme.resolve_font("+mj-lt").map(str::to_owned),
+        Some("minor") => theme.resolve_font("+mn-lt").map(str::to_owned),
+        _ => None,
+    };
+    DmlTextStyleDefaults { color, font_family }
 }
 
 fn resolve_composite_wsp_into<'a, 'b>(
@@ -2106,8 +2288,11 @@ fn resolve_composite_wsp_into<'a, 'b>(
     let child_rect = tx.map_rect_aabb(x, y, cx, cy);
     if !child_rect.x0.is_finite()
         || !child_rect.y0.is_finite()
-        || w_pt <= 0.0
-        || h_pt <= 0.0
+        || !child_rect.x1.is_finite()
+        || !child_rect.y1.is_finite()
+        || w_pt < 0.0
+        || h_pt < 0.0
+        || (w_pt <= 0.0 && h_pt <= 0.0)
     {
         return;
     }
@@ -2119,18 +2304,29 @@ fn resolve_composite_wsp_into<'a, 'b>(
     let flip_h = attr_bool(xfrm, "flipH");
     let flip_v = attr_bool(xfrm, "flipV");
 
-    let app = resolve_shape_appearance(
+    let style_el = find_child_local(wsp, "style");
+    let mut app = resolve_shape_appearance(
         sp_pr,
-        find_child_local(wsp, "style"),
+        style_el,
         ctx.part_id,
         ctx.theme,
         grp_fill,
     );
+    if app.shape_fill.is_none()
+        && let Some(bf) = find_child_local(wsp, "blipFill")
+    {
+        app.shape_fill = parse_sp_blip_fill(bf, ctx.part_id).map(Box::new);
+    }
+    let has_stroke =
+        (app.stroke_color.is_some() || app.stroke_fill.is_some()) && app.stroke_width_pt > 0.0;
+    if (w_pt <= 0.0 || h_pt <= 0.0) && !has_stroke {
+        return;
+    }
     let txbx_content = find_child_local(wsp, "txbx")
         .and_then(|t| find_child_local(t, "txbxContent"));
     if app.fill_color.is_none()
         && app.shape_fill.is_none()
-        && (app.stroke_color.is_none() && app.stroke_fill.is_none() || app.stroke_width_pt <= 0.0)
+        && !has_stroke
         && txbx_content.is_none()
         && find_child_local(wsp, "txBody").is_none()
     {
@@ -2178,36 +2374,39 @@ fn resolve_composite_wsp_into<'a, 'b>(
         if !blks.is_empty() {
             tbx_out.blocks = blks;
             tbx_out.local_rect = Some(Rect::new(0.0, 0.0, eff_w, eff_h));
+            tbx_out.transform = Some(compute_textbox_affine(local_rect, map_affine, tx, rot_deg));
         }
     } else if txbx_content.is_none()
         && let Some(tx_b) = dml_tx_body
     {
-        let (blks, _, eff_w, eff_h) = resolve_dml_txbody_blocks_el(
-            tx_b,
-            ctx.part_id,
-            wsp.id,
-            w_pt,
-            h_pt,
-            ctx.theme,
-            ctx.measurer,
+        let (tx_local_rect, tx_map_affine, tx_rot_deg) = resolve_tx_xfrm_or_shape(
+            find_child_local(wsp, "txXfrm"),
+            tx,
+            local_rect,
+            map_affine,
+            rot_deg,
         );
+        let defaults = resolve_style_text_defaults(style_el, ctx.theme);
+        let (blks, _, eff_w, eff_h) = resolve_dml_txbody_blocks_with_defaults(DmlTxBodyArgs {
+            tx_body: tx_b,
+            part_id: ctx.part_id,
+            drawing_id: wsp.id,
+            shape_w: tx_local_rect.width(),
+            shape_h: tx_local_rect.height(),
+            theme: ctx.theme,
+            measurer: ctx.measurer,
+            defaults,
+        });
         if !blks.is_empty() {
             tbx_out.blocks = blks;
             tbx_out.local_rect = Some(Rect::new(0.0, 0.0, eff_w, eff_h));
+            tbx_out.transform = Some(compute_textbox_affine(
+                tx_local_rect,
+                tx_map_affine,
+                tx,
+                tx_rot_deg,
+            ));
         }
-    }
-    if !tbx_out.blocks.is_empty() {
-        let c_local = local_rect.center();
-        let c_world = map_affine * c_local;
-        let eff_rot_deg = if tx.net_flip_h ^ tx.net_flip_v {
-            tx.net_rot_deg - rot_deg
-        } else {
-            tx.net_rot_deg + rot_deg
-        };
-        let text_affine = Affine::translate((c_world.x, c_world.y))
-            * Affine::rotate(eff_rot_deg.to_radians())
-            * Affine::translate((-c_local.x, -c_local.y));
-        tbx_out.transform = Some(text_affine.as_coeffs());
     }
 
     let runs = if !tbx_out.blocks.is_empty() {
@@ -4926,14 +5125,19 @@ struct DmlRunStyle {
     effects: Option<Arc<TextEffectsSpec>>,
 }
 
-fn parse_dml_rpr_effects(rpr: Option<&OoxmlElement>, theme: &ThemeCatalog) -> DmlRunStyle {
+fn parse_dml_rpr_effects_with_defaults(
+    rpr: Option<&OoxmlElement>,
+    theme: &ThemeCatalog,
+    defaults: &DmlTextStyleDefaults,
+) -> DmlRunStyle {
+    let default_color = defaults.color.unwrap_or_else(|| RgbColor::new(0, 0, 0));
     let Some(el) = rpr else {
         return DmlRunStyle {
             size_pt: 18.0,
             bold: false,
             italic: false,
-            font_family: None,
-            color: RgbColor::new(0, 0, 0),
+            font_family: defaults.font_family.clone(),
+            color: default_color,
             effects: None,
         };
     };
@@ -4950,8 +5154,9 @@ fn parse_dml_rpr_effects(rpr: Option<&OoxmlElement>, theme: &ThemeCatalog) -> Dm
             theme
                 .resolve_font(tf)
                 .map_or_else(|| tf.to_owned(), str::to_owned)
-        });
-    let mut color = RgbColor::new(0, 0, 0);
+        })
+        .or_else(|| defaults.font_family.clone());
+    let mut color = default_color;
     let mut effects = TextEffectsSpec::default();
     let mut has_fx = false;
     if find_child_local(el, "noFill").is_some() {
@@ -5012,14 +5217,25 @@ fn parse_dml_rpr_effects(rpr: Option<&OoxmlElement>, theme: &ThemeCatalog) -> Dm
     }
 }
 
+struct DmlParaRunCtx<'a> {
+    part_id: &'a PartId,
+    drawing_id: NodeId,
+    theme: &'a ThemeCatalog,
+    measurer: &'a dyn TextMeasurer,
+    font_scale: f32,
+    defaults: &'a DmlTextStyleDefaults,
+}
+
 fn collect_dml_para_runs(
     para: &OoxmlElement,
-    part_id: &PartId,
-    drawing_id: NodeId,
-    theme: &ThemeCatalog,
-    measurer: &dyn TextMeasurer,
-    font_scale: f32,
+    ctx: &DmlParaRunCtx<'_>,
 ) -> (Vec<PositionedRun>, f64, f64, f64) {
+    let part_id = ctx.part_id;
+    let drawing_id = ctx.drawing_id;
+    let theme = ctx.theme;
+    let measurer = ctx.measurer;
+    let font_scale = ctx.font_scale;
+    let def_rpr = find_child_local(para, "pPr").and_then(|pp| find_child_local(pp, "defRPr"));
     let mut runs = Vec::new();
     let mut cur_x = 0.0_f64;
     let mut max_asc = 0.0_f64;
@@ -5035,7 +5251,8 @@ fn collect_dml_para_runs(
         if text.is_empty() {
             continue;
         }
-        let mut style = parse_dml_rpr_effects(find_child_local(r_el, "rPr"), theme);
+        let rpr = find_child_local(r_el, "rPr").or(def_rpr);
+        let mut style = parse_dml_rpr_effects_with_defaults(rpr, theme, ctx.defaults);
         style.size_pt = (style.size_pt * font_scale).clamp(1.0, 200.0);
         let family = style.font_family.as_deref().unwrap_or("Calibri");
         let spec = FontFallbackSpec {
@@ -5116,6 +5333,17 @@ fn collect_dml_para_runs(
     (runs, cur_x, max_asc, max_desc)
 }
 
+struct DmlTxBodyArgs<'a> {
+    tx_body: &'a OoxmlElement,
+    part_id: &'a PartId,
+    drawing_id: NodeId,
+    shape_w: f64,
+    shape_h: f64,
+    theme: &'a ThemeCatalog,
+    measurer: Option<&'a dyn TextMeasurer>,
+    defaults: DmlTextStyleDefaults,
+}
+
 fn resolve_dml_txbody_blocks_expanded(
     container: &OoxmlElement,
     part_id: &PartId,
@@ -5128,21 +5356,28 @@ fn resolve_dml_txbody_blocks_expanded(
     let Some(tx_body) = find_descendant_named(container, "txBody") else {
         return (Arc::from([]), false, shape_w, shape_h);
     };
-    resolve_dml_txbody_blocks_el(
-        tx_body, part_id, drawing_id, shape_w, shape_h, theme, measurer,
-    )
+    resolve_dml_txbody_blocks_with_defaults(DmlTxBodyArgs {
+        tx_body,
+        part_id,
+        drawing_id,
+        shape_w,
+        shape_h,
+        theme,
+        measurer,
+        defaults: DmlTextStyleDefaults::default(),
+    })
 }
 
-fn resolve_dml_txbody_blocks_el(
-    tx_body: &OoxmlElement,
-    part_id: &PartId,
-    drawing_id: NodeId,
-    shape_w: f64,
-    shape_h: f64,
-    theme: &ThemeCatalog,
-    measurer: Option<&dyn TextMeasurer>,
+fn resolve_dml_txbody_blocks_with_defaults(
+    args: DmlTxBodyArgs<'_>,
 ) -> (Arc<[BlockBox]>, bool, f64, f64) {
-    let Some(measurer) = measurer else {
+    let tx_body = args.tx_body;
+    let part_id = args.part_id;
+    let drawing_id = args.drawing_id;
+    let shape_w = args.shape_w;
+    let shape_h = args.shape_h;
+    let theme = args.theme;
+    let Some(measurer) = args.measurer else {
         return (Arc::from([]), false, shape_w, shape_h);
     };
     let body_pr = find_child_local(tx_body, "bodyPr");
@@ -5156,6 +5391,14 @@ fn resolve_dml_txbody_blocks_el(
         inner_w
     };
     let sp_mult = (1.0 - f64::from(props.ln_spc_reduction)).clamp(0.05, 1.0);
+    let run_ctx = DmlParaRunCtx {
+        part_id,
+        drawing_id,
+        theme,
+        measurer,
+        font_scale: props.font_scale,
+        defaults: &args.defaults,
+    };
 
     let mut lines = Vec::new();
     let mut cur_y = 0.0_f64;
@@ -5166,14 +5409,7 @@ fn resolve_dml_txbody_blocks_el(
         if p_el.local_name.as_ref() != "p" {
             continue;
         }
-        let (mut runs, line_w, asc, desc) = collect_dml_para_runs(
-            p_el,
-            part_id,
-            drawing_id,
-            theme,
-            measurer,
-            props.font_scale,
-        );
+        let (mut runs, line_w, asc, desc) = collect_dml_para_runs(p_el, &run_ctx);
         if runs.is_empty() {
             continue;
         }

@@ -2418,6 +2418,13 @@ fn hash_image_effects(h: &mut LayoutHasher, effects: &rocx_contracts::ImageEffec
 
 fn hash_diagram_shape_image(h: &mut LayoutHasher, img: &crate::smartart::DiagramShapeImage) {
     h.write_str(&img.embed_rel_id);
+    match &img.source_part_id {
+        None => h.write_u8(0),
+        Some(pid) => {
+            h.write_u8(1);
+            h.write_str(pid.as_str());
+        }
+    }
     h.write_f64(img.crop.left);
     h.write_f64(img.crop.top);
     h.write_f64(img.crop.right);
@@ -3410,6 +3417,7 @@ mod tests {
 
         let base_img = crate::smartart::DiagramShapeImage {
             embed_rel_id: Arc::from("rId1"),
+            source_part_id: None,
             crop: crate::drawing::CropRectFraction::default(),
             opacity: 1.0,
             rotation_deg: 0.0,
@@ -3433,6 +3441,10 @@ mod tests {
         let mutated_imgs = [
             crate::smartart::DiagramShapeImage {
                 embed_rel_id: Arc::from("rId2"),
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                source_part_id: Some(PartId::new("word/diagrams/drawing1.xml").unwrap()),
                 ..base_img.clone()
             },
             crate::smartart::DiagramShapeImage {

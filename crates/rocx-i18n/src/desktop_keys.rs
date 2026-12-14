@@ -2225,12 +2225,17 @@ pub const DESKTOP_EN_KEYS: &[(&str, &str)] = &[
     ("dialogs.smartArt.demote", "Demote"),
     ("dialogs.smartArt.editTitle", "Edit SmartArt Graphic"),
     ("dialogs.smartArt.layout", "Diagram layout"),
+    ("dialogs.smartArt.layoutChevronProcess", "Chevron Process"),
     ("dialogs.smartArt.layoutCycle", "Cycle"),
     ("dialogs.smartArt.layoutHierarchy", "Hierarchy"),
     ("dialogs.smartArt.layoutList", "List"),
     ("dialogs.smartArt.layoutMatrix", "Matrix"),
+    ("dialogs.smartArt.layoutOrgChart", "Org Chart"),
+    ("dialogs.smartArt.layoutPictureAccentList", "Picture Accent List"),
     ("dialogs.smartArt.layoutProcess", "Process"),
     ("dialogs.smartArt.layoutPyramid", "Pyramid"),
+    ("dialogs.smartArt.layoutRadialVenn", "Radial Venn"),
+    ("dialogs.smartArt.layoutVerticalTimeline", "Vertical Timeline"),
     ("dialogs.smartArt.moveDown", "Move Down"),
     ("dialogs.smartArt.moveUp", "Move Up"),
     ("dialogs.smartArt.nodeLabel", "Node text"),
@@ -26707,6 +26712,26 @@ const DESKTOP_LOCALIZED_KEYS: &[(&str, [&str; 15])] = &[
         ],
     ),
     (
+        "dialogs.smartArt.layoutChevronProcess",
+        [
+            "عملية شيفرون",
+            "Chevron-Prozess",
+            "Chevron Process",
+            "Proceso de chevrón",
+            "Processus en chevrons",
+            "תהליך שברון",
+            "शेवरॉन प्रक्रिया",
+            "Proses Chevron",
+            "シェブロンプロセス",
+            "갈매기형 프로세스",
+            "Proces szewronowy",
+            "Processo em Chevron",
+            "Шевронный процесс",
+            "Şerit İşlem",
+            "V 形流程",
+        ],
+    ),
+    (
         "dialogs.smartArt.layoutCycle",
         [
             "دائري",
@@ -26787,6 +26812,46 @@ const DESKTOP_LOCALIZED_KEYS: &[(&str, [&str; 15])] = &[
         ],
     ),
     (
+        "dialogs.smartArt.layoutOrgChart",
+        [
+            "مخطط تنظيمي",
+            "Organigramm",
+            "Org Chart",
+            "Organigrama",
+            "Organigramme",
+            "תרשים ארגוני",
+            "संगठन चार्ट",
+            "Bagan Organisasi",
+            "組織図",
+            "조직도",
+            "Schemat organizacyjny",
+            "Organograma",
+            "Оргсхема",
+            "Kuruluş Şeması",
+            "组织结构图",
+        ],
+    ),
+    (
+        "dialogs.smartArt.layoutPictureAccentList",
+        [
+            "قائمة تمييز الصور",
+            "Bild-Akzentliste",
+            "Picture Accent List",
+            "Lista de énfasis con imagen",
+            "Liste avec accent d'image",
+            "רשימת הדגשת תמונה",
+            "चित्र एक्सेंट सूची",
+            "Daftar Aksen Gambar",
+            "画像アクセントリスト",
+            "그림 강조 목록",
+            "Lista z akcentem obrazu",
+            "Lista de Destaque de Imagem",
+            "Список с акцентом картинок",
+            "Resim Vurgulu Liste",
+            "图片强调列表",
+        ],
+    ),
+    (
         "dialogs.smartArt.layoutProcess",
         [
             "عملية",
@@ -26824,6 +26889,46 @@ const DESKTOP_LOCALIZED_KEYS: &[(&str, [&str; 15])] = &[
             "Пирамида",
             "Piramit",
             "棱锥图",
+        ],
+    ),
+    (
+        "dialogs.smartArt.layoutRadialVenn",
+        [
+            "مخطط فن الشعاعي",
+            "Radiales Venn-Diagramm",
+            "Radial Venn",
+            "Venn radial",
+            "Venn radial",
+            "דיאגרמת ון רדיאלית",
+            "रेडियल वेन",
+            "Venn Radial",
+            "放射ベン図",
+            "방사형 벤 다이어그램",
+            "Radialny diagram Venna",
+            "Venn Radial",
+            "Радиальная диаграмма Венна",
+            "Radyal Venn",
+            "辐射维恩图",
+        ],
+    ),
+    (
+        "dialogs.smartArt.layoutVerticalTimeline",
+        [
+            "جدول زمني عمودي",
+            "Vertikale Zeitleiste",
+            "Vertical Timeline",
+            "Línea de tiempo vertical",
+            "Chronologie verticale",
+            "ציר זמן אנכי",
+            "ऊर्ध्वाधर समयरेखा",
+            "Linimasa Vertikal",
+            "縦型タイムライン",
+            "세로 타임라인",
+            "Pionowa oś czasu",
+            "Linha do Tempo Vertical",
+            "Вертикальная шкала времени",
+            "Dikey Zaman Çizelgesi",
+            "垂直时间线",
         ],
     ),
     (
@@ -46200,12 +46305,17 @@ mod tests {
             "dialogs.smartArt.demote",
             "dialogs.smartArt.editTitle",
             "dialogs.smartArt.layout",
+            "dialogs.smartArt.layoutChevronProcess",
             "dialogs.smartArt.layoutCycle",
             "dialogs.smartArt.layoutHierarchy",
             "dialogs.smartArt.layoutList",
             "dialogs.smartArt.layoutMatrix",
+            "dialogs.smartArt.layoutOrgChart",
+            "dialogs.smartArt.layoutPictureAccentList",
             "dialogs.smartArt.layoutProcess",
             "dialogs.smartArt.layoutPyramid",
+            "dialogs.smartArt.layoutRadialVenn",
+            "dialogs.smartArt.layoutVerticalTimeline",
             "dialogs.smartArt.moveDown",
             "dialogs.smartArt.moveUp",
             "dialogs.smartArt.nodeLabel",
@@ -46281,7 +46391,7 @@ mod tests {
         ];
 
         assert_eq!(Locale::ALL.len(), 15);
-        assert_eq!(M18_DESKTOP_KEYS.len(), 245);
+        assert_eq!(M18_DESKTOP_KEYS.len(), 250);
         assert_m18_tables_sorted(M18_DESKTOP_KEYS);
         assert_m18_tables_sorted(M18_CATALOG_EXTRA_KEYS);
 
@@ -46455,12 +46565,17 @@ mod tests {
             "dialogs.smartArt.demote",
             "dialogs.smartArt.editTitle",
             "dialogs.smartArt.layout",
+            "dialogs.smartArt.layoutChevronProcess",
             "dialogs.smartArt.layoutCycle",
             "dialogs.smartArt.layoutHierarchy",
             "dialogs.smartArt.layoutList",
             "dialogs.smartArt.layoutMatrix",
+            "dialogs.smartArt.layoutOrgChart",
+            "dialogs.smartArt.layoutPictureAccentList",
             "dialogs.smartArt.layoutProcess",
             "dialogs.smartArt.layoutPyramid",
+            "dialogs.smartArt.layoutRadialVenn",
+            "dialogs.smartArt.layoutVerticalTimeline",
             "dialogs.smartArt.moveDown",
             "dialogs.smartArt.moveUp",
             "dialogs.smartArt.nodeLabel",
@@ -46496,6 +46611,20 @@ mod tests {
                     assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn phase4_task42_smartart_layout_keys_exist_across_all_locales() {
+        const TASK42_SMARTART_KEYS: &[&str] = &[
+            "dialogs.smartArt.layoutChevronProcess",
+            "dialogs.smartArt.layoutOrgChart",
+            "dialogs.smartArt.layoutPictureAccentList",
+            "dialogs.smartArt.layoutRadialVenn",
+            "dialogs.smartArt.layoutVerticalTimeline",
+        ];
+        for &key in TASK42_SMARTART_KEYS {
+            assert_m18_key_across_locales(key);
         }
     }
 

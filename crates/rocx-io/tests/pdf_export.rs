@@ -2272,4 +2272,150 @@ mod pdf_export {
             "missing VertWordArt in PDF ActualText"
         );
     }
+
+    #[test]
+    fn pdf_export_renders_smartart_drawing_xml_node_images_and_new_families() {
+        use rocx_contracts::{SmartArtColorPalette, SmartArtLayoutKind};
+        use rocx_store::{
+            CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_DRAWING, DGM_NS, DSP_NS, PIC_NS,
+            REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING, REL_TYPE_IMAGE, SmartArtNode,
+            SmartArtNodeRole, SmartArtSpec, TreeDocOp, TreeDocumentStore,
+        };
+
+        let png_2x2: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99,
+            0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
+                <Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Default Extension="png" ContentType="image/png"/>
+                <Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/>
+                <Override PartName="/word/diagrams/data1.xml" ContentType="{CONTENT_TYPE_DIAGRAM_DATA}"/>
+                <Override PartName="/word/diagrams/drawing1.xml" ContentType="{CONTENT_TYPE_DIAGRAM_DRAWING}"/>
+            </Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdDm" Type="{REL_TYPE_DIAGRAM_DATA}" Target="diagrams/data1.xml"/></Relationships>"#
+        );
+        let data_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdDrw" Type="{REL_TYPE_DIAGRAM_DRAWING}" Target="drawing1.xml"/></Relationships>"#
+        );
+        let drw_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdNodePic" Type="{REL_TYPE_IMAGE}" Target="../media/node_pdf.png"/></Relationships>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:dgm="{DGM_NS}">
+                <w:body>
+                    <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+                        <wp:extent cx="2743200" cy="1371600"/>
+                        <wp:docPr id="1" name="SmartArtPdf"/>
+                        <a:graphic><a:graphicData uri="{DGM_NS}"><dgm:relIds r:dm="rIdDm"/></a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r></w:p>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let data_xml = format!(
+            r#"<dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{A_NS}" xmlns:dsp="{DSP_NS}">
+                <dgm:ptLst>
+                    <dgm:pt modelId="{{0}}" type="doc"><dgm:prSet loCatId="list"/></dgm:pt>
+                    <dgm:pt modelId="{{1}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>NodePhoto</a:t></a:r></a:p></dgm:t></dgm:pt>
+                </dgm:ptLst>
+                <dgm:cxnLst><dgm:cxn modelId="{{2}}" type="parOf" srcId="{{0}}" destId="{{1}}" srcOrd="0"/></dgm:cxnLst>
+                <dgm:extLst><dgm:ext uri="{DSP_NS}"><dsp:dataModelExt relId="rIdDrw"/></dgm:ext></dgm:extLst>
+            </dgm:dataModel>"#
+        );
+        let drawing_xml = format!(
+            r#"<dsp:drawing xmlns:dsp="{DSP_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}" xmlns:pic="{PIC_NS}">
+                <dsp:spTree>
+                    <dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr>
+                    <dsp:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2743200" cy="1371600"/><a:chOff x="0" y="0"/><a:chExt cx="2743200" cy="1371600"/></a:xfrm></dsp:grpSpPr>
+                    <dsp:sp>
+                        <dsp:nvSpPr><dsp:cNvPr id="1" name="Card"/><dsp:cNvSpPr/></dsp:nvSpPr>
+                        <dsp:spPr><a:xfrm><a:off x="914400" y="114300"/><a:ext cx="1600200" cy="1143000"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="1D4ED8"/></a:solidFill></dsp:spPr>
+                        <dsp:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr sz="1100" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>NodePhoto</a:t></a:r></a:p></dsp:txBody>
+                    </dsp:sp>
+                    <pic:pic>
+                        <pic:nvPicPr><pic:cNvPr id="2" name="NodeImg"/><pic:cNvPicPr/></pic:nvPicPr>
+                        <pic:blipFill><a:blip r:embed="rIdNodePic"/></pic:blipFill>
+                        <pic:spPr><a:xfrm><a:off x="114300" y="228600"/><a:ext cx="685800" cy="685800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
+                    </pic:pic>
+                </dsp:spTree>
+            </dsp:drawing>"#
+        );
+        let zip_bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/diagrams/_rels/data1.xml.rels".to_owned(), data_rels.as_bytes()),
+            ("word/diagrams/_rels/drawing1.xml.rels".to_owned(), drw_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/diagrams/data1.xml".to_owned(), data_xml.as_bytes()),
+            ("word/diagrams/drawing1.xml".to_owned(), drawing_xml.as_bytes()),
+            ("word/media/node_pdf.png".to_owned(), &png_2x2),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip_bytes, &ResourceLimits::DEFAULT).unwrap();
+        let mut store = TreeDocumentStore::new(pkg);
+        let p0 = store.index().paragraphs()[0];
+        store
+            .transact([TreeDocOp::InsertSmartArt {
+                paragraph_id: p0,
+                offset: 0,
+                spec: SmartArtSpec {
+                    layout: SmartArtLayoutKind::OrgChart,
+                    palette: SmartArtColorPalette::Colorful,
+                    width_emu: 3_657_600,
+                    height_emu: 1_828_800,
+                    nodes: vec![SmartArtNode {
+                        id: "ceo".to_owned(),
+                        label: "Lead".to_owned(),
+                        role: SmartArtNodeRole::Subordinate,
+                        children: vec![SmartArtNode {
+                            id: "asst".to_owned(),
+                            label: "Advisor".to_owned(),
+                            role: SmartArtNodeRole::Assistant,
+                            children: Vec::new(),
+                        }],
+                    }],
+                },
+                anchor: None,
+            }])
+            .expect("insert orgchart");
+
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer =
+            ShapedTextMeasurer::new(Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly)));
+        let pkg_snap = store.snapshot();
+        let layout =
+            layout_document_full(&pkg_snap, &measurer, None, &LayoutOptions::default())
+                .expect("layout");
+        let (pdf_bytes, warnings) = export_document_to_pdf(
+            &ExportContext {
+                package: &pkg_snap,
+                layout: Some(&layout),
+                fonts: Some(&fonts),
+            },
+            &ExportOptions::default(),
+        )
+        .expect("export pdf");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(pdf_bytes.starts_with(b"%PDF-1."));
+        let extracted = extract_pdf_text_via_cmaps(&pdf_bytes);
+        assert!(extracted.contains("NodePhoto"), "missing drawing1 text: {extracted:?}");
+        assert!(extracted.contains("Advisor"), "missing OrgChart text: {extracted:?}");
+        let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
+        assert!(
+            pdf_lossy.contains("/Subtype/Image") || pdf_lossy.contains("/Subtype /Image"),
+            "expected embedded SmartArt node image XObject in PDF"
+        );
+    }
 }

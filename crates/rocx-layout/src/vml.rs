@@ -2625,6 +2625,7 @@ fn emit_vml_group_leaf<'a, 'b, 'c>(
     let image = embed_rel_id.map(|rel_id| {
         Box::new(crate::smartart::DiagramShapeImage {
             embed_rel_id: rel_id,
+            source_part_id: None,
             crop: parse_vml_imagedata_crop(shape),
             opacity: 1.0,
             rotation_deg: eff_rot,

@@ -6436,11 +6436,13 @@ mod tests {
                             rocx_store::SmartArtNode {
                                 id: "n1".to_owned(),
                                 label: "Design".to_owned(),
+                                role: rocx_store::SmartArtNodeRole::Subordinate,
                                 children: Vec::new(),
                             },
                             rocx_store::SmartArtNode {
                                 id: "n2".to_owned(),
                                 label: "Verify".to_owned(),
+                                role: rocx_store::SmartArtNodeRole::Subordinate,
                                 children: Vec::new(),
                             },
                         ],

@@ -4826,7 +4826,10 @@ fn paint_diagram_shapes_for_drawing(
         if let Some(img) = &shape.image {
             let pic_drawing = DrawingBox {
                 node_id: drawing.node_id,
-                part_id: drawing.part_id.clone(),
+                part_id: img
+                    .source_part_id
+                    .clone()
+                    .unwrap_or_else(|| drawing.part_id.clone()),
                 embed_rel_id: Some(img.embed_rel_id.clone()),
                 rect: img.unrotated_image_rect.unwrap_or(shape.rect),
                 rotation_deg: img.rotation_deg,
@@ -10155,7 +10158,10 @@ mod tests {
             DiagramShapeBox, LayoutOptions, ThemeCatalog, layout_document_full,
             smartart::synthesize_smartart_shapes,
         };
-        use rocx_store::{OoxmlPackage, SmartArtNode, SmartArtSpec, TreeDocOp, TreeDocumentStore};
+        use rocx_store::{
+            OoxmlPackage, SmartArtNode, SmartArtNodeRole, SmartArtSpec, TreeDocOp,
+            TreeDocumentStore,
+        };
 
         use super::{PaintOptions, paint_diagram_shapes_preview, paint_document_layout};
         use crate::DisplayCommand;
@@ -10170,6 +10176,11 @@ mod tests {
             SmartArtLayoutKind::Hierarchy,
             SmartArtLayoutKind::BasicMatrix,
             SmartArtLayoutKind::BasicPyramid,
+            SmartArtLayoutKind::RadialVenn,
+            SmartArtLayoutKind::OrgChart,
+            SmartArtLayoutKind::ChevronProcess,
+            SmartArtLayoutKind::PictureAccentList,
+            SmartArtLayoutKind::VerticalTimeline,
         ]
         .into_iter()
         .enumerate()
@@ -10181,7 +10192,7 @@ mod tests {
                 SmartArtColorPalette::Accent3,
                 SmartArtColorPalette::Monochrome,
                 SmartArtColorPalette::HighContrast,
-            ][idx];
+            ][idx % 6];
             let mut store = TreeDocumentStore::new(OoxmlPackage::new_blank());
             let p0 = store.index().paragraphs()[0];
             let spec = SmartArtSpec {
@@ -10193,20 +10204,24 @@ mod tests {
                     SmartArtNode {
                         id: "s1".to_owned(),
                         label: "Input".to_owned(),
+                        role: SmartArtNodeRole::Subordinate,
                         children: vec![SmartArtNode {
                             id: "s1a".to_owned(),
                             label: "Detail".to_owned(),
+                            role: SmartArtNodeRole::Assistant,
                             children: Vec::new(),
                         }],
                     },
                     SmartArtNode {
                         id: "s2".to_owned(),
                         label: "Process".to_owned(),
+                        role: SmartArtNodeRole::Subordinate,
                         children: Vec::new(),
                     },
                     SmartArtNode {
                         id: "s3".to_owned(),
                         label: "Output".to_owned(),
+                        role: SmartArtNodeRole::Subordinate,
                         children: Vec::new(),
                     },
                 ],
@@ -10274,7 +10289,7 @@ mod tests {
         use rocx_fonts::{BorrowedTextMeasurer, DiscoveryMode, FontRegistry};
         use rocx_layout::ThemeCatalog;
         use rocx_layout::smartart::synthesize_smartart_shapes;
-        use rocx_store::{SmartArtNode, SmartArtSpec};
+        use rocx_store::{SmartArtNode, SmartArtNodeRole, SmartArtSpec};
 
         use super::{paint_diagram_shapes_preview, relative_luma};
         use crate::DisplayCommand;
@@ -10287,6 +10302,7 @@ mod tests {
             .map(|i| SmartArtNode {
                 id: format!("n{i}"),
                 label: format!("Node {i}"),
+                role: SmartArtNodeRole::Subordinate,
                 children: Vec::new(),
             })
             .collect();
@@ -10348,6 +10364,165 @@ mod tests {
                 assert_eq!(pairs, 6);
             }
         }
+    }
+
+    #[test]
+    fn smartart_drawing_xml_node_images_resolve_via_drawing_rels_and_predecoded_cache() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use rocx_contracts::{PartId, ResourceLimits};
+        use rocx_fonts::{BorrowedTextMeasurer, DiscoveryMode, FontRegistry};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_DRAWING, CONTENT_TYPE_DOCUMENT_MAIN,
+            CONTENT_TYPE_RELS, DGM_NS, DRAWINGML_NS, DSP_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, PIC_NS, REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING, REL_TYPE_IMAGE,
+            REL_TYPE_OFFICE_DOCUMENT, RELS_NS, WML_NS, WP_NS, write_zip_deterministic,
+        };
+
+        use super::{
+            FidelityDiagnosticKind, PaintOptions, PredecodedMediaEntry, RasterImageData,
+            paint_document_layout_with_diagnostics,
+        };
+        use crate::DisplayCommand;
+
+        let png_1x1: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99,
+            0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
+                <Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Default Extension="png" ContentType="image/png"/>
+                <Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/>
+                <Override PartName="/word/diagrams/data1.xml" ContentType="{CONTENT_TYPE_DIAGRAM_DATA}"/>
+                <Override PartName="/word/diagrams/drawing1.xml" ContentType="{CONTENT_TYPE_DIAGRAM_DRAWING}"/>
+            </Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdDm" Type="{REL_TYPE_DIAGRAM_DATA}" Target="diagrams/data1.xml"/></Relationships>"#
+        );
+        let data_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdDrw" Type="{REL_TYPE_DIAGRAM_DRAWING}" Target="drawing1.xml"/></Relationships>"#
+        );
+        // Deliberately use rId1 on drawing1.xml.rels (absent from word/_rels/document.xml.rels).
+        let drw_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_IMAGE}" Target="../media/node_badge.png"/></Relationships>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}" xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:dgm="{DGM_NS}">
+                <w:body>
+                    <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+                        <wp:extent cx="2743200" cy="1371600"/>
+                        <wp:docPr id="1" name="SmartArtImg"/>
+                        <a:graphic><a:graphicData uri="{DGM_NS}"><dgm:relIds r:dm="rIdDm"/></a:graphicData></a:graphic>
+                    </wp:inline></w:drawing></w:r></w:p>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+        );
+        let data_xml = format!(
+            r#"<dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:dsp="{DSP_NS}">
+                <dgm:ptLst>
+                    <dgm:pt modelId="{{0}}" type="doc"><dgm:prSet loCatId="list"/></dgm:pt>
+                    <dgm:pt modelId="{{1}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Photo Card</a:t></a:r></a:p></dgm:t></dgm:pt>
+                </dgm:ptLst>
+                <dgm:cxnLst><dgm:cxn modelId="{{2}}" type="parOf" srcId="{{0}}" destId="{{1}}" srcOrd="0"/></dgm:cxnLst>
+                <dgm:extLst><dgm:ext uri="{DSP_NS}"><dsp:dataModelExt relId="rIdDrw"/></dgm:ext></dgm:extLst>
+            </dgm:dataModel>"#
+        );
+        let drawing_xml = format!(
+            r#"<dsp:drawing xmlns:dsp="{DSP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:r="{RELS_NS}" xmlns:pic="{PIC_NS}">
+                <dsp:spTree>
+                    <dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr>
+                    <dsp:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2743200" cy="1371600"/><a:chOff x="0" y="0"/><a:chExt cx="2743200" cy="1371600"/></a:xfrm></dsp:grpSpPr>
+                    <dsp:sp>
+                        <dsp:nvSpPr><dsp:cNvPr id="1" name="Card"/><dsp:cNvSpPr/></dsp:nvSpPr>
+                        <dsp:spPr><a:xfrm><a:off x="914400" y="114300"/><a:ext cx="1600200" cy="1143000"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="2563EB"/></a:solidFill></dsp:spPr>
+                        <dsp:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr sz="1100"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>Photo Card</a:t></a:r></a:p></dsp:txBody>
+                    </dsp:sp>
+                    <pic:pic>
+                        <pic:nvPicPr><pic:cNvPr id="2" name="Badge"/><pic:cNvPicPr/></pic:nvPicPr>
+                        <pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill>
+                        <pic:spPr><a:xfrm><a:off x="114300" y="228600"/><a:ext cx="685800" cy="685800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
+                    </pic:pic>
+                </dsp:spTree>
+            </dsp:drawing>"#
+        );
+        let zip_bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/diagrams/_rels/data1.xml.rels".to_owned(), data_rels.as_bytes()),
+            ("word/diagrams/_rels/drawing1.xml.rels".to_owned(), drw_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/diagrams/data1.xml".to_owned(), data_xml.as_bytes()),
+            ("word/diagrams/drawing1.xml".to_owned(), drawing_xml.as_bytes()),
+            ("word/media/node_badge.png".to_owned(), &png_1x1),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip_bytes, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+        let measurer = BorrowedTextMeasurer::new(&fonts);
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+
+        let (pages, _sem, diags) =
+            paint_document_layout_with_diagnostics(&layout, &pkg, &fonts, &PaintOptions::default())
+                .unwrap();
+        assert!(
+            !diags
+                .entries()
+                .iter()
+                .any(|d| d.kind == FidelityDiagnosticKind::MissingMediaRelationship),
+            "unexpected MissingMediaRelationship: {:?}",
+            diags.entries()
+        );
+        let draw_imgs = pages[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::DrawImage { .. }))
+            .count();
+        assert_eq!(draw_imgs, 1, "expected 1 DrawImage from drawing1.xml.rels");
+
+        // Also confirm strict_predecoded_media mode finds the predecoded image via drawing1.xml.rels.
+        let mut predecoded = BTreeMap::new();
+        predecoded.insert(
+            PartId::new("word/media/node_badge.png").unwrap(),
+            PredecodedMediaEntry::Raster {
+                raster: Arc::new(RasterImageData {
+                    id: 1,
+                    width_px: 1,
+                    height_px: 1,
+                    rgba8: Arc::from(vec![255, 0, 0, 255]),
+                }),
+                dpi: None,
+            },
+        );
+        let strict_opts = PaintOptions {
+            predecoded_media: Some(Arc::new(predecoded)),
+            strict_predecoded_media: true,
+            ..PaintOptions::default()
+        };
+        let (strict_pages, _strict_sem, strict_diags) =
+            paint_document_layout_with_diagnostics(&layout, &pkg, &fonts, &strict_opts).unwrap();
+        assert!(strict_diags.entries().is_empty());
+        assert_eq!(
+            strict_pages[0]
+                .commands
+                .iter()
+                .filter(|c| matches!(c, DisplayCommand::DrawImage { .. }))
+                .count(),
+            1
+        );
     }
 
     #[test]

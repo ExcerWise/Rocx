@@ -30,7 +30,8 @@ use rocx_store::{
     MasterSplitSpec, MediaPosterImage, NodeKind, NoteKind, OoxmlElement, OoxmlNode, OoxmlPackage,
     OoxmlPart, PackageKind, PageFieldKind, PartIndex, SectionBreakType, SectionPageSetupSpec,
     ShapeInsertSpec, ShapeSummary, ShapeTextInsets, ShapeUpdateSpec, ShapeVerticalAnchor,
-    SmartArtNode, SmartArtSpec, StoreRejection, StoryScope, TableAlignment, TableBorderEdge,
+    SmartArtNode, SmartArtNodeRole, SmartArtSpec, StoreRejection, StoryScope, TableAlignment,
+    TableBorderEdge,
     TableBorderWrite, TableCellHorizontalAlignment, TableCellMarginsSpec,
     TableCellVerticalAlignment, TableFloatingPositionSpec, TableLookSpec, TableRowHeightRule,
     TableSortKey, TableSortSpec, TableWidthUnit, TargetMode, TemplateApplyOptions, TocEntry,
@@ -10948,7 +10949,7 @@ fn parse_smartart_node_value(
     let obj = val.as_object().ok_or_else(|| {
         CommandError::BadRequest("SmartArt node must be a JSON object".to_owned())
     })?;
-    reject_unknown_keys(obj, &["id", "label", "children"])?;
+    reject_unknown_keys(obj, &["id", "label", "role", "children"])?;
     let id = match opt_str(obj, "id")? {
         Some(raw) if !raw.trim().is_empty() => raw.to_owned(),
         _ => {
@@ -10957,6 +10958,12 @@ fn parse_smartart_node_value(
         }
     };
     let label = opt_str(obj, "label")?.unwrap_or("").to_owned();
+    let role = match opt_str(obj, "role")? {
+        None => SmartArtNodeRole::Subordinate,
+        Some(raw) => SmartArtNodeRole::from_role_str(raw).ok_or_else(|| {
+            CommandError::BadRequest(format!("unknown SmartArt node role `{raw}`"))
+        })?,
+    };
     let children = match obj.get("children") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(arr)) => {
@@ -10975,6 +10982,7 @@ fn parse_smartart_node_value(
     Ok(SmartArtNode {
         id,
         label,
+        role,
         children,
     })
 }
@@ -10993,11 +11001,20 @@ fn parse_smartart_nodes_array(val: &Value) -> Result<Vec<SmartArtNode>, CommandE
 
 fn smartart_node_to_json(node: &SmartArtNode) -> Value {
     let children: Vec<Value> = node.children.iter().map(smartart_node_to_json).collect();
-    json!({
-        "id": node.id,
-        "label": node.label,
-        "children": children,
-    })
+    if node.role == SmartArtNodeRole::Assistant {
+        json!({
+            "id": node.id,
+            "label": node.label,
+            "role": "assistant",
+            "children": children,
+        })
+    } else {
+        json!({
+            "id": node.id,
+            "label": node.label,
+            "children": children,
+        })
+    }
 }
 
 fn smartart_spec_to_json(drawing_id: NodeId, spec: &SmartArtSpec) -> Value {
@@ -19205,6 +19222,47 @@ mod tests {
             inspected.data["nodes"][0]["children"][0]["label"].as_str(),
             Some("Team A")
         );
+
+        let org_updated = exec(
+            &mut session,
+            "smartArt.update",
+            json!({
+                "drawingId": did,
+                "layout": "orgChart",
+                "nodes": [
+                    {
+                        "id": "ceo",
+                        "label": "CEO",
+                        "children": [
+                            { "id": "ea", "label": "Advisor", "role": "assistant", "children": [] },
+                            { "id": "vp", "label": "VP", "role": "subordinate", "children": [] }
+                        ]
+                    }
+                ]
+            }),
+        )
+        .expect("smartArt.update orgChart");
+        assert_eq!(org_updated.data["layout"].as_str(), Some("orgChart"));
+        assert_eq!(
+            org_updated.data["nodes"][0]["children"][0]["role"].as_str(),
+            Some("assistant")
+        );
+        assert!(org_updated.data["nodes"][0]["children"][1].get("role").is_none());
+
+        for layout_id in [
+            "radialVenn",
+            "chevronProcess",
+            "pictureAccentList",
+            "verticalTimeline",
+        ] {
+            let res = exec(
+                &mut session,
+                "smartArt.update",
+                json!({ "drawingId": did, "layout": layout_id }),
+            )
+            .expect("update new layout");
+            assert_eq!(res.data["layout"].as_str(), Some(layout_id));
+        }
     }
 
     #[test]

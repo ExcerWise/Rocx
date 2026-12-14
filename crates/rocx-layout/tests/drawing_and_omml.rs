@@ -2331,7 +2331,8 @@ fn smartart_all_six_layouts_synthesize_deterministically() {
         layout_document_incremental,
     };
     use rocx_store::{
-        SmartArtNode, SmartArtSpec, StoryScope, TransactionOptions, TreeDocOp, TreePackageStore,
+        SmartArtNode, SmartArtNodeRole, SmartArtSpec, StoryScope, TransactionOptions, TreeDocOp,
+        TreePackageStore,
     };
 
     let measurer = bundled_measurer();
@@ -2344,6 +2345,11 @@ fn smartart_all_six_layouts_synthesize_deterministically() {
         SmartArtLayoutKind::Hierarchy,
         SmartArtLayoutKind::BasicMatrix,
         SmartArtLayoutKind::BasicPyramid,
+        SmartArtLayoutKind::RadialVenn,
+        SmartArtLayoutKind::OrgChart,
+        SmartArtLayoutKind::ChevronProcess,
+        SmartArtLayoutKind::PictureAccentList,
+        SmartArtLayoutKind::VerticalTimeline,
     ]
     .into_iter()
     .enumerate()
@@ -2355,7 +2361,7 @@ fn smartart_all_six_layouts_synthesize_deterministically() {
             SmartArtColorPalette::Accent3,
             SmartArtColorPalette::Monochrome,
             SmartArtColorPalette::HighContrast,
-        ][idx];
+        ][idx % 6];
         let pkg = OoxmlPackage::new_blank();
         let mut store = TreePackageStore::new(pkg);
         let p0 = store.body().index().paragraphs()[0];
@@ -2368,25 +2374,30 @@ fn smartart_all_six_layouts_synthesize_deterministically() {
                 SmartArtNode {
                     id: "n1".to_owned(),
                     label: "Alpha".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
                     children: vec![SmartArtNode {
                         id: "n1a".to_owned(),
                         label: "Sub A".to_owned(),
+                        role: SmartArtNodeRole::Assistant,
                         children: Vec::new(),
                     }],
                 },
                 SmartArtNode {
                     id: "n2".to_owned(),
                     label: "Beta".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
                     children: Vec::new(),
                 },
                 SmartArtNode {
                     id: "n3".to_owned(),
                     label: "Gamma".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
                     children: Vec::new(),
                 },
                 SmartArtNode {
                     id: "n4".to_owned(),
                     label: "Delta".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
                     children: Vec::new(),
                 },
             ],
@@ -4008,4 +4019,540 @@ fn assert_fix_round1_group_and_multi(
     } else {
         panic!("expected anchor paragraph");
     }
+}
+
+fn find_first_drawing_id(pkg: &OoxmlPackage) -> rocx_contracts::NodeId {
+    let main_part = pkg.main_part();
+    let mut stack = vec![&main_part.root];
+    while let Some(el) = stack.pop() {
+        if el.kind == rocx_store::NodeKind::Drawing {
+            return el.id;
+        }
+        for c in el.children.iter().rev() {
+            if let Some(ce) = c.as_element() {
+                stack.push(ce);
+            }
+        }
+    }
+    panic!("expected <w:drawing> node");
+}
+
+#[test]
+fn smartart_direct_drawing_xml_renders_groups_txxfrm_images_and_scaling() {
+    use rocx_contracts::PartId;
+    use rocx_layout::ShapeFill;
+    use rocx_store::{
+        CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_DRAWING, DGM_NS, DSP_NS,
+        REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING,
+    };
+
+    let png_1x1: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8,
+        0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let data_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{A_NS}" xmlns:dsp="{DSP_NS}">
+            <dgm:ptLst>
+                <dgm:pt modelId="{{DOC}}" type="doc"><dgm:prSet loCatId="process"/></dgm:pt>
+                <dgm:pt modelId="{{N1}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Node One</a:t></a:r></a:p></dgm:t></dgm:pt>
+                <dgm:pt modelId="{{N2}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Grouped Two</a:t></a:r></a:p></dgm:t></dgm:pt>
+            </dgm:ptLst>
+            <dgm:cxnLst>
+                <dgm:cxn modelId="{{C1}}" type="parOf" srcId="{{DOC}}" destId="{{N1}}" srcOrd="0"/>
+                <dgm:cxn modelId="{{C2}}" type="parOf" srcId="{{DOC}}" destId="{{N2}}" srcOrd="1"/>
+            </dgm:cxnLst>
+            <dgm:extLst><dgm:ext uri="{DSP_NS}"><dsp:dataModelExt relId="rIdDrw"/></dgm:ext></dgm:extLst>
+        </dgm:dataModel>"#
+    );
+
+    // spTree natural coordinate space is 5_080_000 x 2_540_000 (400 x 200 pt),
+    // while Word <wp:extent> is 2_540_000 x 1_270_000 (200 x 100 pt) => exact 0.5x scaling!
+    let drawing_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dsp:drawing xmlns:dsp="{DSP_NS}" xmlns:a="{A_NS}" xmlns:r="{R_NS}" xmlns:pic="{PIC_NS}">
+            <dsp:spTree>
+                <dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr>
+                <dsp:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5080000" cy="2540000"/><a:chOff x="0" y="0"/><a:chExt cx="5080000" cy="2540000"/></a:xfrm></dsp:grpSpPr>
+                <dsp:sp modelId="{{N1}}">
+                    <dsp:nvSpPr><dsp:cNvPr id="1" name="Node1"/><dsp:cNvSpPr/></dsp:nvSpPr>
+                    <dsp:spPr>
+                        <a:xfrm><a:off x="127000" y="254000"/><a:ext cx="1905000" cy="1270000"/></a:xfrm>
+                        <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+                        <a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="1D4ED8"/></a:gs><a:gs pos="100000"><a:srgbClr val="3B82F6"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>
+                        <a:ln w="12700"><a:solidFill><a:srgbClr val="1E3A8A"/></a:solidFill></a:ln>
+                    </dsp:spPr>
+                    <dsp:style><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></dsp:style>
+                    <dsp:txBody>
+                        <a:bodyPr anchor="ctr"/>
+                        <a:lstStyle/>
+                        <a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="1400"/><a:t>Node One</a:t></a:r></a:p>
+                    </dsp:txBody>
+                    <dsp:txXfrm rot="5400000"><a:off x="127000" y="254000"/><a:ext cx="1905000" cy="1270000"/></dsp:txXfrm>
+                </dsp:sp>
+                <dsp:cxnSp>
+                    <dsp:nvCxnSpPr><dsp:cNvPr id="2" name="Arrow"/><dsp:cNvCxnSpPr/></dsp:nvCxnSpPr>
+                    <dsp:spPr>
+                        <a:xfrm><a:off x="2032000" y="889000"/><a:ext cx="635000" cy="0"/></a:xfrm>
+                        <a:prstGeom prst="line"><a:avLst/></a:prstGeom>
+                        <a:ln w="19050"><a:solidFill><a:srgbClr val="111827"/></a:solidFill><a:tailEnd type="triangle" w="med" len="med"/></a:ln>
+                    </dsp:spPr>
+                </dsp:cxnSp>
+                <dsp:grpSp>
+                    <dsp:nvGrpSpPr><dsp:cNvPr id="3" name="Grp"/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr>
+                    <dsp:grpSpPr><a:xfrm><a:off x="2667000" y="254000"/><a:ext cx="2286000" cy="2032000"/><a:chOff x="0" y="0"/><a:chExt cx="2286000" cy="2032000"/></a:xfrm></dsp:grpSpPr>
+                    <dsp:sp modelId="{{N2}}">
+                        <dsp:nvSpPr><dsp:cNvPr id="4" name="Node2"/><dsp:cNvSpPr/></dsp:nvSpPr>
+                        <dsp:spPr>
+                            <a:xfrm><a:off x="0" y="0"/><a:ext cx="2286000" cy="1016000"/></a:xfrm>
+                            <a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>
+                            <a:solidFill><a:srgbClr val="10B981"/></a:solidFill>
+                        </dsp:spPr>
+                        <dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="1100"/><a:t>Grouped Two</a:t></a:r></a:p></dsp:txBody>
+                    </dsp:sp>
+                    <pic:pic>
+                        <pic:nvPicPr><pic:cNvPr id="5" name="NodeIcon"/><pic:cNvPicPr/></pic:nvPicPr>
+                        <pic:blipFill><a:blip r:embed="rIdNodeImg"/></pic:blipFill>
+                        <pic:spPr>
+                            <a:xfrm><a:off x="0" y="1143000"/><a:ext cx="635000" cy="635000"/></a:xfrm>
+                            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                        </pic:spPr>
+                    </pic:pic>
+                    <dsp:sp>
+                        <dsp:nvSpPr><dsp:cNvPr id="6" name="BlipCard"/><dsp:cNvSpPr/></dsp:nvSpPr>
+                        <dsp:spPr>
+                            <a:xfrm><a:off x="762000" y="1143000"/><a:ext cx="635000" cy="635000"/></a:xfrm>
+                            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                            <a:blipFill><a:blip r:embed="rIdNodeImg"/></a:blipFill>
+                        </dsp:spPr>
+                    </dsp:sp>
+                </dsp:grpSp>
+            </dsp:spTree>
+        </dsp:drawing>"#
+    );
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:dgm="{DGM_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+                    <wp:extent cx="2540000" cy="1270000"/>
+                    <wp:docPr id="88" name="RichSmartArt"/>
+                    <a:graphic><a:graphicData uri="{DGM_NS}">
+                        <dgm:relIds r:dm="rIdDm"/>
+                    </a:graphicData></a:graphic>
+                </wp:inline></w:drawing></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let extras = [
+        ExtraPart {
+            part_path: "word/diagrams/data1.xml",
+            rel_id: Some("rIdDm"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DATA),
+            target: Some("diagrams/data1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DATA),
+            bytes: data_xml.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/diagrams/drawing1.xml",
+            rel_id: Some("rIdDrw"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DRAWING),
+            target: Some("drawing1.xml"),
+            owner_part_rels: Some("word/diagrams/_rels/data1.xml.rels"),
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DRAWING),
+            bytes: drawing_xml.clone().into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/media/node_icon.png",
+            rel_id: Some("rIdNodeImg"),
+            rel_type: Some(REL_TYPE_IMAGE),
+            target: Some("../media/node_icon.png"),
+            owner_part_rels: Some("word/diagrams/_rels/drawing1.xml.rels"),
+            content_type: None,
+            bytes: png_1x1.clone(),
+        },
+    ];
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let did = find_first_drawing_id(&pkg);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let db = find_inline_drawing_box(&layout, did);
+    assert!((db.rect.width() - 200.0).abs() < 0.5);
+    assert!((db.rect.height() - 100.0).abs() < 0.5);
+    // Node1 + ArrowShaft + ArrowHead + Grouped Node2 + pic:pic + BlipCard = 6 shapes.
+    assert_eq!(db.diagram_shapes.len(), 6, "shapes: {:?}", db.diagram_shapes.len());
+
+    let drawing1_id = PartId::new("word/diagrams/drawing1.xml").unwrap();
+    // Shape 0: scaled by 0.5x into 200x100pt box, rotated txXfrm, gradFill, lt1 style fontRef.
+    let s0 = &db.diagram_shapes[0];
+    let s0_local_x = s0.rect.x0 - db.rect.x0;
+    assert!((s0_local_x - 5.0).abs() < 0.5, "scaled x0={s0_local_x}");
+    assert!((s0.rect.width() - 75.0).abs() < 0.5, "scaled w={}", s0.rect.width());
+    assert!(matches!(s0.shape_fill.as_deref(), Some(ShapeFill::LinearGradient { .. })));
+    let s0_ex = s0.style_extras.as_ref().expect("txBody extras");
+    assert!(!s0_ex.composite_textbox_blocks.is_empty());
+    assert!(s0_ex.composite_textbox_transform.is_some());
+
+    // Shape 1 & 2: connector shaft + filled triangle arrowhead.
+    assert!(db.diagram_shapes[1].stroke_color.is_some());
+    assert!(db.diagram_shapes[2].fill_color.is_some());
+    assert!(db.diagram_shapes[2].vector_path.is_some());
+
+    // Shape 4: pic:pic image resolves against word/diagrams/drawing1.xml!
+    let pic_img = db.diagram_shapes[4].image.as_ref().expect("pic image");
+    assert_eq!(pic_img.embed_rel_id.as_ref(), "rIdNodeImg");
+    assert_eq!(pic_img.source_part_id.as_ref(), Some(&drawing1_id));
+
+    // Shape 5: dsp:sp blipFill also resolves against word/diagrams/drawing1.xml!
+    assert!(matches!(
+        db.diagram_shapes[5].shape_fill.as_deref(),
+        Some(ShapeFill::Blip { part_id, rel_id, .. })
+            if *part_id == drawing1_id && rel_id.as_ref() == "rIdNodeImg"
+    ));
+
+    // Verify sibling document.xml.rels lookup (without dataModelExt or data1.xml.rels) also finds drawing1.xml.
+    let data_no_ext = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{A_NS}">
+            <dgm:ptLst>
+                <dgm:pt modelId="{{DOC}}" type="doc"><dgm:prSet loCatId="process"/></dgm:pt>
+                <dgm:pt modelId="{{N1}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Node One</a:t></a:r></a:p></dgm:t></dgm:pt>
+                <dgm:pt modelId="{{N2}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Grouped Two</a:t></a:r></a:p></dgm:t></dgm:pt>
+            </dgm:ptLst>
+            <dgm:cxnLst>
+                <dgm:cxn modelId="{{C1}}" type="parOf" srcId="{{DOC}}" destId="{{N1}}" srcOrd="0"/>
+                <dgm:cxn modelId="{{C2}}" type="parOf" srcId="{{DOC}}" destId="{{N2}}" srcOrd="1"/>
+            </dgm:cxnLst>
+        </dgm:dataModel>"#
+    );
+    let sibling_extras = [
+        ExtraPart {
+            part_path: "word/diagrams/data1.xml",
+            rel_id: Some("rIdDm"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DATA),
+            target: Some("diagrams/data1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DATA),
+            bytes: data_no_ext.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/diagrams/drawing1.xml",
+            rel_id: Some("rIdDrwOwner"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DRAWING),
+            target: Some("diagrams/drawing1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DRAWING),
+            bytes: drawing_xml.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/media/node_icon.png",
+            rel_id: Some("rIdNodeImg"),
+            rel_type: Some(REL_TYPE_IMAGE),
+            target: Some("../media/node_icon.png"),
+            owner_part_rels: Some("word/diagrams/_rels/drawing1.xml.rels"),
+            content_type: None,
+            bytes: png_1x1,
+        },
+    ];
+    let sibling_pkg = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &sibling_extras,
+    );
+    let sib_did = find_first_drawing_id(&sibling_pkg);
+    let sib_layout =
+        layout_document_full(&sibling_pkg, &measurer, None, &LayoutOptions::default())
+            .expect("sibling layout");
+    let sib_db = find_inline_drawing_box(&sib_layout, sib_did);
+    assert_eq!(sib_db.diagram_shapes.len(), 6);
+}
+
+#[test]
+fn smartart_stale_or_invalidated_drawing_xml_falls_back_to_synthesis() {
+    use rocx_store::{
+        CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_DRAWING, DGM_NS, DSP_NS,
+        REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING,
+    };
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:dgm="{DGM_NS}">
+            <w:body>
+                <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">
+                    <wp:extent cx="3657600" cy="2286000"/>
+                    <wp:docPr id="9" name="StaleSmartArt"/>
+                    <a:graphic><a:graphicData uri="{DGM_NS}"><dgm:relIds r:dm="rIdDm"/></a:graphicData></a:graphic>
+                </wp:inline></w:drawing></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let stale_drawing_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dsp:drawing xmlns:dsp="{DSP_NS}" xmlns:a="{A_NS}">
+            <dsp:spTree>
+                <dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr>
+                <dsp:grpSpPr/>
+                <dsp:sp><dsp:nvSpPr><dsp:cNvPr id="1" name="S1"/><dsp:cNvSpPr/></dsp:nvSpPr>
+                    <dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="CCCCCC"/></a:solidFill></dsp:spPr>
+                    <dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Stale Old Label</a:t></a:r></a:p></dsp:txBody>
+                </dsp:sp>
+            </dsp:spTree>
+        </dsp:drawing>"#
+    );
+    let fresh_data_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{A_NS}" xmlns:dsp="{DSP_NS}">
+            <dgm:ptLst>
+                <dgm:pt modelId="{{DOC}}" type="doc"><dgm:prSet loCatId="process"/></dgm:pt>
+                <dgm:pt modelId="{{N1}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Fresh Edited</a:t></a:r></a:p></dgm:t></dgm:pt>
+                <dgm:pt modelId="{{N2}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Step Two</a:t></a:r></a:p></dgm:t></dgm:pt>
+            </dgm:ptLst>
+            <dgm:cxnLst>
+                <dgm:cxn modelId="{{C1}}" type="parOf" srcId="{{DOC}}" destId="{{N1}}" srcOrd="0"/>
+                <dgm:cxn modelId="{{C2}}" type="parOf" srcId="{{DOC}}" destId="{{N2}}" srcOrd="1"/>
+            </dgm:cxnLst>
+            <dgm:extLst><dgm:ext uri="{DSP_NS}"><dsp:dataModelExt relId="rIdDrw"/></dgm:ext></dgm:extLst>
+        </dgm:dataModel>"#
+    );
+
+    let extras_stale = [
+        ExtraPart {
+            part_path: "word/diagrams/data1.xml",
+            rel_id: Some("rIdDm"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DATA),
+            target: Some("diagrams/data1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DATA),
+            bytes: fresh_data_xml.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/diagrams/drawing1.xml",
+            rel_id: Some("rIdDrw"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DRAWING),
+            target: Some("drawing1.xml"),
+            owner_part_rels: Some("word/diagrams/_rels/data1.xml.rels"),
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DRAWING),
+            bytes: stale_drawing_xml.clone().into_bytes(),
+        },
+    ];
+    let pkg_stale = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras_stale,
+    );
+    let did = find_first_drawing_id(&pkg_stale);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg_stale, &measurer, None, &LayoutOptions::default()).expect("lay");
+    let db = find_inline_drawing_box(&layout, did);
+    let synth_texts: String = db
+        .diagram_shapes
+        .iter()
+        .flat_map(|s| s.runs.iter())
+        .filter_map(|r| {
+            r.extras
+                .as_deref()
+                .and_then(|e| e.synthetic_text.as_deref())
+                .map(String::as_str)
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        synth_texts.contains("Fresh") && synth_texts.contains("Step"),
+        "expected fallback synthesis runs with fresh data*.xml text, got: {synth_texts:?}"
+    );
+    assert!(!synth_texts.contains("Stale Old Label"));
+
+    // Invalidated relId="" also triggers deterministic fallback even if labels happened to match.
+    let inv_data_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{A_NS}" xmlns:dsp="{DSP_NS}">
+            <dgm:ptLst>
+                <dgm:pt modelId="{{DOC}}" type="doc"><dgm:prSet loCatId="list"/></dgm:pt>
+                <dgm:pt modelId="{{N1}}" type="node"><dgm:t><a:bodyPr/><a:p><a:r><a:t>Stale Old Label</a:t></a:r></a:p></dgm:t></dgm:pt>
+            </dgm:ptLst>
+            <dgm:cxnLst><dgm:cxn modelId="{{C1}}" type="parOf" srcId="{{DOC}}" destId="{{N1}}" srcOrd="0"/></dgm:cxnLst>
+            <dgm:extLst><dgm:ext uri="{DSP_NS}"><dsp:dataModelExt relId=""/></dgm:ext></dgm:extLst>
+        </dgm:dataModel>"#
+    );
+    let extras_inv = [
+        ExtraPart {
+            part_path: "word/diagrams/data1.xml",
+            rel_id: Some("rIdDm"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DATA),
+            target: Some("diagrams/data1.xml"),
+            owner_part_rels: None,
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DATA),
+            bytes: inv_data_xml.into_bytes(),
+        },
+        ExtraPart {
+            part_path: "word/diagrams/drawing1.xml",
+            rel_id: Some("rIdDrw"),
+            rel_type: Some(REL_TYPE_DIAGRAM_DRAWING),
+            target: Some("drawing1.xml"),
+            owner_part_rels: Some("word/diagrams/_rels/data1.xml.rels"),
+            content_type: Some(CONTENT_TYPE_DIAGRAM_DRAWING),
+            bytes: stale_drawing_xml.into_bytes(),
+        },
+    ];
+    let pkg_inv = build_pkg(
+        &doc_xml,
+        &default_styles(),
+        &settings_with_mode(15),
+        &extras_inv,
+    );
+    let inv_did = find_first_drawing_id(&pkg_inv);
+    let inv_layout =
+        layout_document_full(&pkg_inv, &measurer, None, &LayoutOptions::default()).expect("lay");
+    let inv_db = find_inline_drawing_box(&inv_layout, inv_did);
+    // Synthesized BasicBlockList emits shape.runs (not composite_textbox_blocks).
+    assert!(inv_db.diagram_shapes.iter().any(|s| !s.runs.is_empty()));
+}
+
+#[test]
+fn smartart_all_eleven_families_and_org_chart_assistants_and_caps() {
+    use kurbo::Rect;
+    use rocx_contracts::{NodeId, PartId, ShapeStrokeDash, SmartArtColorPalette, SmartArtLayoutKind};
+    use rocx_layout::{ThemeCatalog, smartart::synthesize_smartart_shapes};
+    use rocx_store::{MAX_SMARTART_NODES, SmartArtNode, SmartArtNodeRole, SmartArtSpec};
+
+    let measurer = bundled_measurer();
+    let theme = ThemeCatalog::default();
+    let part_id = PartId::new("word/document.xml").unwrap();
+    let bounds = Rect::new(0.0, 0.0, 320.0, 200.0);
+
+    let all_layouts = [
+        SmartArtLayoutKind::BasicBlockList,
+        SmartArtLayoutKind::BasicProcess,
+        SmartArtLayoutKind::BasicCycle,
+        SmartArtLayoutKind::Hierarchy,
+        SmartArtLayoutKind::BasicMatrix,
+        SmartArtLayoutKind::BasicPyramid,
+        SmartArtLayoutKind::RadialVenn,
+        SmartArtLayoutKind::OrgChart,
+        SmartArtLayoutKind::ChevronProcess,
+        SmartArtLayoutKind::PictureAccentList,
+        SmartArtLayoutKind::VerticalTimeline,
+    ];
+    let sample_nodes = vec![
+        SmartArtNode {
+            id: "r1".to_owned(),
+            label: "Root".to_owned(),
+            role: SmartArtNodeRole::Subordinate,
+            children: vec![
+                SmartArtNode {
+                    id: "a1".to_owned(),
+                    label: "Advisor".to_owned(),
+                    role: SmartArtNodeRole::Assistant,
+                    children: Vec::new(),
+                },
+                SmartArtNode {
+                    id: "c1".to_owned(),
+                    label: "Child 1".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
+                    children: Vec::new(),
+                },
+            ],
+        },
+        SmartArtNode {
+            id: "r2".to_owned(),
+            label: "Phase 2".to_owned(),
+            role: SmartArtNodeRole::Subordinate,
+            children: Vec::new(),
+        },
+        SmartArtNode {
+            id: "r3".to_owned(),
+            label: "Phase 3".to_owned(),
+            role: SmartArtNodeRole::Subordinate,
+            children: Vec::new(),
+        },
+    ];
+
+    for layout in all_layouts {
+        let spec = SmartArtSpec {
+            layout,
+            palette: SmartArtColorPalette::Colorful,
+            width_emu: 4_064_000,
+            height_emu: 2_540_000,
+            nodes: sample_nodes.clone(),
+        };
+        let shapes = synthesize_smartart_shapes(
+            &spec,
+            bounds,
+            &theme,
+            Some(&measurer),
+            &part_id,
+            NodeId(1),
+        );
+        assert!(!shapes.is_empty(), "empty synthesis for {layout:?}");
+        for s in &shapes {
+            assert!(s.rect.x0 >= 0.0 && s.rect.y0 >= 0.0);
+            assert!(s.rect.x1 <= bounds.x1 + 1.0 && s.rect.y1 <= bounds.y1 + 1.0);
+        }
+        if layout == SmartArtLayoutKind::OrgChart {
+            // OrgChart renders the assistant card with a dashed stroke distinct from subordinate cards.
+            assert!(
+                shapes.iter().any(|s| s.stroke_dash == ShapeStrokeDash::Dash),
+                "expected dashed assistant card in OrgChart"
+            );
+        }
+        if layout == SmartArtLayoutKind::RadialVenn {
+            assert!(
+                shapes
+                    .iter()
+                    .any(|s| s.style_extras.as_ref().is_some_and(|e| e.fill_alpha < 0.9)),
+                "expected translucent overlapping circles in RadialVenn"
+            );
+        }
+    }
+
+    // Bounding cap check: 64 nodes + depth 7 truncates cleanly without panic.
+    let mut deep = SmartArtNode {
+        id: "d7".to_owned(),
+        label: "Depth7".to_owned(),
+        role: SmartArtNodeRole::Subordinate,
+        children: Vec::new(),
+    };
+    for lvl in (1..=6).rev() {
+        deep = SmartArtNode {
+            id: format!("d{lvl}"),
+            label: format!("Depth{lvl}"),
+            role: SmartArtNodeRole::Subordinate,
+            children: vec![deep],
+        };
+    }
+    let mut wide: Vec<SmartArtNode> = (0..MAX_SMARTART_NODES)
+        .map(|i| SmartArtNode {
+            id: format!("w{i}"),
+            label: format!("W{i}"),
+            role: SmartArtNodeRole::Subordinate,
+            children: Vec::new(),
+        })
+        .collect();
+    wide[0] = deep;
+    let capped_shapes = synthesize_smartart_shapes(
+        &SmartArtSpec {
+            layout: SmartArtLayoutKind::OrgChart,
+            palette: SmartArtColorPalette::Accent1,
+            width_emu: 4_572_000,
+            height_emu: 2_743_200,
+            nodes: wide,
+        },
+        bounds,
+        &theme,
+        Some(&measurer),
+        &part_id,
+        NodeId(2),
+    );
+    assert!(!capped_shapes.is_empty());
 }

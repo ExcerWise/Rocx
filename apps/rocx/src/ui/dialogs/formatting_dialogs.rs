@@ -4475,11 +4475,21 @@ fn smartart_nodes_to_json(nodes: &[rocx_store::SmartArtNode]) -> Vec<Value> {
     nodes
         .iter()
         .map(|n| {
-            json!({
-                "id": n.id,
-                "label": n.label,
-                "children": smartart_nodes_to_json(&n.children),
-            })
+            let children = smartart_nodes_to_json(&n.children);
+            if n.role == rocx_store::SmartArtNodeRole::Assistant {
+                json!({
+                    "id": n.id,
+                    "label": n.label,
+                    "role": "assistant",
+                    "children": children,
+                })
+            } else {
+                json!({
+                    "id": n.id,
+                    "label": n.label,
+                    "children": children,
+                })
+            }
         })
         .collect()
 }
@@ -4602,6 +4612,7 @@ impl SmartArtDialogState {
         rocx_store::SmartArtNode {
             id: format!("n{seq}"),
             label: format!("Item {seq}"),
+            role: rocx_store::SmartArtNodeRole::Subordinate,
             children: Vec::new(),
         }
     }
@@ -15588,7 +15599,7 @@ pub(super) fn build_shape_properties_dialog(
     (body, footer)
 }
 
-fn smartart_layout_entries() -> [(rocx_contracts::SmartArtLayoutKind, &'static str, IconName); 6] {
+fn smartart_layout_entries() -> [(rocx_contracts::SmartArtLayoutKind, &'static str, IconName); 11] {
     [
         (
             rocx_contracts::SmartArtLayoutKind::BasicBlockList,
@@ -15601,6 +15612,11 @@ fn smartart_layout_entries() -> [(rocx_contracts::SmartArtLayoutKind, &'static s
             IconName::ArrowRight,
         ),
         (
+            rocx_contracts::SmartArtLayoutKind::ChevronProcess,
+            "dialogs.smartArt.layoutChevronProcess",
+            IconName::ChevronsRight,
+        ),
+        (
             rocx_contracts::SmartArtLayoutKind::BasicCycle,
             "dialogs.smartArt.layoutCycle",
             IconName::RotateCw,
@@ -15611,6 +15627,11 @@ fn smartart_layout_entries() -> [(rocx_contracts::SmartArtLayoutKind, &'static s
             IconName::ListTree,
         ),
         (
+            rocx_contracts::SmartArtLayoutKind::OrgChart,
+            "dialogs.smartArt.layoutOrgChart",
+            IconName::GitMerge,
+        ),
+        (
             rocx_contracts::SmartArtLayoutKind::BasicMatrix,
             "dialogs.smartArt.layoutMatrix",
             IconName::Grid3x3,
@@ -15619,6 +15640,21 @@ fn smartart_layout_entries() -> [(rocx_contracts::SmartArtLayoutKind, &'static s
             rocx_contracts::SmartArtLayoutKind::BasicPyramid,
             "dialogs.smartArt.layoutPyramid",
             IconName::ChevronUp,
+        ),
+        (
+            rocx_contracts::SmartArtLayoutKind::RadialVenn,
+            "dialogs.smartArt.layoutRadialVenn",
+            IconName::GitCompareArrows,
+        ),
+        (
+            rocx_contracts::SmartArtLayoutKind::PictureAccentList,
+            "dialogs.smartArt.layoutPictureAccentList",
+            IconName::Image,
+        ),
+        (
+            rocx_contracts::SmartArtLayoutKind::VerticalTimeline,
+            "dialogs.smartArt.layoutVerticalTimeline",
+            IconName::ListChevronsUpDown,
         ),
     ]
 }
@@ -26275,7 +26311,7 @@ mod tests {
         use rocx_contracts::{CommandId, SmartArtColorPalette, SmartArtLayoutKind};
         use rocx_i18n::{Locale, catalog};
 
-        use super::SmartArtDialogState;
+        use super::{SmartArtDialogState, smartart_layout_card_descriptors};
         use crate::chrome_router::dialog_for_slot;
         use crate::state::ActiveDialog;
 
@@ -26284,6 +26320,9 @@ mod tests {
             Some(ActiveDialog::SmartArt)
         );
         let cat = catalog(Locale::En);
+        let descriptors = smartart_layout_card_descriptors(cat);
+        assert_eq!(descriptors.len(), 11);
+        assert!(descriptors.iter().all(|d| !d.label.trim().is_empty()));
         let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
 
         let mut st = SmartArtDialogState::default();
@@ -27425,7 +27464,7 @@ mod tests {
     fn smartart_layout_cards_and_toc_level_options_work() {
         let cat = rocx_i18n::catalog(rocx_i18n::Locale::En);
         let cards = super::smartart_layout_card_descriptors(cat);
-        assert_eq!(cards.len(), 6);
+        assert_eq!(cards.len(), 11);
         let mut ids = std::collections::BTreeSet::new();
         for card in &cards {
             assert!(!card.label.is_empty());

@@ -18,9 +18,9 @@ use crate::namespaces::{
     XmlNamespace,
 };
 use crate::opc::{
-    REL_TYPE_AUDIO, REL_TYPE_DIAGRAM_COLORS, REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_LAYOUT,
-    REL_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE, REL_TYPE_MEDIA,
-    REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE, REL_TYPE_VIDEO, TargetMode,
+    REL_TYPE_AUDIO, REL_TYPE_DIAGRAM_COLORS, REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING,
+    REL_TYPE_DIAGRAM_LAYOUT, REL_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE,
+    REL_TYPE_MEDIA, REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE, REL_TYPE_VIDEO, TargetMode,
 };
 use crate::opc_names::rels_part_for;
 use crate::ops::lifecycle::{is_part_targeted_by_any_rel, part_exists_case_insensitive};
@@ -41,8 +41,9 @@ use crate::package_edit::{
 };
 use crate::revision_view::project_final_paragraph_text;
 use crate::smartart::{
-    SmartArtSpec, build_diagram_colors_part, build_diagram_data_part, build_diagram_layout_part,
-    build_diagram_quick_style_part, find_dgm_rel_ids, validate_smartart_spec,
+    SmartArtSpec, build_diagram_colors_part, build_diagram_data_part_with_drawing,
+    build_diagram_drawing_part, build_diagram_layout_part, build_diagram_quick_style_part,
+    data_model_ext_rel_id, find_dgm_rel_ids, validate_smartart_spec,
 };
 use crate::tree::{
     ElementMeta, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart,
@@ -1389,6 +1390,7 @@ fn is_gc_owned_drawing_rel_type(rel_type: &str) -> bool {
             | REL_TYPE_DIAGRAM_LAYOUT
             | REL_TYPE_DIAGRAM_COLORS
             | REL_TYPE_DIAGRAM_QUICK_STYLE
+            | REL_TYPE_DIAGRAM_DRAWING
     )
 }
 
@@ -5695,6 +5697,7 @@ struct SmartArtPartIds {
     layout: PartId,
     colors: PartId,
     quick_style: PartId,
+    drawing: PartId,
 }
 
 fn allocate_smartart_part_ids(pkg: &OoxmlPackage) -> Result<SmartArtPartIds, StoreRejection> {
@@ -5703,10 +5706,12 @@ fn allocate_smartart_part_ids(pkg: &OoxmlPackage) -> Result<SmartArtPartIds, Sto
         let layout = format!("word/diagrams/layout{idx}.xml");
         let colors = format!("word/diagrams/colors{idx}.xml");
         let qs = format!("word/diagrams/quickStyle{idx}.xml");
+        let drawing = format!("word/diagrams/drawing{idx}.xml");
         if !part_exists_case_insensitive(pkg, &data)
             && !part_exists_case_insensitive(pkg, &layout)
             && !part_exists_case_insensitive(pkg, &colors)
             && !part_exists_case_insensitive(pkg, &qs)
+            && !part_exists_case_insensitive(pkg, &drawing)
         {
             return Ok(SmartArtPartIds {
                 index: idx,
@@ -5718,11 +5723,36 @@ fn allocate_smartart_part_ids(pkg: &OoxmlPackage) -> Result<SmartArtPartIds, Sto
                     .map_err(|e| StoreRejection::InvalidOperation(e.to_string()))?,
                 quick_style: PartId::new(qs)
                     .map_err(|e| StoreRejection::InvalidOperation(e.to_string()))?,
+                drawing: PartId::new(drawing)
+                    .map_err(|e| StoreRejection::InvalidOperation(e.to_string()))?,
             });
         }
     }
     Err(StoreRejection::InvalidOperation(
         "exhausted SmartArt diagram part slots".to_owned(),
+    ))
+}
+
+fn allocate_unique_diagram_drawing_part_id(
+    pkg: &OoxmlPackage,
+    preferred_idx: Option<u32>,
+) -> Result<PartId, StoreRejection> {
+    if let Some(idx) = preferred_idx {
+        let cand = format!("word/diagrams/drawing{idx}.xml");
+        if !part_exists_case_insensitive(pkg, &cand) {
+            return PartId::new(cand)
+                .map_err(|e| StoreRejection::InvalidOperation(e.to_string()));
+        }
+    }
+    for idx in 1u32..100_000 {
+        let cand = format!("word/diagrams/drawing{idx}.xml");
+        if !part_exists_case_insensitive(pkg, &cand) {
+            return PartId::new(cand)
+                .map_err(|e| StoreRejection::InvalidOperation(e.to_string()));
+        }
+    }
+    Err(StoreRejection::InvalidOperation(
+        "exhausted SmartArt diagram drawing part slots".to_owned(),
     ))
 }
 
@@ -5745,8 +5775,29 @@ fn write_and_link_smartart_parts(
     part_ids: &SmartArtPartIds,
     spec: &SmartArtSpec,
 ) -> Result<[String; 4], StoreRejection> {
-    ensure_part(pkg, build_diagram_data_part(part_ids.data.clone(), spec))
-        .map_err(map_store_err)?;
+    ensure_part(
+        pkg,
+        build_diagram_drawing_part(part_ids.drawing.clone(), spec),
+    )
+    .map_err(map_store_err)?;
+    ensure_part(
+        pkg,
+        build_diagram_data_part_with_drawing(part_ids.data.clone(), spec, None),
+    )
+    .map_err(map_store_err)?;
+    let drawing_rid = add_relationship(
+        pkg,
+        Some(&part_ids.data),
+        REL_TYPE_DIAGRAM_DRAWING,
+        &relative_media_target(&part_ids.data, &part_ids.drawing),
+        TargetMode::Internal,
+    )
+    .map_err(map_store_err)?;
+    ensure_part(
+        pkg,
+        build_diagram_data_part_with_drawing(part_ids.data.clone(), spec, Some(&drawing_rid)),
+    )
+    .map_err(map_store_err)?;
     ensure_part(
         pkg,
         build_diagram_layout_part(part_ids.layout.clone(), spec.layout),
@@ -5951,11 +6002,15 @@ fn apply_insert_smartart(
 
     let mut touched_parts = vec![
         target_part.clone(),
-        part_ids.data,
+        part_ids.data.clone(),
         part_ids.layout,
         part_ids.colors,
         part_ids.quick_style,
+        part_ids.drawing,
     ];
+    if let Ok(data_rels) = rels_part_for(Some(&part_ids.data)) {
+        push_unique_part(&mut touched_parts, data_rels);
+    }
     if let Ok(rels_part) = rels_part_for(Some(target_part)) {
         push_unique_part(&mut touched_parts, rels_part);
     }
@@ -6048,8 +6103,66 @@ fn apply_update_smartart(
     let layout_id = resolve_diagram_target_part(pkg, target_part, rel_ids, "lo");
     let colors_id = resolve_diagram_target_part(pkg, target_part, rel_ids, "cs");
 
-    ensure_part(pkg, build_diagram_data_part(data_id.clone(), spec)).map_err(map_store_err)?;
-    let mut touched_parts = vec![target_part.clone(), data_id];
+    let existing_drawing = pkg.part(&data_id).and_then(|dp| {
+        if let Some(rid) = data_model_ext_rel_id(dp).filter(|r| !r.trim().is_empty())
+            && let Some(rel) = pkg.relationships().find_by_id(Some(&data_id), rid)
+            && rel.target_mode == TargetMode::Internal
+            && let Some(target) = rel.resolved_target.clone()
+        {
+            return Some((rid.to_owned(), target));
+        }
+        pkg.relationships()
+            .for_owner(Some(&data_id))
+            .iter()
+            .find(|rel| {
+                rel.rel_type == REL_TYPE_DIAGRAM_DRAWING && rel.target_mode == TargetMode::Internal
+            })
+            .and_then(|rel| {
+                rel.resolved_target
+                    .clone()
+                    .map(|target| (rel.id.clone(), target))
+            })
+    });
+
+    let mut touched_parts = vec![target_part.clone(), data_id.clone()];
+    let (drawing_rid, drawing_part_id) = match existing_drawing {
+        Some((rid, pid)) => (rid, pid),
+        None => {
+            let preferred_idx = data_id
+                .as_str()
+                .rsplit('/')
+                .next()
+                .and_then(|f| f.strip_prefix("data"))
+                .and_then(|f| f.strip_suffix(".xml"))
+                .and_then(|n| n.parse::<u32>().ok());
+            let new_pid = allocate_unique_diagram_drawing_part_id(pkg, preferred_idx)?;
+            let new_rid = add_relationship(
+                pkg,
+                Some(&data_id),
+                REL_TYPE_DIAGRAM_DRAWING,
+                &relative_media_target(&data_id, &new_pid),
+                TargetMode::Internal,
+            )
+            .map_err(map_store_err)?;
+            if let Ok(data_rels) = rels_part_for(Some(&data_id)) {
+                push_unique_part(&mut touched_parts, data_rels);
+            }
+            (new_rid, new_pid)
+        }
+    };
+
+    ensure_part(
+        pkg,
+        build_diagram_drawing_part(drawing_part_id.clone(), spec),
+    )
+    .map_err(map_store_err)?;
+    push_unique_part(&mut touched_parts, drawing_part_id);
+
+    ensure_part(
+        pkg,
+        build_diagram_data_part_with_drawing(data_id, spec, Some(&drawing_rid)),
+    )
+    .map_err(map_store_err)?;
     if let Some(lid) = layout_id {
         ensure_part(pkg, build_diagram_layout_part(lid.clone(), spec.layout))
             .map_err(map_store_err)?;
@@ -8081,9 +8194,10 @@ mod tests {
 
     fn verify_smartart_parts_present(pkg: &OoxmlPackage, main_id: &PartId) {
         use crate::opc::{
-            CONTENT_TYPE_DIAGRAM_COLORS, CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_LAYOUT,
-            CONTENT_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_DIAGRAM_COLORS, REL_TYPE_DIAGRAM_DATA,
-            REL_TYPE_DIAGRAM_LAYOUT, REL_TYPE_DIAGRAM_QUICK_STYLE,
+            CONTENT_TYPE_DIAGRAM_COLORS, CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_DRAWING,
+            CONTENT_TYPE_DIAGRAM_LAYOUT, CONTENT_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_DIAGRAM_COLORS,
+            REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING, REL_TYPE_DIAGRAM_LAYOUT,
+            REL_TYPE_DIAGRAM_QUICK_STYLE,
         };
 
         for (path, expected_ct) in [
@@ -8094,11 +8208,21 @@ mod tests {
                 "word/diagrams/quickStyle1.xml",
                 CONTENT_TYPE_DIAGRAM_QUICK_STYLE,
             ),
+            ("word/diagrams/drawing1.xml", CONTENT_TYPE_DIAGRAM_DRAWING),
         ] {
             let pid = PartId::new(path).unwrap();
             assert!(pkg.part(&pid).is_some(), "missing {path}");
             assert_eq!(pkg.content_types().resolve(pid.as_str()), Some(expected_ct));
         }
+        let data1_id = PartId::new("word/diagrams/data1.xml").unwrap();
+        assert_eq!(
+            pkg.relationships()
+                .for_owner(Some(&data1_id))
+                .iter()
+                .filter(|r| r.rel_type == REL_TYPE_DIAGRAM_DRAWING)
+                .count(),
+            1
+        );
         for rel_ty in [
             REL_TYPE_DIAGRAM_DATA,
             REL_TYPE_DIAGRAM_LAYOUT,
@@ -8147,7 +8271,7 @@ mod tests {
 
         use crate::smartart::{
             MAX_SMARTART_DEPTH, MAX_SMARTART_LABEL_CHARS, MAX_SMARTART_NODES, SmartArtNode,
-            SmartArtSpec, read_smartart_spec,
+            SmartArtNodeRole, SmartArtSpec, find_diagram_drawing_part, read_smartart_spec,
         };
 
         assert_eq!(MAX_SMARTART_NODES, 64);
@@ -8172,15 +8296,18 @@ mod tests {
             nodes: vec![SmartArtNode {
                 id: "n1".to_owned(),
                 label: "CEO".to_owned(),
+                role: SmartArtNodeRole::Subordinate,
                 children: vec![
                     SmartArtNode {
                         id: "n2".to_owned(),
                         label: "Engineering".to_owned(),
+                        role: SmartArtNodeRole::Subordinate,
                         children: Vec::new(),
                     },
                     SmartArtNode {
                         id: "n3".to_owned(),
                         label: "Design".to_owned(),
+                        role: SmartArtNodeRole::Subordinate,
                         children: Vec::new(),
                     },
                 ],
@@ -8198,6 +8325,14 @@ mod tests {
         let drawing_id = chg.created_nodes[0];
 
         verify_smartart_parts_present(store.package(), &main_id);
+        let initial_drawing_xml = crate::serialize_ooxml_part(
+            find_diagram_drawing_part(store.package(), &main_id, drawing_id)
+                .expect("generated drawing1.xml"),
+        )
+        .expect("serialize drawing1.xml");
+        let initial_drawing_str = String::from_utf8(initial_drawing_xml).expect("utf8");
+        assert!(initial_drawing_str.contains("CEO"));
+        assert!(initial_drawing_str.contains("Engineering"));
         store
             .package()
             .validate_invariants()
@@ -8217,16 +8352,19 @@ mod tests {
                 SmartArtNode {
                     id: "c1".to_owned(),
                     label: "Plan".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
                     children: Vec::new(),
                 },
                 SmartArtNode {
                     id: "c2".to_owned(),
                     label: "Build".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
                     children: Vec::new(),
                 },
                 SmartArtNode {
                     id: "c3".to_owned(),
                     label: "Verify".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
                     children: Vec::new(),
                 },
             ],
@@ -8241,6 +8379,14 @@ mod tests {
             read_smartart_spec(store.package(), &main_id, drawing_id),
             Some(updated_spec.clone())
         );
+        let updated_drawing_xml = crate::serialize_ooxml_part(
+            find_diagram_drawing_part(store.package(), &main_id, drawing_id)
+                .expect("updated drawing1.xml"),
+        )
+        .expect("serialize updated drawing1.xml");
+        let updated_drawing_str = String::from_utf8(updated_drawing_xml).expect("utf8");
+        assert!(updated_drawing_str.contains("Plan"));
+        assert!(!updated_drawing_str.contains("CEO"));
         assert_d9_parity(store.package());
 
         let data_id = PartId::new("word/diagrams/data1.xml").unwrap();
@@ -8252,6 +8398,7 @@ mod tests {
             "word/diagrams/layout1.xml",
             "word/diagrams/colors1.xml",
             "word/diagrams/quickStyle1.xml",
+            "word/diagrams/drawing1.xml",
         ] {
             assert!(store.package().part(&PartId::new(path).unwrap()).is_none());
         }
@@ -8270,6 +8417,138 @@ mod tests {
         assert!(store.package().part(&data_id).is_none());
 
         verify_smartart_cycle_rejection();
+    }
+
+    #[test]
+    fn smartart_org_chart_assistants_update_and_undo_redo_restore_drawing_xml() {
+        use rocx_contracts::{SmartArtColorPalette, SmartArtLayoutKind};
+
+        use crate::smartart::{
+            SmartArtNode, SmartArtNodeRole, SmartArtSpec, find_diagram_drawing_part,
+            read_smartart_spec,
+        };
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>OrgChart host</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let mut store = TreeDocumentStore::new(pkg_from_doc_xml(&doc));
+        let p0 = store.index().paragraphs()[0];
+        let main_id = store.package().main_part_id().clone();
+
+        let org_spec = SmartArtSpec {
+            layout: SmartArtLayoutKind::OrgChart,
+            palette: SmartArtColorPalette::Accent2,
+            width_emu: 4_572_000,
+            height_emu: 2_743_200,
+            nodes: vec![SmartArtNode {
+                id: "ceo".to_owned(),
+                label: "CEO".to_owned(),
+                role: SmartArtNodeRole::Subordinate,
+                children: vec![
+                    SmartArtNode {
+                        id: "ea".to_owned(),
+                        label: "Chief of Staff".to_owned(),
+                        role: SmartArtNodeRole::Assistant,
+                        children: Vec::new(),
+                    },
+                    SmartArtNode {
+                        id: "vp".to_owned(),
+                        label: "VP Product".to_owned(),
+                        role: SmartArtNodeRole::Subordinate,
+                        children: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let chg = store
+            .transact([TreeDocOp::InsertSmartArt {
+                paragraph_id: p0,
+                offset: 0,
+                spec: org_spec.clone(),
+                anchor: None,
+            }])
+            .expect("insert orgChart");
+        let did = chg.created_nodes[0];
+        assert_eq!(
+            read_smartart_spec(store.package(), &main_id, did),
+            Some(org_spec.clone())
+        );
+
+        let initial_drawing = String::from_utf8(
+            crate::serialize_ooxml_part(
+                find_diagram_drawing_part(store.package(), &main_id, did).expect("drawing1"),
+            )
+            .expect("serialize"),
+        )
+        .expect("utf8");
+        assert!(initial_drawing.contains("Chief of Staff"));
+        assert!(initial_drawing.contains("VP Product"));
+
+        let timeline_spec = SmartArtSpec {
+            layout: SmartArtLayoutKind::VerticalTimeline,
+            palette: SmartArtColorPalette::Colorful,
+            width_emu: 4_572_000,
+            height_emu: 2_743_200,
+            nodes: vec![
+                SmartArtNode {
+                    id: "m1".to_owned(),
+                    label: "Q1 Launch".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
+                    children: Vec::new(),
+                },
+                SmartArtNode {
+                    id: "m2".to_owned(),
+                    label: "Q2 Scale".to_owned(),
+                    role: SmartArtNodeRole::Subordinate,
+                    children: Vec::new(),
+                },
+            ],
+        };
+        let upd = store
+            .transact([TreeDocOp::UpdateSmartArt {
+                drawing_id: did,
+                spec: timeline_spec.clone(),
+            }])
+            .expect("update smartart");
+        assert!(
+            upd.touched_parts
+                .iter()
+                .any(|p| p.as_str() == "word/diagrams/drawing1.xml")
+        );
+        let updated_drawing = String::from_utf8(
+            crate::serialize_ooxml_part(
+                find_diagram_drawing_part(store.package(), &main_id, did).expect("drawing1"),
+            )
+            .expect("serialize"),
+        )
+        .expect("utf8");
+        assert!(updated_drawing.contains("Q1 Launch"));
+        assert!(!updated_drawing.contains("Chief of Staff"));
+
+        store.undo().expect("undo UpdateSmartArt");
+        assert_eq!(
+            read_smartart_spec(store.package(), &main_id, did),
+            Some(org_spec)
+        );
+        let undone_drawing = String::from_utf8(
+            crate::serialize_ooxml_part(
+                find_diagram_drawing_part(store.package(), &main_id, did).expect("drawing1"),
+            )
+            .expect("serialize"),
+        )
+        .expect("utf8");
+        assert!(undone_drawing.contains("Chief of Staff"));
+        assert!(!undone_drawing.contains("Q1 Launch"));
+
+        store.redo().expect("redo UpdateSmartArt");
+        assert_eq!(
+            read_smartart_spec(store.package(), &main_id, did),
+            Some(timeline_spec)
+        );
     }
 
     fn verify_qr_v1_hello() {

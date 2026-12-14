@@ -109,6 +109,9 @@ pub const CONTENT_TYPE_DIAGRAM_COLORS: &str =
 /// Content type for DrawingML SmartArt diagram quick style parts (`word/diagrams/quickStyle*.xml`).
 pub const CONTENT_TYPE_DIAGRAM_QUICK_STYLE: &str =
     "application/vnd.openxmlformats-officedocument.drawingml.diagramStyle+xml";
+/// Content type for DrawingML SmartArt diagram drawing parts (`word/diagrams/drawing*.xml`).
+pub const CONTENT_TYPE_DIAGRAM_DRAWING: &str =
+    "application/vnd.ms-office.drawingml.diagramDrawing+xml";
 
 /// Main package flavor determined from the main document's content type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
