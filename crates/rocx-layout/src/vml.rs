@@ -3521,6 +3521,24 @@ mod tests {
             .count();
         assert_eq!(hole_moves, 2);
         assert_eq!(hole_closes, 2);
+
+        // 3. Multi-contour `ns` subpath preserves `!stroke` across two `m` contours before `e`
+        let subs_ns_multi = parse_vml_path(
+            "m0,0 l100,0 l100,100 x m20,20 l80,20 l80,80 x ns e",
+            &env,
+            (0.0, 0.0),
+            (100.0, 100.0),
+            rect,
+        );
+        assert_eq!(subs_ns_multi.len(), 1);
+        assert!(!subs_ns_multi[0].stroke);
+        let ns_moves = subs_ns_multi[0]
+            .path
+            .elements()
+            .iter()
+            .filter(|e| matches!(e, PathEl::MoveTo(_)))
+            .count();
+        assert_eq!(ns_moves, 2);
     }
 
     #[test]

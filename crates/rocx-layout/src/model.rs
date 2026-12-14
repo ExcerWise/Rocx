@@ -2359,6 +2359,44 @@ fn hash_bez_path(h: &mut LayoutHasher, path: &kurbo::BezPath) {
     }
 }
 
+fn hash_image_effects(h: &mut LayoutHasher, effects: &rocx_contracts::ImageEffectsSpec) {
+    h.write_u8(effects.color_mode as u8);
+    h.write_bytes(&effects.brightness.to_le_bytes());
+    h.write_bytes(&effects.contrast.to_le_bytes());
+    h.write_bytes(&effects.saturation.to_le_bytes());
+    h.write_f32(effects.gamma);
+    h.write_bytes(&effects.red_offset.to_le_bytes());
+    h.write_bytes(&effects.green_offset.to_le_bytes());
+    h.write_bytes(&effects.blue_offset.to_le_bytes());
+    h.write_u8(effects.bilevel_threshold);
+}
+
+fn hash_diagram_shape_image(h: &mut LayoutHasher, img: &crate::smartart::DiagramShapeImage) {
+    h.write_str(&img.embed_rel_id);
+    h.write_f64(img.crop.left);
+    h.write_f64(img.crop.top);
+    h.write_f64(img.crop.right);
+    h.write_f64(img.crop.bottom);
+    h.write_f32(img.opacity);
+    h.write_f64(img.rotation_deg);
+    h.write_u8(u8::from(img.flip_h));
+    h.write_u8(u8::from(img.flip_v));
+    match &img.image_effects {
+        None => h.write_u8(0),
+        Some(effects) => {
+            h.write_u8(1);
+            hash_image_effects(h, effects);
+        }
+    }
+    match img.unrotated_image_rect {
+        None => h.write_u8(0),
+        Some(r) => {
+            h.write_u8(1);
+            h.write_rect(r);
+        }
+    }
+}
+
 fn hash_drawing_box(h: &mut LayoutHasher, d: &DrawingBox) {
     h.write_u64(d.node_id.0);
     h.write_str(d.part_id.as_str());
@@ -2392,15 +2430,7 @@ fn hash_drawing_box(h: &mut LayoutHasher, d: &DrawingBox) {
     // Hash `image_effects` ONLY when `Some(_)` so existing golden hashes stay bit-identical.
     if let Some(effects) = &d.image_effects {
         h.write_u8(0xE1);
-        h.write_u8(effects.color_mode as u8);
-        h.write_bytes(&effects.brightness.to_le_bytes());
-        h.write_bytes(&effects.contrast.to_le_bytes());
-        h.write_bytes(&effects.saturation.to_le_bytes());
-        h.write_f32(effects.gamma);
-        h.write_bytes(&effects.red_offset.to_le_bytes());
-        h.write_bytes(&effects.green_offset.to_le_bytes());
-        h.write_bytes(&effects.blue_offset.to_le_bytes());
-        h.write_u8(effects.bilevel_threshold);
+        hash_image_effects(h, effects);
     }
     // Hash `stroke_dash`, `linked_txbx_*`, and `has_overflow` ONLY when non-default so existing
     // golden hashes remain bit-identical.
@@ -2471,6 +2501,10 @@ fn hash_diagram_shape_box(h: &mut LayoutHasher, shape: &DiagramShapeBox) {
     if shape.stroke_dash != ShapeStrokeDash::Solid {
         h.write_u8(0xEA);
         h.write_u8(shape.stroke_dash as u8);
+    }
+    if let Some(img) = &shape.image {
+        h.write_u8(0xEB);
+        hash_diagram_shape_image(h, img);
     }
     if let Some(warp) = &shape.text_warp {
         h.write_u8(0xED);
@@ -3254,6 +3288,122 @@ mod tests {
             let mut d = base_drawing.clone();
             mutate(&mut d);
             assert_ne!(make_page(d).content_hash(), hash_none);
+        }
+
+        // Verify DiagramShapeBox::image fields (including unrotated_image_rect) mutate
+        // PageLayout::content_hash() and DocumentLayout::layout_hash() without altering non-image shapes.
+        let non_img_shape = crate::smartart::DiagramShapeBox {
+            rect: kurbo::Rect::new(0.0, 0.0, 40.0, 20.0),
+            vector_path: None,
+            fill_color: Some(RgbColor::new(10, 20, 30)),
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            stroke_dash: rocx_contracts::ShapeStrokeDash::Solid,
+            runs: Vec::new(),
+            image: None,
+            shape_fill: None,
+            text_warp: None,
+            style_extras: None,
+        };
+        let mut d_plain_shape = base_drawing.clone();
+        d_plain_shape.diagram_shapes = Arc::from([non_img_shape.clone()]);
+        let mut raw_plain_a = super::LayoutHasher::new();
+        super::hash_diagram_shape_box(&mut raw_plain_a, &non_img_shape);
+        let h_plain_shape = make_page(d_plain_shape).content_hash();
+
+        let base_img = crate::smartart::DiagramShapeImage {
+            embed_rel_id: Arc::from("rId1"),
+            crop: crate::drawing::CropRectFraction::default(),
+            opacity: 1.0,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            image_effects: None,
+            unrotated_image_rect: Some(kurbo::Rect::new(0.0, 0.0, 40.0, 20.0)),
+        };
+        let img_shape = crate::smartart::DiagramShapeBox {
+            image: Some(Box::new(base_img.clone())),
+            ..non_img_shape
+        };
+        let mut d_img_shape = base_drawing.clone();
+        d_img_shape.diagram_shapes = Arc::from([img_shape.clone()]);
+        let h_img_base = make_page(d_img_shape.clone()).content_hash();
+        assert_ne!(h_img_base, h_plain_shape);
+        let mut raw_plain_b = super::LayoutHasher::new();
+        super::hash_diagram_shape_box(&mut raw_plain_b, &d_img_shape.diagram_shapes[0]);
+        assert_ne!(raw_plain_a.finish(), raw_plain_b.finish());
+
+        let mutated_imgs = [
+            crate::smartart::DiagramShapeImage {
+                embed_rel_id: Arc::from("rId2"),
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                crop: crate::drawing::CropRectFraction {
+                    left: 0.25,
+                    ..base_img.crop
+                },
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                opacity: 0.5,
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                rotation_deg: 45.0,
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                flip_h: true,
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                flip_v: true,
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                image_effects: Some(fx_base),
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                unrotated_image_rect: Some(kurbo::Rect::new(2.0, 4.0, 42.0, 24.0)),
+                ..base_img.clone()
+            },
+            crate::smartart::DiagramShapeImage {
+                unrotated_image_rect: None,
+                ..base_img
+            },
+        ];
+        for mut_img in mutated_imgs {
+            let mut s = img_shape.clone();
+            s.image = Some(Box::new(mut_img));
+            let mut d = base_drawing.clone();
+            d.diagram_shapes = Arc::from([s]);
+            let page = make_page(d);
+            assert_ne!(page.content_hash(), h_img_base);
+            let doc_a = super::DocumentLayout {
+                pages: Arc::from([Arc::new(make_page(d_img_shape.clone()))]),
+                bookmarks: std::collections::BTreeMap::new(),
+                section_count: 1,
+                style_cache_token: [0; 32],
+                compat_mode_class: crate::compat::CompatibilityModeClass::Modern,
+                toc_entries: Arc::from([]),
+                caption_entries: Arc::from([]),
+                index_entries: Arc::from([]),
+                cited_tags: Arc::from([]),
+                markup_mode: rocx_contracts::MarkupViewMode::Original,
+                markup_filter: rocx_contracts::MarkupFilter::default(),
+                view_mode: rocx_contracts::DocumentViewMode::PrintLayout,
+                viewport_width_pt: None,
+                paragraph_composer: super::ParagraphComposerMode::Greedy,
+                page_background: None,
+                query_index: super::LayoutQueryIndex::default(),
+            };
+            let doc_b = super::DocumentLayout {
+                pages: Arc::from([Arc::new(page)]),
+                ..doc_a.clone()
+            };
+            assert_ne!(doc_a.layout_hash(), doc_b.layout_hash());
         }
     }
 }
