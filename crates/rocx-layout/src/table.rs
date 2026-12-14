@@ -4149,7 +4149,8 @@ mod row_pagination {
     fn inline_table_origin_for_obstacles(
         ap: &ActiveColumnPage,
         table: &PreparedTable,
-        row_idx: usize,
+        band_h: f64,
+        col_top_initial: bool,
         virtual_unbounded: bool,
         compat: &CompatibilityProfile,
     ) -> (f64, f64) {
@@ -4158,21 +4159,21 @@ mod row_pagination {
         let col_x1 = col_x0 + col.width_pt;
         let default_x0 = col_x0 + table.table_x0_offset_pt;
         let mut y = ap.cursor_y;
-        if virtual_unbounded || ap.wrap_obstacles.is_empty() {
+        let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+        if virtual_unbounded || ap.wrap_obstacles.is_empty() || y >= col_bottom {
             return (default_x0, y);
         }
-        let band_h = table
-            .row_heights_pt
-            .get(row_idx)
-            .copied()
-            .unwrap_or(14.0)
-            .max(1.0);
+        let band_h = band_h.max(1.0);
         for _ in 0..=ap.wrap_obstacles.len().max(1) {
+            let band_y1 = (y + band_h).min(col_bottom);
+            if band_y1 <= y + 1e-4 {
+                break;
+            }
             let segs = crate::drawing::available_segments_for_band(
                 col_x0,
                 col_x1,
                 y,
-                y + band_h,
+                band_y1,
                 &ap.wrap_obstacles,
                 compat,
             );
@@ -4198,12 +4199,15 @@ mod row_pagination {
                 };
                 return (x0, y);
             }
-            let Some(next_y) = crate::drawing::next_obstacle_clear_y(y, y + band_h, &ap.wrap_obstacles)
+            let Some(next_y) = crate::drawing::next_obstacle_clear_y(y, band_y1, &ap.wrap_obstacles)
             else {
                 break;
             };
             if next_y <= y + 1e-4 {
                 break;
+            }
+            if col_top_initial && next_y + band_h > col_bottom + 0.5 {
+                return (default_x0, ap.cursor_y);
             }
             y = next_y;
         }
@@ -4254,10 +4258,27 @@ mod row_pagination {
                     };
                     (fx0, fy0)
                 } else {
+                    let row_h = table
+                        .row_heights_pt
+                        .get(row_idx)
+                        .copied()
+                        .unwrap_or(14.0)
+                        .max(1.0);
+                    let inline_band_h = if active_split.is_some()
+                        || (!table.parsed.rows[row_idx].cant_split
+                            && can_row_split_across_pages(table, row_idx))
+                    {
+                        min_row_slice_height(table, row_idx, cursor.fixed_spacing)
+                            .min(row_h)
+                            .max(1.0)
+                    } else {
+                        row_h
+                    };
                     inline_table_origin_for_obstacles(
                         ap,
                         table,
-                        row_idx,
+                        inline_band_h,
+                        col_top_initial,
                         cursor.virtual_unbounded,
                         compat,
                     )
@@ -6829,5 +6850,168 @@ mod tests {
             side_tbl.y0 < side_obs.y1 - 10.0 && side_tbl.x0 >= side_obs.x1 - 0.5,
             "narrow table ({side_tbl:?}) must wrap beside obstacle ({side_obs:?})"
         );
+    }
+
+    #[test]
+    fn splittable_table_with_footer_wrap_obstacle_and_full_page_obstacle_do_not_spin_blank_pages() {
+        use rocx_store::{CONTENT_TYPE_FOOTER, REL_TYPE_FOOTER};
+
+        use crate::tests::{ExtraTestPart, build_test_pkg_extra};
+
+        let wp_ns = rocx_store::WP_NS;
+        let a_ns = rocx_store::DRAWINGML_NS;
+        let anchor_block = |wrap_tag: &str, cx_emu: i64, cy_emu: i64| -> String {
+            format!(
+                r#"<w:drawing>
+                    <wp:anchor xmlns:wp="{wp_ns}" allowOverlap="1" behindDoc="1" distT="0" distB="0" distL="0" distR="0" relativeHeight="0" simplePos="0">
+                        <wp:simplePos x="0" y="0"/>
+                        <wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                        <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+                        <wp:extent cx="{cx_emu}" cy="{cy_emu}"/>
+                        <wp:effectExtent l="0" t="0" r="0" b="0"/>
+                        {wrap_tag}
+                        <wp:docPr id="1" name="Obs"/>
+                        <a:graphic xmlns:a="{a_ns}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"/></a:graphic>
+                    </wp:anchor>
+                </w:drawing>"#
+            )
+        };
+
+        let footer_xml = format!(
+            r#"<w:ftr xmlns:w="{WML_NS}"><w:p><w:r>{}</w:r><w:r><w:t>Footer</w:t></w:r></w:p></w:ftr>"#,
+            anchor_block(
+                r#"<wp:wrapTight wrapText="bothSides" distT="0" distB="0" distL="0" distR="0"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>"#,
+                5_080_000,
+                762_000,
+            )
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let footer_part = ExtraTestPart {
+            part_path: "word/footer1.xml",
+            content_type: CONTENT_TYPE_FOOTER,
+            rel_id: "rIdF1",
+            rel_type: REL_TYPE_FOOTER,
+            target: "footer1.xml",
+            xml: &footer_xml,
+        };
+
+        // 1) Splittable 60-paragraph row taller than a page with a footer wrapTight anchor below col_bottom:
+        //    must paginate compactly (<= 4 pages) instead of pushing continuation slices past col_bottom.
+        let mut cell_paras = String::new();
+        for i in 1..=60 {
+            cell_paras.push_str(&format!(
+                "<w:p><w:r><w:t>Policy Clause {i} with enough text to occupy its own line in the cell.</w:t></w:r></w:p>"
+            ));
+        }
+        let split_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+                <w:tbl>
+                    <w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>
+                    <w:tr><w:tc>{cell_paras}</w:tc></w:tr>
+                </w:tbl>
+                <w:sectPr><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:footer="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let split_pkg = build_test_pkg_extra(
+            &split_doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            std::slice::from_ref(&footer_part),
+        );
+        let split_layout = layout_document_full(
+            &split_pkg,
+            &bundled_measurer(),
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("split layout");
+        assert!(
+            split_layout.pages.len() <= 4,
+            "splittable table with footer obstacle should stay compact (<= 4 pages), got {}",
+            split_layout.pages.len()
+        );
+        for (p_idx, tbl) in collect_tables(&split_layout) {
+            let page = &split_layout.pages[p_idx];
+            let col_bottom = page.content_rect.y1;
+            assert!(
+                tbl.rect.y0 < col_bottom,
+                "table fragment on page {p_idx} started off-page at y0={} (col_bottom={col_bottom})",
+                tbl.rect.y0
+            );
+        }
+
+        // 2) Full-page blocking wrapTopAndBottom obstacle on a fresh page followed by an inline table:
+        //    must stay inside col_bottom on page 0 and not spin blank pages.
+        let full_obs_body = format!(
+            r#"<w:p><w:r>{}</w:r></w:p>
+            <w:tbl>
+                <w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr>
+                <w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>
+                <w:tr><w:tc><w:p><w:r><w:t>InBounds</w:t></w:r></w:p></w:tc></w:tr>
+            </w:tbl>"#,
+            anchor_block(
+                r#"<wp:wrapTopAndBottom distT="0" distB="0"/>"#,
+                5_080_000,
+                9_000_000
+            )
+        );
+        let full_obs_layout = layout_wml(&full_obs_body, "", "");
+        assert_eq!(full_obs_layout.pages.len(), 2);
+        let full_tbl = collect_tables(&full_obs_layout)[0];
+        let col_bottom_tbl = full_obs_layout.pages[full_tbl.0].content_rect.y1;
+        assert_eq!(full_tbl.0, 1);
+        assert!(
+            full_tbl.1.rect.y0 < col_bottom_tbl,
+            "table ({}) must land in-bounds on page 2 (col_bottom={col_bottom_tbl})",
+            full_tbl.1.rect.y0
+        );
+
+        // 3) Unsplittable (cantSplit) row near bottom of page 1 with a footer wrapTight obstacle:
+        //    moves cleanly to page 2 top margin (2 pages total).
+        let mut spacer_paras = String::new();
+        for i in 1..=43 {
+            spacer_paras.push_str(&format!("<w:p><w:r><w:t>Spacer {i}</w:t></w:r></w:p>"));
+        }
+        let cant_split_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+                {spacer_paras}
+                <w:tbl>
+                    <w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>
+                    <w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="2880" w:hRule="atLeast"/></w:trPr><w:tc><w:p><w:r><w:t>KeepTogetherRow</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:sectPr><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:footer="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let cant_pkg = build_test_pkg_extra(
+            &cant_split_doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            std::slice::from_ref(&footer_part),
+        );
+        let cant_layout = layout_document_full(
+            &cant_pkg,
+            &bundled_measurer(),
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("cantSplit layout");
+        assert_eq!(
+            cant_layout.pages.len(),
+            2,
+            "cantSplit row near bottom should move cleanly to page 2"
+        );
+        let cant_tables = collect_tables(&cant_layout);
+        assert_eq!(cant_tables.len(), 1);
+        assert_eq!(cant_tables[0].0, 1);
+        assert!(cant_tables[0].1.rect.y0 < 100.0);
     }
 }
