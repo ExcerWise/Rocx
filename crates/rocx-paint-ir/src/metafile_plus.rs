@@ -16,6 +16,9 @@ const MAX_EMFPLUS_RECORDS: usize = 25_000;
 const MAX_EMFPLUS_POINTS: usize = 16_384;
 const MAX_EMFPLUS_SAVES: usize = 64;
 const MAX_EMFPLUS_REGION_DEPTH: usize = 16;
+const MAX_EMFPLUS_BITMAP_DIM_PX: u32 = 2048;
+const MAX_EMFPLUS_BITMAP_PIXELS: usize = 4_194_304;
+const MAX_EMFPLUS_TOTAL_BITMAP_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct EmfPlusBitmap {
@@ -202,7 +205,10 @@ impl EmfPlusState {
             if size < 12 || pos.saturating_add(size) > stream.len() {
                 break;
             }
-            let payload_end = (pos + 12 + data_size).min(pos + size);
+            let payload_end = pos
+                .saturating_add(12)
+                .saturating_add(data_size)
+                .min(pos.saturating_add(size));
             let p = &stream[pos + 12..payload_end];
             self.records_seen += 1;
             self.exec_record(rec_type, flags, p, canvas, fonts);
@@ -263,10 +269,8 @@ impl EmfPlusState {
                 }
                 if pend.buf.len() >= pend.total_size {
                     let completed = self.pending.take();
-                    if let Some(c) = completed
-                        && let Some(obj) = parse_emfplus_object(c.obj_type, &c.buf)
-                    {
-                        self.objects[c.obj_id] = Some(obj);
+                    if let Some(c) = completed {
+                        self.install_object(c.obj_id, c.obj_type, &c.buf);
                     }
                 }
                 return;
@@ -278,9 +282,7 @@ impl EmfPlusState {
                 let mut buf = Vec::with_capacity(p.len().saturating_sub(4));
                 buf.extend_from_slice(&p[4..]);
                 if buf.len() >= total {
-                    if let Some(obj) = parse_emfplus_object(obj_type, &buf) {
-                        self.objects[obj_id] = Some(obj);
-                    }
+                    self.install_object(obj_id, obj_type, &buf);
                 } else {
                     self.pending = Some(PendingObject {
                         obj_id,
@@ -294,7 +296,22 @@ impl EmfPlusState {
         }
 
         self.pending = None;
-        if let Some(obj) = parse_emfplus_object(obj_type, p) {
+        self.install_object(obj_id, obj_type, p);
+    }
+
+    fn install_object(&mut self, obj_id: usize, obj_type: u8, payload: &[u8]) {
+        let used: usize = self
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != obj_id)
+            .filter_map(|(_, o)| o.as_ref())
+            .map(object_bitmap_bytes)
+            .sum();
+        let remaining_budget = MAX_EMFPLUS_TOTAL_BITMAP_BYTES.saturating_sub(used);
+        if let Some(obj) = parse_emfplus_object(obj_type, payload, remaining_budget)
+            && object_bitmap_bytes(&obj) <= remaining_budget
+        {
             self.objects[obj_id] = Some(obj);
         }
     }
@@ -737,7 +754,10 @@ impl EmfPlusState {
         }
         let text = read_utf16le_slice(&p[16..], count);
         let pos_off = 16 + ((glyphs_bytes + 3) & !3);
-        let pts = read_points(&p[pos_off..], count, false);
+        let Some(pos_slice) = p.get(pos_off..) else {
+            return;
+        };
+        let pts = read_points(pos_slice, count, false);
         let Some(&(px, py)) = pts.first() else {
             return;
         };
@@ -1018,20 +1038,32 @@ fn sample_gradient_stops(stops: &[(f32, [u8; 4])], raw_t: f64, wrap_mode: u32) -
     stops.last().map_or([0, 0, 0, 0], |s| s.1)
 }
 
-fn parse_emfplus_object(obj_type: u8, p: &[u8]) -> Option<EmfPlusObject> {
+fn object_bitmap_bytes(obj: &EmfPlusObject) -> usize {
+    match obj {
+        EmfPlusObject::Image(bmp)
+        | EmfPlusObject::Brush(EmfPlusBrush::Texture(bmp))
+        | EmfPlusObject::Pen(EmfPlusPen {
+            brush: EmfPlusBrush::Texture(bmp),
+            ..
+        }) => bmp.rgba.len(),
+        _ => 0,
+    }
+}
+
+fn parse_emfplus_object(obj_type: u8, p: &[u8], remaining_bitmap_budget: usize) -> Option<EmfPlusObject> {
     match obj_type {
-        1 => parse_emfplus_brush(p).map(|(b, _)| EmfPlusObject::Brush(b)),
-        2 => parse_emfplus_pen(p).map(EmfPlusObject::Pen),
+        1 => parse_emfplus_brush(p, remaining_bitmap_budget).map(|(b, _)| EmfPlusObject::Brush(b)),
+        2 => parse_emfplus_pen(p, remaining_bitmap_budget).map(EmfPlusObject::Pen),
         3 => parse_emfplus_path(p).map(EmfPlusObject::Path),
         4 => parse_emfplus_region(p).map(EmfPlusObject::Region),
-        5 => parse_emfplus_image(p).map(|b| EmfPlusObject::Image(Arc::new(b))),
+        5 => parse_emfplus_image(p, remaining_bitmap_budget).map(|b| EmfPlusObject::Image(Arc::new(b))),
         6 => parse_emfplus_font(p).map(EmfPlusObject::Font),
         7 => parse_emfplus_string_format(p).map(EmfPlusObject::StringFormat),
         _ => None,
     }
 }
 
-fn parse_emfplus_brush(p: &[u8]) -> Option<(EmfPlusBrush, usize)> {
+fn parse_emfplus_brush(p: &[u8], remaining_bitmap_budget: usize) -> Option<(EmfPlusBrush, usize)> {
     if p.len() < 8 {
         return None;
     }
@@ -1053,7 +1085,7 @@ fn parse_emfplus_brush(p: &[u8]) -> Option<(EmfPlusBrush, usize)> {
             if (flags & 0x02) != 0 {
                 off += 24;
             }
-            let bmp = parse_emfplus_image(p.get(off..)?)?;
+            let bmp = parse_emfplus_image(p.get(off..)?, remaining_bitmap_budget)?;
             Some((EmfPlusBrush::Texture(Arc::new(bmp)), p.len()))
         }
         4 if p.len() >= 48 => {
@@ -1063,6 +1095,9 @@ fn parse_emfplus_brush(p: &[u8]) -> Option<(EmfPlusBrush, usize)> {
             let y = f64::from(read_le_f32(p, 20)?);
             let w = f64::from(read_le_f32(p, 24)?);
             let h = f64::from(read_le_f32(p, 28)?);
+            if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+                return None;
+            }
             let start_c = argb_to_rgba(read_le_u32(p, 32)?);
             let end_c = argb_to_rgba(read_le_u32(p, 36)?);
             let mut off = 48usize;
@@ -1100,7 +1135,7 @@ fn parse_emfplus_brush(p: &[u8]) -> Option<(EmfPlusBrush, usize)> {
     }
 }
 
-fn parse_emfplus_pen(p: &[u8]) -> Option<EmfPlusPen> {
+fn parse_emfplus_pen(p: &[u8], remaining_bitmap_budget: usize) -> Option<EmfPlusPen> {
     if p.len() < 20 {
         return None;
     }
@@ -1144,7 +1179,7 @@ fn parse_emfplus_pen(p: &[u8]) -> Option<EmfPlusPen> {
             off += 4 + sz;
         }
     }
-    let (brush, _) = parse_emfplus_brush(p.get(off..)?)?;
+    let (brush, _) = parse_emfplus_brush(p.get(off..)?, remaining_bitmap_budget)?;
     Some(EmfPlusPen {
         brush,
         width,
@@ -1269,7 +1304,26 @@ fn parse_region_node(p: &[u8], off: &mut usize, depth: usize) -> Option<EmfPlusR
     }
 }
 
-fn parse_emfplus_image(p: &[u8]) -> Option<EmfPlusBitmap> {
+fn emfplus_dims_within_budget(width: u32, height: u32, remaining_bitmap_budget: usize) -> Option<usize> {
+    if width == 0
+        || height == 0
+        || width > MAX_EMFPLUS_BITMAP_DIM_PX
+        || height > MAX_EMFPLUS_BITMAP_DIM_PX
+    {
+        return None;
+    }
+    let pixels = (width as usize).checked_mul(height as usize)?;
+    if pixels > MAX_EMFPLUS_BITMAP_PIXELS {
+        return None;
+    }
+    let rgba_bytes = pixels.checked_mul(4)?;
+    if rgba_bytes > remaining_bitmap_budget {
+        return None;
+    }
+    Some(pixels)
+}
+
+fn parse_emfplus_image(p: &[u8], remaining_bitmap_budget: usize) -> Option<EmfPlusBitmap> {
     if p.len() < 28 {
         return None;
     }
@@ -1284,16 +1338,23 @@ fn parse_emfplus_image(p: &[u8]) -> Option<EmfPlusBitmap> {
     let data_type = read_le_u32(p, 24)?;
     let payload = &p[28..];
     if data_type == 1 {
+        if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(payload)).with_guessed_format()
+            && let Ok((pw, ph)) = reader.into_dimensions()
+        {
+            emfplus_dims_within_budget(pw, ph, remaining_bitmap_budget)?;
+        }
         let decoded = decode_raster_image(payload).ok()?;
+        emfplus_dims_within_budget(decoded.width_px, decoded.height_px, remaining_bitmap_budget)?;
+        if decoded.rgba8.len() > remaining_bitmap_budget {
+            return None;
+        }
         return Some(EmfPlusBitmap {
             width: decoded.width_px,
             height: decoded.height_px,
             rgba: decoded.rgba8.to_vec(),
         });
     }
-    if width == 0 || height == 0 || width > 2048 || height > 2048 {
-        return None;
-    }
+    let total = emfplus_dims_within_budget(width, height, remaining_bitmap_budget)?;
     let bpp_bytes = match pix_fmt & 0xFF00 {
         0x2200 | 0x2600 | 0x0E00 => 4usize,
         0x2100 => 3usize,
@@ -1303,7 +1364,6 @@ fn parse_emfplus_image(p: &[u8]) -> Option<EmfPlusBitmap> {
     if stride < row_bytes {
         return None;
     }
-    let total = (width as usize).checked_mul(height as usize)?;
     let mut rgba = vec![0_u8; total * 4];
     for y in 0..height as usize {
         let row_start = y.checked_mul(stride)?;

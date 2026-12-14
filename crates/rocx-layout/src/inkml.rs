@@ -171,20 +171,20 @@ impl InkCollector {
             } else {
                 (avail_w / span_x).min(avail_h / span_y)
             };
-            let off_x = if extent_pt.is_none() {
-                max_w.clamp(1.0, 24.0) - min_x
+            let base_x = if extent_pt.is_none() {
+                max_w.clamp(1.0, 24.0)
             } else {
-                pad + (avail_w - span_x * scale) * 0.5 - min_x * scale
+                pad + (avail_w - span_x * scale) * 0.5
             };
-            let off_y = if extent_pt.is_none() {
-                max_w.clamp(1.0, 24.0) - min_y
+            let base_y = if extent_pt.is_none() {
+                max_w.clamp(1.0, 24.0)
             } else {
-                pad + (avail_h - span_y * scale) * 0.5 - min_y * scale
+                pad + (avail_h - span_y * scale) * 0.5
             };
             for stroke in &mut self.strokes {
                 for pt in &mut stroke.points_pt {
-                    pt.0 = pt.0 * scale + off_x;
-                    pt.1 = pt.1 * scale + off_y;
+                    pt.0 = (pt.0 - min_x) * scale + base_x;
+                    pt.1 = (pt.1 - min_y) * scale + base_y;
                 }
             }
         }

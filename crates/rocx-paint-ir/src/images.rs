@@ -1738,14 +1738,15 @@ fn collect_svg_clip_paths(
     if depth >= MAX_SVG_WALK_DEPTH {
         return false;
     }
+    let mut local_out: Vec<ClipPathCommand> = Vec::new();
     if let Some(parent_clip) = clip.clip_path()
-        && !collect_svg_clip_paths(parent_clip, depth + 1, out)
+        && !collect_svg_clip_paths(parent_clip, depth + 1, &mut local_out)
     {
         return false;
     }
     let mut leaves: Vec<(kurbo::BezPath, PaintFillRule)> = Vec::new();
     let base_xf = usvg_transform_to_kurbo(clip.transform());
-    collect_clip_group_paths(clip.root(), base_xf, depth, &mut leaves, out);
+    collect_clip_group_paths(clip.root(), base_xf, depth, &mut leaves, &mut local_out);
     if leaves.is_empty() {
         return false;
     }
@@ -1754,78 +1755,153 @@ fn collect_svg_clip_paths(
         if path.elements().is_empty() {
             return false;
         }
-        out.push(ClipPathCommand { path, fill_rule });
+        local_out.push(ClipPathCommand { path, fill_rule });
+        out.extend(local_out);
         return true;
     }
     let mut combined = kurbo::BezPath::new();
-    for (leaf_path, _) in leaves {
-        let oriented = orient_clip_subpaths_positive(&leaf_path);
+    for (leaf_path, leaf_rule) in leaves {
+        let oriented = orient_clip_leaf_for_nonzero(&leaf_path, leaf_rule);
         combined.extend(oriented.elements().iter().copied());
     }
     if combined.elements().is_empty() {
         return false;
     }
-    out.push(ClipPathCommand {
+    local_out.push(ClipPathCommand {
         path: combined,
         fill_rule: PaintFillRule::NonZero,
     });
+    out.extend(local_out);
     true
 }
 
-fn orient_clip_subpaths_positive(path: &kurbo::BezPath) -> kurbo::BezPath {
-    use kurbo::Shape as _;
-
-    let mut out = kurbo::BezPath::new();
+fn split_bez_subpaths(path: &kurbo::BezPath) -> Vec<kurbo::BezPath> {
+    let mut subs = Vec::new();
     let mut cur = kurbo::BezPath::new();
     for &el in path.elements() {
-        match el {
-            kurbo::PathEl::MoveTo(_) => {
-                if !cur.elements().is_empty() {
-                    let oriented = if cur.area() < 0.0 {
-                        cur.reverse_subpaths()
-                    } else {
-                        cur.clone()
-                    };
-                    out.extend(oriented.elements().iter().copied());
-                    cur = kurbo::BezPath::new();
-                }
-                cur.push(el);
-            }
-            _ => cur.push(el),
+        if matches!(el, kurbo::PathEl::MoveTo(_)) && !cur.elements().is_empty() {
+            subs.push(std::mem::take(&mut cur));
         }
+        cur.push(el);
     }
     if !cur.elements().is_empty() {
-        let oriented = if cur.area() < 0.0 {
-            cur.reverse_subpaths()
+        subs.push(cur);
+    }
+    subs
+}
+
+fn interior_sample_point(sub: &kurbo::BezPath) -> kurbo::Point {
+    use kurbo::{ParamCurve as _, Shape as _};
+
+    let bb = sub.bounding_box();
+    let center = bb.center();
+    if sub.winding(center) != 0 {
+        return center;
+    }
+    for frac in [0.5_f64, 0.25, 0.75] {
+        let y = bb.y0 + bb.height() * frac;
+        let mut xs = Vec::new();
+        for seg in sub.segments() {
+            let mut prev = seg.eval(0.0);
+            for step in 1..=8 {
+                let cur = seg.eval(f64::from(step) / 8.0);
+                let crosses = (prev.y <= y && cur.y > y) || (cur.y <= y && prev.y > y);
+                if crosses && (cur.y - prev.y).abs() > 1e-12 {
+                    let t = (y - prev.y) / (cur.y - prev.y);
+                    xs.push(prev.x + t * (cur.x - prev.x));
+                }
+                prev = cur;
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        for pair in xs.as_chunks::<2>().0 {
+            let candidate = kurbo::Point::new((pair[0] + pair[1]) * 0.5, y);
+            if sub.winding(candidate) != 0 {
+                return candidate;
+            }
+        }
+    }
+    center
+}
+
+fn orient_clip_leaf_for_nonzero(
+    path: &kurbo::BezPath,
+    fill_rule: PaintFillRule,
+) -> kurbo::BezPath {
+    use kurbo::Shape as _;
+
+    let subs = split_bez_subpaths(path);
+    if subs.len() <= 1 || fill_rule == PaintFillRule::NonZero {
+        return if path.area() < 0.0 {
+            path.reverse_subpaths()
         } else {
-            cur
+            path.clone()
+        };
+    }
+
+    // Convert EvenOdd compound subpaths (e.g. same-direction outer + hole) into NonZero winding.
+    let areas: Vec<f64> = subs.iter().map(|s| s.area()).collect();
+    let mut out = kurbo::BezPath::new();
+    for (i, sub) in subs.iter().enumerate() {
+        let pt = interior_sample_point(sub);
+        let sub_abs_area = areas[i].abs();
+        let nesting_depth = subs
+            .iter()
+            .enumerate()
+            .filter(|&(j, other)| {
+                j != i && areas[j].abs() > sub_abs_area && other.winding(pt) != 0
+            })
+            .count();
+        let want_positive = nesting_depth.is_multiple_of(2);
+        let area = areas[i];
+        let oriented = if (area < 0.0 && want_positive) || (area > 0.0 && !want_positive) {
+            sub.reverse_subpaths()
+        } else {
+            sub.clone()
         };
         out.extend(oriented.elements().iter().copied());
     }
     out
 }
 
+type ClipLeafList = Vec<(kurbo::BezPath, PaintFillRule)>;
+type ClipChildEntry = (ClipLeafList, Vec<ClipPathCommand>);
+
 fn collect_clip_group_paths(
     group: &usvg::Group,
     parent_xf: kurbo::Affine,
     depth: usize,
-    leaves: &mut Vec<(kurbo::BezPath, PaintFillRule)>,
+    leaves: &mut ClipLeafList,
     nested_clips: &mut Vec<ClipPathCommand>,
 ) {
     if depth >= MAX_SVG_WALK_DEPTH {
         return;
     }
     let xf = parent_xf * usvg_transform_to_kurbo(group.transform());
+    let mut per_child: Vec<ClipChildEntry> = Vec::new();
     for child in group.children() {
+        let mut c_leaves = Vec::new();
+        let mut c_clips = Vec::new();
         match child {
             usvg::Node::Group(sub) => {
-                if let Some(sub_cp) = sub.clip_path() {
-                    let _ = collect_svg_clip_paths(sub_cp, depth + 1, nested_clips);
+                collect_clip_group_paths(sub, xf, depth + 1, &mut c_leaves, &mut c_clips);
+                if c_leaves.is_empty() {
+                    continue;
                 }
-                collect_clip_group_paths(sub, xf, depth + 1, leaves, nested_clips);
+                if let Some(sub_cp) = sub.clip_path() {
+                    let mut cp_scratch = Vec::new();
+                    if !collect_svg_clip_paths(sub_cp, depth + 1, &mut cp_scratch) {
+                        continue;
+                    }
+                    cp_scratch.extend(c_clips);
+                    c_clips = cp_scratch;
+                }
             }
             usvg::Node::Text(text) => {
-                collect_clip_group_paths(text.flattened(), xf, depth + 1, leaves, nested_clips);
+                collect_clip_group_paths(text.flattened(), xf, depth + 1, &mut c_leaves, &mut c_clips);
+                if c_leaves.is_empty() {
+                    continue;
+                }
             }
             usvg::Node::Path(path) => {
                 if !path.is_visible() {
@@ -1840,10 +1916,20 @@ fn collect_clip_group_paths(
                     bez.apply_affine(xf);
                 }
                 if !bez.elements().is_empty() {
-                    leaves.push((bez, rule));
+                    c_leaves.push((bez, rule));
                 }
             }
             usvg::Node::Image(_) => {}
+        }
+        if !c_leaves.is_empty() {
+            per_child.push((c_leaves, c_clips));
+        }
+    }
+    let single_child = per_child.len() == 1;
+    for (c_leaves, c_clips) in per_child {
+        leaves.extend(c_leaves);
+        if single_child {
+            nested_clips.extend(c_clips);
         }
     }
 }
@@ -3137,5 +3223,72 @@ mod tests {
         // Both nested innerClip and multi-sibling outerClip (NonZero union) must be pushed.
         assert_eq!(clip_cmds.len(), 2);
         assert!(clip_cmds.iter().all(|c| c.fill_rule == PaintFillRule::NonZero));
+    }
+
+    #[test]
+    fn svg_clip_preserves_compound_donut_hole_and_isolates_nested_sub_clip_paths() {
+        use kurbo::Shape as _;
+
+        use crate::PaintFillRule;
+
+        // 1. Compound EvenOdd donut (both CW outer and CW hole) + sibling rect inside clipPath:
+        //    Hole interior (40, 40) must have winding == 0 while ring (10, 40) and sibling (120, 40) != 0.
+        let donut_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="150" height="100">
+            <defs>
+                <clipPath id="donutUnion">
+                    <path d="M0,0 L80,0 L80,80 L0,80 Z M20,20 L60,20 L60,60 L20,60 Z" clip-rule="evenodd"/>
+                    <rect x="100" y="10" width="40" height="60"/>
+                </clipPath>
+                <clipPath id="emptyNested"/>
+                <clipPath id="siblingClip">
+                    <rect x="0" y="0" width="40" height="40"/>
+                    <rect x="60" y="0" width="40" height="40" clip-path="url(#emptyNested)"/>
+                </clipPath>
+                <clipPath id="innerValid">
+                    <rect x="5" y="5" width="30" height="30"/>
+                </clipPath>
+                <clipPath id="outerWithSub">
+                    <rect x="0" y="0" width="80" height="80"/>
+                    <rect x="90" y="0" width="30" height="30" clip-path="url(#innerValid)"/>
+                </clipPath>
+            </defs>
+            <g clip-path="url(#donutUnion)">
+                <rect x="0" y="0" width="150" height="100" fill="#112233"/>
+            </g>
+            <g clip-path="url(#siblingClip)">
+                <rect x="0" y="0" width="100" height="50" fill="#334455"/>
+            </g>
+            <g clip-path="url(#outerWithSub)">
+                <rect x="0" y="0" width="130" height="90" fill="#556677"/>
+            </g>
+        </svg>"##;
+
+        let cmds = translate_svg_to_commands(
+            donut_svg,
+            kurbo::Rect::new(0.0, 0.0, 150.0, 100.0),
+            0.0,
+            false,
+            false,
+        )
+        .expect("compound clip SVG translates");
+
+        let clips: Vec<_> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::PushClipPath(cp) => Some(cp.as_ref()),
+                _ => None,
+            })
+            .collect();
+        // Donut union pushes 1 NonZero clip, siblingClip (with failing emptyNested child) pushes 1,
+        // and outerWithSub pushes 1 (innerValid does NOT leak to clip the (0..80, 0..80) sibling!).
+        assert_eq!(clips.len(), 3);
+        let donut = &clips[0];
+        assert_eq!(donut.fill_rule, PaintFillRule::NonZero);
+        assert_eq!(donut.path.winding(kurbo::Point::new(40.0, 40.0)), 0);
+        assert_ne!(donut.path.winding(kurbo::Point::new(10.0, 40.0)), 0);
+        assert_ne!(donut.path.winding(kurbo::Point::new(120.0, 40.0)), 0);
+
+        let outer_sub = &clips[2];
+        assert_ne!(outer_sub.path.winding(kurbo::Point::new(60.0, 60.0)), 0);
     }
 }

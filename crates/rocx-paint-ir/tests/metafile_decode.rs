@@ -699,10 +699,38 @@ fn hostile_malformed_and_overflow_metafiles_never_panic() {
     bad_poly.extend_from_slice(&0xFFFF_0000_u32.to_le_bytes());
     bad_poly.extend_from_slice(&1_000_000_u32.to_le_bytes());
     push_emfplus_rec(&mut ep, 0x400C, 0x8000, &bad_poly);
+    // 2. EMF+ DrawDriverString (0x4036) with odd count=1 and p.len()==18 (pos_off=20 > p.len()).
+    let mut odd_dds = vec![0_u8; 18];
+    odd_dds[0..4].copy_from_slice(&0xFF00_0000_u32.to_le_bytes());
+    odd_dds[4..8].copy_from_slice(&1_u32.to_le_bytes()); // CmapLookup
+    odd_dds[12..16].copy_from_slice(&1_u32.to_le_bytes()); // count=1
+    odd_dds[16..18].copy_from_slice(&(b'A' as u16).to_le_bytes());
+    push_emfplus_rec(&mut ep, 0x4036, 0x8000, &odd_dds);
+
+    // 3. LinearGradient brush with NaN rect coordinate must be safely ignored.
+    let mut nan_lg = vec![0_u8; 48];
+    nan_lg[4..8].copy_from_slice(&4_u32.to_le_bytes());
+    nan_lg[16..20].copy_from_slice(&f32::NAN.to_le_bytes());
+    push_emfplus_rec(&mut ep, 0x4008, 1 << 8, &nan_lg);
+
+    // 4. Inner EMF+ record with hostile data_size = u32::MAX must clamp cleanly.
+    let mut max_data_rec = Vec::new();
+    max_data_rec.extend_from_slice(&0x400A_u16.to_le_bytes());
+    max_data_rec.extend_from_slice(&0x8000_u16.to_le_bytes());
+    max_data_rec.extend_from_slice(&20_u32.to_le_bytes()); // size = 20
+    max_data_rec.extend_from_slice(&u32::MAX.to_le_bytes()); // data_size = u32::MAX
+    max_data_rec.extend_from_slice(&[0_u8; 8]);
+    ep.extend_from_slice(&max_data_rec);
+
     // Truncated EMF+ record header at end
     ep.extend_from_slice(&[0x0A, 0x40, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]);
 
     let mut recs = vec![make_emf_comment_emfplus(&ep)];
+    // Outer EMR_COMMENT claiming data_sz = u32::MAX
+    let mut max_comment = Vec::new();
+    max_comment.extend_from_slice(&u32::MAX.to_le_bytes());
+    max_comment.extend_from_slice(&0x2B46_4D45_u32.to_le_bytes());
+    recs.push((70, max_comment));
     // EMR_EXTTEXTOUTW with out-of-bounds offString=99999
     let mut bad_eto = vec![0_u8; 76];
     bad_eto[44..48].copy_from_slice(&100_u32.to_le_bytes());
@@ -716,4 +744,102 @@ fn hostile_malformed_and_overflow_metafiles_never_panic() {
     let emf = build_emf([0, 0, 64, 64], [0, 0, 1693, 1693], &recs);
     let img = decode_raster_image(&emf).expect("hostile records degrade gracefully");
     assert_eq!((img.width_px, img.height_px), (64, 64));
+}
+
+#[test]
+fn wmf_dib_stretch_blt_0b41_decodes_exact_20_byte_header_and_pixels() {
+    let mut dib = [0u8; 40 + 4 * 4];
+    dib[0..4].copy_from_slice(&40_u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&2_i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&(-2_i32).to_le_bytes()); // top-down 2x2
+    dib[12..14].copy_from_slice(&1_u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32_u16.to_le_bytes());
+    // BGRA pixels: red, green, blue, yellow
+    let px = [
+        [0_u8, 0, 255, 255],
+        [0, 255, 0, 255],
+        [255, 0, 0, 255],
+        [0, 255, 255, 255],
+    ];
+    for (i, c) in px.iter().enumerate() {
+        dib[40 + i * 4..44 + i * 4].copy_from_slice(c);
+    }
+
+    // META_DIBSTRETCHBLT (0x0B41) has 20 bytes before DIB: ROP(4) + 8 i16s(16)
+    let mut payload_words = vec![
+        0x0020_u16, 0x00CC, // SRCCOPY
+        2, 2, // src_h, src_w
+        0, 0, // y_src, x_src
+        40, 40, // dest_h, dest_w
+        10, 10, // y_dst, x_dst
+    ];
+    for chunk in dib.as_chunks::<2>().0 {
+        payload_words.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    let wmf = build_placeable_wmf(0, 0, 64, 64, 96, &[(0x0B41, payload_words)]);
+    let img = decode_raster_image(&wmf).expect("0x0B41 WMF decodes");
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 15, 15), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 35, 15), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 15, 35), [0, 0, 255, 255]);
+}
+
+#[test]
+fn emf_plus_compressed_image_enforces_2048px_and_64mib_cumulative_caps() {
+    use std::io::Cursor;
+
+    let mut ep = Vec::new();
+    push_emfplus_rec(&mut ep, 0x4001, 1, &[0; 16]); // Header dual mode
+
+    // 1. Oversized width (2049x2) PNG must be rejected into slot 0.
+    let mut wide_png = Cursor::new(Vec::new());
+    image::ImageBuffer::from_pixel(2049, 2, image::Rgba([255_u8, 0, 0, 255]))
+        .write_to(&mut wide_png, image::ImageFormat::Png)
+        .expect("encode wide png");
+    let wide_raw = wide_png.into_inner();
+    let mut wide_obj = vec![0_u8; 28 + wide_raw.len()];
+    wide_obj[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    wide_obj[24..28].copy_from_slice(&1_u32.to_le_bytes());
+    wide_obj[28..].copy_from_slice(&wide_raw);
+    push_emfplus_rec(&mut ep, 0x4008, 5 << 8, &wide_obj);
+
+    // DrawImage slot 0 at (5, 5, 20x20) -> nothing drawn since slot 0 was rejected!
+    let mut draw_wide = Vec::new();
+    draw_wide.extend_from_slice(&0_u32.to_le_bytes());
+    draw_wide.extend_from_slice(&1_u32.to_le_bytes());
+    for v in [0.0_f32, 0.0, 2049.0, 2.0, 5.0, 5.0, 20.0, 20.0] {
+        draw_wide.extend_from_slice(&v.to_le_bytes());
+    }
+    push_emfplus_rec(&mut ep, 0x401A, 0, &draw_wide);
+
+    // 2. Upload 8 1600x1600 PNGs (~10.24 MB RGBA each). Slots 1..=6 fit in 64 MiB; slot 7 exceeds 64 MiB!
+    let mut big_png = Cursor::new(Vec::new());
+    image::ImageBuffer::from_pixel(1600, 1600, image::Rgba([0_u8, 200, 80, 255]))
+        .write_to(&mut big_png, image::ImageFormat::Png)
+        .expect("encode 1600x1600 png");
+    let big_raw = big_png.into_inner();
+    let mut big_obj = vec![0_u8; 28 + big_raw.len()];
+    big_obj[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    big_obj[24..28].copy_from_slice(&1_u32.to_le_bytes());
+    big_obj[28..].copy_from_slice(&big_raw);
+    for slot in 1_u16..=7 {
+        push_emfplus_rec(&mut ep, 0x4008, (5 << 8) | slot, &big_obj);
+    }
+
+    // Slot 1 draws green at (30, 5, 20x20); slot 7 was rejected so (60, 5) stays transparent!
+    for (slot, dx) in [(1_u16, 30.0_f32), (7, 60.0)] {
+        let mut draw_big = Vec::new();
+        draw_big.extend_from_slice(&0_u32.to_le_bytes());
+        draw_big.extend_from_slice(&1_u32.to_le_bytes());
+        for v in [0.0_f32, 0.0, 1600.0, 1600.0, dx, 5.0, 20.0, 20.0] {
+            draw_big.extend_from_slice(&v.to_le_bytes());
+        }
+        push_emfplus_rec(&mut ep, 0x401A, slot, &draw_big);
+    }
+    push_emfplus_rec(&mut ep, 0x4002, 0, &[]);
+
+    let emf = build_emf([0, 0, 96, 40], [0, 0, 2540, 1058], &[make_emf_comment_emfplus(&ep)]);
+    let img = decode_raster_image(&emf).expect("capped EMF+ decodes");
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 15, 15), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 40, 15), [0, 200, 80, 255]);
+    assert_eq!(pixel_at(&img.rgba8, img.width_px, 70, 15), [0, 0, 0, 0]);
 }

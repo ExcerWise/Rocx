@@ -1279,26 +1279,30 @@ fn exec_wmf_draw_record(vm: &mut MetafileVm, func: u16, p: &[u8]) {
                 vm.draw_text_record((x, y), &text, opts, rect);
             }
         }
-        0x0F43 | 0x0B41 if p.len() >= 22 + 40 => {
-            let src_h = i32::from(read_le_i16(p, 6).unwrap_or(0));
-            let src_w = i32::from(read_le_i16(p, 8).unwrap_or(0));
-            let y_src = i32::from(read_le_i16(p, 10).unwrap_or(0));
-            let x_src = i32::from(read_le_i16(p, 12).unwrap_or(0));
-            let dest_h = f64::from(read_le_i16(p, 14).unwrap_or(0));
-            let dest_w = f64::from(read_le_i16(p, 16).unwrap_or(0));
-            let y_dst = f64::from(read_le_i16(p, 18).unwrap_or(0));
-            let x_dst = f64::from(read_le_i16(p, 20).unwrap_or(0));
-            vm.blit_dib(
-                [x_dst, y_dst, dest_w, dest_h],
-                [x_src, y_src, src_w, src_h],
-                &p[22..],
-                &p[22..],
-                None,
-                None,
-            );
-        }
+        0x0F43 if p.len() >= 22 + 40 => exec_wmf_dib_stretch(vm, p, 22),
+        0x0B41 if p.len() >= 20 + 40 => exec_wmf_dib_stretch(vm, p, 20),
         _ => {}
     }
+}
+
+fn exec_wmf_dib_stretch(vm: &mut MetafileVm, p: &[u8], dib_off: usize) {
+    let base = dib_off.saturating_sub(16);
+    let src_h = i32::from(read_le_i16(p, base).unwrap_or(0));
+    let src_w = i32::from(read_le_i16(p, base + 2).unwrap_or(0));
+    let y_src = i32::from(read_le_i16(p, base + 4).unwrap_or(0));
+    let x_src = i32::from(read_le_i16(p, base + 6).unwrap_or(0));
+    let dest_h = f64::from(read_le_i16(p, base + 8).unwrap_or(0));
+    let dest_w = f64::from(read_le_i16(p, base + 10).unwrap_or(0));
+    let y_dst = f64::from(read_le_i16(p, base + 12).unwrap_or(0));
+    let x_dst = f64::from(read_le_i16(p, base + 14).unwrap_or(0));
+    vm.blit_dib(
+        [x_dst, y_dst, dest_w, dest_h],
+        [x_src, y_src, src_w, src_h],
+        &p[dib_off..],
+        &p[dib_off..],
+        None,
+        None,
+    );
 }
 
 fn read_wmf_points(p: &[u8], offset: usize) -> Vec<(f64, f64)> {
@@ -1402,7 +1406,10 @@ fn exec_emf_record(vm: &mut MetafileVm, rec_type: u32, rec: &[u8], p: &[u8]) {
         // EMR_COMMENT
         let data_sz = usize::try_from(read_le_u32(p, 0).unwrap_or(0)).unwrap_or(0);
         if read_le_u32(p, 4) == Some(EMFPLUS_COMMENT_ID) && data_sz >= 4 {
-            let end = (4 + data_sz).min(p.len());
+            let end = 4usize.saturating_add(data_sz).min(p.len());
+            if end < 8 {
+                return;
+            }
             let stream = &p[8..end];
             let mut ep = vm.emf_plus.take().unwrap_or_else(|| {
                 EmfPlusState::new(

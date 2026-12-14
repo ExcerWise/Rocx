@@ -4249,31 +4249,82 @@ fn parse_a14_effect_element(el: &OoxmlElement, out: &mut ImageEffectsSpec) {
 }
 
 fn scan_a14_img_effects(root: &OoxmlElement, out: &mut ImageEffectsSpec) {
-    let mut stack = vec![root];
-    let mut visited = 0usize;
-    while let Some(el) = stack.pop() {
-        visited += 1;
-        if visited > 128 {
-            break;
-        }
-        if el.local_name.as_ref() == "imgEffect" {
+    let mut budget = 128usize;
+    let _ = scan_a14_img_effects_inner(root, out, 0, &mut budget);
+}
+
+fn scan_a14_img_effects_inner(
+    el: &OoxmlElement,
+    out: &mut ImageEffectsSpec,
+    depth: usize,
+    budget: &mut usize,
+) -> bool {
+    if depth >= 16 || *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    match el.local_name.as_ref() {
+        "AlternateContent" => scan_a14_alternate_content(el, out, depth, budget),
+        "imgEffect" => {
+            let mut hit = false;
             for child in &el.children {
-                if let Some(ce) = child.as_element() {
+                if let Some(ce) = child.as_element()
+                    && ArtisticImageEffect::from_a14_local_name(ce.local_name.as_ref()).is_some()
+                {
                     parse_a14_effect_element(ce, out);
+                    hit = true;
                 }
             }
-            continue;
+            hit
         }
-        if ArtisticImageEffect::from_a14_local_name(el.local_name.as_ref()).is_some() {
+        name if ArtisticImageEffect::from_a14_local_name(name).is_some() => {
             parse_a14_effect_element(el, out);
-            continue;
+            true
         }
-        for child in el.children.iter().rev() {
-            if let Some(ce) = child.as_element() {
-                stack.push(ce.as_ref());
+        _ => {
+            let mut hit = false;
+            for child in &el.children {
+                if let Some(ce) = child.as_element()
+                    && scan_a14_img_effects_inner(ce, out, depth + 1, budget)
+                {
+                    hit = true;
+                }
+            }
+            hit
+        }
+    }
+}
+
+fn scan_a14_alternate_content(
+    el: &OoxmlElement,
+    out: &mut ImageEffectsSpec,
+    depth: usize,
+    budget: &mut usize,
+) -> bool {
+    for child in &el.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if ce.local_name.as_ref() == "Choice" {
+            let req = attr_str(ce, "Requires").unwrap_or("");
+            if (req.is_empty() || req.split_whitespace().any(|t| t == "a14"))
+                && scan_a14_img_effects_inner(ce, out, depth + 1, budget)
+            {
+                return true;
             }
         }
     }
+    for child in &el.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if ce.local_name.as_ref() == "Fallback"
+            && scan_a14_img_effects_inner(ce, out, depth + 1, budget)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Parses all DrawingML and `<a14:imgEffect>` pixel adjustments on `<a:blip>` with theme colors.
@@ -7645,7 +7696,7 @@ mod tests {
     #[test]
     fn parse_blip_effects_resolves_drawingml_and_a14_artistic_filters() {
         use rocx_contracts::ArtisticImageEffect;
-        use rocx_store::{A14_NS, NodeIdAllocator};
+        use rocx_store::{A14_NS, MC_NS};
 
         let theme = sample_theme();
 
@@ -7761,36 +7812,68 @@ mod tests {
                             "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}",
                         )],
                         vec![el_n(
-                            a14_ns.clone(),
+                            XmlNamespace::from_uri(MC_NS),
                             PrefixTag::Custom,
-                            "imgProps",
+                            "AlternateContent",
                             Vec::new(),
-                            vec![el_n(
-                                a14_ns.clone(),
-                                PrefixTag::Custom,
-                                "imgLayer",
-                                Vec::new(),
-                                vec![el_n(
-                                    a14_ns.clone(),
+                            vec![
+                                el_n(
+                                    XmlNamespace::from_uri(MC_NS),
                                     PrefixTag::Custom,
-                                    "imgEffect",
+                                    "Choice",
+                                    vec![attr(XmlNamespace::None, "Requires", "a14")],
+                                    vec![el_n(
+                                        a14_ns.clone(),
+                                        PrefixTag::Custom,
+                                        "imgProps",
+                                        Vec::new(),
+                                        vec![el_n(
+                                            a14_ns.clone(),
+                                            PrefixTag::Custom,
+                                            "imgLayer",
+                                            Vec::new(),
+                                            vec![el_n(
+                                                a14_ns.clone(),
+                                                PrefixTag::Custom,
+                                                "imgEffect",
+                                                Vec::new(),
+                                                vec![el_n(
+                                                    a14_ns.clone(),
+                                                    PrefixTag::Custom,
+                                                    "artisticPencilSketch",
+                                                    vec![attr(XmlNamespace::None, "pressure", "65")],
+                                                    Vec::new(),
+                                                )],
+                                            )],
+                                        )],
+                                    )],
+                                ),
+                                el_n(
+                                    XmlNamespace::from_uri(MC_NS),
+                                    PrefixTag::Custom,
+                                    "Fallback",
                                     Vec::new(),
                                     vec![el_n(
-                                        a14_ns,
+                                        a14_ns.clone(),
                                         PrefixTag::Custom,
-                                        "artisticPencilSketch",
-                                        vec![attr(XmlNamespace::None, "pressure", "65")],
+                                        "imgEffect",
                                         Vec::new(),
+                                        vec![el_n(
+                                            a14_ns,
+                                            PrefixTag::Custom,
+                                            "artisticInvert",
+                                            Vec::new(),
+                                            Vec::new(),
+                                        )],
                                     )],
-                                )],
-                            )],
+                                ),
+                            ],
                         )],
                     )],
                 ),
             ],
         );
 
-        let _ = NodeIdAllocator::default();
         let blip_el = blip.as_element().unwrap();
         let fx = super::parse_blip_effects(blip_el, &theme);
         assert_eq!(fx.duotone, Some([[0, 0, 0, 255], [0x44, 0x72, 0xC4, 255]]));
@@ -7911,6 +7994,76 @@ mod tests {
             .expect("style_extras")
             .ink_strokes;
         assert!((scaled_ink[0].points_pt[2].0 - 144.0).abs() < 0.2);
+
+        // Inline <inkml:ink> inside <w:drawing> resolves without external part.
+        let ink_ns = XmlNamespace::from_uri("http://www.w3.org/2003/InkML");
+        let inline_ink_drawing = el_n(
+            XmlNamespace::Wml,
+            PrefixTag::W,
+            "drawing",
+            Vec::new(),
+            vec![el_n(
+                XmlNamespace::Wp,
+                PrefixTag::Wp,
+                "inline",
+                Vec::new(),
+                vec![
+                    el_n(
+                        XmlNamespace::Wp,
+                        PrefixTag::Wp,
+                        "extent",
+                        vec![
+                            attr(XmlNamespace::None, "cx", "914400"),
+                            attr(XmlNamespace::None, "cy", "457200"),
+                        ],
+                        Vec::new(),
+                    ),
+                    el_n(
+                        XmlNamespace::DrawingMl,
+                        PrefixTag::A,
+                        "graphic",
+                        Vec::new(),
+                        vec![el_n(
+                            XmlNamespace::DrawingMl,
+                            PrefixTag::A,
+                            "graphicData",
+                            Vec::new(),
+                            vec![el_n(
+                                ink_ns.clone(),
+                                PrefixTag::Custom,
+                                "ink",
+                                Vec::new(),
+                                vec![el_n(
+                                    ink_ns,
+                                    PrefixTag::Custom,
+                                    "trace",
+                                    Vec::new(),
+                                    vec![txt_n(999_001, "0 0, 72 36")],
+                                )],
+                            )],
+                        )],
+                    ),
+                ],
+            )],
+        );
+        let inline_ink = resolve_inline_drawing(
+            inline_ink_drawing.as_element().unwrap(),
+            &main_part,
+            Some(&pkg),
+            &ThemeCatalog::default(),
+            super::DrawingResolveOptions::default(),
+        )
+        .expect("inline inkml inside w:drawing resolves");
+        assert_eq!(
+            inline_ink
+                .drawing
+                .style_extras
+                .as_ref()
+                .expect("inline ink style_extras")
+                .ink_strokes
+                .len(),
+            1
+        );
 
         // Verify MAX_INK_STROKES & MAX_INK_POINTS cap enforcement on oversized InkML.
         let mut huge_xml = String::from(
