@@ -14260,6 +14260,14 @@ fn stack_vertical_frag_lines(
     (frag_lines, rect, cur_x)
 }
 
+fn vertical_line_band_span(line: &LineBox, btt: bool, lines_col_len: f64) -> f64 {
+    if btt {
+        (lines_col_len - line.rect.y0).max(0.0)
+    } else {
+        line.rect.y1.max(0.0)
+    }
+}
+
 fn rebreak_vertical_lines_to_height(
     p: &BuiltParagraphLines,
     target_h: f64,
@@ -14443,6 +14451,7 @@ fn place_vertical_paragraph_across_pages(
     let default_compat = CompatibilityProfile::default();
     let compat = cursor.oracle.map_or(&default_compat, |o| o.read.compat);
     let stacks_rl = p.vertical_mode.stacks_right_to_left();
+    let btt = p.vertical_mode.flows_bottom_to_top();
     let mut active_lines = Cow::Borrowed(p.lines.as_slice());
     let mut lines_col_len = p.inline_budget_pt;
     let mut rebroken_here = false;
@@ -14490,13 +14499,17 @@ fn place_vertical_paragraph_across_pages(
             (g, sb, ca, eff_avail, treat_as_top, sx, ap.v_band_top_pt, rem_h)
         };
         let _ = gap;
+        let needs_band_rebreak = p.para_style.alignment != crate::cascade::ParagraphAlignment::Left
+            || active_lines
+                .iter()
+                .any(|l| vertical_line_band_span(l, btt, lines_col_len) > band_avail_h + 0.5);
         if !cursor.virtual_unbounded
             && line_start == 0
             && !rebroken_here
             && band_avail_h < lines_col_len - 0.5
             && !p.reflow.atoms.is_empty()
             && band_avail_h >= p.empty_line_height_pt.max(12.0)
-            && active_lines.iter().any(|l| l.rect.height() > band_avail_h + 0.5)
+            && needs_band_rebreak
             && let Some(orcl) = cursor.oracle
         {
             let rebroken = rebreak_vertical_lines_to_height(p, band_avail_h, orcl)?;
@@ -14515,7 +14528,10 @@ fn place_vertical_paragraph_across_pages(
             continue;
         }
         let slice = &rem_slice[..take];
-        let slice_h = slice.iter().map(|l| l.rect.height()).fold(0.0_f64, f64::max);
+        let slice_h = slice
+            .iter()
+            .map(|l| vertical_line_band_span(l, btt, lines_col_len))
+            .fold(0.0_f64, f64::max);
         if !cursor.virtual_unbounded
             && let Some(ap) = pages.last()
             && ap.v_band_top_pt > ap.col_top_pt() + 0.5

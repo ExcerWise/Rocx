@@ -1041,3 +1041,104 @@ fn horizontal_table_cell_vertical_para_override_and_split_vmerge_vertical_slicin
         "expected all 3 paragraphs (1 vertical band + 2 horizontal) across split vMerge cell fragments"
     );
 }
+
+
+#[test]
+fn mixed_flow_aligned_and_indented_btlr_and_tbrl_subbands_stay_bounded() {
+    let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+    let horz_filler: String = (0..18)
+        .map(|i| format!(r#"<w:p><w:r><w:t>HorzTopLine {i}</w:t></w:r></w:p>"#))
+        .collect();
+    // Page 7200 x 14400 twips (360 x 720 pt, margins 36 pt => col_top=36, col_bottom=684, content_h=648).
+    // 18 horizontal lines take ~300-400pt so the sub-band starts well below col_top.
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            {horz_filler}
+            <w:p><w:pPr><w:textDirection w:val="btLr"/><w:jc w:val="right"/></w:pPr><w:r><w:t>BtRight</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="btLr"/><w:jc w:val="center"/></w:pPr><w:r><w:t>BtCtr</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="btLr"/><w:ind w:left="1440"/></w:pPr><w:r><w:t>BtInd</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="tbRl"/><w:jc w:val="right"/></w:pPr><w:r><w:t>TbRight</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="tbRl"/><w:jc w:val="center"/></w:pPr><w:r><w:t>TbCtr</w:t></w:r></w:p>
+            <w:p><w:pPr><w:textDirection w:val="tbRl"/><w:ind w:left="9000"/></w:pPr><w:r><w:t>TooWideIndent</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="7200" w:h="14400"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg_with_numbering(&doc, &styles, None);
+    let measurer = bundled_measurer();
+    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+        .expect("layout");
+
+    assert!(
+        layout.pages.len() >= 2,
+        "oversized vertical indent in sub-band must overflow cleanly to next page"
+    );
+    for page in layout.pages.iter() {
+        let col_top = page.content_rect.y0;
+        let col_bottom = page.content_rect.y1;
+        for blk in page.columns[0].blocks.iter() {
+            if let BlockBox::Paragraph(p) = blk {
+                assert!(
+                    p.content_rect.y0 >= col_top - 0.5 && p.content_rect.y1 <= col_bottom + 0.5,
+                    "paragraph exceeded page bounds [{col_top}, {col_bottom}]: rect={:?}",
+                    p.content_rect
+                );
+                for line in p.lines.iter() {
+                    assert!(
+                        line.rect.y0 >= col_top - 0.5 && line.rect.y1 <= col_bottom + 0.5,
+                        "line exceeded page bounds [{col_top}, {col_bottom}]: line={:?}",
+                        line.rect
+                    );
+                }
+            }
+        }
+    }
+
+    let p0_paras = collect_page_paragraphs(&layout.pages[0]);
+    let horz_bottom = p0_paras[17].content_rect.y1;
+    let col_bottom = layout.pages[0].content_rect.y1;
+    assert!(p0_paras.len() >= 22, "expected horz + aligned btLr + tbRl paras on page 0, got {}", p0_paras.len());
+
+    let bt_right = p0_paras[18];
+    let bt_center = p0_paras[19];
+    let bt_ind = p0_paras[20];
+    let tb_right = p0_paras[21];
+    let tb_center = p0_paras[22];
+
+    for p in [bt_right, bt_center, bt_ind] {
+        assert!(
+            p.content_rect.y0 >= horz_bottom - 0.5 && p.content_rect.y1 <= col_bottom + 0.5,
+            "btLr sub-band para must stay in [{horz_bottom}, {col_bottom}], not overlap top: {:?}",
+            p.content_rect
+        );
+    }
+    assert!(
+        (bt_right.content_rect.y0 - horz_bottom).abs() < 8.0,
+        "right-aligned btLr sub-band should anchor near sub-band top {horz_bottom}, got {:?}",
+        bt_right.content_rect
+    );
+    let expected_mid = 0.5 * (horz_bottom + col_bottom);
+    let bt_mid = 0.5 * (bt_center.content_rect.y0 + bt_center.content_rect.y1);
+    assert!(
+        (bt_mid - expected_mid).abs() < 12.0,
+        "center-aligned btLr sub-band should center around {expected_mid}, got {bt_mid} ({:?})",
+        bt_center.content_rect
+    );
+
+    let bt_subband_bottom = bt_right
+        .content_rect
+        .y1
+        .max(bt_center.content_rect.y1)
+        .max(bt_ind.content_rect.y1);
+    for p in [tb_right, tb_center] {
+        assert!(
+            p.content_rect.y0 >= bt_subband_bottom - 0.5 && p.content_rect.y1 <= col_bottom + 0.5,
+            "tbRl sub-band after btLr must stay in [{bt_subband_bottom}, {col_bottom}]: {:?}",
+            p.content_rect
+        );
+    }
+    assert!(
+        (tb_right.content_rect.y1 - col_bottom).abs() < 8.0,
+        "right-aligned tbRl sub-band should reach near col_bottom {col_bottom}, got {:?}",
+        tb_right.content_rect
+    );
+}
