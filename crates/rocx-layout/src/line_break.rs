@@ -20,8 +20,9 @@ use rocx_proof::{
     HyphenationWordOptions, HyphenatorRegistry, LanguageTag, ProofEngine, ProofRunInput, ProofSpan,
 };
 use rocx_store::{
-    BibliographyStore, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, XmlNamespace,
-    read_bibliography_from_package, read_hyphenation_settings,
+    BibliographyStore, DocumentProtectionEdit, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    XmlNamespace, read_bibliography_from_package, read_document_protection,
+    read_hyphenation_settings,
 };
 use unicode_bidi::{BidiInfo, Level};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
@@ -30,9 +31,10 @@ use unicode_script::{Script, UnicodeScript};
 use crate::LayoutError;
 use crate::cascade::{
     DropCapLayoutSpec, FrameAlign, FrameHAnchor, FrameHeightRule, FrameVAnchor, FrameWrap,
-    HighlightColor, LineSpacing, LineSpacingRule, ParagraphAlignment, ResolvedBorderEdge,
-    ResolvedFramePr, ResolvedParagraphStyle, ResolvedRunStyle, ResolvedTabStop, StyleCascade,
-    TabStopAlignment, TabStopLeader, UnderlineStyle, VerticalAlign, effective_p_pr_for_mode,
+    HighlightColor, LineSpacing, LineSpacingRule, ParagraphAlignment, ParagraphTextAlignment,
+    ResolvedBorderEdge, ResolvedFramePr, ResolvedParagraphStyle, ResolvedRunStyle, ResolvedTabStop,
+    StyleCascade, TabStopAlignment, TabStopLeader, UnderlineStyle, VerticalAlign,
+    effective_p_pr_for_mode,
 };
 use crate::compat::{CompatibilityModeClass, CompatibilityProfile, CompatibilityRule};
 use crate::drawing::{
@@ -47,7 +49,8 @@ use crate::fields::{
     FieldDateTime, FieldEvalCtx, FieldSettlementState, PackageMetadata, ParagraphPageInfo,
     ResolvedInlinePiece, TocRegion, TocSpec, collect_ref_targets_from_tokens,
     compute_blocked_ref_bookmarks, detect_toc_regions, format_number_or_picture,
-    resolve_paragraph_tokens, resolve_paragraph_tokens_with_citation_positions,
+    format_page_number_with_chapter, resolve_chapter_prefix, resolve_paragraph_tokens,
+    resolve_paragraph_tokens_with_citation_positions,
 };
 use crate::header_footer::{
     HeaderFooterCatalog, HfLayoutCache, HfProofSink, ResolvePageHfArgs, build_hf_catalog,
@@ -73,7 +76,7 @@ use crate::notes::{
     BENEATH_TEXT_GAP_PT, EndnotePos, FootnoteNegotiationState, FootnotePos, NOTE_SEP_HEIGHT_PT,
     NoteCatalog, NoteRefSite, ParsedNoteEntry, ResolvedNoteMarks, build_note_separator_rule,
     collect_custom_mark_note_refs, collect_sites_in_block, derive_note_marks,
-    ensure_overflow_page_budget,
+    ensure_overflow_page_budget, note_separator_rule_width,
 };
 use crate::numbering::{
     ListMarkerAlign, NumberFormat, NumberingResolver, NumberingSuffix, ResolvedListItem,
@@ -85,7 +88,7 @@ use crate::section::{
     PageBordersZOrder, PageVerticalAlign, SectionBreakType, SectionStorySlice,
     apply_band_vertical_alignment, emit_column_separators, emit_page_borders,
     group_blocks_into_sections, is_section_continuous_balanced, parse_section_spec,
-    read_section_settings, shift_blocks_xy, shift_drawing_box, shift_line_contents_xy,
+    read_section_settings, shift_blocks_xy, shift_drawing_box, shift_line_contents_xy, shift_rect,
 };
 use crate::table::{
     PreparedTable, TablePassServices, collect_table_cells_with_scope_for_scan,
@@ -402,6 +405,13 @@ fn collect_hf_settled_fields(
             section_index: page.section_index,
             section_page_count: page.section_page_count,
             page_number_format: spec.pg_num_fmt,
+            chapter_prefix: resolve_chapter_prefix(
+                spec.pg_num_chap_style,
+                spec.pg_num_chap_sep,
+                page.page_index,
+                &meta.settlement,
+                &meta.style_meta.aliases,
+            ),
         };
         for hf in page.headers.iter().chain(page.footers.iter()) {
             if !visited_parts.insert(hf.part_id.clone()) {
@@ -1066,6 +1076,7 @@ pub fn extract_paragraph_proof_runs(
         section_index: 0,
         section_page_count: 1,
         page_number_format: NumberFormat::Decimal,
+        chapter_prefix: None,
     };
     let mut seq_counters = BTreeMap::new();
     let mut extra_tc = Vec::new();
@@ -1978,6 +1989,7 @@ pub(crate) fn default_page_info(
             section_index,
             section_page_count: 1,
             page_number_format: spec.pg_num_fmt,
+            chapter_prefix: None,
         })
 }
 
@@ -2359,6 +2371,7 @@ pub(crate) enum LineAtom {
     AttachmentCard(AttachmentCardAtom),
     Math(MathAtom),
     NoteRef(NoteRefAtom),
+    NoteSeparator(NoteSeparatorAtom),
     BidiControl(BidiControlAtom),
 }
 
@@ -2453,6 +2466,14 @@ pub(crate) struct NoteRefAtom {
     pub(crate) style: ResolvedRunStyle,
     pub(crate) hyperlink: Option<Arc<str>>,
     pub(crate) revision_decoration: Option<RevisionDecoration>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct NoteSeparatorAtom {
+    pub(crate) utf16_start: u32,
+    pub(crate) utf16_len: u32,
+    pub(crate) is_continuation: bool,
+    pub(crate) style: ResolvedRunStyle,
 }
 
 pub(crate) struct BuildParagraphInput<'a> {
@@ -2668,6 +2689,7 @@ pub(crate) fn build_paragraph_lines(
         section_index: 0,
         section_page_count: 1,
         page_number_format: NumberFormat::Decimal,
+        chapter_prefix: None,
     };
     let effective_page_info = page_info.unwrap_or(&default_page_info);
     let active_piece_idx = std::cell::Cell::new(0usize);
@@ -3327,6 +3349,20 @@ fn push_piece_as_atom(piece: &ResolvedInlinePiece, ctx: &mut AtomPushCtx<'_, '_>
                 revision_decoration: *revision_decoration,
             }));
         }
+        ResolvedInlinePiece::NoteSeparator {
+            is_continuation,
+            utf16_start,
+            utf16_len,
+            style,
+            ..
+        } => {
+            ctx.atoms.push(LineAtom::NoteSeparator(NoteSeparatorAtom {
+                utf16_start: *utf16_start,
+                utf16_len: *utf16_len,
+                is_continuation: *is_continuation,
+                style: style.clone(),
+            }));
+        }
         ResolvedInlinePiece::BidiControl {
             utf16_start, style, ..
         } => {
@@ -3820,6 +3856,16 @@ fn consume_next_line_atoms(
                 cur.push(LineAtom::NoteRef(nr));
                 *atom_idx += 1;
             }
+            LineAtom::NoteSeparator(ns) => {
+                let w = note_separator_rule_width(ctx.col_width, ns.is_continuation);
+                if !cur.is_empty() && cur_w + w > avail + 1e-6 {
+                    return Ok(ConsumedLineStep::plain(cur, false, false));
+                }
+                cur_w += w;
+                prev_text_end = None;
+                cur.push(LineAtom::NoteSeparator(ns));
+                *atom_idx += 1;
+            }
             LineAtom::Text(txt) => {
                 let boundary_gap = prev_text_end
                     .as_ref()
@@ -3914,7 +3960,8 @@ fn has_visible_content_before_break(atoms: &[LineAtom]) -> bool {
             LineAtom::Drawing(_)
             | LineAtom::AttachmentCard(_)
             | LineAtom::Math(_)
-            | LineAtom::NoteRef(_) => return true,
+            | LineAtom::NoteRef(_)
+            | LineAtom::NoteSeparator(_) => return true,
             LineAtom::Text(t) if !t.text.trim().is_empty() => return true,
             _ => {}
         }
@@ -4010,6 +4057,13 @@ fn measure_first_unbreakable_after_tab(
                 if seen_non_space {
                     break;
                 }
+            }
+            LineAtom::NoteSeparator(ns) => {
+                if !seen_non_space {
+                    total_w += note_separator_rule_width(ctx.col_width, ns.is_continuation);
+                    seen_non_space = true;
+                }
+                break;
             }
             LineAtom::Text(txt) => {
                 if txt.text.is_empty() {
@@ -4125,6 +4179,10 @@ fn measure_following_tab_segment(
             LineAtom::NoteRef(nr) => {
                 let label = nr.note_id.to_string();
                 seg_w += measure_text_advance(ctx, &label, &nr.style)?;
+                prev_text = None;
+            }
+            LineAtom::NoteSeparator(ns) => {
+                seg_w += note_separator_rule_width(ctx.col_width, ns.is_continuation);
                 prev_text = None;
             }
             LineAtom::Text(txt) => {
@@ -4361,6 +4419,10 @@ fn accumulate_trimmed_atom_width(
             if !label.is_empty() {
                 acc.w += measure_text_advance(ctx, &label, &note_ref_run_style(nr))?;
             }
+            acc.prev_text_end = None;
+        }
+        LineAtom::NoteSeparator(ns) => {
+            acc.w += note_separator_rule_width(ctx.col_width, ns.is_continuation);
             acc.prev_text_end = None;
         }
         LineAtom::Text(t) => accumulate_trimmed_text_atom(ctx, t, idx, last_text_idx, acc)?,
@@ -5324,9 +5386,16 @@ fn build_single_line_box_in_bounds(
         img.rect = Rect::new(img.rect.x0, y0, img.rect.x1, y0 + h);
     }
     for r in &mut all_runs {
-        r.baseline_y_pt = baseline_rel;
+        let r_base = run_aligned_baseline_y(
+            ctx.para_style.text_alignment,
+            baseline_rel,
+            max_asc,
+            max_desc,
+            r,
+        );
+        r.baseline_y_pt = r_base;
         for g in Arc::make_mut(&mut r.glyphs) {
-            g.y_pt = baseline_rel as f32;
+            g.y_pt = r_base as f32;
         }
     }
     for sp in &mut all_spacers {
@@ -5354,16 +5423,27 @@ fn build_single_line_box_in_bounds(
         tl.baseline_y_pt = baseline_rel;
     }
     for ib in &mut inline_borders {
-        ib.rect.y0 = 0.0;
-        ib.rect.y1 = line_h;
+        if ib.edge == BorderEdgeKind::NoteSeparator {
+            let y0 = (baseline_rel - 3.5).max(0.0);
+            ib.rect.y0 = y0;
+            ib.rect.y1 = y0 + ib.width_pt;
+        } else {
+            ib.rect.y0 = 0.0;
+            ib.rect.y1 = line_h;
+        }
     }
     for sh in &mut shadings {
         sh.rect.y0 = 0.0;
         sh.rect.y1 = line_h;
     }
 
-    let (x0, x1) =
-        line_horizontal_bounds(&all_runs, &all_spacers, list_bullet_image.as_ref(), start_rel);
+    let (x0, x1) = line_horizontal_bounds(
+        &all_runs,
+        &all_spacers,
+        &inline_borders,
+        list_bullet_image.as_ref(),
+        start_rel,
+    );
     let formatting_marks = line_marks.finalize(
         ctx,
         &all_runs,
@@ -5487,6 +5567,7 @@ fn line_utf16_bounds(atoms: &[LineAtom]) -> (u32, u32) {
             LineAtom::AttachmentCard(c) => (c.utf16_start, c.utf16_len),
             LineAtom::Math(m) => (m.utf16_start, m.utf16_len),
             LineAtom::NoteRef(n) => (n.utf16_start, n.utf16_len),
+            LineAtom::NoteSeparator(ns) => (ns.utf16_start, ns.utf16_len),
             LineAtom::BidiControl(b) => (b.utf16_start, 0),
         };
         min_u = min_u.min(s);
@@ -5800,7 +5881,8 @@ fn strip_trailing_space_underline(atoms: &mut Vec<LineAtom>) {
             | LineAtom::Drawing(_)
             | LineAtom::AttachmentCard(_)
             | LineAtom::Math(_)
-            | LineAtom::NoteRef(_) => {
+            | LineAtom::NoteRef(_)
+            | LineAtom::NoteSeparator(_) => {
                 break;
             }
             LineAtom::Text(txt) => {
@@ -6099,7 +6181,7 @@ impl LineMarkCollector {
                 + self.point_marks.len()
                 + 2,
         );
-        push_glyph_formatting_marks(&self.run_glyph_marks, runs, baseline_y_pt, &mut out);
+        push_glyph_formatting_marks(&self.run_glyph_marks, runs, &mut out);
         push_unmapped_bidi_marks(&self.unmapped_bidi_marks, runs, baseline_y_pt, &mut out);
         push_spacer_formatting_marks(&self.spacer_marks, spacers, baseline_y_pt, &mut out);
         for m in &self.point_marks {
@@ -6148,7 +6230,6 @@ impl LineMarkCollector {
 fn push_glyph_formatting_marks(
     refs: &[RunGlyphMarkRef],
     runs: &[PositionedRun],
-    baseline_y_pt: f64,
     out: &mut Vec<FormattingMarkBox>,
 ) {
     for m in refs {
@@ -6163,7 +6244,7 @@ fn push_glyph_formatting_marks(
             out.push(FormattingMarkBox {
                 kind: m.kind,
                 x_pt: f64::from(g.x_pt),
-                baseline_y_pt,
+                baseline_y_pt: r.baseline_y_pt,
                 font_size_pt: f64::from(r.font_size_pt),
                 advance_pt,
             });
@@ -6247,6 +6328,7 @@ enum VisualEntry<'a> {
     AttachmentCard(&'a AttachmentCardAtom),
     Math(&'a MathAtom),
     NoteRef(&'a NoteRefAtom),
+    NoteSeparator(&'a NoteSeparatorAtom),
 }
 
 struct SegByteTarget<'a> {
@@ -6326,6 +6408,16 @@ fn layout_visual_segment(
                     byte_start: bs,
                     byte_end: be,
                     entry: VisualEntry::NoteRef(nr),
+                });
+            }
+            LineAtom::NoteSeparator(ns) => {
+                let bs = seg_text.len();
+                seg_text.push('\u{FFFC}');
+                let be = seg_text.len();
+                targets.push(SegByteTarget {
+                    byte_start: bs,
+                    byte_end: be,
+                    entry: VisualEntry::NoteSeparator(ns),
                 });
             }
             LineAtom::Hidden(h) => hiddens.push(h),
@@ -6731,6 +6823,19 @@ fn emit_bidi_visual_range(
                         },
                     });
                 }
+                pen_x += w;
+            }
+            VisualEntry::NoteSeparator(ns) => {
+                prev_char_and_style = None;
+                let w = note_separator_rule_width(ctx.col_width, ns.is_continuation);
+                out.inline_borders.push(BorderBox {
+                    edge: BorderEdgeKind::NoteSeparator,
+                    rect: Rect::new(pen_x, 0.0, pen_x + w, 0.5),
+                    style_val: Arc::from("single"),
+                    width_pt: 0.5,
+                    color: ns.style.color.unwrap_or_else(|| RgbColor::new(0, 0, 0)),
+                    shadow: false,
+                });
                 pen_x += w;
             }
         }
@@ -7447,6 +7552,13 @@ fn apply_line_horizontal_alignment(
         .filter(|r| r.kind != PositionedRunKind::Hidden)
         .map(|r| r.x_pt + r.width_pt)
         .chain(targets.spacers.iter().map(|s| s.x_pt + s.width_pt))
+        .chain(
+            targets
+                .inline_borders
+                .iter()
+                .filter(|b| b.edge == BorderEdgeKind::NoteSeparator)
+                .map(|b| b.rect.x1),
+        )
         .reduce(f64::max)
     else {
         return;
@@ -7923,6 +8035,23 @@ fn apply_justification_slots(slots: &[JustificationSlot], targets: &mut LineAlig
     }
 }
 
+fn run_aligned_baseline_y(
+    align: ParagraphTextAlignment,
+    line_baseline: f64,
+    max_asc: f64,
+    max_desc: f64,
+    run: &PositionedRun,
+) -> f64 {
+    match align {
+        ParagraphTextAlignment::Auto | ParagraphTextAlignment::Baseline => line_baseline,
+        ParagraphTextAlignment::Top => (line_baseline - max_asc) + run.ascent_pt,
+        ParagraphTextAlignment::Center => {
+            line_baseline + ((max_desc - max_asc) - (run.descent_pt - run.ascent_pt)) * 0.5
+        }
+        ParagraphTextAlignment::Bottom => (line_baseline + max_desc) - run.descent_pt,
+    }
+}
+
 fn compute_line_vertical_metrics(
     runs: &[PositionedRun],
     spacers: &[InlineSpacerBox],
@@ -8091,6 +8220,11 @@ pub(crate) fn measure_pieces_min_max_width(
                 cur_line_w += w;
                 min_w = min_w.max(w);
             }
+            LineAtom::NoteSeparator(ns) => {
+                let w = note_separator_rule_width(ctx.col_width, ns.is_continuation);
+                cur_line_w += w;
+                min_w = min_w.max(w);
+            }
             LineAtom::Text(txt) => {
                 let w = measure_text_advance(&ctx, &txt.text, &txt.style)?;
                 cur_line_w += w;
@@ -8129,6 +8263,7 @@ fn measure_text_atom_min_word_w(
 fn line_horizontal_bounds(
     runs: &[PositionedRun],
     spacers: &[InlineSpacerBox],
+    inline_borders: &[BorderBox],
     list_bullet_image: Option<&ListMarkerImage>,
     default_x: f64,
 ) -> (f64, f64) {
@@ -8149,6 +8284,12 @@ fn line_horizontal_bounds(
         if sp.width_pt > 0.0 && !matches!(sp.kind, InlineSpacerKind::Tab) {
             min_x = min_x.min(sp.x_pt);
             max_x = max_x.max(sp.x_pt + sp.width_pt);
+        }
+    }
+    for ib in inline_borders {
+        if ib.edge == BorderEdgeKind::NoteSeparator {
+            min_x = min_x.min(ib.rect.x0);
+            max_x = max_x.max(ib.rect.x1);
         }
     }
     if min_x.is_finite() && max_x.is_finite() {
@@ -8187,6 +8328,7 @@ pub(crate) struct OpenMarginResolution {
     pub(crate) effective_top_pt: f64,
     pub(crate) effective_bottom_pt: f64,
     pub(crate) body_bottom_pt: f64,
+    pub(crate) col_bottom_limits: Vec<f64>,
     pub(crate) wrap_obstacles: Vec<WrapObstacle>,
 }
 
@@ -8205,17 +8347,21 @@ impl PageMarginOracle<'_> {
             .get(&section_index)
             .copied()
             .unwrap_or(1);
+        let (formatted_page_number, chapter_prefix) = format_page_number_with_chapter(
+            display_page_number,
+            raw_spec,
+            page_index,
+            self.prev_settlement,
+            &self.read.style_meta.aliases,
+        );
         let page_info = ParagraphPageInfo {
             page_index,
             display_page_number,
-            formatted_page_number: format_number_or_picture(
-                display_page_number,
-                raw_spec.pg_num_fmt,
-                None,
-            ),
+            formatted_page_number,
             section_index,
             section_page_count: sec_count,
             page_number_format: raw_spec.pg_num_fmt,
+            chapter_prefix,
         };
         let hf_out = resolve_page_header_footer(
             ResolvePageHfArgs {
@@ -8232,16 +8378,26 @@ impl PageMarginOracle<'_> {
             self.read,
             None,
         )?;
+        let min_bottom = hf_out.effective_top_pt + 18.0;
         let eff_body_bottom = self
             .fn_negotiation
             .effective_body_bottom(page_index, hf_out.effective_bottom_pt)
-            .max(hf_out.effective_top_pt + 18.0);
+            .max(min_bottom);
+        let num_cols = raw_spec.columns.len().max(1);
+        let col_bottom_limits = (0..num_cols)
+            .map(|c_idx| {
+                self.fn_negotiation
+                    .effective_col_bottom(page_index, c_idx, hf_out.effective_bottom_pt)
+                    .max(min_bottom)
+            })
+            .collect();
         Ok(OpenMarginResolution {
             margin_left_pt: hf_out.margin_left_pt,
             margin_right_pt: hf_out.margin_right_pt,
             effective_top_pt: hf_out.effective_top_pt,
             effective_bottom_pt: hf_out.effective_bottom_pt,
             body_bottom_pt: eff_body_bottom,
+            col_bottom_limits,
             wrap_obstacles: hf_out.wrap_obstacles,
         })
     }
@@ -8260,6 +8416,7 @@ pub(crate) struct ActiveColumnPage {
     pub(crate) band_top_pt: f64,
     pub(crate) raw_eff_top_pt: f64,
     pub(crate) raw_eff_bottom_pt: f64,
+    pub(crate) col_bottom_limits: Vec<f64>,
     pub(crate) is_blank_filler: bool,
     pub(crate) cur_col_idx: usize,
     pub(crate) cursor_y: f64,
@@ -8270,6 +8427,7 @@ pub(crate) struct ActiveColumnPage {
     pub(crate) footnotes: Vec<BlockBox>,
     pub(crate) endnotes: Vec<BlockBox>,
     pub(crate) note_separators: Vec<BorderBox>,
+    pub(crate) note_separator_blocks: Vec<BlockBox>,
     pub(crate) floating_anchors: Vec<AnchorPlacement>,
     pub(crate) wrap_obstacles: Vec<WrapObstacle>,
     pub(crate) receives_fn_overflow_from_prev: bool,
@@ -8281,6 +8439,14 @@ pub(crate) struct ActiveColumnPage {
 impl ActiveColumnPage {
     pub(crate) fn col_top_pt(&self) -> f64 {
         self.band_top_pt
+    }
+
+    pub(crate) fn col_bottom_pt(&self) -> f64 {
+        let spec_bottom = self.spec.height_pt - self.spec.margin_bottom_pt;
+        self.col_bottom_limits
+            .get(self.cur_col_idx)
+            .copied()
+            .map_or(spec_bottom, |c| c.min(spec_bottom))
     }
 
     pub(crate) fn new_virtual(spec: SectionSpec) -> Self {
@@ -8301,6 +8467,7 @@ impl ActiveColumnPage {
             band_top_pt: top,
             raw_eff_top_pt: top,
             raw_eff_bottom_pt: bottom,
+            col_bottom_limits: vec![bottom; num_cols],
             is_blank_filler: false,
             cur_col_idx: 0,
             cursor_y: top,
@@ -8311,6 +8478,7 @@ impl ActiveColumnPage {
             footnotes: Vec::new(),
             endnotes: Vec::new(),
             note_separators: Vec::new(),
+            note_separator_blocks: Vec::new(),
             floating_anchors: Vec::new(),
             wrap_obstacles: Vec::new(),
             receives_fn_overflow_from_prev: false,
@@ -8329,6 +8497,7 @@ fn prewarm_static_hf_cache(pass: &mut LayoutPassContext<'_>) -> Result<(), Layou
         section_index: 0,
         section_page_count: 1,
         page_number_format: NumberFormat::Decimal,
+        chapter_prefix: None,
     };
     let mut cached_pairs: BTreeSet<(PartId, u64)> = BTreeSet::new();
     for (sec_idx, spec) in pass.section_specs.iter().enumerate() {
@@ -8831,6 +9000,7 @@ fn transition_section_page(
                     last_ap.cursor_y = prev_bottom;
                     last_ap.cur_col_idx = 0;
                     last_ap.col_blocks = vec![Vec::new(); num_cols];
+                    last_ap.col_bottom_limits = vec![avail_bottom; num_cols];
                     last_ap.last_para_in_col = None;
                     last_ap.continued_border_para = None;
                     return Ok(());
@@ -8916,8 +9086,16 @@ fn transition_section_page(
                     if let Some(restart) = sec_spec.pg_num_start {
                         *page_num_counter = restart;
                         ap.display_page_number = restart;
-                        ap.formatted_page_number =
-                            Arc::from(format_number_or_picture(restart, sec_spec.pg_num_fmt, None));
+                        ap.formatted_page_number = Arc::from(
+                            format_page_number_with_chapter(
+                                restart,
+                                sec_spec,
+                                ap.page_index,
+                                oracle.prev_settlement,
+                                &oracle.read.style_meta.aliases,
+                            )
+                            .0,
+                        );
                     }
                     refresh_active_page_margins(ap, oracle)?;
                 }
@@ -8961,6 +9139,7 @@ fn refresh_active_page_margins(
     ap.spec.margin_right_pt = res.margin_right_pt;
     ap.spec.margin_top_pt = res.effective_top_pt;
     ap.spec.margin_bottom_pt = (ap.spec.height_pt - res.body_bottom_pt).max(0.0);
+    ap.col_bottom_limits = res.col_bottom_limits;
     ap.raw_eff_top_pt = res.effective_top_pt;
     ap.raw_eff_bottom_pt = res.effective_bottom_pt;
     if ap.committed_bands.is_empty() {
@@ -9285,6 +9464,7 @@ fn try_pack_band_columns(
     trial.cursor_y = template_ap.band_top_pt;
     trial.cur_col_idx = start_col;
     trial.spec.margin_bottom_pt = (trial.spec.height_pt - cap_bottom_pt).max(0.0);
+    trial.col_bottom_limits.fill(cap_bottom_pt);
 
     let mut pages = vec![trial];
     let mut dummy_sec_page = template_ap.section_page_index;
@@ -9548,6 +9728,7 @@ fn collect_band_endnote_sites(
                 blk,
                 target_sec_idx,
                 page_index,
+                col_idx,
                 &mut top,
                 custom_mark_refs,
                 sites,
@@ -9645,6 +9826,7 @@ fn collect_band_all_endnotes(
                 blk,
                 col_sec,
                 page_index,
+                col_idx,
                 &mut top,
                 custom_mark_refs,
                 &mut sites,
@@ -10184,10 +10366,36 @@ fn flush_continuous_endnotes(
         sink,
     );
     if !placed.is_empty() {
-        ap_mut
-            .note_separators
-            .push(build_note_separator_rule(ap_left, top_start, ap_w, false));
-        shift_blocks_xy(&mut placed, 0.0, top_start + NOTE_SEP_HEIGHT_PT);
+        let sep_page_info = ParagraphPageInfo {
+            page_index: ap_mut.page_index,
+            display_page_number: ap_mut.display_page_number,
+            formatted_page_number: ap_mut.formatted_page_number.to_string(),
+            section_index: ap_mut.section_index,
+            section_page_count: 1,
+            page_number_format: ap_mut.raw_spec.pg_num_fmt,
+            chapter_prefix: None,
+        };
+        let sep_h = if let Ok(sep) = resolve_note_separator_layout(
+            false,
+            false,
+            pass,
+            ap_left,
+            ap_w,
+            &sep_page_info,
+            &mut PassSideOutputs {
+                settlement: sink.settlement,
+                proof_chunks: &mut Vec::new(),
+                comment_spans: None,
+            },
+        ) {
+            apply_resolved_note_separator(ap_mut, sep, top_start)
+        } else {
+            ap_mut
+                .note_separators
+                .push(build_note_separator_rule(ap_left, top_start, ap_w, false));
+            NOTE_SEP_HEIGHT_PT
+        };
+        shift_blocks_xy(&mut placed, 0.0, top_start + sep_h);
         ap_mut.endnotes.extend(placed);
     }
 }
@@ -10209,6 +10417,13 @@ fn flush_pending_endnotes(
     let last_ap = pages_in_prog.last().expect("at least one page");
     let eff_left = last_ap.spec.margin_left_pt;
     let content_w = (last_ap.spec.width_pt - eff_left - last_ap.spec.margin_right_pt).max(36.0);
+    let (_, chap_prefix) = format_page_number_with_chapter(
+        last_ap.display_page_number,
+        &last_ap.raw_spec,
+        last_ap.page_index,
+        pass.prev_settlement,
+        &pass.read.style_meta.aliases,
+    );
     let page_info = ParagraphPageInfo {
         page_index: last_ap.page_index,
         display_page_number: last_ap.display_page_number,
@@ -10216,6 +10431,7 @@ fn flush_pending_endnotes(
         section_index: cursor.sec_idx,
         section_page_count: 1,
         page_number_format: last_ap.raw_spec.pg_num_fmt,
+        chapter_prefix: chap_prefix,
     };
     let mut queue = build_note_queue(&entries, false, pass, content_w, &page_info, outputs)?;
     if queue.is_empty() {
@@ -10233,13 +10449,47 @@ fn flush_pending_endnotes(
         return Ok(placed_cited);
     }
 
+    let fixed_spacing = pass
+        .read
+        .compat
+        .applies(CompatibilityRule::FixedParagraphSpacing);
     let mut is_cont = false;
     let mut overflow_pages = 0usize;
     while !queue.is_empty() {
-        let cur_ap = pages_in_prog.last_mut().expect("active page");
-        let (top_start, avail_bottom, has_existing_content) =
-            endnote_page_window(cur_ap, pass.note_catalog);
-        let avail = avail_bottom - top_start - NOTE_SEP_HEIGHT_PT;
+        let (top_start, avail_bottom, has_existing_content, ap_left, ap_w, sep_page_info) = {
+            let cur_ap = pages_in_prog.last_mut().expect("active page");
+            let (top_start, avail_bottom, has_existing_content) =
+                endnote_page_window(cur_ap, pass.note_catalog);
+            let ap_left = cur_ap.spec.margin_left_pt;
+            let ap_w = (cur_ap.spec.width_pt - ap_left - cur_ap.spec.margin_right_pt).max(36.0);
+            let sep_page_info = ParagraphPageInfo {
+                page_index: cur_ap.page_index,
+                display_page_number: cur_ap.display_page_number,
+                formatted_page_number: cur_ap.formatted_page_number.to_string(),
+                section_index: cursor.sec_idx,
+                section_page_count: 1,
+                page_number_format: cur_ap.raw_spec.pg_num_fmt,
+                chapter_prefix: None,
+            };
+            (
+                top_start,
+                avail_bottom,
+                has_existing_content,
+                ap_left,
+                ap_w,
+                sep_page_info,
+            )
+        };
+        let sep = resolve_note_separator_layout(
+            false,
+            is_cont,
+            pass,
+            ap_left,
+            ap_w,
+            &sep_page_info,
+            outputs,
+        )?;
+        let avail = avail_bottom - top_start - sep.height_pt;
         let first_h = first_note_unit_height(&queue);
 
         if avail < first_h && has_existing_content {
@@ -10260,19 +10510,33 @@ fn flush_pending_endnotes(
             continue;
         }
 
-        let ap_mut = pages_in_prog.last_mut().expect("active page");
-        let ap_left = ap_mut.spec.margin_left_pt;
-        let ap_w = (ap_mut.spec.width_pt - ap_left - ap_mut.spec.margin_right_pt).max(36.0);
-        let pack_budget = if has_existing_content {
+        let (mut notice_blocks, notice_h) = build_continuation_notice_layout(
+            false,
+            pass,
+            ap_left,
+            ap_w,
+            &sep_page_info,
+            outputs,
+        )?;
+        let raw_budget = if has_existing_content {
             avail.max(0.0)
         } else {
             avail.max(first_h)
+        };
+        let will_overflow_page =
+            notice_h > 0.0 && total_note_queue_height(&queue, fixed_spacing) > raw_budget + 0.5;
+        let pack_budget = if will_overflow_page && has_existing_content {
+            (raw_budget - notice_h).max(0.0)
+        } else if will_overflow_page {
+            (raw_budget - notice_h).max(first_h)
+        } else {
+            raw_budget
         };
         let mut sink = NoteSettlementSink {
             settlement: outputs.settlement,
             page_cited_tags: Some(&mut placed_cited),
         };
-        let (mut placed, _) = pack_note_queue_into_height(
+        let (mut placed, mut used_h) = pack_note_queue_into_height(
             &mut queue,
             pack_budget,
             ap_left,
@@ -10282,10 +10546,15 @@ fn flush_pending_endnotes(
             &mut sink,
         );
         if !placed.is_empty() {
-            ap_mut
-                .note_separators
-                .push(build_note_separator_rule(ap_left, top_start, ap_w, is_cont));
-            shift_blocks_xy(&mut placed, 0.0, top_start + NOTE_SEP_HEIGHT_PT);
+            if !queue.is_empty() && !notice_blocks.is_empty() {
+                shift_blocks_xy(&mut notice_blocks, 0.0, used_h);
+                placed.extend(notice_blocks);
+                used_h += notice_h;
+            }
+            let _ = used_h;
+            let ap_mut = pages_in_prog.last_mut().expect("active page");
+            let sep_h = apply_resolved_note_separator(ap_mut, sep, top_start);
+            shift_blocks_xy(&mut placed, 0.0, top_start + sep_h);
             ap_mut.endnotes.extend(placed);
             is_cont = true;
         }
@@ -10334,6 +10603,7 @@ fn collect_band_body_note_sites(
                 blk,
                 col_sec,
                 page_index,
+                col_idx,
                 &mut at_top,
                 custom_mark_refs,
                 sites,
@@ -10360,6 +10630,7 @@ fn collect_all_body_note_sites(
                         blk,
                         ap.active_band_section_index,
                         ap.page_index,
+                        col.column_index,
                         &mut at_top,
                         custom_mark_refs,
                         &mut sites,
@@ -10434,6 +10705,7 @@ fn place_continuous_stream_footnotes(
         section_index: ap_mut.active_band_section_index,
         section_page_count: 1,
         page_number_format: ap_mut.raw_spec.pg_num_fmt,
+        chapter_prefix: None,
     };
     let mut queue = build_note_queue(&entries, true, pass, content_w, &page_info, outputs)?;
     if !queue.is_empty() {
@@ -10444,6 +10716,8 @@ fn place_continuous_stream_footnotes(
         } else {
             occupied_bottom + BENEATH_TEXT_GAP_PT
         };
+        let sep =
+            resolve_note_separator_layout(true, false, pass, eff_l, content_w, &page_info, outputs)?;
         let mut sink = NoteSettlementSink {
             settlement: outputs.settlement,
             page_cited_tags: None,
@@ -10458,10 +10732,8 @@ fn place_continuous_stream_footnotes(
             &mut sink,
         );
         if !placed.is_empty() {
-            ap_mut
-                .note_separators
-                .push(build_note_separator_rule(eff_l, area_top, content_w, false));
-            shift_blocks_xy(&mut placed, 0.0, area_top + NOTE_SEP_HEIGHT_PT);
+            let sep_h = apply_resolved_note_separator(ap_mut, sep, area_top);
+            shift_blocks_xy(&mut placed, 0.0, area_top + sep_h);
             ap_mut.footnotes.extend(placed);
         }
     }
@@ -10470,6 +10742,229 @@ fn place_continuous_stream_footnotes(
         next_fn_negotiation: next_fn_neg,
         needs_note_reflow: false,
     })
+}
+
+struct ResolvedNoteSeparatorLayout {
+    rules: Vec<BorderBox>,
+    blocks: Vec<BlockBox>,
+    height_pt: f64,
+}
+
+fn is_canonical_bare_separator_entry(entry: &ParsedNoteEntry) -> Option<bool> {
+    if entry.blocks.len() != 1 {
+        return None;
+    }
+    let StoryBlock::Paragraph(sp) = &entry.blocks[0] else {
+        return None;
+    };
+    if let Some(p_pr) = &sp.p_pr {
+        let has_visual_ppr = p_pr
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .any(|c| {
+                c.namespace == XmlNamespace::Wml
+                    && matches!(
+                        c.local_name.as_ref(),
+                        "pBdr" | "shd" | "numPr" | "jc" | "ind" | "pStyle" | "framePr"
+                    )
+            });
+        if has_visual_ppr {
+            return None;
+        }
+    }
+    let mut found_sep: Option<bool> = None;
+    for child in &sp.element.children {
+        let Some(el) = child.as_element() else {
+            continue;
+        };
+        if el.is_wml("pPr") {
+            continue;
+        }
+        if !el.is_wml("r") {
+            return None;
+        }
+        for rc in &el.children {
+            let Some(rce) = rc.as_element() else {
+                continue;
+            };
+            if rce.is_wml("rPr") {
+                let has_color_or_vanish = rce
+                    .children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .any(|rp| rp.is_wml("color") || rp.is_wml("vanish"));
+                if has_color_or_vanish {
+                    return None;
+                }
+                continue;
+            }
+            if rce.is_wml("separator") && found_sep.is_none() {
+                found_sep = Some(false);
+            } else if rce.is_wml("continuationSeparator") && found_sep.is_none() {
+                found_sep = Some(true);
+            } else {
+                return None;
+            }
+        }
+    }
+    found_sep
+}
+
+fn extract_note_separator_borders(blocks: &mut [BlockBox]) -> Vec<BorderBox> {
+    let mut rules = Vec::new();
+    for blk in blocks {
+        if let BlockBox::Paragraph(p_arc) = blk {
+            let has_sep = p_arc.lines.iter().any(|l| {
+                l.inline_borders
+                    .iter()
+                    .any(|b| b.edge == BorderEdgeKind::NoteSeparator)
+            });
+            if !has_sep {
+                continue;
+            }
+            let p = Arc::make_mut(p_arc);
+            for line in Arc::make_mut(&mut p.lines) {
+                if !line
+                    .inline_borders
+                    .iter()
+                    .any(|b| b.edge == BorderEdgeKind::NoteSeparator)
+                {
+                    continue;
+                }
+                let mut kept = Vec::new();
+                for b in line.inline_borders.iter() {
+                    if b.edge == BorderEdgeKind::NoteSeparator {
+                        rules.push(b.clone());
+                    } else {
+                        kept.push(b.clone());
+                    }
+                }
+                line.inline_borders = Arc::from(kept);
+            }
+        }
+    }
+    rules
+}
+
+fn resolve_note_separator_layout(
+    is_footnote: bool,
+    is_continuation: bool,
+    pass: &LayoutPassContext<'_>,
+    eff_l: f64,
+    content_w: f64,
+    page_info: &ParagraphPageInfo,
+    outputs: &mut PassSideOutputs<'_>,
+) -> Result<ResolvedNoteSeparatorLayout, LayoutError> {
+    let sep_entry = match (is_footnote, is_continuation) {
+        (true, false) => pass.note_catalog.footnote_separator.as_ref(),
+        (true, true) => pass.note_catalog.footnote_cont_separator.as_ref(),
+        (false, false) => pass.note_catalog.endnote_separator.as_ref(),
+        (false, true) => pass.note_catalog.endnote_cont_separator.as_ref(),
+    };
+    let Some(entry) = sep_entry else {
+        return Ok(ResolvedNoteSeparatorLayout {
+            rules: vec![build_note_separator_rule(
+                eff_l,
+                0.0,
+                content_w,
+                is_continuation,
+            )],
+            blocks: Vec::new(),
+            height_pt: NOTE_SEP_HEIGHT_PT,
+        });
+    };
+    if entry.blocks.is_empty() {
+        return Ok(ResolvedNoteSeparatorLayout {
+            rules: Vec::new(),
+            blocks: Vec::new(),
+            height_pt: 0.0,
+        });
+    }
+    if let Some(elem_is_cont) = is_canonical_bare_separator_entry(entry) {
+        return Ok(ResolvedNoteSeparatorLayout {
+            rules: vec![build_note_separator_rule(
+                eff_l,
+                0.0,
+                content_w,
+                elem_is_cont,
+            )],
+            blocks: Vec::new(),
+            height_pt: NOTE_SEP_HEIGHT_PT,
+        });
+    }
+    let mut sep_q = build_note_queue(&[entry], is_footnote, pass, content_w, page_info, outputs)?;
+    let mut dummy_sink = NoteSettlementSink {
+        settlement: outputs.settlement,
+        page_cited_tags: None,
+    };
+    let (mut blocks, used_h) = pack_note_queue_into_height(
+        &mut sep_q,
+        f64::INFINITY,
+        eff_l,
+        content_w,
+        pass.read.compat,
+        true,
+        &mut dummy_sink,
+    );
+    let rules = extract_note_separator_borders(&mut blocks);
+    Ok(ResolvedNoteSeparatorLayout {
+        rules,
+        blocks,
+        height_pt: used_h.max(0.0),
+    })
+}
+
+fn apply_resolved_note_separator(
+    ap: &mut ActiveColumnPage,
+    mut sep: ResolvedNoteSeparatorLayout,
+    area_top: f64,
+) -> f64 {
+    for b in &mut sep.rules {
+        b.rect = shift_rect(b.rect, 0.0, area_top);
+    }
+    ap.note_separators.extend(sep.rules);
+    if !sep.blocks.is_empty() {
+        shift_blocks_xy(&mut sep.blocks, 0.0, area_top);
+        ap.note_separator_blocks.extend(sep.blocks);
+    }
+    sep.height_pt
+}
+
+fn build_continuation_notice_layout(
+    is_footnote: bool,
+    pass: &LayoutPassContext<'_>,
+    eff_l: f64,
+    content_w: f64,
+    page_info: &ParagraphPageInfo,
+    outputs: &mut PassSideOutputs<'_>,
+) -> Result<(Vec<BlockBox>, f64), LayoutError> {
+    let notice = if is_footnote {
+        pass.note_catalog.footnote_cont_notice.as_ref()
+    } else {
+        pass.note_catalog.endnote_cont_notice.as_ref()
+    };
+    let Some(entry) = notice else {
+        return Ok((Vec::new(), 0.0));
+    };
+    if entry.blocks.is_empty() {
+        return Ok((Vec::new(), 0.0));
+    }
+    let mut q = build_note_queue(&[entry], is_footnote, pass, content_w, page_info, outputs)?;
+    let mut dummy_sink = NoteSettlementSink {
+        settlement: outputs.settlement,
+        page_cited_tags: None,
+    };
+    let (blocks, used_h) = pack_note_queue_into_height(
+        &mut q,
+        f64::INFINITY,
+        eff_l,
+        content_w,
+        pass.read.compat,
+        true,
+        &mut dummy_sink,
+    );
+    Ok((blocks, used_h.max(0.0)))
 }
 
 struct FnPackTarget<'a> {
@@ -10545,39 +11040,115 @@ fn drain_overflow_footnote_pages(
             Some(drain.oracle),
         )?;
         let drain_p_idx = pages_in_prog.len().saturating_sub(1);
-        let ap_mut = pages_in_prog.last_mut().expect("drain page");
-        ap_mut.receives_fn_overflow_from_prev = true;
-        let eff_l = ap_mut.spec.margin_left_pt;
-        let content_w = (ap_mut.spec.width_pt - eff_l - ap_mut.spec.margin_right_pt).max(36.0);
-        let eff_top = ap_mut.raw_eff_top_pt;
-        let raw_bottom = ap_mut.raw_eff_bottom_pt;
-        let fn_props = pass.note_catalog.resolve_footnote_props(&ap_mut.raw_spec);
-        let avail_h = (raw_bottom - eff_top - NOTE_SEP_HEIGHT_PT).max(18.0);
-        let (mut placed, used_h) = pack_page_footnotes_and_record_tags(
-            overflow_queue,
-            FnPackTarget {
-                p_idx: drain_p_idx,
-                avail_h,
+        let (eff_top, raw_bottom, fn_props, page_info, num_cols, per_col_mode, cols) = {
+            let ap_mut = pages_in_prog.last_mut().expect("drain page");
+            ap_mut.receives_fn_overflow_from_prev = true;
+            let num_cols = ap_mut.spec.columns.len().max(1);
+            let per_col_mode = num_cols > 1
+                && !pass
+                    .read
+                    .compat
+                    .applies(CompatibilityRule::FootnoteLayoutLikeWW8);
+            let cols: Vec<(f64, f64)> = if per_col_mode {
+                ap_mut
+                    .spec
+                    .columns
+                    .iter()
+                    .map(|c| (ap_mut.spec.margin_left_pt + c.x_offset_pt, c.width_pt.max(18.0)))
+                    .collect()
+            } else {
+                let eff_l = ap_mut.spec.margin_left_pt;
+                let cw = (ap_mut.spec.width_pt - eff_l - ap_mut.spec.margin_right_pt).max(36.0);
+                vec![(eff_l, cw)]
+            };
+            let page_info = ParagraphPageInfo {
+                page_index: ap_mut.page_index,
+                display_page_number: ap_mut.display_page_number,
+                formatted_page_number: ap_mut.formatted_page_number.to_string(),
+                section_index: ap_mut.active_band_section_index,
+                section_page_count: 1,
+                page_number_format: ap_mut.raw_spec.pg_num_fmt,
+                chapter_prefix: None,
+            };
+            (
+                ap_mut.raw_eff_top_pt,
+                ap_mut.raw_eff_bottom_pt,
+                pass.note_catalog.resolve_footnote_props(&ap_mut.raw_spec),
+                page_info,
+                num_cols,
+                per_col_mode,
+                cols,
+            )
+        };
+        let _ = (num_cols, per_col_mode);
+        let fixed_spacing = pass
+            .read
+            .compat
+            .applies(CompatibilityRule::FixedParagraphSpacing);
+        let mut any_placed = false;
+        for (eff_l, content_w) in cols {
+            if overflow_queue.is_empty() {
+                break;
+            }
+            let sep = resolve_note_separator_layout(
+                true,
+                true,
+                pass,
                 eff_l,
                 content_w,
-                force_one: true,
-                compat: pass.read.compat,
-            },
-            outputs.settlement,
-            hooks,
-        );
-        if placed.is_empty() {
+                &page_info,
+                outputs,
+            )?;
+            let (mut notice_blocks, notice_h) = build_continuation_notice_layout(
+                true,
+                pass,
+                eff_l,
+                content_w,
+                &page_info,
+                outputs,
+            )?;
+            let raw_avail = (raw_bottom - eff_top - sep.height_pt).max(18.0);
+            let will_overflow =
+                notice_h > 0.0 && total_note_queue_height(overflow_queue, fixed_spacing) > raw_avail + 0.5;
+            let avail_h = if will_overflow {
+                (raw_avail - notice_h).max(18.0)
+            } else {
+                raw_avail
+            };
+            let (mut placed, mut used_h) = pack_page_footnotes_and_record_tags(
+                overflow_queue,
+                FnPackTarget {
+                    p_idx: drain_p_idx,
+                    avail_h,
+                    eff_l,
+                    content_w,
+                    force_one: true,
+                    compat: pass.read.compat,
+                },
+                outputs.settlement,
+                hooks,
+            );
+            if placed.is_empty() {
+                break;
+            }
+            any_placed = true;
+            if !overflow_queue.is_empty() && !notice_blocks.is_empty() {
+                shift_blocks_xy(&mut notice_blocks, 0.0, used_h);
+                placed.extend(notice_blocks);
+                used_h += notice_h;
+            }
+            let area_top = match fn_props.pos {
+                FootnotePos::BeneathText => eff_top,
+                _ => (raw_bottom - sep.height_pt - used_h).max(eff_top),
+            };
+            let ap_mut = pages_in_prog.last_mut().expect("drain page");
+            let sep_h = apply_resolved_note_separator(ap_mut, sep, area_top);
+            shift_blocks_xy(&mut placed, 0.0, area_top + sep_h);
+            ap_mut.footnotes.extend(placed);
+        }
+        if !any_placed {
             break;
         }
-        let area_top = match fn_props.pos {
-            FootnotePos::BeneathText => eff_top,
-            _ => (raw_bottom - NOTE_SEP_HEIGHT_PT - used_h).max(eff_top),
-        };
-        ap_mut
-            .note_separators
-            .push(build_note_separator_rule(eff_l, area_top, content_w, true));
-        shift_blocks_xy(&mut placed, 0.0, area_top + NOTE_SEP_HEIGHT_PT);
-        ap_mut.footnotes.extend(placed);
     }
     Ok(())
 }
@@ -10614,10 +11185,6 @@ fn negotiate_and_place_footnotes(
         });
     }
 
-    let fixed_spacing = pass
-        .read
-        .compat
-        .applies(CompatibilityRule::FixedParagraphSpacing);
     let mut overflow_queue: VecDeque<PendingNoteFrag> = VecDeque::new();
     let mut last_fn_sec_idx = 0usize;
     let body_page_count = pages_in_prog.len();
@@ -10657,165 +11224,39 @@ fn negotiate_and_place_footnotes(
         last_fn_sec_idx = page_sites
             .last()
             .map_or(ap_mut.active_band_section_index, |s| s.section_index);
-        let eff_l = ap_mut.spec.margin_left_pt;
-        let content_w = (ap_mut.spec.width_pt - eff_l - ap_mut.spec.margin_right_pt).max(36.0);
-        let eff_top = ap_mut.raw_eff_top_pt;
-        let raw_bottom = ap_mut.raw_eff_bottom_pt;
-        let fn_sec_idx = page_sites
-            .first()
-            .map_or(ap_mut.active_band_section_index, |s| s.section_index);
-        let fn_spec = pass
-            .section_specs
-            .get(fn_sec_idx)
-            .unwrap_or(&ap_mut.raw_spec);
-        let fn_props = pass.note_catalog.resolve_footnote_props(fn_spec);
-        let page_info = ParagraphPageInfo {
-            page_index: ap_mut.page_index,
-            display_page_number: ap_mut.display_page_number,
-            formatted_page_number: ap_mut.formatted_page_number.to_string(),
-            section_index: last_fn_sec_idx,
-            section_page_count: 1,
-            page_number_format: ap_mut.raw_spec.pg_num_fmt,
+        let per_col_mode = ap_mut.spec.columns.len() > 1
+            && !pass
+                .read
+                .compat
+                .applies(CompatibilityRule::FootnoteLayoutLikeWW8)
+            && ap_mut.committed_bands.is_empty();
+        let site_input = PageFnSiteInput {
+            p_idx,
+            page_sites: &page_sites,
+            was_warm_inherited,
         };
-
-        let mut seen_ids = BTreeSet::new();
-        let mut new_entries = Vec::new();
-        for s in &page_sites {
-            if seen_ids.insert(s.note_id)
-                && let Some(entry) = pass.note_catalog.footnotes.get(&s.note_id)
-            {
-                new_entries.push(entry);
-            }
-        }
-        let added_queue =
-            build_note_queue(&new_entries, true, pass, content_w, &page_info, outputs)?;
-        overflow_queue.extend(added_queue);
-        if overflow_queue.is_empty() {
-            if was_warm_inherited && clear_warm_page_fn_state(&mut next_fn_neg, p_idx) {
-                needs_note_reflow = true;
-            }
-            continue;
-        }
-
-        let committed_max = ap_mut
-            .committed_bands
-            .iter()
-            .map(|b| b.max_bottom_pt)
-            .fold(eff_top, f64::max);
-        let body_bottom = band_max_bottom(ap_mut).max(committed_max);
-        let endnotes_bottom = ap_mut
-            .endnotes
-            .iter()
-            .map(|b| b.rect().y1)
-            .fold(eff_top, f64::max);
-        let occupied_bottom = body_bottom.max(endnotes_bottom);
-        let space_below_body = (raw_bottom - occupied_bottom).max(0.0);
-        let first_unit_h = NOTE_SEP_HEIGHT_PT + first_note_unit_height(&overflow_queue);
-        let total_needed_h =
-            NOTE_SEP_HEIGHT_PT + total_note_queue_height(&overflow_queue, fixed_spacing);
-        let existing_reserve = pass
-            .fn_negotiation
-            .page_reserves_pt
-            .get(&p_idx)
-            .copied()
-            .unwrap_or(0.0);
-
-        if !had_overflow_in
-            && let Some(lowest_site) = page_sites
-                .iter()
-                .copied()
-                .max_by_key(|s| (s.line_y1.to_bits(), s.note_id))
-            && raw_bottom - lowest_site.line_y1 < first_unit_h - 0.5
-            && !lowest_site.at_column_top
-        {
-            if apply_warm_or_fresh_eviction(
-                p_idx,
-                was_warm_inherited,
-                eff_top,
-                raw_bottom,
-                lowest_site.line_y0,
+        let reflowed = if per_col_mode {
+            place_multicolumn_page_footnotes(
+                site_input,
+                ap_mut,
+                pass,
+                &mut overflow_queue,
                 &mut next_fn_neg,
-            ) {
-                needs_note_reflow = true;
-            }
-            continue;
-        }
-
-        let first_ref_y1 = if page_sites.is_empty() {
-            eff_top
+                outputs,
+                &mut hooks,
+            )?
         } else {
-            page_sites
-                .iter()
-                .map(|s| s.line_y1)
-                .fold(f64::INFINITY, f64::min)
+            place_single_span_page_footnotes(
+                site_input,
+                ap_mut,
+                pass,
+                &mut overflow_queue,
+                &mut next_fn_neg,
+                outputs,
+                &mut hooks,
+            )?
         };
-        let max_reserve_keeping_refs = (raw_bottom - first_ref_y1).max(0.0);
-        let desired_reserve = total_needed_h.min(max_reserve_keeping_refs);
-
-        let empty_page = occupied_bottom <= eff_top + 0.5;
-        let beneath_gap = if fn_props.pos == FootnotePos::BeneathText && !empty_page {
-            BENEATH_TEXT_GAP_PT
-        } else {
-            0.0
-        };
-        let avail_with_gap = (space_below_body - beneath_gap).max(0.0);
-        let force_one = avail_with_gap + 0.5 >= first_unit_h || (had_overflow_in && empty_page);
-        let avail_fn_h = (avail_with_gap - NOTE_SEP_HEIGHT_PT).max(0.0);
-        let pack_budget = if empty_page && had_overflow_in {
-            avail_fn_h.max(first_note_unit_height(&overflow_queue))
-        } else {
-            avail_fn_h
-        };
-        let (mut placed, used_h) = pack_page_footnotes_and_record_tags(
-            &mut overflow_queue,
-            FnPackTarget {
-                p_idx,
-                avail_h: pack_budget,
-                eff_l,
-                content_w,
-                force_one,
-                compat: pass.read.compat,
-            },
-            outputs.settlement,
-            &mut hooks,
-        );
-
-        let actual_reserve = if placed.is_empty() {
-            0.0
-        } else {
-            let area_top = if fn_props.pos == FootnotePos::BeneathText {
-                if empty_page {
-                    eff_top
-                } else {
-                    (occupied_bottom + BENEATH_TEXT_GAP_PT)
-                        .min(raw_bottom - NOTE_SEP_HEIGHT_PT - used_h)
-                        .max(occupied_bottom)
-                }
-            } else {
-                (raw_bottom - NOTE_SEP_HEIGHT_PT - used_h).max(occupied_bottom)
-            };
-            ap_mut.note_separators.push(build_note_separator_rule(
-                eff_l,
-                area_top,
-                content_w,
-                had_overflow_in,
-            ));
-            shift_blocks_xy(&mut placed, 0.0, area_top + NOTE_SEP_HEIGHT_PT);
-            ap_mut.footnotes.extend(placed);
-            NOTE_SEP_HEIGHT_PT + used_h
-        };
-        if update_page_fn_reserve(
-            PageFnReserveUpdate {
-                p_idx,
-                was_warm_inherited,
-                existing_reserve,
-                desired_reserve,
-                actual_reserve,
-                occupied_bottom,
-                raw_bottom,
-            },
-            &mut next_fn_neg,
-        ) {
+        if reflowed {
             needs_note_reflow = true;
         }
     }
@@ -10839,6 +11280,508 @@ fn negotiate_and_place_footnotes(
         next_fn_negotiation: next_fn_neg,
         needs_note_reflow,
     })
+}
+
+fn collect_unique_site_entries<'a>(
+    sites: &[&NoteRefSite],
+    catalog: &'a NoteCatalog,
+) -> Vec<&'a ParsedNoteEntry> {
+    let mut seen_ids = BTreeSet::new();
+    let mut entries = Vec::new();
+    for s in sites {
+        if seen_ids.insert(s.note_id)
+            && let Some(entry) = catalog.footnotes.get(&s.note_id)
+        {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
+#[derive(Clone, Copy)]
+struct PageFnSiteInput<'a> {
+    p_idx: usize,
+    page_sites: &'a [&'a NoteRefSite],
+    was_warm_inherited: bool,
+}
+
+fn place_single_span_page_footnotes(
+    site: PageFnSiteInput<'_>,
+    ap_mut: &mut ActiveColumnPage,
+    pass: &LayoutPassContext<'_>,
+    overflow_queue: &mut VecDeque<PendingNoteFrag>,
+    next_fn_neg: &mut FootnoteNegotiationState,
+    outputs: &mut PassSideOutputs<'_>,
+    hooks: &mut Option<&mut crate::incremental::IncrementalRunHooks<'_>>,
+) -> Result<bool, LayoutError> {
+    let PageFnSiteInput {
+        p_idx,
+        page_sites,
+        was_warm_inherited,
+    } = site;
+    let had_overflow_in = !overflow_queue.is_empty();
+    let last_fn_sec_idx = page_sites
+        .last()
+        .map_or(ap_mut.active_band_section_index, |s| s.section_index);
+    let eff_l = ap_mut.spec.margin_left_pt;
+    let content_w = (ap_mut.spec.width_pt - eff_l - ap_mut.spec.margin_right_pt).max(36.0);
+    let eff_top = ap_mut.raw_eff_top_pt;
+    let raw_bottom = ap_mut.raw_eff_bottom_pt;
+    let fn_sec_idx = page_sites
+        .first()
+        .map_or(ap_mut.active_band_section_index, |s| s.section_index);
+    let fn_spec = pass
+        .section_specs
+        .get(fn_sec_idx)
+        .unwrap_or(&ap_mut.raw_spec);
+    let fn_props = pass.note_catalog.resolve_footnote_props(fn_spec);
+    let page_info = ParagraphPageInfo {
+        page_index: ap_mut.page_index,
+        display_page_number: ap_mut.display_page_number,
+        formatted_page_number: ap_mut.formatted_page_number.to_string(),
+        section_index: last_fn_sec_idx,
+        section_page_count: 1,
+        page_number_format: ap_mut.raw_spec.pg_num_fmt,
+        chapter_prefix: None,
+    };
+
+    let new_entries = collect_unique_site_entries(page_sites, pass.note_catalog);
+    let added_queue = build_note_queue(&new_entries, true, pass, content_w, &page_info, outputs)?;
+    overflow_queue.extend(added_queue);
+    if overflow_queue.is_empty() {
+        return Ok(was_warm_inherited && clear_warm_page_fn_state(next_fn_neg, p_idx));
+    }
+
+    let fixed_spacing = pass
+        .read
+        .compat
+        .applies(CompatibilityRule::FixedParagraphSpacing);
+    let sep = resolve_note_separator_layout(
+        true,
+        had_overflow_in,
+        pass,
+        eff_l,
+        content_w,
+        &page_info,
+        outputs,
+    )?;
+    let (mut notice_blocks, notice_h) =
+        build_continuation_notice_layout(true, pass, eff_l, content_w, &page_info, outputs)?;
+
+    let committed_max = ap_mut
+        .committed_bands
+        .iter()
+        .map(|b| b.max_bottom_pt)
+        .fold(eff_top, f64::max);
+    let body_bottom = band_max_bottom(ap_mut).max(committed_max);
+    let endnotes_bottom = ap_mut
+        .endnotes
+        .iter()
+        .map(|b| b.rect().y1)
+        .fold(eff_top, f64::max);
+    let occupied_bottom = body_bottom.max(endnotes_bottom);
+    let space_below_body = (raw_bottom - occupied_bottom).max(0.0);
+    let first_unit_h = sep.height_pt + first_note_unit_height(overflow_queue);
+    let total_needed_h = sep.height_pt + total_note_queue_height(overflow_queue, fixed_spacing);
+    let existing_reserve = pass
+        .fn_negotiation
+        .page_reserves_pt
+        .get(&p_idx)
+        .copied()
+        .unwrap_or(0.0);
+
+    if !had_overflow_in
+        && let Some(lowest_site) = page_sites
+            .iter()
+            .copied()
+            .max_by_key(|s| (s.line_y1.to_bits(), s.note_id))
+        && raw_bottom - lowest_site.line_y1 < first_unit_h - 0.5
+        && !lowest_site.at_column_top
+    {
+        return Ok(apply_warm_or_fresh_eviction(
+            p_idx,
+            was_warm_inherited,
+            eff_top,
+            raw_bottom,
+            lowest_site.line_y0,
+            next_fn_neg,
+        ));
+    }
+
+    let first_ref_y1 = if page_sites.is_empty() {
+        eff_top
+    } else {
+        page_sites
+            .iter()
+            .map(|s| s.line_y1)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let max_reserve_keeping_refs = (raw_bottom - first_ref_y1).max(0.0);
+    let desired_reserve = total_needed_h.min(max_reserve_keeping_refs);
+
+    let empty_page = occupied_bottom <= eff_top + 0.5;
+    let beneath_gap = if fn_props.pos == FootnotePos::BeneathText && !empty_page {
+        BENEATH_TEXT_GAP_PT
+    } else {
+        0.0
+    };
+    let avail_with_gap = (space_below_body - beneath_gap).max(0.0);
+    let force_one = avail_with_gap + 0.5 >= first_unit_h || (had_overflow_in && empty_page);
+    let avail_fn_h = (avail_with_gap - sep.height_pt).max(0.0);
+    let raw_budget = if empty_page && had_overflow_in {
+        avail_fn_h.max(first_note_unit_height(overflow_queue))
+    } else {
+        avail_fn_h
+    };
+    let will_overflow =
+        notice_h > 0.0 && total_note_queue_height(overflow_queue, fixed_spacing) > raw_budget + 0.5;
+    let pack_budget = if will_overflow {
+        (raw_budget - notice_h).max(if empty_page && had_overflow_in {
+            first_note_unit_height(overflow_queue)
+        } else {
+            0.0
+        })
+    } else {
+        raw_budget
+    };
+    let (mut placed, mut used_h) = pack_page_footnotes_and_record_tags(
+        overflow_queue,
+        FnPackTarget {
+            p_idx,
+            avail_h: pack_budget,
+            eff_l,
+            content_w,
+            force_one,
+            compat: pass.read.compat,
+        },
+        outputs.settlement,
+        hooks,
+    );
+
+    let actual_reserve = if placed.is_empty() {
+        0.0
+    } else {
+        if !overflow_queue.is_empty() && !notice_blocks.is_empty() {
+            shift_blocks_xy(&mut notice_blocks, 0.0, used_h);
+            placed.extend(notice_blocks);
+            used_h += notice_h;
+        }
+        let sep_h = sep.height_pt;
+        let area_top = if fn_props.pos == FootnotePos::BeneathText {
+            if empty_page {
+                eff_top
+            } else {
+                (occupied_bottom + BENEATH_TEXT_GAP_PT)
+                    .min(raw_bottom - sep_h - used_h)
+                    .max(occupied_bottom)
+            }
+        } else {
+            (raw_bottom - sep_h - used_h).max(occupied_bottom)
+        };
+        let applied_h = apply_resolved_note_separator(ap_mut, sep, area_top);
+        shift_blocks_xy(&mut placed, 0.0, area_top + applied_h);
+        ap_mut.footnotes.extend(placed);
+        applied_h + used_h
+    };
+    Ok(update_page_fn_reserve(
+        PageFnReserveUpdate {
+            p_idx,
+            was_warm_inherited,
+            existing_reserve,
+            desired_reserve,
+            actual_reserve,
+            occupied_bottom,
+            raw_bottom,
+        },
+        next_fn_neg,
+    ))
+}
+
+fn place_multicolumn_page_footnotes(
+    site: PageFnSiteInput<'_>,
+    ap_mut: &mut ActiveColumnPage,
+    pass: &LayoutPassContext<'_>,
+    overflow_queue: &mut VecDeque<PendingNoteFrag>,
+    next_fn_neg: &mut FootnoteNegotiationState,
+    outputs: &mut PassSideOutputs<'_>,
+    hooks: &mut Option<&mut crate::incremental::IncrementalRunHooks<'_>>,
+) -> Result<bool, LayoutError> {
+    let PageFnSiteInput {
+        p_idx,
+        page_sites,
+        was_warm_inherited,
+    } = site;
+    let num_cols = ap_mut.spec.columns.len().max(1);
+    let eff_top = ap_mut.raw_eff_top_pt;
+    let raw_bottom = ap_mut.raw_eff_bottom_pt;
+    let fixed_spacing = pass
+        .read
+        .compat
+        .applies(CompatibilityRule::FixedParagraphSpacing);
+    let mut needs_reflow = false;
+
+    for col_idx in 0..num_cols {
+        let had_overflow_in = !overflow_queue.is_empty();
+        let col_sites: Vec<&NoteRefSite> = page_sites
+            .iter()
+            .copied()
+            .filter(|s| s.col_index == col_idx)
+            .collect();
+        if !had_overflow_in && col_sites.is_empty() {
+            if was_warm_inherited
+                && (next_fn_neg.col_reserves_pt.remove(&(p_idx, col_idx)).is_some()
+                    || next_fn_neg.col_max_body_y_pt.remove(&(p_idx, col_idx)).is_some())
+            {
+                needs_reflow = true;
+            }
+            continue;
+        }
+        let col_spec = ap_mut.spec.columns[col_idx].clone();
+        let col_x0 = ap_mut.spec.margin_left_pt + col_spec.x_offset_pt;
+        let col_w = col_spec.width_pt.max(18.0);
+        let fn_sec_idx = col_sites
+            .first()
+            .map_or(ap_mut.active_band_section_index, |s| s.section_index);
+        let fn_spec = pass
+            .section_specs
+            .get(fn_sec_idx)
+            .unwrap_or(&ap_mut.raw_spec);
+        let fn_props = pass.note_catalog.resolve_footnote_props(fn_spec);
+        let page_info = ParagraphPageInfo {
+            page_index: ap_mut.page_index,
+            display_page_number: ap_mut.display_page_number,
+            formatted_page_number: ap_mut.formatted_page_number.to_string(),
+            section_index: fn_sec_idx,
+            section_page_count: 1,
+            page_number_format: ap_mut.raw_spec.pg_num_fmt,
+            chapter_prefix: None,
+        };
+        let new_entries = collect_unique_site_entries(&col_sites, pass.note_catalog);
+        let added_queue = build_note_queue(&new_entries, true, pass, col_w, &page_info, outputs)?;
+        overflow_queue.extend(added_queue);
+        if overflow_queue.is_empty() {
+            continue;
+        }
+        let sep = resolve_note_separator_layout(
+            true,
+            had_overflow_in,
+            pass,
+            col_x0,
+            col_w,
+            &page_info,
+            outputs,
+        )?;
+        let (mut notice_blocks, notice_h) =
+            build_continuation_notice_layout(true, pass, col_x0, col_w, &page_info, outputs)?;
+        let col_body_bottom = ap_mut
+            .col_blocks
+            .get(col_idx)
+            .map_or(eff_top, |blks| {
+                blks.iter().map(|b| b.rect().y1).fold(eff_top, f64::max)
+            });
+        let endnotes_bottom = ap_mut
+            .endnotes
+            .iter()
+            .map(|b| b.rect().y1)
+            .fold(eff_top, f64::max);
+        let occupied_bottom = col_body_bottom.max(endnotes_bottom);
+        let first_unit_h = sep.height_pt + first_note_unit_height(overflow_queue);
+        let total_needed_h = sep.height_pt + total_note_queue_height(overflow_queue, fixed_spacing);
+        let existing_reserve = pass
+            .fn_negotiation
+            .col_reserves_pt
+            .get(&(p_idx, col_idx))
+            .copied()
+            .unwrap_or(0.0);
+
+        if !had_overflow_in
+            && let Some(lowest_site) = col_sites
+                .iter()
+                .copied()
+                .max_by_key(|s| (s.line_y1.to_bits(), s.note_id))
+            && raw_bottom - lowest_site.line_y1 < first_unit_h - 0.5
+            && !lowest_site.at_column_top
+        {
+            if apply_warm_or_fresh_col_eviction(
+                (p_idx, col_idx),
+                was_warm_inherited,
+                eff_top,
+                raw_bottom,
+                lowest_site.line_y0,
+                next_fn_neg,
+            ) {
+                needs_reflow = true;
+            }
+            continue;
+        }
+
+        let first_ref_y1 = if col_sites.is_empty() {
+            eff_top
+        } else {
+            col_sites
+                .iter()
+                .map(|s| s.line_y1)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let desired_reserve = total_needed_h.min((raw_bottom - first_ref_y1).max(0.0));
+        let empty_col = occupied_bottom <= eff_top + 0.5;
+        let beneath_gap = if fn_props.pos == FootnotePos::BeneathText && !empty_col {
+            BENEATH_TEXT_GAP_PT
+        } else {
+            0.0
+        };
+        let avail_with_gap = ((raw_bottom - occupied_bottom).max(0.0) - beneath_gap).max(0.0);
+        let force_one = avail_with_gap + 0.5 >= first_unit_h || (had_overflow_in && empty_col);
+        let avail_fn_h = (avail_with_gap - sep.height_pt).max(0.0);
+        let raw_budget = if empty_col && had_overflow_in {
+            avail_fn_h.max(first_note_unit_height(overflow_queue))
+        } else {
+            avail_fn_h
+        };
+        let will_overflow =
+            notice_h > 0.0 && total_note_queue_height(overflow_queue, fixed_spacing) > raw_budget + 0.5;
+        let pack_budget = if will_overflow {
+            (raw_budget - notice_h).max(if empty_col && had_overflow_in {
+                first_note_unit_height(overflow_queue)
+            } else {
+                0.0
+            })
+        } else {
+            raw_budget
+        };
+        let (mut placed, mut used_h) = pack_page_footnotes_and_record_tags(
+            overflow_queue,
+            FnPackTarget {
+                p_idx,
+                avail_h: pack_budget,
+                eff_l: col_x0,
+                content_w: col_w,
+                force_one,
+                compat: pass.read.compat,
+            },
+            outputs.settlement,
+            hooks,
+        );
+        let actual_reserve = if placed.is_empty() {
+            0.0
+        } else {
+            if !overflow_queue.is_empty() && !notice_blocks.is_empty() {
+                shift_blocks_xy(&mut notice_blocks, 0.0, used_h);
+                placed.extend(notice_blocks);
+                used_h += notice_h;
+            }
+            let sep_h = sep.height_pt;
+            let area_top = if fn_props.pos == FootnotePos::BeneathText {
+                if empty_col {
+                    eff_top
+                } else {
+                    (occupied_bottom + BENEATH_TEXT_GAP_PT)
+                        .min(raw_bottom - sep_h - used_h)
+                        .max(occupied_bottom)
+                }
+            } else {
+                (raw_bottom - sep_h - used_h).max(occupied_bottom)
+            };
+            let applied_h = apply_resolved_note_separator(ap_mut, sep, area_top);
+            shift_blocks_xy(&mut placed, 0.0, area_top + applied_h);
+            ap_mut.footnotes.extend(placed);
+            applied_h + used_h
+        };
+        if update_col_fn_reserve(
+            (p_idx, col_idx),
+            PageFnReserveUpdate {
+                p_idx,
+                was_warm_inherited,
+                existing_reserve,
+                desired_reserve,
+                actual_reserve,
+                occupied_bottom,
+                raw_bottom,
+            },
+            next_fn_neg,
+        ) {
+            needs_reflow = true;
+        }
+    }
+    Ok(needs_reflow)
+}
+
+fn apply_warm_or_fresh_col_eviction(
+    key: (usize, usize),
+    was_warm_inherited: bool,
+    eff_top: f64,
+    raw_bottom: f64,
+    line_y0: f64,
+    next_fn_neg: &mut FootnoteNegotiationState,
+) -> bool {
+    if was_warm_inherited {
+        let removed_res = next_fn_neg.col_reserves_pt.remove(&key).is_some();
+        let prev_cap = next_fn_neg.col_max_body_y_pt.get(&key).copied();
+        let new_cap = (line_y0 - 0.5).max(eff_top);
+        next_fn_neg.col_max_body_y_pt.insert(key, new_cap);
+        return removed_res || prev_cap.is_none_or(|c| (new_cap - c).abs() > 0.5);
+    }
+    let prev_cap = next_fn_neg
+        .col_max_body_y_pt
+        .get(&key)
+        .copied()
+        .unwrap_or(raw_bottom);
+    let new_cap = (line_y0 - 0.5).max(eff_top).min(prev_cap);
+    if new_cap < prev_cap - 0.5 {
+        next_fn_neg.col_max_body_y_pt.insert(key, new_cap);
+        return true;
+    }
+    false
+}
+
+fn update_col_fn_reserve(
+    key: (usize, usize),
+    u: PageFnReserveUpdate,
+    next_fn_neg: &mut FootnoteNegotiationState,
+) -> bool {
+    if !u.was_warm_inherited {
+        let mut reflow = false;
+        if u.desired_reserve > u.existing_reserve + 0.5
+            && u.occupied_bottom > u.raw_bottom - u.desired_reserve + 0.5
+        {
+            next_fn_neg.col_reserves_pt.insert(key, u.desired_reserve);
+            reflow = true;
+        }
+        if u.actual_reserve > 0.0 {
+            next_fn_neg
+                .col_reserves_pt
+                .entry(key)
+                .and_modify(|v| *v = (*v).max(u.actual_reserve))
+                .or_insert(u.actual_reserve);
+        }
+        return reflow;
+    }
+    let removed_cap = next_fn_neg.col_max_body_y_pt.remove(&key).is_some();
+    let body_needs_desired = u.desired_reserve > u.actual_reserve + 0.5
+        && u.occupied_bottom > u.raw_bottom - u.desired_reserve + 0.5;
+    let fresh_need = if body_needs_desired {
+        u.desired_reserve
+    } else {
+        u.actual_reserve
+    };
+    if fresh_need > u.existing_reserve + 0.5 {
+        next_fn_neg.col_reserves_pt.insert(key, fresh_need);
+        return removed_cap || u.occupied_bottom > u.raw_bottom - fresh_need + 0.5;
+    }
+    let shrank =
+        fresh_need + 1e-4 < u.existing_reserve || (fresh_need == 0.0 && u.existing_reserve > 0.0);
+    if shrank || removed_cap {
+        next_fn_neg.col_reserves_pt.remove(&key);
+        return true;
+    }
+    if u.actual_reserve > 0.0 {
+        next_fn_neg
+            .col_reserves_pt
+            .entry(key)
+            .and_modify(|v| *v = (*v).max(u.actual_reserve))
+            .or_insert(u.actual_reserve);
+    }
+    false
 }
 
 pub(crate) struct FieldShiftCheck<'a> {
@@ -10986,6 +11929,41 @@ fn compute_continuous_sheet_height(ap: &ActiveColumnPage) -> f64 {
     (max_y + ap.raw_spec.margin_bottom_pt).max(MIN_CONTINUOUS_SHEET_HEIGHT_PT)
 }
 
+fn settle_chapter_page_numbers(
+    settlement: &mut FieldSettlementState,
+    page_fmt_map: &BTreeMap<usize, (String, Option<String>)>,
+) {
+    for info in settlement.paragraph_pages.values_mut() {
+        if let Some((fmt, prefix)) = page_fmt_map.get(&info.page_index) {
+            info.formatted_page_number = fmt.clone();
+            info.chapter_prefix = prefix.clone();
+        }
+    }
+    for bm in settlement.bookmarks.values_mut() {
+        if let Some((fmt, _)) = page_fmt_map.get(&bm.page_index) {
+            bm.display_page_number = fmt.clone();
+        }
+        if let Some((fmt, _)) = page_fmt_map.get(&bm.end_page_index) {
+            bm.end_display_page_number = fmt.clone();
+        }
+    }
+    for entry in &mut settlement.toc_entries {
+        if let Some((fmt, _)) = page_fmt_map.get(&entry.page_index) {
+            entry.page_number = fmt.clone();
+        }
+    }
+    for cap in &mut settlement.caption_entries {
+        if let Some((fmt, _)) = page_fmt_map.get(&cap.page_index) {
+            cap.page_number = fmt.clone();
+        }
+    }
+    for idx_entry in &mut settlement.index_entries {
+        if let Some((fmt, _)) = page_fmt_map.get(&idx_entry.page_index) {
+            idx_entry.page_number = fmt.clone();
+        }
+    }
+}
+
 fn finalize_pages_hf_and_borders(
     pass: &mut LayoutPassContext<'_>,
     mut pages_in_prog: Vec<ActiveColumnPage>,
@@ -11036,6 +12014,31 @@ fn finalize_pages_hf_and_borders(
         BTreeMap::new()
     };
 
+    let doc_prot = read_document_protection(pass.read.pkg);
+    let doc_forms_enforced =
+        doc_prot.enforced && doc_prot.edit == DocumentProtectionEdit::Forms;
+    let mut page_chapter_prefixes: BTreeMap<usize, Option<String>> = BTreeMap::new();
+    if pass
+        .section_specs
+        .iter()
+        .any(|s| s.pg_num_chap_style.is_some())
+    {
+        let mut page_fmt_map: BTreeMap<usize, (String, Option<String>)> = BTreeMap::new();
+        for ap in &mut pages_in_prog {
+            let (formatted, prefix) = format_page_number_with_chapter(
+                ap.display_page_number,
+                &ap.raw_spec,
+                ap.page_index,
+                settlement,
+                &pass.read.style_meta.aliases,
+            );
+            ap.formatted_page_number = Arc::from(formatted.as_str());
+            page_chapter_prefixes.insert(ap.page_index, prefix.clone());
+            page_fmt_map.insert(ap.page_index, (formatted, prefix));
+        }
+        settle_chapter_page_numbers(settlement, &page_fmt_map);
+    }
+
     for (p_idx, mut ap) in pages_in_prog.drain(..).enumerate() {
         let sec_count = section_page_counts
             .get(&ap.section_index)
@@ -11081,6 +12084,7 @@ fn finalize_pages_hf_and_borders(
             section_index: ap.section_index,
             section_page_count: sec_count,
             page_number_format: ap.raw_spec.pg_num_fmt,
+            chapter_prefix: page_chapter_prefixes.get(&ap.page_index).cloned().flatten(),
         };
         let chunks_before = proof_chunks.len();
         let mut hf_proof = HfProofSink {
@@ -11246,6 +12250,15 @@ fn finalize_pages_hf_and_borders(
         let mut combined_anchors = hf_out.watermark_anchors;
         combined_anchors.extend(ap.floating_anchors);
 
+        let paper_tray_id = ap.raw_spec.paper_src.and_then(|ps| {
+            if ap.section_page_index == 0 {
+                ps.first_page_tray
+            } else {
+                ps.other_pages_tray
+            }
+        });
+        let forms_protected = doc_forms_enforced && ap.raw_spec.form_prot != Some(false);
+
         let mut page = PageLayout {
             page_index: ap.page_index,
             display_page_number: ap.display_page_number,
@@ -11265,8 +12278,11 @@ fn finalize_pages_hf_and_borders(
             footnotes: Arc::from(ap.footnotes),
             endnotes: Arc::from(ap.endnotes),
             note_separators: Arc::from(ap.note_separators),
+            note_separator_blocks: Arc::from(ap.note_separator_blocks),
             page_borders: Arc::from(page_borders),
             page_borders_in_front,
+            paper_tray_id,
+            forms_protected,
             floating_anchors: Arc::from(combined_anchors),
             comment_highlights: Vec::new(),
             comment_anchors: Vec::new(),
@@ -12175,7 +13191,7 @@ fn paginate_drop_cap_paragraph(
     if !cursor.virtual_unbounded
         && let Some(ap) = pages_in_prog.last()
     {
-        let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+        let col_bottom = ap.col_bottom_pt();
         if !at_column_top(Some(ap)) && ap.cursor_y + gap + raw_h > col_bottom + 0.5 {
             advance_column_or_page_cursor(pages_in_prog, &mut cursor)?;
             gap = 0.0;
@@ -12319,7 +13335,7 @@ fn paginate_subdocument_item(
         let col_idx = ap_ro.cur_col_idx;
         let col_x0 = ap_ro.spec.margin_left_pt + ap_ro.spec.columns[col_idx].x_offset_pt;
         let col_w = ap_ro.spec.columns[col_idx].width_pt;
-        let col_bottom = ap_ro.spec.height_pt - ap_ro.spec.margin_bottom_pt;
+        let col_bottom = ap_ro.col_bottom_pt();
         let gap = if is_top { 0.0 } else { SUBDOC_CARD_GAP_PT };
         let y0 = if cursor.virtual_unbounded {
             ap_ro.cursor_y + gap
@@ -12529,9 +13545,8 @@ fn paginate_frame_pr_group(
         && fp.v_anchor == FrameVAnchor::Text
         && let Some(ap_ro) = pages_in_prog.last()
     {
-        let usable_h =
-            (ap_ro.spec.height_pt - ap_ro.spec.margin_bottom_pt) - ap_ro.raw_eff_top_pt;
-        let col_bottom = ap_ro.spec.height_pt - ap_ro.spec.margin_bottom_pt;
+        let usable_h = ap_ro.col_bottom_pt() - ap_ro.raw_eff_top_pt;
+        let col_bottom = ap_ro.col_bottom_pt();
         let y_rel = fp.y_pt.unwrap_or(0.0);
         if !at_column_top(Some(ap_ro))
             && ap_ro.cursor_y + y_rel + frame_h > col_bottom + 0.5
@@ -12547,7 +13562,7 @@ fn paginate_frame_pr_group(
     let col_idx = ap.cur_col_idx;
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
     let col_x1 = col_x0 + ap.spec.columns[col_idx].width_pt;
-    let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+    let col_bottom = ap.col_bottom_pt();
     let is_even = ap.display_page_number.is_multiple_of(2);
 
     let (hx0, hx1) = match fp.h_anchor {
@@ -12865,12 +13880,23 @@ pub(crate) fn start_new_page_with_oracle(
         )));
     }
     let page_index = pages.len();
-    let formatted = Arc::from(format_number_or_picture(
-        display_page_number,
-        spec.pg_num_fmt,
-        None,
-    ));
+    let (formatted, _) = if let Some(orcl) = oracle {
+        format_page_number_with_chapter(
+            display_page_number,
+            spec,
+            page_index,
+            orcl.prev_settlement,
+            &orcl.read.style_meta.aliases,
+        )
+    } else {
+        (
+            format_number_or_picture(display_page_number, spec.pg_num_fmt, None),
+            None,
+        )
+    };
+    let formatted = Arc::from(formatted);
     let mut eff_spec = spec.clone();
+    let num_cols = spec.columns.len().max(1);
     let res = if let Some(orcl) = oracle {
         orcl.resolve_open_margins(
             spec,
@@ -12889,6 +13915,7 @@ pub(crate) fn start_new_page_with_oracle(
             effective_top_pt: t,
             effective_bottom_pt: b,
             body_bottom_pt: b,
+            col_bottom_limits: vec![b; num_cols],
             wrap_obstacles: Vec::new(),
         }
     };
@@ -12897,7 +13924,6 @@ pub(crate) fn start_new_page_with_oracle(
     eff_spec.margin_top_pt = res.effective_top_pt;
     eff_spec.margin_bottom_pt = (eff_spec.height_pt - res.body_bottom_pt).max(0.0);
 
-    let num_cols = spec.columns.len().max(1);
     let col_blocks = vec![Vec::new(); num_cols];
     pages.push(ActiveColumnPage {
         page_index,
@@ -12912,6 +13938,7 @@ pub(crate) fn start_new_page_with_oracle(
         band_top_pt: res.effective_top_pt,
         raw_eff_top_pt: res.effective_top_pt,
         raw_eff_bottom_pt: res.effective_bottom_pt,
+        col_bottom_limits: res.col_bottom_limits,
         is_blank_filler,
         cur_col_idx: 0,
         cursor_y: res.effective_top_pt,
@@ -12922,6 +13949,7 @@ pub(crate) fn start_new_page_with_oracle(
         footnotes: Vec::new(),
         endnotes: Vec::new(),
         note_separators: Vec::new(),
+        note_separator_blocks: Vec::new(),
         floating_anchors: Vec::new(),
         wrap_obstacles: res.wrap_obstacles,
         receives_fn_overflow_from_prev: false,
@@ -13731,7 +14759,7 @@ fn compute_across_page_frag_plan(
     let (suppress_top, _) = frag_suppress_top(ap, p, is_first_frag);
     let pad_t = para_top_border_pad_pt(p, suppress_top);
     let frag_y0 = ap.cursor_y + gap + pad_t;
-    let avail_h = (ap.spec.height_pt - ap.spec.margin_bottom_pt - frag_y0).max(0.0);
+    let avail_h = (ap.col_bottom_pt() - frag_y0).max(0.0);
     let remaining = rem_lines.len();
     let suppress_bottom_at_end = next_para_continues_border_group(p, next_para);
     let final_pad_b = para_bottom_border_pad_pt(p, suppress_bottom_at_end);
@@ -14249,6 +15277,9 @@ fn slice_atoms_for_line_tail(
             LineAtom::NoteRef(n) if n.utf16_start.saturating_add(n.utf16_len) > cut_u16 => {
                 out.push(LineAtom::NoteRef(n.clone()));
             }
+            LineAtom::NoteSeparator(ns) if ns.utf16_start.saturating_add(ns.utf16_len) > cut_u16 => {
+                out.push(LineAtom::NoteSeparator(ns.clone()));
+            }
             LineAtom::BidiControl(bc) if bc.utf16_start >= cut_u16 => {
                 out.push(LineAtom::BidiControl(bc.clone()));
             }
@@ -14301,7 +15332,7 @@ fn place_empty_paragraph_across_pages(
             let col_idx = ap.cur_col_idx;
             let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
             let col_w = ap.spec.columns[col_idx].width_pt;
-            let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+            let col_bottom = ap.col_bottom_pt();
             let raw_y0 = ap.cursor_y + gap + pad_t;
             let y0 = if cursor.virtual_unbounded {
                 raw_y0
@@ -14500,7 +15531,7 @@ fn resolve_paragraph_floating_anchors(
     let col_idx = ap.cur_col_idx;
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
     let col_w = ap.spec.columns[col_idx].width_pt;
-    let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+    let col_bottom = ap.col_bottom_pt();
     let anchor_y = ap.cursor_y + gap;
     let eff_style =
         effective_para_style_for_page(&p.para_style, ap.display_page_number.is_multiple_of(2));
@@ -14556,6 +15587,7 @@ fn next_atom_min_width(ctx: &LineBuildCtx<'_>, atom: &LineAtom) -> Result<f64, L
                 measure_text_advance(ctx, &label, &note_ref_run_style(nr))
             }
         }
+        LineAtom::NoteSeparator(ns) => Ok(note_separator_rule_width(ctx.col_width, ns.is_continuation)),
         LineAtom::Text(txt) => {
             let word_wrap = ctx.para_style.word_wrap()
                 && !ctx.compat.applies(CompatibilityRule::UseWord97LineBreakRules);
@@ -15303,7 +16335,7 @@ fn read_wrap_reflow_col_geom(
     let col_idx = ap.cur_col_idx;
     let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
     let col_w = ap.spec.columns[col_idx].width_pt;
-    let col_bottom = ap.spec.height_pt - ap.spec.margin_bottom_pt;
+    let col_bottom = ap.col_bottom_pt();
     let is_top = at_column_or_drop_cap_pair_top(Some(ap));
     let (gap, sb_col, ctx_a) = if is_first_frag {
         compute_inter_paragraph_gap_for_page(ap, p, is_top, fixed_spacing, compat)
@@ -16036,6 +17068,7 @@ pub(crate) fn record_settled_para_metadata(
             section_index: ap.section_index,
             section_page_count: 1,
             page_number_format: ap.spec.pg_num_fmt,
+            chapter_prefix: None,
         },
     );
 
@@ -16061,7 +17094,25 @@ pub(crate) fn record_settled_para_metadata(
                 .entry(low)
                 .or_default()
                 .push((ap.page_index, num_txt.clone()));
+            if let Some(lvl) = p.heading_level
+                && (1..=9).contains(&lvl)
+            {
+                settlement
+                    .heading_number_occurrences
+                    .entry(lvl)
+                    .or_default()
+                    .push((ap.page_index, num_txt.clone()));
+            }
         }
+    } else if let Some(lvl) = p.heading_level
+        && (1..=9).contains(&lvl)
+        && let Some(ref num_txt) = p.marker_text
+    {
+        settlement
+            .heading_number_occurrences
+            .entry(lvl)
+            .or_default()
+            .push((ap.page_index, num_txt.clone()));
     }
 
     let fallback = truncate_utf8_bytes(p.visible_text.trim(), MAX_BOOKMARK_TEXT_BYTES).to_owned();
@@ -16584,6 +17635,11 @@ fn piece_utf16_span(piece: &ResolvedInlinePiece) -> (u32, u32) {
             ..
         }
         | ResolvedInlinePiece::NoteReference {
+            utf16_start,
+            utf16_len,
+            ..
+        }
+        | ResolvedInlinePiece::NoteSeparator {
             utf16_start,
             utf16_len,
             ..
@@ -17305,6 +18361,7 @@ fn page_info_for_page(page: &PageLayout) -> ParagraphPageInfo {
         section_index: page.section_index,
         section_page_count: page.section_page_count,
         page_number_format: NumberFormat::Decimal,
+        chapter_prefix: None,
     }
 }
 
@@ -17461,6 +18518,7 @@ fn settle_single_chain(
             section_index: 0,
             section_page_count: 1,
             page_number_format: NumberFormat::Decimal,
+            chapter_prefix: None,
         },
         |p| page_info_for_page(p),
     );
@@ -17537,6 +18595,7 @@ fn settle_stale_unlinked_box(
                 section_index: 0,
                 section_page_count: 1,
                 page_number_format: NumberFormat::Decimal,
+                chapter_prefix: None,
             },
             |p| page_info_for_page(p),
         );

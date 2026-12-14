@@ -156,9 +156,10 @@ pub use revision_view::{
     CommentSummary, DocumentProtection, DocumentProtectionEdit, MarkupParagraphProjection,
     MarkupProjectedSpan, TrackingSettings, allocate_next_revision_id, allocate_unique_para_id,
     list_comments, paragraph_has_revision_markup, paragraph_touches_revision_span,
-    project_final_paragraph_text, project_paragraph_for_markup_mode, read_document_protection,
-    read_document_protection_password, read_document_protection_password_from_element,
-    read_document_protection_with_verifier, read_tracking_settings, read_write_protection_password,
+    is_section_forms_protected, project_final_paragraph_text, project_paragraph_for_markup_mode,
+    read_document_protection, read_document_protection_password,
+    read_document_protection_password_from_element, read_document_protection_with_verifier,
+    read_section_form_protection, read_tracking_settings, read_write_protection_password,
     verify_document_protection_password, verify_write_protection_password,
 };
 pub use serialize::{

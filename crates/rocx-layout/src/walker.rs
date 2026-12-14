@@ -515,6 +515,14 @@ pub enum InlineToken {
         vanish: bool,
         revision_decoration: Option<RevisionDecoration>,
     },
+    NoteSeparator {
+        node_id: NodeId,
+        is_continuation: bool,
+        utf16_start: u32,
+        style: ResolvedRunStyle,
+        vanish: bool,
+        revision_decoration: Option<RevisionDecoration>,
+    },
     Symbol {
         node_id: NodeId,
         glyph_char: char,
@@ -2655,6 +2663,12 @@ impl<'a> InlineWalkContext<'a> {
             }
             NodeKind::NoteReference => self.push_note_ref_token(ce, run_style, vanish, state),
             NodeKind::NoteRef => self.push_note_ref_marker_token(ce, run_style, vanish, state),
+            NodeKind::Separator => {
+                self.push_note_separator_token(ce.id, false, run_style, vanish, state.active_rev);
+            }
+            NodeKind::ContinuationSeparator => {
+                self.push_note_separator_token(ce.id, true, run_style, vanish, state.active_rev);
+            }
             NodeKind::FldChar => self.push_fld_char_token(ce, run_style),
             NodeKind::InstrText => self.push_instr_text_token(ce, run_style),
             NodeKind::Generic => {
@@ -2708,6 +2722,10 @@ impl<'a> InlineWalkContext<'a> {
             self.push_note_ref_token(ce, run_style, vanish, state);
         } else if ce.is_wml("footnoteRef") || ce.is_wml("endnoteRef") {
             self.push_note_ref_marker_token(ce, run_style, vanish, state);
+        } else if ce.is_wml("separator") {
+            self.push_note_separator_token(ce.id, false, run_style, vanish, state.active_rev);
+        } else if ce.is_wml("continuationSeparator") {
+            self.push_note_separator_token(ce.id, true, run_style, vanish, state.active_rev);
         } else if crate::omml::is_omml_root(ce) {
             self.push_math_token(ce, run_style, vanish, state.active_rev);
         }
@@ -3013,6 +3031,26 @@ impl<'a> InlineWalkContext<'a> {
             hyperlink: state.hyperlink.cloned(),
             vanish,
             revision_decoration: state.active_rev,
+        });
+    }
+
+    fn push_note_separator_token(
+        &mut self,
+        node_id: NodeId,
+        is_continuation: bool,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        revision_decoration: Option<RevisionDecoration>,
+    ) {
+        let start = self.utf16_cursor;
+        self.utf16_cursor = self.utf16_cursor.saturating_add(1);
+        self.tokens.push(InlineToken::NoteSeparator {
+            node_id,
+            is_continuation,
+            utf16_start: start,
+            style: run_style.clone(),
+            vanish,
+            revision_decoration,
         });
     }
 

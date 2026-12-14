@@ -663,6 +663,18 @@ impl<'a> IncrementalRunHooks<'a> {
                 next_fn_neg.page_max_body_y_pt.entry(p_idx).or_insert(cap);
                 has_entry = true;
             }
+            for (&(pg, col), &res) in &prev.fn_negotiation.col_reserves_pt {
+                if pg == p_idx {
+                    next_fn_neg.col_reserves_pt.entry((pg, col)).or_insert(res);
+                    has_entry = true;
+                }
+            }
+            for (&(pg, col), &cap) in &prev.fn_negotiation.col_max_body_y_pt {
+                if pg == p_idx {
+                    next_fn_neg.col_max_body_y_pt.entry((pg, col)).or_insert(cap);
+                    has_entry = true;
+                }
+            }
             if has_entry {
                 next_fn_neg.warm_inherited_pages.insert(p_idx);
                 self.splice_restored_fn_pages.insert(p_idx);
@@ -2518,11 +2530,19 @@ fn init_incremental_pass_state(
     fn_neg
         .page_max_body_y_pt
         .retain(|&page_idx, _| page_idx < safe_fn_prefix);
+    fn_neg
+        .col_reserves_pt
+        .retain(|&(page_idx, _), _| page_idx < safe_fn_prefix);
+    fn_neg
+        .col_max_body_y_pt
+        .retain(|&(page_idx, _), _| page_idx < safe_fn_prefix);
     fn_neg.warm_inherited_pages = fn_neg
         .page_reserves_pt
         .keys()
         .chain(fn_neg.page_max_body_y_pt.keys())
         .copied()
+        .chain(fn_neg.col_reserves_pt.keys().map(|(p, _)| *p))
+        .chain(fn_neg.col_max_body_y_pt.keys().map(|(p, _)| *p))
         .collect();
     InitPassState {
         note_marks: prev.note_marks.clone(),
@@ -2548,6 +2568,8 @@ struct UnsplicedPruneContext<'a> {
 fn remove_fn_neg_page(fn_neg: &mut FootnoteNegotiationState, page_idx: usize) {
     fn_neg.page_reserves_pt.remove(&page_idx);
     fn_neg.page_max_body_y_pt.remove(&page_idx);
+    fn_neg.col_reserves_pt.retain(|&(p, _), _| p != page_idx);
+    fn_neg.col_max_body_y_pt.retain(|&(p, _), _| p != page_idx);
     fn_neg.warm_inherited_pages.remove(&page_idx);
 }
 
@@ -2604,6 +2626,8 @@ fn prune_fn_negotiation_for_unspliced_pass(
     if let Some(cutoff) = first_bad_prefix {
         fn_neg.page_reserves_pt.retain(|&p, _| p < cutoff);
         fn_neg.page_max_body_y_pt.retain(|&p, _| p < cutoff);
+        fn_neg.col_reserves_pt.retain(|&(p, _), _| p < cutoff);
+        fn_neg.col_max_body_y_pt.retain(|&(p, _), _| p < cutoff);
         fn_neg.warm_inherited_pages.retain(|&p| p < cutoff);
     }
 }
@@ -3552,6 +3576,7 @@ fn is_ap_clean_fresh_page_top(ap: &ActiveColumnPage) -> bool {
         && ap.footnotes.is_empty()
         && ap.endnotes.is_empty()
         && ap.note_separators.is_empty()
+        && ap.note_separator_blocks.is_empty()
         && ap.last_para_in_col.is_none()
 }
 
@@ -3578,6 +3603,7 @@ fn make_stub_active_page(
     ap.footnotes = pg.footnotes.to_vec();
     ap.endnotes = pg.endnotes.to_vec();
     ap.note_separators = pg.note_separators.to_vec();
+    ap.note_separator_blocks = pg.note_separator_blocks.to_vec();
     ap.receives_fn_overflow_from_prev = rec.receives_fn_overflow_from_prev;
     ap
 }
@@ -3596,6 +3622,7 @@ fn make_stub_active_page_from_record(rec: &PageRecord, pg: &PageLayout) -> Activ
     ap.footnotes = pg.footnotes.to_vec();
     ap.endnotes = pg.endnotes.to_vec();
     ap.note_separators = pg.note_separators.to_vec();
+    ap.note_separator_blocks = pg.note_separator_blocks.to_vec();
     ap.receives_fn_overflow_from_prev = rec.receives_fn_overflow_from_prev;
     ap
 }
@@ -4404,8 +4431,19 @@ fn hash_section_spec(spec: &SectionSpec) -> [u8; 32] {
         u8::from(spec.bidi),
         spec.break_type as u8,
         spec.pg_num_fmt as u8,
+        spec.pg_num_chap_style.unwrap_or(0),
+        spec.pg_num_chap_sep as u8,
+        spec.form_prot.map_or(0, |b| if b { 2 } else { 1 }),
         spec.v_align as u8,
     ]);
+    match spec.paper_src {
+        Some(ps) => {
+            h.update([1, u8::from(ps.first_page_tray.is_some()), u8::from(ps.other_pages_tray.is_some())]);
+            h.update(ps.first_page_tray.unwrap_or(0).to_le_bytes());
+            h.update(ps.other_pages_tray.unwrap_or(0).to_le_bytes());
+        }
+        None => h.update([0]),
+    }
     match spec.line_numbering {
         Some(ln) => {
             h.update([1, ln.restart as u8, u8::from(ln.distance_twips.is_some())]);

@@ -238,6 +238,39 @@ pub fn read_document_protection(pkg: &OoxmlPackage) -> DocumentProtection {
     })
 }
 
+/// Reads `<w:formProt>` on a `<w:sectPr>` element.
+///
+/// Returns `None` when `<w:formProt>` is absent (inheriting document-level `edit="forms"`),
+/// `Some(true)` when enabled (`<w:formProt/>` or `w:val="1"/"true"/"on"`), and `Some(false)`
+/// when explicitly disabled (`w:val="0"/"false"/"off"`).
+#[must_use]
+pub fn read_section_form_protection(sect_pr: &OoxmlElement) -> Option<bool> {
+    let fp = sect_pr
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|c| c.is_wml("formProt"))?;
+    Some(fp.wml_attr("val").is_none_or(|v| {
+        !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    }))
+}
+
+/// Returns `true` when document protection enforces `edit="forms"` and `sect_pr` does not
+/// explicitly disable form protection via `<w:formProt w:val="0"/>`.
+#[must_use]
+pub fn is_section_forms_protected(pkg: &OoxmlPackage, sect_pr: Option<&OoxmlElement>) -> bool {
+    let prot = read_document_protection(pkg);
+    if !prot.enforced || prot.edit != DocumentProtectionEdit::Forms {
+        return false;
+    }
+    sect_pr
+        .and_then(read_section_form_protection)
+        .unwrap_or(true)
+}
+
 fn non_empty_wml_attr(elem: &OoxmlElement, local: &str) -> Option<String> {
     elem.wml_attr(local)
         .filter(|v| !v.is_empty())
@@ -2147,5 +2180,93 @@ mod tests {
             read_document_protection_with_verifier(&pkg, Some(&right_pw), Some(&MockVerifier))
                 .unwrap();
         assert!(verified_ok);
+    }
+
+    #[test]
+    fn section_form_prot_parses_values_and_resolves_against_forms_protection() {
+        use crate::{OoxmlElement, is_section_forms_protected, read_section_form_protection};
+
+        let mk_pkg = |edit_attr: &str, enforced: &str, body: &str| {
+            let ct = format!(
+                r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+            );
+            let root_rels = format!(
+                r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+            );
+            let doc_rels = format!(
+                r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+            );
+            let settings = format!(
+                r#"<w:settings xmlns:w="{WML_NS}"><w:documentProtection w:edit="{edit_attr}" w:enforcement="{enforced}"/></w:settings>"#
+            );
+            let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body>{body}</w:body></w:document>"#);
+            let bytes = write_zip_deterministic(&[
+                ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+                ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+                ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+                ("word/document.xml".to_owned(), doc.as_bytes()),
+                ("word/settings.xml".to_owned(), settings.as_bytes()),
+            ])
+            .unwrap();
+            OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT)
+                .unwrap()
+                .0
+        };
+
+        let body = concat!(
+            r#"<w:p><w:pPr><w:sectPr><w:formProt w:val="0"/></w:sectPr></w:pPr><w:r><w:t>S0</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:sectPr><w:formProt w:val="FALSE"/></w:sectPr></w:pPr><w:r><w:t>S1</w:t></w:r></w:p>"#,
+            r#"<w:p><w:pPr><w:sectPr><w:formProt/></w:sectPr></w:pPr><w:r><w:t>S2</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>S3</w:t></w:r></w:p>"#,
+            r#"<w:sectPr/>"#,
+        );
+        let pkg_forms = mk_pkg("forms", "1", body);
+        let body_el = pkg_forms
+            .main_part()
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("body"))
+            .unwrap();
+        let sect_prs: Vec<&OoxmlElement> = body_el
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter_map(|e| {
+                if e.is_wml("sectPr") {
+                    Some(e.as_ref())
+                } else {
+                    e.children
+                        .iter()
+                        .filter_map(OoxmlNode::as_element)
+                        .find(|c| c.is_wml("pPr"))
+                        .and_then(|ppr| {
+                            ppr.children
+                                .iter()
+                                .filter_map(OoxmlNode::as_element)
+                                .find(|c| c.is_wml("sectPr"))
+                                .map(std::sync::Arc::as_ref)
+                        })
+                }
+            })
+            .collect();
+        assert_eq!(sect_prs.len(), 4);
+        assert_eq!(read_section_form_protection(sect_prs[0]), Some(false));
+        assert_eq!(read_section_form_protection(sect_prs[1]), Some(false));
+        assert_eq!(read_section_form_protection(sect_prs[2]), Some(true));
+        assert_eq!(read_section_form_protection(sect_prs[3]), None);
+
+        assert!(!is_section_forms_protected(&pkg_forms, Some(sect_prs[0])));
+        assert!(!is_section_forms_protected(&pkg_forms, Some(sect_prs[1])));
+        assert!(is_section_forms_protected(&pkg_forms, Some(sect_prs[2])));
+        assert!(is_section_forms_protected(&pkg_forms, Some(sect_prs[3])));
+        assert!(is_section_forms_protected(&pkg_forms, None));
+
+        let pkg_unenforced = mk_pkg("forms", "0", body);
+        assert!(!is_section_forms_protected(&pkg_unenforced, None));
+
+        let pkg_readonly = mk_pkg("readOnly", "1", body);
+        assert!(!is_section_forms_protected(&pkg_readonly, None));
     }
 }

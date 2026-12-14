@@ -746,6 +746,7 @@ fn impose_single(
             }
             Some(sz) => {
                 let mut sheet = new_sheet_display_list(sheet_idx, sz)?;
+                sheet.paper_tray_id = src.paper_tray_id;
                 let target = kurbo::Rect::new(0.0, 0.0, sz.width_pt, sz.height_pt);
                 place_page_in_slot(&mut sheet, src, target)?;
                 out.push(sheet);

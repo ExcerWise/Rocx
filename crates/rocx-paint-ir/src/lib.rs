@@ -432,6 +432,9 @@ pub struct PageDisplayList {
     pub height_pt: f64,
     /// Ordered list of drawing commands for this page.
     pub commands: Vec<DisplayCommand>,
+    /// Optional paper tray ID forwarded from `w:sectPr/w:paperSrc` (`first` / `other`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper_tray_id: Option<u32>,
 }
 
 impl PageDisplayList {
@@ -450,6 +453,7 @@ impl PageDisplayList {
             width_pt: width,
             height_pt: height,
             commands: Vec::new(),
+            paper_tray_id: None,
         })
     }
 
@@ -468,6 +472,10 @@ impl PageDisplayList {
         hasher.write_u64(self.commands.len() as u64);
         for cmd in &self.commands {
             hash_command(&mut hasher, cmd);
+        }
+        if let Some(tray) = self.paper_tray_id {
+            hasher.write_u8(0x01);
+            hasher.write_u32(tray);
         }
         hasher.finish()
     }

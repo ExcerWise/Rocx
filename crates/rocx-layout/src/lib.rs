@@ -29,9 +29,9 @@ pub mod walker;
 
 pub use cascade::{
     DropCapLayoutSpec, HighlightColor, LineSpacing, LineSpacingRule, ParagraphAlignment,
-    ResolvedBorderEdge, ResolvedParagraphBorders, ResolvedParagraphStyle, ResolvedRunStyle,
-    ResolvedTabStop, RunStyleExtras, StyleCascade, TabStopAlignment, TabStopLeader,
-    TableCellStyleContext, TableLookFlags, UnderlineStyle, VerticalAlign,
+    ParagraphTextAlignment, ResolvedBorderEdge, ResolvedParagraphBorders, ResolvedParagraphStyle,
+    ResolvedRunStyle, ResolvedTabStop, RunStyleExtras, StyleCascade, TabStopAlignment,
+    TabStopLeader, TableCellStyleContext, TableLookFlags, UnderlineStyle, VerticalAlign,
     build_language_short_badges, normalize_bcp47_tag, resolve_document_main_language,
 };
 pub use compat::{CompatibilityModeClass, CompatibilityProfile, CompatibilityRule, SettingState};

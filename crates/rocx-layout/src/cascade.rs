@@ -109,6 +109,31 @@ impl ParagraphAlignment {
     }
 }
 
+/// Vertical alignment of runs with varying heights on a single line (`w:pPr/w:textAlignment`, `ST_TextAlignment`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ParagraphTextAlignment {
+    #[default]
+    Auto = 0,
+    Top = 1,
+    Center = 2,
+    Baseline = 3,
+    Bottom = 4,
+}
+
+impl ParagraphTextAlignment {
+    fn from_wml(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "auto" => Some(Self::Auto),
+            "top" => Some(Self::Top),
+            "center" => Some(Self::Center),
+            "baseline" => Some(Self::Baseline),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+}
+
 /// Line spacing rule (`ST_LineSpacingRule`).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -657,6 +682,7 @@ pub struct DropCapLayoutSpec {
 pub struct ResolvedParagraphStyle {
     pub style_id: Option<Arc<str>>,
     pub alignment: ParagraphAlignment,
+    pub text_alignment: ParagraphTextAlignment,
     pub outline_level: Option<u8>,
     pub indent_left_pt: f64,
     pub indent_right_pt: f64,
@@ -682,6 +708,7 @@ impl Default for ResolvedParagraphStyle {
         Self {
             style_id: None,
             alignment: ParagraphAlignment::Left,
+            text_alignment: ParagraphTextAlignment::Auto,
             outline_level: None,
             indent_left_pt: 0.0,
             indent_right_pt: 0.0,
@@ -2149,6 +2176,13 @@ impl<'a> ParagraphAccumulator<'a> {
                 {
                     self.style.alignment = align;
                     self.style.flags |= PARA_FLAG_EXPLICIT_JC;
+                }
+            }
+            "textAlignment" => {
+                if let Some(val) = prop.attributes.get("val")
+                    && let Some(align) = ParagraphTextAlignment::from_wml(val)
+                {
+                    self.style.text_alignment = align;
                 }
             }
             "spacing" => self.apply_spacing(prop),
@@ -3914,5 +3948,83 @@ mod tests {
             cas_res.resolve_paragraph(Some("MinorBidi"), None, None).default_run_style.font_family.as_deref(),
             Some("Arial")
         );
+    }
+
+    #[test]
+    fn text_alignment_aligns_mixed_font_size_runs_vertically() {
+        use crate::line_break::{LayoutOptions, layout_document_full};
+        use crate::model::BlockBox;
+        use crate::tests::bundled_measurer;
+
+        let mk_para = |align: &str| {
+            format!(
+                r#"<w:p><w:pPr><w:textAlignment w:val="{align}"/></w:pPr>
+                    <w:r><w:rPr><w:sz w:val="56"/></w:rPr><w:t>Big</w:t></w:r>
+                    <w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>small</w:t></w:r>
+                </w:p>"#
+            )
+        };
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                {}
+                {}
+                {}
+                {}
+                {}
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#,
+            mk_para("auto"),
+            mk_para("baseline"),
+            mk_para("top"),
+            mk_para("center"),
+            mk_para("bottom"),
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let blocks = &layout.pages[0].columns[0].blocks;
+        assert_eq!(blocks.len(), 5);
+
+        let line_runs = |idx: usize| match &blocks[idx] {
+            BlockBox::Paragraph(p) => (&p.lines[0], &p.lines[0].runs),
+            _ => panic!("expected paragraph"),
+        };
+
+        // auto and baseline keep identical baselines for big and small runs.
+        let (_, r_auto) = line_runs(0);
+        let (_, r_base) = line_runs(1);
+        assert!((r_auto[0].baseline_y_pt - r_auto[1].baseline_y_pt).abs() < 0.01);
+        assert!((r_base[0].baseline_y_pt - r_base[1].baseline_y_pt).abs() < 0.01);
+
+        // top: top of small run's ascent equals top of big run's ascent.
+        let (l_top, r_top) = line_runs(2);
+        assert!(
+            ((r_top[0].baseline_y_pt - r_top[0].ascent_pt)
+                - (r_top[1].baseline_y_pt - r_top[1].ascent_pt))
+                .abs()
+                < 0.1
+        );
+        assert!(r_top[1].baseline_y_pt < l_top.baseline_y_pt);
+
+        // center: midpoint of small run equals midpoint of line box.
+        let (l_ctr, r_ctr) = line_runs(3);
+        let line_mid = l_ctr.baseline_y_pt + (l_ctr.descent_pt - l_ctr.ascent_pt) * 0.5;
+        let small_mid = r_ctr[1].baseline_y_pt + (r_ctr[1].descent_pt - r_ctr[1].ascent_pt) * 0.5;
+        assert!((line_mid - small_mid).abs() < 0.1);
+
+        // bottom: bottom of small run's descent equals bottom of big run's descent.
+        let (l_bot, r_bot) = line_runs(4);
+        assert!(
+            ((l_bot.baseline_y_pt + l_bot.descent_pt)
+                - (r_bot[1].baseline_y_pt + r_bot[1].descent_pt))
+                .abs()
+                < 0.1
+        );
+        assert!(r_bot[1].baseline_y_pt > l_bot.baseline_y_pt);
     }
 }

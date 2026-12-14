@@ -47,6 +47,8 @@ const FLAG_LAYOUT_RAW_TABLE_WIDTH: u64 = 1 << 29;
 const FLAG_LAYOUT_TABLE_ROWS_APART: u64 = 1 << 30;
 const FLAG_USE_SINGLE_BORDER_FOR_CONTIGUOUS_CELLS: u64 = 1 << 31;
 const FLAG_DO_NOT_LEAVE_BACKSLASH_ALONE: u64 = 1 << 32;
+const FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_ON: u64 = 1 << 33;
+const FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_OFF: u64 = 1 << 34;
 
 /// Broad Word layout generation derived from `w:compatSetting[@w:name="compatibilityMode"]`.
 #[repr(u8)]
@@ -124,6 +126,7 @@ pub enum CompatibilityRule {
     LayoutTableRowsApart,
     UseSingleBorderForContiguousCells,
     DoNotLeaveBackslashAlone,
+    FootnoteLayoutLikeWW8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,6 +353,15 @@ impl CompatibilityProfile {
             CompatibilityRule::DoNotLeaveBackslashAlone => {
                 self.has_flag(FLAG_DO_NOT_LEAVE_BACKSLASH_ALONE)
             }
+            CompatibilityRule::FootnoteLayoutLikeWW8 => {
+                if self.has_flag(FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_ON) {
+                    true
+                } else if self.has_flag(FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_OFF) {
+                    false
+                } else {
+                    !matches!(self.mode_class, CompatibilityModeClass::Modern)
+                }
+            }
             CompatibilityRule::PageBreakLinesStretch => {
                 matches!(self.mode_class, CompatibilityModeClass::Legacy)
             }
@@ -483,6 +495,17 @@ impl CompatParserState {
 
     fn read_legacy_option(&mut self, option: &OoxmlElement, seen_in_compat: &mut BTreeSet<String>) {
         let name = option.local_name.as_ref();
+        if name == "footnoteLayoutLikeWW8" {
+            let enabled = read_on_off(option.wml_attr("val"), ReadingMode::OnOrMissing);
+            if enabled {
+                self.legacy_flags |= FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_ON;
+                self.legacy_flags &= !FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_OFF;
+            } else {
+                self.legacy_flags |= FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_OFF;
+                self.legacy_flags &= !FLAG_FOOTNOTE_LAYOUT_LIKE_WW8_ON;
+            }
+            return;
+        }
         let Some((bit, reading, repeat, invert)) = legacy_option_spec(name) else {
             return;
         };

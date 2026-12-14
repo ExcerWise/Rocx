@@ -1,4 +1,5 @@
 use rocx_contracts::{DuplexMode, PrintColorMode, PrintCommentsMode};
+use rocx_paint_ir::PageDisplayList;
 
 use crate::PrintError;
 use crate::imposition::{ImpositionMode, SheetSize};
@@ -231,6 +232,47 @@ pub fn build_print_plan(cfg: &PrintJobConfig, total: usize) -> Result<Vec<usize>
     Ok(plan)
 }
 
+/// Resolves per-page paper tray identifiers (`Some(explicit)` from `cfg.tray`, else `page.paper_tray_id`).
+#[must_use]
+pub fn resolve_page_tray_hints(
+    pages: &[PageDisplayList],
+    cfg: &PrintPipelineConfig,
+) -> Vec<Option<String>> {
+    let explicit = cfg
+        .tray
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    pages
+        .iter()
+        .map(|page| {
+            explicit
+                .clone()
+                .or_else(|| page.paper_tray_id.map(|id| id.to_string()))
+        })
+        .collect()
+}
+
+/// Resolves the effective job-level tray identifier when `cfg.tray` is set or pages carry section `paperSrc`.
+#[must_use]
+pub fn resolve_effective_tray(
+    pages: &[PageDisplayList],
+    cfg: &PrintPipelineConfig,
+) -> Option<String> {
+    if let Some(explicit) = cfg
+        .tray
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(explicit.to_owned());
+    }
+    pages
+        .iter()
+        .find_map(|page| page.paper_tray_id.map(|id| id.to_string()))
+}
+
 fn select_pages(cfg: &PrintJobConfig, total: usize) -> Result<Vec<usize>, PrintError> {
     if let Some(spec) = &cfg.range_spec {
         let mut pages = parse_page_range(spec, total)?;
@@ -401,5 +443,44 @@ mod tests {
             build_print_plan(&huge_doc, usize::MAX),
             Err(PrintError::TooManyPages(_))
         ));
+    }
+
+    #[test]
+    fn resolves_section_paper_tray_hints_with_explicit_override() {
+        use rocx_paint_ir::PageDisplayList;
+
+        let mut p0 = PageDisplayList::new(0, 612.0, 792.0).unwrap();
+        p0.paper_tray_id = Some(1);
+        let mut p1 = PageDisplayList::new(1, 612.0, 792.0).unwrap();
+        p1.paper_tray_id = Some(4);
+        let p2 = PageDisplayList::new(2, 612.0, 792.0).unwrap();
+        let pages = [p0, p1, p2];
+
+        let cfg_auto = crate::PrintPipelineConfig::default();
+        assert_eq!(
+            crate::resolve_page_tray_hints(&pages, &cfg_auto),
+            vec![Some("1".to_owned()), Some("4".to_owned()), None]
+        );
+        assert_eq!(
+            crate::resolve_effective_tray(&pages, &cfg_auto).as_deref(),
+            Some("1")
+        );
+
+        let cfg_override = crate::PrintPipelineConfig {
+            tray: Some("Tray2".to_owned()),
+            ..crate::PrintPipelineConfig::default()
+        };
+        assert_eq!(
+            crate::resolve_page_tray_hints(&pages, &cfg_override),
+            vec![
+                Some("Tray2".to_owned()),
+                Some("Tray2".to_owned()),
+                Some("Tray2".to_owned())
+            ]
+        );
+        assert_eq!(
+            crate::resolve_effective_tray(&pages, &cfg_override).as_deref(),
+            Some("Tray2")
+        );
     }
 }

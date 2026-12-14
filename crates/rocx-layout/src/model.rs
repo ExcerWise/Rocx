@@ -435,10 +435,16 @@ pub struct PageLayout {
     pub endnotes: Arc<[BlockBox]>,
     /// Footnote / endnote separator lines.
     pub note_separators: Arc<[BorderBox]>,
+    /// Custom note separator / continuation story blocks painted alongside `note_separators`.
+    pub note_separator_blocks: Arc<[BlockBox]>,
     /// Page-level border edges (`w:pgBorders`).
     pub page_borders: Arc<[BorderBox]>,
     /// True when `w:pgBorders/@w:zOrder` is `"front"` (default) rather than `"back"`.
     pub page_borders_in_front: bool,
+    /// Resolved paper tray ID for this page (`w:sectPr/w:paperSrc/@w:first` / `@w:other`).
+    pub paper_tray_id: Option<u32>,
+    /// True when document protection enforces `edit="forms"` and this page's section does not disable `w:formProt`.
+    pub forms_protected: bool,
     /// Anchored drawings active on this page.
     pub floating_anchors: Arc<[AnchorPlacement]>,
     /// Positioned comment highlight bands rendered behind commented spans on this page.
@@ -545,9 +551,20 @@ impl PageLayout {
         hash_blocks(&mut h, &self.footnotes);
         hash_blocks(&mut h, &self.endnotes);
         hash_borders(&mut h, &self.note_separators);
+        if !self.note_separator_blocks.is_empty() {
+            h.write_u8(0xEC);
+            hash_blocks(&mut h, &self.note_separator_blocks);
+        }
         hash_borders(&mut h, &self.page_borders);
         if !self.page_borders.is_empty() && !self.page_borders_in_front {
             h.write_u8(0xE9);
+        }
+        if let Some(tray) = self.paper_tray_id {
+            h.write_u8(0xED);
+            h.write_u32(tray);
+        }
+        if self.forms_protected {
+            h.write_u8(0xEE);
         }
         hash_anchors(&mut h, &self.floating_anchors);
         hash_comment_highlights(&mut h, &self.comment_highlights);
@@ -2308,8 +2325,11 @@ mod tests {
             footnotes: Arc::from([]),
             endnotes: Arc::from([]),
             note_separators: Arc::from([]),
+            note_separator_blocks: Arc::from([]),
             page_borders: Arc::from([]),
             page_borders_in_front: true,
+            paper_tray_id: None,
+            forms_protected: false,
             floating_anchors: Arc::from([]),
             comment_highlights: Vec::new(),
             comment_anchors: Vec::new(),

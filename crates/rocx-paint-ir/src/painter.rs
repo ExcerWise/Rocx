@@ -514,6 +514,7 @@ fn paint_single_page(
     page: &PageLayout,
 ) -> Result<PageDisplayList, PaintError> {
     let mut list = PageDisplayList::new(page.page_index, page.width_pt, page.height_pt)?;
+    list.paper_tray_id = page.paper_tray_id;
     let suppress_chrome = suppresses_page_chrome(ctx.view_mode);
     let has_balloons = !suppress_chrome
         && ctx.options.show_comment_balloons
@@ -573,6 +574,7 @@ fn paint_single_page(
     if let Some(sem) = ctx.semantics.as_mut() {
         sem.record_artifact_span(nsep_start, list.commands.len());
     }
+    paint_blocks(ctx, &page.note_separator_blocks, 0, &mut list)?;
     paint_blocks(ctx, &page.footnotes, 0, &mut list)?;
     paint_blocks(ctx, &page.endnotes, 0, &mut list)?;
 
@@ -885,6 +887,7 @@ fn paint_page_form_chrome(options: &PaintOptions, page: &PageLayout, list: &mut 
     for col in page.columns.iter() {
         collect_sdt_controls_from_blocks(&col.blocks, 0, &mut controls);
     }
+    collect_sdt_controls_from_blocks(&page.note_separator_blocks, 0, &mut controls);
     collect_sdt_controls_from_blocks(&page.footnotes, 0, &mut controls);
     collect_sdt_controls_from_blocks(&page.endnotes, 0, &mut controls);
     for ftr in page.footers.iter() {
@@ -1230,6 +1233,7 @@ fn paint_table_boundaries(
     for col in page.columns.iter() {
         collect_table_boundaries_in_blocks(&col.blocks, 0, &mut seen_edges, &mut path);
     }
+    collect_table_boundaries_in_blocks(&page.note_separator_blocks, 0, &mut seen_edges, &mut path);
     collect_table_boundaries_in_blocks(&page.footnotes, 0, &mut seen_edges, &mut path);
     collect_table_boundaries_in_blocks(&page.endnotes, 0, &mut seen_edges, &mut path);
     for anchor in page.floating_anchors.iter() {
@@ -5253,6 +5257,7 @@ fn paint_page_change_bars(ctx: &mut PaintCtx<'_>, page: &PageLayout, list: &mut 
     for col in page.columns.iter() {
         collect_change_bars_in_blocks(ctx, &col.blocks, bar_x0, 0, list);
     }
+    collect_change_bars_in_blocks(ctx, &page.note_separator_blocks, bar_x0, 0, list);
     collect_change_bars_in_blocks(ctx, &page.footnotes, bar_x0, 0, list);
     collect_change_bars_in_blocks(ctx, &page.endnotes, bar_x0, 0, list);
     for anchor in page.floating_anchors.iter() {
@@ -5453,6 +5458,7 @@ fn paint_page_formatting_marks(
     for col in page.columns.iter() {
         collect_formatting_marks_in_blocks(&col.blocks, 0, mark_color, list);
     }
+    collect_formatting_marks_in_blocks(&page.note_separator_blocks, 0, mark_color, list);
     collect_formatting_marks_in_blocks(&page.footnotes, 0, mark_color, list);
     collect_formatting_marks_in_blocks(&page.endnotes, 0, mark_color, list);
     for anchor in page.floating_anchors.iter() {
@@ -6031,6 +6037,7 @@ fn paint_page_squiggles(
     for col in page.columns.iter() {
         collect_squiggles_in_blocks(&col.blocks, 0, dark_canvas, list);
     }
+    collect_squiggles_in_blocks(&page.note_separator_blocks, 0, dark_canvas, list);
     collect_squiggles_in_blocks(&page.footnotes, 0, dark_canvas, list);
     collect_squiggles_in_blocks(&page.endnotes, 0, dark_canvas, list);
     for anchor in page.floating_anchors.iter() {
@@ -10151,5 +10158,72 @@ mod tests {
         };
         let aid_pages = paint_document_layout(&layout, &pkg, &fonts, &aid_opts).expect("aid");
         assert!(aid_pages[0].commands.len() > lists[0].commands.len());
+    }
+
+    #[test]
+    fn paints_custom_note_separator_blocks_and_propagates_paper_tray_id() {
+        use crate::{DisplayCommand, PaintOptions, paint_document_layout};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_FOOTNOTES, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_FOOTNOTES, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+            REL_TYPE_STYLES, WML_NS, write_zip_deterministic,
+        };
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Cited text</w:t><w:footnoteReference w:id="1"/></w:r></w:p>
+                <w:sectPr><w:paperSrc w:first="7" w:other="2"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let footnotes = format!(
+            r#"<w:footnotes xmlns:w="{WML_NS}">
+                <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>CustomSepBanner</w:t></w:r></w:p></w:footnote>
+                <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t> Footnote body</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/footnotes.xml" ContentType="{CONTENT_TYPE_FOOTNOTES}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdS" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSet" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rIdFn" Type="{REL_TYPE_FOOTNOTES}" Target="footnotes.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+            ("word/footnotes.xml".to_owned(), footnotes.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT).unwrap();
+        let fonts = rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly);
+        let measurer = rocx_fonts::ShapedTextMeasurer::new(std::sync::Arc::new(
+            rocx_fonts::FontRegistry::new(rocx_fonts::DiscoveryMode::BundledOnly),
+        ));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert_eq!(layout.pages[0].paper_tray_id, Some(7));
+        assert!(!layout.pages[0].note_separator_blocks.is_empty());
+
+        let lists = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default())
+            .expect("paint");
+        assert_eq!(lists[0].paper_tray_id, Some(7));
+        let glyph_runs = lists[0]
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::DrawGlyphRun { .. }))
+            .count();
+        assert!(glyph_runs >= 3, "body + custom separator + footnote must paint");
     }
 }

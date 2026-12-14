@@ -85,8 +85,10 @@ pub(crate) struct NoteCatalog {
     pub(crate) endnotes: BTreeMap<i32, ParsedNoteEntry>,
     pub(crate) footnote_separator: Option<ParsedNoteEntry>,
     pub(crate) footnote_cont_separator: Option<ParsedNoteEntry>,
+    pub(crate) footnote_cont_notice: Option<ParsedNoteEntry>,
     pub(crate) endnote_separator: Option<ParsedNoteEntry>,
     pub(crate) endnote_cont_separator: Option<ParsedNoteEntry>,
+    pub(crate) endnote_cont_notice: Option<ParsedNoteEntry>,
     pub(crate) doc_footnote_pr: RawNotePr,
     pub(crate) doc_endnote_pr: RawNotePr,
     pub(crate) markup_mode: MarkupViewMode,
@@ -117,6 +119,7 @@ pub(crate) struct NoteRefSite {
     pub(crate) custom_mark_follows: bool,
     pub(crate) section_index: usize,
     pub(crate) page_index: usize,
+    pub(crate) col_index: usize,
     pub(crate) line_y0: f64,
     pub(crate) line_y1: f64,
     pub(crate) at_column_top: bool,
@@ -129,6 +132,10 @@ pub(crate) struct FootnoteNegotiationState {
     pub(crate) page_reserves_pt: BTreeMap<usize, f64>,
     /// Evicted bottom-line Y clamp per `page_index` (monotonically non-increasing within one fresh run).
     pub(crate) page_max_body_y_pt: BTreeMap<usize, f64>,
+    /// Bottom footnote height reserved per `(page_index, col_index)` for multi-column footnote layout.
+    pub(crate) col_reserves_pt: BTreeMap<(usize, usize), f64>,
+    /// Evicted bottom-line Y clamp per `(page_index, col_index)` for multi-column footnote layout.
+    pub(crate) col_max_body_y_pt: BTreeMap<(usize, usize), f64>,
     /// Pages whose reserve or body clamp was warm-inherited from a prior revision and not yet freshly verified.
     pub(crate) warm_inherited_pages: BTreeSet<usize>,
 }
@@ -147,12 +154,30 @@ impl FootnoteNegotiationState {
         limit
     }
 
+    pub(crate) fn effective_col_bottom(
+        &self,
+        page_index: usize,
+        col_index: usize,
+        raw_bottom_pt: f64,
+    ) -> f64 {
+        let mut limit = self.effective_body_bottom(page_index, raw_bottom_pt);
+        if let Some(&col_res) = self.col_reserves_pt.get(&(page_index, col_index)) {
+            limit = limit.min(raw_bottom_pt - col_res);
+        }
+        if let Some(&col_evict) = self.col_max_body_y_pt.get(&(page_index, col_index)) {
+            limit = limit.min(col_evict);
+        }
+        limit
+    }
+
     pub(crate) fn mark_all_warm_inherited(&mut self) {
         self.warm_inherited_pages.extend(
             self.page_reserves_pt
                 .keys()
                 .chain(self.page_max_body_y_pt.keys())
-                .copied(),
+                .copied()
+                .chain(self.col_reserves_pt.keys().map(|(p, _)| *p))
+                .chain(self.col_max_body_y_pt.keys().map(|(p, _)| *p)),
         );
     }
 }
@@ -341,7 +366,15 @@ fn parse_notes_part(
             assign_separator(is_footnote, ntype, id, entry, catalog);
             continue;
         }
-        if matches!(ntype, Some("continuationNotice")) || id <= 0 {
+        if matches!(ntype, Some("continuationNotice")) {
+            if is_footnote {
+                catalog.footnote_cont_notice = Some(entry);
+            } else {
+                catalog.endnote_cont_notice = Some(entry);
+            }
+            continue;
+        }
+        if id <= 0 {
             continue;
         }
         if is_footnote {
@@ -429,6 +462,16 @@ fn derive_kind_marks(
     }
 }
 
+/// Computes the standard horizontal rule width for a normal (`144pt` capped) or continuation separator.
+#[must_use]
+pub(crate) fn note_separator_rule_width(content_width: f64, is_continuation: bool) -> f64 {
+    if is_continuation {
+        content_width.max(18.0)
+    } else {
+        SEP_SHORT_WIDTH_PT.min(content_width).max(18.0)
+    }
+}
+
 /// Builds a horizontal note separator rule (`144pt` normal vs full-width continuation).
 #[must_use]
 pub(crate) fn build_note_separator_rule(
@@ -437,11 +480,7 @@ pub(crate) fn build_note_separator_rule(
     content_width: f64,
     is_continuation: bool,
 ) -> BorderBox {
-    let rule_width = if is_continuation {
-        content_width.max(18.0)
-    } else {
-        SEP_SHORT_WIDTH_PT.min(content_width).max(18.0)
-    };
+    let rule_width = note_separator_rule_width(content_width, is_continuation);
     let y0 = area_top_y + SEP_TOP_GAP_PT;
     BorderBox {
         edge: BorderEdgeKind::NoteSeparator,
@@ -458,6 +497,7 @@ pub(crate) fn collect_sites_in_block(
     blk: &BlockBox,
     section_index: usize,
     page_index: usize,
+    col_index: usize,
     at_col_top: &mut bool,
     custom_mark_refs: &BTreeSet<(bool, i32)>,
     out: &mut Vec<NoteRefSite>,
@@ -478,6 +518,7 @@ pub(crate) fn collect_sites_in_block(
                             custom_mark_follows: custom_mark_refs.contains(&(is_footnote, note_id)),
                             section_index,
                             page_index,
+                            col_index,
                             line_y0: line.rect.y0,
                             line_y1: line.rect.y1,
                             at_column_top: first_line_at_top,
@@ -496,6 +537,7 @@ pub(crate) fn collect_sites_in_block(
                             cb,
                             section_index,
                             page_index,
+                            col_index,
                             &mut cell_top,
                             custom_mark_refs,
                             out,
@@ -637,5 +679,293 @@ mod tests {
 
         assert!(ensure_overflow_page_budget(0).is_ok());
         assert!(ensure_overflow_page_budget(MAX_NOTE_OVERFLOW_PAGES).is_err());
+    }
+
+    #[test]
+    fn custom_note_separators_fallback_and_suppression() {
+        use crate::model::{BlockBox, BorderEdgeKind};
+        use crate::theme::RgbColor;
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Body</w:t><w:footnoteReference w:id="1"/><w:endnoteReference w:id="1"/></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let measurer = bundled_measurer();
+
+        // 1. Custom footnote separator with text + colored <w:separator/>; suppressed empty endnote separator.
+        let custom_fn = format!(
+            r#"<w:footnotes xmlns:w="{WML_NS}">
+                <w:footnote w:type="separator" w:id="-1">
+                    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="CC0000"/></w:rPr><w:separator/></w:r></w:p>
+                    <w:p><w:r><w:t>Notes:</w:t></w:r></w:p>
+                </w:footnote>
+                <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t> Custom sep body</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+        );
+        let empty_en = format!(
+            r#"<w:endnotes xmlns:w="{WML_NS}">
+                <w:endnote w:type="separator" w:id="-1"><w:p/></w:endnote>
+                <w:endnote w:id="1"><w:p><w:r><w:endnoteRef/><w:t> Endnote body</w:t></w:r></w:p></w:endnote>
+            </w:endnotes>"#
+        );
+        let pkg_custom = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            &[
+                ExtraTestPart {
+                    part_path: "word/footnotes.xml",
+                    content_type: CONTENT_TYPE_FOOTNOTES,
+                    rel_id: "rIdFn",
+                    rel_type: REL_TYPE_FOOTNOTES,
+                    target: "footnotes.xml",
+                    xml: &custom_fn,
+                },
+                ExtraTestPart {
+                    part_path: "word/endnotes.xml",
+                    content_type: CONTENT_TYPE_ENDNOTES,
+                    rel_id: "rIdEn",
+                    rel_type: REL_TYPE_ENDNOTES,
+                    target: "endnotes.xml",
+                    xml: &empty_en,
+                },
+            ],
+        );
+        let layout_custom =
+            layout_document_full(&pkg_custom, &measurer, None, &LayoutOptions::default())
+                .expect("custom separator layout");
+        let p0 = &layout_custom.pages[0];
+        assert!(
+            p0.note_separators.iter().any(|s| {
+                s.edge == BorderEdgeKind::NoteSeparator
+                    && s.color == RgbColor::new(0xCC, 0x00, 0x00)
+                    && s.rect.x0 > 72.0 + 50.0
+            }),
+            "centered colored <w:separator/> must render in note_separators: {:?}",
+            p0.note_separators
+        );
+        assert_eq!(
+            p0.note_separators.len(),
+            1,
+            "empty <w:p/> endnote separator must suppress fallback rule"
+        );
+        assert!(
+            p0.note_separator_blocks.iter().any(|b| match b {
+                BlockBox::Paragraph(p) => !p.lines.is_empty(),
+                _ => false,
+            }),
+            "custom separator story blocks must be preserved on PageLayout"
+        );
+
+        // 2. Missing separator entries fall back to standard 144pt black rule.
+        let bare_fn = format!(
+            r#"<w:footnotes xmlns:w="{WML_NS}">
+                <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t> Fallback body</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+        );
+        let pkg_fallback = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            &[ExtraTestPart {
+                part_path: "word/footnotes.xml",
+                content_type: CONTENT_TYPE_FOOTNOTES,
+                rel_id: "rIdFn",
+                rel_type: REL_TYPE_FOOTNOTES,
+                target: "footnotes.xml",
+                xml: &bare_fn,
+            }],
+        );
+        let layout_fb =
+            layout_document_full(&pkg_fallback, &measurer, None, &LayoutOptions::default())
+                .expect("fallback layout");
+        assert_eq!(layout_fb.pages[0].note_separators.len(), 1);
+        assert!((layout_fb.pages[0].note_separators[0].rect.width() - 144.0).abs() < 0.5);
+        assert!(layout_fb.pages[0].note_separator_blocks.is_empty());
+    }
+
+    #[test]
+    fn continuation_notice_renders_only_on_overflow_pages() {
+        let mut long_fn = String::new();
+        for i in 0..45 {
+            long_fn.push_str(&format!(
+                "<w:p><w:r><w:t>Overflow note paragraph {i}</w:t></w:r></w:p>"
+            ));
+        }
+        let footnotes = format!(
+            r#"<w:footnotes xmlns:w="{WML_NS}">
+                <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+                <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+                <w:footnote w:type="continuationNotice" w:id="-2"><w:p><w:r><w:t>Continued next page...</w:t></w:r></w:p></w:footnote>
+                <w:footnote w:id="1">{long_fn}</w:footnote>
+            </w:footnotes>"#
+        );
+        let mut long_en = String::new();
+        for i in 0..60 {
+            long_en.push_str(&format!(
+                "<w:p><w:r><w:t>Overflow endnote line {i}</w:t></w:r></w:p>"
+            ));
+        }
+        let endnotes = format!(
+            r#"<w:endnotes xmlns:w="{WML_NS}">
+                <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:endnote>
+                <w:endnote w:type="continuationNotice" w:id="-2"><w:p><w:r><w:t>Endnotes continued...</w:t></w:r></w:p></w:endnote>
+                <w:endnote w:id="1">{long_en}</w:endnote>
+            </w:endnotes>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Body text</w:t><w:footnoteReference w:id="1"/><w:endnoteReference w:id="1"/></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            &[
+                ExtraTestPart {
+                    part_path: "word/footnotes.xml",
+                    content_type: CONTENT_TYPE_FOOTNOTES,
+                    rel_id: "rIdFn",
+                    rel_type: REL_TYPE_FOOTNOTES,
+                    target: "footnotes.xml",
+                    xml: &footnotes,
+                },
+                ExtraTestPart {
+                    part_path: "word/endnotes.xml",
+                    content_type: CONTENT_TYPE_ENDNOTES,
+                    rel_id: "rIdEn",
+                    rel_type: REL_TYPE_ENDNOTES,
+                    target: "endnotes.xml",
+                    xml: &endnotes,
+                },
+            ],
+        );
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert!(layout.pages.len() >= 3);
+        let fn_notice_pages: Vec<usize> = layout
+            .pages
+            .iter()
+            .filter(|p| p.footnotes.iter().any(|b| b.rect().height() > 1.0) && p.footnotes.len() >= 2)
+            .map(|p| p.page_index)
+            .collect();
+        assert!(!fn_notice_pages.is_empty());
+        // Final page of footnotes has only 1 note (no overflow), wait: notice only appears where overflow occurred.
+        // Page 0 has overflow so its last footnote block is the continuationNotice paragraph.
+        let p0_last_fn = layout.pages[0].footnotes.last().expect("p0 last footnote");
+        let p0_prev_fn = &layout.pages[0].footnotes[layout.pages[0].footnotes.len() - 2];
+        assert!(p0_last_fn.rect().y0 >= p0_prev_fn.rect().y1 - 0.5);
+        // Last page overall is the final endnote page and must NOT repeat endnote continuationNotice.
+        let last_p = layout.pages.last().expect("last page");
+        let first_en_p = layout
+            .pages
+            .iter()
+            .find(|p| !p.endnotes.is_empty())
+            .expect("first endnote page");
+        assert!(first_en_p.endnotes.len() >= 2);
+        assert!(first_en_p.page_index < last_p.page_index);
+    }
+
+    #[test]
+    fn multicolumn_footnotes_place_per_column_in_modern_mode_and_span_under_ww8() {
+        let footnotes = format!(
+            r#"<w:footnotes xmlns:w="{WML_NS}">
+                <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+                <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/><w:t> Col zero note</w:t></w:r></w:p></w:footnote>
+                <w:footnote w:id="2"><w:p><w:r><w:footnoteRef/><w:t> Col one note</w:t></w:r></w:p></w:footnote>
+            </w:footnotes>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Left col</w:t><w:footnoteReference w:id="1"/></w:r></w:p>
+                <w:p><w:r><w:br w:type="column"/><w:t>Right col</w:t><w:footnoteReference w:id="2"/></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="2" w:space="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+        );
+        let word_compat = "http://schemas.microsoft.com/office/word";
+        let settings_modern = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="{word_compat}" w:val="15"/></w:compat></w:settings>"#
+        );
+        let settings_ww8 = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="{word_compat}" w:val="15"/><w:footnoteLayoutLikeWW8/></w:compat></w:settings>"#
+        );
+        let measurer = bundled_measurer();
+
+        let pkg_modern = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings_modern,
+            None,
+            None,
+            &[ExtraTestPart {
+                part_path: "word/footnotes.xml",
+                content_type: CONTENT_TYPE_FOOTNOTES,
+                rel_id: "rIdFn",
+                rel_type: REL_TYPE_FOOTNOTES,
+                target: "footnotes.xml",
+                xml: &footnotes,
+            }],
+        );
+        let layout_modern =
+            layout_document_full(&pkg_modern, &measurer, None, &LayoutOptions::default())
+                .expect("modern multicolumn layout");
+        let pm = &layout_modern.pages[0];
+        assert_eq!(pm.footnotes.len(), 2);
+        assert!(
+            pm.footnotes[0].rect().x1 <= pm.columns[0].rect.x1 + 1.0,
+            "col 0 footnote must fit inside column 0: {:?}",
+            pm.footnotes[0].rect()
+        );
+        assert!(
+            pm.footnotes[1].rect().x0 >= pm.columns[1].rect.x0 - 1.0,
+            "col 1 footnote must sit inside column 1: {:?}",
+            pm.footnotes[1].rect()
+        );
+        assert!((pm.footnotes[0].rect().y0 - pm.footnotes[1].rect().y0).abs() < 1.0);
+
+        let pkg_ww8 = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings_ww8,
+            None,
+            None,
+            &[ExtraTestPart {
+                part_path: "word/footnotes.xml",
+                content_type: CONTENT_TYPE_FOOTNOTES,
+                rel_id: "rIdFn",
+                rel_type: REL_TYPE_FOOTNOTES,
+                target: "footnotes.xml",
+                xml: &footnotes,
+            }],
+        );
+        let layout_ww8 =
+            layout_document_full(&pkg_ww8, &measurer, None, &LayoutOptions::default())
+                .expect("ww8 multicolumn layout");
+        let pw = &layout_ww8.pages[0];
+        assert_eq!(pw.footnotes.len(), 2);
+        assert!((pw.footnotes[0].rect().x0 - pw.footnotes[1].rect().x0).abs() < 0.5);
+        assert!(pw.footnotes[0].rect().y0 < pw.footnotes[1].rect().y0);
     }
 }

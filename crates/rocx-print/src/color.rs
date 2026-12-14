@@ -111,6 +111,7 @@ pub fn apply_print_color_mode(
             width_pt: page.width_pt,
             height_pt: page.height_pt,
             commands,
+            paper_tray_id: page.paper_tray_id,
         });
     }
 

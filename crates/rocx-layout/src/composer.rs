@@ -9,11 +9,13 @@ use crate::cascade::{ParagraphAlignment, ResolvedRunStyle};
 use crate::compat::CompatibilityRule;
 use crate::line_break::{
     AttachmentCardAtom, BidiControlAtom, BreakAtom, DrawingAtom, HiddenAtom, LineAtom,
-    LineBuildCtx, MathAtom, NoteRefAtom, SoftHyphenAtom, TextAtom, cjk_boundary_gap,
-    effective_line_alignment, extract_hyphenatable_word, initial_line0_cursor_offset,
-    line_available_width, measure_text_advance, note_ref_run_style, resolve_note_ref_label,
+    LineBuildCtx, MathAtom, NoteRefAtom, NoteSeparatorAtom, SoftHyphenAtom, TextAtom,
+    cjk_boundary_gap, effective_line_alignment, extract_hyphenatable_word,
+    initial_line0_cursor_offset, line_available_width, measure_text_advance, note_ref_run_style,
+    resolve_note_ref_label,
 };
 use crate::model::PositionedRunKind;
+use crate::notes::note_separator_rule_width;
 use crate::walker::InlineBreakKind;
 
 /// Maximum inline atoms or tokenized break items eligible for multi-line DP before greedy fallback.
@@ -204,6 +206,7 @@ enum ScanPiece {
     AttachmentCard(AttachmentCardAtom),
     Math(MathAtom),
     NoteRef(NoteRefAtom),
+    NoteSeparator(NoteSeparatorAtom),
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +228,7 @@ enum ChunkSlice {
     AttachmentCard(AttachmentCardAtom),
     Math(MathAtom),
     NoteRef(NoteRefAtom),
+    NoteSeparator(NoteSeparatorAtom),
 }
 
 #[derive(Debug, Clone)]
@@ -418,6 +422,14 @@ fn push_atom_to_scan(
                 piece: ScanPiece::NoteRef(nr.clone()),
             });
         }
+        LineAtom::NoteSeparator(ns) => {
+            scan_str.push('\u{FFFC}');
+            units.push(ScanUnit {
+                scan_start,
+                scan_end: scan_str.len(),
+                piece: ScanPiece::NoteSeparator(ns.clone()),
+            });
+        }
         LineAtom::Tab(_) | LineAtom::Break(_) => {}
     }
 }
@@ -476,6 +488,7 @@ fn collect_span_slices(units: &[ScanUnit], span_start: usize, span_end: usize) -
             ScanPiece::AttachmentCard(c) => slices.push(ChunkSlice::AttachmentCard(c.clone())),
             ScanPiece::Math(m) => slices.push(ChunkSlice::Math(m.clone())),
             ScanPiece::NoteRef(nr) => slices.push(ChunkSlice::NoteRef(nr.clone())),
+            ScanPiece::NoteSeparator(ns) => slices.push(ChunkSlice::NoteSeparator(ns.clone())),
         }
     }
     slices
@@ -765,6 +778,15 @@ fn measure_chunk_slice(
             if !label.is_empty() {
                 state.full_w += measure_text_advance(ctx, &label, &nr_style)?;
             }
+            state.trimmed_w = state.full_w;
+            state.prev_text_end = None;
+            state.last_char_style = None;
+            state.ends_with_hyphen = false;
+            state.has_trailing_space = false;
+            Ok(())
+        }
+        ChunkSlice::NoteSeparator(ns) => {
+            state.full_w += note_separator_rule_width(ctx.col_width, ns.is_continuation);
             state.trimmed_w = state.full_w;
             state.prev_text_end = None;
             state.last_char_style = None;
@@ -1513,6 +1535,10 @@ fn emit_chunk_slice(
         ChunkSlice::NoteRef(nr) => {
             flush_open_text_span(seg_atoms, open_text_span, out);
             out.push(LineAtom::NoteRef(nr.clone()));
+        }
+        ChunkSlice::NoteSeparator(ns) => {
+            flush_open_text_span(seg_atoms, open_text_span, out);
+            out.push(LineAtom::NoteSeparator(ns.clone()));
         }
     }
 }

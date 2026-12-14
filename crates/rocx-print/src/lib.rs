@@ -35,7 +35,7 @@ pub use printer::{
 };
 pub use range::{
     MAX_COPIES, MAX_PRINT_PAGES, MAX_SPEC_CHARS, PrintJobConfig, PrintParity, PrintPipelineConfig,
-    build_print_plan, parse_page_range,
+    build_print_plan, parse_page_range, resolve_effective_tray, resolve_page_tray_hints,
 };
 
 /// Errors returned by print planning, PDF generation, and OS print submission.

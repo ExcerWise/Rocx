@@ -321,6 +321,8 @@ pub struct FieldSettlementState {
     pub style_occurrences: BTreeMap<String, Vec<(usize, String)>>,
     /// Style paragraph-number occurrences by lowercased style ID/name: `(page_index, number)`.
     pub style_number_occurrences: BTreeMap<String, Vec<(usize, String)>>,
+    /// Heading outline-level (`1..=9`) paragraph-number occurrences: `(page_index, number)`.
+    pub heading_number_occurrences: BTreeMap<u8, Vec<(usize, String)>>,
     /// Per-paragraph settled `(page_index, display_page_number, formatted_page_number, section_index, section_page_count)`.
     pub paragraph_pages: BTreeMap<NodeId, ParagraphPageInfo>,
     /// Document reading-order index per paragraph `NodeId` (used for `\p` above/below resolution).
@@ -338,6 +340,7 @@ pub struct ParagraphPageInfo {
     pub section_index: usize,
     pub section_page_count: usize,
     pub page_number_format: NumberFormat,
+    pub chapter_prefix: Option<String>,
 }
 
 /// Parsed `TOC` field switches (`\o`, `\h`, `\u`, `\z`, `\n`, `\t`, `\f`, `\c`, `\a`).
@@ -661,6 +664,14 @@ pub enum ResolvedInlinePiece {
         utf16_len: u32,
         style: ResolvedRunStyle,
         hyperlink: Option<Arc<str>>,
+        revision_decoration: Option<RevisionDecoration>,
+    },
+    NoteSeparator {
+        node_id: NodeId,
+        is_continuation: bool,
+        utf16_start: u32,
+        utf16_len: u32,
+        style: ResolvedRunStyle,
         revision_decoration: Option<RevisionDecoration>,
     },
     BidiControl {
@@ -1927,6 +1938,10 @@ fn first_token_revision_decoration(tokens: &[InlineToken]) -> Option<RevisionDec
             revision_decoration,
             ..
         }
+        | InlineToken::NoteSeparator {
+            revision_decoration,
+            ..
+        }
         | InlineToken::Symbol {
             revision_decoration,
             ..
@@ -2112,6 +2127,21 @@ fn push_resolved_pieces_to_cached_tokens(
                 utf16_len: *utf16_len,
                 style: style.clone(),
                 hyperlink: hyperlink.clone(),
+                vanish: false,
+                revision_decoration: *revision_decoration,
+            }),
+            ResolvedInlinePiece::NoteSeparator {
+                node_id,
+                is_continuation,
+                utf16_start,
+                style,
+                revision_decoration,
+                ..
+            } => out_tokens.push(InlineToken::NoteSeparator {
+                node_id: *node_id,
+                is_continuation: *is_continuation,
+                utf16_start: *utf16_start,
+                style: style.clone(),
                 vanish: false,
                 revision_decoration: *revision_decoration,
             }),
@@ -2336,21 +2366,23 @@ fn evaluate_pageref_field(
     if relative_position {
         return resolve_relative_position(bm, ctx);
     }
-    let page_num = ctx
-        .settlement
-        .paragraph_pages
-        .get(&bm.paragraph_id)
-        .map_or_else(
-            || {
-                bm.display_page_number
-                    .trim()
-                    .parse::<u32>()
-                    .unwrap_or((bm.page_index + 1) as u32)
-            },
-            |info| info.display_page_number,
-        );
+    let target_info = ctx.settlement.paragraph_pages.get(&bm.paragraph_id);
+    let page_num = target_info.map_or_else(
+        || {
+            bm.display_page_number
+                .trim()
+                .parse::<u32>()
+                .unwrap_or((bm.page_index + 1) as u32)
+        },
+        |info| info.display_page_number,
+    );
     Some(if let Some(fmt) = format {
-        fmt.format_value(page_num)
+        let base = fmt.format_value(page_num);
+        if let Some(prefix) = target_info.and_then(|i| i.chapter_prefix.as_deref()) {
+            format!("{prefix}{base}")
+        } else {
+            base
+        }
     } else {
         bm.display_page_number.clone()
     })
@@ -2381,11 +2413,18 @@ fn evaluate_dynamic_field(
     ref_state: &mut RefEvalState,
 ) -> Option<String> {
     match kind {
-        FieldKind::Page { format, picture } => Some(format_number_or_picture(
-            ctx.page_info.display_page_number,
-            (*format).unwrap_or(ctx.page_info.page_number_format),
-            picture.as_deref(),
-        )),
+        FieldKind::Page { format, picture } => {
+            let base = format_number_or_picture(
+                ctx.page_info.display_page_number,
+                (*format).unwrap_or(ctx.page_info.page_number_format),
+                picture.as_deref(),
+            );
+            Some(if let Some(prefix) = &ctx.page_info.chapter_prefix {
+                format!("{prefix}{base}")
+            } else {
+                base
+            })
+        }
         FieldKind::NumPages { format, picture } => {
             let val = if ctx.is_pass_two {
                 ctx.settlement.total_pages.max(1) as u32
@@ -2637,6 +2676,58 @@ fn resolve_styleref(
         .rev()
         .find(|(p, _)| *p <= page)
         .map(|(_, t)| t.clone())
+}
+
+pub(crate) fn resolve_chapter_prefix(
+    chap_style: Option<u8>,
+    chap_sep: crate::section::ChapterSep,
+    page_index: usize,
+    settlement: &FieldSettlementState,
+    style_aliases: &BTreeMap<String, String>,
+) -> Option<String> {
+    let lvl = chap_style.filter(|&l| (1..=9).contains(&l))?;
+    let name_key = format!("heading {lvl}");
+    let id_key = format!("heading{lvl}");
+    let canonical = style_aliases
+        .get(&name_key)
+        .or_else(|| style_aliases.get(&id_key))
+        .map(|s| s.to_ascii_lowercase());
+    let entries = canonical
+        .as_deref()
+        .and_then(|c| settlement.style_number_occurrences.get(c))
+        .or_else(|| settlement.style_number_occurrences.get(&name_key))
+        .or_else(|| settlement.style_number_occurrences.get(&id_key))
+        .or_else(|| settlement.heading_number_occurrences.get(&lvl))?;
+    let active = entries
+        .iter()
+        .find(|(p, _)| *p == page_index)
+        .or_else(|| entries.iter().rev().find(|(p, _)| *p < page_index))
+        .map(|(_, num)| num.trim())
+        .filter(|s| !s.is_empty())?;
+    Some(format!("{active}{}", chap_sep.as_str()))
+}
+
+pub(crate) fn format_page_number_with_chapter(
+    display_page_number: u32,
+    spec: &crate::section::SectionSpec,
+    page_index: usize,
+    settlement: &FieldSettlementState,
+    style_aliases: &BTreeMap<String, String>,
+) -> (String, Option<String>) {
+    let base = format_number_or_picture(display_page_number, spec.pg_num_fmt, None);
+    let prefix = resolve_chapter_prefix(
+        spec.pg_num_chap_style,
+        spec.pg_num_chap_sep,
+        page_index,
+        settlement,
+        style_aliases,
+    );
+    let formatted = if let Some(ref p) = prefix {
+        format!("{p}{base}")
+    } else {
+        base
+    };
+    (formatted, prefix)
 }
 
 pub(crate) fn format_number_or_picture(
@@ -3116,6 +3207,32 @@ fn push_non_field_token(tok: &InlineToken, out: &mut Vec<ResolvedInlinePiece>) {
                 });
             }
         }
+        InlineToken::NoteSeparator {
+            node_id,
+            is_continuation,
+            utf16_start,
+            style,
+            vanish,
+            revision_decoration,
+        } => {
+            if *vanish {
+                out.push(ResolvedInlinePiece::Hidden {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: 1,
+                    style: style.clone(),
+                });
+            } else {
+                out.push(ResolvedInlinePiece::NoteSeparator {
+                    node_id: *node_id,
+                    is_continuation: *is_continuation,
+                    utf16_start: *utf16_start,
+                    utf16_len: 1,
+                    style: style.clone(),
+                    revision_decoration: *revision_decoration,
+                });
+            }
+        }
         InlineToken::Symbol {
             node_id,
             glyph_char,
@@ -3236,6 +3353,7 @@ fn update_range_from_token(tok: &InlineToken, start: &mut Option<u32>, end: &mut
         | InlineToken::SoftHyphen { utf16_start, .. }
         | InlineToken::Drawing { utf16_start, .. }
         | InlineToken::EmbeddedObject { utf16_start, .. }
+        | InlineToken::NoteSeparator { utf16_start, .. }
         | InlineToken::Symbol { utf16_start, .. } => (*utf16_start, 1),
         InlineToken::NoteReference {
             utf16_start,
@@ -3300,6 +3418,11 @@ fn push_piece_as_token_range(
             ..
         }
         | ResolvedInlinePiece::NoteReference {
+            utf16_start,
+            utf16_len,
+            ..
+        }
+        | ResolvedInlinePiece::NoteSeparator {
             utf16_start,
             utf16_len,
             ..
@@ -3909,6 +4032,7 @@ mod tests {
             section_index: 0,
             section_page_count: 1,
             page_number_format: NumberFormat::Decimal,
+            chapter_prefix: None,
         };
         let overrides = BTreeMap::new();
         let aliases = BTreeMap::new();
@@ -4308,6 +4432,7 @@ mod tests {
             section_index: 1,
             section_page_count: 5,
             page_number_format: NumberFormat::Decimal,
+            chapter_prefix: None,
         };
         let overrides = BTreeMap::from([("DATE".to_owned(), "OVERRIDE".to_owned())]);
         let aliases = BTreeMap::new();
@@ -4716,6 +4841,7 @@ mod tests {
             section_index: 0,
             section_page_count: 1,
             page_number_format: NumberFormat::Decimal,
+            chapter_prefix: None,
         };
         let overrides = BTreeMap::new();
         let aliases = BTreeMap::new();
@@ -5212,6 +5338,7 @@ mod tests {
             section_index: 0,
             section_page_count: 1,
             page_number_format: NumberFormat::Decimal,
+            chapter_prefix: None,
         };
         let overrides = BTreeMap::new();
         let aliases = BTreeMap::new();
@@ -5306,6 +5433,7 @@ mod tests {
                 section_index: 0,
                 section_page_count: 3,
                 page_number_format: NumberFormat::LowerRoman,
+                chapter_prefix: None,
             },
         );
         let meta = PackageMetadata::default();
@@ -5316,6 +5444,7 @@ mod tests {
             section_index: 0,
             section_page_count: 3,
             page_number_format: NumberFormat::LowerRoman,
+            chapter_prefix: None,
         };
         let overrides = BTreeMap::new();
         let aliases = BTreeMap::new();

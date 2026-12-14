@@ -85,6 +85,47 @@ pub(crate) struct PageBordersSpec {
     pub(crate) z_order: PageBordersZOrder,
 }
 
+/// Chapter separator inserted between chapter number and page number (`w:pgNumType/@w:chapSep`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum ChapterSep {
+    #[default]
+    Hyphen = 0,
+    Period = 1,
+    Colon = 2,
+    EmDash = 3,
+    EnDash = 4,
+}
+
+impl ChapterSep {
+    fn from_wml(raw: &str) -> Self {
+        match raw.trim() {
+            "period" => Self::Period,
+            "colon" => Self::Colon,
+            "emDash" => Self::EmDash,
+            "enDash" => Self::EnDash,
+            _ => Self::Hyphen,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hyphen => "-",
+            Self::Period => ".",
+            Self::Colon => ":",
+            Self::EmDash => "\u{2014}",
+            Self::EnDash => "\u{2013}",
+        }
+    }
+}
+
+/// Paper tray IDs for a section (`w:sectPr/w:paperSrc/@w:first`, `@w:other`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) struct PaperSourceSpec {
+    pub(crate) first_page_tray: Option<u32>,
+    pub(crate) other_pages_tray: Option<u32>,
+}
+
 /// Raw footnote or endnote property overrides parsed from `settings.xml` or `w:sectPr`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct RawNotePr {
@@ -225,6 +266,10 @@ pub(crate) struct SectionSpec {
     pub(crate) break_type: SectionBreakType,
     pub(crate) pg_num_start: Option<u32>,
     pub(crate) pg_num_fmt: NumberFormat,
+    pub(crate) pg_num_chap_style: Option<u8>,
+    pub(crate) pg_num_chap_sep: ChapterSep,
+    pub(crate) paper_src: Option<PaperSourceSpec>,
+    pub(crate) form_prot: Option<bool>,
     pub(crate) line_numbering: Option<LineNumberingSpec>,
     pub(crate) v_align: PageVerticalAlign,
     pub(crate) grid_pitch_pt: Option<f64>,
@@ -262,6 +307,10 @@ impl SectionSpec {
             break_type: SectionBreakType::NextPage,
             pg_num_start: None,
             pg_num_fmt: NumberFormat::Decimal,
+            pg_num_chap_style: None,
+            pg_num_chap_sep: ChapterSep::Hyphen,
+            paper_src: None,
+            form_prot: None,
             line_numbering: None,
             v_align: PageVerticalAlign::Top,
             grid_pitch_pt: None,
@@ -474,6 +523,10 @@ pub(crate) fn parse_section_spec(
     let mut break_type = SectionBreakType::NextPage;
     let mut pg_num_start = None;
     let mut pg_num_fmt = NumberFormat::Decimal;
+    let mut pg_num_chap_style = None;
+    let mut pg_num_chap_sep = ChapterSep::Hyphen;
+    let mut paper_src = None;
+    let mut form_prot = None;
     let mut line_numbering = None;
     let mut v_align = PageVerticalAlign::Top;
     let mut cols_elem: Option<&OoxmlElement> = None;
@@ -530,6 +583,28 @@ pub(crate) fn parse_section_spec(
                     if let Some(fmt_raw) = wml_attr(el, "fmt") {
                         pg_num_fmt = NumberFormat::from_wml(fmt_raw);
                     }
+                    if let Some(cs) = wml_attr(el, "chapStyle")
+                        .and_then(|v| v.trim().parse::<u8>().ok())
+                        .filter(|&lvl| (1..=9).contains(&lvl))
+                    {
+                        pg_num_chap_style = Some(cs);
+                    }
+                    if let Some(sep_raw) = wml_attr(el, "chapSep") {
+                        pg_num_chap_sep = ChapterSep::from_wml(sep_raw);
+                    }
+                }
+                "paperSrc" => {
+                    let first = wml_attr(el, "first").and_then(|v| v.trim().parse::<u32>().ok());
+                    let other = wml_attr(el, "other").and_then(|v| v.trim().parse::<u32>().ok());
+                    if first.is_some() || other.is_some() {
+                        paper_src = Some(PaperSourceSpec {
+                            first_page_tray: first,
+                            other_pages_tray: other,
+                        });
+                    }
+                }
+                "formProt" => {
+                    form_prot = Some(wml_attr(el, "val").is_none_or(on_off_str));
                 }
                 "lnNumType" => line_numbering = Some(parse_line_numbering(el)),
                 "vAlign" => {
@@ -602,6 +677,10 @@ pub(crate) fn parse_section_spec(
         break_type,
         pg_num_start,
         pg_num_fmt,
+        pg_num_chap_style,
+        pg_num_chap_sep,
+        paper_src,
+        form_prot,
         line_numbering,
         v_align,
         grid_pitch_pt,
@@ -1645,5 +1724,126 @@ mod tests {
         assert!(
             (invalid_layout.pages[0].columns[0].rect.x1 - (612.0 - 72.0)).abs() < 0.1
         );
+    }
+
+    #[test]
+    fn chapter_prefixed_page_numbers_flow_into_page_pageref_and_toc() {
+        use rocx_store::{
+            CONTENT_TYPE_FOOTER, CONTENT_TYPE_NUMBERING, REL_TYPE_FOOTER, REL_TYPE_NUMBERING,
+        };
+        use crate::model::{BlockBox, PositionedRunKind};
+        use crate::tests::{ExtraTestPart, build_test_pkg_extra};
+
+        let numbering = format!(
+            r#"<w:numbering xmlns:w="{WML_NS}">
+                <w:abstractNum w:abstractNumId="1">
+                    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+                </w:abstractNum>
+                <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+            </w:numbering>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/></w:rPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>
+            </w:styles>"#
+        );
+        let footer_xml = format!(
+            r#"<w:ftr xmlns:w="{WML_NS}"><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>0</w:t></w:r></w:fldSimple></w:p></w:ftr>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{rels_ns}">
+                <w:body>
+                    <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+                    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="1" w:name="ch1"/><w:r><w:t>Intro Chapter</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>
+                    <w:p><w:r><w:t xml:space="preserve">Ref ch2: </w:t></w:r><w:fldSimple w:instr=" PAGEREF ch2 "><w:r><w:t>0</w:t></w:r></w:fldSimple><w:r><w:br w:type="page"/></w:r></w:p>
+                    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="2" w:name="ch2"/><w:r><w:t>Second Chapter</w:t></w:r><w:bookmarkEnd w:id="2"/></w:p>
+                    <w:p><w:pPr><w:sectPr><w:footerReference w:type="default" r:id="rIdFtr"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:pgNumType w:chapStyle="1" w:chapSep="period"/></w:sectPr></w:pPr><w:r><w:t>Sec1 body</w:t></w:r></w:p>
+                    <w:p><w:r><w:t>EmDash section</w:t></w:r></w:p>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:pgNumType w:start="1" w:chapStyle="1" w:chapSep="enDash"/></w:sectPr>
+                </w:body>
+            </w:document>"#,
+            rels_ns = rocx_store::RELS_NS
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = build_test_pkg_extra(
+            &doc,
+            &styles,
+            &settings,
+            None,
+            None,
+            &[
+                ExtraTestPart {
+                    part_path: "word/numbering.xml",
+                    content_type: CONTENT_TYPE_NUMBERING,
+                    rel_id: "rIdNum",
+                    rel_type: REL_TYPE_NUMBERING,
+                    target: "numbering.xml",
+                    xml: &numbering,
+                },
+                ExtraTestPart {
+                    part_path: "word/footer1.xml",
+                    content_type: CONTENT_TYPE_FOOTER,
+                    rel_id: "rIdFtr",
+                    rel_type: REL_TYPE_FOOTER,
+                    target: "footer1.xml",
+                    xml: &footer_xml,
+                },
+            ],
+        );
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert_eq!(layout.pages.len(), 3);
+        assert_eq!(layout.pages[0].formatted_page_number.as_ref(), "1.1");
+        assert_eq!(layout.pages[1].formatted_page_number.as_ref(), "2.2");
+        assert_eq!(layout.pages[2].formatted_page_number.as_ref(), "2\u{2013}1");
+        assert_eq!(layout.toc_entries.len(), 2);
+        assert_eq!(layout.toc_entries[0].page_number, "1.1");
+        assert_eq!(layout.toc_entries[1].page_number, "2.2");
+        assert_eq!(
+            layout.bookmarks.get("ch2").expect("ch2").display_page_number,
+            "2.2"
+        );
+        let ftr_run = layout.pages[1]
+            .footers
+            .first()
+            .and_then(|f| f.blocks.first())
+            .and_then(|b| match b {
+                BlockBox::Paragraph(p) => p
+                    .lines
+                    .first()
+                    .and_then(|l| l.runs.iter().find(|r| r.kind == PositionedRunKind::FieldResult)),
+                _ => None,
+            })
+            .expect("footer PAGE run");
+        assert!(!ftr_run.glyphs.is_empty());
+    }
+
+    #[test]
+    fn paper_src_and_form_prot_populate_page_layout_metadata() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Sec0 page 1</w:t><w:br w:type="page"/></w:r></w:p>
+                <w:p><w:pPr><w:sectPr><w:paperSrc w:first="1" w:other="4"/><w:formProt w:val="0"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:pPr><w:r><w:t>Sec0 page 2</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Sec1 locked</w:t></w:r></w:p>
+                <w:sectPr><w:paperSrc w:first="15"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(
+            r#"<w:settings xmlns:w="{WML_NS}"><w:documentProtection w:edit="forms" w:enforcement="1"/></w:settings>"#
+        );
+        let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+        let measurer = bundled_measurer();
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        assert_eq!(layout.pages.len(), 3);
+        assert_eq!(layout.pages[0].paper_tray_id, Some(1));
+        assert!(!layout.pages[0].forms_protected);
+        assert_eq!(layout.pages[1].paper_tray_id, Some(4));
+        assert!(!layout.pages[1].forms_protected);
+        assert_eq!(layout.pages[2].paper_tray_id, Some(15));
+        assert!(layout.pages[2].forms_protected);
     }
 }

@@ -21,7 +21,7 @@ use crate::store::history::{
     CompositionCheckpoint, DEFAULT_HISTORY_LIMIT, HistoryEntry, HistoryState, SelectionMark,
 };
 use crate::store::{ModelChange, TransactionOptions, TransactionOrigin};
-use crate::tree::{NodeIdAllocator, OoxmlNode, PartIndex, validate_part, validate_part_delta};
+use crate::tree::{NodeIdAllocator, PartIndex, validate_part, validate_part_delta};
 
 /// Staged transaction handle passed to [`TreeDocumentStore::transact_with`].
 pub struct TransactionContext<'a> {
@@ -801,14 +801,7 @@ fn section_disables_forms_protection(
     let Some(sect) = governing_section_for_paragraph(part, index, node_id) else {
         return false;
     };
-    sect.children
-        .iter()
-        .filter_map(OoxmlNode::as_element)
-        .find(|c| c.is_wml("formProt"))
-        .is_some_and(|fp| {
-            fp.wml_attr("val")
-                .is_some_and(|v| matches!(v, "0" | "false" | "off"))
-        })
+    crate::revision_view::read_section_form_protection(&sect) == Some(false)
 }
 
 /// Returns `true` when enforced `<w:documentProtection w:edit="forms"/>` protects `paragraph_id`.
