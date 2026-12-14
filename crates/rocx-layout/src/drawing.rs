@@ -1198,25 +1198,7 @@ pub(crate) fn resolve_anchor_placement(
     if size_changed && parsed.unrotated_w_pt > 1e-3 && parsed.unrotated_h_pt > 1e-3 {
         let sx = eff_unrot_w / parsed.unrotated_w_pt;
         let sy = eff_unrot_h / parsed.unrotated_h_pt;
-        let scale_aff = Affine::scale_non_uniform(sx, sy);
-        if let Some(vp) = &mut drawing.vector_path {
-            vp.apply_affine(scale_aff);
-        }
-        if let Some(ex) = &mut drawing.style_extras {
-            let ex_mut = Arc::make_mut(ex);
-            for sub in &mut ex_mut.subpaths {
-                sub.path.apply_affine(scale_aff);
-            }
-            for ah in &mut ex_mut.arrowheads {
-                ah.rect = Rect::new(ah.rect.x0 * sx, ah.rect.y0 * sy, ah.rect.x1 * sx, ah.rect.y1 * sy);
-                if let Some(vp) = &mut ah.vector_path {
-                    vp.apply_affine(scale_aff);
-                }
-            }
-            if let Some(coeffs) = ex_mut.composite_textbox_transform.as_mut() {
-                *coeffs = (scale_aff * Affine::new(*coeffs)).as_coeffs();
-            }
-        }
+        scale_drawing_geometry_for_resize(&mut drawing, sx, sy);
     }
     let dx = box_rect.x0 - drawing.rect.x0;
     let dy = box_rect.y0 - drawing.rect.y0;
@@ -1276,6 +1258,51 @@ pub(crate) fn resolve_anchor_placement(
         drawing: Some(Arc::new(drawing)),
     };
     (placement, obstacle)
+}
+
+fn scale_drawing_style_extras(
+    ex_mut: &mut crate::model::DrawingStyleExtras,
+    scale_aff: Affine,
+    sx: f64,
+    sy: f64,
+) {
+    for sub in &mut ex_mut.subpaths {
+        sub.path.apply_affine(scale_aff);
+    }
+    for ah in &mut ex_mut.arrowheads {
+        ah.rect = Rect::new(ah.rect.x0 * sx, ah.rect.y0 * sy, ah.rect.x1 * sx, ah.rect.y1 * sy);
+        if let Some(vp) = &mut ah.vector_path {
+            vp.apply_affine(scale_aff);
+        }
+    }
+    if let Some(coeffs) = ex_mut.composite_textbox_transform.as_mut() {
+        *coeffs = (scale_aff * Affine::new(*coeffs)).as_coeffs();
+    } else if !ex_mut.composite_textbox_blocks.is_empty() {
+        ex_mut.composite_textbox_transform = Some(scale_aff.as_coeffs());
+    }
+}
+
+fn scale_drawing_geometry_for_resize(drawing: &mut DrawingBox, sx: f64, sy: f64) {
+    let scale_aff = Affine::scale_non_uniform(sx, sy);
+    if let Some(vp) = &mut drawing.vector_path {
+        vp.apply_affine(scale_aff);
+    }
+    if let Some(ex) = &mut drawing.style_extras {
+        scale_drawing_style_extras(Arc::make_mut(ex), scale_aff, sx, sy);
+    }
+    if !drawing.diagram_shapes.is_empty() {
+        let mut shapes: Vec<DiagramShapeBox> = drawing.diagram_shapes.to_vec();
+        for ds in &mut shapes {
+            ds.rect = Rect::new(ds.rect.x0 * sx, ds.rect.y0 * sy, ds.rect.x1 * sx, ds.rect.y1 * sy);
+            if let Some(vp) = &mut ds.vector_path {
+                vp.apply_affine(scale_aff);
+            }
+            if let Some(ex) = &mut ds.style_extras {
+                scale_drawing_style_extras(Arc::make_mut(ex), scale_aff, sx, sy);
+            }
+        }
+        drawing.diagram_shapes = Arc::from(shapes);
+    }
 }
 
 /// Computes available horizontal `[seg_x0, seg_x1]` line intervals in `col_x0..col_x1` at `[y0, y1]`.
@@ -2140,6 +2167,11 @@ fn resolve_composite_wsp_into<'a, 'b>(
 
     let text_warp = find_child_local(wsp, "bodyPr")
         .and_then(parse_prst_tx_warp)
+        .or_else(|| {
+            dml_tx_body
+                .and_then(|tb| find_child_local(tb, "bodyPr"))
+                .and_then(parse_prst_tx_warp)
+        })
         .map(Arc::new);
     let style_extras = build_style_extras_if_needed(&app, subpaths, Vec::new(), tbx_out);
 
@@ -7333,5 +7365,69 @@ mod tests {
             "aabb y1 should expand outward by 4pt to 724pt, got {}",
             placement.rect.y1
         );
+    }
+
+    #[test]
+    fn scale_drawing_geometry_scales_diagram_shapes_and_composite_transforms() {
+        use kurbo::{Affine, Shape as _};
+        use super::{CropRectFraction, scale_drawing_geometry_for_resize};
+        use crate::DiagramShapeBox;
+        let part_id = rocx_store::OoxmlPackage::new_blank().main_part_id().clone();
+        let rect = Rect::new(0.0, 0.0, 50.0, 40.0);
+        let child_ex = crate::model::DrawingStyleExtras {
+            composite_textbox_transform: Some(Affine::translate((10.0, 20.0)).as_coeffs()),
+            ..Default::default()
+        };
+        let ds = DiagramShapeBox {
+            rect,
+            vector_path: Some(rect.to_path(0.1)),
+            fill_color: None,
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            stroke_dash: rocx_contracts::ShapeStrokeDash::Solid,
+            runs: Vec::new(),
+            image: None,
+            shape_fill: None,
+            text_warp: None,
+            style_extras: Some(Arc::new(child_ex)),
+        };
+        let mut drawing = DrawingBox {
+            node_id: rocx_contracts::NodeId(1),
+            part_id,
+            embed_rel_id: None,
+            rect,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            opacity: 1.0,
+            crop: CropRectFraction::default(),
+            vector_path: Some(rect.to_path(0.1)),
+            fill_color: None,
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            textbox_blocks: Arc::from([]),
+            image_effects: None,
+            stroke_dash: rocx_contracts::ShapeStrokeDash::Solid,
+            linked_txbx_id: None,
+            linked_txbx_seq: None,
+            has_overflow: false,
+            diagram_shapes: Arc::from([ds]),
+            attachment_card: None,
+            shape_fill: None,
+            text_warp: None,
+            style_extras: None,
+        };
+        scale_drawing_geometry_for_resize(&mut drawing, 2.0, 3.0);
+        let scaled = &drawing.diagram_shapes[0];
+        assert!((scaled.rect.width() - 100.0).abs() < 1e-6);
+        assert!((scaled.rect.height() - 120.0).abs() < 1e-6);
+        let vp_bb = scaled.vector_path.as_ref().unwrap().bounding_box();
+        assert!((vp_bb.width() - 100.0).abs() < 1e-6 && (vp_bb.height() - 120.0).abs() < 1e-6);
+        let xf = scaled
+            .style_extras
+            .as_ref()
+            .and_then(|e| e.composite_textbox_transform)
+            .expect("scaled composite transform");
+        assert!((xf[4] - 20.0).abs() < 1e-6 && (xf[5] - 60.0).abs() < 1e-6);
     }
 }

@@ -345,6 +345,14 @@ fn fix_round1_rotated_grouped_dml_txbody_warp_media_order_and_pattern_diag() {
                                             <a:p><a:r><a:rPr sz="1600"/><a:t>WarpedGroupText</a:t></a:r></a:p>
                                         </wps:txBody>
                                     </wps:wsp>
+                                    <pic:pic>
+                                        <pic:nvPicPr><pic:cNvPr id="3" name="PlainGrpPic"/><pic:cNvPicPr/></pic:nvPicPr>
+                                        <pic:blipFill><a:blip r:embed="rIdMedia"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                                        <pic:spPr>
+                                            <a:xfrm><a:off x="0" y="457200"/><a:ext cx="914400" cy="457200"/></a:xfrm>
+                                            <a:solidFill><a:srgbClr val="00AA88"/></a:solidFill>
+                                        </pic:spPr>
+                                    </pic:pic>
                                 </wpg:wgp></a:graphicData></a:graphic>
                             </wp:inline>
                         </w:drawing>
@@ -378,15 +386,52 @@ fn fix_round1_rotated_grouped_dml_txbody_warp_media_order_and_pattern_diag() {
     let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
     let layout =
         layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let rocx_layout::BlockBox::Paragraph(first_para) = &layout.pages[0].columns[0].blocks[0] else {
+        panic!("expected first paragraph");
+    };
+    let grouped_db = first_para.lines[0]
+        .spacers
+        .iter()
+        .find_map(|s| match &s.kind {
+            rocx_layout::InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+            _ => None,
+        })
+        .expect("grouped drawing");
+    assert!(
+        grouped_db.diagram_shapes[0].text_warp.is_some(),
+        "grouped <wps:txBody><a:bodyPr><a:prstTxWarp> must preserve text_warp"
+    );
+    assert!(
+        grouped_db.diagram_shapes[1].style_extras.is_none()
+            && grouped_db.diagram_shapes[1].image.is_some()
+            && grouped_db.diagram_shapes[1].fill_color.is_some(),
+        "grouped plain pic:pic should carry image + fill_color with style_extras == None"
+    );
     let (pages, _sem, diag) =
         paint_document_layout_with_diagnostics(&layout, &pkg, &fonts, &PaintOptions::default())
             .expect("paint");
     let cmds = &pages[0].commands;
 
+    let push_idx = cmds
+        .iter()
+        .position(|c| matches!(c, DisplayCommand::PushTransform(_)))
+        .expect("PushTransform");
+    let pop_idx = cmds[push_idx + 1..]
+        .iter()
+        .position(|c| matches!(c, DisplayCommand::PopTransform))
+        .map(|o| push_idx + 1 + o)
+        .expect("PopTransform");
     assert!(
-        cmds.iter().any(|c| matches!(c, DisplayCommand::PushTransform(_)))
-            && cmds.iter().any(|c| matches!(c, DisplayCommand::PopTransform)),
-        "grouped rotated textbox must emit balanced PushTransform / PopTransform"
+        cmds[push_idx + 1..pop_idx]
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::FillPath { .. } | DisplayCommand::FillPathBrush(_))),
+        "warped grouped DML txBody must emit FillPath/FillPathBrush inside PushTransform..PopTransform"
+    );
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, DisplayCommand::DrawGlyphRun { .. })),
+        "WarpedGroupText must be painted as warped paths rather than unwarped DrawGlyphRun"
     );
     assert!(
         diag.entries()
@@ -395,11 +440,22 @@ fn fix_round1_rotated_grouped_dml_txbody_warp_media_order_and_pattern_diag() {
         "unknown stroke pattern in diagram_shapes must record UnsupportedFillPattern"
     );
 
-    // Media ordering: shape fill before DrawImage, border stroke after DrawImage.
-    let img_idx = cmds
+    // Media ordering: grouped plain pic fill before its DrawImage, and standalone FramedPic fill before / stroke after its DrawImage.
+    let img_indices: Vec<usize> = cmds
         .iter()
-        .position(|c| matches!(c, DisplayCommand::DrawImage { .. }))
-        .expect("DrawImage");
+        .enumerate()
+        .filter_map(|(idx, c)| matches!(c, DisplayCommand::DrawImage { .. }).then_some(idx))
+        .collect();
+    assert_eq!(img_indices.len(), 2, "expected grouped pic + standalone FramedPic DrawImage commands");
+    let grp_img_idx = img_indices[0];
+    let grp_fill_before = cmds[..grp_img_idx].iter().any(
+        |c| matches!(c, DisplayCommand::FillRect { color, .. } if *color == Rgba8::rgb(0x00, 0xAA, 0x88)),
+    );
+    assert!(
+        grp_fill_before,
+        "grouped plain pic:pic without style_extras must emit solid FillRect before its DrawImage"
+    );
+    let img_idx = img_indices[1];
     let fill_before = cmds[..img_idx]
         .iter()
         .any(|c| matches!(c, DisplayCommand::FillPath { color, .. } if *color == Rgba8::rgb(0xFF, 0xCC, 0x00)));

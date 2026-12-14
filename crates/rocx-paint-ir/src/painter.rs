@@ -4508,7 +4508,73 @@ fn rect_to_closed_path(r: kurbo::Rect) -> kurbo::BezPath {
     bp
 }
 
-fn paint_single_diagram_shape(
+fn paint_diagram_shape_plain_fill(
+    shape: &DiagramShapeBox,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let Some(fill_color) = shape
+        .fill_color
+        .map(|c| adapt_shading_for_dark_canvas(rgb_to_rgba8(c), dark_canvas))
+    else {
+        return;
+    };
+    if let Some(vpath) = &shape.vector_path {
+        list.push(DisplayCommand::FillPath {
+            path: vpath.clone(),
+            color: fill_color,
+        });
+    } else {
+        fill_positive_rect(shape.rect, fill_color, list);
+    }
+}
+
+fn paint_diagram_shape_plain_stroke(
+    shape: &DiagramShapeBox,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let Some(stroke) = shape.stroke_color else {
+        return;
+    };
+    if !(shape.stroke_width_pt > 0.0 && shape.stroke_width_pt.is_finite()) {
+        return;
+    }
+    let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
+    if let Some(vpath) = &shape.vector_path {
+        if shape.stroke_dash == ShapeStrokeDash::Solid {
+            list.push(DisplayCommand::StrokePath {
+                path: vpath.clone(),
+                color,
+                width_pt: shape.stroke_width_pt,
+            });
+        } else {
+            list.push(DisplayCommand::StrokePathStyled {
+                path: vpath.clone(),
+                color,
+                width_pt: shape.stroke_width_pt as f32,
+                dash: shape_stroke_dash_to_ir(shape.stroke_dash),
+            });
+        }
+    } else if shape.rect.width() > 0.0 && shape.rect.height() > 0.0 {
+        if shape.stroke_dash == ShapeStrokeDash::Solid {
+            list.push(DisplayCommand::StrokeRect {
+                rect: shape.rect,
+                color,
+                width_pt: shape.stroke_width_pt,
+            });
+        } else {
+            list.push(DisplayCommand::StrokePathStyled {
+                path: rect_to_closed_path(shape.rect),
+                color,
+                width_pt: shape.stroke_width_pt as f32,
+                dash: shape_stroke_dash_to_ir(shape.stroke_dash),
+            });
+        }
+    }
+}
+
+fn paint_diagram_shape_runs(
     shape: &DiagramShapeBox,
     dark_canvas: bool,
     fonts: Option<&FontRegistry>,
@@ -4518,75 +4584,6 @@ fn paint_single_diagram_shape(
     let effective_fill = shape
         .fill_color
         .map(|c| adapt_shading_for_dark_canvas(rgb_to_rgba8(c), dark_canvas));
-    if let Some(extras) = shape.style_extras.as_deref() {
-        crate::shape_paint::paint_shape_with_extras(
-            crate::shape_paint::ShapePaintArgs {
-                rect: shape.rect,
-                vpath: shape.vector_path.as_ref(),
-                fill_color: shape.fill_color,
-                shape_fill: shape.shape_fill.as_deref(),
-                stroke_color: shape.stroke_color,
-                stroke_width_pt: shape.stroke_width_pt,
-                stroke_dash: shape.stroke_dash,
-                extras,
-                dark_canvas,
-            },
-            list,
-        );
-    } else if let Some(vpath) = &shape.vector_path {
-        if let Some(fill_color) = effective_fill {
-            list.push(DisplayCommand::FillPath {
-                path: vpath.clone(),
-                color: fill_color,
-            });
-        }
-        if let Some(stroke) = shape.stroke_color
-            && shape.stroke_width_pt > 0.0
-            && shape.stroke_width_pt.is_finite()
-        {
-            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
-            if shape.stroke_dash == ShapeStrokeDash::Solid {
-                list.push(DisplayCommand::StrokePath {
-                    path: vpath.clone(),
-                    color,
-                    width_pt: shape.stroke_width_pt,
-                });
-            } else {
-                list.push(DisplayCommand::StrokePathStyled {
-                    path: vpath.clone(),
-                    color,
-                    width_pt: shape.stroke_width_pt as f32,
-                    dash: shape_stroke_dash_to_ir(shape.stroke_dash),
-                });
-            }
-        }
-    } else {
-        if let Some(fill_color) = effective_fill {
-            fill_positive_rect(shape.rect, fill_color, list);
-        }
-        if let Some(stroke) = shape.stroke_color
-            && shape.stroke_width_pt > 0.0
-            && shape.stroke_width_pt.is_finite()
-            && shape.rect.width() > 0.0
-            && shape.rect.height() > 0.0
-        {
-            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
-            if shape.stroke_dash == ShapeStrokeDash::Solid {
-                list.push(DisplayCommand::StrokeRect {
-                    rect: shape.rect,
-                    color,
-                    width_pt: shape.stroke_width_pt,
-                });
-            } else {
-                list.push(DisplayCommand::StrokePathStyled {
-                    path: rect_to_closed_path(shape.rect),
-                    color,
-                    width_pt: shape.stroke_width_pt as f32,
-                    dash: shape_stroke_dash_to_ir(shape.stroke_dash),
-                });
-            }
-        }
-    }
     let mut shape_warp = shape
         .text_warp
         .as_deref()
@@ -4602,6 +4599,35 @@ fn paint_single_diagram_shape(
             list,
         );
     }
+}
+
+fn paint_single_diagram_shape(
+    shape: &DiagramShapeBox,
+    dark_canvas: bool,
+    fonts: Option<&FontRegistry>,
+    semantics: Option<&mut SemanticCollector<'_>>,
+    list: &mut PageDisplayList,
+) {
+    if let Some(extras) = shape.style_extras.as_deref() {
+        crate::shape_paint::paint_shape_with_extras(
+            crate::shape_paint::ShapePaintArgs {
+                rect: shape.rect,
+                vpath: shape.vector_path.as_ref(),
+                fill_color: shape.fill_color,
+                shape_fill: shape.shape_fill.as_deref(),
+                stroke_color: shape.stroke_color,
+                stroke_width_pt: shape.stroke_width_pt,
+                stroke_dash: shape.stroke_dash,
+                extras,
+                dark_canvas,
+            },
+            list,
+        );
+    } else {
+        paint_diagram_shape_plain_fill(shape, dark_canvas, list);
+        paint_diagram_shape_plain_stroke(shape, dark_canvas, list);
+    }
+    paint_diagram_shape_runs(shape, dark_canvas, fonts, semantics, list);
 }
 
 fn record_pattern_fallback_diag(
@@ -4687,8 +4713,10 @@ fn paint_diagram_shapes_for_drawing(
                 paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
                 crate::shape_paint::paint_shape_post_media(args, list);
             } else {
+                paint_diagram_shape_plain_fill(shape, dark_canvas, list);
                 paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
-                paint_single_diagram_shape(
+                paint_diagram_shape_plain_stroke(shape, dark_canvas, list);
+                paint_diagram_shape_runs(
                     shape,
                     dark_canvas,
                     Some(ctx.fonts),
