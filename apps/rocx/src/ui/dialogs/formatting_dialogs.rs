@@ -25976,6 +25976,7 @@ mod tests {
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         };
         assert!(compute_textbox_badge_geometry(0, &plain_box, rect, 1.0).is_none());
 

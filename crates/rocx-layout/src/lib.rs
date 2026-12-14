@@ -23,10 +23,12 @@ pub mod numbering;
 pub mod omml;
 pub mod query;
 pub mod section;
+pub(crate) mod shape_geom;
 pub mod smartart;
 pub mod table;
 pub mod text_effects;
 pub mod theme;
+pub(crate) mod theme_fmt;
 pub mod walker;
 
 pub use cascade::{
@@ -68,7 +70,7 @@ pub use line_break::{
 pub use model::{
     AnchorPlacement, AttachmentCardKind, BlockBox, BookmarkPageLocation, BorderBox, BorderEdgeKind,
     CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry, CommentBalloonBox,
-    DocumentLayout, DrawingBox,
+    DocumentLayout, DrawingBox, DrawingStyleExtras,
     FormattingMarkBox, FormattingMarkKind, GlyphPositionSlot, GradientStop, HeaderFooterBox,
     HeaderFooterRole, InlineAttachmentCard, InlineSpacerBox, InlineSpacerKind, LineBox,
     ListMarkerImage, MathLayoutBox, PageBackground, PageCommentAnchor, PageLayout, ParagraphBox,
@@ -80,11 +82,12 @@ pub use model::{
 };
 pub use text_effects::{
     BevelPreset3d, CameraPreset3d, EffectRectAlign, LegacyTextEffects, LightRig3d,
-    MaterialPreset3d, TextBevelSpec, TextEffectsSpec, TextFillEffect, TextGlowEffect,
-    TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineEffect, TextOutlineFill,
-    TextOutlineJoin, TextProps3dEffect, TextReflectionEffect, TextScene3dEffect, TextShadowEffect,
-    TextWarpPreset, TextWarpSpec,
+    MaterialPreset3d, ShapeEffectsSpec, TextBevelSpec, TextEffectsSpec, TextFillEffect,
+    TextGlowEffect, TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineEffect,
+    TextOutlineFill, TextOutlineJoin, TextProps3dEffect, TextReflectionEffect, TextScene3dEffect,
+    TextShadowEffect, TextWarpPreset, TextWarpSpec,
 };
+pub use shape_geom::{ShapePathFillMode, ShapeSubpath};
 pub use rocx_contracts::{
     CombineBrackets, EastAsianLayoutSpec, EmphasisMark, FitTextSpec, RubyAlign,
 };

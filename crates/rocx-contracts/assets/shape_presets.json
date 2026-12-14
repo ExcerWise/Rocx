@@ -1094,5 +1094,302 @@
     "category": "action_buttons",
     "label_key": "dialogs.insertShape.presetActionButtonBlank",
     "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 12 H 90 V 88 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "lineInv",
+    "prst": "lineInv",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetLineInv",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 15 L 90 85\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "straightConnector1",
+    "prst": "straightConnector1",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetStraightConnector1",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 12 L 88 88\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "bentConnector2",
+    "prst": "bentConnector2",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetBentConnector2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 20 H 88 V 84\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "bentConnector4",
+    "prst": "bentConnector4",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetBentConnector4",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 18 H 50 V 50 H 88 V 82 H 50\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "bentConnector5",
+    "prst": "bentConnector5",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetBentConnector5",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 18 H 38 V 50 H 62 V 82 H 88\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "curvedConnector2",
+    "prst": "curvedConnector2",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetCurvedConnector2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 20 C 60 20 88 45 88 84\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "curvedConnector4",
+    "prst": "curvedConnector4",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetCurvedConnector4",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 18 C 52 18 52 50 88 50 C 52 50 52 82 28 82\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "curvedConnector5",
+    "prst": "curvedConnector5",
+    "category": "lines",
+    "label_key": "dialogs.insertShape.presetCurvedConnector5",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 18 C 42 18 42 50 50 50 C 58 50 58 82 88 82\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "nonIsoscelesTrapezoid",
+    "prst": "nonIsoscelesTrapezoid",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetNonIsoscelesTrapezoid",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 18 18 H 64 L 90 82 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "pieWedge",
+    "prst": "pieWedge",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetPieWedge",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 14 Q 86 14 86 86 H 14 Z\"/></svg>"
+  },
+  {
+    "id": "bracketPair",
+    "prst": "bracketPair",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetBracketPair",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 30 10 Q 12 10 12 26 V 74 Q 12 90 30 90 M 70 10 Q 88 10 88 26 V 74 Q 88 90 70 90\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "bracePair",
+    "prst": "bracePair",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetBracePair",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 30 10 Q 18 10 18 24 V 42 Q 18 50 10 50 Q 18 50 18 58 V 76 Q 18 90 30 90 M 70 10 Q 82 10 82 24 V 42 Q 82 50 90 50 Q 82 50 82 58 V 76 Q 82 90 70 90\"/></svg>",
+    "default_no_fill": true
+  },
+  {
+    "id": "gear6",
+    "prst": "gear6",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetGear6",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 44 10 H 56 L 60 22 L 72 16 L 82 26 L 76 38 L 88 44 V 56 L 76 62 L 82 74 L 72 84 L 60 78 L 56 90 H 44 L 40 78 L 28 84 L 18 74 L 24 62 L 12 56 V 44 L 24 38 L 18 26 L 28 16 L 40 22 Z\"/></svg>"
+  },
+  {
+    "id": "gear9",
+    "prst": "gear9",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetGear9",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 46 8 H 54 L 58 20 L 68 13 L 76 19 L 73 30 L 85 29 L 90 37 L 82 46 L 92 52 L 89 61 L 78 63 L 82 74 L 74 82 L 64 76 L 60 88 H 40 L 36 76 L 26 82 L 18 74 L 22 63 L 11 61 L 8 52 L 18 46 L 10 37 L 15 29 L 27 30 L 24 19 L 32 13 L 42 20 Z\"/></svg>"
+  },
+  {
+    "id": "funnel",
+    "prst": "funnel",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetFunnel",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 14 H 90 L 60 54 V 88 L 40 80 V 54 Z\"/></svg>"
+  },
+  {
+    "id": "cornerTabs",
+    "prst": "cornerTabs",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetCornerTabs",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 22 H 22 V 10 H 78 V 22 H 90 V 78 H 78 V 90 H 22 V 78 H 10 Z\"/></svg>"
+  },
+  {
+    "id": "squareTabs",
+    "prst": "squareTabs",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetSquareTabs",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 20 H 86 V 86 H 14 Z M 22 10 H 42 V 20 H 22 Z M 58 10 H 78 V 20 H 58 Z\"/></svg>"
+  },
+  {
+    "id": "plaqueTabs",
+    "prst": "plaqueTabs",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetPlaqueTabs",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 14 H 76 Q 76 26 88 26 V 74 Q 76 74 76 86 H 24 Q 24 74 12 74 V 26 Q 24 26 24 14 Z M 30 8 H 70\"/></svg>"
+  },
+  {
+    "id": "chartX",
+    "prst": "chartX",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetChartX",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 12 H 88 V 88 H 12 Z M 24 24 L 76 76 M 76 24 L 24 76\"/></svg>"
+  },
+  {
+    "id": "chartStar",
+    "prst": "chartStar",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetChartStar",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 12 H 88 V 88 H 12 Z M 50 22 V 78 M 22 50 H 78 M 28 28 L 72 72 M 72 28 L 28 72\"/></svg>"
+  },
+  {
+    "id": "chartPlus",
+    "prst": "chartPlus",
+    "category": "basic_shapes",
+    "label_key": "dialogs.insertShape.presetChartPlus",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 12 H 88 V 88 H 12 Z M 50 20 V 80 M 20 50 H 80\"/></svg>"
+  },
+  {
+    "id": "leftRightArrowCallout",
+    "prst": "leftRightArrowCallout",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftRightArrowCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 30 16 H 70 V 84 H 30 Z M 30 42 H 20 V 32 L 8 50 L 20 68 V 58 H 30 M 70 42 H 80 V 32 L 92 50 L 80 68 V 58 H 70\"/></svg>"
+  },
+  {
+    "id": "upDownArrowCallout",
+    "prst": "upDownArrowCallout",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetUpDownArrowCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 16 30 H 84 V 70 H 16 Z M 42 30 V 20 H 32 L 50 8 L 68 20 H 58 V 30 M 42 70 V 80 H 32 L 50 92 L 68 80 H 58 V 70\"/></svg>"
+  },
+  {
+    "id": "quadArrowCallout",
+    "prst": "quadArrowCallout",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetQuadArrowCallout",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 28 28 H 72 V 72 H 28 Z M 44 28 V 18 H 36 L 50 8 L 64 18 H 56 V 28 M 44 72 V 82 H 36 L 50 92 L 64 82 H 56 V 72 M 28 44 H 18 V 36 L 8 50 L 18 64 V 56 H 28 M 72 44 H 82 V 36 L 92 50 L 82 64 V 56 H 72\"/></svg>"
+  },
+  {
+    "id": "leftCircularArrow",
+    "prst": "leftCircularArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftCircularArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 16 C 72 16 86 30 86 50 C 86 70 72 84 50 84 C 30 84 16 70 16 50 H 8 L 22 30 L 36 50 H 28 C 28 64 36 72 50 72 C 64 72 74 64 74 50 C 74 36 64 28 50 28 Z\"/></svg>"
+  },
+  {
+    "id": "leftRightCircularArrow",
+    "prst": "leftRightCircularArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetLeftRightCircularArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 26 42 C 30 22 46 14 66 20 L 72 12 L 86 30 L 64 34 L 68 28 C 52 24 40 30 36 44 Z M 74 58 C 70 78 54 86 34 80 L 28 88 L 14 70 L 36 66 L 32 72 C 48 76 60 70 64 56 Z\"/></svg>"
+  },
+  {
+    "id": "swooshArrow",
+    "prst": "swooshArrow",
+    "category": "block_arrows",
+    "label_key": "dialogs.insertShape.presetSwooshArrow",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 12 78 C 24 40 50 28 74 30 L 72 16 L 92 38 L 70 54 L 72 42 C 50 40 30 52 12 78 Z\"/></svg>"
+  },
+  {
+    "id": "leftRightRibbon",
+    "prst": "leftRightRibbon",
+    "category": "stars_and_banners",
+    "label_key": "dialogs.insertShape.presetLeftRightRibbon",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 22 H 76 V 66 H 24 Z M 8 34 H 24 V 74 H 14 L 20 54 Z M 92 34 H 76 V 74 H 86 L 80 54 Z\"/></svg>"
+  },
+  {
+    "id": "accentBorderCallout1",
+    "prst": "accentBorderCallout1",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetAccentBorderCallout1",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 36 14 H 90 V 64 H 36 Z M 30 14 V 64 M 30 40 L 12 86\"/></svg>"
+  },
+  {
+    "id": "accentBorderCallout2",
+    "prst": "accentBorderCallout2",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetAccentBorderCallout2",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 36 14 H 90 V 64 H 36 Z M 30 14 V 64 M 30 40 H 20 L 12 86\"/></svg>"
+  },
+  {
+    "id": "accentBorderCallout3",
+    "prst": "accentBorderCallout3",
+    "category": "callouts",
+    "label_key": "dialogs.insertShape.presetAccentBorderCallout3",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 36 14 H 90 V 64 H 36 Z M 30 14 V 64 M 30 40 H 20 V 68 L 12 86\"/></svg>"
+  },
+  {
+    "id": "flowChartPunchedCard",
+    "prst": "flowChartPunchedCard",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartPunchedCard",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 26 14 H 90 V 86 H 10 V 30 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartPunchedTape",
+    "prst": "flowChartPunchedTape",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartPunchedTape",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 24 Q 30 14 50 24 Q 70 34 90 24 V 76 Q 70 86 50 76 Q 30 66 10 76 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartSummingJunction",
+    "prst": "flowChartSummingJunction",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartSummingJunction",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 12 C 72 12 88 28 88 50 C 88 72 72 88 50 88 C 28 88 12 72 12 50 C 12 28 28 12 50 12 Z M 24 24 L 76 76 M 76 24 L 24 76\"/></svg>"
+  },
+  {
+    "id": "flowChartOr",
+    "prst": "flowChartOr",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartOr",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 12 C 72 12 88 28 88 50 C 88 72 72 88 50 88 C 28 88 12 72 12 50 C 12 28 28 12 50 12 Z M 50 12 V 88 M 12 50 H 88\"/></svg>"
+  },
+  {
+    "id": "flowChartCollate",
+    "prst": "flowChartCollate",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartCollate",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 14 14 H 86 L 50 50 L 86 86 H 14 L 50 50 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartSort",
+    "prst": "flowChartSort",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartSort",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 10 L 86 50 L 50 90 L 14 50 Z M 14 50 H 86\"/></svg>"
+  },
+  {
+    "id": "flowChartOfflineStorage",
+    "prst": "flowChartOfflineStorage",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartOfflineStorage",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 10 16 H 90 L 50 84 Z M 24 40 H 76\"/></svg>"
+  },
+  {
+    "id": "flowChartOnlineStorage",
+    "prst": "flowChartOnlineStorage",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartOnlineStorage",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 16 H 88 Q 74 50 88 84 H 24 Q 10 50 24 16 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartMagneticTape",
+    "prst": "flowChartMagneticTape",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartMagneticTape",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 50 12 C 72 12 88 28 88 50 C 88 64 80 74 70 80 H 90 V 88 H 50 C 28 88 12 72 12 50 C 12 28 28 12 50 12 Z\"/></svg>"
+  },
+  {
+    "id": "flowChartMagneticDrum",
+    "prst": "flowChartMagneticDrum",
+    "category": "flowchart",
+    "label_key": "dialogs.insertShape.presetFlowChartMagneticDrum",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"M 24 18 H 76 C 88 18 88 82 76 82 H 24 C 12 82 12 18 24 18 Z M 76 18 C 66 18 66 82 76 82\"/></svg>"
   }
 ]

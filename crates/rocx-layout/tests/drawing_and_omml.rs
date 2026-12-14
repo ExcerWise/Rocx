@@ -3400,3 +3400,313 @@ fn inline_embedded_object_with_wmf_preview_resolves_as_drawing_and_falls_back_wh
     assert!((drawings[0].rect.height() - 54.0).abs() < 0.2);
     assert_eq!(cards.len(), 1, "missing image target should still fall back to AttachmentCard");
 }
+
+#[test]
+fn task33_group_rot_flip_grp_fill_grouped_txbx_and_connectors_layout() {
+    const WPG_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}" xmlns:wpg="{WPG_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="914400"/>
+                                <wp:docPr id="101" name="Grp1"/>
+                                <a:graphic>
+                                    <a:graphicData uri="{WPG_NS}">
+                                        <wpg:wgp>
+                                            <wpg:cNvGrpSpPr/>
+                                            <wpg:grpSpPr>
+                                                <a:xfrm rot="5400000" flipH="1">
+                                                    <a:off x="0" y="0"/>
+                                                    <a:ext cx="1828800" cy="914400"/>
+                                                    <a:chOff x="0" y="0"/>
+                                                    <a:chExt cx="1828800" cy="914400"/>
+                                                </a:xfrm>
+                                                <a:solidFill><a:srgbClr val="112233"/></a:solidFill>
+                                            </wpg:grpSpPr>
+                                            <wps:wsp>
+                                                <wps:cNvPr id="1" name="GrpBox"/>
+                                                <wps:cNvSpPr/>
+                                                <wps:spPr>
+                                                    <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm>
+                                                    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                    <a:grpFill/>
+                                                </wps:spPr>
+                                                <wps:txbx>
+                                                    <w:txbxContent><w:p><w:r><w:t>Grouped Rich Box</w:t></w:r></w:p></w:txbxContent>
+                                                </wps:txbx>
+                                                <wps:bodyPr/>
+                                            </wps:wsp>
+                                            <wpg:cxnSp>
+                                                <wps:cNvPr id="2" name="Cxn1"/>
+                                                <wps:cNvCxnSpPr/>
+                                                <wps:spPr>
+                                                    <a:xfrm><a:off x="914400" y="457200"/><a:ext cx="914400" cy="457200"/></a:xfrm>
+                                                    <a:prstGeom prst="bentConnector3"><a:avLst/></a:prstGeom>
+                                                    <a:ln w="25400">
+                                                        <a:solidFill><a:srgbClr val="CC3300"/></a:solidFill>
+                                                        <a:headEnd type="triangle" w="med" len="med"/>
+                                                        <a:tailEnd type="stealth" w="lg" len="lg"/>
+                                                    </a:ln>
+                                                </wps:spPr>
+                                            </wpg:cxnSp>
+                                        </wpg:wgp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="914400" cy="457200"/>
+                                <wp:docPr id="102" name="OpenCurve"/>
+                                <a:graphic>
+                                    <a:graphicData uri="{WPS_NS}">
+                                        <wps:wsp>
+                                            <wps:cNvPr id="3" name="OpenCurve"/>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm>
+                                                <a:custGeom>
+                                                    <a:pathLst>
+                                                        <a:path w="100" h="100" fill="none">
+                                                            <a:moveTo><a:pt x="0" y="50"/></a:moveTo>
+                                                            <a:arcTo wR="50" hR="50" stAng="10800000" swAng="5400000"/>
+                                                            <a:lnTo><a:pt x="100" y="50"/></a:lnTo>
+                                                        </a:path>
+                                                    </a:pathLst>
+                                                </a:custGeom>
+                                                <a:ln w="19050">
+                                                    <a:solidFill><a:srgbClr val="0055AA"/></a:solidFill>
+                                                    <a:tailEnd type="oval" w="lg" len="lg"/>
+                                                </a:ln>
+                                            </wps:spPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &[]);
+    let layout = layout_pkg(&pkg);
+    let p = page_paragraphs(&layout, 0)[0];
+    let drawings: Vec<_> = p.lines[0]
+        .spacers
+        .iter()
+        .filter_map(|s| match &s.kind {
+            InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drawings.len(), 2);
+
+    let grp = &drawings[0];
+    assert!(grp.diagram_shapes.len() >= 4, "expected shape + connector + 2 arrowheads");
+    let grp_box = &grp.diagram_shapes[0];
+    assert_eq!(grp_box.fill_color, Some(RgbColor::new(0x11, 0x22, 0x33)));
+    let grp_extras = grp_box.style_extras.as_ref().expect("grouped textbox extras");
+    assert!(
+        !grp_extras.composite_textbox_blocks.is_empty(),
+        "grouped wps:wsp textbox must populate composite_textbox_blocks via BlockBox layout"
+    );
+    assert!(
+        grp.diagram_shapes.iter().any(|s| s.stroke_color == Some(RgbColor::new(0xCC, 0x33, 0x00))),
+        "cxnSp connector must resolve inside group"
+    );
+
+    let open_curve = &drawings[1];
+    let curve_extras = open_curve
+        .style_extras
+        .as_ref()
+        .expect("standalone open custGeom arrow extras");
+    assert_eq!(curve_extras.arrowheads.len(), 1);
+}
+
+#[test]
+fn task33_wp14_size_rel_pct_pos_columns_autofit_theme_and_effects() {
+    use rocx_store::{CONTENT_TYPE_THEME, REL_TYPE_THEME};
+
+    const WP14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing";
+    let theme_xml = format!(
+        r#"<a:theme xmlns:a="{A_NS}" name="T33">
+            <a:themeElements>
+                <a:clrScheme name="C33">
+                    <a:dk1><a:srgbClr val="101010"/></a:dk1>
+                    <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+                    <a:dk2><a:srgbClr val="303030"/></a:dk2>
+                    <a:lt2><a:srgbClr val="EEEEEE"/></a:lt2>
+                    <a:accent1><a:srgbClr val="2E75B6"/></a:accent1>
+                    <a:accent2><a:srgbClr val="ED7D31"/></a:accent2>
+                    <a:accent3><a:srgbClr val="A5A5A5"/></a:accent3>
+                    <a:accent4><a:srgbClr val="FFC000"/></a:accent4>
+                    <a:accent5><a:srgbClr val="5B9BD5"/></a:accent5>
+                    <a:accent6><a:srgbClr val="70AD47"/></a:accent6>
+                    <a:hlink><a:srgbClr val="0563C1"/></a:hlink>
+                    <a:folHlink><a:srgbClr val="954F72"/></a:folHlink>
+                </a:clrScheme>
+                <a:fontScheme name="F33">
+                    <a:majorFont><a:latin typeface="Calibri"/></a:majorFont>
+                    <a:minorFont><a:latin typeface="Calibri"/></a:minorFont>
+                </a:fontScheme>
+                <a:fmtScheme name="Fmt33">
+                    <a:fillStyleLst>
+                        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+                    </a:fillStyleLst>
+                    <a:lnStyleLst>
+                        <a:ln w="25400" cap="rnd"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:prstDash val="dash"/></a:ln>
+                    </a:lnStyleLst>
+                    <a:effectStyleLst>
+                        <a:effectStyle>
+                            <a:effectLst>
+                                <a:outerShdw blurRad="38100" dist="25400" dir="2700000">
+                                    <a:schemeClr val="phClr"><a:alpha val="50000"/></a:schemeClr>
+                                </a:outerShdw>
+                            </a:effectLst>
+                        </a:effectStyle>
+                    </a:effectStyleLst>
+                    <a:bgFillStyleLst>
+                        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
+                    </a:bgFillStyleLst>
+                </a:fmtScheme>
+            </a:themeElements>
+        </a:theme>"#
+    );
+
+    let col_paras: String = (1..=12)
+        .map(|i| format!(r#"<w:p><w:r><w:t>Col Item {i}</w:t></w:r></w:p>"#))
+        .collect();
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{R_NS}" xmlns:wp="{WP_NS}" xmlns:wp14="{WP14_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:anchor behindDoc="0" allowOverlap="1" distT="0" distB="0" distL="0" distR="0">
+                                <wp:positionH relativeFrom="margin"><wp14:pctPosHOffset>20000</wp14:pctPosHOffset></wp:positionH>
+                                <wp:positionV relativeFrom="margin"><wp14:pctPosVOffset>10000</wp14:pctPosVOffset></wp:positionV>
+                                <wp:extent cx="914400" cy="914400"/>
+                                <wp14:sizeRelH relativeFrom="margin"><wp14:pctWidth>50000</wp14:pctWidth></wp14:sizeRelH>
+                                <wp14:sizeRelV relativeFrom="margin"><wp14:pctHeight>25000</wp14:pctHeight></wp14:sizeRelV>
+                                <wp:wrapNone/>
+                                <wp:docPr id="201" name="RelAnchor"/>
+                                <a:graphic>
+                                    <a:graphicData uri="{WPS_NS}">
+                                        <wps:wsp>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+                                                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                                <a:scene3d>
+                                                    <a:camera prst="orthographicFront"/>
+                                                    <a:lightRig rig="threePt" dir="t"/>
+                                                </a:scene3d>
+                                                <a:sp3d extrusionH="50800"><a:bevelT w="25400" h="25400" prst="circle"/></a:sp3d>
+                                            </wps:spPr>
+                                            <wps:style>
+                                                <a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef>
+                                                <a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>
+                                                <a:effectRef idx="1"><a:schemeClr val="dk1"/></a:effectRef>
+                                            </wps:style>
+                                            <wps:txbx>
+                                                <w:txbxContent>
+                                                    {col_paras}
+                                                </w:txbxContent>
+                                            </wps:txbx>
+                                            <wps:bodyPr numCol="2" spcCol="144000">
+                                                <a:normAutofit fontScale="80000" lnSpcReduction="20000"/>
+                                            </wps:bodyPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:anchor>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1828800" cy="127000"/>
+                                <wp:docPr id="202" name="AutoFitBox"/>
+                                <a:graphic>
+                                    <a:graphicData uri="{WPS_NS}">
+                                        <wps:wsp>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="127000"/></a:xfrm>
+                                                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                                            </wps:spPr>
+                                            <wps:txbx>
+                                                <w:txbxContent>
+                                                    <w:p><w:r><w:t>AutoFit Line One</w:t></w:r></w:p>
+                                                    <w:p><w:r><w:t>AutoFit Line Two</w:t></w:r></w:p>
+                                                    <w:p><w:r><w:t>AutoFit Line Three</w:t></w:r></w:p>
+                                                </w:txbxContent>
+                                            </wps:txbx>
+                                            <wps:bodyPr><a:spAutoFit/></wps:bodyPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+
+    let extras = [ExtraPart {
+        part_path: "word/theme/theme1.xml",
+        rel_id: Some("rIdTheme"),
+        rel_type: Some(REL_TYPE_THEME),
+        target: Some("theme/theme1.xml"),
+        owner_part_rels: None,
+        content_type: Some(CONTENT_TYPE_THEME),
+        bytes: theme_xml.into_bytes(),
+    }];
+    let pkg = build_pkg(&doc_xml, &default_styles(), &settings_with_mode(15), &extras);
+    let layout = layout_pkg(&pkg);
+    let page = &layout.pages[0];
+
+    // Page 612x792 with 72pt margins -> margin box 468x648 starting at (72, 72).
+    assert_eq!(page.floating_anchors.len(), 1);
+    let anchor_db = page.floating_anchors[0].drawing.as_ref().expect("rel anchor");
+    assert!((anchor_db.rect.x0 - (72.0 + 468.0 * 0.2)).abs() < 0.5);
+    assert!((anchor_db.rect.y0 - (72.0 + 648.0 * 0.1)).abs() < 0.5);
+    assert!((anchor_db.rect.width() - 468.0 * 0.5).abs() < 0.5);
+    assert!((anchor_db.rect.height() - 648.0 * 0.25).abs() < 0.5);
+
+    // Theme fmtScheme styling + 3D + effects + 2-column textbox + normAutofit fontScale.
+    assert_eq!(anchor_db.fill_color, Some(RgbColor::new(0x2E, 0x75, 0xB6)));
+    assert_eq!(anchor_db.stroke_color, Some(RgbColor::new(0x2E, 0x75, 0xB6)));
+    assert!((anchor_db.stroke_width_pt - 2.0).abs() < 0.1);
+    let fx = anchor_db.style_extras.as_ref().and_then(|e| e.effects).expect("theme+3d effects");
+    assert!(fx.outer_shadow.is_some() && fx.scene_3d.is_some() && fx.props_3d.is_some());
+    assert!(anchor_db.textbox_blocks.len() >= 2);
+    let b0_x = anchor_db.textbox_blocks[0].rect().x0;
+    let last_x = anchor_db.textbox_blocks.last().expect("col2 block").rect().x0;
+    assert!(last_x > b0_x + 20.0, "expected numCol=2 column offset: b0_x={b0_x}, last_x={last_x}");
+    let BlockBox::Paragraph(p0) = &anchor_db.textbox_blocks[0] else {
+        panic!("expected paragraph in col1");
+    };
+    assert!(p0.lines[0].runs[0].font_size_pt < 10.0, "expected 80% normAutofit fontScale");
+
+    // Inline spAutoFit shape expands beyond initial 10pt height with zero overflow.
+    let p = page_paragraphs(&layout, 0)[0];
+    let inline_db = p.lines[0]
+        .spacers
+        .iter()
+        .find_map(|s| match &s.kind {
+            InlineSpacerKind::InlineDrawing(Some(d)) => Some(d),
+            _ => None,
+        })
+        .expect("autofit inline drawing");
+    assert!(inline_db.rect.height() > 20.0, "spAutoFit should expand height: {}", inline_db.rect.height());
+    assert!(!inline_db.has_overflow);
+}

@@ -8,7 +8,8 @@ use rocx_store::{OoxmlElement, OoxmlNode, XmlNamespace};
 use serde::{Deserialize, Serialize};
 
 use crate::model::GradientStop;
-use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade, hsl_to_rgb, rgb_to_hsl};
+use crate::theme::{RgbColor, ThemeCatalog};
+use crate::theme_fmt::{ThemeFmtEffectStyle, parse_color_entry};
 
 const EMU_PER_PT: f64 = 12_700.0;
 const MAX_EFFECT_RADIUS_PT: f32 = 64.0;
@@ -154,7 +155,7 @@ impl EffectRectAlign {
 }
 
 /// Word 2010 `w14:glow` outer halo effect.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TextGlowEffect {
     /// Glow blur radius in points (`w14:rad` EMUs clamped to engine limits).
     pub radius_pt: f32,
@@ -165,7 +166,7 @@ pub struct TextGlowEffect {
 }
 
 /// Word 2010 `w14:shadow` rich drop shadow effect.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TextShadowEffect {
     /// Gaussian blur radius in points (`w14:blurRad`).
     pub blur_radius_pt: f32,
@@ -190,7 +191,7 @@ pub struct TextShadowEffect {
 }
 
 /// Word 2010 `w14:reflection` faded mirrored reflection effect.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TextReflectionEffect {
     /// Reflection blur radius in points (`w14:blurRad`).
     pub blur_radius_pt: f32,
@@ -359,7 +360,7 @@ pub struct TextOutlineEffect {
 
 /// Camera preset for `w14:scene3d/w14:camera`.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CameraPreset3d {
     #[default]
     OrthographicFront = 0,
@@ -447,7 +448,7 @@ impl CameraPreset3d {
 
 /// Lighting rig preset for `w14:scene3d/w14:lightRig`.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum LightRig3d {
     #[default]
     ThreePt = 0,
@@ -477,7 +478,7 @@ impl LightRig3d {
 
 /// Bevel preset for `w14:bevelT` / `w14:bevelB`.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum BevelPreset3d {
     #[default]
     Circle = 0,
@@ -515,7 +516,7 @@ impl BevelPreset3d {
 
 /// Surface material preset for `w14:props3d/@w14:prstMaterial`.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum MaterialPreset3d {
     #[default]
     WarmMatte = 0,
@@ -548,7 +549,7 @@ impl MaterialPreset3d {
 }
 
 /// Word 2010 `w14:scene3d` camera and lighting configuration.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TextScene3dEffect {
     /// Named 3D camera projection preset (`w14:camera/@w14:prst`).
     pub camera_preset: CameraPreset3d,
@@ -565,7 +566,7 @@ pub struct TextScene3dEffect {
 }
 
 /// Bevel dimensions and profile (`w14:bevelT` / `w14:bevelB`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TextBevelSpec {
     /// Bevel width in points (`w14:w`).
     pub width_pt: f32,
@@ -576,7 +577,7 @@ pub struct TextBevelSpec {
 }
 
 /// Word 2010 `w14:props3d` 2.5D extrusion, bevel, and contour properties.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TextProps3dEffect {
     /// Extrusion depth in points (`w14:extrusionH`).
     pub extrusion_h_pt: f32,
@@ -654,6 +655,152 @@ impl TextEffectsSpec {
         hash_opt_scene3d(h, self.scene_3d);
         hash_opt_props3d(h, self.props_3d);
     }
+}
+
+/// DrawingML shape effects (`a:effectLst`, `a:scene3d`, `a:sp3d`, and `a:effectRef`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ShapeEffectsSpec {
+    pub outer_shadow: Option<TextShadowEffect>,
+    pub inner_shadow: Option<TextShadowEffect>,
+    pub glow: Option<TextGlowEffect>,
+    pub reflection: Option<TextReflectionEffect>,
+    pub soft_edge_pt: f32,
+    pub blur_pt: f32,
+    pub blur_grow: bool,
+    pub scene_3d: Option<TextScene3dEffect>,
+    pub props_3d: Option<TextProps3dEffect>,
+}
+
+impl Default for ShapeEffectsSpec {
+    fn default() -> Self {
+        Self {
+            outer_shadow: None,
+            inner_shadow: None,
+            glow: None,
+            reflection: None,
+            soft_edge_pt: 0.0,
+            blur_pt: 0.0,
+            blur_grow: true,
+            scene_3d: None,
+            props_3d: None,
+        }
+    }
+}
+
+impl ShapeEffectsSpec {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.outer_shadow.is_none()
+            && self.inner_shadow.is_none()
+            && self.glow.is_none()
+            && self.reflection.is_none()
+            && self.soft_edge_pt <= 0.0
+            && self.blur_pt <= 0.0
+            && self.scene_3d.is_none()
+            && self.props_3d.is_none()
+    }
+
+    pub(crate) fn update_hash(&self, h: &mut dyn EffectHashSink) {
+        hash_opt_shadow(h, self.outer_shadow);
+        hash_opt_shadow(h, self.inner_shadow);
+        hash_opt_glow(h, self.glow);
+        hash_opt_reflection(h, self.reflection);
+        h.put_f32(self.soft_edge_pt);
+        h.put_f32(self.blur_pt);
+        h.put_u8(u8::from(self.blur_grow));
+        hash_opt_scene3d(h, self.scene_3d);
+        hash_opt_props3d(h, self.props_3d);
+    }
+}
+
+/// Converts a theme `<a:effectStyle>` into a [`ShapeEffectsSpec`] substituting `phClr`.
+pub(crate) fn shape_effects_from_fmt_style(
+    style: &ThemeFmtEffectStyle,
+    theme: &ThemeCatalog,
+    ph_color: Option<(RgbColor, f32)>,
+) -> ShapeEffectsSpec {
+    let outer_shadow = style.outer_shadow.as_ref().and_then(|sh| {
+        let (color, alpha) = sh.color.resolve(theme, ph_color)?;
+        Some(TextShadowEffect {
+            blur_radius_pt: emu_to_f32(sh.blur_rad_emu).clamp(0.0, MAX_EFFECT_RADIUS_PT),
+            dist_pt: emu_to_f32(sh.dist_emu).clamp(0.0, MAX_EFFECT_DIST_PT),
+            dir_deg: Angle60k(sh.dir_60k).to_degrees() as f32,
+            sx: (Percentage1000(sh.sx_100k).to_fraction() as f32).clamp(-4.0, 4.0),
+            sy: (Percentage1000(sh.sy_100k).to_fraction() as f32).clamp(-4.0, 4.0),
+            kx_deg: (Angle60k(sh.kx_60k).to_degrees() as f32).clamp(-75.0, 75.0),
+            ky_deg: (Angle60k(sh.ky_60k).to_degrees() as f32).clamp(-75.0, 75.0),
+            align: EffectRectAlign::from_ooxml(&sh.align).unwrap_or(EffectRectAlign::Bottom),
+            color,
+            alpha,
+        })
+    });
+    let glow = style.glow.as_ref().and_then(|(rad, entry)| {
+        let (color, alpha) = entry.resolve(theme, ph_color)?;
+        Some(TextGlowEffect {
+            radius_pt: emu_to_f32(*rad).clamp(0.0, MAX_EFFECT_RADIUS_PT),
+            color,
+            alpha,
+        })
+    });
+    ShapeEffectsSpec {
+        outer_shadow,
+        inner_shadow: None,
+        glow,
+        reflection: None,
+        soft_edge_pt: emu_to_f32(style.soft_edge_emu).clamp(0.0, MAX_EFFECT_RADIUS_PT),
+        blur_pt: emu_to_f32(style.blur_emu).clamp(0.0, MAX_EFFECT_RADIUS_PT),
+        blur_grow: true,
+        scene_3d: None,
+        props_3d: None,
+    }
+}
+
+/// Parses DrawingML `<a:effectLst>`, `<a:scene3d>`, and `<a:sp3d>` on `<spPr>`/`<grpSpPr>`,
+/// layering onto an optional theme `<a:effectRef>` base.
+pub(crate) fn parse_dml_sp_effects(
+    sp_pr: &OoxmlElement,
+    base: Option<ShapeEffectsSpec>,
+    theme: &ThemeCatalog,
+) -> Option<ShapeEffectsSpec> {
+    let mut spec = base.unwrap_or_default();
+    if let Some(eff_lst) = find_local_child(sp_pr, "effectLst") {
+        if let Some(el) = find_local_child(eff_lst, "outerShdw")
+            && let Some(sh) = parse_w14_shadow(el, theme)
+        {
+            spec.outer_shadow = Some(sh);
+        }
+        if let Some(el) = find_local_child(eff_lst, "innerShdw")
+            && let Some(sh) = parse_w14_shadow(el, theme)
+        {
+            spec.inner_shadow = Some(sh);
+        }
+        if let Some(el) = find_local_child(eff_lst, "glow")
+            && let Some(gl) = parse_w14_glow(el, theme)
+        {
+            spec.glow = Some(gl);
+        }
+        if let Some(el) = find_local_child(eff_lst, "reflection") {
+            spec.reflection = Some(parse_w14_reflection(el));
+        }
+        if let Some(el) = find_local_child(eff_lst, "softEdge") {
+            spec.soft_edge_pt = attr_w14_i64(el, "rad")
+                .map_or(0.0, emu_to_f32)
+                .clamp(0.0, MAX_EFFECT_RADIUS_PT);
+        }
+        if let Some(el) = find_local_child(eff_lst, "blur") {
+            spec.blur_pt = attr_w14_i64(el, "rad")
+                .map_or(0.0, emu_to_f32)
+                .clamp(0.0, MAX_EFFECT_RADIUS_PT);
+            spec.blur_grow = attr_w14_str(el, "grow").is_none_or(|v| v != "0" && v != "false");
+        }
+    }
+    if let Some(sc) = find_local_child(sp_pr, "scene3d") {
+        spec.scene_3d = Some(parse_w14_scene3d(sc));
+    }
+    if let Some(sp3d) = find_local_child(sp_pr, "sp3d") {
+        spec.props_3d = Some(parse_w14_props3d(sp3d, theme));
+    }
+    (!spec.is_empty()).then_some(spec)
 }
 
 /// DrawingML WordArt preset text warp (`a:prstTxWarp/@prst`).
@@ -1227,116 +1374,22 @@ fn parse_w14_grad_fill(gf: &OoxmlElement, theme: &ThemeCatalog) -> Option<Parsed
     })
 }
 
-/// Resolves a `w14:*` or `a:*` color container (`srgbClr`, `schemeClr`, `prstClr`, `scrgbClr`)
-/// with child color transforms (`tint`, `shade`, `lumMod`, `lumOff`, `satMod`, `alpha`,
-/// `alphaMod`, `alphaOff`).
+/// Resolves any DrawingML or `w14:*` color container (`srgbClr`, `schemeClr`, `hslClr`, `sysClr`,
+/// `prstClr`, `scrgbClr`) with optional `phClr` substitution and ordered color transforms.
+pub(crate) fn resolve_color_rgba_ex(
+    container: &OoxmlElement,
+    theme: &ThemeCatalog,
+    ph_color: Option<(RgbColor, f32)>,
+) -> Option<(RgbColor, f32)> {
+    parse_color_entry(container)?.resolve(theme, ph_color)
+}
+
+/// Resolves a `w14:*` or `a:*` color container without placeholder color substitution.
 pub(crate) fn resolve_w14_color_rgba(
     container: &OoxmlElement,
     theme: &ThemeCatalog,
 ) -> Option<(RgbColor, f32)> {
-    if let Some(srgb) = find_local_child(container, "srgbClr")
-        && let Some(hex) = attr_w14_str(srgb, "val")
-        && let Some(base) = RgbColor::from_hex(hex.trim().trim_start_matches('#'))
-    {
-        return Some(apply_color_mods_rgba(base, srgb));
-    }
-    if let Some(scheme) = find_local_child(container, "schemeClr")
-        && let Some(slot) = attr_w14_str(scheme, "val")
-        && let Some(base) = theme.resolve_color(slot.trim())
-    {
-        return Some(apply_color_mods_rgba(base, scheme));
-    }
-    if let Some(prst) = find_local_child(container, "prstClr")
-        && let Some(name) = attr_w14_str(prst, "val")
-        && let Some(base) = parse_preset_color_name(name)
-    {
-        return Some(apply_color_mods_rgba(base, prst));
-    }
-    if let Some(scrgb) = find_local_child(container, "scrgbClr") {
-        let ch = |attr: &str| -> u8 {
-            let frac = attr_w14_pct_frac(scrgb, attr).unwrap_or(0.0).clamp(0.0, 1.0);
-            (frac * 255.0).round() as u8
-        };
-        let base = RgbColor::new(ch("r"), ch("g"), ch("b"));
-        return Some(apply_color_mods_rgba(base, scrgb));
-    }
-    None
-}
-
-fn apply_color_mods_rgba(mut color: RgbColor, clr_el: &OoxmlElement) -> (RgbColor, f32) {
-    if let Some(frac) = find_local_child(clr_el, "tint").and_then(|e| attr_w14_pct_frac(e, "val")) {
-        let f = frac.clamp(0.0, 1.0);
-        let pct = ((1.0 - f) * 255.0).round() as u8;
-        let hex = format!("{pct:02X}");
-        color = apply_theme_tint_shade(color, Some(&hex), None);
-    }
-    if let Some(frac) = find_local_child(clr_el, "shade").and_then(|e| attr_w14_pct_frac(e, "val"))
-    {
-        let f = frac.clamp(0.0, 1.0);
-        let pct = (f * 255.0).round() as u8;
-        let hex = format!("{pct:02X}");
-        color = apply_theme_tint_shade(color, None, Some(&hex));
-    }
-    let lum_mod = find_local_child(clr_el, "lumMod")
-        .and_then(|e| attr_w14_pct_frac(e, "val"))
-        .map(|v| v.clamp(0.0, 10.0));
-    let lum_off = find_local_child(clr_el, "lumOff")
-        .and_then(|e| attr_w14_pct_frac(e, "val"))
-        .map(|v| v.clamp(-1.0, 1.0));
-    if lum_mod.is_some() || lum_off.is_some() {
-        let (h, s, mut l) = rgb_to_hsl(color);
-        if let Some(m) = lum_mod {
-            l *= m;
-        }
-        if let Some(o) = lum_off {
-            l += o;
-        }
-        color = hsl_to_rgb(h, s, l.clamp(0.0, 1.0));
-    }
-    if let Some(sm) = find_local_child(clr_el, "satMod")
-        .and_then(|e| attr_w14_pct_frac(e, "val"))
-        .map(|v| v.clamp(0.0, 10.0))
-    {
-        let (h, s, l) = rgb_to_hsl(color);
-        color = hsl_to_rgb(h, (s * sm).clamp(0.0, 1.0), l);
-    }
-    let mut alpha = find_local_child(clr_el, "alpha")
-        .and_then(|e| attr_w14_pct_frac(e, "val"))
-        .map_or(1.0_f32, |v| (v as f32).clamp(0.0, 1.0));
-    if let Some(am) =
-        find_local_child(clr_el, "alphaMod").and_then(|e| attr_w14_pct_frac(e, "val"))
-    {
-        alpha = (alpha * am as f32).clamp(0.0, 1.0);
-    }
-    if let Some(ao) =
-        find_local_child(clr_el, "alphaOff").and_then(|e| attr_w14_pct_frac(e, "val"))
-    {
-        alpha = (alpha + ao as f32).clamp(0.0, 1.0);
-    }
-    (color, alpha)
-}
-
-fn parse_preset_color_name(raw: &str) -> Option<RgbColor> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "black" => Some(RgbColor::new(0x00, 0x00, 0x00)),
-        "white" => Some(RgbColor::new(0xFF, 0xFF, 0xFF)),
-        "red" => Some(RgbColor::new(0xFF, 0x00, 0x00)),
-        "green" => Some(RgbColor::new(0x00, 0x80, 0x00)),
-        "blue" => Some(RgbColor::new(0x00, 0x00, 0xFF)),
-        "yellow" => Some(RgbColor::new(0xFF, 0xFF, 0x00)),
-        "cyan" => Some(RgbColor::new(0x00, 0xFF, 0xFF)),
-        "magenta" => Some(RgbColor::new(0xFF, 0x00, 0xFF)),
-        "gray" | "grey" => Some(RgbColor::new(0x80, 0x80, 0x80)),
-        "dkgray" | "darkgrey" | "darkgray" => Some(RgbColor::new(0xA9, 0xA9, 0xA9)),
-        "ltgray" | "lightgrey" | "lightgray" => Some(RgbColor::new(0xD3, 0xD3, 0xD3)),
-        "orange" => Some(RgbColor::new(0xFF, 0xA5, 0x00)),
-        "navy" => Some(RgbColor::new(0x00, 0x00, 0x80)),
-        "teal" => Some(RgbColor::new(0x00, 0x80, 0x80)),
-        "purple" => Some(RgbColor::new(0x80, 0x00, 0x80)),
-        "silver" => Some(RgbColor::new(0xC0, 0xC0, 0xC0)),
-        "maroon" => Some(RgbColor::new(0x80, 0x00, 0x00)),
-        _ => None,
-    }
+    resolve_color_rgba_ex(container, theme, None)
 }
 
 fn find_local_child<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {

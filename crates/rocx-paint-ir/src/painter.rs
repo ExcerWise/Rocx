@@ -3903,6 +3903,13 @@ fn paint_border_box_inner(
     if val.eq_ignore_ascii_case("none") || val.eq_ignore_ascii_case("nil") {
         return;
     }
+    let path = border_rect_to_path(border);
+    let color = adapt_color_for_dark_canvas(rgb_to_rgba8(border.color), dark_canvas);
+    if border.edge == BorderEdgeKind::PageBorder
+        && crate::art_borders::paint_art_border_edge(border, color, list)
+    {
+        return;
+    }
     if let Some(diag) = diagnostics
         && !is_supported_border_style(&val.to_ascii_lowercase())
     {
@@ -3911,9 +3918,6 @@ fn paint_border_box_inner(
             "border_fallback_solid",
         );
     }
-
-    let path = border_rect_to_path(border);
-    let color = adapt_color_for_dark_canvas(rgb_to_rgba8(border.color), dark_canvas);
 
     if border.shadow && !suppress_shadow {
         let shadow_color = Rgba8::rgba(0, 0, 0, 96);
@@ -4311,49 +4315,79 @@ fn paint_drawing_box(
     // `DrawingBox::vector_path` already includes `rotation_deg`, `flip_h`, and `flip_v`
     // applied by `rocx-layout`; do not double-transform or emit empty transform wrappers.
     let dark_canvas = ctx.options.dark_canvas;
-    if let Some(fill) = drawing.shape_fill.as_deref() {
-        paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
-    }
-    if let Some(vpath) = &drawing.vector_path {
-        if drawing.shape_fill.is_none()
-            && let Some(fill) = drawing.fill_color
+    if let Some(extras) = drawing.style_extras.as_deref() {
+        if let Some(fill) = drawing.shape_fill.as_deref()
+            && matches!(fill, ShapeFill::Blip { .. })
         {
-            list.push(DisplayCommand::FillPath {
-                path: vpath.clone(),
-                color: adapt_shading_for_dark_canvas(rgb_to_rgba8(fill), dark_canvas),
-            });
+            paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
         }
-        if let Some(stroke) = drawing.stroke_color
-            && drawing.stroke_width_pt > 0.0
-            && drawing.stroke_width_pt.is_finite()
+        if let Some(ShapeFill::Pattern { preset, .. }) = drawing.shape_fill.as_deref()
+            && !crate::fills::is_supported_preset_pattern(preset)
         {
-            let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
-            let cmd = match drawing.stroke_dash {
-                ShapeStrokeDash::Solid => DisplayCommand::StrokePath {
+            ctx.record_diag(
+                FidelityDiagnosticKind::UnsupportedFillPattern,
+                "pattern_fallback_pct",
+            );
+        }
+        crate::shape_paint::paint_shape_with_extras(
+            crate::shape_paint::ShapePaintArgs {
+                rect: drawing.rect,
+                vpath: drawing.vector_path.as_ref(),
+                fill_color: drawing.fill_color,
+                shape_fill: drawing.shape_fill.as_deref(),
+                stroke_color: drawing.stroke_color,
+                stroke_width_pt: drawing.stroke_width_pt,
+                stroke_dash: drawing.stroke_dash,
+                extras,
+                dark_canvas,
+            },
+            list,
+        );
+    } else {
+        if let Some(fill) = drawing.shape_fill.as_deref() {
+            paint_shape_fill(ctx, drawing.rect, drawing.vector_path.as_ref(), fill, list)?;
+        }
+        if let Some(vpath) = &drawing.vector_path {
+            if drawing.shape_fill.is_none()
+                && let Some(fill) = drawing.fill_color
+            {
+                list.push(DisplayCommand::FillPath {
                     path: vpath.clone(),
-                    color,
-                    width_pt: drawing.stroke_width_pt,
-                },
-                ShapeStrokeDash::Dash => DisplayCommand::StrokePathStyled {
-                    path: vpath.clone(),
-                    color,
-                    width_pt: drawing.stroke_width_pt as f32,
-                    dash: StrokeDash::Dashed,
-                },
-                ShapeStrokeDash::Dot => DisplayCommand::StrokePathStyled {
-                    path: vpath.clone(),
-                    color,
-                    width_pt: drawing.stroke_width_pt as f32,
-                    dash: StrokeDash::Dotted,
-                },
-                ShapeStrokeDash::DashDot => DisplayCommand::StrokePathStyled {
-                    path: vpath.clone(),
-                    color,
-                    width_pt: drawing.stroke_width_pt as f32,
-                    dash: StrokeDash::DashDot,
-                },
-            };
-            list.push(cmd);
+                    color: adapt_shading_for_dark_canvas(rgb_to_rgba8(fill), dark_canvas),
+                });
+            }
+            if let Some(stroke) = drawing.stroke_color
+                && drawing.stroke_width_pt > 0.0
+                && drawing.stroke_width_pt.is_finite()
+            {
+                let color = adapt_color_for_dark_canvas(rgb_to_rgba8(stroke), dark_canvas);
+                let cmd = match drawing.stroke_dash {
+                    ShapeStrokeDash::Solid => DisplayCommand::StrokePath {
+                        path: vpath.clone(),
+                        color,
+                        width_pt: drawing.stroke_width_pt,
+                    },
+                    ShapeStrokeDash::Dash => DisplayCommand::StrokePathStyled {
+                        path: vpath.clone(),
+                        color,
+                        width_pt: drawing.stroke_width_pt as f32,
+                        dash: StrokeDash::Dashed,
+                    },
+                    ShapeStrokeDash::Dot => DisplayCommand::StrokePathStyled {
+                        path: vpath.clone(),
+                        color,
+                        width_pt: drawing.stroke_width_pt as f32,
+                        dash: StrokeDash::Dotted,
+                    },
+                    ShapeStrokeDash::DashDot => DisplayCommand::StrokePathStyled {
+                        path: vpath.clone(),
+                        color,
+                        width_pt: drawing.stroke_width_pt as f32,
+                        dash: StrokeDash::DashDot,
+                    },
+                };
+                list.push(cmd);
+            }
         }
     }
 
@@ -4453,7 +4487,7 @@ fn paint_diagram_run(
     }
 }
 
-fn shape_stroke_dash_to_ir(dash: ShapeStrokeDash) -> StrokeDash {
+pub(crate) fn shape_stroke_dash_to_ir(dash: ShapeStrokeDash) -> StrokeDash {
     match dash {
         ShapeStrokeDash::Solid => StrokeDash::Solid,
         ShapeStrokeDash::Dash => StrokeDash::Dashed,
@@ -4482,7 +4516,22 @@ fn paint_single_diagram_shape(
     let effective_fill = shape
         .fill_color
         .map(|c| adapt_shading_for_dark_canvas(rgb_to_rgba8(c), dark_canvas));
-    if let Some(vpath) = &shape.vector_path {
+    if let Some(extras) = shape.style_extras.as_deref() {
+        crate::shape_paint::paint_shape_with_extras(
+            crate::shape_paint::ShapePaintArgs {
+                rect: shape.rect,
+                vpath: shape.vector_path.as_ref(),
+                fill_color: shape.fill_color,
+                shape_fill: shape.shape_fill.as_deref(),
+                stroke_color: shape.stroke_color,
+                stroke_width_pt: shape.stroke_width_pt,
+                stroke_dash: shape.stroke_dash,
+                extras,
+                dark_canvas,
+            },
+            list,
+        );
+    } else if let Some(vpath) = &shape.vector_path {
         if let Some(fill_color) = effective_fill {
             list.push(DisplayCommand::FillPath {
                 path: vpath.clone(),
@@ -4585,10 +4634,13 @@ fn paint_diagram_shapes_for_drawing(
                 attachment_card: None,
                 shape_fill: None,
                 text_warp: None,
+                style_extras: None,
             };
             paint_embedded_drawing_media(ctx, &pic_drawing, &img.embed_rel_id, list)?;
         }
-        if let Some(shape_fill) = shape.shape_fill.as_deref() {
+        if let Some(shape_fill) = shape.shape_fill.as_deref()
+            && (shape.style_extras.is_none() || matches!(shape_fill, ShapeFill::Blip { .. }))
+        {
             paint_shape_fill(
                 ctx,
                 shape.rect,
@@ -4598,6 +4650,11 @@ fn paint_diagram_shapes_for_drawing(
             )?;
         }
         paint_single_diagram_shape(shape, dark_canvas, Some(ctx.fonts), ctx.semantics.as_mut(), list);
+        if let Some(extras) = shape.style_extras.as_deref()
+            && !extras.composite_textbox_blocks.is_empty()
+        {
+            paint_blocks(ctx, &extras.composite_textbox_blocks, 1, list)?;
+        }
     }
     Ok(())
 }
@@ -4608,7 +4665,9 @@ fn paint_diagram_shape_slice(
     list: &mut PageDisplayList,
 ) {
     for shape in shapes {
-        if let Some(shape_fill) = shape.shape_fill.as_deref() {
+        if let Some(shape_fill) = shape.shape_fill.as_deref()
+            && shape.style_extras.is_none()
+        {
             paint_procedural_shape_fill(shape.rect, shape.vector_path.as_ref(), shape_fill, list);
         }
         paint_single_diagram_shape(shape, dark_canvas, None, None, list);
@@ -5116,8 +5175,16 @@ fn paint_shape_fill(
     }
     match fill {
         ShapeFill::LinearGradient { .. }
-        | ShapeFill::RadialGradient { .. }
-        | ShapeFill::Pattern { .. } => {
+        | ShapeFill::RadialGradient { .. } => {
+            paint_procedural_shape_fill(rect, vector_path, fill, list);
+        }
+        ShapeFill::Pattern { preset, .. } => {
+            if !crate::fills::is_supported_preset_pattern(preset) {
+                ctx.record_diag(
+                    FidelityDiagnosticKind::UnsupportedFillPattern,
+                    "pattern_fallback_pct",
+                );
+            }
             paint_procedural_shape_fill(rect, vector_path, fill, list);
         }
         ShapeFill::Blip {
@@ -5229,6 +5296,7 @@ fn paint_list_bullet_image(
         attachment_card: None,
         shape_fill: None,
         text_warp: None,
+        style_extras: None,
     };
     paint_embedded_drawing_media(ctx, &bullet_drawing, &bullet_img.rel_id, list)
 }
@@ -6700,7 +6768,7 @@ fn emit_squiggle(sq: &PositionedProofSpan, dark_canvas: bool, list: &mut PageDis
     });
 }
 
-fn fill_positive_rect(rect: kurbo::Rect, color: Rgba8, list: &mut PageDisplayList) {
+pub(crate) fn fill_positive_rect(rect: kurbo::Rect, color: Rgba8, list: &mut PageDisplayList) {
     if rect.width() > 0.0 && rect.height() > 0.0 && color.a > 0 {
         list.push(DisplayCommand::FillRect { rect, color });
     }
@@ -6829,7 +6897,7 @@ pub fn adapt_paper_color_for_dark_canvas(paper_color: Rgba8, dark_canvas: bool) 
     Rgba8::rgba(r, g, b, paper_color.a)
 }
 
-fn adapt_shading_for_dark_canvas(color: Rgba8, dark_canvas: bool) -> Rgba8 {
+pub(crate) fn adapt_shading_for_dark_canvas(color: Rgba8, dark_canvas: bool) -> Rgba8 {
     if !dark_canvas || color.a == 0 {
         return color;
     }
@@ -7008,6 +7076,7 @@ mod tests {
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         };
 
         let d1 = make_drawing(kurbo::Rect::new(72.0, 72.0, 152.0, 112.0), 0.0, false);
@@ -9600,6 +9669,7 @@ mod tests {
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         };
         let rel_id = layout_fx.pages[0]
             .columns
@@ -9741,6 +9811,7 @@ mod tests {
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         };
 
         let mut list_solid = PageDisplayList::new(0, 612.0, 792.0).unwrap();
@@ -10369,6 +10440,7 @@ mod tests {
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         };
         let mut list = PageDisplayList::new(0, 612.0, 792.0).unwrap();
         paint_embedded_drawing_media(&mut ctx, &drawing, &rid, &mut list)
@@ -10442,7 +10514,7 @@ mod tests {
         let doc_xml = format!(
             r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}" xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:pic="{PIC_NS}"><w:body>
                 <w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Missing"/><a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Missing"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rMissing"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
-                <w:sectPr><w:pgBorders><w:top w:val="apples" w:sz="12" w:space="4" w:color="000000"/></w:pgBorders><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+                <w:sectPr><w:pgBorders><w:top w:val="customArtClipBorder" w:sz="12" w:space="4" w:color="000000"/></w:pgBorders><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
             </w:body></w:document>"#
         );
         let styles_xml = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);

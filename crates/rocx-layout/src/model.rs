@@ -17,8 +17,12 @@ use serde::{Deserialize, Serialize};
 use crate::cascade::{TabStopLeader, UnderlineStyle, VerticalAlign};
 use crate::compat::CompatibilityModeClass;
 use crate::drawing::CropRectFraction;
+use crate::shape_geom::ShapeSubpath;
 use crate::smartart::DiagramShapeBox;
-use crate::text_effects::{EffectHashSink, LegacyTextEffects, TextEffectsSpec, TextWarpSpec};
+use crate::text_effects::{
+    EffectHashSink, LegacyTextEffects, ShapeEffectsSpec, TextEffectsSpec, TextOutlineCap,
+    TextOutlineCompound, TextOutlineDash, TextOutlineJoin, TextWarpSpec,
+};
 use crate::theme::RgbColor;
 
 /// Pattern preset parsed from `<w:shd w:val="..."/>` for non-solid hatches and stripes.
@@ -1492,6 +1496,64 @@ pub struct DrawingBox {
     pub shape_fill: Option<Box<ShapeFill>>,
     /// Optional DrawingML WordArt text warp (`a:bodyPr/a:prstTxWarp`).
     pub text_warp: Option<Arc<TextWarpSpec>>,
+    /// Optional extended DrawingML styling, subpaths, arrowheads, strokes, and effects.
+    pub style_extras: Option<Arc<DrawingStyleExtras>>,
+}
+
+/// Extended DrawingML styling, multi-subpath geometry, arrowheads, rich strokes, and
+/// shape/3D effects shared by [`DrawingBox`] and [`DiagramShapeBox`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawingStyleExtras {
+    pub fill_alpha: f32,
+    pub stroke_alpha: f32,
+    pub stroke_fill: Option<ShapeFill>,
+    pub stroke_cap: TextOutlineCap,
+    pub stroke_join: TextOutlineJoin,
+    pub stroke_compound: TextOutlineCompound,
+    pub stroke_prst_dash: Option<TextOutlineDash>,
+    pub stroke_custom_dash: Option<(Vec<f32>, f32)>,
+    pub subpaths: Vec<ShapeSubpath>,
+    pub arrowheads: Vec<DiagramShapeBox>,
+    pub effects: Option<ShapeEffectsSpec>,
+    pub composite_textbox_blocks: Arc<[BlockBox]>,
+}
+
+impl Default for DrawingStyleExtras {
+    fn default() -> Self {
+        Self {
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            stroke_fill: None,
+            stroke_cap: TextOutlineCap::Butt,
+            stroke_join: TextOutlineJoin::default(),
+            stroke_compound: TextOutlineCompound::Single,
+            stroke_prst_dash: None,
+            stroke_custom_dash: None,
+            subpaths: Vec::new(),
+            arrowheads: Vec::new(),
+            effects: None,
+            composite_textbox_blocks: Arc::from([]),
+        }
+    }
+}
+
+/// Translates geometric coordinates inside [`DrawingStyleExtras`] by `(dx, dy)` in page points.
+pub fn shift_drawing_style_extras(extras: &mut DrawingStyleExtras, dx: f64, dy: f64) {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    let tr = kurbo::Affine::translate((dx, dy));
+    for sub in &mut extras.subpaths {
+        sub.path.apply_affine(tr);
+    }
+    if !extras.arrowheads.is_empty() {
+        crate::smartart::shift_diagram_shapes(&mut extras.arrowheads, dx, dy);
+    }
+    if !extras.composite_textbox_blocks.is_empty() {
+        let mut blks: Vec<BlockBox> = extras.composite_textbox_blocks.iter().cloned().collect();
+        crate::section::shift_blocks_xy(&mut blks, dx, dy);
+        extras.composite_textbox_blocks = Arc::from(blks);
+    }
 }
 
 /// OMML equation layout box (Task 8).
@@ -2311,33 +2373,7 @@ fn hash_drawing_box(h: &mut LayoutHasher, d: &DrawingBox) {
         h.write_u8(0xE4);
         h.write_u64(d.diagram_shapes.len() as u64);
         for shape in d.diagram_shapes.iter() {
-            h.write_rect(shape.rect);
-            match &shape.vector_path {
-                None => h.write_u8(0),
-                Some(vp) => {
-                    h.write_u8(1);
-                    hash_bez_path(h, vp);
-                }
-            }
-            hash_opt_rgb(h, shape.fill_color);
-            hash_opt_rgb(h, shape.stroke_color);
-            h.write_f64(shape.stroke_width_pt);
-            h.write_u64(shape.runs.len() as u64);
-            for run in &shape.runs {
-                hash_run(h, run);
-            }
-            if let Some(fill) = &shape.shape_fill {
-                h.write_u8(0xE6);
-                hash_shape_fill(h, fill);
-            }
-            if shape.stroke_dash != ShapeStrokeDash::Solid {
-                h.write_u8(0xEA);
-                h.write_u8(shape.stroke_dash as u8);
-            }
-            if let Some(warp) = &shape.text_warp {
-                h.write_u8(0xED);
-                warp.update_hash(&mut LayoutEffectSink(h));
-            }
+            hash_diagram_shape_box(h, shape);
         }
     }
     // Hash `attachment_card` ONLY when `Some` so non-media golden hashes stay bit-identical.
@@ -2352,6 +2388,107 @@ fn hash_drawing_box(h: &mut LayoutHasher, d: &DrawingBox) {
     if let Some(warp) = &d.text_warp {
         h.write_u8(0xEE);
         warp.update_hash(&mut LayoutEffectSink(h));
+    }
+    if let Some(extras) = &d.style_extras {
+        h.write_u8(0xEF);
+        hash_drawing_style_extras(h, extras);
+    }
+}
+
+fn hash_diagram_shape_box(h: &mut LayoutHasher, shape: &DiagramShapeBox) {
+    h.write_rect(shape.rect);
+    match &shape.vector_path {
+        None => h.write_u8(0),
+        Some(vp) => {
+            h.write_u8(1);
+            hash_bez_path(h, vp);
+        }
+    }
+    hash_opt_rgb(h, shape.fill_color);
+    hash_opt_rgb(h, shape.stroke_color);
+    h.write_f64(shape.stroke_width_pt);
+    h.write_u64(shape.runs.len() as u64);
+    for run in &shape.runs {
+        hash_run(h, run);
+    }
+    if let Some(fill) = &shape.shape_fill {
+        h.write_u8(0xE6);
+        hash_shape_fill(h, fill);
+    }
+    if shape.stroke_dash != ShapeStrokeDash::Solid {
+        h.write_u8(0xEA);
+        h.write_u8(shape.stroke_dash as u8);
+    }
+    if let Some(warp) = &shape.text_warp {
+        h.write_u8(0xED);
+        warp.update_hash(&mut LayoutEffectSink(h));
+    }
+    if let Some(extras) = &shape.style_extras {
+        h.write_u8(0xEF);
+        hash_drawing_style_extras(h, extras);
+    }
+}
+
+fn hash_drawing_style_extras(h: &mut LayoutHasher, extras: &DrawingStyleExtras) {
+    h.write_f32(extras.fill_alpha);
+    h.write_f32(extras.stroke_alpha);
+    match &extras.stroke_fill {
+        None => h.write_u8(0),
+        Some(f) => {
+            h.write_u8(1);
+            hash_shape_fill(h, f);
+        }
+    }
+    h.write_u8(extras.stroke_cap as u8);
+    match extras.stroke_join {
+        TextOutlineJoin::Round => h.write_u8(0),
+        TextOutlineJoin::Bevel => h.write_u8(1),
+        TextOutlineJoin::Miter { limit } => {
+            h.write_u8(2);
+            h.write_f32(limit);
+        }
+    }
+    h.write_u8(extras.stroke_compound as u8);
+    match extras.stroke_prst_dash {
+        None => h.write_u8(0),
+        Some(d) => {
+            h.write_u8(1);
+            h.write_u8(d as u8);
+        }
+    }
+    match &extras.stroke_custom_dash {
+        None => h.write_u8(0),
+        Some((segs, phase)) => {
+            h.write_u8(1);
+            h.write_f32(*phase);
+            h.write_u64(segs.len() as u64);
+            for &s in segs {
+                h.write_f32(s);
+            }
+        }
+    }
+    h.write_u64(extras.subpaths.len() as u64);
+    for sub in &extras.subpaths {
+        h.write_u8(sub.fill_mode as u8);
+        h.write_u8(u8::from(sub.stroke));
+        hash_bez_path(h, &sub.path);
+    }
+    h.write_u64(extras.arrowheads.len() as u64);
+    for ah in &extras.arrowheads {
+        hash_diagram_shape_box(h, ah);
+    }
+    match &extras.effects {
+        None => h.write_u8(0),
+        Some(fx) => {
+            h.write_u8(1);
+            fx.update_hash(&mut LayoutEffectSink(h));
+        }
+    }
+    if !extras.composite_textbox_blocks.is_empty() {
+        h.write_u8(1);
+        hash_blocks(h, &extras.composite_textbox_blocks);
+    } else {
+        h.write_u8(0);
     }
 }
 
@@ -2948,6 +3085,7 @@ mod tests {
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         };
         let make_page = |db: DrawingBox| {
             let mut page = sample_page(base_paragraph());

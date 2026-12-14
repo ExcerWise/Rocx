@@ -12,7 +12,8 @@ use unicode_script::Script;
 
 use crate::cascade::{UnderlineStyle, VerticalAlign};
 use crate::model::{
-    GlyphPositionSlot, PositionedRun, PositionedRunExtras, PositionedRunKind, ShapeFill,
+    DrawingStyleExtras, GlyphPositionSlot, PositionedRun, PositionedRunExtras, PositionedRunKind,
+    ShapeFill, shift_drawing_style_extras,
 };
 use crate::text_effects::{LegacyTextEffects, TextWarpSpec};
 use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade};
@@ -59,6 +60,8 @@ pub struct DiagramShapeBox {
     pub shape_fill: Option<Box<ShapeFill>>,
     /// Optional DrawingML WordArt text warp (`a:bodyPr/a:prstTxWarp`).
     pub text_warp: Option<Arc<TextWarpSpec>>,
+    /// Optional extended DrawingML styling, subpaths, arrowheads, strokes, effects, and textbox blocks.
+    pub style_extras: Option<Arc<DrawingStyleExtras>>,
 }
 
 /// Shifts a slice of [`DiagramShapeBox`]es by `(dx, dy)` in page points.
@@ -84,6 +87,9 @@ pub(crate) fn shift_diagram_shapes(shapes: &mut [DiagramShapeBox], dx: f64, dy: 
                 g.x_pt += dx as f32;
                 g.y_pt += dy as f32;
             }
+        }
+        if let Some(ex) = &mut shape.style_extras {
+            shift_drawing_style_extras(Arc::make_mut(ex), dx, dy);
         }
     }
 }
@@ -446,6 +452,7 @@ fn rounded_card_box(
         image: None,
         shape_fill: None,
         text_warp: None,
+        style_extras: None,
     }
 }
 
@@ -487,6 +494,7 @@ fn build_arrow_shapes(from: Point, to: Point, color: RgbColor) -> Vec<DiagramSha
             image: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         },
         DiagramShapeBox {
             rect: head.bounding_box(),
@@ -499,6 +507,7 @@ fn build_arrow_shapes(from: Point, to: Point, color: RgbColor) -> Vec<DiagramSha
             image: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         },
     ]
 }
@@ -748,6 +757,7 @@ fn collect_hier_shapes(
             image: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         });
         collect_hier_shapes(child, ctx, connectors, cards);
     }
@@ -829,6 +839,7 @@ fn synthesize_matrix(
             image: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         });
     }
 
@@ -901,6 +912,7 @@ fn synthesize_pyramid(
             image: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         });
     }
     out

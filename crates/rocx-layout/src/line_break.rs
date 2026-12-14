@@ -1216,6 +1216,8 @@ pub(crate) struct StoryFragmentOpts<'a> {
     pub(crate) is_pass_two: bool,
     pub(crate) note_ctx: NoteMarkContext<'a>,
     pub(crate) vertical_mode: VerticalLayoutMode,
+    pub(crate) font_scale: f32,
+    pub(crate) ln_spc_reduction: f32,
 }
 
 pub(crate) fn build_pending_items_for_blocks(
@@ -1282,16 +1284,28 @@ fn build_pending_items_with_depth(
                     bibliography: Some(env.read.bibliography),
                     extra_citation_tags: &mut extra_citations,
                 };
-                let (pieces, citation_positions) =
+                let (mut pieces, citation_positions) =
                     resolve_paragraph_tokens_with_citation_positions(&pre.walked, &mut eval_ctx);
+                let scaled_pre;
+                let eff_pre = if (opts.font_scale - 1.0).abs() > 1e-4
+                    || opts.ln_spc_reduction.abs() > 1e-4
+                {
+                    let mut p = (**pre).clone();
+                    scale_para_for_autofit(&mut p.para_style, opts.font_scale, opts.ln_spc_reduction);
+                    scale_pieces_font_size(&mut pieces, opts.font_scale);
+                    scaled_pre = p;
+                    &scaled_pre
+                } else {
+                    pre.as_ref()
+                };
                 let drop_cap_body_line_h_pt = drop_cap_ref_body_line_h(
-                    &pre.para_style,
+                    &eff_pre.para_style,
                     prewalked.get(blk_idx + 1),
                     env.read.measurer,
                     None,
                 );
                 let built = build_paragraph_lines(BuildParagraphInput {
-                    pre,
+                    pre: eff_pre,
                     pieces: &pieces,
                     marker: marker.as_ref(),
                     tc_entries: extra_tc,
@@ -1409,6 +1423,49 @@ struct UnboundedStoryResult {
     cited_tags: Vec<String>,
     frame_anchors: Vec<FrameAnchorEntry>,
     float_tables: Vec<HfFloatingTableEntry>,
+}
+
+fn scale_para_for_autofit(
+    para: &mut ResolvedParagraphStyle,
+    font_scale: f32,
+    ln_spc_reduction: f32,
+) {
+    let fs = font_scale.clamp(0.05, 2.0);
+    let sp_mult = (1.0 - f64::from(ln_spc_reduction)).clamp(0.05, 1.0);
+    para.default_run_style.font_size_pt =
+        (para.default_run_style.font_size_pt * fs).clamp(1.0, 400.0);
+    para.space_before_pt *= f64::from(fs);
+    para.space_after_pt *= f64::from(fs);
+    match para.line_spacing.rule {
+        LineSpacingRule::Auto => {
+            para.line_spacing.value = (para.line_spacing.value * sp_mult).max(24.0);
+        }
+        LineSpacingRule::Exact | LineSpacingRule::AtLeast => {
+            para.line_spacing.value =
+                (para.line_spacing.value * f64::from(fs) * sp_mult).max(1.0);
+        }
+    }
+}
+
+fn scale_pieces_font_size(pieces: &mut [ResolvedInlinePiece], font_scale: f32) {
+    let fs = font_scale.clamp(0.05, 2.0);
+    for piece in pieces {
+        let style = match piece {
+            ResolvedInlinePiece::Text { style, .. }
+            | ResolvedInlinePiece::Hidden { style, .. }
+            | ResolvedInlinePiece::Tab { style, .. }
+            | ResolvedInlinePiece::Break { style, .. }
+            | ResolvedInlinePiece::SoftHyphen { style, .. }
+            | ResolvedInlinePiece::Drawing { style, .. }
+            | ResolvedInlinePiece::Math { style, .. }
+            | ResolvedInlinePiece::AttachmentCard { style, .. }
+            | ResolvedInlinePiece::Ruby { style, .. }
+            | ResolvedInlinePiece::NoteReference { style, .. }
+            | ResolvedInlinePiece::NoteSeparator { style, .. }
+            | ResolvedInlinePiece::BidiControl { style, .. } => style,
+        };
+        style.font_size_pt = (style.font_size_pt * fs).clamp(1.0, 400.0);
+    }
 }
 
 /// Header/footer unbounded story layout output, including flow blocks and floating anchors.
@@ -2791,9 +2848,7 @@ pub(crate) fn build_paragraph_lines(
     let active_piece_idx = std::cell::Cell::new(0usize);
     let mut tbx_citation_tags: Vec<(usize, String)> = Vec::new();
     let mut layout_tbx = |txbx_content: &OoxmlElement,
-                          inner_w: f64,
-                          next_depth: usize,
-                          vert_mode: VerticalLayoutMode|
+                          params: crate::drawing::TextboxLayoutParams|
      -> Vec<BlockBox> {
         let Some(env_read) = read_env else {
             return Vec::new();
@@ -2814,15 +2869,17 @@ pub(crate) fn build_paragraph_lines(
             &story_blocks,
             StoryFragmentOpts {
                 part_id: &part_id,
-                col_width: inner_w,
+                col_width: params.inner_w,
                 page_info: effective_page_info,
                 settlement,
                 is_pass_two,
                 note_ctx: NoteMarkContext::default(),
-                vertical_mode: vert_mode,
+                vertical_mode: params.vert_mode,
+                font_scale: params.font_scale,
+                ln_spc_reduction: params.ln_spc_reduction,
             },
             &mut flow_ctx,
-            next_depth,
+            params.next_depth,
             None,
         ) {
                 Ok(out) => {
@@ -11485,6 +11542,8 @@ fn build_note_queue(
                     active_note_id: Some((is_footnote, entry.id)),
                 },
                 vertical_mode: VerticalLayoutMode::Horizontal,
+                font_scale: 1.0,
+                ln_spc_reduction: 0.0,
             },
             &mut env,
         )?;
@@ -15217,6 +15276,7 @@ fn paginate_frame_pr_group(
         attachment_card: None,
         shape_fill: None,
         text_warp: None,
+        style_extras: None,
     });
     ap.floating_anchors.push(AnchorPlacement {
         node_id: first_p.paragraph_id,
@@ -20467,6 +20527,8 @@ fn fill_single_vertical_linked_box(
                         is_pass_two: pass.is_pass_two,
                         note_ctx: NoteMarkContext::default(),
                         vertical_mode: vert_mode,
+                        font_scale: 1.0,
+                        ln_spc_reduction: 0.0,
                     },
                     &mut flow_ctx,
                     1,
@@ -20535,14 +20597,7 @@ fn fill_single_linked_box(
     cursor: &mut LinkedFillCursor,
 ) -> Result<(Arc<[BlockBox]>, bool), LayoutError> {
     let props = wsp_opt.map_or_else(
-        || crate::drawing::TextboxBodyProps {
-            l_ins: 7.2,
-            t_ins: 3.6,
-            r_ins: 7.2,
-            b_ins: 3.6,
-            valign: TextboxVAlign::Top,
-            vert: rocx_fonts::BodyTextVertical::Horz,
-        },
+        crate::drawing::TextboxBodyProps::default,
         parse_textbox_body_layout_props,
     );
     let vert_mode = props.vert.to_layout_mode();
@@ -20645,6 +20700,8 @@ fn fill_single_linked_box(
                         is_pass_two: pass.is_pass_two,
                         note_ctx: NoteMarkContext::default(),
                         vertical_mode: VerticalLayoutMode::Horizontal,
+                        font_scale: 1.0,
+                        ln_spc_reduction: 0.0,
                     },
                     &mut flow_ctx,
                     1,
@@ -20904,14 +20961,7 @@ fn settle_stale_unlinked_box(
         .and_then(|tx| find_direct_local_el(tx, "txbxContent"));
     let (blocks, has_overflow) = if let Some(tc) = txbx_content {
         let props = wsp_opt.map_or_else(
-            || crate::drawing::TextboxBodyProps {
-                l_ins: 7.2,
-                t_ins: 3.6,
-                r_ins: 7.2,
-                b_ins: 3.6,
-                valign: TextboxVAlign::Top,
-                vert: rocx_fonts::BodyTextVertical::Horz,
-            },
+            crate::drawing::TextboxBodyProps::default,
             parse_textbox_body_layout_props,
         );
         let inner_w = (rect.width() - props.l_ins - props.r_ins).max(1.0);
@@ -20956,6 +21006,8 @@ fn settle_stale_unlinked_box(
                 is_pass_two: pass.is_pass_two,
                 note_ctx: NoteMarkContext::default(),
                 vertical_mode: vert_mode,
+                font_scale: 1.0,
+                ln_spc_reduction: 0.0,
             },
             &mut flow_ctx,
             1,

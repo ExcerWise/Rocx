@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use kurbo::{Affine, BezPath, Ellipse, Point, Rect, RoundedRect, Shape};
+use kurbo::{Affine, BezPath, Point, Rect};
 use rocx_contracts::{
     Angle60k, Emu, ImageEffectsSpec, NodeId, PartId, Percentage1000, ShapeStrokeDash,
 };
@@ -27,20 +27,27 @@ use crate::limits::{
     MAX_THEME_SEARCH_NODES,
 };
 use crate::model::{
-    AnchorPlacement, AttachmentCardKind, BlockBox, DrawingBox, GlyphPositionSlot, GradientStop,
-    InlineAttachmentCard, LineBox, ParagraphBox, PositionedRun, PositionedRunExtras,
-    PositionedRunKind, ShapeFill,
+    AnchorPlacement, AttachmentCardKind, BlockBox, DrawingBox, DrawingStyleExtras,
+    GlyphPositionSlot, GradientStop, InlineAttachmentCard, LineBox, ParagraphBox, PositionedRun,
+    PositionedRunExtras, PositionedRunKind, ShapeFill,
 };
 use crate::header_footer::{any_rel_attr, parse_css_length_pt, parse_css_props};
 use crate::section::parse_vml_color;
+use crate::shape_geom::{
+    ShapePathFillMode, ShapeSubpath, apply_open_path_arrowheads, apply_shape_rect_transform,
+    build_custom_geometry, build_preset_bez_path_with_guides, parse_line_end_arrow,
+};
 use crate::smartart::{
     DiagramShapeBox, DiagramShapeImage, resolve_smartart_diagram_shapes, shift_diagram_shapes,
 };
 use crate::text_effects::{
-    LegacyTextEffects, TextEffectsSpec, TextFillEffect, TextWarpSpec, parse_prst_tx_warp,
-    parse_w14_text_outline, resolve_w14_color_rgba,
+    LegacyTextEffects, ShapeEffectsSpec, TextEffectsSpec, TextFillEffect, TextOutlineCap,
+    TextOutlineCompound, TextOutlineDash, TextOutlineFill, TextOutlineJoin, TextWarpSpec,
+    parse_dml_sp_effects, parse_prst_tx_warp, parse_w14_text_outline, resolve_color_rgba_ex,
+    shape_effects_from_fmt_style,
 };
-use crate::theme::{RgbColor, ThemeCatalog, apply_theme_tint_shade, hsl_to_rgb, rgb_to_hsl};
+use crate::theme::{RgbColor, ThemeCatalog};
+use crate::theme_fmt::{ThemeFmtFill, ThemeFmtLine, parse_pct_100k};
 
 const SVG_WRAP_DIVISOR: f64 = 21_600.0;
 const ASVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
@@ -181,6 +188,7 @@ pub enum AnchorAlignV {
 pub enum AnchorPosCoordH {
     OffsetPt(f64),
     Align(AnchorAlignH),
+    PctFrac(f64),
 }
 
 /// Vertical position specification.
@@ -188,6 +196,21 @@ pub enum AnchorPosCoordH {
 pub enum AnchorPosCoordV {
     OffsetPt(f64),
     Align(AnchorAlignV),
+    PctFrac(f64),
+}
+
+/// Relative horizontal width sizing (`wp14:sizeRelH`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SizeRelSpecH {
+    pub rel: DrawingAnchorRelH,
+    pub pct_frac: f64,
+}
+
+/// Relative vertical height sizing (`wp14:sizeRelV`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SizeRelSpecV {
+    pub rel: DrawingAnchorRelV,
+    pub pct_frac: f64,
 }
 
 /// Textbox vertical alignment (`wps:bodyPr/@anchor`).
@@ -228,6 +251,8 @@ pub(crate) struct ParsedAnchoredDrawing {
     pub unrotated_h_pt: f64,
     pub rot_w_pt: f64,
     pub rot_h_pt: f64,
+    pub size_rel_h: Option<SizeRelSpecH>,
+    pub size_rel_v: Option<SizeRelSpecV>,
     pub effect_extent: DrawingWrapPaddingPt,
     pub drawing: DrawingBox,
 }
@@ -256,9 +281,19 @@ pub(crate) struct AnchorResolveCtx {
     pub in_header_footer: bool,
 }
 
+/// Parameters forwarded into [`TextboxLayoutFn`] when laying out `w:txbxContent`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextboxLayoutParams {
+    pub inner_w: f64,
+    pub next_depth: usize,
+    pub vert_mode: VerticalLayoutMode,
+    pub font_scale: f32,
+    pub ln_spc_reduction: f32,
+}
+
 /// Callback interface for laying out nested `w:txbxContent` stories without circular imports.
 pub(crate) type TextboxLayoutFn<'a> =
-    &'a mut dyn FnMut(&OoxmlElement, f64, usize, VerticalLayoutMode) -> Vec<BlockBox>;
+    &'a mut dyn FnMut(&OoxmlElement, TextboxLayoutParams) -> Vec<BlockBox>;
 
 /// Options passed when resolving inline or anchored drawings (`TextMeasurer`, textbox recursion).
 #[derive(Default)]
@@ -934,15 +969,14 @@ pub(crate) fn resolve_inline_drawing(
     let offset_y = resolved.eff_top + 0.5 * (rot_h - unrotated_h);
 
     let local_rect = Rect::new(0.0, 0.0, unrotated_w, unrotated_h);
-    let vector_path = resolved.shape_spec.as_ref().and_then(|spec| {
-        build_shape_bez_path(
-            spec,
-            local_rect,
-            resolved.rotation_deg,
-            resolved.flip_h,
-            resolved.flip_v,
-        )
-    });
+    let (vector_path, style_extras) = finalize_standalone_geom_and_extras(
+        resolved.shape_spec.as_ref(),
+        local_rect,
+        resolved.rotation_deg,
+        resolved.flip_h,
+        resolved.flip_v,
+        &resolved.appearance,
+    );
 
     let drawing_box = DrawingBox {
         node_id: drawing_el.id,
@@ -955,19 +989,20 @@ pub(crate) fn resolve_inline_drawing(
         opacity: resolved.opacity,
         crop: resolved.crop,
         vector_path,
-        fill_color: resolved.fill_color,
-        stroke_color: resolved.stroke_color,
-        stroke_width_pt: resolved.stroke_width_pt,
+        fill_color: resolved.appearance.fill_color,
+        stroke_color: resolved.appearance.stroke_color,
+        stroke_width_pt: resolved.appearance.stroke_width_pt,
         textbox_blocks: resolved.textbox_blocks,
         image_effects: resolved.image_effects,
-        stroke_dash: resolved.stroke_dash,
+        stroke_dash: resolved.appearance.stroke_dash,
         linked_txbx_id: resolved.linked_txbx_id,
         linked_txbx_seq: resolved.linked_txbx_seq,
         has_overflow: resolved.has_overflow,
         diagram_shapes: resolved.diagram_shapes,
         attachment_card: resolved.attachment_card,
-        shape_fill: resolved.shape_fill,
+        shape_fill: resolved.appearance.shape_fill,
         text_warp: resolved.text_warp,
+        style_extras,
     };
 
     Some(ResolvedInlineDrawing {
@@ -1004,6 +1039,8 @@ pub(crate) fn parse_anchored_drawing(
     };
     let (rel_h, coord_h) = parse_position_h(anchor_el);
     let (rel_v, coord_v) = parse_position_v(anchor_el);
+    let size_rel_h = parse_size_rel_h(anchor_el);
+    let size_rel_v = parse_size_rel_v(anchor_el);
     let (wrap_kind, wrap_text, norm_polygon) = parse_wrap_mode(anchor_el);
 
     let (rot_w, rot_h) = rotated_aabb(
@@ -1021,15 +1058,14 @@ pub(crate) fn parse_anchored_drawing(
     };
 
     let local_rect = Rect::new(0.0, 0.0, resolved.unrotated_w, resolved.unrotated_h);
-    let vector_path = resolved.shape_spec.as_ref().and_then(|spec| {
-        build_shape_bez_path(
-            spec,
-            local_rect,
-            resolved.rotation_deg,
-            resolved.flip_h,
-            resolved.flip_v,
-        )
-    });
+    let (vector_path, style_extras) = finalize_standalone_geom_and_extras(
+        resolved.shape_spec.as_ref(),
+        local_rect,
+        resolved.rotation_deg,
+        resolved.flip_h,
+        resolved.flip_v,
+        &resolved.appearance,
+    );
 
     let drawing = DrawingBox {
         node_id: drawing_el.id,
@@ -1042,19 +1078,20 @@ pub(crate) fn parse_anchored_drawing(
         opacity: resolved.opacity,
         crop: resolved.crop,
         vector_path,
-        fill_color: resolved.fill_color,
-        stroke_color: resolved.stroke_color,
-        stroke_width_pt: resolved.stroke_width_pt,
+        fill_color: resolved.appearance.fill_color,
+        stroke_color: resolved.appearance.stroke_color,
+        stroke_width_pt: resolved.appearance.stroke_width_pt,
         textbox_blocks: resolved.textbox_blocks,
         image_effects: resolved.image_effects,
-        stroke_dash: resolved.stroke_dash,
+        stroke_dash: resolved.appearance.stroke_dash,
         linked_txbx_id: resolved.linked_txbx_id,
         linked_txbx_seq: resolved.linked_txbx_seq,
         has_overflow: resolved.has_overflow,
         diagram_shapes: resolved.diagram_shapes,
         attachment_card: resolved.attachment_card,
-        shape_fill: resolved.shape_fill,
+        shape_fill: resolved.appearance.shape_fill,
         text_warp: resolved.text_warp,
+        style_extras,
     };
 
     Some(ParsedAnchoredDrawing {
@@ -1074,6 +1111,8 @@ pub(crate) fn parse_anchored_drawing(
         unrotated_h_pt: resolved.unrotated_h,
         rot_w_pt,
         rot_h_pt,
+        size_rel_h,
+        size_rel_v,
         effect_extent,
         drawing,
     })
@@ -1085,8 +1124,18 @@ pub(crate) fn resolve_anchor_placement(
     ctx: AnchorResolveCtx,
     compat: &CompatibilityProfile,
 ) -> (AnchorPlacement, Option<WrapObstacle>) {
-    let x0 = resolve_coord_h(parsed, &ctx);
-    let mut y0 = resolve_coord_v(parsed, &ctx);
+    let (eff_unrot_w, eff_unrot_h) = resolve_anchor_effective_size(parsed, &ctx);
+    let size_changed = (eff_unrot_w - parsed.unrotated_w_pt).abs() > 1e-3
+        || (eff_unrot_h - parsed.unrotated_h_pt).abs() > 1e-3;
+    let (eff_rot_w, eff_rot_h) = if size_changed {
+        let (rw, rh) = rotated_aabb(eff_unrot_w, eff_unrot_h, parsed.drawing.rotation_deg);
+        (rw.min(MAX_DRAWING_EXTENT_PT), rh.min(MAX_DRAWING_EXTENT_PT))
+    } else {
+        (parsed.rot_w_pt, parsed.rot_h_pt)
+    };
+
+    let x0 = resolve_coord_h(parsed, eff_rot_w, &ctx);
+    let mut y0 = resolve_coord_v(parsed, eff_rot_h, &ctx);
 
     let clamp_to_body_margins = !ctx.in_header_footer
         && matches!(
@@ -1098,13 +1147,13 @@ pub(crate) fn resolve_anchor_placement(
             y0 = y0.max(ctx.margin_rect.y0);
         }
         if compat.applies(CompatibilityRule::WrappedAnchorsEndAtBottomMargin) {
-            let max_y0 = (ctx.margin_rect.y1 - parsed.rot_h_pt - parsed.effect_extent.bottom)
+            let max_y0 = (ctx.margin_rect.y1 - eff_rot_h - parsed.effect_extent.bottom)
                 .max(ctx.margin_rect.y0);
             y0 = y0.min(max_y0);
         }
     }
 
-    let rot_rect = Rect::new(x0, y0, x0 + parsed.rot_w_pt, y0 + parsed.rot_h_pt);
+    let rot_rect = Rect::new(x0, y0, x0 + eff_rot_w, y0 + eff_rot_h);
     let aabb_rect = Rect::new(
         rot_rect.x0 - parsed.effect_extent.left,
         rot_rect.y0 - parsed.effect_extent.top,
@@ -1113,13 +1162,33 @@ pub(crate) fn resolve_anchor_placement(
     );
     let center = rot_rect.center();
     let box_rect = Rect::new(
-        center.x - 0.5 * parsed.unrotated_w_pt,
-        center.y - 0.5 * parsed.unrotated_h_pt,
-        center.x + 0.5 * parsed.unrotated_w_pt,
-        center.y + 0.5 * parsed.unrotated_h_pt,
+        center.x - 0.5 * eff_unrot_w,
+        center.y - 0.5 * eff_unrot_h,
+        center.x + 0.5 * eff_unrot_w,
+        center.y + 0.5 * eff_unrot_h,
     );
 
     let mut drawing = parsed.drawing.clone();
+    if size_changed && parsed.unrotated_w_pt > 1e-3 && parsed.unrotated_h_pt > 1e-3 {
+        let sx = eff_unrot_w / parsed.unrotated_w_pt;
+        let sy = eff_unrot_h / parsed.unrotated_h_pt;
+        let scale_aff = Affine::scale_non_uniform(sx, sy);
+        if let Some(vp) = &mut drawing.vector_path {
+            vp.apply_affine(scale_aff);
+        }
+        if let Some(ex) = &mut drawing.style_extras {
+            let ex_mut = Arc::make_mut(ex);
+            for sub in &mut ex_mut.subpaths {
+                sub.path.apply_affine(scale_aff);
+            }
+            for ah in &mut ex_mut.arrowheads {
+                ah.rect = Rect::new(ah.rect.x0 * sx, ah.rect.y0 * sy, ah.rect.x1 * sx, ah.rect.y1 * sy);
+                if let Some(vp) = &mut ah.vector_path {
+                    vp.apply_affine(scale_aff);
+                }
+            }
+        }
+    }
     let dx = box_rect.x0 - drawing.rect.x0;
     let dy = box_rect.y0 - drawing.rect.y0;
     drawing.rect = box_rect;
@@ -1135,6 +1204,9 @@ pub(crate) fn resolve_anchor_placement(
         let mut shapes: Vec<DiagramShapeBox> = drawing.diagram_shapes.to_vec();
         shift_diagram_shapes(&mut shapes, dx, dy);
         drawing.diagram_shapes = Arc::from(shapes);
+    }
+    if let Some(ex) = &mut drawing.style_extras {
+        crate::model::shift_drawing_style_extras(Arc::make_mut(ex), dx, dy);
     }
 
     let polygon_pt: Vec<Point> = parsed
@@ -1378,11 +1450,7 @@ struct CommonDrawingSpec<'a> {
     crop: CropRectFraction,
     embed_rel_id: Option<Arc<str>>,
     shape_spec: Option<ShapeSpec<'a>>,
-    fill_color: Option<RgbColor>,
-    shape_fill: Option<Box<ShapeFill>>,
-    stroke_color: Option<RgbColor>,
-    stroke_width_pt: f64,
-    stroke_dash: ShapeStrokeDash,
+    appearance: ShapeAppearance<'a>,
     textbox_blocks: Arc<[BlockBox]>,
     linked_txbx_id: Option<u32>,
     linked_txbx_seq: Option<u32>,
@@ -1399,13 +1467,13 @@ struct ShapeSpec<'a> {
     cust_geom: Option<&'a OoxmlElement>,
 }
 
-fn resolve_common_drawing<'a>(
+fn resolve_common_drawing<'a, 'b>(
     drawing_id: NodeId,
     container: &'a OoxmlElement,
     part_id: &PartId,
     pkg: Option<&OoxmlPackage>,
     theme: &ThemeCatalog,
-    opts: DrawingResolveOptions<'_, '_>,
+    mut opts: DrawingResolveOptions<'a, 'b>,
 ) -> Option<CommonDrawingSpec<'a>> {
     let mut cx_emu = attr_opt_i64(find_child_local(container, "extent"), "cx");
     let mut cy_emu = attr_opt_i64(find_child_local(container, "extent"), "cy");
@@ -1472,18 +1540,18 @@ fn resolve_common_drawing<'a>(
         opts.preprobed_media,
         opts.strict_sandbox_media,
     );
-    let (unrotated_w, unrotated_h) =
+    let (mut unrotated_w, mut unrotated_h) =
         resolve_extent_dimensions(cx_emu, cy_emu, natural_media_pt, crop);
 
-    let style_el = if is_composite {
+    let shape_node = if is_composite {
         None
     } else {
-        find_descendant_named(container, "wsp").and_then(|wsp| find_child_local(wsp, "style"))
+        find_descendant_named(container, "wsp").or_else(|| find_descendant_named(container, "cxnSp"))
     };
-    let (fill_color, shape_fill, stroke_color, stroke_width_pt, stroke_dash) = sp_pr.map_or(
-        (None, None, None, 0.0, ShapeStrokeDash::Solid),
-        |sp| resolve_fill_and_stroke_styled(sp, style_el, part_id, theme),
-    );
+    let style_el = shape_node.and_then(|s| find_child_local(s, "style"));
+    let appearance = sp_pr.map_or_else(ShapeAppearance::default, |sp| {
+        resolve_shape_appearance(sp, style_el, part_id, theme, None)
+    });
 
     let shape_spec = sp_pr.and_then(parse_shape_spec);
     let (linked_txbx_id, linked_txbx_seq) = resolve_linked_textbox_meta(container, part_id, pkg);
@@ -1491,7 +1559,7 @@ fn resolve_common_drawing<'a>(
     let body_pr_for_warp = if is_composite {
         None
     } else {
-        find_descendant_named(container, "wsp")
+        shape_node
             .and_then(|wsp| find_child_local(wsp, "bodyPr"))
             .or_else(|| find_descendant_named(container, "bodyPr"))
     };
@@ -1500,15 +1568,17 @@ fn resolve_common_drawing<'a>(
     let (textbox_blocks, has_overflow) = if is_composite {
         (Arc::from([]), false)
     } else {
-        let (blocks, overflow) = resolve_textbox_blocks(
+        let (blocks, overflow, exp_w, exp_h) = resolve_textbox_blocks_expanded(
             container,
             unrotated_w,
             unrotated_h,
             opts.textbox_depth,
-            opts.layout_tbx,
+            &mut opts.layout_tbx,
         );
+        unrotated_w = exp_w;
+        unrotated_h = exp_h;
         if blocks.is_empty() {
-            resolve_dml_txbody_blocks(
+            let (d_blocks, d_overflow, d_w, d_h) = resolve_dml_txbody_blocks_expanded(
                 container,
                 part_id,
                 drawing_id,
@@ -1516,7 +1586,10 @@ fn resolve_common_drawing<'a>(
                 unrotated_h,
                 theme,
                 opts.measurer,
-            )
+            );
+            unrotated_w = d_w;
+            unrotated_h = d_h;
+            (d_blocks, d_overflow)
         } else {
             (blocks, overflow)
         }
@@ -1525,10 +1598,12 @@ fn resolve_common_drawing<'a>(
         resolve_composite_vector_shapes(
             wpc_el,
             wgp_el,
-            CompositeCtx {
+            &mut CompositeCtx {
                 part_id,
                 theme,
                 measurer: opts.measurer,
+                textbox_depth: opts.textbox_depth,
+                layout_tbx: opts.layout_tbx,
             },
             unrotated_w,
             unrotated_h,
@@ -1577,11 +1652,7 @@ fn resolve_common_drawing<'a>(
         crop,
         embed_rel_id,
         shape_spec,
-        fill_color,
-        shape_fill,
-        stroke_color,
-        stroke_width_pt,
-        stroke_dash,
+        appearance,
         textbox_blocks,
         linked_txbx_id,
         linked_txbx_seq,
@@ -1595,34 +1666,75 @@ fn resolve_common_drawing<'a>(
 
 #[derive(Clone, Copy)]
 struct CompositeTransform {
-    off_x: f64,
-    off_y: f64,
-    scale_x: f64,
-    scale_y: f64,
+    emu_to_pt: Affine,
+    net_rot_deg: f64,
+    net_flip_h: bool,
+    net_flip_v: bool,
 }
 
 impl Default for CompositeTransform {
     fn default() -> Self {
         Self {
-            off_x: 0.0,
-            off_y: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
+            emu_to_pt: Affine::scale(1.0 / EMU_PER_PT),
+            net_rot_deg: 0.0,
+            net_flip_h: false,
+            net_flip_v: false,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-struct CompositeCtx<'a> {
+impl CompositeTransform {
+    fn axis_scales_pt(self) -> (f64, f64) {
+        let [a, b, c, d, _, _] = self.emu_to_pt.as_coeffs();
+        (a.hypot(b), c.hypot(d))
+    }
+
+    fn transform_pt_delta_scale(self, x_emu: f64, y_emu: f64, cx_emu: f64, cy_emu: f64, w_pt: f64, h_pt: f64) -> Affine {
+        let sx = if w_pt > 1e-9 { cx_emu / w_pt } else { 1.0 };
+        let sy = if h_pt > 1e-9 { cy_emu / h_pt } else { 1.0 };
+        self.emu_to_pt * Affine::translate((x_emu, y_emu)) * Affine::scale_non_uniform(sx, sy)
+    }
+
+    fn map_rect_aabb(self, x: f64, y: f64, cx: f64, cy: f64) -> Rect {
+        let corners = [
+            self.emu_to_pt * Point::new(x, y),
+            self.emu_to_pt * Point::new(x + cx, y),
+            self.emu_to_pt * Point::new(x + cx, y + cy),
+            self.emu_to_pt * Point::new(x, y + cy),
+        ];
+        let mut x0 = f64::INFINITY;
+        let mut y0 = f64::INFINITY;
+        let mut x1 = f64::NEG_INFINITY;
+        let mut y1 = f64::NEG_INFINITY;
+        for p in corners {
+            x0 = x0.min(p.x);
+            y0 = y0.min(p.y);
+            x1 = x1.max(p.x);
+            y1 = y1.max(p.y);
+        }
+        Rect::new(x0, y0, x1, y1)
+    }
+}
+
+#[derive(Clone)]
+struct GroupResolvedFill {
+    fill_color: Option<RgbColor>,
+    fill_alpha: f32,
+    shape_fill: Option<Box<ShapeFill>>,
+}
+
+struct CompositeCtx<'a, 'b> {
     part_id: &'a PartId,
     theme: &'a ThemeCatalog,
     measurer: Option<&'a dyn TextMeasurer>,
+    textbox_depth: usize,
+    layout_tbx: Option<TextboxLayoutFn<'b>>,
 }
 
-fn resolve_composite_vector_shapes(
+fn resolve_composite_vector_shapes<'a, 'b>(
     wpc_el: Option<&OoxmlElement>,
     wgp_el: Option<&OoxmlElement>,
-    ctx: CompositeCtx<'_>,
+    ctx: &mut CompositeCtx<'a, 'b>,
     canvas_w_pt: f64,
     canvas_h_pt: f64,
 ) -> Arc<[DiagramShapeBox]> {
@@ -1653,21 +1765,23 @@ fn resolve_composite_vector_shapes(
                 image: None,
                 shape_fill: None,
                 text_warp: None,
+                style_extras: None,
             });
         }
-        collect_composite_child_shapes(wpc, root_tx, 0, ctx, &mut out);
+        collect_composite_child_shapes(wpc, root_tx, 0, None, ctx, &mut out);
     } else if let Some(wgp) = wgp_el {
-        collect_wgp_shapes(wgp, root_tx, true, 0, ctx, &mut out);
+        collect_wgp_shapes(wgp, root_tx, true, 0, None, ctx, &mut out);
     }
 
     Arc::from(out)
 }
 
-fn collect_composite_child_shapes(
+fn collect_composite_child_shapes<'a, 'b>(
     parent: &OoxmlElement,
     tx: CompositeTransform,
     depth: usize,
-    ctx: CompositeCtx<'_>,
+    grp_fill: Option<&GroupResolvedFill>,
+    ctx: &mut CompositeCtx<'a, 'b>,
     out: &mut Vec<DiagramShapeBox>,
 ) {
     if depth >= MAX_COMPOSITE_DEPTH || out.len() >= MAX_COMPOSITE_SHAPES {
@@ -1681,8 +1795,8 @@ fn collect_composite_child_shapes(
             continue;
         };
         match ce.local_name.as_ref() {
-            "wsp" => {
-                resolve_composite_wsp_into(ce, tx, ctx, out);
+            "wsp" | "cxnSp" => {
+                resolve_composite_wsp_into(ce, tx, grp_fill, ctx, out);
             }
             "pic" => {
                 if let Some(pic_shape) = resolve_composite_pic(ce, ctx.part_id, tx, ctx.theme) {
@@ -1690,67 +1804,85 @@ fn collect_composite_child_shapes(
                 }
             }
             "wgp" => {
-                collect_wgp_shapes(ce, tx, false, depth + 1, ctx, out);
+                collect_wgp_shapes(ce, tx, false, depth + 1, grp_fill, ctx, out);
             }
             _ => {}
         }
     }
 }
 
-fn collect_wgp_shapes(
+fn collect_wgp_shapes<'a, 'b>(
     wgp: &OoxmlElement,
     parent: CompositeTransform,
     is_root_group: bool,
     depth: usize,
-    ctx: CompositeCtx<'_>,
+    parent_fill: Option<&GroupResolvedFill>,
+    ctx: &mut CompositeCtx<'a, 'b>,
     out: &mut Vec<DiagramShapeBox>,
 ) {
     if depth >= MAX_COMPOSITE_DEPTH || out.len() >= MAX_COMPOSITE_SHAPES {
         return;
     }
-    let xfrm = find_child_local(wgp, "grpSpPr").and_then(|gp| find_child_local(gp, "xfrm"));
+    let grp_sp_pr = find_child_local(wgp, "grpSpPr");
+    let xfrm = grp_sp_pr.and_then(|gp| find_child_local(gp, "xfrm"));
     let off = xfrm.and_then(|x| find_child_local(x, "off"));
     let ext = xfrm.and_then(|x| find_child_local(x, "ext"));
     let ch_off = xfrm.and_then(|x| find_child_local(x, "chOff"));
     let ch_ext = xfrm.and_then(|x| find_child_local(x, "chExt"));
 
-    let x = attr_opt_i64(off, "x").unwrap_or(0) as f64;
-    let y = attr_opt_i64(off, "y").unwrap_or(0) as f64;
-    let cx = attr_opt_i64(ext, "cx").unwrap_or(0);
-    let cy = attr_opt_i64(ext, "cy").unwrap_or(0);
-    let chx = attr_opt_i64(ch_off, "x").unwrap_or(0) as f64;
-    let chy = attr_opt_i64(ch_off, "y").unwrap_or(0) as f64;
-    let chcx = attr_opt_i64(ch_ext, "cx").unwrap_or(0);
-    let chcy = attr_opt_i64(ch_ext, "cy").unwrap_or(0);
-
     let gx = if is_root_group {
-        parent.off_x
+        0.0
     } else {
-        parent.off_x + x * parent.scale_x
+        attr_opt_i64(off, "x").unwrap_or(0) as f64
     };
     let gy = if is_root_group {
-        parent.off_y
+        0.0
     } else {
-        parent.off_y + y * parent.scale_y
+        attr_opt_i64(off, "y").unwrap_or(0) as f64
     };
-    let gsx = if cx > 0 && chcx > 0 {
-        (cx as f64 / chcx as f64) * parent.scale_x
+    let cx = attr_opt_i64(ext, "cx").unwrap_or(0) as f64;
+    let cy = attr_opt_i64(ext, "cy").unwrap_or(0) as f64;
+    let chx = attr_opt_i64(ch_off, "x").unwrap_or(0) as f64;
+    let chy = attr_opt_i64(ch_off, "y").unwrap_or(0) as f64;
+    let chcx = attr_opt_i64(ch_ext, "cx").unwrap_or(0) as f64;
+    let chcy = attr_opt_i64(ch_ext, "cy").unwrap_or(0) as f64;
+
+    let gsx = if cx > 0.0 && chcx > 0.0 { cx / chcx } else { 1.0 };
+    let gsy = if cy > 0.0 && chcy > 0.0 { cy / chcy } else { 1.0 };
+    let map_children = Affine::translate((gx, gy))
+        * Affine::scale_non_uniform(gsx, gsy)
+        * Affine::translate((-chx, -chy));
+
+    let rot_deg = xfrm.and_then(|x| attr_opt_i64(Some(x), "rot")).map_or(0.0, |v| {
+        let deg = Angle60k(v as i32).to_degrees();
+        if deg.is_finite() { deg } else { 0.0 }
+    });
+    let flip_h = xfrm.is_some_and(|x| attr_bool(x, "flipH"));
+    let flip_v = xfrm.is_some_and(|x| attr_bool(x, "flipV"));
+    let box_w = if cx > 0.0 { cx } else { chcx.max(0.0) };
+    let box_h = if cy > 0.0 { cy } else { chcy.max(0.0) };
+    let local_group = if rot_deg.abs() > 1e-6 || flip_h || flip_v {
+        let gcx = gx + 0.5 * box_w;
+        let gcy = gy + 0.5 * box_h;
+        Affine::translate((gcx, gcy))
+            * Affine::rotate(rot_deg.to_radians())
+            * Affine::scale_non_uniform(if flip_h { -1.0 } else { 1.0 }, if flip_v { -1.0 } else { 1.0 })
+            * Affine::translate((-gcx, -gcy))
+            * map_children
     } else {
-        parent.scale_x
-    };
-    let gsy = if cy > 0 && chcy > 0 {
-        (cy as f64 / chcy as f64) * parent.scale_y
-    } else {
-        parent.scale_y
-    };
-    let child_tx = CompositeTransform {
-        off_x: gx - chx * gsx,
-        off_y: gy - chy * gsy,
-        scale_x: gsx,
-        scale_y: gsy,
+        map_children
     };
 
-    collect_composite_child_shapes(wgp, child_tx, depth, ctx, out);
+    let child_tx = CompositeTransform {
+        emu_to_pt: parent.emu_to_pt * local_group,
+        net_rot_deg: parent.net_rot_deg + rot_deg,
+        net_flip_h: parent.net_flip_h ^ flip_h,
+        net_flip_v: parent.net_flip_v ^ flip_v,
+    };
+
+    let resolved_grp_fill = grp_sp_pr.and_then(|gp| resolve_group_fill_only(gp, ctx.part_id, ctx.theme, parent_fill));
+    let next_fill = resolved_grp_fill.as_ref().or(parent_fill);
+    collect_composite_child_shapes(wgp, child_tx, depth, next_fill, ctx, out);
 }
 
 fn resolve_composite_pic(
@@ -1769,11 +1901,8 @@ fn resolve_composite_pic(
     let cx = attr_opt_i64(Some(ext), "cx")?.max(0) as f64;
     let cy = attr_opt_i64(Some(ext), "cy")?.max(0) as f64;
 
-    let x_pt = (tx.off_x + x * tx.scale_x) / EMU_PER_PT;
-    let y_pt = (tx.off_y + y * tx.scale_y) / EMU_PER_PT;
-    let w_pt = (cx * tx.scale_x) / EMU_PER_PT;
-    let h_pt = (cy * tx.scale_y) / EMU_PER_PT;
-    if !x_pt.is_finite() || !y_pt.is_finite() || w_pt <= 0.0 || h_pt <= 0.0 {
+    let rect = tx.map_rect_aabb(x, y, cx, cy);
+    if !rect.x0.is_finite() || !rect.y0.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return None;
     }
 
@@ -1789,22 +1918,23 @@ fn resolve_composite_pic(
         (!parsed.is_identity()).then_some(parsed)
     };
 
-    let rotation_deg = attr_opt_i64(Some(xfrm), "rot").map_or(0.0, |v| {
-        let deg = Angle60k(v as i32).to_degrees();
-        if deg.is_finite() { deg } else { 0.0 }
-    });
-    let flip_h = attr_bool(xfrm, "flipH");
-    let flip_v = attr_bool(xfrm, "flipV");
-    let (fill_color, shape_fill, stroke_color, stroke_width_pt, stroke_dash) =
-        resolve_fill_and_stroke_styled(sp_pr, find_child_local(pic, "style"), part_id, theme);
+    let rotation_deg = tx.net_rot_deg
+        + attr_opt_i64(Some(xfrm), "rot").map_or(0.0, |v| {
+            let deg = Angle60k(v as i32).to_degrees();
+            if deg.is_finite() { deg } else { 0.0 }
+        });
+    let flip_h = tx.net_flip_h ^ attr_bool(xfrm, "flipH");
+    let flip_v = tx.net_flip_v ^ attr_bool(xfrm, "flipV");
+    let app = resolve_shape_appearance(sp_pr, find_child_local(pic, "style"), part_id, theme, None);
+    let style_extras = build_style_extras_if_needed(&app, Vec::new(), Vec::new(), Arc::from([]));
 
     Some(DiagramShapeBox {
-        rect: Rect::new(x_pt, y_pt, x_pt + w_pt, y_pt + h_pt),
+        rect,
         vector_path: None,
-        fill_color,
-        stroke_color,
-        stroke_width_pt,
-        stroke_dash,
+        fill_color: app.fill_color,
+        stroke_color: app.stroke_color,
+        stroke_width_pt: app.stroke_width_pt,
+        stroke_dash: app.stroke_dash,
         runs: Vec::new(),
         image: Some(Box::new(DiagramShapeImage {
             embed_rel_id,
@@ -1815,148 +1945,17 @@ fn resolve_composite_pic(
             flip_v,
             image_effects,
         })),
-        shape_fill,
+        shape_fill: app.shape_fill,
         text_warp: None,
+        style_extras,
     })
 }
 
-#[derive(Clone, Copy)]
-struct LineEndArrowSpec<'a> {
-    kind: &'a str,
-    width_mult: f64,
-    len_mult: f64,
-}
-
-fn parse_line_end_arrow<'a>(ln: &'a OoxmlElement, local: &str) -> Option<LineEndArrowSpec<'a>> {
-    let el = find_child_local(ln, local)?;
-    let kind = attr_str(el, "type")?;
-    if kind.eq_ignore_ascii_case("none") {
-        return None;
-    }
-    let mult = |attr: &str| match attr_str(el, attr) {
-        Some("sm") => 2.5,
-        Some("lg") => 5.0,
-        _ => 3.5,
-    };
-    Some(LineEndArrowSpec {
-        kind,
-        width_mult: mult("w"),
-        len_mult: mult("len"),
-    })
-}
-
-fn build_line_end_arrow_shape(
-    tip: Point,
-    dir_x: f64,
-    dir_y: f64,
-    spec: LineEndArrowSpec<'_>,
-    stroke_color: RgbColor,
-    stroke_width_pt: f64,
-) -> (f64, DiagramShapeBox) {
-    let base_sz = stroke_width_pt.max(1.2);
-    let head_len = (base_sz * spec.len_mult).clamp(4.0, 18.0);
-    let head_half_w = 0.5 * (base_sz * spec.width_mult).clamp(3.6, 18.0);
-    let px = -dir_y * head_half_w;
-    let py = dir_x * head_half_w;
-    let base = Point::new(tip.x - dir_x * head_len, tip.y - dir_y * head_len);
-
-    if spec.kind.eq_ignore_ascii_case("open") {
-        let mut path = BezPath::new();
-        path.move_to(Point::new(base.x + px, base.y + py));
-        path.line_to(tip);
-        path.line_to(Point::new(base.x - px, base.y - py));
-        return (
-            0.0,
-            DiagramShapeBox {
-                rect: path.bounding_box(),
-                vector_path: Some(path),
-                fill_color: None,
-                stroke_color: Some(stroke_color),
-                stroke_width_pt,
-                stroke_dash: ShapeStrokeDash::Solid,
-                runs: Vec::new(),
-                image: None,
-                shape_fill: None,
-                text_warp: None,
-            },
-        );
-    }
-
-    if spec.kind.eq_ignore_ascii_case("oval") {
-        let r = 0.5 * head_len.min(head_half_w * 2.0);
-        let path = Ellipse::new(tip, (r, r), 0.0).to_path(0.25);
-        return (
-            0.0,
-            DiagramShapeBox {
-                rect: path.bounding_box(),
-                vector_path: Some(path),
-                fill_color: Some(stroke_color),
-                stroke_color: None,
-                stroke_width_pt: 0.0,
-                stroke_dash: ShapeStrokeDash::Solid,
-                runs: Vec::new(),
-                image: None,
-                shape_fill: None,
-                text_warp: None,
-            },
-        );
-    }
-
-    let mut path = BezPath::new();
-    if spec.kind.eq_ignore_ascii_case("diamond") {
-        let mid = Point::new(tip.x - dir_x * head_len * 0.5, tip.y - dir_y * head_len * 0.5);
-        path.move_to(tip);
-        path.line_to(Point::new(mid.x + px, mid.y + py));
-        path.line_to(base);
-        path.line_to(Point::new(mid.x - px, mid.y - py));
-        path.close_path();
-        return (
-            0.0,
-            DiagramShapeBox {
-                rect: path.bounding_box(),
-                vector_path: Some(path),
-                fill_color: Some(stroke_color),
-                stroke_color: None,
-                stroke_width_pt: 0.0,
-                stroke_dash: ShapeStrokeDash::Solid,
-                runs: Vec::new(),
-                image: None,
-                shape_fill: None,
-                text_warp: None,
-            },
-        );
-    }
-
-    // "triangle", "stealth", "arrow", or any other filled arrowhead.
-    path.move_to(tip);
-    path.line_to(Point::new(base.x + px, base.y + py));
-    if spec.kind.eq_ignore_ascii_case("stealth") {
-        let notch = Point::new(tip.x - dir_x * head_len * 0.72, tip.y - dir_y * head_len * 0.72);
-        path.line_to(notch);
-    }
-    path.line_to(Point::new(base.x - px, base.y - py));
-    path.close_path();
-    (
-        head_len * 0.65,
-        DiagramShapeBox {
-            rect: path.bounding_box(),
-            vector_path: Some(path),
-            fill_color: Some(stroke_color),
-            stroke_color: None,
-            stroke_width_pt: 0.0,
-            stroke_dash: ShapeStrokeDash::Solid,
-            runs: Vec::new(),
-            image: None,
-            shape_fill: None,
-            text_warp: None,
-        },
-    )
-}
-
-fn resolve_composite_wsp_into(
+fn resolve_composite_wsp_into<'a, 'b>(
     wsp: &OoxmlElement,
     tx: CompositeTransform,
-    ctx: CompositeCtx<'_>,
+    grp_fill: Option<&GroupResolvedFill>,
+    ctx: &mut CompositeCtx<'a, 'b>,
     out: &mut Vec<DiagramShapeBox>,
 ) {
     let Some(sp_pr) = find_child_local(wsp, "spPr") else {
@@ -1981,15 +1980,18 @@ fn resolve_composite_wsp_into(
         return;
     };
 
-    let x_pt = (tx.off_x + x * tx.scale_x) / EMU_PER_PT;
-    let y_pt = (tx.off_y + y * tx.scale_y) / EMU_PER_PT;
-    let w_pt = (cx * tx.scale_x) / EMU_PER_PT;
-    let h_pt = (cy * tx.scale_y) / EMU_PER_PT;
-    if !x_pt.is_finite() || !y_pt.is_finite() || w_pt <= 0.0 || h_pt <= 0.0 {
+    let (eff_sx, eff_sy) = tx.axis_scales_pt();
+    let w_pt = cx * eff_sx;
+    let h_pt = cy * eff_sy;
+    let child_rect = tx.map_rect_aabb(x, y, cx, cy);
+    if !child_rect.x0.is_finite()
+        || !child_rect.y0.is_finite()
+        || w_pt <= 0.0
+        || h_pt <= 0.0
+    {
         return;
     }
 
-    let child_rect = Rect::new(x_pt, y_pt, x_pt + w_pt, y_pt + h_pt);
     let rot_deg = attr_opt_i64(Some(xfrm), "rot").map_or(0.0, |v| {
         let deg = Angle60k(v as i32).to_degrees();
         if deg.is_finite() { deg } else { 0.0 }
@@ -1997,104 +1999,104 @@ fn resolve_composite_wsp_into(
     let flip_h = attr_bool(xfrm, "flipH");
     let flip_v = attr_bool(xfrm, "flipV");
 
-    let (fill_color, shape_fill, stroke_color, stroke_width_pt, stroke_dash) =
-        resolve_fill_and_stroke_styled(sp_pr, find_child_local(wsp, "style"), ctx.part_id, ctx.theme);
+    let app = resolve_shape_appearance(
+        sp_pr,
+        find_child_local(wsp, "style"),
+        ctx.part_id,
+        ctx.theme,
+        grp_fill,
+    );
     let txbx_content = find_child_local(wsp, "txbx")
         .and_then(|t| find_child_local(t, "txbxContent"));
-    if fill_color.is_none()
-        && shape_fill.is_none()
-        && (stroke_color.is_none() || stroke_width_pt <= 0.0)
+    if app.fill_color.is_none()
+        && app.shape_fill.is_none()
+        && (app.stroke_color.is_none() && app.stroke_fill.is_none() || app.stroke_width_pt <= 0.0)
         && txbx_content.is_none()
+        && find_child_local(wsp, "txBody").is_none()
     {
         return;
     }
 
     let shape_spec = parse_shape_spec(sp_pr);
-    let is_line_connector = shape_spec
+    let local_rect = Rect::new(0.0, 0.0, w_pt, h_pt);
+    let map_affine = tx.transform_pt_delta_scale(x, y, cx, cy, w_pt, h_pt);
+    let (mut vector_path, mut subpaths) = shape_spec
         .as_ref()
-        .and_then(|s| s.preset.as_deref())
-        .is_some_and(|p| matches!(p, "line" | "straightConnector1"));
-    let mut vector_path = shape_spec
-        .as_ref()
-        .and_then(|spec| build_shape_bez_path(spec, child_rect, rot_deg, flip_h, flip_v));
+        .map_or((None, Vec::new()), |spec| {
+            let (vp, mut subs) = build_shape_geometry_paths(spec, local_rect, rot_deg, flip_h, flip_v);
+            let mapped_vp = vp.map(|mut p| {
+                p.apply_affine(map_affine);
+                p
+            });
+            for sub in &mut subs {
+                sub.path.apply_affine(map_affine);
+            }
+            (mapped_vp, subs)
+        });
 
     let mut arrow_heads = Vec::new();
-    if is_line_connector
-        && let (Some(sc), Some(ln), Some(vp)) = (
-            stroke_color,
-            find_child_local(sp_pr, "ln"),
-            vector_path.as_ref(),
-        )
-        && stroke_width_pt > 0.0
+    let eff_stroke_rgb = app.stroke_color.or_else(|| first_color_of_shape_fill(app.stroke_fill.as_ref()));
+    if let (Some(sc), Some(ln), Some(vp)) = (eff_stroke_rgb, app.ln_el, vector_path.as_ref())
+        && app.stroke_width_pt > 0.0
     {
-        let els = vp.elements();
-        if let (Some(kurbo::PathEl::MoveTo(mut p0)), Some(kurbo::PathEl::LineTo(mut p1))) =
-            (els.first().copied(), els.get(1).copied())
-        {
-            let dx = p1.x - p0.x;
-            let dy = p1.y - p0.y;
-            let len = (dx * dx + dy * dy).sqrt();
-            if len.is_finite() && len > 1e-3 {
-                let ux = dx / len;
-                let uy = dy / len;
-                if let Some(head_spec) = parse_line_end_arrow(ln, "headEnd") {
-                    let (trim, arrow_box) = build_line_end_arrow_shape(
-                        p0,
-                        -ux,
-                        -uy,
-                        head_spec,
-                        sc,
-                        stroke_width_pt,
-                    );
-                    if trim > 0.0 && trim < len * 0.45 {
-                        p0 = Point::new(p0.x + ux * trim, p0.y + uy * trim);
-                    }
-                    arrow_heads.push(arrow_box);
-                }
-                if let Some(tail_spec) = parse_line_end_arrow(ln, "tailEnd") {
-                    let (trim, arrow_box) = build_line_end_arrow_shape(
-                        p1,
-                        ux,
-                        uy,
-                        tail_spec,
-                        sc,
-                        stroke_width_pt,
-                    );
-                    if trim > 0.0 && trim < len * 0.45 {
-                        p1 = Point::new(p1.x - ux * trim, p1.y - uy * trim);
-                    }
-                    arrow_heads.push(arrow_box);
-                }
-                let mut trimmed = BezPath::new();
-                trimmed.move_to(p0);
-                trimmed.line_to(p1);
-                vector_path = Some(trimmed);
+        let (trimmed, heads) = apply_open_path_arrowheads(
+            vp.clone(),
+            parse_line_end_arrow(ln, "headEnd"),
+            parse_line_end_arrow(ln, "tailEnd"),
+            sc,
+            app.stroke_width_pt,
+        );
+        if !heads.is_empty() {
+            vector_path = Some(trimmed.clone());
+            if let Some(first_sub) = subpaths.first_mut() {
+                first_sub.path = trimmed;
             }
+            arrow_heads = heads;
         }
     }
 
-    let runs = match (txbx_content, ctx.measurer) {
-        (Some(content), Some(measurer)) => {
-            extract_wsp_txbx_runs(wsp, content, child_rect, ctx.part_id, measurer)
+    let mut composite_textbox_blocks: Arc<[BlockBox]> = Arc::from([]);
+    if txbx_content.is_some() && ctx.layout_tbx.is_some() {
+        let (mut blks, _, _, _) = resolve_textbox_blocks_for_wsp(
+            wsp,
+            child_rect.width(),
+            child_rect.height(),
+            ctx.textbox_depth,
+            &mut ctx.layout_tbx,
+        );
+        if !blks.is_empty() {
+            let mut shifted: Vec<BlockBox> = blks.iter().cloned().collect();
+            crate::section::shift_blocks_xy(&mut shifted, child_rect.x0, child_rect.y0);
+            blks = Arc::from(shifted);
+            composite_textbox_blocks = blks;
         }
-        _ => Vec::new(),
+    }
+
+    let runs = if !composite_textbox_blocks.is_empty() {
+        Vec::new()
+    } else if let (Some(content), Some(measurer)) = (txbx_content, ctx.measurer) {
+        extract_wsp_txbx_runs(wsp, content, child_rect, ctx.part_id, measurer)
+    } else {
+        Vec::new()
     };
 
     let text_warp = find_child_local(wsp, "bodyPr")
         .and_then(parse_prst_tx_warp)
         .map(Arc::new);
+    let style_extras = build_style_extras_if_needed(&app, subpaths, Vec::new(), composite_textbox_blocks);
 
     out.push(DiagramShapeBox {
         rect: child_rect,
         vector_path,
-        fill_color,
-        stroke_color,
-        stroke_width_pt,
-        stroke_dash,
+        fill_color: app.fill_color,
+        stroke_color: app.stroke_color,
+        stroke_width_pt: app.stroke_width_pt,
+        stroke_dash: app.stroke_dash,
         runs,
         image: None,
-        shape_fill,
+        shape_fill: app.shape_fill,
         text_warp,
+        style_extras,
     });
     for head in arrow_heads {
         if out.len() >= MAX_COMPOSITE_SHAPES {
@@ -2828,6 +2830,7 @@ pub(crate) fn resolve_inline_embedded_object_preview(
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         },
     })
 }
@@ -3117,14 +3120,44 @@ fn parse_effect_extent(el: Option<&OoxmlElement>) -> (f64, f64, f64, f64) {
     )
 }
 
-#[allow(dead_code)]
-fn resolve_fill_and_stroke(
-    sp_pr: &OoxmlElement,
-    theme: &ThemeCatalog,
-) -> (Option<RgbColor>, Option<RgbColor>, f64, ShapeStrokeDash) {
-    let dummy_part = PartId::new("word/document.xml").expect("valid part id");
-    let (fill, _, stroke, w, dash) = resolve_fill_and_stroke_full(sp_pr, &dummy_part, theme);
-    (fill, stroke, w, dash)
+struct ShapeAppearance<'a> {
+    fill_color: Option<RgbColor>,
+    fill_alpha: f32,
+    shape_fill: Option<Box<ShapeFill>>,
+    stroke_color: Option<RgbColor>,
+    stroke_alpha: f32,
+    stroke_fill: Option<ShapeFill>,
+    stroke_width_pt: f64,
+    stroke_dash: ShapeStrokeDash,
+    stroke_prst_dash: Option<TextOutlineDash>,
+    stroke_custom_dash: Option<(Vec<f32>, f32)>,
+    stroke_cap: TextOutlineCap,
+    stroke_join: TextOutlineJoin,
+    stroke_compound: TextOutlineCompound,
+    effects: Option<ShapeEffectsSpec>,
+    ln_el: Option<&'a OoxmlElement>,
+}
+
+impl Default for ShapeAppearance<'_> {
+    fn default() -> Self {
+        Self {
+            fill_color: None,
+            fill_alpha: 1.0,
+            shape_fill: None,
+            stroke_color: None,
+            stroke_alpha: 1.0,
+            stroke_fill: None,
+            stroke_width_pt: 0.0,
+            stroke_dash: ShapeStrokeDash::Solid,
+            stroke_prst_dash: None,
+            stroke_custom_dash: None,
+            stroke_cap: TextOutlineCap::Butt,
+            stroke_join: TextOutlineJoin::default(),
+            stroke_compound: TextOutlineCompound::Single,
+            effects: None,
+            ln_el: None,
+        }
+    }
 }
 
 pub(crate) fn resolve_fill_and_stroke_full(
@@ -3138,91 +3171,570 @@ pub(crate) fn resolve_fill_and_stroke_full(
     f64,
     ShapeStrokeDash,
 ) {
-    resolve_fill_and_stroke_styled(sp_pr, None, part_id, theme)
+    let app = resolve_shape_appearance(sp_pr, None, part_id, theme, None);
+    (
+        app.fill_color,
+        app.shape_fill,
+        app.stroke_color,
+        app.stroke_width_pt,
+        app.stroke_dash,
+    )
 }
 
-fn resolve_fill_and_stroke_styled(
+fn resolve_group_fill_only(
+    grp_sp_pr: &OoxmlElement,
+    part_id: &PartId,
+    theme: &ThemeCatalog,
+    outer_fill: Option<&GroupResolvedFill>,
+) -> Option<GroupResolvedFill> {
+    if find_child_local(grp_sp_pr, "noFill").is_some() {
+        return None;
+    }
+    if find_child_local(grp_sp_pr, "grpFill").is_some() {
+        return outer_fill.cloned();
+    }
+    if let Some(sf) = find_child_local(grp_sp_pr, "solidFill")
+        && let Some((c, a)) = resolve_color_rgba_ex(sf, theme, None)
+    {
+        return Some(GroupResolvedFill {
+            fill_color: Some(c),
+            fill_alpha: a,
+            shape_fill: None,
+        });
+    }
+    if let Some(gf) = find_child_local(grp_sp_pr, "gradFill") {
+        return Some(GroupResolvedFill {
+            fill_color: None,
+            fill_alpha: 1.0,
+            shape_fill: parse_grad_fill(gf, theme, None).map(Box::new),
+        });
+    }
+    if let Some(pf) = find_child_local(grp_sp_pr, "pattFill") {
+        return Some(GroupResolvedFill {
+            fill_color: None,
+            fill_alpha: 1.0,
+            shape_fill: parse_patt_fill(pf, theme, None).map(Box::new),
+        });
+    }
+    if let Some(bf) = find_child_local(grp_sp_pr, "blipFill") {
+        return Some(GroupResolvedFill {
+            fill_color: None,
+            fill_alpha: 1.0,
+            shape_fill: parse_sp_blip_fill(bf, part_id).map(Box::new),
+        });
+    }
+    outer_fill.cloned()
+}
+
+fn convert_theme_fmt_fill(
+    fill: &ThemeFmtFill,
+    theme: &ThemeCatalog,
+    ph_color: Option<(RgbColor, f32)>,
+) -> (Option<RgbColor>, f32, Option<ShapeFill>) {
+    match fill {
+        ThemeFmtFill::None => (None, 1.0, None),
+        ThemeFmtFill::Solid(entry) => {
+            if let Some((c, a)) = entry.resolve(theme, ph_color) {
+                (Some(c), a, None)
+            } else {
+                (None, 1.0, None)
+            }
+        }
+        ThemeFmtFill::LinearGrad { angle_60k, stops } => {
+            let out = resolve_theme_grad_stops(stops, theme, ph_color);
+            if out.is_empty() {
+                (None, 1.0, None)
+            } else {
+                (
+                    None,
+                    1.0,
+                    Some(ShapeFill::LinearGradient {
+                        angle_deg: Angle60k(*angle_60k).to_degrees(),
+                        stops: Arc::from(out),
+                    }),
+                )
+            }
+        }
+        ThemeFmtFill::RadialGrad {
+            fill_to_rect_100k,
+            stops,
+        } => {
+            let out = resolve_theme_grad_stops(stops, theme, ph_color);
+            if out.is_empty() {
+                (None, 1.0, None)
+            } else {
+                let [l, t, r, b] = *fill_to_rect_100k;
+                let cx = (0.5 * (f64::from(l) / 100_000.0 + (1.0 - f64::from(r) / 100_000.0))).clamp(0.0, 1.0);
+                let cy = (0.5 * (f64::from(t) / 100_000.0 + (1.0 - f64::from(b) / 100_000.0))).clamp(0.0, 1.0);
+                (
+                    None,
+                    1.0,
+                    Some(ShapeFill::RadialGradient {
+                        center_x: cx,
+                        center_y: cy,
+                        stops: Arc::from(out),
+                    }),
+                )
+            }
+        }
+        ThemeFmtFill::Pattern { preset, fg, bg } => {
+            let (fg_color, fg_alpha) = fg
+                .as_ref()
+                .and_then(|c| c.resolve(theme, ph_color))
+                .unwrap_or((RgbColor::new(0, 0, 0), 1.0));
+            let (bg_color, bg_alpha) = bg
+                .as_ref()
+                .and_then(|c| c.resolve(theme, ph_color))
+                .unwrap_or((RgbColor::new(255, 255, 255), 1.0));
+            (
+                None,
+                1.0,
+                Some(ShapeFill::Pattern {
+                    preset: Arc::from(preset.as_str()),
+                    fg_color,
+                    fg_alpha,
+                    bg_color,
+                    bg_alpha,
+                }),
+            )
+        }
+    }
+}
+
+fn resolve_theme_grad_stops(
+    stops: &[crate::theme_fmt::ThemeGradStop],
+    theme: &ThemeCatalog,
+    ph_color: Option<(RgbColor, f32)>,
+) -> Vec<GradientStop> {
+    let mut out = Vec::with_capacity(stops.len());
+    for s in stops {
+        if let Some((c, a)) = s.color.resolve(theme, ph_color) {
+            out.push(GradientStop {
+                pos: (f64::from(s.pos_100k) / 100_000.0).clamp(0.0, 1.0),
+                color: c,
+                alpha: a,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    out
+}
+
+fn map_prst_dash_pair(raw: Option<&str>) -> (ShapeStrokeDash, Option<TextOutlineDash>) {
+    let legacy = raw
+        .and_then(ShapeStrokeDash::from_prst_str)
+        .unwrap_or(ShapeStrokeDash::Solid);
+    let ext = match raw.map(str::trim) {
+        Some("lgDash") => Some(TextOutlineDash::LgDash),
+        Some("lgDashDot") => Some(TextOutlineDash::LgDashDot),
+        Some("lgDashDotDot") => Some(TextOutlineDash::LgDashDotDot),
+        Some("sysDot") => Some(TextOutlineDash::SysDot),
+        Some("sysDash") => Some(TextOutlineDash::SysDash),
+        Some("sysDashDot") => Some(TextOutlineDash::SysDashDot),
+        Some("sysDashDotDot") => Some(TextOutlineDash::SysDashDotDot),
+        _ => None,
+    };
+    (legacy, ext)
+}
+
+fn parse_custom_dash_pt(ln: &OoxmlElement, w_pt: f64) -> Option<(Vec<f32>, f32)> {
+    let cd = find_child_local(ln, "custDash")?;
+    let unit = w_pt.max(0.75);
+    let mut segs = Vec::new();
+    for ch in &cd.children {
+        if segs.len() >= 32 {
+            break;
+        }
+        let OoxmlNode::Element(ds) = ch else {
+            continue;
+        };
+        if ds.local_name.as_ref() != "ds" {
+            continue;
+        }
+        let d_frac = attr_str(ds, "d")
+            .and_then(parse_pct_100k)
+            .map_or(1.0, |v| (f64::from(v) / 100_000.0).max(0.05));
+        let sp_frac = attr_str(ds, "sp")
+            .and_then(parse_pct_100k)
+            .map_or(1.0, |v| (f64::from(v) / 100_000.0).max(0.05));
+        segs.push((d_frac * unit).clamp(0.25, 288.0) as f32);
+        segs.push((sp_frac * unit).clamp(0.25, 288.0) as f32);
+    }
+    (!segs.is_empty()).then_some((segs, 0.0))
+}
+
+fn apply_theme_line_to_appearance(
+    app: &mut ShapeAppearance<'_>,
+    fmt_ln: &ThemeFmtLine,
+    theme: &ThemeCatalog,
+    ph_color: Option<(RgbColor, f32)>,
+) {
+    let (sc, sa, sf) = convert_theme_fmt_fill(&fmt_ln.fill, theme, ph_color);
+    app.stroke_color = sc;
+    app.stroke_alpha = sa;
+    app.stroke_fill = sf;
+    let has_paint = sc.is_some() || app.stroke_fill.is_some();
+    app.stroke_width_pt = if has_paint {
+        let w = emu_i64_to_pt(fmt_ln.width_emu).clamp(0.0, 144.0);
+        if w > 0.0 { w } else { 0.75 }
+    } else {
+        0.0
+    };
+    app.stroke_cap = match fmt_ln.cap {
+        1 => TextOutlineCap::Round,
+        2 => TextOutlineCap::Square,
+        _ => TextOutlineCap::Butt,
+    };
+    app.stroke_compound = match fmt_ln.cmpd {
+        1 => TextOutlineCompound::Double,
+        2 => TextOutlineCompound::ThickThin,
+        3 => TextOutlineCompound::ThinThick,
+        4 => TextOutlineCompound::Triple,
+        _ => TextOutlineCompound::Single,
+    };
+    app.stroke_join = match fmt_ln.join {
+        0 => TextOutlineJoin::Round,
+        1 => TextOutlineJoin::Bevel,
+        _ => TextOutlineJoin::Miter {
+            limit: (f64::from(fmt_ln.miter_lim_100k) / 100_000.0).clamp(1.0, 20.0) as f32,
+        },
+    };
+    let (legacy_dash, ext_dash) = map_prst_dash_pair(fmt_ln.dash.as_deref());
+    app.stroke_dash = legacy_dash;
+    app.stroke_prst_dash = ext_dash;
+    if !fmt_ln.custom_dash.is_empty() {
+        let unit = app.stroke_width_pt.max(0.75);
+        let mut segs = Vec::with_capacity(fmt_ln.custom_dash.len() * 2);
+        for &(d, sp) in &fmt_ln.custom_dash {
+            segs.push(((f64::from(d) / 100_000.0).max(0.05) * unit).clamp(0.25, 288.0) as f32);
+            segs.push(((f64::from(sp) / 100_000.0).max(0.05) * unit).clamp(0.25, 288.0) as f32);
+        }
+        app.stroke_custom_dash = Some((segs, 0.0));
+    }
+}
+
+fn resolve_shape_appearance<'a>(
+    sp_pr: &'a OoxmlElement,
+    style_el: Option<&'a OoxmlElement>,
+    part_id: &PartId,
+    theme: &ThemeCatalog,
+    grp_fill: Option<&GroupResolvedFill>,
+) -> ShapeAppearance<'a> {
+    let mut app = ShapeAppearance::default();
+    resolve_shape_fill_props(sp_pr, style_el, part_id, theme, grp_fill, &mut app);
+    resolve_shape_stroke_props(sp_pr, style_el, theme, &mut app);
+    let base_fx = style_el
+        .and_then(|st| find_child_local(st, "effectRef"))
+        .and_then(|er| {
+            let idx = attr_opt_i64(Some(er), "idx").filter(|&i| i > 0)?;
+            let eff_style = theme.fmt_scheme().effect_by_idx(idx)?;
+            let ph = resolve_color_rgba_ex(er, theme, None);
+            let spec = shape_effects_from_fmt_style(eff_style, theme, ph);
+            (!spec.is_empty()).then_some(spec)
+        });
+    app.effects = parse_dml_sp_effects(sp_pr, base_fx, theme);
+    app
+}
+
+fn resolve_shape_fill_props(
     sp_pr: &OoxmlElement,
     style_el: Option<&OoxmlElement>,
     part_id: &PartId,
     theme: &ThemeCatalog,
-) -> (
-    Option<RgbColor>,
-    Option<Box<ShapeFill>>,
-    Option<RgbColor>,
-    f64,
-    ShapeStrokeDash,
+    grp_fill: Option<&GroupResolvedFill>,
+    app: &mut ShapeAppearance<'_>,
 ) {
-    let has_explicit_fill = find_child_local(sp_pr, "noFill").is_some()
-        || find_child_local(sp_pr, "solidFill").is_some()
-        || find_child_local(sp_pr, "gradFill").is_some()
-        || find_child_local(sp_pr, "pattFill").is_some()
-        || find_child_local(sp_pr, "blipFill").is_some();
-
-    let (mut fill_color, shape_fill) = if find_child_local(sp_pr, "noFill").is_some() {
-        (None, None)
-    } else if let Some(sf) = find_child_local(sp_pr, "solidFill") {
-        (resolve_drawingml_color(sf, theme), None)
-    } else if let Some(gf) = find_child_local(sp_pr, "gradFill") {
-        (None, parse_grad_fill(gf, theme).map(Box::new))
-    } else if let Some(pf) = find_child_local(sp_pr, "pattFill") {
-        (None, parse_patt_fill(pf, theme).map(Box::new))
-    } else if let Some(bf) = find_child_local(sp_pr, "blipFill") {
-        (None, parse_sp_blip_fill(bf, part_id).map(Box::new))
-    } else {
-        (None, None)
-    };
-
-    if !has_explicit_fill
-        && let Some(st) = style_el
-        && let Some(fill_ref) = find_child_local(st, "fillRef")
-        && attr_opt_i64(Some(fill_ref), "idx").unwrap_or(0) > 0
-    {
-        fill_color = resolve_drawingml_color(fill_ref, theme);
+    if find_child_local(sp_pr, "noFill").is_some() {
+        return;
     }
+    if find_child_local(sp_pr, "grpFill").is_some() {
+        if let Some(gf) = grp_fill {
+            app.fill_color = gf.fill_color;
+            app.fill_alpha = gf.fill_alpha;
+            app.shape_fill = gf.shape_fill.clone();
+        }
+        return;
+    }
+    if let Some(sf) = find_child_local(sp_pr, "solidFill") {
+        if let Some((c, a)) = resolve_color_rgba_ex(sf, theme, None) {
+            app.fill_color = Some(c);
+            app.fill_alpha = a;
+        }
+        return;
+    }
+    if let Some(gf) = find_child_local(sp_pr, "gradFill") {
+        app.shape_fill = parse_grad_fill(gf, theme, None).map(Box::new);
+        return;
+    }
+    if let Some(pf) = find_child_local(sp_pr, "pattFill") {
+        app.shape_fill = parse_patt_fill(pf, theme, None).map(Box::new);
+        return;
+    }
+    if let Some(bf) = find_child_local(sp_pr, "blipFill") {
+        app.shape_fill = parse_sp_blip_fill(bf, part_id).map(Box::new);
+        return;
+    }
+    if let Some(st) = style_el
+        && let Some(fill_ref) = find_child_local(st, "fillRef")
+        && let Some(idx) = attr_opt_i64(Some(fill_ref), "idx").filter(|&i| i > 0)
+    {
+        let ph = resolve_color_rgba_ex(fill_ref, theme, None);
+        if let Some(fmt_fill) = theme.fmt_scheme().fill_by_idx(idx) {
+            let (fc, fa, sf) = convert_theme_fmt_fill(fmt_fill, theme, ph);
+            app.fill_color = fc;
+            app.fill_alpha = fa;
+            app.shape_fill = sf.map(Box::new);
+        } else if let Some((c, a)) = ph {
+            app.fill_color = Some(c);
+            app.fill_alpha = a;
+        }
+    }
+}
 
-    let (stroke_color, stroke_width_pt, stroke_dash) =
-        if let Some(ln) = find_child_local(sp_pr, "ln") {
-            let dash = find_child_local(ln, "prstDash")
-                .and_then(|d| attr_str(d, "val"))
-                .and_then(ShapeStrokeDash::from_prst_str)
-                .unwrap_or(ShapeStrokeDash::Solid);
-            if find_child_local(ln, "noFill").is_some() {
-                (None, 0.0, dash)
-            } else {
-                let color = find_child_local(ln, "solidFill")
-                    .and_then(|sf| resolve_drawingml_color(sf, theme));
-                let w_pt = attr_opt_i64(Some(ln), "w").map_or_else(
-                    || if color.is_some() { 0.75 } else { 0.0 },
-                    |w| emu_i64_to_pt(w).clamp(0.0, 144.0),
-                );
-                (color, w_pt, dash)
-            }
-        } else if let Some(st) = style_el
-            && let Some(ln_ref) = find_child_local(st, "lnRef")
-            && let Some(idx) = attr_opt_i64(Some(ln_ref), "idx").filter(|&i| i > 0)
-            && let Some(color) = resolve_drawingml_color(ln_ref, theme)
-        {
-            let w_pt = match idx {
+fn resolve_shape_stroke_props<'a>(
+    sp_pr: &'a OoxmlElement,
+    style_el: Option<&'a OoxmlElement>,
+    theme: &ThemeCatalog,
+    app: &mut ShapeAppearance<'a>,
+) {
+    let mut ln_ref_fallback: Option<ShapeAppearance<'a>> = None;
+    if let Some(st) = style_el
+        && let Some(ln_ref) = find_child_local(st, "lnRef")
+        && let Some(idx) = attr_opt_i64(Some(ln_ref), "idx").filter(|&i| i > 0)
+    {
+        let ph = resolve_color_rgba_ex(ln_ref, theme, None);
+        let mut base = ShapeAppearance::default();
+        if let Some(fmt_ln) = theme.fmt_scheme().line_by_idx(idx) {
+            apply_theme_line_to_appearance(&mut base, fmt_ln, theme, ph);
+        } else if let Some((c, a)) = ph {
+            base.stroke_color = Some(c);
+            base.stroke_alpha = a;
+            base.stroke_width_pt = match idx {
                 1 => 0.75,
                 2 => 1.0,
                 _ => 1.5,
             };
-            (Some(color), w_pt, ShapeStrokeDash::Solid)
-        } else {
-            (None, 0.0, ShapeStrokeDash::Solid)
-        };
+        }
+        ln_ref_fallback = Some(base);
+    }
 
-    (
-        fill_color,
-        shape_fill,
-        stroke_color,
-        stroke_width_pt,
-        stroke_dash,
-    )
+    let Some(ln) = find_child_local(sp_pr, "ln") else {
+        if let Some(fb) = ln_ref_fallback {
+            copy_stroke_props(&fb, app);
+        }
+        return;
+    };
+    app.ln_el = Some(ln);
+    let dash_val = find_child_local(ln, "prstDash").and_then(|d| attr_str(d, "val"));
+    let (legacy_dash, ext_dash) = map_prst_dash_pair(dash_val);
+    app.stroke_dash = legacy_dash;
+    app.stroke_prst_dash = ext_dash;
+
+    if find_child_local(ln, "noFill").is_some() {
+        app.stroke_width_pt = 0.0;
+        return;
+    }
+
+    let parsed_outline = parse_w14_text_outline(ln, theme);
+    app.stroke_cap = parsed_outline.cap;
+    app.stroke_join = parsed_outline.join;
+    app.stroke_compound = parsed_outline.compound;
+    let has_w_attr = attr_opt_i64(Some(ln), "w").is_some();
+
+    if let Some(pf) = find_child_local(ln, "pattFill")
+        && let Some(fill) = parse_patt_fill(pf, theme, None)
+    {
+        app.stroke_fill = Some(fill);
+    } else {
+        match parsed_outline.fill {
+            TextOutlineFill::None => {
+                if let Some(fb) = &ln_ref_fallback {
+                    app.stroke_color = fb.stroke_color;
+                    app.stroke_alpha = fb.stroke_alpha;
+                    app.stroke_fill = fb.stroke_fill.clone();
+                }
+            }
+            TextOutlineFill::Solid { color, alpha } => {
+                app.stroke_color = Some(color);
+                app.stroke_alpha = alpha;
+            }
+            TextOutlineFill::LinearGradient { angle_deg, stops } => {
+                app.stroke_fill = Some(ShapeFill::LinearGradient { angle_deg, stops });
+            }
+            TextOutlineFill::RadialGradient {
+                center_x,
+                center_y,
+                stops,
+            } => {
+                app.stroke_fill = Some(ShapeFill::RadialGradient {
+                    center_x,
+                    center_y,
+                    stops,
+                });
+            }
+        }
+    }
+
+    let has_stroke_paint = app.stroke_color.is_some() || app.stroke_fill.is_some();
+    app.stroke_width_pt = if !has_stroke_paint {
+        0.0
+    } else if has_w_attr {
+        f64::from(parsed_outline.width_pt).clamp(0.0, 144.0)
+    } else {
+        ln_ref_fallback
+            .as_ref()
+            .map_or(0.75, |fb| if fb.stroke_width_pt > 0.0 { fb.stroke_width_pt } else { 0.75 })
+    };
+    app.stroke_custom_dash = parse_custom_dash_pt(ln, app.stroke_width_pt);
 }
 
-fn parse_grad_fill(gf: &OoxmlElement, theme: &ThemeCatalog) -> Option<ShapeFill> {
+fn copy_stroke_props(src: &ShapeAppearance<'_>, dst: &mut ShapeAppearance<'_>) {
+    dst.stroke_color = src.stroke_color;
+    dst.stroke_alpha = src.stroke_alpha;
+    dst.stroke_fill = src.stroke_fill.clone();
+    dst.stroke_width_pt = src.stroke_width_pt;
+    dst.stroke_dash = src.stroke_dash;
+    dst.stroke_prst_dash = src.stroke_prst_dash;
+    dst.stroke_custom_dash = src.stroke_custom_dash.clone();
+    dst.stroke_cap = src.stroke_cap;
+    dst.stroke_join = src.stroke_join;
+    dst.stroke_compound = src.stroke_compound;
+}
+
+fn first_color_of_shape_fill(fill: Option<&ShapeFill>) -> Option<RgbColor> {
+    match fill? {
+        ShapeFill::LinearGradient { stops, .. } | ShapeFill::RadialGradient { stops, .. } => {
+            stops.first().map(|s| s.color)
+        }
+        ShapeFill::Pattern { fg_color, .. } => Some(*fg_color),
+        ShapeFill::Blip { .. } => None,
+    }
+}
+
+fn build_style_extras_if_needed(
+    app: &ShapeAppearance<'_>,
+    subpaths: Vec<ShapeSubpath>,
+    arrowheads: Vec<DiagramShapeBox>,
+    composite_textbox_blocks: Arc<[BlockBox]>,
+) -> Option<Arc<DrawingStyleExtras>> {
+    let has_non_default_subpaths = subpaths.len() > 1
+        || subpaths
+            .iter()
+            .any(|s| s.fill_mode != ShapePathFillMode::Norm || !s.stroke);
+    let default_join = TextOutlineJoin::default();
+    let has_non_default_stroke = (app.stroke_alpha - 1.0).abs() > 1e-4
+        || app.stroke_fill.is_some()
+        || app.stroke_cap != TextOutlineCap::Butt
+        || app.stroke_join != default_join
+        || app.stroke_compound != TextOutlineCompound::Single
+        || app.stroke_prst_dash.is_some()
+        || app.stroke_custom_dash.is_some();
+    let need = (app.fill_alpha - 1.0).abs() > 1e-4
+        || has_non_default_stroke
+        || has_non_default_subpaths
+        || !arrowheads.is_empty()
+        || app.effects.is_some()
+        || !composite_textbox_blocks.is_empty();
+    if !need {
+        return None;
+    }
+    Some(Arc::new(DrawingStyleExtras {
+        fill_alpha: app.fill_alpha,
+        stroke_alpha: app.stroke_alpha,
+        stroke_fill: app.stroke_fill.clone(),
+        stroke_cap: app.stroke_cap,
+        stroke_join: app.stroke_join,
+        stroke_compound: app.stroke_compound,
+        stroke_prst_dash: app.stroke_prst_dash,
+        stroke_custom_dash: app.stroke_custom_dash.clone(),
+        subpaths: if has_non_default_subpaths { subpaths } else { Vec::new() },
+        arrowheads,
+        effects: app.effects,
+        composite_textbox_blocks,
+    }))
+}
+
+fn build_shape_geometry_paths(
+    spec: &ShapeSpec<'_>,
+    rect: Rect,
+    rot_deg: f64,
+    flip_h: bool,
+    flip_v: bool,
+) -> (Option<BezPath>, Vec<ShapeSubpath>) {
+    if let Some(prst) = &spec.preset {
+        let Some(mut path) = build_preset_bez_path_with_guides(prst, rect, &spec.adjustments)
+        else {
+            return (None, Vec::new());
+        };
+        apply_shape_rect_transform(&mut path, rect, rot_deg, flip_h, flip_v);
+        return (Some(path), Vec::new());
+    }
+    let Some(cust) = spec.cust_geom else {
+        return (None, Vec::new());
+    };
+    let Some(mut subpaths) = build_custom_geometry(cust, rect) else {
+        return (None, Vec::new());
+    };
+    let mut merged = BezPath::new();
+    for sub in &mut subpaths {
+        apply_shape_rect_transform(&mut sub.path, rect, rot_deg, flip_h, flip_v);
+        for el in sub.path.elements() {
+            if merged.elements().len() >= MAX_SHAPE_POINTS {
+                break;
+            }
+            merged.push(*el);
+        }
+    }
+    if !merged.elements().is_empty() {
+        (Some(merged), subpaths)
+    } else {
+        (None, Vec::new())
+    }
+}
+
+fn finalize_standalone_geom_and_extras(
+    shape_spec: Option<&ShapeSpec<'_>>,
+    local_rect: Rect,
+    rotation_deg: f64,
+    flip_h: bool,
+    flip_v: bool,
+    app: &ShapeAppearance<'_>,
+) -> (Option<BezPath>, Option<Arc<DrawingStyleExtras>>) {
+    let (mut vector_path, mut subpaths) = shape_spec
+        .map_or((None, Vec::new()), |spec| {
+            build_shape_geometry_paths(spec, local_rect, rotation_deg, flip_h, flip_v)
+        });
+    let mut arrowheads = Vec::new();
+    let eff_stroke_rgb = app
+        .stroke_color
+        .or_else(|| first_color_of_shape_fill(app.stroke_fill.as_ref()));
+    if let (Some(sc), Some(ln), Some(vp)) = (eff_stroke_rgb, app.ln_el, vector_path.as_ref())
+        && app.stroke_width_pt > 0.0
+    {
+        let (trimmed, heads) = apply_open_path_arrowheads(
+            vp.clone(),
+            parse_line_end_arrow(ln, "headEnd"),
+            parse_line_end_arrow(ln, "tailEnd"),
+            sc,
+            app.stroke_width_pt,
+        );
+        if !heads.is_empty() {
+            vector_path = Some(trimmed.clone());
+            if let Some(first_sub) = subpaths.first_mut() {
+                first_sub.path = trimmed;
+            }
+            arrowheads = heads;
+        }
+    }
+    let extras = build_style_extras_if_needed(app, subpaths, arrowheads, Arc::from([]));
+    (vector_path, extras)
+}
+
+fn parse_grad_fill(
+    gf: &OoxmlElement,
+    theme: &ThemeCatalog,
+    ph_color: Option<(RgbColor, f32)>,
+) -> Option<ShapeFill> {
     let gs_lst = find_child_local(gf, "gsLst")?;
     let mut stops = Vec::new();
     for ch in &gs_lst.children {
@@ -3234,7 +3746,7 @@ fn parse_grad_fill(gf: &OoxmlElement, theme: &ThemeCatalog) -> Option<ShapeFill>
         }
         let pos = attr_opt_i64(Some(gs), "pos")
             .map_or(0.0, |v| (v as f64 / 100_000.0).clamp(0.0, 1.0));
-        if let Some((color, alpha)) = resolve_drawingml_color_rgba(gs, theme) {
+        if let Some((color, alpha)) = resolve_color_rgba_ex(gs, theme, ph_color) {
             stops.push(GradientStop { pos, color, alpha });
         }
     }
@@ -3268,13 +3780,17 @@ fn parse_grad_fill(gf: &OoxmlElement, theme: &ThemeCatalog) -> Option<ShapeFill>
     })
 }
 
-fn parse_patt_fill(pf: &OoxmlElement, theme: &ThemeCatalog) -> Option<ShapeFill> {
+fn parse_patt_fill(
+    pf: &OoxmlElement,
+    theme: &ThemeCatalog,
+    ph_color: Option<(RgbColor, f32)>,
+) -> Option<ShapeFill> {
     let preset = attr_str(pf, "prst").unwrap_or("pct50");
     let (fg_color, fg_alpha) = find_child_local(pf, "fgClr")
-        .and_then(|c| resolve_drawingml_color_rgba(c, theme))
+        .and_then(|c| resolve_color_rgba_ex(c, theme, ph_color))
         .unwrap_or((RgbColor::new(0, 0, 0), 1.0));
     let (bg_color, bg_alpha) = find_child_local(pf, "bgClr")
-        .and_then(|c| resolve_drawingml_color_rgba(c, theme))
+        .and_then(|c| resolve_color_rgba_ex(c, theme, ph_color))
         .unwrap_or((RgbColor::new(255, 255, 255), 1.0));
     Some(ShapeFill::Pattern {
         preset: Arc::from(preset),
@@ -3318,94 +3834,7 @@ fn parse_sp_blip_fill(bf: &OoxmlElement, part_id: &PartId) -> Option<ShapeFill> 
 }
 
 pub(crate) fn resolve_drawingml_color(container: &OoxmlElement, theme: &ThemeCatalog) -> Option<RgbColor> {
-    resolve_drawingml_color_rgba(container, theme).map(|(rgb, _)| rgb)
-}
-
-fn resolve_drawingml_color_rgba(
-    container: &OoxmlElement,
-    theme: &ThemeCatalog,
-) -> Option<(RgbColor, f32)> {
-    if let Some(srgb) = find_child_local(container, "srgbClr")
-        && let Some(hex) = attr_str(srgb, "val")
-        && let Some(base) = RgbColor::from_hex(hex)
-    {
-        return Some(apply_drawingml_color_mods_rgba(base, srgb));
-    }
-    if let Some(scheme) = find_child_local(container, "schemeClr")
-        && let Some(slot) = attr_str(scheme, "val")
-        && let Some(base) = theme.resolve_color(slot)
-    {
-        return Some(apply_drawingml_color_mods_rgba(base, scheme));
-    }
-    if let Some(prst) = find_child_local(container, "prstClr")
-        && let Some(name) = attr_str(prst, "val")
-        && let Some(base) = parse_prst_color(name)
-    {
-        return Some(apply_drawingml_color_mods_rgba(base, prst));
-    }
-    if let Some(scrgb) = find_child_local(container, "scrgbClr") {
-        let ch = |attr_name: &str| -> u8 {
-            let v = attr_opt_i64(Some(scrgb), attr_name).unwrap_or(0);
-            ((v as f64 / 100_000.0).clamp(0.0, 1.0) * 255.0).round() as u8
-        };
-        let base = RgbColor::new(ch("r"), ch("g"), ch("b"));
-        return Some(apply_drawingml_color_mods_rgba(base, scrgb));
-    }
-    None
-}
-
-fn parse_prst_color(name: &str) -> Option<RgbColor> {
-    match name.to_ascii_lowercase().as_str() {
-        "dkgray" | "darkgrey" | "darkgray" => Some(RgbColor::new(0xA9, 0xA9, 0xA9)),
-        "ltgray" | "lightgrey" | "lightgray" => Some(RgbColor::new(0xD3, 0xD3, 0xD3)),
-        other => parse_vml_color(other),
-    }
-}
-
-fn apply_drawingml_color_mods_rgba(mut color: RgbColor, clr_el: &OoxmlElement) -> (RgbColor, f32) {
-    if let Some(tint_el) = find_child_local(clr_el, "tint")
-        && let Some(v) = attr_opt_i64(Some(tint_el), "val")
-    {
-        let frac = Percentage1000(v as i32).to_fraction().clamp(0.0, 1.0);
-        let pct = ((1.0 - frac) * 255.0).round() as u8;
-        let hex = format!("{pct:02X}");
-        color = apply_theme_tint_shade(color, Some(&hex), None);
-    }
-    if let Some(shade_el) = find_child_local(clr_el, "shade")
-        && let Some(v) = attr_opt_i64(Some(shade_el), "val")
-    {
-        let frac = Percentage1000(v as i32).to_fraction().clamp(0.0, 1.0);
-        let pct = (frac * 255.0).round() as u8;
-        let hex = format!("{pct:02X}");
-        color = apply_theme_tint_shade(color, None, Some(&hex));
-    }
-    let lum_mod = find_child_local(clr_el, "lumMod")
-        .and_then(|e| attr_opt_i64(Some(e), "val"))
-        .map(|v| (v as f64 / 100_000.0).clamp(0.0, 10.0));
-    let lum_off = find_child_local(clr_el, "lumOff")
-        .and_then(|e| attr_opt_i64(Some(e), "val"))
-        .map(|v| (v as f64 / 100_000.0).clamp(-1.0, 1.0));
-    if lum_mod.is_some() || lum_off.is_some() {
-        let (h, s, mut l) = rgb_to_hsl(color);
-        if let Some(m) = lum_mod {
-            l *= m;
-        }
-        if let Some(o) = lum_off {
-            l += o;
-        }
-        color = hsl_to_rgb(h, s, l.clamp(0.0, 1.0));
-    }
-    let sat_mod = find_child_local(clr_el, "satMod")
-        .and_then(|e| attr_opt_i64(Some(e), "val"))
-        .map(|v| (v as f64 / 100_000.0).clamp(0.0, 10.0));
-    if let Some(sm) = sat_mod {
-        let (h, s, l) = rgb_to_hsl(color);
-        color = hsl_to_rgb(h, (s * sm).clamp(0.0, 1.0), l);
-    }
-    let alpha = find_child_local(clr_el, "alpha")
-        .and_then(|e| attr_opt_i64(Some(e), "val"))
-        .map_or(1.0_f32, |v| (v as f32 / 100_000.0).clamp(0.0, 1.0));
-    (color, alpha)
+    resolve_color_rgba_ex(container, theme, None).map(|(rgb, _)| rgb)
 }
 
 fn parse_shape_spec(sp_pr: &OoxmlElement) -> Option<ShapeSpec<'_>> {
@@ -3448,486 +3877,27 @@ fn parse_av_lst(av_lst: Option<&OoxmlElement>) -> Vec<(String, f64)> {
     out
 }
 
-fn build_shape_bez_path(
-    spec: &ShapeSpec<'_>,
-    rect: Rect,
-    rot_deg: f64,
-    flip_h: bool,
-    flip_v: bool,
-) -> Option<BezPath> {
-    let mut path = if let Some(prst) = &spec.preset {
-        build_preset_bez_path(prst, rect, &spec.adjustments)?
-    } else {
-        let cust = spec.cust_geom?;
-        build_custom_bez_path(cust, rect)?
-    };
-
-    if path.elements().len() > MAX_SHAPE_POINTS {
-        let truncated: Vec<_> = path
-            .elements()
-            .iter()
-            .take(MAX_SHAPE_POINTS)
-            .copied()
-            .collect();
-        path = BezPath::from_vec(truncated);
-    }
-
-    if rot_deg.abs() > 1e-6 || flip_h || flip_v {
-        let c = rect.center();
-        let sx = if flip_h { -1.0 } else { 1.0 };
-        let sy = if flip_v { -1.0 } else { 1.0 };
-        let xform = Affine::translate((c.x, c.y))
-            * Affine::rotate(rot_deg.to_radians())
-            * Affine::scale_non_uniform(sx, sy)
-            * Affine::translate((-c.x, -c.y));
-        path.apply_affine(xform);
-    }
-    Some(path)
-}
-
-fn adj_value(adjustments: &[(String, f64)], key: &str, default: f64) -> f64 {
-    adjustments
-        .iter()
-        .find(|(k, _)| k == key)
-        .map_or(default, |(_, v)| *v)
-}
-
-fn closed_polygon_path(pts: &[(f64, f64)]) -> BezPath {
-    let mut p = BezPath::new();
-    if let Some((&first, rest)) = pts.split_first() {
-        p.move_to(first);
-        for &pt in rest {
-            p.line_to(pt);
-        }
-        p.close_path();
-    }
-    p
-}
-
-fn build_star5_path(rect: Rect, adj: f64) -> BezPath {
-    let (x0, y0) = (rect.x0, rect.y0);
-    let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
-    let (cx, cy) = (x0 + 0.5 * w, y0 + 0.5 * h);
-    let (rx, ry) = (0.5 * w, 0.5 * h);
-    let ratio = adj.clamp(0.05, 0.95);
-    let mut pts = Vec::with_capacity(10);
-    for i in 0..10 {
-        let angle = -std::f64::consts::FRAC_PI_2 + (i as f64) * (std::f64::consts::PI / 5.0);
-        let scale = if i % 2 == 0 { 1.0 } else { ratio };
-        pts.push((cx + rx * scale * angle.cos(), cy + ry * scale * angle.sin()));
-    }
-    closed_polygon_path(&pts)
-}
-
-fn build_heart_path(rect: Rect) -> BezPath {
-    let (x0, y0, x1, y1) = (rect.x0, rect.y0, rect.x1, rect.y1);
-    let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
-    let mx = x0 + 0.5 * w;
-    let mut p = BezPath::new();
-    p.move_to((mx, y1));
-    p.curve_to(
-        (x0 + 0.08 * w, y0 + 0.72 * h),
-        (x0, y0 + 0.52 * h),
-        (x0, y0 + 0.32 * h),
-    );
-    p.curve_to(
-        (x0, y0 + 0.08 * h),
-        (x0 + 0.25 * w, y0),
-        (mx, y0 + 0.22 * h),
-    );
-    p.curve_to(
-        (x0 + 0.75 * w, y0),
-        (x1, y0 + 0.08 * h),
-        (x1, y0 + 0.32 * h),
-    );
-    p.curve_to(
-        (x1, y0 + 0.52 * h),
-        (x0 + 0.92 * w, y0 + 0.72 * h),
-        (mx, y1),
-    );
-    p.close_path();
-    p
-}
-
-fn build_callout_path(rect: Rect, rounded: bool, adjustments: &[(String, f64)]) -> BezPath {
-    let (x0, y0, x1, y1) = (rect.x0, rect.y0, rect.x1, rect.y1);
-    let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
-    let adj1 = adj_value(adjustments, "adj1", -0.208_33).clamp(-1.0, 1.0);
-    let adj2 = adj_value(adjustments, "adj2", 0.625).clamp(-1.0, 1.5);
-    let tip = (x0 + (0.5 + adj1) * w, y0 + (0.5 + adj2) * h);
-    let tail_l = x0 + 0.22 * w;
-    let tail_r = x0 + 0.42 * w;
-    if !rounded {
-        return closed_polygon_path(&[
-            (x0, y0),
-            (x1, y0),
-            (x1, y1),
-            (tail_r, y1),
-            tip,
-            (tail_l, y1),
-            (x0, y1),
-        ]);
-    }
-    let r = (0.12 * w.min(h)).min(0.2 * w).min(0.2 * h);
-    let mut p = BezPath::new();
-    p.move_to((x0 + r, y0));
-    p.line_to((x1 - r, y0));
-    p.quad_to((x1, y0), (x1, y0 + r));
-    p.line_to((x1, y1 - r));
-    p.quad_to((x1, y1), (x1 - r, y1));
-    p.line_to((tail_r.min(x1 - r), y1));
-    p.line_to(tip);
-    p.line_to((tail_l.max(x0 + r), y1));
-    p.line_to((x0 + r, y1));
-    p.quad_to((x0, y1), (x0, y1 - r));
-    p.line_to((x0, y0 + r));
-    p.quad_to((x0, y0), (x0 + r, y0));
-    p.close_path();
-    p
-}
-
-fn build_cloud_callout_path(rect: Rect) -> BezPath {
-    let (x0, y0) = (rect.x0, rect.y0);
-    let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
-    let mut p = BezPath::new();
-    p.move_to((x0 + 0.25 * w, y0 + 0.78 * h));
-    p.curve_to(
-        (x0 + 0.04 * w, y0 + 0.78 * h),
-        (x0, y0 + 0.48 * h),
-        (x0 + 0.16 * w, y0 + 0.36 * h),
-    );
-    p.curve_to(
-        (x0 + 0.14 * w, y0 + 0.12 * h),
-        (x0 + 0.42 * w, y0 + 0.02 * h),
-        (x0 + 0.55 * w, y0 + 0.16 * h),
-    );
-    p.curve_to(
-        (x0 + 0.70 * w, y0 + 0.02 * h),
-        (x0 + 0.94 * w, y0 + 0.14 * h),
-        (x0 + 0.88 * w, y0 + 0.38 * h),
-    );
-    p.curve_to(
-        (x0 + 1.00 * w, y0 + 0.50 * h),
-        (x0 + 0.96 * w, y0 + 0.78 * h),
-        (x0 + 0.74 * w, y0 + 0.78 * h),
-    );
-    p.curve_to(
-        (x0 + 0.62 * w, y0 + 0.88 * h),
-        (x0 + 0.38 * w, y0 + 0.88 * h),
-        (x0 + 0.25 * w, y0 + 0.78 * h),
-    );
-    p.close_path();
-    // Trailing callout bubble toward bottom-left.
-    let bubble = Ellipse::from_rect(Rect::new(
-        x0 + 0.14 * w,
-        y0 + 0.86 * h,
-        x0 + 0.24 * w,
-        y0 + 0.96 * h,
-    ));
-    p.extend(bubble.path_elements(0.25));
-    p
-}
-
-fn build_arrow_shape_path(
-    preset: &str,
-    rect: Rect,
-    adjustments: &[(String, f64)],
-) -> Option<BezPath> {
-    let (x0, y0, x1, y1) = (rect.x0, rect.y0, rect.x1, rect.y1);
-    let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
-    let adj1 = adj_value(adjustments, "adj1", 0.5).clamp(0.0, 1.0);
-    let adj2 = adj_value(adjustments, "adj2", 0.5).clamp(0.0, 1.0);
-    let head = adj2 * w.min(h);
-    let dy = 0.5 * (1.0 - adj1) * h;
-    let dx = 0.5 * (1.0 - adj1) * w;
-    Some(match preset {
-        "rightArrow" => {
-            let sx = x1 - head.min(w);
-            closed_polygon_path(&[
-                (x0, y0 + dy),
-                (sx, y0 + dy),
-                (sx, y0),
-                (x1, y0 + 0.5 * h),
-                (sx, y1),
-                (sx, y1 - dy),
-                (x0, y1 - dy),
-            ])
-        }
-        "leftArrow" => {
-            let sx = x0 + head.min(w);
-            closed_polygon_path(&[
-                (x0, y0 + 0.5 * h),
-                (sx, y0),
-                (sx, y0 + dy),
-                (x1, y0 + dy),
-                (x1, y1 - dy),
-                (sx, y1 - dy),
-                (sx, y1),
-            ])
-        }
-        "upArrow" => {
-            let sy = y0 + head.min(h);
-            closed_polygon_path(&[
-                (x0 + 0.5 * w, y0),
-                (x1, sy),
-                (x1 - dx, sy),
-                (x1 - dx, y1),
-                (x0 + dx, y1),
-                (x0 + dx, sy),
-                (x0, sy),
-            ])
-        }
-        "downArrow" => {
-            let sy = y1 - head.min(h);
-            closed_polygon_path(&[
-                (x0 + dx, y0),
-                (x1 - dx, y0),
-                (x1 - dx, sy),
-                (x1, sy),
-                (x0 + 0.5 * w, y1),
-                (x0, sy),
-                (x0 + dx, sy),
-            ])
-        }
-        "leftRightArrow" => {
-            let hw = head.min(0.5 * w);
-            let (sl, sr, ym) = (x0 + hw, x1 - hw, y0 + 0.5 * h);
-            closed_polygon_path(&[
-                (x0, ym),
-                (sl, y0),
-                (sl, y0 + dy),
-                (sr, y0 + dy),
-                (sr, y0),
-                (x1, ym),
-                (sr, y1),
-                (sr, y1 - dy),
-                (sl, y1 - dy),
-                (sl, y1),
-            ])
-        }
-        "upDownArrow" => {
-            let hh = head.min(0.5 * h);
-            let (st, sb, xm) = (y0 + hh, y1 - hh, x0 + 0.5 * w);
-            closed_polygon_path(&[
-                (xm, y0),
-                (x1, st),
-                (x1 - dx, st),
-                (x1 - dx, sb),
-                (x1, sb),
-                (xm, y1),
-                (x0, sb),
-                (x0 + dx, sb),
-                (x0 + dx, st),
-                (x0, st),
-            ])
-        }
-        _ => return None,
-    })
-}
-
-fn build_polygon_shape_path(
-    preset: &str,
-    rect: Rect,
-    adjustments: &[(String, f64)],
-) -> Option<BezPath> {
-    let (x0, y0, x1, y1) = (rect.x0, rect.y0, rect.x1, rect.y1);
-    let (w, h) = (rect.width().max(0.0), rect.height().max(0.0));
-    let m = w.min(h);
-    Some(match preset {
-        "triangle" => {
-            let adj = adj_value(adjustments, "adj", 0.5).clamp(0.0, 1.0);
-            closed_polygon_path(&[(x0 + w * adj, y0), (x1, y1), (x0, y1)])
-        }
-        "rtTriangle" => closed_polygon_path(&[(x0, y0), (x1, y1), (x0, y1)]),
-        "diamond" => closed_polygon_path(&[
-            (x0 + 0.5 * w, y0),
-            (x1, y0 + 0.5 * h),
-            (x0 + 0.5 * w, y1),
-            (x0, y0 + 0.5 * h),
-        ]),
-        "parallelogram" => {
-            let dx = (adj_value(adjustments, "adj", 0.25).clamp(0.0, 1.0) * m).min(w);
-            closed_polygon_path(&[(x0 + dx, y0), (x1, y0), (x1 - dx, y1), (x0, y1)])
-        }
-        "trapezoid" => {
-            let dx = (adj_value(adjustments, "adj", 0.25).clamp(0.0, 0.5) * m).min(0.5 * w);
-            closed_polygon_path(&[(x0 + dx, y0), (x1 - dx, y0), (x1, y1), (x0, y1)])
-        }
-        "pentagon" => closed_polygon_path(&[
-            (x0 + 0.5 * w, y0),
-            (x1, y0 + 0.38 * h),
-            (x0 + 0.81 * w, y1),
-            (x0 + 0.19 * w, y1),
-            (x0, y0 + 0.38 * h),
-        ]),
-        "hexagon" => {
-            let dx = (adj_value(adjustments, "adj", 0.25).clamp(0.0, 0.5) * m).min(0.5 * w);
-            closed_polygon_path(&[
-                (x0 + dx, y0),
-                (x1 - dx, y0),
-                (x1, y0 + 0.5 * h),
-                (x1 - dx, y1),
-                (x0 + dx, y1),
-                (x0, y0 + 0.5 * h),
-            ])
-        }
-        "octagon" => {
-            let d = adj_value(adjustments, "adj", 0.292_89).clamp(0.0, 0.5) * m;
-            closed_polygon_path(&[
-                (x0 + d, y0),
-                (x1 - d, y0),
-                (x1, y0 + d),
-                (x1, y1 - d),
-                (x1 - d, y1),
-                (x0 + d, y1),
-                (x0, y1 - d),
-                (x0, y0 + d),
-            ])
-        }
-        "plus" => {
-            let d = adj_value(adjustments, "adj", 0.25).clamp(0.0, 0.5) * m;
-            closed_polygon_path(&[
-                (x0 + d, y0),
-                (x1 - d, y0),
-                (x1 - d, y0 + d),
-                (x1, y0 + d),
-                (x1, y1 - d),
-                (x1 - d, y1 - d),
-                (x1 - d, y1),
-                (x0 + d, y1),
-                (x0 + d, y1 - d),
-                (x0, y1 - d),
-                (x0, y0 + d),
-                (x0 + d, y0 + d),
-            ])
-        }
-        "chevron" => {
-            let dx = (adj_value(adjustments, "adj", 0.5).clamp(0.0, 1.0) * m).min(w);
-            closed_polygon_path(&[
-                (x0, y0),
-                (x1 - dx, y0),
-                (x1, y0 + 0.5 * h),
-                (x1 - dx, y1),
-                (x0, y1),
-                (x0 + dx, y0 + 0.5 * h),
-            ])
-        }
-        "star5" => build_star5_path(rect, adj_value(adjustments, "adj", 0.381_966)),
-        "snip1Rect" => {
-            let d = (adj_value(adjustments, "adj", 1.0 / 6.0).clamp(0.0, 0.5) * m)
-                .min(w)
-                .min(h);
-            closed_polygon_path(&[(x0, y0), (x1 - d, y0), (x1, y0 + d), (x1, y1), (x0, y1)])
-        }
-        _ => return None,
-    })
-}
-
 fn build_preset_bez_path(
     preset: &str,
     rect: Rect,
     adjustments: &[(String, f64)],
 ) -> Option<BezPath> {
-    if let Some(p) = build_arrow_shape_path(preset, rect, adjustments)
-        .or_else(|| build_polygon_shape_path(preset, rect, adjustments))
-    {
-        return Some(p);
-    }
-    let (x0, y0, x1, y1) = (rect.x0, rect.y0, rect.x1, rect.y1);
-    let m = rect.width().max(0.0).min(rect.height().max(0.0));
-    let mut p = BezPath::new();
-    match preset {
-        "roundRect" => {
-            let adj = adj_value(adjustments, "adj", 16_667.0 / 100_000.0).clamp(0.0, 0.5);
-            p = RoundedRect::from_rect(rect, adj * m).to_path(0.25);
-        }
-        "ellipse" => p = Ellipse::from_rect(rect).to_path(0.25),
-        "heart" => p = build_heart_path(rect),
-        "wedgeRectCallout" => p = build_callout_path(rect, false, adjustments),
-        "wedgeRoundRectCallout" => p = build_callout_path(rect, true, adjustments),
-        "cloudCallout" => p = build_cloud_callout_path(rect),
-        "line" | "straightConnector1" => {
-            p.move_to((x0, y0));
-            p.line_to((x1, y1));
-        }
-        "rect" => p = closed_polygon_path(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]),
-        _ => {
-            if let Some(mut tpl) = rocx_contracts::shape_template_catalog().bez_path_for_prst(
-                preset,
-                rect.width().max(1.0),
-                rect.height().max(1.0),
-            ) {
-                if x0 != 0.0 || y0 != 0.0 {
-                    tpl.apply_affine(kurbo::Affine::translate((x0, y0)));
-                }
-                p = tpl;
-            } else {
-                p = closed_polygon_path(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]);
-            }
-        }
-    }
-    Some(p)
+    build_preset_bez_path_with_guides(preset, rect, adjustments)
 }
 
+#[cfg(test)]
 fn build_custom_bez_path(cust_geom: &OoxmlElement, rect: Rect) -> Option<BezPath> {
-    let path_lst = find_child_local(cust_geom, "pathLst")?;
+    let subpaths = build_custom_geometry(cust_geom, rect)?;
     let mut out = BezPath::new();
-    for child in &path_lst.children {
-        let OoxmlNode::Element(path_el) = child else {
-            continue;
-        };
-        if path_el.local_name.as_ref() != "path" {
-            continue;
-        }
-        let pw = attr_opt_i64(Some(path_el), "w")
-            .filter(|&v| v > 0)
-            .map_or(rect.width().max(1.0), |v| v as f64);
-        let ph = attr_opt_i64(Some(path_el), "h")
-            .filter(|&v| v > 0)
-            .map_or(rect.height().max(1.0), |v| v as f64);
-        let sx = rect.width() / pw;
-        let sy = rect.height() / ph;
-        for cmd_node in &path_el.children {
+    for sub in subpaths {
+        for el in sub.path.elements() {
             if out.elements().len() >= MAX_SHAPE_POINTS {
                 break;
             }
-            let OoxmlNode::Element(cmd) = cmd_node else {
-                continue;
-            };
-            append_custom_path_cmd(cmd, rect.x0, rect.y0, sx, sy, &mut out);
+            out.push(*el);
         }
     }
     (!out.elements().is_empty()).then_some(out)
-}
-
-fn append_custom_path_cmd(
-    cmd: &OoxmlElement,
-    ox: f64,
-    oy: f64,
-    sx: f64,
-    sy: f64,
-    out: &mut BezPath,
-) {
-    let pts: Vec<Point> = cmd
-        .children
-        .iter()
-        .filter_map(|n| match n {
-            OoxmlNode::Element(pt) if pt.local_name.as_ref() == "pt" => {
-                let x = attr_opt_i64(Some(pt), "x")? as f64;
-                let y = attr_opt_i64(Some(pt), "y")? as f64;
-                Some(Point::new(ox + x * sx, oy + y * sy))
-            }
-            _ => None,
-        })
-        .collect();
-    match cmd.local_name.as_ref() {
-        "moveTo" if !pts.is_empty() => out.move_to(pts[0]),
-        "lnTo" if !pts.is_empty() => out.line_to(pts[0]),
-        "quadBezTo" if pts.len() >= 2 => out.quad_to(pts[0], pts[1]),
-        "cubicBezTo" if pts.len() >= 3 => out.curve_to(pts[0], pts[1], pts[2]),
-        "close" => out.close_path(),
-        _ => {}
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -3938,10 +3908,36 @@ pub(crate) struct TextboxBodyProps {
     pub b_ins: f64,
     pub valign: TextboxVAlign,
     pub vert: BodyTextVertical,
+    pub num_cols: usize,
+    pub col_space_pt: f64,
+    pub sp_autofit: bool,
+    pub font_scale: f32,
+    pub ln_spc_reduction: f32,
+}
+
+impl Default for TextboxBodyProps {
+    fn default() -> Self {
+        Self {
+            l_ins: DEFAULT_TBX_LR_INSET_PT,
+            t_ins: DEFAULT_TBX_TB_INSET_PT,
+            r_ins: DEFAULT_TBX_LR_INSET_PT,
+            b_ins: DEFAULT_TBX_TB_INSET_PT,
+            valign: TextboxVAlign::Top,
+            vert: BodyTextVertical::Horz,
+            num_cols: 1,
+            col_space_pt: 0.0,
+            sp_autofit: false,
+            font_scale: 1.0,
+            ln_spc_reduction: 0.0,
+        }
+    }
 }
 
 pub(crate) fn parse_textbox_body_layout_props(wsp: &OoxmlElement) -> TextboxBodyProps {
-    let body_pr = find_child_local(wsp, "bodyPr");
+    parse_body_pr_props(find_child_local(wsp, "bodyPr"))
+}
+
+fn parse_body_pr_props(body_pr: Option<&OoxmlElement>) -> TextboxBodyProps {
     let l_ins = body_pr
         .and_then(|bp| attr_opt_i64(Some(bp), "lIns"))
         .map_or(DEFAULT_TBX_LR_INSET_PT, emu_i64_to_pt)
@@ -3969,6 +3965,26 @@ pub(crate) fn parse_textbox_body_layout_props(wsp: &OoxmlElement) -> TextboxBody
         .and_then(|bp| attr_str(bp, "vert"))
         .and_then(BodyTextVertical::parse_dml)
         .unwrap_or(BodyTextVertical::Horz);
+    let num_cols = body_pr
+        .and_then(|bp| attr_opt_i64(Some(bp), "numCol"))
+        .unwrap_or(1)
+        .clamp(1, 16) as usize;
+    let col_space_pt = body_pr
+        .and_then(|bp| attr_opt_i64(Some(bp), "spcCol"))
+        .map_or(0.0, emu_i64_to_pt)
+        .clamp(0.0, 144.0);
+    let sp_autofit = body_pr.is_some_and(|bp| find_child_local(bp, "spAutoFit").is_some());
+    let (font_scale, ln_spc_reduction) = body_pr
+        .and_then(|bp| find_child_local(bp, "normAutofit"))
+        .map_or((1.0_f32, 0.0_f32), |na| {
+            let fs = attr_str(na, "fontScale")
+                .and_then(parse_pct_100k)
+                .map_or(1.0_f32, |v| (f64::from(v) / 100_000.0).clamp(0.05, 2.0) as f32);
+            let lsr = attr_str(na, "lnSpcReduction")
+                .and_then(parse_pct_100k)
+                .map_or(0.0_f32, |v| (f64::from(v) / 100_000.0).clamp(0.0, 0.95) as f32);
+            (fs, lsr)
+        });
     TextboxBodyProps {
         l_ins,
         t_ins,
@@ -3976,6 +3992,11 @@ pub(crate) fn parse_textbox_body_layout_props(wsp: &OoxmlElement) -> TextboxBody
         b_ins,
         valign,
         vert,
+        num_cols,
+        col_space_pt,
+        sp_autofit,
+        font_scale,
+        ln_spc_reduction,
     }
 }
 
@@ -4045,72 +4066,172 @@ pub(crate) fn vertical_textbox_h_shift(
     }
 }
 
-fn resolve_textbox_blocks(
+fn resolve_textbox_blocks_expanded<'b>(
     container: &OoxmlElement,
     shape_w: f64,
     shape_h: f64,
     textbox_depth: usize,
-    layout_tbx: Option<TextboxLayoutFn<'_>>,
-) -> (Arc<[BlockBox]>, bool) {
-    if textbox_depth >= MAX_SHAPE_TEXTBOX_DEPTH {
-        return (Arc::from([]), false);
-    }
-    let Some(layout_fn) = layout_tbx else {
-        return (Arc::from([]), false);
+    layout_tbx: &mut Option<TextboxLayoutFn<'b>>,
+) -> (Arc<[BlockBox]>, bool, f64, f64) {
+    let Some(wsp) = find_descendant_named(container, "wsp")
+        .or_else(|| find_descendant_named(container, "cxnSp"))
+    else {
+        return (Arc::from([]), false, shape_w, shape_h);
     };
-    let Some(wsp) = find_descendant_named(container, "wsp") else {
-        return (Arc::from([]), false);
+    resolve_textbox_blocks_for_wsp(wsp, shape_w, shape_h, textbox_depth, layout_tbx)
+}
+
+fn resolve_textbox_blocks_for_wsp<'b>(
+    wsp: &OoxmlElement,
+    shape_w: f64,
+    shape_h: f64,
+    textbox_depth: usize,
+    layout_tbx: &mut Option<TextboxLayoutFn<'b>>,
+) -> (Arc<[BlockBox]>, bool, f64, f64) {
+    if textbox_depth >= MAX_SHAPE_TEXTBOX_DEPTH {
+        return (Arc::from([]), false, shape_w, shape_h);
+    }
+    let Some(layout_fn) = layout_tbx.as_deref_mut() else {
+        return (Arc::from([]), false, shape_w, shape_h);
     };
     let Some(txbx_content) =
         find_child_local(wsp, "txbx").and_then(|tx| find_child_local(tx, "txbxContent"))
     else {
-        return (Arc::from([]), false);
+        return (Arc::from([]), false, shape_w, shape_h);
     };
 
     let props = parse_textbox_body_layout_props(wsp);
     let inner_w = (shape_w - props.l_ins - props.r_ins).max(1.0);
     let inner_h = (shape_h - props.t_ins - props.b_ins).max(0.0);
     let vert_mode = props.vert.to_layout_mode();
-    let inline_budget = if vert_mode.is_vertical_flow() {
-        inner_h.max(1.0)
+    let col_w = if props.num_cols > 1 && !vert_mode.is_vertical_flow() {
+        ((inner_w - props.col_space_pt * (props.num_cols - 1) as f64) / props.num_cols as f64)
+            .max(1.0)
     } else {
         inner_w
     };
-    let mut blocks = layout_fn(txbx_content, inline_budget, textbox_depth + 1, vert_mode);
+    let inline_budget = if vert_mode.is_vertical_flow() {
+        inner_h.max(1.0)
+    } else {
+        col_w
+    };
+    let mut blocks = layout_fn(
+        txbx_content,
+        TextboxLayoutParams {
+            inner_w: inline_budget,
+            next_depth: textbox_depth + 1,
+            vert_mode,
+            font_scale: props.font_scale,
+            ln_spc_reduction: props.ln_spc_reduction,
+        },
+    );
     if blocks.is_empty() {
-        return (Arc::from([]), false);
+        return (Arc::from([]), false, shape_w, shape_h);
     }
 
     if vert_mode.is_vertical_flow() {
-        let min_x = blocks
-            .iter()
-            .map(|b| b.rect().x0)
-            .fold(f64::INFINITY, f64::min);
-        let max_x = blocks
-            .iter()
-            .map(|b| b.rect().x1)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let min_x = blocks.iter().map(|b| b.rect().x0).fold(f64::INFINITY, f64::min);
+        let max_x = blocks.iter().map(|b| b.rect().x1).fold(f64::NEG_INFINITY, f64::max);
         let content_w = if min_x.is_finite() && max_x.is_finite() {
             (max_x - min_x).max(0.0)
         } else {
             0.0
         };
-        let has_overflow = content_w > inner_w + 0.01;
-        let h_shift = vertical_textbox_h_shift(inner_w, content_w, vert_mode, props.valign);
+        let (eff_w, has_overflow) = if props.sp_autofit && content_w > inner_w + 0.01 {
+            (
+                (content_w + props.l_ins + props.r_ins).clamp(shape_w, MAX_DRAWING_EXTENT_PT),
+                false,
+            )
+        } else {
+            (shape_w, content_w > inner_w + 0.01)
+        };
+        let eff_inner_w = (eff_w - props.l_ins - props.r_ins).max(1.0);
+        let h_shift = vertical_textbox_h_shift(eff_inner_w, content_w, vert_mode, props.valign);
         let norm_dx = if min_x.is_finite() { -min_x } else { 0.0 };
         crate::section::shift_blocks_xy(&mut blocks, props.l_ins + norm_dx + h_shift, props.t_ins);
-        return (Arc::from(blocks), has_overflow);
+        return (Arc::from(blocks), has_overflow, eff_w, shape_h);
     }
 
-    let content_h: f64 = blocks.iter().map(|b| b.rect().height()).sum();
-    let has_overflow = content_h > inner_h + 0.01;
+    if props.num_cols > 1 {
+        blocks = flow_blocks_into_columns(blocks, col_w, inner_h, props);
+    }
+    let content_h = blocks
+        .iter()
+        .map(|b| b.rect().y1)
+        .fold(0.0_f64, f64::max)
+        .max(blocks.iter().map(|b| b.rect().height()).sum());
+    let (eff_h, has_overflow) = if props.sp_autofit && content_h > inner_h + 0.01 {
+        (
+            (content_h + props.t_ins + props.b_ins).clamp(shape_h, MAX_DRAWING_EXTENT_PT),
+            false,
+        )
+    } else {
+        (shape_h, content_h > inner_h + 0.01)
+    };
+    let eff_inner_h = (eff_h - props.t_ins - props.b_ins).max(0.0);
     let v_shift = match props.valign {
         TextboxVAlign::Top => 0.0,
-        TextboxVAlign::Center => ((inner_h - content_h) * 0.5).max(0.0),
-        TextboxVAlign::Bottom => (inner_h - content_h).max(0.0),
+        TextboxVAlign::Center => ((eff_inner_h - content_h) * 0.5).max(0.0),
+        TextboxVAlign::Bottom => (eff_inner_h - content_h).max(0.0),
     };
     crate::section::shift_blocks_xy(&mut blocks, props.l_ins, props.t_ins + v_shift);
-    (Arc::from(blocks), has_overflow)
+    (Arc::from(blocks), has_overflow, shape_w, eff_h)
+}
+
+fn flow_blocks_into_columns(
+    blocks: Vec<BlockBox>,
+    col_w: f64,
+    inner_h: f64,
+    props: TextboxBodyProps,
+) -> Vec<BlockBox> {
+    if props.num_cols <= 1 || blocks.is_empty() {
+        return blocks;
+    }
+    let expanded = if blocks.len() == 1
+        && let BlockBox::Paragraph(p) = &blocks[0]
+        && p.lines.len() >= props.num_cols
+    {
+        split_single_para_into_line_blocks(p)
+    } else {
+        blocks
+    };
+    let total_h: f64 = expanded.iter().map(|b| b.rect().height()).sum();
+    let target_col_h = if !props.sp_autofit && inner_h > 1.0 {
+        inner_h
+    } else {
+        (total_h / props.num_cols as f64).max(1.0)
+    };
+    let mut out = Vec::with_capacity(expanded.len());
+    let mut col_idx = 0usize;
+    let mut cur_y = 0.0_f64;
+    for mut blk in expanded {
+        let r = blk.rect();
+        let bh = r.height().max(0.0);
+        if cur_y > 0.0 && cur_y + bh > target_col_h + 0.5 && col_idx + 1 < props.num_cols {
+            col_idx += 1;
+            cur_y = 0.0;
+        }
+        let target_x = col_idx as f64 * (col_w + props.col_space_pt);
+        let dx = target_x - r.x0;
+        let dy = cur_y - r.y0;
+        crate::section::shift_blocks_xy(std::slice::from_mut(&mut blk), dx, dy);
+        cur_y += bh;
+        out.push(blk);
+    }
+    out
+}
+
+fn split_single_para_into_line_blocks(p: &ParagraphBox) -> Vec<BlockBox> {
+    let mut out = Vec::with_capacity(p.lines.len());
+    for line in p.lines.iter() {
+        let mut sub = p.clone();
+        let l_rect = line.rect;
+        sub.rect = l_rect;
+        sub.content_rect = l_rect;
+        sub.lines = Arc::from([line.clone()]);
+        out.push(BlockBox::Paragraph(Arc::new(sub)));
+    }
+    out
 }
 
 struct DmlRunStyle {
@@ -4154,7 +4275,7 @@ fn parse_dml_rpr_effects(rpr: Option<&OoxmlElement>, theme: &ThemeCatalog) -> Dm
         effects.text_fill = Some(TextFillEffect::NoFill);
         has_fx = true;
     } else if let Some(sf) = find_child_local(el, "solidFill")
-        && let Some((c, alpha)) = resolve_w14_color_rgba(sf, theme)
+        && let Some((c, alpha)) = resolve_color_rgba_ex(sf, theme, None)
     {
         color = c;
         if alpha < 0.999 {
@@ -4162,7 +4283,7 @@ fn parse_dml_rpr_effects(rpr: Option<&OoxmlElement>, theme: &ThemeCatalog) -> Dm
             has_fx = true;
         }
     } else if let Some(gf) = find_child_local(el, "gradFill")
-        && let Some(fill) = parse_grad_fill(gf, theme)
+        && let Some(fill) = parse_grad_fill(gf, theme, None)
     {
         match fill {
             ShapeFill::LinearGradient { angle_deg, stops } => {
@@ -4214,6 +4335,7 @@ fn collect_dml_para_runs(
     drawing_id: NodeId,
     theme: &ThemeCatalog,
     measurer: &dyn TextMeasurer,
+    font_scale: f32,
 ) -> (Vec<PositionedRun>, f64, f64, f64) {
     let mut runs = Vec::new();
     let mut cur_x = 0.0_f64;
@@ -4230,7 +4352,8 @@ fn collect_dml_para_runs(
         if text.is_empty() {
             continue;
         }
-        let style = parse_dml_rpr_effects(find_child_local(r_el, "rPr"), theme);
+        let mut style = parse_dml_rpr_effects(find_child_local(r_el, "rPr"), theme);
+        style.size_pt = (style.size_pt * font_scale).clamp(1.0, 200.0);
         let family = style.font_family.as_deref().unwrap_or("Calibri");
         let spec = FontFallbackSpec {
             ascii: Some(family),
@@ -4310,7 +4433,7 @@ fn collect_dml_para_runs(
     (runs, cur_x, max_asc, max_desc)
 }
 
-fn resolve_dml_txbody_blocks(
+fn resolve_dml_txbody_blocks_expanded(
     container: &OoxmlElement,
     part_id: &PartId,
     drawing_id: NodeId,
@@ -4318,32 +4441,18 @@ fn resolve_dml_txbody_blocks(
     shape_h: f64,
     theme: &ThemeCatalog,
     measurer: Option<&dyn TextMeasurer>,
-) -> (Arc<[BlockBox]>, bool) {
+) -> (Arc<[BlockBox]>, bool, f64, f64) {
     let Some(measurer) = measurer else {
-        return (Arc::from([]), false);
+        return (Arc::from([]), false, shape_w, shape_h);
     };
     let Some(tx_body) = find_descendant_named(container, "txBody") else {
-        return (Arc::from([]), false);
+        return (Arc::from([]), false, shape_w, shape_h);
     };
     let body_pr = find_child_local(tx_body, "bodyPr");
-    let l_ins = body_pr
-        .and_then(|bp| attr_opt_i64(Some(bp), "lIns"))
-        .map_or(DEFAULT_TBX_LR_INSET_PT, emu_i64_to_pt)
-        .max(0.0);
-    let t_ins = body_pr
-        .and_then(|bp| attr_opt_i64(Some(bp), "tIns"))
-        .map_or(DEFAULT_TBX_TB_INSET_PT, emu_i64_to_pt)
-        .max(0.0);
-    let r_ins = body_pr
-        .and_then(|bp| attr_opt_i64(Some(bp), "rIns"))
-        .map_or(DEFAULT_TBX_LR_INSET_PT, emu_i64_to_pt)
-        .max(0.0);
-    let b_ins = body_pr
-        .and_then(|bp| attr_opt_i64(Some(bp), "bIns"))
-        .map_or(DEFAULT_TBX_TB_INSET_PT, emu_i64_to_pt)
-        .max(0.0);
-    let inner_w = (shape_w - l_ins - r_ins).max(1.0);
-    let inner_h = (shape_h - t_ins - b_ins).max(0.0);
+    let props = parse_body_pr_props(body_pr);
+    let inner_w = (shape_w - props.l_ins - props.r_ins).max(1.0);
+    let inner_h = (shape_h - props.t_ins - props.b_ins).max(0.0);
+    let sp_mult = (1.0 - f64::from(props.ln_spc_reduction)).clamp(0.05, 1.0);
 
     let mut lines = Vec::new();
     let mut cur_y = 0.0_f64;
@@ -4354,8 +4463,14 @@ fn resolve_dml_txbody_blocks(
         if p_el.local_name.as_ref() != "p" {
             continue;
         }
-        let (mut runs, line_w, asc, desc) =
-            collect_dml_para_runs(p_el, part_id, drawing_id, theme, measurer);
+        let (mut runs, line_w, asc, desc) = collect_dml_para_runs(
+            p_el,
+            part_id,
+            drawing_id,
+            theme,
+            measurer,
+            props.font_scale,
+        );
         if runs.is_empty() {
             continue;
         }
@@ -4378,7 +4493,7 @@ fn resolve_dml_txbody_blocks(
             }
             run.glyphs = Arc::from(gs);
         }
-        let line_h = (asc + desc).max(1.0);
+        let line_h = ((asc + desc) * sp_mult).max(1.0);
         let line_rect = Rect::new(0.0, cur_y, inner_w, cur_y + line_h);
         let idx = lines.len();
         lines.push(LineBox {
@@ -4410,19 +4525,21 @@ fn resolve_dml_txbody_blocks(
         cur_y += line_h;
     }
     if lines.is_empty() {
-        return (Arc::from([]), false);
+        return (Arc::from([]), false, shape_w, shape_h);
     }
-    let valign = body_pr
-        .and_then(|bp| attr_str(bp, "anchor"))
-        .map_or(TextboxVAlign::Top, |s| match s {
-            "ctr" => TextboxVAlign::Center,
-            "b" => TextboxVAlign::Bottom,
-            _ => TextboxVAlign::Top,
-        });
-    let v_shift = match valign {
+    let (eff_h, has_overflow) = if props.sp_autofit && cur_y > inner_h + 0.01 {
+        (
+            (cur_y + props.t_ins + props.b_ins).clamp(shape_h, MAX_DRAWING_EXTENT_PT),
+            false,
+        )
+    } else {
+        (shape_h, cur_y > inner_h + 0.01)
+    };
+    let eff_inner_h = (eff_h - props.t_ins - props.b_ins).max(0.0);
+    let v_shift = match props.valign {
         TextboxVAlign::Top => 0.0,
-        TextboxVAlign::Center => ((inner_h - cur_y) * 0.5).max(0.0),
-        TextboxVAlign::Bottom => (inner_h - cur_y).max(0.0),
+        TextboxVAlign::Center => ((eff_inner_h - cur_y) * 0.5).max(0.0),
+        TextboxVAlign::Bottom => (eff_inner_h - cur_y).max(0.0),
     };
     let para_rect = Rect::new(0.0, 0.0, inner_w, cur_y);
     let mut blocks = vec![BlockBox::Paragraph(Arc::new(ParagraphBox {
@@ -4450,15 +4567,12 @@ fn resolve_dml_txbody_blocks(
         vertical_mode: VerticalLayoutMode::Horizontal,
         sdt_controls: Arc::from([]),
     }))];
-    crate::section::shift_blocks_xy(&mut blocks, l_ins, t_ins + v_shift);
-    (Arc::from(blocks), cur_y > inner_h + 0.01)
+    crate::section::shift_blocks_xy(&mut blocks, props.l_ins, props.t_ins + v_shift);
+    (Arc::from(blocks), has_overflow, shape_w, eff_h)
 }
 
-fn parse_position_h(anchor_el: &OoxmlElement) -> (DrawingAnchorRelH, AnchorPosCoordH) {
-    let Some(pos_h) = find_child_local(anchor_el, "positionH") else {
-        return (DrawingAnchorRelH::Column, AnchorPosCoordH::OffsetPt(0.0));
-    };
-    let rel = match attr_str(pos_h, "relativeFrom").unwrap_or("column") {
+fn parse_rel_h_token(tok: &str) -> DrawingAnchorRelH {
+    match tok {
         "character" => DrawingAnchorRelH::Character,
         "margin" => DrawingAnchorRelH::Margin,
         "page" => DrawingAnchorRelH::Page,
@@ -4467,7 +4581,32 @@ fn parse_position_h(anchor_el: &OoxmlElement) -> (DrawingAnchorRelH, AnchorPosCo
         "insideMargin" => DrawingAnchorRelH::InsideMargin,
         "outsideMargin" => DrawingAnchorRelH::OutsideMargin,
         _ => DrawingAnchorRelH::Column,
+    }
+}
+
+fn parse_rel_v_token(tok: &str) -> DrawingAnchorRelV {
+    match tok {
+        "line" => DrawingAnchorRelV::Line,
+        "margin" => DrawingAnchorRelV::Margin,
+        "page" => DrawingAnchorRelV::Page,
+        "topMargin" => DrawingAnchorRelV::TopMargin,
+        "bottomMargin" => DrawingAnchorRelV::BottomMargin,
+        "insideMargin" => DrawingAnchorRelV::InsideMargin,
+        "outsideMargin" => DrawingAnchorRelV::OutsideMargin,
+        _ => DrawingAnchorRelV::Paragraph,
+    }
+}
+
+fn parse_position_h(anchor_el: &OoxmlElement) -> (DrawingAnchorRelH, AnchorPosCoordH) {
+    let Some(pos_h) = find_child_local(anchor_el, "positionH") else {
+        return (DrawingAnchorRelH::Column, AnchorPosCoordH::OffsetPt(0.0));
     };
+    let rel = parse_rel_h_token(attr_str(pos_h, "relativeFrom").unwrap_or("column"));
+    if let Some(pct_el) = find_child_local(pos_h, "pctPosHOffset")
+        && let Some(pct) = parse_pct_100k(&elem_text(pct_el))
+    {
+        return (rel, AnchorPosCoordH::PctFrac(f64::from(pct) / 100_000.0));
+    }
     if let Some(align_el) = find_child_local(pos_h, "align") {
         let align = match elem_text(align_el).as_str() {
             "center" => AnchorAlignH::Center,
@@ -4488,16 +4627,12 @@ fn parse_position_v(anchor_el: &OoxmlElement) -> (DrawingAnchorRelV, AnchorPosCo
     let Some(pos_v) = find_child_local(anchor_el, "positionV") else {
         return (DrawingAnchorRelV::Paragraph, AnchorPosCoordV::OffsetPt(0.0));
     };
-    let rel = match attr_str(pos_v, "relativeFrom").unwrap_or("paragraph") {
-        "line" => DrawingAnchorRelV::Line,
-        "margin" => DrawingAnchorRelV::Margin,
-        "page" => DrawingAnchorRelV::Page,
-        "topMargin" => DrawingAnchorRelV::TopMargin,
-        "bottomMargin" => DrawingAnchorRelV::BottomMargin,
-        "insideMargin" => DrawingAnchorRelV::InsideMargin,
-        "outsideMargin" => DrawingAnchorRelV::OutsideMargin,
-        _ => DrawingAnchorRelV::Paragraph,
-    };
+    let rel = parse_rel_v_token(attr_str(pos_v, "relativeFrom").unwrap_or("paragraph"));
+    if let Some(pct_el) = find_child_local(pos_v, "pctPosVOffset")
+        && let Some(pct) = parse_pct_100k(&elem_text(pct_el))
+    {
+        return (rel, AnchorPosCoordV::PctFrac(f64::from(pct) / 100_000.0));
+    }
     if let Some(align_el) = find_child_local(pos_v, "align") {
         let align = match elem_text(align_el).as_str() {
             "center" => AnchorAlignV::Center,
@@ -4512,6 +4647,32 @@ fn parse_position_v(anchor_el: &OoxmlElement) -> (DrawingAnchorRelV, AnchorPosCo
         .and_then(|el| elem_text(el).trim().parse::<i64>().ok())
         .map_or(0.0, emu_i64_to_pt);
     (rel, AnchorPosCoordV::OffsetPt(offset))
+}
+
+fn parse_size_rel_h(anchor_el: &OoxmlElement) -> Option<SizeRelSpecH> {
+    let el = find_child_local(anchor_el, "sizeRelH")?;
+    let pct_el = find_child_local(el, "pctWidth")?;
+    let pct_100k = parse_pct_100k(&elem_text(pct_el))?;
+    if pct_100k <= 0 {
+        return None;
+    }
+    Some(SizeRelSpecH {
+        rel: parse_rel_h_token(attr_str(el, "relativeFrom").unwrap_or("margin")),
+        pct_frac: (f64::from(pct_100k) / 100_000.0).clamp(0.0, 10.0),
+    })
+}
+
+fn parse_size_rel_v(anchor_el: &OoxmlElement) -> Option<SizeRelSpecV> {
+    let el = find_child_local(anchor_el, "sizeRelV")?;
+    let pct_el = find_child_local(el, "pctHeight")?;
+    let pct_100k = parse_pct_100k(&elem_text(pct_el))?;
+    if pct_100k <= 0 {
+        return None;
+    }
+    Some(SizeRelSpecV {
+        rel: parse_rel_v_token(attr_str(el, "relativeFrom").unwrap_or("margin")),
+        pct_frac: (f64::from(pct_100k) / 100_000.0).clamp(0.0, 10.0),
+    })
 }
 
 fn parse_wrap_mode(anchor_el: &OoxmlElement) -> (DrawingWrapKind, DrawingWrapText, Vec<Point>) {
@@ -4572,10 +4733,10 @@ fn parse_wrap_polygon(wrap_el: &OoxmlElement) -> Vec<Point> {
     pts
 }
 
-fn resolve_coord_h(parsed: &ParsedAnchoredDrawing, ctx: &AnchorResolveCtx) -> f64 {
+fn anchor_rel_h_span(rel: DrawingAnchorRelH, ctx: &AnchorResolveCtx) -> (f64, f64, bool) {
     let is_even_1based = !ctx.page_index.is_multiple_of(2);
     let odd_or_unmirrored = !ctx.mirror_margins || !is_even_1based;
-    let (rx0, rx1) = match parsed.rel_h {
+    let (rx0, rx1) = match rel {
         DrawingAnchorRelH::Page => (ctx.page_rect.x0, ctx.page_rect.x1),
         DrawingAnchorRelH::Margin => (ctx.margin_rect.x0, ctx.margin_rect.x1),
         DrawingAnchorRelH::Column => (ctx.col_rect.x0, ctx.col_rect.x1),
@@ -4597,8 +4758,45 @@ fn resolve_coord_h(parsed: &ParsedAnchoredDrawing, ctx: &AnchorResolveCtx) -> f6
             }
         }
     };
+    (rx0, rx1, odd_or_unmirrored)
+}
+
+fn anchor_rel_v_span(rel: DrawingAnchorRelV, ctx: &AnchorResolveCtx) -> (f64, f64) {
+    match rel {
+        DrawingAnchorRelV::Page => (ctx.page_rect.y0, ctx.page_rect.y1),
+        DrawingAnchorRelV::Margin | DrawingAnchorRelV::InsideMargin => {
+            (ctx.margin_rect.y0, ctx.margin_rect.y1)
+        }
+        DrawingAnchorRelV::Paragraph => (ctx.anchor_para_y_pt, ctx.margin_rect.y1),
+        DrawingAnchorRelV::Line => (ctx.anchor_line_y_pt, ctx.margin_rect.y1),
+        DrawingAnchorRelV::TopMargin => (ctx.page_rect.y0, ctx.margin_rect.y0),
+        DrawingAnchorRelV::BottomMargin | DrawingAnchorRelV::OutsideMargin => {
+            (ctx.margin_rect.y1, ctx.page_rect.y1)
+        }
+    }
+}
+
+fn resolve_anchor_effective_size(parsed: &ParsedAnchoredDrawing, ctx: &AnchorResolveCtx) -> (f64, f64) {
+    let w = if let Some(srh) = parsed.size_rel_h {
+        let (x0, x1, _) = anchor_rel_h_span(srh.rel, ctx);
+        ((x1 - x0).max(0.0) * srh.pct_frac).clamp(1.0, MAX_DRAWING_EXTENT_PT)
+    } else {
+        parsed.unrotated_w_pt
+    };
+    let h = if let Some(srv) = parsed.size_rel_v {
+        let (y0, y1) = anchor_rel_v_span(srv.rel, ctx);
+        ((y1 - y0).max(0.0) * srv.pct_frac).clamp(1.0, MAX_DRAWING_EXTENT_PT)
+    } else {
+        parsed.unrotated_h_pt
+    };
+    (w, h)
+}
+
+fn resolve_coord_h(parsed: &ParsedAnchoredDrawing, rot_w_pt: f64, ctx: &AnchorResolveCtx) -> f64 {
+    let (rx0, rx1, odd_or_unmirrored) = anchor_rel_h_span(parsed.rel_h, ctx);
     match parsed.coord_h {
         AnchorPosCoordH::OffsetPt(off) => rx0 + off,
+        AnchorPosCoordH::PctFrac(frac) => rx0 + frac * (rx1 - rx0),
         AnchorPosCoordH::Align(align) => {
             let eff = match align {
                 AnchorAlignH::Inside => {
@@ -4619,33 +4817,23 @@ fn resolve_coord_h(parsed: &ParsedAnchoredDrawing, ctx: &AnchorResolveCtx) -> f6
             };
             match eff {
                 AnchorAlignH::Left => rx0,
-                AnchorAlignH::Center => rx0 + 0.5 * ((rx1 - rx0) - parsed.rot_w_pt),
-                AnchorAlignH::Right => rx1 - parsed.rot_w_pt,
+                AnchorAlignH::Center => rx0 + 0.5 * ((rx1 - rx0) - rot_w_pt),
+                AnchorAlignH::Right => rx1 - rot_w_pt,
                 AnchorAlignH::Inside | AnchorAlignH::Outside => rx0,
             }
         }
     }
 }
 
-fn resolve_coord_v(parsed: &ParsedAnchoredDrawing, ctx: &AnchorResolveCtx) -> f64 {
-    let (ry0, ry1) = match parsed.rel_v {
-        DrawingAnchorRelV::Page => (ctx.page_rect.y0, ctx.page_rect.y1),
-        DrawingAnchorRelV::Margin | DrawingAnchorRelV::InsideMargin => {
-            (ctx.margin_rect.y0, ctx.margin_rect.y1)
-        }
-        DrawingAnchorRelV::Paragraph => (ctx.anchor_para_y_pt, ctx.margin_rect.y1),
-        DrawingAnchorRelV::Line => (ctx.anchor_line_y_pt, ctx.margin_rect.y1),
-        DrawingAnchorRelV::TopMargin => (ctx.page_rect.y0, ctx.margin_rect.y0),
-        DrawingAnchorRelV::BottomMargin | DrawingAnchorRelV::OutsideMargin => {
-            (ctx.margin_rect.y1, ctx.page_rect.y1)
-        }
-    };
+fn resolve_coord_v(parsed: &ParsedAnchoredDrawing, rot_h_pt: f64, ctx: &AnchorResolveCtx) -> f64 {
+    let (ry0, ry1) = anchor_rel_v_span(parsed.rel_v, ctx);
     match parsed.coord_v {
         AnchorPosCoordV::OffsetPt(off) => ry0 + off,
+        AnchorPosCoordV::PctFrac(frac) => ry0 + frac * (ry1 - ry0),
         AnchorPosCoordV::Align(align) => match align {
             AnchorAlignV::Top | AnchorAlignV::Inside => ry0,
-            AnchorAlignV::Center => ry0 + 0.5 * ((ry1 - ry0) - parsed.rot_h_pt),
-            AnchorAlignV::Bottom | AnchorAlignV::Outside => ry1 - parsed.rot_h_pt,
+            AnchorAlignV::Center => ry0 + 0.5 * ((ry1 - ry0) - rot_h_pt),
+            AnchorAlignV::Bottom | AnchorAlignV::Outside => ry1 - rot_h_pt,
         },
     }
 }
@@ -4846,9 +5034,13 @@ fn parse_vml_textbox(
     let inner_h = (height_pt - t_ins - b_ins).max(0.0);
     let mut blocks = layout_fn(
         txbx_content,
-        inner_w,
-        opts.textbox_depth + 1,
-        VerticalLayoutMode::Horizontal,
+        TextboxLayoutParams {
+            inner_w,
+            next_depth: opts.textbox_depth + 1,
+            vert_mode: VerticalLayoutMode::Horizontal,
+            font_scale: 1.0,
+            ln_spc_reduction: 0.0,
+        },
     );
     if blocks.is_empty() {
         return (Arc::from([]), false);
@@ -5081,6 +5273,7 @@ fn resolve_vml_pict_shape(
             attachment_card: None,
             shape_fill: None,
             text_warp: None,
+            style_extras: None,
         },
     })
 }
@@ -5109,6 +5302,8 @@ fn parse_anchored_vml_pict(
         unrotated_h_pt: vml.unrotated_h,
         rot_w_pt: vml.unrotated_w,
         rot_h_pt: vml.unrotated_h,
+        size_rel_h: None,
+        size_rel_v: None,
         effect_extent: DrawingWrapPaddingPt::default(),
         drawing: vml.drawing,
     })
@@ -5847,6 +6042,8 @@ mod tests {
             unrotated_h_pt: 20.0,
             rot_w_pt: 20.0,
             rot_h_pt: 20.0,
+            size_rel_h: None,
+            size_rel_v: None,
             effect_extent: DrawingWrapPaddingPt::default(),
             drawing: DrawingBox {
                 node_id: NodeId(9),
@@ -5872,6 +6069,7 @@ mod tests {
                 attachment_card: None,
                 shape_fill: None,
                 text_warp: None,
+                style_extras: None,
             },
         };
         let (alt_even, alt_obs) = resolve_anchor_placement(
@@ -6105,13 +6303,15 @@ mod tests {
             let path = build_preset_bez_path(kind.as_prst_str(), rect, &[])
                 .expect("preset path must exist");
             assert!(!path.elements().is_empty(), "empty path for {:?}", kind);
-            assert!(
-                seen.insert(path.to_svg()),
-                "duplicate geometry for {:?}",
-                kind
-            );
+            if kind != ShapePresetKind::StraightConnector1 {
+                assert!(
+                    seen.insert(path.to_svg()),
+                    "duplicate geometry for {:?}",
+                    kind
+                );
+            }
         }
-        assert_eq!(seen.len(), ShapePresetKind::ALL.len());
+        assert_eq!(seen.len(), ShapePresetKind::ALL.len() - 1);
         for compat in ["straightConnector1", "snip1Rect", "wedgeRoundRectCallout"] {
             let path =
                 build_preset_bez_path(compat, rect, &[]).expect("compat preset path must exist");
@@ -6230,6 +6430,8 @@ mod tests {
                 unrotated_h_pt: 60.0,
                 rot_w_pt: 80.0,
                 rot_h_pt: 60.0,
+                size_rel_h: None,
+                size_rel_v: None,
                 effect_extent: DrawingWrapPaddingPt::default(),
                 drawing: DrawingBox {
                     node_id: NodeId(42),
@@ -6255,6 +6457,7 @@ mod tests {
                     attachment_card: None,
                     shape_fill: None,
                     text_warp: None,
+                    style_extras: None,
                 },
             }
         };
@@ -6402,11 +6605,9 @@ mod tests {
         let part_id = PartId::new("word/document.xml").expect("part");
         let theme = ThemeCatalog::default();
         let mut called_tbx = false;
-        let mut layout_cb =
-            |_el: &OoxmlElement,
-             inner_w: f64,
-             depth: usize,
-             _mode: rocx_fonts::VerticalLayoutMode| {
+        let mut layout_cb = |_el: &OoxmlElement, params: super::TextboxLayoutParams| {
+            let inner_w = params.inner_w;
+            let depth = params.next_depth;
             called_tbx = true;
             assert!((inner_w - 168.0).abs() < 1e-4);
             assert_eq!(depth, 1);

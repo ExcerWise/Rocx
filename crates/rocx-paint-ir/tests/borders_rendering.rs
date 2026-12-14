@@ -224,3 +224,123 @@ fn compound_border_styles_emit_multi_stroke_and_wave_geometry() {
         "wave border must emit multi-segment undulating wave path, got {wave_els} path elements"
     );
 }
+
+#[test]
+fn decorative_art_page_borders_render_bounded_vector_motifs_and_unknown_warns() {
+    use rocx_contracts::FidelityDiagnosticKind;
+    use rocx_paint_ir::painter::paint_document_layout_with_diagnostics;
+
+    let art_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+          <w:body>
+            <w:p><w:r><w:t>Art Page Border Body</w:t></w:r></w:p>
+            <w:sectPr>
+              <w:pgSz w:w="12240" w:h="15840"/>
+              <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+              <w:pgBorders w:offsetFrom="page">
+                <w:top w:val="apples" w:sz="24" w:space="4" w:color="CC2200"/>
+                <w:bottom w:val="stars" w:sz="20" w:space="4" w:color="E5A000"/>
+                <w:left w:val="hearts" w:sz="16" w:space="4" w:color="DD3366"/>
+                <w:right w:val="trees" w:sz="18" w:space="4" w:color="228833"/>
+              </w:pgBorders>
+            </w:sectPr>
+          </w:body>
+        </w:document>"#
+    );
+    let registry = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&registry));
+    let pkg = build_pkg(&art_doc);
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let (pages, _sem, diag) =
+        paint_document_layout_with_diagnostics(&layout, &pkg, &registry, &PaintOptions::default())
+            .expect("paint");
+
+    let unsupported_count = diag
+        .entries()
+        .iter()
+        .filter(|e| e.kind == FidelityDiagnosticKind::UnsupportedBorderStyle)
+        .count();
+    assert_eq!(
+        unsupported_count, 0,
+        "recognized art borders must not emit UnsupportedBorderStyle"
+    );
+
+    let fill_count = pages[0]
+        .commands
+        .iter()
+        .filter(|c| matches!(c, DisplayCommand::FillPath { .. }))
+        .count();
+    assert!(
+        (16..2000).contains(&fill_count),
+        "expected bounded procedural art border FillPath tiles (fills={fill_count})"
+    );
+
+    // Additional recognized families (confetti, diamondsgray, snowflakes) render cleanly.
+    let more_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+          <w:body>
+            <w:p><w:r><w:t>More Art</w:t></w:r></w:p>
+            <w:sectPr>
+              <w:pgSz w:w="12240" w:h="15840"/>
+              <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+              <w:pgBorders w:offsetFrom="page">
+                <w:top w:val="confetti" w:sz="18" w:space="4" w:color="3366CC"/>
+                <w:left w:val="diamondsgray" w:sz="16" w:space="4" w:color="666666"/>
+                <w:right w:val="snowflakes" w:sz="16" w:space="4" w:color="0099CC"/>
+              </w:pgBorders>
+            </w:sectPr>
+          </w:body>
+        </w:document>"#
+    );
+    let pkg_more = build_pkg(&more_doc);
+    let layout_more =
+        layout_document_full(&pkg_more, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let (p2, _s2, diag_more) = paint_document_layout_with_diagnostics(
+        &layout_more,
+        &pkg_more,
+        &registry,
+        &PaintOptions::default(),
+    )
+    .expect("paint more");
+    assert!(
+        p2[0].commands.iter().any(|c| matches!(c, DisplayCommand::StrokePath { .. })),
+        "expected StrokePath primitives for snowflake/confetti motifs"
+    );
+    assert!(
+        !diag_more
+            .entries()
+            .iter()
+            .any(|e| e.kind == FidelityDiagnosticKind::UnsupportedBorderStyle)
+    );
+
+    // Truly unknown rare clip-art ID emits UnsupportedBorderStyle fallback diagnostic.
+    let unknown_doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+          <w:body>
+            <w:p><w:r><w:t>Unknown</w:t></w:r></w:p>
+            <w:sectPr>
+              <w:pgSz w:w="12240" w:h="15840"/>
+              <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>
+              <w:pgBorders w:offsetFrom="page">
+                <w:top w:val="unknownClipArt99" w:sz="16" w:space="4" w:color="000000"/>
+              </w:pgBorders>
+            </w:sectPr>
+          </w:body>
+        </w:document>"#
+    );
+    let pkg_unk = build_pkg(&unknown_doc);
+    let layout_unk =
+        layout_document_full(&pkg_unk, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let (_p3, _s3, diag_unk) = paint_document_layout_with_diagnostics(
+        &layout_unk,
+        &pkg_unk,
+        &registry,
+        &PaintOptions::default(),
+    )
+    .expect("paint unk");
+    assert!(diag_unk.entries().iter().any(|e| {
+        e.kind == FidelityDiagnosticKind::UnsupportedBorderStyle
+            && e.code == "border_fallback_solid"
+    }));
+}

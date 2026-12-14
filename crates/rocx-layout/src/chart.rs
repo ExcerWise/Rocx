@@ -210,6 +210,7 @@ fn make_box(
         image: None,
         shape_fill,
         text_warp: None,
+        style_extras: None,
     }
 }
 

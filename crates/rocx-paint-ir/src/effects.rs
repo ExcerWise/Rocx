@@ -284,7 +284,7 @@ fn paint_w14_glow_glyphs(
     list.push(DisplayCommand::PopLayer);
 }
 
-fn paint_w14_glow_path(
+pub(crate) fn paint_w14_glow_path(
     path: &BezPath,
     radius_pt: f32,
     color: RgbColor,
@@ -458,7 +458,7 @@ fn paint_w14_shadow_glyphs(
     }
 }
 
-fn paint_w14_shadow_path(
+pub(crate) fn paint_w14_shadow_path(
     path: &BezPath,
     bounds: Rect,
     shadow: TextShadowEffect,
@@ -575,7 +575,7 @@ fn resolve_reflection_base_color(
     }
 }
 
-fn paint_reflection_path(
+pub(crate) fn paint_reflection_path(
     path: &BezPath,
     refl: TextReflectionEffect,
     base_color: Rgba8,
@@ -642,7 +642,7 @@ fn extrusion_vector(scene: Option<TextScene3dEffect>) -> (f32, f32) {
     ((bx + lon_shift).clamp(-1.0, 1.0), (by + lat_shift).clamp(-1.0, 1.0))
 }
 
-fn shade_color(c: Rgba8, factor: f32) -> Rgba8 {
+pub(crate) fn shade_color(c: Rgba8, factor: f32) -> Rgba8 {
     let scale = factor.clamp(0.0, 2.0);
     Rgba8::rgba(
         ((f32::from(c.r) * scale).round()).clamp(0.0, 255.0) as u8,
@@ -728,7 +728,7 @@ fn paint_3d_glyphs(
     }
 }
 
-fn paint_3d_path(
+pub(crate) fn paint_3d_path(
     path: &BezPath,
     base_color: Rgba8,
     scene: Option<TextScene3dEffect>,
@@ -947,7 +947,7 @@ fn text_outline_to_brush_style(
     })
 }
 
-fn map_outline_dash(
+pub(crate) fn map_outline_dash(
     dash: TextOutlineDash,
     compound: TextOutlineCompound,
     width_pt: f32,
@@ -1009,7 +1009,7 @@ fn offset_glyphs(glyphs: &[PositionedGlyph], dx: f32, dy: f32) -> Vec<Positioned
         .collect()
 }
 
-fn adapt_effect_rgba(color: RgbColor, alpha: f32, dark_canvas: bool) -> Rgba8 {
+pub(crate) fn adapt_effect_rgba(color: RgbColor, alpha: f32, dark_canvas: bool) -> Rgba8 {
     let adapted = adapt_color_for_dark_canvas(rgb_to_rgba8(color), dark_canvas);
     let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgba8::rgba(adapted.r, adapted.g, adapted.b, a)

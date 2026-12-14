@@ -944,7 +944,17 @@ fn parse_page_borders(el: &OoxmlElement, theme: &ThemeCatalog) -> PageBordersSpe
         if edge_el.namespace != XmlNamespace::Wml {
             continue;
         }
-        let parsed = parse_border_from_element(edge_el, Some(theme));
+        let mut parsed = parse_border_from_element(edge_el, Some(theme));
+        if let Some(edge) = parsed.as_mut()
+            && !is_standard_line_border(&edge.val)
+        {
+            // OOXML ST_Border decorative art borders specify w:sz in points (4..=31),
+            // whereas standard line borders use eighths of a point.
+            let art_pt = wml_attr(edge_el, "sz")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .map_or(12.0, |sz| f64::from(sz).clamp(4.0, 31.0));
+            edge.width_pt = art_pt;
+        }
         match edge_el.local_name.as_ref() {
             "top" => spec.top = parsed,
             "left" => spec.left = parsed,
@@ -1454,6 +1464,9 @@ pub(crate) fn shift_drawing_box(db: &mut DrawingBox, dx: f64, dy: f64) {
     if let Some(card) = &mut db.attachment_card {
         crate::drawing::shift_attachment_card(Arc::make_mut(card), dx, dy);
     }
+    if let Some(ex) = &mut db.style_extras {
+        crate::model::shift_drawing_style_extras(Arc::make_mut(ex), dx, dy);
+    }
 }
 
 /// Parses document-level `<w:background>` / `<v:background>` / `<v:fill>`.
@@ -1694,26 +1707,40 @@ pub(crate) fn parse_vml_color(raw: &str) -> Option<RgbColor> {
     if let Some(rgb) = RgbColor::from_hex(base) {
         return Some(rgb);
     }
-    match base.to_ascii_lowercase().as_str() {
-        "black" => Some(RgbColor::new(0x00, 0x00, 0x00)),
-        "silver" => Some(RgbColor::new(0xC0, 0xC0, 0xC0)),
-        "gray" | "grey" => Some(RgbColor::new(0x80, 0x80, 0x80)),
-        "white" => Some(RgbColor::new(0xFF, 0xFF, 0xFF)),
-        "maroon" => Some(RgbColor::new(0x80, 0x00, 0x00)),
-        "red" => Some(RgbColor::new(0xFF, 0x00, 0x00)),
-        "purple" => Some(RgbColor::new(0x80, 0x00, 0x80)),
-        "fuchsia" | "magenta" => Some(RgbColor::new(0xFF, 0x00, 0xFF)),
-        "green" => Some(RgbColor::new(0x00, 0x80, 0x00)),
-        "lime" => Some(RgbColor::new(0x00, 0xFF, 0x00)),
-        "olive" => Some(RgbColor::new(0x80, 0x80, 0x00)),
-        "yellow" => Some(RgbColor::new(0xFF, 0xFF, 0x00)),
-        "navy" => Some(RgbColor::new(0x00, 0x00, 0x80)),
-        "blue" => Some(RgbColor::new(0x00, 0x00, 0xFF)),
-        "teal" => Some(RgbColor::new(0x00, 0x80, 0x80)),
-        "aqua" | "cyan" => Some(RgbColor::new(0x00, 0xFF, 0xFF)),
-        "orange" => Some(RgbColor::new(0xFF, 0xA5, 0x00)),
-        _ => None,
-    }
+    crate::theme_fmt::parse_preset_color_name(base)
+}
+
+fn is_standard_line_border(val: &str) -> bool {
+    matches!(
+        val.to_ascii_lowercase().as_str(),
+        "nil"
+            | "none"
+            | "single"
+            | "thick"
+            | "double"
+            | "dotted"
+            | "dashed"
+            | "dashsmallgap"
+            | "dotdash"
+            | "dashdotstroked"
+            | "dotdotdash"
+            | "triple"
+            | "thinthicksmallgap"
+            | "thickthinsmallgap"
+            | "thinthickthinsmallgap"
+            | "thinthickmediumgap"
+            | "thickthinmediumgap"
+            | "thinthickthinmediumgap"
+            | "thinthicklargegap"
+            | "thickthinlargegap"
+            | "thinthickthinlargegap"
+            | "wave"
+            | "doublewave"
+            | "threedemboss"
+            | "threedengrave"
+            | "outset"
+            | "inset"
+    )
 }
 
 #[cfg(test)]

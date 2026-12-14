@@ -1976,11 +1976,93 @@ pub enum ShapePresetKind {
     ActionButtonHelp = 144,
     /// Action button Blank (`"actionButtonBlank"`).
     ActionButtonBlank = 145,
+    /// Inverted diagonal line (`"lineInv"`).
+    LineInv = 146,
+    /// Non-isosceles trapezoid (`"nonIsoscelesTrapezoid"`).
+    NonIsoscelesTrapezoid = 147,
+    /// Pie wedge (`"pieWedge"`).
+    PieWedge = 148,
+    /// Left-right arrow callout (`"leftRightArrowCallout"`).
+    LeftRightArrowCallout = 149,
+    /// Up-down arrow callout (`"upDownArrowCallout"`).
+    UpDownArrowCallout = 150,
+    /// Quad arrow callout (`"quadArrowCallout"`).
+    QuadArrowCallout = 151,
+    /// Left circular arrow (`"leftCircularArrow"`).
+    LeftCircularArrow = 152,
+    /// Left-right circular arrow (`"leftRightCircularArrow"`).
+    LeftRightCircularArrow = 153,
+    /// Swoosh arrow (`"swooshArrow"`).
+    SwooshArrow = 154,
+    /// Double bracket pair (`"bracketPair"`).
+    BracketPair = 155,
+    /// Double brace pair (`"bracePair"`).
+    BracePair = 156,
+    /// Straight connector (`"straightConnector1"`).
+    StraightConnector1 = 157,
+    /// 2-segment bent elbow connector (`"bentConnector2"`).
+    BentConnector2 = 158,
+    /// 4-segment bent elbow connector (`"bentConnector4"`).
+    BentConnector4 = 159,
+    /// 5-segment bent elbow connector (`"bentConnector5"`).
+    BentConnector5 = 160,
+    /// 2-segment curved connector (`"curvedConnector2"`).
+    CurvedConnector2 = 161,
+    /// 4-segment curved connector (`"curvedConnector4"`).
+    CurvedConnector4 = 162,
+    /// 5-segment curved connector (`"curvedConnector5"`).
+    CurvedConnector5 = 163,
+    /// Line callout 1 with accent bar and border (`"accentBorderCallout1"`).
+    AccentBorderCallout1 = 164,
+    /// Line callout 2 with accent bar and border (`"accentBorderCallout2"`).
+    AccentBorderCallout2 = 165,
+    /// Line callout 3 with accent bar and border (`"accentBorderCallout3"`).
+    AccentBorderCallout3 = 166,
+    /// Left-right ribbon (`"leftRightRibbon"`).
+    LeftRightRibbon = 167,
+    /// Flowchart punched card (`"flowChartPunchedCard"`).
+    FlowChartPunchedCard = 168,
+    /// Flowchart punched tape (`"flowChartPunchedTape"`).
+    FlowChartPunchedTape = 169,
+    /// Flowchart summing junction (`"flowChartSummingJunction"`).
+    FlowChartSummingJunction = 170,
+    /// Flowchart OR (`"flowChartOr"`).
+    FlowChartOr = 171,
+    /// Flowchart collate (`"flowChartCollate"`).
+    FlowChartCollate = 172,
+    /// Flowchart sort (`"flowChartSort"`).
+    FlowChartSort = 173,
+    /// Flowchart offline storage (`"flowChartOfflineStorage"`).
+    FlowChartOfflineStorage = 174,
+    /// Flowchart online storage (`"flowChartOnlineStorage"`).
+    FlowChartOnlineStorage = 175,
+    /// Flowchart sequential-access magnetic tape (`"flowChartMagneticTape"`).
+    FlowChartMagneticTape = 176,
+    /// Flowchart direct-access magnetic drum (`"flowChartMagneticDrum"`).
+    FlowChartMagneticDrum = 177,
+    /// 6-tooth gear (`"gear6"`).
+    Gear6 = 178,
+    /// 9-tooth gear (`"gear9"`).
+    Gear9 = 179,
+    /// Funnel (`"funnel"`).
+    Funnel = 180,
+    /// Corner tabs (`"cornerTabs"`).
+    CornerTabs = 181,
+    /// Square tabs (`"squareTabs"`).
+    SquareTabs = 182,
+    /// Plaque tabs (`"plaqueTabs"`).
+    PlaqueTabs = 183,
+    /// Chart X (`"chartX"`).
+    ChartX = 184,
+    /// Chart star (`"chartStar"`).
+    ChartStar = 185,
+    /// Chart plus (`"chartPlus"`).
+    ChartPlus = 186,
 }
 
 impl ShapePresetKind {
-    /// All 146 supported DrawingML preset shape variants in deterministic order.
-    pub const ALL: [Self; 146] = [
+    /// All 187 supported DrawingML preset shape variants in deterministic order.
+    pub const ALL: [Self; 187] = [
         Self::Rect,
         Self::RoundRect,
         Self::Ellipse,
@@ -2127,6 +2209,47 @@ impl ShapePresetKind {
         Self::ActionButtonMovie,
         Self::ActionButtonHelp,
         Self::ActionButtonBlank,
+        Self::LineInv,
+        Self::NonIsoscelesTrapezoid,
+        Self::PieWedge,
+        Self::LeftRightArrowCallout,
+        Self::UpDownArrowCallout,
+        Self::QuadArrowCallout,
+        Self::LeftCircularArrow,
+        Self::LeftRightCircularArrow,
+        Self::SwooshArrow,
+        Self::BracketPair,
+        Self::BracePair,
+        Self::StraightConnector1,
+        Self::BentConnector2,
+        Self::BentConnector4,
+        Self::BentConnector5,
+        Self::CurvedConnector2,
+        Self::CurvedConnector4,
+        Self::CurvedConnector5,
+        Self::AccentBorderCallout1,
+        Self::AccentBorderCallout2,
+        Self::AccentBorderCallout3,
+        Self::LeftRightRibbon,
+        Self::FlowChartPunchedCard,
+        Self::FlowChartPunchedTape,
+        Self::FlowChartSummingJunction,
+        Self::FlowChartOr,
+        Self::FlowChartCollate,
+        Self::FlowChartSort,
+        Self::FlowChartOfflineStorage,
+        Self::FlowChartOnlineStorage,
+        Self::FlowChartMagneticTape,
+        Self::FlowChartMagneticDrum,
+        Self::Gear6,
+        Self::Gear9,
+        Self::Funnel,
+        Self::CornerTabs,
+        Self::SquareTabs,
+        Self::PlaqueTabs,
+        Self::ChartX,
+        Self::ChartStar,
+        Self::ChartPlus,
     ];
 
     /// Returns the exact DrawingML `a:prstGeom/@prst` token.
@@ -2279,6 +2402,47 @@ impl ShapePresetKind {
             Self::ActionButtonMovie => "actionButtonMovie",
             Self::ActionButtonHelp => "actionButtonHelp",
             Self::ActionButtonBlank => "actionButtonBlank",
+            Self::LineInv => "lineInv",
+            Self::NonIsoscelesTrapezoid => "nonIsoscelesTrapezoid",
+            Self::PieWedge => "pieWedge",
+            Self::LeftRightArrowCallout => "leftRightArrowCallout",
+            Self::UpDownArrowCallout => "upDownArrowCallout",
+            Self::QuadArrowCallout => "quadArrowCallout",
+            Self::LeftCircularArrow => "leftCircularArrow",
+            Self::LeftRightCircularArrow => "leftRightCircularArrow",
+            Self::SwooshArrow => "swooshArrow",
+            Self::BracketPair => "bracketPair",
+            Self::BracePair => "bracePair",
+            Self::StraightConnector1 => "straightConnector1",
+            Self::BentConnector2 => "bentConnector2",
+            Self::BentConnector4 => "bentConnector4",
+            Self::BentConnector5 => "bentConnector5",
+            Self::CurvedConnector2 => "curvedConnector2",
+            Self::CurvedConnector4 => "curvedConnector4",
+            Self::CurvedConnector5 => "curvedConnector5",
+            Self::AccentBorderCallout1 => "accentBorderCallout1",
+            Self::AccentBorderCallout2 => "accentBorderCallout2",
+            Self::AccentBorderCallout3 => "accentBorderCallout3",
+            Self::LeftRightRibbon => "leftRightRibbon",
+            Self::FlowChartPunchedCard => "flowChartPunchedCard",
+            Self::FlowChartPunchedTape => "flowChartPunchedTape",
+            Self::FlowChartSummingJunction => "flowChartSummingJunction",
+            Self::FlowChartOr => "flowChartOr",
+            Self::FlowChartCollate => "flowChartCollate",
+            Self::FlowChartSort => "flowChartSort",
+            Self::FlowChartOfflineStorage => "flowChartOfflineStorage",
+            Self::FlowChartOnlineStorage => "flowChartOnlineStorage",
+            Self::FlowChartMagneticTape => "flowChartMagneticTape",
+            Self::FlowChartMagneticDrum => "flowChartMagneticDrum",
+            Self::Gear6 => "gear6",
+            Self::Gear9 => "gear9",
+            Self::Funnel => "funnel",
+            Self::CornerTabs => "cornerTabs",
+            Self::SquareTabs => "squareTabs",
+            Self::PlaqueTabs => "plaqueTabs",
+            Self::ChartX => "chartX",
+            Self::ChartStar => "chartStar",
+            Self::ChartPlus => "chartPlus",
         }
     }
 
@@ -4167,9 +4331,14 @@ mod tests {
             ),
         ];
         assert_eq!(shape_tokens.len(), 26);
-        assert_eq!(ShapePresetKind::ALL.len(), 146);
+        assert_eq!(ShapePresetKind::ALL.len(), 187);
         for (variant, token) in shape_tokens {
             assert_eq!(variant.as_prst_str(), token);
+            assert_eq!(ShapePresetKind::from_prst_str(token), Some(variant));
+        }
+        for (idx, &variant) in ShapePresetKind::ALL.iter().enumerate() {
+            assert_eq!(variant as usize, idx);
+            let token = variant.as_prst_str();
             assert_eq!(ShapePresetKind::from_prst_str(token), Some(variant));
         }
         assert_eq!(ShapePresetKind::from_prst_str("unknown"), None);

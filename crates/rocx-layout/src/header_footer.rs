@@ -622,6 +622,7 @@ pub(crate) fn resolve_page_header_footer(
                                 attachment_card: None,
                                 shape_fill: None,
                                 text_warp: None,
+                                style_extras: None,
                             })),
                         });
                     }
@@ -1012,6 +1013,8 @@ fn layout_hf_part(
             is_pass_two: eval.is_pass_two,
             note_ctx: NoteMarkContext::default(),
             vertical_mode: rocx_fonts::VerticalLayoutMode::Horizontal,
+            font_scale: 1.0,
+            ln_spc_reduction: 0.0,
         },
         &mut flow_ctx,
         frame_geom,

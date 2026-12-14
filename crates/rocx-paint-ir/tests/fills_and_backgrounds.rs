@@ -173,3 +173,133 @@ fn shape_gradient_pattern_and_striped_shd_emit_native_brush_fills() {
     );
     let _ = (Rgba8::WHITE, RgbColor::new(0, 0, 0));
 }
+
+#[test]
+fn drawingml_rich_strokes_multi_subpath_custgeom_effects_and_arrowheads_paint() {
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{A_NS}" xmlns:wps="{WPS_NS}" xmlns:r="{R_NS}">
+            <w:body>
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="1371600" cy="914400"/>
+                                <wp:docPr id="10" name="MultiSubpathShape"/>
+                                <a:graphic>
+                                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                                        <wps:wsp>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="1371600" cy="914400"/></a:xfrm>
+                                                <a:custGeom>
+                                                    <a:pathLst>
+                                                        <a:path w="100" h="100" fill="lighten">
+                                                            <a:moveTo><a:pt x="0" y="50"/></a:moveTo>
+                                                            <a:arcTo wR="50" hR="50" stAng="10800000" swAng="5400000"/>
+                                                            <a:lnTo><a:pt x="100" y="50"/></a:lnTo>
+                                                            <a:lnTo><a:pt x="100" y="100"/></a:lnTo>
+                                                            <a:close/>
+                                                        </a:path>
+                                                        <a:path w="100" h="100" fill="darken" stroke="0">
+                                                            <a:moveTo><a:pt x="10" y="10"/></a:moveTo>
+                                                            <a:lnTo><a:pt x="40" y="10"/></a:lnTo>
+                                                            <a:lnTo><a:pt x="40" y="40"/></a:lnTo>
+                                                            <a:close/>
+                                                        </a:path>
+                                                        <a:path w="100" h="100" fill="none">
+                                                            <a:moveTo><a:pt x="10" y="80"/></a:moveTo>
+                                                            <a:lnTo><a:pt x="90" y="80"/></a:lnTo>
+                                                        </a:path>
+                                                    </a:pathLst>
+                                                </a:custGeom>
+                                                <a:solidFill><a:srgbClr val="336699"/></a:solidFill>
+                                                <a:ln w="50800" cap="rnd" cmpd="thickThin">
+                                                    <a:gradFill>
+                                                        <a:gsLst>
+                                                            <a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs>
+                                                            <a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs>
+                                                        </a:gsLst>
+                                                        <a:lin ang="0"/>
+                                                    </a:gradFill>
+                                                    <a:custDash><a:ds d="300000" sp="150000"/></a:custDash>
+                                                    <a:bevel/>
+                                                </a:ln>
+                                                <a:effectLst>
+                                                    <a:outerShdw blurRad="38100" dist="25400" dir="2700000"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw>
+                                                    <a:innerShdw blurRad="25400" dist="12700" dir="0"><a:srgbClr val="000000"><a:alpha val="35000"/></a:srgbClr></a:innerShdw>
+                                                    <a:glow rad="50800"><a:srgbClr val="FFAA00"><a:alpha val="60000"/></a:srgbClr></a:glow>
+                                                    <a:reflection blurRad="12700" stA="50000" endA="0" dist="12700" sy="-100000"/>
+                                                    <a:softEdge rad="25400"/>
+                                                    <a:blur rad="12700"/>
+                                                </a:effectLst>
+                                                <a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>
+                                                <a:sp3d extrusionH="38100"><a:bevelT w="19050" h="19050" prst="circle"/></a:sp3d>
+                                            </wps:spPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                    <w:r>
+                        <w:drawing>
+                            <wp:inline distT="0" distB="0" distL="0" distR="0">
+                                <wp:extent cx="914400" cy="457200"/>
+                                <wp:docPr id="11" name="PatternLineArrow"/>
+                                <a:graphic>
+                                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                                        <wps:wsp>
+                                            <wps:spPr>
+                                                <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm>
+                                                <a:prstGeom prst="line"><a:avLst/></a:prstGeom>
+                                                <a:ln w="38100" cmpd="tri">
+                                                    <a:pattFill prst="smGrid">
+                                                        <a:fgClr><a:srgbClr val="008800"/></a:fgClr>
+                                                        <a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr>
+                                                    </a:pattFill>
+                                                    <a:tailEnd type="triangle" w="med" len="med"/>
+                                                </a:ln>
+                                            </wps:spPr>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:inline>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let pkg = build_pkg(&doc_xml, "dot.png", solid_png_bytes(4, 4, [0, 0, 255, 255]));
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let painted = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+    let cmds = &painted[0].commands;
+
+    assert!(
+        cmds.iter().any(|c| matches!(c, DisplayCommand::PushLayer { blur_radius_pt, .. } if *blur_radius_pt > 0.0)),
+        "expected blurred PushLayer from effectLst shadows/glow/softEdge/blur"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathBrush(cmd)
+                if matches!(cmd.style.brush, PaintBrush::LinearGradient { .. })
+                    && cmd.style.custom_dash.as_ref().is_some_and(|(segs, _)| !segs.is_empty())
+        )),
+        "expected gradient + custDash StrokePathBrush"
+    );
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            DisplayCommand::StrokePathBrush(cmd) if matches!(cmd.style.brush, PaintBrush::Pattern { .. })
+        )),
+        "expected pattern StrokePathBrush for pattFill stroke"
+    );
+    assert!(
+        cmds.iter().filter(|c| matches!(c, DisplayCommand::FillPath { .. })).count() >= 3,
+        "expected FillPath commands for multi-subpath custGeom + arrowhead"
+    );
+}
