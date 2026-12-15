@@ -8,6 +8,7 @@ pub mod bibliography;
 pub mod customizations;
 pub mod errors;
 pub mod latex_omml;
+pub mod mail_merge;
 pub mod master_doc;
 pub mod mce;
 pub mod namespaces;
@@ -50,6 +51,20 @@ pub use errors::{
 pub use latex_omml::{
     LatexError, MAX_LATEX_DEPTH, MAX_LATEX_LEN, MAX_LATEX_NODES, latex_to_omml,
     linear_text_to_omml, omml_to_latex,
+};
+pub use mail_merge::{
+    AddressBlockArgs, GreetingLineArgs, MAX_MAIL_MERGE_CELL_BYTES, MAX_MAIL_MERGE_COLS,
+    MAX_MAIL_MERGE_FIELD_MAPS, MAX_MAIL_MERGE_PREVIEW_WINDOW, MAX_MAIL_MERGE_ROWS,
+    MAX_MAIL_MERGE_SOURCE_BYTES, MAX_MAIL_MERGE_STR_LEN, MailMergeBatchOptions,
+    MailMergeDataSourceKind, MailMergeDataType, MailMergeDataset, MailMergeDestination,
+    MailMergeError, MailMergeFieldMapData, MailMergeMainDocType, MailMergeOdso,
+    MailMergeRecordArtifact, MailMergeSeparateDocxResult, MailMergeSettings,
+    MailMergeSingleDocxResult, MergeFieldArgs, assemble_address_block, assemble_greeting_line,
+    eval_mail_merge_compare, format_merge_field_with_affixes,
+    materialize_mail_merge_separate_docx, materialize_mail_merge_single_docx,
+    parse_address_block_args, parse_greeting_line_args, parse_mergefield_args,
+    read_mail_merge_settings, resolve_merge_field_in_record, validate_mail_merge_settings,
+    write_mail_merge_settings,
 };
 pub use master_doc::{
     ConvertedMasterBundle, ConvertedSubDocument, ExpandedSubdocProjection,

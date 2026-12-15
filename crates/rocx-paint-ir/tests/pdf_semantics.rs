@@ -517,6 +517,7 @@ fn utf16_cluster_slicing_handles_ligatures_surrogates_rtl_and_synthetic_fallback
         paragraph_composer: rocx_contracts::ParagraphComposerMode::Greedy,
         page_background: None,
         query_index: Default::default(),
+        mail_merge_skipped: false,
     };
 
     let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);

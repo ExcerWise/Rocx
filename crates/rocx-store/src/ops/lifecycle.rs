@@ -16,6 +16,9 @@ use crate::bibliography::{
 };
 
 use crate::errors::{StoreError, StoreRejection};
+use crate::mail_merge::{
+    MailMergeSettings, validate_mail_merge_settings, write_mail_merge_settings,
+};
 use crate::namespaces::{
     APP_PROPS_NS, CP_NS, CUSTOM_PROPS_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, PrefixTag, ROCX_EXT_NS,
     VT_NS, XSI_NS, XmlNamespace,
@@ -684,6 +687,8 @@ pub enum LifecycleOp {
     /// `w:hyphenationZone`, `w:doNotHyphenateCaps`) and Keep-Standard `rocxHyphenation*` /
     /// `rocxWordSpacing*` compat settings in `word/settings.xml`.
     SetHyphenationSettings(HyphenationSettings),
+    /// Inserts, updates, or clears `<w:mailMerge>` in `word/settings.xml`.
+    SetMailMergeSettings(Option<Box<MailMergeSettings>>),
     /// Defines a multilevel or chapter-numbered list in `word/numbering.xml` (and optionally
     /// links named list / heading styles in `word/styles.xml`) and applies it to paragraphs.
     DefineMultilevelList {
@@ -4866,6 +4871,25 @@ fn apply_set_hyphenation_settings(
     })
 }
 
+fn apply_set_mail_merge_settings(
+    pkg: &mut OoxmlPackage,
+    settings: Option<&MailMergeSettings>,
+) -> Result<LifecycleSummary, StoreRejection> {
+    if let Some(s) = settings {
+        validate_mail_merge_settings(s).map_err(|err| StoreRejection::InvalidArgs(err.to_string()))?;
+    }
+    let outcome = write_mail_merge_settings(pkg, settings).map_err(map_store_err)?;
+    let mut touched = Vec::new();
+    push_settings_outcome_parts(&mut touched, outcome);
+    Ok(LifecycleSummary {
+        story: StoryScope::Body,
+        dirty_nodes: Vec::new(),
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: touched,
+    })
+}
+
 const MAX_LIST_ORDINAL: u32 = 999_999;
 const MAX_LVL_TEXT_CHARS: usize = 64;
 const ALLOWED_NUM_FORMATS: &[&str] = &[
@@ -6044,6 +6068,9 @@ pub(crate) fn apply_lifecycle_op(
         LifecycleOp::SetDefaultTabStop { twips } => apply_set_default_tab_stop(pkg, *twips),
         LifecycleOp::SetHyphenationSettings(settings) => {
             apply_set_hyphenation_settings(pkg, *settings)
+        }
+        LifecycleOp::SetMailMergeSettings(settings) => {
+            apply_set_mail_merge_settings(pkg, settings.as_deref())
         }
         LifecycleOp::DefineMultilevelList {
             spec,
@@ -8347,5 +8374,32 @@ mod tests {
             ),
             Err(StoreRejection::InvalidArgs(_))
         ));
+    }
+
+    #[test]
+    fn set_mail_merge_settings_supports_undo_and_redo() {
+        let pkg = two_section_pkg(false, false);
+        let mut store = TreePackageStore::new(pkg);
+        assert!(crate::read_mail_merge_settings(store.package()).is_none());
+
+        let mm = crate::MailMergeSettings {
+            main_document_type: crate::MailMergeMainDocType::MailingLabels,
+            data_type: crate::MailMergeDataType::TextFile,
+            query: Some("SELECT * FROM contacts.csv".to_owned()),
+            ..Default::default()
+        };
+        store
+            .apply_lifecycle_op(
+                &LifecycleOp::SetMailMergeSettings(Some(Box::new(mm.clone()))),
+                TransactionOptions::interactive(),
+            )
+            .expect("apply SetMailMergeSettings");
+        assert_eq!(crate::read_mail_merge_settings(store.package()), Some(mm.clone()));
+
+        let _ = store.undo().expect("undo SetMailMergeSettings");
+        assert!(crate::read_mail_merge_settings(store.package()).is_none());
+
+        let _ = store.redo().expect("redo SetMailMergeSettings");
+        assert_eq!(crate::read_mail_merge_settings(store.package()), Some(mm));
     }
 }

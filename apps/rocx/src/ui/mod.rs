@@ -2177,6 +2177,10 @@ impl AppWorkspaceView {
             }
             return;
         }
+        if kind == FileDialogKind::MailMergeData {
+            dialogs::mail_merge_dialog::apply_picked_data_source_file(self, path.to_path_buf(), window, cx);
+            return;
+        }
         if kind == FileDialogKind::MergeDocx {
             if let Some(target) = self.dialog_host.merge_browse_target.take() {
                 dialogs::compare_dialog::apply_picked_merge_file(self, target, path, window, cx);
@@ -4625,6 +4629,7 @@ fn open_dialog_title(kind: FileDialogKind, cat: &rocx_i18n::Catalog) -> String {
         FileDialogKind::MergeDocx => cat.translate("nativeDialog.mergeDocx"),
         FileDialogKind::ExportRedactedPdf => cat.translate("nativeDialog.exportRedactedPdf"),
         FileDialogKind::Concordance => "Select Concordance File".to_owned(),
+        FileDialogKind::MailMergeData => "Select Mail Merge Data Source (CSV / JSON)".to_owned(),
         FileDialogKind::MasterSubDoc => "Add Chapter (.docx)".to_owned(),
         FileDialogKind::MasterTemplate => cat.translate("dialogs.masterTemplate.title"),
         FileDialogKind::OleAttachment => "Choose Inert Attachment".to_owned(),

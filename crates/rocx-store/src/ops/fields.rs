@@ -59,7 +59,7 @@ const DISALLOWED_FIELD_KEYWORDS: [&str; 14] = [
     "PRIVATE",
 ];
 
-const ALLOWED_SAFE_FIELD_KEYWORDS: [&str; 53] = [
+const ALLOWED_SAFE_FIELD_KEYWORDS: [&str; 61] = [
     "PAGE",
     "NUMPAGES",
     "SECTIONPAGES",
@@ -113,6 +113,14 @@ const ALLOWED_SAFE_FIELD_KEYWORDS: [&str; 53] = [
     "DISPLAYBARCODE",
     "BARCODE",
     "HYPERLINK",
+    "MERGEFIELD",
+    "NEXT",
+    "NEXTIF",
+    "SKIPIF",
+    "MERGEREC",
+    "MERGESEQ",
+    "ADDRESSBLOCK",
+    "GREETINGLINE",
 ];
 
 const DEFAULT_TOC_INSTR: &str = r#"TOC \o "1-3" \h \z \u"#;
@@ -309,6 +317,9 @@ pub fn field_switch_takes_value(field_kw: &str, sw: &str) -> bool {
             lower.as_str(),
             "\\b" | "\\f" | "\\h" | "\\p" | "\\q" | "\\r" | "\\s"
         ),
+        "MERGEFIELD" => matches!(lower.as_str(), "\\b" | "\\f"),
+        "ADDRESSBLOCK" => matches!(lower.as_str(), "\\c" | "\\e" | "\\f" | "\\l"),
+        "GREETINGLINE" => matches!(lower.as_str(), "\\e" | "\\f" | "\\l"),
         // In STYLEREF / REF / PAGEREF / DOCPROPERTY / TEMPLATE / FILESIZE, \l, \p, \n, \k, \m are valueless flags.
         _ => false,
     }

@@ -53,7 +53,8 @@ use crate::ea_ornaments::{
 };
 use crate::fields::{
     CollectedTaEntry, CollectedTaField, FieldDateTime, FieldEvalCtx, FieldEvalRuntime,
-    FieldSettlementState, PackageMetadata, ParagraphPageInfo, ResolvedInlinePiece, ToaRegion,
+    FieldSettlementState, MailMergePreviewData, PackageMetadata, ParagraphPageInfo,
+    ResolvedInlinePiece, ToaRegion,
     ToaSpec, TocRegion, TocSpec, build_toa_entries, collect_ref_targets_from_tokens,
     compute_blocked_ref_bookmarks, detect_toa_regions, detect_toc_regions,
     format_number_or_picture, format_page_number_with_chapter, resolve_chapter_prefix,
@@ -179,6 +180,8 @@ pub struct LayoutOptions<'a> {
     pub user_identity: Option<&'a rocx_contracts::AuthorIdentity>,
     /// Optional postal/address text used for deterministic offline `USERADDRESS` fields.
     pub user_address: Option<&'a str>,
+    /// Optional active mail-merge record context for previewing `MERGEFIELD` / `NEXT` / `ADDRESSBLOCK` / `GREETINGLINE`.
+    pub mail_merge_preview: Option<&'a MailMergePreviewData>,
 }
 
 /// Optional note mark & owning-note context for line measurement and breaking.
@@ -321,6 +324,7 @@ fn collect_para_settled_fields(
         user_address: ctx.options.user_address,
         package_byte_size: ctx.meta.package_byte_size,
         current_outline_level: None,
+        mail_merge_preview: ctx.options.mail_merge_preview,
         runtime: ctx.field_runtime,
     };
     for piece in resolve_paragraph_tokens(walked, &mut eval_ctx) {
@@ -702,6 +706,7 @@ fn layout_document_internal<'a>(
             .paragraph_composer
             .unwrap_or_else(|| compat.paragraph_composer()),
         page_background: crate::section::parse_page_background(pkg),
+        mail_merge_skipped: settled_state.mail_merge_skipped,
         query_index: crate::model::LayoutQueryIndex::default(),
     };
     let meta = SettledFieldMeta {
@@ -1297,6 +1302,7 @@ pub fn extract_paragraph_proof_runs(
         user_address: options.user_address,
         package_byte_size: None,
         current_outline_level: None,
+        mail_merge_preview: options.mail_merge_preview,
         runtime: &mut field_runtime,
     };
     resolve_paragraph_tokens(walked, &mut eval_ctx)
@@ -1500,6 +1506,7 @@ fn build_pending_items_with_depth(
                     user_address: env.read.options.user_address,
                     package_byte_size: env.read.package_byte_size,
                     current_outline_level: pre.outline_level,
+                    mail_merge_preview: env.read.options.mail_merge_preview,
                     runtime: &mut field_runtime,
                 };
                 let (mut pieces, citation_positions) =
@@ -2118,6 +2125,7 @@ fn build_single_pass_block(
                 user_address: pass.read.options.user_address,
                 package_byte_size: pass.read.package_byte_size,
                 current_outline_level: pre.outline_level,
+                mail_merge_preview: pass.read.options.mail_merge_preview,
                 runtime: state.field_runtime,
             };
             let (pieces, citation_positions) =
@@ -10888,6 +10896,7 @@ fn paginate_and_settle(
     };
     settlement.blocked_ref_bookmarks = pass.prev_settlement.blocked_ref_bookmarks.clone();
     settlement.set_variables = field_runtime.set_variables;
+    settlement.mail_merge_skipped = field_runtime.mail_merge_skipped;
     let (doc_words, doc_chars) = compute_items_word_and_char_counts(&items);
     settlement.total_words = doc_words;
     settlement.total_chars = doc_chars;
@@ -20748,6 +20757,7 @@ fn evaluate_linked_source_blocks(
                     user_address: pass.read.options.user_address,
                     package_byte_size: pass.read.package_byte_size,
                     current_outline_level: pre.outline_level,
+                    mail_merge_preview: pass.read.options.mail_merge_preview,
                     runtime: &mut field_runtime,
                 };
                 let (pieces, citation_positions) =

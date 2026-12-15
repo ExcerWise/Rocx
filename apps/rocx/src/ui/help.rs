@@ -324,6 +324,7 @@ const fn dialog_slug(dialog: ActiveDialog) -> Option<&'static str> {
         ActiveDialog::BatchExport => Some("batch-export"),
         ActiveDialog::ImportNotices => Some("import-notices"),
         ActiveDialog::FontViewer => Some("font-viewer"),
+        ActiveDialog::MailMerge => Some("mail-merge"),
         ActiveDialog::OnboardingWizard => Some("onboarding-wizard"),
         ActiveDialog::UpdateCheck => Some("check-for-updates"),
         ActiveDialog::EditionAction => None,
@@ -819,6 +820,7 @@ mod tests {
             ActiveDialog::BatchExport,
             ActiveDialog::ImportNotices,
             ActiveDialog::FontViewer,
+            ActiveDialog::MailMerge,
         ];
         for &dlg in all_dialogs {
             let url = dialog_help_url(dlg, Locale::De)

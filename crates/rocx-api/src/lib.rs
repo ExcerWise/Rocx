@@ -12,6 +12,7 @@ pub mod client;
 pub mod convert;
 pub mod editing;
 pub mod error;
+pub mod mail_merge;
 pub mod query;
 pub mod review;
 pub mod script;
@@ -43,7 +44,10 @@ pub use rocx_io::{
     ExportLossReport, FormatId, FormatRegistry, MarkdownExportOptions, TemplateOpenMode,
 };
 pub use rocx_sandbox::{RetryTier, SandboxError, SandboxFailureKind, SandboxPolicy};
-pub use rocx_store::{NoteKind, OoxmlPackage, StoryScope};
+pub use rocx_store::{
+    MailMergeDataSourceKind, MailMergeDataType, MailMergeDestination, MailMergeFieldMapData,
+    MailMergeMainDocType, MailMergeOdso, MailMergeSettings, NoteKind, OoxmlPackage, StoryScope,
+};
 pub use rocx_versioning::{VersionKind, VersionStore};
 pub use script::{
     MAX_SCRIPT_BYTES, MAX_SCRIPT_STEPS, SCRIPT_SCHEMA_VERSION, load_script_file, parse_script_json,
@@ -58,6 +62,8 @@ pub use types::{
     ConvertFormat, ConvertOptions, ConvertReport, DictionaryPackInfo, DictionaryPackSource,
     DocumentSummary, DocumentText, ExportReport, FindMatch, FindParams, FindResult,
     GrammarConfigInfo, HyphenationAcrossPageRule, HyphenationSettings, LanguageToolConfig,
+    MailMergeDataSourceInput, MailMergeExecuteParams, MailMergeExecuteResult,
+    MailMergeFieldInsertParams, MailMergeOutputMode, MailMergePreviewInfo, MailMergeStateInfo,
     MergeDocumentsParams, MergeResult, OutlineEntry, OutlineResult, ParagraphAlign, ParagraphInfo,
     ParagraphPage, ParagraphQueryOptions, PrintJobPlanParams, PrintJobPlanResult, PrintTrayInfo,
     PrinterInfo, ProofCategory, ProofIssue, ProofRuleConfig, ProofRuleInfo, ProofSeverity,

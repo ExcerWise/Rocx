@@ -265,7 +265,7 @@ impl HostChromeRouter {
             }
             "file.print" | "file.startScreen" | "file.documentLibrary" | "file.exit"
             | "window.newWindow" | "help.onlineHelp" | "help.howTo" | "help.about"
-            | "app.settings" | "tools.fontViewer" => host_enabled_state(false),
+            | "app.settings" | "tools.fontViewer" | "tools.mailMerge" => host_enabled_state(false),
             "help.checkForUpdates" => {
                 if chrome.updates_enabled {
                     host_enabled_state(false)
@@ -1083,6 +1083,7 @@ fn try_always_dialog(
         "help.about" => ActiveDialog::About,
         "app.settings" => ActiveDialog::Settings,
         "tools.fontViewer" => ActiveDialog::FontViewer,
+        "tools.mailMerge" => ActiveDialog::MailMerge,
         _ => return None,
     };
     state.chrome.active_dialog = dialog;
@@ -1133,6 +1134,7 @@ pub fn slot_opens_dialog_in_menu(slot_id: &str) -> bool {
                 | "help.about"
                 | "app.settings"
                 | "tools.fontViewer"
+                | "tools.mailMerge"
                 | "file.open"
                 | "file.newFromTemplate"
                 | "file.saveAs"
@@ -1242,6 +1244,7 @@ pub fn dialog_for_slot(slot_id: &str) -> Option<ActiveDialog> {
         "tools.dictionaries" => ActiveDialog::Settings,
         "tools.language" => ActiveDialog::Language,
         "tools.fontViewer" => ActiveDialog::FontViewer,
+        "tools.mailMerge" => ActiveDialog::MailMerge,
         "styles.new" => ActiveDialog::NewStyle,
         "styles.modify" => ActiveDialog::ModifyStyle,
         "styles.manage" => ActiveDialog::ManageStyles,

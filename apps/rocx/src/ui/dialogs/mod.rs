@@ -9,6 +9,7 @@ pub mod find_replace;
 pub mod font_viewer;
 pub mod formatting_dialogs;
 pub mod languages_overview_dialog;
+pub mod mail_merge_dialog;
 pub mod master_template_dialog;
 pub mod mnemonics;
 pub mod multi_open_dialog;
@@ -166,6 +167,7 @@ pub(crate) struct DialogHost {
     pub(crate) batch_export: shell_dialogs::BatchExportDialogState,
     pub(crate) import_notices: shell_dialogs::ImportNoticesDialogState,
     pub(crate) font_viewer: font_viewer::FontViewerDialogState,
+    pub(crate) mail_merge: mail_merge_dialog::MailMergeDialogState,
     pub(crate) about: proofing_templates::AboutDialogState,
     pub(crate) update: update_dialog::UpdateDialogState,
 }
@@ -475,6 +477,7 @@ pub(crate) const fn dialog_persistence_key(dialog: &ActiveDialog) -> &'static st
         ActiveDialog::BatchExport => "batch_export",
         ActiveDialog::ImportNotices => "import_notices",
         ActiveDialog::FontViewer => "font_viewer",
+        ActiveDialog::MailMerge => "mail_merge",
         ActiveDialog::UpdateCheck => "update_check",
     }
 }
@@ -544,6 +547,7 @@ const fn dialog_default_height_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::TableOfFigures => 270.0,
         ActiveDialog::ColorPicker => color_picker::COLOR_PICKER_DIALOG_HEIGHT_PX,
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_HEIGHT_PX,
+        ActiveDialog::MailMerge => mail_merge_dialog::MAIL_MERGE_DIALOG_HEIGHT_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_HEIGHT_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_HEIGHT_PX,
         ActiveDialog::LanguagesOverview => {
@@ -1870,6 +1874,18 @@ fn prepare_dialog_state_and_inputs(
             let ph = cat.translate("fontViewer.defaultSample");
             sync_input_pair(ws, "font_viewer.sample", &sample, &ph, window, cx);
             Some("font_viewer.sample")
+        }
+        ActiveDialog::MailMerge => {
+            let cat = catalog(ws.state.session.locale());
+            ws.dialog_host
+                .mail_merge
+                .sync_from_session(&mut ws.state.session);
+            ws.dialog_host.mail_merge.error_message = None;
+            ws.dialog_host.mail_merge.status_message = None;
+            let out_path = ws.dialog_host.mail_merge.output_path.clone();
+            let ph = cat.translate("dialogs.mailMerge.outputPath");
+            sync_input_pair(ws, "mail_merge.output_path", &out_path, &ph, window, cx);
+            Some("mail_merge.output_path")
         }
         ActiveDialog::About => {
             ws.dialog_host.about = proofing_templates::AboutDialogState {
@@ -3998,6 +4014,11 @@ fn sync_input_to_dialog_state(
             h.font_viewer.sample_text = val;
             cx.notify();
         }
+        "mail_merge.output_path" => {
+            h.mail_merge.output_path = val;
+            h.mail_merge.error_message = None;
+            cx.notify();
+        }
         "master_template.path" => {
             h.master_apply_template.template_path = val;
             h.master_apply_template.validation_error = None;
@@ -4290,6 +4311,7 @@ pub fn dialog_title_for_kind(dialog: &ActiveDialog, cat: &Catalog) -> String {
         ActiveDialog::BatchExport => cat.translate("dialogs.batchExport.title"),
         ActiveDialog::ImportNotices => cat.translate("dialogs.importNotices.title"),
         ActiveDialog::FontViewer => cat.translate("fontViewer.title"),
+        ActiveDialog::MailMerge => cat.translate("dialogs.mailMerge.title"),
         ActiveDialog::InsertTable => cat.translate("dialogs.insertTable.dialogTitle"),
         ActiveDialog::ColorPicker => cat.translate("colorPicker.dialogTitle"),
         ActiveDialog::UpdateCheck => cat.translate("update.title"),
@@ -4355,6 +4377,7 @@ const fn dialog_width_for_kind(dialog: &ActiveDialog) -> f32 {
         ActiveDialog::UpdateCheck => 540.0,
         ActiveDialog::ColorPicker => color_picker::COLOR_PICKER_DIALOG_WIDTH_PX,
         ActiveDialog::FontViewer => font_viewer::FONT_VIEWER_DIALOG_WIDTH_PX,
+        ActiveDialog::MailMerge => mail_merge_dialog::MAIL_MERGE_DIALOG_WIDTH_PX,
         ActiveDialog::Compliance => compliance_dialog::COMPLIANCE_DIALOG_WIDTH_PX,
         ActiveDialog::ComplianceCorrect => compliance_dialog::COMPLIANCE_CORRECT_DIALOG_WIDTH_PX,
         ActiveDialog::LanguagesOverview => {
@@ -4602,6 +4625,7 @@ fn build_dialog_content_and_footer(
             shell_dialogs::build_import_notices_dialog(ws, weak, cat, cx)
         }
         ActiveDialog::FontViewer => font_viewer::build_font_viewer_dialog(ws, weak, cat, cx),
+        ActiveDialog::MailMerge => mail_merge_dialog::build_mail_merge_dialog(ws, weak, cat, cx),
         ActiveDialog::InsertTable => {
             formatting_dialogs::build_insert_table_dialog(ws, weak, cat, cx)
         }
@@ -6766,6 +6790,7 @@ mod tests {
             ActiveDialog::InsertTable,
             ActiveDialog::ImportNotices,
             ActiveDialog::FontViewer,
+            ActiveDialog::MailMerge,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
             ActiveDialog::LanguagesOverview,
@@ -7009,6 +7034,7 @@ mod tests {
             ActiveDialog::OdtSaveLossPrompt,
             ActiveDialog::ExportLossPrompt,
             ActiveDialog::FontViewer,
+            ActiveDialog::MailMerge,
             ActiveDialog::UpdateCheck,
         ] {
             assert!(confirm_dialog_commands(&host, &session, non_form, cat).is_none());
@@ -8072,6 +8098,7 @@ mod tests {
             ActiveDialog::InsertTable,
             ActiveDialog::ColorPicker,
             ActiveDialog::FontViewer,
+            ActiveDialog::MailMerge,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
             ActiveDialog::LanguagesOverview,
@@ -8216,6 +8243,7 @@ mod tests {
             ActiveDialog::BatchExport,
             ActiveDialog::ImportNotices,
             ActiveDialog::FontViewer,
+            ActiveDialog::MailMerge,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
             ActiveDialog::LanguagesOverview,
@@ -8592,6 +8620,7 @@ mod tests {
             ActiveDialog::BatchExport,
             ActiveDialog::ImportNotices,
             ActiveDialog::FontViewer,
+            ActiveDialog::MailMerge,
             ActiveDialog::Compliance,
             ActiveDialog::ComplianceCorrect,
             ActiveDialog::LanguagesOverview,

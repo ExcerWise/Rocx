@@ -219,6 +219,8 @@ pub struct DocumentLayout {
     pub paragraph_composer: ParagraphComposerMode,
     /// Optional document background (`<w:background>` / `<v:background>`).
     pub page_background: Option<PageBackground>,
+    /// True when a `SKIPIF` mail-merge field evaluated to true for the active preview record.
+    pub mail_merge_skipped: bool,
     /// Lazy memoized paragraph-to-page and table-presence query index derived solely from `pages`.
     #[doc(hidden)]
     pub query_index: LayoutQueryIndex,
@@ -3167,6 +3169,7 @@ mod tests {
             viewport_width_pt: None,
             paragraph_composer: super::ParagraphComposerMode::Greedy,
             page_background: None,
+            mail_merge_skipped: false,
             query_index: super::LayoutQueryIndex::default(),
         };
         let mut diff_mode_doc = base_doc.clone();
@@ -3512,6 +3515,7 @@ mod tests {
                 viewport_width_pt: None,
                 paragraph_composer: super::ParagraphComposerMode::Greedy,
                 page_background: None,
+                mail_merge_skipped: false,
                 query_index: super::LayoutQueryIndex::default(),
             };
             let doc_b = super::DocumentLayout {

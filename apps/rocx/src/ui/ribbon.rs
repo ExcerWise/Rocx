@@ -2297,6 +2297,7 @@ const REVIEW_PROOFING_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
         RibbonItemSpec::Slot("tools.languagesOverview"),
         RibbonItemSpec::Slot("tools.dictionaries"),
         RibbonItemSpec::Slot("tools.fontViewer"),
+        RibbonItemSpec::Slot("tools.mailMerge"),
     ],
 }];
 

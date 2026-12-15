@@ -785,6 +785,10 @@ const REVIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         code: "ES",
         target: "version.save_named",
     },
+    KeyTipEntry {
+        code: "X",
+        target: "tools.mailMerge",
+    },
 ];
 
 const VIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[

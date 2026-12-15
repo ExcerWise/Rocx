@@ -4,6 +4,7 @@ pub mod clipboard_search;
 pub mod editing;
 pub mod formatting;
 pub mod io_ops;
+pub mod mail_merge;
 pub mod master_convert;
 pub mod outline;
 pub mod proofing;
@@ -148,6 +149,7 @@ impl CommandRegistry {
         styles::register(&mut entries);
         proofing::register(&mut entries);
         io_ops::register(&mut entries);
+        mail_merge::register(&mut entries);
         query::register(&mut entries);
         review::register(&mut entries);
         versioning::register(&mut entries);

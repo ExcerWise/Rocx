@@ -857,6 +857,7 @@ fn skips_nan_tab_leader_font_size_and_empty_parent_nested_clip_path() {
         paragraph_composer: rocx_contracts::ParagraphComposerMode::Greedy,
         page_background: None,
         query_index: Default::default(),
+        mail_merge_skipped: false,
     };
     let empty_doc = format!(
         r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/><w:sectPr/></w:body></w:document>"#

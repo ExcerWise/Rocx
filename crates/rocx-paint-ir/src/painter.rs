@@ -11758,6 +11758,7 @@ mod tests {
             paragraph_composer: ParagraphComposerMode::Greedy,
             page_background: None,
             query_index: Default::default(),
+            mail_merge_skipped: false,
         };
 
         let (lists, sems) =

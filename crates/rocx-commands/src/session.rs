@@ -28,7 +28,8 @@ use rocx_io::{
 use rocx_layout::{
     BlockBox, CaretPosition, CaretRect, CompatibilityProfile, DocumentLayout, FieldDateTime,
     HitTestResult, HitTestScope, IncrementalLayoutCache, IncrementalLayoutStats, LayoutOptions,
-    MediaProbeMap, ParagraphBox, ProbedMediaInfo, SelectionRect, StyleCascade, ThemeCatalog,
+    MailMergePreviewData, MediaProbeMap, ParagraphBox, ProbedMediaInfo, SelectionRect,
+    StyleCascade, ThemeCatalog,
     caret_at, hit_test, layout_document_incremental, probe_raster_dpi, probe_svg_dimensions,
     quantize_viewport_width_pt, selection_rects,
 };
@@ -44,15 +45,16 @@ use rocx_sandbox::{SandboxPolicy, SandboxedDocumentLoader, SandboxedImportResult
 use rocx_store::ops::{find_element_in_part, find_element_indexed};
 use rocx_store::{
     DEFAULT_HISTORY_LIMIT, DocumentProtectionEdit, ExpandedSubdocProjection, HeaderFooterKind,
-    HeaderFooterType, HistoryGroup, ImpactClass, LifecycleOp, ModelChange, NodeKind, OoxmlElement,
+    HeaderFooterType, HistoryGroup, ImpactClass, LifecycleOp, MAX_MAIL_MERGE_PREVIEW_WINDOW,
+    MailMergeDataSourceKind, MailMergeDataset, ModelChange, NodeKind, OoxmlElement,
     OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlProperty, PackageKind, PartIndex, REL_TYPE_THEME,
     SelectionMark, StoreRejection, StoryScope, StyleOp, TargetMode, TransactionOptions,
     TransactionOrigin, TreeDocOp, TreePackageStore, XmlNamespace,
     audit_privacy_metadata as store_audit_privacy_metadata, collapse_expanded_master_package,
     extract_blocks_to_subdocument_package, is_valid_xml_text, list_comments, part_name_key,
     project_final_paragraph_text, project_paragraph_for_markup_mode, read_document_protection,
-    read_tracking_settings, scrub_privacy_metadata as store_scrub_privacy_metadata,
-    settings_part_id, styles_part_id,
+    read_mail_merge_settings, read_tracking_settings,
+    scrub_privacy_metadata as store_scrub_privacy_metadata, settings_part_id, styles_part_id,
 };
 use rocx_versioning::{SnapshotInput, VersionDocKey, VersionStore, validate_source_display_name};
 use serde::{Deserialize, Serialize};
@@ -602,6 +604,16 @@ pub struct EditorSession {
     master_expansion_undo: VecDeque<MasterExpansionState>,
     master_expansion_redo: VecDeque<MasterExpansionState>,
     last_master_history_group: Option<(StoryScope, HistoryGroup)>,
+    mail_merge: SessionMailMergeState,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionMailMergeState {
+    pub(crate) dataset: Option<Arc<MailMergeDataset>>,
+    pub(crate) source_path: Option<String>,
+    pub(crate) source_kind: Option<MailMergeDataSourceKind>,
+    pub(crate) preview_record: Option<usize>,
+    pub(crate) preview_cache: Option<MailMergePreviewData>,
 }
 
 #[derive(Default)]
@@ -957,6 +969,7 @@ impl EditorSession {
             master_expansion_undo: VecDeque::new(),
             master_expansion_redo: VecDeque::new(),
             last_master_history_group: None,
+            mail_merge: SessionMailMergeState::default(),
         })
     }
 
@@ -1005,6 +1018,7 @@ impl EditorSession {
             preprobed_media: self.preprobed_media.as_deref(),
             strict_sandbox_media: self.strict_sandbox_media,
             locked_subdoc_rel_ids,
+            mail_merge_preview: self.mail_merge.preview_cache.as_ref(),
             ..LayoutOptions::default()
         };
         let doc_layout = layout_document_incremental(
@@ -1040,6 +1054,7 @@ impl EditorSession {
             preprobed_media: self.preprobed_media.as_deref(),
             strict_sandbox_media: self.strict_sandbox_media,
             locked_subdoc_rel_ids: self.locked_subdoc_rel_ids(),
+            mail_merge_preview: self.mail_merge.preview_cache.as_ref(),
             ..LayoutOptions::default()
         }
     }
@@ -3023,6 +3038,7 @@ impl EditorSession {
             master_expansion_undo: self.master_expansion_undo.clone(),
             master_expansion_redo: self.master_expansion_redo.clone(),
             last_master_history_group: self.last_master_history_group.clone(),
+            mail_merge: self.mail_merge.clone(),
         }
     }
 
@@ -3101,6 +3117,7 @@ impl EditorSession {
         self.master_expansion_undo = backup.master_expansion_undo;
         self.master_expansion_redo = backup.master_expansion_redo;
         self.last_master_history_group = backup.last_master_history_group;
+        self.mail_merge = backup.mail_merge;
         self.sync_store_signature_provider();
     }
 
@@ -3976,6 +3993,101 @@ impl EditorSession {
             self.emit_audit_event(AuditEventKind::DocumentExported, fmt.as_str());
         }
         Ok((artifact.bytes, page_count, artifact.diagnostics))
+    }
+
+    pub(crate) fn mail_merge_state(&self) -> &SessionMailMergeState {
+        &self.mail_merge
+    }
+
+    pub(crate) fn set_mail_merge_dataset(
+        &mut self,
+        dataset: MailMergeDataset,
+        source_path: Option<String>,
+    ) {
+        let kind = dataset.source_kind;
+        let first_idx = (!dataset.rows.is_empty()).then_some(0);
+        self.mail_merge.dataset = Some(Arc::new(dataset));
+        self.mail_merge.source_path = source_path;
+        self.mail_merge.source_kind = Some(kind);
+        self.mail_merge.preview_record = first_idx;
+        self.refresh_mail_merge_preview_cache();
+    }
+
+    pub(crate) fn clear_mail_merge_dataset(&mut self) {
+        self.mail_merge = SessionMailMergeState::default();
+        self.layout_dirty = true;
+        self.layout = None;
+    }
+
+    pub(crate) fn set_mail_merge_preview_record(
+        &mut self,
+        record_index: Option<usize>,
+    ) -> Result<(), CommandError> {
+        if let Some(idx) = record_index {
+            let len = self
+                .mail_merge
+                .dataset
+                .as_ref()
+                .map_or(0, |ds| ds.rows.len());
+            if idx >= len {
+                return Err(CommandError::BadRequest(format!(
+                    "mail merge preview recordIndex {idx} out of bounds (rowCount={len})"
+                )));
+            }
+        }
+        self.mail_merge.preview_record = record_index;
+        self.refresh_mail_merge_preview_cache();
+        Ok(())
+    }
+
+    pub(crate) fn refresh_mail_merge_preview_cache(&mut self) {
+        let next = match (&self.mail_merge.dataset, self.mail_merge.preview_record) {
+            (Some(ds), Some(idx)) if idx < ds.rows.len() => {
+                let field_map = read_mail_merge_settings(self.store.package())
+                    .map(|s| s.field_maps().to_vec())
+                    .unwrap_or_default();
+                let rec_num = u32::try_from(idx.saturating_add(1)).unwrap_or(u32::MAX);
+                Some(MailMergePreviewData {
+                    record_number: rec_num,
+                    merge_seq: rec_num,
+                    records: ds.preview_window(idx, MAX_MAIL_MERGE_PREVIEW_WINDOW),
+                    field_map,
+                })
+            }
+            _ => None,
+        };
+        if self.mail_merge.preview_cache != next {
+            self.mail_merge.preview_cache = next;
+            self.layout_dirty = true;
+            self.layout = None;
+        }
+    }
+
+    pub(crate) fn export_package_to_pdf_bytes(
+        &self,
+        pkg: &OoxmlPackage,
+    ) -> Result<Vec<u8>, CommandError> {
+        if self.policy.is_export_format_blocked(FormatId::Pdf.as_str()) {
+            self.emit_audit_event(AuditEventKind::PolicyBlockedCommand, FormatId::Pdf.as_str());
+            return Err(CommandError::Engine(EngineError::SecurityViolation(
+                "export format `pdf` blocked by session policy".to_owned(),
+            )));
+        }
+        let registry = self.format_registry_arc();
+        let ctx = ExportContext {
+            package: pkg,
+            layout: None,
+            fonts: Some(self.fonts()),
+        };
+        let export_opts = ExportOptions {
+            security_providers: Some(self.security_providers.clone()),
+            ..ExportOptions::default()
+        };
+        let artifact = registry.export_bytes(&FormatId::Pdf, &ctx, &export_opts)?;
+        if self.policy.require_audit_logging {
+            self.emit_audit_event(AuditEventKind::DocumentExported, FormatId::Pdf.as_str());
+        }
+        Ok(artifact.bytes)
     }
 
     pub(crate) fn export_to_path_with_format_bytes(
@@ -5144,6 +5256,9 @@ impl EditorSession {
         }
         self.sync_sandbox_media_for_touched_parts(&change.touched_parts);
         self.invalidate_cascade_if_stale();
+        if self.mail_merge.dataset.is_some() {
+            self.refresh_mail_merge_preview_cache();
+        }
         self.refresh_summary_and_layout(Some(change.clone()));
         let rev = self.store.revision();
         self.lifecycle.dirty = rev != self.lifecycle.saved_revision;
@@ -5676,6 +5791,7 @@ struct SessionMutationBackup {
     master_expansion_undo: VecDeque<MasterExpansionState>,
     master_expansion_redo: VecDeque<MasterExpansionState>,
     last_master_history_group: Option<(StoryScope, HistoryGroup)>,
+    mail_merge: SessionMailMergeState,
 }
 
 fn inspect_save_loss_categories(fmt: &FormatId, pkg: &OoxmlPackage) -> Vec<String> {

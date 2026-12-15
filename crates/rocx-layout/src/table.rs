@@ -3967,6 +3967,7 @@ mod row_pagination {
             user_address: services.options.user_address,
             package_byte_size: services.package_byte_size,
             current_outline_level: outline_level,
+            mail_merge_preview: services.options.mail_merge_preview,
             runtime: services.field_runtime,
         };
         let (pieces, citation_positions) =

@@ -2,6 +2,7 @@
 
 pub mod convert;
 pub mod inspect;
+pub mod mail_merge;
 pub mod run;
 
 use std::io::Write;

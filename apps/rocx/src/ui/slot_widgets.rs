@@ -957,6 +957,7 @@ pub fn slot_icon(slot_id: &str) -> IconName {
         "tools.dictionaries" => IconName::BookA,
         "tools.wordCount" => IconName::BookOpen,
         "tools.fontViewer" => IconName::ALargeSmall,
+        "tools.mailMerge" => IconName::FileOutput,
         "review.track_changes" => IconName::FilePenLine,
         "review.markup_mode" => IconName::Eye,
         "review.show_markup" | "review.reviewer_filter" => IconName::ListFilter,
@@ -4081,6 +4082,10 @@ mod tests {
         assert_eq!(
             super::slot_icon("tools.fontViewer"),
             gpui_kit::assets::IconName::ALargeSmall
+        );
+        assert_eq!(
+            super::slot_icon("tools.mailMerge"),
+            gpui_kit::assets::IconName::FileOutput
         );
     }
 

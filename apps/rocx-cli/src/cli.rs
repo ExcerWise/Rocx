@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use rocx_api::{
-    AuthorIdentity, ConnectOptions, ConvertFormat, Locale, MarkupViewMode, PageSize, PathSandbox,
-    RetryTier, TemplateOpenMode,
+    AuthorIdentity, ConnectOptions, ConvertFormat, Locale, MailMergeOutputMode, MarkupViewMode,
+    PageSize, PathSandbox, RetryTier, TemplateOpenMode,
 };
 use thiserror::Error;
 
@@ -25,9 +25,10 @@ USAGE:
   rocx-cli --version | -V
 
 SUBCOMMANDS:
-  convert   Convert between .docx, .dotx, .md, .odt, .fodt, .hwpx, .rtf, .txt, .html, .epub, and .pdf
-  inspect   Inspect document summary, text, paragraphs, tables, outline, or selection
-  run       Execute a bounded JSON command script";
+  convert     Convert between .docx, .dotx, .md, .odt, .fodt, .hwpx, .rtf, .txt, .html, .epub, and .pdf
+  inspect     Inspect document summary, text, paragraphs, tables, outline, or selection
+  mail-merge  Execute offline mail merge against a local CSV/JSON dataset
+  run         Execute a bounded JSON command script";
 
 const CONVERT_HELP: &str = "\
 USAGE:
@@ -92,6 +93,31 @@ OPTIONS:
   --automation-confined                 Activate path confinement
   --json                                Emit JSON execution report to stdout";
 
+const MAIL_MERGE_HELP: &str = "\
+USAGE:
+  rocx-cli mail-merge [<file> | --from-template [<dotx>] | --connect <host:port|port>] --data <csv|json> --mode <single-docx|separate-docx|single-pdf|separate-pdf> --out <path> [OPTIONS]
+
+OPTIONS:
+  --data <csv|json>                     Local CSV/TSV/JSON data source file (required)
+  --data-format <csv|json>              Explicit data format override
+  --delimiter <comma|semicolon|tab>     Explicit CSV delimiter override
+  --mode <single-docx|separate-docx|single-pdf|separate-pdf>  Merge output mode (required)
+  --out <path>                          Output file path or directory (required)
+  --prefix <stem>                       Output filename prefix for separate modes
+  --limit <n>                           Maximum dataset records to process
+  --template-mode <new|edit>            How .dotx templates open
+  --profile-dir <dir>                   Profile root override
+  --instance <id>                       Control instance identifier
+  --key-hex <hex>                       Explicit 64-hex control key
+  --locale <tag>                        UI locale tag
+  --author <name>                       Reviewer author display name
+  --sandbox-tier <standard|elevated>    OS sandbox resource tier (default: standard)
+  --skip-embedded-media                 Skip decoding embedded images, SVGs, and fonts
+  --automation-read-root <dir>          Confined read root (repeatable)
+  --automation-write-root <dir>         Confined write root (repeatable)
+  --automation-confined                 Activate path confinement
+  --json                                Emit JSON execution report to stdout";
+
 /// Errors produced when parsing or validating `rocx-cli` command-line flags.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CliError {
@@ -123,6 +149,8 @@ pub enum HelpTopic {
     Convert,
     /// Usage for `rocx-cli inspect`.
     Inspect,
+    /// Usage for `rocx-cli mail-merge`.
+    MailMerge,
     /// Usage for `rocx-cli run`.
     Run,
 }
@@ -285,6 +313,39 @@ pub struct RunArgs {
     pub json: bool,
 }
 
+/// Parsed arguments for `rocx-cli mail-merge`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailMergeArgs {
+    /// Document or live connection target.
+    pub target: TargetSpec,
+    /// Local CSV/JSON data source path.
+    pub data: PathBuf,
+    /// Optional explicit data format override (`"csv"` or `"json"`).
+    pub data_format: Option<String>,
+    /// Optional explicit CSV delimiter (`","`, `";"`, or `"\t"`).
+    pub delimiter: Option<String>,
+    /// Output materialization mode.
+    pub mode: MailMergeOutputMode,
+    /// Target output file path or directory.
+    pub out: PathBuf,
+    /// Optional filename prefix for separate modes.
+    pub prefix: Option<String>,
+    /// Optional maximum dataset records to process.
+    pub limit: Option<usize>,
+    /// Optional `.dotx` template open policy.
+    pub template_mode: Option<TemplateOpenMode>,
+    /// Optional per-user profile root override.
+    pub profile_dir: Option<PathBuf>,
+    /// Optional UI localization catalog override.
+    pub locale: Option<Locale>,
+    /// Optional reviewer identity override.
+    pub author: Option<AuthorIdentity>,
+    /// Path confinement configuration.
+    pub sandbox: SandboxFlags,
+    /// Emit machine-readable JSON output on stdout.
+    pub json: bool,
+}
+
 /// Top-level parsed `rocx-cli` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
@@ -292,6 +353,8 @@ pub enum CliCommand {
     Convert(Box<ConvertArgs>),
     /// Inspect document structure, text, or live selection.
     Inspect(Box<InspectArgs>),
+    /// Execute offline mail merge against a local CSV/JSON dataset.
+    MailMerge(Box<MailMergeArgs>),
     /// Execute a bounded batch JSON script.
     Run(Box<RunArgs>),
     /// Print help text for `HelpTopic`.
@@ -400,6 +463,7 @@ pub const fn help_text(topic: HelpTopic) -> &'static str {
         HelpTopic::Global => GLOBAL_HELP,
         HelpTopic::Convert => CONVERT_HELP,
         HelpTopic::Inspect => INSPECT_HELP,
+        HelpTopic::MailMerge => MAIL_MERGE_HELP,
         HelpTopic::Run => RUN_HELP,
     }
 }
@@ -452,9 +516,10 @@ where
         }
         "convert" => parse_convert(&tokens[1..]),
         "inspect" => parse_inspect(&tokens[1..]),
+        "mail-merge" => parse_mail_merge(&tokens[1..]),
         "run" => parse_run(&tokens[1..]),
         unknown => Err(CliError::InvalidArgument(format!(
-            "unknown subcommand `{unknown}`; expected convert, inspect, or run"
+            "unknown subcommand `{unknown}`; expected convert, inspect, mail-merge, or run"
         ))),
     }
 }
@@ -465,6 +530,7 @@ fn parse_global_help(rest: &[String]) -> Result<CliCommand, CliError> {
         [sub] => match sub.as_str() {
             "convert" => Ok(CliCommand::Help(HelpTopic::Convert)),
             "inspect" => Ok(CliCommand::Help(HelpTopic::Inspect)),
+            "mail-merge" => Ok(CliCommand::Help(HelpTopic::MailMerge)),
             "run" => Ok(CliCommand::Help(HelpTopic::Run)),
             other => Err(CliError::InvalidArgument(format!(
                 "unknown help topic `{other}`"
@@ -906,6 +972,149 @@ fn apply_run_flag(
         unknown => {
             return Err(CliError::InvalidArgument(format!(
                 "unknown `run` flag `{unknown}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct MailMergeBuilder {
+    common: CommonTargetFlags,
+    data: Option<PathBuf>,
+    data_format: Option<String>,
+    delimiter: Option<String>,
+    mode: Option<MailMergeOutputMode>,
+    out: Option<PathBuf>,
+    prefix: Option<String>,
+    limit: Option<usize>,
+    template_mode: Option<TemplateOpenMode>,
+    json: bool,
+}
+
+fn parse_mail_merge(tokens: &[String]) -> Result<CliCommand, CliError> {
+    let mut b = MailMergeBuilder::default();
+    let mut idx = 0usize;
+    let mut double_dash_only = false;
+
+    while let Some(arg) = tokens.get(idx) {
+        idx += 1;
+        if !double_dash_only && arg == "--" {
+            double_dash_only = true;
+            continue;
+        }
+        if !double_dash_only && is_help_flag(arg) {
+            return Ok(CliCommand::Help(HelpTopic::MailMerge));
+        }
+        if !double_dash_only && arg.starts_with('-') {
+            apply_mail_merge_flag(&mut b, arg, tokens, &mut idx)?;
+        } else {
+            b.common.apply_positional(arg)?;
+        }
+    }
+
+    let data = b
+        .data
+        .ok_or_else(|| CliError::Conflict("`mail-merge` requires `--data <csv|json>`".to_owned()))?;
+    let mode = b.mode.ok_or_else(|| {
+        CliError::Conflict(
+            "`mail-merge` requires `--mode <single-docx|separate-docx|single-pdf|separate-pdf>`"
+                .to_owned(),
+        )
+    })?;
+    let out = b
+        .out
+        .ok_or_else(|| CliError::Conflict("`mail-merge` requires `--out <path>`".to_owned()))?;
+    let common = b.common.finalize()?;
+
+    Ok(CliCommand::MailMerge(Box::new(MailMergeArgs {
+        target: common.target,
+        data,
+        data_format: b.data_format,
+        delimiter: b.delimiter,
+        mode,
+        out,
+        prefix: b.prefix,
+        limit: b.limit,
+        template_mode: b.template_mode,
+        profile_dir: common.profile_dir,
+        locale: common.locale,
+        author: common.author,
+        sandbox: common.sandbox.flags,
+        json: b.json,
+    })))
+}
+
+fn apply_mail_merge_flag(
+    b: &mut MailMergeBuilder,
+    flag: &str,
+    tokens: &[String],
+    idx: &mut usize,
+) -> Result<(), CliError> {
+    if b.common.try_apply_flag(flag, tokens, idx)? {
+        return Ok(());
+    }
+    match flag {
+        "--data" => {
+            let path = next_path_value(tokens, idx, "--data")?;
+            set_once_opt(&mut b.data, "--data", path)?;
+        }
+        "--data-format" => {
+            let raw = next_flag_value(tokens, idx, "--data-format")?.to_ascii_lowercase();
+            if !matches!(raw.as_str(), "csv" | "tsv" | "json") {
+                return Err(CliError::InvalidValue {
+                    flag: "--data-format",
+                    reason: format!("expected csv, tsv, or json; got `{raw}`"),
+                });
+            }
+            set_once_opt(&mut b.data_format, "--data-format", raw)?;
+        }
+        "--delimiter" => {
+            let raw = next_flag_value(tokens, idx, "--delimiter")?.to_owned();
+            set_once_opt(&mut b.delimiter, "--delimiter", raw)?;
+        }
+        "--mode" => {
+            let raw = next_flag_value(tokens, idx, "--mode")?;
+            let mode = match raw {
+                "single-docx" | "singleDocx" => MailMergeOutputMode::SingleDocx,
+                "separate-docx" | "separateDocx" => MailMergeOutputMode::SeparateDocx,
+                "single-pdf" | "singlePdf" => MailMergeOutputMode::SinglePdf,
+                "separate-pdf" | "separatePdf" => MailMergeOutputMode::SeparatePdf,
+                other => {
+                    return Err(CliError::InvalidValue {
+                        flag: "--mode",
+                        reason: format!(
+                            "expected single-docx, separate-docx, single-pdf, or separate-pdf; got `{other}`"
+                        ),
+                    });
+                }
+            };
+            set_once_opt(&mut b.mode, "--mode", mode)?;
+        }
+        "--out" => {
+            let path = next_path_value(tokens, idx, "--out")?;
+            set_once_opt(&mut b.out, "--out", path)?;
+        }
+        "--prefix" => {
+            let raw = next_flag_value(tokens, idx, "--prefix")?.to_owned();
+            set_once_opt(&mut b.prefix, "--prefix", raw)?;
+        }
+        "--limit" => {
+            let raw = next_flag_value(tokens, idx, "--limit")?;
+            let lim = raw.parse::<usize>().map_err(|_| CliError::InvalidValue {
+                flag: "--limit",
+                reason: format!("expected non-negative integer, got `{raw}`"),
+            })?;
+            set_once_opt(&mut b.limit, "--limit", lim)?;
+        }
+        "--template-mode" => {
+            let val = parse_template_mode(next_flag_value(tokens, idx, "--template-mode")?)?;
+            set_once_opt(&mut b.template_mode, "--template-mode", val)?;
+        }
+        "--json" => set_once_flag(&mut b.json, "--json")?,
+        unknown => {
+            return Err(CliError::InvalidArgument(format!(
+                "unknown `mail-merge` flag `{unknown}`"
             )));
         }
     }

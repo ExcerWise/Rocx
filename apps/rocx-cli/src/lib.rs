@@ -16,8 +16,8 @@ use rocx_contracts::EditionInfo;
 
 pub use cli::{
     CliCommand, CliError, ConvertArgs, HelpTopic, InspectArgs, InspectStory, MAX_CLI_ARGS,
-    MAX_CONTROL_INSTANCE_LEN, RunArgs, SandboxFlags, TargetSpec, help_text, parse_cli_args,
-    parse_connect_target, validate_control_instance_id, version_text,
+    MAX_CONTROL_INSTANCE_LEN, MailMergeArgs, RunArgs, SandboxFlags, TargetSpec, help_text,
+    parse_cli_args, parse_connect_target, validate_control_instance_id, version_text,
 };
 pub use exit_code::{
     ExitCode, map_api_error, map_cli_error, map_command_error, map_control_key_error,
@@ -120,6 +120,9 @@ pub fn execute_cli_with_edition_and_hooks<W: Write, E: Write>(
             commands::convert::run_convert_with_hooks(&args, hooks, &mut out, &mut err)
         }
         CliCommand::Inspect(args) => commands::inspect::run_inspect(&args, &mut out, &mut err),
+        CliCommand::MailMerge(args) => {
+            commands::mail_merge::run_mail_merge(&args, &mut out, &mut err)
+        }
         CliCommand::Run(args) => commands::run::run_batch(&args, &mut out, &mut err),
     }
 }

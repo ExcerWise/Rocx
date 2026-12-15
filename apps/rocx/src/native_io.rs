@@ -72,6 +72,7 @@ pub enum FileDialogKind {
     InstallDictionaryDic,
     InstallCompliancePack,
     ImportEditionLicense,
+    MailMergeData,
 }
 
 /// Static native OS file filter entry.
@@ -372,6 +373,11 @@ const COMPARE_DOCX_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
 const CONCORDANCE_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
     label: "Concordance Files",
     extensions: &["txt", "tsv"],
+}];
+
+const MAIL_MERGE_DATA_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
+    label: "Mail Merge Data Sources (CSV, TSV, JSON)",
+    extensions: &["csv", "tsv", "json", "txt"],
 }];
 
 const OLE_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
@@ -972,6 +978,7 @@ pub fn file_filters_for_kind(kind: FileDialogKind) -> &'static [FileFilterSpec] 
         FileDialogKind::ImportStyles | FileDialogKind::MasterTemplate => IMPORT_STYLES_FILTERS,
         FileDialogKind::CompareDocx | FileDialogKind::MergeDocx => COMPARE_DOCX_FILTERS,
         FileDialogKind::Concordance => CONCORDANCE_FILTERS,
+        FileDialogKind::MailMergeData => MAIL_MERGE_DATA_FILTERS,
         FileDialogKind::MasterSubDoc => COMPARE_DOCX_FILTERS,
         FileDialogKind::OleAttachment => OLE_FILTERS,
         FileDialogKind::EmbeddedMedia => MEDIA_FILTERS,
@@ -2847,6 +2854,7 @@ mod tests {
             FileDialogKind::ImportStyles,
             FileDialogKind::CompareDocx,
             FileDialogKind::Concordance,
+            FileDialogKind::MailMergeData,
             FileDialogKind::MasterSubDoc,
             FileDialogKind::MasterTemplate,
             FileDialogKind::OleAttachment,

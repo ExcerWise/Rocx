@@ -2383,6 +2383,7 @@ pub fn layout_document_incremental(
             .paragraph_composer
             .unwrap_or_else(|| shared.compat.paragraph_composer()),
         page_background: crate::section::parse_page_background(pkg),
+        mail_merge_skipped: settled_state.mail_merge_skipped,
         query_index: crate::model::LayoutQueryIndex::default(),
     })
 }
@@ -2461,6 +2462,7 @@ fn try_noop_cached_layout(
             .paragraph_composer
             .unwrap_or_else(|| shared.compat.paragraph_composer()),
         page_background: crate::section::parse_page_background(pkg),
+        mail_merge_skipped: prev.settlement.mail_merge_skipped,
         query_index: crate::model::LayoutQueryIndex::default(),
     })
 }
@@ -4530,6 +4532,24 @@ fn hash_layout_options(h: &mut Sha256, opts: &LayoutOptions<'_>) {
         None => h.update([0]),
     }
     hash_opt_str(h, opts.user_address);
+    if let Some(mm) = opts.mail_merge_preview {
+        h.update([1]);
+        h.update(mm.record_number.to_le_bytes());
+        h.update(mm.merge_seq.to_le_bytes());
+        h.update((mm.records.len() as u64).to_le_bytes());
+        for rec in &mm.records {
+            h.update((rec.len() as u64).to_le_bytes());
+            for (k, v) in rec {
+                hash_str(h, k);
+                hash_str(h, v);
+            }
+        }
+        h.update((mm.field_map.len() as u64).to_le_bytes());
+        for fm in &mm.field_map {
+            hash_str(h, fm.canonical_name.as_deref().unwrap_or(""));
+            hash_str(h, fm.mapped_name.as_deref().unwrap_or(""));
+        }
+    }
 }
 
 fn item_has_bookmark_markers(item: &PendingSectionItem) -> bool {

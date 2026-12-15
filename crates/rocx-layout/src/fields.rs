@@ -9,11 +9,15 @@ use rocx_contracts::{
     ResourceLimits, RevisionDecoration, sanitize_hyperlink_url,
 };
 use rocx_store::{
-    BarcodeSpec, BibliographyStore, DEFAULT_BARCODE_HEIGHT_EMU, DEFAULT_BARCODE_WIDTH_EMU,
-    DEFAULT_LINEAR_BARCODE_HEIGHT_EMU, DEFAULT_LINEAR_BARCODE_WIDTH_EMU, OoxmlElement, OoxmlNode,
-    OoxmlPackage, REL_TYPE_ATTACHED_TEMPLATE, REL_TYPE_SETTINGS, RawXmlElement, RawXmlNode,
-    TableFormulaGrid, XmlNamespace, evaluate_table_cell_formula, format_inline_citation,
-    parse_ec_level_str, read_doc_variables, read_xml_bounded, settings_part_id,
+    AddressBlockArgs, BarcodeSpec, BibliographyStore, DEFAULT_BARCODE_HEIGHT_EMU,
+    DEFAULT_BARCODE_WIDTH_EMU, DEFAULT_LINEAR_BARCODE_HEIGHT_EMU,
+    DEFAULT_LINEAR_BARCODE_WIDTH_EMU, GreetingLineArgs, MailMergeFieldMapData, MergeFieldArgs,
+    OoxmlElement, OoxmlNode, OoxmlPackage, REL_TYPE_ATTACHED_TEMPLATE, REL_TYPE_SETTINGS,
+    RawXmlElement, RawXmlNode, TableFormulaGrid, XmlNamespace, assemble_address_block,
+    assemble_greeting_line, evaluate_table_cell_formula, format_inline_citation,
+    format_merge_field_with_affixes, parse_address_block_args, parse_ec_level_str,
+    parse_greeting_line_args, parse_mergefield_args, read_doc_variables, read_xml_bounded,
+    resolve_merge_field_in_record, settings_part_id,
 };
 
 use crate::cascade::ResolvedRunStyle;
@@ -69,6 +73,19 @@ pub struct FieldDateTime {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+}
+
+/// Bounded read-only mail-merge record context passed to layout field evaluation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct MailMergePreviewData {
+    /// 1-based record number in the source dataset (`MERGEREC`).
+    pub record_number: u32,
+    /// 1-based sequential non-skipped output count (`MERGESEQ`).
+    pub merge_seq: u32,
+    /// Ordered record maps starting at the previewed record (`[0]` is active; `[1..]` used by `NEXT`/`NEXTIF`).
+    pub records: Vec<BTreeMap<String, String>>,
+    /// Canonical-to-dataset column mappings from `<w:mailMerge>/<w:fieldMapData>`.
+    pub field_map: Vec<MailMergeFieldMapData>,
 }
 
 /// Document metadata extracted safely from `docProps/core.xml`, `custom.xml`, `app.xml`, and `word/settings.xml`.
@@ -455,6 +472,8 @@ pub struct FieldSettlementState {
     pub paragraph_order: BTreeMap<NodeId, usize>,
     /// Distinct cited source tags encountered in document reading order (used for IEEE numbering).
     pub cited_tags: Vec<String>,
+    /// True when any `SKIPIF` mail-merge field evaluated to true during the layout pass.
+    pub mail_merge_skipped: bool,
 }
 
 /// Settled page assignment metadata for a single paragraph.
@@ -773,6 +792,28 @@ pub enum FieldKind {
         suppress_title: bool,
     },
     Bibliography,
+    MergeField(MergeFieldArgs),
+    Next,
+    NextIf {
+        expr1: String,
+        op: String,
+        expr2: String,
+    },
+    SkipIf {
+        expr1: String,
+        op: String,
+        expr2: String,
+    },
+    MergeRec {
+        format: Option<NumberFormat>,
+        picture: Option<String>,
+    },
+    MergeSeq {
+        format: Option<NumberFormat>,
+        picture: Option<String>,
+    },
+    AddressBlock(AddressBlockArgs),
+    GreetingLine(GreetingLineArgs),
     Inert,
 }
 
@@ -785,6 +826,8 @@ pub struct FieldEvalRuntime {
     pub extra_ta_entries: Vec<CollectedTaField>,
     pub self_stat_words: u64,
     pub self_stat_chars: u64,
+    pub mail_merge_record_offset: usize,
+    pub mail_merge_skipped: bool,
 }
 
 impl FieldEvalRuntime {
@@ -809,6 +852,8 @@ impl FieldEvalRuntime {
         for v in &self.autonum_counters {
             h.update(v.to_le_bytes());
         }
+        h.update((self.mail_merge_record_offset as u64).to_le_bytes());
+        h.update([u8::from(self.mail_merge_skipped)]);
         h.finalize().into()
     }
 }
@@ -835,6 +880,7 @@ pub struct FieldEvalCtx<'a> {
     pub user_address: Option<&'a str>,
     pub package_byte_size: Option<u64>,
     pub current_outline_level: Option<u8>,
+    pub mail_merge_preview: Option<&'a MailMergePreviewData>,
     pub runtime: &'a mut FieldEvalRuntime,
 }
 
@@ -1130,6 +1176,20 @@ pub fn parse_field_instruction(raw: &str) -> FieldKind {
         "HYPERLINK" => parse_hyperlink_field(args),
         "CITATION" => parse_citation_field(args),
         "BIBLIOGRAPHY" => FieldKind::Bibliography,
+        "MERGEFIELD" => parse_mergefield_args(args).map_or(FieldKind::Inert, FieldKind::MergeField),
+        "NEXT" => FieldKind::Next,
+        "NEXTIF" => parse_mail_merge_cond_field(raw_args, true),
+        "SKIPIF" => parse_mail_merge_cond_field(raw_args, false),
+        "MERGEREC" => {
+            let (format, picture) = parse_num_format_switches(args);
+            FieldKind::MergeRec { format, picture }
+        }
+        "MERGESEQ" => {
+            let (format, picture) = parse_num_format_switches(args);
+            FieldKind::MergeSeq { format, picture }
+        }
+        "ADDRESSBLOCK" => FieldKind::AddressBlock(parse_address_block_args(args)),
+        "GREETINGLINE" => FieldKind::GreetingLine(parse_greeting_line_args(args)),
         _ => FieldKind::Inert,
     }
 }
@@ -1338,6 +1398,21 @@ fn parse_compare_field(raw_args: &[FieldToken]) -> FieldKind {
         expr1: args[0].clone(),
         op: args[1].clone(),
         expr2: args[2].clone(),
+    }
+}
+
+fn parse_mail_merge_cond_field(raw_args: &[FieldToken], is_next_if: bool) -> FieldKind {
+    let args = split_if_compare_args(raw_args);
+    if args.len() < 3 || !is_valid_compare_op(&args[1]) {
+        return FieldKind::Inert;
+    }
+    let expr1 = args[0].clone();
+    let op = args[1].clone();
+    let expr2 = args[2].clone();
+    if is_next_if {
+        FieldKind::NextIf { expr1, op, expr2 }
+    } else {
+        FieldKind::SkipIf { expr1, op, expr2 }
     }
 }
 
@@ -2598,27 +2673,42 @@ fn resolve_complex_field(
     let link = first_token_hyperlink(&result_tokens);
     let result_rev_dec = first_token_revision_decoration(&result_tokens);
 
-    if is_lazy_if_segments(&instr_segments) {
-        resolve_lazy_if_complex(
-            tokens,
-            &instr_segments,
-            &SimpleFieldInput {
-                node_id: init.begin_node_id,
-                instr: "",
-                cached_tokens: &result_tokens,
-                utf16_start,
-                cached_utf16_len,
-                style: &result_style,
-                first_instr_style: first_instr_style.as_ref(),
-                hyperlink: link.as_ref(),
-                legacy_form: init.legacy_form,
-                revision_decoration: result_rev_dec,
-            },
-            depth,
-            ctx,
-            ref_state,
-            out,
-        );
+    if let Some(cond_kind) = detect_lazy_cond_segments(&instr_segments) {
+        let lazy_input = SimpleFieldInput {
+            node_id: init.begin_node_id,
+            instr: "",
+            cached_tokens: &result_tokens,
+            utf16_start,
+            cached_utf16_len,
+            style: &result_style,
+            first_instr_style: first_instr_style.as_ref(),
+            hyperlink: link.as_ref(),
+            legacy_form: init.legacy_form,
+            revision_decoration: result_rev_dec,
+        };
+        match cond_kind {
+            LazyCondKind::If => resolve_lazy_if_complex(
+                tokens,
+                &instr_segments,
+                &lazy_input,
+                depth,
+                ctx,
+                ref_state,
+                out,
+            ),
+            LazyCondKind::NextIf | LazyCondKind::SkipIf => resolve_lazy_mail_merge_cond(
+                LazyMailMergeInstr {
+                    kind: cond_kind,
+                    segments: &instr_segments,
+                },
+                tokens,
+                &lazy_input,
+                depth,
+                ctx,
+                ref_state,
+                out,
+            ),
+        }
         return;
     }
 
@@ -2757,29 +2847,82 @@ fn evaluate_instr_segments(
     out
 }
 
-fn is_lazy_if_segments(segments: &[InstrSegment]) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LazyCondKind {
+    If,
+    NextIf,
+    SkipIf,
+}
+
+fn detect_lazy_cond_segments(segments: &[InstrSegment]) -> Option<LazyCondKind> {
     let has_sub = segments
         .iter()
         .any(|s| !matches!(s, InstrSegment::Text(_)));
     if !has_sub {
-        return false;
+        return None;
     }
     let mut head = String::new();
     for seg in segments {
         match seg {
             InstrSegment::Text(t) => {
                 head.push_str(t);
-                if head.trim_start().len() >= 3 {
+                if head.trim_start().len() >= 8 {
                     break;
                 }
             }
             _ => break,
         }
     }
-    let trimmed = head.trim_start();
-    trimmed.len() >= 2
-        && trimmed[..2].eq_ignore_ascii_case("IF")
-        && trimmed[2..].chars().next().is_none_or(char::is_whitespace)
+    let kw = head
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    match kw.as_str() {
+        "IF" => Some(LazyCondKind::If),
+        "NEXTIF" => Some(LazyCondKind::NextIf),
+        "SKIPIF" => Some(LazyCondKind::SkipIf),
+        _ => None,
+    }
+}
+
+struct LazyMailMergeInstr<'a> {
+    kind: LazyCondKind,
+    segments: &'a [InstrSegment],
+}
+
+fn resolve_lazy_mail_merge_cond(
+    instr: LazyMailMergeInstr<'_>,
+    tokens: &[InlineToken],
+    input: &SimpleFieldInput<'_>,
+    depth: usize,
+    ctx: &mut FieldEvalCtx<'_>,
+    ref_state: &mut RefEvalState,
+    out: &mut Vec<ResolvedInlinePiece>,
+) {
+    if ctx.mail_merge_preview.is_none() || depth >= MAX_FIELD_EXPANSION_DEPTH {
+        emit_cached_tokens(input.cached_tokens, out);
+        return;
+    }
+    if let Some(if_tokens) = tokenize_if_segments(instr.segments) {
+        let (pos, _) = split_if_switches_and_positional(if_tokens);
+        if pos.len() >= 2
+            && let Some((cond, _)) = resolve_if_condition(tokens, &pos, depth, ctx, ref_state)
+            && cond
+        {
+            match instr.kind {
+                LazyCondKind::NextIf => {
+                    ctx.runtime.mail_merge_record_offset =
+                        ctx.runtime.mail_merge_record_offset.saturating_add(1);
+                }
+                LazyCondKind::SkipIf => {
+                    ctx.runtime.mail_merge_skipped = true;
+                }
+                LazyCondKind::If => {}
+            }
+        }
+    }
+    emit_zero_width_hidden(input, out);
 }
 
 enum IfPart<'a> {
@@ -3517,7 +3660,9 @@ fn resolve_simple_field(
             emit_cached_tokens(input.cached_tokens, out);
         }
         other => {
-            if let Some(evaluated) = evaluate_dynamic_field(&other, &input, ctx, ref_state) {
+            if let Some(evaluated) =
+                evaluate_dynamic_field(&other, &switches, &input, ctx, ref_state)
+            {
                 let is_self_stat = matches!(
                     other,
                     FieldKind::NumWords { .. } | FieldKind::NumChars { .. }
@@ -3541,8 +3686,14 @@ fn resolve_simple_field(
                         | FieldKind::RevNum { .. }
                         | FieldKind::FileSize { .. }
                         | FieldKind::Formula { .. }
+                        | FieldKind::MergeRec { .. }
+                        | FieldKind::MergeSeq { .. }
                 );
-                let formatted = apply_general_switches_to_text(evaluated, &switches, apply_num_date);
+                let formatted = if matches!(other, FieldKind::MergeField(_)) {
+                    evaluated
+                } else {
+                    apply_general_switches_to_text(evaluated, &switches, apply_num_date)
+                };
                 if is_self_stat && !formatted.is_empty() {
                     ctx.runtime.self_stat_words = ctx
                         .runtime
@@ -3560,17 +3711,14 @@ fn resolve_simple_field(
                         PositionedRunKind::FieldResult
                     };
                     let hyperlink = resolved_field_hyperlink(&other, input.hyperlink);
-                    out.push(ResolvedInlinePiece::Text {
-                        node_id: input.node_id,
-                        text: formatted,
-                        utf16_start: input.utf16_start,
-                        utf16_len: input.cached_utf16_len,
-                        style: eff_style,
+                    push_multiline_field_result(
+                        &input,
+                        eff_style,
                         hyperlink,
                         kind,
-                        no_proof: true,
-                        revision_decoration: input.revision_decoration,
-                    });
+                        &formatted,
+                        out,
+                    );
                 } else {
                     emit_zero_width_hidden(&input, out);
                 }
@@ -3746,6 +3894,7 @@ fn evaluate_noteref_field(
 
 fn evaluate_dynamic_field(
     kind: &FieldKind,
+    switches: &GeneralFieldSwitches,
     input: &SimpleFieldInput<'_>,
     ctx: &mut FieldEvalCtx<'_>,
     ref_state: &mut RefEvalState,
@@ -4074,6 +4223,88 @@ fn evaluate_dynamic_field(
             *suppress_title,
             ctx,
         ),
+        FieldKind::MergeField(_)
+        | FieldKind::Next
+        | FieldKind::NextIf { .. }
+        | FieldKind::SkipIf { .. }
+        | FieldKind::MergeRec { .. }
+        | FieldKind::MergeSeq { .. }
+        | FieldKind::AddressBlock(_)
+        | FieldKind::GreetingLine(_) => evaluate_mail_merge_field(kind, switches, ctx),
+        _ => None,
+    }
+}
+
+fn evaluate_mail_merge_field(
+    kind: &FieldKind,
+    switches: &GeneralFieldSwitches,
+    ctx: &mut FieldEvalCtx<'_>,
+) -> Option<String> {
+    let preview = ctx.mail_merge_preview?;
+    let active_rec = preview.records.get(ctx.runtime.mail_merge_record_offset);
+    match kind {
+        FieldKind::MergeField(args) => {
+            let raw = active_rec
+                .and_then(|rec| {
+                    resolve_merge_field_in_record(
+                        rec,
+                        &preview.field_map,
+                        &args.field_name,
+                        args.mapped,
+                    )
+                })
+                .unwrap_or_default();
+            let formatted_val = apply_general_switches_to_text(raw, switches, true);
+            Some(format_merge_field_with_affixes(
+                &formatted_val,
+                args.before.as_deref(),
+                args.after.as_deref(),
+                args.vertical_formatting,
+            ))
+        }
+        FieldKind::Next => {
+            ctx.runtime.mail_merge_record_offset =
+                ctx.runtime.mail_merge_record_offset.saturating_add(1);
+            Some(String::new())
+        }
+        FieldKind::NextIf { expr1, op, expr2 } => {
+            if eval_compare_condition(expr1, op, expr2).unwrap_or(false) {
+                ctx.runtime.mail_merge_record_offset =
+                    ctx.runtime.mail_merge_record_offset.saturating_add(1);
+            }
+            Some(String::new())
+        }
+        FieldKind::SkipIf { expr1, op, expr2 } => {
+            if eval_compare_condition(expr1, op, expr2).unwrap_or(false) {
+                ctx.runtime.mail_merge_skipped = true;
+            }
+            Some(String::new())
+        }
+        FieldKind::MergeRec { format, picture } => {
+            let rec_num = preview
+                .record_number
+                .saturating_add(u32::try_from(ctx.runtime.mail_merge_record_offset).unwrap_or(u32::MAX));
+            Some(format_number_or_picture(
+                rec_num,
+                (*format).unwrap_or(NumberFormat::Decimal),
+                picture.as_deref(),
+            ))
+        }
+        FieldKind::MergeSeq { format, picture } => Some(format_number_or_picture(
+            preview.merge_seq.max(1),
+            (*format).unwrap_or(NumberFormat::Decimal),
+            picture.as_deref(),
+        )),
+        FieldKind::AddressBlock(args) => {
+            let empty = BTreeMap::new();
+            let rec = active_rec.unwrap_or(&empty);
+            Some(assemble_address_block(rec, &preview.field_map, args))
+        }
+        FieldKind::GreetingLine(args) => {
+            let empty = BTreeMap::new();
+            let rec = active_rec.unwrap_or(&empty);
+            Some(assemble_greeting_line(rec, &preview.field_map, args))
+        }
         _ => None,
     }
 }
@@ -4532,6 +4763,56 @@ fn lookup_override<'a>(overrides: &'a BTreeMap<String, String>, instr: &str) -> 
         .iter()
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(trimmed))
         .map(|(_, v)| v.as_str())
+}
+
+fn push_multiline_field_result(
+    input: &SimpleFieldInput<'_>,
+    style: ResolvedRunStyle,
+    hyperlink: Option<Arc<str>>,
+    kind: PositionedRunKind,
+    text: &str,
+    out: &mut Vec<ResolvedInlinePiece>,
+) {
+    if !text.contains('\n') {
+        out.push(ResolvedInlinePiece::Text {
+            node_id: input.node_id,
+            text: text.to_owned(),
+            utf16_start: input.utf16_start,
+            utf16_len: input.cached_utf16_len,
+            style,
+            hyperlink,
+            kind,
+            no_proof: true,
+            revision_decoration: input.revision_decoration,
+        });
+        return;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push(ResolvedInlinePiece::Break {
+                node_id: input.node_id,
+                kind: crate::walker::InlineBreakKind::Line,
+                utf16_start: input.utf16_start,
+                utf16_len: 0,
+                style: style.clone(),
+                revision_decoration: input.revision_decoration,
+            });
+        }
+        if !line.is_empty() {
+            out.push(ResolvedInlinePiece::Text {
+                node_id: input.node_id,
+                text: (*line).to_owned(),
+                utf16_start: input.utf16_start,
+                utf16_len: if idx == 0 { input.cached_utf16_len } else { 0 },
+                style: style.clone(),
+                hyperlink: hyperlink.clone(),
+                kind,
+                no_proof: true,
+                revision_decoration: input.revision_decoration,
+            });
+        }
+    }
 }
 
 fn push_field_result_text_with_style(
@@ -5731,6 +6012,7 @@ mod tests {
             user_address: None,
             package_byte_size: None,
             current_outline_level: None,
+            mail_merge_preview: None,
             runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
@@ -6194,6 +6476,7 @@ mod tests {
             user_address: None,
             package_byte_size: None,
             current_outline_level: None,
+            mail_merge_preview: None,
             runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
@@ -6553,6 +6836,7 @@ mod tests {
             user_address: None,
             package_byte_size: None,
             current_outline_level: None,
+            mail_merge_preview: None,
             runtime: &mut runtime,
         };
 
@@ -7080,6 +7364,7 @@ mod tests {
             user_address: None,
             package_byte_size: None,
             current_outline_level: None,
+            mail_merge_preview: None,
             runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
@@ -7180,6 +7465,7 @@ mod tests {
             user_address: None,
             package_byte_size: None,
             current_outline_level: None,
+            mail_merge_preview: None,
             runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
@@ -7243,6 +7529,7 @@ mod tests {
             user_address: options.user_address,
             package_byte_size,
             current_outline_level: outline_level,
+            mail_merge_preview: options.mail_merge_preview,
             runtime,
         };
         resolve_paragraph_tokens(&walked, &mut ctx)
@@ -7725,5 +8012,177 @@ mod tests {
             page_one_runs[0], page_one_runs[1],
             "TOA without \\f must carry distinct bold/italic styling vs TOA with \\f"
         );
+    }
+
+    #[test]
+    fn mail_merge_fields_evaluate_affixes_next_table_skipif_and_incremental_switch() {
+        use std::collections::BTreeMap;
+        use super::MailMergePreviewData;
+        use crate::incremental::{IncrementalLayoutCache, layout_document_incremental};
+        use crate::line_break::{LayoutOptions, layout_document_full};
+        use rocx_store::{MailMergeFieldMapData, ModelChange};
+
+        let mut r1 = BTreeMap::new();
+        r1.insert("first_name".to_owned(), "Ada".to_owned());
+        r1.insert("last_name".to_owned(), "Lovelace".to_owned());
+        r1.insert("Address 1".to_owned(), "10 Downing St".to_owned());
+        r1.insert("City".to_owned(), "London".to_owned());
+        r1.insert("amount".to_owned(), "1250".to_owned());
+        r1.insert("note".to_owned(), String::new());
+        r1.insert("status".to_owned(), "Active".to_owned());
+
+        let mut r2 = BTreeMap::new();
+        r2.insert("first_name".to_owned(), "Grace".to_owned());
+        r2.insert("last_name".to_owned(), "Hopper".to_owned());
+        r2.insert("amount".to_owned(), "2500".to_owned());
+        r2.insert("note".to_owned(), "VIP".to_owned());
+        r2.insert("status".to_owned(), "Inactive".to_owned());
+
+        let field_map = vec![
+            MailMergeFieldMapData {
+                canonical_name: Some("First Name".to_owned()),
+                mapped_name: Some("first_name".to_owned()),
+                ..Default::default()
+            },
+            MailMergeFieldMapData {
+                canonical_name: Some("Last Name".to_owned()),
+                mapped_name: Some("last_name".to_owned()),
+                ..Default::default()
+            },
+        ];
+
+        let body = r#"
+          <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SKIPIF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MERGEFIELD status </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText xml:space="preserve"> = &quot;Inactive&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+          <w:p><w:fldSimple w:instr="GREETINGLINE \e &quot;Dear Guest,&quot;"/></w:p>
+          <w:p><w:fldSimple w:instr="ADDRESSBLOCK"/></w:p>
+          <w:p><w:fldSimple w:instr="MERGEFIELD note \b &quot;[&quot; \f &quot;]&quot;"/><w:fldSimple w:instr="MERGEFIELD amount \# &quot;$#,##0&quot; \b &quot;Total: &quot;"/><w:r><w:t xml:space="preserve"> #</w:t></w:r><w:fldSimple w:instr="MERGEREC"/><w:r><w:t>/</w:t></w:r><w:fldSimple w:instr="MERGESEQ"/></w:p>
+          <w:tbl><w:tr>
+            <w:tc><w:p><w:fldSimple w:instr="MERGEFIELD &quot;First Name&quot; \m"/></w:p></w:tc>
+            <w:tc><w:p><w:fldSimple w:instr="NEXT"/><w:fldSimple w:instr="MERGEFIELD first_name"/></w:p></w:tc>
+          </w:tr></w:tbl>
+        "#;
+        let doc = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr/></w:body></w:document>"#
+        );
+        let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#;
+        let settings = r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#;
+        let pkg = crate::tests::build_test_pkg(&doc, styles, settings, None, None);
+        let measurer = crate::tests::bundled_measurer();
+
+        let p1 = MailMergePreviewData {
+            record_number: 1,
+            merge_seq: 1,
+            records: vec![r1.clone(), r2.clone()],
+            field_map: field_map.clone(),
+        };
+        let opts1 = LayoutOptions {
+            mail_merge_preview: Some(&p1),
+            ..LayoutOptions::default()
+        };
+        let mut cache = IncrementalLayoutCache::default();
+        let l1 = layout_document_incremental(&pkg, &measurer, None, &opts1, &mut cache, None)
+            .expect("layout record 1");
+        assert!(!l1.mail_merge_skipped);
+        let text1 = collect_all_layout_text(&l1);
+        assert!(text1.contains("Dear Ada Lovelace,"), "got: {text1}");
+        assert!(text1.contains("10 Downing St"), "ADDRESSBLOCK got: {text1}");
+        assert!(!text1.contains("["), "empty note must suppress \\b/[");
+        assert!(text1.contains("Total: $1,25011"), "got: {text1}");
+        assert!(text1.contains("Ada") && text1.contains("Grace"), "NEXT table got: {text1}");
+        let addr_para = l1.pages[0].columns[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                crate::model::BlockBox::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .nth(2)
+            .expect("address block paragraph");
+        assert_eq!(addr_para.lines.len(), 3, "ADDRESSBLOCK should span 3 lines");
+
+        // Switch preview record to r2 (Inactive -> SKIPIF triggers)
+        let p2 = MailMergePreviewData {
+            record_number: 2,
+            merge_seq: 2,
+            records: vec![r2],
+            field_map,
+        };
+        let opts2 = LayoutOptions {
+            mail_merge_preview: Some(&p2),
+            ..LayoutOptions::default()
+        };
+        let noop_change = ModelChange {
+            from_revision: rocx_contracts::RevisionId(1),
+            to_revision: rocx_contracts::RevisionId(1),
+            origin: rocx_store::TransactionOrigin::Local,
+            impact: rocx_store::ImpactClass::Global,
+            dirty_nodes: Vec::new(),
+            created_nodes: Vec::new(),
+            deleted_nodes: Vec::new(),
+            touched_parts: Vec::new(),
+            story: None,
+            selection: None,
+        };
+        let l2 = layout_document_incremental(
+            &pkg,
+            &measurer,
+            None,
+            &opts2,
+            &mut cache,
+            Some(&noop_change),
+        )
+        .expect("layout record 2");
+        assert!(l2.mail_merge_skipped);
+        let text2 = collect_all_layout_text(&l2);
+        assert!(text2.contains("Dear Grace Hopper,"), "got: {text2}");
+        assert!(text2.contains("[VIP]Total: $2,50022"), "got: {text2}");
+
+        // Baseline LayoutOptions::default() preserves cached text without error
+        let base = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("baseline default layout");
+        assert!(!base.mail_merge_skipped);
+    }
+
+    fn collect_all_layout_text(layout: &crate::model::DocumentLayout) -> String {
+        use crate::model::BlockBox;
+        let mut out = String::new();
+        for page in layout.pages.iter() {
+            for col in page.columns.iter() {
+                for blk in col.blocks.iter() {
+                    match blk {
+                        BlockBox::Paragraph(p) => {
+                            for line in p.lines.iter() {
+                                for r in line.runs.iter() {
+                                    if let Some(t) = r.synthetic_text() {
+                                        out.push_str(t);
+                                    }
+                                }
+                            }
+                            out.push('\n');
+                        }
+                        BlockBox::Table(tbl) => {
+                            for row in tbl.rows.iter() {
+                                for cell in row.cells.iter() {
+                                    for cb in cell.blocks.iter() {
+                                        if let BlockBox::Paragraph(p) = cb {
+                                            for line in p.lines.iter() {
+                                                for r in line.runs.iter() {
+                                                    if let Some(t) = r.synthetic_text() {
+                                                        out.push_str(t);
+                                                    }
+                                                }
+                                            }
+                                            out.push('|');
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
     }
 }

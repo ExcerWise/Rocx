@@ -2175,6 +2175,15 @@ pub const SLOT_REGISTRY: &[SlotDescriptor] = &[
         None,
         None,
     ),
+    slot(
+        "tools.mailMerge",
+        SlotDispatchKind::Dialog,
+        SlotShape::Icon,
+        "tools.mailMerge",
+        None,
+        Some("mailMerge.getState"),
+        None,
+    ),
     // View, Window, Help
     slot(
         "view.printLayout",
@@ -3172,6 +3181,7 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                     "tools.languagesOverview",
                     "tools.dictionaries",
                     "tools.fontViewer",
+                    "tools.mailMerge",
                 ],
             },
             RibbonGroup {
@@ -3831,6 +3841,7 @@ pub const CLASSIC_MENUS: &[ClassicMenu] = &[
             ClassicMenuItem::Slot("master.manage"),
             ClassicMenuItem::Slot("master.convertToMaster"),
             ClassicMenuItem::Slot("bibliography.manageSources"),
+            ClassicMenuItem::Slot("tools.mailMerge"),
             ClassicMenuItem::Separator,
             ClassicMenuItem::Slot("file.updateAttachedTemplate"),
             ClassicMenuItem::Separator,
@@ -5227,6 +5238,7 @@ fn build_slot_params(
         | "tools.dictionaries"
         | "layout.hyphenation"
         | "tools.wordCount"
+        | "tools.mailMerge"
         | "review.accept_all"
         | "review.reject_all"
         | "review.prev_change"

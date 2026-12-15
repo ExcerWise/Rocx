@@ -157,6 +157,7 @@ pub enum ActiveDialog {
     EditionAction = 79,
     LanguagesOverview = 80,
     UpdateCheck = 81,
+    MailMerge = 82,
 }
 
 /// Pending save/save-as/template operation paused while displaying multi-language warning overview.
