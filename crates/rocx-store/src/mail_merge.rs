@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::errors::{StoreError, WarningCollector};
+use crate::field_switches::{
+    apply_store_switches_to_text, is_valid_compare_op, parse_store_general_switches,
+    split_embedded_compare_op,
+};
 use crate::namespaces::XmlNamespace;
 use crate::opc::{
     CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER, REL_TYPE_FOOTER, REL_TYPE_HEADER, TargetMode,
@@ -2000,6 +2004,9 @@ fn materialize_element(
     }
     let mut new_children = Vec::with_capacity(elem.children.len());
     for child in &elem.children {
+        if ctx.runtime.skipped {
+            break;
+        }
         match child {
             OoxmlNode::Element(ce) => {
                 new_children.push(OoxmlNode::Element(materialize_element(
@@ -2041,6 +2048,9 @@ fn materialize_paragraph(
     let children = &para.children;
     let mut i = 0usize;
     while i < children.len() {
+        if ctx.runtime.skipped {
+            break;
+        }
         let Some(ce) = children[i].as_element() else {
             out_children.push(children[i].clone());
             i += 1;
@@ -2094,6 +2104,7 @@ fn try_materialize_complex_field(
 ) -> Result<Option<Vec<OoxmlNode>>, MailMergeError> {
     let mut instr_pieces: Vec<InstrPiece> = Vec::new();
     let mut seen_separate = false;
+    let mut has_nested_mm_simple = false;
     let mut sample_rpr: Option<Arc<OoxmlElement>> = None;
     let mut first_instr_rpr: Option<Arc<OoxmlElement>> = None;
     let mut idx = 1usize;
@@ -2148,6 +2159,7 @@ fn try_materialize_complex_field(
         } else if !seen_separate && el.is_wml("fldSimple") {
             let sub_instr = wml_attr_val(el, "instr").unwrap_or("");
             if is_mail_merge_field_instr(sub_instr) {
+                has_nested_mm_simple = true;
                 let eval = evaluate_batch_field_instr(sub_instr, ctx).unwrap_or_default();
                 instr_pieces.push(InstrPiece::Text(eval));
             } else {
@@ -2170,18 +2182,11 @@ fn try_materialize_complex_field(
         .unwrap_or("")
         .to_ascii_uppercase();
 
-    let is_mm_direct = matches!(
-        head_kw.as_str(),
-        "MERGEFIELD"
-            | "NEXT"
-            | "NEXTIF"
-            | "SKIPIF"
-            | "MERGEREC"
-            | "MERGESEQ"
-            | "ADDRESSBLOCK"
-            | "GREETINGLINE"
-    );
-    let has_nested_mm = instr_pieces.iter().any(|p| matches!(p, InstrPiece::NestedSpan(_)));
+    let is_mm_direct = is_mail_merge_keyword(&head_kw);
+    let has_nested_mm = has_nested_mm_simple
+        || instr_pieces
+            .iter()
+            .any(|p| matches!(p, InstrPiece::NestedSpan(sub) if span_contains_mail_merge_field(sub, 0)));
     if !is_mm_direct && !(head_kw == "IF" && has_nested_mm) {
         return Ok(None);
     }
@@ -2222,14 +2227,51 @@ fn resolve_instr_pieces(pieces: &[InstrPiece], ctx: &mut BatchRecordCtx<'_>) -> 
     out
 }
 
+fn span_contains_mail_merge_field(span: &[OoxmlNode], depth: usize) -> bool {
+    if depth >= MAX_MAIL_MERGE_XML_DEPTH {
+        return false;
+    }
+    if let Some(sub_instr) = extract_complex_field_instr_text(span)
+        && is_mail_merge_field_instr(&sub_instr)
+    {
+        return true;
+    }
+    let mut idx = 1usize;
+    while idx < span.len() {
+        let Some(el) = span[idx].as_element() else {
+            idx += 1;
+            continue;
+        };
+        if (el.is_wml("r") || el.kind == NodeKind::Run)
+            && find_fld_char_type(el) == Some("begin")
+            && let Some(nested_end) = find_matching_fld_end(span, idx)
+        {
+            if span_contains_mail_merge_field(&span[idx..=nested_end], depth + 1) {
+                return true;
+            }
+            idx = nested_end + 1;
+            continue;
+        }
+        if el.is_wml("fldSimple")
+            && let Some(sub_instr) = wml_attr_val(el, "instr")
+            && is_mail_merge_field_instr(sub_instr)
+        {
+            return true;
+        }
+        idx += 1;
+    }
+    false
+}
+
 fn evaluate_conditional_with_nested(
     kw: &str,
     pieces: &[InstrPiece],
     ctx: &mut BatchRecordCtx<'_>,
 ) -> Result<Option<String>, MailMergeError> {
     let tokens = tokenize_cond_pieces(pieces)?;
-    // Skip leading keyword token ("IF" / "NEXTIF" / "SKIPIF")
+    // Skip leading keyword token ("IF" / "NEXTIF" / "SKIPIF") and gather general switches.
     let mut pos = Vec::new();
+    let mut switch_args = Vec::new();
     let mut idx = 1usize;
     while idx < tokens.len() {
         let tok = &tokens[idx];
@@ -2238,24 +2280,25 @@ fn evaluate_conditional_with_nested(
             && let CondPart::Lit(ref s) = tok.parts[0]
             && s.starts_with('\\')
         {
-            idx += if matches!(s.to_ascii_lowercase().as_str(), "\\*" | "\\#" | "\\@") {
-                2
+            let lower = s.to_ascii_lowercase();
+            switch_args.push(s.clone());
+            if matches!(lower.as_str(), "\\*" | "\\#" | "\\@") {
+                if let Some(arg_tok) = tokens.get(idx + 1) {
+                    switch_args.push(eval_cond_token(arg_tok, ctx));
+                }
+                idx += 2;
             } else {
-                1
-            };
+                idx += 1;
+            }
             continue;
         }
         pos.push(tok);
         idx += 1;
     }
-    if pos.len() < 3 {
-        return Ok(None);
-    }
-    let lhs = eval_cond_token(pos[0], ctx);
-    let op = eval_cond_token(pos[1], ctx);
-    let op_trim = op.trim();
-    let rhs = eval_cond_token(pos[2], ctx);
-    let Some(cond) = eval_mail_merge_compare(&lhs, op_trim, &rhs) else {
+    let Some((cond, branch_start)) = eval_cond_with_getter(pos.len(), |i| {
+        let tok = pos.get(i)?;
+        Some((eval_cond_token(tok, ctx), tok.was_quoted))
+    }) else {
         return Ok(None);
     };
     match kw {
@@ -2272,11 +2315,50 @@ fn evaluate_conditional_with_nested(
             Ok(Some(String::new()))
         }
         "IF" => {
-            let chosen = if cond { pos.get(3) } else { pos.get(4) };
-            Ok(Some(chosen.map_or_else(String::new, |t| eval_cond_token(t, ctx))))
+            let chosen = if cond {
+                pos.get(branch_start)
+            } else {
+                pos.get(branch_start + 1)
+            };
+            let raw = chosen.map_or_else(String::new, |t| eval_cond_token(t, ctx));
+            let switches = parse_store_general_switches(&switch_args);
+            Ok(Some(apply_store_switches_to_text(raw, &switches, true)))
         }
         _ => Ok(None),
     }
+}
+
+fn eval_cond_with_getter(
+    len: usize,
+    mut get_tok: impl FnMut(usize) -> Option<(String, bool)>,
+) -> Option<(bool, usize)> {
+    if len == 0 {
+        return None;
+    }
+    let (expr1, quoted1) = get_tok(0)?;
+    if !quoted1
+        && let Some((lhs, emb_op, rhs)) = split_embedded_compare_op(&expr1)
+    {
+        if !rhs.is_empty() {
+            return eval_mail_merge_compare(&lhs, &emb_op, &rhs).map(|c| (c, 1));
+        }
+        let (op_or_rhs, _) = get_tok(1)?;
+        return eval_mail_merge_compare(&lhs, &emb_op, &op_or_rhs).map(|c| (c, 2));
+    }
+    let (op_tok, quoted_op) = get_tok(1)?;
+    let op_trim = op_tok.trim();
+    if is_valid_compare_op(op_trim) {
+        let (expr2, _) = get_tok(2)?;
+        return eval_mail_merge_compare(&expr1, op_trim, &expr2).map(|c| (c, 3));
+    }
+    if !quoted_op
+        && let Some((lhs2, emb_op2, rhs2)) = split_embedded_compare_op(op_trim)
+        && lhs2.is_empty()
+        && !rhs2.is_empty()
+    {
+        return eval_mail_merge_compare(&expr1, &emb_op2, &rhs2).map(|c| (c, 2));
+    }
+    None
 }
 
 enum CondPart<'a> {
@@ -2333,7 +2415,16 @@ fn tokenize_cond_pieces<'a>(pieces: &'a [InstrPiece]) -> Result<Vec<CondToken<'a
                                 was_quoted: false,
                             });
                         }
-                    } else if ch == '"' && buf.is_empty() && cur_parts.is_empty() {
+                    } else if ch == '"' {
+                        if !buf.is_empty() || !cur_parts.is_empty() {
+                            if !buf.is_empty() {
+                                cur_parts.push(CondPart::Lit(std::mem::take(&mut buf)));
+                            }
+                            out.push(CondToken {
+                                parts: std::mem::take(&mut cur_parts),
+                                was_quoted: false,
+                            });
+                        }
                         in_quotes = true;
                     } else {
                         buf.push(ch);
@@ -2409,14 +2500,9 @@ fn extract_complex_field_instr_text(span: &[OoxmlNode]) -> Option<String> {
     (!out.trim().is_empty()).then_some(out)
 }
 
-fn is_mail_merge_field_instr(instr: &str) -> bool {
-    let kw = instr
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
+fn is_mail_merge_keyword(upper_kw: &str) -> bool {
     matches!(
-        kw.as_str(),
+        upper_kw,
         "MERGEFIELD"
             | "NEXT"
             | "NEXTIF"
@@ -2428,17 +2514,47 @@ fn is_mail_merge_field_instr(instr: &str) -> bool {
     )
 }
 
+fn is_mail_merge_field_instr(instr: &str) -> bool {
+    let kw = instr
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    is_mail_merge_keyword(&kw)
+}
+
+fn extract_cond_positional_tokens(tokens: &[(String, bool)]) -> Vec<(String, bool)> {
+    let mut pos = Vec::new();
+    let mut idx = 0usize;
+    while idx < tokens.len() {
+        let (tok, was_quoted) = &tokens[idx];
+        if !*was_quoted && tok.starts_with('\\') {
+            idx += if matches!(tok.to_ascii_lowercase().as_str(), "\\*" | "\\#" | "\\@") {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        pos.push((tok.clone(), *was_quoted));
+        idx += 1;
+    }
+    pos
+}
+
 fn evaluate_batch_field_instr(instr: &str, ctx: &mut BatchRecordCtx<'_>) -> Option<String> {
     let trimmed = instr.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_INSTR_LEN {
         return None;
     }
-    let tokens = tokenize_simple_args(trimmed)?;
-    let kw = tokens.first()?.to_ascii_uppercase();
-    let args = &tokens[1..];
+    let raw_tokens = tokenize_simple_args_with_quotes(trimmed)?;
+    let kw = raw_tokens.first()?.0.to_ascii_uppercase();
+    let arg_pairs = &raw_tokens[1..];
+    let args: Vec<String> = arg_pairs.iter().map(|(s, _)| s.clone()).collect();
+    let switches = parse_store_general_switches(&args);
     match kw.as_str() {
         "MERGEFIELD" => {
-            let parsed = parse_mergefield_args(args)?;
+            let parsed = parse_mergefield_args(&args)?;
             let val = ctx
                 .current_record()
                 .and_then(|rec| {
@@ -2450,86 +2566,56 @@ fn evaluate_batch_field_instr(instr: &str, ctx: &mut BatchRecordCtx<'_>) -> Opti
                     )
                 })
                 .unwrap_or_default();
-            let formatted_case = apply_basic_case_switches(&val, args);
+            let formatted = apply_store_switches_to_text(val, &switches, true);
             Some(format_merge_field_with_affixes(
-                &formatted_case,
+                &formatted,
                 parsed.before.as_deref(),
                 parsed.after.as_deref(),
                 parsed.vertical_formatting,
             ))
         }
-        "MERGEREC" => Some(ctx.current_record_number().to_string()),
-        "MERGESEQ" => Some(ctx.merge_seq.to_string()),
+        "MERGEREC" => Some(apply_store_switches_to_text(
+            ctx.current_record_number().to_string(),
+            &switches,
+            true,
+        )),
+        "MERGESEQ" => Some(apply_store_switches_to_text(
+            ctx.merge_seq.to_string(),
+            &switches,
+            true,
+        )),
         "NEXT" => {
             ctx.runtime.record_offset = ctx.runtime.record_offset.saturating_add(1);
             Some(String::new())
         }
         "NEXTIF" => {
-            if args.len() >= 3
-                && eval_mail_merge_compare(&args[0], &args[1], &args[2]).unwrap_or(false)
-            {
+            let pos = extract_cond_positional_tokens(arg_pairs);
+            if let Some((true, _)) = eval_cond_with_getter(pos.len(), |i| pos.get(i).cloned()) {
                 ctx.runtime.record_offset = ctx.runtime.record_offset.saturating_add(1);
             }
             Some(String::new())
         }
         "SKIPIF" => {
-            if args.len() >= 3
-                && eval_mail_merge_compare(&args[0], &args[1], &args[2]).unwrap_or(false)
-            {
+            let pos = extract_cond_positional_tokens(arg_pairs);
+            if let Some((true, _)) = eval_cond_with_getter(pos.len(), |i| pos.get(i).cloned()) {
                 ctx.runtime.skipped = true;
             }
             Some(String::new())
         }
         "ADDRESSBLOCK" => {
-            let parsed = parse_address_block_args(args);
+            let parsed = parse_address_block_args(&args);
             let rec = ctx.current_record().unwrap_or_default();
-            Some(assemble_address_block(&rec, ctx.field_map, &parsed))
+            let raw = assemble_address_block(&rec, ctx.field_map, &parsed);
+            Some(apply_store_switches_to_text(raw, &switches, false))
         }
         "GREETINGLINE" => {
-            let parsed = parse_greeting_line_args(args);
+            let parsed = parse_greeting_line_args(&args);
             let rec = ctx.current_record().unwrap_or_default();
-            Some(assemble_greeting_line(&rec, ctx.field_map, &parsed))
+            let raw = assemble_greeting_line(&rec, ctx.field_map, &parsed);
+            Some(apply_store_switches_to_text(raw, &switches, false))
         }
         _ => None,
     }
-}
-
-fn apply_basic_case_switches(value: &str, args: &[String]) -> String {
-    let mut out = value.to_owned();
-    let mut i = 0usize;
-    while i < args.len() {
-        if args[i].eq_ignore_ascii_case("\\*")
-            && let Some(kind) = args.get(i + 1)
-        {
-            match kind.to_ascii_lowercase().as_str() {
-                "upper" => out = out.to_uppercase(),
-                "lower" => out = out.to_lowercase(),
-                "firstcap" => out = first_cap(&out),
-                "caps" => {
-                    out = out
-                        .split_whitespace()
-                        .map(first_cap)
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                }
-                _ => {}
-            }
-            i += 2;
-            continue;
-        }
-        i += 1;
-    }
-    out
-}
-
-fn first_cap(s: &str) -> String {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    let mut out: String = first.to_uppercase().collect();
-    out.push_str(&chars.as_str().to_lowercase());
-    out
 }
 
 /// Parses `MERGEFIELD` instruction arguments (`fieldName [\b "..."] [\f "..."] [\m] [\v]`).
@@ -2640,7 +2726,7 @@ pub fn parse_greeting_line_args(args: &[String]) -> GreetingLineArgs {
     out
 }
 
-fn tokenize_simple_args(raw: &str) -> Option<Vec<String>> {
+fn tokenize_simple_args_with_quotes(raw: &str) -> Option<Vec<(String, bool)>> {
     let mut tokens = Vec::new();
     let mut chars = raw.chars().peekable();
     while let Some(&ch) = chars.peek() {
@@ -2673,11 +2759,11 @@ fn tokenize_simple_args(raw: &str) -> Option<Vec<String>> {
             if !closed {
                 return None;
             }
-            tokens.push(buf);
+            tokens.push((buf, true));
         } else {
             let mut buf = String::new();
             while let Some(&c) = chars.peek() {
-                if c.is_whitespace() || (c == '\\' && !buf.is_empty()) {
+                if c.is_whitespace() || ((c == '\\' || c == '"') && !buf.is_empty()) {
                     break;
                 }
                 buf.push(c);
@@ -2686,7 +2772,7 @@ fn tokenize_simple_args(raw: &str) -> Option<Vec<String>> {
                     break;
                 }
             }
-            tokens.push(buf);
+            tokens.push((buf, false));
         }
     }
     Some(tokens)
@@ -3590,5 +3676,111 @@ mod tests {
             OoxmlPackage::from_bytes(&res.records[1].docx_bytes, &ResourceLimits::DEFAULT).unwrap();
         assert_eq!(all_body_paragraph_texts(&p1)[0], "One:Two");
         assert_eq!(all_body_paragraph_texts(&p2)[0], "Three:Three");
+    }
+
+    #[test]
+    fn batch_materialization_evaluates_numeric_date_and_star_switches_like_layout_preview() {
+        let template = docx_with_body_xml(
+            r#"<w:p><w:fldSimple w:instr="MERGEFIELD Amount \# &quot;$#,##0.00&quot;"/></w:p>
+            <w:p><w:fldSimple w:instr="MERGEFIELD Joined \@ &quot;MMM d, yyyy&quot;"/></w:p>
+            <w:p><w:fldSimple w:instr="MERGEFIELD Name \* Caps"/></w:p>
+            <w:p><w:fldSimple w:instr="MERGEREC \* ROMAN"/><w:r><w:t>:</w:t></w:r><w:fldSimple w:instr="MERGESEQ \* CardText"/><w:r><w:t>:</w:t></w:r><w:fldSimple w:instr="MERGEREC \* Ordinal"/><w:r><w:t>:</w:t></w:r><w:fldSimple w:instr="MERGESEQ \# &quot;000&quot;"/></w:p>
+            <w:sectPr/>"#,
+        );
+        let ds = MailMergeDataset::from_records(
+            vec!["Name".to_owned(), "Amount".to_owned(), "Joined".to_owned()],
+            vec![
+                vec!["ada lovelace".to_owned(), "1234.5".to_owned(), "2026-11-05".to_owned()],
+                vec!["grace hopper".to_owned(), "42".to_owned(), "2024-02-29T14:05:09Z".to_owned()],
+            ],
+            MailMergeDataSourceKind::InMemory,
+            &ResourceLimits::DEFAULT,
+        )
+        .unwrap();
+        let res =
+            materialize_mail_merge_separate_docx(&template, &ds, &MailMergeBatchOptions::default())
+                .unwrap();
+        assert_eq!(res.merged_records, 2);
+        let (p1, _) =
+            OoxmlPackage::from_bytes(&res.records[0].docx_bytes, &ResourceLimits::DEFAULT).unwrap();
+        let (p2, _) =
+            OoxmlPackage::from_bytes(&res.records[1].docx_bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert_eq!(
+            all_body_paragraph_texts(&p1),
+            vec!["$1,234.50", "Nov 5, 2026", "Ada Lovelace", "I:One:1st:001"]
+        );
+        assert_eq!(
+            all_body_paragraph_texts(&p2),
+            vec!["$42.00", "Feb 29, 2024", "Grace Hopper", "II:Two:2nd:002"]
+        );
+    }
+
+    #[test]
+    fn unrelated_if_page_field_remains_untouched_during_mail_merge() {
+        let template = docx_with_body_xml(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText xml:space="preserve"> = &quot;1&quot; &quot;Cover&quot; &quot;Body&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+            <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MERGEFIELD Tier </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText xml:space="preserve"> = &quot;VIP&quot; &quot;Gold&quot; &quot;Std&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+            <w:sectPr/>"#,
+        );
+        let ds = MailMergeDataset::from_records(
+            vec!["Tier".to_owned()],
+            vec![vec!["VIP".to_owned()]],
+            MailMergeDataSourceKind::InMemory,
+            &ResourceLimits::DEFAULT,
+        )
+        .unwrap();
+        let res =
+            materialize_mail_merge_separate_docx(&template, &ds, &MailMergeBatchOptions::default())
+                .unwrap();
+        let (p1, _) =
+            OoxmlPackage::from_bytes(&res.records[0].docx_bytes, &ResourceLimits::DEFAULT).unwrap();
+        validate_package_invariants(&p1).unwrap();
+        let main = p1.main_part();
+        let body = main
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("body"))
+            .unwrap();
+        let p0 = body
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("p"))
+            .unwrap();
+        // First paragraph still preserves its IF/PAGE fldChar nodes intact!
+        let has_fld_char = p0.children.iter().any(|n| {
+            n.as_element()
+                .is_some_and(|r| r.children.iter().any(|c| c.as_element().is_some_and(|e| e.is_wml("fldChar"))))
+        });
+        assert!(has_fld_char, "unrelated IF {{ PAGE }} field must not be flattened");
+        assert_eq!(all_body_paragraph_texts(&p1)[1], "Gold");
+    }
+
+    #[test]
+    fn unspaced_comparison_operators_work_in_nextif_and_skipif() {
+        let template = docx_with_body_xml(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SKIPIF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MERGEFIELD Status </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText xml:space="preserve">=&quot;Inactive&quot;</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:fldSimple w:instr="MERGEFIELD Name"/><w:fldSimple w:instr="NEXTIF 10&gt;=5"/><w:r><w:t>+</w:t></w:r><w:fldSimple w:instr="MERGEFIELD Name"/></w:p><w:sectPr/>"#,
+        );
+        let ds = MailMergeDataset::from_records(
+            vec!["Name".to_owned(), "Status".to_owned()],
+            vec![
+                vec!["SkipMe".to_owned(), "Inactive".to_owned()],
+                vec!["Ada".to_owned(), "Active".to_owned()],
+                vec!["Bob".to_owned(), "Active".to_owned()],
+            ],
+            MailMergeDataSourceKind::InMemory,
+            &ResourceLimits::DEFAULT,
+        )
+        .unwrap();
+        let res =
+            materialize_mail_merge_separate_docx(&template, &ds, &MailMergeBatchOptions::default())
+                .unwrap();
+        assert_eq!(res.skipped_records, 1);
+        assert_eq!(res.merged_records, 1);
+        let (p1, _) =
+            OoxmlPackage::from_bytes(&res.records[0].docx_bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert_eq!(all_body_paragraph_texts(&p1)[0], "Ada+Bob");
     }
 }

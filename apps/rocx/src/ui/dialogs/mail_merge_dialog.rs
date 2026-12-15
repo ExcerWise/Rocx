@@ -24,7 +24,8 @@ use crate::ui::AppWorkspaceView;
 
 use super::{
     DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, fmt_key, form_row, info_banner,
-    input_control_full_width, render_dropdown_index_selector, section_heading,
+    input_control_full_width, render_dropdown_index_selector, scrollable_dialog_body,
+    section_heading,
 };
 
 /// Default window width (in logical pixels) for [`ActiveDialog::MailMerge`].
@@ -337,7 +338,11 @@ fn build_data_section(
     let w_clear = weak.clone();
     let path_label = if st.source_path.is_empty() {
         if st.row_count > 0 {
-            format!("In-memory ({} rows)", st.row_count)
+            fmt_key(
+                cat,
+                "dialogs.mailMerge.inMemorySource",
+                &[("count", &st.row_count.to_string())],
+            )
         } else {
             cat.translate("dialogs.mailMerge.noData")
         }
@@ -726,10 +731,13 @@ pub(super) fn build_mail_merge_dialog(
     {
         body.push(banner);
     }
-    body.push(build_data_section(st, &weak, cat, cx));
-    body.push(build_fields_section(st, &weak, cat, cx));
-    body.push(build_preview_section(st, &weak, cat, cx));
-    body.push(build_execute_section(ws, &weak, cat, cx));
+    let sections = vec![
+        build_data_section(st, &weak, cat, cx),
+        build_fields_section(st, &weak, cat, cx),
+        build_preview_section(st, &weak, cat, cx),
+        build_execute_section(ws, &weak, cat, cx),
+    ];
+    body.push(scrollable_dialog_body("mm-body-scroll", sections));
 
     let can_execute = st.row_count > 0 && !st.output_path.trim().is_empty();
     let w_exec = weak.clone();
@@ -758,9 +766,17 @@ pub(super) fn build_mail_merge_dialog(
                                 let merged = outcome.data["mergedRecords"].as_u64().unwrap_or(0);
                                 let total = outcome.data["totalRecords"].as_u64().unwrap_or(0);
                                 let skipped = outcome.data["skippedRecords"].as_u64().unwrap_or(0);
+                                let summary_cat =
+                                    rocx_i18n::catalog(view.state.session.locale());
                                 view.dialog_host.mail_merge.error_message = None;
-                                view.dialog_host.mail_merge.status_message = Some(format!(
-                                    "Merged {merged}/{total} records (skipped {skipped})."
+                                view.dialog_host.mail_merge.status_message = Some(fmt_key(
+                                    summary_cat,
+                                    "dialogs.mailMerge.mergedSummary",
+                                    &[
+                                        ("merged", &merged.to_string()),
+                                        ("total", &total.to_string()),
+                                        ("skipped", &skipped.to_string()),
+                                    ],
                                 ));
                                 cx.notify();
                             }

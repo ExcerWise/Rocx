@@ -8,6 +8,7 @@ use rocx_contracts::{
     AuthorIdentity, BarcodeSymbology, CitationStyle, NodeId, PartId, QrErrorCorrection,
     ResourceLimits, RevisionDecoration, sanitize_hyperlink_url,
 };
+use rocx_store::field_switches::{is_valid_compare_op, split_embedded_compare_op};
 use rocx_store::{
     AddressBlockArgs, BarcodeSpec, BibliographyStore, DEFAULT_BARCODE_HEIGHT_EMU,
     DEFAULT_BARCODE_WIDTH_EMU, DEFAULT_LINEAR_BARCODE_HEIGHT_EMU,
@@ -65,15 +66,7 @@ const DISALLOWED_FIELD_KEYWORDS: &[&str] = &[
 ];
 
 /// Deterministic date/time input for `DATE` and `TIME` field evaluation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct FieldDateTime {
-    pub year: i32,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-    pub minute: u8,
-    pub second: u8,
-}
+pub use rocx_store::field_switches::FieldDateTime;
 
 /// Bounded read-only mail-merge record context passed to layout field evaluation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -1352,27 +1345,6 @@ fn split_if_compare_args(raw_args: &[FieldToken]) -> Vec<String> {
         out.push(val);
     }
     out
-}
-
-fn split_embedded_compare_op(tok: &str) -> Option<(String, String, String)> {
-    const OPS: [&str; 8] = ["==", "<>", "!=", "<=", ">=", "=", "<", ">"];
-    if OPS.contains(&tok) {
-        return None;
-    }
-    for op in OPS {
-        if let Some(pos) = tok.find(op) {
-            return Some((
-                tok[..pos].to_owned(),
-                op.to_owned(),
-                tok[pos + op.len()..].to_owned(),
-            ));
-        }
-    }
-    None
-}
-
-fn is_valid_compare_op(op: &str) -> bool {
-    matches!(op, "=" | "==" | "<>" | "!=" | "<" | "<=" | ">" | ">=")
 }
 
 fn parse_if_field(raw_args: &[FieldToken]) -> FieldKind {

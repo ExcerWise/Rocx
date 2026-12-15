@@ -4629,7 +4629,7 @@ fn open_dialog_title(kind: FileDialogKind, cat: &rocx_i18n::Catalog) -> String {
         FileDialogKind::MergeDocx => cat.translate("nativeDialog.mergeDocx"),
         FileDialogKind::ExportRedactedPdf => cat.translate("nativeDialog.exportRedactedPdf"),
         FileDialogKind::Concordance => "Select Concordance File".to_owned(),
-        FileDialogKind::MailMergeData => "Select Mail Merge Data Source (CSV / JSON)".to_owned(),
+        FileDialogKind::MailMergeData => cat.translate("nativeDialog.mailMergeData"),
         FileDialogKind::MasterSubDoc => "Add Chapter (.docx)".to_owned(),
         FileDialogKind::MasterTemplate => cat.translate("dialogs.masterTemplate.title"),
         FileDialogKind::OleAttachment => "Choose Inert Attachment".to_owned(),

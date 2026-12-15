@@ -7,6 +7,10 @@ use std::sync::Arc;
 
 use rocx_contracts::{PartId, Twips};
 use rocx_fonts::{detect_symbol_encoding, remap_symbol_char};
+use rocx_store::field_switches::{
+    capitalize_first, cardinal_words, format_ordinal, format_ordinal_text, format_upper_letter,
+    format_upper_roman,
+};
 use rocx_store::{OoxmlElement, OoxmlPackage, OoxmlProperty, REL_TYPE_NUMBERING, TargetMode};
 use serde::{Deserialize, Serialize};
 
@@ -1506,65 +1510,6 @@ fn compute_numbering_tab_stop(level: &NumberingLevel, uses_indent_tab_stop: bool
     explicit_stops.min_by(f64::total_cmp)
 }
 
-fn format_upper_roman(value: u32) -> String {
-    const ROMAN_TABLE: &[(u32, &str)] = &[
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut n = value.clamp(1, 3999);
-    let mut out = String::new();
-    for &(unit, glyph) in ROMAN_TABLE {
-        while n >= unit {
-            out.push_str(glyph);
-            n -= unit;
-            if out.len() >= MAX_MARKER_TEXT_LENGTH {
-                return out;
-            }
-        }
-    }
-    if out.is_empty() { "I".to_owned() } else { out }
-}
-
-fn format_upper_letter(value: u32) -> String {
-    let mut n = value;
-    if n == 0 {
-        return "A".to_owned();
-    }
-    let mut buf = Vec::with_capacity(8);
-    while n > 0 && buf.len() < 8 {
-        n -= 1;
-        buf.push((b'A' + (n % 26) as u8) as char);
-        n /= 26;
-    }
-    buf.into_iter().rev().collect()
-}
-
-fn format_ordinal(n: u32) -> String {
-    let tens = n % 100;
-    let suffix = if (11..=13).contains(&tens) {
-        "th"
-    } else {
-        match n % 10 {
-            1 => "st",
-            2 => "nd",
-            3 => "rd",
-            _ => "th",
-        }
-    };
-    format!("{n}{suffix}")
-}
-
 fn format_chicago(value: u32) -> String {
     const GLYPHS: [&str; 4] = ["*", "†", "‡", "§"];
     if value == 0 {
@@ -1573,94 +1518,6 @@ fn format_chicago(value: u32) -> String {
     let idx = ((value - 1) % 4) as usize;
     let repeat = (((value - 1) / 4) + 1).min(8) as usize;
     GLYPHS[idx].repeat(repeat)
-}
-
-fn cardinal_words(n: u32) -> String {
-    const ONES: [&str; 20] = [
-        "zero",
-        "one",
-        "two",
-        "three",
-        "four",
-        "five",
-        "six",
-        "seven",
-        "eight",
-        "nine",
-        "ten",
-        "eleven",
-        "twelve",
-        "thirteen",
-        "fourteen",
-        "fifteen",
-        "sixteen",
-        "seventeen",
-        "eighteen",
-        "nineteen",
-    ];
-    const TENS: [&str; 10] = [
-        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
-    ];
-    if n < 20 {
-        return ONES[n as usize].to_owned();
-    }
-    if n < 100 {
-        let rest = n % 10;
-        let head = TENS[(n / 10) as usize];
-        return if rest == 0 {
-            head.to_owned()
-        } else {
-            format!("{head}-{}", ONES[rest as usize])
-        };
-    }
-    if n < 1000 {
-        let rest = n % 100;
-        let head = format!("{} hundred", ONES[(n / 100) as usize]);
-        return if rest == 0 {
-            head
-        } else {
-            format!("{head} {}", cardinal_words(rest))
-        };
-    }
-    let rest = n % 1000;
-    let head = format!("{} thousand", cardinal_words(n / 1000));
-    if rest == 0 {
-        head
-    } else {
-        format!("{head} {}", cardinal_words(rest))
-    }
-}
-
-fn format_ordinal_text(n: u32) -> String {
-    let words = cardinal_words(n);
-    let cut = words.rfind([' ', '-']).map_or(0, |idx| idx + 1);
-    let head = &words[..cut];
-    let tail = &words[cut..];
-    let ord_tail = match tail {
-        "zero" => "zeroth".to_owned(),
-        "one" => "first".to_owned(),
-        "two" => "second".to_owned(),
-        "three" => "third".to_owned(),
-        "five" => "fifth".to_owned(),
-        "eight" => "eighth".to_owned(),
-        "nine" => "ninth".to_owned(),
-        "twelve" => "twelfth".to_owned(),
-        _ if tail.ends_with('y') => format!("{}ieth", &tail[..tail.len() - 1]),
-        _ => format!("{tail}th"),
-    };
-    capitalize(&format!("{head}{ord_tail}"))
-}
-
-fn capitalize(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        None => String::new(),
-        Some(first) => {
-            let mut out = first.to_uppercase().to_string();
-            out.push_str(chars.as_str());
-            out
-        }
-    }
 }
 
 const HANGUL_DIGITS: [&str; 10] = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
@@ -1780,7 +1637,7 @@ fn try_format_basic(fmt: NumberFormat, n: u32) -> Option<String> {
         NumberFormat::UpperLetter => format_upper_letter(n),
         NumberFormat::LowerLetter => format_upper_letter(n).to_ascii_lowercase(),
         NumberFormat::Ordinal => format_ordinal(n),
-        NumberFormat::CardinalText => capitalize(&cardinal_words(n)),
+        NumberFormat::CardinalText => capitalize_first(&cardinal_words(n)),
         NumberFormat::OrdinalText => format_ordinal_text(n),
         NumberFormat::Hex => format!("{n:X}"),
         NumberFormat::Chicago => format_chicago(n),
@@ -1844,7 +1701,7 @@ fn try_format_regional_and_text(fmt: NumberFormat, n: u32) -> Option<String> {
         NumberFormat::RussianUpper => format_cyclic_repeat(n, &RUSSIAN_UPPER),
         NumberFormat::Bulgarian => format_cyclic_repeat(n, &BULGARIAN_LOWER),
         NumberFormat::BahtText => format!("{}บาทถ้วน", format_thai_counting(n)),
-        NumberFormat::DollarText => format!("{} and 00/100", capitalize(&cardinal_words(n))),
+        NumberFormat::DollarText => format!("{} and 00/100", capitalize_first(&cardinal_words(n))),
         _ => return None,
     })
 }

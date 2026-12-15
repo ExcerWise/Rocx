@@ -7,6 +7,7 @@ pub mod barcode;
 pub mod bibliography;
 pub mod customizations;
 pub mod errors;
+pub mod field_switches;
 pub mod latex_omml;
 pub mod mail_merge;
 pub mod master_doc;
@@ -47,6 +48,10 @@ pub use customizations::{
 };
 pub use errors::{
     PackageInvariantCode, StoreError, StoreRejection, TreeInvariantCode, WarningCollector,
+};
+pub use field_switches::{
+    FieldCaseTransform, FieldDateTime, FieldPreserveFormat, StarNumberFormat,
+    StoreGeneralSwitches,
 };
 pub use latex_omml::{
     LatexError, MAX_LATEX_DEPTH, MAX_LATEX_LEN, MAX_LATEX_NODES, latex_to_omml,

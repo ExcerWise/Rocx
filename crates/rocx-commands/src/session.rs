@@ -3397,6 +3397,7 @@ impl EditorSession {
         self.master_expansion_undo.clear();
         self.master_expansion_redo.clear();
         self.last_master_history_group = None;
+        self.mail_merge = SessionMailMergeState::default();
         Ok(())
     }
 
