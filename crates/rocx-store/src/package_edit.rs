@@ -1955,7 +1955,7 @@ fn upsert_font_embed_entry(
     rel_id: &str,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
-) -> OoxmlPart {
+) -> (OoxmlPart, Vec<String>) {
     let slot_local = asset.slot.as_wml_local();
     let mut embed_attrs = vec![OoxmlAttribute::new(
         XmlNamespace::Rels,
@@ -1971,6 +1971,7 @@ fn upsert_font_embed_entry(
     }
     let embed_elem = builder.generic_wml(alloc.alloc(), slot_local, embed_attrs, Vec::new());
 
+    let mut replaced_rids = Vec::new();
     let mut found_family = false;
     let mut next_fonts: Vec<OoxmlNode> = font_table
         .root
@@ -1988,12 +1989,18 @@ fn upsert_font_embed_entry(
                 return node.clone();
             }
             found_family = true;
-            let mut ch: Vec<OoxmlNode> = font_el
-                .children
-                .iter()
-                .filter(|c| c.as_element().is_none_or(|e| !e.is_wml(slot_local)))
-                .cloned()
-                .collect();
+            let mut ch: Vec<OoxmlNode> = Vec::with_capacity(font_el.children.len() + 1);
+            for child in &font_el.children {
+                if let Some(el) = child.as_element()
+                    && el.is_wml(slot_local)
+                {
+                    if let Some(old_rid) = el.attr(&XmlNamespace::Rels, "id") {
+                        replaced_rids.push(old_rid.to_owned());
+                    }
+                    continue;
+                }
+                ch.push(child.clone());
+            }
             let rank = font_child_rank(&embed_elem);
             let pos = ch
                 .iter()
@@ -2036,11 +2043,45 @@ fn upsert_font_embed_entry(
         attributes: font_table.root.attributes.clone(),
         children: next_fonts.into_boxed_slice(),
     });
-    OoxmlPart {
-        part_id: font_table.part_id.clone(),
-        content_type: font_table.content_type.clone(),
-        root: next_root,
+    (
+        OoxmlPart {
+            part_id: font_table.part_id.clone(),
+            content_type: font_table.content_type.clone(),
+            root: next_root,
+        },
+        replaced_rids,
+    )
+}
+
+fn cleanup_replaced_font_rids(
+    pkg: &mut OoxmlPackage,
+    font_table_id: &PartId,
+    replaced_rids: &[String],
+    keep_part_id: &PartId,
+) -> Result<(), StoreError> {
+    let keep_key = part_name_key(keep_part_id.as_str());
+    for old_rid in replaced_rids {
+        let old_target = pkg
+            .relationships()
+            .for_owner(Some(font_table_id))
+            .iter()
+            .find(|r| r.id == *old_rid)
+            .and_then(|r| r.resolved_target.clone());
+        let _ = remove_relationship(pkg, Some(font_table_id), old_rid)?;
+        if let Some(old_part) = old_target {
+            let old_key = part_name_key(old_part.as_str());
+            if old_key != keep_key
+                && !pkg.relationships().all().any(|r| {
+                    r.resolved_target
+                        .as_ref()
+                        .is_some_and(|t| part_name_key(t.as_str()) == old_key)
+                })
+            {
+                let _ = remove_part(pkg, &old_part)?;
+            }
+        }
     }
+    Ok(())
 }
 
 /// Writes embedded font payloads (`word/fonts/fontN.odttf`) into `pkg`, updating `word/fontTable.xml`,
@@ -2087,8 +2128,10 @@ pub fn write_embedded_fonts_to_package(
             .clone();
         let builder = WmlBuilder::for_part(&cur_ft);
         let mut alloc = NodeIdAllocator::from_part(&cur_ft);
-        let updated_ft = upsert_font_embed_entry(&cur_ft, asset, &rid, &builder, &mut alloc);
+        let (updated_ft, replaced_rids) =
+            upsert_font_embed_entry(&cur_ft, asset, &rid, &builder, &mut alloc);
         ensure_part(pkg, updated_ft)?;
+        cleanup_replaced_font_rids(pkg, &font_table_id, &replaced_rids, &font_part_id)?;
         if !touched.contains(&font_part_id) {
             touched.push(font_part_id);
         }
@@ -2685,5 +2728,43 @@ mod tests {
         let bytes = pkg.to_bytes().unwrap();
         let (reopened, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
         assert!(!reopened.has_digital_signatures());
+    }
+
+    #[test]
+    fn write_embedded_fonts_double_save_removes_orphaned_odttf_parts_and_rels() {
+        use super::{EmbeddedFontAsset, EmbeddedFontSlot, write_embedded_fonts_to_package};
+
+        let mut pkg = OoxmlPackage::new_blank();
+        let asset_v1 = EmbeddedFontAsset {
+            family: "Calibri".to_owned(),
+            slot: EmbeddedFontSlot::Regular,
+            font_key_guid: Some("{11111111-2222-3333-4444-555555555555}".to_owned()),
+            subsetted: true,
+            bytes: vec![0x42; 64],
+        };
+        write_embedded_fonts_to_package(&mut pkg, &[asset_v1]).expect("first embed save");
+        let font1 = PartId::new("word/fonts/font1.odttf").unwrap();
+        assert!(pkg.raw_part(&font1).is_some());
+
+        let asset_v2 = EmbeddedFontAsset {
+            family: "Calibri".to_owned(),
+            slot: EmbeddedFontSlot::Regular,
+            font_key_guid: Some("{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}".to_owned()),
+            subsetted: true,
+            bytes: vec![0x99; 48],
+        };
+        write_embedded_fonts_to_package(&mut pkg, &[asset_v2]).expect("second embed save");
+        let font2 = PartId::new("word/fonts/font2.odttf").unwrap();
+        assert!(
+            pkg.raw_part(&font1).is_none(),
+            "replaced font1.odttf must be pruned"
+        );
+        assert!(pkg.raw_part(&font2).is_some());
+        let ft_id = PartId::new("word/fontTable.xml").unwrap();
+        assert_eq!(
+            pkg.relationships().for_owner(Some(&ft_id)).len(),
+            1,
+            "replaced relationship must be removed"
+        );
     }
 }

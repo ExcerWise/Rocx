@@ -9164,6 +9164,11 @@ fn exec_form_toggle_checkbox(
 }
 
 fn control_summary_to_json(c: &ContentControlSummary) -> Value {
+    let mut gallery: Option<&str> = None;
+    let mut category: Option<&str> = None;
+    let mut unique: Option<bool> = None;
+    let mut section_title: Option<&str> = None;
+    let mut allow_insert_delete: Option<bool> = None;
     let (kind_str, checked, combo_box, items, format, locale) = match &c.kind {
         ContentControlKind::PlainText => ("plainText", None, None, None, None, None),
         ContentControlKind::RichText => ("richText", None, None, None, None, None),
@@ -9197,9 +9202,32 @@ fn control_summary_to_json(c: &ContentControlSummary) -> Value {
         ContentControlKind::Equation => ("equation", None, None, None, None, None),
         ContentControlKind::Citation => ("citation", None, None, None, None, None),
         ContentControlKind::Bibliography => ("bibliography", None, None, None, None, None),
-        ContentControlKind::DocPartObj { .. } => ("docPartObj", None, None, None, None, None),
-        ContentControlKind::DocPartList { .. } => ("docPartList", None, None, None, None, None),
-        ContentControlKind::RepeatingSection { .. } => {
+        ContentControlKind::DocPartObj {
+            gallery: g,
+            category: cat,
+            unique: u,
+        } => {
+            gallery = g.as_deref();
+            category = cat.as_deref();
+            unique = Some(*u);
+            ("docPartObj", None, None, None, None, None)
+        }
+        ContentControlKind::DocPartList {
+            gallery: g,
+            category: cat,
+            unique: u,
+        } => {
+            gallery = g.as_deref();
+            category = cat.as_deref();
+            unique = Some(*u);
+            ("docPartList", None, None, None, None, None)
+        }
+        ContentControlKind::RepeatingSection {
+            section_title: st,
+            allow_insert_delete: aid,
+        } => {
+            section_title = st.as_deref();
+            allow_insert_delete = Some(*aid);
             ("repeatingSection", None, None, None, None, None)
         }
         ContentControlKind::RepeatingSectionItem => {
@@ -9229,6 +9257,11 @@ fn control_summary_to_json(c: &ContentControlSummary) -> Value {
         "items": items,
         "format": format,
         "locale": locale,
+        "gallery": gallery,
+        "category": category,
+        "unique": unique,
+        "sectionTitle": section_title,
+        "allowInsertDelete": allow_insert_delete,
     })
 }
 
@@ -9448,6 +9481,45 @@ fn exec_legacy_text_default(
     Ok((true, json!({})))
 }
 
+fn opt_u16_bounded(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+    min: u16,
+    max: u16,
+) -> Result<Option<u16>, CommandError> {
+    let Some(val) = map.get(key) else {
+        return Ok(None);
+    };
+    let n = val
+        .as_u64()
+        .and_then(|v| u16::try_from(v).ok())
+        .ok_or_else(|| {
+            CommandError::BadRequest(format!("invalid `{key}`: expected integer in {min}..={max}"))
+        })?;
+    if n < min || n > max {
+        return Err(CommandError::BadRequest(format!(
+            "invalid `{key}` ({n}): must be in {min}..={max}"
+        )));
+    }
+    Ok(Some(n))
+}
+
+fn opt_usize_arg(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<usize>, CommandError> {
+    let Some(val) = map.get(key) else {
+        return Ok(None);
+    };
+    let n = val
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(|| {
+            CommandError::BadRequest(format!("invalid `{key}`: expected non-negative integer"))
+        })?;
+    Ok(Some(n))
+}
+
 fn parse_legacy_form_field_spec(
     map: &serde_json::Map<String, Value>,
 ) -> Result<LegacyFormFieldSpec, CommandError> {
@@ -9455,19 +9527,13 @@ fn parse_legacy_form_field_spec(
     let kind = match raw_kind {
         "text" | "formText" | "FORMTEXT" => LegacyFormFieldKind::TextInput {
             default_text: opt_str(map, "defaultText")?.map(ToOwned::to_owned),
-            max_length: map
-                .get("maxLength")
-                .and_then(Value::as_u64)
-                .and_then(|v| u16::try_from(v).ok()),
+            max_length: opt_u16_bounded(map, "maxLength", 1, 32_767)?,
             format: opt_str(map, "format")?.map(ToOwned::to_owned),
             text_type: opt_str(map, "textType")?.map(ToOwned::to_owned),
         },
         "checkbox" | "checkBox" | "FORMCHECKBOX" => LegacyFormFieldKind::CheckBox {
             checked: opt_bool(map, "checked")?.unwrap_or(false),
-            size_half_pt: map
-                .get("sizeHalfPt")
-                .and_then(Value::as_u64)
-                .and_then(|v| u16::try_from(v).ok()),
+            size_half_pt: opt_u16_bounded(map, "sizeHalfPt", 2, 3_168)?,
         },
         "dropdown" | "dropDown" | "FORMDROPDOWN" => {
             let entries = map
@@ -9480,11 +9546,7 @@ fn parse_legacy_form_field_spec(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let selected_index = map
-                .get("selectedIndex")
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0);
+            let selected_index = opt_usize_arg(map, "selectedIndex")?.unwrap_or(0);
             LegacyFormFieldKind::DropDown {
                 entries,
                 selected_index,
@@ -21870,7 +21932,34 @@ mod tests {
             json!({ "kind": "dropdown", "entries": ["A", "B"], "selectedIndex": 1 }),
         )
         .expect("insert legacy dropdown");
-        assert!(exec(&mut s, "insert.legacyFormField", json!({ "kind": "unknown" })).is_err());
+        assert!(matches!(
+            exec(&mut s, "insert.legacyFormField", json!({ "kind": "unknown" })),
+            Err(CommandError::BadRequest(_))
+        ));
+        assert!(matches!(
+            exec(
+                &mut s,
+                "insert.legacyFormField",
+                json!({ "kind": "text", "maxLength": -5 })
+            ),
+            Err(CommandError::BadRequest(_))
+        ));
+        assert!(matches!(
+            exec(
+                &mut s,
+                "insert.legacyFormField",
+                json!({ "kind": "checkbox", "sizeHalfPt": 99999 })
+            ),
+            Err(CommandError::BadRequest(_))
+        ));
+        assert!(matches!(
+            exec(
+                &mut s,
+                "insert.legacyFormField",
+                json!({ "kind": "dropdown", "entries": ["A"], "selectedIndex": -1 })
+            ),
+            Err(CommandError::BadRequest(_))
+        ));
 
         let xml = String::from_utf8(serialize_ooxml_part(s.package().main_part()).unwrap()).unwrap();
         assert!(xml.contains("FORMTEXT"));
@@ -21892,12 +21981,13 @@ mod tests {
 
         let listed = exec(&mut s, "form.listControls", json!({})).expect("list controls");
         let arr = listed.data["controls"].as_array().unwrap();
-        let section_id = arr
-            .iter()
-            .find(|c| c["kind"] == "repeatingSection")
-            .unwrap()["sdtId"]
-            .as_u64()
-            .unwrap();
+        let dp_obj = arr.iter().find(|c| c["kind"] == "docPartObj").unwrap();
+        assert_eq!(dp_obj["gallery"].as_str(), Some("Headers"));
+        assert_eq!(dp_obj["unique"].as_bool(), Some(true));
+        let rep_sec = arr.iter().find(|c| c["kind"] == "repeatingSection").unwrap();
+        assert_eq!(rep_sec["sectionTitle"].as_str(), Some("Row"));
+        assert_eq!(rep_sec["allowInsertDelete"].as_bool(), Some(true));
+        let section_id = rep_sec["sdtId"].as_u64().unwrap();
         exec(
             &mut s,
             "form.insertRepeatingSectionItem",

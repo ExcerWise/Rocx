@@ -240,7 +240,7 @@ fn prepare_ooxml_export_package<'a>(
         let _ = cloned.strip_digital_signatures();
     }
     if opts.embed_fonts {
-        embed_used_fonts_into_package(&mut cloned, ctx.fonts)?;
+        embed_used_fonts_into_package(&mut cloned, ctx.fonts, opts.limits.max_package_bytes)?;
     }
     if opts.recompute_app_properties {
         let page_override = ctx
@@ -378,6 +378,7 @@ fn font_slot_for(bold: bool, italic: bool) -> EmbeddedFontSlot {
 fn embed_used_fonts_into_package(
     pkg: &mut OoxmlPackage,
     external_fonts: Option<&FontRegistry>,
+    max_package_bytes: usize,
 ) -> Result<(), IoError> {
     let default_family = default_document_font_family(pkg);
     let mut usage: BTreeMap<FontUsageKey, BTreeSet<char>> = BTreeMap::new();
@@ -400,6 +401,11 @@ fn embed_used_fonts_into_package(
         }
     };
 
+    let existing_raw_bytes: usize = pkg
+        .raw_parts()
+        .values()
+        .fold(0usize, |acc, bytes| acc.saturating_add(bytes.len()));
+    let mut cumulative_font_bytes = existing_raw_bytes;
     let mut assets: Vec<EmbeddedFontAsset> = Vec::new();
     let mut seen_slots: BTreeSet<(String, bool, bool)> = BTreeSet::new();
     for ((family, bold, italic), used_chars) in usage {
@@ -438,6 +444,12 @@ fn embed_used_fonts_into_package(
         else {
             continue;
         };
+        cumulative_font_bytes = cumulative_font_bytes.saturating_add(prepared.odttf_bytes.len());
+        if cumulative_font_bytes > max_package_bytes {
+            return Err(IoError::LimitExceeded(format!(
+                "embedded font payload ({cumulative_font_bytes} bytes) exceeds max_package_bytes ({max_package_bytes})"
+            )));
+        }
         assets.push(EmbeddedFontAsset {
             family,
             slot,
@@ -2123,5 +2135,20 @@ mod tests {
             .expect("embedded odttf deobfuscates to valid SFNT");
         assert!(reopened.package.part(&doc_part).is_some());
         assert!(restored.len() > 100);
+
+        // Exceeding max_package_bytes during font embedding must reject cleanly upfront.
+        let mut tight_limits = ResourceLimits::DEFAULT;
+        tight_limits.max_package_bytes = 512;
+        let err = DocxCodec
+            .export(
+                &export_ctx(&pkg),
+                &ExportOptions {
+                    limits: tight_limits,
+                    embed_fonts: true,
+                    ..ExportOptions::default()
+                },
+            )
+            .expect_err("tiny max_package_bytes rejects embedded font");
+        assert!(matches!(err, IoError::LimitExceeded(_)));
     }
 }

@@ -5842,25 +5842,25 @@ fn is_bib_lifecycle_protected(pkg: &OoxmlPackage) -> bool {
 
 pub(crate) fn bib_source_type_label(ty: BibSourceType, cat: &Catalog) -> String {
     let key = match ty {
-        BibSourceType::Book => Some("dialogs.manageSources.typeBook"),
-        BibSourceType::JournalArticle => Some("dialogs.manageSources.typeJournal"),
-        BibSourceType::ConferenceProceedings => Some("dialogs.manageSources.typeConference"),
-        BibSourceType::Report => Some("dialogs.manageSources.typeReport"),
-        BibSourceType::InternetSite => Some("dialogs.manageSources.typeWebsite"),
-        BibSourceType::BookSection => Some("dialogs.manageSources.typeBookSection"),
-        BibSourceType::ArticleInAPeriodical => Some("dialogs.manageSources.typePeriodical"),
-        BibSourceType::Misc => Some("dialogs.manageSources.typeMisc"),
-        BibSourceType::SoundRecording => return "Sound Recording".to_owned(),
-        BibSourceType::Performance => return "Performance".to_owned(),
-        BibSourceType::Art => return "Art".to_owned(),
-        BibSourceType::DocumentFromInternetSite => return "Document from Web Site".to_owned(),
-        BibSourceType::Film => return "Film".to_owned(),
-        BibSourceType::Interview => return "Interview".to_owned(),
-        BibSourceType::Patent => return "Patent".to_owned(),
-        BibSourceType::ElectronicSource => return "Electronic Source".to_owned(),
-        BibSourceType::Case => return "Case".to_owned(),
+        BibSourceType::Book => "dialogs.manageSources.typeBook",
+        BibSourceType::JournalArticle => "dialogs.manageSources.typeJournal",
+        BibSourceType::ConferenceProceedings => "dialogs.manageSources.typeConference",
+        BibSourceType::Report => "dialogs.manageSources.typeReport",
+        BibSourceType::InternetSite => "dialogs.manageSources.typeWebsite",
+        BibSourceType::BookSection => "dialogs.manageSources.typeBookSection",
+        BibSourceType::ArticleInAPeriodical => "dialogs.manageSources.typePeriodical",
+        BibSourceType::Misc => "dialogs.manageSources.typeMisc",
+        BibSourceType::SoundRecording => "dialogs.manageSources.typeSoundRecording",
+        BibSourceType::Performance => "dialogs.manageSources.typePerformance",
+        BibSourceType::Art => "dialogs.manageSources.typeArt",
+        BibSourceType::DocumentFromInternetSite => "dialogs.manageSources.typeDocumentFromWebsite",
+        BibSourceType::Film => "dialogs.manageSources.typeFilm",
+        BibSourceType::Interview => "dialogs.manageSources.typeInterview",
+        BibSourceType::Patent => "dialogs.manageSources.typePatent",
+        BibSourceType::ElectronicSource => "dialogs.manageSources.typeElectronicSource",
+        BibSourceType::Case => "dialogs.manageSources.typeCase",
     };
-    key.map_or_else(String::new, |k| cat.translate(k))
+    cat.translate(key)
 }
 
 fn source_matches_query(src: &BibSource, query_lower: &str) -> bool {

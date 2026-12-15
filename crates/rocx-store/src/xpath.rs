@@ -1,7 +1,7 @@
 //! Bounded, non-Turing-complete XPath 1.0 subset for `<w:sdtPr><w:dataBinding>`
 //! evaluation and two-way `customXml/item*.xml` synchronization.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rocx_contracts::PartId;
@@ -697,18 +697,18 @@ fn gather_step_candidates(
             }
         },
         XPathAxis::Descendant => {
-            let mut queue = VecDeque::new();
+            let mut stack: Vec<(Vec<usize>, &OoxmlElement)> = Vec::new();
             match ctx {
                 EvalNode::DocumentVirtualRoot => {
-                    queue.push_back((Vec::new(), root));
+                    stack.push((Vec::new(), root));
                 }
                 EvalNode::Element(base_path) => {
                     if let Some(el) = ctx.resolve_elem(root) {
-                        queue.push_back((base_path.clone(), el));
+                        stack.push((base_path.clone(), el));
                     }
                 }
             }
-            while let Some((path, elem)) = queue.pop_front() {
+            while let Some((path, elem)) = stack.pop() {
                 *visited += 1;
                 if *visited > MAX_XPATH_VISITED_NODES {
                     return Err(XPathError::VisitLimitExceeded);
@@ -716,11 +716,11 @@ fn gather_step_candidates(
                 if node_test_matches_elem(&step.node_test, elem, root, prefixes)? {
                     out.push(EvalNode::Element(path.clone()));
                 }
-                for (i, ch) in elem.children.iter().enumerate() {
+                for (i, ch) in elem.children.iter().enumerate().rev() {
                     if let Some(ce) = ch.as_element() {
                         let mut cp = path.clone();
                         cp.push(i);
-                        queue.push_back((cp, ce));
+                        stack.push((cp, ce));
                     }
                 }
             }
@@ -1380,6 +1380,33 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn xpath_descendant_axis_preserves_preorder_document_order() {
+        let part = make_xml_part(
+            "customXml/item1.xml",
+            r#"<root><a><item>1</item></a><item>2</item></root>"#,
+        );
+        let first_expr = parse_xpath("//item[1]").unwrap();
+        let last_expr = parse_xpath("//item[last()]").unwrap();
+        let all_expr = parse_xpath("//item").unwrap();
+        let prefixes = BTreeMap::new();
+
+        assert_eq!(
+            evaluate_xpath_read(&part, &first_expr, &prefixes, None).unwrap(),
+            Some("1".to_owned())
+        );
+        assert_eq!(
+            evaluate_xpath_read(&part, &last_expr, &prefixes, None).unwrap(),
+            Some("2".to_owned())
+        );
+        assert_eq!(
+            evaluate_xpath_targets(&part, &all_expr, &prefixes, None)
+                .unwrap()
+                .len(),
+            2
         );
     }
 }

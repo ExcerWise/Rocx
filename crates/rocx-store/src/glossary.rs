@@ -346,11 +346,15 @@ fn remap_glossary_relationships(
     glossary_id: &PartId,
     target_part_id: &PartId,
     blocks: &[Arc<OoxmlElement>],
+    doc_part_style: Option<&str>,
 ) -> Result<BTreeMap<String, String>, StoreRejection> {
     let mut needed_rids = BTreeSet::new();
     let mut needed_styles = BTreeSet::new();
     for b in blocks {
         collect_rels_ids_and_styles(b, 0, &mut needed_rids, &mut needed_styles);
+    }
+    if let Some(st) = doc_part_style.filter(|s| !s.is_empty()) {
+        needed_styles.insert(st.to_owned());
     }
 
     let glossary_styles_target = pkg
@@ -374,8 +378,8 @@ fn remap_glossary_relationships(
                 content_type: gs_part.content_type.clone(),
                 root: gs_part.root,
             };
-            let _ = ensure_part(&mut src_pkg, renamed);
-            let _ = import_styles_from_template(pkg, &src_pkg, Some(&missing), false, false);
+            ensure_part(&mut src_pkg, renamed).map_err(map_store_err)?;
+            import_styles_from_template(pkg, &src_pkg, Some(&missing), false, false)?;
         }
     }
 
@@ -479,7 +483,14 @@ pub fn insert_glossary_doc_part(
     }
 
     let main_id = pkg.main_part_id().clone();
-    let rid_map = remap_glossary_relationships(pkg, &glossary_id, &main_id, &src_blocks)?;
+    let doc_part_style = parse_doc_part_entry(doc_part).and_then(|e| e.style_id);
+    let rid_map = remap_glossary_relationships(
+        pkg,
+        &glossary_id,
+        &main_id,
+        &src_blocks,
+        doc_part_style.as_deref(),
+    )?;
     let main_part = pkg.main_part().clone();
     let mut index = PartIndex::build(&main_part);
     let mut alloc = NodeIdAllocator::from_part(&main_part);
@@ -629,6 +640,17 @@ fn build_doc_part_pr(
     builder.generic_wml(alloc.alloc(), "docPartPr", Vec::new(), pr_ch)
 }
 
+fn validate_doc_part_token(label: &str, value: &str) -> Result<(), StoreRejection> {
+    validate_non_empty_xml(label, value)?;
+    validate_inline_plain_text(label, value)?;
+    if value.trim().is_empty() {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "{label} must not be whitespace-only"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_doc_part_spec(spec: &DocPartSpec) -> Result<(), StoreRejection> {
     validate_non_empty_xml("glossary docPart name", &spec.name)?;
     validate_inline_plain_text("glossary docPart name", &spec.name)?;
@@ -642,6 +664,18 @@ fn validate_doc_part_spec(spec: &DocPartSpec) -> Result<(), StoreRejection> {
     }
     if let Some(d) = spec.description.as_deref() {
         validate_inline_plain_text("glossary description", d)?;
+    }
+    if let Some(sid) = spec.style_id.as_deref() {
+        validate_doc_part_token("glossary style_id", sid)?;
+    }
+    if let Some(guid) = spec.guid.as_deref() {
+        validate_doc_part_token("glossary guid", guid)?;
+    }
+    for ty in &spec.types {
+        validate_doc_part_token("glossary type", ty)?;
+    }
+    for beh in &spec.behaviors {
+        validate_doc_part_token("glossary behavior", beh)?;
     }
     if spec.blocks.is_empty() {
         return Err(StoreRejection::InvalidArgs(
@@ -675,7 +709,26 @@ pub fn upsert_glossary_doc_part(
         .as_ref()
         .map_or_else(NodeIdAllocator::new, NodeIdAllocator::from_part);
     let root_base = if let Some(part) = &existing {
-        Arc::clone(&part.root)
+        let mut bindings = part.root.namespace_bindings().to_vec();
+        if !bindings.iter().any(|b| b.prefix == "r") {
+            bindings.push(NamespaceBinding {
+                prefix: "r".to_owned(),
+                namespace: XmlNamespace::Rels,
+            });
+            let custom_prefix = part.root.meta.as_deref().and_then(|m| m.custom_prefix.clone());
+            Arc::new(OoxmlElement {
+                id: part.root.id,
+                kind: part.root.kind,
+                prefix_tag: part.root.prefix_tag,
+                namespace: part.root.namespace.clone(),
+                local_name: Arc::clone(&part.root.local_name),
+                meta: ElementMeta::from_parts(custom_prefix, Arc::from(bindings)),
+                attributes: part.root.attributes.clone(),
+                children: part.root.children.clone(),
+            })
+        } else {
+            Arc::clone(&part.root)
+        }
     } else {
         Arc::new(OoxmlElement {
             id: alloc.alloc(),
@@ -730,12 +783,9 @@ pub fn upsert_glossary_doc_part(
                     c.as_element()
                         .and_then(|e| parse_doc_part_entry(e))
                         .is_none_or(|e| {
-                        !(e.name == spec.name
-                            && spec
-                                .gallery
-                                .as_deref()
-                                .is_none_or(|g| e.gallery.as_deref() == Some(g)))
-                    })
+                            !(e.name == spec.name
+                                && e.gallery.as_deref() == spec.gallery.as_deref())
+                        })
                 })
                 .cloned()
                 .collect()
@@ -932,6 +982,65 @@ mod tests {
             .rfind(|e| e.kind == NodeKind::Paragraph)
             .expect("inserted paragraph after reload");
         assert_eq!(project_final_paragraph_text(p_el), "Building Block Link");
+
+        // Upserting with gallery: None must not overwrite an entry in gallery: Some("AutoText").
+        upsert_glossary_doc_part(
+            &mut pkg,
+            &DocPartSpec {
+                name: "Disclaimer".to_owned(),
+                gallery: None,
+                category: None,
+                style_id: None,
+                description: None,
+                guid: None,
+                types: Vec::new(),
+                behaviors: Vec::new(),
+                blocks: vec![builder.elem(
+                    alloc.alloc(),
+                    NodeKind::Paragraph,
+                    "p",
+                    Vec::new(),
+                    vec![OoxmlNode::Element(builder.elem(
+                        alloc.alloc(),
+                        NodeKind::Run,
+                        "r",
+                        Vec::new(),
+                        vec![OoxmlNode::Element(builder.text_elem(&mut alloc, "Default Gallery"))],
+                    ))],
+                )],
+            },
+        )
+        .expect("upsert gallery=None entry with same name");
+        let entries_after = list_glossary_doc_parts(&pkg);
+        assert_eq!(entries_after.len(), 2);
+        assert!(entries_after.iter().any(|e| e.gallery.as_deref() == Some("AutoText")));
+        assert!(entries_after.iter().any(|e| e.gallery.is_none()));
+
+        // Reject invalid whitespace/empty style_id cleanly.
+        assert!(matches!(
+            upsert_glossary_doc_part(
+                &mut pkg,
+                &DocPartSpec {
+                    name: "Bad".to_owned(),
+                    gallery: None,
+                    category: None,
+                    style_id: Some("   ".to_owned()),
+                    description: None,
+                    guid: None,
+                    types: Vec::new(),
+                    behaviors: Vec::new(),
+                    blocks: vec![builder.elem(
+                        alloc.alloc(),
+                        NodeKind::Paragraph,
+                        "p",
+                        Vec::new(),
+                        Vec::new(),
+                    )],
+                },
+            ),
+            Err(crate::StoreRejection::InvalidArgs(_))
+        ));
+
         let _ = PartId::new("word/glossary/document.xml").unwrap();
     }
 }

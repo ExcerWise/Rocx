@@ -2544,7 +2544,9 @@ pub(crate) fn ancestor_sdt_lock(
             let lock = sdt_own_lock_state(elem);
             combined.wrapper_locked |= lock.wrapper_locked;
             combined.content_locked |= lock.content_locked;
-            combined.data_bound |= lock.data_bound;
+            if !sdt::sdt_has_w15_kind(elem, "repeatingSection") {
+                combined.data_bound |= lock.data_bound;
+            }
         }
         cur = index.parent_of(pid);
     }

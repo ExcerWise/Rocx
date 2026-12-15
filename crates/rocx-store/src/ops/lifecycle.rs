@@ -6737,16 +6737,7 @@ fn build_web_settings_children(
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) -> Vec<OoxmlNode> {
-    let mut next: Vec<OoxmlNode> = existing
-        .iter()
-        .filter(|n| {
-            n.as_element().is_none_or(|e| {
-                e.namespace != XmlNamespace::Wml
-                    || !WEB_SETTINGS_MANAGED_CHILDREN.contains(&e.local_name.as_ref())
-            })
-        })
-        .cloned()
-        .collect();
+    let mut next: Vec<OoxmlNode> = Vec::new();
     if !spec.divs.is_empty() {
         let div_nodes = spec
             .divs
@@ -6809,6 +6800,14 @@ fn build_web_settings_children(
             Vec::new(),
             Vec::new(),
         )));
+    }
+    for node in existing {
+        if node.as_element().is_none_or(|e| {
+            e.namespace != XmlNamespace::Wml
+                || !WEB_SETTINGS_MANAGED_CHILDREN.contains(&e.local_name.as_ref())
+        }) {
+            next.push(node.clone());
+        }
     }
     next
 }
@@ -9213,7 +9212,39 @@ mod tests {
         assert_eq!(super::read_web_settings(&pkg), Some(spec.clone()));
 
         let bytes = pkg.to_bytes().expect("serialize");
-        let (reloaded, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).expect("reload");
-        assert_eq!(super::read_web_settings(&reloaded), Some(spec));
+        let (mut reloaded, _) =
+            OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).expect("reload");
+        assert_eq!(super::read_web_settings(&reloaded), Some(spec.clone()));
+
+        // Inject an unknown trailing extension element and verify managed children remain ahead of it.
+        let ws_id = PartId::new("word/webSettings.xml").unwrap();
+        let ws_part = reloaded.part(&ws_id).unwrap().clone();
+        let builder = crate::ops::WmlBuilder::for_part(&ws_part);
+        let mut alloc = crate::tree::NodeIdAllocator::from_part(&ws_part);
+        let mut ws_children = ws_part.root.children.to_vec();
+        ws_children.push(crate::tree::OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "customExtStub",
+            Vec::new(),
+            Vec::new(),
+        )));
+        crate::package_edit::ensure_part(
+            &mut reloaded,
+            crate::tree::OoxmlPart {
+                part_id: ws_id.clone(),
+                content_type: ws_part.content_type.clone(),
+                root: ws_part.root.with_children(ws_children),
+            },
+        )
+        .unwrap();
+        super::write_web_settings(&mut reloaded, &spec).expect("rewrite webSettings");
+        let after = reloaded.part(&ws_id).unwrap();
+        let last_local = after
+            .root
+            .children
+            .last()
+            .and_then(crate::tree::OoxmlNode::as_element)
+            .map(|e| e.local_name.as_ref());
+        assert_eq!(last_local, Some("customExtStub"));
     }
 }

@@ -1305,6 +1305,15 @@ fn apply_insert_content_control_inline(
             "InsertContentControl inline range requires start <= end".to_owned(),
         ));
     }
+    if matches!(
+        args.kind,
+        ContentControlKind::RepeatingSection { .. } | ContentControlKind::RepeatingSectionItem
+    ) {
+        return Err(StoreRejection::InvalidOperation(
+            "repeatingSection and repeatingSectionItem require block placement (range = None)"
+                .to_owned(),
+        ));
+    }
     let part = pkg
         .part(target_part)
         .ok_or(StoreRejection::NodeNotFound)?
@@ -2351,11 +2360,16 @@ fn apply_set_content_control_value(
         return Err(StoreRejection::ContentControlLocked);
     }
     let own_binding = parse_data_binding(&sdt);
-    let resolved_binding = if anc.data_bound || own_binding.is_some() {
+    let resolved_binding = if own_binding.is_some() {
         Some(
             resolve_sdt_binding_target(pkg, &part, index, sdt_id)
                 .ok_or(StoreRejection::ContentControlLocked)?,
         )
+    } else if anc.data_bound {
+        if !ancestor_data_bound_sdt_resolvable(pkg, &part, index, sdt_id) {
+            return Err(StoreRejection::ContentControlLocked);
+        }
+        None
     } else {
         None
     };
@@ -3814,7 +3828,7 @@ struct ResolvedDataBinding {
     context_path: Option<Vec<usize>>,
 }
 
-fn sdt_has_w15_kind(sdt: &OoxmlElement, local: &str) -> bool {
+pub(crate) fn sdt_has_w15_kind(sdt: &OoxmlElement, local: &str) -> bool {
     find_sdt_pr(sdt).is_some_and(|(_, pr)| {
         pr.children
             .iter()
@@ -3934,7 +3948,7 @@ pub(crate) fn sdt_binding_is_resolvable(
     resolve_sdt_binding_target(pkg, part, index, sdt_id).is_some()
 }
 
-/// Returns `true` when any enclosing `dataBinding` SDT around `node_id` resolves in `pkg`.
+/// Returns `true` when any enclosing non-repeating `dataBinding` SDT around `node_id` resolves in `pkg`.
 pub(crate) fn ancestor_data_bound_sdt_resolvable(
     pkg: &OoxmlPackage,
     part: &OoxmlPart,
@@ -3948,6 +3962,7 @@ pub(crate) fn ancestor_data_bound_sdt_resolvable(
         };
         if let Some(elem) = find_element_indexed(part, index, pid)
             && elem.kind == NodeKind::ContentControl
+            && !sdt_has_w15_kind(elem, "repeatingSection")
             && parse_data_binding(elem).is_some()
         {
             return resolve_sdt_binding_target(pkg, part, index, pid).is_some();
@@ -4096,7 +4111,10 @@ fn collect_bound_sdt_ids(elem: &OoxmlElement, depth: usize, out: &mut Vec<NodeId
     if depth > MAX_SDT_WALK_DEPTH {
         return;
     }
-    if elem.kind == NodeKind::ContentControl && parse_data_binding(elem).is_some() {
+    if elem.kind == NodeKind::ContentControl
+        && !sdt_has_w15_kind(elem, "repeatingSection")
+        && parse_data_binding(elem).is_some()
+    {
         out.push(elem.id);
     }
     for ch in &elem.children {
@@ -4205,6 +4223,7 @@ pub(crate) fn sync_bound_sdts_for_paragraph(
         };
         if let Some(el) = find_element_indexed(&part, index, pid)
             && el.kind == NodeKind::ContentControl
+            && !sdt_has_w15_kind(el, "repeatingSection")
             && parse_data_binding(el).is_some()
         {
             sdt_ids.push(pid);
@@ -4539,9 +4558,7 @@ fn apply_insert_repeating_section_item(
             clone_xpath_item_in_part(&cx_part, &xml_paths[src_ord], insert_child_idx)?;
         ensure_part(pkg, updated_cx).map_err(map_store_err)?;
         push_unique_part(&mut touched_parts, cx_id);
-        for extra in sync_sdts_from_custom_xml(pkg)? {
-            push_unique_part(&mut touched_parts, extra);
-        }
+        sync_and_rebuild_part_index(pkg, index, target_part, &mut touched_parts)?;
     }
 
     Ok(AppliedOpSummary {
@@ -4551,6 +4568,26 @@ fn apply_insert_repeating_section_item(
         deleted_nodes: Vec::new(),
         touched_parts,
     })
+}
+
+fn sync_and_rebuild_part_index(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    touched_parts: &mut Vec<PartId>,
+) -> Result<(), StoreRejection> {
+    let mut rebuilt = false;
+    for extra in sync_sdts_from_custom_xml(pkg)? {
+        if &extra == target_part
+            && !rebuilt
+            && let Some(p) = pkg.part(target_part)
+        {
+            *index = PartIndex::build(p);
+            rebuilt = true;
+        }
+        push_unique_part(touched_parts, extra);
+    }
+    Ok(())
 }
 
 fn apply_duplicate_repeating_section_item(
@@ -4627,9 +4664,7 @@ fn apply_duplicate_repeating_section_item(
         let updated_cx = clone_xpath_item_in_part(&cx_part, &xml_paths[pos_in_items], child_idx)?;
         ensure_part(pkg, updated_cx).map_err(map_store_err)?;
         push_unique_part(&mut touched_parts, cx_id);
-        for extra in sync_sdts_from_custom_xml(pkg)? {
-            push_unique_part(&mut touched_parts, extra);
-        }
+        sync_and_rebuild_part_index(pkg, index, target_part, &mut touched_parts)?;
     }
 
     Ok(AppliedOpSummary {
@@ -4733,9 +4768,7 @@ fn apply_remove_repeating_section_item(
         let updated_cx = remove_xpath_item_in_part(&cx_part, &xml_paths[pos_in_items])?;
         ensure_part(pkg, updated_cx).map_err(map_store_err)?;
         push_unique_part(&mut touched_parts, cx_id);
-        for extra in sync_sdts_from_custom_xml(pkg)? {
-            push_unique_part(&mut touched_parts, extra);
-        }
+        sync_and_rebuild_part_index(pkg, index, target_part, &mut touched_parts)?;
     }
 
     Ok(AppliedOpSummary {
@@ -4835,9 +4868,7 @@ fn apply_reorder_repeating_section_item(
     {
         ensure_part(pkg, updated_cx).map_err(map_store_err)?;
         push_unique_part(&mut touched_parts, cx_id);
-        for extra in sync_sdts_from_custom_xml(pkg)? {
-            push_unique_part(&mut touched_parts, extra);
-        }
+        sync_and_rebuild_part_index(pkg, index, target_part, &mut touched_parts)?;
     }
 
     Ok(AppliedOpSummary {
@@ -6622,5 +6653,144 @@ mod tests {
             canonical_ooxml_fingerprint(store.package().main_part()),
             canonical_ooxml_fingerprint(reopened.main_part())
         );
+    }
+
+    #[test]
+    fn unbound_child_sdt_and_paragraph_inside_bound_repeating_section_stay_editable() {
+        use rocx_contracts::PartId;
+
+        use crate::namespaces::W15_NS;
+        use crate::tree::OoxmlNode;
+
+        let store_id = "{99999999-1111-2222-3333-444444444444}";
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w15="{W15_NS}">
+                <w:body>
+                    <w:sdt>
+                        <w:sdtPr>
+                            <w:dataBinding w:storeItemID="{store_id}" w:xpath="/invoice/items/item"/>
+                            <w15:repeatingSection><w15:sectionTitle w15:val="Row"/></w15:repeatingSection>
+                        </w:sdtPr>
+                        <w:sdtContent>
+                            <w:sdt>
+                                <w:sdtPr><w15:repeatingSectionItem/></w:sdtPr>
+                                <w:sdtContent>
+                                    <w:p>
+                                        <w:r><w:t>Prefix </w:t></w:r>
+                                        <w:sdt>
+                                            <w:sdtPr><w:alias w:val="ChildLabel"/><w:text/></w:sdtPr>
+                                            <w:sdtContent><w:r><w:t>Unbound</w:t></w:r></w:sdtContent>
+                                        </w:sdt>
+                                    </w:p>
+                                </w:sdtContent>
+                            </w:sdt>
+                        </w:sdtContent>
+                    </w:sdt>
+                </w:body>
+            </w:document>"#
+        );
+        let custom = r#"<invoice><items><item><name>KeepMe</name></item></items></invoice>"#;
+        let pkg = pkg_with_custom_xml(&doc, custom, store_id);
+        let mut store = TreeDocumentStore::new(pkg);
+
+        let controls = list_document_content_controls(store.package());
+        let section_id = controls
+            .iter()
+            .find(|c| matches!(c.kind, ContentControlKind::RepeatingSection { .. }))
+            .unwrap()
+            .sdt_id;
+        let child_sdt_id = controls
+            .iter()
+            .find(|c| c.alias.as_deref() == Some("ChildLabel"))
+            .unwrap()
+            .sdt_id;
+
+        // Unbound child SDT inside data-bound repeatingSection stays editable and leaves parent XML intact.
+        store
+            .transact([TreeDocOp::SetContentControlValue {
+                sdt_id: child_sdt_id,
+                value: ContentControlValue::Text("EditedChild".to_owned()),
+            }])
+            .expect("edit unbound child SDT inside data-bound repeatingSection");
+
+        // Paragraph text insert inside data-bound repeatingSectionItem must not overwrite <item>.
+        let child_para = find_element_in_part(store.package().main_part(), controls[1].sdt_id)
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::ContentControlContent)
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::Paragraph)
+            .unwrap()
+            .id;
+        store
+            .transact([TreeDocOp::InsertText {
+                paragraph_id: child_para,
+                offset: 0,
+                text: "Lead: ".to_owned(),
+            }])
+            .expect("insert text inside repeatingSectionItem paragraph");
+
+        let custom_part = store
+            .package()
+            .part(&PartId::new("customXml/item1.xml").unwrap())
+            .unwrap();
+        let custom_xml = String::from_utf8(crate::serialize_ooxml_part(custom_part).unwrap()).unwrap();
+        assert!(custom_xml.contains("<name>KeepMe</name>"));
+
+        // Two consecutive repeatingSection mutations keep PartIndex valid for subsequent edits.
+        store
+            .transact([
+                TreeDocOp::InsertRepeatingSectionItem {
+                    repeating_section_id: section_id,
+                    index: None,
+                },
+                TreeDocOp::InsertRepeatingSectionItem {
+                    repeating_section_id: section_id,
+                    index: None,
+                },
+            ])
+            .expect("consecutive repeating section inserts in one batch rebuild PartIndex");
+        let after_items: Vec<_> = list_document_content_controls(store.package())
+            .into_iter()
+            .filter(|c| matches!(c.kind, ContentControlKind::RepeatingSectionItem))
+            .collect();
+        assert_eq!(after_items.len(), 3);
+        store
+            .transact([TreeDocOp::DuplicateRepeatingSectionItem {
+                item_sdt_id: after_items[1].sdt_id,
+                insert_after: true,
+            }])
+            .expect("duplicate newly indexed repeating item");
+
+        // Inline insertion of RepeatingSection / RepeatingSectionItem must be rejected.
+        for bad_kind in [
+            ContentControlKind::RepeatingSection {
+                section_title: None,
+                allow_insert_delete: true,
+            },
+            ContentControlKind::RepeatingSectionItem,
+        ] {
+            let err = store
+                .transact([TreeDocOp::InsertContentControl {
+                    anchor_id: child_para,
+                    range: Some((0, 0)),
+                    kind: bad_kind,
+                    alias: None,
+                    tag: None,
+                    lock: None,
+                    placeholder: None,
+                    tab_index: None,
+                    required: false,
+                    validation: None,
+                    insert_after: true,
+                }])
+                .expect_err("inline repeatingSection must reject");
+            assert!(matches!(err, StoreRejection::InvalidOperation(_)));
+        }
     }
 }
