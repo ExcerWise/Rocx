@@ -15141,39 +15141,51 @@ fn wrap_rich_comment_paragraph(
                     .as_ref()
                     .map(|a| Arc::new(format!("#{a}")))
             });
-        for (tok, is_ws) in tokenize_balloon_text(&span.text) {
+        for (seg_idx, seg_text) in span.text.split('\n').enumerate() {
             if out_lines.len() >= BALLOON_MAX_LINES {
                 break;
             }
-            if is_ws && cur_pieces.is_empty() {
-                continue;
-            }
-            let tok_w = measure_balloon_token(measurer, tok, &span.style);
-            if !is_ws && !cur_pieces.is_empty() && cur_x + tok_w > avail_width {
-                if let Some(last) = cur_pieces.last_mut()
-                    && last.text.chars().all(char::is_whitespace)
-                {
-                    cur_pieces.pop();
-                }
-                if !cur_pieces.is_empty() {
-                    flush(&mut cur_pieces, &mut marker, &mut first_line, out_lines);
-                    cur_x = 0.0;
-                }
-            } else if is_ws && cur_x + tok_w > avail_width && !cur_pieces.is_empty() {
+            if seg_idx > 0 {
                 flush(&mut cur_pieces, &mut marker, &mut first_line, out_lines);
                 cur_x = 0.0;
-                continue;
+                if out_lines.len() >= BALLOON_MAX_LINES {
+                    break;
+                }
             }
-            append_balloon_piece(
-                &mut cur_pieces,
-                BalloonPiece {
-                    text: tok.to_owned(),
-                    style: span.style.clone(),
-                    hyperlink_target: hyperlink_target.clone(),
-                    is_link,
-                },
-            );
-            cur_x += tok_w;
+            for (tok, is_ws) in tokenize_balloon_text(seg_text) {
+                if out_lines.len() >= BALLOON_MAX_LINES {
+                    break;
+                }
+                if is_ws && cur_pieces.is_empty() {
+                    continue;
+                }
+                let tok_w = measure_balloon_token(measurer, tok, &span.style);
+                if !is_ws && !cur_pieces.is_empty() && cur_x + tok_w > avail_width {
+                    if let Some(last) = cur_pieces.last_mut()
+                        && last.text.chars().all(char::is_whitespace)
+                    {
+                        cur_pieces.pop();
+                    }
+                    if !cur_pieces.is_empty() {
+                        flush(&mut cur_pieces, &mut marker, &mut first_line, out_lines);
+                        cur_x = 0.0;
+                    }
+                } else if is_ws && cur_x + tok_w > avail_width && !cur_pieces.is_empty() {
+                    flush(&mut cur_pieces, &mut marker, &mut first_line, out_lines);
+                    cur_x = 0.0;
+                    continue;
+                }
+                append_balloon_piece(
+                    &mut cur_pieces,
+                    BalloonPiece {
+                        text: tok.to_owned(),
+                        style: span.style.clone(),
+                        hyperlink_target: hyperlink_target.clone(),
+                        is_link,
+                    },
+                );
+                cur_x += tok_w;
+            }
         }
     }
 

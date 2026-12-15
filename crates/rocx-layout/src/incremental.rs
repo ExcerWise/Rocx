@@ -2469,20 +2469,11 @@ fn try_noop_cached_layout(
 
 fn is_layout_neutral_sidecar_part(pid: &PartId) -> bool {
     let key = rocx_store::part_name_key(pid.as_str());
-    key.ends_with(".rels")
-        || matches!(
-            key.as_str(),
-            "word/people.xml" | "word/commentsids.xml" | "word/commentsextensible.xml"
-        )
+    key.ends_with(".rels") || key == "word/people.xml"
 }
 
 fn is_layout_neutral_rel_type(rel_type: &str) -> bool {
-    matches!(
-        rel_type,
-        rocx_store::REL_TYPE_PEOPLE
-            | rocx_store::REL_TYPE_COMMENTS_IDS
-            | rocx_store::REL_TYPE_COMMENTS_EXTENSIBLE
-    )
+    rel_type == rocx_store::REL_TYPE_PEOPLE
 }
 
 fn count_layout_relevant_rels(pkg: &OoxmlPackage) -> usize {

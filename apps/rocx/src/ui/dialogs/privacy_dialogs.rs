@@ -536,22 +536,21 @@ pub(super) fn build_privacy_inspector_dialog(
                 |o, v| o.strip_rsids = v,
                 cx,
             ))
-            .child(privacy_finding_row(
-                PrivacyFindingRowSpec {
-                    id: "dlg-priv-printer",
-                    label: cat.translate("dialogs.privacy.printerSettings"),
-                    badge: if r.has_printer_settings {
-                        "1".to_owned()
-                    } else {
-                        "0".to_owned()
+            .child({
+                let author_or_printer = usize::from(r.has_printer_settings) + r.people_count;
+                privacy_finding_row(
+                    PrivacyFindingRowSpec {
+                        id: "dlg-priv-printer",
+                        label: cat.translate("dialogs.privacy.printerSettings"),
+                        badge: author_or_printer.to_string(),
+                        has_finding: author_or_printer > 0,
+                        checked: st.scrub.strip_printer_and_author_settings,
                     },
-                    has_finding: r.has_printer_settings,
-                    checked: st.scrub.strip_printer_and_author_settings,
-                },
-                weak.clone(),
-                |o, v| o.strip_printer_and_author_settings = v,
-                cx,
-            ))
+                    weak.clone(),
+                    |o, v| o.strip_printer_and_author_settings = v,
+                    cx,
+                )
+            })
             .child(privacy_finding_row(
                 PrivacyFindingRowSpec {
                     id: "dlg-priv-images",

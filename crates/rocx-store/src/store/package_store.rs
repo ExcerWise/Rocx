@@ -538,10 +538,7 @@ impl TreePackageStore {
     }
 
     fn is_neutral_metadata_sidecar_key(key: &str) -> bool {
-        matches!(
-            key,
-            "word/people.xml" | "word/commentsids.xml" | "word/commentsextensible.xml"
-        )
+        key == "word/people.xml"
     }
 
     pub(crate) fn is_layout_neutral_part_in_tx(

@@ -4399,3 +4399,135 @@ fn d12_incremental_filesize_set_ref_and_ta_toa_differential_parity() {
     let full3 = layout_document_full(&snap3, &measurer, None, &opts).expect("full3");
     assert_d12_exact_equivalence("task5_1_set_ref", &inc3, &full3, &[]);
 }
+
+#[test]
+fn task6_2_incremental_vs_full_parity_for_comment_task_reaction_and_people_sync() {
+    use rocx_contracts::MarkupViewMode;
+    use rocx_store::{CommentReaction, CommentTaskState};
+
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Commented incremental target paragraph.</w:t></w:r></w:p><w:p><w:r><w:t>Second paragraph for tracked edit.</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>"#
+    );
+    let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:trackRevisions/></w:settings>"#);
+    let pkg = build_pkg_with_extras(&doc_xml, &styles, &settings, &[]);
+    let mut store = TreePackageStore::new(pkg);
+    let p0 = store.body().index().paragraphs()[0];
+    let p1 = store.body().index().paragraphs()[1];
+
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let measurer = ShapedTextMeasurer::new(Arc::new(fonts));
+    let opts = LayoutOptions {
+        markup_mode: MarkupViewMode::AllMarkup,
+        ..LayoutOptions::default()
+    };
+
+    let chg_create = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::CreateComment {
+                comment_id: "1".to_owned(),
+                para_id: "00000010".to_owned(),
+                author: "Alice".to_owned(),
+                initials: "AL".to_owned(),
+                date: "2026-12-01T10:00:00Z".to_owned(),
+                text: "Initial note".to_owned(),
+                anchor_paragraph_id: p0,
+                start: 0,
+                end: 9,
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("create comment");
+    let mut cache = IncrementalLayoutCache::default();
+    let snap0 = store.snapshot();
+    let inc0 = layout_document_incremental(&snap0, &measurer, None, &opts, &mut cache, Some(&chg_create))
+        .expect("inc0");
+    let full0 = layout_document_full(&snap0, &measurer, None, &opts).expect("full0");
+    assert_d12_exact_equivalence("task6_2_create_comment", &inc0, &full0, &[]);
+
+    // 1) SetCommentTask only mutates commentsIds/commentsExtensible; incremental balloons must update!
+    let chg_task = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::SetCommentTask {
+                para_id: "00000010".to_owned(),
+                task: Some(CommentTaskState {
+                    is_task: true,
+                    done: false,
+                    assignee: Some("Bob".to_owned()),
+                    assignee_user_id: Some("bob@example.com".to_owned()),
+                    provider_id: Some("None".to_owned()),
+                    title: Some("Follow up".to_owned()),
+                }),
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("set comment task");
+    let snap1 = store.snapshot();
+    let inc1 = layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg_task))
+        .expect("inc1");
+    let full1 = layout_document_full(&snap1, &measurer, None, &opts).expect("full1");
+    assert_d12_exact_equivalence("task6_2_set_task", &inc1, &full1, &[]);
+    assert!(
+        inc1.pages[0].comment_balloons[0]
+            .runs
+            .iter()
+            .filter_map(|r| r.extras.as_ref().and_then(|e| e.synthetic_text.as_deref()))
+            .any(|t| t.contains("Task (Bob)")),
+        "incremental layout must include newly added task metadata in comment balloon"
+    );
+
+    // 2) AddCommentReaction only mutates commentsExtensible; incremental balloons must update!
+    let chg_react = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::AddCommentReaction {
+                para_id: "00000010".to_owned(),
+                reaction: CommentReaction {
+                    reaction_type: "thumbsup".to_owned(),
+                    author: "Carol".to_owned(),
+                    user_id: Some("carol@example.com".to_owned()),
+                    provider_id: Some("None".to_owned()),
+                    date_utc: Some("2026-12-01T10:05:00Z".to_owned()),
+                },
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("add comment reaction");
+    let snap2 = store.snapshot();
+    let inc2 = layout_document_incremental(&snap2, &measurer, None, &opts, &mut cache, Some(&chg_react))
+        .expect("inc2");
+    let full2 = layout_document_full(&snap2, &measurer, None, &opts).expect("full2");
+    assert_d12_exact_equivalence("task6_2_add_reaction", &inc2, &full2, &[]);
+    assert!(
+        inc2.pages[0].comment_balloons[0]
+            .runs
+            .iter()
+            .filter_map(|r| r.extras.as_ref().and_then(|e| e.synthetic_text.as_deref()))
+            .any(|t| t.contains("thumbsup")),
+        "incremental layout must include newly added reaction in comment balloon"
+    );
+
+    // 3) InsertTrackedText updates word/people.xml cleanly alongside paragraph text.
+    let chg_tracked = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertTrackedText {
+                paragraph_id: p1,
+                offset: 0,
+                text: "Tracked ".to_owned(),
+                revision_id: 1,
+                author: "Dave".to_owned(),
+                date: "2026-12-01T10:10:00Z".to_owned(),
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("tracked insert");
+    let snap3 = store.snapshot();
+    let inc3 =
+        layout_document_incremental(&snap3, &measurer, None, &opts, &mut cache, Some(&chg_tracked))
+            .expect("inc3");
+    let full3 = layout_document_full(&snap3, &measurer, None, &opts).expect("full3");
+    assert_d12_exact_equivalence("task6_2_tracked_people_sync", &inc3, &full3, &[]);
+}

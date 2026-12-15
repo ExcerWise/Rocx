@@ -29,8 +29,8 @@ use crate::package_edit::{
     add_relationship, ensure_part, remove_empty_rels_part, remove_part, remove_relationship,
 };
 use crate::revision_view::{
-    CommentListKind, CommentMention, CommentReaction, CommentRichParagraph, CommentRichSpan,
-    CommentTaskState,
+    CommentListKind, CommentListMarker, CommentMention, CommentReaction, CommentRichParagraph,
+    CommentRichSpan, CommentTaskState,
 };
 use crate::serialize::normalize_iso8601_datetime;
 use crate::tree::{
@@ -1329,6 +1329,77 @@ fn validate_single_line_xml(label: &str, val: &str) -> Result<(), StoreRejection
     Ok(())
 }
 
+fn validate_rich_list_marker(marker: &CommentListMarker) -> Result<(), StoreRejection> {
+    if marker.ilvl > 8 {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "comment list ilvl {} must be 0..=8",
+            marker.ilvl
+        )));
+    }
+    if let Some(ref nid) = marker.num_id {
+        validate_non_empty_xml("num_id", nid)?;
+    }
+    Ok(())
+}
+
+fn validate_rich_span(span: &CommentRichSpan, total_spans: &mut usize) -> Result<(), StoreRejection> {
+    *total_spans += 1;
+    if *total_spans > MAX_RICH_COMMENT_SPANS {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "comment span count exceeds {MAX_RICH_COMMENT_SPANS}"
+        )));
+    }
+    if !is_valid_xml_text(&span.text) || span.text.contains('\r') {
+        return Err(StoreRejection::InvalidArgs(
+            "comment span text must be valid XML 1.0 text without CR".to_owned(),
+        ));
+    }
+    if let Some(ref color) = span.style.color {
+        let trimmed = color.trim().strip_prefix('#').unwrap_or(color.trim());
+        let valid = trimmed.eq_ignore_ascii_case("auto")
+            || (trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !valid {
+            return Err(StoreRejection::InvalidArgs(format!(
+                "invalid comment run color `{color}`"
+            )));
+        }
+    }
+    if let Some(ref font) = span.style.font_family {
+        validate_non_empty_xml("font_family", font)?;
+        validate_single_line_xml("font_family", font)?;
+    }
+    if let Some(ref url) = span.hyperlink_url
+        && sanitize_hyperlink_url(url).is_none()
+    {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "disallowed or invalid comment hyperlink URL `{url}`"
+        )));
+    }
+    if let Some(ref anchor) = span.hyperlink_anchor {
+        validate_non_empty_xml("hyperlink_anchor", anchor)?;
+    }
+    Ok(())
+}
+
+fn validate_comment_mention(m: &CommentMention) -> Result<(), StoreRejection> {
+    validate_non_empty_xml("mention.display", &m.display)?;
+    validate_single_line_xml("mention.display", &m.display)?;
+    if let Some(ref handle) = m.handle {
+        validate_non_empty_xml("mention.handle", handle)?;
+        validate_single_line_xml("mention.handle", handle)?;
+        if handle.contains(':') && sanitize_hyperlink_url(handle).is_none() {
+            return Err(StoreRejection::InvalidArgs(format!(
+                "disallowed or invalid mention handle URL `{handle}`"
+            )));
+        }
+    }
+    if let Some(ref uid) = m.user_id {
+        validate_non_empty_xml("mention.user_id", uid)?;
+        validate_single_line_xml("mention.user_id", uid)?;
+    }
+    Ok(())
+}
+
 fn validate_rich_comment_paragraphs(
     paragraphs: &[CommentRichParagraph],
     mentions: &[CommentMention],
@@ -1341,70 +1412,14 @@ fn validate_rich_comment_paragraphs(
     let mut total_spans = 0usize;
     for p in paragraphs {
         if let Some(ref marker) = p.list {
-            if marker.ilvl > 8 {
-                return Err(StoreRejection::InvalidArgs(format!(
-                    "comment list ilvl {} must be 0..=8",
-                    marker.ilvl
-                )));
-            }
-            if let Some(ref nid) = marker.num_id {
-                validate_non_empty_xml("num_id", nid)?;
-            }
+            validate_rich_list_marker(marker)?;
         }
         for span in &p.spans {
-            total_spans += 1;
-            if total_spans > MAX_RICH_COMMENT_SPANS {
-                return Err(StoreRejection::InvalidArgs(format!(
-                    "comment span count exceeds {MAX_RICH_COMMENT_SPANS}"
-                )));
-            }
-            if !is_valid_xml_text(&span.text) || span.text.contains('\r') {
-                return Err(StoreRejection::InvalidArgs(
-                    "comment span text must be valid XML 1.0 text without CR".to_owned(),
-                ));
-            }
-            if let Some(ref color) = span.style.color {
-                let trimmed = color.trim().strip_prefix('#').unwrap_or(color.trim());
-                let valid = trimmed.eq_ignore_ascii_case("auto")
-                    || (trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()));
-                if !valid {
-                    return Err(StoreRejection::InvalidArgs(format!(
-                        "invalid comment run color `{color}`"
-                    )));
-                }
-            }
-            if let Some(ref font) = span.style.font_family {
-                validate_non_empty_xml("font_family", font)?;
-                validate_single_line_xml("font_family", font)?;
-            }
-            if let Some(ref url) = span.hyperlink_url
-                && sanitize_hyperlink_url(url).is_none()
-            {
-                return Err(StoreRejection::InvalidArgs(format!(
-                    "disallowed or invalid comment hyperlink URL `{url}`"
-                )));
-            }
-            if let Some(ref anchor) = span.hyperlink_anchor {
-                validate_non_empty_xml("hyperlink_anchor", anchor)?;
-            }
+            validate_rich_span(span, &mut total_spans)?;
         }
     }
     for m in mentions {
-        validate_non_empty_xml("mention.display", &m.display)?;
-        validate_single_line_xml("mention.display", &m.display)?;
-        if let Some(ref handle) = m.handle {
-            validate_non_empty_xml("mention.handle", handle)?;
-            validate_single_line_xml("mention.handle", handle)?;
-            if handle.contains(':') && sanitize_hyperlink_url(handle).is_none() {
-                return Err(StoreRejection::InvalidArgs(format!(
-                    "disallowed or invalid mention handle URL `{handle}`"
-                )));
-            }
-        }
-        if let Some(ref uid) = m.user_id {
-            validate_non_empty_xml("mention.user_id", uid)?;
-            validate_single_line_xml("mention.user_id", uid)?;
-        }
+        validate_comment_mention(m)?;
     }
     Ok(())
 }
@@ -1538,6 +1553,130 @@ struct RichCommentBuildCtx<'a> {
     alloc: &'a mut NodeIdAllocator,
 }
 
+struct RichParaIdAllocator<'a> {
+    used_para_ids: BTreeSet<String>,
+    next_hint: u32,
+    w14_prefix: &'a str,
+}
+
+impl<'a> RichParaIdAllocator<'a> {
+    fn new(pkg: &OoxmlPackage, canonical_last: Option<&str>, w14_prefix: &'a str) -> Self {
+        let mut used_para_ids = collect_existing_para_ids_upper(pkg);
+        if let Some(pid) = canonical_last {
+            used_para_ids.insert(pid.to_owned());
+        }
+        Self {
+            used_para_ids,
+            next_hint: 1,
+            w14_prefix,
+        }
+    }
+
+    fn resolve_attr(
+        &mut self,
+        idx: usize,
+        total: usize,
+        para: &CommentRichParagraph,
+        canonical_last: Option<&str>,
+    ) -> Option<OoxmlAttribute> {
+        let chosen = if idx + 1 == total {
+            canonical_last.map(str::to_owned)
+        } else if let Some(ref pid) = para.para_id
+            && let Ok(norm) = normalize_para_id("para.para_id", pid)
+        {
+            if self.used_para_ids.insert(norm.clone()) {
+                Some(norm)
+            } else {
+                Some(allocate_unique_hex_id(
+                    &mut self.used_para_ids,
+                    &mut self.next_hint,
+                ))
+            }
+        } else {
+            None
+        };
+        chosen.map(|val| {
+            OoxmlAttribute::new(
+                XmlNamespace::W14,
+                "paraId",
+                Some(Arc::from(self.w14_prefix)),
+                val,
+            )
+        })
+    }
+}
+
+fn build_rich_para_list_ppr(
+    pkg: &mut OoxmlPackage,
+    marker: &CommentListMarker,
+    ctx: &mut RichCommentBuildCtx<'_>,
+    touched: &mut Vec<PartId>,
+) -> Result<OoxmlNode, StoreRejection> {
+    let list_kind = match marker.kind {
+        CommentListKind::Bullet => ListKind::Bullet,
+        CommentListKind::Ordered => ListKind::Ordered,
+    };
+    let num_id = ensure_comment_list_num_id(pkg, list_kind, marker.num_id.as_deref(), touched)?;
+    let num_pr = build_num_pr(marker.ilvl, &num_id, ctx.builder, ctx.alloc);
+    Ok(OoxmlNode::Element(ctx.builder.elem(
+        ctx.alloc.alloc(),
+        NodeKind::ParagraphProperties,
+        "pPr",
+        Vec::new(),
+        vec![OoxmlNode::Element(num_pr)],
+    )))
+}
+
+fn build_rich_span_inline_node(
+    pkg: &mut OoxmlPackage,
+    span: &CommentRichSpan,
+    ctx: &mut RichCommentBuildCtx<'_>,
+    touched: &mut Vec<PartId>,
+) -> Result<(OoxmlNode, bool), StoreRejection> {
+    let run = build_rich_span_run(span, ctx.builder, ctx.alloc);
+    if span.hyperlink_url.is_none() && span.hyperlink_anchor.is_none() {
+        return Ok((OoxmlNode::Element(run), false));
+    }
+    let mut h_attrs = Vec::new();
+    let mut used_rels = false;
+    if let Some(ref raw_url) = span.hyperlink_url {
+        let clean_url = sanitize_hyperlink_url(raw_url).ok_or_else(|| {
+            StoreRejection::InvalidArgs(format!(
+                "disallowed or invalid comment hyperlink URL `{raw_url}`"
+            ))
+        })?;
+        let rid = add_relationship(
+            pkg,
+            Some(ctx.comments_id),
+            REL_TYPE_HYPERLINK,
+            &clean_url,
+            TargetMode::External,
+        )
+        .map_err(|e| StoreRejection::InvalidOperation(e.to_string()))?;
+        h_attrs.push(OoxmlAttribute::new(
+            XmlNamespace::Rels,
+            "id",
+            Some(Arc::from("r")),
+            rid,
+        ));
+        used_rels = true;
+        if let Ok(rels_id) = rels_part_for(Some(ctx.comments_id)) {
+            push_unique_part(touched, rels_id);
+        }
+    }
+    if let Some(ref anchor) = span.hyperlink_anchor {
+        h_attrs.push(ctx.builder.attr("anchor", anchor.as_str()));
+    }
+    let hyperlink = ctx.builder.elem(
+        ctx.alloc.alloc(),
+        NodeKind::Hyperlink,
+        "hyperlink",
+        h_attrs,
+        vec![OoxmlNode::Element(run)],
+    );
+    Ok((OoxmlNode::Element(hyperlink), used_rels))
+}
+
 fn build_rich_comment_paragraphs(
     pkg: &mut OoxmlPackage,
     paragraphs: &[CommentRichParagraph],
@@ -1545,120 +1684,44 @@ fn build_rich_comment_paragraphs(
     ctx: &mut RichCommentBuildCtx<'_>,
     touched: &mut Vec<PartId>,
 ) -> Result<(Vec<OoxmlNode>, bool), StoreRejection> {
-    let comments_id = ctx.comments_id;
-    let w14_prefix = ctx.w14_prefix;
-    let builder = ctx.builder;
-    let alloc = &mut *ctx.alloc;
     if paragraphs.is_empty() {
-        let mut attrs = Vec::new();
-        if let Some(pid) = para_id_upper {
-            attrs.push(OoxmlAttribute::new(
-                XmlNamespace::W14,
-                "paraId",
-                Some(Arc::from(w14_prefix)),
-                pid,
-            ));
-        }
-        let p = builder.elem(alloc.alloc(), NodeKind::Paragraph, "p", attrs, Vec::new());
+        let attrs = para_id_upper
+            .map(|pid| {
+                vec![OoxmlAttribute::new(
+                    XmlNamespace::W14,
+                    "paraId",
+                    Some(Arc::from(ctx.w14_prefix)),
+                    pid,
+                )]
+            })
+            .unwrap_or_default();
+        let p = ctx
+            .builder
+            .elem(ctx.alloc.alloc(), NodeKind::Paragraph, "p", attrs, Vec::new());
         return Ok((vec![OoxmlNode::Element(p)], false));
     }
 
     let total = paragraphs.len();
+    let mut para_id_alloc = RichParaIdAllocator::new(pkg, para_id_upper, ctx.w14_prefix);
     let mut out = Vec::with_capacity(total);
     let mut used_rels = false;
 
     for (idx, para) in paragraphs.iter().enumerate() {
-        let mut p_attrs = Vec::new();
-        if idx + 1 == total {
-            if let Some(pid) = para_id_upper {
-                p_attrs.push(OoxmlAttribute::new(
-                    XmlNamespace::W14,
-                    "paraId",
-                    Some(Arc::from(w14_prefix)),
-                    pid,
-                ));
-            }
-        } else if let Some(ref pid) = para.para_id
-            && let Ok(norm) = normalize_para_id("para.para_id", pid)
-        {
-            p_attrs.push(OoxmlAttribute::new(
-                XmlNamespace::W14,
-                "paraId",
-                Some(Arc::from(w14_prefix)),
-                norm,
-            ));
-        }
-
+        let p_attrs = para_id_alloc
+            .resolve_attr(idx, total, para, para_id_upper)
+            .into_iter()
+            .collect();
         let mut p_children = Vec::new();
         if let Some(ref marker) = para.list {
-            let list_kind = match marker.kind {
-                CommentListKind::Bullet => ListKind::Bullet,
-                CommentListKind::Ordered => ListKind::Ordered,
-            };
-            let num_id = ensure_comment_list_num_id(
-                pkg,
-                list_kind,
-                marker.num_id.as_deref(),
-                touched,
-            )?;
-            let num_pr = build_num_pr(marker.ilvl, &num_id, builder, alloc);
-            let ppr = builder.elem(
-                alloc.alloc(),
-                NodeKind::ParagraphProperties,
-                "pPr",
-                Vec::new(),
-                vec![OoxmlNode::Element(num_pr)],
-            );
-            p_children.push(OoxmlNode::Element(ppr));
+            p_children.push(build_rich_para_list_ppr(pkg, marker, ctx, touched)?);
         }
-
         for span in &para.spans {
-            let run = build_rich_span_run(span, builder, alloc);
-            if span.hyperlink_url.is_some() || span.hyperlink_anchor.is_some() {
-                let mut h_attrs = Vec::new();
-                if let Some(ref raw_url) = span.hyperlink_url {
-                    let clean_url = sanitize_hyperlink_url(raw_url).ok_or_else(|| {
-                        StoreRejection::InvalidArgs(format!(
-                            "disallowed or invalid comment hyperlink URL `{raw_url}`"
-                        ))
-                    })?;
-                    let rid = add_relationship(
-                        pkg,
-                        Some(comments_id),
-                        REL_TYPE_HYPERLINK,
-                        &clean_url,
-                        TargetMode::External,
-                    )
-                    .map_err(|e| StoreRejection::InvalidOperation(e.to_string()))?;
-                    h_attrs.push(OoxmlAttribute::new(
-                        XmlNamespace::Rels,
-                        "id",
-                        Some(Arc::from("r")),
-                        rid,
-                    ));
-                    used_rels = true;
-                    if let Ok(rels_id) = rels_part_for(Some(comments_id)) {
-                        push_unique_part(touched, rels_id);
-                    }
-                }
-                if let Some(ref anchor) = span.hyperlink_anchor {
-                    h_attrs.push(builder.attr("anchor", anchor.as_str()));
-                }
-                let hyperlink = builder.elem(
-                    alloc.alloc(),
-                    NodeKind::Hyperlink,
-                    "hyperlink",
-                    h_attrs,
-                    vec![OoxmlNode::Element(run)],
-                );
-                p_children.push(OoxmlNode::Element(hyperlink));
-            } else {
-                p_children.push(OoxmlNode::Element(run));
-            }
+            let (node, span_used_rels) = build_rich_span_inline_node(pkg, span, ctx, touched)?;
+            used_rels |= span_used_rels;
+            p_children.push(node);
         }
-
-        let p = builder.elem(
-            alloc.alloc(),
+        let p = ctx.builder.elem(
+            ctx.alloc.alloc(),
             NodeKind::Paragraph,
             "p",
             p_attrs,
@@ -2281,6 +2344,16 @@ fn sync_comments_ids_part(
     let mut used_ids = collect_existing_para_ids_upper(pkg);
     let mut max_small_did = 0u32;
 
+    let mut record_used_durable_id = |did: &str| {
+        let did_upper = did.to_ascii_uppercase();
+        if let Ok(parsed) = u32::from_str_radix(&did_upper, 16)
+            && parsed <= MAX_VALID_HEX_ID
+        {
+            max_small_did = max_small_did.max(parsed);
+        }
+        used_ids.insert(did_upper);
+    };
+
     for child in &part.root.children {
         if let Some(ce) = child.as_element()
             && ce.local_name.as_ref() == "commentId"
@@ -2288,15 +2361,22 @@ fn sync_comments_ids_part(
         {
             let pid_upper = pid.to_ascii_uppercase();
             if let Some(did) = attr_by_local(ce, "durableId") {
-                let did_upper = did.to_ascii_uppercase();
-                if let Ok(parsed) = u32::from_str_radix(&did_upper, 16)
-                    && parsed <= MAX_VALID_HEX_ID
-                {
-                    max_small_did = max_small_did.max(parsed);
-                }
-                used_ids.insert(did_upper);
+                record_used_durable_id(did);
             }
             existing_by_para.entry(pid_upper).or_insert_with(|| Arc::clone(ce));
+        }
+    }
+    if let Some(cex_id) =
+        find_related_part_id(pkg, REL_TYPE_COMMENTS_EXTENSIBLE, "word/commentsExtensible.xml")
+        && let Some(cex_part) = pkg.part(&cex_id)
+    {
+        for child in &cex_part.root.children {
+            if let Some(ce) = child.as_element()
+                && ce.local_name.as_ref() == "commentExtensible"
+                && let Some(did) = attr_by_local(ce, "durableId")
+            {
+                record_used_durable_id(did);
+            }
         }
     }
 
@@ -2518,7 +2598,7 @@ pub(crate) fn collect_active_package_authors(pkg: &OoxmlPackage) -> BTreeSet<Str
                 && let Some(a) = attr_by_local(elem, "author").filter(|s| !s.trim().is_empty())
             {
                 authors.insert(a.to_owned());
-            } else if local == "task"
+            } else if matches!(local, "task" | "commentExtensible")
                 && let Some(a) = attr_by_local(elem, "assignee").filter(|s| !s.trim().is_empty())
             {
                 authors.insert(a.to_owned());
@@ -3631,6 +3711,23 @@ mod tests {
         assert_eq!(comments.len(), 1);
         let c = &comments[0];
         assert_eq!(c.rich_paragraphs.len(), 3);
+        let emitted_para_ids: Vec<&str> = c
+            .rich_paragraphs
+            .iter()
+            .filter_map(|p| p.para_id.as_deref())
+            .collect();
+        let unique_para_ids: BTreeSet<&str> = emitted_para_ids.iter().copied().collect();
+        assert_eq!(
+            emitted_para_ids.len(),
+            3,
+            "every paragraph inside rich comment should emit a distinct w14:paraId"
+        );
+        assert_eq!(
+            unique_para_ids.len(),
+            3,
+            "colliding input paraId on non-final paragraph must be deduplicated"
+        );
+        assert_eq!(c.para_id.as_deref(), Some("10000001"));
         assert_eq!(c.rich_paragraphs[0].spans[0].text, "Intro ");
         assert!(c.rich_paragraphs[0].spans[0].style.bold);
         assert!(c.rich_paragraphs[0].spans[0].style.italic);
@@ -3970,5 +4067,161 @@ mod tests {
         assert_eq!(summary2.mentions, summary.mentions);
         assert_eq!(summary2.task, summary.task);
         assert_eq!(summary2.reactions, summary.reactions);
+    }
+
+    #[test]
+    fn sync_comments_ids_avoids_orphaned_extensible_durable_id_collision() {
+        use crate::namespaces::{
+            OPC_CONTENT_TYPES_NS, OPC_RELS_NS, W16CEX_NS, WML_NS,
+        };
+        use crate::opc::{
+            CONTENT_TYPE_COMMENTS_EXTENSIBLE, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_STYLES, REL_TYPE_COMMENTS_EXTENSIBLE, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_STYLES,
+        };
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
+                <Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/>
+                <Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/>
+                <Override PartName="/word/commentsExtensible.xml" ContentType="{CONTENT_TYPE_COMMENTS_EXTENSIBLE}"/>
+            </Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}">
+                <Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/>
+                <Relationship Id="rId2" Type="{REL_TYPE_COMMENTS_EXTENSIBLE}" Target="commentsExtensible.xml"/>
+            </Relationships>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let orphan_cex = format!(
+            r#"<w16cex:commentsExtensible xmlns:w16cex="{W16CEX_NS}">
+                <w16cex:commentExtensible w16cex:durableId="00000001" w16cex:task="1" w16cex:assignee="Orphan"/>
+            </w16cex:commentsExtensible>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            (
+                "word/commentsExtensible.xml".to_owned(),
+                orphan_cex.as_bytes(),
+            ),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let mut store = TreeDocumentStore::new(pkg);
+        let p0 = store.package().main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .id;
+
+        store
+            .transact([TreeDocOp::CreateComment {
+                comment_id: "1".to_owned(),
+                para_id: "000000AA".to_owned(),
+                author: "Alice".to_owned(),
+                initials: "A".to_owned(),
+                date: "2026-12-01T10:00:00Z".to_owned(),
+                text: "Fresh comment".to_owned(),
+                anchor_paragraph_id: p0,
+                start: 0,
+                end: 5,
+            }])
+            .unwrap();
+        validate_package_invariants(store.package()).expect("orphan collision avoided");
+        let comments = list_comments(store.package());
+        assert_eq!(comments.len(), 1);
+        assert_ne!(
+            comments[0].durable_id.as_deref(),
+            Some("00000001"),
+            "new comment must not collide with orphaned durableId in commentsExtensible.xml"
+        );
+        assert!(comments[0].task.is_none());
+    }
+
+    #[test]
+    fn adjacent_mailto_hyperlinks_preserve_individual_mention_displays() {
+        use crate::namespaces::{
+            OPC_CONTENT_TYPES_NS, OPC_RELS_NS, RELS_NS, W14_NS, WML_NS,
+        };
+        use crate::opc::{
+            CONTENT_TYPE_COMMENTS, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS,
+            CONTENT_TYPE_STYLES, REL_TYPE_COMMENTS, REL_TYPE_HYPERLINK, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_STYLES,
+        };
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
+                <Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/>
+                <Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/>
+                <Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/>
+            </Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}">
+                <Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/>
+                <Relationship Id="rId2" Type="{REL_TYPE_COMMENTS}" Target="comments.xml"/>
+            </Relationships>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Hi</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p></w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let comments = format!(
+            r#"<w:comments xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}" xmlns:r="{RELS_NS}">
+                <w:comment w:id="1" w:author="Alice">
+                    <w:p w14:paraId="00000010">
+                        <w:hyperlink r:id="rIdM1"><w:r><w:t>@Alice</w:t></w:r></w:hyperlink>
+                        <w:hyperlink r:id="rIdM1"><w:r><w:t>@Bob</w:t></w:r></w:hyperlink>
+                    </w:p>
+                </w:comment>
+            </w:comments>"#
+        );
+        let comments_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdM1" Type="{REL_TYPE_HYPERLINK}" Target="mailto:team@example.com" TargetMode="External"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/comments.xml".to_owned(), comments.as_bytes()),
+            (
+                "word/_rels/comments.xml.rels".to_owned(),
+                comments_rels.as_bytes(),
+            ),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let listed = list_comments(&pkg);
+        assert_eq!(listed[0].mentions.len(), 2);
+        assert_eq!(listed[0].mentions[0].display, "@Alice");
+        assert_eq!(listed[0].mentions[1].display, "@Bob");
     }
 }

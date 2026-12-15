@@ -689,13 +689,21 @@ fn paint_comment_balloons_margin(
 
         let text_dx = (card_x0 + 5.0) as f32;
         let text_dy = (card_y0 + 5.0) as f32;
-        let line_link_floor = ctx
+        let mut cur_line_baseline_y: Option<f64> = None;
+        let mut line_link_floor = ctx
             .semantics
             .as_ref()
             .map_or(0, SemanticCollector::link_count);
         for run in balloon.runs.iter() {
             if f64::from(text_dy) + run.baseline_y_pt > card_y1 - 1.5 {
                 continue;
+            }
+            if cur_line_baseline_y.is_none_or(|prev| (run.baseline_y_pt - prev).abs() > 0.5) {
+                cur_line_baseline_y = Some(run.baseline_y_pt);
+                line_link_floor = ctx
+                    .semantics
+                    .as_ref()
+                    .map_or(0, SemanticCollector::link_count);
             }
             let color = adapt_color_for_dark_canvas(rgb_to_rgba8(run.color), dark);
             let flags = pack_synthesis_flags(run.synthesis);

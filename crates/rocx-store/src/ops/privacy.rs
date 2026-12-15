@@ -433,63 +433,100 @@ fn is_modern_comment_pii_elem_local(local: &str) -> bool {
     matches!(local, "mention" | "task" | "reaction")
 }
 
+fn count_comment_elem_own_pii(elem: &OoxmlElement) -> usize {
+    let mut count = 0usize;
+    if elem.wml_attr("author").is_some_and(|a| !a.is_empty() && a != "Author") {
+        count += 1;
+    }
+    if elem.wml_attr("initials").is_some_and(|s| !s.is_empty()) {
+        count += 1;
+    }
+    if elem.wml_attr("date").is_some_and(|s| !s.is_empty()) {
+        count += 1;
+    }
+    count
+}
+
+fn count_extensible_elem_own_pii(elem: &OoxmlElement, local: &str) -> usize {
+    match local {
+        "commentExtensible" => elem
+            .attributes
+            .iter()
+            .filter(|attr| {
+                matches!(
+                    attr.local_name.as_ref(),
+                    "dateUtc" | "assignee" | "assigneeUserId" | "providerId" | "userId" | "author"
+                ) && !attr.value.is_empty()
+            })
+            .count(),
+        "task" => elem
+            .attributes
+            .iter()
+            .filter(|attr| {
+                matches!(
+                    attr.local_name.as_ref(),
+                    "assignee" | "assigneeUserId" | "providerId" | "userId"
+                ) && !attr.value.is_empty()
+            })
+            .count(),
+        "reaction" => elem
+            .attributes
+            .iter()
+            .filter(|attr| {
+                let l = attr.local_name.as_ref();
+                ((l == "author" && attr.value.as_ref() != "Author")
+                    || matches!(l, "userId" | "providerId" | "dateUtc" | "date"))
+                    && !attr.value.is_empty()
+            })
+            .count(),
+        _ if is_modern_comment_pii_elem_local(local)
+            && matches!(elem.namespace.as_str(), W16SE_NS | W16CEX_NS) =>
+        {
+            1
+        }
+        _ => 0,
+    }
+}
+
 fn count_modern_comment_pii_in_elem(elem: &OoxmlElement, depth: usize) -> usize {
     if depth > MAX_TREE_DEPTH {
         return 0;
     }
-    let mut count = 0usize;
     let local = elem.local_name.as_ref();
-    if elem.kind == NodeKind::Comment || elem.is_wml("comment") {
-        if elem.wml_attr("author").is_some_and(|a| !a.is_empty() && a != "Author") {
-            count += 1;
-        }
-        if elem.wml_attr("initials").is_some_and(|s| !s.is_empty()) {
-            count += 1;
-        }
-        if elem.wml_attr("date").is_some_and(|s| !s.is_empty()) {
-            count += 1;
-        }
-    } else if local == "commentExtensible" {
-        for attr in &elem.attributes {
-            if matches!(
-                attr.local_name.as_ref(),
-                "dateUtc" | "assignee" | "assigneeUserId" | "providerId" | "userId" | "author"
-            ) && !attr.value.is_empty()
-            {
-                count += 1;
-            }
-        }
-    } else if local == "task" {
-        for attr in &elem.attributes {
-            if matches!(
-                attr.local_name.as_ref(),
-                "assignee" | "assigneeUserId" | "providerId" | "userId"
-            ) && !attr.value.is_empty()
-            {
-                count += 1;
-            }
-        }
-    } else if local == "reaction" {
-        for attr in &elem.attributes {
-            let l = attr.local_name.as_ref();
-            if ((l == "author" && attr.value.as_ref() != "Author")
-                || matches!(l, "userId" | "providerId" | "dateUtc" | "date"))
-                && !attr.value.is_empty()
-            {
-                count += 1;
-            }
-        }
-    } else if is_modern_comment_pii_elem_local(local)
-        && matches!(elem.namespace.as_str(), W16SE_NS | W16CEX_NS)
-    {
-        count += 1;
-    }
+    let mut count = if elem.kind == NodeKind::Comment || elem.is_wml("comment") {
+        count_comment_elem_own_pii(elem)
+    } else {
+        count_extensible_elem_own_pii(elem, local)
+    };
     for child in &elem.children {
         if let Some(ce) = child.as_element() {
             count += count_modern_comment_pii_in_elem(ce, depth + 1);
         }
     }
     count
+}
+
+fn is_main_comments_part(pkg: &OoxmlPackage, part: &OoxmlPart) -> bool {
+    if part_name_key(part.part_id.as_str()) == "word/comments.xml" {
+        return true;
+    }
+    if part
+        .root
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .any(|e| e.kind == NodeKind::Comment || e.is_wml("comment"))
+    {
+        return true;
+    }
+    let target_key = part_name_key(part.part_id.as_str());
+    pkg.relationships().all().any(|r| {
+        r.rel_type == REL_TYPE_COMMENTS
+            && r.target_mode == TargetMode::Internal
+            && r.resolved_target
+                .as_ref()
+                .is_some_and(|t| part_name_key(t.as_str()) == target_key)
+    })
 }
 
 fn collect_comment_mailto_rids(pkg: &OoxmlPackage, pid: &PartId) -> BTreeSet<String> {
@@ -513,55 +550,110 @@ fn count_people_and_comment_pii(pkg: &OoxmlPackage) -> usize {
     for pid in collect_comment_part_ids(pkg) {
         if let Some(part) = pkg.part(&pid) {
             total += count_modern_comment_pii_in_elem(&part.root, 0);
-        }
-        if part_name_key(pid.as_str()) == "word/comments.xml" {
-            total += collect_comment_mailto_rids(pkg, &pid).len();
+            if is_main_comments_part(pkg, part) {
+                total += collect_comment_mailto_rids(pkg, &pid).len();
+            }
         }
     }
     total
 }
 
-fn collect_comment_ids_from_part(part: &OoxmlPart, defined: &mut BTreeSet<String>) -> usize {
-    let mut count = 0usize;
+fn attr_upper(elem: &OoxmlElement, local: &str) -> Option<String> {
+    elem.attributes
+        .iter()
+        .find(|a| a.local_name.as_ref() == local)
+        .map(|a| a.value.to_ascii_uppercase())
+}
+
+fn collect_defined_comments_from_parts(
+    pkg: &OoxmlPackage,
+    comment_parts: &[PartId],
+) -> (usize, BTreeSet<String>, BTreeSet<String>) {
+    let mut defined_ids = BTreeSet::new();
     let mut defined_para_ids = BTreeSet::new();
-    for child in &part.root.children {
-        if let Some(elem) = child.as_element()
-            && (elem.kind == NodeKind::Comment || elem.is_wml("comment"))
-        {
-            count += 1;
+    let mut total = 0usize;
+    for pid in comment_parts {
+        let Some(part) = pkg.part(pid) else {
+            continue;
+        };
+        for elem in part.root.children.iter().filter_map(OoxmlNode::as_element) {
+            if elem.kind != NodeKind::Comment && !elem.is_wml("comment") {
+                continue;
+            }
+            total += 1;
             if let Some(id) = elem.wml_attr("id") {
-                defined.insert(id.to_owned());
+                defined_ids.insert(id.to_owned());
             }
-            for inner in &elem.children {
-                if let Some(p) = inner.as_element()
-                    && let Some(pid) = p.attr(&XmlNamespace::W14, "paraId")
+            for inner in elem.children.iter().filter_map(OoxmlNode::as_element) {
+                if let Some(pid_attr) = inner.attr(&XmlNamespace::W14, "paraId") {
+                    defined_para_ids.insert(pid_attr.to_ascii_uppercase());
+                }
+            }
+        }
+    }
+    (total, defined_ids, defined_para_ids)
+}
+
+fn collect_linked_durable_ids_and_orphans(
+    pkg: &OoxmlPackage,
+    comment_parts: &[PartId],
+    defined_para_ids: &BTreeSet<String>,
+) -> (BTreeSet<String>, usize) {
+    let mut defined_durable_ids = BTreeSet::new();
+    let mut orphans = 0usize;
+    for pid in comment_parts {
+        let Some(part) = pkg.part(pid) else {
+            continue;
+        };
+        for elem in part.root.children.iter().filter_map(OoxmlNode::as_element) {
+            if elem.local_name.as_ref() != "commentId" {
+                continue;
+            }
+            let Some(p_val) = attr_upper(elem, "paraId") else {
+                continue;
+            };
+            if defined_para_ids.contains(&p_val) {
+                if let Some(d_val) = attr_upper(elem, "durableId") {
+                    defined_durable_ids.insert(d_val);
+                }
+            } else {
+                orphans += 1;
+            }
+        }
+    }
+    (defined_durable_ids, orphans)
+}
+
+fn count_unlinked_ext_and_cex_entries(
+    pkg: &OoxmlPackage,
+    comment_parts: &[PartId],
+    defined_para_ids: &BTreeSet<String>,
+    defined_durable_ids: &BTreeSet<String>,
+) -> usize {
+    let mut orphans = 0usize;
+    for pid in comment_parts {
+        let Some(part) = pkg.part(pid) else {
+            continue;
+        };
+        for elem in part.root.children.iter().filter_map(OoxmlNode::as_element) {
+            match elem.local_name.as_ref() {
+                "commentEx"
+                    if attr_upper(elem, "paraId")
+                        .is_none_or(|pv| !defined_para_ids.contains(&pv)) =>
                 {
-                    defined_para_ids.insert(pid.to_ascii_uppercase());
+                    orphans += 1;
                 }
+                "commentExtensible"
+                    if attr_upper(elem, "durableId")
+                        .is_none_or(|dv| !defined_durable_ids.contains(&dv)) =>
+                {
+                    orphans += 1;
+                }
+                _ => {}
             }
         }
     }
-    let key = part_name_key(part.part_id.as_str());
-    if key != "word/comments.xml" && count == 0 {
-        for child in &part.root.children {
-            if let Some(elem) = child.as_element()
-                && matches!(
-                    elem.local_name.as_ref(),
-                    "commentEx" | "commentId" | "commentExtensible"
-                )
-            {
-                let para_id = elem
-                    .attributes
-                    .iter()
-                    .find(|a| a.local_name.as_ref() == "paraId")
-                    .map(|a| a.value.to_ascii_uppercase());
-                if para_id.is_none_or(|p| !defined_para_ids.contains(&p)) {
-                    count += 1;
-                }
-            }
-        }
-    }
-    count
+    orphans
 }
 
 fn collect_marker_comment_ids(
@@ -591,92 +683,18 @@ fn collect_marker_comment_ids(
 
 fn count_comments_across_package(pkg: &OoxmlPackage) -> usize {
     let comment_parts = collect_comment_part_ids(pkg);
-    let mut defined_ids = BTreeSet::new();
-    let mut defined_para_ids = BTreeSet::new();
-    let mut defined_durable_ids = BTreeSet::new();
-    let mut total = 0usize;
+    let (mut total, defined_ids, defined_para_ids) =
+        collect_defined_comments_from_parts(pkg, &comment_parts);
+    let (defined_durable_ids, orphan_cids) =
+        collect_linked_durable_ids_and_orphans(pkg, &comment_parts, &defined_para_ids);
+    total += orphan_cids;
+    total += count_unlinked_ext_and_cex_entries(
+        pkg,
+        &comment_parts,
+        &defined_para_ids,
+        &defined_durable_ids,
+    );
 
-    for pid in &comment_parts {
-        if let Some(part) = pkg.part(pid) {
-            for child in &part.root.children {
-                if let Some(elem) = child.as_element()
-                    && (elem.kind == NodeKind::Comment || elem.is_wml("comment"))
-                {
-                    total += 1;
-                    if let Some(id) = elem.wml_attr("id") {
-                        defined_ids.insert(id.to_owned());
-                    }
-                    for inner in &elem.children {
-                        if let Some(p) = inner.as_element()
-                            && let Some(pid_attr) = p.attr(&XmlNamespace::W14, "paraId")
-                        {
-                            defined_para_ids.insert(pid_attr.to_ascii_uppercase());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for pid in &comment_parts {
-        if let Some(part) = pkg.part(pid) {
-            for child in &part.root.children {
-                if let Some(elem) = child.as_element()
-                    && elem.local_name.as_ref() == "commentId"
-                    && let Some(p_val) = elem
-                        .attributes
-                        .iter()
-                        .find(|a| a.local_name.as_ref() == "paraId")
-                        .map(|a| a.value.to_ascii_uppercase())
-                {
-                    if let Some(d_val) = elem
-                        .attributes
-                        .iter()
-                        .find(|a| a.local_name.as_ref() == "durableId")
-                        .map(|a| a.value.to_ascii_uppercase())
-                        && defined_para_ids.contains(&p_val)
-                    {
-                        defined_durable_ids.insert(d_val);
-                    }
-                    if !defined_para_ids.contains(&p_val) {
-                        total += 1;
-                    }
-                }
-            }
-        }
-    }
-    for pid in &comment_parts {
-        if let Some(part) = pkg.part(pid) {
-            let _ = collect_comment_ids_from_part(part, &mut defined_ids);
-            for child in &part.root.children {
-                let Some(elem) = child.as_element() else {
-                    continue;
-                };
-                match elem.local_name.as_ref() {
-                    "commentEx" => {
-                        let p = elem
-                            .attributes
-                            .iter()
-                            .find(|a| a.local_name.as_ref() == "paraId")
-                            .map(|a| a.value.to_ascii_uppercase());
-                        if p.is_none_or(|pv| !defined_para_ids.contains(&pv)) {
-                            total += 1;
-                        }
-                    }
-                    "commentExtensible" => {
-                        let d = elem
-                            .attributes
-                            .iter()
-                            .find(|a| a.local_name.as_ref() == "durableId")
-                            .map(|a| a.value.to_ascii_uppercase());
-                        if d.is_none_or(|dv| !defined_durable_ids.contains(&dv)) {
-                            total += 1;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
     let mut marker_ids = BTreeSet::new();
     let mut unnamed = 0usize;
     for pid in collect_modeled_non_rels_ids(pkg) {
@@ -1525,24 +1543,84 @@ fn prune_people_to_active_authors(
     Ok(before.saturating_sub(after))
 }
 
+fn scrub_comment_element_attributes(
+    elem: Arc<OoxmlElement>,
+    scrubbed: &mut usize,
+    changed: &mut bool,
+) -> Arc<OoxmlElement> {
+    if elem.kind != NodeKind::Comment && !elem.is_wml("comment") {
+        return elem;
+    }
+    let mut next_attrs = Vec::with_capacity(elem.attributes.len());
+    let mut attr_changed = false;
+    for attr in &elem.attributes {
+        if attr.namespace == XmlNamespace::Wml && attr.local_name.as_ref() == "author" {
+            if attr.value.as_ref() != "Author" {
+                *scrubbed += 1;
+                attr_changed = true;
+                let mut updated_attr = attr.clone();
+                updated_attr.value = Box::from("Author");
+                next_attrs.push(updated_attr);
+            } else {
+                next_attrs.push(attr.clone());
+            }
+        } else if (attr.namespace == XmlNamespace::Wml
+            && matches!(attr.local_name.as_ref(), "initials" | "date"))
+            || matches!(
+                attr.local_name.as_ref(),
+                "userId" | "providerId" | "assignee" | "assigneeUserId"
+            )
+        {
+            *scrubbed += 1;
+            attr_changed = true;
+        } else {
+            next_attrs.push(attr.clone());
+        }
+    }
+    if attr_changed {
+        *changed = true;
+        return elem.with_attributes(next_attrs);
+    }
+    elem
+}
+
+fn unwrap_scrubbed_comment_children(
+    elem: &OoxmlElement,
+    depth: usize,
+    mailto_rids: &BTreeSet<String>,
+    scrubbed: &mut usize,
+    keep_non_elements: bool,
+) -> Vec<OoxmlNode> {
+    let mut unwrapped = Vec::new();
+    for child in &elem.children {
+        if let Some(ce) = child.as_element() {
+            let (sub_nodes, _) = scrub_comment_inline_pii(ce, depth + 1, mailto_rids, scrubbed);
+            unwrapped.extend(sub_nodes);
+        } else if keep_non_elements {
+            unwrapped.push(child.clone());
+        }
+    }
+    unwrapped
+}
+
 fn scrub_comment_inline_pii(
     elem: &Arc<OoxmlElement>,
+    depth: usize,
     mailto_rids: &BTreeSet<String>,
     scrubbed: &mut usize,
 ) -> (Vec<OoxmlNode>, bool) {
+    if depth > MAX_TREE_DEPTH {
+        return (vec![OoxmlNode::Element(Arc::clone(elem))], false);
+    }
     let local = elem.local_name.as_ref();
     if is_modern_comment_pii_elem_local(local)
         && matches!(elem.namespace.as_str(), W16SE_NS | W16CEX_NS)
     {
         *scrubbed += 1;
-        let mut unwrapped = Vec::new();
-        for child in &elem.children {
-            if let Some(ce) = child.as_element() {
-                let (sub_nodes, _) = scrub_comment_inline_pii(ce, mailto_rids, scrubbed);
-                unwrapped.extend(sub_nodes);
-            }
-        }
-        return (unwrapped, true);
+        return (
+            unwrap_scrubbed_comment_children(elem, depth, mailto_rids, scrubbed, false),
+            true,
+        );
     }
     if (elem.kind == NodeKind::Hyperlink || elem.is_wml("hyperlink"))
         && elem
@@ -1550,16 +1628,10 @@ fn scrub_comment_inline_pii(
             .is_some_and(|rid| mailto_rids.contains(rid))
     {
         *scrubbed += 1;
-        let mut unwrapped = Vec::new();
-        for child in &elem.children {
-            if let Some(ce) = child.as_element() {
-                let (sub_nodes, _) = scrub_comment_inline_pii(ce, mailto_rids, scrubbed);
-                unwrapped.extend(sub_nodes);
-            } else {
-                unwrapped.push(child.clone());
-            }
-        }
-        return (unwrapped, true);
+        return (
+            unwrap_scrubbed_comment_children(elem, depth, mailto_rids, scrubbed, true),
+            true,
+        );
     }
 
     let mut changed = false;
@@ -1569,57 +1641,29 @@ fn scrub_comment_inline_pii(
             next_children.push(child.clone());
             continue;
         };
-        let (sub_nodes, sub_changed) = scrub_comment_inline_pii(ce, mailto_rids, scrubbed);
-        if sub_changed {
-            changed = true;
-        }
+        let (sub_nodes, sub_changed) =
+            scrub_comment_inline_pii(ce, depth + 1, mailto_rids, scrubbed);
+        changed |= sub_changed;
         next_children.extend(sub_nodes);
     }
 
-    let mut out_elem = if changed {
+    let out_elem = if changed {
         elem.with_children(next_children)
     } else {
         Arc::clone(elem)
     };
-    if elem.kind == NodeKind::Comment || elem.is_wml("comment") {
-        let mut next_attrs = Vec::with_capacity(out_elem.attributes.len());
-        let mut attr_changed = false;
-        for attr in &out_elem.attributes {
-            if attr.namespace == XmlNamespace::Wml && attr.local_name.as_ref() == "author" {
-                if attr.value.as_ref() != "Author" {
-                    *scrubbed += 1;
-                    attr_changed = true;
-                    let mut updated_attr = attr.clone();
-                    updated_attr.value = Box::from("Author");
-                    next_attrs.push(updated_attr);
-                } else {
-                    next_attrs.push(attr.clone());
-                }
-            } else if (attr.namespace == XmlNamespace::Wml
-                && matches!(attr.local_name.as_ref(), "initials" | "date"))
-                || matches!(
-                    attr.local_name.as_ref(),
-                    "userId" | "providerId" | "assignee" | "assigneeUserId"
-                )
-            {
-                *scrubbed += 1;
-                attr_changed = true;
-            } else {
-                next_attrs.push(attr.clone());
-            }
-        }
-        if attr_changed {
-            out_elem = out_elem.with_attributes(next_attrs);
-            changed = true;
-        }
-    }
+    let out_elem = scrub_comment_element_attributes(out_elem, scrubbed, &mut changed);
     (vec![OoxmlNode::Element(out_elem)], changed)
 }
 
 fn scrub_extensible_pii_elem(
     elem: &Arc<OoxmlElement>,
+    depth: usize,
     scrubbed: &mut usize,
 ) -> (Option<Arc<OoxmlElement>>, bool) {
+    if depth > MAX_TREE_DEPTH {
+        return (Some(Arc::clone(elem)), false);
+    }
     let local = elem.local_name.as_ref();
     if local == "mention" && matches!(elem.namespace.as_str(), W16SE_NS | W16CEX_NS) {
         *scrubbed += 1;
@@ -1663,7 +1707,7 @@ fn scrub_extensible_pii_elem(
             next_children.push(child.clone());
             continue;
         };
-        let (kept, sub_changed) = scrub_extensible_pii_elem(ce, scrubbed);
+        let (kept, sub_changed) = scrub_extensible_pii_elem(ce, depth + 1, scrubbed);
         if sub_changed {
             changed = true;
         }
@@ -1689,10 +1733,10 @@ fn scrub_modern_comment_pii(
         let Some(part) = pkg.part(&pid).cloned() else {
             continue;
         };
-        let key = part_name_key(pid.as_str());
-        if key == "word/comments.xml" {
+        if is_main_comments_part(pkg, &part) {
             let mailto_rids = collect_comment_mailto_rids(pkg, &pid);
-            let (nodes, changed) = scrub_comment_inline_pii(&part.root, &mailto_rids, &mut scrubbed);
+            let (nodes, changed) =
+                scrub_comment_inline_pii(&part.root, 0, &mailto_rids, &mut scrubbed);
             if changed
                 && let Some(OoxmlNode::Element(next_root)) = nodes.into_iter().next()
             {
@@ -1715,7 +1759,7 @@ fn scrub_modern_comment_pii(
                 }
             }
         } else if let (Some(OoxmlNode::Element(next_root)), true) = {
-            let (opt, ch) = scrub_extensible_pii_elem(&part.root, &mut scrubbed);
+            let (opt, ch) = scrub_extensible_pii_elem(&part.root, 0, &mut scrubbed);
             (opt.map(OoxmlNode::Element), ch)
         } {
             let updated = OoxmlPart {

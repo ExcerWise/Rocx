@@ -6807,4 +6807,48 @@ mod tests {
         });
         assert_eq!(remaining_authors, 0);
     }
+
+    #[test]
+    fn tracked_revision_package_store_undo_and_redo_restore_people_part() {
+        use crate::package_edit::validate_package_invariants;
+        use crate::store::{StoryScope, TransactionOptions, TreePackageStore};
+        use rocx_contracts::PartId;
+
+        let pkg = minimal_store("<w:p><w:r><w:t>Hello world</w:t></w:r></w:p>").snapshot();
+        let mut store = TreePackageStore::new(pkg);
+        let p0 = store.body().index().paragraphs()[0];
+        let people_id = PartId::new("word/people.xml").unwrap();
+        assert!(store.package().part(&people_id).is_none());
+
+        store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::InsertTrackedText {
+                    paragraph_id: p0,
+                    offset: 5,
+                    text: " brave".to_owned(),
+                    revision_id: 1,
+                    author: "Bob Reviewer".to_owned(),
+                    date: "2026-12-01T11:00:00Z".to_owned(),
+                }],
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+        assert!(store.package().part(&people_id).is_some());
+        validate_package_invariants(store.package()).expect("after tracked insert");
+
+        assert!(store.undo().is_some());
+        assert!(
+            store.package().part(&people_id).is_none(),
+            "undoing the tracked insert must roll back word/people.xml"
+        );
+        validate_package_invariants(store.package()).expect("after undo");
+
+        assert!(store.redo().is_some());
+        assert!(
+            store.package().part(&people_id).is_some(),
+            "redoing the tracked insert must restore word/people.xml"
+        );
+        validate_package_invariants(store.package()).expect("after redo");
+    }
 }

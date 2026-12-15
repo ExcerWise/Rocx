@@ -1468,6 +1468,24 @@ fn collect_rich_children(
     }
 }
 
+fn extract_newly_appended_span_text(
+    spans: &[CommentRichSpan],
+    before_span_count: usize,
+    before_last_len: usize,
+) -> String {
+    let mut text = String::new();
+    if before_span_count > 0
+        && let Some(prev) = spans.get(before_span_count - 1)
+        && before_last_len < prev.text.len()
+    {
+        text.push_str(&prev.text[before_last_len..]);
+    }
+    for s in spans.get(before_span_count..).unwrap_or(&[]) {
+        text.push_str(&s.text);
+    }
+    text
+}
+
 fn collect_rich_hyperlink_elem(
     elem: &OoxmlElement,
     depth: usize,
@@ -1483,6 +1501,7 @@ fn collect_rich_hyperlink_elem(
     }
     let span_start = out.utf16_cursor;
     let before_span_count = out.spans.len();
+    let before_last_len = out.spans.last().map_or(0, |s| s.text.len());
     collect_rich_children(elem, depth, &link_state, out);
     let span_end = out.utf16_cursor;
     let is_mailto = link_state
@@ -1490,10 +1509,7 @@ fn collect_rich_hyperlink_elem(
         .as_deref()
         .is_some_and(|u| u.to_ascii_lowercase().starts_with("mailto:"));
     if is_mailto && span_end > span_start {
-        let display: String = out.spans[before_span_count..]
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect();
+        let display = extract_newly_appended_span_text(&out.spans, before_span_count, before_last_len);
         let user_id = link_state
             .hyperlink_url
             .as_deref()
@@ -1532,16 +1548,7 @@ fn collect_rich_mention_elem(
         out.push_span_text(label, state);
     }
     let span_end = out.utf16_cursor;
-    let mut child_text = String::new();
-    if before_span_count > 0
-        && let Some(prev) = out.spans.get(before_span_count - 1)
-        && before_last_len < prev.text.len()
-    {
-        child_text.push_str(&prev.text[before_last_len..]);
-    }
-    for s in out.spans.get(before_span_count..).unwrap_or(&[]) {
-        child_text.push_str(&s.text);
-    }
+    let child_text = extract_newly_appended_span_text(&out.spans, before_span_count, before_last_len);
     let display = attr_by_local(elem, "display")
         .or_else(|| attr_by_local(elem, "label"))
         .or_else(|| attr_by_local(elem, "text"))
