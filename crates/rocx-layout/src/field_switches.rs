@@ -291,11 +291,17 @@ const fn days_in_month(year: i32, month: u8) -> u8 {
 #[must_use]
 pub fn parse_iso8601_datetime(raw: &str) -> Option<FieldDateTime> {
     let trimmed = raw.trim();
-    if trimmed.len() < 10 {
+    if !trimmed.is_ascii() || trimmed.len() < 10 {
         return None;
     }
     let bytes = trimmed.as_bytes();
     if bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+        return None;
+    }
+    if !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
         return None;
     }
     let year = trimmed[0..4].parse::<i32>().ok()?;
@@ -329,7 +335,7 @@ pub fn parse_iso8601_datetime(raw: &str) -> Option<FieldDateTime> {
 }
 
 fn parse_iso8601_time(time_part: &str) -> Option<(u8, u8, u8)> {
-    if time_part.len() < 5 || time_part.as_bytes().get(2) != Some(&b':') {
+    if !time_part.is_ascii() || time_part.len() < 5 || time_part.as_bytes().get(2) != Some(&b':') {
         return None;
     }
     let hour = time_part[0..2].parse::<u8>().ok()?;
@@ -362,6 +368,9 @@ fn parse_iso8601_time(time_part: &str) -> Option<(u8, u8, u8)> {
 }
 
 fn is_valid_iso8601_tz(tz: &str) -> bool {
+    if !tz.is_ascii() {
+        return false;
+    }
     if tz.is_empty() || tz.eq_ignore_ascii_case("z") {
         return true;
     }
@@ -666,6 +675,9 @@ mod tests {
         assert!(parse_iso8601_datetime("2024-04-31T00:00:00Z").is_none());
         assert!(parse_iso8601_datetime("2024-02-29T14:05:09.123+02:00").is_some());
         assert!(parse_iso8601_datetime("2024-02-29T14:05:09garbage").is_none());
+        assert!(parse_iso8601_datetime("2024-02-01T12:00:00+😀").is_none());
+        assert!(parse_iso8601_datetime("2024-02-😀").is_none());
+        assert!(parse_iso8601_datetime("2024-02-01T😀").is_none());
         assert!(parse_iso8601_datetime("not-a-date").is_none());
         assert_eq!(
             apply_general_switches_to_text(
