@@ -323,8 +323,81 @@ const ESCAPED_DELIMITERS: &[(&str, &str)] = &[
 ];
 
 const ENVIRONMENTS: &[&str] = &[
-    "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "cases", "aligned",
+    "matrix",
+    "pmatrix",
+    "bmatrix",
+    "Bmatrix",
+    "vmatrix",
+    "Vmatrix",
+    "cases",
+    "aligned",
+    "align",
+    "align*",
+    "eqnarray",
+    "eqnarray*",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RunFormat {
+    style: MathRunStyle,
+    color: Option<[u8; 3]>,
+}
+
+impl Default for RunFormat {
+    fn default() -> Self {
+        Self {
+            style: MathRunStyle::Default,
+            color: None,
+        }
+    }
+}
+
+impl RunFormat {
+    const fn with_style(self, style: MathRunStyle) -> Self {
+        Self {
+            style,
+            color: self.color,
+        }
+    }
+
+    const fn with_bold(self) -> Self {
+        Self {
+            style: self.style.with_bold(),
+            color: self.color,
+        }
+    }
+
+    const fn with_italic(self) -> Self {
+        Self {
+            style: self.style.with_italic(),
+            color: self.color,
+        }
+    }
+
+    const fn with_color(self, color: [u8; 3]) -> Self {
+        Self {
+            style: self.style,
+            color: Some(color),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhantomKind {
+    Phantom,
+    HPhantom,
+    VPhantom,
+    Smash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BorderBoxKind {
+    Boxed,
+    Cancel,
+    Bcancel,
+    Xcancel,
+    Sout,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MathRunStyle {
@@ -361,9 +434,12 @@ impl MathRunStyle {
 enum MathNode {
     Run {
         text: String,
-        style: MathRunStyle,
+        fmt: RunFormat,
     },
-    Func(String),
+    Func {
+        name: String,
+        color: Option<[u8; 3]>,
+    },
     Group(Vec<MathNode>),
     EmptyGroup,
     Fraction {
@@ -425,8 +501,14 @@ enum MathNode {
         base: Vec<MathNode>,
         lim: Vec<MathNode>,
     },
-    Boxed(Vec<MathNode>),
-    Phantom(Vec<MathNode>),
+    BorderBox {
+        kind: BorderBoxKind,
+        body: Vec<MathNode>,
+    },
+    Phantom {
+        kind: PhantomKind,
+        body: Vec<MathNode>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -562,7 +644,7 @@ impl<'a> Parser<'a> {
     fn parse_sequence(
         &mut self,
         depth: usize,
-        style: MathRunStyle,
+        mut fmt: RunFormat,
         stop: StopKind<'_>,
     ) -> Result<Vec<MathNode>, LatexError> {
         Self::check_depth(depth, self.pos)?;
@@ -575,12 +657,44 @@ impl<'a> Parser<'a> {
             if self.rest().is_empty() {
                 return Err(self.unexpected_eof_err(stop));
             }
-            let item = self.parse_scripted_atom(depth, style)?;
-            if let Some(handled) = self.try_attach_prescript(&mut items, item, depth, style)? {
+            if self.peek_command_name() == Some("color")
+                && let Some(new_fmt) = self.try_parse_color_declaration(fmt)?
+            {
+                fmt = new_fmt;
+                continue;
+            }
+            let item = self.parse_scripted_atom(depth, fmt)?;
+            if let Some(handled) = self.try_attach_prescript(&mut items, item, depth, fmt)? {
                 items.push(handled);
             }
         }
         Ok(items)
+    }
+
+    fn try_parse_color_declaration(
+        &mut self,
+        fmt: RunFormat,
+    ) -> Result<Option<RunFormat>, LatexError> {
+        let saved_pos = self.pos;
+        let saved_nodes = self.nodes;
+        let Some((cmd, start)) = self.read_command_name() else {
+            return Ok(None);
+        };
+        if cmd != "color" {
+            self.pos = saved_pos;
+            return Ok(None);
+        }
+        let color_name = self.read_braced_ident("color")?;
+        let rgb = parse_latex_color(&color_name)
+            .ok_or_else(|| err_at(start, format!("unsupported LaTeX color `{color_name}`")))?;
+        self.skip_ws();
+        if self.rest().starts_with('{') {
+            self.pos = saved_pos;
+            self.nodes = saved_nodes;
+            return Ok(None);
+        }
+        self.bump_node(start)?;
+        Ok(Some(fmt.with_color(rgb)))
     }
 
     fn unexpected_eof_err(&self, stop: StopKind<'_>) -> LatexError {
@@ -600,7 +714,7 @@ impl<'a> Parser<'a> {
         items: &mut Vec<MathNode>,
         node: MathNode,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<Option<MathNode>, LatexError> {
         let MathNode::Script { base, sub, sup } = &node else {
             return Ok(Some(node));
@@ -618,14 +732,14 @@ impl<'a> Parser<'a> {
         {
             return Ok(Some(node));
         }
-        let target_atom = self.parse_atom(depth, style)?;
+        let target_atom = self.parse_atom(depth, fmt)?;
         self.bump_node(self.pos)?;
         let prescript = MathNode::PreScript {
             sub: sub.clone(),
             sup: sup.clone(),
             base: vec![target_atom],
         };
-        let post = self.attach_post_scripts(prescript, depth, style)?;
+        let post = self.attach_post_scripts(prescript, depth, fmt)?;
         let _ = items;
         Ok(Some(post))
     }
@@ -633,17 +747,17 @@ impl<'a> Parser<'a> {
     fn parse_scripted_atom(
         &mut self,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<MathNode, LatexError> {
-        let atom = self.parse_atom(depth, style)?;
-        self.attach_post_scripts(atom, depth, style)
+        let atom = self.parse_atom(depth, fmt)?;
+        self.attach_post_scripts(atom, depth, fmt)
     }
 
     fn attach_post_scripts(
         &mut self,
         atom: MathNode,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<MathNode, LatexError> {
         let mut sub: Option<Vec<MathNode>> = None;
         let mut sup: Option<Vec<MathNode>> = None;
@@ -654,13 +768,13 @@ impl<'a> Parser<'a> {
                     return Err(err_at(self.pos, "double subscript"));
                 }
                 self.pos += 1;
-                sub = Some(self.parse_arg_nodes(depth + 1, style)?);
+                sub = Some(self.parse_arg_nodes(depth + 1, fmt)?);
             } else if self.rest().starts_with('^') {
                 if sup.is_some() {
                     return Err(err_at(self.pos, "double superscript"));
                 }
                 self.pos += 1;
-                sup = Some(self.parse_arg_nodes(depth + 1, style)?);
+                sup = Some(self.parse_arg_nodes(depth + 1, fmt)?);
             } else {
                 break;
             }
@@ -692,14 +806,14 @@ impl<'a> Parser<'a> {
                 body,
                 lim: sub,
             }),
-            MathNode::Func(name)
+            MathNode::Func { name, color }
                 if LIMIT_FUNCTIONS.contains(&name.as_str())
                     && sup.is_none()
                     && let Some(lim) = sub =>
             {
                 Ok(MathNode::Lim {
                     upper: false,
-                    base: vec![MathNode::Func(name)],
+                    base: vec![MathNode::Func { name, color }],
                     lim,
                 })
             }
@@ -714,25 +828,25 @@ impl<'a> Parser<'a> {
     fn parse_arg_nodes(
         &mut self,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<Vec<MathNode>, LatexError> {
         Self::check_depth(depth, self.pos)?;
         self.skip_ws();
         if self.rest().starts_with('{') {
             self.pos += 1;
-            let inner = self.parse_sequence(depth, style, StopKind::CloseBrace)?;
+            let inner = self.parse_sequence(depth, fmt, StopKind::CloseBrace)?;
             if !self.rest().starts_with('}') {
                 return Err(err_at(self.pos, "expected closing `}`"));
             }
             self.pos += 1;
             Ok(inner)
         } else {
-            let single = self.parse_atom(depth, style)?;
+            let single = self.parse_atom(depth, fmt)?;
             Ok(vec![single])
         }
     }
 
-    fn parse_atom(&mut self, depth: usize, style: MathRunStyle) -> Result<MathNode, LatexError> {
+    fn parse_atom(&mut self, depth: usize, fmt: RunFormat) -> Result<MathNode, LatexError> {
         Self::check_depth(depth, self.pos)?;
         self.skip_ws();
         let start = self.pos;
@@ -743,7 +857,7 @@ impl<'a> Parser<'a> {
             '{' => {
                 self.pos += 1;
                 self.bump_node(start)?;
-                let inner = self.parse_sequence(depth + 1, style, StopKind::CloseBrace)?;
+                let inner = self.parse_sequence(depth + 1, fmt, StopKind::CloseBrace)?;
                 if !self.rest().starts_with('}') {
                     return Err(err_at(self.pos, "expected closing `}`"));
                 }
@@ -758,47 +872,50 @@ impl<'a> Parser<'a> {
                 start,
                 format!("unexpected token `{ch}` in LaTeX expression"),
             )),
-            '\\' => self.parse_command(depth, style),
+            '\\' => self.parse_command(depth, fmt),
             _ => {
                 self.next_char();
                 self.bump_node(start)?;
                 Ok(MathNode::Run {
                     text: ch.to_string(),
-                    style,
+                    fmt,
                 })
             }
         }
     }
 
-    fn parse_command(&mut self, depth: usize, style: MathRunStyle) -> Result<MathNode, LatexError> {
+    fn parse_command(&mut self, depth: usize, fmt: RunFormat) -> Result<MathNode, LatexError> {
         let (cmd, start) = self
             .read_command_name()
             .ok_or_else(|| err_at(self.pos, "invalid backslash command"))?;
         self.bump_node(start)?;
 
-        if let Some(node) = self.try_parse_escaped_or_space_cmd(cmd, style) {
+        if let Some(node) = self.try_parse_escaped_or_space_cmd(cmd, fmt) {
             return Ok(node);
         }
         if let Some(sym) = lookup_symbol_unicode(cmd) {
             return Ok(MathNode::Run {
                 text: sym.to_owned(),
-                style,
+                fmt,
             });
         }
         if MATH_FUNCTIONS.contains(&cmd) {
-            return Ok(MathNode::Func(cmd.to_owned()));
+            return Ok(MathNode::Func {
+                name: cmd.to_owned(),
+                color: fmt.color,
+            });
         }
         if let Some((_, chr, und_ovr)) = NARY_OPS.iter().find(|&&(n, _, _)| n == cmd) {
-            return self.parse_nary(depth, style, chr, *und_ovr);
+            return self.parse_nary(depth, fmt, chr, *und_ovr);
         }
         if let Some((_, acc_chr)) = ACCENTS.iter().find(|&&(n, _)| n == cmd) {
-            let body = self.parse_arg_nodes(depth + 1, style)?;
+            let body = self.parse_arg_nodes(depth + 1, fmt)?;
             return Ok(MathNode::Accent { chr: acc_chr, body });
         }
-        self.parse_structured_command(cmd, start, depth, style)
+        self.parse_structured_command(cmd, start, depth, fmt)
     }
 
-    fn try_parse_escaped_or_space_cmd(&self, cmd: &str, style: MathRunStyle) -> Option<MathNode> {
+    fn try_parse_escaped_or_space_cmd(&self, cmd: &str, fmt: RunFormat) -> Option<MathNode> {
         let txt = match cmd {
             "{" => "{",
             "}" => "}",
@@ -817,7 +934,7 @@ impl<'a> Parser<'a> {
         };
         Some(MathNode::Run {
             text: txt.to_owned(),
-            style,
+            fmt,
         })
     }
 
@@ -826,12 +943,12 @@ impl<'a> Parser<'a> {
         cmd: &str,
         start: usize,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<MathNode, LatexError> {
         match cmd {
             "frac" | "dfrac" | "tfrac" | "cfrac" => {
-                let num = self.parse_arg_nodes(depth + 1, style)?;
-                let den = self.parse_arg_nodes(depth + 1, style)?;
+                let num = self.parse_arg_nodes(depth + 1, fmt)?;
+                let den = self.parse_arg_nodes(depth + 1, fmt)?;
                 Ok(MathNode::Fraction {
                     num,
                     den,
@@ -839,8 +956,8 @@ impl<'a> Parser<'a> {
                 })
             }
             "binom" | "dbinom" | "tbinom" => {
-                let num = self.parse_arg_nodes(depth + 1, style)?;
-                let den = self.parse_arg_nodes(depth + 1, style)?;
+                let num = self.parse_arg_nodes(depth + 1, fmt)?;
+                let den = self.parse_arg_nodes(depth + 1, fmt)?;
                 Ok(MathNode::Delim {
                     beg: "(",
                     end: ")",
@@ -852,32 +969,40 @@ impl<'a> Parser<'a> {
                     }]],
                 })
             }
-            "sqrt" => self.parse_radical(depth, style),
-            "left" => self.parse_delimited(depth, style),
-            "begin" => self.parse_environment(depth, style),
+            "sqrt" => self.parse_radical(depth, fmt),
+            "left" => self.parse_delimited(depth, fmt),
+            "begin" => self.parse_environment(depth, fmt),
             "overline" => Ok(MathNode::Bar {
                 bottom: false,
-                body: self.parse_arg_nodes(depth + 1, style)?,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
             }),
             "underline" => Ok(MathNode::Bar {
                 bottom: true,
-                body: self.parse_arg_nodes(depth + 1, style)?,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "widehat" => Ok(MathNode::Accent {
+                chr: "\u{0302}",
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "widetilde" => Ok(MathNode::Accent {
+                chr: "\u{0303}",
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
             }),
             "overbrace" => Ok(MathNode::GroupChr {
                 top: true,
                 chr: "\u{23DE}",
-                body: self.parse_arg_nodes(depth + 1, style)?,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
                 lim: None,
             }),
             "underbrace" => Ok(MathNode::GroupChr {
                 top: false,
                 chr: "\u{23DF}",
-                body: self.parse_arg_nodes(depth + 1, style)?,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
                 lim: None,
             }),
             "overset" => {
-                let lim = self.parse_arg_nodes(depth + 1, style)?;
-                let base = self.parse_arg_nodes(depth + 1, style)?;
+                let lim = self.parse_arg_nodes(depth + 1, fmt)?;
+                let base = self.parse_arg_nodes(depth + 1, fmt)?;
                 Ok(MathNode::Lim {
                     upper: true,
                     base,
@@ -885,40 +1010,83 @@ impl<'a> Parser<'a> {
                 })
             }
             "underset" => {
-                let lim = self.parse_arg_nodes(depth + 1, style)?;
-                let base = self.parse_arg_nodes(depth + 1, style)?;
+                let lim = self.parse_arg_nodes(depth + 1, fmt)?;
+                let base = self.parse_arg_nodes(depth + 1, fmt)?;
                 Ok(MathNode::Lim {
                     upper: false,
                     base,
                     lim,
                 })
             }
-            "boxed" => Ok(MathNode::Boxed(self.parse_arg_nodes(depth + 1, style)?)),
-            "phantom" => Ok(MathNode::Phantom(self.parse_arg_nodes(depth + 1, style)?)),
-            "text" | "textrm" | "mbox" => self.parse_text_arg(depth + 1),
+            "boxed" => Ok(MathNode::BorderBox {
+                kind: BorderBoxKind::Boxed,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "cancel" => Ok(MathNode::BorderBox {
+                kind: BorderBoxKind::Cancel,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "bcancel" => Ok(MathNode::BorderBox {
+                kind: BorderBoxKind::Bcancel,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "xcancel" => Ok(MathNode::BorderBox {
+                kind: BorderBoxKind::Xcancel,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "sout" => Ok(MathNode::BorderBox {
+                kind: BorderBoxKind::Sout,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "phantom" => Ok(MathNode::Phantom {
+                kind: PhantomKind::Phantom,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "hphantom" => Ok(MathNode::Phantom {
+                kind: PhantomKind::HPhantom,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "vphantom" => Ok(MathNode::Phantom {
+                kind: PhantomKind::VPhantom,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "smash" => Ok(MathNode::Phantom {
+                kind: PhantomKind::Smash,
+                body: self.parse_arg_nodes(depth + 1, fmt)?,
+            }),
+            "color" | "textcolor" => {
+                let color_name = self.read_braced_ident("color")?;
+                let rgb = parse_latex_color(&color_name).ok_or_else(|| {
+                    err_at(start, format!("unsupported LaTeX color `{color_name}`"))
+                })?;
+                Ok(MathNode::Group(
+                    self.parse_arg_nodes(depth + 1, fmt.with_color(rgb))?,
+                ))
+            }
+            "text" | "textrm" | "mbox" => self.parse_text_arg(depth + 1, fmt.color),
             "mathrm" | "operatorname" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, MathRunStyle::Plain)?,
+                self.parse_arg_nodes(depth + 1, fmt.with_style(MathRunStyle::Plain))?,
             )),
             "mathbf" | "boldsymbol" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, style.with_bold())?,
+                self.parse_arg_nodes(depth + 1, fmt.with_bold())?,
             )),
             "mathit" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, style.with_italic())?,
+                self.parse_arg_nodes(depth + 1, fmt.with_italic())?,
             )),
             "mathbb" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, MathRunStyle::DoubleStruck)?,
+                self.parse_arg_nodes(depth + 1, fmt.with_style(MathRunStyle::DoubleStruck))?,
             )),
             "mathcal" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, MathRunStyle::Script)?,
+                self.parse_arg_nodes(depth + 1, fmt.with_style(MathRunStyle::Script))?,
             )),
             "mathsf" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, MathRunStyle::SansSerif)?,
+                self.parse_arg_nodes(depth + 1, fmt.with_style(MathRunStyle::SansSerif))?,
             )),
             "mathtt" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, MathRunStyle::Monospace)?,
+                self.parse_arg_nodes(depth + 1, fmt.with_style(MathRunStyle::Monospace))?,
             )),
             "mathfrak" => Ok(MathNode::Group(
-                self.parse_arg_nodes(depth + 1, MathRunStyle::Fraktur)?,
+                self.parse_arg_nodes(depth + 1, fmt.with_style(MathRunStyle::Fraktur))?,
             )),
             "right" | "middle" | "end" | "\\" => {
                 Err(err_at(start, format!("unexpected `\\{cmd}` outside block")))
@@ -930,7 +1098,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_text_arg(&mut self, depth: usize) -> Result<MathNode, LatexError> {
+    fn parse_text_arg(
+        &mut self,
+        depth: usize,
+        color: Option<[u8; 3]>,
+    ) -> Result<MathNode, LatexError> {
         Self::check_depth(depth, self.pos)?;
         self.skip_ws();
         let start = self.pos;
@@ -940,7 +1112,10 @@ impl<'a> Parser<'a> {
                 .ok_or_else(|| err_at(start, "expected `{...}` argument for `\\text`"))?;
             return Ok(MathNode::Run {
                 text: ch.to_string(),
-                style: MathRunStyle::Text,
+                fmt: RunFormat {
+                    style: MathRunStyle::Text,
+                    color,
+                },
             });
         }
         self.pos += 1;
@@ -962,7 +1137,10 @@ impl<'a> Parser<'a> {
                 if brace_depth == 0 {
                     return Ok(MathNode::Run {
                         text: buf,
-                        style: MathRunStyle::Text,
+                        fmt: RunFormat {
+                            style: MathRunStyle::Text,
+                            color,
+                        },
                     });
                 }
                 buf.push('}');
@@ -973,7 +1151,7 @@ impl<'a> Parser<'a> {
         Err(err_at(start, "unclosed `{` in `\\text`"))
     }
 
-    fn parse_radical(&mut self, depth: usize, style: MathRunStyle) -> Result<MathNode, LatexError> {
+    fn parse_radical(&mut self, depth: usize, fmt: RunFormat) -> Result<MathNode, LatexError> {
         Self::check_depth(depth + 1, self.pos)?;
         self.skip_ws();
         let deg = if self.rest().starts_with('[') {
@@ -985,14 +1163,14 @@ impl<'a> Parser<'a> {
             } else {
                 let mut sub = Parser::new(raw_deg);
                 sub.nodes = self.nodes;
-                let parsed = sub.parse_sequence(depth + 1, style, StopKind::Eof)?;
+                let parsed = sub.parse_sequence(depth + 1, fmt, StopKind::Eof)?;
                 self.nodes = sub.nodes;
                 Some(parsed)
             }
         } else {
             None
         };
-        let body = self.parse_arg_nodes(depth + 1, style)?;
+        let body = self.parse_arg_nodes(depth + 1, fmt)?;
         Ok(MathNode::Radical { deg, body })
     }
 
@@ -1023,7 +1201,7 @@ impl<'a> Parser<'a> {
     fn parse_nary(
         &mut self,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
         chr: &'static str,
         default_und_ovr: bool,
     ) -> Result<MathNode, LatexError> {
@@ -1047,18 +1225,18 @@ impl<'a> Parser<'a> {
                     return Err(err_at(self.pos, "double subscript on n-ary operator"));
                 }
                 self.pos += 1;
-                sub = Some(self.parse_arg_nodes(depth + 1, style)?);
+                sub = Some(self.parse_arg_nodes(depth + 1, fmt)?);
             } else if self.rest().starts_with('^') {
                 if sup.is_some() {
                     return Err(err_at(self.pos, "double superscript on n-ary operator"));
                 }
                 self.pos += 1;
-                sup = Some(self.parse_arg_nodes(depth + 1, style)?);
+                sup = Some(self.parse_arg_nodes(depth + 1, fmt)?);
             } else {
                 break;
             }
         }
-        let body = self.parse_nary_body(depth + 1, style)?;
+        let body = self.parse_nary_body(depth + 1, fmt)?;
         Ok(MathNode::Nary {
             chr,
             und_ovr,
@@ -1071,7 +1249,7 @@ impl<'a> Parser<'a> {
     fn parse_nary_body(
         &mut self,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<Vec<MathNode>, LatexError> {
         Self::check_depth(depth, self.pos)?;
         let mut body = Vec::new();
@@ -1096,8 +1274,8 @@ impl<'a> Parser<'a> {
                 }
                 paren_depth -= 1;
             }
-            let item = self.parse_scripted_atom(depth, style)?;
-            if let Some(handled) = self.try_attach_prescript(&mut body, item, depth, style)? {
+            let item = self.parse_scripted_atom(depth, fmt)?;
+            if let Some(handled) = self.try_attach_prescript(&mut body, item, depth, fmt)? {
                 body.push(handled);
             }
         }
@@ -1174,14 +1352,14 @@ impl<'a> Parser<'a> {
     fn parse_delimited(
         &mut self,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<MathNode, LatexError> {
         Self::check_depth(depth + 1, self.pos)?;
         let beg = self.parse_delim_token()?;
         let mut segments = Vec::new();
         let mut sep = "|";
         loop {
-            let seg = self.parse_sequence(depth + 1, style, StopKind::RightDelim)?;
+            let seg = self.parse_sequence(depth + 1, fmt, StopKind::RightDelim)?;
             segments.push(seg);
             let Some((cmd, start)) = self.read_command_name() else {
                 return Err(err_at(
@@ -1234,7 +1412,7 @@ impl<'a> Parser<'a> {
     fn parse_environment(
         &mut self,
         depth: usize,
-        style: MathRunStyle,
+        fmt: RunFormat,
     ) -> Result<MathNode, LatexError> {
         Self::check_depth(depth + 1, self.pos)?;
         let start = self.pos;
@@ -1249,7 +1427,7 @@ impl<'a> Parser<'a> {
         let mut rows: Vec<Vec<Vec<MathNode>>> = Vec::new();
         let mut current_row: Vec<Vec<MathNode>> = Vec::new();
         loop {
-            let cell = self.parse_sequence(depth + 1, style, StopKind::CellDelim(env.as_str()))?;
+            let cell = self.parse_sequence(depth + 1, fmt, StopKind::CellDelim(env.as_str()))?;
             current_row.push(cell);
             self.skip_ws();
             if self.rest().starts_with('&') {
@@ -1290,7 +1468,10 @@ impl<'a> Parser<'a> {
         }
         self.bump_node(start)?;
 
-        if env == "aligned" {
+        if matches!(
+            env.as_str(),
+            "aligned" | "align" | "align*" | "eqnarray" | "eqnarray*"
+        ) {
             let eq_rows = rows
                 .into_iter()
                 .map(|cells| {
@@ -1368,7 +1549,7 @@ pub fn latex_to_omml(
     }
 
     let mut parser = Parser::new(source);
-    let nodes = parser.parse_sequence(0, MathRunStyle::Default, StopKind::Eof)?;
+    let nodes = parser.parse_sequence(0, RunFormat::default(), StopKind::Eof)?;
     if nodes.is_empty() {
         return Err(err_at(0, "empty LaTeX equation"));
     }
@@ -1497,7 +1678,51 @@ fn build_rpr(style: MathRunStyle, alloc: &mut NodeIdAllocator) -> Option<OoxmlNo
     Some(omml_node("rPr", Vec::new(), children, alloc))
 }
 
-fn build_math_run(text: &str, style: MathRunStyle, alloc: &mut NodeIdAllocator) -> OoxmlNode {
+fn wml_elem(
+    id: NodeId,
+    local_name: &str,
+    attributes: Vec<OoxmlAttribute>,
+    children: Vec<OoxmlNode>,
+) -> Arc<OoxmlElement> {
+    Arc::new(OoxmlElement {
+        id,
+        kind: NodeKind::Generic,
+        prefix_tag: PrefixTag::W,
+        namespace: XmlNamespace::Wml,
+        local_name: Arc::from(local_name),
+        meta: None,
+        attributes: attributes.into_boxed_slice(),
+        children: children.into_boxed_slice(),
+    })
+}
+
+fn wml_val_attr(val: &str) -> OoxmlAttribute {
+    OoxmlAttribute {
+        namespace: XmlNamespace::Wml,
+        local_name: Arc::from("val"),
+        prefix: Some(Arc::from("w")),
+        value: Box::from(val),
+    }
+}
+
+fn build_w_rpr_color(color: Option<[u8; 3]>, alloc: &mut NodeIdAllocator) -> Option<OoxmlNode> {
+    let [r, g, b] = color?;
+    let hex = format!("{r:02X}{g:02X}{b:02X}");
+    let color_node = OoxmlNode::Element(wml_elem(
+        alloc.alloc(),
+        "color",
+        vec![wml_val_attr(&hex)],
+        Vec::new(),
+    ));
+    Some(OoxmlNode::Element(wml_elem(
+        alloc.alloc(),
+        "rPr",
+        Vec::new(),
+        vec![color_node],
+    )))
+}
+
+fn build_math_run(text: &str, fmt: RunFormat, alloc: &mut NodeIdAllocator) -> OoxmlNode {
     let t_leaf = Arc::new(OoxmlText {
         id: alloc.alloc(),
         value: text.into(),
@@ -1512,40 +1737,43 @@ fn build_math_run(text: &str, style: MathRunStyle, alloc: &mut NodeIdAllocator) 
         });
     }
     let t_elem = omml_node("t", t_attrs, vec![OoxmlNode::Text(t_leaf)], alloc);
-    let mut r_children = Vec::with_capacity(2);
-    if let Some(rpr) = build_rpr(style, alloc) {
+    let mut r_children = Vec::with_capacity(3);
+    if let Some(rpr) = build_rpr(fmt.style, alloc) {
         r_children.push(rpr);
+    }
+    if let Some(wrpr) = build_w_rpr_color(fmt.color, alloc) {
+        r_children.push(wrpr);
     }
     r_children.push(t_elem);
     omml_node("r", Vec::new(), r_children, alloc)
 }
 
 fn flush_pending_run(
-    pending: &mut Option<(String, MathRunStyle)>,
+    pending: &mut Option<(String, RunFormat)>,
     out: &mut Vec<OoxmlNode>,
     alloc: &mut NodeIdAllocator,
 ) {
-    if let Some((text, style)) = pending.take()
+    if let Some((text, fmt)) = pending.take()
         && !text.is_empty()
     {
-        out.push(build_math_run(&text, style, alloc));
+        out.push(build_math_run(&text, fmt, alloc));
     }
 }
 
 fn build_omml_nodes(nodes: &[MathNode], alloc: &mut NodeIdAllocator) -> Vec<OoxmlNode> {
     let mut out = Vec::new();
-    let mut pending: Option<(String, MathRunStyle)> = None;
+    let mut pending: Option<(String, RunFormat)> = None;
     for node in nodes {
         match node {
-            MathNode::Run { text, style } => {
-                if let Some((buf, prev_style)) = &mut pending
-                    && *prev_style == *style
+            MathNode::Run { text, fmt } => {
+                if let Some((buf, prev_fmt)) = &mut pending
+                    && *prev_fmt == *fmt
                 {
                     buf.push_str(text);
                     continue;
                 }
                 flush_pending_run(&mut pending, &mut out, alloc);
-                pending = Some((text.clone(), *style));
+                pending = Some((text.clone(), *fmt));
             }
             MathNode::Group(inner) => {
                 flush_pending_run(&mut pending, &mut out, alloc);
@@ -1569,7 +1797,14 @@ fn build_omml_container(local: &str, nodes: &[MathNode], alloc: &mut NodeIdAlloc
 
 fn build_omml_single(node: &MathNode, alloc: &mut NodeIdAllocator) -> OoxmlNode {
     match node {
-        MathNode::Func(name) => build_math_run(name, MathRunStyle::Plain, alloc),
+        MathNode::Func { name, color } => build_math_run(
+            name,
+            RunFormat {
+                style: MathRunStyle::Plain,
+                color: *color,
+            },
+            alloc,
+        ),
         MathNode::Fraction { num, den, no_bar } => build_omml_fraction(num, den, *no_bar, alloc),
         MathNode::Radical { deg, body } => build_omml_radical(deg.as_deref(), body, alloc),
         MathNode::Script { base, sub, sup } => {
@@ -1647,22 +1882,67 @@ fn build_omml_single(node: &MathNode, alloc: &mut NodeIdAllocator) -> OoxmlNode 
             ],
             alloc,
         ),
-        MathNode::Boxed(inner) => omml_node(
-            "borderBox",
-            Vec::new(),
-            vec![build_omml_container("e", inner, alloc)],
-            alloc,
-        ),
-        MathNode::Phantom(inner) => omml_node(
-            "phant",
-            Vec::new(),
-            vec![build_omml_container("e", inner, alloc)],
-            alloc,
-        ),
-        MathNode::Run { text, style } => build_math_run(text, *style, alloc),
+        MathNode::BorderBox { kind, body } => build_omml_border_box(*kind, body, alloc),
+        MathNode::Phantom { kind, body } => build_omml_phantom(*kind, body, alloc),
+        MathNode::Run { text, fmt } => build_math_run(text, *fmt, alloc),
         MathNode::Group(inner) => build_omml_container("box", inner, alloc),
-        MathNode::EmptyGroup => build_math_run("", MathRunStyle::Default, alloc),
+        MathNode::EmptyGroup => build_math_run("", RunFormat::default(), alloc),
     }
+}
+
+fn build_omml_border_box(
+    kind: BorderBoxKind,
+    body: &[MathNode],
+    alloc: &mut NodeIdAllocator,
+) -> OoxmlNode {
+    let mut children = Vec::with_capacity(2);
+    if kind != BorderBoxKind::Boxed {
+        let mut pr = vec![
+            omml_val_child("hideTop", "1", alloc),
+            omml_val_child("hideBot", "1", alloc),
+            omml_val_child("hideLeft", "1", alloc),
+            omml_val_child("hideRight", "1", alloc),
+        ];
+        match kind {
+            BorderBoxKind::Boxed => {}
+            BorderBoxKind::Cancel => pr.push(omml_val_child("strikeBLTR", "1", alloc)),
+            BorderBoxKind::Bcancel => pr.push(omml_val_child("strikeTLBR", "1", alloc)),
+            BorderBoxKind::Xcancel => {
+                pr.push(omml_val_child("strikeBLTR", "1", alloc));
+                pr.push(omml_val_child("strikeTLBR", "1", alloc));
+            }
+            BorderBoxKind::Sout => pr.push(omml_val_child("strikeH", "1", alloc)),
+        }
+        children.push(omml_node("borderBoxPr", Vec::new(), pr, alloc));
+    }
+    children.push(build_omml_container("e", body, alloc));
+    omml_node("borderBox", Vec::new(), children, alloc)
+}
+
+fn build_omml_phantom(
+    kind: PhantomKind,
+    body: &[MathNode],
+    alloc: &mut NodeIdAllocator,
+) -> OoxmlNode {
+    let mut children = Vec::with_capacity(2);
+    let pr = match kind {
+        PhantomKind::Phantom => Vec::new(),
+        PhantomKind::HPhantom => vec![
+            omml_val_child("zeroAsc", "1", alloc),
+            omml_val_child("zeroDesc", "1", alloc),
+        ],
+        PhantomKind::VPhantom => vec![omml_val_child("zeroWid", "1", alloc)],
+        PhantomKind::Smash => vec![
+            omml_val_child("show", "1", alloc),
+            omml_val_child("zeroAsc", "1", alloc),
+            omml_val_child("zeroDesc", "1", alloc),
+        ],
+    };
+    if !pr.is_empty() {
+        children.push(omml_node("phantPr", Vec::new(), pr, alloc));
+    }
+    children.push(build_omml_container("e", body, alloc));
+    omml_node("phant", Vec::new(), children, alloc)
 }
 
 fn build_omml_fraction(
@@ -2057,42 +2337,90 @@ fn emit_omml_node(el: &OoxmlElement, depth: usize, ctx: &mut ReverseCtx) {
                 }
             }
         }
-        "borderBox" => {
-            let inner = find_child(el, "e")
-                .map(|e| emit_sub_to_string(e, depth, ctx))
-                .unwrap_or_default();
-            ctx.push_str(r"\boxed");
-            ctx.push_wrapped_arg(&inner);
-        }
-        "phant" => {
-            let inner = find_child(el, "e")
-                .map(|e| emit_sub_to_string(e, depth, ctx))
-                .unwrap_or_default();
-            ctx.push_str(r"\phantom");
-            ctx.push_wrapped_arg(&inner);
-        }
+        "borderBox" => emit_border_box_latex(el, depth, ctx),
+        "phant" => emit_phantom_latex(el, depth, ctx),
         _ => emit_omml_children(el, depth, ctx),
     }
+}
+
+fn emit_border_box_latex(el: &OoxmlElement, depth: usize, ctx: &mut ReverseCtx) {
+    let inner = find_child(el, "e")
+        .map(|e| emit_sub_to_string(e, depth, ctx))
+        .unwrap_or_default();
+    let pr = find_child(el, "borderBoxPr");
+    let flag = |name: &str| pr.and_then(|p| find_child(p, name)).is_some_and(on_off_attr);
+    let all_hidden =
+        flag("hideTop") && flag("hideBot") && flag("hideLeft") && flag("hideRight");
+    let macro_name = if all_hidden && flag("strikeBLTR") && flag("strikeTLBR") {
+        r"\xcancel"
+    } else if all_hidden && flag("strikeBLTR") {
+        r"\cancel"
+    } else if all_hidden && flag("strikeTLBR") {
+        r"\bcancel"
+    } else if all_hidden && flag("strikeH") {
+        r"\sout"
+    } else {
+        r"\boxed"
+    };
+    ctx.push_str(macro_name);
+    ctx.push_wrapped_arg(&inner);
+}
+
+fn emit_phantom_latex(el: &OoxmlElement, depth: usize, ctx: &mut ReverseCtx) {
+    let inner = find_child(el, "e")
+        .map(|e| emit_sub_to_string(e, depth, ctx))
+        .unwrap_or_default();
+    let pr = find_child(el, "phantPr");
+    let flag = |name: &str| pr.and_then(|p| find_child(p, name)).is_some_and(on_off_attr);
+    let show = flag("show");
+    let zero_wid = flag("zeroWid");
+    let zero_asc = flag("zeroAsc");
+    let zero_desc = flag("zeroDesc");
+    let macro_name = if show && (zero_asc || zero_desc) {
+        r"\smash"
+    } else if !show && zero_wid && !zero_asc && !zero_desc {
+        r"\vphantom"
+    } else if !show && !zero_wid && (zero_asc || zero_desc) {
+        r"\hphantom"
+    } else {
+        r"\phantom"
+    };
+    ctx.push_str(macro_name);
+    ctx.push_wrapped_arg(&inner);
 }
 
 fn emit_math_run_latex(el: &OoxmlElement, ctx: &mut ReverseCtx) {
     let mut raw = String::new();
     let mut nor = false;
+    let mut lit = false;
     let mut sty: Option<&str> = None;
     let mut scr: Option<&str> = None;
     let mut has_aln = false;
+    let mut color_hex: Option<&str> = None;
 
     for ch in &el.children {
         let OoxmlNode::Element(ce) = ch else {
             continue;
         };
+        if ce.namespace == XmlNamespace::Wml && ce.local_name.as_ref() == "rPr" {
+            if let Some(c_el) = find_child(ce, "color")
+                && let Some(v) = val_attr(c_el)
+                && !v.trim().eq_ignore_ascii_case("auto")
+            {
+                color_hex = Some(v.trim());
+            }
+            continue;
+        }
         match ce.local_name.as_ref() {
             "t" => raw.push_str(&collect_text_of(ce)),
             "rPr" => {
-                if find_child(ce, "nor").is_some() {
+                if find_child(ce, "nor").is_some_and(on_off_attr) {
                     nor = true;
                 }
-                if find_child(ce, "aln").is_some() {
+                if find_child(ce, "lit").is_some_and(on_off_attr) {
+                    lit = true;
+                }
+                if find_child(ce, "aln").is_some_and(on_off_attr) {
                     has_aln = true;
                 }
                 sty = find_child(ce, "sty").and_then(val_attr);
@@ -2108,9 +2436,30 @@ fn emit_math_run_latex(el: &OoxmlElement, ctx: &mut ReverseCtx) {
         return;
     }
 
+    let mut body_ctx = ReverseCtx::new();
+    emit_styled_run_body(&raw, nor, lit, sty, scr, &mut body_ctx);
+    if let Some(hex) = color_hex
+        && let Some(color_tok) = color_hex_to_latex(hex)
+    {
+        ctx.push_str(r"\color");
+        ctx.push_wrapped_arg(&color_tok);
+        ctx.push_wrapped_arg(&body_ctx.out);
+    } else {
+        ctx.push_str(&body_ctx.out);
+    }
+}
+
+fn emit_styled_run_body(
+    raw: &str,
+    nor: bool,
+    lit: bool,
+    sty: Option<&str>,
+    scr: Option<&str>,
+    ctx: &mut ReverseCtx,
+) {
     if nor {
         ctx.push_str(r"\text");
-        ctx.push_wrapped_arg(&escape_latex_text(&raw));
+        ctx.push_wrapped_arg(&escape_latex_text(raw));
         return;
     }
     if let Some(script_macro) = scr.and_then(|s| match s {
@@ -2122,44 +2471,49 @@ fn emit_math_run_latex(el: &OoxmlElement, ctx: &mut ReverseCtx) {
         _ => None,
     }) {
         let mut inner = ReverseCtx::new();
-        emit_math_text_latex(&raw, true, &mut inner);
+        emit_math_text_latex(raw, true, &mut inner);
         ctx.push_str(script_macro);
         ctx.push_wrapped_arg(&inner.out);
         return;
     }
 
-    match sty {
+    let eff_sty = match sty {
+        Some(s) => Some(s),
+        None if lit => Some("p"),
+        None => None,
+    };
+    match eff_sty {
         Some("b") => {
             let mut inner = ReverseCtx::new();
-            emit_math_text_latex(&raw, true, &mut inner);
+            emit_math_text_latex(raw, true, &mut inner);
             ctx.push_str(r"\mathbf");
             ctx.push_wrapped_arg(&inner.out);
         }
         Some("bi") => {
             let mut inner = ReverseCtx::new();
-            emit_math_text_latex(&raw, true, &mut inner);
+            emit_math_text_latex(raw, true, &mut inner);
             ctx.push_str(r"\mathbf{\mathit{");
             ctx.out.push_str(&inner.out);
             ctx.out.push_str("}}");
         }
         Some("i") => {
             let mut inner = ReverseCtx::new();
-            emit_math_text_latex(&raw, true, &mut inner);
+            emit_math_text_latex(raw, true, &mut inner);
             ctx.push_str(r"\mathit");
             ctx.push_wrapped_arg(&inner.out);
         }
         Some("p") => {
-            if MATH_FUNCTIONS.contains(&raw.as_str()) {
+            if MATH_FUNCTIONS.contains(&raw) {
                 ctx.push_str("\\");
-                ctx.out.push_str(&raw);
+                ctx.out.push_str(raw);
             } else {
                 let mut inner = ReverseCtx::new();
-                emit_math_text_latex(&raw, true, &mut inner);
+                emit_math_text_latex(raw, true, &mut inner);
                 ctx.push_str(r"\mathrm");
                 ctx.push_wrapped_arg(&inner.out);
             }
         }
-        _ => emit_math_text_latex(&raw, true, ctx),
+        _ => emit_math_text_latex(raw, true, ctx),
     }
 }
 
@@ -2420,6 +2774,10 @@ fn emit_delim_latex(el: &OoxmlElement, depth: usize, ctx: &mut ReverseCtx) {
         .and_then(|p| find_child(p, "sepChr"))
         .and_then(val_attr)
         .unwrap_or("|");
+    let grow = pr
+        .and_then(|p| find_child(p, "grow"))
+        .map(on_off_attr)
+        .unwrap_or(true);
     let e_children: Vec<&OoxmlElement> = el
         .children
         .iter()
@@ -2466,6 +2824,22 @@ fn emit_delim_latex(el: &OoxmlElement, depth: usize, ctx: &mut ReverseCtx) {
             emit_matrix_latex(inner_elem, env_name, depth + 1, ctx);
             return;
         }
+    }
+
+    if !grow {
+        if !beg.is_empty() {
+            ctx.push_str(&delim_char_to_latex(beg));
+        }
+        for (idx, seg) in e_children.iter().enumerate() {
+            if idx > 0 && !sep.is_empty() {
+                ctx.push_str(&delim_char_to_latex(sep));
+            }
+            emit_omml_children(seg, depth + 1, ctx);
+        }
+        if !end.is_empty() {
+            ctx.push_str(&delim_char_to_latex(end));
+        }
+        return;
     }
 
     ctx.push_str(r"\left");
@@ -2571,8 +2945,14 @@ fn emit_accent_latex(el: &OoxmlElement, depth: usize, ctx: &mut ReverseCtx) {
     let body = find_child(el, "e")
         .map(|e| emit_sub_to_string(e, depth, ctx))
         .unwrap_or_default();
+    let is_wide = body.chars().count() > 1 && !is_bare_script_token(&body);
+    let final_cmd = match cmd {
+        "hat" if is_wide => "widehat",
+        "tilde" if is_wide => "widetilde",
+        other => other,
+    };
     ctx.push_str("\\");
-    ctx.out.push_str(cmd);
+    ctx.out.push_str(final_cmd);
     ctx.push_wrapped_arg(&body);
 }
 
@@ -2599,14 +2979,33 @@ fn emit_group_chr_latex(
         .and_then(|p| find_child(p, "pos"))
         .and_then(val_attr)
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("top"));
+    let chr = pr
+        .and_then(|p| find_child(p, "chr"))
+        .and_then(val_attr)
+        .map(str::trim)
+        .unwrap_or("");
     let body = find_child(el, "e")
         .map(|e| emit_sub_to_string(e, depth, ctx))
         .unwrap_or_default();
-    ctx.push_str(if is_top {
-        r"\overbrace"
-    } else {
-        r"\underbrace"
-    });
+    let macro_name = match chr {
+        "\u{0302}" | "^" | "\u{02C6}" if is_top => r"\widehat",
+        "\u{0303}" | "~" | "\u{02DC}" if is_top => r"\widetilde",
+        "_" | "\u{203E}" | "-" | "─" | "―" => {
+            if is_top {
+                r"\overline"
+            } else {
+                r"\underline"
+            }
+        }
+        _ => {
+            if is_top {
+                r"\overbrace"
+            } else {
+                r"\underbrace"
+            }
+        }
+    };
+    ctx.push_str(macro_name);
     ctx.push_wrapped_arg(&body);
     if let Some((lim_str, upper)) = lim
         && !lim_str.is_empty()
@@ -2647,6 +3046,63 @@ fn single_non_pr_element(el: &OoxmlElement) -> Option<&OoxmlElement> {
         }
     }
     found
+}
+
+const LATEX_NAMED_COLORS: &[(&str, [u8; 3])] = &[
+    ("black", [0, 0, 0]),
+    ("white", [255, 255, 255]),
+    ("red", [255, 0, 0]),
+    ("green", [0, 128, 0]),
+    ("blue", [0, 0, 255]),
+    ("cyan", [0, 255, 255]),
+    ("magenta", [255, 0, 255]),
+    ("yellow", [255, 255, 0]),
+    ("orange", [255, 165, 0]),
+    ("purple", [128, 0, 128]),
+    ("gray", [128, 128, 128]),
+    ("grey", [128, 128, 128]),
+    ("brown", [165, 42, 42]),
+    ("lime", [0, 255, 0]),
+    ("olive", [128, 128, 0]),
+    ("teal", [0, 128, 128]),
+    ("navy", [0, 0, 128]),
+    ("maroon", [128, 0, 0]),
+    ("silver", [192, 192, 192]),
+];
+
+fn parse_latex_color(spec: &str) -> Option<[u8; 3]> {
+    let trimmed = spec.trim();
+    if let Some((_, rgb)) = LATEX_NAMED_COLORS
+        .iter()
+        .find(|&&(name, _)| name.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(*rgb);
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+fn color_hex_to_latex(val: &str) -> Option<String> {
+    let hex = val.trim().strip_prefix('#').unwrap_or(val.trim());
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    if let Some((name, _)) = LATEX_NAMED_COLORS
+        .iter()
+        .find(|&&(_, rgb)| rgb == [r, g, b])
+    {
+        return Some((*name).to_owned());
+    }
+    Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 
 fn find_child<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a OoxmlElement> {
@@ -3022,5 +3478,136 @@ mod tests {
         let reparsed = latex_to_omml(&emitted, false, &mut alloc).expect("reparse raw bi");
         let xml_back = crate::serialize_ooxml_element(&reparsed).expect("xml_back");
         assert!(xml_back.contains(r#"m:val="bi""#), "got: {xml_back}");
+    }
+
+    #[test]
+    fn task_4_3_bidirectional_latex_omml_parity_and_bounds() {
+        use super::{omml_node, omml_val_child};
+
+        let mut alloc = NodeIdAllocator::new();
+        let round_trip_cases = [
+            (r"\begin{cases} x^2 & x \geq 0 \\ -x & x < 0 \end{cases}", true),
+            (r"\begin{aligned} a &= 1 \\ b + c &= 2 \end{aligned}", true),
+            (r"\begin{align*} x &= y + 1 \\ z &= 0 \end{align*}", true),
+            (r"\begin{eqnarray} f(x) &= x^2 \\ g(x) &= 2x \end{eqnarray}", true),
+            (r"\phantom{x} + \hphantom{xy} + \vphantom{z} + \smash{w}", false),
+            (
+                r"\boxed{a+b} + \cancel{x} + \bcancel{y} + \xcancel{z} + \sout{w}",
+                false,
+            ),
+            (
+                r"\color{red}{a+b} + \textcolor{#123456}{c} + {\color{blue} d}",
+                false,
+            ),
+            (
+                r"\hat{x} + \tilde{y} + \bar{z} + \vec{v} + \dot{q} + \ddot{q} + \overline{ab} + \underline{cd} + \widehat{abc} + \widetilde{xyz}",
+                false,
+            ),
+            (
+                r"\left[ \frac{a}{b} \right] + \left\{ x + 1 \right. + \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix} + \begin{bmatrix} a \\ b \end{bmatrix} + \begin{Bmatrix} c \end{Bmatrix} + \begin{vmatrix} d \end{vmatrix} + \begin{Vmatrix} e \end{Vmatrix} + \begin{matrix} 1 & 0 \\ 0 & 1 \end{matrix}",
+                false,
+            ),
+            (
+                r"\left[ \begin{matrix} 1 & 2 \\ 3 & 4 \end{matrix} \right)",
+                false,
+            ),
+        ];
+
+        for (src, display) in round_trip_cases {
+            let omml = latex_to_omml(src, display, &mut alloc)
+                .unwrap_or_else(|e| panic!("failed on `{src}`: {e}"));
+            let back = omml_to_latex(&omml);
+            assert!(!back.is_empty(), "empty reverse output for `{src}`");
+            let reparsed = latex_to_omml(&back, display, &mut alloc)
+                .unwrap_or_else(|e| panic!("reparse failed on `{back}` (from `{src}`): {e}"));
+            assert_eq!(
+                omml_to_latex(&reparsed),
+                back,
+                "round-trip mismatch for `{src}`"
+            );
+        }
+
+        // Verify exact OMML XML tags for key Task 4.3 constructs.
+        let phant_xml = crate::serialize_ooxml_element(
+            &latex_to_omml(r"\hphantom{x} + \vphantom{y} + \smash{z}", false, &mut alloc).unwrap(),
+        )
+        .unwrap();
+        assert!(phant_xml.contains("m:zeroAsc"));
+        assert!(phant_xml.contains("m:zeroDesc"));
+        assert!(phant_xml.contains("m:zeroWid"));
+        assert!(phant_xml.contains("m:show"));
+
+        let cancel_xml = crate::serialize_ooxml_element(
+            &latex_to_omml(r"\xcancel{x} + \sout{y}", false, &mut alloc).unwrap(),
+        )
+        .unwrap();
+        assert!(cancel_xml.contains("m:strikeBLTR"));
+        assert!(cancel_xml.contains("m:strikeTLBR"));
+        assert!(cancel_xml.contains("m:strikeH"));
+        assert!(cancel_xml.contains("m:hideTop"));
+
+        let color_xml = crate::serialize_ooxml_element(
+            &latex_to_omml(r"\color{red}{x}", false, &mut alloc).unwrap(),
+        )
+        .unwrap();
+        assert!(color_xml.contains(r#"w:val="FF0000""#));
+
+        // m:dPr/m:grow="0" emits non-stretching delimiters without \left/\right.
+        let fixed_delim = omml_node(
+            "oMath",
+            Vec::new(),
+            vec![omml_node(
+                "d",
+                Vec::new(),
+                vec![
+                    omml_node(
+                        "dPr",
+                        Vec::new(),
+                        vec![
+                            omml_val_child("begChr", "[", &mut alloc),
+                            omml_val_child("endChr", "]", &mut alloc),
+                            omml_val_child("grow", "0", &mut alloc),
+                        ],
+                        &mut alloc,
+                    ),
+                    omml_node(
+                        "e",
+                        Vec::new(),
+                        vec![omml_node(
+                            "r",
+                            Vec::new(),
+                            vec![omml_node(
+                                "t",
+                                Vec::new(),
+                                vec![OoxmlNode::Text(Arc::new(OoxmlText {
+                                    id: alloc.alloc(),
+                                    value: "x".into(),
+                                }))],
+                                &mut alloc,
+                            )],
+                            &mut alloc,
+                        )],
+                        &mut alloc,
+                    ),
+                ],
+                &mut alloc,
+            )],
+            &mut alloc,
+        );
+        let OoxmlNode::Element(fixed_el) = fixed_delim else {
+            panic!("expected element");
+        };
+        assert_eq!(omml_to_latex(&fixed_el), "[x]");
+
+        // Color error & boundary checks.
+        assert!(latex_to_omml(r"\color{notacolor}{x}", false, &mut alloc).is_err());
+        let over_depth = format!(
+            "{}x{}",
+            r"\boxed{".repeat(MAX_LATEX_DEPTH + 1),
+            "}".repeat(MAX_LATEX_DEPTH + 1)
+        );
+        assert!(latex_to_omml(&over_depth, false, &mut alloc).is_err());
+        let over_nodes = r"\cancel{a}".repeat(MAX_LATEX_NODES);
+        assert!(latex_to_omml(&over_nodes, false, &mut alloc).is_err());
     }
 }

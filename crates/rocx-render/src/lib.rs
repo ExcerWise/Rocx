@@ -4206,4 +4206,95 @@ mod tests {
         let ring_px = [t1.pixels[r_idx], t1.pixels[r_idx + 1], t1.pixels[r_idx + 2]];
         assert!(ring_px[0] > 190 && ring_px[1] < 70, "expected red doughnut ring at ({ring_sample_x},{cy}): {ring_px:?}");
     }
+
+    #[test]
+    fn task_4_3_omml_border_box_strikes_and_colored_runs_rasterize_deterministically() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_paint_ir::{PaintOptions, paint_document_layout};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+        use super::FontRegistryGlyphProvider;
+
+        const OMML_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:m="{OMML_NS}">
+  <w:body>
+    <w:p>
+      <m:oMathPara>
+        <m:oMath>
+          <m:borderBox>
+            <m:borderBoxPr>
+              <m:hideTop m:val="1"/><m:hideBot m:val="1"/>
+              <m:hideLeft m:val="1"/><m:hideRight m:val="1"/>
+              <m:strikeBLTR m:val="1"/><m:strikeTLBR m:val="1"/>
+            </m:borderBoxPr>
+            <m:e>
+              <m:r>
+                <w:rPr><w:color w:val="CC0000"/><w:highlight w:val="yellow"/><w:sz w:val="48"/></w:rPr>
+                <m:t>M</m:t>
+              </m:r>
+            </m:e>
+          </m:borderBox>
+        </m:oMath>
+      </m:oMathPara>
+    </w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#);
+        let doc_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#);
+        let zip = write_zip_deterministic(&[
+            ("[Content_Types].xml".into(), ct.as_bytes()),
+            ("_rels/.rels".into(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".into(), doc_rels.as_bytes()),
+            ("word/document.xml".into(), doc_xml.as_bytes()),
+            ("word/styles.xml".into(), format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/settings.xml".into(), format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#).as_bytes()),
+        ])
+        .expect("zip");
+        let pkg = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("pkg")
+            .0;
+
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+        let pages =
+            paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+        let provider = FontRegistryGlyphProvider(&fonts);
+        let req = TileRequest {
+            scale_factor: 2.0,
+            origin_px: (0, 0),
+            width_px: 1224,
+            height_px: 400,
+        };
+        let t1 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 1");
+        let t2 = rasterize_page_tile(&pages[0], &req, &provider).expect("raster 2");
+        assert_eq!(t1.pixel_hash(), t2.pixel_hash());
+
+        let (chunks, _) = t1.pixels.as_chunks::<4>();
+        let has_yellow = chunks
+            .iter()
+            .any(|px| px[0] > 230 && px[1] > 230 && px[2] < 40);
+        let has_red = chunks
+            .iter()
+            .any(|px| px[0] > 160 && px[1] < 40 && px[2] < 40);
+        let has_dark_strike = chunks
+            .iter()
+            .any(|px| px[0] < 40 && px[1] < 40 && px[2] < 40);
+        assert!(has_yellow, "expected yellow highlight pixels");
+        assert!(has_red, "expected red math glyph pixels");
+        assert!(has_dark_strike, "expected dark diagonal strike pixels");
+    }
 }

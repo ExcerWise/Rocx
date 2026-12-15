@@ -10,6 +10,7 @@ use unicode_script::Script;
 
 use crate::FontError;
 use crate::limits::{DEFAULT_SHAPE_CACHE_CAPACITY, MAX_SHAPE_CACHE_TEXT_BYTES};
+use crate::math_metrics::{MathFontMetrics, MathStretchAxis, MathStretchedGlyph};
 use crate::metrics::word_line_metrics_override;
 use crate::registry::{FontKey, FontRegistry, FontResolveQuery, FontWeight};
 use crate::script::FontFallbackSpec;
@@ -69,6 +70,42 @@ pub trait TextMeasurer: Send + Sync {
             && vert.glyphs.len() == 1
             && vert.glyphs[0].glyph_id != 0
             && vert.glyphs[0].glyph_id != horz.glyphs[0].glyph_id
+    }
+
+    /// Returns scaled OpenType `MATH` constants for `font_spec` at `size_pt` (or heuristic fallback).
+    fn math_metrics(&self, font_spec: &FontFallbackSpec<'_>, size_pt: f64) -> MathFontMetrics {
+        let _ = font_spec;
+        MathFontMetrics::heuristic(size_pt)
+    }
+
+    /// Looks up a stretched OpenType `MATH` size variant or piecewise glyph assembly for `ch`.
+    fn stretch_math_glyph(
+        &self,
+        font_key: FontKey,
+        ch: char,
+        axis: MathStretchAxis,
+        size_pt: f64,
+        target_extent_pt: f64,
+    ) -> Option<MathStretchedGlyph> {
+        let _ = (font_key, ch, axis, size_pt, target_extent_pt);
+        None
+    }
+
+    /// Returns the OpenType `MATH` italics correction for `glyph_id` at `size_pt`, or `0.0`.
+    fn math_glyph_italic_correction(&self, font_key: FontKey, glyph_id: u32, size_pt: f64) -> f64 {
+        let _ = (font_key, glyph_id, size_pt);
+        0.0
+    }
+
+    /// Returns the OpenType `MATH` horizontal top-accent anchor for `glyph_id` at `size_pt`.
+    fn math_glyph_top_accent_attachment(
+        &self,
+        font_key: FontKey,
+        glyph_id: u32,
+        size_pt: f64,
+    ) -> Option<f64> {
+        let _ = (font_key, glyph_id, size_pt);
+        None
     }
 }
 
@@ -151,6 +188,37 @@ impl TextMeasurer for ShapedTextMeasurer {
     fn space_width_pt(&self, family: &str, size_pt: f64) -> f64 {
         space_width_for_measurer(self, family, size_pt)
     }
+
+    fn math_metrics(&self, font_spec: &FontFallbackSpec<'_>, size_pt: f64) -> MathFontMetrics {
+        self.registry.math_metrics_for_spec(font_spec, size_pt)
+    }
+
+    fn stretch_math_glyph(
+        &self,
+        font_key: FontKey,
+        ch: char,
+        axis: MathStretchAxis,
+        size_pt: f64,
+        target_extent_pt: f64,
+    ) -> Option<MathStretchedGlyph> {
+        self.registry
+            .stretch_math_glyph(font_key, ch, axis, size_pt, target_extent_pt)
+    }
+
+    fn math_glyph_italic_correction(&self, font_key: FontKey, glyph_id: u32, size_pt: f64) -> f64 {
+        self.registry
+            .math_glyph_italic_correction(font_key, glyph_id, size_pt)
+    }
+
+    fn math_glyph_top_accent_attachment(
+        &self,
+        font_key: FontKey,
+        glyph_id: u32,
+        size_pt: f64,
+    ) -> Option<f64> {
+        self.registry
+            .math_glyph_top_accent_attachment(font_key, glyph_id, size_pt)
+    }
 }
 
 /// Borrowing [`TextMeasurer`] adapter over a caller-owned `&FontRegistry` without shape caching.
@@ -185,6 +253,37 @@ impl TextMeasurer for BorrowedTextMeasurer<'_> {
 
     fn space_width_pt(&self, family: &str, size_pt: f64) -> f64 {
         space_width_for_measurer(self, family, size_pt)
+    }
+
+    fn math_metrics(&self, font_spec: &FontFallbackSpec<'_>, size_pt: f64) -> MathFontMetrics {
+        self.registry.math_metrics_for_spec(font_spec, size_pt)
+    }
+
+    fn stretch_math_glyph(
+        &self,
+        font_key: FontKey,
+        ch: char,
+        axis: MathStretchAxis,
+        size_pt: f64,
+        target_extent_pt: f64,
+    ) -> Option<MathStretchedGlyph> {
+        self.registry
+            .stretch_math_glyph(font_key, ch, axis, size_pt, target_extent_pt)
+    }
+
+    fn math_glyph_italic_correction(&self, font_key: FontKey, glyph_id: u32, size_pt: f64) -> f64 {
+        self.registry
+            .math_glyph_italic_correction(font_key, glyph_id, size_pt)
+    }
+
+    fn math_glyph_top_accent_attachment(
+        &self,
+        font_key: FontKey,
+        glyph_id: u32,
+        size_pt: f64,
+    ) -> Option<f64> {
+        self.registry
+            .math_glyph_top_accent_attachment(font_key, glyph_id, size_pt)
     }
 }
 

@@ -211,7 +211,7 @@ pub enum UnderlineStyle {
 }
 
 impl UnderlineStyle {
-    fn from_wml(raw: &str) -> Self {
+    pub(crate) fn from_wml(raw: &str) -> Self {
         match raw {
             "single" => Self::Single,
             "words" => Self::Words,
@@ -260,7 +260,7 @@ pub enum HighlightColor {
 }
 
 impl HighlightColor {
-    fn from_wml(raw: &str) -> Self {
+    pub(crate) fn from_wml(raw: &str) -> Self {
         match raw {
             "black" => Self::Black,
             "blue" => Self::Blue,
@@ -279,6 +279,30 @@ impl HighlightColor {
             "darkGray" => Self::DarkGray,
             "lightGray" => Self::LightGray,
             _ => Self::None,
+        }
+    }
+
+    /// Converts this highlight color into its RGB value, or `None` for [`Self::None`].
+    #[must_use]
+    pub const fn to_rgb(self) -> Option<RgbColor> {
+        match self {
+            Self::None => None,
+            Self::Black => Some(RgbColor::new(0, 0, 0)),
+            Self::Blue => Some(RgbColor::new(0, 0, 255)),
+            Self::Cyan => Some(RgbColor::new(0, 255, 255)),
+            Self::Green => Some(RgbColor::new(0, 255, 0)),
+            Self::Magenta => Some(RgbColor::new(255, 0, 255)),
+            Self::Red => Some(RgbColor::new(255, 0, 0)),
+            Self::Yellow => Some(RgbColor::new(255, 255, 0)),
+            Self::White => Some(RgbColor::new(255, 255, 255)),
+            Self::DarkBlue => Some(RgbColor::new(0, 0, 128)),
+            Self::DarkCyan => Some(RgbColor::new(0, 128, 128)),
+            Self::DarkGreen => Some(RgbColor::new(0, 128, 0)),
+            Self::DarkMagenta => Some(RgbColor::new(128, 0, 128)),
+            Self::DarkRed => Some(RgbColor::new(128, 0, 0)),
+            Self::DarkYellow => Some(RgbColor::new(128, 128, 0)),
+            Self::DarkGray => Some(RgbColor::new(128, 128, 128)),
+            Self::LightGray => Some(RgbColor::new(192, 192, 192)),
         }
     }
 }

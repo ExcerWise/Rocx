@@ -6096,12 +6096,17 @@ fn paint_math_box_inner(
     math: &MathLayoutBox,
     list: &mut PageDisplayList,
 ) {
-    let default_color = adapt_color_for_dark_canvas(
-        math.runs
-            .first()
-            .map_or(Rgba8::BLACK, |r| rgb_to_rgba8(r.color)),
-        options.dark_canvas,
-    );
+    for sh in math.shadings.iter() {
+        paint_shading_box(
+            sh.rect,
+            sh.color,
+            sh.pattern,
+            options.dark_canvas,
+            None,
+            list,
+        );
+    }
+    let default_color = adapt_color_for_dark_canvas(rgb_to_rgba8(math.default_color), options.dark_canvas);
     for rule in math.rules.iter() {
         fill_positive_rect(*rule, default_color, list);
     }
@@ -12044,5 +12049,98 @@ mod tests {
             })
             .count();
         assert_eq!(rotated_glyph_runs, 2, "expected -90 and +90 rotated chart axis titles");
+    }
+
+    #[test]
+    fn task_4_3_math_border_box_strikes_color_and_highlights_paint_deterministically() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+        use super::{PaintOptions, paint_document_layout};
+        use crate::{DisplayCommand, Rgba8};
+
+        const OMML_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:m="{OMML_NS}">
+  <w:body>
+    <w:p>
+      <m:oMathPara>
+        <m:oMath>
+          <m:borderBox>
+            <m:borderBoxPr>
+              <m:hideTop m:val="1"/><m:hideBot m:val="1"/>
+              <m:hideLeft m:val="1"/><m:hideRight m:val="1"/>
+              <m:strikeBLTR m:val="1"/><m:strikeTLBR m:val="1"/>
+              <m:strikeH m:val="1"/>
+            </m:borderBoxPr>
+            <m:e>
+              <m:r>
+                <w:rPr><w:color w:val="FF0000"/><w:highlight w:val="yellow"/></w:rPr>
+                <m:t>z</m:t>
+              </m:r>
+            </m:e>
+          </m:borderBox>
+        </m:oMath>
+      </m:oMathPara>
+    </w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#);
+        let doc_rels = format!(r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#);
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".into(), ct.as_bytes()),
+            ("_rels/.rels".into(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".into(), doc_rels.as_bytes()),
+            ("word/document.xml".into(), doc_xml.as_bytes()),
+            ("word/styles.xml".into(), format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/settings.xml".into(), format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#).as_bytes()),
+        ]).unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let pages_a = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+        let pages_b = paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+        assert_eq!(pages_a[0].content_hash(), pages_b[0].content_hash());
+
+        let cmds = &pages_a[0].commands;
+        let has_yellow_hl = cmds.iter().any(|c| {
+            matches!(c, DisplayCommand::FillRect { color, .. } if *color == Rgba8::rgb(255, 255, 0))
+        });
+        assert!(has_yellow_hl, "expected yellow w:highlight FillRect behind math run");
+
+        let has_red_glyph = cmds.iter().any(|c| {
+            matches!(c, DisplayCommand::DrawGlyphRun { color, .. } if *color == Rgba8::rgb(255, 0, 0))
+        });
+        assert!(has_red_glyph, "expected red DrawGlyphRun from m:r/w:rPr/w:color");
+
+        let diagonal_strokes = cmds
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::StrokePath { path, .. } if path.elements().len() == 2))
+            .count();
+        assert_eq!(diagonal_strokes, 2, "expected both BLTR and TLBR diagonal strike StrokePaths");
+
+        let black_rules = cmds
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    DisplayCommand::FillRect { rect, color }
+                        if *color == Rgba8::BLACK && rect.width() > 2.0 && rect.height() < 3.0
+                )
+            })
+            .count();
+        assert_eq!(black_rules, 1, "expected horizontal strikeH rule without hidden box borders");
     }
 }

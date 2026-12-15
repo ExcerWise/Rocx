@@ -33,7 +33,7 @@ use unicode_script::{Script, UnicodeScript};
 use crate::LayoutError;
 use crate::cascade::{
     CjkLocale, DropCapLayoutSpec, FrameAlign, FrameHAnchor, FrameHeightRule, FrameVAnchor,
-    FrameWrap, HighlightColor, KinsokuSettings, LineSpacing, LineSpacingRule, ParagraphAlignment,
+    FrameWrap, KinsokuSettings, LineSpacing, LineSpacingRule, ParagraphAlignment,
     ParagraphTextAlignment, ResolvedBorderEdge, ResolvedFramePr, ResolvedParagraphStyle,
     ResolvedRunStyle, ResolvedTabStop, StyleCascade, TabStopAlignment, TabStopLeader,
     UnderlineStyle, VerticalAlign, effective_p_pr_for_mode,
@@ -8597,7 +8597,7 @@ fn emit_shaped_subruns(
                 pattern: spec.style.shading_pattern,
             });
         }
-        if let Some(hl) = highlight_color_to_rgb(spec.style.highlight) {
+        if let Some(hl) = spec.style.highlight.to_rgb() {
             out.shadings.push(ShadingBox {
                 rect: Rect::new(cur_x, 0.0, cur_x + span_w, 0.0),
                 color: hl,
@@ -8859,28 +8859,6 @@ fn collect_internal_cjk_gaps(
         u16 += ch.len_utf16() as u32;
     }
     gaps
-}
-
-fn highlight_color_to_rgb(hl: HighlightColor) -> Option<RgbColor> {
-    match hl {
-        HighlightColor::None => None,
-        HighlightColor::Black => Some(RgbColor::new(0, 0, 0)),
-        HighlightColor::Blue => Some(RgbColor::new(0, 0, 255)),
-        HighlightColor::Cyan => Some(RgbColor::new(0, 255, 255)),
-        HighlightColor::Green => Some(RgbColor::new(0, 255, 0)),
-        HighlightColor::Magenta => Some(RgbColor::new(255, 0, 255)),
-        HighlightColor::Red => Some(RgbColor::new(255, 0, 0)),
-        HighlightColor::Yellow => Some(RgbColor::new(255, 255, 0)),
-        HighlightColor::White => Some(RgbColor::new(255, 255, 255)),
-        HighlightColor::DarkBlue => Some(RgbColor::new(0, 0, 128)),
-        HighlightColor::DarkCyan => Some(RgbColor::new(0, 128, 128)),
-        HighlightColor::DarkGreen => Some(RgbColor::new(0, 128, 0)),
-        HighlightColor::DarkMagenta => Some(RgbColor::new(128, 0, 128)),
-        HighlightColor::DarkRed => Some(RgbColor::new(128, 0, 0)),
-        HighlightColor::DarkYellow => Some(RgbColor::new(128, 128, 0)),
-        HighlightColor::DarkGray => Some(RgbColor::new(128, 128, 128)),
-        HighlightColor::LightGray => Some(RgbColor::new(192, 192, 192)),
-    }
 }
 
 fn compute_baseline_shift_pt(style: &ResolvedRunStyle) -> f32 {

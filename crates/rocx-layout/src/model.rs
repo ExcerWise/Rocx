@@ -1626,6 +1626,10 @@ pub struct MathLayoutBox {
     pub rules: Arc<[kurbo::Rect]>,
     /// Vector delimiter / radical paths.
     pub paths: Arc<[kurbo::BezPath]>,
+    /// Default rule/path color inherited from the surrounding paragraph style.
+    pub default_color: RgbColor,
+    /// Background highlight/shading rectangles emitted by `m:r/w:rPr`.
+    pub shadings: Arc<[ShadingBox]>,
 }
 
 /// Laid-out East Asian phonetic guide (`w:ruby`) assembly.
@@ -2777,6 +2781,8 @@ fn hash_math_box(h: &mut LayoutHasher, m: &MathLayoutBox) {
     for path in m.paths.iter() {
         hash_bez_path(h, path);
     }
+    h.write_rgb(m.default_color);
+    hash_shadings(h, &m.shadings);
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use rocx_contracts::EngineError;
 use thiserror::Error;
 
 pub mod limits;
+pub mod math_metrics;
 pub mod measurer;
 pub mod metrics;
 pub mod odttf;
@@ -20,6 +21,10 @@ pub use limits::{
     DEFAULT_SHAPE_CACHE_CAPACITY, MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES,
     MAX_FALLBACK_CHAIN, MAX_PARAGRAPH_SHAPE_BYTES, MAX_REGISTERED_FACES,
     MAX_SHAPE_CACHE_TEXT_BYTES,
+};
+pub use math_metrics::{
+    MathFontMetrics, MathGlyphAssembly, MathGlyphPartPlacement, MathStretchAxis,
+    MathStretchedGlyph,
 };
 pub use measurer::{BorrowedTextMeasurer, ShapedTextMeasurer, TextMeasurer};
 pub use metrics::{

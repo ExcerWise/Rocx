@@ -4,14 +4,18 @@ use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Rect};
 use rocx_contracts::{NodeId, PartId};
-use rocx_fonts::{FontFallbackSpec, ShapingOptions, TextMeasurer};
+use rocx_fonts::{
+    FontFallbackSpec, MathFontMetrics, MathStretchAxis, MathStretchedGlyph, ShapingOptions,
+    TextMeasurer,
+};
 use rocx_store::{OoxmlElement, OoxmlNode, XmlNamespace};
 use unicode_script::Script;
 
-use crate::cascade::{ResolvedRunStyle, UnderlineStyle, VerticalAlign};
+use crate::cascade::{HighlightColor, ResolvedRunStyle, UnderlineStyle, VerticalAlign};
 use crate::limits::{MAX_MATH_DEPTH, MAX_MATH_NODES};
 use crate::model::{
     GlyphPositionSlot, MathLayoutBox, PositionedRun, PositionedRunExtras, PositionedRunKind,
+    ShadingBox, ShadingKind,
 };
 use crate::theme::RgbColor;
 
@@ -44,6 +48,8 @@ struct SubMathBox {
     runs: Vec<PositionedRun>,
     rules: Vec<Rect>,
     paths: Vec<BezPath>,
+    shadings: Vec<ShadingBox>,
+    transparent: bool,
 }
 
 struct MathBudget {
@@ -69,6 +75,14 @@ impl SubMathBox {
         for p in &mut self.paths {
             p.apply_affine(Affine::translate((dx, dy)));
         }
+        for sh in &mut self.shadings {
+            sh.rect = Rect::new(
+                sh.rect.x0 + dx,
+                sh.rect.y0 + dy,
+                sh.rect.x1 + dx,
+                sh.rect.y1 + dy,
+            );
+        }
     }
 
     fn append_at(&mut self, mut child: Self, dx: f64, dy: f64) {
@@ -78,9 +92,10 @@ impl SubMathBox {
         self.runs.extend(child.runs);
         self.rules.extend(child.rules);
         self.paths.extend(child.paths);
+        self.shadings.extend(child.shadings);
     }
 
-    fn into_math_layout_box(mut self) -> MathLayoutBox {
+    fn into_math_layout_box(mut self, default_color: RgbColor) -> MathLayoutBox {
         let asc = self.ascent.max(1.0);
         let desc = self.descent.max(0.0);
         let total_w = self.width.max(1.0);
@@ -94,6 +109,8 @@ impl SubMathBox {
             runs: Arc::from(self.runs),
             rules: Arc::from(self.rules),
             paths: Arc::from(self.paths),
+            default_color,
+            shadings: Arc::from(self.shadings),
         }
     }
 }
@@ -106,6 +123,7 @@ pub(crate) fn is_omml_root(el: &OoxmlElement) -> bool {
 /// Layouts `<m:oMathPara>` or `<m:oMath>` into a localized [`MathLayoutBox`].
 pub(crate) fn layout_omml_root(root: &OoxmlElement, ctx: OmmlLayoutContext<'_>) -> OmmlParaResult {
     let mut budget = MathBudget { visited_nodes: 0 };
+    let default_color = ctx.base_style.color.unwrap_or(RgbColor::new(0, 0, 0));
     if root.local_name.as_ref() == "oMathPara" {
         let align = parse_omath_para_align(root);
         let mut combined = SubMathBox::default();
@@ -123,13 +141,13 @@ pub(crate) fn layout_omml_root(root: &OoxmlElement, ctx: OmmlLayoutContext<'_>) 
         combined.width = pen_x;
         OmmlParaResult {
             align,
-            math: combined.into_math_layout_box(),
+            math: combined.into_math_layout_box(default_color),
         }
     } else {
         let sub = layout_omml_children(root, ctx, 0, 0, &mut budget);
         OmmlParaResult {
             align: OmmlParaAlign::Left,
-            math: sub.into_math_layout_box(),
+            math: sub.into_math_layout_box(default_color),
         }
     }
 }
@@ -178,6 +196,14 @@ pub(crate) fn shift_math_layout_box(math: &mut MathLayoutBox, dx: f64, dy: f64) 
     for path in Arc::make_mut(&mut math.paths) {
         path.apply_affine(Affine::translate((dx, dy)));
     }
+    for sh in Arc::make_mut(&mut math.shadings) {
+        sh.rect = Rect::new(
+            sh.rect.x0 + dx,
+            sh.rect.y0 + dy,
+            sh.rect.x1 + dx,
+            sh.rect.y1 + dy,
+        );
+    }
 }
 
 fn layout_omml_children(
@@ -188,7 +214,7 @@ fn layout_omml_children(
     budget: &mut MathBudget,
 ) -> SubMathBox {
     if depth >= MAX_MATH_DEPTH || budget.visited_nodes >= MAX_MATH_NODES {
-        return leaf_placeholder_box(font_size_for_level(ctx.base_style, script_level));
+        return leaf_placeholder_box(font_size_for_level(ctx, script_level));
     }
     let mut seq = SubMathBox::default();
     let mut pen_x = 0.0_f64;
@@ -216,7 +242,7 @@ fn layout_omml_node(
 ) -> SubMathBox {
     budget.visited_nodes += 1;
     if depth >= MAX_MATH_DEPTH || budget.visited_nodes >= MAX_MATH_NODES {
-        return leaf_placeholder_box(font_size_for_level(ctx.base_style, script_level));
+        return leaf_placeholder_box(font_size_for_level(ctx, script_level));
     }
     match el.local_name.as_ref() {
         "r" => layout_math_run(el, ctx, script_level),
@@ -241,13 +267,7 @@ fn layout_omml_node(
         "limUpp" => layout_lim(el, ctx, depth, script_level, budget, true),
         "groupChr" => layout_group_chr(el, ctx, depth, script_level, budget),
         "borderBox" => layout_border_box(el, ctx, depth, script_level, budget),
-        "phant" => {
-            let mut sub = layout_child_e(el, ctx, depth, script_level, budget);
-            sub.runs.clear();
-            sub.rules.clear();
-            sub.paths.clear();
-            sub
-        }
+        "phant" => layout_phantom(el, ctx, depth, script_level, budget),
         "box" | "e" | "num" | "den" | "sup" | "sub" | "deg" | "fName" | "lim" | "oMath" => {
             layout_omml_children(el, ctx, depth, script_level, budget)
         }
@@ -270,7 +290,17 @@ struct MathRunStyle {
     bold: bool,
     italic: bool,
     allow_base_italic: bool,
+    normal_text: bool,
     script: MathScriptKind,
+    color_override: Option<RgbColor>,
+    font_size_pt_override: Option<f32>,
+    highlight_color: Option<RgbColor>,
+    underline: Option<UnderlineStyle>,
+    underline_color: Option<RgbColor>,
+    strike: bool,
+    double_strike: bool,
+    explicit_wml_bold: Option<bool>,
+    explicit_wml_italic: Option<bool>,
 }
 
 impl MathRunStyle {
@@ -279,22 +309,36 @@ impl MathRunStyle {
             bold: false,
             italic: true,
             allow_base_italic: true,
+            normal_text: false,
             script: MathScriptKind::Default,
+            color_override: None,
+            font_size_pt_override: None,
+            highlight_color: None,
+            underline: None,
+            underline_color: None,
+            strike: false,
+            double_strike: false,
+            explicit_wml_bold: None,
+            explicit_wml_italic: None,
         }
     }
 
     const fn upright() -> Self {
         Self {
-            bold: false,
             italic: false,
             allow_base_italic: false,
-            script: MathScriptKind::Default,
+            ..Self::default_math()
         }
     }
 }
 
 fn parse_math_rpr_style(rpr: &OoxmlElement, style: &mut MathRunStyle) {
-    if find_omml_child(rpr, "nor").is_some() {
+    if find_omml_child(rpr, "nor").is_some_and(omml_on_off) {
+        style.italic = false;
+        style.allow_base_italic = false;
+        style.normal_text = true;
+    }
+    if find_omml_child(rpr, "lit").is_some_and(omml_on_off) {
         style.italic = false;
         style.allow_base_italic = false;
     }
@@ -351,6 +395,97 @@ fn parse_math_rpr_style(rpr: &OoxmlElement, style: &mut MathRunStyle) {
     }
 }
 
+fn wml_attr<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a str> {
+    el.attributes
+        .iter()
+        .find(|a| a.local_name.as_ref() == local)
+        .map(|a| a.value.as_ref())
+}
+
+fn wml_on_off(el: &OoxmlElement) -> bool {
+    match wml_attr(el, "val").map(str::trim) {
+        None => true,
+        Some(v) => {
+            v.eq_ignore_ascii_case("1")
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("on")
+        }
+    }
+}
+
+fn parse_wml_rpr_overrides(
+    rpr: &OoxmlElement,
+    style: &mut MathRunStyle,
+    font_family_buf: &mut Option<String>,
+) {
+    for child in &rpr.children {
+        let Some(prop) = child.as_element() else {
+            continue;
+        };
+        match prop.local_name.as_ref() {
+            "color" => {
+                if let Some(val) = wml_attr(prop, "val").map(str::trim) {
+                    if val.eq_ignore_ascii_case("auto") {
+                        style.color_override = Some(RgbColor::new(0, 0, 0));
+                    } else if let Some(rgb) = RgbColor::from_hex(val) {
+                        style.color_override = Some(rgb);
+                    }
+                }
+            }
+            "sz" | "szCs" => {
+                if let Some(hp) = wml_attr(prop, "val").and_then(|v| v.trim().parse::<u32>().ok())
+                    && hp > 0
+                {
+                    style.font_size_pt_override = Some((f64::from(hp) * 0.5) as f32);
+                }
+            }
+            "highlight" => {
+                if let Some(val) = wml_attr(prop, "val") {
+                    style.highlight_color = HighlightColor::from_wml(val.trim()).to_rgb();
+                }
+            }
+            "shd" => {
+                if style.highlight_color.is_none()
+                    && let Some(fill) = wml_attr(prop, "fill").map(str::trim)
+                    && !fill.eq_ignore_ascii_case("auto")
+                {
+                    style.highlight_color = RgbColor::from_hex(fill);
+                }
+            }
+            "b" | "bCs" => {
+                style.explicit_wml_bold = Some(wml_on_off(prop));
+            }
+            "i" | "iCs" => {
+                style.explicit_wml_italic = Some(wml_on_off(prop));
+            }
+            "u" => {
+                let variant = wml_attr(prop, "val")
+                    .map(|v| UnderlineStyle::from_wml(v.trim()))
+                    .unwrap_or(UnderlineStyle::Single);
+                if variant == UnderlineStyle::None {
+                    style.underline = Some(UnderlineStyle::None);
+                    style.underline_color = None;
+                } else {
+                    style.underline = Some(variant);
+                    style.underline_color = wml_attr(prop, "color").and_then(RgbColor::from_hex);
+                }
+            }
+            "strike" => style.strike = wml_on_off(prop),
+            "dstrike" => style.double_strike = wml_on_off(prop),
+            "rFonts" => {
+                if let Some(fam) = wml_attr(prop, "ascii")
+                    .or_else(|| wml_attr(prop, "hAnsi"))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    *font_family_buf = Some(fam.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn layout_math_run(
     el: &OoxmlElement,
     ctx: OmmlLayoutContext<'_>,
@@ -358,17 +493,42 @@ fn layout_math_run(
 ) -> SubMathBox {
     let mut txt = String::new();
     let mut style = MathRunStyle::default_math();
+    let mut has_m_rpr = false;
+    let mut font_family_override: Option<String> = None;
     for child in &el.children {
         let OoxmlNode::Element(ce) = child else {
             continue;
         };
+        if ce.namespace == XmlNamespace::Wml && ce.local_name.as_ref() == "rPr" {
+            parse_wml_rpr_overrides(ce, &mut style, &mut font_family_override);
+            continue;
+        }
         match ce.local_name.as_ref() {
             "t" => txt.push_str(&collect_text_only(ce)),
-            "rPr" => parse_math_rpr_style(ce, &mut style),
+            "rPr" => {
+                has_m_rpr = true;
+                parse_math_rpr_style(ce, &mut style);
+            }
             _ => {}
         }
     }
-    shape_math_text_box(&txt, ctx, script_level, 1.0, style)
+    if let Some(w_bold) = style.explicit_wml_bold {
+        style.bold = w_bold;
+    }
+    if let Some(w_italic) = style.explicit_wml_italic
+        && (!has_m_rpr || (!style.normal_text && style.script == MathScriptKind::Default))
+    {
+        style.italic = w_italic;
+        style.allow_base_italic = w_italic;
+    }
+    shape_math_text_box_with_family(
+        &txt,
+        ctx,
+        script_level,
+        1.0,
+        style,
+        font_family_override.as_deref(),
+    )
 }
 
 fn layout_fraction(
@@ -378,7 +538,8 @@ fn layout_fraction(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
     let f_type = find_omml_child(el, "fPr")
         .and_then(|pr| find_omml_child(pr, "type"))
         .and_then(omml_val_attr)
@@ -394,36 +555,60 @@ fn layout_fraction(
     if matches!(f_type, "lin" | "skw") {
         let slash = shape_math_text_box("/", ctx, script_level, 1.0, MathRunStyle::upright());
         let mut out = SubMathBox::default();
-        let y_num = if f_type == "skw" { -0.22 * em } else { 0.0 };
-        let y_den = if f_type == "skw" { 0.18 * em } else { 0.0 };
+        let y_num = if f_type == "skw" {
+            -(metrics.skewed_fraction_vertical_gap_pt.max(0.18 * em))
+        } else {
+            0.0
+        };
+        let y_den = if f_type == "skw" {
+            metrics.skewed_fraction_vertical_gap_pt.max(0.15 * em)
+        } else {
+            0.0
+        };
+        let h_gap = if f_type == "skw" && metrics.has_math_table {
+            metrics.skewed_fraction_horizontal_gap_pt * 0.25
+        } else {
+            0.0
+        };
         let w_num = num.width;
         let w_slash = slash.width;
         let w_den = den.width;
         out.append_at(num, 0.0, y_num);
-        out.append_at(slash, w_num, 0.0);
-        out.append_at(den, w_num + w_slash, y_den);
-        out.width = w_num + w_slash + w_den;
+        out.append_at(slash, w_num + h_gap, 0.0);
+        out.append_at(den, w_num + w_slash + 2.0 * h_gap, y_den);
+        out.width = w_num + w_slash + w_den + 2.0 * h_gap;
         return out;
     }
 
     let is_no_bar = f_type == "noBar";
-    let axis_y = -0.26 * em;
+    let axis_y = -metrics.axis_height_pt;
     let bar_h = if is_no_bar {
         0.0
     } else {
-        (0.055 * em).max(0.6)
+        metrics.fraction_rule_thickness_pt.max(0.6)
     };
-    let gap = if is_no_bar {
+    let num_gap = if is_no_bar {
         (0.12 * em).max(1.0)
     } else {
-        (0.14 * em).max(1.2)
+        metrics.fraction_num_display_style_gap_min_pt.max(1.2)
+    };
+    let den_gap = if is_no_bar {
+        (0.12 * em).max(1.0)
+    } else {
+        metrics.fraction_denom_display_style_gap_min_pt.max(1.2)
     };
     let inner_w = num.width.max(den.width) + 2.0;
 
     let num_dx = 0.5 * (inner_w - num.width);
-    let num_dy = axis_y - 0.5 * bar_h - gap - num.descent;
+    let mut num_dy = axis_y - 0.5 * bar_h - num_gap - num.descent;
+    if metrics.has_math_table && !is_no_bar {
+        num_dy = num_dy.min(-metrics.fraction_numerator_display_style_shift_up_pt);
+    }
     let den_dx = 0.5 * (inner_w - den.width);
-    let den_dy = axis_y + 0.5 * bar_h + gap + den.ascent;
+    let mut den_dy = axis_y + 0.5 * bar_h + den_gap + den.ascent;
+    if metrics.has_math_table && !is_no_bar {
+        den_dy = den_dy.max(metrics.fraction_denominator_display_style_shift_down_pt);
+    }
 
     let mut out = SubMathBox {
         width: inner_w + 2.0,
@@ -451,20 +636,30 @@ fn layout_sup(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
     let base = layout_child_e(el, ctx, depth, script_level, budget);
     let sup = find_omml_child(el, "sup")
         .map(|s| layout_omml_children(s, ctx, depth, script_level + 1, budget))
         .unwrap_or_default();
 
-    let shift_up = (0.42 * em).max(base.ascent - 0.45 * em).max(0.3 * em);
+    let ic = last_glyph_italic_correction(ctx, &base);
+    let after = if metrics.has_math_table {
+        metrics.space_after_script_pt.max(0.4)
+    } else {
+        0.6
+    };
+    let shift_up = metrics
+        .superscript_shift_up_pt
+        .max(base.ascent - 0.45 * em)
+        .max(0.3 * em);
+    let sup_x = base.width + ic;
     let mut out = SubMathBox {
-        width: base.width + sup.width + 0.6,
+        width: sup_x + sup.width + after,
         ascent: base.ascent,
         descent: base.descent,
         ..SubMathBox::default()
     };
-    let sup_x = base.width;
     out.append_at(base, 0.0, 0.0);
     out.append_at(sup, sup_x, -shift_up);
     out
@@ -477,15 +672,20 @@ fn layout_sub(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
     let base = layout_child_e(el, ctx, depth, script_level, budget);
     let sub = find_omml_child(el, "sub")
         .map(|s| layout_omml_children(s, ctx, depth, script_level + 1, budget))
         .unwrap_or_default();
 
-    let shift_dn = (0.25 * em).max(sub.ascent * 0.45);
+    let after = if metrics.has_math_table {
+        metrics.space_after_script_pt.max(0.4)
+    } else {
+        0.6
+    };
+    let shift_dn = metrics.subscript_shift_down_pt.max(sub.ascent * 0.45);
     let mut out = SubMathBox {
-        width: base.width + sub.width + 0.6,
+        width: base.width + sub.width + after,
         ascent: base.ascent,
         descent: base.descent,
         ..SubMathBox::default()
@@ -503,7 +703,7 @@ fn layout_subsup(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
     let base = layout_child_e(el, ctx, depth, script_level, budget);
     let sub = find_omml_child(el, "sub")
         .map(|s| layout_omml_children(s, ctx, depth, script_level + 1, budget))
@@ -512,17 +712,23 @@ fn layout_subsup(
         .map(|s| layout_omml_children(s, ctx, depth, script_level + 1, budget))
         .unwrap_or_default();
 
-    let (shift_up, shift_dn) = solve_subsup_offsets(em, base.ascent, &sub, &sup);
-    let script_w = sub.width.max(sup.width);
+    let ic = last_glyph_italic_correction(ctx, &base);
+    let (shift_up, shift_dn) = solve_subsup_offsets(&metrics, base.ascent, &sub, &sup);
+    let script_w = sub.width.max(ic + sup.width);
+    let after = if metrics.has_math_table {
+        metrics.space_after_script_pt.max(0.4)
+    } else {
+        0.6
+    };
     let mut out = SubMathBox {
-        width: base.width + script_w + 0.6,
+        width: base.width + script_w + after,
         ascent: base.ascent,
         descent: base.descent,
         ..SubMathBox::default()
     };
     let sx = base.width;
     out.append_at(base, 0.0, 0.0);
-    out.append_at(sup, sx, -shift_up);
+    out.append_at(sup, sx + ic, -shift_up);
     out.append_at(sub, sx, shift_dn);
     out
 }
@@ -534,7 +740,7 @@ fn layout_prescript(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
     let base = layout_child_e(el, ctx, depth, script_level, budget);
     let sub = find_omml_child(el, "sub")
         .map(|s| layout_omml_children(s, ctx, depth, script_level + 1, budget))
@@ -543,7 +749,7 @@ fn layout_prescript(
         .map(|s| layout_omml_children(s, ctx, depth, script_level + 1, budget))
         .unwrap_or_default();
 
-    let (shift_up, shift_dn) = solve_subsup_offsets(em, base.ascent, &sub, &sup);
+    let (shift_up, shift_dn) = solve_subsup_offsets(&metrics, base.ascent, &sub, &sup);
     let script_w = sub.width.max(sup.width);
     let mut out = SubMathBox {
         width: script_w + base.width + 0.6,
@@ -559,12 +765,18 @@ fn layout_prescript(
     out
 }
 
-fn solve_subsup_offsets(em: f64, base_asc: f64, sub: &SubMathBox, sup: &SubMathBox) -> (f64, f64) {
-    let mut shift_up = (0.42 * em).max(base_asc - 0.45 * em);
-    let mut shift_dn = (0.25 * em).max(sub.ascent * 0.45);
+fn solve_subsup_offsets(
+    metrics: &MathFontMetrics,
+    base_asc: f64,
+    sub: &SubMathBox,
+    sup: &SubMathBox,
+) -> (f64, f64) {
+    let em = metrics.size_pt;
+    let mut shift_up = metrics.superscript_shift_up_pt.max(base_asc - 0.45 * em);
+    let mut shift_dn = metrics.subscript_shift_down_pt.max(sub.ascent * 0.45);
     let sup_bot = -shift_up + sup.descent;
     let sub_top = shift_dn - sub.ascent;
-    let min_gap = 0.1 * em;
+    let min_gap = metrics.sub_superscript_gap_min_pt;
     if sup_bot + min_gap > sub_top {
         let extra = 0.5 * (sup_bot + min_gap - sub_top);
         shift_up += extra;
@@ -580,7 +792,8 @@ fn layout_radical(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
     let deg_hide = find_omml_child(el, "radPr")
         .and_then(|pr| find_omml_child(pr, "degHide"))
         .is_some_and(omml_on_off);
@@ -593,13 +806,57 @@ fn layout_radical(
     };
     let e = layout_child_e(el, ctx, depth, script_level, budget);
 
-    let bar_h = (0.055 * em).max(0.6);
-    let top_pad = (0.18 * em).max(1.5);
-    let hook_w = (0.45 * em).max(4.0);
+    let bar_h = metrics.radical_rule_thickness_pt.max(0.6);
+    let top_pad = metrics.radical_display_style_vertical_gap_pt.max(1.5);
+    let extra_asc = if metrics.has_math_table {
+        metrics.radical_extra_ascender_pt.max(0.0)
+    } else {
+        0.0
+    };
     let deg_w = deg.as_ref().map_or(0.0, |d| d.width);
-    let rad_x = deg_w + hook_w;
     let top_y = -(e.ascent + top_pad);
     let bot_y = e.descent.max(0.1 * em);
+    let target_h = (bot_y - top_y + bar_h).max(em);
+
+    let stretched = if metrics.has_math_table {
+        try_emit_stretched_vertical('√', ctx, script_level, &metrics, -top_y, bot_y)
+    } else {
+        None
+    };
+
+    if let Some((mut rad_box, rad_w)) = stretched {
+        let deg_before = if deg.is_some() {
+            metrics.radical_kern_before_degree_pt.max(0.0)
+        } else {
+            0.0
+        };
+        let deg_after = if deg.is_some() {
+            metrics.radical_kern_after_degree_pt
+        } else {
+            0.0
+        };
+        let rad_x = (deg_before + deg_w + deg_after).max(0.0);
+        let vinc_x0 = rad_x + rad_w;
+        let vinc_x1 = vinc_x0 + e.width + 2.0;
+        let mut out = SubMathBox {
+            width: vinc_x1 + 0.5,
+            ascent: (e.ascent + top_pad + bar_h + extra_asc).max(0.8 * em),
+            descent: bot_y,
+            ..SubMathBox::default()
+        };
+        rad_box.shift(rad_x, 0.0);
+        out.runs.extend(rad_box.runs);
+        out.rules.push(Rect::new(vinc_x0, top_y, vinc_x1, top_y + bar_h));
+        if let Some(d_box) = deg {
+            let deg_dy = -(target_h * metrics.radical_degree_bottom_raise_percent - bot_y);
+            out.append_at(d_box, deg_before, deg_dy.min(-0.2 * em));
+        }
+        out.append_at(e, vinc_x0 + 1.0, 0.0);
+        return out;
+    }
+
+    let hook_w = (0.45 * em).max(4.0);
+    let rad_x = deg_w + hook_w;
 
     let mut path = BezPath::new();
     let mid_y = 0.45 * (top_y + bot_y);
@@ -611,7 +868,7 @@ fn layout_radical(
 
     let mut out = SubMathBox {
         width: rad_x + e.width + 2.5,
-        ascent: (e.ascent + top_pad + bar_h).max(0.8 * em),
+        ascent: (e.ascent + top_pad + bar_h + extra_asc).max(0.8 * em),
         descent: bot_y,
         ..SubMathBox::default()
     };
@@ -637,7 +894,8 @@ fn layout_delimiter(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
     let pr = find_omml_child(el, "dPr");
     let beg_chr = pr
         .and_then(|p| find_omml_child(p, "begChr"))
@@ -651,6 +909,14 @@ fn layout_delimiter(
         .and_then(|p| find_omml_child(p, "sepChr"))
         .and_then(omml_val_attr)
         .unwrap_or("|");
+    let grow = pr
+        .and_then(|p| find_omml_child(p, "grow"))
+        .map(omml_on_off)
+        .unwrap_or(true);
+    let match_bounds = pr
+        .and_then(|p| find_omml_child(p, "shp"))
+        .and_then(omml_val_attr)
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("match"));
 
     let mut children = Vec::new();
     for ch in &el.children {
@@ -660,8 +926,20 @@ fn layout_delimiter(
             children.push(layout_omml_children(ce, ctx, depth, script_level, budget));
         }
     }
-    let max_asc = children.iter().map(|c| c.ascent).fold(0.75 * em, f64::max);
-    let max_desc = children.iter().map(|c| c.descent).fold(0.2 * em, f64::max);
+    let child_asc = children.iter().map(|c| c.ascent).fold(0.75 * em, f64::max);
+    let child_desc = children.iter().map(|c| c.descent).fold(0.2 * em, f64::max);
+
+    let (delim_asc, delim_desc) = if !grow {
+        (0.75 * em, 0.2 * em)
+    } else if match_bounds {
+        (child_asc, child_desc)
+    } else {
+        let axis_y = -metrics.axis_height_pt;
+        let top_dist = (child_asc + axis_y).max(0.0);
+        let bot_dist = (child_desc - axis_y).max(0.0);
+        let half_span = top_dist.max(bot_dist);
+        ((half_span - axis_y).max(child_asc), (half_span + axis_y).max(child_desc))
+    };
 
     let mut inner = SubMathBox::default();
     let mut pen_x = 0.0_f64;
@@ -674,9 +952,11 @@ fn layout_delimiter(
                 DelimiterPlacement {
                     script_level,
                     x: pen_x,
-                    asc: max_asc,
-                    desc: max_desc,
+                    asc: delim_asc,
+                    desc: delim_desc,
+                    grow,
                 },
+                &metrics,
             );
             pen_x += sep_w;
         }
@@ -693,12 +973,17 @@ fn layout_delimiter(
         DelimiterPlacement {
             script_level,
             x: 0.0,
-            asc: max_asc,
-            desc: max_desc,
+            asc: delim_asc,
+            desc: delim_desc,
+            grow,
         },
+        &metrics,
     );
     out.append_at(inner, left_w, 0.0);
-    let inner_pad = if !beg_chr.is_empty() && !end_chr.is_empty() && max_asc + max_desc > 1.35 * em
+    let inner_pad = if grow
+        && !beg_chr.is_empty()
+        && !end_chr.is_empty()
+        && delim_asc + delim_desc > metrics.delimited_sub_formula_min_height_pt
     {
         0.5
     } else {
@@ -711,13 +996,15 @@ fn layout_delimiter(
         DelimiterPlacement {
             script_level,
             x: left_w + pen_x + inner_pad,
-            asc: max_asc,
-            desc: max_desc,
+            asc: delim_asc,
+            desc: delim_desc,
+            grow,
         },
+        &metrics,
     );
     out.width = left_w + pen_x + inner_pad + right_w;
-    out.ascent = out.ascent.max(max_asc);
-    out.descent = out.descent.max(max_desc);
+    out.ascent = out.ascent.max(child_asc).max(if grow { delim_asc } else { 0.0 });
+    out.descent = out.descent.max(child_desc).max(if grow { delim_desc } else { 0.0 });
     out
 }
 
@@ -726,6 +1013,7 @@ struct DelimiterPlacement {
     x: f64,
     asc: f64,
     desc: f64,
+    grow: bool,
 }
 
 fn emit_delimiter_glyph_or_path(
@@ -733,17 +1021,27 @@ fn emit_delimiter_glyph_or_path(
     out: &mut SubMathBox,
     ctx: OmmlLayoutContext<'_>,
     pos: DelimiterPlacement,
+    metrics: &MathFontMetrics,
 ) -> f64 {
     if delim.is_empty() {
         return 0.0;
     }
     let (script_level, x, asc, desc) = (pos.script_level, pos.x, pos.asc, pos.desc);
-    let em = em_for_level(ctx.base_style, script_level);
+    let em = metrics.size_pt;
     let total_h = asc + desc;
-    if total_h <= 1.35 * em {
+    if !pos.grow || total_h <= metrics.delimited_sub_formula_min_height_pt {
         let box_d = shape_math_text_box(delim, ctx, script_level, 1.0, MathRunStyle::upright());
         let w = box_d.width;
         out.append_at(box_d, x, 0.0);
+        return w;
+    }
+    if metrics.has_math_table
+        && let Some(first_ch) = delim.chars().next()
+        && delim.chars().count() == 1
+        && let Some((glyph_box, w)) =
+            try_emit_stretched_vertical(first_ch, ctx, script_level, metrics, asc, desc)
+    {
+        out.append_at(glyph_box, x, 0.0);
         return w;
     }
     let delim_w = (0.38 * em).max(4.0);
@@ -822,7 +1120,8 @@ fn layout_nary(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
     let pr = find_omml_child(el, "naryPr");
     let chr = pr
         .and_then(|p| find_omml_child(p, "chr"))
@@ -833,7 +1132,21 @@ fn layout_nary(
         .and_then(omml_val_attr)
         .unwrap_or("subSup");
 
-    let op = shape_math_text_box(chr, ctx, script_level, 1.45, MathRunStyle::upright());
+    let op = if metrics.has_math_table
+        && let Some(first_ch) = chr.chars().next()
+        && chr.chars().count() == 1
+        && let Some((op_box, _)) = try_emit_stretched_vertical(
+            first_ch,
+            ctx,
+            script_level,
+            &metrics,
+            0.65 * metrics.display_operator_min_height_pt,
+            0.35 * metrics.display_operator_min_height_pt,
+        ) {
+        op_box
+    } else {
+        shape_math_text_box(chr, ctx, script_level, 1.45, MathRunStyle::upright())
+    };
     let sub = find_omml_child(el, "sub")
         .map(|s| layout_omml_children(s, ctx, depth, script_level + 1, budget))
         .unwrap_or_default();
@@ -849,8 +1162,8 @@ fn layout_nary(
         let op_x = 0.5 * (col_w - op.width);
         let sup_x = 0.5 * (col_w - sup.width);
         let sub_x = 0.5 * (col_w - sub.width);
-        let sup_dy = -(op.ascent - op_dy) - 0.15 * em - sup.descent;
-        let sub_dy = (op.descent + op_dy) + 0.15 * em + sub.ascent;
+        let sup_dy = -(op.ascent - op_dy) - metrics.upper_limit_gap_min_pt.max(0.15 * em) - sup.descent;
+        let sub_dy = (op.descent + op_dy) + metrics.lower_limit_gap_min_pt.max(0.15 * em) + sub.ascent;
         out.append_at(op, op_x, op_dy);
         out.append_at(sup, sup_x, sup_dy);
         out.append_at(sub, sub_x, sub_dy);
@@ -927,7 +1240,7 @@ fn layout_matrix(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let em = em_for_level(ctx, script_level);
     let mut rows: Vec<Vec<SubMathBox>> = Vec::new();
     for ch in &el.children {
         if let OoxmlNode::Element(mr) = ch
@@ -1019,23 +1332,46 @@ fn layout_accent(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
     let chr = find_omml_child(el, "accPr")
         .and_then(|p| find_omml_child(p, "chr"))
         .and_then(omml_val_attr)
         .unwrap_or("^");
     let base = layout_child_e(el, ctx, depth, script_level, budget);
-    let acc = shape_math_text_box(
-        display_accent_glyph(chr),
-        ctx,
-        script_level,
-        0.85,
-        MathRunStyle::upright(),
-    );
+    let disp = display_accent_glyph(chr);
+    if base.width > 1.25 * em && matches!(disp, "^" | "~") {
+        let acc_h = (0.22 * em).max(2.0);
+        let acc_bot = -(base.ascent + 0.1 * em);
+        let acc_top = acc_bot - acc_h;
+        let mut path = BezPath::new();
+        if disp == "^" {
+            path.move_to((0.0, acc_bot));
+            path.line_to((0.5 * base.width, acc_top));
+            path.line_to((base.width, acc_bot));
+        } else {
+            let mid_y = 0.5 * (acc_top + acc_bot);
+            path.move_to((0.0, mid_y));
+            path.quad_to((0.25 * base.width, acc_top), (0.5 * base.width, mid_y));
+            path.quad_to((0.75 * base.width, acc_bot), (base.width, mid_y));
+        }
+        let mut out = SubMathBox {
+            width: base.width,
+            ascent: (-acc_top + 0.05 * em).max(base.ascent + 0.3 * em),
+            descent: base.descent,
+            ..SubMathBox::default()
+        };
+        out.paths.push(path);
+        out.append_at(base, 0.0, 0.0);
+        return out;
+    }
+
+    let acc = shape_math_text_box(disp, ctx, script_level, 0.85, MathRunStyle::upright());
     let w = base.width.max(acc.width);
     let base_dx = 0.5 * (w - base.width);
-    let acc_dx = 0.5 * (w - acc.width);
-    let acc_dy = -(base.ascent + 0.1 * em);
+    let attach_x = base_top_accent_x(ctx, &base).unwrap_or(0.5 * base.width);
+    let acc_dx = (base_dx + attach_x - 0.5 * acc.width).clamp(0.0, (w - acc.width).max(0.0));
+    let acc_dy = -(base.ascent.max(metrics.accent_base_height_pt) + 0.1 * em);
     let mut out = SubMathBox {
         width: w,
         ascent: base.ascent + 0.3 * em,
@@ -1054,7 +1390,8 @@ fn layout_bar(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
     let is_bot = find_omml_child(el, "barPr")
         .and_then(|p| find_omml_child(p, "pos"))
         .and_then(omml_val_attr)
@@ -1062,8 +1399,16 @@ fn layout_bar(
     let base = layout_child_e(el, ctx, depth, script_level, budget);
     let bar_w = base.width.max(0.4 * em);
     let base_dx = 0.5 * (bar_w - base.width);
-    let bar_h = (0.055 * em).max(0.6);
-    let pad = (0.14 * em).max(1.2);
+    let bar_h = if is_bot {
+        metrics.underbar_rule_thickness_pt.max(0.6)
+    } else {
+        metrics.overbar_rule_thickness_pt.max(0.6)
+    };
+    let pad = if is_bot {
+        metrics.underbar_vertical_gap_pt.max(1.2)
+    } else {
+        metrics.overbar_vertical_gap_pt.max(1.2)
+    };
     let mut out = SubMathBox {
         width: bar_w,
         ascent: base.ascent,
@@ -1083,6 +1428,133 @@ fn layout_bar(
     out
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EqArrBaseJc {
+    Center,
+    Top,
+    Bottom,
+}
+
+struct EqArrProps {
+    base_jc: EqArrBaseJc,
+    max_dist: bool,
+    obj_dist: bool,
+    r_sp_rule: u8,
+    r_sp: u32,
+}
+
+fn parse_eq_arr_props(el: &OoxmlElement) -> EqArrProps {
+    let pr = find_omml_child(el, "eqArrPr");
+    let base_jc = match pr
+        .and_then(|p| find_omml_child(p, "baseJc"))
+        .and_then(omml_val_attr)
+        .map(str::trim)
+    {
+        Some(v) if v.eq_ignore_ascii_case("top") => EqArrBaseJc::Top,
+        Some(v) if v.eq_ignore_ascii_case("bottom") => EqArrBaseJc::Bottom,
+        _ => EqArrBaseJc::Center,
+    };
+    let max_dist = pr
+        .and_then(|p| find_omml_child(p, "maxDist"))
+        .is_some_and(omml_on_off);
+    let obj_dist = pr
+        .and_then(|p| find_omml_child(p, "objDist"))
+        .is_some_and(omml_on_off);
+    let r_sp_rule = pr
+        .and_then(|p| find_omml_child(p, "rSpRule"))
+        .and_then(omml_val_attr)
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .unwrap_or(0)
+        .min(4);
+    let r_sp = pr
+        .and_then(|p| find_omml_child(p, "rSp"))
+        .and_then(omml_val_attr)
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    EqArrProps {
+        base_jc,
+        max_dist,
+        obj_dist,
+        r_sp_rule,
+        r_sp,
+    }
+}
+
+fn eq_arr_row_gap(props: &EqArrProps, em: f64) -> (f64, f64) {
+    let base_gap = (0.28 * em).max(2.0);
+    let extra_dist = if props.max_dist { 0.25 * em } else { 0.0 };
+    match props.r_sp_rule {
+        1 => (base_gap + 0.5 * em + extra_dist, 0.0),
+        2 => (base_gap + 1.0 * em + extra_dist, 0.0),
+        3 => {
+            let exact_pt = (f64::from(props.r_sp) / 20.0).max(0.0);
+            (base_gap + extra_dist, exact_pt)
+        }
+        4 => {
+            let mult = if props.r_sp > 0 {
+                (f64::from(props.r_sp) * 0.5).clamp(0.5, 6.0)
+            } else {
+                1.0
+            };
+            (base_gap * mult + extra_dist, 0.0)
+        }
+        _ => (base_gap + extra_dist, 0.0),
+    }
+}
+
+fn run_has_rpr_aln(el: &OoxmlElement) -> bool {
+    el.local_name.as_ref() == "r"
+        && find_omml_child(el, "rPr")
+            .and_then(|rpr| find_omml_child(rpr, "aln"))
+            .is_some_and(omml_on_off)
+}
+
+fn layout_eq_arr_row_segments(
+    row_el: &OoxmlElement,
+    ctx: OmmlLayoutContext<'_>,
+    depth: usize,
+    script_level: usize,
+    budget: &mut MathBudget,
+) -> Vec<SubMathBox> {
+    if depth >= MAX_MATH_DEPTH || budget.visited_nodes >= MAX_MATH_NODES {
+        return vec![leaf_placeholder_box(font_size_for_level(
+            ctx,
+            script_level,
+        ))];
+    }
+    let mut segments = Vec::new();
+    let mut current = SubMathBox::default();
+    let mut pen_x = 0.0_f64;
+    for child in &row_el.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if ce.local_name.as_ref() == "aln" {
+            current.width = pen_x;
+            segments.push(current);
+            current = SubMathBox::default();
+            pen_x = 0.0;
+            continue;
+        }
+        if is_omml_property_tag(ce.local_name.as_ref()) {
+            continue;
+        }
+        if run_has_rpr_aln(ce) {
+            current.width = pen_x;
+            segments.push(current);
+            current = SubMathBox::default();
+            pen_x = 0.0;
+        }
+        let sub = layout_omml_node(ce, ctx, depth + 1, script_level, budget);
+        let w = sub.width;
+        current.append_at(sub, pen_x, 0.0);
+        pen_x += w;
+    }
+    current.width = pen_x;
+    segments.push(current);
+    segments
+}
+
 fn layout_eq_arr(
     el: &OoxmlElement,
     ctx: OmmlLayoutContext<'_>,
@@ -1090,38 +1562,95 @@ fn layout_eq_arr(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
-    let mut rows = Vec::new();
+    let metrics = level_math_metrics(ctx, script_level);
+    let em = metrics.size_pt;
+    let props = parse_eq_arr_props(el);
+    let mut rows: Vec<Vec<SubMathBox>> = Vec::new();
     for ch in &el.children {
         if let OoxmlNode::Element(ce) = ch
             && ce.local_name.as_ref() == "e"
         {
-            rows.push(layout_omml_children(ce, ctx, depth, script_level, budget));
+            rows.push(layout_eq_arr_row_segments(
+                ce,
+                ctx,
+                depth,
+                script_level,
+                budget,
+            ));
         }
     }
     if rows.is_empty() {
         return SubMathBox::default();
     }
-    let row_gap = (0.28 * em).max(2.0);
-    let max_w = rows.iter().map(|r| r.width).fold(0.0_f64, f64::max);
-    let total_h: f64 = rows
-        .iter()
-        .map(|r| r.ascent.max(0.6 * em) + r.descent.max(0.2 * em))
-        .sum::<f64>()
-        + row_gap * rows.len().saturating_sub(1) as f64;
-    let axis_y = -0.26 * em;
-    let mut cur_y = axis_y - 0.5 * total_h;
+
+    let max_cols = rows.iter().map(Vec::len).max().unwrap_or(1);
+    let mut col_w = vec![0.0_f64; max_cols];
+    let mut row_asc = vec![0.6 * em; rows.len()];
+    let mut row_desc = vec![0.2 * em; rows.len()];
+    for (r_idx, row) in rows.iter().enumerate() {
+        for (c_idx, seg) in row.iter().enumerate() {
+            col_w[c_idx] = col_w[c_idx].max(seg.width);
+            row_asc[r_idx] = row_asc[r_idx].max(seg.ascent);
+            row_desc[r_idx] = row_desc[r_idx].max(seg.descent);
+        }
+    }
+
+    let col_pair_gap = if props.obj_dist {
+        (0.75 * em).max(6.0)
+    } else {
+        (0.45 * em).max(3.5)
+    };
+    let mut col_x = vec![0.0_f64; max_cols];
+    let mut total_w = 0.0_f64;
+    for c in 0..max_cols {
+        if c > 0 && c % 2 == 0 {
+            total_w += col_pair_gap;
+        }
+        col_x[c] = total_w;
+        total_w += col_w[c];
+    }
+
+    let (row_gap, min_stride) = eq_arr_row_gap(&props, em);
+    let mut row_baselines = Vec::with_capacity(rows.len());
+    let mut y_cursor = 0.0_f64;
+    for r_idx in 0..rows.len() {
+        let base_y = y_cursor + row_asc[r_idx];
+        row_baselines.push(base_y);
+        let natural_step = row_asc[r_idx] + row_desc[r_idx] + row_gap;
+        let step = if min_stride > 0.0 {
+            natural_step.max(min_stride)
+        } else {
+            natural_step
+        };
+        y_cursor += step;
+    }
+    let total_h = row_baselines
+        .last()
+        .map_or(0.0, |&last_b| last_b + row_desc[rows.len() - 1]);
+
+    let axis_y = -metrics.axis_height_pt;
+    let y_shift = match props.base_jc {
+        EqArrBaseJc::Center => axis_y - 0.5 * total_h,
+        EqArrBaseJc::Top => -row_baselines[0],
+        EqArrBaseJc::Bottom => -row_baselines[rows.len() - 1],
+    };
+
     let mut out = SubMathBox {
-        width: max_w,
-        ascent: (0.5 * total_h - axis_y).max(0.75 * em),
-        descent: (0.5 * total_h + axis_y).max(0.2 * em),
+        width: total_w,
+        ascent: (-y_shift).max(0.75 * em),
+        descent: (total_h + y_shift).max(0.2 * em),
         ..SubMathBox::default()
     };
-    for row in rows {
-        let r_asc = row.ascent.max(0.6 * em);
-        let r_desc = row.descent.max(0.2 * em);
-        out.append_at(row, 0.0, cur_y + r_asc);
-        cur_y += r_asc + r_desc + row_gap;
+    for (r_idx, row) in rows.into_iter().enumerate() {
+        let base_y = row_baselines[r_idx] + y_shift;
+        for (c_idx, seg) in row.into_iter().enumerate() {
+            let dx = if max_cols > 1 && c_idx % 2 == 0 {
+                col_x[c_idx] + (col_w[c_idx] - seg.width)
+            } else {
+                col_x[c_idx]
+            };
+            out.append_at(seg, dx, base_y);
+        }
     }
     out
 }
@@ -1133,12 +1662,12 @@ fn layout_func(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let em = em_for_level(ctx, script_level);
     let fname = find_omml_child(el, "fName")
         .map(|f| layout_omml_children(f, ctx, depth, script_level, budget))
         .unwrap_or_default();
     let arg = layout_child_e(el, ctx, depth, script_level, budget);
-    let gap = 0.2 * em;
+    let gap = if arg.transparent { 0.0 } else { 0.2 * em };
     let mut out = SubMathBox {
         width: fname.width + gap + arg.width,
         ..SubMathBox::default()
@@ -1157,7 +1686,7 @@ fn layout_lim(
     budget: &mut MathBudget,
     upper: bool,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let em = em_for_level(ctx, script_level);
     let base = layout_child_e(el, ctx, depth, script_level, budget);
     let lim = find_omml_child(el, "lim")
         .map(|l| layout_omml_children(l, ctx, depth, script_level + 1, budget))
@@ -1187,7 +1716,7 @@ fn layout_group_chr(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let em = em_for_level(ctx, script_level);
     let pr = find_omml_child(el, "groupChrPr");
     let is_top = pr
         .and_then(|p| find_omml_child(p, "pos"))
@@ -1350,7 +1879,18 @@ fn layout_border_box(
     script_level: usize,
     budget: &mut MathBudget,
 ) -> SubMathBox {
-    let em = em_for_level(ctx.base_style, script_level);
+    let em = em_for_level(ctx, script_level);
+    let pr = find_omml_child(el, "borderBoxPr");
+    let flag = |name: &str| pr.and_then(|p| find_omml_child(p, name)).is_some_and(omml_on_off);
+    let hide_top = flag("hideTop");
+    let hide_bot = flag("hideBot");
+    let hide_left = flag("hideLeft");
+    let hide_right = flag("hideRight");
+    let strike_h = flag("strikeH");
+    let strike_v = flag("strikeV");
+    let strike_bltr = flag("strikeBLTR");
+    let strike_tlbr = flag("strikeTLBR");
+
     let inner = layout_child_e(el, ctx, depth, script_level, budget);
     let pad = 2.0;
     let t = (0.05 * em).max(0.6);
@@ -1363,12 +1903,77 @@ fn layout_border_box(
         descent: bot,
         ..SubMathBox::default()
     };
-    out.rules.push(Rect::new(0.0, top, w, top + t));
-    out.rules.push(Rect::new(0.0, bot - t, w, bot));
-    out.rules.push(Rect::new(0.0, top, t, bot));
-    out.rules.push(Rect::new(w - t, top, w, bot));
+    if !hide_top {
+        out.rules.push(Rect::new(0.0, top, w, top + t));
+    }
+    if !hide_bot {
+        out.rules.push(Rect::new(0.0, bot - t, w, bot));
+    }
+    if !hide_left {
+        out.rules.push(Rect::new(0.0, top, t, bot));
+    }
+    if !hide_right {
+        out.rules.push(Rect::new(w - t, top, w, bot));
+    }
+    if strike_h {
+        let mid_y = 0.5 * (top + bot);
+        out.rules
+            .push(Rect::new(0.0, mid_y - 0.5 * t, w, mid_y + 0.5 * t));
+    }
+    if strike_v {
+        let mid_x = 0.5 * w;
+        out.rules
+            .push(Rect::new(mid_x - 0.5 * t, top, mid_x + 0.5 * t, bot));
+    }
+    if strike_bltr {
+        let mut p = BezPath::new();
+        p.move_to((0.0, bot));
+        p.line_to((w, top));
+        out.paths.push(p);
+    }
+    if strike_tlbr {
+        let mut p = BezPath::new();
+        p.move_to((0.0, top));
+        p.line_to((w, bot));
+        out.paths.push(p);
+    }
     out.append_at(inner, pad, 0.0);
     out
+}
+
+fn layout_phantom(
+    el: &OoxmlElement,
+    ctx: OmmlLayoutContext<'_>,
+    depth: usize,
+    script_level: usize,
+    budget: &mut MathBudget,
+) -> SubMathBox {
+    let pr = find_omml_child(el, "phantPr");
+    let flag = |name: &str| pr.and_then(|p| find_omml_child(p, name)).is_some_and(omml_on_off);
+    let show = flag("show");
+    let zero_wid = flag("zeroWid");
+    let zero_asc = flag("zeroAsc");
+    let zero_desc = flag("zeroDesc");
+    let transp = flag("transp");
+
+    let mut sub = layout_child_e(el, ctx, depth, script_level, budget);
+    if !show {
+        sub.runs.clear();
+        sub.rules.clear();
+        sub.paths.clear();
+        sub.shadings.clear();
+    }
+    if zero_wid {
+        sub.width = 0.0;
+    }
+    if zero_asc {
+        sub.ascent = 0.0;
+    }
+    if zero_desc {
+        sub.descent = 0.0;
+    }
+    sub.transparent = transp;
+    sub
 }
 
 fn layout_child_e(
@@ -1422,11 +2027,34 @@ fn shape_math_text_box(
     size_scale: f64,
     run_style: MathRunStyle,
 ) -> SubMathBox {
+    shape_math_text_box_with_family(text, ctx, script_level, size_scale, run_style, None)
+}
+
+fn shape_math_text_box_with_family(
+    text: &str,
+    ctx: OmmlLayoutContext<'_>,
+    script_level: usize,
+    size_scale: f64,
+    run_style: MathRunStyle,
+    family_override: Option<&str>,
+) -> SubMathBox {
     if text.is_empty() {
         return SubMathBox::default();
     }
-    let size = (font_size_for_level(ctx.base_style, script_level) * size_scale as f32).max(4.0);
-    let primary_family = math_font_family_for_script(run_style.script);
+    let base_size = run_style
+        .font_size_pt_override
+        .unwrap_or_else(|| font_size_for_level(ctx, script_level));
+    let size = (base_size * size_scale as f32).max(4.0);
+    let primary_family = family_override.unwrap_or_else(|| {
+        if run_style.normal_text && run_style.script == MathScriptKind::Default {
+            ctx.base_style
+                .font_family
+                .as_deref()
+                .unwrap_or("Calibri")
+        } else {
+            math_font_family_for_script(run_style.script)
+        }
+    });
     let spec = FontFallbackSpec {
         ascii: Some(primary_family),
         h_ansi: Some(primary_family),
@@ -1440,7 +2068,7 @@ fn shape_math_text_box(
         tracking_pt: 0.0,
         optional_ligatures: false,
         kerning_min_pt: None,
-        bold: run_style.bold || ctx.base_style.is_bold(),
+        bold: run_style.explicit_wml_bold.unwrap_or(run_style.bold || ctx.base_style.is_bold()),
         italic: run_style.italic || (run_style.allow_base_italic && ctx.base_style.is_italic()),
         small_caps: false,
         ..ShapingOptions::default()
@@ -1491,7 +2119,10 @@ fn shape_math_text_box(
     };
     let ascent = shaped.ascent_pt.max(0.7 * f64::from(size));
     let descent = shaped.descent_pt.max(0.18 * f64::from(size));
-    let color = ctx.base_style.color.unwrap_or(RgbColor::new(0, 0, 0));
+    let color = run_style
+        .color_override
+        .or(ctx.base_style.color)
+        .unwrap_or(RgbColor::new(0, 0, 0));
 
     let run = PositionedRun {
         part_id: ctx.part_id.clone(),
@@ -1508,10 +2139,10 @@ fn shape_math_text_box(
         font_size_pt: size,
         synthesis: shaped.synthesis,
         color,
-        underline: UnderlineStyle::None,
-        underline_color: None,
-        strike: false,
-        double_strike: false,
+        underline: run_style.underline.unwrap_or(UnderlineStyle::None),
+        underline_color: run_style.underline_color,
+        strike: run_style.strike,
+        double_strike: run_style.double_strike,
         baseline_shift_pt: 0.0,
         vertical_align: VerticalAlign::Baseline,
         kind: PositionedRunKind::Text,
@@ -1528,6 +2159,18 @@ fn shape_math_text_box(
         legacy_effects: ctx.base_style.legacy_effects(),
     };
 
+    let mut shadings = Vec::new();
+    if let Some(hl) = run_style.highlight_color
+        && width > 0.0
+    {
+        shadings.push(ShadingBox {
+            rect: Rect::new(0.0, -ascent, width, descent),
+            color: hl,
+            kind: ShadingKind::Highlight,
+            pattern: None,
+        });
+    }
+
     SubMathBox {
         width,
         ascent,
@@ -1535,21 +2178,181 @@ fn shape_math_text_box(
         runs: vec![run],
         rules: Vec::new(),
         paths: Vec::new(),
+        shadings,
+        transparent: false,
     }
 }
 
-fn font_size_for_level(style: &ResolvedRunStyle, script_level: usize) -> f32 {
-    let base = style.font_size_pt.max(1.0);
-    let scale = match script_level {
-        0 => 1.0,
-        1 => 0.70,
-        _ => 0.55,
+fn math_fallback_spec(base_style: &ResolvedRunStyle) -> FontFallbackSpec<'_> {
+    FontFallbackSpec {
+        ascii: Some("Cambria Math"),
+        h_ansi: Some("Cambria Math"),
+        east_asia: base_style.font_family_east_asia.as_deref(),
+        cs: Some("Calibri"),
+        hint: None,
+    }
+}
+
+fn level_math_metrics(ctx: OmmlLayoutContext<'_>, script_level: usize) -> MathFontMetrics {
+    let size = f64::from(font_size_for_level(ctx, script_level));
+    ctx.measurer
+        .math_metrics(&math_fallback_spec(ctx.base_style), size)
+}
+
+fn font_size_for_level(ctx: OmmlLayoutContext<'_>, script_level: usize) -> f32 {
+    let base = ctx.base_style.font_size_pt.max(1.0);
+    if script_level == 0 {
+        return base.max(4.0);
+    }
+    let base_metrics = ctx
+        .measurer
+        .math_metrics(&math_fallback_spec(ctx.base_style), f64::from(base));
+    let scale = if script_level == 1 {
+        base_metrics.script_percent_scale_down as f32
+    } else {
+        base_metrics.script_script_percent_scale_down as f32
     };
     (base * scale).max(4.0)
 }
 
-fn em_for_level(style: &ResolvedRunStyle, script_level: usize) -> f64 {
-    f64::from(font_size_for_level(style, script_level))
+fn em_for_level(ctx: OmmlLayoutContext<'_>, script_level: usize) -> f64 {
+    f64::from(font_size_for_level(ctx, script_level))
+}
+
+fn try_emit_stretched_vertical(
+    ch: char,
+    ctx: OmmlLayoutContext<'_>,
+    script_level: usize,
+    metrics: &MathFontMetrics,
+    asc: f64,
+    desc: f64,
+) -> Option<(SubMathBox, f64)> {
+    let font_key = metrics.font_key?;
+    let size = font_size_for_level(ctx, script_level);
+    let target_extent = (asc + desc).max(f64::from(size));
+    let stretched = ctx.measurer.stretch_math_glyph(
+        font_key,
+        ch,
+        MathStretchAxis::Vertical,
+        f64::from(size),
+        target_extent,
+    )?;
+    let color = ctx.base_style.color.unwrap_or(RgbColor::new(0, 0, 0));
+    let (slots, width_pt, out_asc, out_desc) = match stretched {
+        MathStretchedGlyph::Variant {
+            glyph_id,
+            advance_pt,
+            advance_width_pt,
+            italics_correction_pt,
+            ..
+        } => {
+            let half = 0.5 * advance_pt;
+            let axis = metrics.axis_height_pt;
+            let slot = GlyphPositionSlot {
+                glyph_id,
+                cluster_utf16: ctx.utf16_offset,
+                x_pt: 0.0,
+                y_pt: 0.0,
+                advance_pt: advance_width_pt as f32,
+                utf16_len: 0,
+            };
+            (
+                vec![slot],
+                advance_width_pt + italics_correction_pt,
+                (half + axis).max(asc),
+                (half - axis).max(desc),
+            )
+        }
+        MathStretchedGlyph::Assembly(asm) => {
+            let bot_y = desc.max(0.5 * asm.total_advance_pt - metrics.axis_height_pt);
+            let slots: Vec<GlyphPositionSlot> = asm
+                .parts
+                .iter()
+                .map(|part| GlyphPositionSlot {
+                    glyph_id: part.glyph_id,
+                    cluster_utf16: ctx.utf16_offset,
+                    x_pt: 0.0,
+                    y_pt: (bot_y - part.offset_pt) as f32,
+                    advance_pt: asm.cross_advance_pt as f32,
+                    utf16_len: 0,
+                })
+                .collect();
+            let top_y = bot_y - asm.total_advance_pt;
+            (
+                slots,
+                asm.cross_advance_pt + asm.italics_correction_pt,
+                (-top_y).max(asc),
+                bot_y.max(desc),
+            )
+        }
+    };
+    let w = width_pt.max(0.3 * f64::from(size));
+    let run = PositionedRun {
+        part_id: ctx.part_id.clone(),
+        paragraph_id: ctx.paragraph_id,
+        utf16_start: ctx.utf16_offset,
+        utf16_len: 0,
+        is_rtl: false,
+        x_pt: 0.0,
+        baseline_y_pt: 0.0,
+        width_pt: w,
+        ascent_pt: out_asc,
+        descent_pt: out_desc,
+        font_key,
+        font_size_pt: size,
+        synthesis: rocx_fonts::GlyphSynthesis::default(),
+        color,
+        underline: UnderlineStyle::None,
+        underline_color: None,
+        strike: false,
+        double_strike: false,
+        baseline_shift_pt: 0.0,
+        vertical_align: VerticalAlign::Baseline,
+        kind: PositionedRunKind::Text,
+        revision_decoration: None,
+        hyperlink_target: None,
+        glyphs: Arc::from(slots),
+        extras: None,
+        vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+        emphasis_mark: rocx_contracts::EmphasisMark::None,
+        legacy_effects: ctx.base_style.legacy_effects(),
+    };
+    let box_out = SubMathBox {
+        width: w,
+        ascent: out_asc,
+        descent: out_desc,
+        runs: vec![run],
+        ..SubMathBox::default()
+    };
+    Some((box_out, w))
+}
+
+fn last_glyph_italic_correction(ctx: OmmlLayoutContext<'_>, base: &SubMathBox) -> f64 {
+    let Some(last_run) = base.runs.last() else {
+        return 0.0;
+    };
+    let Some(last_glyph) = last_run.glyphs.last() else {
+        return 0.0;
+    };
+    ctx.measurer.math_glyph_italic_correction(
+        last_run.font_key,
+        last_glyph.glyph_id,
+        f64::from(last_run.font_size_pt),
+    )
+}
+
+fn base_top_accent_x(ctx: OmmlLayoutContext<'_>, base: &SubMathBox) -> Option<f64> {
+    if base.runs.len() != 1 {
+        return None;
+    }
+    let run = &base.runs[0];
+    if run.glyphs.len() != 1 {
+        return None;
+    }
+    let g = &run.glyphs[0];
+    ctx.measurer
+        .math_glyph_top_accent_attachment(run.font_key, g.glyph_id, f64::from(run.font_size_pt))
+        .map(|x| f64::from(g.x_pt) + x)
 }
 
 fn leaf_placeholder_box(font_size_pt: f32) -> SubMathBox {
@@ -1558,9 +2361,7 @@ fn leaf_placeholder_box(font_size_pt: f32) -> SubMathBox {
         width: 0.5 * em,
         ascent: 0.7 * em,
         descent: 0.2 * em,
-        runs: Vec::new(),
-        rules: Vec::new(),
-        paths: Vec::new(),
+        ..SubMathBox::default()
     }
 }
 
@@ -2132,5 +2933,470 @@ mod tests {
             distinct_font_keys.len() >= 2,
             "bold/blackboard runs should select distinct font face from italic default"
         );
+    }
+
+    fn wml_attr(name: &str, value: &str) -> OoxmlAttribute {
+        OoxmlAttribute {
+            namespace: XmlNamespace::Wml,
+            local_name: Arc::from(name),
+            prefix: Some(Arc::from("w")),
+            value: Box::from(value),
+        }
+    }
+
+    fn wml_node(local: &str, attrs: Vec<OoxmlAttribute>, children: Vec<OoxmlNode>) -> OoxmlNode {
+        OoxmlNode::Element(Arc::new(OoxmlElement {
+            id: NodeId(3),
+            kind: NodeKind::Generic,
+            prefix_tag: PrefixTag::W,
+            namespace: XmlNamespace::Wml,
+            local_name: Arc::from(local),
+            meta: None,
+            attributes: attrs.into_boxed_slice(),
+            children: children.into_boxed_slice(),
+        }))
+    }
+
+    #[test]
+    fn task_4_3_phant_border_box_eq_arr_w_rpr_and_delim_props() {
+        let measurer = test_measurer();
+        let style = ResolvedRunStyle::default();
+        let part = PartId::new("word/document.xml").unwrap();
+        let ctx = OmmlLayoutContext {
+            part_id: &part,
+            paragraph_id: NodeId(101),
+            utf16_offset: 0,
+            base_style: &style,
+            measurer: &measurer,
+        };
+
+        // 1. m:phantPr: show=0 hides runs, show=1 keeps runs, zeroWid/zeroAsc/zeroDesc zero dimensions.
+        let hidden_phant = omml_el(
+            "oMath",
+            Vec::new(),
+            vec![omml_node(
+                "phant",
+                Vec::new(),
+                vec![
+                    omml_node(
+                        "phantPr",
+                        Vec::new(),
+                        vec![
+                            omml_node("show", vec![omml_attr("val", "0")], Vec::new()),
+                            omml_node("zeroAsc", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("zeroDesc", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("transp", vec![omml_attr("val", "1")], Vec::new()),
+                        ],
+                        ),
+                    e_box(vec![math_run("wider", false)]),
+                ],
+            )],
+        );
+        let hp_res = layout_omml_root(&hidden_phant, ctx);
+        assert!(hp_res.math.runs.is_empty());
+        assert!(hp_res.math.rect.width() > 10.0);
+
+        let smash_phant = omml_el(
+            "oMath",
+            Vec::new(),
+            vec![omml_node(
+                "phant",
+                Vec::new(),
+                vec![
+                    omml_node(
+                        "phantPr",
+                        Vec::new(),
+                        vec![
+                            omml_node("show", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("zeroWid", vec![omml_attr("val", "1")], Vec::new()),
+                        ],
+                    ),
+                    e_box(vec![math_run("vis", false)]),
+                ],
+            )],
+        );
+        let sp_res = layout_omml_root(&smash_phant, ctx);
+        assert_eq!(sp_res.math.runs.len(), 1);
+        assert_eq!(sp_res.math.rect.width(), 1.0); // zeroWid collapsed width to minimum 1.0
+
+        // 2. m:borderBoxPr: hide all 4 borders, keep strikeH + strikeV + strikeBLTR + strikeTLBR.
+        let bb_el = omml_el(
+            "oMath",
+            Vec::new(),
+            vec![omml_node(
+                "borderBox",
+                Vec::new(),
+                vec![
+                    omml_node(
+                        "borderBoxPr",
+                        Vec::new(),
+                        vec![
+                            omml_node("hideTop", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("hideBot", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("hideLeft", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("hideRight", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("strikeH", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("strikeV", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("strikeBLTR", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("strikeTLBR", vec![omml_attr("val", "1")], Vec::new()),
+                        ],
+                    ),
+                    e_box(vec![math_run("X", false)]),
+                ],
+            )],
+        );
+        let bb_res = layout_omml_root(&bb_el, ctx);
+        assert_eq!(bb_res.math.rules.len(), 2); // strikeH + strikeV only
+        assert_eq!(bb_res.math.paths.len(), 2); // strikeBLTR + strikeTLBR
+
+        // 3. m:eqArr with <m:aln/> column alignment + m:eqArrPr (rSpRule=2, maxDist=1, objDist=1, baseJc=top).
+        let eq_arr = omml_el(
+            "oMath",
+            Vec::new(),
+            vec![omml_node(
+                "eqArr",
+                Vec::new(),
+                vec![
+                    omml_node(
+                        "eqArrPr",
+                        Vec::new(),
+                        vec![
+                            omml_node("baseJc", vec![omml_attr("val", "top")], Vec::new()),
+                            omml_node("maxDist", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("objDist", vec![omml_attr("val", "1")], Vec::new()),
+                            omml_node("rSpRule", vec![omml_attr("val", "2")], Vec::new()),
+                            omml_node("rSp", vec![omml_attr("val", "240")], Vec::new()),
+                        ],
+                    ),
+                    e_box(vec![
+                        math_run("x", false),
+                        omml_node("aln", Vec::new(), Vec::new()),
+                        math_run("=1", false),
+                    ]),
+                    e_box(vec![
+                        math_run("longName", false),
+                        omml_node("aln", Vec::new(), Vec::new()),
+                        math_run("=2", false),
+                    ]),
+                ],
+            )],
+        );
+        let eq_res = layout_omml_root(&eq_arr, ctx);
+        assert_eq!(eq_res.math.runs.len(), 4);
+        // Column 1 ("=1" and "=2") must align at the exact same X coordinate!
+        assert!(
+            (eq_res.math.runs[1].x_pt - eq_res.math.runs[3].x_pt).abs() < 1e-4,
+            "expected & aligned column x to match: {} vs {}",
+            eq_res.math.runs[1].x_pt,
+            eq_res.math.runs[3].x_pt
+        );
+        assert!(eq_res.math.runs[0].x_pt > eq_res.math.runs[2].x_pt + 5.0);
+
+        // 4. m:r with w:rPr (color, sz, highlight, u, strike) + m:lit + m:nor.
+        let t_leaf = |s: &str| {
+            omml_node(
+                "t",
+                Vec::new(),
+                vec![OoxmlNode::Text(Arc::new(OoxmlText {
+                    id: NodeId(9),
+                    value: Box::from(s),
+                }))],
+            )
+        };
+        let styled_runs = omml_el(
+            "oMath",
+            Vec::new(),
+            vec![
+                omml_node(
+                    "r",
+                    Vec::new(),
+                    vec![
+                        omml_node("rPr", Vec::new(), vec![omml_node("lit", Vec::new(), Vec::new())]),
+                        wml_node(
+                            "rPr",
+                            Vec::new(),
+                            vec![
+                                wml_node("color", vec![wml_attr("val", "CC2211")], Vec::new()),
+                                wml_node("sz", vec![wml_attr("val", "32")], Vec::new()),
+                                wml_node("highlight", vec![wml_attr("val", "cyan")], Vec::new()),
+                                wml_node("u", vec![wml_attr("val", "single")], Vec::new()),
+                                wml_node("strike", vec![wml_attr("val", "1")], Vec::new()),
+                            ],
+                        ),
+                        t_leaf("K"),
+                    ],
+                ),
+                omml_node(
+                    "r",
+                    Vec::new(),
+                    vec![
+                        omml_node("rPr", Vec::new(), vec![omml_node("nor", Vec::new(), Vec::new())]),
+                        t_leaf("plain"),
+                    ],
+                ),
+            ],
+        );
+        let sr_res = layout_omml_root(&styled_runs, ctx);
+        assert_eq!(sr_res.math.runs.len(), 2);
+        assert_eq!(
+            sr_res.math.runs[0].color,
+            crate::theme::RgbColor::new(0xCC, 0x22, 0x11)
+        );
+        assert!((sr_res.math.runs[0].font_size_pt - 16.0).abs() < 1e-4);
+        assert!(sr_res.math.runs[0].strike);
+        assert_eq!(
+            sr_res.math.runs[0].underline,
+            crate::cascade::UnderlineStyle::Single
+        );
+        assert_eq!(sr_res.math.shadings.len(), 1);
+
+        // 5. m:dPr: grow="0" emits glyph runs without stretched BezPaths; shp="match" differs from centered.
+        let tall_frac = omml_node(
+            "f",
+            Vec::new(),
+            vec![
+                omml_node("num", Vec::new(), vec![math_run("1", false)]),
+                omml_node("den", Vec::new(), vec![math_run("2", false)]),
+            ],
+        );
+        let no_grow = omml_el(
+            "oMath",
+            Vec::new(),
+            vec![omml_node(
+                "d",
+                Vec::new(),
+                vec![
+                    omml_node(
+                        "dPr",
+                        Vec::new(),
+                        vec![omml_node("grow", vec![omml_attr("val", "0")], Vec::new())],
+                    ),
+                    e_box(vec![tall_frac]),
+                ],
+            )],
+        );
+        let ng_res = layout_omml_root(&no_grow, ctx);
+        assert_eq!(ng_res.math.paths.len(), 0);
+        assert!(ng_res.math.runs.len() >= 4);
+
+        let asym_box = omml_node(
+            "sSup",
+            Vec::new(),
+            vec![
+                e_box(vec![math_run("x", false)]),
+                omml_node(
+                    "sup",
+                    Vec::new(),
+                    vec![omml_node(
+                        "f",
+                        Vec::new(),
+                        vec![
+                            omml_node("num", Vec::new(), vec![math_run("a", false)]),
+                            omml_node("den", Vec::new(), vec![math_run("b", false)]),
+                        ],
+                    )],
+                ),
+            ],
+        );
+        let mk_delim_shp = |shp: &str| {
+            omml_el(
+                "oMath",
+                Vec::new(),
+                vec![omml_node(
+                    "d",
+                    Vec::new(),
+                    vec![
+                        omml_node(
+                            "dPr",
+                            Vec::new(),
+                            vec![omml_node("shp", vec![omml_attr("val", shp)], Vec::new())],
+                        ),
+                        e_box(vec![asym_box.clone()]),
+                    ],
+                )],
+            )
+        };
+        let centered_res = layout_omml_root(&mk_delim_shp("centered"), ctx);
+        let match_res = layout_omml_root(&mk_delim_shp("match"), ctx);
+        assert!(
+            centered_res.math.descent_pt > match_res.math.descent_pt,
+            "centered delimiter extends symmetrically below axis ({}) vs match ({})",
+            centered_res.math.descent_pt,
+            match_res.math.descent_pt
+        );
+    }
+
+    #[test]
+    fn task_4_3_opentype_math_table_metrics_and_assembly_wire_into_layout() {
+        use rocx_fonts::{
+            FontFallbackSpec, FontKey, FontRegistry, MathFontMetrics, MathGlyphAssembly,
+            MathGlyphPartPlacement, MathStretchAxis, MathStretchedGlyph, ShapedRun,
+            ShapingOptions, TextMeasurer,
+        };
+        use unicode_script::Script;
+
+        struct MockMathMeasurer {
+            inner: ShapedTextMeasurer,
+            math_key: FontKey,
+        }
+
+        impl TextMeasurer for MockMathMeasurer {
+            fn shape_text(
+                &self,
+                text: &str,
+                font_spec: &FontFallbackSpec<'_>,
+                is_rtl: bool,
+                script: Script,
+                opts: &ShapingOptions,
+            ) -> Result<ShapedRun, rocx_fonts::FontError> {
+                self.inner.shape_text(text, font_spec, is_rtl, script, opts)
+            }
+
+            fn font_line_metrics(&self, family: &str, size_pt: f64, bold: bool) -> (f64, f64, f64) {
+                self.inner.font_line_metrics(family, size_pt, bold)
+            }
+
+            fn space_width_pt(&self, family: &str, size_pt: f64) -> f64 {
+                self.inner.space_width_pt(family, size_pt)
+            }
+
+            fn math_metrics(&self, _spec: &FontFallbackSpec<'_>, size_pt: f64) -> MathFontMetrics {
+                let mut m = MathFontMetrics::heuristic(size_pt);
+                m.has_math_table = true;
+                m.font_key = Some(self.math_key);
+                m.fraction_rule_thickness_pt = 2.0;
+                m.axis_height_pt = 0.30 * size_pt;
+                m.script_percent_scale_down = 0.75;
+                m
+            }
+
+            fn stretch_math_glyph(
+                &self,
+                font_key: FontKey,
+                ch: char,
+                axis: MathStretchAxis,
+                _size_pt: f64,
+                target_extent_pt: f64,
+            ) -> Option<MathStretchedGlyph> {
+                if ch == '(' {
+                    return Some(MathStretchedGlyph::Assembly(MathGlyphAssembly {
+                        font_key,
+                        axis,
+                        parts: vec![
+                            MathGlyphPartPlacement {
+                                glyph_id: 10,
+                                offset_pt: 0.0,
+                                full_advance_pt: 12.0,
+                                advance_width_pt: 5.0,
+                            },
+                            MathGlyphPartPlacement {
+                                glyph_id: 11,
+                                offset_pt: 10.0,
+                                full_advance_pt: target_extent_pt.max(12.0),
+                                advance_width_pt: 5.0,
+                            },
+                        ],
+                        total_advance_pt: target_extent_pt.max(22.0),
+                        cross_advance_pt: 5.0,
+                        italics_correction_pt: 0.5,
+                    }));
+                }
+                if ch == '√' {
+                    return Some(MathStretchedGlyph::Variant {
+                        font_key,
+                        glyph_id: 42,
+                        advance_pt: target_extent_pt,
+                        advance_width_pt: 8.0,
+                        italics_correction_pt: 0.0,
+                    });
+                }
+                None
+            }
+
+            fn math_glyph_italic_correction(
+                &self,
+                _font_key: FontKey,
+                _glyph_id: u32,
+                _size_pt: f64,
+            ) -> f64 {
+                2.5
+            }
+
+            fn math_glyph_top_accent_attachment(
+                &self,
+                _font_key: FontKey,
+                _glyph_id: u32,
+                _size_pt: f64,
+            ) -> Option<f64> {
+                Some(3.0)
+            }
+        }
+
+        let reg = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let face_key = reg
+            .resolve(&rocx_fonts::FontResolveQuery {
+                family: "Carlito",
+                ..Default::default()
+            })
+            .unwrap()
+            .key;
+        let mock = MockMathMeasurer {
+            inner: ShapedTextMeasurer::new(reg),
+            math_key: face_key,
+        };
+        let style = ResolvedRunStyle::default();
+        let part = PartId::new("word/document.xml").unwrap();
+        let ctx = OmmlLayoutContext {
+            part_id: &part,
+            paragraph_id: NodeId(202),
+            utf16_offset: 0,
+            base_style: &style,
+            measurer: &mock,
+        };
+
+        let expr = omml_el(
+            "oMath",
+            Vec::new(),
+            vec![
+                omml_node(
+                    "d",
+                    Vec::new(),
+                    vec![e_box(vec![omml_node(
+                        "f",
+                        Vec::new(),
+                        vec![
+                            omml_node("num", Vec::new(), vec![math_run("a", false)]),
+                            omml_node("den", Vec::new(), vec![math_run("b", false)]),
+                        ],
+                    )])],
+                ),
+                omml_node("rad", Vec::new(), vec![e_box(vec![math_run("x", false)])]),
+                omml_node(
+                    "sSup",
+                    Vec::new(),
+                    vec![
+                        e_box(vec![math_run("f", false)]),
+                        omml_node("sup", Vec::new(), vec![math_run("2", false)]),
+                    ],
+                ),
+                omml_node("acc", Vec::new(), vec![e_box(vec![math_run("v", false)])]),
+            ],
+        );
+        let res = layout_omml_root(&expr, ctx);
+        // '(' used MATH GlyphAssembly (glyph_ids 10, 11) and '√' used MATH Variant (glyph_id 42)!
+        assert!(
+            res.math
+                .runs
+                .iter()
+                .any(|r| r.glyphs.iter().any(|g| g.glyph_id == 10 || g.glyph_id == 11))
+        );
+        assert!(
+            res.math
+                .runs
+                .iter()
+                .any(|r| r.glyphs.iter().any(|g| g.glyph_id == 42))
+        );
+        // Fraction rule thickness from MATH table = 2.0
+        assert!(res.math.rules.iter().any(|r| (r.height() - 2.0).abs() < 1e-6));
     }
 }

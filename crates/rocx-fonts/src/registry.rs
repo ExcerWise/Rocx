@@ -18,6 +18,7 @@ use crate::FontError;
 use crate::limits::{
     MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES, MAX_FALLBACK_CHAIN, MAX_REGISTERED_FACES,
 };
+use crate::math_metrics::CachedMathConstants;
 use crate::metrics::{WordLineMetricsOverride, metric_twin_family, word_line_metrics_override};
 use crate::odttf::deobfuscate_odttf;
 
@@ -315,6 +316,7 @@ pub struct FontRegistry {
     system_cache: Option<Arc<RwLock<SystemFontCache>>>,
     system_discovery: Option<Arc<Mutex<SystemDiscoveryState>>>,
     shaper_fonts: Arc<RwLock<BTreeMap<FontKey, Arc<harfrust::Font>>>>,
+    pub(crate) math_cache: Arc<RwLock<BTreeMap<FontKey, Option<Arc<CachedMathConstants>>>>>,
     bg_registration_started: Arc<AtomicBool>,
     bg_registration_complete: Arc<AtomicBool>,
 }
@@ -521,6 +523,7 @@ impl FontRegistry {
             system_cache,
             system_discovery,
             shaper_fonts: Arc::new(RwLock::new(BTreeMap::new())),
+            math_cache: Arc::new(RwLock::new(BTreeMap::new())),
             bg_registration_started: Arc::new(AtomicBool::new(false)),
             bg_registration_complete: Arc::new(AtomicBool::new(mode == DiscoveryMode::BundledOnly)),
         };
@@ -568,6 +571,7 @@ impl FontRegistry {
             system_cache: self.system_cache.clone(),
             system_discovery: self.system_discovery.clone(),
             shaper_fonts: Arc::clone(&self.shaper_fonts),
+            math_cache: Arc::clone(&self.math_cache),
             bg_registration_started: Arc::clone(&self.bg_registration_started),
             bg_registration_complete: Arc::clone(&self.bg_registration_complete),
         }
