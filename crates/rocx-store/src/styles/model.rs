@@ -722,3 +722,81 @@ pub(crate) fn parse_style_element(elem: &OoxmlElement) -> Option<StyleDefinition
         tbl_style_pr,
     })
 }
+
+/// One `<w:lsdException>` override inside `<w:latentStyles>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LatentStyleException {
+    /// Latent style display name (`w:name`).
+    pub name: String,
+    /// Optional lock state (`w:locked`).
+    pub locked: Option<bool>,
+    /// Optional gallery priority (`w:uiPriority`).
+    pub ui_priority: Option<u32>,
+    /// Optional semi-hidden flag (`w:semiHidden`).
+    pub semi_hidden: Option<bool>,
+    /// Optional unhide-when-used flag (`w:unhideWhenUsed`).
+    pub unhide_when_used: Option<bool>,
+    /// Optional quick-style gallery flag (`w:qFormat`).
+    pub q_format: Option<bool>,
+}
+
+/// Document `<w:latentStyles>` defaults and exceptions inside `word/styles.xml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LatentStylesSpec {
+    /// Default locked state (`w:defLockedState`).
+    pub def_locked_state: Option<bool>,
+    /// Default gallery priority (`w:defUIPriority`).
+    pub def_ui_priority: Option<u32>,
+    /// Default semi-hidden flag (`w:defSemiHidden`).
+    pub def_semi_hidden: Option<bool>,
+    /// Default unhide-when-used flag (`w:defUnhideWhenUsed`).
+    pub def_unhide_when_used: Option<bool>,
+    /// Default quick-style flag (`w:defQFormat`).
+    pub def_q_format: Option<bool>,
+    /// Latent style count hint (`w:count`).
+    pub count: Option<u32>,
+    /// Per-style latent exceptions (`<w:lsdException>`).
+    pub exceptions: Vec<LatentStyleException>,
+}
+
+fn parse_opt_wml_bool_attr(elem: &OoxmlElement, attr: &str) -> Option<bool> {
+    elem.wml_attr(attr)
+        .map(|v| matches!(v.trim(), "1" | "true" | "on"))
+}
+
+fn parse_opt_wml_u32_attr(elem: &OoxmlElement, attr: &str) -> Option<u32> {
+    elem.wml_attr(attr).and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+/// Reads `<w:latentStyles>` from `word/styles.xml`, if present.
+#[must_use]
+pub fn read_latent_styles(pkg: &OoxmlPackage) -> Option<LatentStylesSpec> {
+    let part = styles_part(pkg)?;
+    let ls = find_wml_child(&part.root, "latentStyles")?;
+    let exceptions = ls
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| e.is_wml("lsdException"))
+        .filter_map(|e| {
+            let name = e.wml_attr("name")?.to_owned();
+            Some(LatentStyleException {
+                name,
+                locked: parse_opt_wml_bool_attr(e, "locked"),
+                ui_priority: parse_opt_wml_u32_attr(e, "uiPriority"),
+                semi_hidden: parse_opt_wml_bool_attr(e, "semiHidden"),
+                unhide_when_used: parse_opt_wml_bool_attr(e, "unhideWhenUsed"),
+                q_format: parse_opt_wml_bool_attr(e, "qFormat"),
+            })
+        })
+        .collect();
+    Some(LatentStylesSpec {
+        def_locked_state: parse_opt_wml_bool_attr(ls, "defLockedState"),
+        def_ui_priority: parse_opt_wml_u32_attr(ls, "defUIPriority"),
+        def_semi_hidden: parse_opt_wml_bool_attr(ls, "defSemiHidden"),
+        def_unhide_when_used: parse_opt_wml_bool_attr(ls, "defUnhideWhenUsed"),
+        def_q_format: parse_opt_wml_bool_attr(ls, "defQFormat"),
+        count: parse_opt_wml_u32_attr(ls, "count"),
+        exceptions,
+    })
+}

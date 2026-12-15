@@ -86,6 +86,7 @@ jixel = { version = "0.5.14", default-features = false, features = ["avx", "neon
 usvg = { version = "0.46.0", default-features = false }
 harfrust = "0.15.0"
 skrifa = "0.49.0"
+subsetter = { version = "0.2.6", default-features = false }
 fontique = "0.13.0"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"

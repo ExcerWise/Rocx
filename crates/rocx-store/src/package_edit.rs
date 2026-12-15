@@ -8,13 +8,15 @@ use crate::namespaces::{CT_SETTINGS_SEQUENCE, PrefixTag, XmlNamespace};
 use crate::opc::{
     CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_ACTIVEX_XML, CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE,
     CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN, CONTENT_TYPE_DIGITAL_SIGNATURE_XML,
-    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
-    CONTENT_TYPE_VBA_DATA, CONTENT_TYPE_VBA_PROJECT, ContentTypeIndex, MAX_PACKAGE_RELATIONSHIPS,
-    PackageKind, REL_TYPE_ACTIVEX_CONTROL_BINARY, REL_TYPE_CONTROL, REL_TYPE_DIGITAL_SIGNATURE,
-    REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE, REL_TYPE_DIGITAL_SIGNATURE_ORIGIN, REL_TYPE_NUMBERING,
-    REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, REL_TYPE_VBA_DATA,
-    REL_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT_SIGNATURE, Relationship, RelationshipSet, TargetMode,
-    is_conventional_mime, is_modeled_xml_part, is_payload_relationship_type, is_valid_mime,
+    CONTENT_TYPE_FONT_TABLE, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_ODTTF, CONTENT_TYPE_RELS,
+    CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, CONTENT_TYPE_TTF, CONTENT_TYPE_VBA_DATA,
+    CONTENT_TYPE_VBA_PROJECT, ContentTypeIndex, MAX_PACKAGE_RELATIONSHIPS, PackageKind,
+    REL_TYPE_ACTIVEX_CONTROL_BINARY, REL_TYPE_CONTROL, REL_TYPE_DIGITAL_SIGNATURE,
+    REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE, REL_TYPE_DIGITAL_SIGNATURE_ORIGIN, REL_TYPE_FONT,
+    REL_TYPE_FONT_TABLE, REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS,
+    REL_TYPE_STYLES, REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT_SIGNATURE,
+    Relationship, RelationshipSet, TargetMode, is_conventional_mime, is_modeled_xml_part,
+    is_payload_relationship_type, is_valid_mime,
 };
 use crate::opc_names::{
     normalize_part_name, part_name_key, rels_owner_of, rels_part_for, resolve_internal_target,
@@ -1789,6 +1791,338 @@ pub fn upsert_settings_element(
 ) -> Result<SettingsEditOutcome, StoreError> {
     let elem = element.map(Arc::new);
     update_settings_element_with(pkg, local_name, move |_, _, _| elem.clone())
+}
+
+/// Style slot of an embedded font entry inside `<w:font>` in `word/fontTable.xml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EmbeddedFontSlot {
+    /// Regular face (`<w:embedRegular>`).
+    Regular,
+    /// Bold face (`<w:embedBold>`).
+    Bold,
+    /// Italic face (`<w:embedItalic>`).
+    Italic,
+    /// Bold-italic face (`<w:embedBoldItalic>`).
+    BoldItalic,
+}
+
+impl EmbeddedFontSlot {
+    /// Returns the OOXML `CT_Font` child local name for this face slot.
+    #[must_use]
+    pub const fn as_wml_local(self) -> &'static str {
+        match self {
+            Self::Regular => "embedRegular",
+            Self::Bold => "embedBold",
+            Self::Italic => "embedItalic",
+            Self::BoldItalic => "embedBoldItalic",
+        }
+    }
+}
+
+/// Embedded ODTTF/TTF font payload ready to write into `word/fonts/*` and `word/fontTable.xml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedFontAsset {
+    /// Font family name (`<w:font w:name="...">`).
+    pub family: String,
+    /// Regular/Bold/Italic/BoldItalic face slot.
+    pub slot: EmbeddedFontSlot,
+    /// Braced GUID (`{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`) when obfuscated as `.odttf`, or `None` for plain `.ttf`.
+    pub font_key_guid: Option<String>,
+    /// True when the embedded SFNT was subsetted to document glyphs.
+    pub subsetted: bool,
+    /// Raw `.odttf` (obfuscated) or `.ttf` bytes (`<= 32 MiB`).
+    pub bytes: Vec<u8>,
+}
+
+const CT_FONT_CHILD_SEQUENCE: &[&str] = &[
+    "altName",
+    "panose1",
+    "charset",
+    "family",
+    "notTrueType",
+    "pitch",
+    "sig",
+    "embedRegular",
+    "embedBold",
+    "embedItalic",
+    "embedBoldItalic",
+];
+
+fn font_child_rank(elem: &OoxmlElement) -> usize {
+    if elem.namespace == XmlNamespace::Wml
+        && let Some(pos) = CT_FONT_CHILD_SEQUENCE
+            .iter()
+            .position(|&name| name == elem.local_name.as_ref())
+    {
+        return pos;
+    }
+    CT_FONT_CHILD_SEQUENCE.len()
+}
+
+fn ensure_font_table_part(pkg: &mut OoxmlPackage) -> Result<PartId, StoreError> {
+    let main_id = pkg.main_part_id().clone();
+    if let Some(rel) = pkg
+        .relationships()
+        .find_by_type(Some(&main_id), REL_TYPE_FONT_TABLE)
+        && rel.target_mode == TargetMode::Internal
+        && let Some(target) = &rel.resolved_target
+        && pkg.part(target).is_some()
+    {
+        return Ok(target.clone());
+    }
+    let font_table_id = PartId::new("word/fontTable.xml").map_err(|err| {
+        pkg_err(
+            PackageInvariantCode::InvalidPartName,
+            format!("invalid fontTable part id: {err}"),
+        )
+    })?;
+    if pkg.part(&font_table_id).is_none() {
+        let mut alloc = NodeIdAllocator::new();
+        let root = Arc::new(OoxmlElement {
+            id: alloc.alloc(),
+            kind: NodeKind::Generic,
+            prefix_tag: PrefixTag::W,
+            namespace: XmlNamespace::Wml,
+            local_name: Arc::from("fonts"),
+            meta: ElementMeta::from_parts(
+                None,
+                Arc::from([
+                    NamespaceBinding {
+                        prefix: "w".to_owned(),
+                        namespace: XmlNamespace::Wml,
+                    },
+                    NamespaceBinding {
+                        prefix: "r".to_owned(),
+                        namespace: XmlNamespace::Rels,
+                    },
+                ]),
+            ),
+            attributes: Box::new([]),
+            children: Box::new([]),
+        });
+        ensure_part(
+            pkg,
+            OoxmlPart {
+                part_id: font_table_id.clone(),
+                content_type: CONTENT_TYPE_FONT_TABLE.to_owned(),
+                root,
+            },
+        )?;
+    }
+    let has_rel = pkg
+        .relationships()
+        .find_by_type(Some(&main_id), REL_TYPE_FONT_TABLE)
+        .is_some();
+    if !has_rel {
+        add_relationship(
+            pkg,
+            Some(&main_id),
+            REL_TYPE_FONT_TABLE,
+            "fontTable.xml",
+            TargetMode::Internal,
+        )?;
+    }
+    Ok(font_table_id)
+}
+
+fn allocate_font_part_id(pkg: &OoxmlPackage, ext: &str) -> Result<PartId, StoreError> {
+    for idx in 1..=10_000usize {
+        let candidate = format!("word/fonts/font{idx}.{ext}");
+        let key = part_name_key(&candidate);
+        let used = pkg.parts.keys().any(|k| part_name_key(k.as_str()) == key)
+            || pkg
+                .raw_parts
+                .keys()
+                .any(|k| part_name_key(k.as_str()) == key);
+        if !used {
+            return PartId::new(candidate).map_err(|err| {
+                pkg_err(
+                    PackageInvariantCode::InvalidPartName,
+                    format!("invalid font part name: {err}"),
+                )
+            });
+        }
+    }
+    Err(pkg_err(
+        PackageInvariantCode::InvalidPartName,
+        "exhausted embedded font part slots".to_owned(),
+    ))
+}
+
+fn upsert_font_embed_entry(
+    font_table: &OoxmlPart,
+    asset: &EmbeddedFontAsset,
+    rel_id: &str,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> OoxmlPart {
+    let slot_local = asset.slot.as_wml_local();
+    let mut embed_attrs = vec![OoxmlAttribute::new(
+        XmlNamespace::Rels,
+        "id",
+        Some(Arc::from("r")),
+        rel_id.to_owned(),
+    )];
+    if let Some(key) = asset.font_key_guid.as_deref() {
+        embed_attrs.push(builder.attr("fontKey", key));
+    }
+    if asset.subsetted {
+        embed_attrs.push(builder.attr("subsetted", "1"));
+    }
+    let embed_elem = builder.generic_wml(alloc.alloc(), slot_local, embed_attrs, Vec::new());
+
+    let mut found_family = false;
+    let mut next_fonts: Vec<OoxmlNode> = font_table
+        .root
+        .children
+        .iter()
+        .map(|node| {
+            let Some(font_el) = node.as_element() else {
+                return node.clone();
+            };
+            if !font_el.is_wml("font")
+                || !font_el
+                    .wml_attr("name")
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&asset.family))
+            {
+                return node.clone();
+            }
+            found_family = true;
+            let mut ch: Vec<OoxmlNode> = font_el
+                .children
+                .iter()
+                .filter(|c| c.as_element().is_none_or(|e| !e.is_wml(slot_local)))
+                .cloned()
+                .collect();
+            let rank = font_child_rank(&embed_elem);
+            let pos = ch
+                .iter()
+                .position(|c| c.as_element().is_none_or(|e| font_child_rank(e) > rank))
+                .unwrap_or(ch.len());
+            ch.insert(pos, OoxmlNode::Element(Arc::clone(&embed_elem)));
+            OoxmlNode::Element(font_el.with_children(ch))
+        })
+        .collect();
+
+    if !found_family {
+        let new_font = builder.generic_wml(
+            alloc.alloc(),
+            "font",
+            vec![builder.attr("name", asset.family.as_str())],
+            vec![OoxmlNode::Element(embed_elem)],
+        );
+        next_fonts.push(OoxmlNode::Element(new_font));
+    }
+
+    let mut bindings = font_table.root.namespace_bindings().to_vec();
+    if !bindings.iter().any(|b| b.prefix == "r") {
+        bindings.push(NamespaceBinding {
+            prefix: "r".to_owned(),
+            namespace: XmlNamespace::Rels,
+        });
+    }
+    let custom_prefix = font_table
+        .root
+        .meta
+        .as_deref()
+        .and_then(|m| m.custom_prefix.clone());
+    let next_root = Arc::new(OoxmlElement {
+        id: font_table.root.id,
+        kind: font_table.root.kind,
+        prefix_tag: font_table.root.prefix_tag,
+        namespace: font_table.root.namespace.clone(),
+        local_name: Arc::clone(&font_table.root.local_name),
+        meta: ElementMeta::from_parts(custom_prefix, Arc::from(bindings)),
+        attributes: font_table.root.attributes.clone(),
+        children: next_fonts.into_boxed_slice(),
+    });
+    OoxmlPart {
+        part_id: font_table.part_id.clone(),
+        content_type: font_table.content_type.clone(),
+        root: next_root,
+    }
+}
+
+/// Writes embedded font payloads (`word/fonts/fontN.odttf`) into `pkg`, updating `word/fontTable.xml`,
+/// `word/_rels/fontTable.xml.rels`, `[Content_Types].xml`, and `word/settings.xml` (`embedTrueTypeFonts`).
+pub fn write_embedded_fonts_to_package(
+    pkg: &mut OoxmlPackage,
+    assets: &[EmbeddedFontAsset],
+) -> Result<Vec<PartId>, StoreError> {
+    if assets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let font_table_id = ensure_font_table_part(pkg)?;
+    let mut touched = vec![font_table_id.clone()];
+    let mut any_subsetted = false;
+
+    for asset in assets {
+        let is_odttf = asset.font_key_guid.is_some();
+        let (ext, ct) = if is_odttf {
+            ("odttf", CONTENT_TYPE_ODTTF)
+        } else {
+            ("ttf", CONTENT_TYPE_TTF)
+        };
+        let font_part_id = allocate_font_part_id(pkg, ext)?;
+        ensure_raw_part(pkg, font_part_id.clone(), ct, asset.bytes.clone())?;
+        let rel_target = font_part_id
+            .as_str()
+            .strip_prefix("word/")
+            .unwrap_or(font_part_id.as_str());
+        let rid = add_relationship(
+            pkg,
+            Some(&font_table_id),
+            REL_TYPE_FONT,
+            rel_target,
+            TargetMode::Internal,
+        )?;
+        let cur_ft = pkg
+            .part(&font_table_id)
+            .ok_or_else(|| {
+                pkg_err(
+                    PackageInvariantCode::InvalidPartName,
+                    "missing fontTable part".to_owned(),
+                )
+            })?
+            .clone();
+        let builder = WmlBuilder::for_part(&cur_ft);
+        let mut alloc = NodeIdAllocator::from_part(&cur_ft);
+        let updated_ft = upsert_font_embed_entry(&cur_ft, asset, &rid, &builder, &mut alloc);
+        ensure_part(pkg, updated_ft)?;
+        if !touched.contains(&font_part_id) {
+            touched.push(font_part_id);
+        }
+        any_subsetted |= asset.subsetted;
+    }
+
+    let settings_outcome =
+        update_settings_element_with(pkg, "embedTrueTypeFonts", |builder, alloc, _| {
+            Some(builder.generic_wml(alloc.alloc(), "embedTrueTypeFonts", Vec::new(), Vec::new()))
+        })?;
+    if let Some(sp) = settings_outcome.settings_part_id
+        && !touched.contains(&sp)
+    {
+        touched.push(sp);
+    }
+    if any_subsetted {
+        let sub_outcome =
+            update_settings_element_with(pkg, "saveSubsetFonts", |builder, alloc, _| {
+                Some(builder.generic_wml(alloc.alloc(), "saveSubsetFonts", Vec::new(), Vec::new()))
+            })?;
+        if let Some(sp) = sub_outcome.settings_part_id
+            && !touched.contains(&sp)
+        {
+            touched.push(sp);
+        }
+    }
+    if let Ok(ft_rels) = rels_part_for(Some(&font_table_id))
+        && pkg.part(&ft_rels).is_some()
+        && !touched.contains(&ft_rels)
+    {
+        touched.push(ft_rels);
+    }
+    validate_package_invariants(pkg)?;
+    Ok(touched)
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ pub mod bibliography;
 pub mod customizations;
 pub mod errors;
 pub mod field_switches;
+pub mod glossary;
 pub mod latex_omml;
 pub mod mail_merge;
 pub mod master_doc;
@@ -29,6 +30,7 @@ pub mod templates;
 pub mod tree;
 pub mod xml;
 pub mod xml_util;
+pub mod xpath;
 
 pub use barcode::{
     BarcodeSpec, BarcodeVectorGeometry, DEFAULT_BARCODE_HEIGHT_EMU, DEFAULT_BARCODE_WIDTH_EMU,
@@ -52,6 +54,10 @@ pub use errors::{
 pub use field_switches::{
     FieldCaseTransform, FieldDateTime, FieldPreserveFormat, StarNumberFormat,
     StoreGeneralSwitches,
+};
+pub use glossary::{
+    DocPartEntry, DocPartSpec, MAX_GLOSSARY_DOC_PARTS, find_glossary_part_id,
+    insert_glossary_doc_part, list_glossary_doc_parts, upsert_glossary_doc_part,
 };
 pub use latex_omml::{
     LatexError, MAX_LATEX_DEPTH, MAX_LATEX_LEN, MAX_LATEX_NODES, latex_to_omml,
@@ -115,13 +121,14 @@ pub use opc::{
     CONTENT_TYPE_DIAGRAM_LAYOUT, CONTENT_TYPE_DIAGRAM_QUICK_STYLE,
     CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE,
     CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN, CONTENT_TYPE_DIGITAL_SIGNATURE_XML,
-    CONTENT_TYPE_DOCUMENT_MACRO_MAIN, CONTENT_TYPE_DOCUMENT_MAIN,
-    CONTENT_TYPE_ENDNOTES, CONTENT_TYPE_EXTENDED_PROPERTIES, CONTENT_TYPE_FOOTER,
-    CONTENT_TYPE_FOOTNOTES, CONTENT_TYPE_HEADER, CONTENT_TYPE_KEYMAP_CUSTOMIZATIONS,
-    CONTENT_TYPE_NUMBERING, CONTENT_TYPE_PEOPLE, CONTENT_TYPE_PRINTER_SETTINGS,
-    CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES,
-    CONTENT_TYPE_TEMPLATE_MACRO_MAIN, CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_THEME,
-    CONTENT_TYPE_VBA_DATA, CONTENT_TYPE_VBA_PROJECT, CONTENT_TYPE_XML, ContentTypeIndex,
+    CONTENT_TYPE_DOCUMENT_MACRO_MAIN, CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_ENDNOTES,
+    CONTENT_TYPE_EXTENDED_PROPERTIES, CONTENT_TYPE_FONT_TABLE, CONTENT_TYPE_FOOTER,
+    CONTENT_TYPE_FOOTNOTES, CONTENT_TYPE_GLOSSARY_DOCUMENT, CONTENT_TYPE_HEADER,
+    CONTENT_TYPE_KEYMAP_CUSTOMIZATIONS, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_ODTTF,
+    CONTENT_TYPE_PEOPLE, CONTENT_TYPE_PRINTER_SETTINGS, CONTENT_TYPE_RELS,
+    CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, CONTENT_TYPE_TEMPLATE_MACRO_MAIN,
+    CONTENT_TYPE_TEMPLATE_MAIN, CONTENT_TYPE_THEME, CONTENT_TYPE_TTF, CONTENT_TYPE_VBA_DATA,
+    CONTENT_TYPE_VBA_PROJECT, CONTENT_TYPE_WEB_SETTINGS, CONTENT_TYPE_XML, ContentTypeIndex,
     DefaultRecord, ExternalTargetRecord, OverrideRecord, PackageKind,
     REL_TYPE_ACTIVEX_CONTROL_BINARY, REL_TYPE_ATTACHED_TEMPLATE, REL_TYPE_AUDIO, REL_TYPE_COMMENTS,
     REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE, REL_TYPE_COMMENTS_IDS,
@@ -129,12 +136,14 @@ pub use opc::{
     REL_TYPE_CUSTOM_XML_PROPS, REL_TYPE_DIAGRAM_COLORS, REL_TYPE_DIAGRAM_DATA,
     REL_TYPE_DIAGRAM_LAYOUT, REL_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_DIGITAL_SIGNATURE,
     REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE, REL_TYPE_DIGITAL_SIGNATURE_ORIGIN, REL_TYPE_ENDNOTES,
-    REL_TYPE_EXTENDED_PROPERTIES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER,
-    REL_TYPE_HYPERLINK, REL_TYPE_IMAGE, REL_TYPE_KEYMAP_CUSTOMIZATIONS, REL_TYPE_MEDIA,
-    REL_TYPE_NUMBERING, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE,
-    REL_TYPE_PEOPLE, REL_TYPE_PRINTER_SETTINGS, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
-    REL_TYPE_SUBDOCUMENT, REL_TYPE_THEME, REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT,
-    REL_TYPE_VBA_PROJECT_SIGNATURE, REL_TYPE_VIDEO, RawZipEntry, RawZipPackage, Relationship, RelationshipSet, TRANSITIONAL_TO_STRICT_REL,
+    REL_TYPE_EXTENDED_PROPERTIES, REL_TYPE_FONT, REL_TYPE_FONT_TABLE, REL_TYPE_FOOTER,
+    REL_TYPE_FOOTNOTES, REL_TYPE_GLOSSARY_DOCUMENT, REL_TYPE_HEADER, REL_TYPE_HYPERLINK,
+    REL_TYPE_IMAGE, REL_TYPE_KEYMAP_CUSTOMIZATIONS, REL_TYPE_MEDIA, REL_TYPE_NUMBERING,
+    REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_OLE_OBJECT, REL_TYPE_PACKAGE, REL_TYPE_PEOPLE,
+    REL_TYPE_PRINTER_SETTINGS, REL_TYPE_SETTINGS, REL_TYPE_STYLES, REL_TYPE_SUBDOCUMENT,
+    REL_TYPE_THEME, REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT_SIGNATURE,
+    REL_TYPE_VIDEO, REL_TYPE_WEB_SETTINGS, RawZipEntry, RawZipPackage, Relationship,
+    RelationshipSet, TRANSITIONAL_TO_STRICT_REL,
     TargetMode, is_modeled_xml_content_type, is_modeled_xml_part, is_ole2_compound_binary,
     is_payload_relationship_type, is_strict_relationship_type, parse_content_types,
     parse_package_relationships, parse_package_relationships_with_conformance, parse_relationships,
@@ -165,11 +174,12 @@ pub use ops::{
     read_doc_variables, read_drawing_decorative,
     read_drop_cap_spec, read_embedded_object_summary, read_first_section_page_number_start,
     read_hyphenation_settings, read_paragraph_composer, read_rpr_opentype, read_rpr_variations,
-    read_section_hf_state, read_section_line_numbering, reject_if_signature_control_kind,
-    safe_svg_label, sanitize_online_media_url, scrub_image_metadata_bytes,
-    section_anchor_paragraph, set_doc_variable, validate_form_field_value,
-    validate_media_filename_and_bytes,
-    validate_ole_filename_and_bytes,
+    read_section_hf_state, read_section_line_numbering, read_web_settings,
+    recompute_app_properties, reject_if_signature_control_kind, safe_svg_label,
+    sanitize_online_media_url, scrub_image_metadata_bytes, section_anchor_paragraph,
+    set_doc_variable, sync_sdts_from_custom_xml, update_custom_xml_node_and_sync,
+    validate_form_field_value, validate_media_filename_and_bytes, validate_ole_filename_and_bytes,
+    WebDivSpec, WebSettingsSpec, write_web_settings,
 };
 pub use oracle::{
     CanonicalTreeDiff, DEFAULT_TREE_DIFF_BUDGET, DigestDifference, ParagraphDigest, SemanticDigest,
@@ -178,10 +188,11 @@ pub use oracle::{
 };
 pub use package::{OoxmlPackage, collect_document_font_families};
 pub use package_edit::{
-    SettingsEditOutcome, add_relationship, ensure_part, ensure_raw_part, ensure_settings_part,
-    ensure_styles_part, has_vba_macros, list_activex_parts, remove_part, remove_relationship,
-    set_main_document_content_type, settings_part_id, strip_vba_macros, styles_part_id,
-    upsert_settings_element, validate_package_invariants,
+    EmbeddedFontAsset, EmbeddedFontSlot, SettingsEditOutcome, add_relationship, ensure_part,
+    ensure_raw_part, ensure_settings_part, ensure_styles_part, has_vba_macros, list_activex_parts,
+    remove_part, remove_relationship, set_main_document_content_type, settings_part_id,
+    strip_vba_macros, styles_part_id, upsert_settings_element, validate_package_invariants,
+    write_embedded_fonts_to_package,
 };
 pub use revision_view::{
     CommentSummary, DocumentProtection, DocumentProtectionEdit, MarkupParagraphProjection,
@@ -209,8 +220,9 @@ pub use store::{
     ContentControlValue, DEFAULT_HISTORY_LIMIT, DEFAULT_MAX_EDITABLE_STORY_PARTS,
     DrawingAnchorSpec, DrawingCrop, DrawingPositionSpec, DrawingWrap, DrawingWrapText,
     EquationInput, HeaderFooterKind, HeaderFooterType, HistoryEntry, HistoryGroup, HorizontalAlign,
-    HorizontalPlacement, HorizontalRelativeFrom, ImpactClass, IndexEntrySpec, LifecycleOp,
-    ListKind, MAX_LINKED_TEXTBOX_CHAIN, MAX_SECTION_COLUMNS, ModelChange, MultilevelListLevelSpec,
+    HorizontalPlacement, HorizontalRelativeFrom, ImpactClass, IndexEntrySpec,
+    LegacyFormFieldKind, LegacyFormFieldSpec, LifecycleOp, ListKind, MAX_LINKED_TEXTBOX_CHAIN,
+    MAX_SECTION_COLUMNS, ModelChange, MultilevelListLevelSpec,
     MultilevelListSpec, NoteKind, NoteNumberFormat, NotePosition, NoteRestartRule,
     NumberingDefinitionSummary, OoxmlProperty, PageBordersDisplay, PageBordersOffset,
     PageBordersSpec, PageBordersZOrder, PageFieldKind, PageOrientation, SectionBreakType,
@@ -222,13 +234,15 @@ pub use store::{
     TableSortKey, TableSortSpec, TableWidthUnit, ThemeColorSchemeSpec, ThemeFontSchemeSpec,
     TocEntry, TransactionContext, TransactionOptions, TransactionOrigin, TreeDocOp,
     TreeDocumentStore, TreePackageStore, VerticalAlign, VerticalPlacement, VerticalRelativeFrom,
-    WatermarkSpec, is_drawing_editable, is_paragraph_forms_protected, list_numbering_definitions,
-    read_drawing_effects, read_shape_summary, scrub_privacy_metadata,
+    WatermarkSpec, is_drawing_editable, is_paragraph_forms_protected,
+    list_numbering_definitions, read_drawing_effects, read_shape_summary, scrub_privacy_metadata,
 };
 pub use styles::{
-    MAX_STYLE_CHAIN_DEPTH, StyleDefinition, StyleImportReport, StyleKind, StyleNumPr, StyleOp,
-    StylePatch, TableStyleConditional, TableStylePatch, TableStyleRegion, get_style,
-    import_styles_from_template, list_styles, resolve_style_chain, validate_frame_pr_property,
+    LatentStyleException, LatentStylesSpec, MAX_STYLE_CHAIN_DEPTH, StyleDefinition,
+    StyleImportReport, StyleKind, StyleNumPr, StyleOp, StylePatch, TableStyleConditional,
+    TableStylePatch, TableStyleRegion, get_style, import_styles_from_template, list_styles,
+    read_latent_styles, remove_latent_style_exception, resolve_style_chain,
+    upsert_latent_style_exception, validate_frame_pr_property, write_latent_styles,
 };
 pub use table_formula::{
     FormulaError, TableFormulaGrid, collect_formula_fields_in_cell, evaluate_table_cell_formula,
@@ -258,6 +272,12 @@ pub use xml::{NamespaceBinding, RawXmlAttr, RawXmlElement, RawXmlNode, read_xml_
 pub use xml_util::{
     escape_xml, escape_xml_attr, is_valid_xml_text, is_xml_ncname, parse_f64_bytes,
     parse_i32_bytes, parse_i64_bytes,
+};
+pub use xpath::{
+    DataBindingSpec, MAX_XPATH_BYTES, MAX_XPATH_STEPS, MAX_XPATH_VISITED_NODES, XPathAxis,
+    XPathError, XPathExpr, XPathNodeTest, XPathPredicate, XPathStep, XPathTarget,
+    evaluate_xpath_read, evaluate_xpath_targets, evaluate_xpath_write, normalize_store_item_id,
+    parse_data_binding, parse_prefix_mappings, parse_xpath, resolve_custom_xml_parts,
 };
 
 #[cfg(test)]

@@ -62,30 +62,35 @@ fn decode_hex_nibble(byte: u8) -> Result<u8, FontError> {
     }
 }
 
+pub(crate) fn validate_and_xor_odttf_header(guid: &str, bytes: &[u8]) -> Result<Vec<u8>, FontError> {
+    if bytes.len() > MAX_EMBEDDED_FONT_BYTES {
+        return Err(FontError::ResourceLimitExceeded(format!(
+            "embedded ODTTF payload ({} bytes) exceeds MAX_EMBEDDED_FONT_BYTES ({MAX_EMBEDDED_FONT_BYTES})",
+            bytes.len()
+        )));
+    }
+    if bytes.len() < OBFUSCATED_HEADER_BYTES {
+        return Err(FontError::InvalidFontData(format!(
+            "ODTTF payload too short ({} bytes, minimum {OBFUSCATED_HEADER_BYTES})",
+            bytes.len()
+        )));
+    }
+
+    let guid_bytes = parse_odttf_guid(guid)?;
+    let mut out = bytes.to_vec();
+    for (idx, byte) in out[..OBFUSCATED_HEADER_BYTES].iter_mut().enumerate() {
+        *byte ^= guid_bytes[15 - (idx % 16)];
+    }
+    Ok(out)
+}
+
 /// De-obfuscates an ECMA-376 `.odttf` embedded font payload and validates its SFNT structure.
 ///
 /// Enforces `32 <= obfuscated.len() <= MAX_EMBEDDED_FONT_BYTES`, XORs bytes `0..16` and
 /// `16..32` using the reversed 16-byte GUID order defined in ECMA-376 Part 2 §15.2.15,
 /// leaves bytes `32..` intact, and checks SFNT validity via [`skrifa::FontRef::from_index`].
 pub fn deobfuscate_odttf(guid: &str, obfuscated: &[u8]) -> Result<Vec<u8>, FontError> {
-    if obfuscated.len() > MAX_EMBEDDED_FONT_BYTES {
-        return Err(FontError::ResourceLimitExceeded(format!(
-            "embedded ODTTF payload ({} bytes) exceeds MAX_EMBEDDED_FONT_BYTES ({MAX_EMBEDDED_FONT_BYTES})",
-            obfuscated.len()
-        )));
-    }
-    if obfuscated.len() < OBFUSCATED_HEADER_BYTES {
-        return Err(FontError::InvalidFontData(format!(
-            "ODTTF payload too short ({} bytes, minimum {OBFUSCATED_HEADER_BYTES})",
-            obfuscated.len()
-        )));
-    }
-
-    let guid_bytes = parse_odttf_guid(guid)?;
-    let mut restored = obfuscated.to_vec();
-    for (idx, byte) in restored[..OBFUSCATED_HEADER_BYTES].iter_mut().enumerate() {
-        *byte ^= guid_bytes[15 - (idx % 16)];
-    }
+    let restored = validate_and_xor_odttf_header(guid, obfuscated)?;
 
     FontRef::from_index(&restored, 0).map_err(|err| {
         FontError::InvalidFontData(format!("invalid SFNT after ODTTF de-obfuscation: {err}"))

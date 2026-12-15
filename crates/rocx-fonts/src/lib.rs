@@ -6,6 +6,7 @@
 use rocx_contracts::EngineError;
 use thiserror::Error;
 
+pub mod embed;
 pub mod limits;
 pub mod math_metrics;
 pub mod measurer;
@@ -17,6 +18,10 @@ pub mod shaper;
 pub mod symbol;
 pub mod vertical;
 
+pub use embed::{
+    FontEmbedPermission, PreparedEmbeddedOdttf, deterministic_odttf_guid,
+    inspect_embed_permission, obfuscate_odttf, prepare_embedded_odttf,
+};
 pub use limits::{
     DEFAULT_SHAPE_CACHE_CAPACITY, MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES,
     MAX_FALLBACK_CHAIN, MAX_PARAGRAPH_SHAPE_BYTES, MAX_REGISTERED_FACES,

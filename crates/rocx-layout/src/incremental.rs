@@ -3653,6 +3653,14 @@ fn hash_enclosing_sdts(sdts: &[SdtMetadata]) -> [u8; 32] {
                 }
             }
             SdtKind::Picture => h.update([5]),
+            SdtKind::Group => h.update([6]),
+            SdtKind::Equation => h.update([7]),
+            SdtKind::Citation => h.update([8]),
+            SdtKind::Bibliography => h.update([9]),
+            SdtKind::DocPartObj => h.update([10]),
+            SdtKind::DocPartList => h.update([11]),
+            SdtKind::RepeatingSection => h.update([12]),
+            SdtKind::RepeatingSectionItem => h.update([13]),
         }
     }
     h.finalize().into()

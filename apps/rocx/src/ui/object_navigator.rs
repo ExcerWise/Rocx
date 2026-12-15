@@ -673,6 +673,14 @@ fn build_form_control_nav_item(
         ContentControlKind::Date { .. } => "Date",
         ContentControlKind::Picture => "Picture",
         ContentControlKind::SignatureLine => "Signature Line",
+        ContentControlKind::Group => "Group",
+        ContentControlKind::Equation => "Equation",
+        ContentControlKind::Citation => "Citation",
+        ContentControlKind::Bibliography => "Bibliography",
+        ContentControlKind::DocPartObj { .. } => "Building Block",
+        ContentControlKind::DocPartList { .. } => "Building Block Gallery",
+        ContentControlKind::RepeatingSection { .. } => "Repeating Section",
+        ContentControlKind::RepeatingSectionItem => "Repeating Section Item",
     };
     let label = ctl
         .alias

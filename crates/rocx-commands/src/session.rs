@@ -7310,10 +7310,18 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
         TreeDocOp::SetLegacyCheckbox { fld_char_id, .. }
         | TreeDocOp::SetLegacyDropdown { fld_char_id, .. }
         | TreeDocOp::SetTextFormFieldDefault { fld_char_id, .. } => out.push(*fld_char_id),
+        TreeDocOp::InsertLegacyFormField { paragraph_id, .. } => out.push(*paragraph_id),
         TreeDocOp::InsertContentControl { anchor_id, .. } => out.push(*anchor_id),
         TreeDocOp::SetContentControlValue { sdt_id, .. }
         | TreeDocOp::SetContentControlProperties { sdt_id, .. }
         | TreeDocOp::RemoveContentControl { sdt_id, .. } => out.push(*sdt_id),
+        TreeDocOp::InsertRepeatingSectionItem {
+            repeating_section_id,
+            ..
+        } => out.push(*repeating_section_id),
+        TreeDocOp::DuplicateRepeatingSectionItem { item_sdt_id, .. }
+        | TreeDocOp::RemoveRepeatingSectionItem { item_sdt_id }
+        | TreeDocOp::ReorderRepeatingSectionItem { item_sdt_id, .. } => out.push(*item_sdt_id),
         TreeDocOp::ReplaceDrawingResource { drawing_id, .. }
         | TreeDocOp::DeleteDrawing { drawing_id }
         | TreeDocOp::ResizeDrawing { drawing_id, .. }

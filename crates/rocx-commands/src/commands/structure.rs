@@ -25,7 +25,8 @@ use rocx_store::{
     DrawingAnchorSpec, DrawingCrop, DrawingPositionSpec, DrawingWrap, DrawingWrapText,
     EmbeddedMediaSpec, EmbeddedObjectKind, EmbeddedObjectSummary, EmbeddedObjectUpdateSpec,
     EquationInput, ExpandedSubdocProjection, HeaderFooterKind, HeaderFooterType, HistoryGroup,
-    HorizontalAlign, HorizontalPlacement, HorizontalRelativeFrom, IndexEntrySpec, LifecycleOp,
+    HorizontalAlign, HorizontalPlacement, HorizontalRelativeFrom, IndexEntrySpec,
+    LegacyFormFieldKind, LegacyFormFieldSpec, LifecycleOp,
     MAX_EMBEDDED_OBJECT_BYTES, MAX_MASTER_AGGREGATE_BYTES, MAX_MASTER_SUBDOCS, MAX_SMARTART_DEPTH,
     MasterSplitSpec, MediaPosterImage, NodeKind, NoteKind, OoxmlElement, OoxmlNode, OoxmlPackage,
     OoxmlPart, PackageKind, PageFieldKind, PartIndex, SectionBreakType, SectionPageSetupSpec,
@@ -3425,6 +3426,46 @@ fn register_insert_commands(entries: &mut BTreeMap<&'static str, RegisteredComma
         true,
         can_edit_sel,
         exec_legacy_text_default,
+    );
+    register_cmd(
+        entries,
+        "insert.legacyFormField",
+        true,
+        true,
+        can_edit_sel,
+        exec_insert_legacy_form_field,
+    );
+    register_cmd(
+        entries,
+        "form.insertRepeatingSectionItem",
+        true,
+        true,
+        can_edit_sdt,
+        exec_insert_repeating_section_item,
+    );
+    register_cmd(
+        entries,
+        "form.duplicateRepeatingSectionItem",
+        true,
+        true,
+        can_edit_sdt,
+        exec_duplicate_repeating_section_item,
+    );
+    register_cmd(
+        entries,
+        "form.removeRepeatingSectionItem",
+        true,
+        true,
+        can_edit_sdt,
+        exec_remove_repeating_section_item,
+    );
+    register_cmd(
+        entries,
+        "form.reorderRepeatingSectionItem",
+        true,
+        true,
+        can_edit_sdt,
+        exec_reorder_repeating_section_item,
     );
 }
 
@@ -9152,6 +9193,18 @@ fn control_summary_to_json(c: &ContentControlSummary) -> Value {
             format.as_deref(),
             locale.as_deref(),
         ),
+        ContentControlKind::Group => ("group", None, None, None, None, None),
+        ContentControlKind::Equation => ("equation", None, None, None, None, None),
+        ContentControlKind::Citation => ("citation", None, None, None, None, None),
+        ContentControlKind::Bibliography => ("bibliography", None, None, None, None, None),
+        ContentControlKind::DocPartObj { .. } => ("docPartObj", None, None, None, None, None),
+        ContentControlKind::DocPartList { .. } => ("docPartList", None, None, None, None, None),
+        ContentControlKind::RepeatingSection { .. } => {
+            ("repeatingSection", None, None, None, None, None)
+        }
+        ContentControlKind::RepeatingSectionItem => {
+            ("repeatingSectionItem", None, None, None, None, None)
+        }
     };
     json!({
         "sdtId": c.sdt_id.0,
@@ -9393,6 +9446,165 @@ fn exec_legacy_text_default(
         TransactionOptions::interactive(),
     )?;
     Ok((true, json!({})))
+}
+
+fn parse_legacy_form_field_spec(
+    map: &serde_json::Map<String, Value>,
+) -> Result<LegacyFormFieldSpec, CommandError> {
+    let raw_kind = req_str(map, "kind")?;
+    let kind = match raw_kind {
+        "text" | "formText" | "FORMTEXT" => LegacyFormFieldKind::TextInput {
+            default_text: opt_str(map, "defaultText")?.map(ToOwned::to_owned),
+            max_length: map
+                .get("maxLength")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok()),
+            format: opt_str(map, "format")?.map(ToOwned::to_owned),
+            text_type: opt_str(map, "textType")?.map(ToOwned::to_owned),
+        },
+        "checkbox" | "checkBox" | "FORMCHECKBOX" => LegacyFormFieldKind::CheckBox {
+            checked: opt_bool(map, "checked")?.unwrap_or(false),
+            size_half_pt: map
+                .get("sizeHalfPt")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok()),
+        },
+        "dropdown" | "dropDown" | "FORMDROPDOWN" => {
+            let entries = map
+                .get("entries")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let selected_index = map
+                .get("selectedIndex")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(0);
+            LegacyFormFieldKind::DropDown {
+                entries,
+                selected_index,
+            }
+        }
+        other => {
+            return Err(CommandError::BadRequest(format!(
+                "unsupported legacy form field kind `{other}`"
+            )));
+        }
+    };
+    Ok(LegacyFormFieldSpec {
+        name: opt_str(map, "name")?.map(ToOwned::to_owned),
+        enabled: opt_bool(map, "enabled")?.unwrap_or(true),
+        calc_on_exit: opt_bool(map, "calcOnExit")?.unwrap_or(false),
+        help_text: opt_str(map, "helpText")?.map(ToOwned::to_owned),
+        status_text: opt_str(map, "statusText")?.map(ToOwned::to_owned),
+        kind,
+    })
+}
+
+fn exec_insert_legacy_form_field(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    let spec = parse_legacy_form_field_spec(map)?;
+    let sel = session.selection().clone();
+    let story = sel.story().clone();
+    let paragraph_id = sel.focus().paragraph_id;
+    let offset = sel.focus().utf16_offset as usize;
+    session.transact_story(
+        story,
+        [TreeDocOp::InsertLegacyFormField {
+            paragraph_id,
+            offset,
+            spec,
+        }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((
+        true,
+        json!({ "paragraphId": paragraph_id.0, "offset": offset }),
+    ))
+}
+
+fn exec_insert_repeating_section_item(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    let repeating_section_id = super::req_node_id(map, "sdtId")?;
+    let index = map
+        .get("index")
+        .or_else(|| map.get("afterIndex"))
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok());
+    let story = resolve_story_for_sdt(session, repeating_section_id);
+    session.transact_story(
+        story,
+        [TreeDocOp::InsertRepeatingSectionItem {
+            repeating_section_id,
+            index,
+        }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, json!({ "sdtId": repeating_section_id.0 })))
+}
+
+fn exec_duplicate_repeating_section_item(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    let item_sdt_id = super::req_node_id(map, "sdtId")?;
+    let insert_after = opt_bool(map, "insertAfter")?.unwrap_or(true);
+    let story = resolve_story_for_sdt(session, item_sdt_id);
+    session.transact_story(
+        story,
+        [TreeDocOp::DuplicateRepeatingSectionItem {
+            item_sdt_id,
+            insert_after,
+        }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, json!({ "sdtId": item_sdt_id.0 })))
+}
+
+fn exec_remove_repeating_section_item(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    let item_sdt_id = super::req_node_id(map, "sdtId")?;
+    let story = resolve_story_for_sdt(session, item_sdt_id);
+    session.transact_story(
+        story,
+        [TreeDocOp::RemoveRepeatingSectionItem { item_sdt_id }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, json!({ "sdtId": item_sdt_id.0 })))
+}
+
+fn exec_reorder_repeating_section_item(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    let item_sdt_id = super::req_node_id(map, "sdtId")?;
+    let target_index = req_usize(map, "targetIndex")?;
+    let story = resolve_story_for_sdt(session, item_sdt_id);
+    session.transact_story(
+        story,
+        [TreeDocOp::ReorderRepeatingSectionItem {
+            item_sdt_id,
+            target_index,
+        }],
+        TransactionOptions::interactive(),
+    )?;
+    Ok((true, json!({ "sdtId": item_sdt_id.0 })))
 }
 
 const EMU_PER_PT: f64 = 12_700.0;
@@ -12735,6 +12947,31 @@ fn parse_content_control_kind(
         }),
         "signature" | "signatureLine" | "signature_line" | "digitalSignature"
         | "digital_signature" | "sig" => Ok(ContentControlKind::SignatureLine),
+        "group" => Ok(ContentControlKind::Group),
+        "equation" => Ok(ContentControlKind::Equation),
+        "citation" => Ok(ContentControlKind::Citation),
+        "bibliography" => Ok(ContentControlKind::Bibliography),
+        "docPartObj" | "buildingBlock" => Ok(ContentControlKind::DocPartObj {
+            gallery: opt_str(map, "gallery")?.map(ToOwned::to_owned),
+            category: opt_str(map, "category")?.map(ToOwned::to_owned),
+            unique: opt_bool(map, "unique")?.unwrap_or(false),
+        }),
+        "docPartList" | "buildingBlockGallery" => Ok(ContentControlKind::DocPartList {
+            gallery: opt_str(map, "gallery")?.map(ToOwned::to_owned),
+            category: opt_str(map, "category")?.map(ToOwned::to_owned),
+            unique: opt_bool(map, "unique")?.unwrap_or(false),
+        }),
+        "repeatingSection" => {
+            let allow_insert_delete = match opt_bool(map, "allowInsertDelete")? {
+                Some(v) => v,
+                None => !opt_bool(map, "doNotAllowInsertDelete")?.unwrap_or(false),
+            };
+            Ok(ContentControlKind::RepeatingSection {
+                section_title: opt_str(map, "sectionTitle")?.map(ToOwned::to_owned),
+                allow_insert_delete,
+            })
+        }
+        "repeatingSectionItem" => Ok(ContentControlKind::RepeatingSectionItem),
         other => Err(CommandError::BadRequest(format!(
             "unsupported content control kind `{other}`"
         ))),
@@ -21566,5 +21803,135 @@ mod tests {
             .expect("setTitle hdr");
         let insp2 = exec(&mut session, "chart.inspect", json!({ "drawingId": did })).expect("inspect hdr 2");
         assert_eq!(insp2.data["title"].as_str(), Some("UpdatedHdr"));
+    }
+
+    #[test]
+    fn insert_legacy_form_field_and_repeating_section_commands_dispatch_and_undo() {
+        use rocx_contracts::ResourceLimits;
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, REL_TYPE_OFFICE_DOCUMENT,
+            REL_TYPE_SETTINGS, REL_TYPE_STYLES, W15_NS, WML_NS, serialize_ooxml_part,
+            write_zip_deterministic,
+        };
+
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w15="{W15_NS}">
+                <w:body>
+                    <w:p><w:r><w:t>Lead</w:t></w:r></w:p>
+                    <w:sdt>
+                        <w:sdtPr><w15:repeatingSection><w15:sectionTitle w15:val="Row"/></w15:repeatingSection></w:sdtPr>
+                        <w:sdtContent>
+                            <w:sdt>
+                                <w:sdtPr><w15:repeatingSectionItem/></w:sdtPr>
+                                <w:sdtContent><w:p><w:r><w:t>First</w:t></w:r></w:p></w:sdtContent>
+                            </w:sdt>
+                        </w:sdtContent>
+                    </w:sdt>
+                </w:body>
+            </w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".into(), ct.as_bytes()),
+            ("_rels/.rels".into(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".into(), doc_rels.as_bytes()),
+            ("word/document.xml".into(), doc_xml.as_bytes()),
+            ("word/styles.xml".into(), format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#).as_bytes()),
+            ("word/settings.xml".into(), format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#).as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let mut s = EditorSession::from_package(pkg, None, SessionConfig::default()).unwrap();
+
+        exec(
+            &mut s,
+            "insert.legacyFormField",
+            json!({ "kind": "text", "name": "F1", "defaultText": "Val" }),
+        )
+        .expect("insert legacy text");
+        exec(
+            &mut s,
+            "insert.legacyFormField",
+            json!({ "kind": "checkbox", "checked": true }),
+        )
+        .expect("insert legacy checkbox");
+        exec(
+            &mut s,
+            "insert.legacyFormField",
+            json!({ "kind": "dropdown", "entries": ["A", "B"], "selectedIndex": 1 }),
+        )
+        .expect("insert legacy dropdown");
+        assert!(exec(&mut s, "insert.legacyFormField", json!({ "kind": "unknown" })).is_err());
+
+        let xml = String::from_utf8(serialize_ooxml_part(s.package().main_part()).unwrap()).unwrap();
+        assert!(xml.contains("FORMTEXT"));
+        assert!(xml.contains("FORMCHECKBOX"));
+        assert!(xml.contains("FORMDROPDOWN"));
+
+        exec(
+            &mut s,
+            "insert.contentControl",
+            json!({ "kind": "group" }),
+        )
+        .expect("insert group SDT");
+        exec(
+            &mut s,
+            "insert.contentControl",
+            json!({ "kind": "docPartObj", "gallery": "Headers", "unique": true }),
+        )
+        .expect("insert docPartObj SDT");
+
+        let listed = exec(&mut s, "form.listControls", json!({})).expect("list controls");
+        let arr = listed.data["controls"].as_array().unwrap();
+        let section_id = arr
+            .iter()
+            .find(|c| c["kind"] == "repeatingSection")
+            .unwrap()["sdtId"]
+            .as_u64()
+            .unwrap();
+        exec(
+            &mut s,
+            "form.insertRepeatingSectionItem",
+            json!({ "sdtId": section_id }),
+        )
+        .expect("insert repeating section item");
+
+        let listed2 = exec(&mut s, "form.listControls", json!({})).unwrap();
+        let item_ids: Vec<u64> = listed2.data["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "repeatingSectionItem")
+            .filter_map(|c| c["sdtId"].as_u64())
+            .collect();
+        assert_eq!(item_ids.len(), 2);
+
+        exec(
+            &mut s,
+            "form.duplicateRepeatingSectionItem",
+            json!({ "sdtId": item_ids[0], "insertAfter": true }),
+        )
+        .expect("duplicate repeating item");
+        exec(
+            &mut s,
+            "form.reorderRepeatingSectionItem",
+            json!({ "sdtId": item_ids[0], "targetIndex": 2 }),
+        )
+        .expect("reorder repeating item");
+        exec(
+            &mut s,
+            "form.removeRepeatingSectionItem",
+            json!({ "sdtId": item_ids[1] }),
+        )
+        .expect("remove repeating item");
     }
 }

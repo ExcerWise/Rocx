@@ -13,6 +13,7 @@ kurbo = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
 skrifa = { workspace = true }
+subsetter = { workspace = true }
 thiserror = { workspace = true }
 unicode-bidi = { workspace = true }
 unicode-script = { workspace = true }

@@ -30,7 +30,8 @@ pub use drawing::{
 };
 pub(crate) use drawing::{linked_txbx_affected_drawing_ids, require_editable_drawing};
 pub use fields::{
-    CaptionPosition, CompiledIndexParagraph, EquationInput, IndexEntrySpec, PageFieldKind,
+    CaptionPosition, CompiledIndexParagraph, EquationInput, IndexEntrySpec, LegacyFormFieldKind,
+    LegacyFormFieldSpec, MAX_LEGACY_DROPDOWN_ENTRIES, MAX_LEGACY_TEXT_MAX_LENGTH, PageFieldKind,
     TocEntry, extract_citation_tag, field_switch_takes_value, first_field_positional_arg,
     is_bibliography_sdt_updatable, is_field_updatable, is_index_sdt_updatable,
     is_table_formula_updatable, is_toc_sdt_updatable, read_doc_variables, set_doc_variable,
@@ -43,9 +44,10 @@ pub use lifecycle::{
     AppPropertiesSummary, HeaderFooterKind, HeaderFooterType, LifecycleOp, MultilevelListLevelSpec,
     MultilevelListSpec, NoteNumberFormat, NotePosition, NoteRestartRule,
     NumberingDefinitionSummary, ThemeColorSchemeSpec, ThemeFontSchemeSpec, WatermarkSpec,
-    list_numbering_definitions, read_app_properties_summary, read_core_language,
-    read_core_properties, read_custom_properties, read_default_tab_stop_twips,
-    read_hyphenation_settings, read_paragraph_composer,
+    WebDivSpec, WebSettingsSpec, list_numbering_definitions, read_app_properties_summary,
+    read_core_language, read_core_properties, read_custom_properties, read_default_tab_stop_twips,
+    read_hyphenation_settings, read_paragraph_composer, read_web_settings,
+    recompute_app_properties, write_web_settings,
 };
 pub use media_ole::{
     EXECUTABLE_BLOCKLIST_EXTENSIONS, EmbeddedMediaSpec, EmbeddedObjectKind, EmbeddedObjectSummary,
@@ -64,7 +66,8 @@ pub use sdt::{
     ContentControlValue, SdtFormProps, apply_sdt_op_with_signature_provider,
     authorize_signature_control_kind, authorize_signature_sdt_provider, inline_sdt_at_utf16,
     inline_sdt_start_utf16, is_form_eligible_sdt, list_document_content_controls,
-    parse_sdt_form_props, reject_if_signature_control_kind, validate_form_field_value,
+    parse_sdt_form_props, reject_if_signature_control_kind, sync_sdts_from_custom_xml,
+    update_custom_xml_node_and_sync, validate_form_field_value,
 };
 pub use section::{
     HeaderFooterSlotSummary, MAX_SECTION_COLUMNS, PageBordersDisplay, PageBordersOffset,
@@ -1252,6 +1255,41 @@ pub enum TreeDocOp {
         /// New default value text (checked against `<w:maxLength>` when present).
         default_text: String,
     },
+    /// Inserts a legacy Word form field (`FORMTEXT`, `FORMCHECKBOX`, `FORMDROPDOWN`) at `offset` in `paragraph_id`.
+    InsertLegacyFormField {
+        /// Target paragraph [`NodeId`].
+        paragraph_id: NodeId,
+        /// UTF-16 insertion offset inside `paragraph_id`.
+        offset: usize,
+        /// Validated legacy form field specification (`entryMacro`/`exitMacro` strictly inert/omitted).
+        spec: LegacyFormFieldSpec,
+    },
+    /// Inserts a new `<w15:repeatingSectionItem/>` SDT into `<w15:repeatingSection>` (syncing `customXml` if bound).
+    InsertRepeatingSectionItem {
+        /// Target `<w:sdt>` with `<w15:repeatingSection>` [`NodeId`].
+        repeating_section_id: NodeId,
+        /// Optional zero-based insertion index (`None` appends at end).
+        index: Option<usize>,
+    },
+    /// Duplicates an existing `<w15:repeatingSectionItem/>` SDT before or after itself (syncing `customXml` if bound).
+    DuplicateRepeatingSectionItem {
+        /// Target `<w:sdt>` with `<w15:repeatingSectionItem/>` [`NodeId`].
+        item_sdt_id: NodeId,
+        /// Insert after `item_sdt_id` when `true`, before when `false`.
+        insert_after: bool,
+    },
+    /// Removes an existing `<w15:repeatingSectionItem/>` SDT (syncing `customXml` if bound).
+    RemoveRepeatingSectionItem {
+        /// Target `<w:sdt>` with `<w15:repeatingSectionItem/>` [`NodeId`].
+        item_sdt_id: NodeId,
+    },
+    /// Reorders an existing `<w15:repeatingSectionItem/>` SDT to `target_index` (syncing `customXml` if bound).
+    ReorderRepeatingSectionItem {
+        /// Target `<w:sdt>` with `<w15:repeatingSectionItem/>` [`NodeId`].
+        item_sdt_id: NodeId,
+        /// Zero-based destination index among sibling `<w15:repeatingSectionItem/>` entries.
+        target_index: usize,
+    },
     /// Inserts, updates, or removes a `<w:docVar>` document variable in `word/settings.xml`.
     SetDocVariable {
         /// Variable name (`w:docVar/@w:name`).
@@ -2070,13 +2108,18 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::SetLegacyCheckbox { .. }
         | TreeDocOp::SetLegacyDropdown { .. }
         | TreeDocOp::SetTextFormFieldDefault { .. }
+        | TreeDocOp::InsertLegacyFormField { .. }
         | TreeDocOp::SetDocVariable { .. } => {
             fields::apply_field_op(pkg, index, target_part, op, alloc)
         }
         TreeDocOp::InsertContentControl { .. }
         | TreeDocOp::SetContentControlValue { .. }
         | TreeDocOp::SetContentControlProperties { .. }
-        | TreeDocOp::RemoveContentControl { .. } => {
+        | TreeDocOp::RemoveContentControl { .. }
+        | TreeDocOp::InsertRepeatingSectionItem { .. }
+        | TreeDocOp::DuplicateRepeatingSectionItem { .. }
+        | TreeDocOp::RemoveRepeatingSectionItem { .. }
+        | TreeDocOp::ReorderRepeatingSectionItem { .. } => {
             sdt::apply_sdt_op_inner(pkg, index, target_part, op, alloc, signature_provider)
         }
         TreeDocOp::InsertDrawing { .. }

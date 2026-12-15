@@ -52,6 +52,20 @@ pub const CONTENT_TYPE_STYLES: &str =
 /// Content type for `word/settings.xml`.
 pub const CONTENT_TYPE_SETTINGS: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
+/// Content type for `word/webSettings.xml`.
+pub const CONTENT_TYPE_WEB_SETTINGS: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml";
+/// Content type for `word/fontTable.xml`.
+pub const CONTENT_TYPE_FONT_TABLE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml";
+/// Content type for `word/glossary/document.xml`.
+pub const CONTENT_TYPE_GLOSSARY_DOCUMENT: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml";
+/// Content type for obfuscated embedded fonts (`word/fonts/*.odttf`).
+pub const CONTENT_TYPE_ODTTF: &str =
+    "application/vnd.openxmlformats-officedocument.obfuscatedFont";
+/// Content type for plain TrueType embedded fonts (`word/fonts/*.ttf`).
+pub const CONTENT_TYPE_TTF: &str = "application/x-font-ttf";
 /// Content type for `word/customizations.xml` (`[MS-OE376]`).
 pub const CONTENT_TYPE_KEYMAP_CUSTOMIZATIONS: &str =
     "application/vnd.ms-word.keyMapCustomizations+xml";

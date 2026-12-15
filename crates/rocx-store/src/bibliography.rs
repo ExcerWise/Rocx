@@ -31,7 +31,7 @@ pub const MAX_BIB_FIELD_LEN: usize = 1_024;
 /// Maximum ASCII byte length permitted on [`BibSource::tag`].
 const MAX_BIB_TAG_LEN: usize = 64;
 
-/// OOXML `ST_SourceType` bibliography source category.
+/// OOXML `ST_SourceType` bibliography source category (all 17 standard variants).
 #[repr(u8)]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
@@ -54,18 +54,45 @@ pub enum BibSourceType {
     ArticleInAPeriodical = 6,
     /// Miscellaneous source (`Misc`).
     Misc = 7,
+    /// Audio or sound recording (`SoundRecording`).
+    SoundRecording = 8,
+    /// Live or recorded stage performance (`Performance`).
+    Performance = 9,
+    /// Visual art or exhibition work (`Art`).
+    Art = 10,
+    /// Specific document hosted on a website (`DocumentFromInternetSite`).
+    DocumentFromInternetSite = 11,
+    /// Motion picture or video recording (`Film`).
+    Film = 12,
+    /// Published or conducted interview (`Interview`).
+    Interview = 13,
+    /// Registered patent (`Patent`).
+    Patent = 14,
+    /// Electronic medium or software/dataset (`ElectronicSource`).
+    ElectronicSource = 15,
+    /// Legal case or court decision (`Case`).
+    Case = 16,
 }
 
 impl BibSourceType {
-    /// All canonical OOXML `ST_SourceType` variants in display order.
-    pub const ALL: [Self; 8] = [
+    /// All 17 canonical OOXML `ST_SourceType` variants in display order.
+    pub const ALL: [Self; 17] = [
         Self::Book,
+        Self::BookSection,
         Self::JournalArticle,
+        Self::ArticleInAPeriodical,
         Self::ConferenceProceedings,
         Self::Report,
+        Self::SoundRecording,
+        Self::Performance,
+        Self::Art,
+        Self::DocumentFromInternetSite,
         Self::InternetSite,
-        Self::BookSection,
-        Self::ArticleInAPeriodical,
+        Self::Film,
+        Self::Interview,
+        Self::Patent,
+        Self::ElectronicSource,
+        Self::Case,
         Self::Misc,
     ];
 
@@ -74,12 +101,21 @@ impl BibSourceType {
     pub const fn as_ooxml_str(self) -> &'static str {
         match self {
             Self::Book => "Book",
+            Self::BookSection => "BookSection",
             Self::JournalArticle => "JournalArticle",
+            Self::ArticleInAPeriodical => "ArticleInAPeriodical",
             Self::ConferenceProceedings => "ConferenceProceedings",
             Self::Report => "Report",
+            Self::SoundRecording => "SoundRecording",
+            Self::Performance => "Performance",
+            Self::Art => "Art",
+            Self::DocumentFromInternetSite => "DocumentFromInternetSite",
             Self::InternetSite => "InternetSite",
-            Self::BookSection => "BookSection",
-            Self::ArticleInAPeriodical => "ArticleInAPeriodical",
+            Self::Film => "Film",
+            Self::Interview => "Interview",
+            Self::Patent => "Patent",
+            Self::ElectronicSource => "ElectronicSource",
+            Self::Case => "Case",
             Self::Misc => "Misc",
         }
     }
@@ -89,13 +125,52 @@ impl BibSourceType {
     pub fn from_ooxml_str(val: &str) -> Option<Self> {
         match val.trim().to_ascii_lowercase().as_str() {
             "book" => Some(Self::Book),
+            "booksection" | "chapter" => Some(Self::BookSection),
             "journalarticle" | "journal" => Some(Self::JournalArticle),
+            "articleinaperiodical" | "periodical" => Some(Self::ArticleInAPeriodical),
             "conferenceproceedings" | "conference" => Some(Self::ConferenceProceedings),
             "report" => Some(Self::Report),
+            "soundrecording" | "sound" | "audio" => Some(Self::SoundRecording),
+            "performance" => Some(Self::Performance),
+            "art" | "artwork" => Some(Self::Art),
+            "documentfrominternetsite" | "webdocument" => Some(Self::DocumentFromInternetSite),
             "internetsite" | "website" => Some(Self::InternetSite),
-            "booksection" => Some(Self::BookSection),
-            "articleinaperiodical" | "periodical" => Some(Self::ArticleInAPeriodical),
-            "misc" => Some(Self::Misc),
+            "film" | "movie" | "video" => Some(Self::Film),
+            "interview" => Some(Self::Interview),
+            "patent" => Some(Self::Patent),
+            "electronicsource" | "electronic" => Some(Self::ElectronicSource),
+            "case" | "legalcase" => Some(Self::Case),
+            "misc" | "miscellaneous" => Some(Self::Misc),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when the work title is conventionally quoted in MLA/Chicago/IEEE entries.
+    #[must_use]
+    pub const fn is_quoted_title_work(self) -> bool {
+        matches!(
+            self,
+            Self::JournalArticle
+                | Self::ConferenceProceedings
+                | Self::BookSection
+                | Self::ArticleInAPeriodical
+                | Self::DocumentFromInternetSite
+                | Self::Interview
+        )
+    }
+
+    /// Optional medium/type tag for non-print or specialized OOXML `ST_SourceType` entries.
+    #[must_use]
+    pub const fn medium_descriptor(self) -> Option<&'static str> {
+        match self {
+            Self::SoundRecording => Some("Sound recording"),
+            Self::Performance => Some("Performance"),
+            Self::Art => Some("Artwork"),
+            Self::Film => Some("Film"),
+            Self::Interview => Some("Interview"),
+            Self::Patent => Some("Patent"),
+            Self::ElectronicSource => Some("Electronic source"),
+            Self::Case => Some("Legal case"),
             _ => None,
         }
     }
@@ -1226,7 +1301,15 @@ fn format_entry_apa_or_harvard(source: &BibSource, style: CitationStyle) -> Stri
     if !authors.is_empty() && !title.is_empty() {
         out.push(' ');
         out.push_str(title);
+        if let Some(desc) = source.source_type.medium_descriptor() {
+            out.push_str(&format!(" [{desc}]"));
+        }
         ensure_trailing_dot(&mut out);
+    } else if authors.is_empty()
+        && !title.is_empty()
+        && let Some(desc) = source.source_type.medium_descriptor()
+    {
+        out.push_str(&format!(" [{desc}]."));
     }
     if style == CitationStyle::Harvard
         && !source.city.trim().is_empty()
@@ -1269,19 +1352,16 @@ fn format_entry_mla(source: &BibSource) -> String {
     }
     let title = source.title.trim();
     if !title.is_empty() {
-        let is_article = matches!(
-            source.source_type,
-            BibSourceType::JournalArticle
-                | BibSourceType::ConferenceProceedings
-                | BibSourceType::BookSection
-                | BibSourceType::ArticleInAPeriodical
-                | BibSourceType::InternetSite
-        );
+        let is_article = source.source_type.is_quoted_title_work()
+            || source.source_type == BibSourceType::InternetSite;
         if is_article {
             parts.push(format!("\"{title}.\""));
         } else {
             parts.push(format!("{title}."));
         }
+    }
+    if let Some(desc) = source.source_type.medium_descriptor() {
+        parts.push(format!("{desc}."));
     }
     let mut pub_bits = Vec::new();
     if !source.journal_name.trim().is_empty() {
@@ -1324,18 +1404,14 @@ fn format_entry_chicago(source: &BibSource) -> String {
     }
     let title = source.title.trim();
     if !title.is_empty() {
-        let is_article = matches!(
-            source.source_type,
-            BibSourceType::JournalArticle
-                | BibSourceType::ConferenceProceedings
-                | BibSourceType::BookSection
-                | BibSourceType::ArticleInAPeriodical
-        );
-        if is_article {
+        if source.source_type.is_quoted_title_work() {
             parts.push(format!("\"{title}.\""));
         } else {
             parts.push(format!("{title}."));
         }
+    }
+    if let Some(desc) = source.source_type.medium_descriptor() {
+        parts.push(format!("{desc}."));
     }
     if !source.journal_name.trim().is_empty() {
         let mut j = source.journal_name.trim().to_owned();
@@ -1376,18 +1452,14 @@ fn format_entry_ieee(source: &BibSource, ieee_index: Option<usize>) -> String {
     }
     let title = source.title.trim();
     if !title.is_empty() {
-        let is_article = matches!(
-            source.source_type,
-            BibSourceType::JournalArticle
-                | BibSourceType::ConferenceProceedings
-                | BibSourceType::BookSection
-                | BibSourceType::ArticleInAPeriodical
-        );
-        if is_article {
+        if source.source_type.is_quoted_title_work() {
             segments.push(format!("\"{title},\""));
         } else {
             segments.push(format!("{title}."));
         }
+    }
+    if let Some(desc) = source.source_type.medium_descriptor() {
+        segments.push(desc.to_owned());
     }
     if !source.journal_name.trim().is_empty() {
         segments.push(source.journal_name.trim().to_owned());
@@ -1429,7 +1501,11 @@ fn format_entry_iso690(source: &BibSource) -> String {
         parts.push(format!("{authors}."));
     }
     if !source.title.trim().is_empty() {
-        parts.push(format!("{}.", source.title.trim()));
+        if let Some(desc) = source.source_type.medium_descriptor() {
+            parts.push(format!("{} [{desc}].", source.title.trim()));
+        } else {
+            parts.push(format!("{}.", source.title.trim()));
+        }
     }
     if !source.journal_name.trim().is_empty() {
         parts.push(format!("{}.", source.journal_name.trim()));
@@ -1868,5 +1944,59 @@ mod tests {
             format_bibliography_entry(sorted[1].1, CitationStyle::Ieee, sorted[1].0)
                 .starts_with("[2] ")
         );
+    }
+
+    #[test]
+    fn all_17_st_source_types_round_trip_and_format_across_all_6_styles() {
+        assert_eq!(std::mem::size_of::<BibSourceType>(), 1);
+        assert_eq!(BibSourceType::ALL.len(), 17);
+
+        let mut store = BibliographyStore {
+            selected_style: CitationStyle::Apa,
+            sources: BTreeMap::new(),
+        };
+        for (idx, &st) in BibSourceType::ALL.iter().enumerate() {
+            let tok = st.as_ooxml_str();
+            assert_eq!(BibSourceType::from_ooxml_str(tok), Some(st));
+            assert_eq!(
+                BibSourceType::from_ooxml_str(&tok.to_ascii_lowercase()),
+                Some(st)
+            );
+            let tag = format!("Src{idx}");
+            let src = BibSource {
+                tag: tag.clone(),
+                source_type: st,
+                title: format!("Work {tok}"),
+                authors: vec![BibAuthor {
+                    first: "Ada".to_owned(),
+                    middle: String::new(),
+                    last: "Lovelace".to_owned(),
+                    corporate: None,
+                }],
+                year: "2025".to_owned(),
+                publisher: "Press".to_owned(),
+                ..BibSource::default()
+            };
+            for style in [
+                CitationStyle::Apa,
+                CitationStyle::Mla,
+                CitationStyle::Chicago,
+                CitationStyle::Ieee,
+                CitationStyle::Harvard,
+                CitationStyle::Iso690,
+            ] {
+                let inline = format_inline_citation(&src, style, Some(idx + 1), None, false, false, false);
+                let entry = format_bibliography_entry(&src, style, Some(idx + 1));
+                assert!(!inline.is_empty(), "empty inline for {st:?} / {style:?}");
+                assert!(!entry.is_empty(), "empty entry for {st:?} / {style:?}");
+            }
+            store.sources.insert(tag, src);
+        }
+
+        let mut pkg = OoxmlPackage::new_blank();
+        write_bibliography_to_package(&mut pkg, &store).expect("write all 17 types");
+        let bytes = pkg.to_bytes().expect("serialize");
+        let (reloaded, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).expect("reload");
+        assert_eq!(read_bibliography_from_package(&reloaded), store);
     }
 }

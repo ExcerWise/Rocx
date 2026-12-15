@@ -658,7 +658,8 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         | TreeDocOp::InsertSmartArt { paragraph_id, .. }
         | TreeDocOp::InsertBarcode { paragraph_id, .. }
         | TreeDocOp::InsertOleObject { paragraph_id, .. }
-        | TreeDocOp::InsertEmbeddedMedia { paragraph_id, .. } => Some(*paragraph_id),
+        | TreeDocOp::InsertEmbeddedMedia { paragraph_id, .. }
+        | TreeDocOp::InsertLegacyFormField { paragraph_id, .. } => Some(*paragraph_id),
         TreeDocOp::JoinParagraphs { first_id, .. } => Some(*first_id),
         TreeDocOp::DeleteBlock { block_id } => Some(*block_id),
         TreeDocOp::SetSectionProperties {
@@ -745,6 +746,13 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         TreeDocOp::SetContentControlValue { sdt_id, .. }
         | TreeDocOp::SetContentControlProperties { sdt_id, .. }
         | TreeDocOp::RemoveContentControl { sdt_id, .. } => Some(*sdt_id),
+        TreeDocOp::InsertRepeatingSectionItem {
+            repeating_section_id,
+            ..
+        } => Some(*repeating_section_id),
+        TreeDocOp::DuplicateRepeatingSectionItem { item_sdt_id, .. }
+        | TreeDocOp::RemoveRepeatingSectionItem { item_sdt_id }
+        | TreeDocOp::ReorderRepeatingSectionItem { item_sdt_id, .. } => Some(*item_sdt_id),
         TreeDocOp::ReplaceDrawingResource { drawing_id, .. }
         | TreeDocOp::DeleteDrawing { drawing_id }
         | TreeDocOp::ResizeDrawing { drawing_id, .. }

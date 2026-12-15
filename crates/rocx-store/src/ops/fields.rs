@@ -212,6 +212,60 @@ pub struct IndexEntrySpec {
     pub italic: bool,
 }
 
+/// Maximum number of dropdown items permitted in a legacy `FORMDROPDOWN` field.
+pub const MAX_LEGACY_DROPDOWN_ENTRIES: usize = 256;
+/// Maximum `w:maxLength` permitted on a legacy `FORMTEXT` field (`ST_DecimalNumber`).
+pub const MAX_LEGACY_TEXT_MAX_LENGTH: u16 = 32_767;
+
+/// Legacy Word form field type (`FORMTEXT`, `FORMCHECKBOX`, `FORMDROPDOWN`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LegacyFormFieldKind {
+    /// Text input form field (`FORMTEXT`, `<w:textInput>`).
+    TextInput {
+        /// Optional default value (`<w:default w:val="..."/>`).
+        default_text: Option<String>,
+        /// Optional maximum character length (`<w:maxLength w:val="..."/>`, `1..=32_767`).
+        max_length: Option<u16>,
+        /// Optional input formatting string (`<w:format w:val="..."/>`).
+        format: Option<String>,
+        /// Optional text input type (`regular`, `number`, `date`, `currentDate`, `currentTime`, `calculation`).
+        text_type: Option<String>,
+    },
+    /// Checkbox form field (`FORMCHECKBOX`, `<w:checkBox>`).
+    CheckBox {
+        /// Initial checked state (`<w:checked w:val="0"|"1"/>`).
+        checked: bool,
+        /// Optional explicit size in half-points (`None` emits `<w:sizeAuto/>`).
+        size_half_pt: Option<u16>,
+    },
+    /// Dropdown list form field (`FORMDROPDOWN`, `<w:ddList>`).
+    DropDown {
+        /// Selectable list entries (`<w:listEntry w:val="..."/>`).
+        entries: Vec<String>,
+        /// Zero-based default selected index (`<w:result w:val="..."/>`).
+        selected_index: usize,
+    },
+}
+
+/// Specification for `TreeDocOp::InsertLegacyFormField`.
+///
+/// Security: `w:entryMacro` and `w:exitMacro` are strictly omitted/inert and never executed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LegacyFormFieldSpec {
+    /// Optional bookmark/form field name (`<w:name w:val="..."/>`).
+    pub name: Option<String>,
+    /// Enabled flag (`<w:enabled/>` when `true`; `<w:enabled w:val="0"/>` when `false`).
+    pub enabled: bool,
+    /// Calculate on exit flag (`<w:calcOnExit/>` when `true`).
+    pub calc_on_exit: bool,
+    /// Optional F1 help text (`<w:helpText w:type="text" w:val="..."/>`).
+    pub help_text: Option<String>,
+    /// Optional status bar text (`<w:statusText w:type="text" w:val="..."/>`).
+    pub status_text: Option<String>,
+    /// Legacy form field kind and type-specific configuration.
+    pub kind: LegacyFormFieldKind,
+}
+
 /// One formatted paragraph inside a compiled Alphabetical Index (`InsertIndex` / `ReplaceIndexResult`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CompiledIndexParagraph {
@@ -4237,6 +4291,380 @@ fn apply_set_text_form_field_default(
     })
 }
 
+fn validate_legacy_text_input(
+    default_text: Option<&str>,
+    max_length: Option<u16>,
+    format: Option<&str>,
+    text_type: Option<&str>,
+) -> Result<(), StoreRejection> {
+    if let Some(max_len) = max_length
+        && (max_len == 0 || max_len > MAX_LEGACY_TEXT_MAX_LENGTH)
+    {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "legacy textInput max_length must be in 1..={MAX_LEGACY_TEXT_MAX_LENGTH}"
+        )));
+    }
+    if let Some(def) = default_text {
+        validate_inline_text_value("legacy textInput default_text", def)?;
+        if let Some(max_len) = max_length
+            && def.chars().count() > usize::from(max_len)
+        {
+            return Err(StoreRejection::InvalidArgs(format!(
+                "legacy textInput default_text exceeds max_length {max_len}"
+            )));
+        }
+    }
+    if let Some(fmt) = format {
+        validate_non_empty_xml("legacy textInput format", fmt)?;
+        validate_inline_text_value("legacy textInput format", fmt)?;
+    }
+    if let Some(tt) = text_type
+        && !matches!(
+            tt,
+            "regular" | "number" | "date" | "currentDate" | "currentTime" | "calculation"
+        )
+    {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "unsupported legacy textInput type `{tt}`"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_legacy_dropdown(entries: &[String], selected_index: usize) -> Result<(), StoreRejection> {
+    if entries.is_empty() {
+        return Err(StoreRejection::InvalidArgs(
+            "legacy ddList requires at least one entry".to_owned(),
+        ));
+    }
+    if entries.len() > MAX_LEGACY_DROPDOWN_ENTRIES {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "legacy ddList entries exceed {MAX_LEGACY_DROPDOWN_ENTRIES}"
+        )));
+    }
+    if selected_index >= entries.len() {
+        return Err(StoreRejection::OutOfBounds);
+    }
+    for entry in entries {
+        validate_non_empty_xml("legacy ddList entry", entry)?;
+        validate_inline_text_value("legacy ddList entry", entry)?;
+    }
+    Ok(())
+}
+
+fn validate_legacy_form_field_spec(spec: &LegacyFormFieldSpec) -> Result<(), StoreRejection> {
+    if let Some(name) = spec.name.as_deref() {
+        validate_non_empty_xml("legacy form field name", name)?;
+        validate_inline_text_value("legacy form field name", name)?;
+        if name.len() > 64 {
+            return Err(StoreRejection::InvalidArgs(
+                "legacy form field name exceeds 64 bytes".to_owned(),
+            ));
+        }
+    }
+    if let Some(help) = spec.help_text.as_deref() {
+        validate_inline_text_value("legacy form field help_text", help)?;
+        if help.len() > 255 {
+            return Err(StoreRejection::InvalidArgs(
+                "legacy form field help_text exceeds 255 bytes".to_owned(),
+            ));
+        }
+    }
+    if let Some(status) = spec.status_text.as_deref() {
+        validate_inline_text_value("legacy form field status_text", status)?;
+        if status.len() > 138 {
+            return Err(StoreRejection::InvalidArgs(
+                "legacy form field status_text exceeds 138 bytes".to_owned(),
+            ));
+        }
+    }
+    match &spec.kind {
+        LegacyFormFieldKind::TextInput {
+            default_text,
+            max_length,
+            format,
+            text_type,
+        } => validate_legacy_text_input(
+            default_text.as_deref(),
+            *max_length,
+            format.as_deref(),
+            text_type.as_deref(),
+        ),
+        LegacyFormFieldKind::CheckBox { size_half_pt, .. } => {
+            if let Some(sz) = size_half_pt
+                && (*sz < 2 || *sz > 3_168)
+            {
+                return Err(StoreRejection::InvalidArgs(
+                    "legacy checkBox size_half_pt must be in 2..=3168".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+        LegacyFormFieldKind::DropDown {
+            entries,
+            selected_index,
+        } => validate_legacy_dropdown(entries, *selected_index),
+    }
+}
+
+fn build_ff_kind_elem(
+    kind: &LegacyFormFieldKind,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> (&'static str, Option<String>, Arc<OoxmlElement>) {
+    match kind {
+        LegacyFormFieldKind::TextInput {
+            default_text,
+            max_length,
+            format,
+            text_type,
+        } => {
+            let mut ch = Vec::new();
+            if let Some(tt) = text_type.as_deref() {
+                ch.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "type",
+                    vec![builder.attr("val", tt)],
+                    Vec::new(),
+                )));
+            }
+            if let Some(def) = default_text.as_deref() {
+                ch.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "default",
+                    vec![builder.attr("val", def)],
+                    Vec::new(),
+                )));
+            }
+            if let Some(max_len) = max_length {
+                ch.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "maxLength",
+                    vec![builder.attr("val", max_len.to_string())],
+                    Vec::new(),
+                )));
+            }
+            if let Some(fmt) = format.as_deref() {
+                ch.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "format",
+                    vec![builder.attr("val", fmt)],
+                    Vec::new(),
+                )));
+            }
+            let display = default_text.clone().unwrap_or_else(|| "     ".to_owned());
+            (
+                "FORMTEXT",
+                Some(display),
+                builder.generic_wml(alloc.alloc(), "textInput", Vec::new(), ch),
+            )
+        }
+        LegacyFormFieldKind::CheckBox {
+            checked,
+            size_half_pt,
+        } => {
+            let mut ch = Vec::with_capacity(3);
+            match size_half_pt {
+                Some(sz) => ch.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "size",
+                    vec![builder.attr("val", sz.to_string())],
+                    Vec::new(),
+                ))),
+                None => ch.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "sizeAuto",
+                    Vec::new(),
+                    Vec::new(),
+                ))),
+            }
+            let val = if *checked { "1" } else { "0" };
+            ch.push(OoxmlNode::Element(builder.generic_wml(
+                alloc.alloc(),
+                "default",
+                vec![builder.attr("val", val)],
+                Vec::new(),
+            )));
+            ch.push(OoxmlNode::Element(builder.generic_wml(
+                alloc.alloc(),
+                "checked",
+                vec![builder.attr("val", val)],
+                Vec::new(),
+            )));
+            (
+                "FORMCHECKBOX",
+                None,
+                builder.generic_wml(alloc.alloc(), "checkBox", Vec::new(), ch),
+            )
+        }
+        LegacyFormFieldKind::DropDown {
+            entries,
+            selected_index,
+        } => {
+            let mut ch = Vec::with_capacity(entries.len() + 2);
+            ch.push(OoxmlNode::Element(builder.generic_wml(
+                alloc.alloc(),
+                "result",
+                vec![builder.attr("val", selected_index.to_string())],
+                Vec::new(),
+            )));
+            ch.push(OoxmlNode::Element(builder.generic_wml(
+                alloc.alloc(),
+                "default",
+                vec![builder.attr("val", selected_index.to_string())],
+                Vec::new(),
+            )));
+            for entry in entries {
+                ch.push(OoxmlNode::Element(builder.generic_wml(
+                    alloc.alloc(),
+                    "listEntry",
+                    vec![builder.attr("val", entry.as_str())],
+                    Vec::new(),
+                )));
+            }
+            let display = entries.get(*selected_index).cloned().unwrap_or_default();
+            (
+                "FORMDROPDOWN",
+                Some(display),
+                builder.generic_wml(alloc.alloc(), "ddList", Vec::new(), ch),
+            )
+        }
+    }
+}
+
+fn build_ff_data_elem(
+    spec: &LegacyFormFieldSpec,
+    kind_elem: Arc<OoxmlElement>,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    // CT_FFData schema order (entryMacro/exitMacro strictly omitted for inert security).
+    let mut ch = Vec::new();
+    if let Some(name) = spec.name.as_deref() {
+        ch.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "name",
+            vec![builder.attr("val", name)],
+            Vec::new(),
+        )));
+    }
+    let enabled_attrs = if spec.enabled {
+        Vec::new()
+    } else {
+        vec![builder.attr("val", "0")]
+    };
+    ch.push(OoxmlNode::Element(builder.generic_wml(
+        alloc.alloc(),
+        "enabled",
+        enabled_attrs,
+        Vec::new(),
+    )));
+    if spec.calc_on_exit {
+        ch.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "calcOnExit",
+            vec![builder.attr("val", "1")],
+            Vec::new(),
+        )));
+    }
+    if let Some(help) = spec.help_text.as_deref() {
+        ch.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "helpText",
+            vec![builder.attr("type", "text"), builder.attr("val", help)],
+            Vec::new(),
+        )));
+    }
+    if let Some(status) = spec.status_text.as_deref() {
+        ch.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "statusText",
+            vec![builder.attr("type", "text"), builder.attr("val", status)],
+            Vec::new(),
+        )));
+    }
+    ch.push(OoxmlNode::Element(kind_elem));
+    builder.generic_wml(alloc.alloc(), "ffData", Vec::new(), ch)
+}
+
+fn apply_insert_legacy_form_field(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    paragraph_id: NodeId,
+    offset: usize,
+    spec: &LegacyFormFieldSpec,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    validate_legacy_form_field_spec(spec)?;
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let para = require_paragraph_editable(&part, index, paragraph_id, offset, offset, true)?;
+    let builder = WmlBuilder::for_part(&part);
+
+    let (instr_kw, display_opt, kind_elem) = build_ff_kind_elem(&spec.kind, &builder, alloc);
+    let ff_data = build_ff_data_elem(spec, kind_elem, &builder, alloc);
+
+    let begin_fc_id = alloc.alloc();
+    let begin_fc = builder.elem(
+        begin_fc_id,
+        NodeKind::FldChar,
+        "fldChar",
+        vec![builder.attr("fldCharType", "begin")],
+        vec![OoxmlNode::Element(ff_data)],
+    );
+    let begin_run = OoxmlNode::Element(builder.elem(
+        alloc.alloc(),
+        NodeKind::Run,
+        "r",
+        Vec::new(),
+        vec![OoxmlNode::Element(begin_fc)],
+    ));
+    let instr_elem = wml_instr_text_elem(&builder, alloc, &format!(" {instr_kw} "));
+    let instr_run = OoxmlNode::Element(builder.elem(
+        alloc.alloc(),
+        NodeKind::Run,
+        "r",
+        Vec::new(),
+        vec![OoxmlNode::Element(instr_elem)],
+    ));
+    let (_, end_run) = fld_char_run("end", &builder, alloc);
+
+    let mut runs = vec![begin_run, instr_run];
+    if let Some(display) = display_opt {
+        let (_, sep_run) = fld_char_run("separate", &builder, alloc);
+        runs.push(sep_run);
+        if !display.is_empty() {
+            runs.push(build_result_run(&display, None, &builder, alloc));
+        }
+    }
+    runs.push(end_run);
+
+    let updated_para = insert_inline_nodes_at_offset(
+        para,
+        offset,
+        runs,
+        InlineInsertOptions {
+            allow_inside_hyperlink: false,
+            allow_inside_sdt: true,
+        },
+        &builder,
+        alloc,
+    )?;
+    let updated_part = replace_element_in_part(&part, index, paragraph_id, updated_para)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::TextLocal,
+        dirty_nodes: vec![paragraph_id],
+        created_nodes: vec![begin_fc_id],
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
 fn build_complex_field_runs_with_rpr(
     instruction: &str,
     result: Option<&str>,
@@ -5039,6 +5467,19 @@ pub(crate) fn apply_field_op(
         TreeDocOp::SetDocVariable { name, value } => {
             apply_set_doc_variable(pkg, name, value.as_deref(), alloc)
         }
+        TreeDocOp::InsertLegacyFormField {
+            paragraph_id,
+            offset,
+            spec,
+        } => apply_insert_legacy_form_field(
+            pkg,
+            index,
+            target_part,
+            *paragraph_id,
+            *offset,
+            spec,
+            alloc,
+        ),
         _ => Err(StoreRejection::InvalidOperation(
             "unexpected non-field op in apply_field_op".to_owned(),
         )),
@@ -7683,6 +8124,123 @@ mod tests {
             store.transact([TreeDocOp::SetDocVariable {
                 name: "   ".to_owned(),
                 value: Some("x".to_owned()),
+            }]),
+            Err(StoreRejection::InvalidArgs(_))
+        ));
+    }
+
+    #[test]
+    fn insert_legacy_form_fields_round_trip_and_macros_remain_inert() {
+        use super::{LegacyFormFieldKind, LegacyFormFieldSpec};
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:r><w:t>Start</w:t></w:r></w:p></w:body></w:document>"#
+        );
+        let mut store = TreeDocumentStore::new(pkg_from_doc_xml(&doc));
+        let pid = crate::ops::section::find_body(store.package().main_part())
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(crate::tree::OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::Paragraph)
+            .unwrap()
+            .id;
+
+        store
+            .transact([
+                TreeDocOp::InsertLegacyFormField {
+                    paragraph_id: pid,
+                    offset: 5,
+                    spec: LegacyFormFieldSpec {
+                        name: Some("FullName".to_owned()),
+                        enabled: true,
+                        calc_on_exit: true,
+                        help_text: Some("Enter full name".to_owned()),
+                        status_text: Some("Full name".to_owned()),
+                        kind: LegacyFormFieldKind::TextInput {
+                            default_text: Some("Jane Doe".to_owned()),
+                            max_length: Some(40),
+                            format: Some("TitleCase".to_owned()),
+                            text_type: Some("regular".to_owned()),
+                        },
+                    },
+                },
+                TreeDocOp::InsertLegacyFormField {
+                    paragraph_id: pid,
+                    offset: 13,
+                    spec: LegacyFormFieldSpec {
+                        name: Some("Agreed".to_owned()),
+                        enabled: true,
+                        calc_on_exit: false,
+                        help_text: None,
+                        status_text: None,
+                        kind: LegacyFormFieldKind::CheckBox {
+                            checked: true,
+                            size_half_pt: Some(24),
+                        },
+                    },
+                },
+                TreeDocOp::InsertLegacyFormField {
+                    paragraph_id: pid,
+                    offset: 13,
+                    spec: LegacyFormFieldSpec {
+                        name: Some("Region".to_owned()),
+                        enabled: false,
+                        calc_on_exit: false,
+                        help_text: None,
+                        status_text: None,
+                        kind: LegacyFormFieldKind::DropDown {
+                            entries: vec!["EMEA".to_owned(), "APAC".to_owned()],
+                            selected_index: 1,
+                        },
+                    },
+                },
+            ])
+            .expect("insert 3 legacy form fields");
+
+        let xml = String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+            .unwrap();
+        assert!(xml.contains("FORMTEXT"));
+        assert!(xml.contains("FORMCHECKBOX"));
+        assert!(xml.contains("FORMDROPDOWN"));
+        assert!(xml.contains("FullName"));
+        assert!(xml.contains("Jane Doe"));
+        assert!(xml.contains("EMEA"));
+        assert!(xml.contains("APAC"));
+        // Security: entryMacro/exitMacro must never be emitted.
+        assert!(!xml.contains("entryMacro"));
+        assert!(!xml.contains("exitMacro"));
+        assert_d9_parity(store.package());
+
+        store.undo().expect("undo all 3 legacy fields");
+        let after_undo =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(!after_undo.contains("FORMTEXT"));
+        store.redo().expect("redo legacy fields");
+        let after_redo =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(after_redo.contains("FORMDROPDOWN"));
+
+        // Invalid max_length = 0 must be rejected cleanly.
+        assert!(matches!(
+            store.transact([TreeDocOp::InsertLegacyFormField {
+                paragraph_id: pid,
+                offset: 0,
+                spec: LegacyFormFieldSpec {
+                    name: None,
+                    enabled: true,
+                    calc_on_exit: false,
+                    help_text: None,
+                    status_text: None,
+                    kind: LegacyFormFieldKind::TextInput {
+                        default_text: None,
+                        max_length: Some(0),
+                        format: None,
+                        text_type: None,
+                    },
+                },
             }]),
             Err(StoreRejection::InvalidArgs(_))
         ));

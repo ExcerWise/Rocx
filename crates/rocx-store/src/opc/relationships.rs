@@ -27,6 +27,18 @@ pub const REL_TYPE_NUMBERING: &str =
 /// Document relationship type for `word/settings.xml`.
 pub const REL_TYPE_SETTINGS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
+/// Document relationship type for `word/webSettings.xml`.
+pub const REL_TYPE_WEB_SETTINGS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/webSettings";
+/// Document relationship type for `word/fontTable.xml`.
+pub const REL_TYPE_FONT_TABLE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable";
+/// Font table relationship type for embedded font parts (`word/fonts/*.odttf`).
+pub const REL_TYPE_FONT: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font";
+/// Document relationship type for `word/glossary/document.xml`.
+pub const REL_TYPE_GLOSSARY_DOCUMENT: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/glossaryDocument";
 /// Document relationship type for `word/customizations.xml` (`[MS-OE376]`).
 pub const REL_TYPE_KEYMAP_CUSTOMIZATIONS: &str =
     "http://schemas.microsoft.com/office/2006/relationships/keyMapCustomizations";

@@ -1,5 +1,6 @@
 //! Content control (`w:sdt`) insertion, value update, property mutation, and removal operations.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rocx_contracts::{EngineError, FormValidationRule, NodeId, OoxmlSignatureProvider, PartId};
@@ -31,11 +32,11 @@ use crate::ops::{
     AppliedOpSummary, ImpactClass, TreeDocOp, WmlBuilder, ancestor_sdt_lock,
     clone_subtree_fresh_ids, collect_subtree_ids, commit_part_to_package,
     ensure_ns_bindings_if_absent, find_element_indexed, find_ppr, find_rpr, has_revision_ancestor,
-    is_ppr, replace_element_in_part, subtree_has_locked_sdt, subtree_has_revision_markup,
-    validate_non_empty_xml,
+    is_ppr, replace_element_in_part, sdt_own_lock_state, subtree_has_locked_sdt,
+    subtree_has_revision_markup, validate_non_empty_xml,
 };
 use crate::package::OoxmlPackage;
-use crate::package_edit::{add_relationship, ensure_raw_part};
+use crate::package_edit::{add_relationship, ensure_part, ensure_raw_part};
 use crate::revision_view::project_final_paragraph_text;
 use crate::tree::{
     ElementMeta, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart,
@@ -43,6 +44,12 @@ use crate::tree::{
 };
 use crate::xml::NamespaceBinding;
 use crate::xml_util::is_valid_xml_text;
+use crate::xpath::{
+    DataBindingSpec, XPathExpr, XPathTarget, clone_xpath_item_in_part, evaluate_xpath_read,
+    evaluate_xpath_targets, evaluate_xpath_write, parse_data_binding, parse_prefix_mappings,
+    parse_xpath, remove_xpath_item_in_part, reorder_xpath_items_in_part,
+    resolve_custom_xml_parts,
+};
 
 const MAX_INLINE_DEPTH: usize = 32;
 const MAX_LIST_ITEMS: usize = 10_000;
@@ -130,6 +137,41 @@ pub enum ContentControlKind {
     Picture,
     /// Digital signature line content control (`<w:docPartObj><w:docPartGallery w:val="Signature Line"/></w:docPartObj>`).
     SignatureLine,
+    /// Group protection container (`<w:group/>`).
+    Group,
+    /// Equation gallery control (`<w:equation/>`).
+    Equation,
+    /// Citation gallery control (`<w:citation/>`).
+    Citation,
+    /// Bibliography gallery control (`<w:bibliography/>`).
+    Bibliography,
+    /// Building block document part object (`<w:docPartObj>`).
+    DocPartObj {
+        /// Optional gallery name (`<w:docPartGallery w:val="..."/>`).
+        gallery: Option<String>,
+        /// Optional category name (`<w:docPartCategory w:val="..."/>`).
+        category: Option<String>,
+        /// Unique building block flag (`<w:docPartUnique/>`).
+        unique: bool,
+    },
+    /// Building block document part list (`<w:docPartList>`).
+    DocPartList {
+        /// Optional gallery name (`<w:docPartGallery w:val="..."/>`).
+        gallery: Option<String>,
+        /// Optional category name (`<w:docPartCategory w:val="..."/>`).
+        category: Option<String>,
+        /// Unique building block flag (`<w:docPartUnique/>`).
+        unique: bool,
+    },
+    /// Word 2013+ repeating section (`<w15:repeatingSection>`).
+    RepeatingSection {
+        /// Optional section title (`<w15:sectionTitle w15:val="..."/>`).
+        section_title: Option<String>,
+        /// Whether inserting/deleting items is permitted (`!<w15:doNotAllowInsertDeleteSection/>`).
+        allow_insert_delete: bool,
+    },
+    /// Word 2013+ repeating section item (`<w15:repeatingSectionItem/>`).
+    RepeatingSectionItem,
 }
 
 /// Typed value payload accepted by `TreeDocOp::SetContentControlValue`.
@@ -341,13 +383,68 @@ fn w14_attr(local_name: &str, value: impl Into<Box<str>>) -> OoxmlAttribute {
     OoxmlAttribute::new(XmlNamespace::W14, local_name, Some(Arc::from("w14")), value)
 }
 
+fn w15_elem(
+    alloc: &mut NodeIdAllocator,
+    local_name: &str,
+    attributes: Vec<OoxmlAttribute>,
+    children: Vec<OoxmlNode>,
+) -> Arc<OoxmlElement> {
+    Arc::new(OoxmlElement {
+        id: alloc.alloc(),
+        kind: NodeKind::Generic,
+        prefix_tag: PrefixTag::W15,
+        namespace: XmlNamespace::W15,
+        local_name: Arc::from(local_name),
+        meta: None,
+        attributes: attributes.into_boxed_slice(),
+        children: children.into_boxed_slice(),
+    })
+}
+
+fn w15_attr(local_name: &str, value: impl Into<Box<str>>) -> OoxmlAttribute {
+    OoxmlAttribute::new(XmlNamespace::W15, local_name, Some(Arc::from("w15")), value)
+}
+
+fn validate_doc_part_fields(
+    gallery: Option<&str>,
+    category: Option<&str>,
+) -> Result<(), StoreRejection> {
+    if let Some(g) = gallery {
+        validate_non_empty_xml("docPartGallery", g)?;
+        validate_inline_plain_text("docPartGallery", g)?;
+    }
+    if let Some(c) = category {
+        validate_non_empty_xml("docPartCategory", c)?;
+        validate_inline_plain_text("docPartCategory", c)?;
+    }
+    Ok(())
+}
+
 fn validate_sdt_kind_inputs(kind: &ContentControlKind) -> Result<(), StoreRejection> {
     match kind {
         ContentControlKind::PlainText
         | ContentControlKind::RichText
         | ContentControlKind::Checkbox { .. }
         | ContentControlKind::Picture
-        | ContentControlKind::SignatureLine => Ok(()),
+        | ContentControlKind::SignatureLine
+        | ContentControlKind::Group
+        | ContentControlKind::Equation
+        | ContentControlKind::Citation
+        | ContentControlKind::Bibliography
+        | ContentControlKind::RepeatingSectionItem => Ok(()),
+        ContentControlKind::DocPartObj {
+            gallery, category, ..
+        }
+        | ContentControlKind::DocPartList {
+            gallery, category, ..
+        } => validate_doc_part_fields(gallery.as_deref(), category.as_deref()),
+        ContentControlKind::RepeatingSection { section_title, .. } => {
+            if let Some(t) = section_title {
+                validate_non_empty_xml("repeatingSection title", t)?;
+                validate_inline_plain_text("repeatingSection title", t)?;
+            }
+            Ok(())
+        }
         ContentControlKind::Dropdown { items, .. } => {
             if items.len() > MAX_LIST_ITEMS {
                 return Err(StoreRejection::InvalidArgs(format!(
@@ -373,6 +470,42 @@ fn validate_sdt_kind_inputs(kind: &ContentControlKind) -> Result<(), StoreReject
             Ok(())
         }
     }
+}
+
+fn build_doc_part_elem(
+    local_name: &str,
+    gallery: Option<&str>,
+    category: Option<&str>,
+    unique: bool,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let mut ch = Vec::new();
+    if let Some(g) = gallery {
+        ch.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "docPartGallery",
+            vec![builder.attr("val", g)],
+            Vec::new(),
+        )));
+    }
+    if let Some(c) = category {
+        ch.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "docPartCategory",
+            vec![builder.attr("val", c)],
+            Vec::new(),
+        )));
+    }
+    if unique {
+        ch.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "docPartUnique",
+            Vec::new(),
+            Vec::new(),
+        )));
+    }
+    builder.generic_wml(alloc.alloc(), local_name, Vec::new(), ch)
 }
 
 fn build_kind_pr_elem(
@@ -496,6 +629,68 @@ fn build_kind_pr_elem(
                 Vec::new(),
                 vec![OoxmlNode::Element(gallery)],
             )
+        }
+        ContentControlKind::Group => {
+            builder.generic_wml(alloc.alloc(), "group", Vec::new(), Vec::new())
+        }
+        ContentControlKind::Equation => {
+            builder.generic_wml(alloc.alloc(), "equation", Vec::new(), Vec::new())
+        }
+        ContentControlKind::Citation => {
+            builder.generic_wml(alloc.alloc(), "citation", Vec::new(), Vec::new())
+        }
+        ContentControlKind::Bibliography => {
+            builder.generic_wml(alloc.alloc(), "bibliography", Vec::new(), Vec::new())
+        }
+        ContentControlKind::DocPartObj {
+            gallery,
+            category,
+            unique,
+        } => build_doc_part_elem(
+            "docPartObj",
+            gallery.as_deref(),
+            category.as_deref(),
+            *unique,
+            builder,
+            alloc,
+        ),
+        ContentControlKind::DocPartList {
+            gallery,
+            category,
+            unique,
+        } => build_doc_part_elem(
+            "docPartList",
+            gallery.as_deref(),
+            category.as_deref(),
+            *unique,
+            builder,
+            alloc,
+        ),
+        ContentControlKind::RepeatingSection {
+            section_title,
+            allow_insert_delete,
+        } => {
+            let mut ch = Vec::new();
+            if let Some(title) = section_title {
+                ch.push(OoxmlNode::Element(w15_elem(
+                    alloc,
+                    "sectionTitle",
+                    vec![w15_attr("val", title.as_str())],
+                    Vec::new(),
+                )));
+            }
+            if !allow_insert_delete {
+                ch.push(OoxmlNode::Element(w15_elem(
+                    alloc,
+                    "doNotAllowInsertDeleteSection",
+                    Vec::new(),
+                    Vec::new(),
+                )));
+            }
+            w15_elem(alloc, "repeatingSection", Vec::new(), ch)
+        }
+        ContentControlKind::RepeatingSectionItem => {
+            w15_elem(alloc, "repeatingSectionItem", Vec::new(), Vec::new())
         }
     }
 }
@@ -666,9 +861,17 @@ fn kind_accepts_initial_placeholder(kind: &ContentControlKind) -> bool {
         | ContentControlKind::RichText
         | ContentControlKind::Date { .. }
         | ContentControlKind::Picture
-        | ContentControlKind::SignatureLine => true,
+        | ContentControlKind::SignatureLine
+        | ContentControlKind::Citation
+        | ContentControlKind::Bibliography
+        | ContentControlKind::DocPartObj { .. }
+        | ContentControlKind::DocPartList { .. } => true,
         ContentControlKind::Dropdown { items, .. } => items.is_empty(),
-        ContentControlKind::Checkbox { .. } => false,
+        ContentControlKind::Checkbox { .. }
+        | ContentControlKind::Group
+        | ContentControlKind::Equation
+        | ContentControlKind::RepeatingSection { .. }
+        | ContentControlKind::RepeatingSectionItem => false,
     }
 }
 
@@ -691,11 +894,7 @@ fn default_inline_nodes_for_kind(
             .map(|i| i.display_text.as_str())
             .or(placeholder)
             .unwrap_or(""),
-        ContentControlKind::PlainText
-        | ContentControlKind::RichText
-        | ContentControlKind::Date { .. }
-        | ContentControlKind::Picture
-        | ContentControlKind::SignatureLine => placeholder.unwrap_or(""),
+        _ => placeholder.unwrap_or(""),
     };
     let run_children = if text.is_empty() {
         vec![OoxmlNode::Element(builder.elem(
@@ -1076,6 +1275,12 @@ fn finalize_sdt_element(
     if matches!(kind, ContentControlKind::Checkbox { .. }) {
         bindings.push(("w14", XmlNamespace::W14));
     }
+    if matches!(
+        kind,
+        ContentControlKind::RepeatingSection { .. } | ContentControlKind::RepeatingSectionItem
+    ) {
+        bindings.push(("w15", XmlNamespace::W15));
+    }
     if has_validation {
         bindings.push(("rocx", XmlNamespace::from_uri(ROCX_EXT_NS)));
     }
@@ -1280,12 +1485,47 @@ fn apply_insert_content_control_block(
         Vec::new(),
         p_children,
     );
+    let content_children = if matches!(args.kind, ContentControlKind::RepeatingSection { .. }) {
+        let item_pr = build_sdt_pr(
+            &part,
+            &SdtPrBuildArgs {
+                alias: None,
+                tag: None,
+                lock: None,
+                kind: &ContentControlKind::RepeatingSectionItem,
+                placeholder: None,
+                showing_placeholder: false,
+                tab_index: None,
+                required: false,
+                validation: None,
+            },
+            &builder,
+            alloc,
+        );
+        let item_content = builder.elem(
+            alloc.alloc(),
+            NodeKind::ContentControlContent,
+            "sdtContent",
+            Vec::new(),
+            vec![OoxmlNode::Element(inner_para)],
+        );
+        let item_sdt = builder.elem(
+            alloc.alloc(),
+            NodeKind::ContentControl,
+            "sdt",
+            Vec::new(),
+            vec![OoxmlNode::Element(item_pr), OoxmlNode::Element(item_content)],
+        );
+        vec![OoxmlNode::Element(item_sdt)]
+    } else {
+        vec![OoxmlNode::Element(inner_para)]
+    };
     let sdt_content = builder.elem(
         alloc.alloc(),
         NodeKind::ContentControlContent,
         "sdtContent",
         Vec::new(),
-        vec![OoxmlNode::Element(inner_para)],
+        content_children,
     );
     let sdt_id = alloc.alloc();
     let raw_sdt = builder.elem(
@@ -1333,6 +1573,7 @@ enum SdtTypeTag {
     DropDown { combo_box: bool },
     Date,
     Picture,
+    Gallery,
 }
 
 fn classify_sdt_type(pr: Option<&Arc<OoxmlElement>>) -> SdtTypeTag {
@@ -1361,6 +1602,20 @@ fn classify_sdt_type(pr: Option<&Arc<OoxmlElement>>) -> SdtTypeTag {
             _ if ce.is_wml("picture") => return SdtTypeTag::Picture,
             _ if ce.is_wml("text") => return SdtTypeTag::PlainText,
             _ if ce.is_wml("richText") => return SdtTypeTag::RichText,
+            _ if ce.is_wml("group")
+                || ce.is_wml("equation")
+                || ce.is_wml("citation")
+                || ce.is_wml("bibliography")
+                || ce.is_wml("docPartObj")
+                || ce.is_wml("docPartList")
+                || (ce.namespace == XmlNamespace::W15
+                    && matches!(
+                        ce.local_name.as_ref(),
+                        "repeatingSection" | "repeatingSectionItem"
+                    )) =>
+            {
+                return SdtTypeTag::Gallery;
+            }
             _ => {}
         }
     }
@@ -2092,9 +2347,18 @@ fn apply_set_content_control_value(
         return Err(StoreRejection::TrackedChangesUnsupported);
     }
     let anc = ancestor_sdt_lock(&part, index, sdt_id);
-    if anc.content_locked || anc.data_bound || sdt_is_locked(&sdt, false, true) {
+    if anc.content_locked || sdt_own_lock_state(&sdt).content_locked {
         return Err(StoreRejection::ContentControlLocked);
     }
+    let own_binding = parse_data_binding(&sdt);
+    let resolved_binding = if anc.data_bound || own_binding.is_some() {
+        Some(
+            resolve_sdt_binding_target(pkg, &part, index, sdt_id)
+                .ok_or(StoreRejection::ContentControlLocked)?,
+        )
+    } else {
+        None
+    };
     let content_idx = sdt_content_index(&sdt).ok_or_else(|| {
         StoreRejection::InvalidOperation("content control is missing sdtContent".to_owned())
     })?;
@@ -2243,12 +2507,26 @@ fn apply_set_content_control_value(
     let updated_part = replace_element_in_part(&part, index, sdt_id, updated_sdt)?;
     commit_part_to_package(pkg, index, updated_part);
 
+    let mut touched_parts = vec![target_part.clone()];
+    if let Some(binding) = resolved_binding {
+        let xml_val = bound_xml_string_for_value(value, show_ph_after, &display_text, &binding);
+        write_back_and_refresh_siblings(
+            pkg,
+            index,
+            target_part,
+            sdt_id,
+            &binding,
+            &xml_val,
+            &mut touched_parts,
+        )?;
+    }
+
     Ok(AppliedOpSummary {
         impact: ImpactClass::TextLocal,
         dirty_nodes: vec![sdt_id],
         created_nodes: Vec::new(),
         deleted_nodes: deleted,
-        touched_parts: vec![target_part.clone()],
+        touched_parts,
     })
 }
 
@@ -2271,7 +2549,18 @@ fn is_sdt_type_elem(elem: &OoxmlElement) -> bool {
         || elem.is_wml("date")
         || elem.is_wml("dropDownList")
         || elem.is_wml("comboBox")
+        || elem.is_wml("group")
+        || elem.is_wml("equation")
+        || elem.is_wml("citation")
+        || elem.is_wml("bibliography")
+        || elem.is_wml("docPartObj")
+        || elem.is_wml("docPartList")
         || elem.is_w14("checkbox")
+        || (elem.namespace == XmlNamespace::W15
+            && matches!(
+                elem.local_name.as_ref(),
+                "repeatingSection" | "repeatingSectionItem"
+            ))
         || elem_is_signature_marker(elem)
 }
 
@@ -2518,6 +2807,7 @@ fn apply_set_content_control_properties(
     }
 
     let mut needs_w14_ns = false;
+    let mut needs_w15_ns = false;
     if let Some(next_kind) = args.kind {
         pr_children.retain(|n| n.as_element().is_none_or(|e| !is_sdt_type_elem(e)));
         insert_sdt_pr_child_in_schema_order(
@@ -2526,6 +2816,13 @@ fn apply_set_content_control_properties(
         );
         if matches!(next_kind, ContentControlKind::Checkbox { .. }) {
             needs_w14_ns = true;
+        }
+        if matches!(
+            next_kind,
+            ContentControlKind::RepeatingSection { .. }
+                | ContentControlKind::RepeatingSectionItem
+        ) {
+            needs_w15_ns = true;
         }
     }
 
@@ -2590,6 +2887,9 @@ fn apply_set_content_control_properties(
     let mut extra_ns: Vec<(&'static str, XmlNamespace)> = Vec::new();
     if needs_w14_ns {
         extra_ns.push(("w14", XmlNamespace::W14));
+    }
+    if needs_w15_ns {
+        extra_ns.push(("w15", XmlNamespace::W15));
     }
     if has_validation {
         extra_ns.push(("rocx", XmlNamespace::from_uri(ROCX_EXT_NS)));
@@ -2881,6 +3181,22 @@ fn sdt_contains_picture_blip(elem: &OoxmlElement, depth: usize) -> bool {
         .any(|ce| sdt_contains_picture_blip(ce, depth + 1))
 }
 
+fn parse_doc_part_meta(elem: &OoxmlElement) -> (Option<String>, Option<String>, bool) {
+    let mut gallery = None;
+    let mut category = None;
+    let mut unique = false;
+    for ch in elem.children.iter().filter_map(OoxmlNode::as_element) {
+        if ch.is_wml("docPartGallery") {
+            gallery = ch.wml_attr("val").map(str::to_owned);
+        } else if ch.is_wml("docPartCategory") {
+            category = ch.wml_attr("val").map(str::to_owned);
+        } else if ch.is_wml("docPartUnique") {
+            unique = true;
+        }
+    }
+    (gallery, category, unique)
+}
+
 fn read_sdt_kind_and_meta(sdt: &OoxmlElement) -> (ContentControlKind, Option<String>) {
     let Some((_, pr)) = find_sdt_pr(sdt) else {
         return (ContentControlKind::RichText, None);
@@ -2948,6 +3264,66 @@ fn read_sdt_kind_and_meta(sdt: &OoxmlElement) -> (ContentControlKind, Option<Str
             _ if ce.is_wml("richText") => return (ContentControlKind::RichText, None),
             _ if ce.is_wml("text") => return (ContentControlKind::PlainText, None),
             _ if ce.is_wml("picture") => return (ContentControlKind::Picture, None),
+            _ if ce.is_wml("group") => return (ContentControlKind::Group, None),
+            _ if ce.is_wml("equation") => return (ContentControlKind::Equation, None),
+            _ if ce.is_wml("citation") => return (ContentControlKind::Citation, None),
+            _ if ce.is_wml("bibliography") => return (ContentControlKind::Bibliography, None),
+            _ if ce.is_wml("docPartObj") => {
+                let (gallery, category, unique) = parse_doc_part_meta(ce);
+                return (
+                    ContentControlKind::DocPartObj {
+                        gallery,
+                        category,
+                        unique,
+                    },
+                    None,
+                );
+            }
+            _ if ce.is_wml("docPartList") => {
+                let (gallery, category, unique) = parse_doc_part_meta(ce);
+                return (
+                    ContentControlKind::DocPartList {
+                        gallery,
+                        category,
+                        unique,
+                    },
+                    None,
+                );
+            }
+            _ if ce.namespace == XmlNamespace::W15
+                && ce.local_name.as_ref() == "repeatingSection" =>
+            {
+                let section_title = ce
+                    .children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .find(|c| {
+                        c.namespace == XmlNamespace::W15 && c.local_name.as_ref() == "sectionTitle"
+                    })
+                    .and_then(|c| {
+                        c.attr(&XmlNamespace::W15, "val")
+                            .or_else(|| c.attr(&XmlNamespace::None, "val"))
+                    })
+                    .map(str::to_owned);
+                let allow_insert_delete = !ce.children.iter().filter_map(OoxmlNode::as_element).any(|c| {
+                    c.namespace == XmlNamespace::W15
+                        && c.local_name.as_ref() == "doNotAllowInsertDeleteSection"
+                        && c.attr(&XmlNamespace::W15, "val")
+                            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+                });
+                return (
+                    ContentControlKind::RepeatingSection {
+                        section_title,
+                        allow_insert_delete,
+                    },
+                    None,
+                );
+            }
+            _ if ce.namespace == XmlNamespace::W15
+                && ce.local_name.as_ref() == "repeatingSectionItem" =>
+            {
+                return (ContentControlKind::RepeatingSectionItem, None);
+            }
             _ => {}
         }
     }
@@ -3388,10 +3764,1089 @@ pub(crate) fn apply_sdt_op_inner(
             *keep_content,
             signature_provider,
         ),
+        TreeDocOp::InsertRepeatingSectionItem {
+            repeating_section_id,
+            index: insert_index,
+        } => apply_insert_repeating_section_item(
+            pkg,
+            index,
+            target_part,
+            *repeating_section_id,
+            *insert_index,
+            alloc,
+        ),
+        TreeDocOp::DuplicateRepeatingSectionItem {
+            item_sdt_id,
+            insert_after,
+        } => apply_duplicate_repeating_section_item(
+            pkg,
+            index,
+            target_part,
+            *item_sdt_id,
+            *insert_after,
+            alloc,
+        ),
+        TreeDocOp::RemoveRepeatingSectionItem { item_sdt_id } => {
+            apply_remove_repeating_section_item(pkg, index, target_part, *item_sdt_id)
+        }
+        TreeDocOp::ReorderRepeatingSectionItem {
+            item_sdt_id,
+            target_index,
+        } => apply_reorder_repeating_section_item(
+            pkg,
+            index,
+            target_part,
+            *item_sdt_id,
+            *target_index,
+        ),
         _ => Err(StoreRejection::InvalidOperation(
             "unexpected non-SDT op in apply_sdt_op".to_owned(),
         )),
     }
+}
+
+#[derive(Clone)]
+struct ResolvedDataBinding {
+    custom_xml_part_id: PartId,
+    target: XPathTarget,
+    expr: XPathExpr,
+    prefixes: BTreeMap<String, String>,
+    context_path: Option<Vec<usize>>,
+}
+
+fn sdt_has_w15_kind(sdt: &OoxmlElement, local: &str) -> bool {
+    find_sdt_pr(sdt).is_some_and(|(_, pr)| {
+        pr.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .any(|c| c.namespace == XmlNamespace::W15 && c.local_name.as_ref() == local)
+    })
+}
+
+fn repeating_item_ordinal_in_section(section_sdt: &OoxmlElement, item_id: NodeId) -> Option<usize> {
+    let content_idx = sdt_content_index(section_sdt)?;
+    let content = section_sdt.children[content_idx].as_element()?;
+    let mut ordinal = 0usize;
+    for ch in &content.children {
+        let Some(ce) = ch.as_element() else {
+            continue;
+        };
+        if ce.kind == NodeKind::ContentControl && sdt_has_w15_kind(ce, "repeatingSectionItem") {
+            if ce.id == item_id {
+                return Some(ordinal);
+            }
+            ordinal += 1;
+        }
+    }
+    None
+}
+
+fn enclosing_repeating_context(
+    pkg: &OoxmlPackage,
+    part: &OoxmlPart,
+    index: &PartIndex,
+    sdt_id: NodeId,
+) -> Option<(PartId, Vec<usize>)> {
+    let mut cur = index.parent_of(sdt_id);
+    let mut item_id: Option<NodeId> = None;
+    for _ in 0..MAX_SDT_WALK_DEPTH {
+        let pid = cur?;
+        let elem = find_element_indexed(part, index, pid)?;
+        if elem.kind == NodeKind::ContentControl {
+            if item_id.is_none() && sdt_has_w15_kind(elem, "repeatingSectionItem") {
+                item_id = Some(elem.id);
+            } else if let Some(iid) = item_id
+                && sdt_has_w15_kind(elem, "repeatingSection")
+                && let Some(ord) = repeating_item_ordinal_in_section(elem, iid)
+                && let Some(db) = parse_data_binding(elem)
+                && let Some((cx_id, targets, _, _)) = resolve_binding_spec(pkg, &db, None)
+                && let Some(XPathTarget::Element(path)) = targets.into_iter().nth(ord)
+            {
+                return Some((cx_id, path));
+            }
+        }
+        cur = index.parent_of(pid);
+    }
+    None
+}
+
+type ResolvedBindingTargets = (PartId, Vec<XPathTarget>, XPathExpr, BTreeMap<String, String>);
+
+fn resolve_binding_spec(
+    pkg: &OoxmlPackage,
+    db: &DataBindingSpec,
+    context: Option<&(PartId, Vec<usize>)>,
+) -> Option<ResolvedBindingTargets> {
+    let expr = parse_xpath(&db.xpath).ok()?;
+    let prefixes = match db.prefix_mappings.as_deref() {
+        Some(raw) => parse_prefix_mappings(raw).ok()?,
+        None => BTreeMap::new(),
+    };
+    let candidates = if let Some((ctx_part, _)) = context.filter(|_| !expr.absolute) {
+        vec![ctx_part.clone()]
+    } else {
+        resolve_custom_xml_parts(pkg, db.store_item_id.as_deref())
+    };
+    let ctx_path = context
+        .filter(|_| !expr.absolute)
+        .map(|(_, p)| p.as_slice());
+    for part_id in candidates {
+        let Some(cx_part) = pkg.part(&part_id) else {
+            continue;
+        };
+        if let Ok(targets) = evaluate_xpath_targets(cx_part, &expr, &prefixes, ctx_path)
+            && !targets.is_empty()
+        {
+            return Some((part_id, targets, expr, prefixes));
+        }
+    }
+    None
+}
+
+fn resolve_sdt_binding_target(
+    pkg: &OoxmlPackage,
+    part: &OoxmlPart,
+    index: &PartIndex,
+    sdt_id: NodeId,
+) -> Option<ResolvedDataBinding> {
+    let sdt = find_element_indexed(part, index, sdt_id)?;
+    let db = parse_data_binding(sdt)?;
+    let rep_ctx = enclosing_repeating_context(pkg, part, index, sdt_id);
+    let (cx_id, targets, expr, prefixes) = resolve_binding_spec(pkg, &db, rep_ctx.as_ref())?;
+    let target = targets.into_iter().next()?;
+    let context_path = rep_ctx.filter(|_| !expr.absolute).map(|(_, p)| p);
+    Some(ResolvedDataBinding {
+        custom_xml_part_id: cx_id,
+        target,
+        expr,
+        prefixes,
+        context_path,
+    })
+}
+
+/// Returns `true` when `sdt_id` in `part` has a `<w:dataBinding>` that resolves in `pkg`.
+pub(crate) fn sdt_binding_is_resolvable(
+    pkg: &OoxmlPackage,
+    part: &OoxmlPart,
+    index: &PartIndex,
+    sdt_id: NodeId,
+) -> bool {
+    resolve_sdt_binding_target(pkg, part, index, sdt_id).is_some()
+}
+
+/// Returns `true` when any enclosing `dataBinding` SDT around `node_id` resolves in `pkg`.
+pub(crate) fn ancestor_data_bound_sdt_resolvable(
+    pkg: &OoxmlPackage,
+    part: &OoxmlPart,
+    index: &PartIndex,
+    node_id: NodeId,
+) -> bool {
+    let mut cur = index.parent_of(node_id);
+    for _ in 0..MAX_SDT_WALK_DEPTH {
+        let Some(pid) = cur else {
+            break;
+        };
+        if let Some(elem) = find_element_indexed(part, index, pid)
+            && elem.kind == NodeKind::ContentControl
+            && parse_data_binding(elem).is_some()
+        {
+            return resolve_sdt_binding_target(pkg, part, index, pid).is_some();
+        }
+        cur = index.parent_of(pid);
+    }
+    false
+}
+
+fn bound_xml_string_for_value(
+    value: &ContentControlValue,
+    show_ph_after: bool,
+    display_text: &str,
+    binding: &ResolvedDataBinding,
+) -> String {
+    match value {
+        ContentControlValue::Checkbox(checked) => {
+            let prefer_numeric = matches!(&binding.target, XPathTarget::Element(_));
+            let _ = prefer_numeric;
+            if *checked {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            }
+        }
+        ContentControlValue::Date {
+            full_date,
+            display_text: dt,
+        } => full_date.clone().unwrap_or_else(|| dt.clone()),
+        ContentControlValue::ListValue(raw) => raw.clone(),
+        ContentControlValue::Text(raw) => {
+            if show_ph_after {
+                String::new()
+            } else {
+                raw.clone()
+            }
+        }
+        _ => display_text.to_owned(),
+    }
+}
+
+fn apply_xml_value_to_sdt_element(
+    part: &OoxmlPart,
+    index: &PartIndex,
+    sdt: &Arc<OoxmlElement>,
+    xml_val: &str,
+    alloc: &mut NodeIdAllocator,
+) -> Result<Option<Arc<OoxmlElement>>, StoreRejection> {
+    let Some(content_idx) = sdt_content_index(sdt) else {
+        return Ok(None);
+    };
+    let Some(content) = sdt.children[content_idx].as_element() else {
+        return Ok(None);
+    };
+    let builder = WmlBuilder::for_part(part);
+    let pr_pair = find_sdt_pr(sdt);
+    let sdt_type = classify_sdt_type(pr_pair.map(|(_, e)| e));
+    let mut next_children = sdt.children.to_vec();
+    let (display_text, allow_newlines, show_ph) = match sdt_type {
+        SdtTypeTag::Checkbox => {
+            let checked = matches!(xml_val.trim().to_ascii_lowercase().as_str(), "1" | "true");
+            if let Some((pr_idx, pr_elem)) = pr_pair {
+                let (updated_pr, glyph) =
+                    update_checkbox_pr(&clear_showing_plc_hdr(pr_elem), checked, alloc);
+                next_children[pr_idx] = OoxmlNode::Element(updated_pr);
+                (glyph, false, false)
+            } else {
+                return Ok(None);
+            }
+        }
+        SdtTypeTag::DropDown { combo_box } => {
+            if let Some((pr_idx, pr_elem)) = pr_pair {
+                let disp = resolve_dropdown_display(pr_elem, combo_box, xml_val)
+                    .unwrap_or_else(|_| xml_val.to_owned());
+                next_children[pr_idx] = OoxmlNode::Element(clear_showing_plc_hdr(pr_elem));
+                (disp, false, false)
+            } else {
+                return Ok(None);
+            }
+        }
+        SdtTypeTag::Date => {
+            if let Some((pr_idx, pr_elem)) = pr_pair {
+                let fd = (!xml_val.trim().is_empty()).then_some(xml_val);
+                let updated_pr =
+                    update_date_pr_full_date(&clear_showing_plc_hdr(pr_elem), fd, &builder)?;
+                next_children[pr_idx] = OoxmlNode::Element(updated_pr);
+            }
+            (xml_val.to_owned(), false, false)
+        }
+        SdtTypeTag::RichText => {
+            let ph = pr_pair.and_then(|(_, pr)| read_placeholder_text(pr));
+            if xml_val.is_empty()
+                && let Some(ph_text) = ph
+            {
+                (ph_text, true, true)
+            } else {
+                (xml_val.to_owned(), true, false)
+            }
+        }
+        SdtTypeTag::PlainText => {
+            let ph = pr_pair.and_then(|(_, pr)| read_placeholder_text(pr));
+            if xml_val.is_empty()
+                && let Some(ph_text) = ph
+            {
+                (ph_text, false, true)
+            } else {
+                (xml_val.to_owned(), false, false)
+            }
+        }
+        SdtTypeTag::Picture | SdtTypeTag::Gallery => return Ok(None),
+    };
+
+    if matches!(sdt_type, SdtTypeTag::PlainText | SdtTypeTag::RichText)
+        && let Some((pr_idx, pr_elem)) = pr_pair
+    {
+        next_children[pr_idx] = OoxmlNode::Element(set_or_clear_showing_plc_hdr(
+            pr_elem,
+            show_ph,
+            &builder,
+            alloc,
+        ));
+    }
+
+    let sanitized_disp = if !allow_newlines && display_text.contains(['\n', '\r']) {
+        display_text.replace(['\r', '\n'], " ")
+    } else {
+        display_text
+    };
+    let (updated_content, _) = build_updated_sdt_content(
+        part,
+        index,
+        &SdtContentUpdate {
+            sdt,
+            content,
+            value_text: &sanitized_disp,
+            allow_newlines,
+        },
+        &builder,
+        alloc,
+    )?;
+    next_children[content_idx] = OoxmlNode::Element(updated_content);
+    Ok(Some(sdt.with_children(next_children)))
+}
+
+fn collect_bound_sdt_ids(elem: &OoxmlElement, depth: usize, out: &mut Vec<NodeId>) {
+    if depth > MAX_SDT_WALK_DEPTH {
+        return;
+    }
+    if elem.kind == NodeKind::ContentControl && parse_data_binding(elem).is_some() {
+        out.push(elem.id);
+    }
+    for ch in &elem.children {
+        if let Some(ce) = ch.as_element() {
+            collect_bound_sdt_ids(ce, depth + 1, out);
+        }
+    }
+}
+
+fn write_back_and_refresh_siblings(
+    pkg: &mut OoxmlPackage,
+    primary_index: &mut PartIndex,
+    primary_part_id: &PartId,
+    origin_sdt_id: NodeId,
+    binding: &ResolvedDataBinding,
+    xml_val: &str,
+    touched_parts: &mut Vec<PartId>,
+) -> Result<(), StoreRejection> {
+    let cx_part = pkg
+        .part(&binding.custom_xml_part_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let updated_cx = evaluate_xpath_write(
+        &cx_part,
+        &binding.expr,
+        &binding.prefixes,
+        xml_val,
+        binding.context_path.as_deref(),
+    )
+    .map_err(StoreRejection::from)?
+    .ok_or(StoreRejection::ContentControlLocked)?;
+    ensure_part(pkg, updated_cx).map_err(map_store_err)?;
+    push_unique_part(touched_parts, binding.custom_xml_part_id.clone());
+
+    let main_id = pkg.main_part_id().clone();
+    let story_ids: Vec<PartId> = pkg
+        .parts()
+        .keys()
+        .filter(|pid| is_story_part_for_forms(pid, &main_id))
+        .cloned()
+        .collect();
+    for story_id in story_ids {
+        let Some(mut cur_part) = pkg.part(&story_id).cloned() else {
+            continue;
+        };
+        let mut cur_index = PartIndex::build(&cur_part);
+        let mut bound_ids = Vec::new();
+        collect_bound_sdt_ids(&cur_part.root, 0, &mut bound_ids);
+        let mut alloc = NodeIdAllocator::from_part(&cur_part);
+        let mut modified = false;
+        for sid in bound_ids {
+            if story_id == *primary_part_id && sid == origin_sdt_id {
+                continue;
+            }
+            let Some(other_bind) = resolve_sdt_binding_target(pkg, &cur_part, &cur_index, sid)
+            else {
+                continue;
+            };
+            if other_bind.custom_xml_part_id != binding.custom_xml_part_id
+                || other_bind.target != binding.target
+            {
+                continue;
+            }
+            let Some(sdt_elem) = find_element_indexed(&cur_part, &cur_index, sid).cloned() else {
+                continue;
+            };
+            if sdt_own_lock_state(&sdt_elem).content_locked {
+                continue;
+            }
+            if let Some(next_sdt) =
+                apply_xml_value_to_sdt_element(&cur_part, &cur_index, &sdt_elem, xml_val, &mut alloc)?
+            {
+                cur_part = replace_element_in_part(&cur_part, &cur_index, sid, next_sdt)?;
+                cur_index = PartIndex::build(&cur_part);
+                modified = true;
+            }
+        }
+        if modified {
+            ensure_part(pkg, cur_part.clone()).map_err(map_store_err)?;
+            push_unique_part(touched_parts, story_id.clone());
+            if story_id == *primary_part_id {
+                *primary_index = cur_index;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Synchronizes `customXml/item*.xml` and sibling SDTs after direct paragraph text mutations inside a data-bound SDT.
+pub(crate) fn sync_bound_sdts_for_paragraph(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    part_id: &PartId,
+    paragraph_id: NodeId,
+    touched_parts: &mut Vec<PartId>,
+) -> Result<(), StoreRejection> {
+    let part = pkg
+        .part(part_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let mut sdt_ids = Vec::new();
+    let mut cur = index.parent_of(paragraph_id);
+    for _ in 0..MAX_SDT_WALK_DEPTH {
+        let Some(pid) = cur else {
+            break;
+        };
+        if let Some(el) = find_element_indexed(&part, index, pid)
+            && el.kind == NodeKind::ContentControl
+            && parse_data_binding(el).is_some()
+        {
+            sdt_ids.push(pid);
+            break;
+        }
+        cur = index.parent_of(pid);
+    }
+    if let Some(para) = find_element_indexed(&part, index, paragraph_id) {
+        collect_bound_sdt_ids(para, 0, &mut sdt_ids);
+    }
+    for sdt_id in sdt_ids {
+        let Some(cur_part) = pkg.part(part_id).cloned() else {
+            continue;
+        };
+        let Some(binding) = resolve_sdt_binding_target(pkg, &cur_part, index, sdt_id) else {
+            continue;
+        };
+        let Some(sdt_elem) = find_element_indexed(&cur_part, index, sdt_id) else {
+            continue;
+        };
+        let props = parse_sdt_form_props(sdt_elem);
+        let text_val = if props.showing_placeholder {
+            String::new()
+        } else {
+            extract_sdt_display_text(sdt_elem)
+        };
+        write_back_and_refresh_siblings(
+            pkg,
+            index,
+            part_id,
+            sdt_id,
+            &binding,
+            &text_val,
+            touched_parts,
+        )?;
+    }
+    Ok(())
+}
+
+/// Pushes current XML node values from `customXml/item*.xml` into all matching data-bound `<w:sdt>` controls.
+pub fn sync_sdts_from_custom_xml(pkg: &mut OoxmlPackage) -> Result<Vec<PartId>, StoreRejection> {
+    let mut touched = Vec::new();
+    let main_id = pkg.main_part_id().clone();
+    let story_ids: Vec<PartId> = pkg
+        .parts()
+        .keys()
+        .filter(|pid| is_story_part_for_forms(pid, &main_id))
+        .cloned()
+        .collect();
+    for story_id in story_ids {
+        let Some(mut cur_part) = pkg.part(&story_id).cloned() else {
+            continue;
+        };
+        let mut cur_index = PartIndex::build(&cur_part);
+        let mut bound_ids = Vec::new();
+        collect_bound_sdt_ids(&cur_part.root, 0, &mut bound_ids);
+        let mut alloc = NodeIdAllocator::from_part(&cur_part);
+        let mut modified = false;
+        for sid in bound_ids {
+            let Some(binding) = resolve_sdt_binding_target(pkg, &cur_part, &cur_index, sid) else {
+                continue;
+            };
+            let Some(cx_part) = pkg.part(&binding.custom_xml_part_id) else {
+                continue;
+            };
+            let Ok(Some(xml_val)) = evaluate_xpath_read(
+                cx_part,
+                &binding.expr,
+                &binding.prefixes,
+                binding.context_path.as_deref(),
+            ) else {
+                continue;
+            };
+            let Some(sdt_elem) = find_element_indexed(&cur_part, &cur_index, sid).cloned() else {
+                continue;
+            };
+            if sdt_own_lock_state(&sdt_elem).content_locked {
+                continue;
+            }
+            if let Some(next_sdt) = apply_xml_value_to_sdt_element(
+                &cur_part,
+                &cur_index,
+                &sdt_elem,
+                &xml_val,
+                &mut alloc,
+            )? {
+                cur_part = replace_element_in_part(&cur_part, &cur_index, sid, next_sdt)?;
+                cur_index = PartIndex::build(&cur_part);
+                modified = true;
+            }
+        }
+        if modified {
+            ensure_part(pkg, cur_part).map_err(map_store_err)?;
+            push_unique_part(&mut touched, story_id);
+        }
+    }
+    Ok(touched)
+}
+
+/// Updates a `customXml/item*.xml` node via bounded XPath and pushes the new value to all bound SDTs.
+pub fn update_custom_xml_node_and_sync(
+    pkg: &mut OoxmlPackage,
+    store_item_id: Option<&str>,
+    xpath: &str,
+    prefix_mappings: Option<&str>,
+    new_value: &str,
+) -> Result<Vec<PartId>, StoreRejection> {
+    let expr = parse_xpath(xpath).map_err(StoreRejection::from)?;
+    let prefixes = match prefix_mappings {
+        Some(raw) => parse_prefix_mappings(raw).map_err(StoreRejection::from)?,
+        None => BTreeMap::new(),
+    };
+    let candidates = resolve_custom_xml_parts(pkg, store_item_id);
+    let mut touched = Vec::new();
+    for part_id in candidates {
+        let Some(cx_part) = pkg.part(&part_id).cloned() else {
+            continue;
+        };
+        if let Some(updated_cx) = evaluate_xpath_write(&cx_part, &expr, &prefixes, new_value, None)
+            .map_err(StoreRejection::from)?
+        {
+            ensure_part(pkg, updated_cx).map_err(map_store_err)?;
+            push_unique_part(&mut touched, part_id);
+            break;
+        }
+    }
+    if touched.is_empty() {
+        return Err(StoreRejection::NodeNotFound);
+    }
+    for story_part in sync_sdts_from_custom_xml(pkg)? {
+        push_unique_part(&mut touched, story_part);
+    }
+    Ok(touched)
+}
+
+fn find_repeating_section_items(content: &OoxmlElement) -> Vec<(usize, NodeId)> {
+    content
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            c.as_element()
+                .filter(|e| {
+                    e.kind == NodeKind::ContentControl
+                        && sdt_has_w15_kind(e, "repeatingSectionItem")
+                })
+                .map(|e| (i, e.id))
+        })
+        .collect()
+}
+
+fn repeating_section_allows_insert_delete(section_sdt: &OoxmlElement) -> bool {
+    let Some((_, pr)) = find_sdt_pr(section_sdt) else {
+        return true;
+    };
+    for ce in pr.children.iter().filter_map(OoxmlNode::as_element) {
+        if ce.namespace == XmlNamespace::W15 && ce.local_name.as_ref() == "repeatingSection" {
+            let blocked = ce.children.iter().filter_map(OoxmlNode::as_element).any(|c| {
+                c.namespace == XmlNamespace::W15
+                    && c.local_name.as_ref() == "doNotAllowInsertDeleteSection"
+                    && c.attr(&XmlNamespace::W15, "val")
+                        .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+            });
+            return !blocked;
+        }
+    }
+    true
+}
+
+fn resolve_repeating_xml_items(
+    pkg: &OoxmlPackage,
+    section_sdt: &OoxmlElement,
+) -> Option<(PartId, Vec<Vec<usize>>)> {
+    let db = parse_data_binding(section_sdt)?;
+    let (cx_id, targets, _, _) = resolve_binding_spec(pkg, &db, None)?;
+    let paths: Vec<Vec<usize>> = targets
+        .into_iter()
+        .filter_map(|t| match t {
+            XPathTarget::Element(p) => Some(p),
+            XPathTarget::Attribute { .. } => None,
+        })
+        .collect();
+    (!paths.is_empty()).then_some((cx_id, paths))
+}
+
+fn build_empty_repeating_item_sdt(
+    part: &OoxmlPart,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let pr = build_sdt_pr(
+        part,
+        &SdtPrBuildArgs {
+            alias: None,
+            tag: None,
+            lock: None,
+            kind: &ContentControlKind::RepeatingSectionItem,
+            placeholder: None,
+            showing_placeholder: false,
+            tab_index: None,
+            required: false,
+            validation: None,
+        },
+        builder,
+        alloc,
+    );
+    let run = builder.elem(
+        alloc.alloc(),
+        NodeKind::Run,
+        "r",
+        Vec::new(),
+        vec![OoxmlNode::Element(builder.elem(
+            alloc.alloc(),
+            NodeKind::Text,
+            "t",
+            Vec::new(),
+            Vec::new(),
+        ))],
+    );
+    let para = builder.elem(
+        alloc.alloc(),
+        NodeKind::Paragraph,
+        "p",
+        Vec::new(),
+        vec![OoxmlNode::Element(run)],
+    );
+    let content = builder.elem(
+        alloc.alloc(),
+        NodeKind::ContentControlContent,
+        "sdtContent",
+        Vec::new(),
+        vec![OoxmlNode::Element(para)],
+    );
+    builder.elem(
+        alloc.alloc(),
+        NodeKind::ContentControl,
+        "sdt",
+        Vec::new(),
+        vec![OoxmlNode::Element(pr), OoxmlNode::Element(content)],
+    )
+}
+
+fn apply_insert_repeating_section_item(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    repeating_section_id: NodeId,
+    insert_at: Option<usize>,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let section_sdt = find_element_indexed(&part, index, repeating_section_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    if section_sdt.kind != NodeKind::ContentControl
+        || !sdt_has_w15_kind(&section_sdt, "repeatingSection")
+    {
+        return Err(StoreRejection::InvalidOperation(
+            "target must be a w15:repeatingSection content control".to_owned(),
+        ));
+    }
+    if has_revision_ancestor(&part, index, repeating_section_id)
+        || subtree_has_revision_markup(&section_sdt)
+    {
+        return Err(StoreRejection::TrackedChangesUnsupported);
+    }
+    let anc = ancestor_sdt_lock(&part, index, repeating_section_id);
+    if anc.content_locked || sdt_own_lock_state(&section_sdt).content_locked {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    if !repeating_section_allows_insert_delete(&section_sdt) {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    let content_idx = sdt_content_index(&section_sdt).ok_or_else(|| {
+        StoreRejection::InvalidOperation("repeatingSection missing sdtContent".to_owned())
+    })?;
+    let content = section_sdt.children[content_idx]
+        .as_element()
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let items = find_repeating_section_items(content);
+    let item_ordinal = insert_at.unwrap_or(items.len()).min(items.len());
+    let template_elem = items
+        .get(item_ordinal.saturating_sub(1))
+        .or_else(|| items.first())
+        .and_then(|&(ci, _)| content.children.get(ci).and_then(OoxmlNode::as_element));
+
+    let builder = WmlBuilder::for_part(&part);
+    let new_item = match template_elem {
+        Some(tmpl) => clone_subtree_fresh_ids(tmpl, alloc),
+        None => build_empty_repeating_item_sdt(&part, &builder, alloc),
+    };
+    let created_id = new_item.id;
+    let raw_insert_idx = if items.is_empty() {
+        content.children.len()
+    } else if item_ordinal >= items.len() {
+        items[items.len() - 1].0 + 1
+    } else {
+        items[item_ordinal].0
+    };
+
+    let mut next_content_ch = content.children.to_vec();
+    next_content_ch.insert(raw_insert_idx, OoxmlNode::Element(new_item));
+    let mut next_sdt_ch = section_sdt.children.to_vec();
+    next_sdt_ch[content_idx] = OoxmlNode::Element(content.with_children(next_content_ch));
+    let updated_section = ensure_ns_bindings_if_absent(
+        &part,
+        section_sdt.with_children(next_sdt_ch),
+        &[("w15", XmlNamespace::W15)],
+    );
+    let updated_part =
+        replace_element_in_part(&part, index, repeating_section_id, updated_section)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    let mut touched_parts = vec![target_part.clone()];
+    if let Some((cx_id, xml_paths)) = resolve_repeating_xml_items(pkg, &section_sdt)
+        && let Some(cx_part) = pkg.part(&cx_id).cloned()
+    {
+        let src_ord = item_ordinal.saturating_sub(1).min(xml_paths.len() - 1);
+        let insert_child_idx = if item_ordinal >= xml_paths.len() {
+            xml_paths[xml_paths.len() - 1]
+                .last()
+                .copied()
+                .unwrap_or(0)
+                + 1
+        } else {
+            xml_paths[item_ordinal].last().copied().unwrap_or(0)
+        };
+        let updated_cx =
+            clone_xpath_item_in_part(&cx_part, &xml_paths[src_ord], insert_child_idx)?;
+        ensure_part(pkg, updated_cx).map_err(map_store_err)?;
+        push_unique_part(&mut touched_parts, cx_id);
+        for extra in sync_sdts_from_custom_xml(pkg)? {
+            push_unique_part(&mut touched_parts, extra);
+        }
+    }
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![repeating_section_id],
+        created_nodes: vec![created_id],
+        deleted_nodes: Vec::new(),
+        touched_parts,
+    })
+}
+
+fn apply_duplicate_repeating_section_item(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    item_sdt_id: NodeId,
+    insert_after: bool,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let item_sdt = find_element_indexed(&part, index, item_sdt_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    if item_sdt.kind != NodeKind::ContentControl
+        || !sdt_has_w15_kind(&item_sdt, "repeatingSectionItem")
+    {
+        return Err(StoreRejection::InvalidOperation(
+            "DuplicateRepeatingSectionItem target must be a w15:repeatingSectionItem".to_owned(),
+        ));
+    }
+    let content_id = index.parent_of(item_sdt_id).ok_or(StoreRejection::NodeNotFound)?;
+    let section_id = index.parent_of(content_id).ok_or(StoreRejection::NodeNotFound)?;
+    let section_sdt = find_element_indexed(&part, index, section_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    if !sdt_has_w15_kind(&section_sdt, "repeatingSection") {
+        return Err(StoreRejection::InvalidOperation(
+            "repeatingSectionItem must reside inside a w15:repeatingSection".to_owned(),
+        ));
+    }
+    if has_revision_ancestor(&part, index, section_id) || subtree_has_revision_markup(&section_sdt) {
+        return Err(StoreRejection::TrackedChangesUnsupported);
+    }
+    let anc = ancestor_sdt_lock(&part, index, section_id);
+    if anc.content_locked || sdt_own_lock_state(&section_sdt).content_locked {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    if !repeating_section_allows_insert_delete(&section_sdt) {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+
+    let content_idx = sdt_content_index(&section_sdt).ok_or(StoreRejection::NodeNotFound)?;
+    let content = section_sdt.children[content_idx]
+        .as_element()
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let items = find_repeating_section_items(content);
+    let pos_in_items = items
+        .iter()
+        .position(|&(_, id)| id == item_sdt_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let raw_idx = items[pos_in_items].0 + usize::from(insert_after);
+    let cloned = clone_subtree_fresh_ids(&item_sdt, alloc);
+    let created_id = cloned.id;
+
+    let mut next_content_ch = content.children.to_vec();
+    next_content_ch.insert(raw_idx, OoxmlNode::Element(cloned));
+    let mut next_sdt_ch = section_sdt.children.to_vec();
+    next_sdt_ch[content_idx] = OoxmlNode::Element(content.with_children(next_content_ch));
+    let updated_part =
+        replace_element_in_part(&part, index, section_id, section_sdt.with_children(next_sdt_ch))?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    let mut touched_parts = vec![target_part.clone()];
+    if let Some((cx_id, xml_paths)) = resolve_repeating_xml_items(pkg, &section_sdt)
+        && pos_in_items < xml_paths.len()
+        && let Some(cx_part) = pkg.part(&cx_id).cloned()
+    {
+        let child_idx = xml_paths[pos_in_items].last().copied().unwrap_or(0)
+            + usize::from(insert_after);
+        let updated_cx = clone_xpath_item_in_part(&cx_part, &xml_paths[pos_in_items], child_idx)?;
+        ensure_part(pkg, updated_cx).map_err(map_store_err)?;
+        push_unique_part(&mut touched_parts, cx_id);
+        for extra in sync_sdts_from_custom_xml(pkg)? {
+            push_unique_part(&mut touched_parts, extra);
+        }
+    }
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![section_id],
+        created_nodes: vec![created_id],
+        deleted_nodes: Vec::new(),
+        touched_parts,
+    })
+}
+
+fn subtree_has_explicit_locked_sdt(elem: &OoxmlElement, depth: usize) -> bool {
+    if depth > MAX_SDT_WALK_DEPTH {
+        return false;
+    }
+    if elem.kind == NodeKind::ContentControl || elem.is_wml("sdt") {
+        let lock = sdt_own_lock_state(elem);
+        if lock.wrapper_locked || lock.content_locked {
+            return true;
+        }
+    }
+    elem.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .any(|ce| subtree_has_explicit_locked_sdt(ce, depth + 1))
+}
+
+fn apply_remove_repeating_section_item(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    item_sdt_id: NodeId,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let item_sdt = find_element_indexed(&part, index, item_sdt_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    if item_sdt.kind != NodeKind::ContentControl
+        || !sdt_has_w15_kind(&item_sdt, "repeatingSectionItem")
+    {
+        return Err(StoreRejection::InvalidOperation(
+            "RemoveRepeatingSectionItem target must be a w15:repeatingSectionItem".to_owned(),
+        ));
+    }
+    let content_id = index.parent_of(item_sdt_id).ok_or(StoreRejection::NodeNotFound)?;
+    let section_id = index.parent_of(content_id).ok_or(StoreRejection::NodeNotFound)?;
+    let section_sdt = find_element_indexed(&part, index, section_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    if !sdt_has_w15_kind(&section_sdt, "repeatingSection") {
+        return Err(StoreRejection::InvalidOperation(
+            "repeatingSectionItem must reside inside a w15:repeatingSection".to_owned(),
+        ));
+    }
+    if has_revision_ancestor(&part, index, section_id) || subtree_has_revision_markup(&item_sdt) {
+        return Err(StoreRejection::TrackedChangesUnsupported);
+    }
+    let anc = ancestor_sdt_lock(&part, index, section_id);
+    if anc.content_locked
+        || sdt_own_lock_state(&section_sdt).content_locked
+        || sdt_own_lock_state(&item_sdt).wrapper_locked
+        || subtree_has_explicit_locked_sdt(&item_sdt, 0)
+    {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    if !repeating_section_allows_insert_delete(&section_sdt) {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+
+    let content_idx = sdt_content_index(&section_sdt).ok_or(StoreRejection::NodeNotFound)?;
+    let content = section_sdt.children[content_idx]
+        .as_element()
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let items = find_repeating_section_items(content);
+    if items.len() <= 1 {
+        return Err(StoreRejection::BlockRequired);
+    }
+    let pos_in_items = items
+        .iter()
+        .position(|&(_, id)| id == item_sdt_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let mut deleted = Vec::new();
+    collect_subtree_ids(&item_sdt, &mut deleted);
+
+    let mut next_content_ch = content.children.to_vec();
+    next_content_ch.remove(items[pos_in_items].0);
+    let mut next_sdt_ch = section_sdt.children.to_vec();
+    next_sdt_ch[content_idx] = OoxmlNode::Element(content.with_children(next_content_ch));
+    let updated_part =
+        replace_element_in_part(&part, index, section_id, section_sdt.with_children(next_sdt_ch))?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    let mut touched_parts = vec![target_part.clone()];
+    if let Some((cx_id, xml_paths)) = resolve_repeating_xml_items(pkg, &section_sdt)
+        && pos_in_items < xml_paths.len()
+        && let Some(cx_part) = pkg.part(&cx_id).cloned()
+    {
+        let updated_cx = remove_xpath_item_in_part(&cx_part, &xml_paths[pos_in_items])?;
+        ensure_part(pkg, updated_cx).map_err(map_store_err)?;
+        push_unique_part(&mut touched_parts, cx_id);
+        for extra in sync_sdts_from_custom_xml(pkg)? {
+            push_unique_part(&mut touched_parts, extra);
+        }
+    }
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![section_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: deleted,
+        touched_parts,
+    })
+}
+
+fn apply_reorder_repeating_section_item(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    item_sdt_id: NodeId,
+    target_index: usize,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let item_sdt = find_element_indexed(&part, index, item_sdt_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    if item_sdt.kind != NodeKind::ContentControl
+        || !sdt_has_w15_kind(&item_sdt, "repeatingSectionItem")
+    {
+        return Err(StoreRejection::InvalidOperation(
+            "ReorderRepeatingSectionItem target must be a w15:repeatingSectionItem".to_owned(),
+        ));
+    }
+    let content_id = index.parent_of(item_sdt_id).ok_or(StoreRejection::NodeNotFound)?;
+    let section_id = index.parent_of(content_id).ok_or(StoreRejection::NodeNotFound)?;
+    let section_sdt = find_element_indexed(&part, index, section_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    if !sdt_has_w15_kind(&section_sdt, "repeatingSection") {
+        return Err(StoreRejection::InvalidOperation(
+            "repeatingSectionItem must reside inside a w15:repeatingSection".to_owned(),
+        ));
+    }
+    if has_revision_ancestor(&part, index, section_id) || subtree_has_revision_markup(&section_sdt) {
+        return Err(StoreRejection::TrackedChangesUnsupported);
+    }
+    let anc = ancestor_sdt_lock(&part, index, section_id);
+    if anc.content_locked || sdt_own_lock_state(&section_sdt).content_locked {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+
+    let content_idx = sdt_content_index(&section_sdt).ok_or(StoreRejection::NodeNotFound)?;
+    let content = section_sdt.children[content_idx]
+        .as_element()
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let items = find_repeating_section_items(content);
+    let from_idx = items
+        .iter()
+        .position(|&(_, id)| id == item_sdt_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    if target_index >= items.len() {
+        return Err(StoreRejection::OutOfBounds);
+    }
+    if from_idx == target_index {
+        return Ok(AppliedOpSummary {
+            impact: ImpactClass::FlowStructural,
+            dirty_nodes: vec![section_id],
+            created_nodes: Vec::new(),
+            deleted_nodes: Vec::new(),
+            touched_parts: Vec::new(),
+        });
+    }
+
+    let mut reordered_nodes: Vec<OoxmlNode> = items
+        .iter()
+        .filter_map(|&(ci, _)| content.children.get(ci).cloned())
+        .collect();
+    let moved = reordered_nodes.remove(from_idx);
+    reordered_nodes.insert(target_index, moved);
+    let mut next_content_ch = content.children.to_vec();
+    for (&(slot_idx, _), node) in items.iter().zip(reordered_nodes) {
+        next_content_ch[slot_idx] = node;
+    }
+
+    let mut next_sdt_ch = section_sdt.children.to_vec();
+    next_sdt_ch[content_idx] = OoxmlNode::Element(content.with_children(next_content_ch));
+    let updated_part =
+        replace_element_in_part(&part, index, section_id, section_sdt.with_children(next_sdt_ch))?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    let mut touched_parts = vec![target_part.clone()];
+    if let Some((cx_id, xml_paths)) = resolve_repeating_xml_items(pkg, &section_sdt)
+        && from_idx < xml_paths.len()
+        && target_index < xml_paths.len()
+        && let Some(cx_part) = pkg.part(&cx_id).cloned()
+        && let Some(updated_cx) =
+            reorder_xpath_items_in_part(&cx_part, &xml_paths, from_idx, target_index)?
+    {
+        ensure_part(pkg, updated_cx).map_err(map_store_err)?;
+        push_unique_part(&mut touched_parts, cx_id);
+        for extra in sync_sdts_from_custom_xml(pkg)? {
+            push_unique_part(&mut touched_parts, extra);
+        }
+    }
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![section_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts,
+    })
 }
 
 #[cfg(test)]
@@ -4811,5 +6266,361 @@ mod tests {
             Some(&mock_allow),
         )
         .expect("mock pro signature provider authorizes signature SDT removal");
+    }
+
+    fn pkg_with_custom_xml(doc_xml: &str, custom_xml: &str, store_item_id: &str) -> OoxmlPackage {
+        use crate::namespaces::{DS_NS, W15_NS};
+        use crate::opc::{
+            CONTENT_TYPE_CUSTOM_XML_PROPS, CONTENT_TYPE_XML, REL_TYPE_CUSTOM_XML,
+            REL_TYPE_CUSTOM_XML_PROPS,
+        };
+        let _ = W15_NS;
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/customXml/item1.xml" ContentType="{CONTENT_TYPE_XML}"/><Override PartName="/customXml/itemProps1.xml" ContentType="{CONTENT_TYPE_CUSTOM_XML_PROPS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rId3" Type="{REL_TYPE_CUSTOM_XML}" Target="../customXml/item1.xml"/></Relationships>"#
+        );
+        let item_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_CUSTOM_XML_PROPS}" Target="itemProps1.xml"/></Relationships>"#
+        );
+        let props_xml = format!(
+            r#"<ds:datastoreItem xmlns:ds="{DS_NS}" ds:itemID="{store_item_id}"><ds:schemaRefs/></ds:datastoreItem>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let entries: Vec<(String, &[u8])> = vec![
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+            ("customXml/item1.xml".to_owned(), custom_xml.as_bytes()),
+            ("customXml/_rels/item1.xml.rels".to_owned(), item_rels.as_bytes()),
+            ("customXml/itemProps1.xml".to_owned(), props_xml.as_bytes()),
+        ];
+        let zip = write_zip_deterministic(&entries).expect("build customXml zip");
+        OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT)
+            .expect("parse customXml package")
+            .0
+    }
+
+    #[test]
+    fn data_bound_sdt_two_way_sync_updates_custom_xml_siblings_and_undo_redo() {
+        use rocx_contracts::PartId;
+
+        use crate::ops::sdt::{sync_sdts_from_custom_xml, update_custom_xml_node_and_sync};
+        use crate::tree::OoxmlNode;
+
+        let store_id = "{11111111-2222-3333-4444-555555555555}";
+        let prefix = r#"xmlns:ns='urn:test'"#;
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+                <w:body>
+                    <w:sdt>
+                        <w:sdtPr>
+                            <w:alias w:val="Customer A"/>
+                            <w:dataBinding w:storeItemID="{store_id}" w:xpath="/ns:order/ns:customer" w:prefixMappings="{prefix}"/>
+                            <w:text/>
+                        </w:sdtPr>
+                        <w:sdtContent><w:p><w:r><w:t>Stale</w:t></w:r></w:p></w:sdtContent>
+                    </w:sdt>
+                    <w:sdt>
+                        <w:sdtPr>
+                            <w:alias w:val="Customer B"/>
+                            <w:dataBinding w:storeItemID="{store_id}" w:xpath="/ns:order/ns:customer" w:prefixMappings="{prefix}"/>
+                            <w:text/>
+                        </w:sdtPr>
+                        <w:sdtContent><w:p><w:r><w:t>Old</w:t></w:r></w:p></w:sdtContent>
+                    </w:sdt>
+                    <w:sdt>
+                        <w:sdtPr>
+                            <w:alias w:val="Locked Customer"/>
+                            <w:lock w:val="contentLocked"/>
+                            <w:dataBinding w:storeItemID="{store_id}" w:xpath="/ns:order/ns:customer" w:prefixMappings="{prefix}"/>
+                            <w:text/>
+                        </w:sdtPr>
+                        <w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r></w:p></w:sdtContent>
+                    </w:sdt>
+                </w:body>
+            </w:document>"#
+        );
+        let custom = r#"<ns:order xmlns:ns="urn:test"><ns:customer>Alice</ns:customer></ns:order>"#;
+        let mut pkg = pkg_with_custom_xml(&doc, custom, store_id);
+
+        // Initial CustomXML -> SDT pull sync refreshes both unlocked and locked display values.
+        sync_sdts_from_custom_xml(&mut pkg).expect("initial sync");
+        let controls = list_document_content_controls(&pkg);
+        assert_eq!(controls.len(), 3);
+        assert_eq!(controls[0].current_value, "Alice");
+        assert_eq!(controls[1].current_value, "Alice");
+        let sdt1 = controls[0].sdt_id;
+        let sdt3_locked = controls[2].sdt_id;
+
+        let mut store = TreeDocumentStore::new(pkg);
+
+        // Editing content-locked bound SDT must still be rejected.
+        let locked_err = store
+            .transact([TreeDocOp::SetContentControlValue {
+                sdt_id: sdt3_locked,
+                value: ContentControlValue::Text("Forbidden".to_owned()),
+            }])
+            .expect_err("contentLocked bound SDT must remain locked");
+        assert!(matches!(locked_err, StoreRejection::ContentControlLocked));
+
+        // Setting SDT 1 writes back to CustomXML and refreshes sibling SDT 2.
+        store
+            .transact([TreeDocOp::SetContentControlValue {
+                sdt_id: sdt1,
+                value: ContentControlValue::Text("Bob".to_owned()),
+            }])
+            .expect("set bound sdt1");
+        let controls = list_document_content_controls(store.package());
+        assert_eq!(controls[0].current_value, "Bob");
+        assert_eq!(controls[1].current_value, "Bob");
+        let custom_part_id = PartId::new("customXml/item1.xml").unwrap();
+        let custom_part = store
+            .package()
+            .part(&custom_part_id)
+            .expect("customXml part");
+        let custom_xml_str = String::from_utf8(crate::serialize_ooxml_part(custom_part).unwrap()).unwrap();
+        assert!(custom_xml_str.contains(">Bob<"));
+
+        // Undo reverts both SDTs and CustomXML to Alice; redo restores Bob.
+        store.undo().expect("undo bound edit");
+        let controls = list_document_content_controls(store.package());
+        assert_eq!(controls[0].current_value, "Alice");
+        assert_eq!(controls[1].current_value, "Alice");
+        let custom_part = store
+            .package()
+            .part(&custom_part_id)
+            .unwrap();
+        assert!(
+            String::from_utf8(crate::serialize_ooxml_part(custom_part).unwrap())
+                .unwrap()
+                .contains(">Alice<")
+        );
+        store.redo().expect("redo bound edit");
+        assert_eq!(list_document_content_controls(store.package())[1].current_value, "Bob");
+
+        // Direct text insertion inside SDT 1 paragraph triggers two-way sync too.
+        let sdt1_elem = find_element_in_part(store.package().main_part(), sdt1).unwrap();
+        let sdt1_para = sdt1_elem
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::ContentControlContent)
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == NodeKind::Paragraph)
+            .unwrap()
+            .id;
+        store
+            .transact([TreeDocOp::InsertText {
+                paragraph_id: sdt1_para,
+                offset: 3,
+                text: "!".to_owned(),
+            }])
+            .expect("insert text inside bound sdt");
+        let controls = list_document_content_controls(store.package());
+        assert_eq!(controls[0].current_value, "Bob!");
+        assert_eq!(controls[1].current_value, "Bob!");
+
+        // Programmatic CustomXML mutation syncs back to all bound SDTs.
+        let mut raw_pkg = store.snapshot();
+        update_custom_xml_node_and_sync(
+            &mut raw_pkg,
+            Some(store_id),
+            "/ns:order/ns:customer",
+            Some(prefix),
+            "Carol",
+        )
+        .expect("update custom xml node and sync");
+        let controls = list_document_content_controls(&raw_pkg);
+        assert_eq!(controls[0].current_value, "Carol");
+        assert_eq!(controls[1].current_value, "Carol");
+    }
+
+    #[test]
+    fn repeating_section_insert_duplicate_remove_reorder_and_gallery_sdts_round_trip() {
+        use crate::namespaces::W15_NS;
+
+        let store_id = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w15="{W15_NS}">
+                <w:body>
+                    <w:sdt>
+                        <w:sdtPr>
+                            <w:alias w:val="Line Items"/>
+                            <w:dataBinding w:storeItemID="{store_id}" w:xpath="/invoice/items/item"/>
+                            <w15:repeatingSection>
+                                <w15:sectionTitle w15:val="Item"/>
+                            </w15:repeatingSection>
+                        </w:sdtPr>
+                        <w:sdtContent>
+                            <w:sdt>
+                                <w:sdtPr><w15:repeatingSectionItem/></w:sdtPr>
+                                <w:sdtContent>
+                                    <w:p><w:r><w:t>Item 1</w:t></w:r></w:p>
+                                </w:sdtContent>
+                            </w:sdt>
+                        </w:sdtContent>
+                    </w:sdt>
+                    <w:p><w:r><w:t>Tail</w:t></w:r></w:p>
+                </w:body>
+            </w:document>"#
+        );
+        let custom = r#"<invoice><items><item>First</item></items></invoice>"#;
+        let pkg = pkg_with_custom_xml(&doc, custom, store_id);
+        let mut store = TreeDocumentStore::new(pkg);
+
+        let controls = list_document_content_controls(store.package());
+        let section_id = controls
+            .iter()
+            .find(|c| matches!(c.kind, ContentControlKind::RepeatingSection { .. }))
+            .expect("repeatingSection")
+            .sdt_id;
+        let first_item_id = controls
+            .iter()
+            .find(|c| matches!(c.kind, ContentControlKind::RepeatingSectionItem))
+            .expect("repeatingSectionItem")
+            .sdt_id;
+
+        // Insert a second repeating section item (clones template + customXml item).
+        store
+            .transact([TreeDocOp::InsertRepeatingSectionItem {
+                repeating_section_id: section_id,
+                index: None,
+            }])
+            .expect("insert repeating section item");
+        let items_after_insert: Vec<_> = list_document_content_controls(store.package())
+            .into_iter()
+            .filter(|c| matches!(c.kind, ContentControlKind::RepeatingSectionItem))
+            .collect();
+        assert_eq!(items_after_insert.len(), 2);
+
+        // Duplicate item 0 before itself -> 3 items total.
+        store
+            .transact([TreeDocOp::DuplicateRepeatingSectionItem {
+                item_sdt_id: first_item_id,
+                insert_after: false,
+            }])
+            .expect("duplicate repeating section item");
+        let items_after_dup: Vec<_> = list_document_content_controls(store.package())
+            .into_iter()
+            .filter(|c| matches!(c.kind, ContentControlKind::RepeatingSectionItem))
+            .collect();
+        assert_eq!(items_after_dup.len(), 3);
+
+        // Reorder item 0 to index 2.
+        store
+            .transact([TreeDocOp::ReorderRepeatingSectionItem {
+                item_sdt_id: items_after_dup[0].sdt_id,
+                target_index: 2,
+            }])
+            .expect("reorder item");
+        let items_after_reorder: Vec<_> = list_document_content_controls(store.package())
+            .into_iter()
+            .filter(|c| matches!(c.kind, ContentControlKind::RepeatingSectionItem))
+            .collect();
+        assert_eq!(items_after_reorder.len(), 3);
+
+        // Remove middle item -> 2 items remain.
+        store
+            .transact([TreeDocOp::RemoveRepeatingSectionItem {
+                item_sdt_id: items_after_reorder[1].sdt_id,
+            }])
+            .expect("remove item");
+        let items_after_remove: Vec<_> = list_document_content_controls(store.package())
+            .into_iter()
+            .filter(|c| matches!(c.kind, ContentControlKind::RepeatingSectionItem))
+            .collect();
+        assert_eq!(items_after_remove.len(), 2);
+
+        // Undo remove -> 3 items restored cleanly.
+        store.undo().expect("undo remove");
+        let items_after_undo: Vec<_> = list_document_content_controls(store.package())
+            .into_iter()
+            .filter(|c| matches!(c.kind, ContentControlKind::RepeatingSectionItem))
+            .collect();
+        assert_eq!(items_after_undo.len(), 3);
+
+        // Insert all gallery / structure SDT kinds on the tail paragraph and verify classification.
+        let tail_para = crate::ops::section::find_body(store.package().main_part())
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(crate::tree::OoxmlNode::as_element)
+            .rfind(|e| e.kind == NodeKind::Paragraph)
+            .unwrap()
+            .id;
+        for kind in [
+            ContentControlKind::Group,
+            ContentControlKind::Equation,
+            ContentControlKind::Citation,
+            ContentControlKind::Bibliography,
+            ContentControlKind::DocPartObj {
+                gallery: Some("Headers".to_owned()),
+                category: Some("Built-In".to_owned()),
+                unique: true,
+            },
+            ContentControlKind::DocPartList {
+                gallery: Some("Cover Pages".to_owned()),
+                category: None,
+                unique: false,
+            },
+        ] {
+            store
+                .transact([TreeDocOp::InsertContentControl {
+                    anchor_id: tail_para,
+                    range: None,
+                    kind,
+                    alias: None,
+                    tag: None,
+                    lock: None,
+                    placeholder: None,
+                    tab_index: None,
+                    required: false,
+                    validation: None,
+                    insert_after: true,
+                }])
+                .expect("insert gallery SDT");
+        }
+        let all_kinds: Vec<_> = list_document_content_controls(store.package())
+            .into_iter()
+            .map(|c| c.kind)
+            .collect();
+        // Form-eligible gallery SDTs appear in list_document_content_controls;
+        // non-form gallery SDTs (Group, Equation, Citation, Bibliography) are filtered out of form enumeration
+        // while still preserved cleanly in canonical XML + layout.
+        assert!(all_kinds.iter().any(|k| matches!(k, ContentControlKind::DocPartObj { .. })));
+        assert!(all_kinds.iter().any(|k| matches!(k, ContentControlKind::DocPartList { .. })));
+        let doc_xml =
+            String::from_utf8(crate::serialize_ooxml_part(store.package().main_part()).unwrap())
+                .unwrap();
+        assert!(doc_xml.contains("<w:group/>") || doc_xml.contains("<w:group "));
+        assert!(doc_xml.contains("<w:equation/>") || doc_xml.contains("<w:equation "));
+        assert!(doc_xml.contains("<w:citation/>") || doc_xml.contains("<w:citation "));
+        assert!(doc_xml.contains("<w:bibliography/>") || doc_xml.contains("<w:bibliography "));
+        assert!(doc_xml.contains("<w:docPartObj>"));
+        assert!(doc_xml.contains("<w:docPartList>"));
+
+        // Re-serialize and validate D9 parity.
+        let zip = store
+            .package()
+            .to_bytes()
+            .expect("serialize repeating + gallery package");
+        let (reopened, _) =
+            OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("reopen");
+        assert_eq!(
+            canonical_ooxml_fingerprint(store.package().main_part()),
+            canonical_ooxml_fingerprint(reopened.main_part())
+        );
     }
 }

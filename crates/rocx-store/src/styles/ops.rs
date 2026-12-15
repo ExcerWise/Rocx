@@ -25,8 +25,9 @@ use crate::ops::{
 use crate::package::OoxmlPackage;
 use crate::package_edit::{adapt_wml_subtree, ensure_part, ensure_styles_part, styles_part_id};
 use crate::styles::model::{
-    StyleDefinition, StyleKind, StyleNumPr, TableStyleConditional, TableStyleRegion,
-    find_wml_child, styles_part, validate_frame_pr_property,
+    LatentStyleException, LatentStylesSpec, StyleDefinition, StyleKind, StyleNumPr,
+    TableStyleConditional, TableStyleRegion, find_wml_child, read_latent_styles, styles_part,
+    validate_frame_pr_property,
 };
 use crate::tree::{
     ElementMeta, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart,
@@ -159,6 +160,10 @@ pub enum StyleOp {
         /// `Some(kcm)` binds shortcut; `None` removes any shortcut for `style_id`.
         kcm_primary: Option<u16>,
     },
+    /// Replaces `<w:latentStyles>` defaults and `<w:lsdException>` entries in `word/styles.xml`.
+    SetLatentStyles(LatentStylesSpec),
+    /// Inserts or updates a single `<w:lsdException>` entry inside `<w:latentStyles>`.
+    UpsertLatentStyleException(LatentStyleException),
 }
 
 /// Summary returned by [`import_styles_from_template`].
@@ -2187,6 +2192,24 @@ pub(crate) fn apply_style_op(
             style_id,
             kcm_primary,
         } => apply_set_style_shortcut(pkg, &style_id, kcm_primary),
+        StyleOp::SetLatentStyles(spec) => {
+            let touched = write_latent_styles_tracked(pkg, &spec)?;
+            Ok(StyleOpSummary {
+                dirty_nodes: Vec::new(),
+                created_nodes: Vec::new(),
+                deleted_nodes: Vec::new(),
+                touched_parts: touched,
+            })
+        }
+        StyleOp::UpsertLatentStyleException(exception) => {
+            let touched = upsert_latent_style_exception_tracked(pkg, exception)?;
+            Ok(StyleOpSummary {
+                dirty_nodes: Vec::new(),
+                created_nodes: Vec::new(),
+                deleted_nodes: Vec::new(),
+                touched_parts: touched,
+            })
+        }
     }
 }
 
@@ -2701,11 +2724,169 @@ pub(crate) fn resolve_style_num_pr(pkg: &OoxmlPackage, style_id: &str) -> Option
     None
 }
 
+const MAX_LATENT_STYLE_EXCEPTIONS: usize = 4_096;
+
+fn build_latent_exception_elem(
+    exc: &LatentStyleException,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Result<Arc<OoxmlElement>, StoreRejection> {
+    validate_non_empty_xml("latent style exception name", &exc.name)?;
+    if exc.name.contains(['\r', '\n']) {
+        return Err(StoreRejection::InvalidArgs(
+            "latent style exception name cannot contain line breaks".to_owned(),
+        ));
+    }
+    let mut attrs = vec![builder.attr("name", exc.name.as_str())];
+    if let Some(v) = exc.locked {
+        attrs.push(builder.attr("locked", if v { "1" } else { "0" }));
+    }
+    if let Some(p) = exc.ui_priority {
+        attrs.push(builder.attr("uiPriority", p.to_string()));
+    }
+    if let Some(v) = exc.semi_hidden {
+        attrs.push(builder.attr("semiHidden", if v { "1" } else { "0" }));
+    }
+    if let Some(v) = exc.unhide_when_used {
+        attrs.push(builder.attr("unhideWhenUsed", if v { "1" } else { "0" }));
+    }
+    if let Some(v) = exc.q_format {
+        attrs.push(builder.attr("qFormat", if v { "1" } else { "0" }));
+    }
+    Ok(builder.generic_wml(alloc.alloc(), "lsdException", attrs, Vec::new()))
+}
+
+fn build_latent_styles_elem(
+    spec: &LatentStylesSpec,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Result<Arc<OoxmlElement>, StoreRejection> {
+    if spec.exceptions.len() > MAX_LATENT_STYLE_EXCEPTIONS {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "latent style exceptions exceed {MAX_LATENT_STYLE_EXCEPTIONS}"
+        )));
+    }
+    let mut attrs = Vec::new();
+    if let Some(v) = spec.def_locked_state {
+        attrs.push(builder.attr("defLockedState", if v { "1" } else { "0" }));
+    }
+    if let Some(p) = spec.def_ui_priority {
+        attrs.push(builder.attr("defUIPriority", p.to_string()));
+    }
+    if let Some(v) = spec.def_semi_hidden {
+        attrs.push(builder.attr("defSemiHidden", if v { "1" } else { "0" }));
+    }
+    if let Some(v) = spec.def_unhide_when_used {
+        attrs.push(builder.attr("defUnhideWhenUsed", if v { "1" } else { "0" }));
+    }
+    if let Some(v) = spec.def_q_format {
+        attrs.push(builder.attr("defQFormat", if v { "1" } else { "0" }));
+    }
+    if let Some(c) = spec.count {
+        attrs.push(builder.attr("count", c.to_string()));
+    }
+    let mut children = Vec::with_capacity(spec.exceptions.len());
+    for exc in &spec.exceptions {
+        children.push(OoxmlNode::Element(build_latent_exception_elem(
+            exc, builder, alloc,
+        )?));
+    }
+    Ok(builder.generic_wml(alloc.alloc(), "latentStyles", attrs, children))
+}
+
+fn write_latent_styles_tracked(
+    pkg: &mut OoxmlPackage,
+    spec: &LatentStylesSpec,
+) -> Result<Vec<PartId>, StoreRejection> {
+    let (styles_id, touched) = ensure_styles_part_for_list_link(pkg)?;
+    let part = pkg
+        .part(&styles_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let builder = WmlBuilder::for_part(&part);
+    let mut alloc = NodeIdAllocator::from_part(&part);
+    let ls_elem = build_latent_styles_elem(spec, &builder, &mut alloc)?;
+    let mut root_children: Vec<OoxmlNode> = part
+        .root
+        .children
+        .iter()
+        .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("latentStyles")))
+        .cloned()
+        .collect();
+    root_children.push(OoxmlNode::Element(ls_elem));
+    let updated_part = OoxmlPart {
+        part_id: part.part_id.clone(),
+        content_type: part.content_type.clone(),
+        root: part
+            .root
+            .with_children(sort_styles_root_children(root_children)),
+    };
+    ensure_part(pkg, updated_part).map_err(map_store_err)?;
+    Ok(touched)
+}
+
+fn upsert_latent_style_exception_tracked(
+    pkg: &mut OoxmlPackage,
+    exception: LatentStyleException,
+) -> Result<Vec<PartId>, StoreRejection> {
+    validate_non_empty_xml("latent style exception name", &exception.name)?;
+    let mut spec = read_latent_styles(pkg).unwrap_or_default();
+    if let Some(existing) = spec
+        .exceptions
+        .iter_mut()
+        .find(|e| e.name == exception.name)
+    {
+        *existing = exception;
+    } else {
+        spec.exceptions.push(exception);
+    }
+    write_latent_styles_tracked(pkg, &spec)
+}
+
+/// Replaces `<w:latentStyles>` inside `word/styles.xml`, creating `word/styles.xml` if needed.
+pub fn write_latent_styles(
+    pkg: &mut OoxmlPackage,
+    spec: &LatentStylesSpec,
+) -> Result<PartId, StoreRejection> {
+    write_latent_styles_tracked(pkg, spec)?;
+    styles_part_id(pkg).ok_or(StoreRejection::NodeNotFound)
+}
+
+/// Inserts or updates a single `<w:lsdException>` inside `<w:latentStyles>` of `word/styles.xml`.
+pub fn upsert_latent_style_exception(
+    pkg: &mut OoxmlPackage,
+    exception: LatentStyleException,
+) -> Result<PartId, StoreRejection> {
+    upsert_latent_style_exception_tracked(pkg, exception)?;
+    styles_part_id(pkg).ok_or(StoreRejection::NodeNotFound)
+}
+
+/// Removes the `<w:lsdException>` matching `name` from `<w:latentStyles>`, returning `true` if removed.
+pub fn remove_latent_style_exception(
+    pkg: &mut OoxmlPackage,
+    name: &str,
+) -> Result<bool, StoreRejection> {
+    let Some(mut spec) = read_latent_styles(pkg) else {
+        return Ok(false);
+    };
+    let before = spec.exceptions.len();
+    spec.exceptions.retain(|e| e.name != name);
+    if spec.exceptions.len() == before {
+        return Ok(false);
+    }
+    write_latent_styles_tracked(pkg, &spec)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use rocx_contracts::{PartId, ResourceLimits};
 
-    use super::{StyleOp, StylePatch, TableStylePatch, import_styles_from_template};
+    use super::{StyleOp, StylePatch, TableStylePatch, import_styles_from_template, styles_part};
+    use crate::{
+        LatentStyleException, LatentStylesSpec, read_latent_styles,
+        remove_latent_style_exception, upsert_latent_style_exception, write_latent_styles,
+    };
     use crate::errors::StoreRejection;
     use crate::namespaces::{OPC_CONTENT_TYPES_NS, OPC_RELS_NS, WML_NS};
     use crate::opc::{
@@ -3886,6 +4067,76 @@ mod tests {
             .expect("w:lang in docDefaults");
         assert_eq!(lang.wml_attr("val"), Some("de-DE"));
         assert_eq!(lang.wml_attr("bidi"), Some("ar-SA"));
+        assert_d9_roundtrip(&pkg);
+    }
+
+    #[test]
+    fn latent_styles_read_write_upsert_remove_and_round_trip() {
+        let mut pkg = OoxmlPackage::new_blank();
+        assert!(read_latent_styles(&pkg).is_none());
+
+        let spec = LatentStylesSpec {
+            def_locked_state: Some(false),
+            def_ui_priority: Some(99),
+            def_semi_hidden: Some(false),
+            def_unhide_when_used: Some(false),
+            def_q_format: Some(false),
+            count: Some(376),
+            exceptions: vec![
+                LatentStyleException {
+                    name: "Normal".to_owned(),
+                    locked: Some(false),
+                    ui_priority: Some(0),
+                    semi_hidden: Some(false),
+                    unhide_when_used: Some(false),
+                    q_format: Some(true),
+                },
+                LatentStyleException {
+                    name: "heading 1".to_owned(),
+                    locked: Some(false),
+                    ui_priority: Some(9),
+                    semi_hidden: Some(false),
+                    unhide_when_used: Some(false),
+                    q_format: Some(true),
+                },
+            ],
+        };
+        write_latent_styles(&mut pkg, &spec).expect("write latentStyles");
+        assert_eq!(read_latent_styles(&pkg), Some(spec.clone()));
+
+        upsert_latent_style_exception(
+            &mut pkg,
+            LatentStyleException {
+                name: "Subtitle".to_owned(),
+                locked: None,
+                ui_priority: Some(11),
+                semi_hidden: Some(false),
+                unhide_when_used: Some(false),
+                q_format: Some(true),
+            },
+        )
+        .expect("upsert Subtitle");
+        assert_eq!(
+            read_latent_styles(&pkg).expect("latent").exceptions.len(),
+            3
+        );
+        assert!(remove_latent_style_exception(&mut pkg, "Subtitle").expect("remove"));
+        assert!(!remove_latent_style_exception(&mut pkg, "Missing").expect("missing"));
+        assert_eq!(read_latent_styles(&pkg), Some(spec));
+
+        // Verify schema order inside word/styles.xml: docDefaults -> latentStyles -> style
+        let sp = styles_part(&pkg).expect("styles part");
+        let names: Vec<&str> = sp
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .map(|e| e.local_name.as_ref())
+            .collect();
+        let ls_pos = names.iter().position(|&n| n == "latentStyles").unwrap();
+        if let Some(style_pos) = names.iter().position(|&n| n == "style") {
+            assert!(ls_pos < style_pos);
+        }
         assert_d9_roundtrip(&pkg);
     }
 }

@@ -1,17 +1,22 @@
 //! Lossless `.docx`, `.dotx`, `.docm`, and `.dotm` OOXML codecs and Word template open semantics.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read as _};
 
 use rocx_contracts::{
     EngineError, FidelityDiagnosticKind, FidelityDiagnostics, ImportWarning, ImportWarningKind,
     ResourceLimits,
 };
+use rocx_fonts::{
+    DiscoveryMode, FontRegistry, FontResolveQuery, FontWeight, prepare_embedded_odttf,
+};
 use rocx_store::{
-    OoxmlConformance, OoxmlPackage, PackageKind, convert_to_macro_template, convert_to_template,
-    has_vba_macros, is_ole2_compound_binary, list_activex_parts, new_document_from_template,
-    open_template_for_editing, parse_content_types, part_name_key, set_main_document_content_type,
-    strip_vba_macros,
+    EmbeddedFontAsset, EmbeddedFontSlot, OoxmlConformance, OoxmlElement, OoxmlNode, OoxmlPackage,
+    PackageKind, XmlNamespace, convert_to_macro_template, convert_to_template, has_vba_macros,
+    is_ole2_compound_binary, list_activex_parts, new_document_from_template,
+    open_template_for_editing, parse_content_types, part_name_key, recompute_app_properties,
+    set_main_document_content_type, strip_vba_macros, write_embedded_fonts_to_package,
 };
 use zip::ZipArchive;
 
@@ -218,17 +223,232 @@ fn resolve_ooxml_import_bytes<'a>(
     Ok(Cow::Owned(decrypted))
 }
 
-fn maybe_strip_signatures_on_clone<'a>(
-    pkg: &'a OoxmlPackage,
+const MAX_FONT_SCAN_DEPTH: usize = 64;
+const MAX_EMBED_FACES_PER_EXPORT: usize = 64;
+
+fn prepare_ooxml_export_package<'a>(
+    ctx: &'a ExportContext<'_>,
     opts: &ExportOptions,
-) -> Cow<'a, OoxmlPackage> {
-    if opts.strip_digital_signatures && pkg.has_digital_signatures() {
-        let mut cloned = pkg.clone();
-        let _ = cloned.strip_digital_signatures();
-        Cow::Owned(cloned)
-    } else {
-        Cow::Borrowed(pkg)
+) -> Result<Cow<'a, OoxmlPackage>, IoError> {
+    let needs_strip = opts.strip_digital_signatures && ctx.package.has_digital_signatures();
+    if !needs_strip && !opts.embed_fonts && !opts.recompute_app_properties {
+        return Ok(Cow::Borrowed(ctx.package));
     }
+
+    let mut cloned = ctx.package.clone();
+    if needs_strip {
+        let _ = cloned.strip_digital_signatures();
+    }
+    if opts.embed_fonts {
+        embed_used_fonts_into_package(&mut cloned, ctx.fonts)?;
+    }
+    if opts.recompute_app_properties {
+        let page_override = ctx
+            .layout
+            .and_then(|l| u32::try_from(l.pages.len()).ok())
+            .filter(|&n| n > 0);
+        recompute_app_properties(&mut cloned, page_override, None)
+            .map_err(|err| IoError::InvalidInput(err.to_string()))?;
+    }
+    Ok(Cow::Owned(cloned))
+}
+
+fn default_document_font_family(pkg: &OoxmlPackage) -> String {
+    let Some(styles_id) = rocx_store::styles_part_id(pkg) else {
+        return "Calibri".to_owned();
+    };
+    let Some(styles_part) = pkg.part(&styles_id) else {
+        return "Calibri".to_owned();
+    };
+    for child in &styles_part.root.children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if !ce.is_wml("docDefaults") {
+            continue;
+        }
+        if let Some(fam) = find_rfonts_ascii_recursive(ce, 0) {
+            return fam;
+        }
+    }
+    "Calibri".to_owned()
+}
+
+fn find_rfonts_ascii_recursive(elem: &OoxmlElement, depth: usize) -> Option<String> {
+    if depth >= MAX_FONT_SCAN_DEPTH {
+        return None;
+    }
+    if elem.is_wml("rFonts") {
+        for attr in ["ascii", "hAnsi", "cs", "eastAsia"] {
+            if let Some(val) = elem.attr(&XmlNamespace::Wml, attr)
+                && !val.trim().is_empty()
+            {
+                return Some(val.trim().to_owned());
+            }
+        }
+    }
+    for ch in &elem.children {
+        if let Some(ce) = ch.as_element()
+            && let Some(found) = find_rfonts_ascii_recursive(ce, depth + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+type FontUsageKey = (String, bool, bool);
+
+fn collect_font_usage_in_element(
+    elem: &OoxmlElement,
+    default_family: &str,
+    depth: usize,
+    usage: &mut BTreeMap<FontUsageKey, BTreeSet<char>>,
+) {
+    if depth >= MAX_FONT_SCAN_DEPTH {
+        return;
+    }
+    if elem.is_wml("r") {
+        let (family, bold, italic) = inspect_run_font_style(elem, default_family);
+        let entry = usage.entry((family, bold, italic)).or_default();
+        collect_run_text_chars(elem, depth + 1, entry);
+        return;
+    }
+    for ch in &elem.children {
+        if let Some(ce) = ch.as_element() {
+            collect_font_usage_in_element(ce, default_family, depth + 1, usage);
+        }
+    }
+}
+
+fn inspect_run_font_style(run: &OoxmlElement, default_family: &str) -> FontUsageKey {
+    let mut family = default_family.to_owned();
+    let mut bold = false;
+    let mut italic = false;
+    for ch in &run.children {
+        let Some(rpr) = ch.as_element().filter(|e| e.is_wml("rPr")) else {
+            continue;
+        };
+        if let Some(fam) = find_rfonts_ascii_recursive(rpr, 0) {
+            family = fam;
+        }
+        for prop in &rpr.children {
+            let Some(pe) = prop.as_element() else {
+                continue;
+            };
+            if pe.is_wml("b") {
+                bold = wml_toggle_is_on(pe);
+            } else if pe.is_wml("i") {
+                italic = wml_toggle_is_on(pe);
+            }
+        }
+    }
+    (family, bold, italic)
+}
+
+fn wml_toggle_is_on(elem: &OoxmlElement) -> bool {
+    let raw = elem.attr(&XmlNamespace::Wml, "val").unwrap_or("1").trim();
+    !matches!(raw, "0" | "false" | "off" | "FALSE" | "OFF")
+}
+
+fn collect_run_text_chars(elem: &OoxmlElement, depth: usize, out: &mut BTreeSet<char>) {
+    if depth >= MAX_FONT_SCAN_DEPTH {
+        return;
+    }
+    for ch in &elem.children {
+        match ch {
+            OoxmlNode::Text(t) if elem.is_wml("t") || elem.is_wml("delText") => {
+                out.extend(t.value.chars());
+            }
+            OoxmlNode::Element(ce) => collect_run_text_chars(ce, depth + 1, out),
+            OoxmlNode::Text(_) => {}
+        }
+    }
+}
+
+fn font_slot_for(bold: bool, italic: bool) -> EmbeddedFontSlot {
+    match (bold, italic) {
+        (false, false) => EmbeddedFontSlot::Regular,
+        (true, false) => EmbeddedFontSlot::Bold,
+        (false, true) => EmbeddedFontSlot::Italic,
+        (true, true) => EmbeddedFontSlot::BoldItalic,
+    }
+}
+
+fn embed_used_fonts_into_package(
+    pkg: &mut OoxmlPackage,
+    external_fonts: Option<&FontRegistry>,
+) -> Result<(), IoError> {
+    let default_family = default_document_font_family(pkg);
+    let mut usage: BTreeMap<FontUsageKey, BTreeSet<char>> = BTreeMap::new();
+    for part in pkg.parts().values() {
+        let local = part.root.local_name.as_ref();
+        if matches!(local, "document" | "hdr" | "ftr" | "footnotes" | "endnotes") {
+            collect_font_usage_in_element(&part.root, &default_family, 0, &mut usage);
+        }
+    }
+    if usage.is_empty() {
+        return Ok(());
+    }
+
+    let owned_fallback;
+    let registry = match external_fonts {
+        Some(reg) => reg,
+        None => {
+            owned_fallback = FontRegistry::new(DiscoveryMode::BundledOnly);
+            &owned_fallback
+        }
+    };
+
+    let mut assets: Vec<EmbeddedFontAsset> = Vec::new();
+    let mut seen_slots: BTreeSet<(String, bool, bool)> = BTreeSet::new();
+    for ((family, bold, italic), used_chars) in usage {
+        if assets.len() >= MAX_EMBED_FACES_PER_EXPORT {
+            break;
+        }
+        if !seen_slots.insert((family.to_ascii_lowercase(), bold, italic)) {
+            continue;
+        }
+        let slot = font_slot_for(bold, italic);
+        let query = FontResolveQuery {
+            family: &family,
+            weight: if bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            },
+            italic,
+            fallback_chain: &[],
+        };
+        let Some(resolved) = registry.resolve(&query) else {
+            continue;
+        };
+        let Some((sfnt_bytes, face_index)) = registry.face_data(resolved.key) else {
+            continue;
+        };
+        let Some(prepared) = prepare_embedded_odttf(
+            &family,
+            bold,
+            italic,
+            sfnt_bytes.as_slice(),
+            face_index,
+            &used_chars,
+        )
+        .map_err(|err| IoError::Engine(err.into()))?
+        else {
+            continue;
+        };
+        assets.push(EmbeddedFontAsset {
+            family,
+            slot,
+            font_key_guid: Some(prepared.font_key_guid),
+            subsetted: prepared.subsetted,
+            bytes: prepared.odttf_bytes,
+        });
+    }
+
+    write_embedded_fonts_to_package(pkg, &assets)?;
+    Ok(())
 }
 
 fn resolve_export_conformance(
@@ -341,7 +561,7 @@ impl DocumentExporter for DocxCodec {
     ) -> Result<ExportArtifact, IoError> {
         opts.cancel.check()?;
 
-        let pkg = maybe_strip_signatures_on_clone(ctx.package, opts);
+        let pkg = prepare_ooxml_export_package(ctx, opts)?;
         let target_conformance = resolve_export_conformance(&pkg, opts.ooxml_conformance);
         let (bytes, warnings) =
             if pkg.package_kind() == PackageKind::Document && !has_vba_macros(&pkg) {
@@ -403,7 +623,7 @@ impl DocumentExporter for DotxCodec {
         opts: &ExportOptions,
     ) -> Result<ExportArtifact, IoError> {
         opts.cancel.check()?;
-        let pkg = maybe_strip_signatures_on_clone(ctx.package, opts);
+        let pkg = prepare_ooxml_export_package(ctx, opts)?;
         let target_conformance = resolve_export_conformance(&pkg, opts.ooxml_conformance);
         let template = convert_to_template(&pkg)?;
         let (bytes, warnings) =
@@ -478,7 +698,7 @@ impl DocumentExporter for DocmCodec {
     ) -> Result<ExportArtifact, IoError> {
         opts.cancel.check()?;
 
-        let pkg = maybe_strip_signatures_on_clone(ctx.package, opts);
+        let pkg = prepare_ooxml_export_package(ctx, opts)?;
         let target_conformance = resolve_export_conformance(&pkg, opts.ooxml_conformance);
         let (bytes, warnings) = if pkg.package_kind() == PackageKind::MacroDocument {
             pkg.to_bytes_with_conformance(target_conformance, opts.limits.max_warnings)?
@@ -554,7 +774,7 @@ impl DocumentExporter for DotmCodec {
         opts: &ExportOptions,
     ) -> Result<ExportArtifact, IoError> {
         opts.cancel.check()?;
-        let pkg = maybe_strip_signatures_on_clone(ctx.package, opts);
+        let pkg = prepare_ooxml_export_package(ctx, opts)?;
         let target_conformance = resolve_export_conformance(&pkg, opts.ooxml_conformance);
         let template = convert_to_macro_template(&pkg)?;
         let (bytes, warnings) =
@@ -1788,5 +2008,120 @@ mod tests {
             .expect("reimport stripped package");
         assert!(!reopened.package.has_digital_signatures());
         assert!(signed.has_digital_signatures());
+    }
+
+    #[test]
+    fn export_with_embed_fonts_and_recompute_app_props_round_trips_and_defaults_keep_off() {
+        let mut pkg = OoxmlPackage::new_blank();
+        let doc_part = pkg.main_part_id().clone();
+        let para_id = pkg
+            .main_part()
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("body"))
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("p"))
+            .unwrap()
+            .id;
+        let mut store = rocx_store::TreeDocumentStore::new(pkg);
+        store
+            .transact([TreeDocOp::InsertText {
+                paragraph_id: para_id,
+                offset: 0,
+                text: "Subsetted Calibri text 123".to_owned(),
+            }])
+            .expect("insert text");
+        pkg = store.snapshot();
+
+        let font_table_id = PartId::new("word/fontTable.xml").unwrap();
+        let app_props_id = PartId::new("docProps/app.xml").unwrap();
+
+        // Default export must not embed fonts or fabricate app.xml when disabled.
+        let default_art = DocxCodec
+            .export(&export_ctx(&pkg), &ExportOptions::default())
+            .expect("default export");
+        let default_reopened = DocxCodec
+            .import(&default_art.bytes, &ImportOptions::default())
+            .expect("default import");
+        assert!(default_reopened.package.part(&font_table_id).is_none());
+        assert!(default_reopened.package.part(&app_props_id).is_none());
+
+        // Export with embed_fonts + recompute_app_properties enabled.
+        let art = DocxCodec
+            .export(
+                &export_ctx(&pkg),
+                &ExportOptions {
+                    embed_fonts: true,
+                    recompute_app_properties: true,
+                    ..ExportOptions::default()
+                },
+            )
+            .expect("export with embed_fonts + recompute_app_properties");
+        let reopened = DocxCodec
+            .import(&art.bytes, &ImportOptions::default())
+            .expect("reimport embedded package");
+
+        let app_part = reopened
+            .package
+            .part(&app_props_id)
+            .expect("app.xml created");
+        let app_xml = String::from_utf8(
+            rocx_store::serialize_ooxml_part(app_part).expect("serialize app"),
+        )
+        .unwrap();
+        assert!(app_xml.contains("<Application>Rocx</Application>"));
+        assert!(!app_xml.contains("MIT"));
+
+        let font_table = reopened
+            .package
+            .part(&font_table_id)
+            .expect("fontTable.xml written");
+        let ft_xml = String::from_utf8(
+            rocx_store::serialize_ooxml_part(font_table).expect("serialize fontTable"),
+        )
+        .unwrap();
+        assert!(ft_xml.contains("embedRegular"));
+        assert!(ft_xml.contains("fontKey="));
+
+        // Extract fontKey from <w:embedRegular w:fontKey="{...}"/> and verify ODTTF deobfuscation.
+        let embed_el = font_table
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.is_wml("font"))
+            .flat_map(|f| f.children.iter().filter_map(OoxmlNode::as_element))
+            .find(|e| e.is_wml("embedRegular"))
+            .expect("embedRegular element");
+        let font_key = embed_el
+            .attr(&rocx_store::XmlNamespace::Wml, "fontKey")
+            .expect("fontKey attr");
+        let rel_id = embed_el
+            .attr(&rocx_store::XmlNamespace::Rels, "id")
+            .expect("r:id attr");
+        let font_rel = reopened
+            .package
+            .relationships()
+            .for_owner(Some(&font_table_id))
+            .iter()
+            .find(|r| r.id == rel_id)
+            .expect("font relationship");
+        let font_part_id = font_rel
+            .resolved_target
+            .clone()
+            .unwrap_or_else(|| PartId::new(format!("word/{}", font_rel.raw_target)).unwrap());
+        let raw_odttf = reopened
+            .package
+            .raw_part(&font_part_id)
+            .expect("odttf raw part present");
+        let restored = rocx_fonts::deobfuscate_odttf(font_key, raw_odttf)
+            .expect("embedded odttf deobfuscates to valid SFNT");
+        assert!(reopened.package.part(&doc_part).is_some());
+        assert!(restored.len() > 100);
     }
 }

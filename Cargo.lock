@@ -6254,6 +6254,7 @@ dependencies = [
  "serde",
  "sha2 0.11.1",
  "skrifa 0.49.0",
+ "subsetter",
  "thiserror 2.0.21",
  "unicode-bidi",
  "unicode-script",

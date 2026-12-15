@@ -6,11 +6,14 @@ use rocx_contracts::{NodeId, PartId};
 
 use crate::errors::StoreRejection;
 use crate::namespaces::XmlNamespace;
+use crate::ops::sdt::{
+    ancestor_data_bound_sdt_resolvable, sdt_binding_is_resolvable, sync_bound_sdts_for_paragraph,
+};
 use crate::ops::{
     AppliedOpSummary, ImpactClass, TreeDocOp, WmlBuilder, ancestor_sdt_lock,
     clone_ppr_without_sect_pr, clone_subtree_fresh_ids, collect_subtree_ids,
     commit_part_to_package, find_element_indexed, find_ppr, find_rpr, is_ppr, is_rpr,
-    ppr_has_revision_markup, replace_element_in_part, subtree_has_locked_sdt,
+    ppr_has_revision_markup, replace_element_in_part, sdt_own_lock_state, subtree_has_locked_sdt,
     subtree_has_revision_markup, validate_non_empty_xml,
 };
 use crate::package::OoxmlPackage;
@@ -274,107 +277,97 @@ pub(crate) fn check_offset_surrogate(
     Ok(())
 }
 
+fn is_inline_sdt_locked_for_ctx(
+    ctx: Option<(&OoxmlPackage, &OoxmlPart, &PartIndex)>,
+    sdt: &OoxmlElement,
+) -> bool {
+    let lock = sdt_own_lock_state(sdt);
+    if lock.content_locked || lock.wrapper_locked {
+        return true;
+    }
+    lock.data_bound
+        && !ctx.is_some_and(|(pkg, part, index)| sdt_binding_is_resolvable(pkg, part, index, sdt.id))
+}
+
+fn touches_inline_span(q_start: usize, q_end: usize, s_start: usize, s_end: usize) -> bool {
+    if q_start == q_end {
+        s_start <= q_start && q_start <= s_end
+    } else {
+        q_start < s_end && q_end > s_start
+    }
+}
+
+fn walk_inline_lock_check(
+    ctx: Option<(&OoxmlPackage, &OoxmlPart, &PartIndex)>,
+    elem: &OoxmlElement,
+    range: (usize, usize),
+    cursor: &mut usize,
+    depth: usize,
+) -> Result<(), StoreRejection> {
+    if depth > MAX_INLINE_DEPTH || is_skipped_inline(elem) {
+        return Ok(());
+    }
+    let (q_start, q_end) = range;
+    if elem.kind == NodeKind::ContentControl || elem.is_wml("sdt") {
+        let span_start = *cursor;
+        let span_end = span_start + elem_utf16_len(elem);
+        if touches_inline_span(q_start, q_end, span_start, span_end) {
+            if is_inline_sdt_locked_for_ctx(ctx, elem) {
+                return Err(StoreRejection::ContentControlLocked);
+            }
+            if let Some(idx) = sdt_content_index(elem)
+                && let Some(content) = elem.children[idx].as_element()
+            {
+                let mut inner_cursor = span_start;
+                for inner in content.children.iter().filter_map(OoxmlNode::as_element) {
+                    walk_inline_lock_check(ctx, inner, range, &mut inner_cursor, depth + 1)?;
+                }
+            }
+        }
+        *cursor = span_end;
+        return Ok(());
+    }
+    let is_wrapper = matches!(
+        elem.kind,
+        NodeKind::Hyperlink
+            | NodeKind::FldSimple
+            | NodeKind::RevisionInsert
+            | NodeKind::RevisionMoveTo
+    ) || is_transparent_inline_wrapper(elem)
+        || (elem.kind == NodeKind::Generic
+            && elem.namespace == XmlNamespace::Wml
+            && matches!(elem.local_name.as_ref(), "ins" | "moveTo"));
+    if is_wrapper {
+        for ce in elem.children.iter().filter_map(OoxmlNode::as_element) {
+            walk_inline_lock_check(ctx, ce, range, cursor, depth + 1)?;
+        }
+        return Ok(());
+    }
+    *cursor += elem_utf16_len(elem);
+    Ok(())
+}
+
+fn check_inline_range_not_locked_ctx(
+    ctx: Option<(&OoxmlPackage, &OoxmlPart, &PartIndex)>,
+    paragraph: &OoxmlElement,
+    start: usize,
+    end: usize,
+) -> Result<(), StoreRejection> {
+    let mut cursor = 0usize;
+    for ce in paragraph.children.iter().filter_map(OoxmlNode::as_element) {
+        if !is_ppr(ce) {
+            walk_inline_lock_check(ctx, ce, (start, end), &mut cursor, 0)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check_inline_range_not_locked(
     paragraph: &OoxmlElement,
     start: usize,
     end: usize,
 ) -> Result<(), StoreRejection> {
-    fn inline_sdt_locked(sdt: &OoxmlElement) -> bool {
-        let Some(pr) = sdt
-            .children
-            .iter()
-            .filter_map(OoxmlNode::as_element)
-            .find(|e| {
-                e.kind == NodeKind::ContentControlProperties
-                    || (e.kind == NodeKind::Generic && e.is_wml("sdtPr"))
-            })
-        else {
-            return false;
-        };
-        pr.children
-            .iter()
-            .filter_map(OoxmlNode::as_element)
-            .any(|c| {
-                c.kind == NodeKind::ContentControlDataBinding
-                    || c.is_wml("dataBinding")
-                    || (c.is_wml("lock")
-                        && matches!(
-                            c.wml_attr("val"),
-                            Some("contentLocked" | "sdtContentLocked" | "sdtLocked")
-                        ))
-            })
-    }
-
-    fn touches_span(q_start: usize, q_end: usize, s_start: usize, s_end: usize) -> bool {
-        if q_start == q_end {
-            s_start <= q_start && q_start <= s_end
-        } else {
-            q_start < s_end && q_end > s_start
-        }
-    }
-
-    fn walk(
-        elem: &OoxmlElement,
-        q_start: usize,
-        q_end: usize,
-        cursor: &mut usize,
-        depth: usize,
-    ) -> Result<(), StoreRejection> {
-        if depth > MAX_INLINE_DEPTH || is_skipped_inline(elem) {
-            return Ok(());
-        }
-        if elem.kind == NodeKind::ContentControl || elem.is_wml("sdt") {
-            let span_start = *cursor;
-            let len = elem_utf16_len(elem);
-            let span_end = span_start + len;
-            if touches_span(q_start, q_end, span_start, span_end) {
-                if inline_sdt_locked(elem) {
-                    return Err(StoreRejection::ContentControlLocked);
-                }
-                if let Some(idx) = sdt_content_index(elem)
-                    && let Some(content) = elem.children[idx].as_element()
-                {
-                    let mut inner_cursor = span_start;
-                    for inner in &content.children {
-                        if let Some(ie) = inner.as_element() {
-                            walk(ie, q_start, q_end, &mut inner_cursor, depth + 1)?;
-                        }
-                    }
-                }
-            }
-            *cursor = span_end;
-            return Ok(());
-        }
-        if matches!(
-            elem.kind,
-            NodeKind::Hyperlink
-                | NodeKind::FldSimple
-                | NodeKind::RevisionInsert
-                | NodeKind::RevisionMoveTo
-        ) || is_transparent_inline_wrapper(elem)
-            || (elem.kind == NodeKind::Generic
-                && elem.namespace == XmlNamespace::Wml
-                && matches!(elem.local_name.as_ref(), "ins" | "moveTo"))
-        {
-            for child in &elem.children {
-                if let Some(ce) = child.as_element() {
-                    walk(ce, q_start, q_end, cursor, depth + 1)?;
-                }
-            }
-            return Ok(());
-        }
-        let len = elem_utf16_len(elem);
-        *cursor += len;
-        Ok(())
-    }
-
-    let mut cursor = 0usize;
-    for child in &paragraph.children {
-        if let Some(ce) = child.as_element() {
-            walk(ce, start, end, &mut cursor, 0)?;
-        }
-    }
-    Ok(())
+    check_inline_range_not_locked_ctx(None, paragraph, start, end)
 }
 
 pub(crate) fn require_paragraph_editable<'a>(
@@ -430,6 +423,26 @@ pub(crate) fn require_paragraph_editable_with_revisions<'a>(
         }
         check_inline_range_not_locked(para, start, end)?;
     }
+    Ok(para)
+}
+
+fn require_paragraph_editable_in_pkg<'a>(
+    pkg: &OoxmlPackage,
+    part: &'a OoxmlPart,
+    index: &PartIndex,
+    paragraph_id: NodeId,
+    start: usize,
+    end: usize,
+) -> Result<&'a Arc<OoxmlElement>, StoreRejection> {
+    let para = require_paragraph_editable(part, index, paragraph_id, start, end, false)?;
+    let lock = ancestor_sdt_lock(part, index, paragraph_id);
+    if lock.content_locked {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    if lock.data_bound && !ancestor_data_bound_sdt_resolvable(pkg, part, index, paragraph_id) {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    check_inline_range_not_locked_ctx(Some((pkg, part, index)), para, start, end)?;
     Ok(para)
 }
 
@@ -1125,12 +1138,16 @@ fn apply_insert_atom(
         .part(target_part)
         .ok_or(StoreRejection::NodeNotFound)?
         .clone();
-    let para = require_paragraph_editable(&part, index, paragraph_id, offset, offset, true)?;
+    let para =
+        require_paragraph_editable_in_pkg(pkg, &part, index, paragraph_id, offset, offset)?;
     let builder = WmlBuilder::for_part(&part);
     let next_children = insert_atom_into_children(&para.children, offset, atom, &builder, alloc)?;
     let updated_para = para.with_children(next_children);
     let updated_part = replace_element_in_part(&part, index, paragraph_id, updated_para)?;
     commit_part_to_package(pkg, index, updated_part);
+
+    let mut touched_parts = vec![target_part.clone()];
+    sync_bound_sdts_for_paragraph(pkg, index, target_part, paragraph_id, &mut touched_parts)?;
 
     let impact = match atom {
         InlineAtomInsert::PageBreak => ImpactClass::FlowStructural,
@@ -1141,7 +1158,7 @@ fn apply_insert_atom(
         dirty_nodes: vec![paragraph_id],
         created_nodes: Vec::new(),
         deleted_nodes: Vec::new(),
-        touched_parts: vec![target_part.clone()],
+        touched_parts,
     })
 }
 
@@ -1163,19 +1180,22 @@ fn apply_delete_text(
         .part(target_part)
         .ok_or(StoreRejection::NodeNotFound)?
         .clone();
-    let para = require_paragraph_editable(&part, index, paragraph_id, start, end, true)?;
+    let para = require_paragraph_editable_in_pkg(pkg, &part, index, paragraph_id, start, end)?;
     let builder = WmlBuilder::for_part(&part);
     let next_children = delete_range_from_children(&para.children, start, end, &builder, alloc)?;
     let updated_para = para.with_children(next_children);
     let updated_part = replace_element_in_part(&part, index, paragraph_id, updated_para)?;
     commit_part_to_package(pkg, index, updated_part);
 
+    let mut touched_parts = vec![target_part.clone()];
+    sync_bound_sdts_for_paragraph(pkg, index, target_part, paragraph_id, &mut touched_parts)?;
+
     Ok(AppliedOpSummary {
         impact: ImpactClass::TextLocal,
         dirty_nodes: vec![paragraph_id],
         created_nodes: Vec::new(),
         deleted_nodes: Vec::new(),
-        touched_parts: vec![target_part.clone()],
+        touched_parts,
     })
 }
 

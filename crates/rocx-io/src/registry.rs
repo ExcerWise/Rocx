@@ -259,6 +259,10 @@ pub struct ExportOptions {
     pub security_providers: Option<SecurityProviders>,
     /// When `true`, strips `_xmlsignatures/*` digital signature parts during OOXML export.
     pub strip_digital_signatures: bool,
+    /// When `true`, embeds used document fonts as obfuscated `.odttf` subsets (default `false`).
+    pub embed_fonts: bool,
+    /// When `true`, recomputes `docProps/app.xml` document statistics on OOXML export (default `false`).
+    pub recompute_app_properties: bool,
 }
 
 /// Binary media written next to an exported artifact (for example Markdown images).

@@ -228,7 +228,9 @@ pub enum FontData {
 }
 
 impl FontData {
-    pub(crate) fn as_slice(&self) -> &[u8] {
+    /// Returns a borrowed slice view of the underlying SFNT font bytes.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::Static(bytes) => bytes,
             Self::Owned(bytes) => bytes.as_ref(),

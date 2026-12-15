@@ -347,6 +347,14 @@ pub enum SdtKind {
         items: Vec<(String, String)>,
     },
     Picture,
+    Group,
+    Equation,
+    Citation,
+    Bibliography,
+    DocPartObj,
+    DocPartList,
+    RepeatingSection,
+    RepeatingSectionItem,
 }
 
 /// Extracted SDT properties from `<w:sdtPr>`.
@@ -1194,6 +1202,22 @@ fn classify_sdt_kind(pr: &OoxmlElement, sdt: &OoxmlElement) -> SdtKind {
             _ if ce.is_wml("comboBox") => return parse_sdt_dropdown(ce, sdt, true),
             _ if ce.is_wml("picture") => return SdtKind::Picture,
             _ if ce.is_wml("text") => return SdtKind::PlainText,
+            _ if ce.is_wml("group") => return SdtKind::Group,
+            _ if ce.is_wml("equation") => return SdtKind::Equation,
+            _ if ce.is_wml("citation") => return SdtKind::Citation,
+            _ if ce.is_wml("bibliography") => return SdtKind::Bibliography,
+            _ if ce.is_wml("docPartObj") => return SdtKind::DocPartObj,
+            _ if ce.is_wml("docPartList") => return SdtKind::DocPartList,
+            _ if ce.namespace == XmlNamespace::W15
+                && ce.local_name.as_ref() == "repeatingSection" =>
+            {
+                return SdtKind::RepeatingSection;
+            }
+            _ if ce.namespace == XmlNamespace::W15
+                && ce.local_name.as_ref() == "repeatingSectionItem" =>
+            {
+                return SdtKind::RepeatingSectionItem;
+            }
             _ => {}
         }
     }
@@ -1485,35 +1509,57 @@ fn compute_sdt_validation_error(meta: &SdtMetadata, eff_val: &str) -> Option<Str
     validate_form_field_value(rule, meta.form_props.required, eff_val).err()
 }
 
+fn simple_sdt_control_kind(kind: &SdtKind) -> &'static str {
+    match kind {
+        SdtKind::PlainText => "plainText",
+        SdtKind::RichText => "richText",
+        SdtKind::Group => "group",
+        SdtKind::Equation => "equation",
+        SdtKind::Citation => "citation",
+        SdtKind::Bibliography => "bibliography",
+        SdtKind::DocPartObj => "docPartObj",
+        SdtKind::DocPartList => "docPartList",
+        SdtKind::RepeatingSection => "repeatingSection",
+        SdtKind::RepeatingSectionItem => "repeatingSectionItem",
+        SdtKind::Checkbox { .. } => "checkbox",
+        SdtKind::Date { .. } => "date",
+        SdtKind::Dropdown {
+            combo_box: true, ..
+        } => "comboBox",
+        SdtKind::Dropdown {
+            combo_box: false, ..
+        } => "dropDownList",
+        SdtKind::Picture => "picture",
+    }
+}
+
 impl SdtMetadata {
     /// Converts this SDT metadata into a [`SdtControlBox`] summarizing display text, check state,
     /// form options, and live validation errors.
     #[must_use]
     pub fn to_control_box(&self, fallback_text: &str, has_picture: bool) -> SdtControlBox {
+        let eff_text = if self.showing_placeholder {
+            ""
+        } else {
+            fallback_text
+        };
         let (control_kind, display_value, checked, items, date_format, eff_val) = match &self.kind {
-            SdtKind::PlainText => (
-                "plainText",
+            SdtKind::PlainText
+            | SdtKind::RichText
+            | SdtKind::Group
+            | SdtKind::Equation
+            | SdtKind::Citation
+            | SdtKind::Bibliography
+            | SdtKind::DocPartObj
+            | SdtKind::DocPartList
+            | SdtKind::RepeatingSection
+            | SdtKind::RepeatingSectionItem => (
+                simple_sdt_control_kind(&self.kind),
                 fallback_text.to_owned(),
                 None,
                 Arc::from([]),
                 None,
-                if self.showing_placeholder {
-                    ""
-                } else {
-                    fallback_text
-                },
-            ),
-            SdtKind::RichText => (
-                "richText",
-                fallback_text.to_owned(),
-                None,
-                Arc::from([]),
-                None,
-                if self.showing_placeholder {
-                    ""
-                } else {
-                    fallback_text
-                },
+                eff_text,
             ),
             SdtKind::Checkbox { checked, glyph } => (
                 "checkbox",
@@ -4262,5 +4308,63 @@ mod tests {
             cell_paras[0].utf16_len,
             "CellInherited".encode_utf16().count() as u32
         );
+    }
+
+    #[test]
+    fn walks_all_eight_gallery_and_repeating_section_sdt_kinds() {
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}" xmlns:w15="{W15_NS}">
+                <w:body>
+                    <w:sdt><w:sdtPr><w:group/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>G</w:t></w:r></w:p></w:sdtContent></w:sdt>
+                    <w:sdt><w:sdtPr><w:equation/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>E</w:t></w:r></w:p></w:sdtContent></w:sdt>
+                    <w:sdt><w:sdtPr><w:citation/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>C</w:t></w:r></w:p></w:sdtContent></w:sdt>
+                    <w:sdt><w:sdtPr><w:bibliography/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>B</w:t></w:r></w:p></w:sdtContent></w:sdt>
+                    <w:sdt><w:sdtPr><w:docPartObj/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>DO</w:t></w:r></w:p></w:sdtContent></w:sdt>
+                    <w:sdt><w:sdtPr><w:docPartList/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>DL</w:t></w:r></w:p></w:sdtContent></w:sdt>
+                    <w:sdt><w:sdtPr><w15:repeatingSection/></w:sdtPr><w:sdtContent>
+                        <w:sdt><w:sdtPr><w15:repeatingSectionItem/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:sdtContent></w:sdt>
+                    </w:sdtContent></w:sdt>
+                </w:body>
+            </w:document>"#,
+            W15_NS = rocx_store::W15_NS
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let body = pkg
+            .main_part()
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.kind == rocx_store::NodeKind::Body)
+            .unwrap();
+        let (blocks, _) = super::walk_story_blocks(pkg.main_part_id(), body);
+        assert_eq!(blocks.len(), 7);
+        let expected_kinds = [
+            "group",
+            "equation",
+            "citation",
+            "bibliography",
+            "docPartObj",
+            "docPartList",
+            "repeatingSection",
+        ];
+        for (idx, exp) in expected_kinds.iter().enumerate() {
+            let StoryBlock::Paragraph(sp) = &blocks[idx] else {
+                panic!("expected wrapped paragraph at {idx}");
+            };
+            let box_kind = sp.enclosing_sdts[0].to_control_box("x", false);
+            assert_eq!(box_kind.control_kind.as_ref(), *exp);
+            if idx == 6 {
+                assert_eq!(
+                    sp.enclosing_sdts[1]
+                        .to_control_box("x", false)
+                        .control_kind
+                        .as_ref(),
+                    "repeatingSectionItem"
+                );
+            }
+        }
     }
 }
