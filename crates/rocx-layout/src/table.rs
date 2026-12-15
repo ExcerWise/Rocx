@@ -62,11 +62,12 @@ mod grid {
     use std::sync::Arc;
 
     use rocx_contracts::{
-        AuthorColorIndex, MarkupFilter, MarkupViewMode, NodeId, PartId, RevisionKind, Twips,
+        AuthorColorIndex, MarkupFilter, MarkupViewMode, NodeId, PartId, RevisionDecoration,
+        RevisionKind, Twips,
     };
     use rocx_store::{
         MAX_MCE_DEPTH, MceContext, MceScope, NodeKind, OoxmlElement, OoxmlNode, TableStyleRegion,
-        XmlNamespace,
+        XmlNamespace, project_table_cell_for_markup_mode,
     };
 
     use super::{
@@ -225,6 +226,8 @@ mod grid {
         pub(super) enclosing_rev: Option<(RevisionKind, Option<String>)>,
         pub(super) allow_del_text: bool,
         pub(super) change_bar_author: Option<AuthorColorIndex>,
+        pub(super) cell_rev_decoration: Option<RevisionDecoration>,
+        pub(super) vmerge_kind: Option<VMergeKind>,
     }
 
     #[derive(Debug, Clone)]
@@ -402,6 +405,8 @@ mod grid {
         mce_scope: MceScope,
         enclosing_rev: Option<(RevisionKind, Option<String>)>,
         allow_del_text: bool,
+        cell_rev_decoration: Option<RevisionDecoration>,
+        vmerge_override: Option<Option<VMergeKind>>,
     }
 
     struct RawRow {
@@ -798,16 +803,44 @@ mod grid {
                 change_bar_author
                     .get_or_insert_with(|| catalog.color_for_author(auth.as_deref().unwrap_or("")));
             }
-            let cells = cell_ctx
-                .out
-                .into_iter()
-                .map(|c| RawCell {
+            let mut cells = Vec::with_capacity(cell_ctx.out.len());
+            for c in cell_ctx.out {
+                let raw_tc_pr = find_wml_child_arc(&c.elem, "tcPr");
+                let proj = project_table_cell_for_markup_mode(raw_tc_pr.as_deref(), mode, filter);
+                if let Some(cb_auth) = proj.change_bar_author.as_deref() {
+                    change_bar_author.get_or_insert_with(|| catalog.color_for_author(cb_auth));
+                }
+                if !proj.include_cell {
+                    continue;
+                }
+                let cell_rev_decoration = proj.revision_kind.map(|kind| RevisionDecoration {
+                    kind,
+                    author_color: catalog
+                        .color_for_author(proj.revision_author.as_deref().unwrap_or("")),
+                });
+                let enclosing_rev = if matches!(
+                    proj.revision_kind,
+                    Some(RevisionKind::TableCellInsert | RevisionKind::TableCellDelete)
+                ) {
+                    proj.revision_kind.map(|k| (k, proj.revision_author.clone())).or(c.enclosing_rev)
+                } else {
+                    c.enclosing_rev
+                };
+                let vmerge_override = proj.use_vmerge_orig.then(|| {
+                    proj.vmerge_orig.as_deref().map(|val| match val {
+                        "restart" | "rest" => VMergeKind::Restart,
+                        _ => VMergeKind::Continue,
+                    })
+                });
+                cells.push(RawCell {
                     elem: c.elem,
                     mce_scope: c.mce_scope,
-                    enclosing_rev: c.enclosing_rev,
-                    allow_del_text: c.allow_del_text,
-                })
-                .collect();
+                    enclosing_rev,
+                    allow_del_text: c.allow_del_text || proj.allow_del_text,
+                    cell_rev_decoration,
+                    vmerge_override,
+                });
+            }
             out.push(RawRow {
                 elem: tr,
                 tr_pr,
@@ -1157,6 +1190,10 @@ mod grid {
             cell_cb = Some(ctx.catalog.color_for_author(auth.as_deref().unwrap_or("")));
         }
 
+        let vmerge_kind = raw_tc
+            .vmerge_override
+            .unwrap_or_else(|| read_vmerge(tc_pr));
+
         ParsedCell {
             node_id: raw_tc.elem.id,
             tc_pr: tc_pr_arc,
@@ -1181,6 +1218,8 @@ mod grid {
             enclosing_rev,
             allow_del_text,
             change_bar_author: cell_cb,
+            cell_rev_decoration: raw_tc.cell_rev_decoration,
+            vmerge_kind,
         }
     }
 
@@ -1207,7 +1246,7 @@ mod grid {
             for ci in 0..rows[r].cells.len() {
                 let col_start = rows[r].cells[ci].col_start;
                 let grid_span = rows[r].cells[ci].grid_span;
-                let vm = read_vmerge(rows[r].cells[ci].tc_pr.as_deref());
+                let vm = rows[r].cells[ci].vmerge_kind;
 
                 let mut merged_anchor: Option<(usize, usize)> = None;
                 if vm == Some(VMergeKind::Continue)
@@ -6527,6 +6566,7 @@ mod row_pagination {
             rect: crect,
             blocks: Arc::from(laid_blocks),
             text_direction: cell.text_direction,
+            revision_decoration: cell.cell_rev_decoration,
         })
     }
 
@@ -6680,6 +6720,7 @@ mod row_pagination {
             rect: crect,
             blocks: Arc::from(laid_blocks),
             text_direction: anchor_cell.text_direction,
+            revision_decoration: cell.cell_rev_decoration,
         })
     }
 

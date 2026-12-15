@@ -1434,6 +1434,8 @@ pub struct TableCellBox {
     pub blocks: Arc<[BlockBox]>,
     /// Cell text direction (`w:tcPr/w:textDirection`).
     pub text_direction: TextDirection,
+    /// Optional structural cell revision overlay (`w:cellIns`, `w:cellDel`, `w:cellMerge`).
+    pub revision_decoration: Option<RevisionDecoration>,
 }
 
 /// Header/footer variant role (Task 7).
@@ -2039,6 +2041,11 @@ fn hash_table(h: &mut LayoutHasher, t: &TableBox) {
             hash_blocks(h, &cell.blocks);
             if cell.text_direction != TextDirection::LrTb {
                 h.write_u8(cell.text_direction as u8);
+            }
+            if let Some(rev) = cell.revision_decoration {
+                h.write_u8(0xED);
+                h.write_u8(rev.kind as u8);
+                h.write_u8(rev.author_color.0);
             }
         }
     }

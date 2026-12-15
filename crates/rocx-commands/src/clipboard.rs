@@ -234,6 +234,7 @@ fn story_part_id(pkg: &OoxmlPackage, scope: &StoryScope) -> Option<PartId> {
             };
             PartId::new(name).ok()
         }
+        StoryScope::Comments => PartId::new("word/comments.xml").ok(),
     }
 }
 

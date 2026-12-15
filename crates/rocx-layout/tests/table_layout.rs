@@ -1425,3 +1425,110 @@ fn table_revisions_filter_rows_resolve_pr_changes_and_emit_change_bars() {
     verify_table_rev_no_markup_and_original(&pkg, &measurer);
     verify_table_rev_all_and_simple(&pkg, &measurer);
 }
+
+#[test]
+fn table_cell_ins_del_merge_render_across_markup_modes_and_filters() {
+    use rocx_contracts::RevisionKind;
+
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                    <w:tc>
+                        <w:tcPr>
+                            <w:vMerge w:val="restart"/>
+                            <w:cellMerge w:id="1" w:author="Carol" w:vMerge="rest"/>
+                        </w:tcPr>
+                        <w:p><w:r><w:t>Top</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr><w:cellIns w:id="2" w:author="Alice"/></w:tcPr>
+                        <w:p><w:r><w:t>InsCell</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr><w:cellDel w:id="3" w:author="Bob"/></w:tcPr>
+                        <w:p><w:r><w:delText>DelCell</w:delText></w:r></w:p>
+                    </w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc>
+                        <w:tcPr>
+                            <w:vMerge/>
+                            <w:cellMerge w:id="4" w:author="Carol" w:vMerge="cont" w:vMergeOrig="rest"/>
+                        </w:tcPr>
+                        <w:p><w:r><w:t>Bot</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc><w:p><w:r><w:t>R1C1</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:p><w:r><w:t>R1C2</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg(&doc, &default_styles(), &format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#));
+    let measurer = bundled_measurer();
+
+    let run = |mode: MarkupViewMode, filter: MarkupFilter| {
+        layout_document_full(
+            &pkg,
+            &measurer,
+            None,
+            &LayoutOptions {
+                markup_mode: mode,
+                markup_filter: filter,
+                ..LayoutOptions::default()
+            },
+        )
+        .expect("layout")
+    };
+
+    // NoMarkup omits cellDel cell and keeps cellIns + merged row_span=2
+    let no_markup = run(MarkupViewMode::NoMarkup, MarkupFilter::default());
+    let no_tbl = page_tables(&no_markup, 0)[0];
+    assert_eq!(no_tbl.rows[0].cells.len(), 2);
+    assert_eq!(no_tbl.rows[0].cells[0].row_span, 2);
+    assert!(no_tbl.rows[0].cells.iter().all(|c| c.revision_decoration.is_none()));
+
+    // Original excludes cellIns, restores cellDel, and restores vMergeOrig (unmerged row 0)
+    let orig = run(MarkupViewMode::Original, MarkupFilter::default());
+    let orig_tbl = page_tables(&orig, 0)[0];
+    assert_eq!(orig_tbl.rows[0].cells.len(), 2);
+    assert_eq!(orig_tbl.rows[0].cells[0].row_span, 1);
+    let orig_del_len: u32 = cell_paragraphs(&orig_tbl.rows[0].cells[1].blocks)[0].lines[0]
+        .runs
+        .iter()
+        .map(|r| r.utf16_len)
+        .sum();
+    assert_eq!(orig_del_len, 7, "Original restores DelCell delText run");
+
+    // SimpleMarkup omits cellDel cell but emits row change bars
+    let simple = run(MarkupViewMode::SimpleMarkup, MarkupFilter::default());
+    let simple_tbl = page_tables(&simple, 0)[0];
+    assert_eq!(simple_tbl.rows[0].cells.len(), 2);
+    assert!(cell_paragraphs(&simple_tbl.rows[0].cells[0].blocks)[0].lines[0].has_change_bar);
+
+    // AllMarkup includes all 3 cells with TableCellMerge, TableCellInsert, TableCellDelete decorations
+    let all = run(MarkupViewMode::AllMarkup, MarkupFilter::default());
+    let all_tbl = page_tables(&all, 0)[0];
+    assert_eq!(all_tbl.rows[0].cells.len(), 3);
+    assert_eq!(
+        all_tbl.rows[0].cells[0].revision_decoration.map(|d| d.kind),
+        Some(RevisionKind::TableCellMerge)
+    );
+    assert_eq!(
+        all_tbl.rows[0].cells[1].revision_decoration.map(|d| d.kind),
+        Some(RevisionKind::TableCellInsert)
+    );
+    assert_eq!(
+        all_tbl.rows[0].cells[2].revision_decoration.map(|d| d.kind),
+        Some(RevisionKind::TableCellDelete)
+    );
+
+    // Hiding Bob omits Bob's cellDel cell in AllMarkup
+    let hide_bob = MarkupFilter {
+        hidden_authors: BTreeSet::from(["Bob".to_owned()]),
+        ..MarkupFilter::default()
+    };
+    let filtered = run(MarkupViewMode::AllMarkup, hide_bob);
+    assert_eq!(page_tables(&filtered, 0)[0].rows[0].cells.len(), 2);
+}

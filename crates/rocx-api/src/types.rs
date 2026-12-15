@@ -114,6 +114,13 @@ pub(crate) mod camel_revision_kind {
             RevisionKind::TableRowInsert => "tableRowInsert",
             RevisionKind::TableRowDelete => "tableRowDelete",
             RevisionKind::TableCellMerge => "tableCellMerge",
+            RevisionKind::TableCellInsert => "tableCellInsert",
+            RevisionKind::TableCellDelete => "tableCellDelete",
+            RevisionKind::NumberingChange => "numberingChange",
+            RevisionKind::CustomXmlInsert => "customXmlInsert",
+            RevisionKind::CustomXmlDelete => "customXmlDelete",
+            RevisionKind::CustomXmlMoveFrom => "customXmlMoveFrom",
+            RevisionKind::CustomXmlMoveTo => "customXmlMoveTo",
         }
     }
 
@@ -140,6 +147,13 @@ pub(crate) mod camel_revision_kind {
             "tableRowInsert" | "TableRowInsert" => Ok(RevisionKind::TableRowInsert),
             "tableRowDelete" | "TableRowDelete" => Ok(RevisionKind::TableRowDelete),
             "tableCellMerge" | "TableCellMerge" => Ok(RevisionKind::TableCellMerge),
+            "tableCellInsert" | "TableCellInsert" => Ok(RevisionKind::TableCellInsert),
+            "tableCellDelete" | "TableCellDelete" => Ok(RevisionKind::TableCellDelete),
+            "numberingChange" | "NumberingChange" => Ok(RevisionKind::NumberingChange),
+            "customXmlInsert" | "CustomXmlInsert" => Ok(RevisionKind::CustomXmlInsert),
+            "customXmlDelete" | "CustomXmlDelete" => Ok(RevisionKind::CustomXmlDelete),
+            "customXmlMoveFrom" | "CustomXmlMoveFrom" => Ok(RevisionKind::CustomXmlMoveFrom),
+            "customXmlMoveTo" | "CustomXmlMoveTo" => Ok(RevisionKind::CustomXmlMoveTo),
             other => Err(D::Error::custom(format!(
                 "unsupported revision kind `{other}`"
             ))),

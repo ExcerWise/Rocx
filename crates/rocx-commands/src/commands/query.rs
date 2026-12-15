@@ -162,6 +162,8 @@ fn resolve_validated_story_part_id(
             PartId::new(fallback)
                 .map_err(|err| CommandError::BadRequest(format!("invalid notes part: {err}")))
         }
+        StoryScope::Comments => PartId::new("word/comments.xml")
+            .map_err(|err| CommandError::BadRequest(format!("invalid comments part: {err}"))),
     }
 }
 

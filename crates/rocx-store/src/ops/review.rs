@@ -11,19 +11,28 @@ use crate::ops::formatting::{
     apply_suppress_line_numbers_override, merged_property_children, sort_property_children,
     validate_properties,
 };
-use crate::ops::table::remove_rows_from_table;
+use crate::ops::table::{
+    SetTableCellPropsArgs, SetTableRowPropsArgs, TableMatrix, TablePropsArgs,
+    TrackedTableCellPropertiesSpec, TrackedTablePropertiesSpec, TrackedTableRowPropertiesSpec,
+    VMergeKind, build_empty_cell, cell_blocks, clone_row_for_insert, find_tbl_grid, find_tbl_pr,
+    find_tc_pr, find_tr_pr, is_meaningful_cell_block, mutate_row_element_props,
+    mutate_single_cell_props, mutate_tbl_pr_for_args, remove_rows_from_table,
+    repair_vmerge_for_deleted_row, replace_cells_in_tr, replace_tbl_grid, sum_grid_width,
+    update_tc_pr, update_tr_pr, validate_cell_props_args, validate_merge_rectangle,
+    validate_row_props_args, validate_table_props_args, with_tc_w_and_span,
+};
 use crate::ops::text::{
-    elem_utf16_len, is_run_like, is_skipped_inline, is_transparent_inline_wrapper,
-    merge_joined_ppr, require_paragraph_editable_with_revisions, sdt_content_index,
-    split_container_at_mode, split_inline_sdt_mode, split_paragraph_runs_at_tracked,
-    split_run_node, validate_inline_plain_text,
+    contains_section_mark, elem_utf16_len, is_run_like, is_skipped_inline,
+    is_transparent_inline_wrapper, merge_joined_ppr, require_paragraph_editable_with_revisions,
+    sdt_content_index, split_container_at_mode, split_inline_sdt_mode,
+    split_paragraph_runs_at_tracked, split_run_node, validate_inline_plain_text,
 };
 use crate::ops::{
     ACCEPTED_PARAGRAPH_PROPERTIES, ACCEPTED_RUN_PROPERTIES, ADDITIVE_RUN_PROPERTIES,
-    AppliedOpSummary, ImpactClass, OoxmlProperty, TreeDocOp, WmlBuilder, ancestor_sdt_lock,
-    clone_ppr_without_sect_pr, clone_subtree_fresh_ids, collect_subtree_ids,
+    AppliedOpSummary, ImpactClass, MAX_PAGE_SIZE_TWIPS, OoxmlProperty, TreeDocOp, WmlBuilder,
+    ancestor_sdt_lock, clone_ppr_without_sect_pr, clone_subtree_fresh_ids, collect_subtree_ids,
     commit_part_to_package, find_element_indexed, find_ppr, find_rpr, is_ppr, is_rpr,
-    replace_element_in_part, validate_non_empty_xml,
+    replace_element_in_part, subtree_has_locked_sdt, validate_non_empty_xml,
 };
 use crate::package::OoxmlPackage;
 use crate::package_edit::update_settings_element_with;
@@ -186,6 +195,175 @@ pub(crate) fn apply_review_op(
                 meta: &meta,
             };
             apply_set_paragraph_properties_tracked(pkg, index, &input, alloc)
+        }
+        TreeDocOp::MoveTrackedRange {
+            source_paragraph_id,
+            source_start,
+            source_end,
+            target_paragraph_id,
+            target_offset,
+            move_name,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            let req = MoveTrackedRangeReq {
+                part_id,
+                source_paragraph_id: *source_paragraph_id,
+                source_start: *source_start,
+                source_end: *source_end,
+                target_paragraph_id: *target_paragraph_id,
+                target_offset: *target_offset,
+                move_name,
+                base_revision_id: *revision_id,
+                meta: &meta,
+            };
+            apply_move_tracked_range(pkg, index, &req, alloc)
+        }
+        TreeDocOp::InsertTableRowTracked {
+            table_id,
+            row_index,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_insert_table_row_tracked(pkg, index, part_id, *table_id, *row_index, &meta, alloc)
+        }
+        TreeDocOp::DeleteTableRowTracked {
+            row_id,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_delete_table_row_tracked(pkg, index, part_id, *row_id, *revision_id, &meta, alloc)
+        }
+        TreeDocOp::InsertTableCellTracked {
+            row_id,
+            cell_index,
+            width_twips,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            let req = InsertTableCellTrackedReq {
+                part_id,
+                row_id: *row_id,
+                cell_index: *cell_index,
+                width_twips: *width_twips,
+                meta: &meta,
+            };
+            apply_insert_table_cell_tracked(pkg, index, &req, alloc)
+        }
+        TreeDocOp::DeleteTableCellTracked {
+            cell_id,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_delete_table_cell_tracked(
+                pkg,
+                index,
+                part_id,
+                *cell_id,
+                *revision_id,
+                &meta,
+                alloc,
+            )
+        }
+        TreeDocOp::MergeTableCellsTracked {
+            table_id,
+            cell_ids,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_merge_table_cells_tracked(
+                pkg,
+                index,
+                part_id,
+                *table_id,
+                cell_ids,
+                (*revision_id, &meta),
+                alloc,
+            )
+        }
+        TreeDocOp::SetTablePropertiesTracked {
+            table_id,
+            spec,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_set_table_properties_tracked(
+                pkg,
+                index,
+                part_id,
+                *table_id,
+                spec,
+                (*revision_id, &meta),
+                alloc,
+            )
+        }
+        TreeDocOp::SetTableRowPropertiesTracked {
+            row_ids,
+            spec,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_set_table_row_properties_tracked(
+                pkg,
+                index,
+                part_id,
+                row_ids,
+                spec,
+                (*revision_id, &meta),
+                alloc,
+            )
+        }
+        TreeDocOp::SetTableCellPropertiesTracked {
+            cell_ids,
+            spec,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_set_table_cell_properties_tracked(
+                pkg,
+                index,
+                part_id,
+                cell_ids,
+                spec,
+                (*revision_id, &meta),
+                alloc,
+            )
+        }
+        TreeDocOp::SetTableColumnWidthsTracked {
+            table_id,
+            widths_twips,
+            revision_id,
+            author,
+            date,
+        } => {
+            let meta = RevisionMeta::parse(*revision_id, author, date)?;
+            apply_set_table_column_widths_tracked(
+                pkg,
+                index,
+                part_id,
+                *table_id,
+                widths_twips,
+                (*revision_id, &meta),
+                alloc,
+            )
         }
         TreeDocOp::AcceptRevisionIds { revision_ids } => {
             apply_accept_or_reject_revisions(pkg, index, part_id, revision_ids, true, alloc)
@@ -592,6 +770,31 @@ fn clone_text_children(
         .collect()
 }
 
+fn preserved_xml_space_attrs(elem: &OoxmlElement) -> Vec<OoxmlAttribute> {
+    let mut attrs: Vec<OoxmlAttribute> = elem
+        .attributes
+        .iter()
+        .filter(|a| a.namespace == XmlNamespace::Xml && a.local_name.as_ref() == "space")
+        .cloned()
+        .collect();
+    if attrs.is_empty() {
+        let needs_preserve = elem.children.iter().any(|c| {
+            c.as_text().is_some_and(|t| {
+                t.value.starts_with(char::is_whitespace) || t.value.ends_with(char::is_whitespace)
+            })
+        });
+        if needs_preserve {
+            attrs.push(OoxmlAttribute::new(
+                XmlNamespace::Xml,
+                "space",
+                Some(Arc::from("xml")),
+                "preserve",
+            ));
+        }
+    }
+    attrs
+}
+
 fn convert_run_to_deleted(
     run: &OoxmlElement,
     builder: &WmlBuilder,
@@ -608,6 +811,7 @@ fn convert_run_to_deleted(
             collect_subtree_ids(&rpr, created);
             children.push(OoxmlNode::Element(rpr));
         } else if ce.kind == NodeKind::Text || (ce.kind == NodeKind::Generic && ce.is_wml("t")) {
+            let attrs = preserved_xml_space_attrs(ce);
             let txt = clone_text_children(ce, alloc, created);
             let dt_id = alloc.alloc();
             created.push(dt_id);
@@ -615,19 +819,20 @@ fn convert_run_to_deleted(
                 dt_id,
                 NodeKind::DeletedText,
                 "delText",
-                Vec::new(),
+                attrs,
                 txt,
             )));
         } else if ce.kind == NodeKind::InstrText
             || (ce.kind == NodeKind::Generic && ce.is_wml("instrText"))
         {
+            let attrs = preserved_xml_space_attrs(ce);
             let txt = clone_text_children(ce, alloc, created);
             let di_id = alloc.alloc();
             created.push(di_id);
             children.push(OoxmlNode::Element(builder.generic_wml(
                 di_id,
                 "delInstrText",
-                Vec::new(),
+                attrs,
                 txt,
             )));
         } else {
@@ -1542,24 +1747,26 @@ fn restore_deleted_leaf_in_node(
     if elem.kind == NodeKind::DeletedText
         || (elem.kind == NodeKind::Generic && elem.is_wml("delText"))
     {
+        let attrs = preserved_xml_space_attrs(elem);
         let mut dummy = Vec::new();
         let text_children = clone_text_children(elem, alloc, &mut dummy);
         return OoxmlNode::Element(builder.elem(
             alloc.alloc(),
             NodeKind::Text,
             "t",
-            Vec::new(),
+            attrs,
             text_children,
         ));
     }
     if elem.kind == NodeKind::Generic && elem.is_wml("delInstrText") {
+        let attrs = preserved_xml_space_attrs(elem);
         let mut dummy = Vec::new();
         let text_children = clone_text_children(elem, alloc, &mut dummy);
         return OoxmlNode::Element(builder.elem(
             alloc.alloc(),
             NodeKind::InstrText,
             "instrText",
-            Vec::new(),
+            attrs,
             text_children,
         ));
     }
@@ -1570,6 +1777,37 @@ fn restore_deleted_leaf_in_node(
         .map(|c| restore_deleted_leaf_in_node(c, builder, alloc))
         .collect();
     OoxmlNode::Element(elem.with_children(next_children))
+}
+
+fn restore_unwrapped_deleted_leaves_in_elem(
+    elem: &Arc<OoxmlElement>,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    if is_del_or_movefrom_wrapper(elem) {
+        return Arc::clone(elem);
+    }
+    if elem.kind == NodeKind::DeletedText
+        || (elem.kind == NodeKind::Generic && elem.is_wml("delText"))
+        || (elem.kind == NodeKind::Generic && elem.is_wml("delInstrText"))
+    {
+        return match restore_deleted_leaf_in_node(OoxmlNode::Element(Arc::clone(elem)), builder, alloc)
+        {
+            OoxmlNode::Element(e) => e,
+            OoxmlNode::Text(_) => Arc::clone(elem),
+        };
+    }
+    let next_children: Vec<OoxmlNode> = elem
+        .children
+        .iter()
+        .map(|c| match c {
+            OoxmlNode::Element(ce) => OoxmlNode::Element(
+                restore_unwrapped_deleted_leaves_in_elem(ce, builder, alloc),
+            ),
+            OoxmlNode::Text(_) => c.clone(),
+        })
+        .collect();
+    elem.with_children(next_children)
 }
 
 fn collect_hoisted_comment_markers(elem: &OoxmlElement, out: &mut Vec<OoxmlNode>) {
@@ -1794,6 +2032,124 @@ fn strip_ppr_rpr_marks(
     )
 }
 
+fn parse_numbering_original(original: &str) -> (Option<String>, Option<String>) {
+    let trimmed = original.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let mut ilvl = None;
+    let mut num_id = None;
+    for part in trimmed.split([',', ';']) {
+        if let Some((k, v)) = part.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key == "ilvl" && !val.is_empty() {
+                ilvl = Some(val.to_owned());
+            } else if key == "numId" && !val.is_empty() {
+                num_id = Some(val.to_owned());
+            }
+        }
+    }
+    if ilvl.is_none() && trimmed.starts_with('%') {
+        let digits: String = trimmed[1..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(one_based) = digits.parse::<u8>()
+            && (1..=9).contains(&one_based)
+        {
+            ilvl = Some((one_based - 1).to_string());
+        }
+    }
+    (ilvl, num_id)
+}
+
+fn upsert_num_pr_val_child(
+    children: &mut Vec<OoxmlNode>,
+    local: &str,
+    val: &str,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) {
+    children.retain(|n| n.as_element().is_none_or(|e| !e.is_wml(local)));
+    children.push(OoxmlNode::Element(builder.generic_wml(
+        alloc.alloc(),
+        local,
+        vec![builder.attr("val", val)],
+        Vec::new(),
+    )));
+}
+
+fn resolve_num_pr_node(
+    num_pr: &Arc<OoxmlElement>,
+    target_ids: RevisionSelection<'_>,
+    accept: bool,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> (Option<Arc<OoxmlElement>>, bool) {
+    let mut changed = false;
+    let mut drop_num_pr = false;
+    let mut restore_ilvl: Option<String> = None;
+    let mut restore_num_id: Option<String> = None;
+    let mut next_children = Vec::with_capacity(num_pr.children.len());
+
+    for child in &num_pr.children {
+        let Some(ce) = child.as_element() else {
+            next_children.push(child.clone());
+            continue;
+        };
+        if ce.is_wml("numberingChange") && is_matching_id(ce, target_ids) {
+            changed = true;
+            if !accept {
+                let orig_attr = ce
+                    .wml_attr("original")
+                    .or_else(|| ce.attr(&XmlNamespace::None, "original"))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(orig) = orig_attr {
+                    let (ilvl_opt, num_id_opt) = parse_numbering_original(orig);
+                    if let Some(lvl) = ilvl_opt {
+                        restore_ilvl = Some(lvl);
+                    }
+                    if let Some(nid) = num_id_opt {
+                        restore_num_id = Some(nid);
+                    }
+                } else {
+                    drop_num_pr = true;
+                }
+            }
+            continue;
+        }
+        if ce.is_wml("ins") && is_matching_id(ce, target_ids) {
+            changed = true;
+            if !accept {
+                drop_num_pr = true;
+            }
+            continue;
+        }
+        next_children.push(child.clone());
+    }
+
+    if !changed {
+        return (Some(Arc::clone(num_pr)), false);
+    }
+    if drop_num_pr {
+        return (None, true);
+    }
+    if let Some(lvl) = restore_ilvl {
+        upsert_num_pr_val_child(&mut next_children, "ilvl", &lvl, builder, alloc);
+    }
+    if let Some(nid) = restore_num_id {
+        upsert_num_pr_val_child(&mut next_children, "numId", &nid, builder, alloc);
+    }
+    let sorted = sort_property_children("numPr", next_children);
+    if sorted.is_empty() {
+        (None, true)
+    } else {
+        (Some(num_pr.with_children(sorted)), true)
+    }
+}
+
 fn resolve_ppr_child(
     ce: &Arc<OoxmlElement>,
     target_ids: RevisionSelection<'_>,
@@ -1804,6 +2160,9 @@ fn resolve_ppr_child(
 ) -> (Option<Arc<OoxmlElement>>, bool) {
     if is_rpr(ce) {
         return strip_ppr_rpr_marks(ce, target_ids, accept, merge_with_next, builder, alloc);
+    }
+    if ce.is_wml("numPr") {
+        return resolve_num_pr_node(ce, target_ids, accept, builder, alloc);
     }
     if ce.is_wml("sectPr") {
         return resolve_pr_change_in_container(
@@ -1866,15 +2225,23 @@ fn resolve_ppr_node(
     (final_ppr, ppr_chg, merge_with_next)
 }
 
+struct TrPrResolveOut {
+    resolved: Option<Arc<OoxmlElement>>,
+    changed: bool,
+    delete_row: bool,
+    unwrap_deleted_leaves: bool,
+}
+
 fn resolve_tr_pr_node(
     trpr: &Arc<OoxmlElement>,
     target_ids: RevisionSelection<'_>,
     accept: bool,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
-) -> (Option<Arc<OoxmlElement>>, bool, bool) {
+) -> TrPrResolveOut {
     let mut changed = false;
     let mut delete_row = false;
+    let mut unwrap_deleted_leaves = false;
     let mut next_children = Vec::with_capacity(trpr.children.len());
 
     for child in &trpr.children {
@@ -1889,6 +2256,8 @@ fn resolve_tr_pr_node(
             changed = true;
             if (accept && ce.is_wml("del")) || (!accept && ce.is_wml("ins")) {
                 delete_row = true;
+            } else if !accept && ce.is_wml("del") {
+                unwrap_deleted_leaves = true;
             }
             continue;
         }
@@ -1911,7 +2280,112 @@ fn resolve_tr_pr_node(
         builder,
         alloc,
     );
-    (resolved, chg2, delete_row)
+    TrPrResolveOut {
+        resolved,
+        changed: chg2,
+        delete_row,
+        unwrap_deleted_leaves,
+    }
+}
+
+struct TcPrResolveOut {
+    resolved: Option<Arc<OoxmlElement>>,
+    changed: bool,
+    delete_cell: bool,
+    unwrap_deleted_leaves: bool,
+}
+
+fn apply_vmerge_orig_on_reject(
+    children: &mut Vec<OoxmlNode>,
+    cell_merge: &OoxmlElement,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) {
+    children.retain(|n| n.as_element().is_none_or(|e| !e.is_wml("vMerge")));
+    let orig = cell_merge
+        .wml_attr("vMergeOrig")
+        .or_else(|| cell_merge.attr(&XmlNamespace::None, "vMergeOrig"));
+    let restored_val = match orig {
+        Some("rest" | "restart") => Some("restart"),
+        Some("cont" | "continue") => Some("continue"),
+        _ => None,
+    };
+    if let Some(val) = restored_val {
+        children.push(OoxmlNode::Element(builder.generic_wml(
+            alloc.alloc(),
+            "vMerge",
+            vec![builder.attr("val", val)],
+            Vec::new(),
+        )));
+    }
+}
+
+fn resolve_tc_pr_node(
+    tcpr: &Arc<OoxmlElement>,
+    target_ids: RevisionSelection<'_>,
+    accept: bool,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> TcPrResolveOut {
+    let mut changed = false;
+    let mut delete_cell = false;
+    let mut unwrap_deleted_leaves = false;
+    let mut merge_orig_to_restore: Option<Arc<OoxmlElement>> = None;
+    let mut next_children = Vec::with_capacity(tcpr.children.len());
+
+    for child in &tcpr.children {
+        let Some(ce) = child.as_element() else {
+            next_children.push(child.clone());
+            continue;
+        };
+        if ce.namespace == XmlNamespace::Wml
+            && matches!(ce.local_name.as_ref(), "cellIns" | "cellDel" | "cellMerge")
+            && is_matching_id(ce, target_ids)
+        {
+            changed = true;
+            if ce.is_wml("cellIns") && !accept {
+                delete_cell = true;
+            } else if ce.is_wml("cellDel") {
+                if accept {
+                    delete_cell = true;
+                } else {
+                    unwrap_deleted_leaves = true;
+                }
+            } else if ce.is_wml("cellMerge") && !accept {
+                merge_orig_to_restore = Some(Arc::clone(ce));
+            }
+            continue;
+        }
+        next_children.push(child.clone());
+    }
+
+    if let Some(cm) = merge_orig_to_restore {
+        apply_vmerge_orig_on_reject(&mut next_children, &cm, builder, alloc);
+        next_children = sort_property_children("tcPr", next_children);
+    }
+
+    let intermediate = if changed {
+        tcpr.with_children(next_children)
+    } else {
+        Arc::clone(tcpr)
+    };
+    let (resolved, chg2) = resolve_pr_change_in_container(
+        &intermediate,
+        PrResolveOpts {
+            container_local: "tcPr",
+            target_ids,
+            accept,
+            prior_changed: changed,
+        },
+        builder,
+        alloc,
+    );
+    TcPrResolveOut {
+        resolved,
+        changed: chg2,
+        delete_cell,
+        unwrap_deleted_leaves,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1927,9 +2401,28 @@ struct ResolveRevisionsCfg<'a> {
     merge_mode: MergeMode,
 }
 
+#[derive(Default)]
+struct CustomXmlResolveState {
+    unwrap_range_ids: BTreeSet<String>,
+}
+
+fn custom_xml_range_kind(elem: &OoxmlElement) -> Option<(bool, bool)> {
+    if elem.namespace != XmlNamespace::Wml {
+        return None;
+    }
+    match elem.local_name.as_ref() {
+        "customXmlInsRangeStart" | "customXmlMoveToRangeStart" => Some((true, false)),
+        "customXmlInsRangeEnd" | "customXmlMoveToRangeEnd" => Some((false, false)),
+        "customXmlDelRangeStart" | "customXmlMoveFromRangeStart" => Some((true, true)),
+        "customXmlDelRangeEnd" | "customXmlMoveFromRangeEnd" => Some((false, true)),
+        _ => None,
+    }
+}
+
 fn unwrap_wrapper_children(
     wrapper: &OoxmlElement,
     cfg: ResolveRevisionsCfg<'_>,
+    cx_state: &mut CustomXmlResolveState,
     convert_deleted: bool,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
@@ -1940,7 +2433,7 @@ fn unwrap_wrapper_children(
             out.push(child.clone());
             continue;
         };
-        let resolved = resolve_element_revisions(ce, cfg, builder, alloc)?;
+        let resolved = resolve_element_revisions(ce, cfg, cx_state, builder, alloc)?;
         for node in resolved.nodes {
             if convert_deleted {
                 out.push(restore_deleted_leaf_in_node(node, builder, alloc));
@@ -1957,6 +2450,8 @@ struct ElementResolveOut {
     changed: bool,
     merge_with_next: bool,
     delete_row: bool,
+    delete_cell: bool,
+    unwrap_deleted_leaves: bool,
 }
 
 fn is_property_container_local(elem: &OoxmlElement) -> Option<&'static str> {
@@ -1967,7 +2462,6 @@ fn is_property_container_local(elem: &OoxmlElement) -> Option<&'static str> {
         "rPr" => Some("rPr"),
         "tblPr" => Some("tblPr"),
         "tblPrEx" => Some("tblPrEx"),
-        "tcPr" => Some("tcPr"),
         "sectPr" => Some("sectPr"),
         "tblGrid" => Some("tblGrid"),
         _ => None,
@@ -2059,9 +2553,71 @@ fn merge_sibling_paragraphs_in_resolved(
     Ok(merged_nodes)
 }
 
+fn resolve_custom_xml_range_marker(
+    elem: &OoxmlElement,
+    cfg: ResolveRevisionsCfg<'_>,
+    cx_state: &mut CustomXmlResolveState,
+) -> Option<ElementResolveOut> {
+    let (is_start, is_del_like) = custom_xml_range_kind(elem)?;
+    if !is_matching_id(elem, cfg.target_ids) {
+        return None;
+    }
+    let id = elem
+        .wml_attr("id")
+        .or_else(|| elem.attr(&XmlNamespace::None, "id"))
+        .map(str::trim)
+        .unwrap_or("");
+    let should_unwrap = (cfg.accept && is_del_like) || (!cfg.accept && !is_del_like);
+    if is_start {
+        if should_unwrap && !id.is_empty() {
+            cx_state.unwrap_range_ids.insert(id.to_owned());
+        }
+    } else if !id.is_empty() {
+        cx_state.unwrap_range_ids.remove(id);
+    }
+    Some(ElementResolveOut {
+        nodes: Vec::new(),
+        changed: true,
+        merge_with_next: false,
+        delete_row: false,
+        delete_cell: false,
+        unwrap_deleted_leaves: false,
+    })
+}
+
+fn custom_xml_has_leading_displaced_unwrap_start(
+    elem: &OoxmlElement,
+    cfg: ResolveRevisionsCfg<'_>,
+) -> bool {
+    let mut stack = vec![elem];
+    while let Some(cur) = stack.pop() {
+        for child in &cur.children {
+            let Some(ce) = child.as_element() else {
+                continue;
+            };
+            if ce.is_wml("customXmlPr") || is_ppr(ce) || is_rpr(ce) {
+                continue;
+            }
+            if let Some((true, is_del_like)) = custom_xml_range_kind(ce)
+                && is_matching_id(ce, cfg.target_ids)
+                && ce.wml_attr("displacedByCustomXml") == Some("next")
+            {
+                return (cfg.accept && is_del_like) || (!cfg.accept && !is_del_like);
+            }
+            if ce.kind == NodeKind::Paragraph || ce.is_wml("p") || is_run_like(ce) {
+                stack.push(ce.as_ref());
+                break;
+            }
+            break;
+        }
+    }
+    false
+}
+
 fn resolve_inline_leaf_revision(
     elem: &Arc<OoxmlElement>,
     cfg: ResolveRevisionsCfg<'_>,
+    cx_state: &mut CustomXmlResolveState,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) -> Result<Option<ElementResolveOut>, StoreRejection> {
@@ -2071,11 +2627,38 @@ fn resolve_inline_leaf_revision(
             changed: true,
             merge_with_next: false,
             delete_row: false,
+            delete_cell: false,
+            unwrap_deleted_leaves: false,
+        }));
+    }
+    if let Some(cx_marker_out) = resolve_custom_xml_range_marker(elem, cfg, cx_state) {
+        return Ok(Some(cx_marker_out));
+    }
+    if elem.kind == NodeKind::Generic
+        && elem.is_wml("delInstrText")
+        && matches!(cfg.target_ids, RevisionSelection::All)
+    {
+        let nodes = if cfg.accept {
+            Vec::new()
+        } else {
+            vec![restore_deleted_leaf_in_node(
+                OoxmlNode::Element(Arc::clone(elem)),
+                builder,
+                alloc,
+            )]
+        };
+        return Ok(Some(ElementResolveOut {
+            nodes,
+            changed: true,
+            merge_with_next: false,
+            delete_row: false,
+            delete_cell: false,
+            unwrap_deleted_leaves: false,
         }));
     }
     if is_ins_or_moveto_wrapper(elem) && is_matching_id(elem, cfg.target_ids) {
         let nodes = if cfg.accept {
-            unwrap_wrapper_children(elem, cfg, false, builder, alloc)?
+            unwrap_wrapper_children(elem, cfg, cx_state, false, builder, alloc)?
         } else {
             let mut hoisted = Vec::new();
             collect_hoisted_comment_markers(elem, &mut hoisted);
@@ -2086,6 +2669,8 @@ fn resolve_inline_leaf_revision(
             changed: true,
             merge_with_next: false,
             delete_row: false,
+            delete_cell: false,
+            unwrap_deleted_leaves: false,
         }));
     }
     if is_del_or_movefrom_wrapper(elem) && is_matching_id(elem, cfg.target_ids) {
@@ -2094,13 +2679,15 @@ fn resolve_inline_leaf_revision(
             collect_hoisted_comment_markers(elem, &mut hoisted);
             hoisted
         } else {
-            unwrap_wrapper_children(elem, cfg, true, builder, alloc)?
+            unwrap_wrapper_children(elem, cfg, cx_state, true, builder, alloc)?
         };
         return Ok(Some(ElementResolveOut {
             nodes,
             changed: true,
             merge_with_next: false,
             delete_row: false,
+            delete_cell: false,
+            unwrap_deleted_leaves: false,
         }));
     }
     Ok(None)
@@ -2109,13 +2696,14 @@ fn resolve_inline_leaf_revision(
 fn resolve_element_revisions(
     elem: &Arc<OoxmlElement>,
     cfg: ResolveRevisionsCfg<'_>,
+    cx_state: &mut CustomXmlResolveState,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) -> Result<ElementResolveOut, StoreRejection> {
     if elem.kind == NodeKind::Table {
-        return resolve_table_revisions(elem, cfg, builder, alloc);
+        return resolve_table_revisions(elem, cfg, cx_state, builder, alloc);
     }
-    if let Some(leaf_out) = resolve_inline_leaf_revision(elem, cfg, builder, alloc)? {
+    if let Some(leaf_out) = resolve_inline_leaf_revision(elem, cfg, cx_state, builder, alloc)? {
         return Ok(leaf_out);
     }
     if is_ppr(elem) {
@@ -2126,16 +2714,30 @@ fn resolve_element_revisions(
             changed,
             merge_with_next,
             delete_row: false,
+            delete_cell: false,
+            unwrap_deleted_leaves: false,
         });
     }
     if elem.is_wml("trPr") {
-        let (resolved, changed, delete_row) =
-            resolve_tr_pr_node(elem, cfg.target_ids, cfg.accept, builder, alloc);
+        let out = resolve_tr_pr_node(elem, cfg.target_ids, cfg.accept, builder, alloc);
         return Ok(ElementResolveOut {
-            nodes: resolved.into_iter().map(OoxmlNode::Element).collect(),
-            changed,
+            nodes: out.resolved.into_iter().map(OoxmlNode::Element).collect(),
+            changed: out.changed,
             merge_with_next: false,
-            delete_row,
+            delete_row: out.delete_row,
+            delete_cell: false,
+            unwrap_deleted_leaves: out.unwrap_deleted_leaves,
+        });
+    }
+    if elem.is_wml("tcPr") {
+        let out = resolve_tc_pr_node(elem, cfg.target_ids, cfg.accept, builder, alloc);
+        return Ok(ElementResolveOut {
+            nodes: out.resolved.into_iter().map(OoxmlNode::Element).collect(),
+            changed: out.changed,
+            merge_with_next: false,
+            delete_row: false,
+            delete_cell: out.delete_cell,
+            unwrap_deleted_leaves: out.unwrap_deleted_leaves,
         });
     }
     if let Some(prop_local) = is_property_container_local(elem) {
@@ -2155,19 +2757,32 @@ fn resolve_element_revisions(
             changed,
             merge_with_next: false,
             delete_row: false,
+            delete_cell: false,
+            unwrap_deleted_leaves: false,
         });
     }
 
-    let mut changed = false;
+    let unwrap_custom_xml = elem.is_wml("customXml")
+        && (!cx_state.unwrap_range_ids.is_empty()
+            || custom_xml_has_leading_displaced_unwrap_start(elem, cfg));
+
+    let mut changed = unwrap_custom_xml;
     let mut merge_self = false;
     let mut delete_self_row = false;
+    let mut delete_self_cell = false;
+    let mut unwrap_self_deleted_leaves = false;
     let mut resolved_items: Vec<(OoxmlNode, bool)> = Vec::with_capacity(elem.children.len());
     for child in &elem.children {
         let Some(ce) = child.as_element() else {
-            resolved_items.push((child.clone(), false));
+            if !unwrap_custom_xml {
+                resolved_items.push((child.clone(), false));
+            }
             continue;
         };
-        let sub = resolve_element_revisions(ce, cfg, builder, alloc)?;
+        if unwrap_custom_xml && ce.is_wml("customXmlPr") {
+            continue;
+        }
+        let sub = resolve_element_revisions(ce, cfg, cx_state, builder, alloc)?;
         if sub.changed {
             changed = true;
         }
@@ -2176,6 +2791,15 @@ fn resolve_element_revisions(
         }
         if elem.kind == NodeKind::TableRow && sub.delete_row {
             delete_self_row = true;
+        }
+        if elem.kind == NodeKind::TableRow && sub.unwrap_deleted_leaves {
+            unwrap_self_deleted_leaves = true;
+        }
+        if elem.kind == NodeKind::TableCell && sub.delete_cell {
+            delete_self_cell = true;
+        }
+        if elem.kind == NodeKind::TableCell && sub.unwrap_deleted_leaves {
+            unwrap_self_deleted_leaves = true;
         }
         let sub_merge = sub.merge_with_next;
         let count = sub.nodes.len();
@@ -2187,13 +2811,35 @@ fn resolve_element_revisions(
         }
     }
 
-    let merged_nodes = merge_sibling_paragraphs_in_resolved(
+    let mut merged_nodes = merge_sibling_paragraphs_in_resolved(
         resolved_items,
         cfg.merge_mode,
         builder,
         alloc,
         &mut changed,
     )?;
+    if unwrap_self_deleted_leaves {
+        changed = true;
+        merged_nodes = merged_nodes
+            .into_iter()
+            .map(|n| match n {
+                OoxmlNode::Element(ce) => {
+                    OoxmlNode::Element(restore_unwrapped_deleted_leaves_in_elem(&ce, builder, alloc))
+                }
+                OoxmlNode::Text(_) => n,
+            })
+            .collect();
+    }
+    if unwrap_custom_xml {
+        return Ok(ElementResolveOut {
+            nodes: merged_nodes,
+            changed: true,
+            merge_with_next: merge_self,
+            delete_row: delete_self_row,
+            delete_cell: delete_self_cell,
+            unwrap_deleted_leaves: false,
+        });
+    }
     if changed
         && ((is_run_like(elem) && nodes_have_only_rpr_or_empty(&merged_nodes))
             || ((is_ins_or_moveto_wrapper(elem) || is_del_or_movefrom_wrapper(elem))
@@ -2204,6 +2850,8 @@ fn resolve_element_revisions(
             changed: true,
             merge_with_next: merge_self,
             delete_row: delete_self_row,
+            delete_cell: delete_self_cell,
+            unwrap_deleted_leaves: false,
         });
     }
 
@@ -2217,24 +2865,236 @@ fn resolve_element_revisions(
         changed,
         merge_with_next: merge_self,
         delete_row: delete_self_row,
+        delete_cell: delete_self_cell,
+        unwrap_deleted_leaves: false,
     })
+}
+
+fn repair_vmerge_for_deleted_cell(
+    matrix: &TableMatrix,
+    row_idx: usize,
+    col_range: (usize, usize),
+    cell_id: NodeId,
+    rows_mut: &mut [Arc<OoxmlElement>],
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) {
+    let (cell_col_start, cell_col_span) = col_range;
+    let Some(next_row_slots) = matrix.slots.get(row_idx + 1) else {
+        return;
+    };
+    let Some(next_slot) = next_row_slots.get(cell_col_start).copied().flatten() else {
+        return;
+    };
+    let next_cell = &matrix.rows[row_idx + 1].cells[next_slot.physical_idx];
+    if next_cell.vmerge != Some(VMergeKind::Continue)
+        || next_cell.col_start != cell_col_start
+        || next_cell.col_span != cell_col_span
+    {
+        return;
+    }
+    let continues_further = matrix
+        .slots
+        .get(row_idx + 2)
+        .and_then(|slots| slots.get(cell_col_start))
+        .copied()
+        .flatten()
+        .is_some_and(|s2| s2.anchor_cell_id == cell_id || s2.anchor_cell_id == next_cell.anchor_cell_id);
+    let new_vm = continues_further.then_some(VMergeKind::Restart);
+    let updated_next = with_tc_w_and_span(&next_cell.elem, None, None, Some(new_vm), builder, alloc);
+    let mut next_children = rows_mut[row_idx + 1].children.to_vec();
+    if let Some(pos) = next_children
+        .iter()
+        .position(|c| c.as_element().is_some_and(|e| e.id == next_cell.elem.id))
+    {
+        next_children[pos] = OoxmlNode::Element(updated_next);
+        rows_mut[row_idx + 1] = rows_mut[row_idx + 1].with_children(next_children);
+    }
+}
+
+fn make_fallback_empty_cell(
+    template_tc: &OoxmlElement,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let mut clean_tc = build_empty_cell(2400, Some(template_tc), None, 1, builder, alloc);
+    clean_tc = update_tc_pr(
+        &clean_tc,
+        |children, _| {
+            children
+                .into_iter()
+                .filter(|n| {
+                    n.as_element()
+                        .is_none_or(|e| !matches!(e.local_name.as_ref(), "cellIns" | "cellDel" | "cellMerge"))
+                })
+                .collect()
+        },
+        builder,
+        alloc,
+    );
+    clean_tc
+}
+
+fn remove_cells_from_table(
+    tbl: &Arc<OoxmlElement>,
+    deleted_cell_ids: &BTreeSet<NodeId>,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Result<Arc<OoxmlElement>, StoreRejection> {
+    let matrix = TableMatrix::from_table(tbl)?;
+    let old_cols = matrix.grid_widths.len();
+    let mut col_has_deleted = vec![false; old_cols];
+    let mut col_has_kept = vec![false; old_cols];
+    let mut row_emptied = vec![false; matrix.rows.len()];
+
+    for (r_idx, row) in matrix.rows.iter().enumerate() {
+        let mut kept_in_row = 0usize;
+        for cell in &row.cells {
+            let is_del = deleted_cell_ids.contains(&cell.elem.id);
+            for col in cell.col_start..(cell.col_start + cell.col_span).min(old_cols) {
+                if is_del {
+                    col_has_deleted[col] = true;
+                } else {
+                    col_has_kept[col] = true;
+                }
+            }
+            if !is_del {
+                kept_in_row += 1;
+            }
+        }
+        row_emptied[r_idx] = kept_in_row == 0;
+    }
+
+    let non_empty_row_count = row_emptied.iter().filter(|&&e| !e).count();
+    let mut rows_mut: Vec<Arc<OoxmlElement>> =
+        matrix.rows.iter().map(|r| Arc::clone(&r.elem)).collect();
+    let mut drop_row_ids = BTreeSet::new();
+
+    for (r_idx, row) in matrix.rows.iter().enumerate() {
+        if row_emptied[r_idx] {
+            if non_empty_row_count > 0 {
+                repair_vmerge_for_deleted_row(&matrix, r_idx, &mut rows_mut, builder, alloc);
+                drop_row_ids.insert(row.elem.id);
+            } else if let Some(first_cell) = row.cells.first() {
+                let fallback = make_fallback_empty_cell(&first_cell.elem, builder, alloc);
+                rows_mut[r_idx] = replace_cells_in_tr(&rows_mut[r_idx], vec![fallback]);
+            }
+            continue;
+        }
+        for cell in &row.cells {
+            if deleted_cell_ids.contains(&cell.elem.id) && cell.vmerge == Some(VMergeKind::Restart) {
+                repair_vmerge_for_deleted_cell(
+                    &matrix,
+                    r_idx,
+                    (cell.col_start, cell.col_span),
+                    cell.elem.id,
+                    &mut rows_mut,
+                    builder,
+                    alloc,
+                );
+            }
+        }
+        let next_tr_children: Vec<OoxmlNode> = rows_mut[r_idx]
+            .children
+            .iter()
+            .filter(|c| {
+                c.as_element()
+                    .is_none_or(|e| !deleted_cell_ids.contains(&e.id))
+            })
+            .cloned()
+            .collect();
+        rows_mut[r_idx] = rows_mut[r_idx].with_children(next_tr_children);
+    }
+
+    let mut row_iter = rows_mut.into_iter().enumerate();
+    let mut next_tbl_children = Vec::with_capacity(tbl.children.len());
+    for child in &tbl.children {
+        if child
+            .as_element()
+            .is_some_and(|e| e.kind == NodeKind::TableRow)
+        {
+            if let Some((idx, r_elem)) = row_iter.next()
+                && !drop_row_ids.contains(&matrix.rows[idx].elem.id)
+            {
+                next_tbl_children.push(OoxmlNode::Element(r_elem));
+            }
+        } else {
+            next_tbl_children.push(child.clone());
+        }
+    }
+    let mut updated_tbl = tbl.with_children(next_tbl_children);
+    let updated_matrix = TableMatrix::from_table(&updated_tbl)?;
+    let max_used_cols = updated_matrix
+        .rows
+        .iter()
+        .map(|r| r.cells.iter().map(|c| c.col_span).sum::<usize>())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    if max_used_cols < old_cols {
+        let mut kept_widths = Vec::with_capacity(max_used_cols);
+        for (col, &w) in matrix.grid_widths.iter().enumerate() {
+            if !(col_has_deleted[col] && !col_has_kept[col]) {
+                kept_widths.push(w);
+            }
+        }
+        if kept_widths.len() > max_used_cols {
+            kept_widths.truncate(max_used_cols);
+        }
+        if !kept_widths.is_empty() {
+            updated_tbl = replace_tbl_grid(&updated_tbl, &kept_widths, builder, alloc);
+        }
+    }
+    Ok(updated_tbl)
+}
+
+fn collect_pending_deleted_cells_in_elem(
+    elem: &OoxmlElement,
+    cfg: ResolveRevisionsCfg<'_>,
+    out: &mut BTreeSet<NodeId>,
+) -> bool {
+    let mut found = false;
+    let mut stack = vec![elem];
+    while let Some(cur) = stack.pop() {
+        if cur.kind == NodeKind::Table {
+            continue;
+        }
+        if cur.kind == NodeKind::TableCell {
+            if tc_has_pending_cell_delete(cur, cfg) {
+                out.insert(cur.id);
+                found = true;
+            }
+            continue;
+        }
+        for child in &cur.children {
+            if let Some(ce) = child.as_element() {
+                stack.push(ce);
+            }
+        }
+    }
+    found
 }
 
 fn resolve_table_revisions(
     elem: &Arc<OoxmlElement>,
     cfg: ResolveRevisionsCfg<'_>,
+    cx_state: &mut CustomXmlResolveState,
     builder: &WmlBuilder,
     alloc: &mut NodeIdAllocator,
 ) -> Result<ElementResolveOut, StoreRejection> {
     let mut changed = false;
     let mut del_row_ids = BTreeSet::new();
+    let mut del_cell_ids = BTreeSet::new();
     let mut next_children = Vec::with_capacity(elem.children.len());
     for child in &elem.children {
         let Some(ce) = child.as_element() else {
             next_children.push(child.clone());
             continue;
         };
-        let sub = resolve_element_revisions(ce, cfg, builder, alloc)?;
+        if collect_pending_deleted_cells_in_elem(ce, cfg, &mut del_cell_ids) {
+            changed = true;
+        }
+        let sub = resolve_element_revisions(ce, cfg, cx_state, builder, alloc)?;
         if sub.changed {
             changed = true;
         }
@@ -2256,11 +3116,26 @@ fn resolve_table_revisions(
     if !del_row_ids.is_empty() {
         tbl_elem = remove_rows_from_table(&tbl_elem, &del_row_ids, builder, alloc)?;
     }
+    if !del_cell_ids.is_empty() {
+        tbl_elem = remove_cells_from_table(&tbl_elem, &del_cell_ids, builder, alloc)?;
+    }
     Ok(ElementResolveOut {
         nodes: vec![OoxmlNode::Element(tbl_elem)],
         changed,
         merge_with_next: false,
         delete_row: false,
+        delete_cell: false,
+        unwrap_deleted_leaves: false,
+    })
+}
+
+fn tc_has_pending_cell_delete(tc: &OoxmlElement, cfg: ResolveRevisionsCfg<'_>) -> bool {
+    let Some(tcpr) = find_tc_pr(tc) else {
+        return false;
+    };
+    tcpr.children.iter().filter_map(OoxmlNode::as_element).any(|c| {
+        ((cfg.accept && c.is_wml("cellDel")) || (!cfg.accept && c.is_wml("cellIns")))
+            && is_matching_id(c, cfg.target_ids)
     })
 }
 
@@ -2269,7 +3144,7 @@ fn is_story_xml_part(part: &OoxmlPart) -> bool {
         && part.root.namespace == XmlNamespace::Wml
         && matches!(
             part.root.local_name.as_ref(),
-            "document" | "hdr" | "ftr" | "footnotes" | "endnotes"
+            "document" | "hdr" | "ftr" | "footnotes" | "endnotes" | "comments"
         )
 }
 
@@ -2314,6 +3189,7 @@ fn apply_accept_or_reject_revisions(
             local_alloc = NodeIdAllocator::from_part(&part);
             &mut local_alloc
         };
+        let mut cx_state = CustomXmlResolveState::default();
         let out = resolve_element_revisions(
             &part.root,
             ResolveRevisionsCfg {
@@ -2321,6 +3197,7 @@ fn apply_accept_or_reject_revisions(
                 accept,
                 merge_mode: MergeMode::Strict,
             },
+            &mut cx_state,
             &builder,
             part_alloc,
         )?;
@@ -2367,6 +3244,7 @@ pub(crate) fn accept_all_revisions_in_part(
 ) -> Result<Option<OoxmlPart>, StoreRejection> {
     let builder = WmlBuilder::for_part(part);
     let mut alloc = NodeIdAllocator::from_part(part);
+    let mut cx_state = CustomXmlResolveState::default();
     let out = resolve_element_revisions(
         &part.root,
         ResolveRevisionsCfg {
@@ -2374,6 +3252,7 @@ pub(crate) fn accept_all_revisions_in_part(
             accept: true,
             merge_mode: MergeMode::StripUnmergeable,
         },
+        &mut cx_state,
         &builder,
         &mut alloc,
     )?;
@@ -2390,6 +3269,1864 @@ pub(crate) fn accept_all_revisions_in_part(
         content_type: part.content_type.clone(),
         root: next_root,
     }))
+}
+
+struct MoveTrackedRangeReq<'a> {
+    part_id: &'a PartId,
+    source_paragraph_id: NodeId,
+    source_start: usize,
+    source_end: usize,
+    target_paragraph_id: NodeId,
+    target_offset: usize,
+    move_name: &'a str,
+    base_revision_id: i64,
+    meta: &'a RevisionMeta,
+}
+
+struct InsertTableCellTrackedReq<'a> {
+    part_id: &'a PartId,
+    row_id: NodeId,
+    cell_index: usize,
+    width_twips: Option<i32>,
+    meta: &'a RevisionMeta,
+}
+
+fn sequential_meta(base_id: i64, offset: i64, template: &RevisionMeta) -> RevisionMeta {
+    RevisionMeta {
+        rev_id: base_id.saturating_add(offset).to_string(),
+        author: template.author.clone(),
+        date: template.date.clone(),
+    }
+}
+
+fn collect_clean_runs_in_range(
+    children: &[OoxmlNode],
+    start: usize,
+    end: usize,
+    alloc: &mut NodeIdAllocator,
+    created: &mut Vec<NodeId>,
+) -> Vec<Arc<OoxmlElement>> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for child in children {
+        let Some(ce) = child.as_element() else {
+            continue;
+        };
+        if is_skipped_inline(ce) {
+            continue;
+        }
+        let len = elem_utf16_len(ce);
+        let c_start = cursor;
+        let c_end = cursor + len;
+        cursor = c_end;
+        if len == 0 || c_end <= start || c_start >= end {
+            continue;
+        }
+        if is_run_like(ce) {
+            let cloned = clone_subtree_fresh_ids(ce, alloc);
+            collect_subtree_ids(&cloned, created);
+            out.push(cloned);
+            continue;
+        }
+        let local_s = start.saturating_sub(c_start);
+        let local_e = (end - c_start).min(len);
+        if is_inline_descent_wrapper(ce) {
+            out.extend(collect_clean_runs_in_range(
+                &ce.children,
+                local_s,
+                local_e,
+                alloc,
+                created,
+            ));
+        } else if (ce.kind == NodeKind::ContentControl || ce.is_wml("sdt"))
+            && let Some(idx) = sdt_content_index(ce)
+            && let Some(content) = ce.children[idx].as_element()
+        {
+            out.extend(collect_clean_runs_in_range(
+                &content.children,
+                local_s,
+                local_e,
+                alloc,
+                created,
+            ));
+        }
+    }
+    out
+}
+
+fn insert_nodes_into_children(
+    children: &[OoxmlNode],
+    offset: usize,
+    nodes_to_insert: &[OoxmlNode],
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+    depth: usize,
+) -> Result<(Vec<OoxmlNode>, bool), StoreRejection> {
+    if depth > MAX_REVIEW_DEPTH {
+        return Ok((children.to_vec(), false));
+    }
+    let mut cursor = 0usize;
+    let mut out = Vec::with_capacity(children.len() + nodes_to_insert.len());
+    let mut inserted = false;
+    let mut field_depth = 0usize;
+    let mut insert_pos = (offset == 0).then(|| {
+        children
+            .iter()
+            .position(|n| n.as_element().is_none_or(|e| !is_ppr(e)))
+            .unwrap_or(children.len())
+    });
+
+    for child in children {
+        let Some(ce) = child.as_element() else {
+            out.push(child.clone());
+            continue;
+        };
+        if inserted || is_skipped_inline(ce) {
+            out.push(child.clone());
+            continue;
+        }
+        if is_ppr(ce) {
+            out.push(child.clone());
+            if offset == 0 && insert_pos.is_none_or(|i| i < out.len()) {
+                insert_pos = Some(out.len());
+            }
+            continue;
+        }
+        let len = elem_utf16_len(ce);
+        let c_start = cursor;
+        let c_end = cursor + len;
+        cursor = c_end;
+
+        if is_run_like(ce) {
+            update_field_depth_run(ce, &mut field_depth);
+            if field_depth == 0 && offset == c_start && len > 0 {
+                out.extend(nodes_to_insert.iter().cloned());
+                out.push(child.clone());
+                inserted = true;
+            } else {
+                out.push(child.clone());
+                if field_depth == 0 && offset == c_end {
+                    insert_pos = Some(out.len());
+                }
+            }
+            continue;
+        }
+
+        if offset > c_start && offset < c_end {
+            let local_offset = offset - c_start;
+            if is_ins_or_moveto_wrapper(ce) {
+                let (left, right) =
+                    split_container_at_mode(ce, local_offset, true, builder, alloc)?;
+                if let Some(l) = left {
+                    out.push(OoxmlNode::Element(l));
+                }
+                out.extend(nodes_to_insert.iter().cloned());
+                if let Some(r) = right {
+                    out.push(OoxmlNode::Element(r));
+                }
+                inserted = true;
+                continue;
+            }
+            if ce.kind == NodeKind::Hyperlink
+                || ce.kind == NodeKind::FldSimple
+                || is_transparent_inline_wrapper(ce)
+            {
+                let (nested, did) = insert_nodes_into_children(
+                    &ce.children,
+                    local_offset,
+                    nodes_to_insert,
+                    builder,
+                    alloc,
+                    depth + 1,
+                )?;
+                out.push(OoxmlNode::Element(ce.with_children(nested)));
+                inserted = did;
+                continue;
+            }
+            if (ce.kind == NodeKind::ContentControl || ce.is_wml("sdt"))
+                && field_depth == 0
+                && let Some(idx) = sdt_content_index(ce)
+                && let Some(content) = ce.children[idx].as_element()
+            {
+                let (nested, did) = insert_nodes_into_children(
+                    &content.children,
+                    local_offset,
+                    nodes_to_insert,
+                    builder,
+                    alloc,
+                    depth + 1,
+                )?;
+                let mut next_sdt = ce.children.to_vec();
+                next_sdt[idx] = OoxmlNode::Element(content.with_children(nested));
+                out.push(OoxmlNode::Element(ce.with_children(next_sdt)));
+                inserted = did;
+                continue;
+            }
+        }
+
+        out.push(child.clone());
+        if field_depth == 0 && offset == c_end {
+            insert_pos = Some(out.len());
+        }
+    }
+
+    if !inserted && (depth == 0 || offset <= cursor) {
+        let pos = insert_pos.unwrap_or(out.len());
+        for (i, n) in nodes_to_insert.iter().enumerate() {
+            out.insert(pos + i, n.clone());
+        }
+        inserted = true;
+    }
+    Ok((out, inserted))
+}
+
+struct MoveReplaceCtx<'a> {
+    replacement: &'a [OoxmlNode],
+    inserted: bool,
+    deleted: &'a mut Vec<NodeId>,
+}
+
+fn replace_range_in_children_with_nodes(
+    children: &[OoxmlNode],
+    start: usize,
+    end: usize,
+    ctx: &mut MoveReplaceCtx<'_>,
+) -> Vec<OoxmlNode> {
+    let mut cursor = 0usize;
+    let mut out = Vec::with_capacity(children.len() + ctx.replacement.len());
+
+    for child in children {
+        let Some(ce) = child.as_element() else {
+            out.push(child.clone());
+            continue;
+        };
+        if is_skipped_inline(ce) {
+            out.push(child.clone());
+            continue;
+        }
+        let len = elem_utf16_len(ce);
+        let c_start = cursor;
+        let c_end = cursor + len;
+        cursor = c_end;
+
+        if len == 0 || c_end <= start || c_start >= end {
+            out.push(child.clone());
+            continue;
+        }
+        if is_run_like(ce) {
+            collect_subtree_ids(ce, ctx.deleted);
+            if !ctx.inserted {
+                out.extend(ctx.replacement.iter().cloned());
+                ctx.inserted = true;
+            }
+            continue;
+        }
+
+        let local_s = start.saturating_sub(c_start);
+        let local_e = (end - c_start).min(len);
+        if is_ins_or_moveto_wrapper(ce)
+            || ce.kind == NodeKind::Hyperlink
+            || ce.kind == NodeKind::FldSimple
+            || is_transparent_inline_wrapper(ce)
+        {
+            let nested = replace_range_in_children_with_nodes(&ce.children, local_s, local_e, ctx);
+            let has_kept = nested
+                .iter()
+                .any(|n| n.as_element().is_some_and(|e| !is_rpr(e) && !is_ppr(e)));
+            if has_kept || !is_ins_or_moveto_wrapper(ce) {
+                out.push(OoxmlNode::Element(ce.with_children(nested)));
+            } else {
+                ctx.deleted.push(ce.id);
+            }
+        } else if (ce.kind == NodeKind::ContentControl || ce.is_wml("sdt"))
+            && let Some(idx) = sdt_content_index(ce)
+            && let Some(content) = ce.children[idx].as_element()
+        {
+            let nested =
+                replace_range_in_children_with_nodes(&content.children, local_s, local_e, ctx);
+            let mut next_sdt = ce.children.to_vec();
+            next_sdt[idx] = OoxmlNode::Element(content.with_children(nested));
+            out.push(OoxmlNode::Element(ce.with_children(next_sdt)));
+        } else {
+            out.push(child.clone());
+        }
+    }
+    out
+}
+
+fn build_move_nodes(
+    runs: &[Arc<OoxmlElement>],
+    req: &MoveTrackedRangeReq<'_>,
+    do_not_track_moves: bool,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+    created: &mut Vec<NodeId>,
+) -> (Vec<OoxmlNode>, Vec<OoxmlNode>) {
+    let del_runs: Vec<OoxmlNode> = runs
+        .iter()
+        .map(|r| OoxmlNode::Element(convert_run_to_deleted(r, builder, alloc, created)))
+        .collect();
+    let ins_runs: Vec<OoxmlNode> = runs.iter().map(|r| OoxmlNode::Element(Arc::clone(r))).collect();
+
+    if do_not_track_moves {
+        let del_meta = sequential_meta(req.base_revision_id, 0, req.meta);
+        let ins_meta = sequential_meta(req.base_revision_id, 1, req.meta);
+        let del_id = alloc.alloc();
+        let ins_id = alloc.alloc();
+        created.push(del_id);
+        created.push(ins_id);
+        let del_elem = builder.elem(
+            del_id,
+            NodeKind::RevisionDelete,
+            "del",
+            del_meta.attrs(builder),
+            del_runs,
+        );
+        let ins_elem = builder.elem(
+            ins_id,
+            NodeKind::RevisionInsert,
+            "ins",
+            ins_meta.attrs(builder),
+            ins_runs,
+        );
+        return (
+            vec![OoxmlNode::Element(del_elem)],
+            vec![OoxmlNode::Element(ins_elem)],
+        );
+    }
+
+    let mf_range_meta = sequential_meta(req.base_revision_id, 0, req.meta);
+    let mf_meta = sequential_meta(req.base_revision_id, 1, req.meta);
+    let mt_range_meta = sequential_meta(req.base_revision_id, 2, req.meta);
+    let mt_meta = sequential_meta(req.base_revision_id, 3, req.meta);
+
+    let mut mf_start_attrs = vec![
+        builder.attr("id", mf_range_meta.rev_id.as_str()),
+        builder.attr("name", req.move_name),
+        builder.attr("author", mf_range_meta.author.as_str()),
+    ];
+    if !mf_range_meta.date.is_empty() {
+        mf_start_attrs.push(builder.attr("date", mf_range_meta.date.as_str()));
+    }
+    let mut mt_start_attrs = vec![
+        builder.attr("id", mt_range_meta.rev_id.as_str()),
+        builder.attr("name", req.move_name),
+        builder.attr("author", mt_range_meta.author.as_str()),
+    ];
+    if !mt_range_meta.date.is_empty() {
+        mt_start_attrs.push(builder.attr("date", mt_range_meta.date.as_str()));
+    }
+
+    let mf_s_id = alloc.alloc();
+    let mf_id = alloc.alloc();
+    let mf_e_id = alloc.alloc();
+    let mt_s_id = alloc.alloc();
+    let mt_id = alloc.alloc();
+    let mt_e_id = alloc.alloc();
+    created.extend([mf_s_id, mf_id, mf_e_id, mt_s_id, mt_id, mt_e_id]);
+
+    let mf_start = builder.elem(
+        mf_s_id,
+        NodeKind::MoveFromRangeStart,
+        "moveFromRangeStart",
+        mf_start_attrs,
+        Vec::new(),
+    );
+    let mf_elem = builder.elem(
+        mf_id,
+        NodeKind::RevisionMoveFrom,
+        "moveFrom",
+        mf_meta.attrs(builder),
+        del_runs,
+    );
+    let mf_end = builder.elem(
+        mf_e_id,
+        NodeKind::MoveFromRangeEnd,
+        "moveFromRangeEnd",
+        vec![builder.attr("id", mf_range_meta.rev_id.as_str())],
+        Vec::new(),
+    );
+
+    let mt_start = builder.elem(
+        mt_s_id,
+        NodeKind::MoveToRangeStart,
+        "moveToRangeStart",
+        mt_start_attrs,
+        Vec::new(),
+    );
+    let mt_elem = builder.elem(
+        mt_id,
+        NodeKind::RevisionMoveTo,
+        "moveTo",
+        mt_meta.attrs(builder),
+        ins_runs,
+    );
+    let mt_end = builder.elem(
+        mt_e_id,
+        NodeKind::MoveToRangeEnd,
+        "moveToRangeEnd",
+        vec![builder.attr("id", mt_range_meta.rev_id.as_str())],
+        Vec::new(),
+    );
+
+    (
+        vec![
+            OoxmlNode::Element(mf_start),
+            OoxmlNode::Element(mf_elem),
+            OoxmlNode::Element(mf_end),
+        ],
+        vec![
+            OoxmlNode::Element(mt_start),
+            OoxmlNode::Element(mt_elem),
+            OoxmlNode::Element(mt_end),
+        ],
+    )
+}
+
+fn apply_move_tracked_range(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    req: &MoveTrackedRangeReq<'_>,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    if req.source_start >= req.source_end {
+        return Err(StoreRejection::InvalidArgs(
+            "MoveTrackedRange requires source_start < source_end".to_owned(),
+        ));
+    }
+    validate_non_empty_xml("move_name", req.move_name)?;
+    if req.source_paragraph_id == req.target_paragraph_id
+        && req.target_offset > req.source_start
+        && req.target_offset < req.source_end
+    {
+        return Err(StoreRejection::InvalidArgs(
+            "cannot move range inside itself".to_owned(),
+        ));
+    }
+
+    let part = pkg
+        .part(req.part_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let src_para = require_paragraph_editable_with_revisions(
+        &part,
+        index,
+        req.source_paragraph_id,
+        req.source_start,
+        req.source_end,
+        true,
+        false,
+    )?;
+    let _ = require_paragraph_editable_with_revisions(
+        &part,
+        index,
+        req.target_paragraph_id,
+        req.target_offset,
+        req.target_offset,
+        true,
+        false,
+    )?;
+
+    let builder = WmlBuilder::for_part(&part);
+    let split_s = split_paragraph_runs_at_tracked(src_para, req.source_start, &builder, alloc)?;
+    let split_both = split_paragraph_runs_at_tracked(&split_s, req.source_end, &builder, alloc)?;
+
+    let mut created_nodes = Vec::new();
+    let mut deleted_nodes = Vec::new();
+    let runs = collect_clean_runs_in_range(
+        &split_both.children,
+        req.source_start,
+        req.source_end,
+        alloc,
+        &mut created_nodes,
+    );
+    if runs.is_empty() {
+        return Err(StoreRejection::InvalidArgs(
+            "MoveTrackedRange found no movable runs in source range".to_owned(),
+        ));
+    }
+
+    let do_not_track_moves = read_tracking_settings(pkg).do_not_track_moves;
+    let (from_nodes, to_nodes) = build_move_nodes(
+        &runs,
+        req,
+        do_not_track_moves,
+        &builder,
+        alloc,
+        &mut created_nodes,
+    );
+
+    let mut replace_ctx = MoveReplaceCtx {
+        replacement: &from_nodes,
+        inserted: false,
+        deleted: &mut deleted_nodes,
+    };
+    let src_children = replace_range_in_children_with_nodes(
+        &split_both.children,
+        req.source_start,
+        req.source_end,
+        &mut replace_ctx,
+    );
+    let updated_src = split_both.with_children(src_children);
+    let part_after_src = replace_element_in_part(&part, index, req.source_paragraph_id, updated_src)?;
+    let index_after_src = PartIndex::build(&part_after_src);
+
+    let adjusted_offset = if req.source_paragraph_id == req.target_paragraph_id
+        && req.target_offset >= req.source_end
+    {
+        req.target_offset - (req.source_end - req.source_start)
+    } else {
+        req.target_offset
+    };
+
+    let dst_para = find_element_indexed(&part_after_src, &index_after_src, req.target_paragraph_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let split_dst = split_paragraph_runs_at_tracked(dst_para, adjusted_offset, &builder, alloc)?;
+    let (dst_children, _) =
+        insert_nodes_into_children(&split_dst.children, adjusted_offset, &to_nodes, &builder, alloc, 0)?;
+    let updated_dst = split_dst.with_children(dst_children);
+    let final_part =
+        replace_element_in_part(&part_after_src, &index_after_src, req.target_paragraph_id, updated_dst)?;
+    commit_part_to_package(pkg, index, final_part);
+
+    let mut dirty_nodes = vec![req.source_paragraph_id];
+    if req.target_paragraph_id != req.source_paragraph_id {
+        dirty_nodes.push(req.target_paragraph_id);
+    }
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::TextLocal,
+        dirty_nodes,
+        created_nodes,
+        deleted_nodes,
+        touched_parts: vec![req.part_id.clone()],
+    })
+}
+
+fn require_table_editable_for_tracked<'a>(
+    part: &'a OoxmlPart,
+    index: &PartIndex,
+    table_id: NodeId,
+    check_subtree_locks: bool,
+) -> Result<&'a Arc<OoxmlElement>, StoreRejection> {
+    let tbl = find_element_indexed(part, index, table_id).ok_or(StoreRejection::NodeNotFound)?;
+    if tbl.kind != NodeKind::Table {
+        return Err(StoreRejection::InvalidOperation(
+            "target node is not a table".to_owned(),
+        ));
+    }
+    let lock = ancestor_sdt_lock(part, index, table_id);
+    if lock.content_locked
+        || lock.data_bound
+        || (check_subtree_locks && subtree_has_locked_sdt(tbl))
+    {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    Ok(tbl)
+}
+
+fn row_is_tracked_deleted(tr: &OoxmlElement) -> bool {
+    find_tr_pr(tr).is_some_and(|trpr| {
+        trpr.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .any(|c| c.is_wml("del"))
+    })
+}
+
+fn cell_is_tracked_deleted(tc: &OoxmlElement) -> bool {
+    find_tc_pr(tc).is_some_and(|tcpr| {
+        tcpr.children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .any(|c| c.is_wml("cellDel"))
+    })
+}
+
+fn convert_paragraph_runs_to_del(
+    para: &Arc<OoxmlElement>,
+    meta: &RevisionMeta,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+    created: &mut Vec<NodeId>,
+) -> Arc<OoxmlElement> {
+    let mut next_children = Vec::with_capacity(para.children.len());
+    let mut pending = Vec::new();
+    for child in &para.children {
+        let Some(ce) = child.as_element() else {
+            next_children.push(child.clone());
+            continue;
+        };
+        if is_ppr(ce) {
+            next_children.push(child.clone());
+            continue;
+        }
+        if is_run_like(ce) {
+            pending.push(convert_run_to_deleted(ce, builder, alloc, created));
+            continue;
+        }
+        if !pending.is_empty() {
+            let del_id = alloc.alloc();
+            created.push(del_id);
+            let del_children = pending.drain(..).map(OoxmlNode::Element).collect();
+            next_children.push(OoxmlNode::Element(builder.elem(
+                del_id,
+                NodeKind::RevisionDelete,
+                "del",
+                meta.attrs(builder),
+                del_children,
+            )));
+        }
+        next_children.push(child.clone());
+    }
+    if !pending.is_empty() {
+        let del_id = alloc.alloc();
+        created.push(del_id);
+        let del_children = pending.drain(..).map(OoxmlNode::Element).collect();
+        next_children.push(OoxmlNode::Element(builder.elem(
+            del_id,
+            NodeKind::RevisionDelete,
+            "del",
+            meta.attrs(builder),
+            del_children,
+        )));
+    }
+    para.with_children(next_children)
+}
+
+fn convert_cell_paragraphs_to_del(
+    cell: &Arc<OoxmlElement>,
+    meta: &RevisionMeta,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+    created: &mut Vec<NodeId>,
+) -> Arc<OoxmlElement> {
+    let next_children: Vec<OoxmlNode> = cell
+        .children
+        .iter()
+        .map(|c| match c {
+            OoxmlNode::Element(ce) if ce.kind == NodeKind::Paragraph => OoxmlNode::Element(
+                convert_paragraph_runs_to_del(ce, meta, builder, alloc, created),
+            ),
+            _ => c.clone(),
+        })
+        .collect();
+    cell.with_children(next_children)
+}
+
+fn apply_insert_table_row_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    table_id: NodeId,
+    row_index: usize,
+    meta: &RevisionMeta,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let tbl = require_table_editable_for_tracked(&part, index, table_id, false)?.clone();
+    let matrix = TableMatrix::from_table(&tbl)?;
+    if row_index > matrix.rows.len() {
+        return Err(StoreRejection::OutOfBounds);
+    }
+
+    let builder = WmlBuilder::for_part(&part);
+    let (cloned_row, mut created) = clone_row_for_insert(&matrix, row_index, &builder, alloc);
+    let ins_id = alloc.alloc();
+    created.push(ins_id);
+    let ins_elem = builder.generic_wml(ins_id, "ins", meta.attrs(&builder), Vec::new());
+    let tracked_row = update_tr_pr(
+        &cloned_row,
+        |children, _| {
+            let mut out: Vec<OoxmlNode> = children
+                .into_iter()
+                .filter(|n| {
+                    n.as_element().is_none_or(|e| {
+                        !matches!(e.local_name.as_ref(), "ins" | "del" | "trPrChange")
+                    })
+                })
+                .collect();
+            out.push(OoxmlNode::Element(ins_elem));
+            out
+        },
+        &builder,
+        alloc,
+    );
+
+    let insert_child_idx = if row_index < matrix.rows.len() {
+        matrix.rows[row_index].child_index
+    } else {
+        matrix
+            .rows
+            .last()
+            .map_or(tbl.children.len(), |r| r.child_index + 1)
+    };
+    let mut next_children = tbl.children.to_vec();
+    next_children.insert(insert_child_idx, OoxmlNode::Element(tracked_row));
+    let updated_tbl = tbl.with_children(next_children);
+    let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id],
+        created_nodes: created,
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn apply_delete_table_row_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    row_id: NodeId,
+    base_rev_id: i64,
+    meta: &RevisionMeta,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let row = find_element_indexed(&part, index, row_id).ok_or(StoreRejection::NodeNotFound)?;
+    if row.kind != NodeKind::TableRow {
+        return Err(StoreRejection::InvalidOperation(
+            "DeleteTableRowTracked target must be a table row".to_owned(),
+        ));
+    }
+    let table_id = index
+        .parent_of(row_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let tbl = require_table_editable_for_tracked(&part, index, table_id, false)?.clone();
+    let row_lock = ancestor_sdt_lock(&part, index, row_id);
+    if row_lock.content_locked || row_lock.data_bound || subtree_has_locked_sdt(row) {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    if contains_section_mark(row) {
+        return Err(StoreRejection::InvalidOperation(
+            "cannot delete table row containing section mark".to_owned(),
+        ));
+    }
+
+    let matrix = TableMatrix::from_table(&tbl)?;
+    let live_rows = matrix
+        .rows
+        .iter()
+        .filter(|r| !row_is_tracked_deleted(&r.elem))
+        .count();
+    if live_rows <= 1 && !row_is_tracked_deleted(row) {
+        return Err(StoreRejection::BlockRequired);
+    }
+
+    let same_author_ins = find_tr_pr(row).is_some_and(|trpr| {
+        trpr.children.iter().filter_map(OoxmlNode::as_element).any(|c| {
+            c.is_wml("ins") && c.wml_attr("author") == Some(meta.author.as_str())
+        })
+    });
+    let builder = WmlBuilder::for_part(&part);
+    if same_author_ins && matrix.rows.len() > 1 {
+        let updated_tbl = remove_rows_from_table(&tbl, &BTreeSet::from([row_id]), &builder, alloc)?;
+        let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+        commit_part_to_package(pkg, index, updated_part);
+        return Ok(AppliedOpSummary {
+            impact: ImpactClass::FlowStructural,
+            dirty_nodes: vec![table_id],
+            created_nodes: Vec::new(),
+            deleted_nodes: vec![row_id],
+            touched_parts: vec![target_part.clone()],
+        });
+    }
+
+    let mut created = Vec::new();
+    let del_id = alloc.alloc();
+    created.push(del_id);
+    let row_del_elem = builder.generic_wml(del_id, "del", meta.attrs(&builder), Vec::new());
+    let mut updated_row = update_tr_pr(
+        row,
+        |children, _| {
+            let mut out: Vec<OoxmlNode> = children
+                .into_iter()
+                .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("del")))
+                .collect();
+            out.push(OoxmlNode::Element(row_del_elem));
+            out
+        },
+        &builder,
+        alloc,
+    );
+
+    let mut next_offset = 1i64;
+    let next_row_children: Vec<OoxmlNode> = updated_row
+        .children
+        .iter()
+        .map(|c| match c {
+            OoxmlNode::Element(ce) if ce.kind == NodeKind::TableCell => {
+                let cell_meta = sequential_meta(base_rev_id, next_offset, meta);
+                next_offset += 1;
+                OoxmlNode::Element(convert_cell_paragraphs_to_del(
+                    ce,
+                    &cell_meta,
+                    &builder,
+                    alloc,
+                    &mut created,
+                ))
+            }
+            _ => c.clone(),
+        })
+        .collect();
+    updated_row = updated_row.with_children(next_row_children);
+
+    let updated_part = replace_element_in_part(&part, index, row_id, updated_row)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id, row_id],
+        created_nodes: created,
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn apply_insert_table_cell_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    req: &InsertTableCellTrackedReq<'_>,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    if let Some(w) = req.width_twips
+        && !(1..=MAX_PAGE_SIZE_TWIPS).contains(&w)
+    {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "cell width {w} must be in 1..={MAX_PAGE_SIZE_TWIPS}"
+        )));
+    }
+    let part = pkg
+        .part(req.part_id)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let row = find_element_indexed(&part, index, req.row_id).ok_or(StoreRejection::NodeNotFound)?;
+    if row.kind != NodeKind::TableRow {
+        return Err(StoreRejection::InvalidOperation(
+            "InsertTableCellTracked target must be a table row".to_owned(),
+        ));
+    }
+    let table_id = index
+        .parent_of(req.row_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let tbl = require_table_editable_for_tracked(&part, index, table_id, false)?.clone();
+    let row_lock = ancestor_sdt_lock(&part, index, req.row_id);
+    if row_lock.content_locked || row_lock.data_bound {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+
+    let matrix = TableMatrix::from_table(&tbl)?;
+    let row_info = matrix
+        .rows
+        .iter()
+        .find(|r| r.elem.id == req.row_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    if req.cell_index > row_info.cells.len() {
+        return Err(StoreRejection::OutOfBounds);
+    }
+    let width = req.width_twips.unwrap_or_else(|| {
+        let col = row_info
+            .cells
+            .get(req.cell_index)
+            .or_else(|| row_info.cells.last())
+            .map_or(0, |c| c.col_start);
+        matrix.grid_widths.get(col).copied().unwrap_or(2_400)
+    });
+
+    let builder = WmlBuilder::for_part(&part);
+    let template_tc = row_info
+        .cells
+        .get(req.cell_index)
+        .or_else(|| row_info.cells.last())
+        .map(|c| c.elem.as_ref());
+    let mut new_cell = build_empty_cell(width, template_tc, None, 1, &builder, alloc);
+    let mut created = Vec::new();
+    collect_subtree_ids(&new_cell, &mut created);
+
+    let cell_ins_id = alloc.alloc();
+    created.push(cell_ins_id);
+    let cell_ins =
+        builder.generic_wml(cell_ins_id, "cellIns", req.meta.attrs(&builder), Vec::new());
+    new_cell = update_tc_pr(
+        &new_cell,
+        |mut children, _| {
+            children.push(OoxmlNode::Element(cell_ins));
+            children
+        },
+        &builder,
+        alloc,
+    );
+
+    let mut next_cells: Vec<Arc<OoxmlElement>> =
+        row_info.cells.iter().map(|c| Arc::clone(&c.elem)).collect();
+    next_cells.insert(req.cell_index, new_cell);
+    let mut next_tr_children = Vec::with_capacity(row.children.len() + 1);
+    let mut inserted = false;
+    let mut cell_pos = 0usize;
+    for child in &row.children {
+        if child
+            .as_element()
+            .is_some_and(|e| e.kind == NodeKind::TableCell)
+        {
+            if cell_pos == req.cell_index {
+                next_tr_children.push(OoxmlNode::Element(Arc::clone(&next_cells[req.cell_index])));
+                inserted = true;
+            }
+            next_tr_children.push(child.clone());
+            cell_pos += 1;
+        } else {
+            next_tr_children.push(child.clone());
+        }
+    }
+    if !inserted {
+        next_tr_children.push(OoxmlNode::Element(Arc::clone(&next_cells[req.cell_index])));
+    }
+    let updated_row = row.with_children(next_tr_children);
+
+    let mut updated_tbl = tbl.with_children(
+        tbl.children
+            .iter()
+            .map(|c| match c {
+                OoxmlNode::Element(ce) if ce.id == req.row_id => {
+                    OoxmlNode::Element(Arc::clone(&updated_row))
+                }
+                _ => c.clone(),
+            })
+            .collect(),
+    );
+    let new_row_cols = row_info.cells.iter().map(|c| c.col_span).sum::<usize>() + 1;
+    if new_row_cols > matrix.grid_widths.len() {
+        let mut widths = matrix.grid_widths.clone();
+        while widths.len() < new_row_cols {
+            widths.push(width);
+        }
+        updated_tbl = replace_tbl_grid(&updated_tbl, &widths, &builder, alloc);
+    }
+
+    let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id, req.row_id],
+        created_nodes: created,
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![req.part_id.clone()],
+    })
+}
+
+fn apply_delete_table_cell_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    cell_id: NodeId,
+    _base_rev_id: i64,
+    meta: &RevisionMeta,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let cell = find_element_indexed(&part, index, cell_id).ok_or(StoreRejection::NodeNotFound)?;
+    if cell.kind != NodeKind::TableCell {
+        return Err(StoreRejection::InvalidOperation(
+            "DeleteTableCellTracked target must be a table cell".to_owned(),
+        ));
+    }
+    let row_id = index
+        .parent_of(cell_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let table_id = index
+        .parent_of(row_id)
+        .ok_or(StoreRejection::NodeNotFound)?;
+    let tbl = require_table_editable_for_tracked(&part, index, table_id, false)?.clone();
+    let row = find_element_indexed(&part, index, row_id).ok_or(StoreRejection::NodeNotFound)?;
+    let lock = ancestor_sdt_lock(&part, index, cell_id);
+    if lock.content_locked || lock.data_bound || subtree_has_locked_sdt(cell) {
+        return Err(StoreRejection::ContentControlLocked);
+    }
+    if contains_section_mark(cell) {
+        return Err(StoreRejection::InvalidOperation(
+            "cannot delete table cell containing section mark".to_owned(),
+        ));
+    }
+
+    let live_cells = row
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| e.kind == NodeKind::TableCell && !cell_is_tracked_deleted(e))
+        .count();
+    if live_cells <= 1 && !cell_is_tracked_deleted(cell) {
+        return Err(StoreRejection::BlockRequired);
+    }
+
+    let same_author_ins = find_tc_pr(cell).is_some_and(|tcpr| {
+        tcpr.children.iter().filter_map(OoxmlNode::as_element).any(|c| {
+            c.is_wml("cellIns") && c.wml_attr("author") == Some(meta.author.as_str())
+        })
+    });
+    let builder = WmlBuilder::for_part(&part);
+    if same_author_ins {
+        let updated_tbl =
+            remove_cells_from_table(&tbl, &BTreeSet::from([cell_id]), &builder, alloc)?;
+        let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+        commit_part_to_package(pkg, index, updated_part);
+        return Ok(AppliedOpSummary {
+            impact: ImpactClass::FlowStructural,
+            dirty_nodes: vec![table_id, row_id],
+            created_nodes: Vec::new(),
+            deleted_nodes: vec![cell_id],
+            touched_parts: vec![target_part.clone()],
+        });
+    }
+
+    let mut created = Vec::new();
+    let del_id = alloc.alloc();
+    created.push(del_id);
+    let cell_del = builder.generic_wml(del_id, "cellDel", meta.attrs(&builder), Vec::new());
+    let mut updated_cell = update_tc_pr(
+        cell,
+        |children, _| {
+            let mut out: Vec<OoxmlNode> = children
+                .into_iter()
+                .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("cellDel")))
+                .collect();
+            out.push(OoxmlNode::Element(cell_del));
+            out
+        },
+        &builder,
+        alloc,
+    );
+    updated_cell = convert_cell_paragraphs_to_del(&updated_cell, meta, &builder, alloc, &mut created);
+
+    let updated_part = replace_element_in_part(&part, index, cell_id, updated_cell)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id, row_id, cell_id],
+        created_nodes: created,
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn clean_tcpr_snapshot_children(tcpr: &OoxmlElement, alloc: &mut NodeIdAllocator) -> Vec<OoxmlNode> {
+    tcpr.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| {
+            !(e.namespace == XmlNamespace::Wml
+                && matches!(
+                    e.local_name.as_ref(),
+                    "tcPrChange" | "cellIns" | "cellDel" | "cellMerge"
+                ))
+        })
+        .map(|e| OoxmlNode::Element(clone_subtree_fresh_ids(e, alloc)))
+        .collect()
+}
+
+fn attach_cell_merge_elem(
+    tc: &OoxmlElement,
+    new_vmerge: VMergeKind,
+    prior_vmerge: Option<VMergeKind>,
+    meta: &RevisionMeta,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> (Arc<OoxmlElement>, NodeId) {
+    let updated_tc = with_tc_w_and_span(tc, None, None, Some(Some(new_vmerge)), builder, alloc);
+    let merge_id = alloc.alloc();
+    let mut attrs = meta.attrs(builder);
+    attrs.push(builder.attr(
+        "vMerge",
+        match new_vmerge {
+            VMergeKind::Restart => "rest",
+            VMergeKind::Continue => "cont",
+        },
+    ));
+    if let Some(orig) = prior_vmerge {
+        attrs.push(builder.attr(
+            "vMergeOrig",
+            match orig {
+                VMergeKind::Restart => "rest",
+                VMergeKind::Continue => "cont",
+            },
+        ));
+    }
+    let cm_elem = builder.generic_wml(merge_id, "cellMerge", attrs, Vec::new());
+    let final_tc = update_tc_pr(
+        &updated_tc,
+        |children, _| {
+            let mut out: Vec<OoxmlNode> = children
+                .into_iter()
+                .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("cellMerge")))
+                .collect();
+            out.push(OoxmlNode::Element(cm_elem));
+            out
+        },
+        builder,
+        alloc,
+    );
+    (final_tc, merge_id)
+}
+
+fn attach_tc_pr_change(
+    tc: &Arc<OoxmlElement>,
+    prior_tc_pr: Option<&Arc<OoxmlElement>>,
+    meta: &RevisionMeta,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let snap_children = prior_tc_pr
+        .map_or_else(Vec::new, |p| clean_tcpr_snapshot_children(p, alloc));
+    let snap = builder.generic_wml(alloc.alloc(), "tcPr", Vec::new(), snap_children);
+    let chg = builder.generic_wml(
+        alloc.alloc(),
+        "tcPrChange",
+        meta.attrs(builder),
+        vec![OoxmlNode::Element(snap)],
+    );
+    update_tc_pr(
+        tc,
+        |children, _| {
+            let mut out: Vec<OoxmlNode> = children
+                .into_iter()
+                .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("tcPrChange")))
+                .collect();
+            out.push(OoxmlNode::Element(chg));
+            out
+        },
+        builder,
+        alloc,
+    )
+}
+
+fn apply_merge_table_cells_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    table_id: NodeId,
+    cell_ids: &[NodeId],
+    rev: (i64, &RevisionMeta),
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let (base_rev_id, meta) = rev;
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let tbl = require_table_editable_for_tracked(&part, index, table_id, false)?.clone();
+    let matrix = TableMatrix::from_table(&tbl)?;
+    let rect = validate_merge_rectangle(&matrix, cell_ids)?;
+    if rect.selected_anchors.len() < 2 {
+        return Ok(AppliedOpSummary {
+            impact: ImpactClass::FlowStructural,
+            dirty_nodes: Vec::new(),
+            created_nodes: Vec::new(),
+            deleted_nodes: Vec::new(),
+            touched_parts: Vec::new(),
+        });
+    }
+
+    let anchor_slot =
+        matrix.slots[rect.min_r][rect.min_c].ok_or(StoreRejection::CellsNotRectangle)?;
+    let anchor_placement = &matrix.rows[rect.min_r].cells[anchor_slot.physical_idx];
+    let anchor_cell = &anchor_placement.elem;
+    let anchor_prior_tc_pr = find_tc_pr(anchor_cell).cloned();
+
+    let mut merged_blocks: Vec<OoxmlNode> = Vec::new();
+    for (r, row) in matrix
+        .rows
+        .iter()
+        .enumerate()
+        .take(rect.max_r + 1)
+        .skip(rect.min_r)
+    {
+        for cell in &row.cells {
+            if cell.col_start < rect.min_c || cell.col_start > rect.max_c {
+                continue;
+            }
+            if contains_section_mark(&cell.elem) {
+                return Err(StoreRejection::InvalidOperation(
+                    "cannot merge cells containing section marks".to_owned(),
+                ));
+            }
+            let lock = ancestor_sdt_lock(&part, index, cell.elem.id);
+            if lock.content_locked || lock.data_bound || subtree_has_locked_sdt(&cell.elem) {
+                return Err(StoreRejection::ContentControlLocked);
+            }
+            if (r == rect.min_r && cell.elem.id == anchor_cell.id)
+                || cell.vmerge != Some(VMergeKind::Continue)
+            {
+                for b in cell_blocks(&cell.elem) {
+                    if is_meaningful_cell_block(&b) {
+                        merged_blocks.push(b);
+                    }
+                }
+            }
+        }
+    }
+
+    let builder = WmlBuilder::for_part(&part);
+    if merged_blocks.is_empty() {
+        merged_blocks.push(OoxmlNode::Element(builder.elem(
+            alloc.alloc(),
+            NodeKind::Paragraph,
+            "p",
+            Vec::new(),
+            Vec::new(),
+        )));
+    }
+
+    let span_cols = rect.max_c - rect.min_c + 1;
+    let span_rows = rect.max_r - rect.min_r + 1;
+    let merged_w = sum_grid_width(&matrix.grid_widths, rect.min_c, span_cols);
+    let track_fmt = !read_tracking_settings(pkg).do_not_track_formatting;
+    let mut next_rev_offset = 0i64;
+    let mut created = Vec::new();
+
+    let mut updated_anchor = if span_cols > anchor_placement.col_span {
+        with_tc_w_and_span(
+            anchor_cell,
+            Some(merged_w),
+            Some(span_cols),
+            None,
+            &builder,
+            alloc,
+        )
+    } else {
+        Arc::clone(anchor_cell)
+    };
+    if span_rows > 1 {
+        let cm_meta = sequential_meta(base_rev_id, next_rev_offset, meta);
+        next_rev_offset += 1;
+        let (tc_with_cm, cm_id) = attach_cell_merge_elem(
+            &updated_anchor,
+            VMergeKind::Restart,
+            anchor_placement.vmerge,
+            &cm_meta,
+            &builder,
+            alloc,
+        );
+        created.push(cm_id);
+        updated_anchor = tc_with_cm;
+    }
+    if span_cols > anchor_placement.col_span && track_fmt {
+        let fmt_meta = sequential_meta(base_rev_id, next_rev_offset, meta);
+        next_rev_offset += 1;
+        updated_anchor =
+            attach_tc_pr_change(&updated_anchor, anchor_prior_tc_pr.as_ref(), &fmt_meta, &builder, alloc);
+    }
+
+    let mut anchor_children = Vec::with_capacity(merged_blocks.len() + 1);
+    if let Some(tc_pr) = find_tc_pr(&updated_anchor) {
+        anchor_children.push(OoxmlNode::Element(Arc::clone(tc_pr)));
+    }
+    anchor_children.extend(merged_blocks);
+    let final_anchor = updated_anchor.with_children(anchor_children);
+
+    let mut new_rows = Vec::with_capacity(matrix.rows.len());
+    for (r, row) in matrix.rows.iter().enumerate() {
+        if r < rect.min_r || r > rect.max_r {
+            new_rows.push(Arc::clone(&row.elem));
+            continue;
+        }
+        let mut next_cells = Vec::with_capacity(row.cells.len());
+        let mut handled_first_col_in_row = false;
+        for cell in &row.cells {
+            let in_rect = cell.col_start >= rect.min_c && cell.col_start <= rect.max_c;
+            if !in_rect {
+                next_cells.push(Arc::clone(&cell.elem));
+                continue;
+            }
+            if !handled_first_col_in_row {
+                handled_first_col_in_row = true;
+                if r == rect.min_r {
+                    next_cells.push(Arc::clone(&final_anchor));
+                } else {
+                    let cont_meta = sequential_meta(base_rev_id, next_rev_offset, meta);
+                    next_rev_offset += 1;
+                    let empty_p = builder.elem(
+                        alloc.alloc(),
+                        NodeKind::Paragraph,
+                        "p",
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                    let mut cont_cell = with_tc_w_and_span(
+                        &cell.elem,
+                        (span_cols > cell.col_span).then_some(merged_w),
+                        (span_cols > cell.col_span).then_some(span_cols),
+                        Some(Some(VMergeKind::Continue)),
+                        &builder,
+                        alloc,
+                    );
+                    let (cont_cm, cm_id) = attach_cell_merge_elem(
+                        &cont_cell,
+                        VMergeKind::Continue,
+                        cell.vmerge,
+                        &cont_meta,
+                        &builder,
+                        alloc,
+                    );
+                    created.push(cm_id);
+                    cont_cell = cont_cm;
+                    let mut cont_children = Vec::with_capacity(2);
+                    if let Some(tc_pr) = find_tc_pr(&cont_cell) {
+                        cont_children.push(OoxmlNode::Element(Arc::clone(tc_pr)));
+                    }
+                    cont_children.push(OoxmlNode::Element(empty_p));
+                    next_cells.push(cont_cell.with_children(cont_children));
+                }
+            } else {
+                let del_meta = sequential_meta(base_rev_id, next_rev_offset, meta);
+                next_rev_offset += 1;
+                let del_id = alloc.alloc();
+                created.push(del_id);
+                let cell_del =
+                    builder.generic_wml(del_id, "cellDel", del_meta.attrs(&builder), Vec::new());
+                let marked = update_tc_pr(
+                    &cell.elem,
+                    |children, _| {
+                        let mut out: Vec<OoxmlNode> = children
+                            .into_iter()
+                            .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("cellDel")))
+                            .collect();
+                        out.push(OoxmlNode::Element(cell_del));
+                        out
+                    },
+                    &builder,
+                    alloc,
+                );
+                let marked = convert_cell_paragraphs_to_del(
+                    &marked,
+                    &del_meta,
+                    &builder,
+                    alloc,
+                    &mut created,
+                );
+                next_cells.push(marked);
+            }
+        }
+        new_rows.push(replace_cells_in_tr(&row.elem, next_cells));
+    }
+
+    let mut row_iter = new_rows.into_iter();
+    let mut next_tbl_children = Vec::with_capacity(tbl.children.len());
+    for child in &tbl.children {
+        if child
+            .as_element()
+            .is_some_and(|e| e.kind == NodeKind::TableRow)
+        {
+            if let Some(r_elem) = row_iter.next() {
+                next_tbl_children.push(OoxmlNode::Element(r_elem));
+            }
+        } else {
+            next_tbl_children.push(child.clone());
+        }
+    }
+    let updated_tbl = tbl.with_children(next_tbl_children);
+    let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id],
+        created_nodes: created,
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn clean_tbl_or_tr_snapshot_children(
+    elem: &OoxmlElement,
+    drop_locals: &[&str],
+    alloc: &mut NodeIdAllocator,
+) -> Vec<OoxmlNode> {
+    elem.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| {
+            !(e.namespace == XmlNamespace::Wml && drop_locals.contains(&e.local_name.as_ref()))
+        })
+        .map(|e| OoxmlNode::Element(clone_subtree_fresh_ids(e, alloc)))
+        .collect()
+}
+
+fn attach_pr_change_element(
+    container: &Arc<OoxmlElement>,
+    change_local: &str,
+    snapshot_elem: Arc<OoxmlElement>,
+    meta: &RevisionMeta,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let chg = builder.generic_wml(
+        alloc.alloc(),
+        change_local,
+        meta.attrs(builder),
+        vec![OoxmlNode::Element(snapshot_elem)],
+    );
+    let mut children: Vec<OoxmlNode> = container
+        .children
+        .iter()
+        .filter(|n| n.as_element().is_none_or(|e| !e.is_wml(change_local)))
+        .cloned()
+        .collect();
+    children.push(OoxmlNode::Element(chg));
+    let sorted = sort_property_children(&container.local_name, children);
+    container.with_children(sorted)
+}
+
+fn apply_set_table_properties_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    table_id: NodeId,
+    spec: &TrackedTablePropertiesSpec,
+    rev: (i64, &RevisionMeta),
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let (base_rev_id, meta) = rev;
+    let args = TablePropsArgs {
+        table_id,
+        style_id: spec.style_id.as_ref(),
+        alignment: spec.alignment,
+        width_twips: spec.width_twips,
+        borders: spec.borders.as_deref(),
+        header_row_count: spec.header_row_count,
+    };
+    validate_table_props_args(&args)?;
+
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let tbl = require_table_editable_for_tracked(&part, index, table_id, false)?.clone();
+    let matrix = TableMatrix::from_table(&tbl)?;
+    if let Some(count) = spec.header_row_count
+        && count > matrix.rows.len()
+    {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "header_row_count {count} exceeds table row count {}",
+            matrix.rows.len()
+        )));
+    }
+
+    let builder = WmlBuilder::for_part(&part);
+    let track_fmt = !read_tracking_settings(pkg).do_not_track_formatting;
+    let prior_tbl_pr = find_tbl_pr(&tbl).cloned();
+    let mut updated_tbl = mutate_tbl_pr_for_args(&tbl, &args, &builder, alloc);
+
+    let mut next_offset = 0i64;
+    if track_fmt {
+        let tbl_meta = sequential_meta(base_rev_id, next_offset, meta);
+        next_offset += 1;
+        let snap_children = prior_tbl_pr.as_ref().map_or_else(Vec::new, |p| {
+            clean_tbl_or_tr_snapshot_children(p, &["tblPrChange"], alloc)
+        });
+        let snap_pr = builder.elem(
+            alloc.alloc(),
+            NodeKind::TableProperties,
+            "tblPr",
+            Vec::new(),
+            snap_children,
+        );
+        let live_pr = find_tbl_pr(&updated_tbl).cloned().unwrap_or_else(|| {
+            builder.elem(
+                alloc.alloc(),
+                NodeKind::TableProperties,
+                "tblPr",
+                Vec::new(),
+                Vec::new(),
+            )
+        });
+        let tracked_pr =
+            attach_pr_change_element(&live_pr, "tblPrChange", snap_pr, &tbl_meta, &builder, alloc);
+        let mut next_children: Vec<OoxmlNode> = vec![OoxmlNode::Element(tracked_pr)];
+        for child in &updated_tbl.children {
+            if child
+                .as_element()
+                .is_none_or(|e| e.kind != NodeKind::TableProperties && !e.is_wml("tblPr"))
+            {
+                next_children.push(child.clone());
+            }
+        }
+        updated_tbl = updated_tbl.with_children(next_children);
+    }
+
+    if let Some(count) = spec.header_row_count {
+        let mut row_idx = 0usize;
+        let next_children: Vec<OoxmlNode> = updated_tbl
+            .children
+            .iter()
+            .map(|child| {
+                let Some(tr) = child.as_element() else {
+                    return child.clone();
+                };
+                if tr.kind != NodeKind::TableRow {
+                    return child.clone();
+                }
+                let is_header = row_idx < count;
+                row_idx += 1;
+                let prior_tr_pr = find_tr_pr(tr).cloned();
+                let mut next_tr = update_tr_pr(
+                    tr,
+                    |pr_children, alloc| {
+                        let mut filtered: Vec<OoxmlNode> = pr_children
+                            .into_iter()
+                            .filter(|n| n.as_element().is_none_or(|e| !e.is_wml("tblHeader")))
+                            .collect();
+                        if is_header {
+                            filtered.push(OoxmlNode::Element(builder.generic_wml(
+                                alloc.alloc(),
+                                "tblHeader",
+                                Vec::new(),
+                                Vec::new(),
+                            )));
+                        }
+                        filtered
+                    },
+                    &builder,
+                    alloc,
+                );
+                if track_fmt {
+                    let tr_meta = sequential_meta(base_rev_id, next_offset, meta);
+                    next_offset += 1;
+                    next_tr = attach_tr_pr_change(&next_tr, prior_tr_pr.as_ref(), &tr_meta, &builder, alloc);
+                }
+                OoxmlNode::Element(next_tr)
+            })
+            .collect();
+        updated_tbl = updated_tbl.with_children(next_children);
+    }
+
+    let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn attach_tr_pr_change(
+    tr: &Arc<OoxmlElement>,
+    prior_tr_pr: Option<&Arc<OoxmlElement>>,
+    meta: &RevisionMeta,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    let snap_children = prior_tr_pr.map_or_else(Vec::new, |p| {
+        clean_tbl_or_tr_snapshot_children(p, &["trPrChange", "ins", "del"], alloc)
+    });
+    let snap = builder.generic_wml(alloc.alloc(), "trPr", Vec::new(), snap_children);
+    let live_tr_pr = find_tr_pr(tr).cloned().unwrap_or_else(|| {
+        builder.generic_wml(alloc.alloc(), "trPr", Vec::new(), Vec::new())
+    });
+    let tracked =
+        attach_pr_change_element(&live_tr_pr, "trPrChange", snap, meta, builder, alloc);
+    let mut next_children = vec![OoxmlNode::Element(tracked)];
+    for child in &tr.children {
+        if child.as_element().is_none_or(|e| !e.is_wml("trPr")) {
+            next_children.push(child.clone());
+        }
+    }
+    tr.with_children(next_children)
+}
+
+fn apply_set_table_row_properties_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    row_ids: &[NodeId],
+    spec: &TrackedTableRowPropertiesSpec,
+    rev: (i64, &RevisionMeta),
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let (base_rev_id, meta) = rev;
+    let args = SetTableRowPropsArgs {
+        row_ids,
+        height_twips: spec.height_twips,
+        height_rule: spec.height_rule,
+        cant_split: spec.cant_split,
+        is_header: spec.is_header,
+        row_alignment: spec.row_alignment,
+        cell_h_align: spec.cell_h_align,
+        cell_v_align: spec.cell_v_align,
+    };
+    validate_row_props_args(&args)?;
+
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let mut unique_ids = Vec::with_capacity(row_ids.len());
+    let mut seen = BTreeSet::new();
+    for &rid in row_ids {
+        if seen.insert(rid) {
+            let row =
+                find_element_indexed(&part, index, rid).ok_or(StoreRejection::NodeNotFound)?;
+            if row.kind != NodeKind::TableRow {
+                return Err(StoreRejection::InvalidOperation(
+                    "SetTableRowPropertiesTracked target must be a table row".to_owned(),
+                ));
+            }
+            let lock = ancestor_sdt_lock(&part, index, rid);
+            if lock.content_locked || lock.data_bound {
+                return Err(StoreRejection::ContentControlLocked);
+            }
+            unique_ids.push(rid);
+        }
+    }
+
+    let builder = WmlBuilder::for_part(&part);
+    let track_fmt = !read_tracking_settings(pkg).do_not_track_formatting;
+    let mut updated_part = part;
+    let mut working_index = index.clone();
+    let mut next_offset = 0i64;
+    for &rid in &unique_ids {
+        let row = find_element_indexed(&updated_part, &working_index, rid)
+            .ok_or(StoreRejection::NodeNotFound)?
+            .clone();
+        let prior_tr_pr = find_tr_pr(&row).cloned();
+        let mut next_row = mutate_row_element_props(&row, &args, &builder, alloc);
+        if track_fmt {
+            let row_meta = sequential_meta(base_rev_id, next_offset, meta);
+            next_offset += 1;
+            next_row = attach_tr_pr_change(&next_row, prior_tr_pr.as_ref(), &row_meta, &builder, alloc);
+        }
+        updated_part = replace_element_in_part(&updated_part, &working_index, rid, next_row)?;
+        working_index = PartIndex::build(&updated_part);
+    }
+    *index = working_index;
+    Arc::make_mut(&mut pkg.parts).insert(updated_part.part_id.clone(), updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: unique_ids,
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn apply_set_table_cell_properties_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    cell_ids: &[NodeId],
+    spec: &TrackedTableCellPropertiesSpec,
+    rev: (i64, &RevisionMeta),
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let (base_rev_id, meta) = rev;
+    let args = SetTableCellPropsArgs {
+        cell_ids,
+        width: spec.width,
+        margins: spec.margins,
+        wrap_text: spec.wrap_text,
+        v_align: spec.v_align,
+        h_align: spec.h_align,
+    };
+    validate_cell_props_args(&args)?;
+    if cell_ids.is_empty() {
+        return Err(StoreRejection::InvalidArgs(
+            "cell_ids cannot be empty".to_owned(),
+        ));
+    }
+
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let mut unique_ids = Vec::with_capacity(cell_ids.len());
+    let mut seen = BTreeSet::new();
+    for &cid in cell_ids {
+        if seen.insert(cid) {
+            let cell =
+                find_element_indexed(&part, index, cid).ok_or(StoreRejection::NodeNotFound)?;
+            if cell.kind != NodeKind::TableCell {
+                return Err(StoreRejection::InvalidOperation(
+                    "SetTableCellPropertiesTracked target must be a table cell".to_owned(),
+                ));
+            }
+            let lock = ancestor_sdt_lock(&part, index, cid);
+            if lock.content_locked || lock.data_bound {
+                return Err(StoreRejection::ContentControlLocked);
+            }
+            unique_ids.push(cid);
+        }
+    }
+
+    let builder = WmlBuilder::for_part(&part);
+    let track_fmt = !read_tracking_settings(pkg).do_not_track_formatting;
+    let mut updated_part = part;
+    let mut working_index = index.clone();
+    let mut next_offset = 0i64;
+    for &cid in &unique_ids {
+        let cell = find_element_indexed(&updated_part, &working_index, cid)
+            .ok_or(StoreRejection::NodeNotFound)?
+            .clone();
+        let prior_tc_pr = find_tc_pr(&cell).cloned();
+        let mut next_cell = mutate_single_cell_props(&cell, &args, &builder, alloc);
+        if track_fmt {
+            let cell_meta = sequential_meta(base_rev_id, next_offset, meta);
+            next_offset += 1;
+            next_cell =
+                attach_tc_pr_change(&next_cell, prior_tc_pr.as_ref(), &cell_meta, &builder, alloc);
+        }
+        updated_part = replace_element_in_part(&updated_part, &working_index, cid, next_cell)?;
+        working_index = PartIndex::build(&updated_part);
+    }
+    *index = working_index;
+    Arc::make_mut(&mut pkg.parts).insert(updated_part.part_id.clone(), updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: unique_ids,
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
+}
+
+fn apply_set_table_column_widths_tracked(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    table_id: NodeId,
+    widths_twips: &[i32],
+    rev: (i64, &RevisionMeta),
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let (base_rev_id, meta) = rev;
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let tbl = require_table_editable_for_tracked(&part, index, table_id, false)?.clone();
+    let matrix = TableMatrix::from_table(&tbl)?;
+    if widths_twips.len() != matrix.num_cols {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "widths_twips length {} must match table column count {}",
+            widths_twips.len(),
+            matrix.num_cols
+        )));
+    }
+    for &w in widths_twips {
+        if !(1..=MAX_PAGE_SIZE_TWIPS).contains(&w) {
+            return Err(StoreRejection::InvalidArgs(format!(
+                "column width {w} must be in 1..={MAX_PAGE_SIZE_TWIPS}"
+            )));
+        }
+    }
+
+    let builder = WmlBuilder::for_part(&part);
+    let track_fmt = !read_tracking_settings(pkg).do_not_track_formatting;
+    let prior_grid = find_tbl_grid(&tbl).cloned();
+    let mut next_offset = 0i64;
+
+    let mut next_rows = Vec::with_capacity(matrix.rows.len());
+    for row in &matrix.rows {
+        let next_cells: Vec<Arc<OoxmlElement>> = row
+            .cells
+            .iter()
+            .map(|cell| {
+                let prior_tc_pr = find_tc_pr(&cell.elem).cloned();
+                let w = sum_grid_width(widths_twips, cell.col_start, cell.col_span);
+                let mut updated_cell =
+                    with_tc_w_and_span(&cell.elem, Some(w), None, None, &builder, alloc);
+                if track_fmt {
+                    let c_meta = sequential_meta(base_rev_id, next_offset, meta);
+                    next_offset += 1;
+                    updated_cell = attach_tc_pr_change(
+                        &updated_cell,
+                        prior_tc_pr.as_ref(),
+                        &c_meta,
+                        &builder,
+                        alloc,
+                    );
+                }
+                updated_cell
+            })
+            .collect();
+        next_rows.push(replace_cells_in_tr(&row.elem, next_cells));
+    }
+
+    let mut row_iter = next_rows.into_iter();
+    let mut next_tbl_children = Vec::with_capacity(tbl.children.len());
+    for child in &tbl.children {
+        if child
+            .as_element()
+            .is_some_and(|e| e.kind == NodeKind::TableRow)
+        {
+            if let Some(r_elem) = row_iter.next() {
+                next_tbl_children.push(OoxmlNode::Element(r_elem));
+            }
+        } else {
+            next_tbl_children.push(child.clone());
+        }
+    }
+    let mut updated_tbl = replace_tbl_grid(&tbl.with_children(next_tbl_children), widths_twips, &builder, alloc);
+
+    if track_fmt && let Some(live_grid) = find_tbl_grid(&updated_tbl).cloned() {
+        let grid_meta = sequential_meta(base_rev_id, next_offset, meta);
+        let snap_cols = prior_grid.as_ref().map_or_else(Vec::new, |g| {
+            clean_tbl_or_tr_snapshot_children(g, &["tblGridChange"], alloc)
+        });
+        let snap_grid = builder.elem(
+            alloc.alloc(),
+            NodeKind::TableGrid,
+            "tblGrid",
+            Vec::new(),
+            snap_cols,
+        );
+        let tracked_grid = attach_pr_change_element(
+            &live_grid,
+            "tblGridChange",
+            snap_grid,
+            &grid_meta,
+            &builder,
+            alloc,
+        );
+        let next_children: Vec<OoxmlNode> = updated_tbl
+            .children
+            .iter()
+            .map(|c| match c {
+                OoxmlNode::Element(ce) if ce.kind == NodeKind::TableGrid || ce.is_wml("tblGrid") => {
+                    OoxmlNode::Element(Arc::clone(&tracked_grid))
+                }
+                _ => c.clone(),
+            })
+            .collect();
+        updated_tbl = updated_tbl.with_children(next_children);
+    }
+
+    let updated_part = replace_element_in_part(&part, index, table_id, updated_tbl)?;
+    commit_part_to_package(pkg, index, updated_part);
+
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::FlowStructural,
+        dirty_nodes: vec![table_id],
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts: vec![target_part.clone()],
+    })
 }
 
 #[cfg(test)]
@@ -3485,5 +6222,153 @@ mod tests {
             .find(|e| e.is_wml("pgSz"))
             .unwrap();
         assert_eq!(pg_sz_rej.wml_attr("w"), Some("12240"));
+    }
+
+    #[test]
+    fn accept_reject_resolves_numbering_custom_xml_cell_revisions_del_instr_and_comments() {
+        use rocx_contracts::PartId;
+        use crate::opc::{
+            CONTENT_TYPE_COMMENTS, CONTENT_TYPE_SETTINGS, REL_TYPE_COMMENTS, REL_TYPE_SETTINGS,
+        };
+        use crate::{StoryScope, TransactionOptions, TreePackageStore};
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rId2" Type="{REL_TYPE_COMMENTS}" Target="comments.xml"/></Relationships>"#
+        );
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+              <w:p>
+                <w:pPr><w:numPr><w:numId w:val="7"/><w:numberingChange w:id="1" w:author="Alice" w:original="%1."/></w:numPr></w:pPr>
+                <w:customXmlInsRangeStart w:id="2" w:author="Alice" w:displacedByCustomXml="next"/>
+                <w:del w:id="7" w:author="Bob"><w:r><w:delInstrText>DATE</w:delInstrText></w:r></w:del>
+                <w:r><w:t xml:space="preserve">Keep</w:t></w:r>
+                <w:customXmlInsRangeEnd w:id="2" w:displacedByCustomXml="prev"/>
+              </w:p>
+              <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                  <w:tc><w:tcPr><w:cellIns w:id="3" w:author="Alice"/><w:cellMerge w:id="4" w:author="Alice" w:vMerge="rest" w:vMergeOrig="cont"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                  <w:tc><w:tcPr><w:cellDel w:id="5" w:author="Bob"/></w:tcPr><w:p><w:r><w:delText xml:space="preserve">B</w:delText></w:r></w:p></w:tc>
+                </w:tr>
+              </w:tbl>
+            </w:body></w:document>"#
+        );
+        let comments = format!(
+            r#"<w:comments xmlns:w="{WML_NS}"><w:comment w:id="10" w:author="Alice"><w:p><w:ins w:id="6" w:author="Alice"><w:r><w:t>Note</w:t></w:r></w:ins></w:p></w:comment></w:comments>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"><w:trackRevisions/></w:settings>"#);
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+            ("word/comments.xml".to_owned(), comments.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+
+        let all_ids: BTreeSet<String> = ["1", "2", "3", "4", "5", "6", "7"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+
+        // Accept all
+        let mut acc_store = TreePackageStore::new(pkg.clone());
+        acc_store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::AcceptRevisionIds {
+                    revision_ids: all_ids.clone(),
+                }],
+                TransactionOptions::default(),
+            )
+            .unwrap();
+        let acc_main = acc_store.package().main_part();
+        let acc_body = acc_main.root.children[0].as_element().unwrap();
+        let acc_tbl = acc_body.children[1].as_element().unwrap();
+        let acc_tr = acc_tbl
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("tr"))
+            .unwrap();
+        let acc_cells: Vec<_> = acc_tr
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.is_wml("tc"))
+            .collect();
+        assert_eq!(acc_cells.len(), 1, "cellDel cell removed on accept");
+        let acc_comments = acc_store
+            .package()
+            .part(&PartId::new("word/comments.xml").unwrap())
+            .unwrap();
+        let acc_comment_p = acc_comments.root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap();
+        assert_eq!(
+            crate::revision_view::project_final_paragraph_text(acc_comment_p),
+            "Note"
+        );
+        assert!(!crate::revision_view::paragraph_has_revision_markup(
+            acc_comment_p
+        ));
+        assert!(acc_store.undo().is_some());
+
+        // Reject all
+        let mut rej_store = TreePackageStore::new(pkg);
+        rej_store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::RejectRevisionIds {
+                    revision_ids: all_ids,
+                }],
+                TransactionOptions::default(),
+            )
+            .unwrap();
+        let rej_body = rej_store.package().main_part().root.children[0]
+            .as_element()
+            .unwrap();
+        let rej_p = rej_body.children[0].as_element().unwrap();
+        assert_eq!(crate::revision_view::project_final_paragraph_text(rej_p), "Keep");
+        assert!(!crate::revision_view::paragraph_has_revision_markup(rej_p));
+        let rej_tbl = rej_body.children[1].as_element().unwrap();
+        let rej_tr = rej_tbl
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("tr"))
+            .unwrap();
+        let rej_cells: Vec<_> = rej_tr
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.is_wml("tc"))
+            .collect();
+        // cellIns removed, cellDel restored
+        assert_eq!(rej_cells.len(), 1);
+        let restored_p = rej_cells[0]
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("p"))
+            .unwrap();
+        assert_eq!(
+            crate::revision_view::project_final_paragraph_text(restored_p),
+            "B"
+        );
     }
 }

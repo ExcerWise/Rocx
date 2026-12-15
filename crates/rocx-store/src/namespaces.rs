@@ -765,6 +765,12 @@ pub const CT_SETTINGS_SEQUENCE: &[&str] = &[
     "listSeparator",
 ];
 
+/// ECMA-376 §17.3.1.19 `CT_NumPr` child element sequence.
+pub const CT_NUMPR_SEQUENCE: &[&str] = &["ilvl", "numId", "numberingChange", "ins"];
+
+/// ECMA-376 §17.4.49 `CT_TblGrid` child element sequence.
+pub const CT_TBLGRID_SEQUENCE: &[&str] = &["gridCol", "tblGridChange"];
+
 /// ECMA-376 §17.7.4.18 `CT_Styles` child element sequence.
 pub const CT_STYLES_SEQUENCE: &[&str] = &["docDefaults", "latentStyles", "style"];
 
@@ -823,6 +829,8 @@ pub fn property_container_sequence(container_local: &str) -> Option<&'static [&'
         "tblPrEx" => Some(CT_TBLPREX_SEQUENCE),
         "trPr" => Some(CT_TRPR_SEQUENCE),
         "tcPr" => Some(CT_TCPR_SEQUENCE),
+        "numPr" => Some(CT_NUMPR_SEQUENCE),
+        "tblGrid" => Some(CT_TBLGRID_SEQUENCE),
         "tblCellMar" | "tcMar" => Some(CT_CELL_MAR_SEQUENCE),
         "tblBorders" => Some(CT_TBL_BORDERS_SEQUENCE),
         "tcBorders" => Some(CT_TC_BORDERS_SEQUENCE),

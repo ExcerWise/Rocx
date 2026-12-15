@@ -447,12 +447,24 @@ fn is_revision_markup_name(local: &str) -> bool {
         local,
         "ins"
             | "del"
+            | "cellIns"
+            | "cellDel"
+            | "cellMerge"
+            | "numberingChange"
             | "moveFrom"
             | "moveTo"
             | "moveFromRangeStart"
             | "moveFromRangeEnd"
             | "moveToRangeStart"
             | "moveToRangeEnd"
+            | "customXmlInsRangeStart"
+            | "customXmlInsRangeEnd"
+            | "customXmlDelRangeStart"
+            | "customXmlDelRangeEnd"
+            | "customXmlMoveFromRangeStart"
+            | "customXmlMoveFromRangeEnd"
+            | "customXmlMoveToRangeStart"
+            | "customXmlMoveToRangeEnd"
             | "rPrChange"
             | "pPrChange"
             | "tblPrChange"
@@ -536,7 +548,7 @@ fn tr_has_deleted_marker(tr: &OoxmlElement) -> bool {
 fn is_prop_container_name(local: &str) -> bool {
     matches!(
         local,
-        "pPr" | "rPr" | "tblPr" | "tblPrEx" | "trPr" | "tcPr" | "sectPr" | "tblGrid"
+        "pPr" | "rPr" | "numPr" | "tblPr" | "tblPrEx" | "trPr" | "tcPr" | "sectPr" | "tblGrid"
     )
 }
 
@@ -548,11 +560,20 @@ fn should_drop_unwrapped_residual_wml(local: &str) -> bool {
     matches!(
         local,
         "del"
+            | "delInstrText"
             | "moveFrom"
             | "moveFromRangeStart"
             | "moveFromRangeEnd"
             | "moveToRangeStart"
             | "moveToRangeEnd"
+            | "customXmlInsRangeStart"
+            | "customXmlInsRangeEnd"
+            | "customXmlDelRangeStart"
+            | "customXmlDelRangeEnd"
+            | "customXmlMoveFromRangeStart"
+            | "customXmlMoveFromRangeEnd"
+            | "customXmlMoveToRangeStart"
+            | "customXmlMoveToRangeEnd"
     )
 }
 
@@ -910,8 +931,21 @@ pub(crate) fn is_transient_wml_meta(elem: &OoxmlElement, ignore_sect_pr: bool) -
             | "rsids"
             | "ins"
             | "del"
+            | "cellIns"
+            | "cellDel"
+            | "cellMerge"
+            | "numberingChange"
+            | "delInstrText"
             | "moveFrom"
             | "moveTo"
+            | "customXmlInsRangeStart"
+            | "customXmlInsRangeEnd"
+            | "customXmlDelRangeStart"
+            | "customXmlDelRangeEnd"
+            | "customXmlMoveFromRangeStart"
+            | "customXmlMoveFromRangeEnd"
+            | "customXmlMoveToRangeStart"
+            | "customXmlMoveToRangeEnd"
             | "rPrChange"
             | "pPrChange"
             | "tblPrChange"

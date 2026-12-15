@@ -251,7 +251,7 @@ pub(crate) fn is_atom_visible(atom: &ChangeAtom, filter: &MarkupFilter) -> bool 
         return false;
     }
     match atom.kind {
-        RevisionKind::FormatChange => filter.show_formatting,
+        RevisionKind::FormatChange | RevisionKind::NumberingChange => filter.show_formatting,
         RevisionKind::Insertion
         | RevisionKind::Deletion
         | RevisionKind::MoveFrom
@@ -260,7 +260,13 @@ pub(crate) fn is_atom_visible(atom: &ChangeAtom, filter: &MarkupFilter) -> bool 
         | RevisionKind::ParagraphMarkDelete
         | RevisionKind::TableRowInsert
         | RevisionKind::TableRowDelete
-        | RevisionKind::TableCellMerge => filter.show_insertions_deletions,
+        | RevisionKind::TableCellInsert
+        | RevisionKind::TableCellDelete
+        | RevisionKind::TableCellMerge
+        | RevisionKind::CustomXmlInsert
+        | RevisionKind::CustomXmlDelete
+        | RevisionKind::CustomXmlMoveFrom
+        | RevisionKind::CustomXmlMoveTo => filter.show_insertions_deletions,
     }
 }
 
@@ -284,6 +290,8 @@ struct OpenMoveRange {
 struct PartMoveRanges {
     open_from: Vec<OpenMoveRange>,
     open_to: Vec<OpenMoveRange>,
+    open_custom_xml: Vec<(RevisionKind, String)>,
+    paired_custom_xml_ids: BTreeSet<String>,
 }
 
 struct ScannedAtom {
@@ -299,6 +307,8 @@ struct ScopeFlags {
     in_ppr: bool,
     in_ppr_rpr: bool,
     in_trpr: bool,
+    in_tcpr: bool,
+    in_numpr: bool,
     in_pr_change: bool,
     deleted_row_id: Option<NodeId>,
 }
@@ -311,6 +321,7 @@ fn collect_story_parts(pkg: &OoxmlPackage) -> Vec<&OoxmlPart> {
     let mut footers = Vec::new();
     let mut footnotes = Vec::new();
     let mut endnotes = Vec::new();
+    let mut comments = Vec::new();
     let mut extra_docs = Vec::new();
 
     if is_story_root_part(main_part) {
@@ -326,6 +337,7 @@ fn collect_story_parts(pkg: &OoxmlPackage) -> Vec<&OoxmlPart> {
             "ftr" => footers.push(part),
             "footnotes" => footnotes.push(part),
             "endnotes" => endnotes.push(part),
+            "comments" => comments.push(part),
             _ => extra_docs.push(part),
         }
     }
@@ -335,6 +347,7 @@ fn collect_story_parts(pkg: &OoxmlPackage) -> Vec<&OoxmlPart> {
     ordered.extend(footers);
     ordered.extend(footnotes);
     ordered.extend(endnotes);
+    ordered.extend(comments);
     ordered
 }
 
@@ -343,7 +356,7 @@ fn is_story_root_part(part: &OoxmlPart) -> bool {
         && part.root.namespace == XmlNamespace::Wml
         && matches!(
             part.root.local_name.as_ref(),
-            "document" | "hdr" | "ftr" | "footnotes" | "endnotes"
+            "document" | "hdr" | "ftr" | "footnotes" | "endnotes" | "comments"
         )
 }
 
@@ -513,6 +526,48 @@ fn update_move_ranges(ctx: &mut ScanContext, part_moves: &mut PartMoveRanges, el
         if let Some(pos) = target.iter().rposition(|r| r.range_id == range_id) {
             target.remove(pos);
         }
+        return;
+    }
+    update_custom_xml_ranges(part_moves, elem);
+}
+
+fn custom_xml_start_kind(local: &str) -> Option<RevisionKind> {
+    match local {
+        "customXmlInsRangeStart" => Some(RevisionKind::CustomXmlInsert),
+        "customXmlDelRangeStart" => Some(RevisionKind::CustomXmlDelete),
+        "customXmlMoveFromRangeStart" => Some(RevisionKind::CustomXmlMoveFrom),
+        "customXmlMoveToRangeStart" => Some(RevisionKind::CustomXmlMoveTo),
+        _ => None,
+    }
+}
+
+fn custom_xml_end_kind(local: &str) -> Option<RevisionKind> {
+    match local {
+        "customXmlInsRangeEnd" => Some(RevisionKind::CustomXmlInsert),
+        "customXmlDelRangeEnd" => Some(RevisionKind::CustomXmlDelete),
+        "customXmlMoveFromRangeEnd" => Some(RevisionKind::CustomXmlMoveFrom),
+        "customXmlMoveToRangeEnd" => Some(RevisionKind::CustomXmlMoveTo),
+        _ => None,
+    }
+}
+
+fn update_custom_xml_ranges(part_moves: &mut PartMoveRanges, elem: &OoxmlElement) {
+    let local = elem.local_name.as_ref();
+    let Some(range_id) = trimmed_non_empty_attr(elem, "id") else {
+        return;
+    };
+    if let Some(kind) = custom_xml_start_kind(local) {
+        part_moves.open_custom_xml.push((kind, range_id.to_owned()));
+        return;
+    }
+    if let Some(kind) = custom_xml_end_kind(local)
+        && let Some(pos) = part_moves
+            .open_custom_xml
+            .iter()
+            .rposition(|(open_kind, open_id)| *open_kind == kind && open_id == range_id)
+    {
+        part_moves.open_custom_xml.remove(pos);
+        part_moves.paired_custom_xml_ids.insert(range_id.to_owned());
     }
 }
 
@@ -539,6 +594,24 @@ fn classify_revision(elem: &OoxmlElement, scope: ScopeFlags) -> Option<RevisionK
             "del" => Some(RevisionKind::TableRowDelete),
             _ => None,
         };
+    }
+    if scope.in_tcpr {
+        return match local {
+            "cellIns" => Some(RevisionKind::TableCellInsert),
+            "cellDel" => Some(RevisionKind::TableCellDelete),
+            "cellMerge" => Some(RevisionKind::TableCellMerge),
+            _ => None,
+        };
+    }
+    if scope.in_numpr {
+        return match local {
+            "numberingChange" => Some(RevisionKind::NumberingChange),
+            "ins" => Some(RevisionKind::Insertion),
+            _ => None,
+        };
+    }
+    if let Some(kind) = custom_xml_start_kind(local) {
+        return Some(kind);
     }
     match (elem.kind, local) {
         (NodeKind::RevisionInsert, _) | (_, "ins") => Some(RevisionKind::Insertion),
@@ -575,7 +648,7 @@ fn extract_content_summary(elem: &OoxmlElement) -> String {
         if cur.kind == NodeKind::Text
             || cur.kind == NodeKind::DeletedText
             || (cur.namespace == XmlNamespace::Wml
-                && matches!(cur.local_name.as_ref(), "t" | "delText"))
+                && matches!(cur.local_name.as_ref(), "t" | "delText" | "delInstrText"))
         {
             for child in &cur.children {
                 if let Some(t) = child.as_text() {
@@ -608,9 +681,16 @@ fn build_summary_text(elem: &OoxmlElement, kind: RevisionKind) -> Box<str> {
         | RevisionKind::MoveFrom
         | RevisionKind::MoveTo => extract_content_summary(elem).into_boxed_str(),
         RevisionKind::FormatChange => format!("formatting ({})", elem.local_name).into_boxed_str(),
+        RevisionKind::NumberingChange => "numbering change".into(),
         RevisionKind::ParagraphMarkInsert | RevisionKind::ParagraphMarkDelete => "\u{00B6}".into(),
         RevisionKind::TableRowInsert | RevisionKind::TableRowDelete => "table row".into(),
+        RevisionKind::TableCellInsert => "table cell insert".into(),
+        RevisionKind::TableCellDelete => "table cell delete".into(),
         RevisionKind::TableCellMerge => "cell merge".into(),
+        RevisionKind::CustomXmlInsert => "custom XML insert".into(),
+        RevisionKind::CustomXmlDelete => "custom XML delete".into(),
+        RevisionKind::CustomXmlMoveFrom => "custom XML move from".into(),
+        RevisionKind::CustomXmlMoveTo => "custom XML move to".into(),
     }
 }
 
@@ -667,6 +747,7 @@ fn record_revision_atom(
     let deleted_row_key = if matches!(
         kind,
         RevisionKind::TableRowDelete
+            | RevisionKind::TableCellDelete
             | RevisionKind::Deletion
             | RevisionKind::ParagraphMarkDelete
             | RevisionKind::MoveFrom
@@ -707,6 +788,19 @@ fn table_row_has_deleted_marker(tr: &OoxmlElement) -> bool {
         })
 }
 
+fn table_cell_has_revision_marker(tc: &OoxmlElement) -> bool {
+    tc.children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("tcPr"))
+        .is_some_and(|tcpr| {
+            tcpr.children.iter().filter_map(OoxmlNode::as_element).any(|c| {
+                matches!(c.local_name.as_ref(), "cellIns" | "cellDel" | "cellMerge")
+                    && trimmed_non_empty_attr(c, "id").is_some()
+            })
+        })
+}
+
 fn next_scope_for_element(
     elem: &OoxmlElement,
     scope: ScopeFlags,
@@ -716,6 +810,7 @@ fn next_scope_for_element(
     let is_ppr = elem.kind == NodeKind::ParagraphProperties || elem.is_wml("pPr");
     let is_rpr = elem.kind == NodeKind::RunProperties || elem.is_wml("rPr");
     let is_tr = elem.kind == NodeKind::TableRow || elem.is_wml("tr");
+    let is_tc = elem.kind == NodeKind::TableCell || elem.is_wml("tc");
     let sdt_locked = if is_sdt_elem(elem) {
         let (_, content_locked, data_bound) = sdt_lock_flags(elem);
         content_locked || data_bound
@@ -727,6 +822,9 @@ fn next_scope_for_element(
         .or_else(|| (is_tr && table_row_has_deleted_marker(elem)).then_some(elem.id));
     let tr_locked =
         is_tr && deleted_row_id == Some(elem.id) && subtree_has_locked_sdt(elem, visited_nodes)?;
+    let tc_locked = is_tc
+        && table_cell_has_revision_marker(elem)
+        && subtree_has_locked_sdt(elem, visited_nodes)?;
 
     Ok(ScopeFlags {
         paragraph_id: if is_para {
@@ -734,10 +832,12 @@ fn next_scope_for_element(
         } else {
             scope.paragraph_id
         },
-        in_locked_sdt: scope.in_locked_sdt || sdt_locked || tr_locked,
+        in_locked_sdt: scope.in_locked_sdt || sdt_locked || tr_locked || tc_locked,
         in_ppr: is_ppr,
         in_ppr_rpr: scope.in_ppr && is_rpr,
         in_trpr: elem.is_wml("trPr"),
+        in_tcpr: elem.is_wml("tcPr"),
+        in_numpr: scope.in_ppr && elem.is_wml("numPr"),
         in_pr_change: scope.in_pr_change
             || (elem.namespace == XmlNamespace::Wml && is_property_change_local(&elem.local_name)),
         deleted_row_id,
@@ -1270,5 +1370,93 @@ mod tests {
             RevisionInventory::scan(&pkg_nested_sdt),
             Err(ReviewError::ResourceLimitExceeded(_))
         ));
+    }
+
+    #[test]
+    fn inventory_scans_cell_numbering_custom_xml_del_instr_and_comments_with_filters() {
+        use rocx_store::{CONTENT_TYPE_COMMENTS, REL_TYPE_COMMENTS};
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/><Relationship Id="rId3" Type="{REL_TYPE_COMMENTS}" Target="comments.xml"/></Relationships>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+              <w:p>
+                <w:pPr><w:numPr><w:numberingChange w:id="1" w:author="Alice" w:original="%1."/></w:numPr></w:pPr>
+                <w:customXmlInsRangeStart w:id="2" w:author="Alice" w:displacedByCustomXml="next"/>
+                <w:customXmlDelRangeStart w:id="3" w:author="Bob"/>
+                <w:customXmlMoveFromRangeStart w:id="4" w:author="Carol"/>
+                <w:customXmlMoveToRangeStart w:id="5" w:author="Carol"/>
+                <w:del w:id="6" w:author="Bob"><w:r><w:delInstrText>MERGEFIELD Name</w:delInstrText></w:r></w:del>
+                <w:customXmlInsRangeEnd w:id="2" w:displacedByCustomXml="prev"/>
+                <w:customXmlDelRangeEnd w:id="3"/>
+                <w:customXmlMoveFromRangeEnd w:id="4"/>
+                <w:customXmlMoveToRangeEnd w:id="5"/>
+              </w:p>
+              <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                  <w:tc><w:tcPr><w:cellIns w:id="7" w:author="Alice"/></w:tcPr><w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>LockedCell</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc>
+                </w:tr>
+              </w:tbl>
+              <w:sectPr/>
+            </w:body></w:document>"#
+        );
+        let comments = format!(
+            r#"<w:comments xmlns:w="{WML_NS}"><w:comment w:id="1" w:author="Alice"><w:p><w:ins w:id="8" w:author="Alice"><w:r><w:t>ReplyEdit</w:t></w:r></w:ins></w:p></w:comment></w:comments>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings.as_bytes()),
+            ("word/comments.xml".to_owned(), comments.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let inv = RevisionInventory::scan(&pkg).unwrap();
+        let kinds: Vec<RevisionKind> = inv.groups.iter().map(|g| g.primary_kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                RevisionKind::NumberingChange,
+                RevisionKind::CustomXmlInsert,
+                RevisionKind::CustomXmlDelete,
+                RevisionKind::CustomXmlMoveFrom,
+                RevisionKind::CustomXmlMoveTo,
+                RevisionKind::Deletion,
+                RevisionKind::TableCellInsert,
+                RevisionKind::Insertion,
+            ]
+        );
+        assert!(inv.groups[5].atoms[0].summary_text().contains("MERGEFIELD"));
+        assert!(inv.groups[6].locked, "locked SDT in cell marks cellIns locked");
+        assert_eq!(
+            inv.groups[7].primary_part_id,
+            PartId::new("word/comments.xml").unwrap()
+        );
+
+        let no_fmt = MarkupFilter {
+            show_formatting: false,
+            ..MarkupFilter::default()
+        };
+        assert!(!inv.groups.iter().any(|g| {
+            g.primary_kind == RevisionKind::NumberingChange && g.is_visible(&no_fmt)
+        }));
     }
 }

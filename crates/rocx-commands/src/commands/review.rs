@@ -20,10 +20,10 @@ use rocx_review::{
 use rocx_store::ops::find_element_in_part;
 use rocx_store::{
     DocumentProtectionEdit, NodeKind, NoteKind, OoxmlElement, OoxmlPackage, OoxmlPart,
-    REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER, StoreRejection,
-    StoryScope, TargetMode, TransactionOptions, TreeDocOp, is_valid_xml_text, part_name_key,
-    project_final_paragraph_text, read_document_protection, read_embedded_object_summary,
-    read_tracking_settings,
+    REL_TYPE_COMMENTS, REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER,
+    StoreRejection, StoryScope, TargetMode, TransactionOptions, TreeDocOp, is_valid_xml_text,
+    part_name_key, project_final_paragraph_text, read_document_protection,
+    read_embedded_object_summary, read_tracking_settings,
 };
 use serde_json::{Map, Value, json};
 
@@ -2475,6 +2475,9 @@ fn story_scope_for_part_id(pkg: &OoxmlPackage, part_id: &PartId) -> Option<Story
                     note_kind: NoteKind::Endnote,
                 });
             }
+            REL_TYPE_COMMENTS => {
+                return Some(StoryScope::Comments);
+            }
             _ => {}
         }
     }
@@ -2485,6 +2488,7 @@ fn story_scope_for_part_id(pkg: &OoxmlPackage, part_id: &PartId) -> Option<Story
         "word/endnotes.xml" => Some(StoryScope::NotesPart {
             note_kind: NoteKind::Endnote,
         }),
+        "word/comments.xml" => Some(StoryScope::Comments),
         _ => None,
     }
 }
@@ -2613,6 +2617,13 @@ const fn revision_kind_str(kind: RevisionKind) -> &'static str {
         RevisionKind::TableRowInsert => "tableRowInsert",
         RevisionKind::TableRowDelete => "tableRowDelete",
         RevisionKind::TableCellMerge => "tableCellMerge",
+        RevisionKind::TableCellInsert => "tableCellInsert",
+        RevisionKind::TableCellDelete => "tableCellDelete",
+        RevisionKind::NumberingChange => "numberingChange",
+        RevisionKind::CustomXmlInsert => "customXmlInsert",
+        RevisionKind::CustomXmlDelete => "customXmlDelete",
+        RevisionKind::CustomXmlMoveFrom => "customXmlMoveFrom",
+        RevisionKind::CustomXmlMoveTo => "customXmlMoveTo",
     }
 }
 

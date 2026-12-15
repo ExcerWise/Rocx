@@ -161,6 +161,8 @@ pub(crate) fn sort_property_children(
         "tblPrEx" => "tblPrExChange",
         "trPr" => "trPrChange",
         "tcPr" => "tcPrChange",
+        "tblGrid" => "tblGridChange",
+        "numPr" => "ins",
         _ => "rPrChange",
     };
     let change_rank = property_order_rank(container_local, &XmlNamespace::Wml, change_local)

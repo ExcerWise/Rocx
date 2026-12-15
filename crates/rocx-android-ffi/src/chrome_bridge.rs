@@ -720,6 +720,10 @@ fn story_part_ref<'a>(
             let pid = rocx_contracts::PartId::new(name).ok()?;
             pkg.part(&pid)
         }
+        StoryScope::Comments => {
+            let pid = rocx_contracts::PartId::new("word/comments.xml").ok()?;
+            pkg.part(&pid)
+        }
     }
 }
 
@@ -834,6 +838,13 @@ const fn revision_kind_str(kind: RevisionKind) -> &'static str {
         RevisionKind::TableRowInsert => "tableRowInsert",
         RevisionKind::TableRowDelete => "tableRowDelete",
         RevisionKind::TableCellMerge => "tableCellMerge",
+        RevisionKind::TableCellInsert => "tableCellInsert",
+        RevisionKind::TableCellDelete => "tableCellDelete",
+        RevisionKind::NumberingChange => "numberingChange",
+        RevisionKind::CustomXmlInsert => "customXmlInsert",
+        RevisionKind::CustomXmlDelete => "customXmlDelete",
+        RevisionKind::CustomXmlMoveFrom => "customXmlMoveFrom",
+        RevisionKind::CustomXmlMoveTo => "customXmlMoveTo",
     }
 }
 

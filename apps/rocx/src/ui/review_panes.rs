@@ -25,8 +25,9 @@ use rocx_paint_ir::author_markup_color;
 use rocx_review::{ChangeAtom, ChangeGroup, CommentService, CommentThread, RevisionInventory};
 use rocx_store::ops::find_element_in_part;
 use rocx_store::{
-    NodeKind, NoteKind, OoxmlElement, OoxmlPackage, OoxmlPart, REL_TYPE_ENDNOTES, REL_TYPE_FOOTER,
-    REL_TYPE_FOOTNOTES, REL_TYPE_HEADER, StoryScope, TargetMode, part_name_key,
+    NodeKind, NoteKind, OoxmlElement, OoxmlPackage, OoxmlPart, REL_TYPE_COMMENTS,
+    REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER, StoryScope,
+    TargetMode, part_name_key,
 };
 use serde_json::json;
 
@@ -95,7 +96,10 @@ const REVIEW_PANE_I18N_KEYS: &[&str] = &[
     "revisions.paragraphMarkDeleted",
     "revisions.paragraphMarkInserted",
     "revisions.runPropertiesChanged",
+    "revisions.structuralDetails.cellDelete",
+    "revisions.structuralDetails.cellInsert",
     "revisions.structuralDetails.cellMerge",
+    "revisions.structuralDetails.numberingInsert",
     "revisions.structuralDetails.rowDelete",
     "revisions.structuralDetails.rowInsert",
 ];
@@ -1790,15 +1794,18 @@ const fn rgba_to_hex(color: rocx_paint_ir::Rgba8) -> u32 {
 
 const fn revision_kind_label_key(kind: RevisionKind) -> &'static str {
     match kind {
-        RevisionKind::Insertion => "review.inserted",
-        RevisionKind::Deletion => "review.deleted",
-        RevisionKind::MoveFrom => "review.movedFrom",
-        RevisionKind::MoveTo => "review.movedTo",
+        RevisionKind::Insertion | RevisionKind::CustomXmlInsert => "review.inserted",
+        RevisionKind::Deletion | RevisionKind::CustomXmlDelete => "review.deleted",
+        RevisionKind::MoveFrom | RevisionKind::CustomXmlMoveFrom => "review.movedFrom",
+        RevisionKind::MoveTo | RevisionKind::CustomXmlMoveTo => "review.movedTo",
         RevisionKind::FormatChange => "revisions.runPropertiesChanged",
+        RevisionKind::NumberingChange => "revisions.structuralDetails.numberingInsert",
         RevisionKind::ParagraphMarkInsert => "revisions.paragraphMarkInserted",
         RevisionKind::ParagraphMarkDelete => "revisions.paragraphMarkDeleted",
         RevisionKind::TableRowInsert => "revisions.structuralDetails.rowInsert",
         RevisionKind::TableRowDelete => "revisions.structuralDetails.rowDelete",
+        RevisionKind::TableCellInsert => "revisions.structuralDetails.cellInsert",
+        RevisionKind::TableCellDelete => "revisions.structuralDetails.cellDelete",
         RevisionKind::TableCellMerge => "revisions.structuralDetails.cellMerge",
     }
 }
@@ -1825,6 +1832,7 @@ fn story_badge_key(pkg: &OoxmlPackage, part_id: &PartId) -> &'static str {
         Some(StoryScope::NotesPart {
             note_kind: NoteKind::Endnote,
         }) => "navigation.goTo.places.endnote",
+        Some(StoryScope::Comments) => "common.comment",
         None => {
             let key = part_name_key(part_id.as_str());
             if key.contains("footer") {
@@ -1835,6 +1843,8 @@ fn story_badge_key(pkg: &OoxmlPackage, part_id: &PartId) -> &'static str {
                 "navigation.goTo.places.footnote"
             } else if key.contains("endnote") {
                 "navigation.goTo.places.endnote"
+            } else if key.contains("comment") {
+                "common.comment"
             } else {
                 "navigation.goTo.groups.body"
             }
@@ -1911,6 +1921,9 @@ fn story_scope_for_part_id(pkg: &OoxmlPackage, part_id: &PartId) -> Option<Story
                     note_kind: NoteKind::Endnote,
                 });
             }
+            REL_TYPE_COMMENTS => {
+                return Some(StoryScope::Comments);
+            }
             _ => {}
         }
     }
@@ -1921,6 +1934,7 @@ fn story_scope_for_part_id(pkg: &OoxmlPackage, part_id: &PartId) -> Option<Story
         "word/endnotes.xml" => Some(StoryScope::NotesPart {
             note_kind: NoteKind::Endnote,
         }),
+        "word/comments.xml" => Some(StoryScope::Comments),
         _ => None,
     }
 }

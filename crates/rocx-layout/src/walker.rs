@@ -182,9 +182,14 @@ fn is_revision_author_elem(elem: &OoxmlElement) -> bool {
                 | "tcPrChange"
                 | "sectPrChange"
                 | "tblGridChange"
+                | "numberingChange"
                 | "cellIns"
                 | "cellDel"
                 | "cellMerge"
+                | "customXmlInsRangeStart"
+                | "customXmlDelRangeStart"
+                | "customXmlMoveFromRangeStart"
+                | "customXmlMoveToRangeStart"
         ))
 }
 

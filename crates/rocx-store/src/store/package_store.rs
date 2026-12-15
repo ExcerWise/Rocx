@@ -10,8 +10,8 @@ use rocx_contracts::{
 
 use crate::errors::{StoreError, StoreRejection};
 use crate::opc::{
-    PackageKind, REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER,
-    TargetMode,
+    PackageKind, REL_TYPE_COMMENTS, REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES,
+    REL_TYPE_HEADER, TargetMode,
 };
 use crate::ops::{ImpactClass, LifecycleOp, TreeDocOp};
 use crate::package::OoxmlPackage;
@@ -51,6 +51,7 @@ pub struct TreePackageStore {
     body: TreeDocumentStore,
     header_footer_stores: BTreeMap<String, TreeDocumentStore>,
     notes_stores: BTreeMap<NoteKind, TreeDocumentStore>,
+    comments_store: Option<TreeDocumentStore>,
     undo_order: VecDeque<PackageUndoEntry>,
     redo_order: Vec<PackageUndoEntry>,
     revision: RevisionId,
@@ -68,6 +69,7 @@ impl TreePackageStore {
             body,
             header_footer_stores: BTreeMap::new(),
             notes_stores: BTreeMap::new(),
+            comments_store: None,
             undo_order: VecDeque::new(),
             redo_order: Vec::new(),
             revision: RevisionId(0),
@@ -86,6 +88,9 @@ impl TreePackageStore {
         }
         for store in self.notes_stores.values_mut() {
             store.set_signature_provider(provider.clone());
+        }
+        if let Some(store) = self.comments_store.as_mut() {
+            store.set_signature_provider(provider);
         }
     }
 
@@ -114,7 +119,12 @@ impl TreePackageStore {
             .values()
             .filter(|s| self.package.part(s.target_part_id()).is_some())
             .count();
-        1 + active_hf + active_notes
+        let active_comments = usize::from(
+            self.comments_store
+                .as_ref()
+                .is_some_and(|s| self.package.part(s.target_part_id()).is_some()),
+        );
+        1 + active_hf + active_notes + active_comments
     }
 
     fn is_header_footer_store_active(&self, rel_id: &str, store: &TreeDocumentStore) -> bool {
@@ -188,6 +198,25 @@ impl TreePackageStore {
                     Err(StoreRejection::NodeNotFound)
                 }
             }
+            StoryScope::Comments => {
+                if let Some(rel) = self
+                    .package
+                    .relationships()
+                    .find_by_type(Some(main_id), REL_TYPE_COMMENTS)
+                    && rel.target_mode == TargetMode::Internal
+                    && let Some(target) = &rel.resolved_target
+                    && self.package.part(target).is_some()
+                {
+                    return Ok(target.clone());
+                }
+                let fallback_id = PartId::new("word/comments.xml")
+                    .map_err(|e| StoreRejection::InvalidOperation(e.to_string()))?;
+                if self.package.part(&fallback_id).is_some() {
+                    Ok(fallback_id)
+                } else {
+                    Err(StoreRejection::NodeNotFound)
+                }
+            }
         }
     }
 
@@ -226,6 +255,22 @@ impl TreePackageStore {
                 self.notes_stores.insert(*note_kind, store);
                 Ok(())
             }
+            StoryScope::Comments => {
+                let part_id = self.resolve_story_part_id(scope)?;
+                if let Some(existing) = self.comments_store.as_mut() {
+                    existing.switch_target_part_preserving_history(self.package.clone(), part_id);
+                    return Ok(());
+                }
+                if self.open_story_count() >= DEFAULT_MAX_EDITABLE_STORY_PARTS {
+                    return Err(StoreRejection::InvalidOperation(format!(
+                        "maximum open editable story parts ({DEFAULT_MAX_EDITABLE_STORY_PARTS}) exceeded"
+                    )));
+                }
+                let mut store = TreeDocumentStore::for_part(self.package.clone(), part_id)?;
+                store.set_signature_provider(self.signature_provider.0.clone());
+                self.comments_store = Some(store);
+                Ok(())
+            }
         }
     }
 
@@ -243,6 +288,10 @@ impl TreePackageStore {
                 .notes_stores
                 .get_mut(note_kind)
                 .ok_or(StoreRejection::NodeNotFound),
+            StoryScope::Comments => self
+                .comments_store
+                .as_mut()
+                .ok_or(StoreRejection::NodeNotFound),
         }
     }
 
@@ -251,6 +300,7 @@ impl TreePackageStore {
             StoryScope::Body => Some(&self.body),
             StoryScope::HeaderFooter { rel_id } => self.header_footer_stores.get(rel_id),
             StoryScope::NotesPart { note_kind } => self.notes_stores.get(note_kind),
+            StoryScope::Comments => self.comments_store.as_ref(),
         }
     }
 
@@ -311,6 +361,15 @@ impl TreePackageStore {
                 self.notes_stores.remove(&kind);
             }
         }
+        let has_comments_history = self.story_has_history(&StoryScope::Comments);
+        if let Some(store) = self.comments_store.as_mut() {
+            let keep = pkg.part(store.target_part_id()).is_some() || has_comments_history;
+            if keep {
+                store.replace_package_preserving_history(pkg);
+            } else {
+                self.comments_store = None;
+            }
+        }
     }
 
     fn push_undo_entry(&mut self, entry: PackageUndoEntry) {
@@ -344,6 +403,11 @@ impl TreePackageStore {
             if !matches_keep {
                 store.close_open_group();
             }
+        }
+        if let Some(store) = self.comments_store.as_mut()
+            && keep_coalescing != Some(&StoryScope::Comments)
+        {
+            store.close_open_group();
         }
     }
 
@@ -395,6 +459,14 @@ impl TreePackageStore {
                     active.push(scope);
                 }
             }
+        }
+        if self
+            .comments_store
+            .as_ref()
+            .is_some_and(TreeDocumentStore::is_composing)
+            && keep_scope != Some(&StoryScope::Comments)
+        {
+            active.push(StoryScope::Comments);
         }
         for scope in active {
             self.end_composition_for_open_store(scope);
@@ -726,6 +798,17 @@ impl TreePackageStore {
             })?;
         }
         for store in self.notes_stores.values_mut() {
+            store.map_history_packages(|pkg| {
+                apply_ooxml_save_sync(
+                    pkg,
+                    target_kind,
+                    strip_vba,
+                    strip_attached_tpl,
+                    strip_signatures,
+                )
+            })?;
+        }
+        if let Some(store) = self.comments_store.as_mut() {
             store.map_history_packages(|pkg| {
                 apply_ooxml_save_sync(
                     pkg,
@@ -1090,6 +1173,12 @@ impl TreePackageStore {
             }
         }
         for store in self.notes_stores.values() {
+            let pid = store.target_part_id();
+            if let Some(p) = store.package().part(pid) {
+                Arc::make_mut(&mut out.parts).insert(pid.clone(), p.clone());
+            }
+        }
+        if let Some(store) = self.comments_store.as_ref() {
             let pid = store.target_part_id();
             if let Some(p) = store.package().part(pid) {
                 Arc::make_mut(&mut out.parts).insert(pid.clone(), p.clone());

@@ -33,7 +33,9 @@ pub use crate::ops::{
     TableBorderWrite, TableCellHorizontalAlignment, TableCellMarginsSpec,
     TableCellVerticalAlignment, TableFloatingPositionSpec, TableLookSpec, TableRowHeightRule,
     TableSortKey, TableSortSpec, TableWidthUnit, ThemeColorSchemeSpec, ThemeFontSchemeSpec,
-    TocEntry, TreeDocOp, VerticalAlign, VerticalPlacement, VerticalRelativeFrom, WatermarkSpec,
+    TocEntry, TrackedTableCellPropertiesSpec, TrackedTablePropertiesSpec,
+    TrackedTableRowPropertiesSpec, TreeDocOp, VerticalAlign, VerticalPlacement,
+    VerticalRelativeFrom, WatermarkSpec,
     list_numbering_definitions, read_drawing_effects, read_section_hf_state, read_shape_summary,
     section_anchor_paragraph,
 };
@@ -62,6 +64,8 @@ pub enum StoryScope {
         /// Footnote vs endnote stream.
         note_kind: NoteKind,
     },
+    /// Shared comments part (`word/comments.xml`).
+    Comments,
 }
 
 /// Provenance tag attached to a committed transaction.

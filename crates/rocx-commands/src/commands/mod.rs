@@ -564,6 +564,7 @@ pub(crate) fn story_part_and_id<'a>(
             };
             rocx_contracts::PartId::new(name).ok()?
         }
+        StoryScope::Comments => rocx_contracts::PartId::new("word/comments.xml").ok()?,
     };
     pkg.part(&pid).map(|part| (pid, part))
 }

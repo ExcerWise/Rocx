@@ -281,6 +281,20 @@ pub enum RevisionKind {
     TableRowDelete,
     /// Table cell merge revision (`<w:cellMerge>`).
     TableCellMerge,
+    /// Inserted table cell (`<w:tcPr><w:cellIns/>`).
+    TableCellInsert,
+    /// Deleted table cell (`<w:tcPr><w:cellDel/>`).
+    TableCellDelete,
+    /// Paragraph numbering revision (`<w:numPr><w:numberingChange/>`).
+    NumberingChange,
+    /// Custom XML insertion range (`<w:customXmlInsRangeStart>`/`End`).
+    CustomXmlInsert,
+    /// Custom XML deletion range (`<w:customXmlDelRangeStart>`/`End`).
+    CustomXmlDelete,
+    /// Custom XML move-from range (`<w:customXmlMoveFromRangeStart>`/`End`).
+    CustomXmlMoveFrom,
+    /// Custom XML move-to range (`<w:customXmlMoveToRangeStart>`/`End`).
+    CustomXmlMoveTo,
 }
 
 /// Deterministic index into the 8-color accessible reviewer markup palette.
@@ -1051,6 +1065,13 @@ mod tests {
             RevisionKind::TableRowInsert,
             RevisionKind::TableRowDelete,
             RevisionKind::TableCellMerge,
+            RevisionKind::TableCellInsert,
+            RevisionKind::TableCellDelete,
+            RevisionKind::NumberingChange,
+            RevisionKind::CustomXmlInsert,
+            RevisionKind::CustomXmlDelete,
+            RevisionKind::CustomXmlMoveFrom,
+            RevisionKind::CustomXmlMoveTo,
         ] {
             let decoration = RevisionDecoration {
                 kind,

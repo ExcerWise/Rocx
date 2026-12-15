@@ -942,6 +942,7 @@ fn active_story_part_id(session: &EditorSession) -> Option<PartId> {
                 .and_then(|r| r.resolved_target.clone())
                 .or_else(|| PartId::new(fallback).ok())
         }
+        StoryScope::Comments => PartId::new("word/comments.xml").ok(),
     }
 }
 

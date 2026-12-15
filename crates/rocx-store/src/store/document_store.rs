@@ -784,6 +784,18 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         | TreeDocOp::SplitParagraphTracked { paragraph_id, .. }
         | TreeDocOp::SetRunPropertiesTracked { paragraph_id, .. }
         | TreeDocOp::SetParagraphPropertiesTracked { paragraph_id, .. } => Some(*paragraph_id),
+        TreeDocOp::MoveTrackedRange {
+            source_paragraph_id, ..
+        } => Some(*source_paragraph_id),
+        TreeDocOp::InsertTableRowTracked { table_id, .. }
+        | TreeDocOp::MergeTableCellsTracked { table_id, .. }
+        | TreeDocOp::SetTablePropertiesTracked { table_id, .. }
+        | TreeDocOp::SetTableColumnWidthsTracked { table_id, .. } => Some(*table_id),
+        TreeDocOp::DeleteTableRowTracked { row_id, .. }
+        | TreeDocOp::InsertTableCellTracked { row_id, .. } => Some(*row_id),
+        TreeDocOp::SetTableRowPropertiesTracked { row_ids, .. } => row_ids.first().copied(),
+        TreeDocOp::DeleteTableCellTracked { cell_id, .. } => Some(*cell_id),
+        TreeDocOp::SetTableCellPropertiesTracked { cell_ids, .. } => cell_ids.first().copied(),
         TreeDocOp::JoinParagraphsTracked {
             first_paragraph_id, ..
         } => Some(*first_paragraph_id),
@@ -913,7 +925,18 @@ pub(crate) fn check_document_protection(
         DocumentProtectionEdit::None => Ok(()),
         DocumentProtectionEdit::ReadOnly => Err(StoreRejection::DocumentProtected),
         DocumentProtectionEdit::Comments => {
-            if op.is_comment_op() {
+            let is_comments_part = pkg
+                .part(target_part)
+                .is_some_and(|p| p.root.is_wml("comments"));
+            if op.is_comment_op()
+                || (is_comments_part
+                    && !matches!(
+                        op,
+                        TreeDocOp::AcceptRevisionIds { .. }
+                            | TreeDocOp::RejectRevisionIds { .. }
+                            | TreeDocOp::SetTrackRevisions { .. }
+                    ))
+            {
                 Ok(())
             } else {
                 Err(StoreRejection::DocumentProtected)

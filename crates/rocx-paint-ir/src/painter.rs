@@ -2689,6 +2689,7 @@ fn paint_table(
             if let Some(sem) = ctx.semantics.as_mut() {
                 sem.begin_scope(PdfBlockRole::TableCell { is_header }, cell_start, None);
             }
+            paint_table_cell_revision_overlay(cell, dark_canvas, list);
             paint_blocks(ctx, &cell.blocks, depth + 1, list)?;
             if let Some(sem) = ctx.semantics.as_mut() {
                 sem.end_scope(PdfBlockRole::TableCell { is_header }, list.commands.len());
@@ -3326,7 +3327,9 @@ const fn revision_glyph_color(base: Rgba8, rev: Option<RevisionDecoration>) -> R
         return base;
     };
     match dec.kind {
-        RevisionKind::FormatChange | RevisionKind::TableCellMerge => base,
+        RevisionKind::FormatChange | RevisionKind::NumberingChange | RevisionKind::TableCellMerge => {
+            base
+        }
         RevisionKind::Insertion
         | RevisionKind::Deletion
         | RevisionKind::MoveFrom
@@ -3334,7 +3337,74 @@ const fn revision_glyph_color(base: Rgba8, rev: Option<RevisionDecoration>) -> R
         | RevisionKind::ParagraphMarkInsert
         | RevisionKind::ParagraphMarkDelete
         | RevisionKind::TableRowInsert
-        | RevisionKind::TableRowDelete => author_markup_color(dec.author_color),
+        | RevisionKind::TableRowDelete
+        | RevisionKind::TableCellInsert
+        | RevisionKind::TableCellDelete
+        | RevisionKind::CustomXmlInsert
+        | RevisionKind::CustomXmlDelete
+        | RevisionKind::CustomXmlMoveFrom
+        | RevisionKind::CustomXmlMoveTo => author_markup_color(dec.author_color),
+    }
+}
+
+fn paint_table_cell_revision_overlay(
+    cell: &rocx_layout::TableCellBox,
+    dark_canvas: bool,
+    list: &mut PageDisplayList,
+) {
+    let Some(dec) = cell.revision_decoration else {
+        return;
+    };
+    let r = cell.rect;
+    if !r.x0.is_finite()
+        || !r.y0.is_finite()
+        || !r.x1.is_finite()
+        || !r.y1.is_finite()
+        || r.width() <= 0.0
+        || r.height() <= 0.0
+    {
+        return;
+    }
+    let rev_color = adapt_color_for_dark_canvas(author_markup_color(dec.author_color), dark_canvas);
+    let (alpha, dash) = match dec.kind {
+        RevisionKind::TableCellInsert => (24u8, StrokeDash::Solid),
+        RevisionKind::TableCellDelete => (28u8, StrokeDash::Dashed),
+        RevisionKind::TableCellMerge => (20u8, StrokeDash::Dotted),
+        _ => (20u8, StrokeDash::Dotted),
+    };
+    fill_positive_rect(
+        r,
+        Rgba8::rgba(rev_color.r, rev_color.g, rev_color.b, alpha),
+        list,
+    );
+    let inset = 0.75_f64.min(r.width() * 0.25).min(r.height() * 0.25);
+    let inner = kurbo::Rect::new(r.x0 + inset, r.y0 + inset, r.x1 - inset, r.y1 - inset);
+    if inner.width() > 0.0 && inner.height() > 0.0 {
+        let mut rect_path = kurbo::BezPath::new();
+        rect_path.move_to((inner.x0, inner.y0));
+        rect_path.line_to((inner.x1, inner.y0));
+        rect_path.line_to((inner.x1, inner.y1));
+        rect_path.line_to((inner.x0, inner.y1));
+        rect_path.close_path();
+        list.push(DisplayCommand::StrokePathStyled {
+            path: rect_path,
+            color: rev_color,
+            width_pt: 1.0,
+            dash,
+        });
+    }
+    if dec.kind == RevisionKind::TableCellDelete {
+        let mut cross = kurbo::BezPath::new();
+        cross.move_to((r.x0, r.y0));
+        cross.line_to((r.x1, r.y1));
+        cross.move_to((r.x0, r.y1));
+        cross.line_to((r.x1, r.y0));
+        list.push(DisplayCommand::StrokePathStyled {
+            path: cross,
+            color: rev_color,
+            width_pt: 0.75,
+            dash: StrokeDash::Solid,
+        });
     }
 }
 
@@ -3347,7 +3417,7 @@ fn paint_revision_format_tint(
 ) {
     if !matches!(
         dec.kind,
-        RevisionKind::FormatChange | RevisionKind::TableCellMerge
+        RevisionKind::FormatChange | RevisionKind::NumberingChange | RevisionKind::TableCellMerge
     ) || run.width_pt <= 0.0
         || !run.width_pt.is_finite()
         || !run.x_pt.is_finite()
@@ -3404,7 +3474,9 @@ fn paint_revision_decoration(
     match dec.kind {
         RevisionKind::Insertion
         | RevisionKind::ParagraphMarkInsert
-        | RevisionKind::TableRowInsert => {
+        | RevisionKind::TableRowInsert
+        | RevisionKind::TableCellInsert
+        | RevisionKind::CustomXmlInsert => {
             emit_horizontal_styled(
                 x0,
                 x1,
@@ -3417,7 +3489,9 @@ fn paint_revision_decoration(
         }
         RevisionKind::Deletion
         | RevisionKind::ParagraphMarkDelete
-        | RevisionKind::TableRowDelete => {
+        | RevisionKind::TableRowDelete
+        | RevisionKind::TableCellDelete
+        | RevisionKind::CustomXmlDelete => {
             emit_horizontal_styled(
                 x0,
                 x1,
@@ -3428,7 +3502,7 @@ fn paint_revision_decoration(
                 list,
             );
         }
-        RevisionKind::MoveTo => {
+        RevisionKind::MoveTo | RevisionKind::CustomXmlMoveTo => {
             emit_horizontal_styled(
                 x0,
                 x1,
@@ -3439,7 +3513,7 @@ fn paint_revision_decoration(
                 list,
             );
         }
-        RevisionKind::MoveFrom => {
+        RevisionKind::MoveFrom | RevisionKind::CustomXmlMoveFrom => {
             emit_horizontal_styled(
                 x0,
                 x1,
@@ -3450,7 +3524,9 @@ fn paint_revision_decoration(
                 list,
             );
         }
-        RevisionKind::FormatChange | RevisionKind::TableCellMerge => {
+        RevisionKind::FormatChange
+        | RevisionKind::NumberingChange
+        | RevisionKind::TableCellMerge => {
             emit_horizontal_styled(
                 x0,
                 x1,

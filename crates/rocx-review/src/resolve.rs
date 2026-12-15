@@ -517,32 +517,38 @@ mod tests {
     }
 
     #[test]
-    fn tcpr_cell_revisions_are_excluded_while_tcpr_change_resolves_and_noop_fails_explicitly() {
+    fn tcpr_cell_revisions_and_tcpr_change_scan_and_resolve_atomically_while_noop_fails_explicitly() {
         let body = r#"
             <w:tbl>
                 <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
                 <w:tr>
                     <w:tc>
                         <w:tcPr>
-                            <w:cellMerge w:id="1" w:author="Alice"/>
+                            <w:cellMerge w:id="1" w:author="Alice" w:vMerge="rest" w:vMergeOrig="cont"/>
                             <w:cellIns w:id="2" w:author="Alice"/>
-                            <w:cellDel w:id="3" w:author="Alice"/>
                             <w:tcPrChange w:id="4" w:author="Alice"><w:tcPr/></w:tcPrChange>
                         </w:tcPr>
                         <w:p><w:r><w:t>Cell</w:t></w:r></w:p>
+                    </w:tc>
+                    <w:tc>
+                        <w:tcPr>
+                            <w:cellDel w:id="3" w:author="Alice"/>
+                        </w:tcPr>
+                        <w:p><w:r><w:delText>Removed</w:delText></w:r></w:p>
                     </w:tc>
                 </w:tr>
             </w:tbl>
         "#;
         let mut store = TreePackageStore::new(build_pkg(body, "", None));
         let inv = RevisionInventory::scan(store.package()).unwrap();
-        assert_eq!(inv.groups.len(), 1);
-        assert_eq!(inv.groups[0].primary_kind, RevisionKind::FormatChange);
-        assert_eq!(inv.groups[0].revision_ids, BTreeSet::from(["4".to_owned()]));
+        assert_eq!(inv.groups.len(), 4);
+        assert_eq!(inv.groups[0].primary_kind, RevisionKind::TableCellInsert);
+        assert_eq!(inv.groups[1].primary_kind, RevisionKind::TableCellMerge);
+        assert_eq!(inv.groups[2].primary_kind, RevisionKind::FormatChange);
+        assert_eq!(inv.groups[3].primary_kind, RevisionKind::TableCellDelete);
 
-        let acc = accept_change_group(&mut store, inv.groups[0].group_id, &MarkupFilter::default())
-            .unwrap();
-        assert_eq!(acc.resolved_groups, 1);
+        let acc = accept_all_filtered(&mut store, &MarkupFilter::default()).unwrap();
+        assert_eq!(acc.resolved_groups, 4);
         assert!(
             RevisionInventory::scan(store.package())
                 .unwrap()
@@ -555,7 +561,7 @@ mod tests {
                 .unwrap()
                 .groups
                 .len(),
-            1
+            4
         );
 
         // Non-matching non-empty ID dispatch must fail explicitly rather than returning Ok(()) on a zero-part no-op.
@@ -612,5 +618,72 @@ mod tests {
             inv_final.groups[0].revision_ids,
             BTreeSet::from(["3".to_owned()])
         );
+    }
+
+    #[test]
+    fn resolve_handles_numbering_custom_xml_and_cell_merge_round_trip() {
+        use rocx_store::OoxmlNode;
+        let body = r#"
+            <w:p>
+                <w:pPr><w:numPr><w:numId w:val="4"/><w:numberingChange w:id="1" w:author="Alice" w:original="%1."/></w:numPr></w:pPr>
+                <w:customXmlDelRangeStart w:id="2" w:author="Bob"/>
+                <w:r><w:t>Alpha</w:t></w:r>
+                <w:customXmlDelRangeEnd w:id="2"/>
+            </w:p>
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:vMerge w:val="restart"/><w:cellMerge w:id="3" w:author="Alice" w:vMerge="rest" w:vMergeOrig="cont"/></w:tcPr><w:p><w:r><w:t>Top</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+        "#;
+        let mut store = TreePackageStore::new(build_pkg(body, "", None));
+        let inv = RevisionInventory::scan(store.package()).unwrap();
+        assert_eq!(inv.groups.len(), 3);
+        let rej = reject_all_filtered(&mut store, &MarkupFilter::default()).unwrap();
+        assert_eq!(rej.resolved_groups, 3);
+        assert!(RevisionInventory::scan(store.package()).unwrap().groups.is_empty());
+
+        let tbl = store.package().main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[1]
+            .as_element()
+            .unwrap();
+        let tr = tbl
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("tr"))
+            .unwrap();
+        let tc = tr
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("tc"))
+            .unwrap();
+        let tc_pr = tc
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("tcPr"))
+            .unwrap();
+        let vmerge = tc_pr
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("vMerge"))
+            .unwrap();
+        assert_eq!(
+            vmerge.wml_attr("val"),
+            Some("continue"),
+            "vMergeOrig=cont restores w:vMerge continue"
+        );
+
+        assert!(store.undo().is_some());
+        assert_eq!(RevisionInventory::scan(store.package()).unwrap().groups.len(), 3);
+        let acc = accept_all_filtered(&mut store, &MarkupFilter::default()).unwrap();
+        assert_eq!(acc.resolved_groups, 3);
+        assert!(RevisionInventory::scan(store.package()).unwrap().groups.is_empty());
     }
 }

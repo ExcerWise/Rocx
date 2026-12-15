@@ -72,6 +72,7 @@ pub(crate) fn story_part_ref<'a>(
             };
             PartId::new(name).ok()?
         }
+        StoryScope::Comments => PartId::new("word/comments.xml").ok()?,
     };
     pkg.part(&part_id)
 }

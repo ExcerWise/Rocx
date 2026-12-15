@@ -2834,6 +2834,86 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rasterizes_table_cell_revisions_with_all_markup_overlays() {
+        use rocx_contracts::{MarkupFilter, MarkupViewMode, ResourceLimits};
+        use rocx_fonts::{DiscoveryMode, FontRegistry, ShapedTextMeasurer};
+        use rocx_layout::{LayoutOptions, layout_document_full};
+        use rocx_paint_ir::painter::{PaintOptions, paint_document_layout};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS,
+            OoxmlPackage, REL_TYPE_OFFICE_DOCUMENT, WML_NS, write_zip_deterministic,
+        };
+
+        use super::FontRegistryGlyphProvider;
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:tbl>
+                    <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                    <w:tr>
+                        <w:tc><w:tcPr><w:cellIns w:id="1" w:author="Alice"/></w:tcPr><w:p><w:r><w:t>Ins</w:t></w:r></w:p></w:tc>
+                        <w:tc><w:tcPr><w:cellDel w:id="2" w:author="Bob"/></w:tcPr><w:p><w:r><w:delText>Del</w:delText></w:r></w:p></w:tc>
+                    </w:tr>
+                </w:tbl>
+            </w:body></w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+        let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+
+        let no_layout =
+            layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).unwrap();
+        let all_layout = layout_document_full(
+            &pkg,
+            &measurer,
+            None,
+            &LayoutOptions {
+                markup_mode: MarkupViewMode::AllMarkup,
+                markup_filter: MarkupFilter::default(),
+                ..LayoutOptions::default()
+            },
+        )
+        .unwrap();
+        let no_pages =
+            paint_document_layout(&no_layout, &pkg, &fonts, &PaintOptions::default()).unwrap();
+        let all_pages = paint_document_layout(
+            &all_layout,
+            &pkg,
+            &fonts,
+            &PaintOptions {
+                markup_mode: MarkupViewMode::AllMarkup,
+                ..PaintOptions::default()
+            },
+        )
+        .unwrap();
+
+        let width_px = all_pages[0].width_pt.round() as u32;
+        let height_px = all_pages[0].height_pt.round() as u32;
+        let req = TileRequest {
+            scale_factor: 1.0,
+            origin_px: (0, 0),
+            width_px,
+            height_px,
+        };
+        let provider = FontRegistryGlyphProvider(&fonts);
+        let tile_no = rasterize_page_tile(&no_pages[0], &req, &provider).unwrap();
+        let tile_all = rasterize_page_tile(&all_pages[0], &req, &provider).unwrap();
+        assert_ne!(tile_no.pixel_hash(), tile_all.pixel_hash());
+    }
+
     fn build_var_sfnt_for_render_test() -> Vec<u8> {
         let p16 = |b: &mut Vec<u8>, v: i16| b.extend_from_slice(&v.to_be_bytes());
         let u16b = |b: &mut Vec<u8>, v: u16| b.extend_from_slice(&v.to_be_bytes());

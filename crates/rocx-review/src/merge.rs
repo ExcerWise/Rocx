@@ -6048,4 +6048,63 @@ mod tests {
             ])
         );
     }
+
+    #[test]
+    fn three_way_merge_handles_numbering_custom_xml_cell_revisions_and_comments() {
+        let base_body = r#"
+            <w:p><w:pPr><w:numPr><w:numId w:val="1"/><w:numberingChange w:id="1" w:author="Base" w:original="%1."/></w:numPr></w:pPr><w:r><w:t>P1</w:t></w:r></w:p>
+            <w:p><w:customXmlInsRangeStart w:id="2" w:author="Base"/><w:r><w:t>Xml</w:t></w:r><w:customXmlInsRangeEnd w:id="2"/></w:p>
+            <w:tbl>
+              <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+              <w:tr>
+                <w:tc><w:tcPr><w:cellIns w:id="3" w:author="Base"/></w:tcPr><w:p><w:r><w:t>C0</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>C1</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+        "#;
+        let ours_body = r#"
+            <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>P1 Ours</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Xml</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>C0 Ours</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>C1</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+        "#;
+        let theirs_body = r#"
+            <w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>P1</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Xml Theirs</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>C0</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>C1 Theirs</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+        "#;
+        let base = build_doc_pkg(base_body);
+        let ours = build_doc_pkg(ours_body);
+        let theirs = build_doc_pkg(theirs_body);
+        let merged = merge_packages(
+            &base,
+            &ours,
+            &theirs,
+            &merge_opts(MergeConflictPolicy::KeepBothAsTracked),
+        )
+        .expect("3-way merge succeeds");
+        validate_package_invariants(&merged.package).expect("merged invariants");
+        let main_body = merged.package.main_part().root.children[0]
+            .as_element()
+            .unwrap();
+        let p0_text = rocx_store::project_final_paragraph_text(
+            main_body.children[0].as_element().unwrap(),
+        );
+        let p1_text = rocx_store::project_final_paragraph_text(
+            main_body.children[1].as_element().unwrap(),
+        );
+        assert_eq!(p0_text, "P1 Ours");
+        assert_eq!(p1_text, "Xml Theirs");
+    }
 }

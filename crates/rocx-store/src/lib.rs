@@ -196,9 +196,10 @@ pub use package_edit::{
 };
 pub use revision_view::{
     CommentSummary, DocumentProtection, DocumentProtectionEdit, MarkupParagraphProjection,
-    MarkupProjectedSpan, TrackingSettings, allocate_next_revision_id, allocate_unique_para_id,
-    list_comments, paragraph_has_revision_markup, paragraph_touches_revision_span,
-    is_section_forms_protected, project_final_paragraph_text, project_paragraph_for_markup_mode,
+    MarkupProjectedSpan, TableCellMarkupProjection, TrackingSettings, allocate_next_revision_id,
+    allocate_unique_para_id, is_section_forms_protected, list_comments,
+    paragraph_has_revision_markup, paragraph_touches_revision_span, project_final_paragraph_text,
+    project_paragraph_for_markup_mode, project_table_cell_for_markup_mode,
     read_document_protection, read_document_protection_password,
     read_document_protection_password_from_element, read_document_protection_with_verifier,
     read_section_form_protection, read_tracking_settings, read_write_protection_password,
@@ -232,9 +233,10 @@ pub use store::{
     TableBorderEdge, TableBorderWrite, TableCellHorizontalAlignment, TableCellMarginsSpec,
     TableCellVerticalAlignment, TableFloatingPositionSpec, TableLookSpec, TableRowHeightRule,
     TableSortKey, TableSortSpec, TableWidthUnit, ThemeColorSchemeSpec, ThemeFontSchemeSpec,
-    TocEntry, TransactionContext, TransactionOptions, TransactionOrigin, TreeDocOp,
-    TreeDocumentStore, TreePackageStore, VerticalAlign, VerticalPlacement, VerticalRelativeFrom,
-    WatermarkSpec, is_drawing_editable, is_paragraph_forms_protected,
+    TocEntry, TrackedTableCellPropertiesSpec, TrackedTablePropertiesSpec,
+    TrackedTableRowPropertiesSpec, TransactionContext, TransactionOptions, TransactionOrigin,
+    TreeDocOp, TreeDocumentStore, TreePackageStore, VerticalAlign, VerticalPlacement,
+    VerticalRelativeFrom, WatermarkSpec, is_drawing_editable, is_paragraph_forms_protected,
     list_numbering_definitions, read_drawing_effects, read_shape_summary, scrub_privacy_metadata,
 };
 pub use styles::{

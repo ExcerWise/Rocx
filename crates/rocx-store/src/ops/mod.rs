@@ -80,6 +80,7 @@ pub use table::{
     TableAlignment, TableBorderEdge, TableBorderWrite, TableCellHorizontalAlignment,
     TableCellMarginsSpec, TableCellVerticalAlignment, TableFloatingPositionSpec, TableLookSpec,
     TableRowHeightRule, TableSortKey, TableSortSpec, TableWidthUnit,
+    TrackedTableCellPropertiesSpec, TrackedTablePropertiesSpec, TrackedTableRowPropertiesSpec,
 };
 pub use text::is_inline_unit_atom;
 
@@ -1707,6 +1708,144 @@ pub enum TreeDocOp {
         /// Revision timestamp (`w:date`).
         date: String,
     },
+    /// Moves `[source_start, source_end)` from `source_paragraph_id` to `target_offset` in
+    /// `target_paragraph_id`, emitting paired `moveFromRangeStart`/`moveFrom`/`moveFromRangeEnd` and
+    /// `moveToRangeStart`/`moveTo`/`moveToRangeEnd` markers sharing `move_name`.
+    MoveTrackedRange {
+        /// Source paragraph [`NodeId`].
+        source_paragraph_id: NodeId,
+        /// Inclusive UTF-16 start offset in `source_paragraph_id`.
+        source_start: usize,
+        /// Exclusive UTF-16 end offset in `source_paragraph_id`.
+        source_end: usize,
+        /// Destination paragraph [`NodeId`] (may equal `source_paragraph_id`).
+        target_paragraph_id: NodeId,
+        /// Destination UTF-16 offset in `target_paragraph_id`.
+        target_offset: usize,
+        /// Shared `w:name` move identifier (e.g., `"move1"`).
+        move_name: String,
+        /// Base revision `w:id` (allocates sequential IDs starting here).
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Inserts a tracked table row (`<w:trPr><w:ins/>`) into `table_id` at `row_index`.
+    InsertTableRowTracked {
+        /// Target table [`NodeId`].
+        table_id: NodeId,
+        /// Zero-based insertion row index (`0..=row_count`).
+        row_index: usize,
+        /// Revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Marks `row_id` as tracked-deleted (`<w:trPr><w:del/>` plus inner deleted runs).
+    DeleteTableRowTracked {
+        /// Target table row [`NodeId`].
+        row_id: NodeId,
+        /// Base revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Inserts a tracked table cell (`<w:tcPr><w:cellIns/>`) into `row_id` at `cell_index`.
+    InsertTableCellTracked {
+        /// Target table row [`NodeId`].
+        row_id: NodeId,
+        /// Zero-based insertion cell index (`0..=cell_count`).
+        cell_index: usize,
+        /// Optional width in twips.
+        width_twips: Option<i32>,
+        /// Revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Marks `cell_id` as tracked-deleted (`<w:tcPr><w:cellDel/>` plus inner deleted runs).
+    DeleteTableCellTracked {
+        /// Target table cell [`NodeId`].
+        cell_id: NodeId,
+        /// Base revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Merges rectangular `cell_ids` in `table_id` while recording `<w:cellMerge>` / `<w:tcPrChange>` / `<w:cellDel>`.
+    MergeTableCellsTracked {
+        /// Target table [`NodeId`].
+        table_id: NodeId,
+        /// Selected cell [`NodeId`]s forming a contiguous grid rectangle.
+        cell_ids: Vec<NodeId>,
+        /// Base revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Updates `<w:tblPr>` and leading header rows with `<w:tblPrChange>` (and `<w:trPrChange>`).
+    SetTablePropertiesTracked {
+        /// Target table [`NodeId`].
+        table_id: NodeId,
+        /// Table property updates.
+        spec: TrackedTablePropertiesSpec,
+        /// Base revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Updates `<w:trPr>` across `row_ids` with `<w:trPrChange>`.
+    SetTableRowPropertiesTracked {
+        /// Target `<w:tr>` [`NodeId`]s.
+        row_ids: Vec<NodeId>,
+        /// Table row property updates.
+        spec: TrackedTableRowPropertiesSpec,
+        /// Base revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Updates `<w:tcPr>` across `cell_ids` with `<w:tcPrChange>`.
+    SetTableCellPropertiesTracked {
+        /// Target `<w:tc>` [`NodeId`]s.
+        cell_ids: Vec<NodeId>,
+        /// Table cell property updates.
+        spec: TrackedTableCellPropertiesSpec,
+        /// Base revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
+    /// Updates `w:tblGrid` and cell `w:tcW` with `<w:tblGridChange>` (and `<w:tcPrChange>`).
+    SetTableColumnWidthsTracked {
+        /// Target table [`NodeId`].
+        table_id: NodeId,
+        /// Exact replacement column widths in twips (`len == col_count`).
+        widths_twips: Vec<i32>,
+        /// Base revision `w:id` integer identifier.
+        revision_id: i64,
+        /// Revision author (`w:author`).
+        author: String,
+        /// Revision timestamp (`w:date`).
+        date: String,
+    },
     /// Accepts all tracked revisions across the package whose `w:id` belongs to `revision_ids`.
     AcceptRevisionIds {
         /// Revision `w:id` attribute strings to accept.
@@ -1801,6 +1940,16 @@ impl TreeDocOp {
                 | Self::JoinParagraphsTracked { .. }
                 | Self::SetRunPropertiesTracked { .. }
                 | Self::SetParagraphPropertiesTracked { .. }
+                | Self::MoveTrackedRange { .. }
+                | Self::InsertTableRowTracked { .. }
+                | Self::DeleteTableRowTracked { .. }
+                | Self::InsertTableCellTracked { .. }
+                | Self::DeleteTableCellTracked { .. }
+                | Self::MergeTableCellsTracked { .. }
+                | Self::SetTablePropertiesTracked { .. }
+                | Self::SetTableRowPropertiesTracked { .. }
+                | Self::SetTableCellPropertiesTracked { .. }
+                | Self::SetTableColumnWidthsTracked { .. }
         )
     }
 
@@ -2199,6 +2348,16 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::JoinParagraphsTracked { .. }
         | TreeDocOp::SetRunPropertiesTracked { .. }
         | TreeDocOp::SetParagraphPropertiesTracked { .. }
+        | TreeDocOp::MoveTrackedRange { .. }
+        | TreeDocOp::InsertTableRowTracked { .. }
+        | TreeDocOp::DeleteTableRowTracked { .. }
+        | TreeDocOp::InsertTableCellTracked { .. }
+        | TreeDocOp::DeleteTableCellTracked { .. }
+        | TreeDocOp::MergeTableCellsTracked { .. }
+        | TreeDocOp::SetTablePropertiesTracked { .. }
+        | TreeDocOp::SetTableRowPropertiesTracked { .. }
+        | TreeDocOp::SetTableCellPropertiesTracked { .. }
+        | TreeDocOp::SetTableColumnWidthsTracked { .. }
         | TreeDocOp::AcceptRevisionIds { .. }
         | TreeDocOp::RejectRevisionIds { .. } => {
             review::apply_review_op(pkg, index, target_part, op, alloc)
@@ -2455,6 +2614,15 @@ pub(crate) fn subtree_has_revision_markup(elem: &OoxmlElement) -> bool {
                     | "cellIns"
                     | "cellDel"
                     | "cellMerge"
+                    | "numberingChange"
+                    | "customXmlInsRangeStart"
+                    | "customXmlInsRangeEnd"
+                    | "customXmlDelRangeStart"
+                    | "customXmlDelRangeEnd"
+                    | "customXmlMoveFromRangeStart"
+                    | "customXmlMoveFromRangeEnd"
+                    | "customXmlMoveToRangeStart"
+                    | "customXmlMoveToRangeEnd"
             )
         {
             return true;

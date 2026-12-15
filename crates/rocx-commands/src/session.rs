@@ -7262,33 +7262,53 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
             }
         }
         TreeDocOp::InsertTableRow { table_id, .. }
+        | TreeDocOp::InsertTableRowTracked { table_id, .. }
         | TreeDocOp::InsertTableColumn { table_id, .. }
         | TreeDocOp::DeleteTableColumn { table_id, .. }
         | TreeDocOp::SetTableColumnWidths { table_id, .. }
+        | TreeDocOp::SetTableColumnWidthsTracked { table_id, .. }
         | TreeDocOp::SetTableProperties { table_id, .. }
+        | TreeDocOp::SetTablePropertiesTracked { table_id, .. }
         | TreeDocOp::SetTableLookAndOptions { table_id, .. }
         | TreeDocOp::SetTableBidiVisual { table_id, .. }
         | TreeDocOp::SetTableColumnProperties { table_id, .. }
         | TreeDocOp::SortTableRows { table_id, .. }
         | TreeDocOp::ConvertTableToText { table_id, .. }
         | TreeDocOp::RefreshTableFormulas { table_id } => out.push(*table_id),
-        TreeDocOp::DeleteTableRow { row_id } | TreeDocOp::SetTableRowHeight { row_id, .. } => {
+        TreeDocOp::DeleteTableRow { row_id }
+        | TreeDocOp::DeleteTableRowTracked { row_id, .. }
+        | TreeDocOp::InsertTableCellTracked { row_id, .. }
+        | TreeDocOp::SetTableRowHeight { row_id, .. } => {
             out.push(*row_id);
         }
         TreeDocOp::SplitTableCell { cell_id, .. }
+        | TreeDocOp::DeleteTableCellTracked { cell_id, .. }
         | TreeDocOp::SetTableCellFormula { cell_id, .. } => out.push(*cell_id),
-        TreeDocOp::MergeTableCells { table_id, cell_ids } => {
+        TreeDocOp::MergeTableCells { table_id, cell_ids }
+        | TreeDocOp::MergeTableCellsTracked {
+            table_id, cell_ids, ..
+        } => {
             out.push(*table_id);
             out.extend(cell_ids.iter().copied());
         }
         TreeDocOp::SetTableCellBorders { cell_ids, .. }
         | TreeDocOp::SetTableCellFill { cell_ids, .. }
         | TreeDocOp::SetTableCellVerticalAlignment { cell_ids, .. }
-        | TreeDocOp::SetTableCellProperties { cell_ids, .. } => {
+        | TreeDocOp::SetTableCellProperties { cell_ids, .. }
+        | TreeDocOp::SetTableCellPropertiesTracked { cell_ids, .. } => {
             out.extend(cell_ids.iter().copied());
         }
-        TreeDocOp::SetTableRowProperties { row_ids, .. } => {
+        TreeDocOp::SetTableRowProperties { row_ids, .. }
+        | TreeDocOp::SetTableRowPropertiesTracked { row_ids, .. } => {
             out.extend(row_ids.iter().copied());
+        }
+        TreeDocOp::MoveTrackedRange {
+            source_paragraph_id,
+            target_paragraph_id,
+            ..
+        } => {
+            out.push(*source_paragraph_id);
+            out.push(*target_paragraph_id);
         }
         TreeDocOp::ConvertTextToTable { paragraph_ids, .. } => {
             out.extend(paragraph_ids.iter().copied());

@@ -386,6 +386,29 @@ fn is_transparent_generic_inline(elem: &OoxmlElement) -> bool {
         )
 }
 
+fn is_custom_xml_range_start(elem: &OoxmlElement) -> bool {
+    elem.namespace == XmlNamespace::Wml
+        && matches!(
+            elem.local_name.as_ref(),
+            "customXmlInsRangeStart"
+                | "customXmlDelRangeStart"
+                | "customXmlMoveFromRangeStart"
+                | "customXmlMoveToRangeStart"
+        )
+}
+
+fn is_custom_xml_range_marker(elem: &OoxmlElement) -> bool {
+    is_custom_xml_range_start(elem)
+        || (elem.namespace == XmlNamespace::Wml
+            && matches!(
+                elem.local_name.as_ref(),
+                "customXmlInsRangeEnd"
+                    | "customXmlDelRangeEnd"
+                    | "customXmlMoveFromRangeEnd"
+                    | "customXmlMoveToRangeEnd"
+            ))
+}
+
 fn is_skipped_in_final_text(elem: &OoxmlElement) -> bool {
     matches!(
         elem.kind,
@@ -400,6 +423,7 @@ fn is_skipped_in_final_text(elem: &OoxmlElement) -> bool {
             | NodeKind::BookmarkEnd
             | NodeKind::CommentReference
     ) || elem.kind.is_range_marker_kind()
+        || is_custom_xml_range_marker(elem)
         || (elem.kind == NodeKind::Generic
             && elem.namespace == XmlNamespace::Wml
             && matches!(
@@ -526,10 +550,19 @@ fn is_property_revision_element(elem: &OoxmlElement) -> bool {
             "pPrChange"
                 | "rPrChange"
                 | "tblPrChange"
+                | "tblPrExChange"
                 | "trPrChange"
                 | "tcPrChange"
                 | "sectPrChange"
                 | "tblGridChange"
+        )
+}
+
+fn is_cell_or_numbering_revision(elem: &OoxmlElement) -> bool {
+    elem.namespace == XmlNamespace::Wml
+        && matches!(
+            elem.local_name.as_ref(),
+            "cellIns" | "cellDel" | "cellMerge" | "numberingChange"
         )
 }
 
@@ -558,6 +591,8 @@ fn elem_has_revision_markup(elem: &OoxmlElement, inside_props: bool, depth: usiz
                 | NodeKind::MoveToRangeEnd
         )
         || is_property_revision_element(elem)
+        || is_cell_or_numbering_revision(elem)
+        || is_custom_xml_range_marker(elem)
     {
         return true;
     }
@@ -977,6 +1012,8 @@ fn is_revision_id_carrier(elem: &OoxmlElement) -> bool {
                 | NodeKind::MoveToRangeEnd
         )
         || is_property_revision_element(elem)
+        || is_cell_or_numbering_revision(elem)
+        || is_custom_xml_range_marker(elem)
         || (elem.namespace == XmlNamespace::Wml
             && matches!(
                 elem.local_name.as_ref(),
@@ -1251,6 +1288,43 @@ fn find_visible_rpr_change<'a>(
         .map(Arc::as_ref)
 }
 
+fn direct_visible_revision_match(
+    elem: &OoxmlElement,
+    inside_props: bool,
+    filter: &MarkupFilter,
+) -> Option<bool> {
+    if elem_is_del(elem) || elem_is_move_from(elem) {
+        return Some(filter.show_insertions_deletions && rev_author_visible(elem, filter));
+    }
+    if elem_is_ins(elem) || elem_is_move_to(elem) {
+        return (filter.show_insertions_deletions && rev_author_visible(elem, filter))
+            .then_some(true);
+    }
+    if elem.namespace == XmlNamespace::Wml
+        && (matches!(
+            elem.local_name.as_ref(),
+            "cellIns" | "cellDel" | "cellMerge"
+        ) || is_custom_xml_range_start(elem))
+    {
+        return Some(filter.show_insertions_deletions && rev_author_visible(elem, filter));
+    }
+    if is_property_revision_element(elem)
+        || (elem.namespace == XmlNamespace::Wml && elem.local_name.as_ref() == "numberingChange")
+    {
+        return Some(filter.show_formatting && rev_author_visible(elem, filter));
+    }
+    if (elem.kind == NodeKind::DeletedText
+        || (elem.kind == NodeKind::Generic
+            && elem.namespace == XmlNamespace::Wml
+            && matches!(elem.local_name.as_ref(), "delText" | "delInstrText")))
+        && filter.show_insertions_deletions
+        && !inside_props
+    {
+        return Some(true);
+    }
+    None
+}
+
 fn scan_visible_changes_in_tree(
     elem: &OoxmlElement,
     inside_props: bool,
@@ -1260,21 +1334,8 @@ fn scan_visible_changes_in_tree(
     if depth > MAX_INLINE_DEPTH || elem.is_wml("txbxContent") {
         return false;
     }
-    if elem_is_del(elem) || elem_is_move_from(elem) {
-        return filter.show_insertions_deletions && rev_author_visible(elem, filter);
-    }
-    if elem_is_ins(elem) || elem_is_move_to(elem) {
-        if filter.show_insertions_deletions && rev_author_visible(elem, filter) {
-            return true;
-        }
-    } else if is_property_revision_element(elem) {
-        return filter.show_formatting && rev_author_visible(elem, filter);
-    } else if (elem.kind == NodeKind::DeletedText
-        || (elem.kind == NodeKind::Generic && elem.is_wml("delText")))
-        && filter.show_insertions_deletions
-        && !inside_props
-    {
-        return true;
+    if let Some(matched) = direct_visible_revision_match(elem, inside_props, filter) {
+        return matched;
     }
 
     let next_in_props = inside_props || is_property_container(elem);
@@ -1364,12 +1425,13 @@ fn should_suppress_skipped_elem(elem: &OoxmlElement) -> bool {
             | NodeKind::MoveToRangeEnd
             | NodeKind::CommentRangeStart
             | NodeKind::CommentRangeEnd
-    ) || (elem.kind == NodeKind::Generic
-        && elem.namespace == XmlNamespace::Wml
-        && matches!(
-            elem.local_name.as_ref(),
-            "delInstrText" | "instrText" | "fldChar"
-        ))
+    ) || is_custom_xml_range_marker(elem)
+        || (elem.kind == NodeKind::Generic
+            && elem.namespace == XmlNamespace::Wml
+            && matches!(
+                elem.local_name.as_ref(),
+                "delInstrText" | "instrText" | "fldChar"
+            ))
 }
 
 fn project_inline_children(
@@ -1459,6 +1521,16 @@ fn project_inline_elem(
         return;
     }
     if should_suppress_skipped_elem(elem) {
+        if state.mode == MarkupViewMode::AllMarkup
+            && ((is_custom_xml_range_start(elem)
+                && state.filter.show_insertions_deletions
+                && rev_author_visible(elem, state.filter))
+                || (elem.kind == NodeKind::Generic
+                    && elem.is_wml("delInstrText")
+                    && state.filter.show_insertions_deletions))
+        {
+            state.has_changes = true;
+        }
         collect_comment_markers_only(elem, depth, state);
         return;
     }
@@ -1546,6 +1618,146 @@ pub fn project_paragraph_for_markup_mode(
         text: state.text,
         spans: state.spans,
         has_changes,
+    }
+}
+
+/// Projected visibility and revision metadata for a table cell `<w:tc>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableCellMarkupProjection {
+    /// Whether the cell should be rendered in the active markup mode.
+    pub include_cell: bool,
+    /// Active structural cell revision kind when rendered in `AllMarkup`.
+    pub revision_kind: Option<RevisionKind>,
+    /// Author associated with `revision_kind`.
+    pub revision_author: Option<String>,
+    /// Whether `w:delText` inside paragraphs of this cell should be shown.
+    pub allow_del_text: bool,
+    /// Author for change-bar emission when visible in `AllMarkup` or `SimpleMarkup`.
+    pub change_bar_author: Option<String>,
+    /// Whether `Original` mode restores `w:vMergeOrig` from `w:cellMerge`.
+    pub use_vmerge_orig: bool,
+    /// Original vertical-merge attribute (`Some("rest")`, `Some("cont")`, or `None`).
+    pub vmerge_orig: Option<String>,
+}
+
+fn find_tc_pr_child<'a>(tc_pr: Option<&'a OoxmlElement>, name: &str) -> Option<&'a OoxmlElement> {
+    tc_pr?
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|c| c.is_wml(name))
+        .map(Arc::as_ref)
+}
+
+fn cell_author_owned(elem: &OoxmlElement) -> String {
+    elem.wml_attr("author").unwrap_or("").to_owned()
+}
+
+fn project_cell_all_markup(
+    cell_del: Option<&OoxmlElement>,
+    cell_ins: Option<&OoxmlElement>,
+    cell_merge: Option<&OoxmlElement>,
+    filter: &MarkupFilter,
+) -> TableCellMarkupProjection {
+    if let Some(del_el) = cell_del {
+        if !filter.show_insertions_deletions || !rev_author_visible(del_el, filter) {
+            return TableCellMarkupProjection {
+                include_cell: false,
+                revision_kind: None,
+                revision_author: None,
+                allow_del_text: false,
+                change_bar_author: None,
+                use_vmerge_orig: false,
+                vmerge_orig: None,
+            };
+        }
+        let author = cell_author_owned(del_el);
+        return TableCellMarkupProjection {
+            include_cell: true,
+            revision_kind: Some(RevisionKind::TableCellDelete),
+            revision_author: (!author.is_empty()).then(|| author.clone()),
+            allow_del_text: true,
+            change_bar_author: Some(author),
+            use_vmerge_orig: false,
+            vmerge_orig: None,
+        };
+    }
+    let active = cell_ins
+        .map(|el| (RevisionKind::TableCellInsert, el))
+        .or_else(|| cell_merge.map(|el| (RevisionKind::TableCellMerge, el)));
+    if let Some((kind, el)) = active
+        && filter.show_insertions_deletions
+        && rev_author_visible(el, filter)
+    {
+        let author = cell_author_owned(el);
+        return TableCellMarkupProjection {
+            include_cell: true,
+            revision_kind: Some(kind),
+            revision_author: (!author.is_empty()).then(|| author.clone()),
+            allow_del_text: false,
+            change_bar_author: Some(author),
+            use_vmerge_orig: false,
+            vmerge_orig: None,
+        };
+    }
+    TableCellMarkupProjection {
+        include_cell: true,
+        revision_kind: None,
+        revision_author: None,
+        allow_del_text: false,
+        change_bar_author: None,
+        use_vmerge_orig: false,
+        vmerge_orig: None,
+    }
+}
+
+/// Projects structural table-cell revision state (`w:cellIns`, `w:cellDel`, `w:cellMerge`)
+/// for `mode` and `filter`.
+#[must_use]
+pub fn project_table_cell_for_markup_mode(
+    tc_pr: Option<&OoxmlElement>,
+    mode: MarkupViewMode,
+    filter: &MarkupFilter,
+) -> TableCellMarkupProjection {
+    let cell_del = find_tc_pr_child(tc_pr, "cellDel");
+    let cell_ins = find_tc_pr_child(tc_pr, "cellIns");
+    let cell_merge = find_tc_pr_child(tc_pr, "cellMerge");
+    match mode {
+        MarkupViewMode::NoMarkup => TableCellMarkupProjection {
+            include_cell: cell_del.is_none(),
+            revision_kind: None,
+            revision_author: None,
+            allow_del_text: false,
+            change_bar_author: None,
+            use_vmerge_orig: false,
+            vmerge_orig: None,
+        },
+        MarkupViewMode::Original => TableCellMarkupProjection {
+            include_cell: cell_ins.is_none(),
+            revision_kind: None,
+            revision_author: None,
+            allow_del_text: cell_del.is_some(),
+            change_bar_author: None,
+            use_vmerge_orig: cell_merge.is_some(),
+            vmerge_orig: cell_merge.and_then(|el| el.wml_attr("vMergeOrig").map(str::to_owned)),
+        },
+        MarkupViewMode::SimpleMarkup => {
+            let change_bar_author = [cell_del, cell_ins, cell_merge]
+                .into_iter()
+                .flatten()
+                .find(|el| filter.show_insertions_deletions && rev_author_visible(el, filter))
+                .map(cell_author_owned);
+            TableCellMarkupProjection {
+                include_cell: cell_del.is_none(),
+                revision_kind: None,
+                revision_author: None,
+                allow_del_text: false,
+                change_bar_author,
+                use_vmerge_orig: false,
+                vmerge_orig: None,
+            }
+        }
+        MarkupViewMode::AllMarkup => project_cell_all_markup(cell_del, cell_ins, cell_merge, filter),
     }
 }
 
@@ -2337,5 +2549,100 @@ mod tests {
             &MarkupFilter::default(),
         );
         assert_eq!(original.text, "A\u{FFFC}Z");
+    }
+
+    #[test]
+    fn projects_numbering_custom_xml_del_instr_and_table_cell_revisions() {
+        use rocx_contracts::{MarkupFilter, MarkupViewMode, RevisionKind};
+        use super::{
+            allocate_next_revision_id, project_paragraph_for_markup_mode,
+            project_table_cell_for_markup_mode,
+        };
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+              <w:body>
+                <w:p>
+                  <w:pPr><w:numPr><w:numId w:val="2"/><w:numberingChange w:id="5" w:author="Alice" w:original="%1."/></w:numPr></w:pPr>
+                  <w:customXmlInsRangeStart w:id="6" w:author="Bob"/>
+                  <w:r><w:delInstrText>PAGE</w:delInstrText><w:t>Hello</w:t></w:r>
+                  <w:customXmlInsRangeEnd w:id="6"/>
+                </w:p>
+                <w:tbl>
+                  <w:tr>
+                    <w:tc><w:tcPr><w:cellIns w:id="7" w:author="Alice"/></w:tcPr><w:p><w:r><w:t>Ins</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:cellDel w:id="8" w:author="Bob"/></w:tcPr><w:p><w:r><w:delText>Del</w:delText></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:cellMerge w:id="9" w:author="Carol" w:vMerge="rest" w:vMergeOrig="cont"/></w:tcPr><w:p><w:r><w:t>Mrg</w:t></w:r></w:p></w:tc>
+                  </w:tr>
+                </w:tbl>
+              </w:body>
+            </w:document>"#
+        );
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+        ])
+        .unwrap();
+        let (pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+        assert_eq!(allocate_next_revision_id(&pkg).unwrap(), 10);
+
+        let body = pkg.main_part().root.children[0].as_element().unwrap();
+        let para = body.children[0].as_element().unwrap();
+        assert!(paragraph_has_revision_markup(para));
+        assert_eq!(project_final_paragraph_text(para), "Hello");
+        let all_para =
+            project_paragraph_for_markup_mode(para, MarkupViewMode::AllMarkup, &MarkupFilter::default());
+        assert!(all_para.has_changes);
+        assert_eq!(all_para.text, "Hello");
+        let simple_para = project_paragraph_for_markup_mode(
+            para,
+            MarkupViewMode::SimpleMarkup,
+            &MarkupFilter::default(),
+        );
+        assert!(simple_para.has_changes);
+
+        let tbl = body.children[1].as_element().unwrap();
+        let tr = tbl.children[0].as_element().unwrap();
+        let tc_ins_pr = tr.children[0].as_element().unwrap().children[0]
+            .as_element()
+            .map(std::sync::Arc::as_ref);
+        let tc_del_pr = tr.children[1].as_element().unwrap().children[0]
+            .as_element()
+            .map(std::sync::Arc::as_ref);
+        let tc_mrg_pr = tr.children[2].as_element().unwrap().children[0]
+            .as_element()
+            .map(std::sync::Arc::as_ref);
+
+        let f = MarkupFilter::default();
+        assert!(project_table_cell_for_markup_mode(tc_ins_pr, MarkupViewMode::NoMarkup, &f).include_cell);
+        assert!(!project_table_cell_for_markup_mode(tc_ins_pr, MarkupViewMode::Original, &f).include_cell);
+        let all_ins = project_table_cell_for_markup_mode(tc_ins_pr, MarkupViewMode::AllMarkup, &f);
+        assert_eq!(all_ins.revision_kind, Some(RevisionKind::TableCellInsert));
+
+        assert!(!project_table_cell_for_markup_mode(tc_del_pr, MarkupViewMode::NoMarkup, &f).include_cell);
+        let orig_del = project_table_cell_for_markup_mode(tc_del_pr, MarkupViewMode::Original, &f);
+        assert!(orig_del.include_cell && orig_del.allow_del_text);
+        let simp_del = project_table_cell_for_markup_mode(tc_del_pr, MarkupViewMode::SimpleMarkup, &f);
+        assert!(!simp_del.include_cell);
+        assert_eq!(simp_del.change_bar_author.as_deref(), Some("Bob"));
+        let all_del = project_table_cell_for_markup_mode(tc_del_pr, MarkupViewMode::AllMarkup, &f);
+        assert!(all_del.include_cell && all_del.allow_del_text);
+        assert_eq!(all_del.revision_kind, Some(RevisionKind::TableCellDelete));
+        let mut hide_bob = MarkupFilter::default();
+        hide_bob.hidden_authors.insert("Bob".to_owned());
+        assert!(!project_table_cell_for_markup_mode(tc_del_pr, MarkupViewMode::AllMarkup, &hide_bob).include_cell);
+
+        let orig_mrg = project_table_cell_for_markup_mode(tc_mrg_pr, MarkupViewMode::Original, &f);
+        assert!(orig_mrg.use_vmerge_orig);
+        assert_eq!(orig_mrg.vmerge_orig.as_deref(), Some("cont"));
+        let all_mrg = project_table_cell_for_markup_mode(tc_mrg_pr, MarkupViewMode::AllMarkup, &f);
+        assert_eq!(all_mrg.revision_kind, Some(RevisionKind::TableCellMerge));
     }
 }

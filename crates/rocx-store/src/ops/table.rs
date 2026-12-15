@@ -402,29 +402,29 @@ pub(crate) struct TableMatrix {
     pub(crate) slots: Vec<Vec<Option<GridSlot>>>,
 }
 
-fn find_wml_child<'a>(elem: &'a OoxmlElement, local: &str) -> Option<&'a Arc<OoxmlElement>> {
+pub(crate) fn find_wml_child<'a>(elem: &'a OoxmlElement, local: &str) -> Option<&'a Arc<OoxmlElement>> {
     elem.children
         .iter()
         .filter_map(OoxmlNode::as_element)
         .find(|e| e.is_wml(local))
 }
 
-fn find_tc_pr(tc: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
+pub(crate) fn find_tc_pr(tc: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
     find_wml_child(tc, "tcPr")
 }
 
-fn find_tr_pr(tr: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
+pub(crate) fn find_tr_pr(tr: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
     find_wml_child(tr, "trPr")
 }
 
-fn find_tbl_pr(tbl: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
+pub(crate) fn find_tbl_pr(tbl: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
     tbl.children
         .iter()
         .filter_map(OoxmlNode::as_element)
         .find(|e| e.kind == NodeKind::TableProperties || e.is_wml("tblPr"))
 }
 
-fn find_tbl_grid(tbl: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
+pub(crate) fn find_tbl_grid(tbl: &OoxmlElement) -> Option<&Arc<OoxmlElement>> {
     tbl.children
         .iter()
         .filter_map(OoxmlNode::as_element)
@@ -672,7 +672,7 @@ pub(crate) fn enclosing_table_id(
     }
 }
 
-fn update_tc_pr(
+pub(crate) fn update_tc_pr(
     tc: &OoxmlElement,
     mutate: impl FnOnce(Vec<OoxmlNode>, &mut NodeIdAllocator) -> Vec<OoxmlNode>,
     builder: &WmlBuilder,
@@ -699,7 +699,7 @@ fn update_tc_pr(
     tc.with_children(next_children)
 }
 
-fn update_tr_pr(
+pub(crate) fn update_tr_pr(
     tr: &OoxmlElement,
     mutate: impl FnOnce(Vec<OoxmlNode>, &mut NodeIdAllocator) -> Vec<OoxmlNode>,
     builder: &WmlBuilder,
@@ -726,7 +726,7 @@ fn update_tr_pr(
     tr.with_children(next_children)
 }
 
-fn update_tbl_pr(
+pub(crate) fn update_tbl_pr(
     tbl: &OoxmlElement,
     mutate: impl FnOnce(Vec<OoxmlNode>, &mut NodeIdAllocator) -> Vec<OoxmlNode>,
     builder: &WmlBuilder,
@@ -762,7 +762,7 @@ fn update_tbl_pr(
     tbl.with_children(next_children)
 }
 
-fn replace_tbl_grid(
+pub(crate) fn replace_tbl_grid(
     tbl: &OoxmlElement,
     widths: &[i32],
     builder: &WmlBuilder,
@@ -814,7 +814,7 @@ fn replace_tbl_grid(
     tbl.with_children(next_children)
 }
 
-fn with_tc_w_and_span(
+pub(crate) fn with_tc_w_and_span(
     tc: &OoxmlElement,
     width_twips: Option<i32>,
     grid_span: Option<usize>,
@@ -893,7 +893,7 @@ fn with_tc_w_and_span(
     )
 }
 
-fn sum_grid_width(widths: &[i32], col_start: usize, col_span: usize) -> i32 {
+pub(crate) fn sum_grid_width(widths: &[i32], col_start: usize, col_span: usize) -> i32 {
     let end = (col_start + col_span).min(widths.len());
     widths[col_start.min(end)..end]
         .iter()
@@ -901,7 +901,7 @@ fn sum_grid_width(widths: &[i32], col_start: usize, col_span: usize) -> i32 {
         .max(1)
 }
 
-fn build_empty_cell(
+pub(crate) fn build_empty_cell(
     width_twips: i32,
     template_tc: Option<&OoxmlElement>,
     vmerge: Option<VMergeKind>,
@@ -1229,7 +1229,7 @@ fn apply_insert_table(
     })
 }
 
-fn clone_row_for_insert(
+pub(crate) fn clone_row_for_insert(
     matrix: &TableMatrix,
     row_index: usize,
     builder: &WmlBuilder,
@@ -1344,7 +1344,7 @@ fn apply_insert_table_row(
     })
 }
 
-fn cell_blocks(tc: &OoxmlElement) -> Vec<OoxmlNode> {
+pub(crate) fn cell_blocks(tc: &OoxmlElement) -> Vec<OoxmlNode> {
     tc.children
         .iter()
         .filter(|c| c.as_element().is_none_or(|e| !e.is_wml("tcPr")))
@@ -1375,7 +1375,7 @@ fn cell_with_blocks_and_tcpr(
     updated_tc.with_children(next_children)
 }
 
-fn repair_vmerge_for_deleted_row(
+pub(crate) fn repair_vmerge_for_deleted_row(
     matrix: &TableMatrix,
     del_idx: usize,
     rows_mut: &mut [Arc<OoxmlElement>],
@@ -1890,15 +1890,15 @@ fn apply_delete_table_column(
     })
 }
 
-struct MergeRect {
-    min_r: usize,
-    max_r: usize,
-    min_c: usize,
-    max_c: usize,
-    selected_anchors: HashSet<NodeId>,
+pub(crate) struct MergeRect {
+    pub(crate) min_r: usize,
+    pub(crate) max_r: usize,
+    pub(crate) min_c: usize,
+    pub(crate) max_c: usize,
+    pub(crate) selected_anchors: HashSet<NodeId>,
 }
 
-fn validate_merge_rectangle(
+pub(crate) fn validate_merge_rectangle(
     matrix: &TableMatrix,
     cell_ids: &[NodeId],
 ) -> Result<MergeRect, StoreRejection> {
@@ -1961,7 +1961,7 @@ fn validate_merge_rectangle(
     })
 }
 
-fn is_meaningful_cell_block(node: &OoxmlNode) -> bool {
+pub(crate) fn is_meaningful_cell_block(node: &OoxmlNode) -> bool {
     let Some(elem) = node.as_element() else {
         return false;
     };
@@ -2239,7 +2239,7 @@ fn mapped_col_span(c: usize, span: usize, col_multipliers: &[usize]) -> usize {
         .max(1)
 }
 
-fn replace_cells_in_tr(tr: &OoxmlElement, next_cells: Vec<Arc<OoxmlElement>>) -> Arc<OoxmlElement> {
+pub(crate) fn replace_cells_in_tr(tr: &OoxmlElement, next_cells: Vec<Arc<OoxmlElement>>) -> Arc<OoxmlElement> {
     let mut cell_iter = next_cells.into_iter();
     let mut next_tr_children = Vec::with_capacity(tr.children.len() + 4);
     for child in &tr.children {
@@ -2758,22 +2758,65 @@ pub(crate) fn build_borders_container(
     builder.generic_wml(alloc.alloc(), container_local, Vec::new(), children)
 }
 
-struct TablePropsArgs<'a> {
-    table_id: NodeId,
-    style_id: Option<&'a Option<String>>,
-    alignment: Option<Option<TableAlignment>>,
-    width_twips: Option<Option<i32>>,
-    borders: Option<&'a [TableBorderWrite]>,
-    header_row_count: Option<usize>,
+/// Tracked table property update payload (`SetTablePropertiesTracked`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrackedTablePropertiesSpec {
+    /// Optional update to `w:tblStyle` (`Some(None)` clears, `Some(Some(s))` sets, `None` keeps).
+    pub style_id: Option<Option<String>>,
+    /// Optional update to `w:jc` (`Some(None)` clears, `Some(Some(a))` sets, `None` keeps).
+    pub alignment: Option<Option<TableAlignment>>,
+    /// Optional update to `w:tblW` in twips (`Some(None)` resets to `auto`, `Some(Some(w))` sets `dxa`).
+    pub width_twips: Option<Option<i32>>,
+    /// Optional replacement `w:tblBorders` edges (`Some(vec![])` clears borders).
+    pub borders: Option<Vec<TableBorderWrite>>,
+    /// Optional number of leading rows marked `<w:tblHeader/>`.
+    pub header_row_count: Option<usize>,
 }
 
-fn apply_set_table_properties(
-    pkg: &mut OoxmlPackage,
-    index: &mut PartIndex,
-    target_part: &PartId,
-    args: TablePropsArgs<'_>,
-    alloc: &mut NodeIdAllocator,
-) -> Result<AppliedOpSummary, StoreRejection> {
+/// Tracked table row property update payload (`SetTableRowPropertiesTracked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrackedTableRowPropertiesSpec {
+    /// Optional row height (`Some(None)` clears `<w:trHeight>`).
+    pub height_twips: Option<Option<i32>>,
+    /// Optional row height rule (`atLeast`, `exact`, `auto`).
+    pub height_rule: Option<TableRowHeightRule>,
+    /// Optional `<w:cantSplit/>` flag.
+    pub cant_split: Option<bool>,
+    /// Optional `<w:tblHeader/>` flag.
+    pub is_header: Option<bool>,
+    /// Optional row alignment (`<w:trPr><w:jc>`; `Some(None)` removes).
+    pub row_alignment: Option<Option<TableAlignment>>,
+    /// Optional horizontal alignment applied to cell paragraphs.
+    pub cell_h_align: Option<TableCellHorizontalAlignment>,
+    /// Optional vertical alignment applied to cells in target rows.
+    pub cell_v_align: Option<Option<TableCellVerticalAlignment>>,
+}
+
+/// Tracked table cell property update payload (`SetTableCellPropertiesTracked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrackedTableCellPropertiesSpec {
+    /// Optional cell preferred width (`val`, `unit`) written to `<w:tcW>`.
+    pub width: Option<(i32, TableWidthUnit)>,
+    /// Optional cell margins (`Some(None)` clears `<w:tcMar>`).
+    pub margins: Option<Option<TableCellMarginsSpec>>,
+    /// Optional text wrapping (`Some(false)` sets `<w:noWrap/>`; `Some(true)` removes `<w:noWrap/>`).
+    pub wrap_text: Option<bool>,
+    /// Optional vertical alignment (`Some(None)` clears `<w:vAlign>`).
+    pub v_align: Option<Option<TableCellVerticalAlignment>>,
+    /// Optional horizontal alignment applied to paragraphs inside each target cell.
+    pub h_align: Option<TableCellHorizontalAlignment>,
+}
+
+pub(crate) struct TablePropsArgs<'a> {
+    pub(crate) table_id: NodeId,
+    pub(crate) style_id: Option<&'a Option<String>>,
+    pub(crate) alignment: Option<Option<TableAlignment>>,
+    pub(crate) width_twips: Option<Option<i32>>,
+    pub(crate) borders: Option<&'a [TableBorderWrite]>,
+    pub(crate) header_row_count: Option<usize>,
+}
+
+pub(crate) fn validate_table_props_args(args: &TablePropsArgs<'_>) -> Result<(), StoreRejection> {
     if let Some(Some(style)) = args.style_id {
         validate_non_empty_xml("style_id", style)?;
     }
@@ -2787,26 +2830,17 @@ fn apply_set_table_properties(
     if let Some(borders) = args.borders {
         validate_table_borders(borders, false)?;
     }
+    Ok(())
+}
 
-    let part = pkg
-        .part(target_part)
-        .ok_or(StoreRejection::NodeNotFound)?
-        .clone();
-    let tbl = require_table_editable(&part, index, args.table_id, false)?.clone();
-    let matrix = TableMatrix::from_table(&tbl)?;
-
-    if let Some(count) = args.header_row_count
-        && count > matrix.rows.len()
-    {
-        return Err(StoreRejection::InvalidArgs(format!(
-            "header_row_count {count} exceeds table row count {}",
-            matrix.rows.len()
-        )));
-    }
-
-    let builder = WmlBuilder::for_part(&part);
-    let mut updated_tbl = update_tbl_pr(
-        &tbl,
+pub(crate) fn mutate_tbl_pr_for_args(
+    tbl: &OoxmlElement,
+    args: &TablePropsArgs<'_>,
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> Arc<OoxmlElement> {
+    update_tbl_pr(
+        tbl,
         |children, alloc| {
             let mut out = children;
             if let Some(style_opt) = args.style_id {
@@ -2851,16 +2885,45 @@ fn apply_set_table_properties(
                         "tblBorders",
                         borders,
                         &TableBorderEdge::TBL_ORDER,
-                        &builder,
+                        builder,
                         alloc,
                     )));
                 }
             }
             out
         },
-        &builder,
+        builder,
         alloc,
-    );
+    )
+}
+
+fn apply_set_table_properties(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    target_part: &PartId,
+    args: TablePropsArgs<'_>,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    validate_table_props_args(&args)?;
+
+    let part = pkg
+        .part(target_part)
+        .ok_or(StoreRejection::NodeNotFound)?
+        .clone();
+    let tbl = require_table_editable(&part, index, args.table_id, false)?.clone();
+    let matrix = TableMatrix::from_table(&tbl)?;
+
+    if let Some(count) = args.header_row_count
+        && count > matrix.rows.len()
+    {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "header_row_count {count} exceeds table row count {}",
+            matrix.rows.len()
+        )));
+    }
+
+    let builder = WmlBuilder::for_part(&part);
+    let mut updated_tbl = mutate_tbl_pr_for_args(&tbl, &args, &builder, alloc);
 
     if let Some(count) = args.header_row_count {
         let mut row_idx = 0usize;
@@ -3642,18 +3705,18 @@ fn apply_set_table_bidi_visual(
     })
 }
 
-struct SetTableRowPropsArgs<'a> {
-    row_ids: &'a [NodeId],
-    height_twips: Option<Option<i32>>,
-    height_rule: Option<TableRowHeightRule>,
-    cant_split: Option<bool>,
-    is_header: Option<bool>,
-    row_alignment: Option<Option<TableAlignment>>,
-    cell_h_align: Option<TableCellHorizontalAlignment>,
-    cell_v_align: Option<Option<TableCellVerticalAlignment>>,
+pub(crate) struct SetTableRowPropsArgs<'a> {
+    pub(crate) row_ids: &'a [NodeId],
+    pub(crate) height_twips: Option<Option<i32>>,
+    pub(crate) height_rule: Option<TableRowHeightRule>,
+    pub(crate) cant_split: Option<bool>,
+    pub(crate) is_header: Option<bool>,
+    pub(crate) row_alignment: Option<Option<TableAlignment>>,
+    pub(crate) cell_h_align: Option<TableCellHorizontalAlignment>,
+    pub(crate) cell_v_align: Option<Option<TableCellVerticalAlignment>>,
 }
 
-fn validate_row_props_args(args: &SetTableRowPropsArgs<'_>) -> Result<(), StoreRejection> {
+pub(crate) fn validate_row_props_args(args: &SetTableRowPropsArgs<'_>) -> Result<(), StoreRejection> {
     if args.row_ids.is_empty() {
         return Err(StoreRejection::InvalidArgs(
             "row_ids cannot be empty".to_owned(),
@@ -3679,7 +3742,7 @@ fn validate_row_props_args(args: &SetTableRowPropsArgs<'_>) -> Result<(), StoreR
     Ok(())
 }
 
-fn mutate_row_element_props(
+pub(crate) fn mutate_row_element_props(
     row: &OoxmlElement,
     args: &SetTableRowPropsArgs<'_>,
     builder: &WmlBuilder,
@@ -3969,16 +4032,26 @@ fn apply_set_table_column_properties(
     })
 }
 
-struct SetTableCellPropsArgs<'a> {
-    cell_ids: &'a [NodeId],
-    width: Option<(i32, TableWidthUnit)>,
-    margins: Option<Option<TableCellMarginsSpec>>,
-    wrap_text: Option<bool>,
-    v_align: Option<Option<TableCellVerticalAlignment>>,
-    h_align: Option<TableCellHorizontalAlignment>,
+pub(crate) struct SetTableCellPropsArgs<'a> {
+    pub(crate) cell_ids: &'a [NodeId],
+    pub(crate) width: Option<(i32, TableWidthUnit)>,
+    pub(crate) margins: Option<Option<TableCellMarginsSpec>>,
+    pub(crate) wrap_text: Option<bool>,
+    pub(crate) v_align: Option<Option<TableCellVerticalAlignment>>,
+    pub(crate) h_align: Option<TableCellHorizontalAlignment>,
 }
 
-fn mutate_single_cell_props(
+pub(crate) fn validate_cell_props_args(args: &SetTableCellPropsArgs<'_>) -> Result<(), StoreRejection> {
+    if let Some((w, unit)) = args.width {
+        validate_table_width(w, unit)?;
+    }
+    if let Some(Some(m)) = args.margins {
+        validate_margins_spec(&m)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn mutate_single_cell_props(
     cell: &OoxmlElement,
     args: &SetTableCellPropsArgs<'_>,
     builder: &WmlBuilder,
@@ -4037,12 +4110,7 @@ fn apply_set_table_cell_properties(
     args: SetTableCellPropsArgs<'_>,
     alloc: &mut NodeIdAllocator,
 ) -> Result<AppliedOpSummary, StoreRejection> {
-    if let Some((w, unit)) = args.width {
-        validate_table_width(w, unit)?;
-    }
-    if let Some(Some(m)) = args.margins {
-        validate_margins_spec(&m)?;
-    }
+    validate_cell_props_args(&args)?;
     validate_and_mutate_cells(
         pkg,
         index,

@@ -593,7 +593,7 @@ pub fn handle_header_footer_double_click(
                 false
             }
         }
-        StoryScope::NotesPart { .. } => false,
+        StoryScope::NotesPart { .. } | StoryScope::Comments => false,
     }
 }
 
@@ -821,7 +821,7 @@ pub const fn hit_test_scope_for_story(story: &StoryScope) -> HitTestScope {
     match story {
         StoryScope::Body => HitTestScope::Body,
         StoryScope::HeaderFooter { .. } => HitTestScope::HeaderFooter,
-        StoryScope::NotesPart { .. } => HitTestScope::Notes,
+        StoryScope::NotesPart { .. } | StoryScope::Comments => HitTestScope::Notes,
     }
 }
 
