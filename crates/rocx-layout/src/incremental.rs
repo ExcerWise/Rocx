@@ -263,6 +263,7 @@ struct ConvergedLayoutState {
     notes_parts_digest: [u8; 32],
     custom_mark_refs: BTreeSet<(bool, i32)>,
     had_proof: bool,
+    package_byte_size: Option<u64>,
     settlement: FieldSettlementState,
     section_page_counts: BTreeMap<usize, usize>,
     visible_section_count: usize,
@@ -1240,6 +1241,13 @@ impl<'a> IncrementalRunHooks<'a> {
             h.update([1, u8::from(pass.is_pass_two)]);
             h.update(pre_seq_hash.to_le_bytes());
             h.update(pre_rt_digest);
+            match pass.read.package_byte_size {
+                Some(sz) => {
+                    h.update([1]);
+                    h.update(sz.to_le_bytes());
+                }
+                None => h.update([0]),
+            }
             if flags.has_word_char_stats {
                 h.update([1]);
                 h.update(pass.prev_settlement.total_words.to_le_bytes());
@@ -1473,7 +1481,8 @@ impl<'a> IncrementalRunHooks<'a> {
             && endnotes.seen == old_rec.entry_seen_endnotes
             && self.running_fn_count == old_rec.entry_running_fn_count
             && self.running_en_count == old_rec.entry_running_en_count
-            && settlement.cited_tags == old_rec.entry_settlement.cited_tags;
+            && settlement.cited_tags == old_rec.entry_settlement.cited_tags
+            && settlement.set_variables == old_rec.entry_settlement.set_variables;
 
         if !page_state_matches {
             return false;
@@ -1969,6 +1978,8 @@ impl<'a> IncrementalRunHooks<'a> {
             || ctx.settlement.bookmarks != prev.settlement.bookmarks
             || ctx.settlement.blocked_ref_bookmarks != prev.settlement.blocked_ref_bookmarks
             || ctx.settlement.index_entries != prev.settlement.index_entries
+            || ctx.settlement.ta_entries != prev.settlement.ta_entries
+            || ctx.settlement.set_variables != prev.settlement.set_variables
             || ctx.settlement.cited_tags != prev.settlement.cited_tags
             || (pr.hf_depends_on_dynamic_refs
                 && !self
@@ -2129,8 +2140,13 @@ pub fn layout_document_incremental(
     let ref_cycles_changed = prev_snapshot
         .as_ref()
         .is_none_or(|prev| prev.settlement.blocked_ref_bookmarks != blocked_ref_bookmarks);
+    let filesize_changed = field_deps.has_filesize
+        && prev_snapshot
+            .as_ref()
+            .is_some_and(|prev| prev.package_byte_size != package_byte_size);
     let mut allow_splicing = !ref_cycles_changed
         && !env_changed
+        && !filesize_changed
         && prev_snapshot.as_ref().is_some_and(|prev| {
             !notes_reset
                 && prev.env_without_hf_notes == env.shaping_env_digest
@@ -2328,6 +2344,7 @@ pub fn layout_document_incremental(
         notes_parts_digest: env.notes_parts_digest,
         custom_mark_refs,
         had_proof: has_proof,
+        package_byte_size,
         settlement: settled_state.clone(),
         section_page_counts: final_sec_page_counts,
         visible_section_count,
@@ -3894,6 +3911,16 @@ fn merge_trailing_settlement(
     if idx_skip <= prev_full.index_entries.len() {
         curr.index_entries
             .extend(prev_full.index_entries[idx_skip..].iter().cloned());
+    }
+    let ta_skip = old_rec.entry_settlement.ta_entries.len();
+    if ta_skip <= prev_full.ta_entries.len() {
+        curr.ta_entries
+            .extend(prev_full.ta_entries[ta_skip..].iter().cloned());
+    }
+    for (k, v) in &prev_full.set_variables {
+        if old_rec.entry_settlement.set_variables.get(k) != Some(v) {
+            curr.set_variables.insert(k.clone(), v.clone());
+        }
     }
     let cite_skip = old_rec.entry_settlement.cited_tags.len();
     if cite_skip <= prev_body_cited_tags.len() {

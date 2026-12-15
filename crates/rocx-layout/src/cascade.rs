@@ -476,6 +476,24 @@ impl ResolvedRunStyle {
         (self.toggle_values & TOGGLE_BIT_I) != 0
     }
 
+    pub(crate) const fn set_bold(&mut self, bold: bool) {
+        self.toggle_forced |= TOGGLE_BIT_B;
+        if bold {
+            self.toggle_values |= TOGGLE_BIT_B;
+        } else {
+            self.toggle_values &= !TOGGLE_BIT_B;
+        }
+    }
+
+    pub(crate) const fn set_italic(&mut self, italic: bool) {
+        self.toggle_forced |= TOGGLE_BIT_I;
+        if italic {
+            self.toggle_values |= TOGGLE_BIT_I;
+        } else {
+            self.toggle_values &= !TOGGLE_BIT_I;
+        }
+    }
+
     #[must_use]
     pub const fn is_italic_cs(&self) -> bool {
         (self.toggle_values & TOGGLE_BIT_I_CS) != 0

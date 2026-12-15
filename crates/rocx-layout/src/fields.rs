@@ -2839,7 +2839,17 @@ fn tokenize_if_segments<'a>(segments: &'a [InstrSegment]) -> Option<Vec<IfToken<
                                 was_quoted: false,
                             });
                         }
-                    } else if ch == '"' && buf.is_empty() && cur_parts.is_empty() {
+                    } else if ch == '"'
+                        && ((buf.is_empty() && cur_parts.is_empty())
+                            || ends_with_compare_op(&buf))
+                    {
+                        if !buf.is_empty() || !cur_parts.is_empty() {
+                            push_if_lit(&mut cur_parts, &mut buf);
+                            out.push(IfToken {
+                                parts: std::mem::take(&mut cur_parts),
+                                was_quoted: false,
+                            });
+                        }
                         in_quotes = true;
                     } else if ch == '\\' {
                         if !buf.is_empty() || !cur_parts.is_empty() {
@@ -2945,6 +2955,70 @@ fn split_if_switches_and_positional<'a>(
     (pos, switches)
 }
 
+fn ends_with_compare_op(buf: &str) -> bool {
+    buf.ends_with("==")
+        || buf.ends_with("<>")
+        || buf.ends_with("!=")
+        || buf.ends_with("<=")
+        || buf.ends_with(">=")
+        || buf.ends_with('=')
+        || buf.ends_with('<')
+        || buf.ends_with('>')
+}
+
+fn resolve_if_condition(
+    tokens: &[InlineToken],
+    pos: &[IfToken<'_>],
+    depth: usize,
+    ctx: &mut FieldEvalCtx<'_>,
+    ref_state: &mut RefEvalState,
+) -> Option<(bool, usize)> {
+    let expr1 = eval_if_token_text(tokens, &pos[0], depth, ctx, ref_state);
+    if !pos[0].was_quoted
+        && let Some((lhs, emb_op, rhs)) = split_embedded_compare_op(&expr1)
+    {
+        if !rhs.is_empty() {
+            return eval_compare_condition(&lhs, &emb_op, &rhs).map(|c| (c, 1));
+        }
+        let op_or_rhs = eval_if_token_text(tokens, pos.get(1)?, depth, ctx, ref_state);
+        return eval_compare_condition(&lhs, &emb_op, &op_or_rhs).map(|c| (c, 2));
+    }
+    let op_tok = eval_if_token_text(tokens, pos.get(1)?, depth, ctx, ref_state);
+    let op_trim = op_tok.trim();
+    if is_valid_compare_op(op_trim) {
+        let expr2 = eval_if_token_text(tokens, pos.get(2)?, depth, ctx, ref_state);
+        return eval_compare_condition(&expr1, op_trim, &expr2).map(|c| (c, 3));
+    }
+    if !pos[1].was_quoted
+        && let Some((lhs2, emb_op2, rhs2)) = split_embedded_compare_op(&op_tok)
+        && lhs2.is_empty()
+        && !rhs2.is_empty()
+    {
+        return eval_compare_condition(&expr1, &emb_op2, &rhs2).map(|c| (c, 2));
+    }
+    None
+}
+
+fn apply_charformat_to_pieces(pieces: &mut [ResolvedInlinePiece], style: &ResolvedRunStyle) {
+    for p in pieces {
+        match p {
+            ResolvedInlinePiece::Text { style: s, .. }
+            | ResolvedInlinePiece::Hidden { style: s, .. }
+            | ResolvedInlinePiece::Tab { style: s, .. }
+            | ResolvedInlinePiece::Break { style: s, .. }
+            | ResolvedInlinePiece::SoftHyphen { style: s, .. }
+            | ResolvedInlinePiece::Drawing { style: s, .. }
+            | ResolvedInlinePiece::Math { style: s, .. }
+            | ResolvedInlinePiece::AttachmentCard { style: s, .. }
+            | ResolvedInlinePiece::Ruby { style: s, .. }
+            | ResolvedInlinePiece::NoteReference { style: s, .. }
+            | ResolvedInlinePiece::NoteSeparator { style: s, .. }
+            | ResolvedInlinePiece::BidiControl { style: s, .. }
+            | ResolvedInlinePiece::Barcode { style: s, .. } => *s = style.clone(),
+        }
+    }
+}
+
 fn resolve_lazy_if_complex(
     tokens: &[InlineToken],
     segments: &[InstrSegment],
@@ -2963,34 +3037,12 @@ fn resolve_lazy_if_complex(
         return;
     };
     let (pos, switches) = split_if_switches_and_positional(if_tokens);
-    if pos.len() < 3 {
+    if pos.len() < 2 {
         emit_cached_tokens(input.cached_tokens, out);
         return;
     }
-    let expr1 = eval_if_token_text(tokens, &pos[0], depth, ctx, ref_state);
-    let op = eval_if_token_text(tokens, &pos[1], depth, ctx, ref_state);
-    let expr2 = eval_if_token_text(tokens, &pos[2], depth, ctx, ref_state);
-
-    let (cond, branch_start) = if is_valid_compare_op(op.trim()) {
-        let Some(c) = eval_compare_condition(&expr1, op.trim(), &expr2) else {
-            emit_cached_tokens(input.cached_tokens, out);
-            return;
-        };
-        (c, 3usize)
-    } else if !pos[0].was_quoted
-        && let Some((lhs, emb_op, rhs)) = split_embedded_compare_op(&expr1)
-    {
-        let (eff_rhs, next_idx) = if rhs.is_empty() {
-            (op, 2usize)
-        } else {
-            (rhs, 1usize)
-        };
-        let Some(c) = eval_compare_condition(&lhs, &emb_op, &eff_rhs) else {
-            emit_cached_tokens(input.cached_tokens, out);
-            return;
-        };
-        (c, next_idx)
-    } else {
+    let Some((cond, branch_start)) = resolve_if_condition(tokens, &pos, depth, ctx, ref_state)
+    else {
         emit_cached_tokens(input.cached_tokens, out);
         return;
     };
@@ -3018,7 +3070,11 @@ fn resolve_lazy_if_complex(
             emit_cached_tokens(input.cached_tokens, out);
             return;
         }
-        let pieces = eval_single_instr_segment(tokens, seg, depth, ctx, ref_state);
+        let mut pieces = eval_single_instr_segment(tokens, seg, depth, ctx, ref_state);
+        if switches.preserve_format == Some(FieldPreserveFormat::CharFormat) {
+            let eff_style = effective_field_style(input, &switches);
+            apply_charformat_to_pieces(&mut pieces, &eff_style);
+        }
         if pieces.is_empty() {
             emit_zero_width_hidden(input, out);
         } else {
@@ -7398,6 +7454,42 @@ mod tests {
         assert_eq!(rt.set_variables.get("Chosen").map(String::as_str), Some("Yes"));
         assert!(!rt.set_variables.contains_key("Skipped") && !rt.set_variables.contains_key("skipped"));
 
+        // Compact IF forms without spaces around '=' MUST stay lazy (untaken branch SET never runs)
+        // and IF ... \* CHARFORMAT must style bare subfield results.
+        let mut cf_instr = ResolvedRunStyle::default();
+        cf_instr.font_size_pt = 22.0;
+        let compact_tokens = vec![
+            InlineToken::FldChar { kind: FldCharKind::Begin, style: ResolvedRunStyle::default(), node_id: NodeId(31), utf16_offset: 0, legacy_form: None },
+            InlineToken::InstrText { text: "IF ".to_owned(), style: ResolvedRunStyle::default() },
+            fld_simple("QUOTE \"1\"", 32),
+            InlineToken::InstrText { text: "=1 ".to_owned(), style: ResolvedRunStyle::default() },
+            fld_simple("SET LazyHit \"Hit\"", 33),
+            InlineToken::InstrText { text: " ".to_owned(), style: ResolvedRunStyle::default() },
+            fld_simple("SET LazyMiss \"Miss\"", 34),
+            InlineToken::FldChar { kind: FldCharKind::Separate, style: ResolvedRunStyle::default(), node_id: NodeId(35), utf16_offset: 0, legacy_form: None },
+            InlineToken::FldChar { kind: FldCharKind::End, style: ResolvedRunStyle::default(), node_id: NodeId(36), utf16_offset: 0, legacy_form: None },
+            InlineToken::FldChar { kind: FldCharKind::Begin, style: cf_instr.clone(), node_id: NodeId(37), utf16_offset: 0, legacy_form: None },
+            InlineToken::InstrText { text: "IF ".to_owned(), style: cf_instr.clone() },
+            fld_simple("QUOTE \"1\"", 38),
+            InlineToken::InstrText { text: "=\"1\" ".to_owned(), style: cf_instr.clone() },
+            fld_simple("REF LazyHit", 39),
+            InlineToken::InstrText { text: " ".to_owned(), style: cf_instr.clone() },
+            fld_simple("SET LazyMiss2 \"Miss2\"", 40),
+            InlineToken::InstrText { text: " \\* CHARFORMAT".to_owned(), style: cf_instr.clone() },
+            InlineToken::FldChar { kind: FldCharKind::Separate, style: cf_instr.clone(), node_id: NodeId(41), utf16_offset: 0, legacy_form: None },
+            InlineToken::FldChar { kind: FldCharKind::End, style: cf_instr, node_id: NodeId(42), utf16_offset: 0, legacy_form: None },
+        ];
+        let mut rt_compact = FieldEvalRuntime::default();
+        let compact_pieces = eval_single_walked(compact_tokens, &meta, &settlement, &mut rt_compact, &opts, None, None);
+        assert_eq!(pieces_plain_text(&compact_pieces), "Hit");
+        assert!(rt_compact.set_variables.contains_key("LazyHit"));
+        assert!(!rt_compact.set_variables.contains_key("LazyMiss"));
+        assert!(!rt_compact.set_variables.contains_key("LazyMiss2"));
+        assert!(matches!(
+            compact_pieces.iter().find(|p| matches!(p, ResolvedInlinePiece::Text { text, .. } if text == "Hit")),
+            Some(ResolvedInlinePiece::Text { style, .. }) if (style.font_size_pt - 22.0).abs() < 0.01
+        ));
+
         // Nested complex fields bounded at MAX_FIELD_EXPANSION_DEPTH (16).
         let mut deep_tokens = Vec::new();
         for i in 0..=MAX_FIELD_EXPANSION_DEPTH + 1 {
@@ -7572,5 +7664,66 @@ mod tests {
         assert!(!all_synth_text.contains("bad_payload"), "disallowed fields leaked into layout");
         assert!(math_boxes >= 1, "expected EQ lowered to OMML MathBox");
         assert_eq!(barcode_drawings, 2, "expected DISPLAYBARCODE and BARCODE rendered as DrawingBox.diagram_shapes");
+    }
+
+    #[test]
+    fn toa_formatting_switches_and_separator_layout() {
+        use rocx_store::WML_NS;
+
+        use crate::line_break::{LayoutOptions, layout_document_full};
+        use crate::model::BlockBox;
+
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let doc_toa_fmt = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+  <w:body>
+    <w:p><w:fldSimple w:instr='TOA \c 1 \e ": "'/></w:p>
+    <w:p><w:fldSimple w:instr='TOA \c 1 \f \e "; "'/></w:p>
+    <w:p><w:r><w:t>Case</w:t></w:r><w:fldSimple w:instr='TA \l "Alpha v. Beta" \c 1 \b \i'/></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+  </w:body>
+</w:document>"#
+        );
+        let pkg_toa = crate::tests::build_test_pkg(&doc_toa_fmt, &styles, &settings, None, None);
+        let measurer = crate::tests::bundled_measurer();
+        let layout_toa = layout_document_full(&pkg_toa, &measurer, None, &LayoutOptions::default())
+            .expect("toa fmt layout");
+        let page_one_runs: Vec<_> = layout_toa
+            .pages
+            .iter()
+            .flat_map(|p| p.columns.iter())
+            .flat_map(|c| c.blocks.iter())
+            .filter_map(|b| match b {
+                BlockBox::Paragraph(p) => Some(p.lines.iter()),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|l| l.runs.iter())
+            .filter(|r| r.synthetic_text() == Some("1"))
+            .map(|r| (r.font_key, r.synthesis))
+            .collect();
+        let toa_synth: String = layout_toa
+            .pages
+            .iter()
+            .flat_map(|p| p.columns.iter())
+            .flat_map(|c| c.blocks.iter())
+            .filter_map(|b| match b {
+                BlockBox::Paragraph(p) => Some(p.lines.iter()),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|l| l.runs.iter())
+            .filter_map(|r| r.synthetic_text())
+            .collect();
+        assert!(toa_synth.contains("Alpha v. Beta: 1"), "expected \\e ': ' separator in {toa_synth}");
+        assert!(toa_synth.contains("Alpha v. Beta; 1"), "expected \\e '; ' separator in {toa_synth}");
+        assert_eq!(page_one_runs.len(), 2, "expected 2 TOA page-number runs");
+        assert_ne!(
+            page_one_runs[0], page_one_runs[1],
+            "TOA without \\f must carry distinct bold/italic styling vs TOA with \\f"
+        );
     }
 }

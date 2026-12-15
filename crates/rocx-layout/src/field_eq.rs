@@ -19,43 +19,73 @@ const MAX_EQ_NODES: usize = 256;
 /// Parsed AST node inside a legacy `EQ` field expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EqNode {
+    /// Literal run text inside an `EQ` expression.
     Text(String),
+    /// Vertical fraction (`\f(num, den)`).
     Fraction {
+        /// Numerator subtree.
         num: Vec<EqNode>,
+        /// Denominator subtree.
         den: Vec<EqNode>,
     },
+    /// Radical (`\r(rad)` or `\r(deg, rad)`).
     Radical {
+        /// Optional root degree (`None` for square root).
         deg: Option<Vec<EqNode>>,
+        /// Radicand subtree.
         rad: Vec<EqNode>,
     },
+    /// Superscript/subscript positioning (`\s\up|\do|\ai|\di`).
     Script {
+        /// Base expression (empty for standalone vertical offset).
         base: Vec<EqNode>,
+        /// Optional subscript expression.
         sub: Option<Vec<EqNode>>,
+        /// Optional superscript expression.
         sup: Option<Vec<EqNode>>,
     },
+    /// Delimiter brackets (`\b\lc\rc\bc(...)`).
     Bracket {
+        /// Left delimiter character/string.
         left: String,
+        /// Right delimiter character/string.
         right: String,
+        /// Enclosed expression.
         body: Vec<EqNode>,
     },
+    /// Integral, sum, or product operator (`\i`).
     Integral {
+        /// Operator glyph (`∫`, `∑`, `∏`, or custom `\fc`).
         chr: String,
+        /// Whether limits sit inline (`\in`) vs stacked (`undOvr`).
         inline_limits: bool,
+        /// Lower limit expression.
         lower: Vec<EqNode>,
+        /// Upper limit expression.
         upper: Vec<EqNode>,
+        /// Integrand / summand body expression.
         body: Vec<EqNode>,
     },
+    /// Matrix / grid array (`\a\coN(...)`).
     Array {
+        /// Column count (`\co`).
         cols: usize,
+        /// Row-major cell expressions.
         items: Vec<Vec<EqNode>>,
     },
+    /// Overstrike / stacked accent (`\o(...)`).
     Overstrike {
+        /// Stacked items from bottom to top.
         items: Vec<Vec<EqNode>>,
     },
+    /// Horizontal spacing displacement (`\d`).
     Displace {
+        /// Equivalent space count.
         spaces: usize,
     },
+    /// Comma-separated list (`\l(...)`).
     List {
+        /// Element expressions in order.
         items: Vec<Vec<EqNode>>,
     },
 }

@@ -4303,3 +4303,99 @@ fn d12_incremental_reuse_vertical_paragraphs_on_dirty_page() {
         default_hash
     );
 }
+
+#[test]
+fn d12_incremental_filesize_set_ref_and_ta_toa_differential_parity() {
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="24"/></w:rPr>
+  </w:style>
+</w:styles>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+  <w:body>
+    <w:p><w:r><w:t xml:space="preserve">Bytes: </w:t></w:r><w:fldSimple w:instr="FILESIZE"/></w:p>
+    <w:p><w:fldSimple w:instr="TOA \c 1 \h"/></w:p>
+    <w:p><w:r><w:t>Page 0 bridge</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p><w:r><w:t>Editable page 1 paragraph</w:t></w:r><w:fldSimple w:instr='TA \l "Alpha v. Beta" \c 1'/><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p><w:fldSimple w:instr='SET LaterVar "Initial"'/><w:r><w:t>Set page 2</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p><w:r><w:t xml:space="preserve">LaterRef: </w:t></w:r><w:fldSimple w:instr="REF LaterVar"/></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+  </w:body>
+</w:document>"#
+    );
+    let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let pkg = build_pkg_with_extras(&doc_xml, &styles_xml, &settings_xml, &[]);
+    let mut store = TreePackageStore::new(pkg);
+    let fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
+    let measurer = ShapedTextMeasurer::new(Arc::new(fonts));
+    let opts = LayoutOptions::default();
+    let mut cache = IncrementalLayoutCache::new();
+
+    // Cold + warm initial parity.
+    let snap0 = store.snapshot();
+    let inc0 = layout_document_incremental(&snap0, &measurer, None, &opts, &mut cache, None)
+        .expect("cold");
+    let full0 = layout_document_full(&snap0, &measurer, None, &opts).expect("full0");
+    assert_d12_exact_equivalence("task5_1_init", &inc0, &full0, &[]);
+
+    // 1. Edit page-1 paragraph text -> shifts package FILESIZE on page 0 and invalidates splice cleanly.
+    let p1 = store.body().index().paragraphs()[3];
+    let chg1 = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertText {
+                paragraph_id: p1,
+                offset: 0,
+                text: "Extra package bytes ".to_owned(),
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("edit p1");
+    let snap1 = store.snapshot();
+    let inc1 = layout_document_incremental(&snap1, &measurer, None, &opts, &mut cache, Some(&chg1))
+        .expect("inc1");
+    let full1 = layout_document_full(&snap1, &measurer, None, &opts).expect("full1");
+    assert_d12_exact_equivalence("task5_1_filesize", &inc1, &full1, &[]);
+
+    // 2. Add a TA field in the page-1 paragraph -> page-0 TOA must update identically to full layout.
+    let chg2 = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertComplexField {
+                paragraph_id: p1,
+                offset: 0,
+                instruction: r#"TA \l "Zeta v. Omega" \c 1"#.to_owned(),
+                result: None,
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("insert TA");
+    let snap2 = store.snapshot();
+    let inc2 = layout_document_incremental(&snap2, &measurer, None, &opts, &mut cache, Some(&chg2))
+        .expect("inc2");
+    let full2 = layout_document_full(&snap2, &measurer, None, &opts).expect("full2");
+    assert_d12_exact_equivalence("task5_1_ta_toa", &inc2, &full2, &[]);
+
+    // 3. Edit page-2 SET value -> trailing page-3 REF LaterVar must update identically to full layout.
+    let p2 = store.body().index().paragraphs()[4];
+    let chg3 = store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::InsertComplexField {
+                paragraph_id: p2,
+                offset: 0,
+                instruction: r#"SET LaterVar "Updated""#.to_owned(),
+                result: None,
+            }],
+            TransactionOptions::interactive(),
+        )
+        .expect("override SET LaterVar");
+    let snap3 = store.snapshot();
+    let inc3 = layout_document_incremental(&snap3, &measurer, None, &opts, &mut cache, Some(&chg3))
+        .expect("inc3");
+    let full3 = layout_document_full(&snap3, &measurer, None, &opts).expect("full3");
+    assert_d12_exact_equivalence("task5_1_set_ref", &inc3, &full3, &[]);
+}

@@ -158,10 +158,14 @@ pub(crate) fn apply_general_switches_to_text(
             && let Some(formatted) = format_numeric_str_picture(&val, pic)
         {
             val = formatted;
-        } else if let Some(fmt) = switches.number_format
-            && let Ok(n) = val.trim().parse::<u32>()
-        {
-            val = fmt.format_value(n);
+        } else if let Some(fmt) = switches.number_format {
+            if fmt == NumberFormat::Decimal {
+                if let Ok(n) = val.trim().parse::<u64>() {
+                    val = n.to_string();
+                }
+            } else if let Ok(n) = val.trim().parse::<u32>() {
+                val = fmt.format_value(n);
+            }
         } else if let Some(ref pic) = switches.picture_date
             && let Some(dt) = parse_iso8601_datetime(val.trim())
         {
@@ -264,6 +268,25 @@ pub fn format_numeric_str_picture(raw: &str, picture: &str) -> Option<String> {
     format_numeric_picture(val, picture)
 }
 
+const fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+const fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// Parses an ISO-8601 date or datetime string (e.g. `2026-11-05` or `2026-11-05T15:04:09Z`).
 #[must_use]
 pub fn parse_iso8601_datetime(raw: &str) -> Option<FieldDateTime> {
@@ -278,7 +301,8 @@ pub fn parse_iso8601_datetime(raw: &str) -> Option<FieldDateTime> {
     let year = trimmed[0..4].parse::<i32>().ok()?;
     let month = trimmed[5..7].parse::<u8>().ok()?;
     let day = trimmed[8..10].parse::<u8>().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let max_day = days_in_month(year, month);
+    if max_day == 0 || day < 1 || day > max_day {
         return None;
     }
     let rest = &trimmed[10..];
@@ -313,16 +337,48 @@ fn parse_iso8601_time(time_part: &str) -> Option<(u8, u8, u8)> {
     if hour > 23 || minute > 59 {
         return None;
     }
-    let second = if time_part.len() >= 8 && time_part.as_bytes().get(5) == Some(&b':') {
+    let (second, after_sec) = if time_part.len() >= 8 && time_part.as_bytes().get(5) == Some(&b':') {
         let sec = time_part[6..8].parse::<u8>().ok()?;
         if sec > 60 {
             return None;
         }
-        sec.min(59)
+        (sec.min(59), &time_part[8..])
     } else {
-        0
+        (0, &time_part[5..])
     };
+    let tz = if let Some(frac) = after_sec.strip_prefix(['.', ',']) {
+        let digit_count = frac.bytes().take_while(u8::is_ascii_digit).count();
+        if digit_count == 0 {
+            return None;
+        }
+        &frac[digit_count..]
+    } else {
+        after_sec
+    };
+    if !is_valid_iso8601_tz(tz) {
+        return None;
+    }
     Some((hour, minute, second))
+}
+
+fn is_valid_iso8601_tz(tz: &str) -> bool {
+    if tz.is_empty() || tz.eq_ignore_ascii_case("z") {
+        return true;
+    }
+    let Some(rest) = tz.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    if let Some((hh, mm)) = rest.split_once(':') {
+        hh.len() == 2
+            && mm.len() == 2
+            && hh.parse::<u8>().is_ok_and(|h| h <= 23)
+            && mm.parse::<u8>().is_ok_and(|m| m <= 59)
+    } else if rest.len() == 4 {
+        rest[0..2].parse::<u8>().is_ok_and(|h| h <= 23)
+            && rest[2..4].parse::<u8>().is_ok_and(|m| m <= 59)
+    } else {
+        false
+    }
 }
 
 /// Formats a [`FieldDateTime`] using an OOXML `\@` date/time picture string.
@@ -606,6 +662,21 @@ mod tests {
         );
         assert_eq!(format_datetime(dt, "ddd a/p"), "Thu p");
         assert!(parse_iso8601_datetime("2024-13-01T00:00:00Z").is_none());
+        assert!(parse_iso8601_datetime("2023-02-29T00:00:00Z").is_none());
+        assert!(parse_iso8601_datetime("2024-04-31T00:00:00Z").is_none());
+        assert!(parse_iso8601_datetime("2024-02-29T14:05:09.123+02:00").is_some());
+        assert!(parse_iso8601_datetime("2024-02-29T14:05:09garbage").is_none());
         assert!(parse_iso8601_datetime("not-a-date").is_none());
+        assert_eq!(
+            apply_general_switches_to_text(
+                "2097152".to_owned(),
+                &GeneralFieldSwitches {
+                    number_format: Some(NumberFormat::Decimal),
+                    ..Default::default()
+                },
+                true,
+            ),
+            "2097152"
+        );
     }
 }

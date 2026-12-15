@@ -2456,6 +2456,9 @@ struct SynthTocRowArgs<'a> {
     bookmark: Option<&'a String>,
     hyperlinked: bool,
     omit_pg: bool,
+    page_bold: bool,
+    page_italic: bool,
+    entry_separator: Option<&'a str>,
     col_width: f64,
     grid_pitch_pt: Option<f64>,
     pass: &'a LayoutPassContext<'a>,
@@ -2641,21 +2644,46 @@ fn build_synthesized_toc_row(
         revision_decoration: None,
     });
     if !args.omit_pg {
-        pieces.push(ResolvedInlinePiece::Tab {
-            node_id: args.anchor.story.element.id,
-            utf16_start: 0,
-            utf16_len: 0,
-            style: p_style.default_run_style.clone(),
-            hyperlink: link.clone(),
-            positional: None,
-            revision_decoration: None,
-        });
+        match args.entry_separator {
+            None | Some("\t") => {
+                pieces.push(ResolvedInlinePiece::Tab {
+                    node_id: args.anchor.story.element.id,
+                    utf16_start: 0,
+                    utf16_len: 0,
+                    style: p_style.default_run_style.clone(),
+                    hyperlink: link.clone(),
+                    positional: None,
+                    revision_decoration: None,
+                });
+            }
+            Some("") => {}
+            Some(sep) => {
+                pieces.push(ResolvedInlinePiece::Text {
+                    node_id: args.anchor.story.element.id,
+                    text: sep.to_owned(),
+                    utf16_start: 0,
+                    utf16_len: 0,
+                    style: p_style.default_run_style.clone(),
+                    hyperlink: link.clone(),
+                    kind: PositionedRunKind::FieldResult,
+                    no_proof: true,
+                    revision_decoration: None,
+                });
+            }
+        }
+        let mut pg_style = p_style.default_run_style.clone();
+        if args.page_bold {
+            pg_style.set_bold(true);
+        }
+        if args.page_italic {
+            pg_style.set_italic(true);
+        }
         pieces.push(ResolvedInlinePiece::Text {
             node_id: args.anchor.story.element.id,
             text: args.page_number.to_owned(),
             utf16_start: 0,
             utf16_len: 0,
-            style: p_style.default_run_style.clone(),
+            style: pg_style,
             hyperlink: link,
             kind: PositionedRunKind::FieldResult,
             no_proof: true,
@@ -2748,6 +2776,9 @@ fn build_synthesized_toc_paragraphs(
                 bookmark: entry.bookmark.as_ref(),
                 hyperlinked: spec.hyperlinked,
                 omit_pg,
+                page_bold: false,
+                page_italic: false,
+                entry_separator: None,
                 col_width,
                 grid_pitch_pt,
                 pass,
@@ -2774,6 +2805,9 @@ fn build_synthesized_toc_paragraphs(
             bookmark: entry.bookmark.as_ref(),
             hyperlinked: spec.hyperlinked,
             omit_pg,
+            page_bold: false,
+            page_italic: false,
+            entry_separator: None,
             col_width,
             grid_pitch_pt,
             pass,
@@ -2804,6 +2838,9 @@ fn build_synthesized_toa_paragraphs(
                 bookmark: None,
                 hyperlinked: false,
                 omit_pg: true,
+                page_bold: false,
+                page_italic: false,
+                entry_separator: None,
                 col_width,
                 grid_pitch_pt,
                 pass,
@@ -2820,6 +2857,9 @@ fn build_synthesized_toa_paragraphs(
                 bookmark: None,
                 hyperlinked: false,
                 omit_pg: entry.pages_text.is_empty(),
+                page_bold: entry.bold_page,
+                page_italic: entry.italic_page,
+                entry_separator: Some(spec.separator.as_str()),
                 col_width,
                 grid_pitch_pt,
                 pass,
@@ -4083,6 +4123,23 @@ fn build_inline_barcode_drawing(
     }
 
     let mut shapes = Vec::new();
+    if let Some(bg) = bg_color {
+        let mut bg_path = kurbo::BezPath::new();
+        append_rect_to_bezpath(&mut bg_path, 0.0, 0.0, w, h);
+        shapes.push(crate::smartart::DiagramShapeBox {
+            rect: Rect::new(0.0, 0.0, w, h),
+            vector_path: Some(bg_path),
+            fill_color: Some(bg),
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            stroke_dash: ShapeStrokeDash::Solid,
+            runs: Vec::new(),
+            image: None,
+            shape_fill: None,
+            text_warp: None,
+            style_extras: None,
+        });
+    }
     if !fg_path.elements().is_empty() {
         shapes.push(crate::smartart::DiagramShapeBox {
             rect: Rect::new(0.0, 0.0, w, h),
@@ -4110,7 +4167,7 @@ fn build_inline_barcode_drawing(
         opacity: 1.0,
         crop: CropRectFraction::default(),
         vector_path: None,
-        fill_color: bg_color,
+        fill_color: None,
         stroke_color: None,
         stroke_width_pt: 0.0,
         textbox_blocks: Arc::from(Vec::new()),

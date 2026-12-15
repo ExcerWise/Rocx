@@ -1786,3 +1786,64 @@ fn consecutive_codeblock_paragraphs_emit_single_merged_shading_fill_rect() {
     assert_eq!(gray_rects.len(), 3, "gray_rects={gray_rects:?}");
     assert!(gray_rects[0].height() > gray_rects[1].height() * 2.5);
 }
+
+#[test]
+fn barcode_field_paints_background_and_foreground_paths() {
+    let styles_xml = format!(
+        r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+    );
+    let doc_xml = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+            <w:body>
+                <w:p><w:fldSimple w:instr='DISPLAYBARCODE "https://rocx.example" QR \b 0x112233 \f 0xAABBCC \h 1440'/></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let ct = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdStyles" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rIdSettings" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+    );
+    let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let zip = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+        ("word/styles.xml".to_owned(), styles_xml.as_bytes()),
+        ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+    ])
+    .expect("zip");
+    let (pkg, _) = OoxmlPackage::from_bytes(&zip, &ResourceLimits::DEFAULT).expect("pkg");
+    let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
+    let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    let lists =
+        paint_document_layout(&layout, &pkg, &fonts, &PaintOptions::default()).expect("paint");
+
+    let bg_rgba = Rgba8::rgb(0x11, 0x22, 0x33);
+    let fg_rgba = Rgba8::rgb(0xAA, 0xBB, 0xCC);
+    let mut bg_idx = None;
+    let mut fg_idx = None;
+    for (idx, cmd) in lists[0].commands.iter().enumerate() {
+        if let DisplayCommand::FillPath { color, .. } = cmd {
+            if *color == bg_rgba && bg_idx.is_none() {
+                bg_idx = Some(idx);
+            } else if *color == fg_rgba && fg_idx.is_none() {
+                fg_idx = Some(idx);
+            }
+        }
+    }
+    let bg_pos = bg_idx.expect("barcode \\b background FillPath must be painted");
+    let fg_pos = fg_idx.expect("barcode \\f foreground FillPath must be painted");
+    assert!(
+        bg_pos < fg_pos,
+        "barcode background ({bg_pos}) must paint before foreground modules ({fg_pos})"
+    );
+}

@@ -41,50 +41,75 @@ impl Default for ToaSpec {
 /// Span of paragraphs in story blocks owned by a single `TOA` field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToaRegion {
+    /// First story paragraph index inside the `TOA` field span.
     pub start_para_idx: usize,
+    /// Last story paragraph index inside the `TOA` field span.
     pub end_para_idx: usize,
+    /// Parsed switches controlling authority filtering, headings, passim, and separators.
     pub spec: ToaSpec,
 }
 
 /// Collected `TA` field payload propagated from inline field evaluation to settlement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectedTaField {
+    /// Long citation text (`\l`), empty when short-only.
     pub long_citation: String,
+    /// Optional short citation key (`\s`) used to merge matching entries.
     pub short_citation: Option<String>,
+    /// Authority category (`1..=16` via `\c`, default `1`).
     pub category: u8,
+    /// Bold page-number flag (`\b`).
     pub bold_page: bool,
+    /// Italic page-number flag (`\i`).
     pub italic_page: bool,
+    /// Optional bookmark name for a multi-page range (`\r`).
     pub range_bookmark: Option<String>,
 }
 
 /// Settled `TA` authority entry with resolved page index and formatted page number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectedTaEntry {
+    /// Long citation text (`\l`), empty when short-only.
     pub long_citation: String,
+    /// Optional short citation key (`\s`).
     pub short_citation: Option<String>,
+    /// Authority category (`1..=16`).
     pub category: u8,
+    /// Bold page-number flag (`\b`).
     pub bold_page: bool,
+    /// Italic page-number flag (`\i`).
     pub italic_page: bool,
+    /// Optional bookmark name for a multi-page range (`\r`).
     pub range_bookmark: Option<String>,
+    /// Zero-based settled physical page index.
     pub page_index: usize,
+    /// Formatted display page number string.
     pub page_number: String,
+    /// Owning paragraph `NodeId`.
     pub paragraph_id: NodeId,
 }
 
 /// One compiled authority row in a [`CompiledToaGroup`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledToaEntry {
+    /// Resolved long citation label (or short key if no `\l` appeared).
     pub long_citation: String,
+    /// Collapsed page references or `"passim"`.
     pub pages_text: String,
+    /// Effective bold page-number style (`false` when `\f` omits formatting).
     pub bold_page: bool,
+    /// Effective italic page-number style (`false` when `\f` omits formatting).
     pub italic_page: bool,
 }
 
 /// One category group inside a compiled Table of Authorities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompiledToaGroup {
+    /// Category number (`1..=16`).
     pub category: u8,
+    /// Category heading text (e.g. `"Cases"`, `"Statutes"`).
     pub heading: String,
+    /// Sorted authority entries in this category.
     pub entries: Vec<CompiledToaEntry>,
 }
 
@@ -165,6 +190,7 @@ pub(crate) fn parse_toa_switches(args: &[String]) -> ToaSpec {
 #[derive(Default)]
 struct RawToaAcc {
     long_citation: String,
+    has_explicit_long: bool,
     bold_page: bool,
     italic_page: bool,
     numeric_pages: BTreeSet<u32>,
@@ -213,10 +239,12 @@ pub fn build_toa_entries(entries: &[CollectedTaEntry], spec: &ToaSpec) -> Vec<Co
             .entry(canonical)
             .or_insert_with(|| RawToaAcc {
                 long_citation: key_source.to_owned(),
+                has_explicit_long: !long_trimmed.is_empty(),
                 ..RawToaAcc::default()
             });
-        if acc.long_citation.is_empty() && !long_trimmed.is_empty() {
+        if !acc.has_explicit_long && !long_trimmed.is_empty() {
             acc.long_citation = long_trimmed.to_owned();
+            acc.has_explicit_long = true;
         }
         if !spec.omit_formatting {
             acc.bold_page |= entry.bold_page;
@@ -296,7 +324,9 @@ fn compile_toa_acc(mut acc: RawToaAcc, spec: &ToaSpec) -> CompiledToaEntry {
 mod tests {
     use rocx_contracts::NodeId;
 
-    use super::{CollectedTaEntry, build_toa_entries, parse_toa_switches, toa_category_heading};
+    use super::{
+        CollectedTaEntry, ToaSpec, build_toa_entries, parse_toa_switches, toa_category_heading,
+    };
 
     #[test]
     fn toa_switches_grouping_passim_and_range_collapse() {
@@ -369,5 +399,37 @@ mod tests {
         let groups2 = build_toa_entries(&entries, &no_fmt_spec);
         assert!(!groups2[0].entries[0].italic_page);
         assert_eq!(groups2[0].entries[1].pages_text, "1--5");
+
+        // Short-only entry followed later by explicit \l upgrades long_citation.
+        let upgrade_entries = vec![
+            CollectedTaEntry {
+                long_citation: String::new(),
+                short_citation: Some("Roe".to_owned()),
+                category: 1,
+                bold_page: false,
+                italic_page: false,
+                range_bookmark: None,
+                page_index: 0,
+                page_number: "1".to_owned(),
+                paragraph_id: NodeId(301),
+            },
+            CollectedTaEntry {
+                long_citation: "Roe v. Wade, 410 U.S. 113".to_owned(),
+                short_citation: Some("Roe".to_owned()),
+                category: 1,
+                bold_page: true,
+                italic_page: false,
+                range_bookmark: None,
+                page_index: 2,
+                page_number: "3".to_owned(),
+                paragraph_id: NodeId(302),
+            },
+        ];
+        let upgraded = build_toa_entries(&upgrade_entries, &ToaSpec::default());
+        assert_eq!(upgraded.len(), 1);
+        assert_eq!(upgraded[0].entries.len(), 1);
+        assert_eq!(upgraded[0].entries[0].long_citation, "Roe v. Wade, 410 U.S. 113");
+        assert_eq!(upgraded[0].entries[0].pages_text, "1, 3");
+        assert!(upgraded[0].entries[0].bold_page);
     }
 }
