@@ -195,8 +195,10 @@ pub use package_edit::{
     write_embedded_fonts_to_package,
 };
 pub use revision_view::{
-    CommentSummary, DocumentProtection, DocumentProtectionEdit, MarkupParagraphProjection,
-    MarkupProjectedSpan, TableCellMarkupProjection, TrackingSettings, allocate_next_revision_id,
+    CommentListKind, CommentListMarker, CommentMention, CommentReaction, CommentRichParagraph,
+    CommentRichSpan, CommentRunStyle, CommentSummary, CommentTaskState, DocumentProtection,
+    DocumentProtectionEdit, MarkupParagraphProjection, MarkupProjectedSpan,
+    TableCellMarkupProjection, TrackingSettings, allocate_next_revision_id,
     allocate_unique_para_id, is_section_forms_protected, list_comments,
     paragraph_has_revision_markup, paragraph_touches_revision_span, project_final_paragraph_text,
     project_paragraph_for_markup_mode, project_table_cell_for_markup_mode,

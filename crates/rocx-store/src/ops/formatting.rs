@@ -26,7 +26,8 @@ use crate::ops::{
     OoxmlProperty, TabStopWrite, TreeDocOp, WmlBuilder, ancestor_sdt_lock, clone_subtree_fresh_ids,
     collect_subtree_ids, commit_part_to_package, find_element_indexed, find_ppr, find_rpr,
     has_revision_ancestor,
-    is_ppr, is_rpr, ppr_has_revision_markup, replace_element_in_part, sdt_own_lock_state,
+    is_ppr, is_rpr, ppr_has_revision_markup, push_unique_part, replace_element_in_part,
+    sdt_own_lock_state,
     subtree_has_locked_sdt, subtree_has_revision_markup, validate_ncname, validate_non_empty_xml,
 };
 use crate::package::OoxmlPackage;
@@ -2810,7 +2811,7 @@ fn build_numbering_level(
     )
 }
 
-fn ensure_numbering_definition(
+pub(crate) fn ensure_numbering_definition(
     pkg: &mut OoxmlPackage,
     num_id: &str,
     list_kind: ListKind,
@@ -2913,6 +2914,105 @@ fn ensure_numbering_definition(
         .map_err(|e| StoreRejection::InvalidOperation(e.to_string()))?;
     }
     Ok(Some(numbering_part_id))
+}
+
+fn find_matching_num_id(pkg: &OoxmlPackage, kind: ListKind) -> Option<String> {
+    let part_id = PartId::new("word/numbering.xml").ok()?;
+    let part = pkg.part(&part_id)?;
+    let mut abs_matches = HashSet::new();
+    for child in &part.root.children {
+        let Some(abs) = child.as_element().filter(|e| e.is_wml("abstractNum")) else {
+            continue;
+        };
+        let Some(abs_id) = abs.wml_attr("abstractNumId") else {
+            continue;
+        };
+        let is_bullet = abs
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("lvl"))
+            .and_then(|lvl| {
+                lvl.children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .find(|e| e.is_wml("numFmt"))
+            })
+            .and_then(|nf| nf.wml_attr("val"))
+            == Some("bullet");
+        if (kind == ListKind::Bullet) == is_bullet {
+            abs_matches.insert(abs_id.to_owned());
+        }
+    }
+    for child in &part.root.children {
+        let Some(num) = child.as_element().filter(|e| e.is_wml("num")) else {
+            continue;
+        };
+        let Some(num_id) = num.wml_attr("numId") else {
+            continue;
+        };
+        let abs_id = num
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("abstractNumId"))
+            .and_then(|e| e.wml_attr("val"));
+        if abs_id.is_some_and(|aid| abs_matches.contains(aid)) {
+            return Some(num_id.to_owned());
+        }
+    }
+    None
+}
+
+pub(crate) fn ensure_comment_list_num_id(
+    pkg: &mut OoxmlPackage,
+    kind: ListKind,
+    requested: Option<&str>,
+    touched: &mut Vec<PartId>,
+) -> Result<String, StoreRejection> {
+    let target_id = if let Some(req) = requested.filter(|s| !s.trim().is_empty()) {
+        validate_non_empty_xml("num_id", req)?;
+        if req.parse::<u32>().is_err() || req == "0" {
+            return Err(StoreRejection::InvalidArgs(format!(
+                "comment list num_id `{req}` must be a positive integer"
+            )));
+        }
+        req.to_owned()
+    } else if let Some(existing) = find_matching_num_id(pkg, kind) {
+        existing
+    } else {
+        let used: HashSet<u32> = PartId::new("word/numbering.xml")
+            .ok()
+            .and_then(|pid| pkg.part(&pid))
+            .map(|part| {
+                part.root
+                    .children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .filter(|e| e.is_wml("num"))
+                    .filter_map(|e| e.wml_attr("numId"))
+                    .filter_map(|v| v.parse::<u32>().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (1u32..)
+            .find(|id| !used.contains(id))
+            .unwrap_or(1)
+            .to_string()
+    };
+
+    let main_id = pkg.main_part_id().clone();
+    let had_rel = pkg
+        .relationships()
+        .find_by_type(Some(&main_id), REL_TYPE_NUMBERING)
+        .is_some();
+    if let Some(num_part_id) = ensure_numbering_definition(pkg, &target_id, kind)? {
+        push_unique_part(touched, num_part_id);
+        if !had_rel && let Ok(rels_id) = crate::opc_names::rels_part_for(Some(&main_id)) {
+            push_unique_part(touched, rels_id);
+        }
+    }
+    Ok(target_id)
 }
 
 fn apply_set_list_numbering(

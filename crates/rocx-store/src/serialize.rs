@@ -9,8 +9,9 @@ use crate::errors::{StoreError, WarningCollector};
 pub use crate::namespaces::TRANSITIONAL_TO_STRICT_NS;
 use crate::namespaces::{
     ADEC_NS, CP_NS, DC_NS, DCMITYPE_NS, DCTERMS_NS, DRAWINGML_NS, MC_NS, OLE_OFFICE_NS, OMML_NS,
-    OoxmlConformance, PIC_NS, RELS_NS, ROCX_EXT_NS, VML_NS, VT_NS, W14_NS, W15_NS, WML_NS, WP_NS,
-    WP14_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS, XmlNamespace, namespace_uri_for_conformance,
+    OoxmlConformance, PIC_NS, RELS_NS, ROCX_EXT_NS, VML_NS, VT_NS, W14_NS, W15_NS, W16_NS,
+    W16CEX_NS, W16CID_NS, W16SE_NS, WML_NS, WP_NS, WP14_NS, WPS_NS, XML_NS, XMLNS_NS, XSI_NS,
+    XmlNamespace, namespace_uri_for_conformance,
 };
 use crate::opc::relationships::{strict_relationship_type, transitional_relationship_type};
 use crate::tree::classify::{
@@ -34,6 +35,10 @@ const STANDARD_PREFIXES: &[(&str, &str)] = &[
     (PIC_NS, "pic"),
     (W14_NS, "w14"),
     (W15_NS, "w15"),
+    (W16_NS, "w16"),
+    (W16CID_NS, "w16cid"),
+    (W16CEX_NS, "w16cex"),
+    (W16SE_NS, "w16se"),
     (OMML_NS, "m"),
     (VML_NS, "v"),
     (OLE_OFFICE_NS, "o"),

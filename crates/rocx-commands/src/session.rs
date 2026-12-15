@@ -1617,6 +1617,12 @@ impl EditorSession {
                     | TreeDocOp::EditCommentText { .. }
                     | TreeDocOp::SetCommentDone { .. }
                     | TreeDocOp::DeleteCommentThread { .. }
+                    | TreeDocOp::CreateRichComment { .. }
+                    | TreeDocOp::ReplyToRichComment { .. }
+                    | TreeDocOp::EditRichComment { .. }
+                    | TreeDocOp::SetCommentTask { .. }
+                    | TreeDocOp::AddCommentReaction { .. }
+                    | TreeDocOp::RemoveCommentReaction { .. }
                     | TreeDocOp::SetTrackRevisions { .. }
                     | TreeDocOp::AcceptRevisionIds { .. }
                     | TreeDocOp::RejectRevisionIds { .. }
@@ -7244,6 +7250,10 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
         | TreeDocOp::CreateComment {
             anchor_paragraph_id,
             ..
+        }
+        | TreeDocOp::CreateRichComment {
+            anchor_paragraph_id,
+            ..
         } => out.push(*anchor_paragraph_id),
         TreeDocOp::InsertTableOfFigures {
             insert_after_paragraph_id,
@@ -7387,7 +7397,12 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
         | TreeDocOp::ReplyToComment { .. }
         | TreeDocOp::EditCommentText { .. }
         | TreeDocOp::SetCommentDone { .. }
-        | TreeDocOp::DeleteCommentThread { .. } => {}
+        | TreeDocOp::DeleteCommentThread { .. }
+        | TreeDocOp::ReplyToRichComment { .. }
+        | TreeDocOp::EditRichComment { .. }
+        | TreeDocOp::SetCommentTask { .. }
+        | TreeDocOp::AddCommentReaction { .. }
+        | TreeDocOp::RemoveCommentReaction { .. } => {}
     }
 }
 

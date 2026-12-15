@@ -1913,6 +1913,84 @@ pub enum TreeDocOp {
         /// Comment `w:id` values to delete.
         comment_ids: BTreeSet<String>,
     },
+    /// Creates a new rich multi-paragraph comment in `word/comments.xml` and anchors it on `[start, end)` of `anchor_paragraph_id`.
+    CreateRichComment {
+        /// Comment `w:id` string.
+        comment_id: String,
+        /// Comment paragraph `w14:paraId` (8-char uppercase hex).
+        para_id: String,
+        /// Comment author (`w:author`).
+        author: String,
+        /// Comment initials (`w:initials`).
+        initials: String,
+        /// Comment timestamp (`w:date`).
+        date: String,
+        /// Structured rich paragraphs.
+        paragraphs: Vec<crate::revision_view::CommentRichParagraph>,
+        /// Structured `@mention` spans/metadata.
+        mentions: Vec<crate::revision_view::CommentMention>,
+        /// Optional Word comment task metadata (`w16cex`).
+        task: Option<crate::revision_view::CommentTaskState>,
+        /// Anchor paragraph [`NodeId`] in the target story part.
+        anchor_paragraph_id: NodeId,
+        /// Anchor start offset in UTF-16 code units.
+        start: usize,
+        /// Anchor end offset in UTF-16 code units.
+        end: usize,
+    },
+    /// Appends a rich multi-paragraph reply comment linked via `parent_para_id` in `word/commentsExtended.xml`.
+    ReplyToRichComment {
+        /// Reply comment `w:id` string.
+        comment_id: String,
+        /// Reply comment paragraph `w14:paraId` (8-char uppercase hex).
+        para_id: String,
+        /// Parent comment `w14:paraId` / `w15:paraIdParent`.
+        parent_para_id: String,
+        /// Reply author (`w:author`).
+        author: String,
+        /// Reply initials (`w:initials`).
+        initials: String,
+        /// Reply timestamp (`w:date`).
+        date: String,
+        /// Structured rich paragraphs.
+        paragraphs: Vec<crate::revision_view::CommentRichParagraph>,
+        /// Structured `@mention` spans/metadata.
+        mentions: Vec<crate::revision_view::CommentMention>,
+        /// Optional Word comment task metadata (`w16cex`).
+        task: Option<crate::revision_view::CommentTaskState>,
+    },
+    /// Updates the rich formatted body of an existing comment while preserving its `w14:paraId`.
+    EditRichComment {
+        /// Target comment `w:id` string.
+        comment_id: String,
+        /// Replacement structured rich paragraphs.
+        paragraphs: Vec<crate::revision_view::CommentRichParagraph>,
+        /// Replacement `@mention` spans/metadata.
+        mentions: Vec<crate::revision_view::CommentMention>,
+    },
+    /// Sets or clears task metadata (`w16cex`) for `para_id` in `word/commentsExtensible.xml`.
+    SetCommentTask {
+        /// Target comment `w14:paraId`.
+        para_id: String,
+        /// Task state (`None` clears task metadata).
+        task: Option<crate::revision_view::CommentTaskState>,
+    },
+    /// Adds or updates a reaction (`w16cex`) on `para_id` in `word/commentsExtensible.xml`.
+    AddCommentReaction {
+        /// Target comment `w14:paraId`.
+        para_id: String,
+        /// Reaction entry to add or update.
+        reaction: crate::revision_view::CommentReaction,
+    },
+    /// Removes a reaction matching `(reaction_type, author)` from `para_id` in `word/commentsExtensible.xml`.
+    RemoveCommentReaction {
+        /// Target comment `w14:paraId`.
+        para_id: String,
+        /// Reaction emoji/type token.
+        reaction_type: String,
+        /// Reaction author display name.
+        author: String,
+    },
 }
 
 impl TreeDocOp {
@@ -1963,6 +2041,12 @@ impl TreeDocOp {
                 | Self::EditCommentText { .. }
                 | Self::SetCommentDone { .. }
                 | Self::DeleteCommentThread { .. }
+                | Self::CreateRichComment { .. }
+                | Self::ReplyToRichComment { .. }
+                | Self::EditRichComment { .. }
+                | Self::SetCommentTask { .. }
+                | Self::AddCommentReaction { .. }
+                | Self::RemoveCommentReaction { .. }
         )
     }
 
@@ -2366,7 +2450,13 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::ReplyToComment { .. }
         | TreeDocOp::EditCommentText { .. }
         | TreeDocOp::SetCommentDone { .. }
-        | TreeDocOp::DeleteCommentThread { .. } => {
+        | TreeDocOp::DeleteCommentThread { .. }
+        | TreeDocOp::CreateRichComment { .. }
+        | TreeDocOp::ReplyToRichComment { .. }
+        | TreeDocOp::EditRichComment { .. }
+        | TreeDocOp::SetCommentTask { .. }
+        | TreeDocOp::AddCommentReaction { .. }
+        | TreeDocOp::RemoveCommentReaction { .. } => {
             comments::apply_comment_op(pkg, index, target_part, op, alloc)
         }
     }

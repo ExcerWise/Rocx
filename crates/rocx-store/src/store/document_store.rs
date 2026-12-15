@@ -336,7 +336,14 @@ impl TreeDocumentStore {
 
                 let from_rev = self.revision;
                 let to_rev = RevisionId(self.revision.0.saturating_add(1));
-                let touched_non_story = ctx.touched_parts.iter().any(|p| p != &self.target_part);
+                let touched_non_story = ctx.touched_parts.iter().any(|p| {
+                    p != &self.target_part
+                        && !super::TreePackageStore::is_layout_neutral_part_in_tx(
+                            p,
+                            &self.target_part,
+                            &ctx.touched_parts,
+                        )
+                });
                 let skip_story_history = matches!(history_mode, StoryHistoryMode::ForcePackageWide)
                     || (matches!(history_mode, StoryHistoryMode::SkipOnCrossPart)
                         && touched_non_story);
@@ -802,6 +809,10 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         TreeDocOp::CreateComment {
             anchor_paragraph_id,
             ..
+        }
+        | TreeDocOp::CreateRichComment {
+            anchor_paragraph_id,
+            ..
         } => Some(*anchor_paragraph_id),
         TreeDocOp::MoveBodyBlockRange { .. }
         | TreeDocOp::SetTrackRevisions { .. }
@@ -811,6 +822,11 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         | TreeDocOp::EditCommentText { .. }
         | TreeDocOp::SetCommentDone { .. }
         | TreeDocOp::DeleteCommentThread { .. }
+        | TreeDocOp::ReplyToRichComment { .. }
+        | TreeDocOp::EditRichComment { .. }
+        | TreeDocOp::SetCommentTask { .. }
+        | TreeDocOp::AddCommentReaction { .. }
+        | TreeDocOp::RemoveCommentReaction { .. }
         | TreeDocOp::SetSectionPageNumberStart { .. } => None,
     }
 }

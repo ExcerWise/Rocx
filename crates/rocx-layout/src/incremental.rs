@@ -2467,6 +2467,31 @@ fn try_noop_cached_layout(
     })
 }
 
+fn is_layout_neutral_sidecar_part(pid: &PartId) -> bool {
+    let key = rocx_store::part_name_key(pid.as_str());
+    key.ends_with(".rels")
+        || matches!(
+            key.as_str(),
+            "word/people.xml" | "word/commentsids.xml" | "word/commentsextensible.xml"
+        )
+}
+
+fn is_layout_neutral_rel_type(rel_type: &str) -> bool {
+    matches!(
+        rel_type,
+        rocx_store::REL_TYPE_PEOPLE
+            | rocx_store::REL_TYPE_COMMENTS_IDS
+            | rocx_store::REL_TYPE_COMMENTS_EXTENSIBLE
+    )
+}
+
+fn count_layout_relevant_rels(pkg: &OoxmlPackage) -> usize {
+    pkg.relationships()
+        .all()
+        .filter(|r| !is_layout_neutral_rel_type(&r.rel_type))
+        .count()
+}
+
 fn shared_parts_unchanged(
     pkg: &OoxmlPackage,
     main_part_id: &PartId,
@@ -2474,11 +2499,15 @@ fn shared_parts_unchanged(
 ) -> bool {
     if shared.main_part_id != *main_part_id
         || pkg.raw_parts().len() != shared.raw_parts_len
-        || pkg.relationships().len() != shared.rels_len
+        || count_layout_relevant_rels(pkg) != shared.rels_len
     {
         return false;
     }
-    let non_main_count = pkg.parts().keys().filter(|k| *k != main_part_id).count();
+    let non_main_count = pkg
+        .parts()
+        .keys()
+        .filter(|k| *k != main_part_id && !is_layout_neutral_sidecar_part(k))
+        .count();
     if non_main_count != shared.non_main_xml_roots.len() {
         return false;
     }
@@ -2525,7 +2554,10 @@ fn resolve_shared_catalogs(
     let main_only_change = change.is_some_and(|mc| {
         mc.impact < ImpactClass::Global
             && !mc.touched_parts.is_empty()
-            && mc.touched_parts.iter().all(|p| p == main_part_id)
+            && mc
+                .touched_parts
+                .iter()
+                .all(|p| p == main_part_id || is_layout_neutral_sidecar_part(p))
     });
     let options_base_digest = compute_options_probe_digest(
         options,
@@ -2598,7 +2630,7 @@ fn resolve_shared_catalogs(
     });
     let mut non_main_xml_roots = BTreeMap::new();
     for (pid, part) in pkg.parts() {
-        if pid != main_part_id {
+        if pid != main_part_id && !is_layout_neutral_sidecar_part(pid) {
             non_main_xml_roots.insert(pid.clone(), Arc::clone(&part.root));
         }
     }
@@ -2606,7 +2638,7 @@ fn resolve_shared_catalogs(
         main_part_id: main_part_id.clone(),
         non_main_xml_roots,
         raw_parts_len: pkg.raw_parts().len(),
-        rels_len: pkg.relationships().len(),
+        rels_len: count_layout_relevant_rels(pkg),
         mirror_margins,
         gutter_at_top,
         options_base_digest,
@@ -3033,6 +3065,9 @@ fn compute_env_digests(inp: EnvDigestInputs<'_>) -> EnvDigests {
 
     h_hf.update([u8::from(inp.hf_catalog.even_and_odd_headers)]);
     for rel in inp.pkg.relationships().all() {
+        if is_layout_neutral_rel_type(&rel.rel_type) {
+            continue;
+        }
         let is_hf_rel = rel.owner.as_ref().is_some_and(is_hf_part_id);
         let is_note_rel = rel.owner.as_ref().is_some_and(is_notes_part_id);
         let is_main_rel = rel.owner.as_ref() == Some(inp.main_part_id);
@@ -3050,7 +3085,7 @@ fn compute_env_digests(inp: EnvDigestInputs<'_>) -> EnvDigests {
     }
 
     for (pid, part) in inp.pkg.parts() {
-        if pid == inp.main_part_id {
+        if pid == inp.main_part_id || is_layout_neutral_sidecar_part(pid) {
             continue;
         }
         let target_h = if is_hf_part_id(pid) {

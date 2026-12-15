@@ -111,6 +111,48 @@ pub(crate) fn apply_review_op(
     op: &TreeDocOp,
     alloc: &mut NodeIdAllocator,
 ) -> Result<AppliedOpSummary, StoreRejection> {
+    let mut summary = apply_review_op_inner(pkg, index, part_id, op, alloc)?;
+    if !summary.touched_parts.is_empty()
+        && let Some(author) = tracked_op_author(op)
+    {
+        crate::ops::comments::sync_people_for_revision_author(
+            pkg,
+            author,
+            &mut summary.touched_parts,
+        )?;
+    }
+    Ok(summary)
+}
+
+fn tracked_op_author(op: &TreeDocOp) -> Option<&str> {
+    match op {
+        TreeDocOp::InsertTrackedText { author, .. }
+        | TreeDocOp::DeleteTrackedRange { author, .. }
+        | TreeDocOp::SplitParagraphTracked { author, .. }
+        | TreeDocOp::JoinParagraphsTracked { author, .. }
+        | TreeDocOp::SetRunPropertiesTracked { author, .. }
+        | TreeDocOp::SetParagraphPropertiesTracked { author, .. }
+        | TreeDocOp::MoveTrackedRange { author, .. }
+        | TreeDocOp::InsertTableRowTracked { author, .. }
+        | TreeDocOp::DeleteTableRowTracked { author, .. }
+        | TreeDocOp::InsertTableCellTracked { author, .. }
+        | TreeDocOp::DeleteTableCellTracked { author, .. }
+        | TreeDocOp::MergeTableCellsTracked { author, .. }
+        | TreeDocOp::SetTablePropertiesTracked { author, .. }
+        | TreeDocOp::SetTableRowPropertiesTracked { author, .. }
+        | TreeDocOp::SetTableCellPropertiesTracked { author, .. }
+        | TreeDocOp::SetTableColumnWidthsTracked { author, .. } => Some(author.as_str()),
+        _ => None,
+    }
+}
+
+fn apply_review_op_inner(
+    pkg: &mut OoxmlPackage,
+    index: &mut PartIndex,
+    part_id: &PartId,
+    op: &TreeDocOp,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
     match op {
         TreeDocOp::SetTrackRevisions { enabled } => apply_set_track_revisions(pkg, *enabled),
         TreeDocOp::InsertTrackedText {
@@ -3075,6 +3117,10 @@ fn apply_accept_or_reject_revisions(
             Arc::make_mut(&mut pkg.parts).insert(pid.clone(), updated_part);
         }
         touched_parts.push(pid);
+    }
+
+    if !touched_parts.is_empty() {
+        crate::ops::comments::prune_people_if_present(pkg, &mut touched_parts)?;
     }
 
     let impact = if touched_parts.iter().any(|p| p != target_part) {
@@ -6701,5 +6747,64 @@ mod tests {
             crate::revision_view::project_final_paragraph_text(p0),
             "MovedXmlTargetXml"
         );
+    }
+
+    #[test]
+    fn tracked_revision_authoring_and_resolution_sync_and_prune_people_part() {
+        use crate::namespaces::XmlNamespace;
+        use crate::package_edit::validate_package_invariants;
+        use rocx_contracts::PartId;
+
+        let mut store = minimal_store("<w:p><w:r><w:t>Hello world</w:t></w:r></w:p>");
+        let p0 = store.package().main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .id;
+
+        store
+            .transact([TreeDocOp::InsertTrackedText {
+                paragraph_id: p0,
+                offset: 5,
+                text: " dear".to_owned(),
+                revision_id: 1,
+                author: "Alice Reviewer".to_owned(),
+                date: "2026-12-01T09:00:00Z".to_owned(),
+            }])
+            .unwrap();
+        validate_package_invariants(store.package()).expect("people synced after tracked insert");
+
+        let people_id = PartId::new("word/people.xml").unwrap();
+        let people_part = store
+            .package()
+            .part(&people_id)
+            .expect("people.xml created for tracked author");
+        let authors: Vec<String> = people_part
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.local_name.as_ref() == "person")
+            .filter_map(|e| e.attr(&XmlNamespace::W15, "author").map(str::to_owned))
+            .collect();
+        assert_eq!(authors, vec!["Alice Reviewer".to_owned()]);
+
+        store
+            .transact([TreeDocOp::AcceptRevisionIds {
+                revision_ids: BTreeSet::from(["1".to_owned()]),
+            }])
+            .unwrap();
+        validate_package_invariants(store.package()).expect("people pruned after accept");
+        let remaining_authors: usize = store.package().part(&people_id).map_or(0, |part| {
+            part.root
+                .children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .filter(|e| e.local_name.as_ref() == "person")
+                .count()
+        });
+        assert_eq!(remaining_authors, 0);
     }
 }

@@ -14908,7 +14908,10 @@ fn populate_page_markup(
 
 const BALLOON_FONT_SIZE_PT: f32 = 7.5;
 const BALLOON_LINE_STEP_PT: f64 = 9.5;
+const BALLOON_PARA_GAP_PT: f64 = 3.0;
 const BALLOON_TEXT_WRAP_PT: f64 = 112.0;
+const BALLOON_MAX_PARAGRAPHS: usize = 24;
+const BALLOON_MAX_LINES: usize = 32;
 
 fn populate_page_comment_balloons(
     page: &mut PageLayout,
@@ -14959,7 +14962,7 @@ fn populate_page_comment_balloons(
             measurer,
             &anchor.part_id,
             &header_line,
-            &summary.text,
+            summary,
             BALLOON_TEXT_WRAP_PT,
         );
         balloons.push(crate::model::CommentBalloonBox {
@@ -14975,106 +14978,444 @@ fn populate_page_comment_balloons(
     page.comment_balloons = balloons;
 }
 
+#[derive(Clone)]
+struct BalloonPiece {
+    text: String,
+    style: rocx_store::CommentRunStyle,
+    hyperlink_target: Option<Arc<String>>,
+    is_link: bool,
+}
+
+struct BalloonWrappedLine {
+    indent_pt: f64,
+    marker: Option<String>,
+    pieces: Vec<BalloonPiece>,
+    para_break_before: bool,
+}
+
+struct BalloonRunEmit<'a> {
+    part_id: &'a PartId,
+    text: &'a str,
+    style: &'a rocx_store::CommentRunStyle,
+    x_pt: f64,
+    y_pt: f64,
+    fallback_color: RgbColor,
+    hyperlink_target: Option<Arc<String>>,
+    is_link: bool,
+}
+
+fn shape_balloon_text(
+    measurer: &dyn TextMeasurer,
+    text: &str,
+    font_size_pt: f64,
+    style: &rocx_store::CommentRunStyle,
+) -> Option<rocx_fonts::ShapedRun> {
+    let family = style.font_family.as_deref().unwrap_or("Calibri");
+    let spec = FontFallbackSpec {
+        ascii: Some(family),
+        h_ansi: Some(family),
+        east_asia: None,
+        cs: Some(family),
+        hint: None,
+    };
+    let opts = ShapingOptions {
+        font_size_pt,
+        char_scale_pct: 100.0,
+        tracking_pt: 0.0,
+        optional_ligatures: false,
+        kerning_min_pt: None,
+        bold: style.bold,
+        italic: style.italic,
+        small_caps: false,
+        ..ShapingOptions::default()
+    };
+    measurer
+        .shape_text(text, &spec, false, Script::Common, &opts)
+        .ok()
+}
+
+fn parse_balloon_rgb(hex: Option<&str>, fallback: RgbColor) -> RgbColor {
+    let Some(raw) = hex.map(|s| s.trim().trim_start_matches('#')) else {
+        return fallback;
+    };
+    if raw.len() != 6 {
+        return fallback;
+    }
+    let (Ok(r), Ok(g), Ok(b)) = (
+        u8::from_str_radix(&raw[0..2], 16),
+        u8::from_str_radix(&raw[2..4], 16),
+        u8::from_str_radix(&raw[4..6], 16),
+    ) else {
+        return fallback;
+    };
+    RgbColor::new(r, g, b)
+}
+
+fn tokenize_balloon_text(text: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut cur_ws = false;
+    for (idx, ch) in text.char_indices() {
+        let is_ws = ch.is_whitespace();
+        match start {
+            None => {
+                start = Some(idx);
+                cur_ws = is_ws;
+            }
+            Some(s) if is_ws != cur_ws => {
+                out.push((&text[s..idx], cur_ws));
+                start = Some(idx);
+                cur_ws = is_ws;
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(s) = start {
+        out.push((&text[s..], cur_ws));
+    }
+    out
+}
+
+fn append_balloon_piece(cur_line: &mut Vec<BalloonPiece>, piece: BalloonPiece) {
+    if let Some(prev) = cur_line.last_mut()
+        && prev.style == piece.style
+        && prev.hyperlink_target == piece.hyperlink_target
+        && prev.is_link == piece.is_link
+    {
+        prev.text.push_str(&piece.text);
+        return;
+    }
+    cur_line.push(piece);
+}
+
+fn measure_balloon_token(
+    measurer: &dyn TextMeasurer,
+    text: &str,
+    style: &rocx_store::CommentRunStyle,
+) -> f64 {
+    shape_balloon_text(measurer, text, f64::from(BALLOON_FONT_SIZE_PT), style)
+        .map_or(0.0, |s| s.width_pt)
+}
+
+fn wrap_rich_comment_paragraph(
+    measurer: &dyn TextMeasurer,
+    para: &rocx_store::CommentRichParagraph,
+    max_width_pt: f64,
+    para_break_before: bool,
+    out_lines: &mut Vec<BalloonWrappedLine>,
+) {
+    let indent_pt = para
+        .list
+        .as_ref()
+        .map_or(0.0, |m| 10.0 + f64::from(m.ilvl.min(4)) * 8.0);
+    let avail_width = (max_width_pt - indent_pt).max(36.0);
+    let mut marker = para.list.as_ref().map(|m| m.marker_text.clone());
+    let mut cur_pieces: Vec<BalloonPiece> = Vec::new();
+    let mut cur_x = 0.0_f64;
+    let mut first_line = true;
+
+    let flush = |pieces: &mut Vec<BalloonPiece>,
+                 marker: &mut Option<String>,
+                 first_line: &mut bool,
+                 out: &mut Vec<BalloonWrappedLine>| {
+        out.push(BalloonWrappedLine {
+            indent_pt,
+            marker: marker.take(),
+            pieces: std::mem::take(pieces),
+            para_break_before: *first_line && para_break_before,
+        });
+        *first_line = false;
+    };
+
+    for span in &para.spans {
+        if out_lines.len() >= BALLOON_MAX_LINES {
+            break;
+        }
+        let is_link = span.hyperlink_url.is_some() || span.hyperlink_anchor.is_some();
+        let hyperlink_target = span
+            .hyperlink_url
+            .as_ref()
+            .map(|u| Arc::new(u.clone()))
+            .or_else(|| {
+                span.hyperlink_anchor
+                    .as_ref()
+                    .map(|a| Arc::new(format!("#{a}")))
+            });
+        for (tok, is_ws) in tokenize_balloon_text(&span.text) {
+            if out_lines.len() >= BALLOON_MAX_LINES {
+                break;
+            }
+            if is_ws && cur_pieces.is_empty() {
+                continue;
+            }
+            let tok_w = measure_balloon_token(measurer, tok, &span.style);
+            if !is_ws && !cur_pieces.is_empty() && cur_x + tok_w > avail_width {
+                if let Some(last) = cur_pieces.last_mut()
+                    && last.text.chars().all(char::is_whitespace)
+                {
+                    cur_pieces.pop();
+                }
+                if !cur_pieces.is_empty() {
+                    flush(&mut cur_pieces, &mut marker, &mut first_line, out_lines);
+                    cur_x = 0.0;
+                }
+            } else if is_ws && cur_x + tok_w > avail_width && !cur_pieces.is_empty() {
+                flush(&mut cur_pieces, &mut marker, &mut first_line, out_lines);
+                cur_x = 0.0;
+                continue;
+            }
+            append_balloon_piece(
+                &mut cur_pieces,
+                BalloonPiece {
+                    text: tok.to_owned(),
+                    style: span.style.clone(),
+                    hyperlink_target: hyperlink_target.clone(),
+                    is_link,
+                },
+            );
+            cur_x += tok_w;
+        }
+    }
+
+    if out_lines.len() < BALLOON_MAX_LINES && (!cur_pieces.is_empty() || first_line) {
+        flush(&mut cur_pieces, &mut marker, &mut first_line, out_lines);
+    }
+}
+
+fn build_balloon_positioned_run(
+    measurer: &dyn TextMeasurer,
+    emit: BalloonRunEmit<'_>,
+) -> Option<(PositionedRun, f64)> {
+    let shaped =
+        shape_balloon_text(measurer, emit.text, f64::from(BALLOON_FONT_SIZE_PT), emit.style)?;
+    let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+    let mut pen_x = 0.0_f64;
+    let baseline_y = emit.y_pt + f64::from(BALLOON_FONT_SIZE_PT) * 0.85;
+    for g in &shaped.glyphs {
+        glyphs.push(GlyphPositionSlot {
+            glyph_id: g.glyph_id,
+            cluster_utf16: 0,
+            x_pt: (emit.x_pt + pen_x + g.x_offset_pt) as f32,
+            y_pt: (baseline_y + g.y_offset_pt) as f32,
+            advance_pt: g.x_advance_pt as f32,
+            utf16_len: 0,
+        });
+        pen_x += g.x_advance_pt;
+    }
+    let width = pen_x.max(shaped.width_pt);
+    let default_color = if emit.is_link {
+        RgbColor::new(5, 99, 193)
+    } else {
+        emit.fallback_color
+    };
+    let color = parse_balloon_rgb(emit.style.color.as_deref(), default_color);
+    let underline = if emit.style.underline || emit.is_link {
+        UnderlineStyle::Single
+    } else {
+        UnderlineStyle::None
+    };
+    let run = PositionedRun {
+        part_id: emit.part_id.clone(),
+        paragraph_id: NodeId(0),
+        utf16_start: 0,
+        utf16_len: 0,
+        is_rtl: false,
+        x_pt: emit.x_pt,
+        baseline_y_pt: baseline_y,
+        width_pt: width,
+        ascent_pt: shaped.ascent_pt,
+        descent_pt: shaped.descent_pt,
+        font_key: shaped.font_key,
+        font_size_pt: BALLOON_FONT_SIZE_PT,
+        synthesis: shaped.synthesis,
+        color,
+        underline,
+        underline_color: None,
+        strike: false,
+        double_strike: false,
+        baseline_shift_pt: 0.0,
+        vertical_align: VerticalAlign::Baseline,
+        kind: PositionedRunKind::Text,
+        revision_decoration: None,
+        hyperlink_target: emit.hyperlink_target,
+        glyphs: Arc::from(glyphs),
+        extras: PositionedRunExtras::pack(
+            None,
+            (!emit.text.is_empty()).then(|| Arc::new(emit.text.to_owned())),
+            None,
+        ),
+        vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
+        emphasis_mark: EmphasisMark::None,
+        legacy_effects: LegacyTextEffects::default(),
+    };
+    Some((run, width))
+}
+
+fn fallback_rich_paragraphs(summary: &rocx_store::CommentSummary) -> Vec<rocx_store::CommentRichParagraph> {
+    if !summary.rich_paragraphs.is_empty() {
+        return summary.rich_paragraphs.clone();
+    }
+    summary
+        .text
+        .split('\n')
+        .map(|line| rocx_store::CommentRichParagraph {
+            para_id: None,
+            list: None,
+            spans: if line.is_empty() {
+                Vec::new()
+            } else {
+                vec![rocx_store::CommentRichSpan {
+                    text: line.to_owned(),
+                    style: rocx_store::CommentRunStyle::default(),
+                    hyperlink_url: None,
+                    hyperlink_anchor: None,
+                }]
+            },
+        })
+        .collect()
+}
+
+fn format_balloon_metadata_line(summary: &rocx_store::CommentSummary) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(task) = &summary.task
+        && task.is_task
+    {
+        let box_mark = if task.done { "[x]" } else { "[ ]" };
+        let mut label = format!("{box_mark} Task");
+        if let Some(assignee) = task.assignee.as_deref().filter(|s| !s.trim().is_empty()) {
+            label.push_str(&format!(" ({assignee})"));
+        }
+        parts.push(label);
+    }
+    if !summary.reactions.is_empty() {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for reaction in &summary.reactions {
+            *counts.entry(reaction.reaction_type.as_str()).or_insert(0) += 1;
+        }
+        let joined: Vec<String> = counts
+            .into_iter()
+            .map(|(kind, count)| {
+                if count > 1 {
+                    format!("{kind}x{count}")
+                } else {
+                    kind.to_owned()
+                }
+            })
+            .collect();
+        parts.push(joined.join(" "));
+    }
+    (!parts.is_empty()).then(|| parts.join(" | "))
+}
+
 fn shape_comment_balloon_runs(
     measurer: &dyn TextMeasurer,
     part_id: &PartId,
     header_line: &str,
-    body_text: &str,
+    summary: &rocx_store::CommentSummary,
     max_width_pt: f64,
 ) -> (Arc<[PositionedRun]>, f64) {
     let mut runs = Vec::new();
     let mut y_offset = 0.0_f64;
-    let size = f64::from(BALLOON_FONT_SIZE_PT);
-    let mut push_line = |text: &str, bold: bool, color: RgbColor, y: f64| {
-        if let Some(shaped) = crate::smartart::shape_text_line(measurer, text, size, bold) {
-            let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
-            let mut pen_x = 0.0_f64;
-            let baseline_y = y + f64::from(BALLOON_FONT_SIZE_PT) * 0.85;
-            for g in &shaped.glyphs {
-                glyphs.push(GlyphPositionSlot {
-                    glyph_id: g.glyph_id,
-                    cluster_utf16: 0,
-                    x_pt: (pen_x + g.x_offset_pt) as f32,
-                    y_pt: (baseline_y + g.y_offset_pt) as f32,
-                    advance_pt: g.x_advance_pt as f32,
-                    utf16_len: 0,
-                });
-                pen_x += g.x_advance_pt;
-            }
-            runs.push(PositionedRun {
-                part_id: part_id.clone(),
-                paragraph_id: NodeId(0),
-                utf16_start: 0,
-                utf16_len: 0,
-                is_rtl: false,
-                x_pt: 0.0,
-                baseline_y_pt: baseline_y,
-                width_pt: pen_x.max(shaped.width_pt),
-                ascent_pt: shaped.ascent_pt,
-                descent_pt: shaped.descent_pt,
-                font_key: shaped.font_key,
-                font_size_pt: BALLOON_FONT_SIZE_PT,
-                synthesis: shaped.synthesis,
-                color,
-                underline: UnderlineStyle::None,
-                underline_color: None,
-                strike: false,
-                double_strike: false,
-                baseline_shift_pt: 0.0,
-                vertical_align: VerticalAlign::Baseline,
-                kind: PositionedRunKind::Text,
-                revision_decoration: None,
-                hyperlink_target: None,
-                glyphs: Arc::from(glyphs),
-                extras: PositionedRunExtras::pack(
-                    None,
-                    (!text.is_empty()).then(|| Arc::new(text.to_owned())),
-                    None,
-                ),
-                vertical_orientation: rocx_fonts::VerticalRunOrientation::Horizontal,
-                emphasis_mark: EmphasisMark::None,
-                legacy_effects: LegacyTextEffects::default(),
-            });
-        }
-    };
 
-    push_line(header_line, true, RgbColor::new(40, 40, 40), y_offset);
+    let header_style = rocx_store::CommentRunStyle {
+        bold: true,
+        ..rocx_store::CommentRunStyle::default()
+    };
+    if let Some((run, _)) = build_balloon_positioned_run(
+        measurer,
+        BalloonRunEmit {
+            part_id,
+            text: header_line,
+            style: &header_style,
+            x_pt: 0.0,
+            y_pt: y_offset,
+            fallback_color: RgbColor::new(40, 40, 40),
+            hyperlink_target: None,
+            is_link: false,
+        },
+    ) {
+        runs.push(run);
+    }
     y_offset += BALLOON_LINE_STEP_PT;
 
-    for para_line in wrap_balloon_text_lines(measurer, body_text, size, max_width_pt).into_iter().take(12) {
-        push_line(&para_line, false, RgbColor::new(24, 24, 24), y_offset);
+    let paragraphs = fallback_rich_paragraphs(summary);
+    let mut wrapped_lines = Vec::new();
+    for (idx, para) in paragraphs.iter().take(BALLOON_MAX_PARAGRAPHS).enumerate() {
+        if wrapped_lines.len() >= BALLOON_MAX_LINES {
+            break;
+        }
+        wrap_rich_comment_paragraph(measurer, para, max_width_pt, idx > 0, &mut wrapped_lines);
+    }
+
+    let plain_style = rocx_store::CommentRunStyle::default();
+    for line in wrapped_lines {
+        if line.para_break_before {
+            y_offset += BALLOON_PARA_GAP_PT;
+        }
+        if let Some(marker) = line.marker.as_deref() {
+            let marker_x = (line.indent_pt - 9.0).max(0.0);
+            if let Some((run, _)) = build_balloon_positioned_run(
+                measurer,
+                BalloonRunEmit {
+                    part_id,
+                    text: marker,
+                    style: &plain_style,
+                    x_pt: marker_x,
+                    y_pt: y_offset,
+                    fallback_color: RgbColor::new(48, 48, 48),
+                    hyperlink_target: None,
+                    is_link: false,
+                },
+            ) {
+                runs.push(run);
+            }
+        }
+        let mut cur_x = line.indent_pt;
+        for piece in line.pieces {
+            if let Some((run, width)) = build_balloon_positioned_run(
+                measurer,
+                BalloonRunEmit {
+                    part_id,
+                    text: &piece.text,
+                    style: &piece.style,
+                    x_pt: cur_x,
+                    y_pt: y_offset,
+                    fallback_color: RgbColor::new(24, 24, 24),
+                    hyperlink_target: piece.hyperlink_target,
+                    is_link: piece.is_link,
+                },
+            ) {
+                cur_x += width;
+                runs.push(run);
+            }
+        }
         y_offset += BALLOON_LINE_STEP_PT;
     }
-    (Arc::from(runs), y_offset.max(BALLOON_LINE_STEP_PT))
-}
 
-fn wrap_balloon_text_lines(
-    measurer: &dyn TextMeasurer,
-    text: &str,
-    font_size_pt: f64,
-    max_width_pt: f64,
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for word in text.split_whitespace() {
-        let candidate = if cur.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{cur} {word}")
+    if let Some(meta_line) = format_balloon_metadata_line(summary) {
+        let meta_style = rocx_store::CommentRunStyle {
+            italic: true,
+            ..rocx_store::CommentRunStyle::default()
         };
-        let fits = crate::smartart::shape_text_line(measurer, &candidate, font_size_pt, false)
-            .is_some_and(|s| s.width_pt <= max_width_pt);
-        if fits || cur.is_empty() {
-            cur = candidate;
-        } else {
-            lines.push(cur);
-            cur = word.to_owned();
+        if let Some((run, _)) = build_balloon_positioned_run(
+            measurer,
+            BalloonRunEmit {
+                part_id,
+                text: &meta_line,
+                style: &meta_style,
+                x_pt: 0.0,
+                y_pt: y_offset + 1.0,
+                fallback_color: RgbColor::new(72, 88, 108),
+                hyperlink_target: None,
+                is_link: false,
+            },
+        ) {
+            runs.push(run);
+            y_offset += BALLOON_LINE_STEP_PT + 1.0;
         }
     }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
+
+    (Arc::from(runs), y_offset.max(BALLOON_LINE_STEP_PT))
 }
 
 fn collect_blocks_comments(

@@ -7,20 +7,22 @@ use memchr::memchr;
 use rocx_contracts::{PartId, PrivacyAuditReport, PrivacyScrubOptions, PrivacyScrubReport};
 
 use crate::errors::{StoreError, StoreRejection};
-use crate::namespaces::{APP_PROPS_NS, XmlNamespace};
+use crate::namespaces::{APP_PROPS_NS, W16CEX_NS, W16SE_NS, XmlNamespace};
 use crate::opc::{
     REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE,
     REL_TYPE_COMMENTS_IDS, REL_TYPE_CORE_PROPERTIES, REL_TYPE_CUSTOM_PROPERTIES,
-    REL_TYPE_EXTENDED_PROPERTIES, REL_TYPE_IMAGE, REL_TYPE_PRINTER_SETTINGS, TargetMode,
+    REL_TYPE_EXTENDED_PROPERTIES, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE, REL_TYPE_PEOPLE,
+    REL_TYPE_PRINTER_SETTINGS, TargetMode,
 };
 use crate::opc_names::{part_name_key, rels_part_for};
+use crate::ops::comments::{collect_active_package_authors, sync_people_part};
 use crate::ops::lifecycle::{LifecycleSummary, read_app_properties_summary, read_core_properties};
 use crate::ops::review::accept_all_revisions_in_part;
 use crate::ops::text::is_run_like;
 use crate::ops::{is_rpr, push_unique_part};
 use crate::package::OoxmlPackage;
 use crate::package_edit::{
-    ensure_part, remove_part, remove_relationship, sync_content_types_bytes,
+    ensure_part, remove_empty_rels_part, remove_part, remove_relationship, sync_content_types_bytes,
 };
 use crate::revision_view::read_tracking_settings;
 use crate::store::StoryScope;
@@ -391,8 +393,137 @@ fn is_comment_marker(elem: &OoxmlElement) -> bool {
         ))
 }
 
+fn collect_people_part_ids(pkg: &OoxmlPackage) -> Vec<PartId> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for rel in pkg.relationships().all() {
+        if rel.rel_type == REL_TYPE_PEOPLE
+            && rel.target_mode == TargetMode::Internal
+            && let Some(target) = &rel.resolved_target
+            && let Some(actual) = find_any_part_id(pkg, target)
+            && seen.insert(part_name_key(actual.as_str()))
+        {
+            out.push(actual);
+        }
+    }
+    for pid in pkg.parts().keys().chain(pkg.raw_parts().keys()) {
+        let key = part_name_key(pid.as_str());
+        if key == "word/people.xml" && seen.insert(key) {
+            out.push(pid.clone());
+        }
+    }
+    out
+}
+
+fn count_people_records_in_part(pkg: &OoxmlPackage, pid: &PartId) -> usize {
+    if let Some(part) = pkg.part(pid) {
+        let person_count = part
+            .root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.local_name.as_ref() == "person" || e.local_name.as_ref() == "presenceInfo")
+            .count();
+        return person_count;
+    }
+    usize::from(pkg.raw_part(pid).is_some())
+}
+
+fn is_modern_comment_pii_elem_local(local: &str) -> bool {
+    matches!(local, "mention" | "task" | "reaction")
+}
+
+fn count_modern_comment_pii_in_elem(elem: &OoxmlElement, depth: usize) -> usize {
+    if depth > MAX_TREE_DEPTH {
+        return 0;
+    }
+    let mut count = 0usize;
+    let local = elem.local_name.as_ref();
+    if elem.kind == NodeKind::Comment || elem.is_wml("comment") {
+        if elem.wml_attr("author").is_some_and(|a| !a.is_empty() && a != "Author") {
+            count += 1;
+        }
+        if elem.wml_attr("initials").is_some_and(|s| !s.is_empty()) {
+            count += 1;
+        }
+        if elem.wml_attr("date").is_some_and(|s| !s.is_empty()) {
+            count += 1;
+        }
+    } else if local == "commentExtensible" {
+        for attr in &elem.attributes {
+            if matches!(
+                attr.local_name.as_ref(),
+                "dateUtc" | "assignee" | "assigneeUserId" | "providerId" | "userId" | "author"
+            ) && !attr.value.is_empty()
+            {
+                count += 1;
+            }
+        }
+    } else if local == "task" {
+        for attr in &elem.attributes {
+            if matches!(
+                attr.local_name.as_ref(),
+                "assignee" | "assigneeUserId" | "providerId" | "userId"
+            ) && !attr.value.is_empty()
+            {
+                count += 1;
+            }
+        }
+    } else if local == "reaction" {
+        for attr in &elem.attributes {
+            let l = attr.local_name.as_ref();
+            if ((l == "author" && attr.value.as_ref() != "Author")
+                || matches!(l, "userId" | "providerId" | "dateUtc" | "date"))
+                && !attr.value.is_empty()
+            {
+                count += 1;
+            }
+        }
+    } else if is_modern_comment_pii_elem_local(local)
+        && matches!(elem.namespace.as_str(), W16SE_NS | W16CEX_NS)
+    {
+        count += 1;
+    }
+    for child in &elem.children {
+        if let Some(ce) = child.as_element() {
+            count += count_modern_comment_pii_in_elem(ce, depth + 1);
+        }
+    }
+    count
+}
+
+fn collect_comment_mailto_rids(pkg: &OoxmlPackage, pid: &PartId) -> BTreeSet<String> {
+    pkg.relationships()
+        .for_owner(Some(pid))
+        .iter()
+        .filter(|r| {
+            r.rel_type == REL_TYPE_HYPERLINK
+                && r.target_mode == TargetMode::External
+                && r.raw_target.trim().to_ascii_lowercase().starts_with("mailto:")
+        })
+        .map(|r| r.id.clone())
+        .collect()
+}
+
+fn count_people_and_comment_pii(pkg: &OoxmlPackage) -> usize {
+    let mut total: usize = collect_people_part_ids(pkg)
+        .iter()
+        .map(|pid| count_people_records_in_part(pkg, pid))
+        .sum();
+    for pid in collect_comment_part_ids(pkg) {
+        if let Some(part) = pkg.part(&pid) {
+            total += count_modern_comment_pii_in_elem(&part.root, 0);
+        }
+        if part_name_key(pid.as_str()) == "word/comments.xml" {
+            total += collect_comment_mailto_rids(pkg, &pid).len();
+        }
+    }
+    total
+}
+
 fn collect_comment_ids_from_part(part: &OoxmlPart, defined: &mut BTreeSet<String>) -> usize {
     let mut count = 0usize;
+    let mut defined_para_ids = BTreeSet::new();
     for child in &part.root.children {
         if let Some(elem) = child.as_element()
             && (elem.kind == NodeKind::Comment || elem.is_wml("comment"))
@@ -400,6 +531,33 @@ fn collect_comment_ids_from_part(part: &OoxmlPart, defined: &mut BTreeSet<String
             count += 1;
             if let Some(id) = elem.wml_attr("id") {
                 defined.insert(id.to_owned());
+            }
+            for inner in &elem.children {
+                if let Some(p) = inner.as_element()
+                    && let Some(pid) = p.attr(&XmlNamespace::W14, "paraId")
+                {
+                    defined_para_ids.insert(pid.to_ascii_uppercase());
+                }
+            }
+        }
+    }
+    let key = part_name_key(part.part_id.as_str());
+    if key != "word/comments.xml" && count == 0 {
+        for child in &part.root.children {
+            if let Some(elem) = child.as_element()
+                && matches!(
+                    elem.local_name.as_ref(),
+                    "commentEx" | "commentId" | "commentExtensible"
+                )
+            {
+                let para_id = elem
+                    .attributes
+                    .iter()
+                    .find(|a| a.local_name.as_ref() == "paraId")
+                    .map(|a| a.value.to_ascii_uppercase());
+                if para_id.is_none_or(|p| !defined_para_ids.contains(&p)) {
+                    count += 1;
+                }
             }
         }
     }
@@ -434,10 +592,89 @@ fn collect_marker_comment_ids(
 fn count_comments_across_package(pkg: &OoxmlPackage) -> usize {
     let comment_parts = collect_comment_part_ids(pkg);
     let mut defined_ids = BTreeSet::new();
+    let mut defined_para_ids = BTreeSet::new();
+    let mut defined_durable_ids = BTreeSet::new();
     let mut total = 0usize;
+
     for pid in &comment_parts {
         if let Some(part) = pkg.part(pid) {
-            total += collect_comment_ids_from_part(part, &mut defined_ids);
+            for child in &part.root.children {
+                if let Some(elem) = child.as_element()
+                    && (elem.kind == NodeKind::Comment || elem.is_wml("comment"))
+                {
+                    total += 1;
+                    if let Some(id) = elem.wml_attr("id") {
+                        defined_ids.insert(id.to_owned());
+                    }
+                    for inner in &elem.children {
+                        if let Some(p) = inner.as_element()
+                            && let Some(pid_attr) = p.attr(&XmlNamespace::W14, "paraId")
+                        {
+                            defined_para_ids.insert(pid_attr.to_ascii_uppercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for pid in &comment_parts {
+        if let Some(part) = pkg.part(pid) {
+            for child in &part.root.children {
+                if let Some(elem) = child.as_element()
+                    && elem.local_name.as_ref() == "commentId"
+                    && let Some(p_val) = elem
+                        .attributes
+                        .iter()
+                        .find(|a| a.local_name.as_ref() == "paraId")
+                        .map(|a| a.value.to_ascii_uppercase())
+                {
+                    if let Some(d_val) = elem
+                        .attributes
+                        .iter()
+                        .find(|a| a.local_name.as_ref() == "durableId")
+                        .map(|a| a.value.to_ascii_uppercase())
+                        && defined_para_ids.contains(&p_val)
+                    {
+                        defined_durable_ids.insert(d_val);
+                    }
+                    if !defined_para_ids.contains(&p_val) {
+                        total += 1;
+                    }
+                }
+            }
+        }
+    }
+    for pid in &comment_parts {
+        if let Some(part) = pkg.part(pid) {
+            let _ = collect_comment_ids_from_part(part, &mut defined_ids);
+            for child in &part.root.children {
+                let Some(elem) = child.as_element() else {
+                    continue;
+                };
+                match elem.local_name.as_ref() {
+                    "commentEx" => {
+                        let p = elem
+                            .attributes
+                            .iter()
+                            .find(|a| a.local_name.as_ref() == "paraId")
+                            .map(|a| a.value.to_ascii_uppercase());
+                        if p.is_none_or(|pv| !defined_para_ids.contains(&pv)) {
+                            total += 1;
+                        }
+                    }
+                    "commentExtensible" => {
+                        let d = elem
+                            .attributes
+                            .iter()
+                            .find(|a| a.local_name.as_ref() == "durableId")
+                            .map(|a| a.value.to_ascii_uppercase());
+                        if d.is_none_or(|dv| !defined_durable_ids.contains(&dv)) {
+                            total += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
     let mut marker_ids = BTreeSet::new();
@@ -656,6 +893,7 @@ pub fn audit_privacy_metadata(pkg: &OoxmlPackage) -> PrivacyAuditReport {
         .iter()
         .filter(|pid| pkg.raw_part(pid).is_some_and(image_has_metadata))
         .count();
+    let people_count = count_people_and_comment_pii(pkg);
 
     PrivacyAuditReport {
         has_core_metadata: core_part_has_metadata(pkg),
@@ -668,6 +906,7 @@ pub fn audit_privacy_metadata(pkg: &OoxmlPackage) -> PrivacyAuditReport {
         rsid_count: stats.rsids,
         has_printer_settings,
         images_with_metadata,
+        people_count,
     }
 }
 
@@ -1229,6 +1468,268 @@ fn scrub_media_images(pkg: &mut OoxmlPackage, touched: &mut Vec<PartId>) -> usiz
     scrubbed
 }
 
+fn scrub_people_parts(
+    pkg: &mut OoxmlPackage,
+    touched: &mut Vec<PartId>,
+) -> Result<usize, StoreRejection> {
+    let mut removed = 0usize;
+    for pid in collect_people_part_ids(pkg) {
+        let count = count_people_records_in_part(pkg, &pid).max(1);
+        if remove_part(pkg, &pid).map_err(map_store_err)? {
+            removed += count;
+            push_unique_part(touched, pid);
+        }
+    }
+    let dangling: Vec<(Option<PartId>, String)> = pkg
+        .relationships()
+        .all()
+        .filter(|r| r.rel_type == REL_TYPE_PEOPLE)
+        .map(|r| (r.owner.clone(), r.id.clone()))
+        .collect();
+    for (owner, rid) in dangling {
+        if remove_relationship(pkg, owner.as_ref(), &rid)
+            .map_err(map_store_err)?
+            .is_some()
+            && let Ok(rels_id) = rels_part_for(owner.as_ref())
+        {
+            push_unique_part(touched, rels_id);
+        }
+    }
+    let main_id = pkg.main_part_id().clone();
+    if let Ok(main_rels) = rels_part_for(Some(&main_id))
+        && pkg.part(&main_rels).is_some()
+        && removed > 0
+    {
+        push_unique_part(touched, main_rels);
+    }
+    Ok(removed)
+}
+
+fn prune_people_to_active_authors(
+    pkg: &mut OoxmlPackage,
+    touched: &mut Vec<PartId>,
+) -> Result<usize, StoreRejection> {
+    let before: usize = collect_people_part_ids(pkg)
+        .iter()
+        .map(|pid| count_people_records_in_part(pkg, pid))
+        .sum();
+    if before == 0 {
+        return Ok(0);
+    }
+    let active = collect_active_package_authors(pkg);
+    sync_people_part(pkg, &active, true, touched)?;
+    let after: usize = collect_people_part_ids(pkg)
+        .iter()
+        .map(|pid| count_people_records_in_part(pkg, pid))
+        .sum();
+    Ok(before.saturating_sub(after))
+}
+
+fn scrub_comment_inline_pii(
+    elem: &Arc<OoxmlElement>,
+    mailto_rids: &BTreeSet<String>,
+    scrubbed: &mut usize,
+) -> (Vec<OoxmlNode>, bool) {
+    let local = elem.local_name.as_ref();
+    if is_modern_comment_pii_elem_local(local)
+        && matches!(elem.namespace.as_str(), W16SE_NS | W16CEX_NS)
+    {
+        *scrubbed += 1;
+        let mut unwrapped = Vec::new();
+        for child in &elem.children {
+            if let Some(ce) = child.as_element() {
+                let (sub_nodes, _) = scrub_comment_inline_pii(ce, mailto_rids, scrubbed);
+                unwrapped.extend(sub_nodes);
+            }
+        }
+        return (unwrapped, true);
+    }
+    if (elem.kind == NodeKind::Hyperlink || elem.is_wml("hyperlink"))
+        && elem
+            .attr(&XmlNamespace::Rels, "id")
+            .is_some_and(|rid| mailto_rids.contains(rid))
+    {
+        *scrubbed += 1;
+        let mut unwrapped = Vec::new();
+        for child in &elem.children {
+            if let Some(ce) = child.as_element() {
+                let (sub_nodes, _) = scrub_comment_inline_pii(ce, mailto_rids, scrubbed);
+                unwrapped.extend(sub_nodes);
+            } else {
+                unwrapped.push(child.clone());
+            }
+        }
+        return (unwrapped, true);
+    }
+
+    let mut changed = false;
+    let mut next_children = Vec::with_capacity(elem.children.len());
+    for child in &elem.children {
+        let Some(ce) = child.as_element() else {
+            next_children.push(child.clone());
+            continue;
+        };
+        let (sub_nodes, sub_changed) = scrub_comment_inline_pii(ce, mailto_rids, scrubbed);
+        if sub_changed {
+            changed = true;
+        }
+        next_children.extend(sub_nodes);
+    }
+
+    let mut out_elem = if changed {
+        elem.with_children(next_children)
+    } else {
+        Arc::clone(elem)
+    };
+    if elem.kind == NodeKind::Comment || elem.is_wml("comment") {
+        let mut next_attrs = Vec::with_capacity(out_elem.attributes.len());
+        let mut attr_changed = false;
+        for attr in &out_elem.attributes {
+            if attr.namespace == XmlNamespace::Wml && attr.local_name.as_ref() == "author" {
+                if attr.value.as_ref() != "Author" {
+                    *scrubbed += 1;
+                    attr_changed = true;
+                    let mut updated_attr = attr.clone();
+                    updated_attr.value = Box::from("Author");
+                    next_attrs.push(updated_attr);
+                } else {
+                    next_attrs.push(attr.clone());
+                }
+            } else if (attr.namespace == XmlNamespace::Wml
+                && matches!(attr.local_name.as_ref(), "initials" | "date"))
+                || matches!(
+                    attr.local_name.as_ref(),
+                    "userId" | "providerId" | "assignee" | "assigneeUserId"
+                )
+            {
+                *scrubbed += 1;
+                attr_changed = true;
+            } else {
+                next_attrs.push(attr.clone());
+            }
+        }
+        if attr_changed {
+            out_elem = out_elem.with_attributes(next_attrs);
+            changed = true;
+        }
+    }
+    (vec![OoxmlNode::Element(out_elem)], changed)
+}
+
+fn scrub_extensible_pii_elem(
+    elem: &Arc<OoxmlElement>,
+    scrubbed: &mut usize,
+) -> (Option<Arc<OoxmlElement>>, bool) {
+    let local = elem.local_name.as_ref();
+    if local == "mention" && matches!(elem.namespace.as_str(), W16SE_NS | W16CEX_NS) {
+        *scrubbed += 1;
+        return (None, true);
+    }
+    let mut changed = false;
+    let mut next_attrs = Vec::with_capacity(elem.attributes.len());
+    for attr in &elem.attributes {
+        let attr_local = attr.local_name.as_ref();
+        let is_reaction_author = local == "reaction" && attr_local == "author";
+        if is_reaction_author {
+            if attr.value.as_ref() != "Author" {
+                *scrubbed += 1;
+                changed = true;
+                let mut updated = attr.clone();
+                updated.value = Box::from("Author");
+                next_attrs.push(updated);
+            } else {
+                next_attrs.push(attr.clone());
+            }
+        } else if matches!(
+            attr_local,
+            "dateUtc"
+                | "date"
+                | "assignee"
+                | "assigneeUserId"
+                | "providerId"
+                | "userId"
+                | "author"
+        ) {
+            *scrubbed += 1;
+            changed = true;
+        } else {
+            next_attrs.push(attr.clone());
+        }
+    }
+
+    let mut next_children = Vec::with_capacity(elem.children.len());
+    for child in &elem.children {
+        let Some(ce) = child.as_element() else {
+            next_children.push(child.clone());
+            continue;
+        };
+        let (kept, sub_changed) = scrub_extensible_pii_elem(ce, scrubbed);
+        if sub_changed {
+            changed = true;
+        }
+        if let Some(k) = kept {
+            next_children.push(OoxmlNode::Element(k));
+        }
+    }
+    if !changed {
+        return (Some(Arc::clone(elem)), false);
+    }
+    (
+        Some(elem.with_attributes(next_attrs).with_children(next_children)),
+        true,
+    )
+}
+
+fn scrub_modern_comment_pii(
+    pkg: &mut OoxmlPackage,
+    touched: &mut Vec<PartId>,
+) -> Result<usize, StoreRejection> {
+    let mut scrubbed = 0usize;
+    for pid in collect_comment_part_ids(pkg) {
+        let Some(part) = pkg.part(&pid).cloned() else {
+            continue;
+        };
+        let key = part_name_key(pid.as_str());
+        if key == "word/comments.xml" {
+            let mailto_rids = collect_comment_mailto_rids(pkg, &pid);
+            let (nodes, changed) = scrub_comment_inline_pii(&part.root, &mailto_rids, &mut scrubbed);
+            if changed
+                && let Some(OoxmlNode::Element(next_root)) = nodes.into_iter().next()
+            {
+                let updated = OoxmlPart {
+                    part_id: part.part_id,
+                    content_type: part.content_type,
+                    root: next_root,
+                };
+                ensure_part(pkg, updated).map_err(map_store_err)?;
+                push_unique_part(touched, pid.clone());
+            }
+            for rid in mailto_rids {
+                if remove_relationship(pkg, Some(&pid), &rid)
+                    .map_err(map_store_err)?
+                    .is_some()
+                    && let Ok(rels_id) = rels_part_for(Some(&pid))
+                {
+                    let _ = remove_empty_rels_part(pkg, Some(&pid)).map_err(map_store_err)?;
+                    push_unique_part(touched, rels_id);
+                }
+            }
+        } else if let (Some(OoxmlNode::Element(next_root)), true) = {
+            let (opt, ch) = scrub_extensible_pii_elem(&part.root, &mut scrubbed);
+            (opt.map(OoxmlNode::Element), ch)
+        } {
+            let updated = OoxmlPart {
+                part_id: part.part_id,
+                content_type: part.content_type,
+                root: next_root,
+            };
+            ensure_part(pkg, updated).map_err(map_store_err)?;
+            push_unique_part(touched, pid);
+        }
+    }
+    Ok(scrubbed)
+}
+
 pub(crate) fn apply_scrub_privacy_metadata_with_summary(
     pkg: &mut OoxmlPackage,
     opts: &PrivacyScrubOptions,
@@ -1257,6 +1758,16 @@ pub(crate) fn apply_scrub_privacy_metadata_with_summary(
     if opts.strip_printer_and_author_settings {
         report.removed_printer_settings =
             scrub_printer_and_author_settings(pkg, &mut touched_parts)?;
+        report.removed_people += scrub_people_parts(pkg, &mut touched_parts)?;
+        if !opts.strip_comments {
+            report.removed_people += scrub_modern_comment_pii(pkg, &mut touched_parts)?;
+        }
+    } else if opts.strip_core_properties
+        || (opts.strip_comments && opts.accept_and_strip_revisions)
+    {
+        report.removed_people += scrub_people_parts(pkg, &mut touched_parts)?;
+    } else if opts.strip_comments || opts.accept_and_strip_revisions {
+        report.removed_people += prune_people_to_active_authors(pkg, &mut touched_parts)?;
     }
     if opts.strip_image_metadata {
         report.scrubbed_images = scrub_media_images(pkg, &mut touched_parts);
@@ -2074,6 +2585,169 @@ mod tests {
         assert_eq!(
             project_final_paragraph_text(body.children[2].as_element().unwrap()),
             "BeforeSect"
+        );
+    }
+
+    fn build_modern_people_and_comments_pii_pkg() -> OoxmlPackage {
+        use crate::namespaces::{RELS_NS, W14_NS, W15_NS, W16CEX_NS, W16CID_NS, W16SE_NS};
+        use crate::opc::{
+            CONTENT_TYPE_COMMENTS, CONTENT_TYPE_COMMENTS_EXTENDED,
+            CONTENT_TYPE_COMMENTS_EXTENSIBLE, CONTENT_TYPE_COMMENTS_IDS, CONTENT_TYPE_PEOPLE,
+            REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE,
+            REL_TYPE_COMMENTS_IDS, REL_TYPE_HYPERLINK, REL_TYPE_PEOPLE,
+        };
+
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}">
+                <Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/>
+                <Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/>
+                <Override PartName="/word/comments.xml" ContentType="{CONTENT_TYPE_COMMENTS}"/>
+                <Override PartName="/word/commentsExtended.xml" ContentType="{CONTENT_TYPE_COMMENTS_EXTENDED}"/>
+                <Override PartName="/word/commentsIds.xml" ContentType="{CONTENT_TYPE_COMMENTS_IDS}"/>
+                <Override PartName="/word/commentsExtensible.xml" ContentType="{CONTENT_TYPE_COMMENTS_EXTENSIBLE}"/>
+                <Override PartName="/word/people.xml" ContentType="{CONTENT_TYPE_PEOPLE}"/>
+            </Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}">
+                <Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/>
+                <Relationship Id="rId2" Type="{REL_TYPE_COMMENTS}" Target="comments.xml"/>
+                <Relationship Id="rId3" Type="{REL_TYPE_COMMENTS_EXTENDED}" Target="commentsExtended.xml"/>
+                <Relationship Id="rId4" Type="{REL_TYPE_COMMENTS_IDS}" Target="commentsIds.xml"/>
+                <Relationship Id="rId5" Type="{REL_TYPE_COMMENTS_EXTENSIBLE}" Target="commentsExtensible.xml"/>
+                <Relationship Id="rId6" Type="{REL_TYPE_PEOPLE}" Target="people.xml"/>
+            </Relationships>"#
+        );
+        let doc_xml = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p></w:body></w:document>"#
+        );
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let comments = format!(
+            r#"<w:comments xmlns:w="{WML_NS}" xmlns:w14="{W14_NS}" xmlns:w16se="{W16SE_NS}" xmlns:r="{RELS_NS}">
+                <w:comment w:id="1" w:author="SecretAuthor" w:initials="SA" w:date="2026-12-01T10:00:00Z">
+                    <w:p w14:paraId="11223344">
+                        <w:hyperlink r:id="rIdMailto"><w:r><w:t>email</w:t></w:r></w:hyperlink>
+                        <w16se:mention w16se:userId="secret@corp.example" w16se:handle="mailto:secret@corp.example"><w:r><w:t>@SecretMention</w:t></w:r></w16se:mention>
+                    </w:p>
+                </w:comment>
+            </w:comments>"#
+        );
+        let comments_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rIdMailto" Type="{REL_TYPE_HYPERLINK}" Target="mailto:secret@corp.example" TargetMode="External"/></Relationships>"#
+        );
+        let comments_ext = format!(
+            r#"<w15:commentsEx xmlns:w15="{W15_NS}"><w15:commentEx w15:paraId="11223344" w15:done="0"/></w15:commentsEx>"#
+        );
+        let comments_ids = format!(
+            r#"<w16cid:commentsIds xmlns:w16cid="{W16CID_NS}"><w16cid:commentId w16cid:paraId="11223344" w16cid:durableId="99AABBCC"/></w16cid:commentsIds>"#
+        );
+        let comments_cex = format!(
+            r#"<w16cex:commentsExtensible xmlns:w16cex="{W16CEX_NS}">
+                <w16cex:commentExtensible w16cex:durableId="99AABBCC" w16cex:dateUtc="2026-12-01T10:00:00Z" w16cex:task="1" w16cex:assignee="SecretAssignee" w16cex:assigneeUserId="assignee@corp.example" w16cex:providerId="AD">
+                    <w16cex:reaction w16cex:type="like" w16cex:author="SecretReactor" w16cex:userId="reactor@corp.example" w16cex:providerId="MSA" w16cex:dateUtc="2026-12-01T10:01:00Z"/>
+                </w16cex:commentExtensible>
+            </w16cex:commentsExtensible>"#
+        );
+        let people = format!(
+            r#"<w15:people xmlns:w15="{W15_NS}">
+                <w15:person w15:author="SecretAuthor"><w15:presenceInfo w15:providerId="AD" w15:userId="secret@corp.example"/></w15:person>
+                <w15:person w15:author="SecretReactor"><w15:presenceInfo w15:providerId="MSA" w15:userId="reactor@corp.example"/></w15:person>
+            </w15:people>"#
+        );
+        let bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            (
+                "word/_rels/document.xml.rels".to_owned(),
+                doc_rels.as_bytes(),
+            ),
+            ("word/document.xml".to_owned(), doc_xml.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/comments.xml".to_owned(), comments.as_bytes()),
+            (
+                "word/_rels/comments.xml.rels".to_owned(),
+                comments_rels.as_bytes(),
+            ),
+            (
+                "word/commentsExtended.xml".to_owned(),
+                comments_ext.as_bytes(),
+            ),
+            ("word/commentsIds.xml".to_owned(), comments_ids.as_bytes()),
+            (
+                "word/commentsExtensible.xml".to_owned(),
+                comments_cex.as_bytes(),
+            ),
+            ("word/people.xml".to_owned(), people.as_bytes()),
+        ])
+        .unwrap();
+        OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn privacy_audit_and_scrub_detect_and_remove_people_and_modern_comment_pii() {
+        let pkg = build_modern_people_and_comments_pii_pkg();
+        let before = audit_privacy_metadata(&pkg);
+        assert!(before.has_findings());
+        assert_eq!(before.people_count, 15);
+        assert_eq!(before.comment_count, 1);
+
+        // 1) Selective scrub of author/people settings strips people.xml + comment PII while keeping structural comments.
+        let mut selective_store = TreePackageStore::new(pkg.clone());
+        let selective_report = crate::scrub_privacy_metadata(
+            &mut selective_store,
+            &PrivacyScrubOptions {
+                strip_printer_and_author_settings: true,
+                ..PrivacyScrubOptions::default()
+            },
+            TransactionOptions::interactive(),
+        )
+        .expect("selective scrub");
+        assert_eq!(selective_report.removed_people, 15);
+        assert_eq!(selective_report.removed_comments, 0);
+        assert_clean_zip_lacks(
+            selective_store.package(),
+            &[
+                b"SecretAuthor",
+                b"SecretAssignee",
+                b"SecretReactor",
+                b"secret@corp.example",
+                b"assignee@corp.example",
+                b"reactor@corp.example",
+            ],
+        );
+        let after_selective = audit_privacy_metadata(selective_store.package());
+        assert_eq!(after_selective.people_count, 0);
+        assert_eq!(after_selective.comment_count, 1);
+
+        // 2) Full scrub strips people.xml, comments, and all modern comment sidecars with zero remaining findings.
+        let mut full_store = TreePackageStore::new(pkg);
+        let full_report = crate::scrub_privacy_metadata(
+            &mut full_store,
+            &PrivacyScrubOptions::all(),
+            TransactionOptions::interactive(),
+        )
+        .expect("full scrub");
+        assert_eq!(full_report.removed_people, 2);
+        assert_eq!(full_report.removed_comments, 1);
+        assert!(!audit_privacy_metadata(full_store.package()).has_findings());
+        assert_clean_zip_lacks(
+            full_store.package(),
+            &[
+                b"SecretAuthor",
+                b"SecretAssignee",
+                b"SecretReactor",
+                b"secret@corp.example",
+                b"commentsIds",
+                b"commentsExtensible",
+                b"people.xml",
+            ],
         );
     }
 }

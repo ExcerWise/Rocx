@@ -689,7 +689,14 @@ fn paint_comment_balloons_margin(
 
         let text_dx = (card_x0 + 5.0) as f32;
         let text_dy = (card_y0 + 5.0) as f32;
+        let line_link_floor = ctx
+            .semantics
+            .as_ref()
+            .map_or(0, SemanticCollector::link_count);
         for run in balloon.runs.iter() {
+            if f64::from(text_dy) + run.baseline_y_pt > card_y1 - 1.5 {
+                continue;
+            }
             let color = adapt_color_for_dark_canvas(rgb_to_rgba8(run.color), dark);
             let flags = pack_synthesis_flags(run.synthesis);
             let glyphs: Vec<PositionedGlyph> = run
@@ -711,10 +718,21 @@ fn paint_comment_balloons_margin(
                 glyphs,
                 list,
             );
+            let mut shifted_run = run.clone();
+            shifted_run.x_pt += f64::from(text_dx);
+            shifted_run.baseline_y_pt += f64::from(text_dy);
+            paint_run_decorations(&shifted_run, color, 0.0, dark, list);
             if list.commands.len() > glyph_cmd_idx
                 && let Some(sem) = ctx.semantics.as_mut()
             {
-                sem.record_glyph_run(run, glyph_cmd_idx);
+                sem.record_glyph_run(&shifted_run, glyph_cmd_idx);
+                sem.record_link_run(
+                    &shifted_run,
+                    false,
+                    glyph_cmd_idx,
+                    list.commands.len(),
+                    line_link_floor,
+                );
             }
         }
     }

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use rocx_contracts::{AuthorColorIndex, NodeId, PartId};
 use rocx_layout::DocumentLayout;
 use rocx_store::{
-    CommentSummary, DocumentProtectionEdit, OoxmlPackage, StoryScope, TreeDocOp, TreePackageStore,
+    CommentMention, CommentReaction, CommentRichParagraph, CommentSummary, CommentTaskState,
+    DocumentProtectionEdit, OoxmlPackage, StoryScope, TreeDocOp, TreePackageStore,
     allocate_unique_para_id, is_valid_xml_text, list_comments, read_document_protection,
 };
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ use crate::inventory::resolve_author_colors;
 use crate::limits::{MAX_COMMENT_TEXT_BYTES, MAX_COMMENT_THREAD_DEPTH, MAX_COMMENTS_PER_DOCUMENT};
 
 /// Single comment entry within a [`CommentThread`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CommentEntry {
     /// Comment `w:id` string.
     pub id: String,
@@ -33,6 +34,41 @@ pub struct CommentEntry {
     pub date: Option<String>,
     /// Plain-text comment body.
     pub text: String,
+    /// Durable 8-hex comment identifier from `word/commentsIds.xml`, if present.
+    pub durable_id: Option<String>,
+    /// Structured multi-paragraph rich body content.
+    pub rich_paragraphs: Vec<CommentRichParagraph>,
+    /// Structured `@mention` references inside this comment.
+    pub mentions: Vec<CommentMention>,
+    /// Modern comment task state (`w16cex`), if present.
+    pub task: Option<CommentTaskState>,
+    /// Modern comment reaction entries (`w16cex`/`w16se`).
+    pub reactions: Vec<CommentReaction>,
+}
+
+/// Structured rich comment payload for [`CommentService::create_rich_comment`],
+/// [`CommentService::reply_to_rich_comment`], and [`CommentService::edit_rich_comment`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RichCommentDraft {
+    /// Structured multi-paragraph body content.
+    pub paragraphs: Vec<CommentRichParagraph>,
+    /// Structured `@mention` entries attached to this comment.
+    pub mentions: Vec<CommentMention>,
+    /// Optional Word comment task metadata (`w16cex`).
+    pub task: Option<CommentTaskState>,
+}
+
+/// Anchor location for [`CommentService::create_rich_comment`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentAnchorSpec<'a> {
+    /// Target story part (`word/document.xml`, header, footer, footnote, endnote).
+    pub story: &'a PartId,
+    /// Anchor paragraph [`NodeId`] in `story`.
+    pub paragraph_id: NodeId,
+    /// Inclusive UTF-16 start offset.
+    pub start: usize,
+    /// Exclusive UTF-16 end offset.
+    pub end: usize,
 }
 
 /// Root comment plus ordered replies, resolution state, and optional page-layout anchor.
@@ -107,6 +143,11 @@ fn entry_from_summary(summary: &CommentSummary) -> CommentEntry {
         initials: summary.initials.clone(),
         date: summary.date.clone(),
         text: summary.text.clone(),
+        durable_id: summary.durable_id.clone(),
+        rich_paragraphs: summary.rich_paragraphs.clone(),
+        mentions: summary.mentions.clone(),
+        task: summary.task.clone(),
+        reactions: summary.reactions.clone(),
     }
 }
 
@@ -469,6 +510,214 @@ impl CommentService {
             },
         )
     }
+
+    /// Creates a rich multi-paragraph comment with optional `@mentions` and task state.
+    pub fn create_rich_comment(
+        store: &mut TreePackageStore,
+        anchor: &CommentAnchorSpec<'_>,
+        draft: RichCommentDraft,
+        cfg: &TrackedAuthoringConfig,
+    ) -> Result<String, ReviewError> {
+        check_comment_write_protection(store.package())?;
+        validate_author_identity(&cfg.author)?;
+        validate_rich_draft_bytes(&draft)?;
+        let date = resolve_timestamp(cfg.date_override.as_deref())?;
+
+        let pkg = store.package();
+        let scope = story_scope_for_part(pkg, anchor.story)?;
+        let summaries = list_comments(pkg);
+        if summaries.len() >= MAX_COMMENTS_PER_DOCUMENT {
+            return Err(ReviewError::ResourceLimitExceeded(format!(
+                "comment count reached limit of {MAX_COMMENTS_PER_DOCUMENT}"
+            )));
+        }
+
+        let comment_id = allocate_next_comment_id(&summaries);
+        let para_id = allocate_unique_para_id(pkg)?;
+        let op = TreeDocOp::CreateRichComment {
+            comment_id: comment_id.clone(),
+            para_id,
+            author: cfg.author.name.clone(),
+            initials: cfg.author.initials.clone(),
+            date,
+            paragraphs: draft.paragraphs,
+            mentions: draft.mentions,
+            task: draft.task,
+            anchor_paragraph_id: anchor.paragraph_id,
+            start: anchor.start,
+            end: anchor.end,
+        };
+        execute_story_op(store, scope, op)?;
+        Ok(comment_id)
+    }
+
+    /// Appends a rich multi-paragraph reply comment under `parent_comment_id`.
+    pub fn reply_to_rich_comment(
+        store: &mut TreePackageStore,
+        parent_comment_id: &str,
+        draft: RichCommentDraft,
+        cfg: &TrackedAuthoringConfig,
+    ) -> Result<String, ReviewError> {
+        check_comment_write_protection(store.package())?;
+        validate_author_identity(&cfg.author)?;
+        validate_rich_draft_bytes(&draft)?;
+        let date = resolve_timestamp(cfg.date_override.as_deref())?;
+
+        let pkg = store.package();
+        let summaries = list_comments(pkg);
+        if summaries.len() >= MAX_COMMENTS_PER_DOCUMENT {
+            return Err(ReviewError::ResourceLimitExceeded(format!(
+                "comment count reached limit of {MAX_COMMENTS_PER_DOCUMENT}"
+            )));
+        }
+        let index_by_id = build_id_index(&summaries);
+        let parent_idx = index_by_id
+            .get(parent_comment_id)
+            .copied()
+            .ok_or_else(|| ReviewError::CommentNotFound(parent_comment_id.to_owned()))?;
+        let _depth = ancestor_depth_checked(parent_idx, &summaries, &index_by_id)?;
+        let parent_para_id = summaries[parent_idx].para_id.clone().ok_or_else(|| {
+            ReviewError::InvalidInput(format!("comment `{parent_comment_id}` lacks w14:paraId"))
+        })?;
+
+        let comment_id = allocate_next_comment_id(&summaries);
+        let para_id = allocate_unique_para_id(pkg)?;
+        let op = TreeDocOp::ReplyToRichComment {
+            comment_id: comment_id.clone(),
+            para_id,
+            parent_para_id,
+            author: cfg.author.name.clone(),
+            initials: cfg.author.initials.clone(),
+            date,
+            paragraphs: draft.paragraphs,
+            mentions: draft.mentions,
+            task: draft.task,
+        };
+        execute_story_op(store, StoryScope::Body, op)?;
+        Ok(comment_id)
+    }
+
+    /// Replaces the rich formatted body of `comment_id` while preserving its `w14:paraId`.
+    pub fn edit_rich_comment(
+        store: &mut TreePackageStore,
+        comment_id: &str,
+        paragraphs: Vec<CommentRichParagraph>,
+        mentions: Vec<CommentMention>,
+    ) -> Result<(), ReviewError> {
+        check_comment_write_protection(store.package())?;
+        let draft = RichCommentDraft {
+            paragraphs,
+            mentions,
+            task: None,
+        };
+        validate_rich_draft_bytes(&draft)?;
+        let summaries = list_comments(store.package());
+        if !summaries.iter().any(|s| s.id == comment_id) {
+            return Err(ReviewError::CommentNotFound(comment_id.to_owned()));
+        }
+        execute_story_op(
+            store,
+            StoryScope::Body,
+            TreeDocOp::EditRichComment {
+                comment_id: comment_id.to_owned(),
+                paragraphs: draft.paragraphs,
+                mentions: draft.mentions,
+            },
+        )
+    }
+
+    /// Sets or clears task metadata (`w16cex`) on `comment_id`.
+    pub fn set_comment_task(
+        store: &mut TreePackageStore,
+        comment_id: &str,
+        task: Option<CommentTaskState>,
+    ) -> Result<(), ReviewError> {
+        check_comment_write_protection(store.package())?;
+        let para_id = require_comment_para_id(store.package(), comment_id)?;
+        execute_story_op(
+            store,
+            StoryScope::Body,
+            TreeDocOp::SetCommentTask { para_id, task },
+        )
+    }
+
+    /// Adds or updates a reaction (`w16cex`) on `comment_id`.
+    pub fn add_comment_reaction(
+        store: &mut TreePackageStore,
+        comment_id: &str,
+        reaction: CommentReaction,
+    ) -> Result<(), ReviewError> {
+        check_comment_write_protection(store.package())?;
+        let para_id = require_comment_para_id(store.package(), comment_id)?;
+        execute_story_op(
+            store,
+            StoryScope::Body,
+            TreeDocOp::AddCommentReaction { para_id, reaction },
+        )
+    }
+
+    /// Removes a reaction matching `(reaction_type, author)` from `comment_id`.
+    pub fn remove_comment_reaction(
+        store: &mut TreePackageStore,
+        comment_id: &str,
+        reaction_type: &str,
+        author: &str,
+    ) -> Result<(), ReviewError> {
+        check_comment_write_protection(store.package())?;
+        let para_id = require_comment_para_id(store.package(), comment_id)?;
+        execute_story_op(
+            store,
+            StoryScope::Body,
+            TreeDocOp::RemoveCommentReaction {
+                para_id,
+                reaction_type: reaction_type.to_owned(),
+                author: author.to_owned(),
+            },
+        )
+    }
+
+    /// Returns all `@mentions` found across comments in `pkg`.
+    #[must_use]
+    pub fn list_mentions(pkg: &OoxmlPackage) -> Vec<(String, CommentMention)> {
+        let mut out = Vec::new();
+        for summary in list_comments(pkg) {
+            for m in summary.mentions {
+                out.push((summary.id.clone(), m));
+            }
+        }
+        out
+    }
+}
+
+fn validate_rich_draft_bytes(draft: &RichCommentDraft) -> Result<(), ReviewError> {
+    let mut total_bytes = 0usize;
+    for p in &draft.paragraphs {
+        for s in &p.spans {
+            if !is_valid_xml_text(&s.text) {
+                return Err(ReviewError::InvalidInput(
+                    "comment text must contain valid XML 1.0 characters".to_owned(),
+                ));
+            }
+            total_bytes = total_bytes.saturating_add(s.text.len());
+            if total_bytes > MAX_COMMENT_TEXT_BYTES {
+                return Err(ReviewError::ResourceLimitExceeded(format!(
+                    "comment text exceeds {MAX_COMMENT_TEXT_BYTES} UTF-8 bytes"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_comment_para_id(pkg: &OoxmlPackage, comment_id: &str) -> Result<String, ReviewError> {
+    let summaries = list_comments(pkg);
+    let summary = summaries
+        .into_iter()
+        .find(|s| s.id == comment_id)
+        .ok_or_else(|| ReviewError::CommentNotFound(comment_id.to_owned()))?;
+    summary.para_id.ok_or_else(|| {
+        ReviewError::InvalidInput(format!("comment `{comment_id}` lacks w14:paraId"))
+    })
 }
 
 #[cfg(test)]
@@ -828,6 +1077,7 @@ mod tests {
                 parent_comment_id: (id > 1).then(|| (id - 1).to_string()),
                 done: false,
                 anchored_part: None,
+                ..CommentSummary::default()
             });
         }
         // Append a 4-node parent cycle at indices N..N+4.
@@ -844,6 +1094,7 @@ mod tests {
                 parent_comment_id: Some(parent.to_owned()),
                 done: false,
                 anchored_part: None,
+                ..CommentSummary::default()
             });
         }
 
@@ -855,5 +1106,195 @@ mod tests {
         assert!(roots[..N].iter().all(|&r| r == chain_root_idx));
         // Cycle component resolves deterministically to its minimum index (N).
         assert!(roots[N..].iter().all(|&r| r == N));
+    }
+
+    #[test]
+    fn comment_service_manages_rich_comments_mentions_tasks_and_reactions_with_undo() {
+        use super::{CommentAnchorSpec, RichCommentDraft};
+        use rocx_store::{
+            CommentListKind, CommentListMarker, CommentMention, CommentReaction,
+            CommentRichParagraph, CommentRichSpan, CommentRunStyle, CommentTaskState,
+            validate_package_invariants,
+        };
+
+        let body_id = PartId::new("word/document.xml").unwrap();
+        let mut store = TreePackageStore::new(build_pkg(
+            "<w:p><w:r><w:t>Hello rich world</w:t></w:r></w:p>",
+            "",
+            None,
+        ));
+        let p0 = store.body().index().paragraphs()[0];
+        let alice = cfg("Alice");
+        let bob = cfg("Bob");
+
+        let draft = RichCommentDraft {
+            paragraphs: vec![
+                CommentRichParagraph {
+                    para_id: None,
+                    list: None,
+                    spans: vec![
+                        CommentRichSpan {
+                            text: "Review @Bob ".to_owned(),
+                            style: CommentRunStyle {
+                                bold: true,
+                                ..CommentRunStyle::default()
+                            },
+                            hyperlink_url: None,
+                            hyperlink_anchor: None,
+                        },
+                        CommentRichSpan {
+                            text: "docs".to_owned(),
+                            style: CommentRunStyle::default(),
+                            hyperlink_url: Some("https://example.com/docs".to_owned()),
+                            hyperlink_anchor: None,
+                        },
+                    ],
+                },
+                CommentRichParagraph {
+                    para_id: None,
+                    list: Some(CommentListMarker {
+                        kind: CommentListKind::Bullet,
+                        ilvl: 0,
+                        num_id: None,
+                        marker_text: "•".to_owned(),
+                    }),
+                    spans: vec![CommentRichSpan {
+                        text: "Verify API".to_owned(),
+                        style: CommentRunStyle::default(),
+                        hyperlink_url: None,
+                        hyperlink_anchor: None,
+                    }],
+                },
+            ],
+            mentions: vec![CommentMention {
+                display: "@Bob".to_owned(),
+                handle: Some("mailto:bob@example.com".to_owned()),
+                user_id: Some("bob@example.com".to_owned()),
+                paragraph_index: 0,
+                utf16_start: 7,
+                utf16_end: 11,
+            }],
+            task: Some(CommentTaskState {
+                is_task: true,
+                done: false,
+                assignee: Some("Bob".to_owned()),
+                assignee_user_id: Some("bob@example.com".to_owned()),
+                provider_id: Some("None".to_owned()),
+                title: Some("Verify API".to_owned()),
+            }),
+        };
+
+        let root_id = CommentService::create_rich_comment(
+            &mut store,
+            &CommentAnchorSpec {
+                story: &body_id,
+                paragraph_id: p0,
+                start: 0,
+                end: 10,
+            },
+            draft,
+            &alice,
+        )
+        .expect("create rich comment");
+        let reply_id = CommentService::reply_to_rich_comment(
+            &mut store,
+            &root_id,
+            RichCommentDraft {
+                paragraphs: vec![CommentRichParagraph {
+                    para_id: None,
+                    list: None,
+                    spans: vec![CommentRichSpan {
+                        text: "Done!".to_owned(),
+                        style: CommentRunStyle {
+                            italic: true,
+                            ..CommentRunStyle::default()
+                        },
+                        hyperlink_url: None,
+                        hyperlink_anchor: None,
+                    }],
+                }],
+                mentions: Vec::new(),
+                task: None,
+            },
+            &bob,
+        )
+        .expect("reply rich comment");
+
+        CommentService::set_comment_task(
+            &mut store,
+            &root_id,
+            Some(CommentTaskState {
+                is_task: true,
+                done: true,
+                assignee: Some("Bob".to_owned()),
+                assignee_user_id: Some("bob@example.com".to_owned()),
+                provider_id: Some("None".to_owned()),
+                title: Some("Verify API".to_owned()),
+            }),
+        )
+        .expect("complete comment task");
+        CommentService::add_comment_reaction(
+            &mut store,
+            &root_id,
+            CommentReaction {
+                reaction_type: "thumbsup".to_owned(),
+                author: "Bob".to_owned(),
+                user_id: Some("bob@example.com".to_owned()),
+                provider_id: Some("None".to_owned()),
+                date_utc: Some("2026-12-01T14:06:00Z".to_owned()),
+            },
+        )
+        .expect("add reaction");
+
+        let mentions = CommentService::list_mentions(store.package());
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].0, root_id);
+        assert_eq!(mentions[0].1.display, "@Bob");
+
+        let threads = CommentService::list_threads(store.package(), None).unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].root.rich_paragraphs.len(), 2);
+        assert!(
+            threads[0]
+                .root
+                .task
+                .as_ref()
+                .is_some_and(|t| t.is_task && t.done)
+        );
+        assert_eq!(threads[0].root.reactions.len(), 1);
+        assert_eq!(threads[0].replies.len(), 1);
+        assert_eq!(threads[0].replies[0].id, reply_id);
+
+        CommentService::edit_rich_comment(
+            &mut store,
+            &reply_id,
+            vec![CommentRichParagraph {
+                para_id: None,
+                list: None,
+                spans: vec![CommentRichSpan {
+                    text: "Updated reply".to_owned(),
+                    style: CommentRunStyle::default(),
+                    hyperlink_url: None,
+                    hyperlink_anchor: None,
+                }],
+            }],
+            Vec::new(),
+        )
+        .expect("edit rich reply");
+        CommentService::remove_comment_reaction(&mut store, &root_id, "thumbsup", "Bob")
+            .expect("remove reaction");
+        validate_package_invariants(store.package()).expect("service package invariants");
+
+        let threads_after = CommentService::list_threads(store.package(), None).unwrap();
+        assert!(threads_after[0].root.reactions.is_empty());
+        assert_eq!(threads_after[0].replies[0].text, "Updated reply");
+        assert!(store.undo().is_some());
+        assert_eq!(
+            CommentService::list_threads(store.package(), None).unwrap()[0]
+                .root
+                .reactions
+                .len(),
+            1
+        );
     }
 }

@@ -537,6 +537,45 @@ impl TreePackageStore {
             .is_some_and(TreeDocumentStore::is_composing)
     }
 
+    fn is_neutral_metadata_sidecar_key(key: &str) -> bool {
+        matches!(
+            key,
+            "word/people.xml" | "word/commentsids.xml" | "word/commentsextensible.xml"
+        )
+    }
+
+    pub(crate) fn is_layout_neutral_part_in_tx(
+        part_id: &PartId,
+        story_part_id: &PartId,
+        touched_parts: &[PartId],
+    ) -> bool {
+        let key = crate::opc_names::part_name_key(part_id.as_str());
+        if Self::is_neutral_metadata_sidecar_key(&key) {
+            return true;
+        }
+        if matches!(
+            key.as_str(),
+            "word/_rels/document.xml.rels" | "[content_types].xml"
+        ) {
+            let has_sidecar = touched_parts.iter().any(|p| {
+                Self::is_neutral_metadata_sidecar_key(&crate::opc_names::part_name_key(p.as_str()))
+            });
+            let only_story_and_sidecar_support = touched_parts.iter().all(|p| {
+                if p == story_part_id {
+                    return true;
+                }
+                let p_key = crate::opc_names::part_name_key(p.as_str());
+                Self::is_neutral_metadata_sidecar_key(&p_key)
+                    || matches!(
+                        p_key.as_str(),
+                        "word/_rels/document.xml.rels" | "[content_types].xml"
+                    )
+            });
+            return has_sidecar && only_story_and_sidecar_support;
+        }
+        false
+    }
+
     /// Executes `ops` atomically against `scope` and records unified package/story history.
     pub fn transact_story<I: AsRef<[TreeDocOp]>>(
         &mut self,
@@ -582,8 +621,11 @@ impl TreePackageStore {
 
         let mut change = store.transact_for_package_story(ops, effective_opts, allow_coalesce)?;
         let after_pkg = store.snapshot();
-        let touched_non_story = change.touched_parts.iter().any(|p| p != &story_part_id);
-        let treat_as_package_wide = touched_non_story || force_package_undo;
+        let touched_layout_non_story = change.touched_parts.iter().any(|p| {
+            p != &story_part_id
+                && !Self::is_layout_neutral_part_in_tx(p, &story_part_id, &change.touched_parts)
+        });
+        let treat_as_package_wide = touched_layout_non_story || force_package_undo;
 
         if change.touched_parts.is_empty() && after_pkg == before_pkg {
             self.close_package_undo_group();
@@ -601,7 +643,7 @@ impl TreePackageStore {
         change.from_revision = from_rev;
         change.to_revision = self.revision;
 
-        if !matches!(scope, StoryScope::Body) || touched_non_story {
+        if !matches!(scope, StoryScope::Body) || touched_layout_non_story {
             change.impact = ImpactClass::Global;
         }
         change.story = Some(scope.clone());

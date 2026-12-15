@@ -3645,6 +3645,9 @@ pub struct PrivacyAuditReport {
     pub has_printer_settings: bool,
     /// Number of embedded JPEG/PNG images carrying EXIF/IPTC/tEXt/eXIf/tIME metadata.
     pub images_with_metadata: usize,
+    /// Number of person identity / presence records in `word/people.xml` or modern comment metadata.
+    #[serde(default)]
+    pub people_count: usize,
 }
 
 impl PrivacyAuditReport {
@@ -3661,6 +3664,7 @@ impl PrivacyAuditReport {
             || self.rsid_count > 0
             || self.has_printer_settings
             || self.images_with_metadata > 0
+            || self.people_count > 0
     }
 }
 
@@ -3683,6 +3687,9 @@ pub struct PrivacyScrubReport {
     pub removed_printer_settings: usize,
     /// Number of embedded JPEG/PNG images whose metadata was losslessly stripped.
     pub scrubbed_images: usize,
+    /// Number of `word/people.xml` identities and modern comment author/provider fields scrubbed.
+    #[serde(default)]
+    pub removed_people: usize,
 }
 
 /// Duplex sheet binding mode for physical printing (`1` byte).
@@ -5242,6 +5249,13 @@ mod tests {
         assert!(
             PrivacyAuditReport {
                 author: Some("Alice".to_owned()),
+                ..empty_audit.clone()
+            }
+            .has_findings()
+        );
+        assert!(
+            PrivacyAuditReport {
+                people_count: 1,
                 ..empty_audit
             }
             .has_findings()

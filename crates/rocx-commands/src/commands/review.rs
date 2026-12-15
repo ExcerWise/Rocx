@@ -1604,6 +1604,7 @@ fn exec_privacy_audit_metadata(
             "rsidCount": report.rsid_count,
             "hasPrinterSettings": report.has_printer_settings,
             "imagesWithMetadata": report.images_with_metadata,
+            "peopleCount": report.people_count,
         }),
     ))
 }
@@ -1677,6 +1678,7 @@ fn exec_privacy_strip_metadata(
             "strippedRsids": report.stripped_rsids,
             "removedPrinterSettings": report.removed_printer_settings,
             "scrubbedImages": report.scrubbed_images,
+            "removedPeople": report.removed_people,
         }),
     ))
 }

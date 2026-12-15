@@ -49,7 +49,8 @@ impl PrivacyInspectorDialogState {
             strip_comments: report.comment_count > 0,
             accept_and_strip_revisions: report.revision_count > 0,
             strip_rsids: report.rsid_count > 0,
-            strip_printer_and_author_settings: report.has_printer_settings,
+            strip_printer_and_author_settings: report.has_printer_settings
+                || report.people_count > 0,
             strip_image_metadata: report.images_with_metadata > 0,
         };
         Self {
@@ -313,6 +314,7 @@ fn parse_scrub_report(data: &Value) -> PrivacyScrubReport {
         stripped_rsids: count("strippedRsids"),
         removed_printer_settings: count("removedPrinterSettings"),
         scrubbed_images: count("scrubbedImages"),
+        removed_people: count("removedPeople"),
     }
 }
 
@@ -325,6 +327,7 @@ const fn total_scrub_items(r: &PrivacyScrubReport) -> usize {
         + r.stripped_rsids
         + r.removed_printer_settings
         + r.scrubbed_images
+        + r.removed_people
 }
 
 struct PrivacyFindingRowSpec {
@@ -1315,6 +1318,7 @@ mod tests {
             rsid_count: 4,
             has_printer_settings: true,
             images_with_metadata: 1,
+            people_count: 0,
         };
         let mut privacy = PrivacyInspectorDialogState::from_report(report);
         assert!(privacy.has_any_findings());

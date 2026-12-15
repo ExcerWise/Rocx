@@ -549,6 +549,8 @@ struct PrivacyAuditReportWire {
     rsid_count: usize,
     has_printer_settings: bool,
     images_with_metadata: usize,
+    #[serde(default)]
+    people_count: usize,
 }
 
 impl PrivacyAuditReportWire {
@@ -564,6 +566,7 @@ impl PrivacyAuditReportWire {
             rsid_count: self.rsid_count,
             has_printer_settings: self.has_printer_settings,
             images_with_metadata: self.images_with_metadata,
+            people_count: self.people_count,
         }
     }
 }
@@ -579,6 +582,8 @@ struct PrivacyScrubReportWire {
     stripped_rsids: usize,
     removed_printer_settings: usize,
     scrubbed_images: usize,
+    #[serde(default)]
+    removed_people: usize,
 }
 
 impl PrivacyScrubReportWire {
@@ -592,6 +597,7 @@ impl PrivacyScrubReportWire {
             stripped_rsids: self.stripped_rsids,
             removed_printer_settings: self.removed_printer_settings,
             scrubbed_images: self.scrubbed_images,
+            removed_people: self.removed_people,
         }
     }
 }

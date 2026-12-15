@@ -12577,6 +12577,7 @@ mod tests {
                     initials: None,
                     date: None,
                     text: text.to_owned(),
+                    ..rocx_review::CommentEntry::default()
                 },
                 replies: Vec::new(),
                 done: false,
@@ -13399,6 +13400,7 @@ mod tests {
                 initials: None,
                 date: None,
                 text: "Left spread comment".to_owned(),
+                ..rocx_review::CommentEntry::default()
             },
             replies: Vec::new(),
             done: false,
@@ -15204,6 +15206,7 @@ mod tests {
                     initials: None,
                     date: None,
                     text: text.to_owned(),
+                    ..rocx_review::CommentEntry::default()
                 },
                 replies: Vec::new(),
                 done,
