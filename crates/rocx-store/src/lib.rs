@@ -29,10 +29,11 @@ pub mod xml;
 pub mod xml_util;
 
 pub use barcode::{
-    BarcodeSpec, DEFAULT_BARCODE_HEIGHT_EMU, DEFAULT_BARCODE_WIDTH_EMU,
+    BarcodeSpec, BarcodeVectorGeometry, DEFAULT_BARCODE_HEIGHT_EMU, DEFAULT_BARCODE_WIDTH_EMU,
     DEFAULT_LINEAR_BARCODE_HEIGHT_EMU, DEFAULT_LINEAR_BARCODE_WIDTH_EMU, QrMatrix, ec_level_id_str,
-    encode_qr_matrix, normalize_hex_rgb, parse_ec_level_str, parse_symbology_str,
-    read_barcode_spec, render_barcode_svg, symbology_id_str, verify_gf256_rs_syndrome,
+    encode_barcode_vector_geometry, encode_qr_matrix, normalize_hex_rgb, parse_ec_level_str,
+    parse_symbology_str, read_barcode_spec, render_barcode_svg, symbology_id_str,
+    verify_gf256_rs_syndrome,
 };
 pub use bibliography::{
     BibAuthor, BibSource, BibSourceType, BibliographyStore, MAX_BIB_AUTHORS, MAX_BIB_FIELD_LEN,
@@ -141,12 +142,13 @@ pub use ops::{
     list_embedded_objects, parse_sdt_form_props, read_app_properties_summary, read_chart_summary,
     read_core_language,
     read_core_properties, read_custom_properties, read_default_tab_stop_twips,
-    read_drawing_decorative,
+    read_doc_variables, read_drawing_decorative,
     read_drop_cap_spec, read_embedded_object_summary, read_first_section_page_number_start,
     read_hyphenation_settings, read_paragraph_composer, read_rpr_opentype, read_rpr_variations,
     read_section_hf_state, read_section_line_numbering, reject_if_signature_control_kind,
     safe_svg_label, sanitize_online_media_url, scrub_image_metadata_bytes,
-    section_anchor_paragraph, validate_form_field_value, validate_media_filename_and_bytes,
+    section_anchor_paragraph, set_doc_variable, validate_form_field_value,
+    validate_media_filename_and_bytes,
     validate_ole_filename_and_bytes,
 };
 pub use oracle::{

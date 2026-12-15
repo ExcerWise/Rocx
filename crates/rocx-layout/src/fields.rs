@@ -5,14 +5,30 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rocx_contracts::{
-    CitationStyle, NodeId, PartId, ResourceLimits, RevisionDecoration, sanitize_hyperlink_url,
+    AuthorIdentity, BarcodeSymbology, CitationStyle, NodeId, PartId, QrErrorCorrection,
+    ResourceLimits, RevisionDecoration, sanitize_hyperlink_url,
 };
 use rocx_store::{
-    BibliographyStore, OoxmlElement, OoxmlNode, OoxmlPackage, RawXmlElement, RawXmlNode,
-    XmlNamespace, format_inline_citation, read_xml_bounded,
+    BarcodeSpec, BibliographyStore, DEFAULT_BARCODE_HEIGHT_EMU, DEFAULT_BARCODE_WIDTH_EMU,
+    DEFAULT_LINEAR_BARCODE_HEIGHT_EMU, DEFAULT_LINEAR_BARCODE_WIDTH_EMU, OoxmlElement, OoxmlNode,
+    OoxmlPackage, REL_TYPE_ATTACHED_TEMPLATE, REL_TYPE_SETTINGS, RawXmlElement, RawXmlNode,
+    TableFormulaGrid, XmlNamespace, evaluate_table_cell_formula, format_inline_citation,
+    parse_ec_level_str, read_doc_variables, read_xml_bounded, settings_part_id,
 };
 
 use crate::cascade::ResolvedRunStyle;
+pub use crate::field_eq::{EqNode, eq_nodes_to_plain_text, parse_eq_field};
+pub(crate) use crate::field_eq::eq_nodes_to_omml_element;
+pub use crate::field_switches::{
+    FieldCaseTransform, FieldPreserveFormat, GeneralFieldSwitches, apply_case_transform,
+    format_datetime, format_numeric_picture, format_numeric_str_picture, parse_iso8601_datetime,
+};
+use crate::field_switches::{apply_general_switches_to_text, parse_general_switches};
+pub use crate::field_toa::{
+    CollectedTaEntry, CollectedTaField, CompiledToaEntry, CompiledToaGroup, ToaRegion, ToaSpec,
+    build_toa_entries, toa_category_heading,
+};
+use crate::field_toa::parse_toa_switches;
 use crate::limits::{MAX_FIELD_EXPANSION_DEPTH, MAX_PARAGRAPH_REF_OUTPUT_BYTES};
 use crate::model::{
     BookmarkPageLocation, CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry,
@@ -55,7 +71,7 @@ pub struct FieldDateTime {
     pub second: u8,
 }
 
-/// Document metadata extracted safely from `docProps/core.xml`, `custom.xml`, and `app.xml`.
+/// Document metadata extracted safely from `docProps/core.xml`, `custom.xml`, `app.xml`, and `word/settings.xml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PackageMetadata {
     pub title: Option<String>,
@@ -66,11 +82,15 @@ pub struct PackageMetadata {
     pub comments: Option<String>,
     pub created: Option<String>,
     pub modified: Option<String>,
+    pub last_printed: Option<String>,
+    pub revision: Option<String>,
+    pub attached_template: Option<String>,
+    pub doc_variables: BTreeMap<String, String>,
     pub custom_properties: BTreeMap<String, String>,
 }
 
 impl PackageMetadata {
-    /// Extracts core, custom, and app properties from `pkg` using modeled parts or bounded raw XML parsing.
+    /// Extracts core, custom, app, and settings metadata from `pkg` using modeled parts or bounded raw XML parsing.
     #[must_use]
     pub fn from_package(pkg: &OoxmlPackage) -> Self {
         let mut meta = Self::default();
@@ -97,6 +117,9 @@ impl PackageMetadata {
         {
             extract_custom_properties(&root, &mut meta);
         }
+
+        meta.doc_variables = read_doc_variables(pkg);
+        meta.attached_template = extract_attached_template_target(pkg);
         meta
     }
 
@@ -113,10 +136,101 @@ impl PackageMetadata {
             "comments" | "description" => self.comments.as_deref(),
             "createdate" | "created" => self.created.as_deref(),
             "savedate" | "modified" => self.modified.as_deref(),
+            "printdate" | "lastprinted" => self.last_printed.as_deref(),
+            "revnum" | "revision" => self.revision.as_deref(),
+            "edittime" => self.custom_properties.get("totaltime").map(String::as_str),
             "__proto__" | "constructor" | "prototype" => None,
             other => self.custom_properties.get(other).map(String::as_str),
         }
     }
+
+    /// Resolves a document variable (`DOCVARIABLE`) from `word/settings.xml` (`w:docVars`),
+    /// trying exact match first and then ASCII case-insensitive fallback.
+    #[must_use]
+    pub fn get_doc_variable(&self, name: &str) -> Option<&str> {
+        let key = name.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(v) = self.doc_variables.get(key) {
+            return Some(v.as_str());
+        }
+        self.doc_variables
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn sanitize_template_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("data:")
+        || trimmed.starts_with("\\\\")
+        || trimmed.starts_with("//")
+    {
+        return None;
+    }
+    let cleaned = if lower.starts_with("file:///") {
+        &trimmed[8..]
+    } else if lower.starts_with("file://") {
+        return None;
+    } else {
+        trimmed
+    };
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}
+
+fn extract_attached_template_target(pkg: &OoxmlPackage) -> Option<String> {
+    let pid = settings_part_id(pkg)
+        .or_else(|| {
+            pkg.relationships()
+                .find_by_type(Some(pkg.main_part_id()), REL_TYPE_SETTINGS)
+                .and_then(|r| r.resolved_target.clone())
+        })
+        .or_else(|| PartId::new("word/settings.xml").ok())?;
+
+    let rel_id = if let Some(part) = pkg.part(&pid) {
+        part.root
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("attachedTemplate") || e.local_name.as_ref() == "attachedTemplate")
+            .and_then(|e| {
+                e.attr(&XmlNamespace::Rels, "id")
+                    .or_else(|| e.attr(&XmlNamespace::None, "id"))
+                    .map(str::to_owned)
+            })
+    } else if let Some(raw_bytes) = pkg.raw_part(&pid)
+        && let Ok(root) = read_xml_bounded(raw_bytes, &ResourceLimits::DEFAULT)
+    {
+        root.children
+            .iter()
+            .filter_map(|n| match n {
+                RawXmlNode::Element(e) => Some(e),
+                RawXmlNode::Text(_) => None,
+            })
+            .find(|e| e.local_name.as_ref() == "attachedTemplate")
+            .and_then(|e| {
+                e.attributes
+                    .iter()
+                    .find(|a| a.local_name.as_ref() == "id")
+                    .map(|a| a.value.to_string())
+            })
+    } else {
+        None
+    }?;
+
+    let rel = pkg.relationships().find_by_id(Some(&pid), &rel_id)?;
+    if rel.rel_type != REL_TYPE_ATTACHED_TEMPLATE && !rel.rel_type.is_empty() {
+        return None;
+    }
+    sanitize_template_target(&rel.raw_target)
 }
 
 fn find_modeled_doc_prop_part<'a>(
@@ -164,6 +278,8 @@ fn extract_core_properties_ooxml(root: &OoxmlElement, meta: &mut PackageMetadata
             "description" => meta.comments = Some(val),
             "created" => meta.created = Some(val),
             "modified" => meta.modified = Some(val),
+            "lastPrinted" => meta.last_printed = Some(val),
+            "revision" => meta.revision = Some(val),
             _ => {}
         }
     }
@@ -240,6 +356,8 @@ fn extract_core_properties(root: &RawXmlElement, meta: &mut PackageMetadata) {
             "description" => meta.comments = Some(val),
             "created" => meta.created = Some(val),
             "modified" => meta.modified = Some(val),
+            "lastPrinted" => meta.last_printed = Some(val),
+            "revision" => meta.revision = Some(val),
             _ => {}
         }
     }
@@ -315,6 +433,14 @@ pub struct FieldSettlementState {
     pub caption_entries: Vec<CollectedCaptionEntry>,
     /// Collected index entries from `XE` fields.
     pub index_entries: Vec<CollectedIndexEntry>,
+    /// Collected authority entries from `TA` fields.
+    pub ta_entries: Vec<CollectedTaEntry>,
+    /// Settled document-scoped `SET` bookmark/variable definitions.
+    pub set_variables: BTreeMap<String, String>,
+    /// Settled total body word count (`NUMWORDS`, excluding self-stat fields).
+    pub total_words: u64,
+    /// Settled total body non-whitespace character count (`NUMCHARS`, excluding self-stat fields).
+    pub total_chars: u64,
     /// Running `SEQ` identifier counters in document order.
     pub seq_counters: BTreeMap<String, u32>,
     /// Style occurrences by lowercased style ID/name: `(page_index, text)`.
@@ -466,7 +592,7 @@ pub struct CompiledIndexGroup {
 }
 
 /// Recognized OOXML field instruction variants.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FieldKind {
     Page {
         format: Option<NumberFormat>,
@@ -487,15 +613,101 @@ pub enum FieldKind {
     Date {
         picture: Option<String>,
     },
+    CreateDate {
+        picture: Option<String>,
+    },
+    SaveDate {
+        picture: Option<String>,
+    },
+    PrintDate {
+        picture: Option<String>,
+    },
     Time {
         picture: Option<String>,
     },
     DocProperty {
         name: String,
     },
+    DocVariable {
+        name: String,
+    },
     FileName {
         include_path: bool,
     },
+    Template {
+        include_path: bool,
+    },
+    NumWords {
+        format: Option<NumberFormat>,
+        picture: Option<String>,
+    },
+    NumChars {
+        format: Option<NumberFormat>,
+        picture: Option<String>,
+    },
+    EditTime {
+        format: Option<NumberFormat>,
+        picture: Option<String>,
+    },
+    RevNum {
+        format: Option<NumberFormat>,
+        picture: Option<String>,
+    },
+    FileSize {
+        kilobytes: bool,
+        megabytes: bool,
+        format: Option<NumberFormat>,
+        picture: Option<String>,
+    },
+    UserName {
+        override_name: Option<String>,
+    },
+    UserInitials {
+        override_initials: Option<String>,
+    },
+    UserAddress {
+        override_address: Option<String>,
+    },
+    If {
+        expr1: String,
+        op: String,
+        expr2: String,
+        true_text: String,
+        false_text: String,
+    },
+    Compare {
+        expr1: String,
+        op: String,
+        expr2: String,
+    },
+    Set {
+        bookmark: String,
+        value: String,
+    },
+    Quote {
+        text: String,
+    },
+    ListNum {
+        name: String,
+        level: Option<u8>,
+        start_at: Option<u32>,
+    },
+    AutoNum,
+    AutoNumLgl {
+        no_trailing_period: bool,
+    },
+    AutoNumOut,
+    Symbol {
+        glyph: char,
+        font_family: Option<String>,
+        font_size_pt: Option<f32>,
+    },
+    Eq {
+        nodes: Vec<EqNode>,
+    },
+    DisplayBarcode(BarcodeSpec),
+    Ta(CollectedTaField),
+    Toa(ToaSpec),
     Seq {
         identifier: String,
         repeat_current: bool,
@@ -564,6 +776,43 @@ pub enum FieldKind {
     Inert,
 }
 
+/// Mutable document-order runtime state carried across paragraphs during field evaluation.
+#[derive(Debug, Clone, Default)]
+pub struct FieldEvalRuntime {
+    pub set_variables: BTreeMap<String, String>,
+    pub listnum_counters: BTreeMap<String, [u32; 9]>,
+    pub autonum_counters: [u32; 9],
+    pub extra_ta_entries: Vec<CollectedTaField>,
+    pub self_stat_words: u64,
+    pub self_stat_chars: u64,
+}
+
+impl FieldEvalRuntime {
+    pub(crate) fn stable_digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update((self.set_variables.len() as u64).to_le_bytes());
+        for (k, v) in &self.set_variables {
+            h.update((k.len() as u64).to_le_bytes());
+            h.update(k.as_bytes());
+            h.update((v.len() as u64).to_le_bytes());
+            h.update(v.as_bytes());
+        }
+        h.update((self.listnum_counters.len() as u64).to_le_bytes());
+        for (k, arr) in &self.listnum_counters {
+            h.update((k.len() as u64).to_le_bytes());
+            h.update(k.as_bytes());
+            for v in arr {
+                h.update(v.to_le_bytes());
+            }
+        }
+        for v in &self.autonum_counters {
+            h.update(v.to_le_bytes());
+        }
+        h.finalize().into()
+    }
+}
+
 /// Evaluation inputs passed to inline field resolution.
 pub struct FieldEvalCtx<'a> {
     pub metadata: &'a PackageMetadata,
@@ -582,6 +831,11 @@ pub struct FieldEvalCtx<'a> {
     pub table_formula_results: Option<&'a BTreeMap<NodeId, String>>,
     pub bibliography: Option<&'a BibliographyStore>,
     pub extra_citation_tags: &'a mut Vec<String>,
+    pub user_identity: Option<&'a AuthorIdentity>,
+    pub user_address: Option<&'a str>,
+    pub package_byte_size: Option<u64>,
+    pub current_outline_level: Option<u8>,
+    pub runtime: &'a mut FieldEvalRuntime,
 }
 
 /// Resolved inline piece emitted after field evaluation, ready for BiDi & line breaking.
@@ -689,6 +943,15 @@ pub enum ResolvedInlinePiece {
         dir: BidiOverrideDir,
         style: ResolvedRunStyle,
     },
+    Barcode {
+        node_id: NodeId,
+        spec: BarcodeSpec,
+        utf16_start: u32,
+        utf16_len: u32,
+        style: ResolvedRunStyle,
+        hyperlink: Option<Arc<str>>,
+        revision_decoration: Option<RevisionDecoration>,
+    },
 }
 
 /// Parses an OOXML field instruction string cleanly without backtracking regexes.
@@ -709,6 +972,12 @@ pub fn parse_field_instruction(raw: &str) -> FieldKind {
             };
         }
         return FieldKind::Inert;
+    }
+    if let Some((head_kw, rest)) = trimmed.split_once(char::is_whitespace)
+        && head_kw.eq_ignore_ascii_case("EQ")
+    {
+        let cleaned = strip_trailing_eq_preserve_switches(rest);
+        return parse_eq_field(cleaned).map_or(FieldKind::Inert, |nodes| FieldKind::Eq { nodes });
     }
     let Some(raw_tokens) = tokenize_field_args_raw(trimmed) else {
         return FieldKind::Inert;
@@ -740,7 +1009,16 @@ pub fn parse_field_instruction(raw: &str) -> FieldKind {
             let (format, picture) = parse_num_format_switches(args);
             FieldKind::Section { format, picture }
         }
-        "DATE" | "CREATEDATE" | "SAVEDATE" => FieldKind::Date {
+        "DATE" => FieldKind::Date {
+            picture: extract_switch_arg(args, "\\@"),
+        },
+        "CREATEDATE" => FieldKind::CreateDate {
+            picture: extract_switch_arg(args, "\\@"),
+        },
+        "SAVEDATE" => FieldKind::SaveDate {
+            picture: extract_switch_arg(args, "\\@"),
+        },
+        "PRINTDATE" => FieldKind::PrintDate {
             picture: extract_switch_arg(args, "\\@"),
         },
         "TIME" => FieldKind::Time {
@@ -751,9 +1029,60 @@ pub fn parse_field_instruction(raw: &str) -> FieldKind {
         }
         "DOCPROPERTY" => first_positional_arg("DOCPROPERTY", args)
             .map_or(FieldKind::Inert, |name| FieldKind::DocProperty { name }),
+        "DOCVARIABLE" => first_positional_arg("DOCVARIABLE", args)
+            .map_or(FieldKind::Inert, |name| FieldKind::DocVariable { name }),
         "FILENAME" => FieldKind::FileName {
             include_path: has_switch_flag(args, "\\p"),
         },
+        "TEMPLATE" => FieldKind::Template {
+            include_path: has_switch_flag(args, "\\p"),
+        },
+        "NUMWORDS" => {
+            let (format, picture) = parse_num_format_switches(args);
+            FieldKind::NumWords { format, picture }
+        }
+        "NUMCHARS" => {
+            let (format, picture) = parse_num_format_switches(args);
+            FieldKind::NumChars { format, picture }
+        }
+        "EDITTIME" => {
+            let (format, picture) = parse_num_format_switches(args);
+            FieldKind::EditTime { format, picture }
+        }
+        "REVNUM" => {
+            let (format, picture) = parse_num_format_switches(args);
+            FieldKind::RevNum { format, picture }
+        }
+        "FILESIZE" => {
+            let (format, picture) = parse_num_format_switches(args);
+            FieldKind::FileSize {
+                kilobytes: has_switch_flag(args, "\\k"),
+                megabytes: has_switch_flag(args, "\\m"),
+                format,
+                picture,
+            }
+        }
+        "USERNAME" => FieldKind::UserName {
+            override_name: first_positional_arg("USERNAME", args),
+        },
+        "USERINITIALS" => FieldKind::UserInitials {
+            override_initials: first_positional_arg("USERINITIALS", args),
+        },
+        "USERADDRESS" => FieldKind::UserAddress {
+            override_address: first_positional_arg("USERADDRESS", args),
+        },
+        "IF" => parse_if_field(raw_args),
+        "COMPARE" => parse_compare_field(raw_args),
+        "SET" => parse_set_field(args),
+        "QUOTE" => parse_quote_field(args),
+        "LISTNUM" => parse_listnum_field(args),
+        "AUTONUM" => FieldKind::AutoNum,
+        "AUTONUMLGL" => FieldKind::AutoNumLgl {
+            no_trailing_period: has_switch_flag(args, "\\e"),
+        },
+        "AUTONUMOUT" => FieldKind::AutoNumOut,
+        "SYMBOL" => parse_symbol_field(args),
+        "DISPLAYBARCODE" | "BARCODE" => parse_display_barcode_field(&kw, args),
         "SEQ" => parse_seq_field(args),
         "REF" => {
             first_positional_arg("REF", args).map_or(FieldKind::Inert, |bookmark| FieldKind::Ref {
@@ -793,6 +1122,8 @@ pub fn parse_field_instruction(raw: &str) -> FieldKind {
         "INDEX" => FieldKind::Index(parse_index_switches(args)),
         "TC" => parse_tc_field(args),
         "XE" => parse_xe_field(raw_args, args),
+        "TA" => parse_ta_field(args),
+        "TOA" => FieldKind::Toa(parse_toa_switches(args)),
         "FORMCHECKBOX" => FieldKind::FormCheckBox,
         "FORMDROPDOWN" => FieldKind::FormDropDown,
         "FORMTEXT" => FieldKind::FormText,
@@ -806,6 +1137,7 @@ pub fn parse_field_instruction(raw: &str) -> FieldKind {
 struct FieldToken {
     value: String,
     raw_quoted: String,
+    was_quoted: bool,
 }
 
 fn scan_quoted_field_token(
@@ -833,7 +1165,11 @@ fn scan_quoted_field_token(
         value.push(c);
         raw_quoted.push(c);
     }
-    closed.then_some(FieldToken { value, raw_quoted })
+    closed.then_some(FieldToken {
+        value,
+        raw_quoted,
+        was_quoted: true,
+    })
 }
 
 fn tokenize_field_args(input: &str) -> Option<Vec<String>> {
@@ -868,6 +1204,7 @@ fn tokenize_field_args_raw(input: &str) -> Option<Vec<FieldToken>> {
             tokens.push(FieldToken {
                 raw_quoted: buf.clone(),
                 value: buf,
+                was_quoted: false,
             });
         }
     }
@@ -898,52 +1235,364 @@ fn extract_switch_arg(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn parse_num_format_switches(args: &[String]) -> (Option<NumberFormat>, Option<String>) {
-    let mut fmt = None;
-    let mut picture = None;
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "\\*" => {
-                if let Some(arg) = args.get(i + 1)
-                    && let Some(parsed) = parse_star_number_format(arg)
-                {
-                    fmt = Some(parsed);
-                }
-                i += 2;
-            }
-            "\\#" => {
-                if let Some(arg) = args.get(i + 1) {
-                    picture = Some(arg.clone());
-                }
-                i += 2;
-            }
-            _ => i += 1,
-        }
-    }
-    (fmt, picture)
+    let sw = parse_general_switches(args);
+    (sw.number_format, sw.picture_num)
 }
 
-fn parse_star_number_format(arg: &str) -> Option<NumberFormat> {
-    let first_upper = arg.chars().next().is_some_and(char::is_uppercase);
-    match arg.to_ascii_uppercase().as_str() {
-        "ARABIC" => Some(NumberFormat::Decimal),
-        "ARABICDASH" => Some(NumberFormat::NumberInDash),
-        "ROMAN" => Some(if first_upper {
-            NumberFormat::UpperRoman
-        } else {
-            NumberFormat::LowerRoman
-        }),
-        "ALPHABETIC" => Some(if first_upper {
-            NumberFormat::UpperLetter
-        } else {
-            NumberFormat::LowerLetter
-        }),
-        "ORDINAL" => Some(NumberFormat::Ordinal),
-        "CARDTEXT" => Some(NumberFormat::CardinalText),
-        "ORDTEXT" => Some(NumberFormat::OrdinalText),
-        "HEX" => Some(NumberFormat::Hex),
+fn strip_trailing_eq_preserve_switches(rest: &str) -> &str {
+    let trimmed = rest.trim();
+    for pat in [r"\* MERGEFORMAT", r"\* CHARFORMAT"] {
+        if trimmed.len() >= pat.len()
+            && trimmed[trimmed.len() - pat.len()..].eq_ignore_ascii_case(pat)
+        {
+            return trimmed[..trimmed.len() - pat.len()].trim_end();
+        }
+    }
+    trimmed
+}
+
+fn collect_positional_tokens_before_switches(
+    field_kw: &str,
+    raw_args: &[FieldToken],
+) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    while idx < raw_args.len() {
+        let tok = &raw_args[idx];
+        if !tok.was_quoted && tok.value.starts_with('\\') {
+            idx += if takes_switch_value(field_kw, &tok.value) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        out.push((tok.value.clone(), tok.was_quoted));
+        idx += 1;
+    }
+    out
+}
+
+fn split_if_compare_args(raw_args: &[FieldToken]) -> Vec<String> {
+    let pos = collect_positional_tokens_before_switches("IF", raw_args);
+    let mut out = Vec::with_capacity(pos.len() + 2);
+    for (idx, (val, was_quoted)) in pos.into_iter().enumerate() {
+        if !was_quoted && idx < 2 && out.len() < 3
+            && let Some((lhs, op, rhs)) = split_embedded_compare_op(&val)
+        {
+            if !lhs.is_empty() {
+                out.push(lhs);
+            }
+            out.push(op);
+            if !rhs.is_empty() {
+                out.push(rhs);
+            }
+            continue;
+        }
+        out.push(val);
+    }
+    out
+}
+
+fn split_embedded_compare_op(tok: &str) -> Option<(String, String, String)> {
+    const OPS: [&str; 8] = ["==", "<>", "!=", "<=", ">=", "=", "<", ">"];
+    if OPS.contains(&tok) {
+        return None;
+    }
+    for op in OPS {
+        if let Some(pos) = tok.find(op) {
+            return Some((
+                tok[..pos].to_owned(),
+                op.to_owned(),
+                tok[pos + op.len()..].to_owned(),
+            ));
+        }
+    }
+    None
+}
+
+fn is_valid_compare_op(op: &str) -> bool {
+    matches!(op, "=" | "==" | "<>" | "!=" | "<" | "<=" | ">" | ">=")
+}
+
+fn parse_if_field(raw_args: &[FieldToken]) -> FieldKind {
+    let args = split_if_compare_args(raw_args);
+    if args.len() < 3 || !is_valid_compare_op(&args[1]) {
+        return FieldKind::Inert;
+    }
+    FieldKind::If {
+        expr1: args[0].clone(),
+        op: args[1].clone(),
+        expr2: args[2].clone(),
+        true_text: args.get(3).cloned().unwrap_or_default(),
+        false_text: args.get(4).cloned().unwrap_or_default(),
+    }
+}
+
+fn parse_compare_field(raw_args: &[FieldToken]) -> FieldKind {
+    let args = split_if_compare_args(raw_args);
+    if args.len() < 3 || !is_valid_compare_op(&args[1]) {
+        return FieldKind::Inert;
+    }
+    FieldKind::Compare {
+        expr1: args[0].clone(),
+        op: args[1].clone(),
+        expr2: args[2].clone(),
+    }
+}
+
+fn parse_set_field(args: &[String]) -> FieldKind {
+    let mut pos = Vec::new();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        if args[idx].starts_with('\\') {
+            idx += if takes_switch_value("SET", &args[idx]) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        pos.push(args[idx].as_str());
+        idx += 1;
+    }
+    let Some(&bookmark) = pos.first() else {
+        return FieldKind::Inert;
+    };
+    if bookmark.trim().is_empty() {
+        return FieldKind::Inert;
+    }
+    let value = if pos.len() > 1 {
+        pos[1..].join(" ")
+    } else {
+        String::new()
+    };
+    FieldKind::Set {
+        bookmark: bookmark.trim().to_owned(),
+        value,
+    }
+}
+
+fn parse_quote_field(args: &[String]) -> FieldKind {
+    let mut parts = Vec::new();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        if args[idx].starts_with('\\') {
+            idx += if takes_switch_value("QUOTE", &args[idx]) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        parts.push(args[idx].as_str());
+        idx += 1;
+    }
+    if parts.is_empty() {
+        FieldKind::Inert
+    } else {
+        FieldKind::Quote {
+            text: parts.join(" "),
+        }
+    }
+}
+
+fn parse_ta_field(args: &[String]) -> FieldKind {
+    let long_citation = extract_switch_arg(args, "\\l")
+        .or_else(|| first_positional_arg("TA", args))
+        .unwrap_or_default();
+    let short_citation = extract_switch_arg(args, "\\s").filter(|s| !s.trim().is_empty());
+    if long_citation.trim().is_empty() && short_citation.is_none() {
+        return FieldKind::Inert;
+    }
+    let category = extract_switch_arg(args, "\\c")
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .unwrap_or(1)
+        .clamp(1, 16);
+    FieldKind::Ta(CollectedTaField {
+        long_citation,
+        short_citation,
+        category,
+        bold_page: has_switch_flag(args, "\\b"),
+        italic_page: has_switch_flag(args, "\\i"),
+        range_bookmark: extract_switch_arg(args, "\\r").filter(|s| !s.trim().is_empty()),
+    })
+}
+
+/// Parses a `TOA` (Table of Authorities) field instruction into a [`ToaSpec`].
+#[must_use]
+pub fn parse_toa_spec(raw: &str) -> Option<ToaSpec> {
+    match parse_field_instruction(raw) {
+        FieldKind::Toa(spec) => Some(spec),
         _ => None,
     }
+}
+
+fn parse_listnum_field(args: &[String]) -> FieldKind {
+    let name = first_positional_arg("LISTNUM", args)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "NumberDefault".to_owned());
+    let level = extract_switch_arg(args, "\\l")
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .map(|l| l.clamp(1, 9));
+    let start_at = extract_switch_arg(args, "\\s").and_then(|v| v.trim().parse::<u32>().ok());
+    FieldKind::ListNum {
+        name,
+        level,
+        start_at,
+    }
+}
+
+fn decode_cp1252_byte(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}',
+        '\u{017D}', '\u{FFFD}', '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
+    ];
+    if (0x80..=0x9F).contains(&b) {
+        HIGH[usize::from(b - 0x80)]
+    } else {
+        char::from(b)
+    }
+}
+
+fn parse_symbol_field(args: &[String]) -> FieldKind {
+    let Some(raw_num) = first_positional_arg("SYMBOL", args) else {
+        return FieldKind::Inert;
+    };
+    let num_str = raw_num.trim();
+    let code = if let Some(hex) = num_str.strip_prefix("0x").or_else(|| num_str.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        num_str.parse::<u32>().ok()
+    };
+    let Some(code) = code else {
+        return FieldKind::Inert;
+    };
+    let font_family = extract_switch_arg(args, "\\f")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control));
+    let font_size_pt = extract_switch_arg(args, "\\s")
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|pt| pt.is_finite() && *pt >= 1.0 && *pt <= 1638.0);
+    let force_ansi = has_switch_flag(args, "\\a");
+    let force_unicode = has_switch_flag(args, "\\u");
+
+    let glyph = if !force_unicode && code <= 255 {
+        if let Some(ref fam) = font_family
+            && let Some(enc) = rocx_fonts::detect_symbol_encoding(fam)
+        {
+            rocx_fonts::remap_symbol_char(enc, char::from(code as u8))
+        } else if force_ansi {
+            decode_cp1252_byte(code as u8)
+        } else {
+            char::from_u32(code).unwrap_or('\u{FFFD}')
+        }
+    } else {
+        let Some(c) = char::from_u32(code) else {
+            return FieldKind::Inert;
+        };
+        c
+    };
+    if glyph.is_control() && glyph != '\t' {
+        return FieldKind::Inert;
+    }
+    FieldKind::Symbol {
+        glyph,
+        font_family,
+        font_size_pt,
+    }
+}
+
+fn normalize_barcode_switch_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .or_else(|| trimmed.strip_prefix('#'))
+        .unwrap_or(trimmed);
+    rocx_store::normalize_hex_rgb(stripped).ok()
+}
+
+fn parse_display_barcode_field(kw: &str, args: &[String]) -> FieldKind {
+    let mut positional = Vec::new();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let tok = &args[idx];
+        if tok.starts_with('\\') {
+            idx += if takes_switch_value(kw, tok) { 2 } else { 1 };
+            continue;
+        }
+        positional.push(tok.as_str());
+        idx += 1;
+    }
+    let Some(&raw_payload) = positional.first() else {
+        return FieldKind::Inert;
+    };
+    let type_token = positional
+        .get(1)
+        .copied()
+        .unwrap_or(if kw == "BARCODE" { "CODE128" } else { "" });
+    let upper_type = type_token.trim().to_ascii_uppercase();
+    let (symbology, payload) = match upper_type.as_str() {
+        "QR" | "QRCODE" => (BarcodeSymbology::QrCode, raw_payload.to_owned()),
+        "CODE128" | "C128" => (BarcodeSymbology::Code128, raw_payload.to_owned()),
+        "CODE39" | "C39" => (BarcodeSymbology::Code39, raw_payload.to_owned()),
+        "EAN13" | "JAN13" => (BarcodeSymbology::Ean13, raw_payload.to_owned()),
+        "UPCA"
+            if matches!(raw_payload.len(), 11 | 12)
+                && raw_payload.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (BarcodeSymbology::Ean13, format!("0{raw_payload}"))
+        }
+        "UPCA" => return FieldKind::Inert,
+        _ => return FieldKind::Inert,
+    };
+
+    let ec_level = extract_switch_arg(args, "\\q")
+        .and_then(|s| parse_ec_level_str(&s))
+        .unwrap_or(QrErrorCorrection::M);
+    let fg_hex = extract_switch_arg(args, "\\f")
+        .and_then(|s| normalize_barcode_switch_color(&s))
+        .unwrap_or_else(|| "000000".to_owned());
+    let bg_hex = extract_switch_arg(args, "\\b")
+        .and_then(|s| normalize_barcode_switch_color(&s))
+        .or_else(|| Some("FFFFFF".to_owned()));
+    let show_human_text = has_switch_flag(args, "\\t");
+    let scale_pct = extract_switch_arg(args, "\\s")
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(100)
+        .clamp(10, 500);
+    let (base_w, base_h) = if symbology == BarcodeSymbology::QrCode {
+        (DEFAULT_BARCODE_WIDTH_EMU, DEFAULT_BARCODE_HEIGHT_EMU)
+    } else {
+        (
+            DEFAULT_LINEAR_BARCODE_WIDTH_EMU,
+            DEFAULT_LINEAR_BARCODE_HEIGHT_EMU,
+        )
+    };
+    let explicit_h_emu = extract_switch_arg(args, "\\h")
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .map(|twips| twips.saturating_mul(635).clamp(127_000, 9_144_000));
+    let width_emu = (base_w * scale_pct / 100).clamp(127_000, 9_144_000);
+    let height_emu = explicit_h_emu.unwrap_or_else(|| (base_h * scale_pct / 100).clamp(127_000, 9_144_000));
+
+    let spec = BarcodeSpec {
+        symbology,
+        payload,
+        ec_level,
+        fg_hex,
+        bg_hex,
+        show_human_text,
+        width_emu,
+        height_emu,
+    };
+    if spec.validate().is_err() {
+        return FieldKind::Inert;
+    }
+    FieldKind::DisplayBarcode(spec)
 }
 
 fn parse_citation_field(args: &[String]) -> FieldKind {
@@ -1295,9 +1944,10 @@ fn parse_hyperlink_field(args: &[String]) -> FieldKind {
     FieldKind::Hyperlink { target }
 }
 
-/// Detects single-paragraph and cross-paragraph `TOC` field regions across story paragraphs.
-#[must_use]
-pub fn detect_toc_regions(para_tokens: &[&[InlineToken]]) -> Vec<TocRegion> {
+fn detect_field_regions<T>(
+    para_tokens: &[&[InlineToken]],
+    mut make_region: impl FnMut(&str, usize, usize) -> Option<T>,
+) -> Vec<T> {
     let mut regions = Vec::new();
     let mut stack: Vec<(usize, String, bool)> = Vec::new();
     let mut over_depth = 0usize;
@@ -1308,13 +1958,9 @@ pub fn detect_toc_regions(para_tokens: &[&[InlineToken]]) -> Vec<TocRegion> {
                 InlineToken::FldSimple { instr, .. } => {
                     if over_depth == 0
                         && stack.len() < MAX_FIELD_EXPANSION_DEPTH
-                        && let FieldKind::Toc(spec) = parse_field_instruction(instr)
+                        && let Some(r) = make_region(instr, p_idx, p_idx)
                     {
-                        regions.push(TocRegion {
-                            start_para_idx: p_idx,
-                            end_para_idx: p_idx,
-                            spec,
-                        });
+                        regions.push(r);
                     }
                 }
                 InlineToken::FldChar { kind, .. } => match kind {
@@ -1336,13 +1982,9 @@ pub fn detect_toc_regions(para_tokens: &[&[InlineToken]]) -> Vec<TocRegion> {
                         if over_depth > 0 {
                             over_depth -= 1;
                         } else if let Some((start_idx, instr, _)) = stack.pop()
-                            && let FieldKind::Toc(spec) = parse_field_instruction(&instr)
+                            && let Some(r) = make_region(&instr, start_idx, p_idx)
                         {
-                            regions.push(TocRegion {
-                                start_para_idx: start_idx,
-                                end_para_idx: p_idx,
-                                spec,
-                            });
+                            regions.push(r);
                         }
                     }
                 },
@@ -1369,6 +2011,38 @@ pub fn detect_toc_regions(para_tokens: &[&[InlineToken]]) -> Vec<TocRegion> {
         }
     }
     regions
+}
+
+/// Detects single-paragraph and cross-paragraph `TOC` field regions across story paragraphs.
+#[must_use]
+pub fn detect_toc_regions(para_tokens: &[&[InlineToken]]) -> Vec<TocRegion> {
+    detect_field_regions(para_tokens, |instr, start_para_idx, end_para_idx| {
+        if let FieldKind::Toc(spec) = parse_field_instruction(instr) {
+            Some(TocRegion {
+                start_para_idx,
+                end_para_idx,
+                spec,
+            })
+        } else {
+            None
+        }
+    })
+}
+
+/// Detects single-paragraph and cross-paragraph `TOA` field regions across story paragraphs.
+#[must_use]
+pub fn detect_toa_regions(para_tokens: &[&[InlineToken]]) -> Vec<ToaRegion> {
+    detect_field_regions(para_tokens, |instr, start_para_idx, end_para_idx| {
+        if let FieldKind::Toa(spec) = parse_field_instruction(instr) {
+            Some(ToaRegion {
+                start_para_idx,
+                end_para_idx,
+                spec,
+            })
+        } else {
+            None
+        }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1725,6 +2399,7 @@ fn resolve_token_slice(
                         utf16_start: *utf16_start,
                         cached_utf16_len: *cached_utf16_len,
                         style,
+                        first_instr_style: None,
                         hyperlink: hyperlink.as_ref(),
                         legacy_form: None,
                         revision_decoration: *revision_decoration,
@@ -1758,6 +2433,19 @@ struct ComplexFieldInit<'a> {
     depth: usize,
 }
 
+enum InstrSegment {
+    Text(String),
+    Complex {
+        begin_id: NodeId,
+        begin_utf16: u32,
+        legacy_form: Option<LegacyFormField>,
+        begin_style: ResolvedRunStyle,
+        slice_start: usize,
+        slice_end: usize,
+    },
+    Simple(usize),
+}
+
 fn resolve_complex_field(
     tokens: &[InlineToken],
     idx: &mut usize,
@@ -1767,14 +2455,17 @@ fn resolve_complex_field(
     out: &mut Vec<ResolvedInlinePiece>,
 ) {
     let depth = init.depth;
-    let mut instr_buf = String::new();
+    let mut instr_segments: Vec<InstrSegment> = Vec::new();
+    let mut instr_text_len = 0usize;
+    let mut first_instr_style: Option<ResolvedRunStyle> = None;
     let mut result_tokens = Vec::new();
     let mut in_result = false;
     let mut start_utf16 = None;
     let mut end_utf16 = None;
 
     while *idx < tokens.len() {
-        match &tokens[*idx] {
+        let cur_idx = *idx;
+        match &tokens[cur_idx] {
             InlineToken::FldChar {
                 kind: FldCharKind::End,
                 ..
@@ -1797,28 +2488,38 @@ fn resolve_complex_field(
                 node_id: nested_id,
             } => {
                 *idx += 1;
+                let slice_start = *idx;
+                skip_balanced_field(tokens, idx);
+                let slice_end = *idx;
                 if depth + 1 >= MAX_FIELD_EXPANSION_DEPTH {
-                    skip_balanced_field(tokens, idx);
                     continue;
                 }
-                let mut nested_out = Vec::new();
-                resolve_complex_field(
-                    tokens,
-                    idx,
-                    ComplexFieldInit {
-                        begin_node_id: *nested_id,
-                        begin_utf16_offset: *nested_offset,
-                        legacy_form: nested_form.as_ref(),
-                        begin_style: nested_style,
-                        depth: depth + 1,
-                    },
-                    ctx,
-                    ref_state,
-                    &mut nested_out,
-                );
                 if !in_result {
-                    append_resolved_text(&nested_out, &mut instr_buf);
+                    instr_segments.push(InstrSegment::Complex {
+                        begin_id: *nested_id,
+                        begin_utf16: *nested_offset,
+                        legacy_form: nested_form.clone(),
+                        begin_style: nested_style.clone(),
+                        slice_start,
+                        slice_end,
+                    });
                 } else {
+                    let mut nested_out = Vec::new();
+                    let mut sub_idx = 0usize;
+                    resolve_complex_field(
+                        &tokens[slice_start..slice_end],
+                        &mut sub_idx,
+                        ComplexFieldInit {
+                            begin_node_id: *nested_id,
+                            begin_utf16_offset: *nested_offset,
+                            legacy_form: nested_form.as_ref(),
+                            begin_style: nested_style,
+                            depth: depth + 1,
+                        },
+                        ctx,
+                        ref_state,
+                        &mut nested_out,
+                    );
                     push_resolved_pieces_to_cached_tokens(
                         &nested_out,
                         &mut start_utf16,
@@ -1827,9 +2528,15 @@ fn resolve_complex_field(
                     );
                 }
             }
-            InlineToken::InstrText { text, .. } if !in_result => {
-                if instr_buf.len() < MAX_FIELD_INSTR_LEN {
-                    instr_buf.push_str(text);
+            InlineToken::InstrText { text, style } if !in_result => {
+                if first_instr_style.is_none() {
+                    first_instr_style = Some(style.clone());
+                }
+                if instr_text_len < MAX_FIELD_INSTR_LEN {
+                    let rem = MAX_FIELD_INSTR_LEN - instr_text_len;
+                    let chunk = truncate_utf8_bytes_local(text, rem);
+                    instr_text_len += chunk.len();
+                    instr_segments.push(InstrSegment::Text(chunk.to_owned()));
                 }
                 *idx += 1;
             }
@@ -1844,27 +2551,28 @@ fn resolve_complex_field(
                 revision_decoration,
             } if depth + 1 < MAX_FIELD_EXPANSION_DEPTH => {
                 *idx += 1;
-                let mut nested_out = Vec::new();
-                resolve_simple_field(
-                    SimpleFieldInput {
-                        node_id: *node_id,
-                        instr,
-                        cached_tokens,
-                        utf16_start: *utf16_start,
-                        cached_utf16_len: *cached_utf16_len,
-                        style,
-                        hyperlink: hyperlink.as_ref(),
-                        legacy_form: None,
-                        revision_decoration: *revision_decoration,
-                    },
-                    depth + 1,
-                    ctx,
-                    ref_state,
-                    &mut nested_out,
-                );
                 if !in_result {
-                    append_resolved_text(&nested_out, &mut instr_buf);
+                    instr_segments.push(InstrSegment::Simple(cur_idx));
                 } else {
+                    let mut nested_out = Vec::new();
+                    resolve_simple_field(
+                        SimpleFieldInput {
+                            node_id: *node_id,
+                            instr,
+                            cached_tokens,
+                            utf16_start: *utf16_start,
+                            cached_utf16_len: *cached_utf16_len,
+                            style,
+                            first_instr_style: None,
+                            hyperlink: hyperlink.as_ref(),
+                            legacy_form: None,
+                            revision_decoration: *revision_decoration,
+                        },
+                        depth + 1,
+                        ctx,
+                        ref_state,
+                        &mut nested_out,
+                    );
                     push_resolved_pieces_to_cached_tokens(
                         &nested_out,
                         &mut start_utf16,
@@ -1889,6 +2597,38 @@ fn resolve_complex_field(
         first_resolved_token_style(&result_tokens).unwrap_or_else(|| init.begin_style.clone());
     let link = first_token_hyperlink(&result_tokens);
     let result_rev_dec = first_token_revision_decoration(&result_tokens);
+
+    if is_lazy_if_segments(&instr_segments) {
+        resolve_lazy_if_complex(
+            tokens,
+            &instr_segments,
+            &SimpleFieldInput {
+                node_id: init.begin_node_id,
+                instr: "",
+                cached_tokens: &result_tokens,
+                utf16_start,
+                cached_utf16_len,
+                style: &result_style,
+                first_instr_style: first_instr_style.as_ref(),
+                hyperlink: link.as_ref(),
+                legacy_form: init.legacy_form,
+                revision_decoration: result_rev_dec,
+            },
+            depth,
+            ctx,
+            ref_state,
+            out,
+        );
+        return;
+    }
+
+    let instr_buf = evaluate_instr_segments(
+        tokens,
+        &instr_segments,
+        depth,
+        ctx,
+        ref_state,
+    );
     resolve_simple_field(
         SimpleFieldInput {
             node_id: init.begin_node_id,
@@ -1897,6 +2637,7 @@ fn resolve_complex_field(
             utf16_start,
             cached_utf16_len,
             style: &result_style,
+            first_instr_style: first_instr_style.as_ref(),
             hyperlink: link.as_ref(),
             legacy_form: init.legacy_form,
             revision_decoration: result_rev_dec,
@@ -1906,6 +2647,390 @@ fn resolve_complex_field(
         ref_state,
         out,
     );
+}
+
+fn truncate_utf8_bytes_local(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn eval_single_instr_segment(
+    tokens: &[InlineToken],
+    seg: &InstrSegment,
+    depth: usize,
+    ctx: &mut FieldEvalCtx<'_>,
+    ref_state: &mut RefEvalState,
+) -> Vec<ResolvedInlinePiece> {
+    let mut nested_out = Vec::new();
+    match seg {
+        InstrSegment::Text(_) => {}
+        InstrSegment::Complex {
+            begin_id,
+            begin_utf16,
+            legacy_form,
+            begin_style,
+            slice_start,
+            slice_end,
+        } => {
+            if depth + 1 < MAX_FIELD_EXPANSION_DEPTH {
+                let mut sub_idx = 0usize;
+                resolve_complex_field(
+                    &tokens[*slice_start..*slice_end],
+                    &mut sub_idx,
+                    ComplexFieldInit {
+                        begin_node_id: *begin_id,
+                        begin_utf16_offset: *begin_utf16,
+                        legacy_form: legacy_form.as_ref(),
+                        begin_style,
+                        depth: depth + 1,
+                    },
+                    ctx,
+                    ref_state,
+                    &mut nested_out,
+                );
+            }
+        }
+        InstrSegment::Simple(tok_idx) => {
+            if depth + 1 < MAX_FIELD_EXPANSION_DEPTH
+                && let Some(InlineToken::FldSimple {
+                    node_id,
+                    instr,
+                    cached_tokens,
+                    utf16_start,
+                    cached_utf16_len,
+                    style,
+                    hyperlink,
+                    revision_decoration,
+                }) = tokens.get(*tok_idx)
+            {
+                resolve_simple_field(
+                    SimpleFieldInput {
+                        node_id: *node_id,
+                        instr,
+                        cached_tokens,
+                        utf16_start: *utf16_start,
+                        cached_utf16_len: *cached_utf16_len,
+                        style,
+                        first_instr_style: None,
+                        hyperlink: hyperlink.as_ref(),
+                        legacy_form: None,
+                        revision_decoration: *revision_decoration,
+                    },
+                    depth + 1,
+                    ctx,
+                    ref_state,
+                    &mut nested_out,
+                );
+            }
+        }
+    }
+    nested_out
+}
+
+fn evaluate_instr_segments(
+    tokens: &[InlineToken],
+    segments: &[InstrSegment],
+    depth: usize,
+    ctx: &mut FieldEvalCtx<'_>,
+    ref_state: &mut RefEvalState,
+) -> String {
+    let mut out = String::new();
+    for seg in segments {
+        match seg {
+            InstrSegment::Text(t) => out.push_str(t),
+            _ => {
+                let pieces = eval_single_instr_segment(tokens, seg, depth, ctx, ref_state);
+                append_resolved_text(&pieces, &mut out);
+            }
+        }
+        if out.len() >= MAX_FIELD_INSTR_LEN {
+            out.truncate(truncate_utf8_bytes_local(&out, MAX_FIELD_INSTR_LEN).len());
+            break;
+        }
+    }
+    out
+}
+
+fn is_lazy_if_segments(segments: &[InstrSegment]) -> bool {
+    let has_sub = segments
+        .iter()
+        .any(|s| !matches!(s, InstrSegment::Text(_)));
+    if !has_sub {
+        return false;
+    }
+    let mut head = String::new();
+    for seg in segments {
+        match seg {
+            InstrSegment::Text(t) => {
+                head.push_str(t);
+                if head.trim_start().len() >= 3 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let trimmed = head.trim_start();
+    trimmed.len() >= 2
+        && trimmed[..2].eq_ignore_ascii_case("IF")
+        && trimmed[2..].chars().next().is_none_or(char::is_whitespace)
+}
+
+enum IfPart<'a> {
+    Lit(String),
+    Seg(&'a InstrSegment),
+}
+
+struct IfToken<'a> {
+    parts: Vec<IfPart<'a>>,
+    was_quoted: bool,
+}
+
+fn push_if_lit<'a>(parts: &mut Vec<IfPart<'a>>, buf: &mut String) {
+    if !buf.is_empty() {
+        parts.push(IfPart::Lit(std::mem::take(buf)));
+    }
+}
+
+fn tokenize_if_segments<'a>(segments: &'a [InstrSegment]) -> Option<Vec<IfToken<'a>>> {
+    let mut out: Vec<IfToken<'a>> = Vec::new();
+    let mut in_quotes = false;
+    let mut cur_parts: Vec<IfPart<'a>> = Vec::new();
+    let mut buf = String::new();
+
+    for seg in segments {
+        if out.len() >= MAX_FIELD_TOKENS {
+            break;
+        }
+        match seg {
+            InstrSegment::Text(t) => {
+                let mut chars = t.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    if in_quotes {
+                        if ch == '"' {
+                            push_if_lit(&mut cur_parts, &mut buf);
+                            out.push(IfToken {
+                                parts: std::mem::take(&mut cur_parts),
+                                was_quoted: true,
+                            });
+                            in_quotes = false;
+                        } else if ch == '\\'
+                            && let Some(&next) = chars.peek()
+                            && matches!(next, '"' | '\\')
+                        {
+                            chars.next();
+                            buf.push(next);
+                        } else {
+                            buf.push(ch);
+                        }
+                        continue;
+                    }
+                    if ch.is_whitespace() {
+                        if !buf.is_empty() || !cur_parts.is_empty() {
+                            push_if_lit(&mut cur_parts, &mut buf);
+                            out.push(IfToken {
+                                parts: std::mem::take(&mut cur_parts),
+                                was_quoted: false,
+                            });
+                        }
+                    } else if ch == '"' && buf.is_empty() && cur_parts.is_empty() {
+                        in_quotes = true;
+                    } else if ch == '\\' {
+                        if !buf.is_empty() || !cur_parts.is_empty() {
+                            push_if_lit(&mut cur_parts, &mut buf);
+                            out.push(IfToken {
+                                parts: std::mem::take(&mut cur_parts),
+                                was_quoted: false,
+                            });
+                        }
+                        buf.push('\\');
+                        if let Some(next) = chars.next() {
+                            buf.push(next);
+                        }
+                        push_if_lit(&mut cur_parts, &mut buf);
+                        out.push(IfToken {
+                            parts: std::mem::take(&mut cur_parts),
+                            was_quoted: false,
+                        });
+                    } else {
+                        buf.push(ch);
+                    }
+                }
+            }
+            sub => {
+                push_if_lit(&mut cur_parts, &mut buf);
+                cur_parts.push(IfPart::Seg(sub));
+            }
+        }
+    }
+    if in_quotes {
+        return None;
+    }
+    if !buf.is_empty() || !cur_parts.is_empty() {
+        push_if_lit(&mut cur_parts, &mut buf);
+        out.push(IfToken {
+            parts: cur_parts,
+            was_quoted: false,
+        });
+    }
+    Some(out)
+}
+
+fn eval_if_token_text(
+    tokens: &[InlineToken],
+    tok: &IfToken<'_>,
+    depth: usize,
+    ctx: &mut FieldEvalCtx<'_>,
+    ref_state: &mut RefEvalState,
+) -> String {
+    let mut s = String::new();
+    for part in &tok.parts {
+        match part {
+            IfPart::Lit(t) => s.push_str(t),
+            IfPart::Seg(seg) => {
+                let pieces = eval_single_instr_segment(tokens, seg, depth, ctx, ref_state);
+                append_resolved_text(&pieces, &mut s);
+            }
+        }
+    }
+    s
+}
+
+fn split_if_switches_and_positional<'a>(
+    if_tokens: Vec<IfToken<'a>>,
+) -> (Vec<IfToken<'a>>, GeneralFieldSwitches) {
+    let mut pos = Vec::new();
+    let mut sw_args = Vec::new();
+    let mut i = 1usize; // skip "IF"
+    while i < if_tokens.len() {
+        let tok = &if_tokens[i];
+        if !tok.was_quoted
+            && tok.parts.len() == 1
+            && let IfPart::Lit(ref s) = tok.parts[0]
+            && s.starts_with('\\')
+        {
+            sw_args.push(s.clone());
+            if takes_switch_value("IF", s)
+                && let Some(next) = if_tokens.get(i + 1)
+                && next.parts.len() == 1
+                && let IfPart::Lit(ref ns) = next.parts[0]
+            {
+                sw_args.push(ns.clone());
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        pos.push(IfToken {
+            parts: if_tokens[i]
+                .parts
+                .iter()
+                .map(|p| match p {
+                    IfPart::Lit(s) => IfPart::Lit(s.clone()),
+                    IfPart::Seg(seg) => IfPart::Seg(seg),
+                })
+                .collect(),
+            was_quoted: tok.was_quoted,
+        });
+        i += 1;
+    }
+    let switches = parse_general_switches(&sw_args);
+    (pos, switches)
+}
+
+fn resolve_lazy_if_complex(
+    tokens: &[InlineToken],
+    segments: &[InstrSegment],
+    input: &SimpleFieldInput<'_>,
+    depth: usize,
+    ctx: &mut FieldEvalCtx<'_>,
+    ref_state: &mut RefEvalState,
+    out: &mut Vec<ResolvedInlinePiece>,
+) {
+    if depth >= MAX_FIELD_EXPANSION_DEPTH {
+        emit_cached_tokens(input.cached_tokens, out);
+        return;
+    }
+    let Some(if_tokens) = tokenize_if_segments(segments) else {
+        emit_cached_tokens(input.cached_tokens, out);
+        return;
+    };
+    let (pos, switches) = split_if_switches_and_positional(if_tokens);
+    if pos.len() < 3 {
+        emit_cached_tokens(input.cached_tokens, out);
+        return;
+    }
+    let expr1 = eval_if_token_text(tokens, &pos[0], depth, ctx, ref_state);
+    let op = eval_if_token_text(tokens, &pos[1], depth, ctx, ref_state);
+    let expr2 = eval_if_token_text(tokens, &pos[2], depth, ctx, ref_state);
+
+    let (cond, branch_start) = if is_valid_compare_op(op.trim()) {
+        let Some(c) = eval_compare_condition(&expr1, op.trim(), &expr2) else {
+            emit_cached_tokens(input.cached_tokens, out);
+            return;
+        };
+        (c, 3usize)
+    } else if !pos[0].was_quoted
+        && let Some((lhs, emb_op, rhs)) = split_embedded_compare_op(&expr1)
+    {
+        let (eff_rhs, next_idx) = if rhs.is_empty() {
+            (op, 2usize)
+        } else {
+            (rhs, 1usize)
+        };
+        let Some(c) = eval_compare_condition(&lhs, &emb_op, &eff_rhs) else {
+            emit_cached_tokens(input.cached_tokens, out);
+            return;
+        };
+        (c, next_idx)
+    } else {
+        emit_cached_tokens(input.cached_tokens, out);
+        return;
+    };
+
+    let chosen_opt = if cond {
+        pos.get(branch_start)
+    } else {
+        pos.get(branch_start + 1)
+    };
+    let Some(chosen) = chosen_opt else {
+        emit_zero_width_hidden(input, out);
+        return;
+    };
+
+    let has_text_switches = switches.number_format.is_some()
+        || switches.picture_num.is_some()
+        || switches.picture_date.is_some()
+        || switches.case_transform.is_some();
+
+    if !has_text_switches
+        && chosen.parts.len() == 1
+        && let IfPart::Seg(seg) = chosen.parts[0]
+    {
+        if depth + 1 >= MAX_FIELD_EXPANSION_DEPTH {
+            emit_cached_tokens(input.cached_tokens, out);
+            return;
+        }
+        let pieces = eval_single_instr_segment(tokens, seg, depth, ctx, ref_state);
+        if pieces.is_empty() {
+            emit_zero_width_hidden(input, out);
+        } else {
+            out.extend(pieces);
+        }
+        return;
+    }
+
+    let raw_text = eval_if_token_text(tokens, chosen, depth, ctx, ref_state);
+    let final_text = apply_general_switches_to_text(raw_text, &switches, true);
+    let eff_style = effective_field_style(input, &switches);
+    push_field_result_text_with_style(input, eff_style, final_text, out);
 }
 
 fn first_token_revision_decoration(tokens: &[InlineToken]) -> Option<RevisionDecoration> {
@@ -2184,6 +3309,7 @@ fn push_resolved_pieces_to_cached_tokens(
                 dir: *dir,
                 style: style.clone(),
             }),
+            ResolvedInlinePiece::Barcode { .. } => {}
         }
     }
 }
@@ -2195,9 +3321,22 @@ struct SimpleFieldInput<'a> {
     utf16_start: u32,
     cached_utf16_len: u32,
     style: &'a ResolvedRunStyle,
+    first_instr_style: Option<&'a ResolvedRunStyle>,
     hyperlink: Option<&'a Arc<str>>,
     legacy_form: Option<&'a LegacyFormField>,
     revision_decoration: Option<RevisionDecoration>,
+}
+
+fn effective_field_style(
+    input: &SimpleFieldInput<'_>,
+    switches: &GeneralFieldSwitches,
+) -> ResolvedRunStyle {
+    if switches.preserve_format == Some(FieldPreserveFormat::CharFormat)
+        && let Some(instr_style) = input.first_instr_style
+    {
+        return instr_style.clone();
+    }
+    input.style.clone()
 }
 
 fn resolve_simple_field(
@@ -2216,6 +3355,10 @@ fn resolve_simple_field(
         return;
     }
 
+    let switches = tokenize_field_args(input.instr.trim())
+        .map(|toks| parse_general_switches(toks.get(1..).unwrap_or(&[])))
+        .unwrap_or_default();
+    let eff_style = effective_field_style(&input, &switches);
     let kind = parse_field_instruction(input.instr);
     match kind {
         FieldKind::Tc {
@@ -2250,6 +3393,48 @@ fn resolve_simple_field(
             });
             emit_zero_width_hidden(&input, out);
         }
+        FieldKind::Ta(ta) => {
+            ctx.runtime.extra_ta_entries.push(ta);
+            emit_zero_width_hidden(&input, out);
+        }
+        FieldKind::Symbol {
+            glyph,
+            font_family,
+            font_size_pt,
+        } => {
+            let mut sym_style = eff_style;
+            if let Some(fam) = font_family {
+                sym_style.font_family = Some(Arc::from(fam.as_str()));
+            }
+            if let Some(pt) = font_size_pt {
+                sym_style.font_size_pt = pt;
+            }
+            let text = apply_general_switches_to_text(glyph.to_string(), &switches, false);
+            push_field_result_text_with_style(&input, sym_style, text, out);
+        }
+        FieldKind::Eq { nodes } => {
+            let omath_el = eq_nodes_to_omml_element(&nodes, input.node_id);
+            out.push(ResolvedInlinePiece::Math {
+                node_id: input.node_id,
+                element: omath_el,
+                is_display: false,
+                utf16_start: input.utf16_start,
+                utf16_len: input.cached_utf16_len,
+                style: eff_style,
+                revision_decoration: input.revision_decoration,
+            });
+        }
+        FieldKind::DisplayBarcode(spec) => {
+            out.push(ResolvedInlinePiece::Barcode {
+                node_id: input.node_id,
+                spec,
+                utf16_start: input.utf16_start,
+                utf16_len: input.cached_utf16_len,
+                style: eff_style,
+                hyperlink: input.hyperlink.cloned(),
+                revision_decoration: input.revision_decoration,
+            });
+        }
         FieldKind::Hyperlink { target } => {
             let link = target.or_else(|| input.hyperlink.cloned());
             for tok in input.cached_tokens {
@@ -2265,8 +3450,11 @@ fn resolve_simple_field(
                 }
             }
         }
-        FieldKind::Toc(_) | FieldKind::Index(_) | FieldKind::Bibliography => {
-            // Standalone TOC/INDEX/BIBLIOGRAPHY regions keep cached non-chrome runs during inline resolution.
+        FieldKind::Toc(_)
+        | FieldKind::Toa(_)
+        | FieldKind::Index(_)
+        | FieldKind::Bibliography => {
+            // Standalone TOC/TOA/INDEX/BIBLIOGRAPHY regions keep cached non-chrome runs during inline resolution.
             emit_cached_tokens(input.cached_tokens, out);
         }
         FieldKind::Inert => {
@@ -2274,7 +3462,41 @@ fn resolve_simple_field(
         }
         other => {
             if let Some(evaluated) = evaluate_dynamic_field(&other, &input, ctx, ref_state) {
-                if !evaluated.is_empty() {
+                let is_self_stat = matches!(
+                    other,
+                    FieldKind::NumWords { .. } | FieldKind::NumChars { .. }
+                );
+                let apply_num_date = !matches!(
+                    other,
+                    FieldKind::Page { .. }
+                        | FieldKind::NumPages { .. }
+                        | FieldKind::SectionPages { .. }
+                        | FieldKind::Section { .. }
+                        | FieldKind::Date { .. }
+                        | FieldKind::CreateDate { .. }
+                        | FieldKind::SaveDate { .. }
+                        | FieldKind::PrintDate { .. }
+                        | FieldKind::Time { .. }
+                        | FieldKind::Seq { .. }
+                        | FieldKind::PageRef { .. }
+                        | FieldKind::NumWords { .. }
+                        | FieldKind::NumChars { .. }
+                        | FieldKind::EditTime { .. }
+                        | FieldKind::RevNum { .. }
+                        | FieldKind::FileSize { .. }
+                        | FieldKind::Formula { .. }
+                );
+                let formatted = apply_general_switches_to_text(evaluated, &switches, apply_num_date);
+                if is_self_stat && !formatted.is_empty() {
+                    ctx.runtime.self_stat_words = ctx
+                        .runtime
+                        .self_stat_words
+                        .saturating_add(formatted.split_whitespace().count() as u64);
+                    ctx.runtime.self_stat_chars = ctx.runtime.self_stat_chars.saturating_add(
+                        formatted.chars().filter(|c| !c.is_whitespace()).count() as u64,
+                    );
+                }
+                if !formatted.is_empty() {
                     let kind = if matches!(other, FieldKind::FormCheckBox | FieldKind::FormDropDown)
                     {
                         PositionedRunKind::SdtControl
@@ -2284,10 +3506,10 @@ fn resolve_simple_field(
                     let hyperlink = resolved_field_hyperlink(&other, input.hyperlink);
                     out.push(ResolvedInlinePiece::Text {
                         node_id: input.node_id,
-                        text: evaluated,
+                        text: formatted,
                         utf16_start: input.utf16_start,
                         utf16_len: input.cached_utf16_len,
-                        style: input.style.clone(),
+                        style: eff_style,
                         hyperlink,
                         kind,
                         no_proof: true,
@@ -2358,6 +3580,28 @@ fn resolve_relative_position(bm: &BookmarkPageLocation, ctx: &FieldEvalCtx<'_>) 
     }
 }
 
+fn lookup_set_or_bookmark_text(name: &str, ctx: &FieldEvalCtx<'_>) -> Option<String> {
+    if let Some(v) = ctx.runtime.set_variables.get(name) {
+        return Some(v.clone());
+    }
+    if let Some((_, v)) = ctx
+        .runtime
+        .set_variables
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+    {
+        return Some(v.clone());
+    }
+    if let Some(v) = ctx.settlement.set_variables.get(name) {
+        return Some(v.clone());
+    }
+    ctx.settlement
+        .set_variables
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
 fn evaluate_ref_field(
     bookmark: &str,
     relative_position: bool,
@@ -2368,6 +3612,17 @@ fn evaluate_ref_field(
         || ref_state.owned_bookmarks.contains(bookmark)
     {
         return None;
+    }
+    if !relative_position && let Some(set_val) = lookup_set_or_bookmark_text(bookmark, ctx) {
+        if !ref_state.visited_refs.insert(bookmark.to_owned()) {
+            return None;
+        }
+        if ref_state.ref_output_bytes.saturating_add(set_val.len()) > MAX_PARAGRAPH_REF_OUTPUT_BYTES
+        {
+            return None;
+        }
+        ref_state.ref_output_bytes = ref_state.ref_output_bytes.saturating_add(set_val.len());
+        return Some(set_val);
     }
     let bm = ctx.settlement.bookmarks.get(bookmark)?;
     if relative_position {
@@ -2484,10 +3739,31 @@ fn evaluate_dynamic_field(
         FieldKind::Date { picture } => ctx
             .reference_datetime
             .map(|dt| format_datetime(dt, picture.as_deref().unwrap_or("yyyy-MM-dd"))),
+        FieldKind::CreateDate { picture } => ctx
+            .metadata
+            .created
+            .as_deref()
+            .and_then(parse_iso8601_datetime)
+            .or(ctx.reference_datetime)
+            .map(|dt| format_datetime(dt, picture.as_deref().unwrap_or("yyyy-MM-dd"))),
+        FieldKind::SaveDate { picture } => ctx
+            .metadata
+            .modified
+            .as_deref()
+            .and_then(parse_iso8601_datetime)
+            .or(ctx.reference_datetime)
+            .map(|dt| format_datetime(dt, picture.as_deref().unwrap_or("yyyy-MM-dd"))),
+        FieldKind::PrintDate { picture } => ctx
+            .metadata
+            .last_printed
+            .as_deref()
+            .and_then(parse_iso8601_datetime)
+            .map(|dt| format_datetime(dt, picture.as_deref().unwrap_or("yyyy-MM-dd"))),
         FieldKind::Time { picture } => ctx
             .reference_datetime
             .map(|dt| format_datetime(dt, picture.as_deref().unwrap_or("HH:mm"))),
         FieldKind::DocProperty { name } => ctx.metadata.get_property(name).map(str::to_owned),
+        FieldKind::DocVariable { name } => ctx.metadata.get_doc_variable(name).map(str::to_owned),
         FieldKind::FileName { include_path } => ctx.document_filename.map(|name| {
             if *include_path {
                 name.to_owned()
@@ -2495,6 +3771,133 @@ fn evaluate_dynamic_field(
                 name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned()
             }
         }),
+        FieldKind::Template { include_path } => {
+            let target = ctx
+                .metadata
+                .attached_template
+                .as_deref()
+                .unwrap_or("Normal.dotm");
+            Some(if *include_path {
+                target.to_owned()
+            } else {
+                target.rsplit(['/', '\\']).next().unwrap_or(target).to_owned()
+            })
+        }
+        FieldKind::NumWords { format, picture } => {
+            let val = if ctx.is_pass_two {
+                ctx.settlement.total_words.min(u64::from(u32::MAX)) as u32
+            } else {
+                0
+            };
+            Some(format_number_or_picture(
+                val,
+                (*format).unwrap_or(NumberFormat::Decimal),
+                picture.as_deref(),
+            ))
+        }
+        FieldKind::NumChars { format, picture } => {
+            let val = if ctx.is_pass_two {
+                ctx.settlement.total_chars.min(u64::from(u32::MAX)) as u32
+            } else {
+                0
+            };
+            Some(format_number_or_picture(
+                val,
+                (*format).unwrap_or(NumberFormat::Decimal),
+                picture.as_deref(),
+            ))
+        }
+        FieldKind::EditTime { format, picture } => ctx
+            .metadata
+            .custom_properties
+            .get("totaltime")
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .map(|val| {
+                format_number_or_picture(
+                    val,
+                    (*format).unwrap_or(NumberFormat::Decimal),
+                    picture.as_deref(),
+                )
+            }),
+        FieldKind::RevNum { format, picture } => ctx
+            .metadata
+            .revision
+            .as_deref()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .map(|val| {
+                format_number_or_picture(
+                    val,
+                    (*format).unwrap_or(NumberFormat::Decimal),
+                    picture.as_deref(),
+                )
+            }),
+        FieldKind::FileSize {
+            kilobytes,
+            megabytes,
+            format,
+            picture,
+        } => evaluate_filesize_field(
+            *kilobytes,
+            *megabytes,
+            *format,
+            picture.as_deref(),
+            ctx,
+        ),
+        FieldKind::UserName { override_name } => evaluate_username_field(
+            override_name.as_deref(),
+            input.cached_tokens,
+            ctx,
+        ),
+        FieldKind::UserInitials { override_initials } => evaluate_userinitials_field(
+            override_initials.as_deref(),
+            input.cached_tokens,
+            ctx,
+        ),
+        FieldKind::UserAddress { override_address } => evaluate_useraddress_field(
+            override_address.as_deref(),
+            input.cached_tokens,
+            ctx,
+        ),
+        FieldKind::If {
+            expr1,
+            op,
+            expr2,
+            true_text,
+            false_text,
+        } => eval_compare_condition(expr1, op, expr2).map(|cond| {
+            if cond {
+                true_text.clone()
+            } else {
+                false_text.clone()
+            }
+        }),
+        FieldKind::Compare { expr1, op, expr2 } => {
+            eval_compare_condition(expr1, op, expr2).map(|c| if c { "1" } else { "0" }.to_owned())
+        }
+        FieldKind::Set { bookmark, value } => {
+            if ctx.runtime.set_variables.len() < 4_096 {
+                let bounded = truncate_utf8_bytes_local(value, crate::limits::MAX_BOOKMARK_TEXT_BYTES);
+                ctx.runtime
+                    .set_variables
+                    .insert(bookmark.clone(), bounded.to_owned());
+            }
+            Some(String::new())
+        }
+        FieldKind::Quote { text } => Some(text.clone()),
+        FieldKind::ListNum {
+            name,
+            level,
+            start_at,
+        } => Some(evaluate_listnum_field(name, *level, *start_at, ctx)),
+        FieldKind::AutoNum => {
+            let cnt = &mut ctx.runtime.autonum_counters[0];
+            *cnt = cnt.saturating_add(1);
+            Some(format!("{cnt}."))
+        }
+        FieldKind::AutoNumLgl { no_trailing_period } => {
+            Some(evaluate_autonumlgl_field(*no_trailing_period, ctx))
+        }
+        FieldKind::AutoNumOut => Some(evaluate_autonumout_field(ctx)),
         FieldKind::Seq {
             identifier,
             repeat_current,
@@ -2584,10 +3987,23 @@ fn evaluate_dynamic_field(
                 None
             }
         }
-        FieldKind::Formula { .. } => ctx
+        FieldKind::Formula {
+            expr,
+            number_format,
+        } => ctx
             .table_formula_results
             .and_then(|results| results.get(&input.node_id))
-            .cloned(),
+            .cloned()
+            .or_else(|| {
+                let res = evaluate_table_cell_formula(
+                    &TableFormulaGrid::default(),
+                    0,
+                    0,
+                    expr,
+                    number_format.as_deref(),
+                );
+                (!res.starts_with('!')).then_some(res)
+            }),
         FieldKind::Citation {
             tag,
             pages,
@@ -2757,6 +4173,284 @@ pub(crate) fn format_page_number_with_chapter(
     (formatted, prefix)
 }
 
+fn wildcard_match(text: &str, pattern: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star_pi, mut match_ti) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn eval_compare_condition(expr1: &str, op: &str, expr2: &str) -> Option<bool> {
+    if !is_valid_compare_op(op) {
+        return None;
+    }
+    if let (Ok(a), Ok(b)) = (
+        fast_float2::parse::<f64, _>(expr1.trim()),
+        fast_float2::parse::<f64, _>(expr2.trim()),
+    ) && a.is_finite()
+        && b.is_finite()
+    {
+        let eq = (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1e-12);
+        return Some(match op {
+            "=" | "==" => eq,
+            "<>" | "!=" => !eq,
+            "<" => a < b && !eq,
+            "<=" => a < b || eq,
+            ">" => a > b && !eq,
+            ">=" => a > b || eq,
+            _ => return None,
+        });
+    }
+    let has_wild = expr2.contains(['*', '?']);
+    Some(match op {
+        "=" | "==" => {
+            if has_wild {
+                wildcard_match(expr1, expr2)
+            } else {
+                expr1 == expr2
+            }
+        }
+        "<>" | "!=" => {
+            if has_wild {
+                !wildcard_match(expr1, expr2)
+            } else {
+                expr1 != expr2
+            }
+        }
+        "<" => expr1 < expr2,
+        "<=" => expr1 <= expr2,
+        ">" => expr1 > expr2,
+        ">=" => expr1 >= expr2,
+        _ => return None,
+    })
+}
+
+fn evaluate_filesize_field(
+    kilobytes: bool,
+    megabytes: bool,
+    format: Option<NumberFormat>,
+    picture: Option<&str>,
+    ctx: &FieldEvalCtx<'_>,
+) -> Option<String> {
+    let raw_bytes = ctx
+        .metadata
+        .custom_properties
+        .get("filesize")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .or(ctx.package_byte_size)?;
+    let divisor = if megabytes {
+        1_048_576.0
+    } else if kilobytes {
+        1_024.0
+    } else {
+        1.0
+    };
+    let scaled = raw_bytes as f64 / divisor;
+    if let Some(pic) = picture
+        && let Some(formatted) = format_numeric_picture(scaled, pic)
+    {
+        return Some(formatted);
+    }
+    if format.is_none() || format == Some(NumberFormat::Decimal) {
+        let rounded_u64 = scaled.round().clamp(0.0, 1e15) as u64;
+        return Some(rounded_u64.to_string());
+    }
+    let rounded = scaled.round().clamp(0.0, f64::from(u32::MAX)) as u32;
+    Some(format_number_or_picture(
+        rounded,
+        format.unwrap_or(NumberFormat::Decimal),
+        None,
+    ))
+}
+
+fn derive_initials_from_name(name: &str) -> String {
+    let mut out = String::new();
+    for word in name.split_whitespace().take(3) {
+        if let Some(ch) = word.chars().next() {
+            for uc in ch.to_uppercase() {
+                out.push(uc);
+            }
+        }
+    }
+    if out.is_empty() {
+        "U".to_owned()
+    } else {
+        out
+    }
+}
+
+fn evaluate_username_field(
+    override_name: Option<&str>,
+    cached_tokens: &[InlineToken],
+    ctx: &FieldEvalCtx<'_>,
+) -> Option<String> {
+    if let Some(name) = override_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(name.to_owned());
+    }
+    if let Some(uid) = ctx.user_identity {
+        return Some(uid.name.clone());
+    }
+    if let Some(author) = ctx.metadata.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(author.to_owned());
+    }
+    if tokens_plain_text(cached_tokens).is_empty() {
+        Some("User".to_owned())
+    } else {
+        None
+    }
+}
+
+fn evaluate_userinitials_field(
+    override_initials: Option<&str>,
+    cached_tokens: &[InlineToken],
+    ctx: &FieldEvalCtx<'_>,
+) -> Option<String> {
+    if let Some(init) = override_initials.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(init.to_owned());
+    }
+    if let Some(uid) = ctx.user_identity {
+        return Some(uid.initials.clone());
+    }
+    if let Some(author) = ctx.metadata.author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(derive_initials_from_name(author));
+    }
+    if tokens_plain_text(cached_tokens).is_empty() {
+        Some("U".to_owned())
+    } else {
+        None
+    }
+}
+
+fn evaluate_useraddress_field(
+    override_address: Option<&str>,
+    cached_tokens: &[InlineToken],
+    ctx: &FieldEvalCtx<'_>,
+) -> Option<String> {
+    if let Some(addr) = override_address.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(addr.to_owned());
+    }
+    if let Some(addr) = ctx.user_address {
+        return Some(addr.to_owned());
+    }
+    if tokens_plain_text(cached_tokens).is_empty() {
+        Some(String::new())
+    } else {
+        None
+    }
+}
+
+fn format_outline_level_value(level: usize, val: u32) -> String {
+    match level {
+        1 => format!("{}.", NumberFormat::UpperRoman.format_value(val)),
+        2 => format!("{}.", NumberFormat::UpperLetter.format_value(val)),
+        3 | 7 => format!("{}.", NumberFormat::Decimal.format_value(val)),
+        4 | 8 => format!("{}.", NumberFormat::LowerLetter.format_value(val)),
+        5 => format!("({})", NumberFormat::Decimal.format_value(val)),
+        6 => format!("({})", NumberFormat::LowerLetter.format_value(val)),
+        _ => format!("{}.", NumberFormat::LowerRoman.format_value(val)),
+    }
+}
+
+fn evaluate_listnum_field(
+    name: &str,
+    explicit_level: Option<u8>,
+    start_at: Option<u32>,
+    ctx: &mut FieldEvalCtx<'_>,
+) -> String {
+    let level = explicit_level
+        .or(ctx.current_outline_level)
+        .unwrap_or(1)
+        .clamp(1, 9) as usize;
+    let key = name.trim().to_ascii_lowercase();
+    let counters = ctx.runtime.listnum_counters.entry(key.clone()).or_insert([0; 9]);
+    if let Some(start) = start_at {
+        counters[level - 1] = start;
+    } else {
+        counters[level - 1] = counters[level - 1].saturating_add(1);
+    }
+    for slot in &mut counters[level..] {
+        *slot = 0;
+    }
+    if key == "legaldefault" {
+        for slot in &mut counters[..level - 1] {
+            if *slot == 0 {
+                *slot = 1;
+            }
+        }
+        let joined: Vec<String> = counters[..level].iter().map(u32::to_string).collect();
+        return format!("{}.", joined.join("."));
+    }
+    let val = counters[level - 1].max(1);
+    if key == "outlinedefault" {
+        return format_outline_level_value(level, val);
+    }
+    match level {
+        1 => format!("{})", NumberFormat::Decimal.format_value(val)),
+        2 => format!("{})", NumberFormat::LowerLetter.format_value(val)),
+        3 => format!("{})", NumberFormat::LowerRoman.format_value(val)),
+        4 => format!("({})", NumberFormat::Decimal.format_value(val)),
+        5 => format!("({})", NumberFormat::LowerLetter.format_value(val)),
+        6 => format!("({})", NumberFormat::LowerRoman.format_value(val)),
+        7 => format!("{}.", NumberFormat::Decimal.format_value(val)),
+        8 => format!("{}.", NumberFormat::LowerLetter.format_value(val)),
+        _ => format!("{}.", NumberFormat::LowerRoman.format_value(val)),
+    }
+}
+
+fn evaluate_autonumlgl_field(no_trailing_period: bool, ctx: &mut FieldEvalCtx<'_>) -> String {
+    let level = ctx.current_outline_level.unwrap_or(1).clamp(1, 9) as usize;
+    ctx.runtime.autonum_counters[level - 1] =
+        ctx.runtime.autonum_counters[level - 1].saturating_add(1);
+    for slot in &mut ctx.runtime.autonum_counters[level..] {
+        *slot = 0;
+    }
+    for slot in &mut ctx.runtime.autonum_counters[..level - 1] {
+        if *slot == 0 {
+            *slot = 1;
+        }
+    }
+    let joined: Vec<String> = ctx.runtime.autonum_counters[..level]
+        .iter()
+        .map(u32::to_string)
+        .collect();
+    if no_trailing_period {
+        joined.join(".")
+    } else {
+        format!("{}.", joined.join("."))
+    }
+}
+
+fn evaluate_autonumout_field(ctx: &mut FieldEvalCtx<'_>) -> String {
+    let level = ctx.current_outline_level.unwrap_or(1).clamp(1, 9) as usize;
+    ctx.runtime.autonum_counters[level - 1] =
+        ctx.runtime.autonum_counters[level - 1].saturating_add(1);
+    for slot in &mut ctx.runtime.autonum_counters[level..] {
+        *slot = 0;
+    }
+    let val = ctx.runtime.autonum_counters[level - 1];
+    format_outline_level_value(level, val)
+}
+
 pub(crate) fn format_number_or_picture(
     value: u32,
     format: NumberFormat,
@@ -2767,165 +4461,10 @@ pub(crate) fn format_number_or_picture(
     {
         return formatted;
     }
+    if format == NumberFormat::Decimal {
+        return value.to_string();
+    }
     format.format_value(value)
-}
-
-/// Formats a numeric value using an OOXML `\#` numeric picture string (e.g. `#,##0.00`).
-#[must_use]
-pub fn format_numeric_picture(value: f64, picture: &str) -> Option<String> {
-    if !value.is_finite() {
-        return None;
-    }
-    let clean = picture.trim().trim_matches('"');
-    if clean.is_empty() {
-        return None;
-    }
-    let decimals = clean.split_once('.').map_or(0usize, |(_, frac)| {
-        frac.chars().filter(|c| *c == '0' || *c == '#').count()
-    });
-    let use_commas = clean.contains(',');
-    let rounded = format!("{value:.decimals$}");
-    if !use_commas {
-        return Some(rounded);
-    }
-    let (int_part, frac_part) = rounded.split_once('.').unwrap_or((&rounded, ""));
-    let grouped = insert_thousands_commas(int_part);
-    if frac_part.is_empty() {
-        Some(grouped)
-    } else {
-        Some(format!("{grouped}.{frac_part}"))
-    }
-}
-
-/// Parses a numeric string with `fast_float2` and formats via [`format_numeric_picture`].
-#[must_use]
-pub fn format_numeric_str_picture(raw: &str, picture: &str) -> Option<String> {
-    let val = fast_float2::parse::<f64, _>(raw.trim()).ok()?;
-    format_numeric_picture(val, picture)
-}
-
-fn insert_thousands_commas(digits: &str) -> String {
-    let (sign, rest) = digits.strip_prefix('-').map_or(("", digits), |r| ("-", r));
-    let mut rev = String::with_capacity(rest.len() + rest.len() / 3);
-    for (idx, ch) in rest.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            rev.push(',');
-        }
-        rev.push(ch);
-    }
-    let mut out = String::from(sign);
-    out.extend(rev.chars().rev());
-    out
-}
-
-fn format_datetime(dt: FieldDateTime, picture: &str) -> String {
-    let mut out = String::new();
-    let chars: Vec<char> = picture.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '\'' {
-            i += 1;
-            while i < chars.len() && chars[i] != '\'' {
-                out.push(chars[i]);
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        let ch = chars[i];
-        let mut run_len = 1usize;
-        while i + run_len < chars.len() && chars[i + run_len] == ch {
-            run_len += 1;
-        }
-        match (ch, run_len) {
-            ('y', 4..) => out.push_str(&format!("{:04}", dt.year)),
-            ('y', 1..=3) => out.push_str(&format!("{:02}", dt.year.rem_euclid(100))),
-            ('M', 4..) => out.push_str(month_full_name(dt.month)),
-            ('M', 3) => out.push_str(month_short_name(dt.month)),
-            ('M', 2) => out.push_str(&format!("{:02}", dt.month)),
-            ('M', 1) => out.push_str(&dt.month.to_string()),
-            ('d', 2) => out.push_str(&format!("{:02}", dt.day)),
-            ('d', 1) => out.push_str(&dt.day.to_string()),
-            ('H', 2..) => out.push_str(&format!("{:02}", dt.hour)),
-            ('H', 1) => out.push_str(&dt.hour.to_string()),
-            ('h', 2..) => out.push_str(&format!("{:02}", hour_12(dt.hour))),
-            ('h', 1) => out.push_str(&hour_12(dt.hour).to_string()),
-            ('m', 2..) => out.push_str(&format!("{:02}", dt.minute)),
-            ('m', 1) => out.push_str(&dt.minute.to_string()),
-            ('s', 2..) => out.push_str(&format!("{:02}", dt.second)),
-            ('s', 1) => out.push_str(&dt.second.to_string()),
-            ('a' | 'A', _) if slice_matches_ci(&chars[i..], "am/pm") => {
-                let am = dt.hour < 12;
-                let upper = ch == 'A';
-                out.push_str(match (am, upper) {
-                    (true, true) => "AM",
-                    (true, false) => "am",
-                    (false, true) => "PM",
-                    (false, false) => "pm",
-                });
-                i += 5;
-                continue;
-            }
-            _ => {
-                for _ in 0..run_len {
-                    out.push(ch);
-                }
-            }
-        }
-        i += run_len;
-    }
-    out
-}
-
-fn slice_matches_ci(chars: &[char], target: &str) -> bool {
-    if chars.len() < target.len() {
-        return false;
-    }
-    chars
-        .iter()
-        .zip(target.chars())
-        .all(|(a, b)| a.eq_ignore_ascii_case(&b))
-}
-
-const fn hour_12(hour24: u8) -> u8 {
-    let h = hour24 % 12;
-    if h == 0 { 12 } else { h }
-}
-
-const fn month_short_name(month: u8) -> &'static str {
-    match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        12 => "Dec",
-        _ => "",
-    }
-}
-
-const fn month_full_name(month: u8) -> &'static str {
-    match month {
-        1 => "January",
-        2 => "February",
-        3 => "March",
-        4 => "April",
-        5 => "May",
-        6 => "June",
-        7 => "July",
-        8 => "August",
-        9 => "September",
-        10 => "October",
-        11 => "November",
-        12 => "December",
-        _ => "",
-    }
 }
 
 fn lookup_override<'a>(overrides: &'a BTreeMap<String, String>, instr: &str) -> Option<&'a str> {
@@ -2939,8 +4478,9 @@ fn lookup_override<'a>(overrides: &'a BTreeMap<String, String>, instr: &str) -> 
         .map(|(_, v)| v.as_str())
 }
 
-fn push_field_result_text(
+fn push_field_result_text_with_style(
     input: &SimpleFieldInput<'_>,
+    style: ResolvedRunStyle,
     text: String,
     out: &mut Vec<ResolvedInlinePiece>,
 ) {
@@ -2953,12 +4493,20 @@ fn push_field_result_text(
         text,
         utf16_start: input.utf16_start,
         utf16_len: input.cached_utf16_len,
-        style: input.style.clone(),
+        style,
         hyperlink: input.hyperlink.cloned(),
         kind: PositionedRunKind::FieldResult,
         no_proof: true,
         revision_decoration: input.revision_decoration,
     });
+}
+
+fn push_field_result_text(
+    input: &SimpleFieldInput<'_>,
+    text: String,
+    out: &mut Vec<ResolvedInlinePiece>,
+) {
+    push_field_result_text_with_style(input, input.style.clone(), text, out);
 }
 
 fn emit_zero_width_hidden(input: &SimpleFieldInput<'_>, out: &mut Vec<ResolvedInlinePiece>) {
@@ -3489,6 +5037,11 @@ fn push_piece_as_token_range(
             utf16_start,
             utf16_len,
             ..
+        }
+        | ResolvedInlinePiece::Barcode {
+            utf16_start,
+            utf16_len,
+            ..
         } => (*utf16_start, *utf16_len),
     };
     *start = Some(start.map_or(s, |prev| prev.min(s)));
@@ -3887,9 +5440,10 @@ mod tests {
     use rocx_contracts::{NodeId, PartId};
 
     use super::{
-        FieldEvalCtx, FieldKind, FieldSettlementState, PackageMetadata, ParagraphPageInfo,
-        ResolvedInlinePiece, collect_ref_targets_from_tokens, compute_blocked_ref_bookmarks,
-        detect_toc_regions, parse_field_instruction, resolve_paragraph_tokens,
+        FieldEvalCtx, FieldEvalRuntime, FieldKind, FieldSettlementState, PackageMetadata,
+        ParagraphPageInfo, ResolvedInlinePiece, collect_ref_targets_from_tokens,
+        compute_blocked_ref_bookmarks, detect_toc_regions, parse_field_instruction,
+        resolve_paragraph_tokens,
     };
     use crate::cascade::ResolvedRunStyle;
     use crate::limits::{
@@ -4099,6 +5653,7 @@ mod tests {
         let mut xe = Vec::new();
         let mut seq_entries = Vec::new();
         let mut citation_tags = Vec::new();
+        let mut runtime = FieldEvalRuntime::default();
         let mut ctx = FieldEvalCtx {
             metadata: &meta,
             settlement: &settlement,
@@ -4116,6 +5671,11 @@ mod tests {
             table_formula_results: None,
             bibliography: None,
             extra_citation_tags: &mut citation_tags,
+            user_identity: None,
+            user_address: None,
+            package_byte_size: None,
+            current_outline_level: None,
+            runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
         let texts: Vec<&str> = pieces
@@ -4450,6 +6010,7 @@ mod tests {
             created: Some("2026-01-01".to_owned()),
             modified: Some("2026-01-02".to_owned()),
             custom_properties: BTreeMap::from([("project".to_owned(), "Rocx".to_owned())]),
+            ..PackageMetadata::default()
         };
         assert_eq!(meta.get_property("TITLE"), Some("Spec Title"));
         assert_eq!(meta.get_property("creator"), Some("Author"));
@@ -4555,6 +6116,7 @@ mod tests {
         };
         let mut seq_entries = Vec::new();
         let mut citation_tags = Vec::new();
+        let mut runtime = FieldEvalRuntime::default();
         let mut ctx = FieldEvalCtx {
             metadata: &meta,
             settlement: &settlement,
@@ -4572,6 +6134,11 @@ mod tests {
             table_formula_results: None,
             bibliography: None,
             extra_citation_tags: &mut citation_tags,
+            user_identity: None,
+            user_address: None,
+            package_byte_size: None,
+            current_outline_level: None,
+            runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
         let texts: Vec<&str> = pieces
@@ -4908,6 +6475,7 @@ mod tests {
         let mut xe = Vec::new();
         let mut seq_entries = Vec::new();
         let mut citation_tags = Vec::new();
+        let mut runtime = FieldEvalRuntime::default();
         let mut ctx = FieldEvalCtx {
             metadata: &meta,
             settlement: &settlement,
@@ -4925,6 +6493,11 @@ mod tests {
             table_formula_results: None,
             bibliography: None,
             extra_citation_tags: &mut citation_tags,
+            user_identity: None,
+            user_address: None,
+            package_byte_size: None,
+            current_outline_level: None,
+            runtime: &mut runtime,
         };
 
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
@@ -4980,10 +6553,8 @@ mod tests {
 
     #[test]
     fn datetime_formatting_covers_all_months_12h_clock_and_case_insensitive_tokens() {
-        use super::{
-            FieldDateTime, format_datetime, hour_12, month_full_name, month_short_name,
-            slice_matches_ci,
-        };
+        use crate::field_switches::{hour_12, month_full_name, month_short_name, slice_matches_ci};
+        use super::{FieldDateTime, format_datetime};
 
         let expected_short = [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -5405,6 +6976,7 @@ mod tests {
         let mut xe = Vec::new();
         let mut seq_entries = Vec::new();
         let mut citation_tags = Vec::new();
+        let mut runtime = FieldEvalRuntime::default();
         let walked = WalkedParagraph {
             tokens: vec![
                 InlineToken::FldSimple {
@@ -5448,6 +7020,11 @@ mod tests {
             table_formula_results: None,
             bibliography: Some(&bib),
             extra_citation_tags: &mut citation_tags,
+            user_identity: None,
+            user_address: None,
+            package_byte_size: None,
+            current_outline_level: None,
+            runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
         let texts: Vec<&str> = pieces
@@ -5511,6 +7088,7 @@ mod tests {
         let mut xe = Vec::new();
         let mut seq_entries = Vec::new();
         let mut citation_tags = Vec::new();
+        let mut runtime = FieldEvalRuntime::default();
         let walked = WalkedParagraph {
             tokens: vec![InlineToken::FldSimple {
                 instr: "PAGEREF TargetBM \\* Roman".to_owned(),
@@ -5542,6 +7120,11 @@ mod tests {
             table_formula_results: None,
             bibliography: None,
             extra_citation_tags: &mut citation_tags,
+            user_identity: None,
+            user_address: None,
+            package_byte_size: None,
+            current_outline_level: None,
+            runtime: &mut runtime,
         };
         let pieces = resolve_paragraph_tokens(&walked, &mut ctx);
         let rendered: String = pieces
@@ -5552,5 +7135,442 @@ mod tests {
             })
             .collect();
         assert_eq!(rendered, "IV");
+    }
+
+    fn eval_single_walked(
+        tokens: Vec<InlineToken>,
+        meta: &PackageMetadata,
+        settlement: &FieldSettlementState,
+        runtime: &mut FieldEvalRuntime,
+        options: &crate::line_break::LayoutOptions<'_>,
+        package_byte_size: Option<u64>,
+        outline_level: Option<u8>,
+    ) -> Vec<ResolvedInlinePiece> {
+        let aliases = BTreeMap::new();
+        let mut seq = BTreeMap::new();
+        let mut tc = Vec::new();
+        let mut xe = Vec::new();
+        let mut seq_entries = Vec::new();
+        let mut cite_tags = Vec::new();
+        let page_info = ParagraphPageInfo {
+            page_index: 0,
+            display_page_number: 1,
+            formatted_page_number: "1".to_owned(),
+            section_index: 0,
+            section_page_count: 1,
+            page_number_format: NumberFormat::Decimal,
+            chapter_prefix: None,
+        };
+        let walked = WalkedParagraph {
+            tokens,
+            total_utf16_len: 0,
+            ..WalkedParagraph::default()
+        };
+        let mut ctx = FieldEvalCtx {
+            metadata: meta,
+            settlement,
+            page_info: &page_info,
+            current_paragraph_id: Some(NodeId(1)),
+            document_filename: options.document_filename,
+            reference_datetime: options.reference_datetime,
+            field_overrides: &options.field_overrides,
+            style_aliases: &aliases,
+            is_pass_two: true,
+            seq_counters: &mut seq,
+            extra_tc_entries: &mut tc,
+            extra_xe_entries: &mut xe,
+            extra_seq_entries: &mut seq_entries,
+            table_formula_results: None,
+            bibliography: None,
+            extra_citation_tags: &mut cite_tags,
+            user_identity: options.user_identity,
+            user_address: options.user_address,
+            package_byte_size,
+            current_outline_level: outline_level,
+            runtime,
+        };
+        resolve_paragraph_tokens(&walked, &mut ctx)
+    }
+
+    fn pieces_plain_text(pieces: &[ResolvedInlinePiece]) -> String {
+        pieces
+            .iter()
+            .filter_map(|p| match p {
+                ResolvedInlinePiece::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn fld_simple(instr: &str, id: u64) -> InlineToken {
+        InlineToken::FldSimple {
+            instr: instr.to_owned(),
+            cached_tokens: vec![],
+            utf16_start: 0,
+            cached_utf16_len: 0,
+            style: ResolvedRunStyle::default(),
+            hyperlink: None,
+            node_id: NodeId(id),
+            revision_decoration: None,
+        }
+    }
+
+    #[test]
+    fn dates_edittime_revnum_filesize_template_docvariable_and_user_identity() {
+        use rocx_contracts::{AuthorIdentity, ResourceLimits};
+        use rocx_store::{
+            CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS,
+            CONTENT_TYPE_STYLES, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlPackage,
+            REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_SETTINGS, REL_TYPE_STYLES, WML_NS,
+            write_zip_deterministic,
+        };
+
+        use super::FieldDateTime;
+
+        let core_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+    xmlns:dcterms="http://purl.org/dc/terms/">
+  <dcterms:created>2023-05-10T09:15:30Z</dcterms:created>
+  <dcterms:modified>2024-11-20T18:45:00Z</dcterms:modified>
+  <cp:lastPrinted>2024-12-01T08:05:00Z</cp:lastPrinted>
+  <cp:revision>17</cp:revision>
+</cp:coreProperties>"#;
+        let app_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">
+  <TotalTime>42</TotalTime>
+</Properties>"#;
+        let settings_xml = format!(
+            r#"<w:settings xmlns:w="{WML_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:attachedTemplate r:id="rIdTpl"/>
+  <w:docVars>
+    <w:docVar w:name="ProjectCode" w:val="RCX-51"/>
+  </w:docVars>
+</w:settings>"#
+        );
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+        let settings_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="{OPC_RELS_NS}">
+  <Relationship Id="rIdTpl" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate" Target="file:///C:/Templates/LegalBrief.dotx" TargetMode="External"/>
+</Relationships>"#
+        );
+        let ct = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/><Override PartName="/word/styles.xml" ContentType="{CONTENT_TYPE_STYLES}"/><Override PartName="/word/settings.xml" ContentType="{CONTENT_TYPE_SETTINGS}"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>"#
+        );
+        let doc_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_STYLES}" Target="styles.xml"/><Relationship Id="rId2" Type="{REL_TYPE_SETTINGS}" Target="settings.xml"/></Relationships>"#
+        );
+        let zip_bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+            ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+            ("word/_rels/settings.xml.rels".to_owned(), settings_rels.as_bytes()),
+            ("word/document.xml".to_owned(), doc.as_bytes()),
+            ("word/styles.xml".to_owned(), styles.as_bytes()),
+            ("word/settings.xml".to_owned(), settings_xml.as_bytes()),
+            ("docProps/core.xml".to_owned(), core_xml.as_bytes()),
+            ("docProps/app.xml".to_owned(), app_xml.as_bytes()),
+        ])
+        .expect("zip");
+        let (pkg, _) = OoxmlPackage::from_bytes(&zip_bytes, &ResourceLimits::DEFAULT).expect("pkg");
+
+        let meta = PackageMetadata::from_package(&pkg);
+        let settlement = FieldSettlementState::default();
+        let mut rt = FieldEvalRuntime::default();
+        let uid = AuthorIdentity {
+            name: "Ada Lovelace".to_owned(),
+            initials: "AL".to_owned(),
+        };
+        let opts = crate::line_break::LayoutOptions {
+            reference_datetime: Some(FieldDateTime {
+                year: 2020,
+                month: 1,
+                day: 2,
+                hour: 3,
+                minute: 4,
+                second: 5,
+            }),
+            user_identity: Some(&uid),
+            user_address: Some("10 Fleet Street"),
+            ..Default::default()
+        };
+
+        let run = |instr: &str, rt: &mut FieldEvalRuntime, o: &crate::line_break::LayoutOptions<'_>| {
+            pieces_plain_text(&eval_single_walked(
+                vec![fld_simple(instr, 10)],
+                &meta,
+                &settlement,
+                rt,
+                o,
+                Some(2097152),
+                None,
+            ))
+        };
+
+        assert_eq!(run("CREATEDATE \\@ \"yyyy-MM-dd\"", &mut rt, &opts), "2023-05-10");
+        assert_eq!(run("SAVEDATE \\@ \"yyyy-MM-dd HH:mm\"", &mut rt, &opts), "2024-11-20 18:45");
+        assert_eq!(run("PRINTDATE \\@ \"dddd MMM d\"", &mut rt, &opts), "Sunday Dec 1");
+        assert_eq!(run("EDITTIME", &mut rt, &opts), "42");
+        assert_eq!(run("REVNUM", &mut rt, &opts), "17");
+        assert_eq!(run("FILESIZE", &mut rt, &opts), "2097152");
+        assert_eq!(run("FILESIZE \\k", &mut rt, &opts), "2048");
+        assert_eq!(run("FILESIZE \\m \\# \"0.0\"", &mut rt, &opts), "2.0");
+        assert_eq!(run("TEMPLATE", &mut rt, &opts), "LegalBrief.dotx");
+        assert_eq!(run("TEMPLATE \\p", &mut rt, &opts), "C:/Templates/LegalBrief.dotx");
+        assert_eq!(run("DOCVARIABLE projectcode \\* Lower", &mut rt, &opts), "rcx-51");
+        assert_eq!(run("USERNAME", &mut rt, &opts), "Ada Lovelace");
+        assert_eq!(run("USERINITIALS", &mut rt, &opts), "AL");
+        assert_eq!(run("USERADDRESS", &mut rt, &opts), "10 Fleet Street");
+
+        // Fallback when metadata/options absent.
+        let empty_meta = PackageMetadata::default();
+        let empty_opts = crate::line_break::LayoutOptions {
+            reference_datetime: opts.reference_datetime,
+            ..Default::default()
+        };
+        let mut rt2 = FieldEvalRuntime::default();
+        assert_eq!(
+            pieces_plain_text(&eval_single_walked(
+                vec![
+                    fld_simple("CREATEDATE \\@ \"yyyy\"", 11),
+                    fld_simple("PRINTDATE", 12),
+                    fld_simple("TEMPLATE", 13),
+                    fld_simple("USERNAME", 14),
+                    fld_simple("USERINITIALS", 15),
+                    fld_simple("USERADDRESS", 16),
+                ],
+                &empty_meta,
+                &settlement,
+                &mut rt2,
+                &empty_opts,
+                None,
+                None,
+            )),
+            "2020Normal.dotmUserU"
+        );
+    }
+
+    #[test]
+    fn if_compare_set_quote_lazy_branch_and_depth_limit() {
+        let meta = PackageMetadata::default();
+        let settlement = FieldSettlementState::default();
+        let opts = crate::line_break::LayoutOptions::default();
+
+        // All 8 comparison operators + wildcards + lazy SET branch (untaken branch MUST NOT run).
+        let mut tokens = vec![
+            fld_simple("IF 10 > 2 \"gt\" \"le\"", 1),
+            fld_simple("IF 2 >= 2 \"ge\" \"lt\"", 2),
+            fld_simple("IF 1 < 2 \"lt\" \"ge\"", 3),
+            fld_simple("IF 3 <= 3 \"le\" \"gt\"", 4),
+            fld_simple("IF \"alpha\" = \"ALPHA\" \"eq\" \"ne\"", 5),
+            fld_simple("IF \"alpha\" = \"alpha\" \"eq\" \"ne\"", 30),
+            fld_simple("IF \"alpha\" == \"alpha\" \"ee\" \"ne\"", 6),
+            fld_simple("IF \"a\" <> \"b\" \"neq\" \"eq\"", 7),
+            fld_simple("IF 5 != 6 \"ne2\" \"eq\"", 8),
+            fld_simple("IF \"Rocx-51\" = \"Rocx-*\" \"wild\" \"no\"", 9),
+            fld_simple("IF \"cat\" = \"c?t\" \"q\" \"no\"", 10),
+            fld_simple("COMPARE 42 >= 42", 11),
+            fld_simple("COMPARE 1 = 2", 12),
+            fld_simple("QUOTE \"hi\" \\* Upper", 13),
+        ];
+        // Complex IF with SET in untaken false branch vs taken true branch:
+        // IF 1 = 1 { SET Chosen "Yes" } { SET Skipped "No" }
+        tokens.extend([
+            InlineToken::FldChar { kind: FldCharKind::Begin, style: ResolvedRunStyle::default(), node_id: NodeId(20), utf16_offset: 0, legacy_form: None },
+            InlineToken::InstrText { text: "IF 1 = 1 \"".to_owned(), style: ResolvedRunStyle::default() },
+            fld_simple("SET Chosen \"Yes\"", 22),
+            InlineToken::InstrText { text: "\" \"".to_owned(), style: ResolvedRunStyle::default() },
+            fld_simple("SET Skipped \"No\"", 24),
+            InlineToken::InstrText { text: "\"".to_owned(), style: ResolvedRunStyle::default() },
+            InlineToken::FldChar { kind: FldCharKind::Separate, style: ResolvedRunStyle::default(), node_id: NodeId(26), utf16_offset: 0, legacy_form: None },
+            InlineToken::FldChar { kind: FldCharKind::End, style: ResolvedRunStyle::default(), node_id: NodeId(27), utf16_offset: 0, legacy_form: None },
+            fld_simple("REF Chosen", 28),
+            fld_simple("REF Skipped", 29),
+        ]);
+
+        let mut rt = FieldEvalRuntime::default();
+        let pieces = eval_single_walked(tokens, &meta, &settlement, &mut rt, &opts, None, None);
+        assert_eq!(pieces_plain_text(&pieces), "gtgeltleneeqeeneqne2wildq10HIYes");
+        assert_eq!(rt.set_variables.get("Chosen").map(String::as_str), Some("Yes"));
+        assert!(!rt.set_variables.contains_key("Skipped") && !rt.set_variables.contains_key("skipped"));
+
+        // Nested complex fields bounded at MAX_FIELD_EXPANSION_DEPTH (16).
+        let mut deep_tokens = Vec::new();
+        for i in 0..=MAX_FIELD_EXPANSION_DEPTH + 1 {
+            deep_tokens.push(InlineToken::FldChar {
+                kind: FldCharKind::Begin,
+                style: ResolvedRunStyle::default(),
+                node_id: NodeId(100 + i as u64),
+                utf16_offset: 0,
+                legacy_form: None,
+            });
+            deep_tokens.push(InlineToken::InstrText {
+                text: "QUOTE \"".to_owned(),
+                style: ResolvedRunStyle::default(),
+            });
+        }
+        deep_tokens.push(InlineToken::InstrText {
+            text: "deep".to_owned(),
+            style: ResolvedRunStyle::default(),
+        });
+        for i in 0..=MAX_FIELD_EXPANSION_DEPTH + 1 {
+            deep_tokens.push(InlineToken::InstrText {
+                text: "\"".to_owned(),
+                style: ResolvedRunStyle::default(),
+            });
+            deep_tokens.push(InlineToken::FldChar {
+                kind: FldCharKind::End,
+                style: ResolvedRunStyle::default(),
+                node_id: NodeId(500 + i as u64),
+                utf16_offset: 0,
+                legacy_form: None,
+            });
+        }
+        let mut rt_deep = FieldEvalRuntime::default();
+        let deep_pieces = eval_single_walked(deep_tokens, &meta, &settlement, &mut rt_deep, &opts, None, None);
+        // Should not panic and outer levels bound gracefully.
+        let _ = pieces_plain_text(&deep_pieces);
+    }
+
+    #[test]
+    fn listnum_autonum_symbol_and_charformat_vs_mergeformat() {
+        let meta = PackageMetadata::default();
+        let settlement = FieldSettlementState::default();
+        let opts = crate::line_break::LayoutOptions::default();
+        let mut rt = FieldEvalRuntime::default();
+
+        let tokens = vec![
+            fld_simple("LISTNUM NumberDefault \\l 1", 1),
+            fld_simple("LISTNUM NumberDefault \\l 2", 2),
+            fld_simple("LISTNUM NumberDefault \\l 1 \\s 5", 3),
+            fld_simple("LISTNUM LegalDefault \\l 2", 4),
+            fld_simple("AUTONUM", 5),
+            fld_simple("AUTONUMLGL", 6),
+            fld_simple("AUTONUMOUT", 7),
+            fld_simple("SYMBOL 97 \\f \"Symbol\" \\s 14", 8),
+        ];
+        let pieces = eval_single_walked(tokens, &meta, &settlement, &mut rt, &opts, None, Some(2));
+        assert_eq!(pieces_plain_text(&pieces), "1)a)5)1.1.1.1.1.B.α");
+        assert!(matches!(pieces.last(), Some(ResolvedInlinePiece::Text { style, .. }) if (style.font_size_pt - 14.0).abs() < 0.01));
+
+        // CHARFORMAT vs MERGEFORMAT style preservation.
+        let mut instr_style = ResolvedRunStyle::default();
+        instr_style.font_size_pt = 18.0;
+        let mut cached_style = ResolvedRunStyle::default();
+        cached_style.font_size_pt = 9.0;
+
+        let cf_tokens = vec![
+            InlineToken::FldChar { kind: FldCharKind::Begin, style: instr_style.clone(), node_id: NodeId(10), utf16_offset: 0, legacy_form: None },
+            InlineToken::InstrText { text: "QUOTE \"abc\" \\* CHARFORMAT".to_owned(), style: instr_style.clone() },
+            InlineToken::FldChar { kind: FldCharKind::Separate, style: instr_style.clone(), node_id: NodeId(12), utf16_offset: 0, legacy_form: None },
+            InlineToken::Text { text: "old".to_owned(), style: cached_style.clone(), node_id: NodeId(13), utf16_start: 0, utf16_len: 3, hyperlink: None, vanish: false, bidi_dir: None, revision_decoration: None },
+            InlineToken::FldChar { kind: FldCharKind::End, style: instr_style.clone(), node_id: NodeId(14), utf16_offset: 0, legacy_form: None },
+        ];
+        let cf_pieces = eval_single_walked(cf_tokens, &meta, &settlement, &mut rt, &opts, None, None);
+        assert!(matches!(cf_pieces.first(), Some(ResolvedInlinePiece::Text { style, .. }) if (style.font_size_pt - 18.0).abs() < 0.01));
+
+        let mf_tokens = vec![
+            InlineToken::FldChar { kind: FldCharKind::Begin, style: instr_style.clone(), node_id: NodeId(20), utf16_offset: 0, legacy_form: None },
+            InlineToken::InstrText { text: "QUOTE \"abc\" \\* MERGEFORMAT".to_owned(), style: instr_style.clone() },
+            InlineToken::FldChar { kind: FldCharKind::Separate, style: instr_style.clone(), node_id: NodeId(22), utf16_offset: 0, legacy_form: None },
+            InlineToken::Text { text: "old".to_owned(), style: cached_style, node_id: NodeId(23), utf16_start: 0, utf16_len: 3, hyperlink: None, vanish: false, bidi_dir: None, revision_decoration: None },
+            InlineToken::FldChar { kind: FldCharKind::End, style: instr_style, node_id: NodeId(24), utf16_offset: 0, legacy_form: None },
+        ];
+        let mf_pieces = eval_single_walked(mf_tokens, &meta, &settlement, &mut rt, &opts, None, None);
+        assert!(matches!(mf_pieces.first(), Some(ResolvedInlinePiece::Text { style, .. }) if (style.font_size_pt - 9.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn full_layout_end_to_end_numwords_toa_eq_barcode_filesize_and_disallowed_fields() {
+        use rocx_store::WML_NS;
+
+        use super::DISALLOWED_FIELD_KEYWORDS;
+        use crate::line_break::{LayoutOptions, layout_document_full};
+        use crate::model::{BlockBox, InlineSpacerKind};
+
+        let mut ta_pages = String::new();
+        for p in 1..=5 {
+            ta_pages.push_str(&format!(
+                r#"<w:p><w:r><w:t>Case ref {p}</w:t></w:r><w:fldSimple w:instr='TA \l "Marbury v. Madison" \s "Marbury" \c 1 \b'/><w:r><w:br w:type="page"/></w:r></w:p>"#
+            ));
+        }
+        let blocked_flds: String = DISALLOWED_FIELD_KEYWORDS
+            .iter()
+            .map(|kw| format!(r#"<w:fldSimple w:instr="{kw} bad_payload"/>"#))
+            .collect();
+
+        let doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}">
+  <w:body>
+    <w:p><w:r><w:t xml:space="preserve">Words: </w:t></w:r><w:fldSimple w:instr="NUMWORDS"/><w:r><w:t xml:space="preserve"> Chars: </w:t></w:r><w:fldSimple w:instr="NUMCHARS"/></w:p>
+    <w:p><w:r><w:t xml:space="preserve">Bytes: </w:t></w:r><w:fldSimple w:instr="FILESIZE"/></w:p>
+    <w:p><w:fldSimple w:instr="TOA \c 1 \h \p"/></w:p>
+    <w:p><w:fldSimple w:instr="EQ \f(1,2)"/></w:p>
+    <w:p><w:fldSimple w:instr='DISPLAYBARCODE "https://rocx.example" QR \h 1440'/></w:p>
+    <w:p><w:fldSimple w:instr='BARCODE "123456" CODE128 \t'/></w:p>
+    <w:p>{blocked_flds}<w:r><w:t>SafeTail</w:t></w:r></w:p>
+    {ta_pages}
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+  </w:body>
+</w:document>"#
+        );
+        let styles = format!(
+            r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="24"/></w:rPr></w:style></w:styles>"#
+        );
+        let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+        let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+        let expected_bytes = pkg.to_bytes().expect("pkg bytes").len();
+        let measurer = crate::tests::bundled_measurer();
+        let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+            .expect("full layout");
+
+        let mut all_synth_text = String::new();
+        let mut math_boxes = 0usize;
+        let mut barcode_drawings = 0usize;
+        for page in layout.pages.iter() {
+            for col in page.columns.iter() {
+                for blk in col.blocks.iter() {
+                    if let BlockBox::Paragraph(p) = blk {
+                        for line in p.lines.iter() {
+                            for r in line.runs.iter() {
+                                if let Some(s) = r.synthetic_text() {
+                                    all_synth_text.push_str(s);
+                                    all_synth_text.push(' ');
+                                }
+                            }
+                            for sp in line.spacers.iter() {
+                                match &sp.kind {
+                                    InlineSpacerKind::Equation(Some(_)) => math_boxes += 1,
+                                    InlineSpacerKind::InlineDrawing(Some(db))
+                                        if !db.diagram_shapes.is_empty() =>
+                                    {
+                                        barcode_drawings += 1;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Body text words: "Words:", "Chars:", "Bytes:", "<filesize>", "SafeTail", and 5x ("Case", "ref", "{p}") => 5 + 15 = 20 words.
+        assert!(all_synth_text.contains("20"), "unexpected NUMWORDS in: {all_synth_text}");
+        assert!(all_synth_text.contains("70"), "unexpected NUMCHARS in: {all_synth_text}");
+        assert!(
+            all_synth_text.contains(&expected_bytes.to_string()),
+            "missing FILESIZE {expected_bytes} in: {all_synth_text}"
+        );
+        assert!(all_synth_text.contains("Cases"), "missing TOA category heading in: {all_synth_text}");
+        assert!(all_synth_text.contains("Marbury v. Madison"), "missing TOA entry in: {all_synth_text}");
+        assert!(all_synth_text.contains("passim"), "missing TOA passim in: {all_synth_text}");
+        assert!(!all_synth_text.contains("bad_payload"), "disallowed fields leaked into layout");
+        assert!(math_boxes >= 1, "expected EQ lowered to OMML MathBox");
+        assert_eq!(barcode_drawings, 2, "expected DISPLAYBARCODE and BARCODE rendered as DrawingBox.diagram_shapes");
     }
 }

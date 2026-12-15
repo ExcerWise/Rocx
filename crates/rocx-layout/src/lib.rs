@@ -14,6 +14,9 @@ pub mod compat;
 pub mod composer;
 pub mod drawing;
 pub(crate) mod ea_ornaments;
+pub mod field_eq;
+pub mod field_switches;
+pub mod field_toa;
 pub mod fields;
 pub mod header_footer;
 pub mod incremental;
@@ -49,9 +52,11 @@ pub use drawing::{
     probe_svg_dimensions,
 };
 pub use fields::{
-    CompiledIndexEntry, CompiledIndexGroup, CompiledIndexPageRef, FieldDateTime, FieldKind,
-    FieldSettlementState, IndexSpec, PackageMetadata, TocSpec, build_alphabetical_index_entries,
-    format_index_paragraphs, parse_index_spec, parse_toc_spec,
+    CollectedTaEntry, CollectedTaField, CompiledIndexEntry, CompiledIndexGroup,
+    CompiledIndexPageRef, CompiledToaEntry, CompiledToaGroup, EqNode, FieldCaseTransform,
+    FieldDateTime, FieldKind, FieldPreserveFormat, FieldSettlementState, GeneralFieldSwitches,
+    IndexSpec, PackageMetadata, ToaSpec, TocSpec, build_alphabetical_index_entries,
+    build_toa_entries, format_index_paragraphs, parse_index_spec, parse_toa_spec, parse_toc_spec,
 };
 pub use incremental::{
     IncrementalLayoutCache, IncrementalLayoutStats, layout_document_incremental,

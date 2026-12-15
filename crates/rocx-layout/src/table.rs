@@ -40,6 +40,7 @@ pub(crate) struct TablePassServices<'a> {
     pub(crate) bibliography: &'a rocx_store::BibliographyStore,
     pub(crate) hyphenation: HyphenationSettings,
     pub(crate) hyphenators: &'a HyphenatorRegistry,
+    pub(crate) package_byte_size: Option<u64>,
     pub(crate) prev_settlement: &'a FieldSettlementState,
     pub(crate) note_marks: Option<&'a ResolvedNoteMarks>,
     pub(crate) active_note_id: Option<(bool, i32)>,
@@ -48,6 +49,7 @@ pub(crate) struct TablePassServices<'a> {
     pub(crate) section_spec: &'a SectionSpec,
     pub(crate) numbering: &'a mut NumberingResolver,
     pub(crate) seq_counters: &'a mut BTreeMap<String, u32>,
+    pub(crate) field_runtime: &'a mut crate::fields::FieldEvalRuntime,
     pub(crate) proof_chunks: &'a mut Vec<(NodeId, Vec<ProofChunkSpec>)>,
 }
 
@@ -3625,6 +3627,9 @@ mod row_pagination {
         tc_entries: Vec<(String, u8, Option<String>)>,
         xe_entries: Vec<crate::fields::CollectedXeField>,
         seq_entries: Vec<(String, u32)>,
+        ta_entries: Vec<crate::fields::CollectedTaField>,
+        self_stat_words: u64,
+        self_stat_chars: u64,
         citation_positions: Vec<(usize, String)>,
     }
 
@@ -3695,6 +3700,30 @@ mod row_pagination {
                     }
                 }
             }
+        }
+
+        pub(crate) fn count_body_words_and_chars(&self) -> (u64, u64) {
+            let mut words = 0u64;
+            let mut chars = 0u64;
+            for row in &self.cell_blocks {
+                for cell in row {
+                    for blk in cell {
+                        match blk {
+                            CellBuiltBlock::Paragraph(p) => {
+                                let (w, c) = p.body_words_and_chars();
+                                words = words.saturating_add(w);
+                                chars = chars.saturating_add(c);
+                            }
+                            CellBuiltBlock::NestedTable(nt) => {
+                                let (w, c) = nt.count_body_words_and_chars();
+                                words = words.saturating_add(w);
+                                chars = chars.saturating_add(c);
+                            }
+                        }
+                    }
+                }
+            }
+            (words, chars)
         }
 
         pub(crate) fn collect_citation_tags(&self, out: &mut Vec<String>) {
@@ -3916,6 +3945,7 @@ mod row_pagination {
         let mut extra_xe = Vec::new();
         let mut extra_seq = Vec::new();
         let mut extra_citations = Vec::new();
+        let outline_level = pre.outline_level;
         let mut eval_ctx = FieldEvalCtx {
             metadata: services.metadata,
             settlement: services.prev_settlement,
@@ -3933,9 +3963,17 @@ mod row_pagination {
             table_formula_results: (!formula_results.is_empty()).then_some(formula_results),
             bibliography: Some(services.bibliography),
             extra_citation_tags: &mut extra_citations,
+            user_identity: services.options.user_identity,
+            user_address: services.options.user_address,
+            package_byte_size: services.package_byte_size,
+            current_outline_level: outline_level,
+            runtime: services.field_runtime,
         };
         let (pieces, citation_positions) =
             resolve_paragraph_tokens_with_citation_positions(&pre.walked, &mut eval_ctx);
+        let extra_ta = std::mem::take(&mut services.field_runtime.extra_ta_entries);
+        let self_stat_words = std::mem::take(&mut services.field_runtime.self_stat_words);
+        let self_stat_chars = std::mem::take(&mut services.field_runtime.self_stat_chars);
         CellRawItem::Paragraph(Box::new(CellRawParagraph {
             pre,
             pieces,
@@ -3943,6 +3981,9 @@ mod row_pagination {
             tc_entries: extra_tc,
             xe_entries: extra_xe,
             seq_entries: extra_seq,
+            ta_entries: extra_ta,
+            self_stat_words,
+            self_stat_chars,
             citation_positions,
         }))
     }
@@ -4328,6 +4369,7 @@ mod row_pagination {
                         bibliography: services.bibliography,
                         hyphenation: services.hyphenation,
                         hyphenators: services.hyphenators,
+                        package_byte_size: services.package_byte_size,
                     };
                     let cell_page_info = default_page_info(
                         services.prev_settlement,
@@ -4352,6 +4394,9 @@ mod row_pagination {
                         tc_entries: raw.tc_entries.clone(),
                         xe_entries: raw.xe_entries.clone(),
                         seq_entries: raw.seq_entries.clone(),
+                        ta_entries: raw.ta_entries.clone(),
+                        self_stat_words: raw.self_stat_words,
+                        self_stat_chars: raw.self_stat_chars,
                         citation_positions: raw.citation_positions.clone(),
                         col_width: para_col_w,
                         cascade: services.cascade,
@@ -4385,6 +4430,9 @@ mod row_pagination {
                                 tc_entries: raw.tc_entries,
                                 xe_entries: raw.xe_entries,
                                 seq_entries: raw.seq_entries,
+                                ta_entries: raw.ta_entries,
+                                self_stat_words: raw.self_stat_words,
+                                self_stat_chars: raw.self_stat_chars,
                                 citation_positions: raw.citation_positions,
                                 col_width: inner_w,
                                 cascade: services.cascade,

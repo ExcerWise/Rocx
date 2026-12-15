@@ -1666,13 +1666,12 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
-fn append_vector_label_path(
-    svg: &mut String,
+fn collect_vector_label_rects(
     text: &str,
     center_x: f64,
     top_y: f64,
     cell_px: f64,
-    fg_hex: &str,
+    out: &mut Vec<(f64, f64, f64, f64)>,
 ) {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() || cell_px <= 0.0 {
@@ -1681,8 +1680,6 @@ fn append_vector_label_path(
     let advance = 6.0 * cell_px;
     let total_w = chars.len() as f64 * advance - cell_px;
     let start_x = center_x - total_w * 0.5;
-    let mut d = String::new();
-
     for (ci, ch) in chars.iter().enumerate() {
         let rows = glyph_5x7(*ch);
         let gx = start_x + ci as f64 * advance;
@@ -1700,18 +1697,47 @@ fn append_vector_label_path(
                 }
                 let rx = gx + f64::from(run_start) * cell_px;
                 let rw = f64::from(col - run_start) * cell_px;
-                let _ = write!(d, "M{rx:.3} {py:.3}h{rw:.3}v{cell_px:.3}h-{rw:.3}z",);
+                out.push((rx, py, rw, cell_px));
             }
         }
     }
-    if !d.is_empty() {
-        let _ = write!(svg, r##"<path d="{d}" fill="#{fg_hex}"/>"##);
+}
+
+fn append_rects_svg_path(svg: &mut String, rects: &[(f64, f64, f64, f64)], fg_hex: &str) {
+    if rects.is_empty() {
+        return;
     }
+    let mut d = String::new();
+    for &(rx, py, rw, rh) in rects {
+        let _ = write!(d, "M{rx:.3} {py:.3}h{rw:.3}v{rh:.3}h-{rw:.3}z");
+    }
+    let _ = write!(svg, r##"<path d="{d}" fill="#{fg_hex}"/>"##);
 }
 
 // ---------------------------------------------------------------------------
-// Offline SVG Renderer
+// Offline Vector Geometry & SVG Renderer
 // ---------------------------------------------------------------------------
+
+/// Offline vector barcode/QR geometry in viewBox coordinates plus target typographic point bounds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarcodeVectorGeometry {
+    /// Logical coordinate width.
+    pub view_width: f64,
+    /// Logical coordinate height.
+    pub view_height: f64,
+    /// Target physical width in points (`width_emu / 12700`).
+    pub width_pt: f64,
+    /// Target physical height in points (`height_emu / 12700`).
+    pub height_pt: f64,
+    /// Normalized 6-digit uppercase RGB foreground hex color.
+    pub fg_hex: String,
+    /// Optional 6-digit uppercase RGB background hex color.
+    pub bg_hex: Option<String>,
+    /// Foreground module/bar rectangles `(x, y, w, h)` in viewBox units.
+    pub rects: Vec<(f64, f64, f64, f64)>,
+    /// Vector-stroked human-readable label glyph rectangles `(x, y, w, h)` in viewBox units.
+    pub label_rects: Vec<(f64, f64, f64, f64)>,
+}
 
 fn emu_to_svg_px(width_emu: i64, height_emu: i64) -> (f64, f64) {
     let raw_w = (width_emu as f64 / EMU_PER_INCH) * SVG_DPI;
@@ -1725,24 +1751,7 @@ fn emu_to_svg_px(width_emu: i64, height_emu: i64) -> (f64, f64) {
     }
 }
 
-fn start_svg(vw: f64, vh: f64, width_px: f64, height_px: f64, bg_hex: Option<&str>) -> String {
-    let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vw:.3} {vh:.3}" width="{width_px:.2}" height="{height_px:.2}">"#,
-    );
-    if let Some(bg) = bg_hex {
-        let _ = write!(
-            svg,
-            r##"<rect x="0" y="0" width="{vw:.3}" height="{vh:.3}" fill="#{bg}"/>"##
-        );
-    }
-    svg
-}
-
-fn render_qr_svg(
-    spec: &BarcodeSpec,
-    fg_hex: &str,
-    bg_hex: Option<&str>,
-) -> Result<String, StoreRejection> {
+fn build_qr_geometry(spec: &BarcodeSpec) -> Result<BarcodeVectorGeometry, StoreRejection> {
     let qr = encode_qr_matrix(spec.payload.as_bytes(), spec.ec_level)?;
     let quiet = 4usize;
     let vw = (qr.size + quiet * 2) as f64;
@@ -1771,9 +1780,8 @@ fn render_qr_svg(
         cell_px * 7.0 + 1.5
     };
     let vh = vw + text_zone;
-    let (w_px, h_px) = emu_to_svg_px(spec.width_emu, spec.height_emu);
-    let mut svg = start_svg(vw, vh, w_px, h_px, bg_hex);
 
+    let mut rects = Vec::new();
     for r in 0..qr.size {
         let mut c = 0usize;
         while c < qr.size {
@@ -1785,31 +1793,38 @@ fn render_qr_svg(
             while c < qr.size && qr.module(r, c) {
                 c += 1;
             }
-            let x = start_c + quiet;
-            let y = r + quiet;
-            let w = c - start_c;
-            let _ = write!(
-                svg,
-                r##"<rect x="{x}" y="{y}" width="{w}" height="1" fill="#{fg_hex}"/>"##
-            );
+            rects.push((
+                (start_c + quiet) as f64,
+                (r + quiet) as f64,
+                (c - start_c) as f64,
+                1.0,
+            ));
         }
     }
 
+    let mut label_rects = Vec::new();
     if !label_str.is_empty() {
-        append_vector_label_path(&mut svg, &label_str, vw * 0.5, vw - 0.5, cell_px, fg_hex);
+        collect_vector_label_rects(&label_str, vw * 0.5, vw - 0.5, cell_px, &mut label_rects);
     }
-    svg.push_str("</svg>");
-    Ok(svg)
+
+    Ok(BarcodeVectorGeometry {
+        view_width: vw,
+        view_height: vh,
+        width_pt: spec.width_emu as f64 / 12_700.0,
+        height_pt: spec.height_emu as f64 / 12_700.0,
+        fg_hex: spec.fg_hex.clone(),
+        bg_hex: spec.bg_hex.clone(),
+        rects,
+        label_rects,
+    })
 }
 
-fn render_1d_bars_svg(
+fn build_1d_bars_geometry(
     total_modules: usize,
     bars: &[(usize, usize, bool)],
     label_groups: &[(&str, f64, f64)],
     spec: &BarcodeSpec,
-    fg_hex: &str,
-    bg_hex: Option<&str>,
-) -> String {
+) -> BarcodeVectorGeometry {
     let vw = total_modules as f64;
     let aspect = (spec.height_emu as f64 / spec.width_emu as f64).clamp(0.18, 2.0);
     let vh = (vw * aspect).clamp(26.0, vw * 2.0);
@@ -1827,16 +1842,15 @@ fn render_1d_bars_svg(
         0.0
     };
 
-    let (w_px, h_px) = emu_to_svg_px(spec.width_emu, spec.height_emu);
-    let mut svg = start_svg(vw, vh, w_px, h_px, bg_hex);
-    for &(x, w, is_guard) in bars {
-        let h = if is_guard { bar_h + guard_extra } else { bar_h };
-        let _ = write!(
-            svg,
-            r##"<rect x="{x}" y="{top_pad:.3}" width="{w}" height="{h:.3}" fill="#{fg_hex}"/>"##
-        );
-    }
+    let rects = bars
+        .iter()
+        .map(|&(x, w, is_guard)| {
+            let h = if is_guard { bar_h + guard_extra } else { bar_h };
+            (x as f64, top_pad, w as f64, h)
+        })
+        .collect();
 
+    let mut label_rects = Vec::new();
     if spec.show_human_text {
         let label_top = top_pad + bar_h + (text_h * 0.18);
         for &(text, center_x, max_w) in label_groups {
@@ -1845,31 +1859,40 @@ fn render_1d_bars_svg(
             let max_cell_h = (text_h * 0.72) / 7.0;
             let max_cell_w = max_w / units;
             let cell_px = max_cell_h.min(max_cell_w).clamp(0.35, 1.5);
-            append_vector_label_path(&mut svg, text, center_x, label_top, cell_px, fg_hex);
+            collect_vector_label_rects(text, center_x, label_top, cell_px, &mut label_rects);
         }
     }
-    svg.push_str("</svg>");
-    svg
+
+    BarcodeVectorGeometry {
+        view_width: vw,
+        view_height: vh,
+        width_pt: spec.width_emu as f64 / 12_700.0,
+        height_pt: spec.height_emu as f64 / 12_700.0,
+        fg_hex: spec.fg_hex.clone(),
+        bg_hex: spec.bg_hex.clone(),
+        rects,
+        label_rects,
+    }
 }
 
-/// Validates `spec` and renders a strictly offline SVG (`<svg xmlns="http://www.w3.org/2000/svg" ...>`).
-pub fn render_barcode_svg(spec: &BarcodeSpec) -> Result<String, StoreRejection> {
+/// Validates `spec` and computes offline vector rectangle geometry for layout and rendering.
+pub fn encode_barcode_vector_geometry(
+    spec: &BarcodeSpec,
+) -> Result<BarcodeVectorGeometry, StoreRejection> {
     let clean = spec.normalized()?;
     match clean.symbology {
-        BarcodeSymbology::QrCode => render_qr_svg(&clean, &clean.fg_hex, clean.bg_hex.as_deref()),
+        BarcodeSymbology::QrCode => build_qr_geometry(&clean),
         BarcodeSymbology::Code128 => {
             let (total_w, raw_bars) = encode_code128_bars(&clean.payload)?;
             let bars: Vec<(usize, usize, bool)> =
                 raw_bars.into_iter().map(|(x, w)| (x, w, false)).collect();
             let center = total_w as f64 * 0.5;
             let avail_w = (total_w.saturating_sub(20)) as f64;
-            Ok(render_1d_bars_svg(
+            Ok(build_1d_bars_geometry(
                 total_w,
                 &bars,
                 &[(&clean.payload, center, avail_w)],
                 &clean,
-                &clean.fg_hex,
-                clean.bg_hex.as_deref(),
             ))
         }
         BarcodeSymbology::Ean13 => {
@@ -1878,8 +1901,7 @@ pub fn render_barcode_svg(spec: &BarcodeSpec) -> Result<String, StoreRejection> 
             let d0 = &full[0..1];
             let left_grp = &full[1..7];
             let right_grp = &full[7..13];
-            // Left quiet: 0..11, Left guard: 11..14, Left 6 digits: 14..56, Center: 56..61, Right 6: 61..103.
-            Ok(render_1d_bars_svg(
+            Ok(build_1d_bars_geometry(
                 ean.total_w,
                 &ean.bars,
                 &[
@@ -1888,8 +1910,6 @@ pub fn render_barcode_svg(spec: &BarcodeSpec) -> Result<String, StoreRejection> 
                     (right_grp, 82.0, 39.0),
                 ],
                 &clean,
-                &clean.fg_hex,
-                clean.bg_hex.as_deref(),
             ))
         }
         BarcodeSymbology::Code39 => {
@@ -1899,16 +1919,51 @@ pub fn render_barcode_svg(spec: &BarcodeSpec) -> Result<String, StoreRejection> 
             let label = format!("*{}*", clean.payload);
             let center = total_w as f64 * 0.5;
             let avail_w = (total_w.saturating_sub(20)) as f64;
-            Ok(render_1d_bars_svg(
+            Ok(build_1d_bars_geometry(
                 total_w,
                 &bars,
                 &[(&label, center, avail_w)],
                 &clean,
-                &clean.fg_hex,
-                clean.bg_hex.as_deref(),
             ))
         }
     }
+}
+
+fn start_svg(vw: f64, vh: f64, width_px: f64, height_px: f64, bg_hex: Option<&str>) -> String {
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vw:.3} {vh:.3}" width="{width_px:.2}" height="{height_px:.2}">"#,
+    );
+    if let Some(bg) = bg_hex {
+        let _ = write!(
+            svg,
+            r##"<rect x="0" y="0" width="{vw:.3}" height="{vh:.3}" fill="#{bg}"/>"##
+        );
+    }
+    svg
+}
+
+/// Validates `spec` and renders a strictly offline SVG (`<svg xmlns="http://www.w3.org/2000/svg" ...>`).
+pub fn render_barcode_svg(spec: &BarcodeSpec) -> Result<String, StoreRejection> {
+    let clean = spec.normalized()?;
+    let geom = encode_barcode_vector_geometry(&clean)?;
+    let (w_px, h_px) = emu_to_svg_px(clean.width_emu, clean.height_emu);
+    let mut svg = start_svg(
+        geom.view_width,
+        geom.view_height,
+        w_px,
+        h_px,
+        geom.bg_hex.as_deref(),
+    );
+    for &(x, y, w, h) in &geom.rects {
+        let _ = write!(
+            svg,
+            r##"<rect x="{x}" y="{y:.3}" width="{w}" height="{h:.3}" fill="#{}"/>"##,
+            geom.fg_hex
+        );
+    }
+    append_rects_svg_path(&mut svg, &geom.label_rects, &geom.fg_hex);
+    svg.push_str("</svg>");
+    Ok(svg)
 }
 
 // ---------------------------------------------------------------------------
@@ -2247,5 +2302,61 @@ mod tests {
         .expect("render with # hex");
         assert!(svg.contains(r##"fill="#AABBCC""##));
         assert!(svg.contains(r##"fill="#112233""##));
+    }
+
+    #[test]
+    fn encode_barcode_vector_geometry_covers_qr_and_1d_variants() {
+        use super::encode_barcode_vector_geometry;
+
+        let base = BarcodeSpec::default();
+        let qr = encode_barcode_vector_geometry(&base).expect("qr vector geometry");
+        assert!((qr.width_pt - 144.0).abs() < 0.01);
+        assert!((qr.height_pt - 144.0).abs() < 0.01);
+        assert!(!qr.rects.is_empty());
+        assert!(!qr.label_rects.is_empty());
+
+        let qr_no_label = encode_barcode_vector_geometry(&BarcodeSpec {
+            show_human_text: false,
+            ..base.clone()
+        })
+        .expect("qr without label");
+        assert!(qr_no_label.label_rects.is_empty());
+
+        let code128 = encode_barcode_vector_geometry(&BarcodeSpec {
+            symbology: BarcodeSymbology::Code128,
+            payload: "ABC-1234".to_owned(),
+            fg_hex: "#123456".to_owned(),
+            bg_hex: None,
+            show_human_text: true,
+            width_emu: 1_828_800,
+            height_emu: 914_400,
+            ..base.clone()
+        })
+        .expect("code128 geometry");
+        assert_eq!(code128.fg_hex, "123456");
+        assert_eq!(code128.bg_hex, None);
+        assert!((code128.width_pt - 144.0).abs() < 0.01);
+        assert!(!code128.rects.is_empty());
+        assert!(!code128.label_rects.is_empty());
+
+        let code39_no_label = encode_barcode_vector_geometry(&BarcodeSpec {
+            symbology: BarcodeSymbology::Code39,
+            payload: "ROC X".to_owned(),
+            show_human_text: false,
+            ..base.clone()
+        })
+        .expect("code39 geometry");
+        assert!(!code39_no_label.rects.is_empty());
+        assert!(code39_no_label.label_rects.is_empty());
+
+        let ean13 = encode_barcode_vector_geometry(&BarcodeSpec {
+            symbology: BarcodeSymbology::Ean13,
+            payload: "4006381333931".to_owned(),
+            show_human_text: true,
+            ..base
+        })
+        .expect("ean13 geometry");
+        assert!(!ean13.rects.is_empty());
+        assert!(!ean13.label_rects.is_empty());
     }
 }

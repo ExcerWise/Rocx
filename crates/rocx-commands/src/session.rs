@@ -7235,6 +7235,7 @@ fn collect_tree_op_target_ids(op: &TreeDocOp, out: &mut Vec<NodeId>) {
         | TreeDocOp::SetSectionPageNumberStart { .. }
         | TreeDocOp::DeleteBookmark { .. }
         | TreeDocOp::RefreshFieldResults { .. }
+        | TreeDocOp::SetDocVariable { .. }
         | TreeDocOp::SetTrackRevisions { .. }
         | TreeDocOp::AcceptRevisionIds { .. }
         | TreeDocOp::RejectRevisionIds { .. }

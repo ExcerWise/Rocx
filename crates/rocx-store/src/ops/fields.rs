@@ -28,6 +28,7 @@ use crate::ops::{
     validate_non_empty_xml,
 };
 use crate::package::OoxmlPackage;
+use crate::package_edit::{settings_part_id, upsert_settings_element};
 use crate::revision_view::project_final_paragraph_text;
 use crate::store::is_paragraph_forms_protected;
 use crate::table_formula::{
@@ -58,7 +59,7 @@ const DISALLOWED_FIELD_KEYWORDS: [&str; 14] = [
     "PRIVATE",
 ];
 
-const ALLOWED_SAFE_FIELD_KEYWORDS: [&str; 30] = [
+const ALLOWED_SAFE_FIELD_KEYWORDS: [&str; 53] = [
     "PAGE",
     "NUMPAGES",
     "SECTIONPAGES",
@@ -76,6 +77,8 @@ const ALLOWED_SAFE_FIELD_KEYWORDS: [&str; 30] = [
     "TC",
     "XE",
     "INDEX",
+    "TA",
+    "TOA",
     "CITATION",
     "BIBLIOGRAPHY",
     "DATE",
@@ -83,11 +86,32 @@ const ALLOWED_SAFE_FIELD_KEYWORDS: [&str; 30] = [
     "CREATEDATE",
     "SAVEDATE",
     "PRINTDATE",
+    "EDITTIME",
+    "REVNUM",
+    "FILESIZE",
+    "TEMPLATE",
+    "NUMWORDS",
+    "NUMCHARS",
     "FILENAME",
     "AUTHOR",
     "TITLE",
     "SUBJECT",
+    "KEYWORDS",
+    "LASTSAVEDBY",
+    "COMMENTS",
     "DOCPROPERTY",
+    "DOCVARIABLE",
+    "USERNAME",
+    "USERINITIALS",
+    "USERADDRESS",
+    "IF",
+    "COMPARE",
+    "SET",
+    "QUOTE",
+    "SYMBOL",
+    "EQ",
+    "DISPLAYBARCODE",
+    "BARCODE",
     "HYPERLINK",
 ];
 
@@ -274,7 +298,18 @@ pub fn field_switch_takes_value(field_kw: &str, sw: &str) -> bool {
             lower.as_str(),
             "\\l" | "\\p" | "\\f" | "\\s" | "\\v" | "\\m"
         ),
-        // In STYLEREF / REF / PAGEREF / DOCPROPERTY, \l, \p, \n are valueless flags.
+        "TA" => matches!(lower.as_str(), "\\c" | "\\l" | "\\s" | "\\r"),
+        "TOA" => matches!(
+            lower.as_str(),
+            "\\c" | "\\d" | "\\e" | "\\g" | "\\l" | "\\s"
+        ),
+        "LISTNUM" => matches!(lower.as_str(), "\\l" | "\\s"),
+        "SYMBOL" => matches!(lower.as_str(), "\\f" | "\\s"),
+        "DISPLAYBARCODE" | "BARCODE" => matches!(
+            lower.as_str(),
+            "\\b" | "\\f" | "\\h" | "\\p" | "\\q" | "\\r" | "\\s"
+        ),
+        // In STYLEREF / REF / PAGEREF / DOCPROPERTY / TEMPLATE / FILESIZE, \l, \p, \n, \k, \m are valueless flags.
         _ => false,
     }
 }
@@ -4990,10 +5025,196 @@ pub(crate) fn apply_field_op(
             default_text,
             alloc,
         ),
+        TreeDocOp::SetDocVariable { name, value } => {
+            apply_set_doc_variable(pkg, name, value.as_deref(), alloc)
+        }
         _ => Err(StoreRejection::InvalidOperation(
             "unexpected non-field op in apply_field_op".to_owned(),
         )),
     }
+}
+
+const MAX_DOC_VAR_NAME_BYTES: usize = 255;
+const MAX_DOC_VAR_VALUE_BYTES: usize = 65_536;
+const MAX_DOC_VARS_COUNT: usize = 4_096;
+
+fn doc_var_attr_wml_or_none<'a>(elem: &'a OoxmlElement, local: &str) -> Option<&'a str> {
+    elem.wml_attr(local)
+        .or_else(|| elem.attr(&XmlNamespace::None, local))
+}
+
+fn collect_doc_vars_from_ooxml(root: &OoxmlElement, out: &mut BTreeMap<String, String>) {
+    let Some(doc_vars) = root
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("docVars") || e.local_name.as_ref() == "docVars")
+    else {
+        return;
+    };
+    for node in &doc_vars.children {
+        if out.len() >= MAX_DOC_VARS_COUNT {
+            break;
+        }
+        let Some(var) = node.as_element() else {
+            continue;
+        };
+        if !(var.is_wml("docVar") || var.local_name.as_ref() == "docVar") {
+            continue;
+        }
+        let Some(name) = doc_var_attr_wml_or_none(var, "name").map(str::trim) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let val = doc_var_attr_wml_or_none(var, "val").unwrap_or("");
+        out.insert(name.to_owned(), val.to_owned());
+    }
+}
+
+/// Reads `<w:docVars><w:docVar w:name="..." w:val="..."/></w:docVars>` from `word/settings.xml`,
+/// handling both modeled XML parts and raw XML parts cleanly.
+#[must_use]
+pub fn read_doc_variables(pkg: &OoxmlPackage) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let settings_id = settings_part_id(pkg)
+        .or_else(|| PartId::new("word/settings.xml").ok());
+    if let Some(ref pid) = settings_id {
+        if let Some(part) = pkg.part(pid) {
+            collect_doc_vars_from_ooxml(&part.root, &mut out);
+            return out;
+        }
+        if let Some(raw_bytes) = pkg.raw_part(pid)
+            && let Ok(raw_root) = read_xml_bounded(raw_bytes, &ResourceLimits::DEFAULT)
+        {
+            let mut warnings = WarningCollector::new(ResourceLimits::DEFAULT.max_warnings);
+            if let Ok(part) = build_ooxml_part(
+                pid.clone(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+                &raw_root,
+                &mut warnings,
+            ) {
+                collect_doc_vars_from_ooxml(&part.root, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn validate_doc_var_name(name: &str) -> Result<String, StoreRejection> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_DOC_VAR_NAME_BYTES
+        || !is_valid_xml_text(trimmed)
+        || trimmed.contains(['\r', '\n'])
+    {
+        return Err(StoreRejection::InvalidArgs(
+            "document variable name must be non-empty XML 1.0 text (<= 255 bytes) without line breaks".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_doc_var_value(value: &str) -> Result<(), StoreRejection> {
+    if value.len() > MAX_DOC_VAR_VALUE_BYTES || !is_valid_xml_text(value) {
+        return Err(StoreRejection::InvalidArgs(
+            "document variable value must be valid XML 1.0 text (<= 65536 bytes)".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn build_doc_vars_element(
+    vars: &[(String, String)],
+    builder: &WmlBuilder,
+    alloc: &mut NodeIdAllocator,
+) -> OoxmlElement {
+    let children = vars
+        .iter()
+        .map(|(k, v)| {
+            OoxmlNode::Element(builder.elem(
+                alloc.alloc(),
+                NodeKind::Generic,
+                "docVar",
+                vec![
+                    builder.attr("name", k.as_str()),
+                    builder.attr("val", v.as_str()),
+                ],
+                Vec::new(),
+            ))
+        })
+        .collect();
+    Arc::try_unwrap(builder.elem(
+        alloc.alloc(),
+        NodeKind::Generic,
+        "docVars",
+        Vec::new(),
+        children,
+    ))
+    .unwrap_or_else(|arc| (*arc).clone())
+}
+
+/// Inserts, updates, or removes a `<w:docVar>` entry inside `word/settings.xml`.
+pub fn set_doc_variable(
+    pkg: &mut OoxmlPackage,
+    name: &str,
+    value: Option<&str>,
+    alloc: &mut NodeIdAllocator,
+) -> Result<(), StoreRejection> {
+    let _ = apply_set_doc_variable(pkg, name, value, alloc)?;
+    Ok(())
+}
+
+fn apply_set_doc_variable(
+    pkg: &mut OoxmlPackage,
+    name: &str,
+    value: Option<&str>,
+    alloc: &mut NodeIdAllocator,
+) -> Result<AppliedOpSummary, StoreRejection> {
+    let clean_name = validate_doc_var_name(name)?;
+    if let Some(v) = value {
+        validate_doc_var_value(v)?;
+    }
+
+    let mut existing: Vec<(String, String)> = read_doc_variables(pkg).into_iter().collect();
+    if let Some(v) = value {
+        if let Some(slot) = existing
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&clean_name))
+        {
+            slot.0 = clean_name;
+            slot.1 = v.to_owned();
+        } else {
+            if existing.len() >= MAX_DOC_VARS_COUNT {
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "document variable count exceeds limit ({MAX_DOC_VARS_COUNT})"
+                )));
+            }
+            existing.push((clean_name, v.to_owned()));
+        }
+    } else {
+        existing.retain(|(k, _)| !k.eq_ignore_ascii_case(&clean_name));
+    }
+
+    let builder = settings_part_id(pkg)
+        .and_then(|pid| pkg.part(&pid))
+        .map_or_else(|| WmlBuilder::for_part(pkg.main_part()), WmlBuilder::for_part);
+    let next_elem = (!existing.is_empty()).then(|| build_doc_vars_element(&existing, &builder, alloc));
+    let outcome = upsert_settings_element(pkg, "docVars", next_elem)
+        .map_err(|err| StoreRejection::InvalidOperation(err.to_string()))?;
+    let touched_parts = outcome
+        .settings_part_id
+        .into_iter()
+        .chain(outcome.rels_part_id)
+        .collect();
+    Ok(AppliedOpSummary {
+        impact: ImpactClass::Global,
+        dirty_nodes: Vec::new(),
+        created_nodes: Vec::new(),
+        deleted_nodes: Vec::new(),
+        touched_parts,
+    })
 }
 
 #[cfg(test)]
@@ -7338,5 +7559,121 @@ mod tests {
             find_element_in_part(store.package().main_part(), eq_id).expect("inline eq");
         assert_eq!(inline_eq.local_name.as_ref(), "oMath");
         validate_part(store.package().main_part()).expect("valid inline linear equation");
+    }
+
+    #[test]
+    fn task_5_1_safe_keywords_allowed_and_disallowed_keywords_blocked() {
+        use super::DISALLOWED_FIELD_KEYWORDS;
+
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let mut store = TreeDocumentStore::new(pkg_from_doc_xml(&doc));
+        let pid = store.index().paragraphs()[0];
+
+        let new_safe_instrs = [
+            "IF 1 = 1 \"Yes\" \"No\"",
+            "COMPARE 2 > 1",
+            "SET Flag \"Ok\"",
+            "DOCVARIABLE ProjectCode",
+            "QUOTE \"hello\"",
+            "NUMWORDS",
+            "NUMCHARS",
+            "EDITTIME",
+            "REVNUM",
+            "FILESIZE \\k",
+            "TEMPLATE \\p",
+            "PRINTDATE \\@ \"yyyy-MM-dd\"",
+            "USERNAME",
+            "USERINITIALS",
+            "USERADDRESS",
+            "TA \\l \"Roe v. Wade\" \\c 1",
+            "TOA \\c 1 \\h \\p",
+            "LISTNUM LegalDefault \\l 2 \\s 1",
+            "AUTONUM",
+            "AUTONUMLGL \\e",
+            "AUTONUMOUT",
+            "SYMBOL 65 \\f \"Symbol\" \\s 12 \\a",
+            "EQ \\f(1,2)",
+            "DISPLAYBARCODE \"https://example.com\" QR",
+            "BARCODE \"123456\" CODE128",
+        ];
+        for instr in new_safe_instrs {
+            store
+                .transact([TreeDocOp::InsertComplexField {
+                    paragraph_id: pid,
+                    offset: 0,
+                    instruction: instr.to_owned(),
+                    result: Some("x".to_owned()),
+                }])
+                .unwrap_or_else(|e| panic!("expected safe field {instr:?} to be allowed, got {e:?}"));
+        }
+
+        for blocked in DISALLOWED_FIELD_KEYWORDS {
+            let err = store.transact([TreeDocOp::InsertComplexField {
+                paragraph_id: pid,
+                offset: 0,
+                instruction: format!("{blocked} payload"),
+                result: None,
+            }]);
+            assert!(
+                matches!(err, Err(StoreRejection::InvalidArgs(_))),
+                "disallowed keyword {blocked} must be rejected, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn doc_variables_round_trip_via_store_op_and_undo_redo() {
+        use super::read_doc_variables;
+
+        let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+        let mut store = TreeDocumentStore::new(pkg_from_doc_xml(&doc));
+        assert!(read_doc_variables(store.package()).is_empty());
+
+        store
+            .transact([TreeDocOp::SetDocVariable {
+                name: "Client".to_owned(),
+                value: Some("Northwind".to_owned()),
+            }])
+            .expect("set Client docVar");
+        assert_eq!(
+            read_doc_variables(store.package()).get("Client").map(String::as_str),
+            Some("Northwind")
+        );
+
+        store
+            .transact([TreeDocOp::SetDocVariable {
+                name: "Client".to_owned(),
+                value: Some("Contoso".to_owned()),
+            }])
+            .expect("update Client docVar");
+        assert_eq!(
+            read_doc_variables(store.package()).get("Client").map(String::as_str),
+            Some("Contoso")
+        );
+
+        store
+            .transact([TreeDocOp::SetDocVariable {
+                name: "Client".to_owned(),
+                value: None,
+            }])
+            .expect("delete Client docVar");
+        assert!(!read_doc_variables(store.package()).contains_key("Client"));
+        assert_d9_parity(store.package());
+
+        store.undo().expect("undo delete");
+        assert_eq!(
+            read_doc_variables(store.package()).get("Client").map(String::as_str),
+            Some("Contoso")
+        );
+        store.redo().expect("redo delete");
+        assert!(!read_doc_variables(store.package()).contains_key("Client"));
+
+        assert!(matches!(
+            store.transact([TreeDocOp::SetDocVariable {
+                name: "   ".to_owned(),
+                value: Some("x".to_owned()),
+            }]),
+            Err(StoreRejection::InvalidArgs(_))
+        ));
     }
 }

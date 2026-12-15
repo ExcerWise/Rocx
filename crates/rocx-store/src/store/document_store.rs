@@ -722,7 +722,7 @@ fn op_target_paragraph_id(index: &PartIndex, op: &TreeDocOp) -> Option<NodeId> {
         | TreeDocOp::RemoveHyperlink { hyperlink_id } => Some(*hyperlink_id),
         TreeDocOp::DeleteBookmark { name } => index.bookmark(name),
         TreeDocOp::SetFieldResult { field_start_id, .. } => Some(*field_start_id),
-        TreeDocOp::RefreshFieldResults { .. } => None,
+        TreeDocOp::RefreshFieldResults { .. } | TreeDocOp::SetDocVariable { .. } => None,
         TreeDocOp::SetTableCellFormula { cell_id, .. } => Some(*cell_id),
         TreeDocOp::RefreshTableFormulas { table_id } => Some(*table_id),
         TreeDocOp::ReplaceTocResult { toc_id, .. }

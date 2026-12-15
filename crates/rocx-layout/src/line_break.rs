@@ -52,20 +52,21 @@ use crate::ea_ornaments::{
     orient_ruby_box_vertical,
 };
 use crate::fields::{
-    FieldDateTime, FieldEvalCtx, FieldSettlementState, PackageMetadata, ParagraphPageInfo,
-    ResolvedInlinePiece, TocRegion, TocSpec, collect_ref_targets_from_tokens,
-    compute_blocked_ref_bookmarks, detect_toc_regions, format_number_or_picture,
-    format_page_number_with_chapter, resolve_chapter_prefix, resolve_paragraph_tokens,
-    resolve_paragraph_tokens_with_citation_positions,
+    CollectedTaEntry, CollectedTaField, FieldDateTime, FieldEvalCtx, FieldEvalRuntime,
+    FieldSettlementState, PackageMetadata, ParagraphPageInfo, ResolvedInlinePiece, ToaRegion,
+    ToaSpec, TocRegion, TocSpec, build_toa_entries, collect_ref_targets_from_tokens,
+    compute_blocked_ref_bookmarks, detect_toa_regions, detect_toc_regions,
+    format_number_or_picture, format_page_number_with_chapter, resolve_chapter_prefix,
+    resolve_paragraph_tokens, resolve_paragraph_tokens_with_citation_positions,
 };
 use crate::header_footer::{
     HeaderFooterCatalog, HfLayoutCache, HfProofSink, ResolvePageHfArgs, build_hf_catalog,
     resolve_page_header_footer,
 };
 use crate::limits::{
-    MAX_BOOKMARK_TEXT_BYTES, MAX_COLUMN_BALANCE_STEPS, MAX_LAYOUT_PAGES, MAX_LINKED_TEXTBOX_CHAIN,
-    MAX_NOTE_REFLOW_ATTEMPTS, MAX_PARAGRAPH_LINES, MAX_PARAGRAPH_SPACING_PT, MAX_TABLE_DEPTH,
-    MAX_TABS_PER_LINE,
+    MAX_BOOKMARK_TEXT_BYTES, MAX_COLUMN_BALANCE_STEPS, MAX_DRAWING_EXTENT_PT, MAX_LAYOUT_PAGES,
+    MAX_LINKED_TEXTBOX_CHAIN, MAX_NOTE_REFLOW_ATTEMPTS, MAX_PARAGRAPH_LINES,
+    MAX_PARAGRAPH_SPACING_PT, MAX_TABLE_DEPTH, MAX_TABS_PER_LINE,
 };
 use crate::model::{
     AnchorPlacement, BlockBox, BookmarkPageLocation, BorderBox, BorderEdgeKind,
@@ -174,6 +175,10 @@ pub struct LayoutOptions<'a> {
     pub strict_sandbox_media: bool,
     /// Optional set of `<w:subDoc>` relationship IDs (`r:id`) marked locked by the active session.
     pub locked_subdoc_rel_ids: BTreeSet<String>,
+    /// Optional author identity used for deterministic offline `USERNAME` / `USERINITIALS` fields.
+    pub user_identity: Option<&'a rocx_contracts::AuthorIdentity>,
+    /// Optional postal/address text used for deterministic offline `USERADDRESS` fields.
+    pub user_address: Option<&'a str>,
 }
 
 /// Optional note mark & owning-note context for line measurement and breaking.
@@ -204,6 +209,7 @@ pub(crate) struct FlowReadEnv<'a> {
     pub(crate) bibliography: &'a BibliographyStore,
     pub(crate) hyphenation: HyphenationSettings,
     pub(crate) hyphenators: &'a HyphenatorRegistry,
+    pub(crate) package_byte_size: Option<u64>,
 }
 
 impl<'a> FlowReadEnv<'a> {
@@ -241,11 +247,13 @@ pub fn collect_settled_field_values(
 ) -> Result<(DocumentLayout, BTreeMap<NodeId, String>), LayoutError> {
     let (layout, meta) = layout_document_internal(pkg, measurer, None, options)?;
     let mut seq_counters: BTreeMap<String, u32> = BTreeMap::new();
+    let mut field_runtime = FieldEvalRuntime::default();
     let mut out: BTreeMap<NodeId, String> = BTreeMap::new();
     let mut ctx = SettledFieldWalkCtx {
         options,
         meta: &meta,
         seq_counters: &mut seq_counters,
+        field_runtime: &mut field_runtime,
         out: &mut out,
     };
 
@@ -271,12 +279,14 @@ struct SettledFieldMeta<'a> {
     hf_catalog: HeaderFooterCatalog,
     note_catalog: NoteCatalog,
     settlement: FieldSettlementState,
+    package_byte_size: Option<u64>,
 }
 
 struct SettledFieldWalkCtx<'a> {
     options: &'a LayoutOptions<'a>,
     meta: &'a SettledFieldMeta<'a>,
     seq_counters: &'a mut BTreeMap<String, u32>,
+    field_runtime: &'a mut FieldEvalRuntime,
     out: &'a mut BTreeMap<NodeId, String>,
 }
 
@@ -307,6 +317,11 @@ fn collect_para_settled_fields(
         table_formula_results: None,
         bibliography: Some(&ctx.meta.bibliography),
         extra_citation_tags: &mut extra_citations,
+        user_identity: ctx.options.user_identity,
+        user_address: ctx.options.user_address,
+        package_byte_size: ctx.meta.package_byte_size,
+        current_outline_level: None,
+        runtime: ctx.field_runtime,
     };
     for piece in resolve_paragraph_tokens(walked, &mut eval_ctx) {
         if let ResolvedInlinePiece::Text {
@@ -436,10 +451,15 @@ fn collect_hf_settled_fields(
                 (options, &meta.markup_catalog, &mut dummy_comments),
             );
             let mut seq_counters = BTreeMap::new();
+            let mut field_runtime = FieldEvalRuntime {
+                set_variables: meta.settlement.set_variables.clone(),
+                ..Default::default()
+            };
             let mut ctx = SettledFieldWalkCtx {
                 options,
                 meta,
                 seq_counters: &mut seq_counters,
+                field_runtime: &mut field_runtime,
                 out,
             };
             for blk in &prewalked {
@@ -481,10 +501,15 @@ fn collect_note_settled_fields(
             continue;
         };
         let mut seq_counters = BTreeMap::new();
+        let mut field_runtime = FieldEvalRuntime {
+            set_variables: meta.settlement.set_variables.clone(),
+            ..Default::default()
+        };
         let mut ctx = SettledFieldWalkCtx {
             options,
             meta,
             seq_counters: &mut seq_counters,
+            field_runtime: &mut field_runtime,
             out,
         };
         for note in notes_map.values() {
@@ -558,6 +583,9 @@ fn layout_document_internal<'a>(
         &markup_catalog,
     );
     let toc_regions = collect_story_toc_regions(&prewalked);
+    let toa_regions = collect_story_toa_regions(&prewalked);
+    let field_deps = scan_document_field_deps(&prewalked, &hf_catalog);
+    let package_byte_size = compute_package_byte_size_for_deps(pkg, field_deps);
     let blocked_ref_bookmarks = collect_blocked_ref_bookmarks_for_mode(
         &prewalked,
         options.markup_mode,
@@ -595,10 +623,12 @@ fn layout_document_internal<'a>(
                     bibliography: &bibliography,
                     hyphenation,
                     hyphenators,
+                    package_byte_size,
                 },
                 sections: &prewalked,
                 section_specs: &section_specs,
                 toc_regions: &toc_regions,
+                toa_regions: &toa_regions,
                 prev_settlement: &prev_settlement,
                 prev_sec_page_counts: &prev_sec_page_counts,
                 hf_catalog: &hf_catalog,
@@ -686,6 +716,7 @@ fn layout_document_internal<'a>(
         hf_catalog,
         note_catalog,
         settlement: settled_state,
+        package_byte_size,
     };
     Ok((doc_layout, meta))
 }
@@ -938,7 +969,160 @@ pub(crate) fn collect_story_toc_regions(sections: &[PrewalkedSection]) -> Vec<(u
     per_section
 }
 
-/// Collects all bookmark names whose `REF` expansion must be blocked due to cycles,
+pub(crate) fn collect_story_toa_regions(sections: &[PrewalkedSection]) -> Vec<(usize, ToaRegion)> {
+    let mut token_slices: Vec<&[InlineToken]> = Vec::new();
+    let mut map_indices: Vec<(usize, usize)> = Vec::new();
+    for sec in sections {
+        for (b_idx, blk) in sec.blocks.iter().enumerate() {
+            if let PrewalkedBlock::Paragraph(p) = blk {
+                token_slices.push(&p.walked.tokens);
+                map_indices.push((sec.section_index, b_idx));
+            }
+        }
+    }
+    let raw = detect_toa_regions(&token_slices);
+    let mut per_section = Vec::new();
+    for reg in raw {
+        if let Some(&(sec_idx, start_p)) = map_indices.get(reg.start_para_idx)
+            && let Some(&(end_sec, end_p)) = map_indices.get(reg.end_para_idx)
+            && sec_idx == end_sec
+        {
+            per_section.push((
+                sec_idx,
+                ToaRegion {
+                    start_para_idx: start_p,
+                    end_para_idx: end_p,
+                    spec: reg.spec,
+                },
+            ));
+        }
+    }
+    per_section
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DocumentFieldDeps {
+    pub(crate) has_filesize: bool,
+    pub(crate) has_word_char_stats: bool,
+    pub(crate) has_toa: bool,
+}
+
+fn contains_ascii_ci(haystack: &str, needle_upper: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle_upper.as_bytes();
+    if nb.is_empty() || hb.len() < nb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+fn scan_element_field_deps(root: &OoxmlElement, deps: &mut DocumentFieldDeps) {
+    let mut stack = vec![root];
+    while let Some(el) = stack.pop() {
+        if deps.has_filesize && deps.has_word_char_stats && deps.has_toa {
+            return;
+        }
+        let mut instr_buf: Option<String> = None;
+        if matches!(el.kind, NodeKind::FldSimple)
+            && let Some(instr) = el.wml_attr("instr")
+        {
+            instr_buf = Some(instr.to_owned());
+        } else if matches!(el.kind, NodeKind::InstrText) {
+            let mut s = String::new();
+            for ch in &el.children {
+                if let OoxmlNode::Text(t) = ch {
+                    s.push_str(&t.value);
+                }
+            }
+            if !s.is_empty() {
+                instr_buf = Some(s);
+            }
+        }
+        if let Some(txt) = instr_buf {
+            deps.has_filesize |= contains_ascii_ci(&txt, "FILESIZE");
+            deps.has_word_char_stats |=
+                contains_ascii_ci(&txt, "NUMWORDS") || contains_ascii_ci(&txt, "NUMCHARS");
+            deps.has_toa |= contains_ascii_ci(&txt, "TOA");
+        }
+        for ch in &el.children {
+            if let OoxmlNode::Element(sub) = ch {
+                stack.push(sub);
+            }
+        }
+    }
+}
+
+fn scan_paragraph_instr_tokens(tokens: &[InlineToken], deps: &mut DocumentFieldDeps) {
+    let mut active_instr = String::new();
+    for tok in tokens {
+        match tok {
+            InlineToken::FldSimple { instr, .. } => {
+                deps.has_filesize |= contains_ascii_ci(instr, "FILESIZE");
+                deps.has_word_char_stats |=
+                    contains_ascii_ci(instr, "NUMWORDS") || contains_ascii_ci(instr, "NUMCHARS");
+                deps.has_toa |= contains_ascii_ci(instr, "TOA");
+            }
+            InlineToken::InstrText { text, .. } => active_instr.push_str(text),
+            InlineToken::FldChar {
+                kind: crate::walker::FldCharKind::Separate | crate::walker::FldCharKind::End,
+                ..
+            } if !active_instr.is_empty() => {
+                deps.has_filesize |= contains_ascii_ci(&active_instr, "FILESIZE");
+                deps.has_word_char_stats |= contains_ascii_ci(&active_instr, "NUMWORDS")
+                    || contains_ascii_ci(&active_instr, "NUMCHARS");
+                deps.has_toa |= contains_ascii_ci(&active_instr, "TOA");
+                active_instr.clear();
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(crate) fn scan_document_field_deps(
+    sections: &[PrewalkedSection],
+    hf_catalog: &HeaderFooterCatalog,
+) -> DocumentFieldDeps {
+    let mut deps = DocumentFieldDeps::default();
+    for sec in sections {
+        for blk in &sec.blocks {
+            match blk {
+                PrewalkedBlock::Paragraph(p) => {
+                    scan_paragraph_instr_tokens(&p.walked.tokens, &mut deps);
+                    scan_element_field_deps(&p.story.element, &mut deps);
+                }
+                PrewalkedBlock::Table(t) => scan_element_field_deps(&t.element, &mut deps),
+                PrewalkedBlock::SubDocument(_) => {}
+            }
+            if deps.has_filesize && deps.has_word_char_stats && deps.has_toa {
+                return deps;
+            }
+        }
+    }
+    for part in hf_catalog.parts.values() {
+        for blk in &part.flow_blocks {
+            match blk {
+                StoryBlock::Paragraph(p) => scan_element_field_deps(&p.element, &mut deps),
+                StoryBlock::Table(t) => scan_element_field_deps(&t.element, &mut deps),
+                StoryBlock::SubDocument { .. } => {}
+            }
+            if deps.has_filesize && deps.has_word_char_stats && deps.has_toa {
+                return deps;
+            }
+        }
+    }
+    deps
+}
+
+pub(crate) fn compute_package_byte_size_for_deps(
+    pkg: &OoxmlPackage,
+    deps: DocumentFieldDeps,
+) -> Option<u64> {
+    if deps.has_filesize {
+        pkg.to_bytes().ok().map(|b| b.len() as u64)
+    } else {
+        None
+    }
+}
 /// reachability to cycles, or `REF` chain depths exceeding `MAX_FIELD_EXPANSION_DEPTH`.
 pub(crate) fn collect_blocked_ref_bookmarks_for_mode(
     sections: &[PrewalkedSection],
@@ -1016,6 +1200,7 @@ pub(crate) struct LayoutPassContext<'a> {
     pub(crate) sections: &'a [PrewalkedSection],
     pub(crate) section_specs: &'a [SectionSpec],
     pub(crate) toc_regions: &'a [(usize, TocRegion)],
+    pub(crate) toa_regions: &'a [(usize, ToaRegion)],
     pub(crate) prev_settlement: &'a FieldSettlementState,
     pub(crate) prev_sec_page_counts: &'a BTreeMap<usize, usize>,
     pub(crate) hf_catalog: &'a HeaderFooterCatalog,
@@ -1086,6 +1271,7 @@ pub fn extract_paragraph_proof_runs(
         chapter_prefix: None,
     };
     let mut seq_counters = BTreeMap::new();
+    let mut field_runtime = FieldEvalRuntime::default();
     let mut extra_tc = Vec::new();
     let mut extra_xe = Vec::new();
     let mut extra_seq = Vec::new();
@@ -1107,6 +1293,11 @@ pub fn extract_paragraph_proof_runs(
         table_formula_results: None,
         bibliography: Some(&bibliography),
         extra_citation_tags: &mut extra_citations,
+        user_identity: options.user_identity,
+        user_address: options.user_address,
+        package_byte_size: None,
+        current_outline_level: None,
+        runtime: &mut field_runtime,
     };
     resolve_paragraph_tokens(walked, &mut eval_ctx)
         .iter()
@@ -1164,6 +1355,9 @@ pub(crate) struct BuiltParagraphLines {
     pub(crate) tc_entries: Vec<(String, u8, Option<String>)>,
     pub(crate) xe_entries: Vec<crate::fields::CollectedXeField>,
     pub(crate) seq_entries: Vec<(String, u32)>,
+    pub(crate) ta_entries: Vec<CollectedTaField>,
+    pub(crate) self_stat_words: u64,
+    pub(crate) self_stat_chars: u64,
     pub(crate) citation_tags: Vec<String>,
     pub(crate) proof_chunks: Vec<ProofChunkSpec>,
     pub(crate) tbx_proof_chunks: Vec<(NodeId, Vec<ProofChunkSpec>)>,
@@ -1175,6 +1369,21 @@ pub(crate) struct BuiltParagraphLines {
 }
 
 impl BuiltParagraphLines {
+    pub(crate) fn body_words_and_chars(&self) -> (u64, u64) {
+        if self.is_toc_synthesized {
+            return (0, 0);
+        }
+        let words = (self.visible_text.split_whitespace().count() as u64)
+            .saturating_sub(self.self_stat_words);
+        let chars = (self
+            .visible_text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count() as u64)
+            .saturating_sub(self.self_stat_chars);
+        (words, chars)
+    }
+
     pub(crate) fn collect_comment_spans(
         &self,
         out: &mut BTreeMap<(PartId, NodeId), Vec<ParaCommentSpan>>,
@@ -1254,6 +1463,10 @@ fn build_pending_items_with_depth(
     let mut numbering =
         NumberingResolver::from_package(env.read.pkg, env.read.compat, env.read.cascade);
     let mut seq_counters: BTreeMap<String, u32> = BTreeMap::new();
+    let mut field_runtime = FieldEvalRuntime {
+        set_variables: opts.settlement.set_variables.clone(),
+        ..Default::default()
+    };
     let mut items = Vec::with_capacity(prewalked.len());
     let sec_spec = SectionSpec::single_col_for_fragment(opts.col_width);
     let container_v_mode = opts.vertical_mode;
@@ -1283,9 +1496,17 @@ fn build_pending_items_with_depth(
                     table_formula_results: None,
                     bibliography: Some(env.read.bibliography),
                     extra_citation_tags: &mut extra_citations,
+                    user_identity: env.read.options.user_identity,
+                    user_address: env.read.options.user_address,
+                    package_byte_size: env.read.package_byte_size,
+                    current_outline_level: pre.outline_level,
+                    runtime: &mut field_runtime,
                 };
                 let (mut pieces, citation_positions) =
                     resolve_paragraph_tokens_with_citation_positions(&pre.walked, &mut eval_ctx);
+                let extra_ta = std::mem::take(&mut field_runtime.extra_ta_entries);
+                let self_stat_words = std::mem::take(&mut field_runtime.self_stat_words);
+                let self_stat_chars = std::mem::take(&mut field_runtime.self_stat_chars);
                 let scaled_pre;
                 let eff_pre = if (opts.font_scale - 1.0).abs() > 1e-4
                     || opts.ln_spc_reduction.abs() > 1e-4
@@ -1311,6 +1532,9 @@ fn build_pending_items_with_depth(
                     tc_entries: extra_tc,
                     xe_entries: extra_xe,
                     seq_entries: extra_seq,
+                    ta_entries: extra_ta,
+                    self_stat_words,
+                    self_stat_chars,
                     citation_positions,
                     col_width: opts.col_width,
                     cascade: env.read.cascade,
@@ -1359,6 +1583,7 @@ fn build_pending_items_with_depth(
                     bibliography: env.read.bibliography,
                     hyphenation: env.read.hyphenation,
                     hyphenators: env.read.hyphenators,
+                    package_byte_size: env.read.package_byte_size,
                     prev_settlement: opts.settlement,
                     note_marks: opts.note_ctx.note_marks,
                     active_note_id: opts.note_ctx.active_note_id,
@@ -1367,6 +1592,7 @@ fn build_pending_items_with_depth(
                     section_spec: &sec_spec,
                     numbering: &mut numbering,
                     seq_counters: &mut seq_counters,
+                    field_runtime: &mut field_runtime,
                     proof_chunks: env.proof_chunks,
                 };
                 if let Some(prepared) =
@@ -1463,7 +1689,8 @@ fn scale_pieces_font_size(pieces: &mut [ResolvedInlinePiece], font_scale: f32) {
             | ResolvedInlinePiece::Ruby { style, .. }
             | ResolvedInlinePiece::NoteReference { style, .. }
             | ResolvedInlinePiece::NoteSeparator { style, .. }
-            | ResolvedInlinePiece::BidiControl { style, .. } => style,
+            | ResolvedInlinePiece::BidiControl { style, .. }
+            | ResolvedInlinePiece::Barcode { style, .. } => style,
         };
         style.font_size_pt = (style.font_size_pt * fs).clamp(1.0, 400.0);
     }
@@ -1807,6 +2034,7 @@ fn place_hf_frame_group(
 struct BuildPassBlockState<'a> {
     numbering: &'a mut NumberingResolver,
     seq_counters: &'a mut BTreeMap<String, u32>,
+    field_runtime: &'a mut FieldEvalRuntime,
     built_items: &'a mut Vec<PendingSectionItem>,
     proof_chunks: &'a mut Vec<(NodeId, Vec<ProofChunkSpec>)>,
 }
@@ -1833,6 +2061,7 @@ fn build_single_pass_block(
             blk,
             numbering: state.numbering,
             seq_counters: state.seq_counters,
+            field_runtime: state.field_runtime,
             pass,
         })
     {
@@ -1842,6 +2071,9 @@ fn build_single_pass_block(
         if let Some(seq_map) = reused.post_seq_counters {
             *state.seq_counters = seq_map;
         }
+        if let Some(rt) = reused.post_field_runtime {
+            *state.field_runtime = rt;
+        }
         state.proof_chunks.extend(reused.proof_chunks);
         state.built_items.push(reused.item);
         return Ok(());
@@ -1849,6 +2081,7 @@ fn build_single_pass_block(
 
     let pre_num_snap = hooks.as_ref().map(|_| state.numbering.snapshot());
     let pre_seq_snap = hooks.as_ref().map(|_| state.seq_counters.clone());
+    let pre_rt_snap = hooks.as_ref().map(|_| state.field_runtime.clone());
     let chunks_start = state.proof_chunks.len();
 
     let built_item = match blk {
@@ -1881,9 +2114,17 @@ fn build_single_pass_block(
                 table_formula_results: None,
                 bibliography: Some(pass.read.bibliography),
                 extra_citation_tags: &mut extra_citations,
+                user_identity: pass.read.options.user_identity,
+                user_address: pass.read.options.user_address,
+                package_byte_size: pass.read.package_byte_size,
+                current_outline_level: pre.outline_level,
+                runtime: state.field_runtime,
             };
             let (pieces, citation_positions) =
                 resolve_paragraph_tokens_with_citation_positions(&pre.walked, &mut eval_ctx);
+            let extra_ta = std::mem::take(&mut state.field_runtime.extra_ta_entries);
+            let self_stat_words = std::mem::take(&mut state.field_runtime.self_stat_words);
+            let self_stat_chars = std::mem::take(&mut state.field_runtime.self_stat_chars);
             let drop_cap_body_line_h_pt = drop_cap_ref_body_line_h(
                 &pre.para_style,
                 next_blk,
@@ -1926,6 +2167,9 @@ fn build_single_pass_block(
                 tc_entries: extra_tc,
                 xe_entries: extra_xe,
                 seq_entries: extra_seq,
+                ta_entries: extra_ta,
+                self_stat_words,
+                self_stat_chars,
                 citation_positions,
                 col_width: para_col_width,
                 cascade: pass.read.cascade,
@@ -1973,6 +2217,7 @@ fn build_single_pass_block(
                 bibliography: pass.read.bibliography,
                 hyphenation: pass.read.hyphenation,
                 hyphenators: pass.read.hyphenators,
+                package_byte_size: pass.read.package_byte_size,
                 prev_settlement: pass.prev_settlement,
                 note_marks: Some(pass.note_marks),
                 active_note_id: None,
@@ -1981,6 +2226,7 @@ fn build_single_pass_block(
                 section_spec: &sec.spec,
                 numbering: state.numbering,
                 seq_counters: state.seq_counters,
+                field_runtime: state.field_runtime,
                 proof_chunks: state.proof_chunks,
             };
             prepare_table_for_pass(story_tbl, sec_col_width, 0, &mut services)?.map(|prepared| {
@@ -1997,7 +2243,9 @@ fn build_single_pass_block(
     };
 
     if let Some(item) = built_item {
-        if let (Some(h), Some(p_num), Some(p_seq)) = (hooks, pre_num_snap, pre_seq_snap) {
+        if let (Some(h), Some(p_num), Some(p_seq), Some(p_rt)) =
+            (hooks, pre_num_snap, pre_seq_snap, pre_rt_snap)
+        {
             h.record_built_item(crate::incremental::BuiltItemRecordArgs {
                 section_index: sec.section_index,
                 col_width: sec_col_width,
@@ -2005,10 +2253,12 @@ fn build_single_pass_block(
                 block: blk,
                 pre_numbering: p_num,
                 pre_seq: p_seq,
+                pre_field_runtime: p_rt,
                 item: &item,
                 added_proof_chunks: &state.proof_chunks[chunks_start..],
                 post_numbering: state.numbering,
                 post_seq: state.seq_counters,
+                post_field_runtime: state.field_runtime,
                 pass,
             });
         }
@@ -2024,6 +2274,7 @@ pub(crate) fn run_layout_pass(
     let mut numbering =
         NumberingResolver::from_package(pass.read.pkg, pass.read.compat, pass.read.cascade);
     let mut seq_counters: BTreeMap<String, u32> = BTreeMap::new();
+    let mut field_runtime = FieldEvalRuntime::default();
     let mut built_items: Vec<PendingSectionItem> = Vec::new();
     let mut proof_chunks: Vec<(NodeId, Vec<ProofChunkSpec>)> = Vec::new();
 
@@ -2031,6 +2282,12 @@ pub(crate) fn run_layout_pass(
         let sec_col_width = sec.spec.columns.first().map_or(468.0, |c| c.width_pt);
         let sec_tocs: Vec<&TocRegion> = pass
             .toc_regions
+            .iter()
+            .filter(|(s, _)| *s == sec.section_index)
+            .map(|(_, r)| r)
+            .collect();
+        let sec_toas: Vec<&ToaRegion> = pass
+            .toa_regions
             .iter()
             .filter(|(s, _)| *s == sec.section_index)
             .map(|(_, r)| r)
@@ -2077,11 +2334,51 @@ pub(crate) fn run_layout_pass(
                 b_idx = toc_reg.end_para_idx + 1;
                 continue;
             }
+            if let Some(toa_reg) = sec_toas.iter().find(|r| r.start_para_idx == b_idx) {
+                if let Some(PrewalkedBlock::Paragraph(anchor_para)) = sec.blocks.get(b_idx)
+                    && pass.is_pass_two
+                {
+                    let region_end = toa_reg.end_para_idx.min(sec.blocks.len().saturating_sub(1));
+                    let cached_styles = collect_cached_toc_style_overrides(
+                        &sec.blocks[toa_reg.start_para_idx..=region_end],
+                    );
+                    let synths = build_synthesized_toa_paragraphs(
+                        anchor_para,
+                        &cached_styles,
+                        &toa_reg.spec,
+                        sec_col_width,
+                        sec.spec.grid_pitch_pt,
+                        &pass,
+                    )?;
+                    for s in synths {
+                        let s_arc = Arc::new(s);
+                        if let Some(h) = hooks.as_deref_mut() {
+                            h.record_toa_synth_item(crate::incremental::ToaSynthRecordArgs {
+                                section_index: sec.section_index,
+                                col_width: sec_col_width,
+                                grid_pitch_pt: sec.spec.grid_pitch_pt,
+                                anchor_para,
+                                cached_styles: &cached_styles,
+                                toa_spec: &toa_reg.spec,
+                                pass: &pass,
+                                built: &s_arc,
+                            });
+                        }
+                        built_items.push(PendingSectionItem::Paragraph {
+                            section_index: sec.section_index,
+                            para: s_arc,
+                        });
+                    }
+                }
+                b_idx = toa_reg.end_para_idx + 1;
+                continue;
+            }
 
             if let Some(blk) = sec.blocks.get(b_idx) {
                 let mut state = BuildPassBlockState {
                     numbering: &mut numbering,
                     seq_counters: &mut seq_counters,
+                    field_runtime: &mut field_runtime,
                     built_items: &mut built_items,
                     proof_chunks: &mut proof_chunks,
                 };
@@ -2099,7 +2396,14 @@ pub(crate) fn run_layout_pass(
         }
     }
 
-    paginate_and_settle(&mut pass, built_items, seq_counters, proof_chunks, hooks)
+    paginate_and_settle(
+        &mut pass,
+        built_items,
+        seq_counters,
+        field_runtime,
+        proof_chunks,
+        hooks,
+    )
 }
 
 pub(crate) fn default_page_info(
@@ -2383,6 +2687,9 @@ fn build_synthesized_toc_row(
         tc_entries: Vec::new(),
         xe_entries: Vec::new(),
         seq_entries: Vec::new(),
+        ta_entries: Vec::new(),
+        self_stat_words: 0,
+        self_stat_chars: 0,
         citation_positions: Vec::new(),
         col_width: args.col_width,
         cascade: args.pass.read.cascade,
@@ -2471,6 +2778,53 @@ fn build_synthesized_toc_paragraphs(
             grid_pitch_pt,
             pass,
         })?);
+    }
+    Ok(out)
+}
+
+fn build_synthesized_toa_paragraphs(
+    anchor: &PrewalkedParagraph,
+    cached_styles: &BTreeMap<String, CachedTocStyleOverride>,
+    spec: &ToaSpec,
+    col_width: f64,
+    grid_pitch_pt: Option<f64>,
+    pass: &LayoutPassContext<'_>,
+) -> Result<Vec<BuiltParagraphLines>, LayoutError> {
+    let groups = build_toa_entries(&pass.prev_settlement.ta_entries, spec);
+    let mut out = Vec::new();
+    for group in groups {
+        if spec.include_heading {
+            out.push(build_synthesized_toc_row(SynthTocRowArgs {
+                anchor,
+                cached_styles,
+                style_id: "TOAHeading",
+                number_prefix: None,
+                title: group.heading,
+                page_number: "",
+                bookmark: None,
+                hyperlinked: false,
+                omit_pg: true,
+                col_width,
+                grid_pitch_pt,
+                pass,
+            })?);
+        }
+        for entry in group.entries {
+            out.push(build_synthesized_toc_row(SynthTocRowArgs {
+                anchor,
+                cached_styles,
+                style_id: "TableOfAuthorities",
+                number_prefix: None,
+                title: entry.long_citation,
+                page_number: &entry.pages_text,
+                bookmark: None,
+                hyperlinked: false,
+                omit_pg: entry.pages_text.is_empty(),
+                col_width,
+                grid_pitch_pt,
+                pass,
+            })?);
+        }
     }
     Ok(out)
 }
@@ -2623,6 +2977,9 @@ pub(crate) struct BuildParagraphInput<'a> {
     pub(crate) tc_entries: Vec<(String, u8, Option<String>)>,
     pub(crate) xe_entries: Vec<crate::fields::CollectedXeField>,
     pub(crate) seq_entries: Vec<(String, u32)>,
+    pub(crate) ta_entries: Vec<CollectedTaField>,
+    pub(crate) self_stat_words: u64,
+    pub(crate) self_stat_chars: u64,
     pub(crate) citation_positions: Vec<(usize, String)>,
     pub(crate) col_width: f64,
     pub(crate) cascade: &'a StyleCascade,
@@ -2785,6 +3142,9 @@ pub(crate) fn build_paragraph_lines(
         tc_entries,
         xe_entries,
         seq_entries,
+        ta_entries,
+        self_stat_words,
+        self_stat_chars,
         citation_positions,
         col_width,
         cascade,
@@ -3099,6 +3459,9 @@ pub(crate) fn build_paragraph_lines(
         tc_entries,
         xe_entries,
         seq_entries,
+        ta_entries,
+        self_stat_words,
+        self_stat_chars,
         citation_tags,
         proof_chunks,
         tbx_proof_chunks,
@@ -3287,6 +3650,13 @@ fn piece_web_hidden_span(piece: &ResolvedInlinePiece) -> Option<(NodeId, u32, u3
         ResolvedInlinePiece::Drawing {
             node_id,
             is_anchored: false,
+            utf16_start,
+            utf16_len,
+            style,
+            ..
+        }
+        | ResolvedInlinePiece::Barcode {
+            node_id,
             utf16_start,
             utf16_len,
             style,
@@ -3653,8 +4023,116 @@ fn push_piece_as_atom(
                 font_size_pt: effective_run_font_size(style),
             }));
         }
+        ResolvedInlinePiece::Barcode {
+            node_id,
+            spec,
+            utf16_start,
+            utf16_len,
+            style,
+            ..
+        } => {
+            if let Some(resolved) = build_inline_barcode_drawing(*node_id, ctx.part_id, spec) {
+                ctx.atoms.push(LineAtom::Drawing(DrawingAtom {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: *utf16_len,
+                    width_pt: resolved.occupied_w_pt,
+                    height_pt: resolved.occupied_h_pt,
+                    resolved: Some(resolved),
+                }));
+            } else {
+                ctx.atoms.push(LineAtom::Hidden(HiddenAtom {
+                    node_id: *node_id,
+                    utf16_start: *utf16_start,
+                    utf16_len: *utf16_len,
+                    style: style.clone(),
+                }));
+            }
+        }
     }
     Ok(())
+}
+
+fn append_rect_to_bezpath(path: &mut kurbo::BezPath, x: f64, y: f64, w: f64, h: f64) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    path.move_to((x, y));
+    path.line_to((x + w, y));
+    path.line_to((x + w, y + h));
+    path.line_to((x, y + h));
+    path.close_path();
+}
+
+fn build_inline_barcode_drawing(
+    node_id: NodeId,
+    part_id: &PartId,
+    spec: &rocx_store::BarcodeSpec,
+) -> Option<ResolvedInlineDrawing> {
+    let geom = rocx_store::encode_barcode_vector_geometry(spec).ok()?;
+    let w = geom.width_pt.clamp(8.0, MAX_DRAWING_EXTENT_PT);
+    let h = geom.height_pt.clamp(8.0, MAX_DRAWING_EXTENT_PT);
+    let sx = w / geom.view_width.max(1.0);
+    let sy = h / geom.view_height.max(1.0);
+    let fg_color = RgbColor::from_hex(&geom.fg_hex).unwrap_or(RgbColor::new(0, 0, 0));
+    let bg_color = geom.bg_hex.as_deref().and_then(RgbColor::from_hex);
+
+    let mut fg_path = kurbo::BezPath::new();
+    for &(rx, ry, rw, rh) in geom.rects.iter().chain(geom.label_rects.iter()) {
+        append_rect_to_bezpath(&mut fg_path, rx * sx, ry * sy, rw * sx, rh * sy);
+    }
+
+    let mut shapes = Vec::new();
+    if !fg_path.elements().is_empty() {
+        shapes.push(crate::smartart::DiagramShapeBox {
+            rect: Rect::new(0.0, 0.0, w, h),
+            vector_path: Some(fg_path),
+            fill_color: Some(fg_color),
+            stroke_color: None,
+            stroke_width_pt: 0.0,
+            stroke_dash: ShapeStrokeDash::Solid,
+            runs: Vec::new(),
+            image: None,
+            shape_fill: None,
+            text_warp: None,
+            style_extras: None,
+        });
+    }
+
+    let drawing = DrawingBox {
+        node_id,
+        part_id: part_id.clone(),
+        embed_rel_id: None,
+        rect: Rect::new(0.0, 0.0, w, h),
+        rotation_deg: 0.0,
+        flip_h: false,
+        flip_v: false,
+        opacity: 1.0,
+        crop: CropRectFraction::default(),
+        vector_path: None,
+        fill_color: bg_color,
+        stroke_color: None,
+        stroke_width_pt: 0.0,
+        textbox_blocks: Arc::from(Vec::new()),
+        image_effects: None,
+        stroke_dash: ShapeStrokeDash::Solid,
+        linked_txbx_id: None,
+        linked_txbx_seq: None,
+        has_overflow: false,
+        diagram_shapes: Arc::from(shapes),
+        attachment_card: None,
+        shape_fill: None,
+        text_warp: None,
+        style_extras: None,
+    };
+
+    Some(ResolvedInlineDrawing {
+        occupied_w_pt: w,
+        occupied_h_pt: h,
+        box_offset_x_pt: 0.0,
+        box_offset_y_pt: 0.0,
+        drawing,
+    })
 }
 
 fn extract_inline_drawing_extent(drawing: &OoxmlElement) -> (f64, f64) {
@@ -10201,10 +10679,32 @@ fn transition_continuous_stream_section(
     last_ap.continued_border_para = None;
 }
 
+fn compute_items_word_and_char_counts(items: &[PendingSectionItem]) -> (u64, u64) {
+    let mut words = 0u64;
+    let mut chars = 0u64;
+    for item in items {
+        match item {
+            PendingSectionItem::Paragraph { para, .. } => {
+                let (w, c) = para.body_words_and_chars();
+                words = words.saturating_add(w);
+                chars = chars.saturating_add(c);
+            }
+            PendingSectionItem::Table { table, .. } => {
+                let (w, c) = table.count_body_words_and_chars();
+                words = words.saturating_add(w);
+                chars = chars.saturating_add(c);
+            }
+            PendingSectionItem::SubDocument { .. } => {}
+        }
+    }
+    (words, chars)
+}
+
 fn paginate_and_settle(
     pass: &mut LayoutPassContext<'_>,
     items: Vec<PendingSectionItem>,
     seq_counters: BTreeMap<String, u32>,
+    field_runtime: FieldEvalRuntime,
     mut proof_chunks: Vec<(NodeId, Vec<ProofChunkSpec>)>,
     mut hooks: Option<&mut crate::incremental::IncrementalRunHooks<'_>>,
 ) -> Result<LayoutPassResult, LayoutError> {
@@ -10330,6 +10830,10 @@ fn paginate_and_settle(
         )
     };
     settlement.blocked_ref_bookmarks = pass.prev_settlement.blocked_ref_bookmarks.clone();
+    settlement.set_variables = field_runtime.set_variables;
+    let (doc_words, doc_chars) = compute_items_word_and_char_counts(&items);
+    settlement.total_words = doc_words;
+    settlement.total_chars = doc_chars;
 
     let any_toc_includes_tc = pass.toc_regions.iter().any(|(_, r)| r.spec.include_tc);
     let has_any_toc = !pass.toc_regions.is_empty();
@@ -13468,6 +13972,8 @@ pub(crate) fn should_reconcile_fn_after_field_shift(
         || c.prev.caption_entries != c.curr.caption_entries
         || c.prev.bookmarks != c.curr.bookmarks
         || c.prev.index_entries != c.curr.index_entries
+        || c.prev.ta_entries != c.curr.ta_entries
+        || c.prev.set_variables != c.curr.set_variables
         || c.prev.cited_tags != c.curr.cited_tags
         || c.prev.style_occurrences != c.curr.style_occurrences
         || c.prev.style_number_occurrences != c.curr.style_number_occurrences
@@ -13569,6 +14075,11 @@ fn settle_chapter_page_numbers(
     for idx_entry in &mut settlement.index_entries {
         if let Some((fmt, _)) = page_fmt_map.get(&idx_entry.page_index) {
             idx_entry.page_number = fmt.clone();
+        }
+    }
+    for ta_entry in &mut settlement.ta_entries {
+        if let Some((fmt, _)) = page_fmt_map.get(&ta_entry.page_index) {
+            ta_entry.page_number = fmt.clone();
         }
     }
 }
@@ -19192,6 +19703,7 @@ pub(crate) fn record_settled_para_metadata(
         return;
     }
 
+    let first_visit = !settlement.paragraph_pages.contains_key(&p.paragraph_id);
     settlement.paragraph_pages.insert(
         p.paragraph_id,
         ParagraphPageInfo {
@@ -19365,6 +19877,22 @@ pub(crate) fn record_settled_para_metadata(
         });
     }
 
+    if first_visit {
+        for ta in &p.ta_entries {
+            settlement.ta_entries.push(CollectedTaEntry {
+                long_citation: ta.long_citation.clone(),
+                short_citation: ta.short_citation.clone(),
+                category: ta.category,
+                bold_page: ta.bold_page,
+                italic_page: ta.italic_page,
+                range_bookmark: ta.range_bookmark.clone(),
+                page_index: ap.page_index,
+                page_number: ap.formatted_page_number.to_string(),
+                paragraph_id: p.paragraph_id,
+            });
+        }
+    }
+
     append_unique_cited_tags(settlement, &p.citation_tags);
 }
 
@@ -19401,6 +19929,10 @@ pub(crate) fn settlement_converged(
         && prev.toc_entries == curr.toc_entries
         && prev.caption_entries == curr.caption_entries
         && prev.index_entries == curr.index_entries
+        && prev.ta_entries == curr.ta_entries
+        && prev.set_variables == curr.set_variables
+        && prev.total_words == curr.total_words
+        && prev.total_chars == curr.total_chars
         && prev.paragraph_pages == curr.paragraph_pages
         && prev.paragraph_order == curr.paragraph_order
         && prev.cited_tags == curr.cited_tags
@@ -19786,6 +20318,11 @@ fn piece_utf16_span(piece: &ResolvedInlinePiece) -> (u32, u32) {
             utf16_start,
             utf16_len,
             ..
+        }
+        | ResolvedInlinePiece::Barcode {
+            utf16_start,
+            utf16_len,
+            ..
         } => (*utf16_start, *utf16_len),
     }
 }
@@ -20082,6 +20619,9 @@ struct LinkedSourcePara {
     tc_entries: Vec<(String, u8, Option<String>)>,
     xe_entries: Vec<crate::fields::CollectedXeField>,
     seq_entries: Vec<(String, u32)>,
+    ta_entries: Vec<CollectedTaField>,
+    self_stat_words: u64,
+    self_stat_chars: u64,
     citation_positions: Vec<(usize, String)>,
     drop_cap_body_line_h_pt: Option<f64>,
 }
@@ -20116,6 +20656,10 @@ fn evaluate_linked_source_blocks(
     let mut numbering =
         NumberingResolver::from_package(pass.read.pkg, pass.read.compat, pass.read.cascade);
     let mut seq_counters: BTreeMap<String, u32> = BTreeMap::new();
+    let mut field_runtime = FieldEvalRuntime {
+        set_variables: pass.prev_settlement.set_variables.clone(),
+        ..Default::default()
+    };
     let mut out = Vec::with_capacity(prewalked.len());
 
     for (blk, raw) in prewalked.into_iter().zip(story_blocks) {
@@ -20143,9 +20687,17 @@ fn evaluate_linked_source_blocks(
                     table_formula_results: None,
                     bibliography: Some(pass.read.bibliography),
                     extra_citation_tags: &mut extra_citations,
+                    user_identity: pass.read.options.user_identity,
+                    user_address: pass.read.options.user_address,
+                    package_byte_size: pass.read.package_byte_size,
+                    current_outline_level: pre.outline_level,
+                    runtime: &mut field_runtime,
                 };
                 let (pieces, citation_positions) =
                     resolve_paragraph_tokens_with_citation_positions(&pre.walked, &mut eval_ctx);
+                let extra_ta = std::mem::take(&mut field_runtime.extra_ta_entries);
+                let self_stat_words = std::mem::take(&mut field_runtime.self_stat_words);
+                let self_stat_chars = std::mem::take(&mut field_runtime.self_stat_chars);
                 out.push(LinkedSourceBlock::Paragraph(Box::new(LinkedSourcePara {
                     pre,
                     pieces,
@@ -20153,6 +20705,9 @@ fn evaluate_linked_source_blocks(
                     tc_entries: extra_tc,
                     xe_entries: extra_xe,
                     seq_entries: extra_seq,
+                    ta_entries: extra_ta,
+                    self_stat_words,
+                    self_stat_chars,
                     citation_positions,
                     drop_cap_body_line_h_pt: None,
                 })));
@@ -20184,6 +20739,9 @@ fn build_linked_para_for_width(
             tc_entries: Vec::new(),
             xe_entries: Vec::new(),
             seq_entries: Vec::new(),
+            ta_entries: Vec::new(),
+            self_stat_words: 0,
+            self_stat_chars: 0,
             citation_positions: Vec::new(),
             col_width: inline_budget,
             cascade: pass.read.cascade,
@@ -20214,6 +20772,9 @@ fn build_linked_para_for_width(
             tc_entries: src.tc_entries.clone(),
             xe_entries: src.xe_entries.clone(),
             seq_entries: src.seq_entries.clone(),
+            ta_entries: src.ta_entries.clone(),
+            self_stat_words: src.self_stat_words,
+            self_stat_chars: src.self_stat_chars,
             citation_positions: src.citation_positions.clone(),
             col_width: inline_budget,
             cascade: pass.read.cascade,

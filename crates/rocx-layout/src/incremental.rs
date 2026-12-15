@@ -19,20 +19,22 @@ use unicode_script::Script;
 use crate::LayoutError;
 use crate::cascade::{ResolvedBorderEdge, StyleCascade, effective_p_pr_for_mode};
 use crate::compat::CompatibilityProfile;
-use crate::fields::{FieldSettlementState, PackageMetadata, TocSpec};
+use crate::fields::{FieldEvalRuntime, FieldSettlementState, PackageMetadata, ToaSpec, TocSpec};
 use crate::header_footer::{HeaderFooterCatalog, HfLayoutCache, build_hf_catalog};
 use crate::limits::MAX_NOTE_REFLOW_ATTEMPTS;
 use crate::line_break::{
-    ActiveColumnPage, BuiltParagraphLines, EndnoteTracking, FlowReadEnv, LayoutOptions,
-    LayoutPassContext, LineNumberCounterState, PageMarginOracle, PendingSectionItem,
-    PrewalkedBlock, PrewalkedParagraph, PrewalkedSection, PrewalkedSubDocument, ProofChunkSpec,
-    StyleCatalogMeta, advance_active_page_line_counter, append_unique_cited_tags,
-    attach_proofing_results, border_group_matches, bundled_hyphenator_registry,
-    collect_blocked_ref_bookmarks_for_mode, collect_page_all_endnote_sites,
-    collect_story_toc_regions, collect_style_catalog_meta, collect_suppressed_line_para_ids,
-    effective_counter_entering_page, effective_viewport_width_pt, extract_outline_level,
-    find_body_element, find_wml_child, initial_vertical_col_x, push_unique_tags,
-    resolve_subdoc_target_from_pkg, run_layout_pass, should_collapse_contextual, wml_attr,
+    ActiveColumnPage, BuiltParagraphLines, DocumentFieldDeps, EndnoteTracking, FlowReadEnv,
+    LayoutOptions, LayoutPassContext, LineNumberCounterState, PageMarginOracle,
+    PendingSectionItem, PrewalkedBlock, PrewalkedParagraph, PrewalkedSection,
+    PrewalkedSubDocument, ProofChunkSpec, StyleCatalogMeta, advance_active_page_line_counter,
+    append_unique_cited_tags, attach_proofing_results, border_group_matches,
+    bundled_hyphenator_registry, collect_blocked_ref_bookmarks_for_mode,
+    collect_page_all_endnote_sites, collect_story_toa_regions, collect_story_toc_regions,
+    collect_style_catalog_meta, collect_suppressed_line_para_ids,
+    compute_package_byte_size_for_deps, effective_counter_entering_page,
+    effective_viewport_width_pt, extract_outline_level, find_body_element, find_wml_child,
+    initial_vertical_col_x, push_unique_tags, resolve_subdoc_target_from_pkg, run_layout_pass,
+    scan_document_field_deps, should_collapse_contextual, wml_attr,
 };
 use crate::model::{
     BlockBox, BookmarkPageLocation, CollectedCaptionEntry, CollectedIndexEntry, CollectedTocEntry,
@@ -87,6 +89,7 @@ struct BlockScanFlags {
     has_dynamic_fields: bool,
     has_note_refs: bool,
     has_styleref: bool,
+    has_word_char_stats: bool,
 }
 
 #[derive(Clone)]
@@ -113,6 +116,7 @@ struct BuiltItemCacheEntry {
     proof_chunks: Vec<(NodeId, Vec<ProofChunkSpec>)>,
     post_numbering: Option<NumberingCounterSnapshot>,
     post_seq_counters: Option<BTreeMap<String, u32>>,
+    post_field_runtime: Option<FieldEvalRuntime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,6 +377,7 @@ pub(crate) struct BuiltItemReuse {
     pub(crate) proof_chunks: Vec<(NodeId, Vec<ProofChunkSpec>)>,
     pub(crate) post_numbering: Option<NumberingCounterSnapshot>,
     pub(crate) post_seq_counters: Option<BTreeMap<String, u32>>,
+    pub(crate) post_field_runtime: Option<FieldEvalRuntime>,
 }
 
 pub(crate) struct BuiltItemRecordArgs<'a> {
@@ -382,10 +387,12 @@ pub(crate) struct BuiltItemRecordArgs<'a> {
     pub(crate) block: &'a PrewalkedBlock,
     pub(crate) pre_numbering: NumberingCounterSnapshot,
     pub(crate) pre_seq: BTreeMap<String, u32>,
+    pub(crate) pre_field_runtime: FieldEvalRuntime,
     pub(crate) item: &'a PendingSectionItem,
     pub(crate) added_proof_chunks: &'a [(NodeId, Vec<ProofChunkSpec>)],
     pub(crate) post_numbering: &'a NumberingResolver,
     pub(crate) post_seq: &'a BTreeMap<String, u32>,
+    pub(crate) post_field_runtime: &'a FieldEvalRuntime,
     pub(crate) pass: &'a LayoutPassContext<'a>,
 }
 
@@ -396,6 +403,7 @@ pub(crate) struct BuiltItemQueryArgs<'a> {
     pub(crate) blk: &'a PrewalkedBlock,
     pub(crate) numbering: &'a NumberingResolver,
     pub(crate) seq_counters: &'a BTreeMap<String, u32>,
+    pub(crate) field_runtime: &'a FieldEvalRuntime,
     pub(crate) pass: &'a LayoutPassContext<'a>,
 }
 
@@ -406,6 +414,17 @@ pub(crate) struct TocSynthRecordArgs<'a> {
     pub(crate) anchor_para: &'a PrewalkedParagraph,
     pub(crate) cached_styles: &'a BTreeMap<String, crate::line_break::CachedTocStyleOverride>,
     pub(crate) toc_spec: &'a TocSpec,
+    pub(crate) pass: &'a LayoutPassContext<'a>,
+    pub(crate) built: &'a Arc<BuiltParagraphLines>,
+}
+
+pub(crate) struct ToaSynthRecordArgs<'a> {
+    pub(crate) section_index: usize,
+    pub(crate) col_width: f64,
+    pub(crate) grid_pitch_pt: Option<f64>,
+    pub(crate) anchor_para: &'a PrewalkedParagraph,
+    pub(crate) cached_styles: &'a BTreeMap<String, crate::line_break::CachedTocStyleOverride>,
+    pub(crate) toa_spec: &'a ToaSpec,
     pub(crate) pass: &'a LayoutPassContext<'a>,
     pub(crate) built: &'a Arc<BuiltParagraphLines>,
 }
@@ -859,6 +878,64 @@ impl<'a> IncrementalRunHooks<'a> {
         });
     }
 
+    pub(crate) fn record_toa_synth_item(&mut self, args: ToaSynthRecordArgs<'_>) {
+        let ToaSynthRecordArgs {
+            section_index,
+            col_width,
+            grid_pitch_pt,
+            anchor_para,
+            cached_styles,
+            toa_spec,
+            pass,
+            built,
+        } = args;
+        let (anchor_digest, _) =
+            element_digest_cached(self.element_digests, &anchor_para.story.element);
+        let mut h = Sha256::new();
+        h.update(b"toa_synth_v1");
+        h.update(anchor_digest);
+        h.update((cached_styles.len() as u64).to_le_bytes());
+        for sid in cached_styles.keys() {
+            hash_str(&mut h, sid);
+        }
+        if let Some(cat) = toa_spec.category {
+            h.update([1, cat]);
+        } else {
+            h.update([0]);
+        }
+        h.update([
+            u8::from(toa_spec.include_heading),
+            u8::from(toa_spec.use_passim),
+            u8::from(toa_spec.omit_formatting),
+        ]);
+        hash_str(&mut h, &toa_spec.separator);
+        hash_str(&mut h, &toa_spec.page_separator);
+        hash_str(&mut h, &toa_spec.range_separator);
+        h.update(col_width.to_bits().to_le_bytes());
+        hash_opt_f64(&mut h, grid_pitch_pt);
+        h.update(self.env.shaping_env_digest);
+        h.update((pass.prev_settlement.ta_entries.len() as u64).to_le_bytes());
+        for ta in &pass.prev_settlement.ta_entries {
+            hash_ta_entry(&mut h, ta);
+        }
+        let key: [u8; 32] = h.finalize().into();
+        let sec_spec_digest = self
+            .env
+            .sec_spec_digests
+            .get(section_index)
+            .copied()
+            .unwrap_or([0; 32]);
+        self.curr_item_sigs.push(ItemSigRecord {
+            node_id: built.paragraph_id,
+            section_index,
+            sec_spec_digest,
+            is_toc_synthesized: true,
+            block_build_key: key,
+            flags: BlockScanFlags::default(),
+            neighbor_sig: compute_para_neighbor_sig(built),
+        });
+    }
+
     pub(crate) fn try_reuse_built_item(
         &mut self,
         args: BuiltItemQueryArgs<'_>,
@@ -872,6 +949,7 @@ impl<'a> IncrementalRunHooks<'a> {
             blk,
             numbering: _,
             seq_counters: _,
+            field_runtime: _,
             pass: _,
         } = args;
         self.seen_build_keys.insert(build_key);
@@ -926,18 +1004,24 @@ impl<'a> IncrementalRunHooks<'a> {
             } else {
                 None
             },
+            post_field_runtime: if has_dyn {
+                entry.post_field_runtime
+            } else {
+                None
+            },
         })
     }
 
     pub(crate) fn record_built_item(&mut self, args: BuiltItemRecordArgs<'_>) {
         let pre_num_hash = args.pre_numbering.stable_hash();
         let pre_seq_hash = hash_seq_counters(&args.pre_seq);
+        let pre_rt_digest = args.pre_field_runtime.stable_digest();
         let (build_key, flags, node_id, needs_num, has_dyn) = self.compute_block_build_key_hashes(
             args.section_index,
             args.col_width,
             args.grid_pitch_pt,
             args.block,
-            (pre_num_hash, pre_seq_hash),
+            (pre_num_hash, pre_seq_hash, pre_rt_digest),
             args.pass,
         );
         self.seen_build_keys.insert(build_key);
@@ -1002,6 +1086,7 @@ impl<'a> IncrementalRunHooks<'a> {
                     proof_chunks: args.added_proof_chunks.to_vec(),
                     post_numbering: needs_num.then(|| args.post_numbering.snapshot()),
                     post_seq_counters: has_dyn.then(|| args.post_seq.clone()),
+                    post_field_runtime: has_dyn.then(|| args.post_field_runtime.clone()),
                 },
             );
         }
@@ -1028,17 +1113,20 @@ impl<'a> IncrementalRunHooks<'a> {
         } else {
             0
         };
-        let pre_seq_hash = if has_dyn {
-            hash_seq_counters(args.seq_counters)
+        let (pre_seq_hash, pre_rt_digest) = if has_dyn {
+            (
+                hash_seq_counters(args.seq_counters),
+                args.field_runtime.stable_digest(),
+            )
         } else {
-            0
+            (0, [0u8; 32])
         };
         self.compute_block_build_key_hashes(
             args.section_index,
             args.col_width,
             args.grid_pitch_pt,
             blk,
-            (pre_num_hash, pre_seq_hash),
+            (pre_num_hash, pre_seq_hash, pre_rt_digest),
             args.pass,
         )
     }
@@ -1049,7 +1137,7 @@ impl<'a> IncrementalRunHooks<'a> {
         col_width: f64,
         grid_pitch_pt: Option<f64>,
         blk: &PrewalkedBlock,
-        (pre_num_hash, pre_seq_hash): (u64, u64),
+        (pre_num_hash, pre_seq_hash, pre_rt_digest): (u64, u64, [u8; 32]),
         pass: &LayoutPassContext<'_>,
     ) -> ([u8; 32], BlockScanFlags, NodeId, bool, bool) {
         let (kind_tag, part_id, node_id, elem_digest, flags, needs_num, extra_enclosing_digest) =
@@ -1151,6 +1239,14 @@ impl<'a> IncrementalRunHooks<'a> {
         if flags.has_dynamic_fields {
             h.update([1, u8::from(pass.is_pass_two)]);
             h.update(pre_seq_hash.to_le_bytes());
+            h.update(pre_rt_digest);
+            if flags.has_word_char_stats {
+                h.update([1]);
+                h.update(pass.prev_settlement.total_words.to_le_bytes());
+                h.update(pass.prev_settlement.total_chars.to_le_bytes());
+            } else {
+                h.update([0]);
+            }
             hash_settlement_for_block(&mut h, pass.prev_settlement);
         } else {
             h.update([0]);
@@ -2011,6 +2107,9 @@ pub fn layout_document_incremental(
     env.styleref_targets
         .extend_from(&prewalk_res.doc_styleref_targets);
     let toc_regions = collect_story_toc_regions(&prewalk_res.sections);
+    let toa_regions = collect_story_toa_regions(&prewalk_res.sections);
+    let field_deps = scan_document_field_deps(&prewalk_res.sections, &shared.hf_catalog);
+    let package_byte_size = compute_package_byte_size_for_deps(pkg, field_deps);
     let blocked_ref_bookmarks = collect_blocked_ref_bookmarks_for_mode(
         &prewalk_res.sections,
         options.markup_mode,
@@ -2104,10 +2203,12 @@ pub fn layout_document_incremental(
                     bibliography: &shared.bibliography,
                     hyphenation: shared.hyphenation,
                     hyphenators,
+                    package_byte_size,
                 },
                 sections: &prewalk_res.sections,
                 section_specs: &section_specs,
                 toc_regions: &toc_regions,
+                toa_regions: &toa_regions,
                 prev_settlement: &prev_settlement,
                 prev_sec_page_counts: &prev_sec_page_counts,
                 hf_catalog: &shared.hf_catalog,
@@ -2147,6 +2248,7 @@ pub fn layout_document_incremental(
                 &prev_settlement,
                 &settled_state,
                 &prewalk_res.dynamic_para_ids,
+                field_deps,
             )
             && env
                 .styleref_targets
@@ -3377,6 +3479,7 @@ fn settlement_converged_for_dynamic(
     prev: &FieldSettlementState,
     curr: &FieldSettlementState,
     dynamic_para_ids: &BTreeSet<NodeId>,
+    deps: DocumentFieldDeps,
 ) -> bool {
     prev.total_pages == curr.total_pages
         && prev.bookmarks == curr.bookmarks
@@ -3384,6 +3487,10 @@ fn settlement_converged_for_dynamic(
         && prev.toc_entries == curr.toc_entries
         && prev.caption_entries == curr.caption_entries
         && prev.index_entries == curr.index_entries
+        && (!deps.has_toa || prev.ta_entries == curr.ta_entries)
+        && prev.set_variables == curr.set_variables
+        && (!deps.has_word_char_stats
+            || (prev.total_words == curr.total_words && prev.total_chars == curr.total_chars))
         && prev.cited_tags == curr.cited_tags
         && dynamic_para_ids
             .iter()
@@ -3421,14 +3528,20 @@ fn hash_ooxml_subtree(el: &OoxmlElement, h: &mut Sha256) -> BlockScanFlags {
         NodeKind::FldChar | NodeKind::FldSimple | NodeKind::InstrText
     ) {
         flags.has_dynamic_fields = true;
-        if el
+        if let Some(instr_upper) = el
             .wml_attr("instr")
-            .is_some_and(|i| i.to_ascii_uppercase().contains("STYLEREF"))
-            || collect_plain_text(el)
-                .to_ascii_uppercase()
-                .contains("STYLEREF")
+            .map(str::to_ascii_uppercase)
+            .or_else(|| {
+                let t = collect_plain_text(el);
+                (!t.is_empty()).then(|| t.to_ascii_uppercase())
+            })
         {
-            flags.has_styleref = true;
+            if instr_upper.contains("STYLEREF") {
+                flags.has_styleref = true;
+            }
+            if instr_upper.contains("NUMWORDS") || instr_upper.contains("NUMCHARS") {
+                flags.has_word_char_stats = true;
+            }
         }
     }
     if matches!(el.kind, NodeKind::NoteReference | NodeKind::NoteRef) {
@@ -3457,6 +3570,7 @@ fn hash_ooxml_subtree(el: &OoxmlElement, h: &mut Sha256) -> BlockScanFlags {
                 flags.has_dynamic_fields |= sub_f.has_dynamic_fields;
                 flags.has_note_refs |= sub_f.has_note_refs;
                 flags.has_styleref |= sub_f.has_styleref;
+                flags.has_word_char_stats |= sub_f.has_word_char_stats;
             }
         }
     }
@@ -4314,6 +4428,14 @@ fn hash_metadata(h: &mut Sha256, m: &PackageMetadata) {
     hash_opt_str(h, m.comments.as_deref());
     hash_opt_str(h, m.created.as_deref());
     hash_opt_str(h, m.modified.as_deref());
+    hash_opt_str(h, m.last_printed.as_deref());
+    hash_opt_str(h, m.revision.as_deref());
+    hash_opt_str(h, m.attached_template.as_deref());
+    h.update((m.doc_variables.len() as u64).to_le_bytes());
+    for (k, v) in &m.doc_variables {
+        hash_str(h, k);
+        hash_str(h, v);
+    }
     h.update((m.custom_properties.len() as u64).to_le_bytes());
     for (k, v) in &m.custom_properties {
         hash_str(h, k);
@@ -4372,6 +4494,15 @@ fn hash_layout_options(h: &mut Sha256, opts: &LayoutOptions<'_>) {
     for rel_id in &opts.locked_subdoc_rel_ids {
         hash_str(h, rel_id);
     }
+    match opts.user_identity {
+        Some(uid) => {
+            h.update([1]);
+            hash_str(h, &uid.name);
+            hash_str(h, &uid.initials);
+        }
+        None => h.update([0]),
+    }
+    hash_opt_str(h, opts.user_address);
 }
 
 fn item_has_bookmark_markers(item: &PendingSectionItem) -> bool {
@@ -4768,8 +4899,27 @@ fn hash_style_occ_map(h: &mut Sha256, map: &BTreeMap<String, Vec<(usize, String)
     }
 }
 
+fn hash_ta_entry(h: &mut Sha256, ta: &crate::fields::CollectedTaEntry) {
+    hash_str(h, &ta.long_citation);
+    hash_opt_str(h, ta.short_citation.as_deref());
+    h.update([ta.category, u8::from(ta.bold_page), u8::from(ta.italic_page)]);
+    hash_opt_str(h, ta.range_bookmark.as_deref());
+    h.update((ta.page_index as u64).to_le_bytes());
+    hash_str(h, &ta.page_number);
+    h.update(ta.paragraph_id.0.to_le_bytes());
+}
+
 fn hash_settlement_for_block(h: &mut Sha256, st: &FieldSettlementState) {
     h.update((st.total_pages as u64).to_le_bytes());
+    h.update((st.set_variables.len() as u64).to_le_bytes());
+    for (k, v) in &st.set_variables {
+        hash_str(h, k);
+        hash_str(h, v);
+    }
+    h.update((st.ta_entries.len() as u64).to_le_bytes());
+    for ta in &st.ta_entries {
+        hash_ta_entry(h, ta);
+    }
     h.update((st.toc_entries.len() as u64).to_le_bytes());
     for e in &st.toc_entries {
         hash_toc_entry(h, e);

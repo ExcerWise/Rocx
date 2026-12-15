@@ -33,7 +33,7 @@ pub use fields::{
     CaptionPosition, CompiledIndexParagraph, EquationInput, IndexEntrySpec, PageFieldKind,
     TocEntry, extract_citation_tag, field_switch_takes_value, first_field_positional_arg,
     is_bibliography_sdt_updatable, is_field_updatable, is_index_sdt_updatable,
-    is_table_formula_updatable, is_toc_sdt_updatable,
+    is_table_formula_updatable, is_toc_sdt_updatable, read_doc_variables, set_doc_variable,
 };
 pub use formatting::{
     is_non_content_block_marker, read_drop_cap_spec, read_rpr_opentype, read_rpr_variations,
@@ -1252,6 +1252,13 @@ pub enum TreeDocOp {
         /// New default value text (checked against `<w:maxLength>` when present).
         default_text: String,
     },
+    /// Inserts, updates, or removes a `<w:docVar>` document variable in `word/settings.xml`.
+    SetDocVariable {
+        /// Variable name (`w:docVar/@w:name`).
+        name: String,
+        /// Variable value (`Some(val)` sets/updates; `None` deletes).
+        value: Option<String>,
+    },
     /// Inserts an inline or block content control (`w:sdt`).
     InsertContentControl {
         /// Target paragraph (inline mode when `range.is_some()`) or block anchor (`range.is_none()`).
@@ -2062,7 +2069,8 @@ pub(crate) fn apply_tree_op_with_signature_provider(
         | TreeDocOp::RemoveEquation { .. }
         | TreeDocOp::SetLegacyCheckbox { .. }
         | TreeDocOp::SetLegacyDropdown { .. }
-        | TreeDocOp::SetTextFormFieldDefault { .. } => {
+        | TreeDocOp::SetTextFormFieldDefault { .. }
+        | TreeDocOp::SetDocVariable { .. } => {
             fields::apply_field_op(pkg, index, target_part, op, alloc)
         }
         TreeDocOp::InsertContentControl { .. }
