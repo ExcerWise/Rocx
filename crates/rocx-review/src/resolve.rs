@@ -686,4 +686,93 @@ mod tests {
         assert_eq!(acc.resolved_groups, 3);
         assert!(RevisionInventory::scan(store.package()).unwrap().groups.is_empty());
     }
+
+    #[test]
+    fn resolve_custom_xml_move_ranges_and_single_merge_group_preserve_grid_and_undo_redo() {
+        use rocx_store::{
+            OoxmlNode, StoryScope, TransactionOptions, TreeDocOp, validate_package_invariants,
+        };
+
+        let body = r#"
+            <w:p>
+                <w:customXmlMoveFromRangeStart w:id="1" w:author="Alice" w:displacedByCustomXml="next"/>
+                <w:customXml w:element="mfrom"><w:r><w:t>From</w:t></w:r></w:customXml>
+                <w:customXmlMoveFromRangeEnd w:id="1"/>
+                <w:customXmlMoveToRangeStart w:id="2" w:author="Alice"/>
+                <w:customXml w:element="mto"><w:r><w:t>To</w:t></w:r></w:customXml>
+                <w:customXmlMoveToRangeEnd w:id="2"/>
+            </w:p>
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+        "#;
+        let mut store = TreePackageStore::new(build_pkg(body, "", None));
+        let tbl_id = store.body().index().tables()[0];
+        let tbl_el = store.package().main_part().root.children[0]
+            .as_element()
+            .unwrap()
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.id == tbl_id)
+            .unwrap();
+        let all_cells: Vec<_> = tbl_el
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.is_wml("tr"))
+            .flat_map(|r| {
+                r.children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .filter(|c| c.is_wml("tc"))
+                    .map(|c| c.id)
+            })
+            .collect();
+        store
+            .transact_story(
+                StoryScope::Body,
+                [TreeDocOp::MergeTableCellsTracked {
+                    table_id: tbl_id,
+                    cell_ids: all_cells,
+                    revision_id: 3,
+                    author: "Alice".to_owned(),
+                    date: "2026-12-15T00:00:00Z".to_owned(),
+                }],
+                TransactionOptions::default(),
+            )
+            .unwrap();
+        validate_package_invariants(store.package()).unwrap();
+
+        let inv = RevisionInventory::scan(store.package()).unwrap();
+        assert_eq!(inv.groups.len(), 3, "2 customXml groups + 1 atomic 2x2 merge group");
+        let merge_group = inv
+            .groups
+            .iter()
+            .find(|g| g.revision_ids.contains("3"))
+            .expect("atomic merge group");
+        assert_eq!(merge_group.primary_kind, RevisionKind::TableCellMerge);
+
+        // Single-group reject restores exact 2x2 table cleanly while leaving customXml groups intact.
+        let rej = reject_change_group(&mut store, merge_group.group_id, &MarkupFilter::default())
+            .unwrap();
+        assert_eq!(rej.resolved_groups, 1);
+        validate_package_invariants(store.package()).unwrap();
+        assert_eq!(RevisionInventory::scan(store.package()).unwrap().groups.len(), 2);
+
+        // Rejecting customXmlMoveFrom + customXmlMoveTo via undo/redo check
+        assert!(store.undo().is_some());
+        assert!(store.redo().is_some());
+        reject_all_filtered(&mut store, &MarkupFilter::default()).unwrap();
+        validate_package_invariants(store.package()).unwrap();
+        assert!(RevisionInventory::scan(store.package()).unwrap().groups.is_empty());
+    }
 }

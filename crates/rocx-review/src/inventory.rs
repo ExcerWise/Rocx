@@ -125,6 +125,7 @@ impl RevisionInventory {
     pub fn scan(pkg: &OoxmlPackage) -> Result<Self, ReviewError> {
         let mut ctx = ScanContext::default();
         for part in collect_story_parts(pkg) {
+            let start_idx = ctx.atoms.len();
             let mut part_moves = PartMoveRanges::default();
             scan_element(
                 &mut ctx,
@@ -134,7 +135,15 @@ impl RevisionInventory {
                 ScopeFlags::default(),
                 0,
             )?;
+            prune_unpaired_custom_xml_atoms(&mut ctx.atoms, start_idx, &part_moves.paired_custom_xml);
         }
+        ctx.authors = ctx
+            .atoms
+            .iter()
+            .map(|item| item.atom.author())
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned)
+            .collect();
 
         let groups = build_groups(ctx.atoms, &ctx.range_ids_by_move);
         let reviewers: Vec<String> = ctx.authors.iter().cloned().collect();
@@ -291,7 +300,7 @@ struct PartMoveRanges {
     open_from: Vec<OpenMoveRange>,
     open_to: Vec<OpenMoveRange>,
     open_custom_xml: Vec<(RevisionKind, String)>,
-    paired_custom_xml_ids: BTreeSet<String>,
+    paired_custom_xml: BTreeSet<(RevisionKind, String)>,
 }
 
 struct ScannedAtom {
@@ -531,6 +540,37 @@ fn update_move_ranges(ctx: &mut ScanContext, part_moves: &mut PartMoveRanges, el
     update_custom_xml_ranges(part_moves, elem);
 }
 
+fn is_custom_xml_kind(kind: RevisionKind) -> bool {
+    matches!(
+        kind,
+        RevisionKind::CustomXmlInsert
+            | RevisionKind::CustomXmlDelete
+            | RevisionKind::CustomXmlMoveFrom
+            | RevisionKind::CustomXmlMoveTo
+    )
+}
+
+fn prune_unpaired_custom_xml_atoms(
+    atoms: &mut Vec<ScannedAtom>,
+    start_idx: usize,
+    paired: &BTreeSet<(RevisionKind, String)>,
+) {
+    let mut idx = start_idx;
+    let mut write_idx = start_idx;
+    while idx < atoms.len() {
+        let keep = !is_custom_xml_kind(atoms[idx].atom.kind)
+            || paired.contains(&(atoms[idx].atom.kind, atoms[idx].atom.revision_id().to_owned()));
+        if keep {
+            if write_idx != idx {
+                atoms.swap(write_idx, idx);
+            }
+            write_idx += 1;
+        }
+        idx += 1;
+    }
+    atoms.truncate(write_idx);
+}
+
 fn custom_xml_start_kind(local: &str) -> Option<RevisionKind> {
     match local {
         "customXmlInsRangeStart" => Some(RevisionKind::CustomXmlInsert),
@@ -567,7 +607,7 @@ fn update_custom_xml_ranges(part_moves: &mut PartMoveRanges, elem: &OoxmlElement
             .rposition(|(open_kind, open_id)| *open_kind == kind && open_id == range_id)
     {
         part_moves.open_custom_xml.remove(pos);
-        part_moves.paired_custom_xml_ids.insert(range_id.to_owned());
+        part_moves.paired_custom_xml.insert((kind, range_id.to_owned()));
     }
 }
 
@@ -1390,6 +1430,7 @@ mod tests {
               <w:p>
                 <w:pPr><w:numPr><w:numberingChange w:id="1" w:author="Alice" w:original="%1."/></w:numPr></w:pPr>
                 <w:customXmlInsRangeStart w:id="2" w:author="Alice" w:displacedByCustomXml="next"/>
+                <w:customXmlInsRangeStart w:id="99" w:author="Ghost"/>
                 <w:customXmlDelRangeStart w:id="3" w:author="Bob"/>
                 <w:customXmlMoveFromRangeStart w:id="4" w:author="Carol"/>
                 <w:customXmlMoveToRangeStart w:id="5" w:author="Carol"/>

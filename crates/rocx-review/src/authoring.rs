@@ -1489,4 +1489,130 @@ mod tests {
         assert_eq!(c_inv.groups.len(), 1);
         assert_eq!(c_inv.groups[0].primary_part_id, comments_id);
     }
+
+    #[test]
+    fn tracked_table_merge_reject_undo_redo_and_do_not_track_formatting() {
+        use rocx_contracts::{MarkupFilter, NodeId};
+        use rocx_store::{
+            TrackedTableCellPropertiesSpec, TrackedTablePropertiesSpec,
+            TrackedTableRowPropertiesSpec, validate_package_invariants,
+        };
+        use crate::resolve::reject_all_filtered;
+
+        let body_id = PartId::new("word/document.xml").unwrap();
+        let alice = cfg("Alice");
+        let tbl_body = r#"<w:tbl>
+            <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+            <w:tr>
+              <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+              <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc>
+              <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc>
+            </w:tr>
+          </w:tbl>"#;
+
+        let mut store = TreePackageStore::new(build_pkg(tbl_body, r#"<w:trackRevisions/>"#, None));
+        let tbl_id = store.body().index().tables()[0];
+        let tbl_elem = find_element_in_part(store.package().main_part(), tbl_id).unwrap();
+        let cells: Vec<NodeId> = tbl_elem
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .filter(|e| e.is_wml("tr"))
+            .flat_map(|r| {
+                r.children
+                    .iter()
+                    .filter_map(OoxmlNode::as_element)
+                    .filter(|c| c.is_wml("tc"))
+                    .map(|c| c.id)
+            })
+            .collect();
+
+        TrackedAuthoringEngine::merge_table_cells(&mut store, &body_id, tbl_id, cells, &alice)
+            .unwrap();
+        validate_package_invariants(store.package()).unwrap();
+        let inv = RevisionInventory::scan(store.package()).unwrap();
+        assert_eq!(inv.groups.len(), 1);
+        assert_eq!(inv.groups[0].primary_kind, RevisionKind::TableCellMerge);
+
+        reject_all_filtered(&mut store, &MarkupFilter::default()).unwrap();
+        validate_package_invariants(store.package()).unwrap();
+        assert!(RevisionInventory::scan(store.package()).unwrap().groups.is_empty());
+        assert!(store.undo().is_some());
+        assert_eq!(RevisionInventory::scan(store.package()).unwrap().groups.len(), 1);
+        assert!(store.redo().is_some());
+        assert!(RevisionInventory::scan(store.package()).unwrap().groups.is_empty());
+
+        // doNotTrackFormatting suppresses tblPrChange / trPrChange / tcPrChange / tblGridChange
+        let mut dntf = TreePackageStore::new(build_pkg(
+            tbl_body,
+            r#"<w:trackRevisions/><w:doNotTrackFormatting/>"#,
+            None,
+        ));
+        let dtbl_id = dntf.body().index().tables()[0];
+        let dtbl = find_element_in_part(dntf.package().main_part(), dtbl_id).unwrap();
+        let row0 = dtbl
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|e| e.is_wml("tr"))
+            .unwrap();
+        let row0_id = row0.id;
+        let cell0_id = row0
+            .children
+            .iter()
+            .filter_map(OoxmlNode::as_element)
+            .find(|c| c.is_wml("tc"))
+            .unwrap()
+            .id;
+
+        TrackedAuthoringEngine::set_table_properties(
+            &mut dntf,
+            &body_id,
+            dtbl_id,
+            TrackedTablePropertiesSpec {
+                width_twips: Some(Some(5000)),
+                ..TrackedTablePropertiesSpec::default()
+            },
+            &alice,
+        )
+        .unwrap();
+        TrackedAuthoringEngine::set_table_row_properties(
+            &mut dntf,
+            &body_id,
+            vec![row0_id],
+            TrackedTableRowPropertiesSpec {
+                cant_split: Some(true),
+                ..TrackedTableRowPropertiesSpec::default()
+            },
+            &alice,
+        )
+        .unwrap();
+        TrackedAuthoringEngine::set_table_cell_properties(
+            &mut dntf,
+            &body_id,
+            vec![cell0_id],
+            TrackedTableCellPropertiesSpec {
+                wrap_text: Some(false),
+                ..TrackedTableCellPropertiesSpec::default()
+            },
+            &alice,
+        )
+        .unwrap();
+        TrackedAuthoringEngine::set_table_column_widths(
+            &mut dntf,
+            &body_id,
+            dtbl_id,
+            vec![2000, 2800],
+            &alice,
+        )
+        .unwrap();
+        validate_package_invariants(dntf.package()).unwrap();
+        assert!(
+            RevisionInventory::scan(dntf.package()).unwrap().groups.is_empty(),
+            "doNotTrackFormatting must suppress all table property *Change records"
+        );
+    }
 }

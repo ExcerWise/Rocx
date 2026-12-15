@@ -1532,3 +1532,120 @@ fn table_cell_ins_del_merge_render_across_markup_modes_and_filters() {
     let filtered = run(MarkupViewMode::AllMarkup, hide_bob);
     assert_eq!(page_tables(&filtered, 0)[0].rows[0].cells.len(), 2);
 }
+
+#[test]
+fn tracked_2x2_table_merge_projects_clean_grid_and_content_across_all_modes_and_round_trip() {
+    use rocx_store::{StoryScope, TransactionOptions, TreeDocOp, TreePackageStore, validate_package_invariants};
+
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+            <w:tbl>
+                <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+                </w:tr>
+                <w:tr>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc>
+                    <w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc>
+                </w:tr>
+            </w:tbl>
+        </w:body></w:document>"#
+    );
+    let pkg = build_pkg(&doc, &default_styles(), &format!(r#"<w:settings xmlns:w="{WML_NS}"><w:trackRevisions/></w:settings>"#));
+    let mut store = TreePackageStore::new(pkg);
+    let tbl_id = store.body().index().tables()[0];
+    let tbl_el = store.package().main_part().root.children[0]
+        .as_element()
+        .unwrap()
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.id == tbl_id)
+        .unwrap();
+    let cell_ids: Vec<_> = tbl_el
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .filter(|e| e.kind == NodeKind::TableRow)
+        .flat_map(|r| {
+            r.children
+                .iter()
+                .filter_map(OoxmlNode::as_element)
+                .filter(|c| c.kind == NodeKind::TableCell)
+                .map(|c| c.id)
+        })
+        .collect();
+    store
+        .transact_story(
+            StoryScope::Body,
+            [TreeDocOp::MergeTableCellsTracked {
+                table_id: tbl_id,
+                cell_ids,
+                revision_id: 1,
+                author: "Alice".to_owned(),
+                date: "2026-12-15T00:00:00Z".to_owned(),
+            }],
+            TransactionOptions::default(),
+        )
+        .unwrap();
+    validate_package_invariants(store.package()).unwrap();
+
+    let measurer = bundled_measurer();
+    let run = |mode: MarkupViewMode| {
+        layout_document_full(
+            store.package(),
+            &measurer,
+            None,
+            &LayoutOptions {
+                markup_mode: mode,
+                markup_filter: MarkupFilter::default(),
+                ..LayoutOptions::default()
+            },
+        )
+        .expect("layout")
+    };
+
+    let no_doc = run(MarkupViewMode::NoMarkup);
+    let no_tbl = page_tables(&no_doc, 0)[0];
+    assert_eq!(no_tbl.rows[0].cells.len(), 1);
+    assert_eq!(no_tbl.rows[0].cells[0].grid_span, 2);
+    assert_eq!(no_tbl.rows[0].cells[0].row_span, 2);
+
+    let simple_doc = run(MarkupViewMode::SimpleMarkup);
+    let simple_tbl = page_tables(&simple_doc, 0)[0];
+    assert_eq!(simple_tbl.rows[0].cells[0].grid_span, 2);
+    assert_eq!(simple_tbl.rows[0].cells[0].row_span, 2);
+    assert!(cell_paragraphs(&simple_tbl.rows[0].cells[0].blocks)[0].lines[0].has_change_bar);
+
+    let all_doc = run(MarkupViewMode::AllMarkup);
+    let all_tbl = page_tables(&all_doc, 0)[0];
+    assert_eq!(all_tbl.rows[0].cells[0].grid_span, 2);
+    assert_eq!(all_tbl.rows[0].cells[0].row_span, 2);
+    assert_eq!(
+        all_tbl.rows[0].cells[0].revision_decoration.map(|d| d.kind),
+        Some(RevisionKind::TableCellMerge)
+    );
+
+    // Original restores all 4 cells cleanly with grid_span=1, row_span=1, and C in row 1 col 0
+    let orig_doc = run(MarkupViewMode::Original);
+    let orig_tbl = page_tables(&orig_doc, 0)[0];
+    assert_eq!(orig_tbl.rows.len(), 2);
+    assert_eq!(orig_tbl.rows[0].cells.len(), 2);
+    assert_eq!(orig_tbl.rows[1].cells.len(), 2);
+    assert_eq!(orig_tbl.rows[0].cells[0].grid_span, 1);
+    assert_eq!(orig_tbl.rows[0].cells[0].row_span, 1);
+    assert_eq!(orig_tbl.rows[1].cells[0].grid_span, 1);
+    let len_of = |c: &rocx_layout::TableCellBox| -> u32 {
+        cell_paragraphs(&c.blocks)
+            .iter()
+            .flat_map(|p| p.lines.iter())
+            .flat_map(|l| l.runs.iter())
+            .map(|r| r.utf16_len)
+            .sum()
+    };
+    assert_eq!(len_of(&orig_tbl.rows[0].cells[0]), 1);
+    assert_eq!(len_of(&orig_tbl.rows[0].cells[1]), 1);
+    assert_eq!(len_of(&orig_tbl.rows[1].cells[0]), 1);
+    assert_eq!(len_of(&orig_tbl.rows[1].cells[1]), 1);
+}

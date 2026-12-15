@@ -1739,7 +1739,11 @@ pub fn project_table_cell_for_markup_mode(
             allow_del_text: cell_del.is_some(),
             change_bar_author: None,
             use_vmerge_orig: cell_merge.is_some(),
-            vmerge_orig: cell_merge.and_then(|el| el.wml_attr("vMergeOrig").map(str::to_owned)),
+            vmerge_orig: cell_merge.and_then(|el| {
+                el.wml_attr("vMergeOrig")
+                    .or_else(|| el.attr(&XmlNamespace::None, "vMergeOrig"))
+                    .map(str::to_owned)
+            }),
         },
         MarkupViewMode::SimpleMarkup => {
             let change_bar_author = [cell_del, cell_ins, cell_merge]
@@ -2644,5 +2648,43 @@ mod tests {
         assert_eq!(orig_mrg.vmerge_orig.as_deref(), Some("cont"));
         let all_mrg = project_table_cell_for_markup_mode(tc_mrg_pr, MarkupViewMode::AllMarkup, &f);
         assert_eq!(all_mrg.revision_kind, Some(RevisionKind::TableCellMerge));
+
+        // customXmlMoveFrom/customXmlMoveTo projection + unprefixed vMergeOrig
+        let mv_doc = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+              <w:p><w:customXmlMoveFromRangeStart w:id="11" w:author="Alice"/><w:r><w:t>From</w:t></w:r><w:customXmlMoveFromRangeEnd w:id="11"/><w:customXmlMoveToRangeStart w:id="12" w:author="Bob"/><w:r><w:t>To</w:t></w:r><w:customXmlMoveToRangeEnd w:id="12"/></w:p>
+              <w:tbl><w:tr><w:tc><w:tcPr><w:cellMerge w:id="13" w:author="Alice" w:vMerge="cont" vMergeOrig="rest"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>
+            </w:body></w:document>"#
+        );
+        let mv_bytes = write_zip_deterministic(&[
+            ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+            ("_rels/.rels".to_owned(), rels.as_bytes()),
+            ("word/document.xml".to_owned(), mv_doc.as_bytes()),
+        ])
+        .unwrap();
+        let (mv_pkg, _) = OoxmlPackage::from_bytes(&mv_bytes, &ResourceLimits::DEFAULT).unwrap();
+        let mv_body = mv_pkg.main_part().root.children[0].as_element().unwrap();
+        let mv_p = mv_body.children[0].as_element().unwrap();
+        assert!(paragraph_has_revision_markup(mv_p));
+        let all_mv =
+            project_paragraph_for_markup_mode(mv_p, MarkupViewMode::AllMarkup, &MarkupFilter::default());
+        assert!(all_mv.has_changes);
+        assert_eq!(all_mv.text, "FromTo");
+        let mv_tc_pr = mv_body.children[1]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .unwrap()
+            .children[0]
+            .as_element()
+            .map(std::sync::Arc::as_ref);
+        let orig_unpref =
+            project_table_cell_for_markup_mode(mv_tc_pr, MarkupViewMode::Original, &f);
+        assert!(orig_unpref.use_vmerge_orig);
+        assert_eq!(orig_unpref.vmerge_orig.as_deref(), Some("rest"));
     }
 }
