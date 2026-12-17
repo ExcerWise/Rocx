@@ -110,6 +110,12 @@ On Android 13+ tablets and large screens (`smallestScreenWidthDp >= 600`, Chrome
 | `onTrimMemory` cache eviction | Halves budget on `TRIM_MEMORY_RUNNING_MODERATE`, `RUNNING_LOW`, `BACKGROUND`, `MODERATE`; trims to `0 B` on `TRIM_MEMORY_UI_HIDDEN`, `RUNNING_CRITICAL`, `COMPLETE` | `TileManager::onTrimMemory` / `TilePlanner::targetBytesForTrimLevel` | Simultaneously trims the Kotlin `Bitmap` LRU cache and the native CPU tile cache via `trimTileCache` |
 | `isolatedProcess` confinement | Zero storage/network permissions; `RXSB` v1 framed `ParcelFileDescriptor` pipe or `SharedMemory` (`> 1 MiB`) | `IsolatedSandboxService` (`android:isolatedProcess="true"`) | No filesystem, SAF URI, or outbound socket access from the parser worker process |
 
+## Desktop Document Library
+
+The library scans up to 64 configured roots in the background. Folder counts include supported documents in all accessible subfolders, including hidden cards. Search and collapse leave those totals unchanged. The scanner skips symbolic links, Windows directory junctions, dot-prefixed entries and temporary Office lock files.
+
+The library uses the same document extensions as **Open**, including `.docm`, `.dotm`, `.wp5` and `.wp6`. There is no fixed document count or folder depth cutoff. Path storage grows with the collection. Rocx builds cards for the visible rows, renders up to four previews concurrently and keeps up to 128 library previews in memory. A file can appear in the library even when its size or contents prevent preview generation or content search.
+
 ## Handling Very Large Documents
 
 1. **Retry with `Elevated` tier:** When a large or image-heavy `.docx` exceeds the default `15 s` / `512 MiB` / `2,000,000`-node `Standard` (`ResourceLimits::DEFAULT`) sandbox budget, confirm the desktop retry prompt or run `rocx-cli --sandbox-tier elevated` to raise the budget to `60 s` / `1.5 GiB` / `5,000,000` XML nodes (`ResourceLimits::ELEVATED`).

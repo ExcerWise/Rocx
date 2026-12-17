@@ -89,6 +89,39 @@ pub enum FormatId {
     Custom(Arc<str>),
 }
 
+// File pickers, folder discovery and import hints must agree on every alias.
+macro_rules! document_extensions {
+    ($($kind:ident => [$($ext:literal),+]),+ $(,)?) => {
+        /// Supported built-in document extensions without leading dots.
+        pub const DOCUMENT_EXTENSIONS: &[&str] = &[$($($ext),+),+];
+
+        fn builtin_format_for_extension(ext: &str) -> Option<FormatId> {
+            $(if $(ext.eq_ignore_ascii_case($ext))||+ {
+                return Some(FormatId::$kind);
+            })+
+            None
+        }
+    };
+}
+
+document_extensions! {
+    Docx => ["docx"],
+    Dotx => ["dotx"],
+    Docm => ["docm"],
+    Dotm => ["dotm"],
+    Doc => ["doc"],
+    Odt => ["odt"],
+    Fodt => ["fodt"],
+    Markdown => ["md", "markdown"],
+    Pdf => ["pdf"],
+    Rtf => ["rtf"],
+    PlainText => ["txt"],
+    Html => ["html", "htm"],
+    Epub => ["epub"],
+    Hwpx => ["hwpx"],
+    Wpd => ["wpd", "wp", "wp5", "wp6"],
+}
+
 impl FormatId {
     /// Returns the stable identifier string of the format.
     #[must_use]
@@ -647,68 +680,8 @@ impl FormatRegistry {
     fn format_for_extension(&self, extension: &str) -> Option<FormatId> {
         let ext = extension.trim().trim_start_matches('.');
 
-        if ext.eq_ignore_ascii_case("docx") {
-            return Some(FormatId::Docx);
-        }
-
-        if ext.eq_ignore_ascii_case("dotx") {
-            return Some(FormatId::Dotx);
-        }
-
-        if ext.eq_ignore_ascii_case("docm") {
-            return Some(FormatId::Docm);
-        }
-
-        if ext.eq_ignore_ascii_case("dotm") {
-            return Some(FormatId::Dotm);
-        }
-
-        if ext.eq_ignore_ascii_case("doc") {
-            return Some(FormatId::Doc);
-        }
-
-        if ext.eq_ignore_ascii_case("odt") {
-            return Some(FormatId::Odt);
-        }
-
-        if ext.eq_ignore_ascii_case("fodt") {
-            return Some(FormatId::Fodt);
-        }
-
-        if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
-            return Some(FormatId::Markdown);
-        }
-
-        if ext.eq_ignore_ascii_case("pdf") {
-            return Some(FormatId::Pdf);
-        }
-
-        if ext.eq_ignore_ascii_case("rtf") {
-            return Some(FormatId::Rtf);
-        }
-
-        if ext.eq_ignore_ascii_case("txt") {
-            return Some(FormatId::PlainText);
-        }
-
-        if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
-            return Some(FormatId::Html);
-        }
-
-        if ext.eq_ignore_ascii_case("epub") {
-            return Some(FormatId::Epub);
-        }
-
-        if ext.eq_ignore_ascii_case("hwpx") {
-            return Some(FormatId::Hwpx);
-        }
-
-        if ext.eq_ignore_ascii_case("wpd")
-            || ext.eq_ignore_ascii_case("wp")
-            || ext.eq_ignore_ascii_case("wp5")
-            || ext.eq_ignore_ascii_case("wp6")
-        {
-            return Some(FormatId::Wpd);
+        if let Some(format) = builtin_format_for_extension(ext) {
+            return Some(format);
         }
 
         let declared = self.custom_importers().find(|(_, importer)| {

@@ -85,18 +85,15 @@ pub struct FileFilterSpec {
 const OPEN_FILTERS: &[FileFilterSpec] = &[
     FileFilterSpec {
         label: "Supported Documents",
-        extensions: &[
-            "docx", "dotx", "doc", "md", "markdown", "odt", "fodt", "hwpx", "rtf", "txt", "html",
-            "htm", "epub", "wpd", "wp", "pdf",
-        ],
+        extensions: rocx_io::registry::DOCUMENT_EXTENSIONS,
     },
     FileFilterSpec {
         label: "Word Document",
-        extensions: &["docx"],
+        extensions: &["docx", "docm"],
     },
     FileFilterSpec {
         label: "Word Template",
-        extensions: &["dotx"],
+        extensions: &["dotx", "dotm"],
     },
     FileFilterSpec {
         label: "Word 97-2003 Document",
@@ -132,7 +129,7 @@ const OPEN_FILTERS: &[FileFilterSpec] = &[
     },
     FileFilterSpec {
         label: "WordPerfect Document",
-        extensions: &["wpd", "wp"],
+        extensions: &["wpd", "wp", "wp5", "wp6"],
     },
     FileFilterSpec {
         label: "Markdown",

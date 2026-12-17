@@ -2,11 +2,12 @@
 
 //! Document Library model, recursive folder scanner, bounded content search, and selection state.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rocx_commands::PathSandbox;
@@ -19,19 +20,14 @@ use rocx_io::{
 use rocx_store::OoxmlPackage;
 
 use crate::limits::{
-    MAX_DOCUMENT_LIBRARY_DOCS_PER_FOLDER, MAX_DOCUMENT_LIBRARY_FOLDERS,
-    MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS, MAX_DOCUMENT_LIBRARY_SCAN_DEPTH,
-    MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS, MAX_DOCUMENT_LIBRARY_TOTAL_DOCS,
-    MAX_LIBRARY_CONTENT_SCAN_BYTES, MAX_LIBRARY_TEXT_CACHE_BYTES, MAX_LIBRARY_TEXT_CACHE_ENTRIES,
+    MAX_DOCUMENT_LIBRARY_FOLDERS, MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS,
+    MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS, MAX_LIBRARY_CONTENT_SCAN_BYTES,
+    MAX_LIBRARY_TEXT_CACHE_BYTES, MAX_LIBRARY_TEXT_CACHE_ENTRIES,
 };
 use crate::profile::DocumentLibrarySettings;
-use crate::ui::start_screen::format_badge_for_path;
-use crate::ui::template_previews::{TemplatePreviewEntry, TemplatePreviewKey, probe_template_preview_key};
-
-const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "docx", "dotx", "doc", "md", "markdown", "odt", "fodt", "hwpx", "rtf", "txt", "html", "htm",
-    "epub", "wpd", "wp", "pdf",
-];
+use crate::ui::template_previews::{
+    TemplatePreviewEntry, TemplatePreviewKey, probe_template_preview_key,
+};
 
 /// Search mode active in the Document Library top search bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,6 +48,8 @@ pub struct DocumentLibraryState {
     pub regex_error: Option<String>,
     pub selected_paths: Vec<PathBuf>,
     pub anchor_path: Option<PathBuf>,
+    pub scan_documents: usize,
+    pub scan_folders: usize,
     pub scanning: bool,
     pub searching_contents: bool,
     pub search_progress_scanned: usize,
@@ -91,7 +89,11 @@ impl DocumentLibraryState {
         let start_idx = self
             .anchor_path
             .as_ref()
-            .and_then(|anchor| visible_order.iter().position(|p| library_path_eq(p, anchor)))
+            .and_then(|anchor| {
+                visible_order
+                    .iter()
+                    .position(|p| library_path_eq(p, anchor))
+            })
             .unwrap_or(end_idx);
         let (lo, hi) = if start_idx <= end_idx {
             (start_idx, end_idx)
@@ -123,10 +125,28 @@ impl DocumentLibraryState {
 
     /// Removes any selected paths that are no longer present in `visible_order`.
     pub fn prune_selection_to_visible(&mut self, visible_order: &[PathBuf]) {
+        if self.selected_paths.is_empty() && self.anchor_path.is_none() {
+            return;
+        }
+        // Bound the temporary index by the selection, even for a single card in a large collection.
+        let mut missing: HashSet<_> = self
+            .selected_paths
+            .iter()
+            .chain(&self.anchor_path)
+            .map(|p| normalize_library_key(p))
+            .collect();
+        for path in visible_order {
+            missing.remove(&normalize_library_key(path));
+            if missing.is_empty() {
+                return;
+            }
+        }
         self.selected_paths
-            .retain(|sel| visible_order.iter().any(|vis| library_path_eq(sel, vis)));
-        if let Some(ref anchor) = self.anchor_path
-            && !visible_order.iter().any(|vis| library_path_eq(anchor, vis))
+            .retain(|p| !missing.contains(&normalize_library_key(p)));
+        if self
+            .anchor_path
+            .as_ref()
+            .is_some_and(|p| missing.contains(&normalize_library_key(p)))
         {
             self.anchor_path = self.selected_paths.first().cloned();
         }
@@ -177,6 +197,7 @@ pub struct ScannedSubfolder {
     pub relative_label: String,
     pub depth: usize,
     pub documents: Vec<PathBuf>,
+    pub total_documents: usize,
 }
 
 /// Scanned state for one user-added root folder in the Document Library.
@@ -208,7 +229,8 @@ pub struct DocumentLibrarySubsection {
     pub show_hidden: bool,
     pub collapsed: bool,
     pub hidden_count: usize,
-    pub items: Vec<DocumentLibraryCard>,
+    pub items: std::ops::Range<usize>,
+    pub total_unfiltered_docs: usize,
 }
 
 /// Projected root folder section in the Document Library.
@@ -220,12 +242,12 @@ pub struct DocumentLibrarySection {
     pub show_hidden: bool,
     pub collapsed: bool,
     pub hidden_count: usize,
-    pub direct_items: Vec<DocumentLibraryCard>,
+    pub direct_items: std::ops::Range<usize>,
     pub subsections: Vec<DocumentLibrarySubsection>,
     pub total_unfiltered_docs: usize,
 }
 
-/// Pure view model projected from scanned folders, settings, search filter, and cached previews.
+/// Cards are materialized only for the viewport. Ranges index visible_paths_order.
 #[derive(Debug, Clone, Default)]
 pub struct DocumentLibraryModel {
     pub sections: Vec<DocumentLibrarySection>,
@@ -434,7 +456,7 @@ pub fn is_supported_library_document(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
         return false;
     };
-    SUPPORTED_EXTENSIONS
+    rocx_io::registry::DOCUMENT_EXTENSIONS
         .iter()
         .any(|allowed| ext.eq_ignore_ascii_case(allowed))
 }
@@ -443,172 +465,128 @@ fn is_readable_non_symlink_dir(dir: &Path, sandbox: &PathSandbox) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(dir) else {
         return false;
     };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if is_link(&meta) || !meta.is_dir() {
         return false;
     }
-    !sandbox.is_confined() || sandbox.resolve_read_dir(dir).is_ok()
-}
-
-fn is_readable_non_symlink_doc(file: &Path, sandbox: &PathSandbox) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(file) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return false;
-    }
-    !sandbox.is_confined() || sandbox.resolve_read_path(file).is_ok()
+    sandbox.resolve_read_dir(dir).is_ok()
 }
 
 fn sort_paths_by_filename(paths: &mut [PathBuf]) {
-    paths.sort_by(|a, b| {
-        let na = a
-            .file_name()
-            .and_then(|s| s.to_str())
+    paths.sort_by_cached_key(|path| {
+        path.file_name()
             .unwrap_or_default()
-            .to_lowercase();
-        let nb = b
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_lowercase();
-        na.cmp(&nb).then_with(|| a.cmp(b))
+            .to_string_lossy()
+            .to_lowercase()
     });
 }
 
-struct WalkBudget<'a> {
-    root: &'a Path,
-    sandbox: &'a PathSandbox,
-    root_docs: usize,
-    total_docs: &'a mut usize,
+/// Shared with the UI so the walker never has to enqueue one event per file.
+#[derive(Default)]
+pub struct LibraryScanProgress {
+    pub documents: AtomicUsize,
+    pub folders: AtomicUsize,
+    pub cancelled: AtomicBool,
 }
 
-fn collect_subfolder_recursive(
-    dir: &Path,
-    rel_prefix: &str,
-    depth: usize,
-    budget: &mut WalkBudget<'_>,
-    direct_out: &mut Vec<PathBuf>,
-    subfolders_out: &mut Vec<ScannedSubfolder>,
-) {
-    if budget.root_docs >= MAX_DOCUMENT_LIBRARY_DOCS_PER_FOLDER
-        || *budget.total_docs >= MAX_DOCUMENT_LIBRARY_TOTAL_DOCS
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
     {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-
-    let mut files = Vec::new();
-    let mut child_dirs = Vec::new();
-    for entry in entries.flatten() {
-        let child_path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&child_path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if meta.is_dir() {
-            if depth < MAX_DOCUMENT_LIBRARY_SCAN_DEPTH && !name.starts_with('.') {
-                child_dirs.push((name, child_path));
-            }
-        } else if meta.is_file()
-            && is_supported_library_document(&child_path)
-            && is_readable_non_symlink_doc(&child_path, budget.sandbox)
-        {
-            files.push(child_path);
+        use std::os::windows::fs::MetadataExt;
+        // Directory junctions can introduce cycles even when is_symlink is false.
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.is_dir() && meta.file_attributes() & REPARSE_POINT != 0 {
+            return true;
         }
     }
-
-    sort_paths_by_filename(&mut files);
-    for file in files {
-        if budget.root_docs >= MAX_DOCUMENT_LIBRARY_DOCS_PER_FOLDER
-            || *budget.total_docs >= MAX_DOCUMENT_LIBRARY_TOTAL_DOCS
-        {
-            break;
-        }
-        direct_out.push(file);
-        budget.root_docs += 1;
-        *budget.total_docs += 1;
-    }
-
-    child_dirs.sort_by_key(|a| a.0.to_lowercase());
-    for (dir_name, child_dir) in child_dirs {
-        if budget.root_docs >= MAX_DOCUMENT_LIBRARY_DOCS_PER_FOLDER
-            || *budget.total_docs >= MAX_DOCUMENT_LIBRARY_TOTAL_DOCS
-        {
-            break;
-        }
-        let next_rel = if rel_prefix.is_empty() {
-            dir_name
-        } else {
-            format!("{rel_prefix}/{dir_name}")
-        };
-        let mut sub_docs = Vec::new();
-        let insert_idx = subfolders_out.len();
-        collect_subfolder_recursive(
-            &child_dir,
-            &next_rel,
-            depth + 1,
-            budget,
-            &mut sub_docs,
-            subfolders_out,
-        );
-        if !sub_docs.is_empty() {
-            subfolders_out.insert(
-                insert_idx,
-                ScannedSubfolder {
-                    folder_path: child_dir,
-                    relative_label: next_rel,
-                    depth: depth + 1,
-                    documents: sub_docs,
-                },
-            );
-        }
-    }
+    meta.file_type().is_symlink()
 }
 
-/// Recursively scans configured Document Library root folders, enforcing symlinks, sandbox, and caps.
-#[must_use]
-pub fn scan_library_folders(roots: &[PathBuf], sandbox: &PathSandbox) -> Vec<ScannedLibraryRoot> {
-    let mut total_docs = 0usize;
-    let mut out = Vec::with_capacity(roots.len());
+/// Depth-first, iterative traversal. Children are pushed in reverse display order.
+/// A folder with no direct documents still groups its non-empty descendants.
+pub fn scan_library_with_progress(
+    roots: &[PathBuf],
+    sandbox: &PathSandbox,
+    progress: &LibraryScanProgress,
+) -> Vec<ScannedLibraryRoot> {
+    let mut out = Vec::new();
     for root in roots {
-        if !is_readable_non_symlink_dir(root, sandbox) {
-            out.push(ScannedLibraryRoot {
-                root_path: root.clone(),
-                unavailable: true,
-                direct_documents: Vec::new(),
-                subfolders: Vec::new(),
-            });
-            continue;
-        }
-        let mut direct_documents = Vec::new();
-        let mut subfolders = Vec::new();
-        let mut budget = WalkBudget {
-            root,
-            sandbox,
-            root_docs: 0,
-            total_docs: &mut total_docs,
-        };
-        collect_subfolder_recursive(
-            root,
-            "",
-            0,
-            &mut budget,
-            &mut direct_documents,
-            &mut subfolders,
-        );
-        out.push(ScannedLibraryRoot {
-            root_path: budget.root.to_path_buf(),
+        let mut result = ScannedLibraryRoot {
+            root_path: root.clone(),
             unavailable: false,
-            direct_documents,
-            subfolders,
-        });
+            direct_documents: Vec::new(),
+            subfolders: Vec::new(),
+        };
+        let mut pending = vec![(root.clone(), 0usize)];
+        let mut ancestors: Vec<usize> = Vec::new();
+        while let Some((dir, depth)) = pending.pop() {
+            if progress.cancelled.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            if !is_readable_non_symlink_dir(&dir, sandbox) {
+                result.unavailable |= depth == 0;
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                result.unavailable |= depth == 0;
+                continue;
+            };
+            progress.folders.fetch_add(1, Ordering::Relaxed);
+            let mut files = Vec::new();
+            let mut children = Vec::new();
+            for entry in entries.flatten() {
+                if progress.cancelled.load(Ordering::Relaxed) {
+                    return Vec::new();
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                if is_link(&meta) {
+                    continue;
+                }
+                let path = entry.path();
+                if meta.is_dir() {
+                    if !entry.file_name().to_string_lossy().starts_with('.') {
+                        children.push(path);
+                    }
+                } else if meta.is_file()
+                    && is_supported_library_document(&path)
+                    && (!sandbox.is_confined() || sandbox.resolve_read_path(&path).is_ok())
+                {
+                    files.push(path);
+                    progress.documents.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            sort_paths_by_filename(&mut files);
+            sort_paths_by_filename(&mut children);
+            pending.extend(children.into_iter().rev().map(|path| (path, depth + 1)));
+            if depth == 0 {
+                result.direct_documents = files;
+                continue;
+            }
+            ancestors.truncate(depth - 1);
+            for &index in &ancestors {
+                result.subfolders[index].total_documents += files.len();
+            }
+            ancestors.push(result.subfolders.len());
+            result.subfolders.push(ScannedSubfolder {
+                relative_label: dir
+                    .strip_prefix(root)
+                    .unwrap_or(&dir)
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
+                folder_path: dir,
+                depth,
+                total_documents: files.len(),
+                documents: files,
+            });
+        }
+        result.subfolders.retain(|sub| sub.total_documents > 0);
+        out.push(result);
     }
     out
+}
+
+#[must_use]
+pub fn scan_library_folders(roots: &[PathBuf], sandbox: &PathSandbox) -> Vec<ScannedLibraryRoot> {
+    scan_library_with_progress(roots, sandbox, &LibraryScanProgress::default())
 }
 
 /// Compiles a case-insensitive literal or regex expression for Document Library filtering.
@@ -646,12 +624,14 @@ fn match_or_extract_document_text(
     sandbox: &PathSandbox,
     text_cache: &Mutex<LibraryTextCache>,
 ) -> bool {
-    let cached = probe_template_preview_key(path, sandbox).ok().and_then(|key| {
-        let mut guard = text_cache.lock().ok()?;
-        guard
-            .get_and_touch(&key)
-            .map(|text| matcher_matches_text(matcher, text))
-    });
+    let cached = probe_template_preview_key(path, sandbox)
+        .ok()
+        .and_then(|key| {
+            let mut guard = text_cache.lock().ok()?;
+            guard
+                .get_and_touch(&key)
+                .map(|text| matcher_matches_text(matcher, text))
+        });
     if let Some(hit) = cached {
         return hit;
     }
@@ -743,23 +723,22 @@ fn extract_text_from_bytes(bytes: &[u8], ext: Option<&str>) -> Result<String, St
 
     let mut limits = ResourceLimits::DEFAULT;
     limits.max_package_bytes = limits.max_package_bytes.min(MAX_LIBRARY_CONTENT_SCAN_BYTES);
-    let package = if ext.is_some_and(|e| {
-        e.eq_ignore_ascii_case("docx") || e.eq_ignore_ascii_case("dotx")
-    }) {
-        let (pkg, _) = OoxmlPackage::from_bytes(bytes, &limits).map_err(|e| e.to_string())?;
-        pkg
-    } else {
-        let registry = FormatRegistry::with_builtin_codecs();
-        let opts = ImportOptions {
-            limits,
-            template_open_mode: TemplateOpenMode::EditTemplate,
-            ..ImportOptions::default()
+    let package =
+        if ext.is_some_and(|e| e.eq_ignore_ascii_case("docx") || e.eq_ignore_ascii_case("dotx")) {
+            let (pkg, _) = OoxmlPackage::from_bytes(bytes, &limits).map_err(|e| e.to_string())?;
+            pkg
+        } else {
+            let registry = FormatRegistry::with_builtin_codecs();
+            let opts = ImportOptions {
+                limits,
+                template_open_mode: TemplateOpenMode::EditTemplate,
+                ..ImportOptions::default()
+            };
+            registry
+                .import_with_auto_detect(bytes, ext, None, &opts)
+                .map_err(|e| e.to_string())?
+                .package
         };
-        registry
-            .import_with_auto_detect(bytes, ext, None, &opts)
-            .map_err(|e| e.to_string())?
-            .package
-    };
 
     let artifact = export_document_to_plain_text(
         &ExportContext {
@@ -820,51 +799,47 @@ impl LibraryTextCache {
 }
 
 struct ProjectionFilter<'a> {
-    settings: &'a DocumentLibrarySettings,
+    hidden: BTreeSet<String>,
     state: &'a DocumentLibraryState,
     filename_matcher: Option<&'a CompiledRegex>,
     content_matches: Option<&'a BTreeSet<PathBuf>>,
-    previews: &'a BTreeMap<PathBuf, TemplatePreviewEntry>,
 }
 
-fn project_folder_cards(
+fn project_folder_paths(
     docs: &[PathBuf],
     show_hidden: bool,
+    collapsed: bool,
     filter: &ProjectionFilter<'_>,
-) -> (usize, Vec<DocumentLibraryCard>) {
-    let mut hidden_count = 0usize;
-    let mut cards = Vec::new();
+    order: &mut Vec<PathBuf>,
+) -> (usize, std::ops::Range<usize>, usize) {
+    let start = order.len();
+    if filter.hidden.is_empty() && filter.state.search_query.trim().is_empty() {
+        if !collapsed {
+            order.extend_from_slice(docs);
+        }
+        return (0, start..order.len(), docs.len());
+    }
+    let mut hidden_count = 0;
+    let mut matches = 0;
     for path in docs {
-        let is_hidden = is_document_hidden(filter.settings, path);
-        if is_hidden {
+        if !filter.hidden.is_empty() && filter.hidden.contains(&normalize_library_key(path)) {
             hidden_count += 1;
             if !show_hidden {
                 continue;
             }
         }
-        let file_name = path
+        let name = path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("Document")
-            .to_owned();
-        if !matches_active_filter(path, &file_name, filter) {
-            continue;
+            .unwrap_or_default();
+        if matches_active_filter(path, name, filter) {
+            matches += 1;
+            if !collapsed {
+                order.push(path.clone());
+            }
         }
-        let is_selected = filter
-            .state
-            .selected_paths
-            .iter()
-            .any(|sel| library_path_eq(sel, path));
-        cards.push(DocumentLibraryCard {
-            format_badge: format_badge_for_path(path),
-            preview: filter.previews.get(path).cloned(),
-            path: path.clone(),
-            file_name,
-            is_hidden,
-            is_selected,
-        });
     }
-    (hidden_count, cards)
+    (hidden_count, start..order.len(), matches)
 }
 
 fn matches_active_filter(path: &Path, file_name: &str, filter: &ProjectionFilter<'_>) -> bool {
@@ -881,18 +856,19 @@ fn matches_active_filter(path: &Path, file_name: &str, filter: &ProjectionFilter
     }
 }
 
-/// Projects scanned folders, settings, active query, and preview map into section & card view models.
+/// Projects the current filter and folder state into a compact ordered list.
 #[must_use]
 pub fn build_document_library_model(
     scanned: &[ScannedLibraryRoot],
     settings: &DocumentLibrarySettings,
     state: &DocumentLibraryState,
     content_matches: Option<&BTreeSet<PathBuf>>,
-    previews: &BTreeMap<PathBuf, TemplatePreviewEntry>,
 ) -> DocumentLibraryModel {
     let has_query = !state.search_query.trim().is_empty();
     let compiled_filename = if state.search_scope == DocumentLibrarySearchScope::Filenames {
-        compile_library_matcher(&state.search_query, state.use_regex).ok().flatten()
+        compile_library_matcher(&state.search_query, state.use_regex)
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -905,11 +881,14 @@ pub fn build_document_library_model(
     }
 
     let filter = ProjectionFilter {
-        settings,
+        hidden: settings
+            .hidden_documents
+            .iter()
+            .map(|p| normalize_library_key(p))
+            .collect(),
         state,
         filename_matcher: compiled_filename.as_ref(),
         content_matches,
-        previews,
     };
 
     let mut sections = Vec::new();
@@ -917,23 +896,24 @@ pub fn build_document_library_model(
     for root in scanned {
         let root_show_hidden = is_folder_showing_hidden(settings, &root.root_path);
         let root_collapsed = is_folder_collapsed(settings, &root.root_path);
-        let (root_hidden_count, direct_items) =
-            project_folder_cards(&root.direct_documents, root_show_hidden, &filter);
-        if !root_collapsed {
-            for card in &direct_items {
-                visible_paths_order.push(card.path.clone());
-            }
-        }
+        let (root_hidden_count, direct_items, direct_matches) = project_folder_paths(
+            &root.direct_documents,
+            root_show_hidden,
+            root_collapsed,
+            &filter,
+            &mut visible_paths_order,
+        );
 
         let (total_docs, subsections) = project_root_subsections(
             root,
+            settings,
             root_collapsed,
             has_query,
             &filter,
             &mut visible_paths_order,
         );
 
-        if has_query && direct_items.is_empty() && subsections.is_empty() {
+        if has_query && direct_matches == 0 && subsections.is_empty() {
             continue;
         }
         sections.push(DocumentLibrarySection {
@@ -957,6 +937,7 @@ pub fn build_document_library_model(
 
 fn project_root_subsections(
     root: &ScannedLibraryRoot,
+    settings: &DocumentLibrarySettings,
     root_collapsed: bool,
     has_query: bool,
     filter: &ProjectionFilter<'_>,
@@ -964,29 +945,29 @@ fn project_root_subsections(
 ) -> (usize, Vec<DocumentLibrarySubsection>) {
     let mut subsections = Vec::new();
     let mut total_docs = root.direct_documents.len();
-    let mut collapsed_visible_ancestors: Vec<PathBuf> = Vec::new();
+    let mut collapsed_depth = None;
 
     for sub in &root.subfolders {
         total_docs += sub.documents.len();
-        let sub_show_hidden = is_folder_showing_hidden(filter.settings, &sub.folder_path);
-        let (sub_hidden_count, sub_items) =
-            project_folder_cards(&sub.documents, sub_show_hidden, filter);
-        if has_query && sub_items.is_empty() {
+        let sub_show_hidden = is_folder_showing_hidden(settings, &sub.folder_path);
+        // Subtrees are contiguous in the depth-first scan.
+        if collapsed_depth.is_some_and(|depth| sub.depth > depth) {
             continue;
         }
-        if collapsed_visible_ancestors
-            .iter()
-            .any(|anc| is_path_under_root(&sub.folder_path, anc))
-        {
+        collapsed_depth = None;
+        let sub_collapsed = is_folder_collapsed(settings, &sub.folder_path);
+        let (sub_hidden_count, sub_items, matches) = project_folder_paths(
+            &sub.documents,
+            sub_show_hidden,
+            root_collapsed || sub_collapsed,
+            filter,
+            visible_paths_order,
+        );
+        if has_query && matches == 0 {
             continue;
         }
-        let sub_collapsed = is_folder_collapsed(filter.settings, &sub.folder_path);
         if sub_collapsed {
-            collapsed_visible_ancestors.push(sub.folder_path.clone());
-        } else if !root_collapsed {
-            for card in &sub_items {
-                visible_paths_order.push(card.path.clone());
-            }
+            collapsed_depth = Some(sub.depth);
         }
         subsections.push(DocumentLibrarySubsection {
             folder_path: sub.folder_path.clone(),
@@ -996,6 +977,7 @@ fn project_root_subsections(
             collapsed: sub_collapsed,
             hidden_count: sub_hidden_count,
             items: sub_items,
+            total_unfiltered_docs: sub.total_documents,
         });
     }
 
@@ -1017,7 +999,7 @@ pub fn collect_all_scanned_paths(scanned: &[ScannedLibraryRoot]) -> Vec<PathBuf>
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1026,12 +1008,13 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DocumentLibrarySearchScope, DocumentLibraryState, LibraryTextCache, MAX_DOCUMENT_LIBRARY_FOLDERS,
-        MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS, add_library_folder, build_document_library_model,
-        collect_all_scanned_paths, compile_library_matcher, context_menu_visibility_actions,
-        extract_document_searchable_text, hide_documents, is_document_hidden,
-        is_folder_showing_hidden, is_supported_library_document, matcher_matches_text,
-        remove_library_folder, scan_library_folders, show_documents, toggle_folder_show_hidden,
+        DocumentLibrarySearchScope, DocumentLibraryState, LibraryTextCache,
+        MAX_DOCUMENT_LIBRARY_FOLDERS, MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS, add_library_folder,
+        build_document_library_model, collect_all_scanned_paths, compile_library_matcher,
+        context_menu_visibility_actions, extract_document_searchable_text, hide_documents,
+        is_document_hidden, is_folder_showing_hidden, is_supported_library_document,
+        matcher_matches_text, remove_library_folder, scan_library_folders, show_documents,
+        toggle_folder_show_hidden,
     };
     use crate::profile::DocumentLibrarySettings;
     use crate::ui::template_previews::TemplatePreviewKey;
@@ -1075,14 +1058,20 @@ mod tests {
         let root_b = PathBuf::from("C:\\Docs\\Personal");
 
         assert!(add_library_folder(&mut settings, root_a.clone()));
-        assert!(!add_library_folder(&mut settings, PathBuf::from("c:/docs/work")));
+        assert!(!add_library_folder(
+            &mut settings,
+            PathBuf::from("c:/docs/work")
+        ));
         assert!(add_library_folder(&mut settings, root_b.clone()));
         assert_eq!(settings.folders.len(), 2);
 
         let doc_a = root_a.join("sub").join("plan.docx");
         let doc_b = root_b.join("notes.md");
         assert_eq!(
-            hide_documents(&mut settings, &[doc_a.clone(), doc_b.clone(), doc_a.clone()]),
+            hide_documents(
+                &mut settings,
+                &[doc_a.clone(), doc_b.clone(), doc_a.clone()]
+            ),
             2
         );
         assert!(is_document_hidden(&settings, &doc_a));
@@ -1096,7 +1085,10 @@ mod tests {
             (true, true)
         );
 
-        assert!(toggle_folder_show_hidden(&mut settings, &root_a.join("sub")));
+        assert!(toggle_folder_show_hidden(
+            &mut settings,
+            &root_a.join("sub")
+        ));
         assert!(is_folder_showing_hidden(&settings, &root_a.join("sub")));
         assert!(!is_folder_showing_hidden(&settings, &root_b));
 
@@ -1105,7 +1097,10 @@ mod tests {
         assert!(is_document_hidden(&settings, &doc_b));
         assert!(!is_folder_showing_hidden(&settings, &root_a.join("sub")));
 
-        assert_eq!(show_documents(&mut settings, std::slice::from_ref(&doc_b)), 1);
+        assert_eq!(
+            show_documents(&mut settings, std::slice::from_ref(&doc_b)),
+            1
+        );
         assert!(!is_document_hidden(&settings, &doc_b));
 
         for i in 0..(MAX_DOCUMENT_LIBRARY_FOLDERS + 5) {
@@ -1117,7 +1112,83 @@ mod tests {
             .map(|i| PathBuf::from(format!("C:\\Docs\\Personal\\d{i}.docx")))
             .collect();
         hide_documents(&mut settings, &many_docs);
-        assert_eq!(settings.hidden_documents.len(), MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS);
+        assert_eq!(
+            settings.hidden_documents.len(),
+            MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS
+        );
+    }
+
+    #[test]
+    fn scan_keeps_later_siblings_and_roots_beyond_old_limits() {
+        let tmp = TempDirGuard::new("library_large");
+        let roots = [tmp.0.join("First"), tmp.0.join("Second")];
+        let first = roots[0].join("A");
+        let deep = (0..18).fold(roots[0].join("Z"), |p, _| p.join("d"));
+        for dir in [&first, &deep, &roots[1]] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for i in 0..2049 {
+            std::fs::write(first.join(format!("{i}.txt")), b"").unwrap();
+        }
+        std::fs::write(deep.join("last.WP6"), b"").unwrap();
+        std::fs::write(roots[1].join("other.DOCM"), b"").unwrap();
+        let sandbox = PathSandbox::confined(roots.to_vec(), vec![]);
+        let progress = super::LibraryScanProgress::default();
+        let scanned = super::scan_library_with_progress(&roots, &sandbox, &progress);
+        assert_eq!(scanned[0].subfolders[0].documents.len(), 2049);
+        assert_eq!(scanned[0].subfolders[1].total_documents, 1);
+        assert_eq!(scanned[0].subfolders.last().unwrap().folder_path, deep);
+        assert_eq!(scanned[1].direct_documents.len(), 1);
+        assert_eq!(progress.documents.load(super::Ordering::Relaxed), 2051);
+        assert_eq!(progress.folders.load(super::Ordering::Relaxed), 22);
+        progress.cancelled.store(true, super::Ordering::Relaxed);
+        assert!(super::scan_library_with_progress(&roots, &sandbox, &progress).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the external rocx-data corpus"]
+    fn scan_external_document_library() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rocx-data");
+        let start = std::time::Instant::now();
+        let scanned = scan_library_folders(&[root], &PathSandbox::unrestricted());
+        assert!(!scanned[0].unavailable);
+        let elapsed = start.elapsed();
+        let model =
+            build_document_library_model(&scanned, &Default::default(), &Default::default(), None);
+        let section = &model.sections[0];
+        eprintln!(
+            "{} paths, scan {elapsed:?}, projection {:?}",
+            model.visible_paths_order.len(),
+            start.elapsed() - elapsed
+        );
+        assert_eq!(
+            section.total_unfiltered_docs,
+            model.visible_paths_order.len()
+        );
+        for name in ["fidelity", "universities", "test-corpus", "korean"] {
+            let sub = section
+                .subsections
+                .iter()
+                .find(|s| s.folder_path.ends_with(name))
+                .expect(name);
+            eprintln!("{name} {}", sub.total_unfiltered_docs);
+            assert!(sub.total_unfiltered_docs > 0);
+        }
+        assert!(model.visible_paths_order.len() > 2048);
+    }
+
+    #[test]
+    fn library_accepts_every_builtin_extension_case_insensitively() {
+        for ext in rocx_io::registry::DOCUMENT_EXTENSIONS {
+            let name = format!("Example.{}", ext.to_uppercase());
+            assert!(is_supported_library_document(Path::new(&name)), "{ext}");
+        }
+        for name in ["file.docm", "file.dotm", "file.wp5", "file.wp6"] {
+            assert!(is_supported_library_document(Path::new(name)));
+        }
+        for name in ["~$file.dotm", ".file.docm", "file", "file.docx.png"] {
+            assert!(!is_supported_library_document(Path::new(name)));
+        }
     }
 
     #[test]
@@ -1159,20 +1230,25 @@ mod tests {
 
         assert!(!scanned[0].unavailable);
         assert_eq!(scanned[0].direct_documents, vec![f_root.clone()]);
-        assert_eq!(scanned[0].subfolders.len(), 2);
+        assert_eq!(scanned[0].subfolders.len(), 3);
         assert_eq!(scanned[0].subfolders[0].relative_label, "2026");
         assert_eq!(scanned[0].subfolders[0].documents, vec![f_sub.clone()]);
+        assert_eq!(scanned[0].subfolders[1].relative_label, "EmptyParent");
+        assert_eq!(scanned[0].subfolders[1].total_documents, 1);
         assert_eq!(
-            scanned[0].subfolders[1].relative_label,
+            scanned[0].subfolders[2].relative_label,
             "EmptyParent/DeepDocs"
         );
-        assert_eq!(scanned[0].subfolders[1].documents, vec![f_deep.clone()]);
+        assert_eq!(scanned[0].subfolders[2].documents, vec![f_deep.clone()]);
 
         // Outside-sandbox root is flagged unavailable rather than leaking contents.
         assert!(scanned[1].unavailable);
         assert!(scanned[1].direct_documents.is_empty());
 
-        assert_eq!(collect_all_scanned_paths(&scanned), vec![f_root, f_sub, f_deep]);
+        assert_eq!(
+            collect_all_scanned_paths(&scanned),
+            vec![f_root, f_sub, f_deep]
+        );
     }
 
     #[test]
@@ -1195,31 +1271,31 @@ mod tests {
         hide_documents(&mut settings, std::slice::from_ref(&f_hidden));
 
         let mut state = DocumentLibraryState::default();
-        let previews = BTreeMap::new();
 
         // When Show Hidden is off on subfolder, hidden item is filtered out but subsection header remains.
-        let model_hidden_off =
-            build_document_library_model(&scanned, &settings, &state, None, &previews);
-        assert_eq!(model_hidden_off.visible_paths_order, vec![f_visible.clone()]);
+        let model_hidden_off = build_document_library_model(&scanned, &settings, &state, None);
+        assert_eq!(
+            model_hidden_off.visible_paths_order,
+            vec![f_visible.clone()]
+        );
         assert_eq!(model_hidden_off.sections[0].subsections.len(), 1);
         assert!(model_hidden_off.sections[0].subsections[0].items.is_empty());
         assert_eq!(model_hidden_off.sections[0].subsections[0].hidden_count, 1);
 
         // Toggle Show Hidden on the subfolder.
         toggle_folder_show_hidden(&mut settings, &sub);
-        let model_hidden_on =
-            build_document_library_model(&scanned, &settings, &state, None, &previews);
+        let model_hidden_on = build_document_library_model(&scanned, &settings, &state, None);
         assert_eq!(
             model_hidden_on.visible_paths_order,
             vec![f_visible.clone(), f_hidden.clone()]
         );
-        assert!(model_hidden_on.sections[0].subsections[0].items[0].is_hidden);
+        assert_eq!(model_hidden_on.sections[0].subsections[0].items, 1..2);
 
         // Filename regex search.
         state.search_query = "draft.*\\.md".to_owned();
         state.use_regex = true;
         state.search_scope = DocumentLibrarySearchScope::Filenames;
-        let model_regex = build_document_library_model(&scanned, &settings, &state, None, &previews);
+        let model_regex = build_document_library_model(&scanned, &settings, &state, None);
         assert_eq!(model_regex.visible_paths_order, vec![f_hidden.clone()]);
 
         // Invalid regex returns compile error.
@@ -1238,7 +1314,8 @@ mod tests {
         text_cache.insert(k_vis.clone(), t_vis);
         text_cache.insert(k_hid.clone(), t_hid);
         assert!(text_cache.get_and_touch(&k_vis).is_some());
-        let stale_key = TemplatePreviewKey::new(f_visible.clone(), k_vis.mtime_secs + 1, k_vis.byte_len);
+        let stale_key =
+            TemplatePreviewKey::new(f_visible.clone(), k_vis.mtime_secs + 1, k_vis.byte_len);
         assert!(text_cache.get_and_touch(&stale_key).is_none());
 
         state.search_query = "forecast".to_owned();
@@ -1246,9 +1323,23 @@ mod tests {
         state.search_scope = DocumentLibrarySearchScope::Contents;
         let mut hits = BTreeSet::new();
         hits.insert(f_visible.clone());
-        let model_content =
-            build_document_library_model(&scanned, &settings, &state, Some(&hits), &previews);
+        let model_content = build_document_library_model(&scanned, &settings, &state, Some(&hits));
         assert_eq!(model_content.visible_paths_order, vec![f_visible]);
+    }
+
+    #[test]
+    fn pruning_a_large_selection_keeps_order_and_reanchors_after_collapse() {
+        let paths: Vec<_> = (0..4096)
+            .map(|i| PathBuf::from(format!("doc-{i}")))
+            .collect();
+        let mut state = DocumentLibraryState::default();
+        state.select_all_visible(&paths);
+        state.prune_selection_to_visible(&paths[2048..]);
+        assert_eq!(state.selected_paths, paths[2048..]);
+        assert_eq!(state.anchor_path.as_ref(), Some(&paths[2048]));
+        state.prune_selection_to_visible(&[]);
+        assert!(state.selected_paths.is_empty());
+        assert!(state.anchor_path.is_none());
     }
 
     #[test]
@@ -1473,10 +1564,9 @@ mod tests {
         let scanned = scan_library_folders(std::slice::from_ref(&root), &sandbox);
         let mut settings = DocumentLibrarySettings::default();
         let mut state = DocumentLibraryState::default();
-        let previews = BTreeMap::new();
 
         // Default expanded state includes all docs and both subsections.
-        let m_open = build_document_library_model(&scanned, &settings, &state, None, &previews);
+        let m_open = build_document_library_model(&scanned, &settings, &state, None);
         assert!(!m_open.sections[0].collapsed);
         assert_eq!(m_open.sections[0].subsections.len(), 2);
         assert_eq!(
@@ -1486,7 +1576,7 @@ mod tests {
 
         // Collapsing A hides nested B and keeps only Root's direct doc in visible order.
         assert!(super::toggle_folder_collapsed(&mut settings, &sub_a));
-        let m_a_col = build_document_library_model(&scanned, &settings, &state, None, &previews);
+        let m_a_col = build_document_library_model(&scanned, &settings, &state, None);
         assert_eq!(m_a_col.sections[0].subsections.len(), 1);
         assert_eq!(m_a_col.sections[0].subsections[0].folder_path, sub_a);
         assert!(m_a_col.sections[0].subsections[0].collapsed);
@@ -1494,14 +1584,14 @@ mod tests {
 
         // Collapsing Root hides all direct + nested docs from visible selection order.
         assert!(super::toggle_folder_collapsed(&mut settings, &root));
-        let m_r_col = build_document_library_model(&scanned, &settings, &state, None, &previews);
+        let m_r_col = build_document_library_model(&scanned, &settings, &state, None);
         assert!(m_r_col.sections[0].collapsed);
         assert!(m_r_col.visible_paths_order.is_empty());
 
         // Uncollapsing Root with A still collapsed: filename query matching only B keeps B reachable.
         assert!(!super::toggle_folder_collapsed(&mut settings, &root));
         state.search_query = "b.txt".to_owned();
-        let m_query = build_document_library_model(&scanned, &settings, &state, None, &previews);
+        let m_query = build_document_library_model(&scanned, &settings, &state, None);
         assert_eq!(m_query.sections[0].subsections.len(), 1);
         assert_eq!(m_query.sections[0].subsections[0].folder_path, sub_b);
         assert_eq!(m_query.visible_paths_order, vec![doc_b]);

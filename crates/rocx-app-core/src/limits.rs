@@ -32,12 +32,6 @@ pub const MAX_DOCUMENT_LIBRARY_FOLDERS: usize = 64;
 pub const MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS: usize = 512;
 /// Maximum number of folder/subfolder paths with "Show Hidden" toggled on.
 pub const MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS: usize = 512;
-/// Maximum subdirectory traversal depth when scanning Document Library folders.
-pub const MAX_DOCUMENT_LIBRARY_SCAN_DEPTH: usize = 16;
-/// Maximum supported documents collected under a single Document Library root folder.
-pub const MAX_DOCUMENT_LIBRARY_DOCS_PER_FOLDER: usize = 512;
-/// Maximum total supported documents collected across the entire Document Library.
-pub const MAX_DOCUMENT_LIBRARY_TOTAL_DOCS: usize = 2048;
 /// Maximum byte size of a single document read during Document Library content search (`16 MiB`).
 pub const MAX_LIBRARY_CONTENT_SCAN_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum resident Document Library first-page thumbnails retained in memory.

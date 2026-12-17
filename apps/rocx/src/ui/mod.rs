@@ -30,7 +30,7 @@ pub mod toolbar_layout;
 pub mod version_pane;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -90,7 +90,7 @@ use crate::control_bridge::ControlBridge;
 use crate::document_library::{
     DocumentLibraryModel, DocumentLibrarySearchScope, LibraryTextCache, ScannedLibraryRoot,
     add_library_folder, build_document_library_model, collect_all_scanned_paths,
-    compile_library_matcher, hide_documents, remove_library_folder, scan_library_folders,
+    compile_library_matcher, hide_documents, remove_library_folder, LibraryScanProgress, scan_library_with_progress,
     search_library_content_batch, show_documents, toggle_folder_collapsed,
     toggle_folder_show_hidden,
 };
@@ -154,7 +154,7 @@ use crate::ui::classic::{
     toggle_classic_toolbar_visibility,
 };
 use crate::ui::document_library::{
-    DocumentLibraryCallbacks, DocumentLibraryProps, render_document_library,
+    DocumentLibraryCallbacks, DocumentLibraryProps, LibraryLayout, render_document_library,
 };
 use crate::ui::help::{
     HELP_PRIORITY_CONTAINER, HELP_PRIORITY_REGION, HelpHitRegistry, HelpPickClickOutcome,
@@ -872,10 +872,13 @@ pub struct AppWorkspaceView {
     library_search_generation: u64,
     library_content_matches: Option<BTreeSet<PathBuf>>,
     library_text_cache: Arc<std::sync::Mutex<LibraryTextCache>>,
-    library_preview_keys: BTreeMap<PathBuf, Result<TemplatePreviewKey, String>>,
+    library_preview_keys: BTreeMap<PathBuf, (u64, Option<TemplatePreviewKey>)>,
     library_preview_cache: TemplatePreviewCache,
-    library_preview_queue: VecDeque<(TemplatePreviewKey, PathBuf)>,
-    library_preview_in_flight: usize,
+    library_preview_in_flight: BTreeSet<PathBuf>,
+    library_model: Option<Rc<DocumentLibraryModel>>,
+    library_layout: Option<Rc<LibraryLayout>>,
+    library_scroll: gpui_kit::base::VirtualListScrollHandle,
+    library_scan_progress: Arc<LibraryScanProgress>,
     live_preview_ctrl: LivePreviewController,
     live_preview_debounce_task: Option<Task<()>>,
     auto_save_interval_active: Option<crate::profile::AutoSaveInterval>,
@@ -1191,8 +1194,11 @@ impl AppWorkspaceView {
             library_text_cache: Arc::new(std::sync::Mutex::new(LibraryTextCache::default())),
             library_preview_keys: BTreeMap::new(),
             library_preview_cache: TemplatePreviewCache::with_capacity(MAX_LIBRARY_PREVIEWS),
-            library_preview_queue: VecDeque::new(),
-            library_preview_in_flight: 0,
+            library_preview_in_flight: BTreeSet::new(),
+            library_model: None,
+            library_layout: None,
+            library_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
+            library_scan_progress: Arc::default(),
             live_preview_ctrl: LivePreviewController::default(),
             live_preview_debounce_task: None,
             auto_save_interval_active: None,
@@ -7096,7 +7102,9 @@ impl AppWorkspaceView {
         self.state.chrome.document_library.return_to_start_screen = from_start;
         self.state.chrome.document_library.selected_paths.clear();
         self.state.chrome.document_library.anchor_path = None;
-        self.trigger_library_folder_scan(cx);
+        if !self.state.chrome.document_library.scanning {
+            self.trigger_library_folder_scan(cx);
+        }
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -7146,28 +7154,69 @@ impl AppWorkspaceView {
     }
 
     fn trigger_library_folder_scan(&mut self, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering;
+        self.library_scan_progress
+            .cancelled
+            .store(true, Ordering::Relaxed);
         self.library_scan_generation = self.library_scan_generation.wrapping_add(1);
         let generation = self.library_scan_generation;
         let folders = self.state.settings.document_library.folders.clone();
+        let lib = &mut self.state.chrome.document_library;
+        lib.scan_folders = 0;
+        lib.scan_documents = 0;
+        lib.scanning = !folders.is_empty();
+        let before = self.library_scanned_roots.len();
+        self.library_scanned_roots
+            .retain(|root| folders.contains(&root.root_path));
+        if self.library_scanned_roots.len() != before {
+            self.library_model = None;
+        }
         if folders.is_empty() {
-            self.library_scanned_roots.clear();
             self.library_preview_keys.clear();
-            self.library_preview_queue.clear();
+            self.library_search_generation = self.library_search_generation.wrapping_add(1);
             self.library_content_matches = None;
-            self.state.chrome.document_library.scanning = false;
-            self.state
-                .chrome
-                .document_library
-                .reset_content_search_progress();
+            lib.reset_content_search_progress();
             return;
         }
-        self.state.chrome.document_library.scanning = true;
+
+        let progress = Arc::new(LibraryScanProgress::default());
+        self.library_scan_progress = progress.clone();
+        let weak = cx.entity().downgrade();
+        let counter = progress.clone();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let active = cx.update(|app| {
+                    weak.update(app, |view, cx| {
+                        let lib = &mut view.state.chrome.document_library;
+                        if generation != view.library_scan_generation || !lib.scanning {
+                            return false;
+                        }
+                        lib.scan_documents = counter.documents.load(Ordering::Relaxed);
+                        lib.scan_folders = counter.folders.load(Ordering::Relaxed);
+                        if lib.visible {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                });
+                if !active {
+                    counter.cancelled.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let sandbox = self.state.session.sandbox().clone();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let scanned = cx
                 .background_executor()
-                .spawn(async move { scan_library_folders(&folders, &sandbox) })
+                .spawn(async move { scan_library_with_progress(&folders, &sandbox, &progress) })
                 .await;
             cx.update(|app| {
                 let _ = weak.update(app, |view, cx| {
@@ -7176,14 +7225,6 @@ impl AppWorkspaceView {
                     }
                     view.state.chrome.document_library.scanning = false;
                     view.library_scanned_roots = scanned;
-                    view.library_preview_keys.clear();
-                    view.library_preview_queue.clear();
-                    let all_paths = collect_all_scanned_paths(&view.library_scanned_roots);
-                    let sandbox = view.state.session.sandbox();
-                    for path in all_paths {
-                        view.library_preview_keys
-                            .insert(path.clone(), probe_template_preview_key(&path, sandbox));
-                    }
                     view.update_library_search_filter(cx);
                     cx.notify();
                 });
@@ -7193,6 +7234,7 @@ impl AppWorkspaceView {
     }
 
     fn update_library_search_filter(&mut self, cx: &mut Context<Self>) {
+        self.library_model = None;
         let lib = &mut self.state.chrome.document_library;
         let query = lib.search_query.clone();
         let use_regex = lib.use_regex;
@@ -7300,6 +7342,9 @@ impl AppWorkspaceView {
                             .chrome
                             .document_library
                             .update_content_search_progress(next_cursor, total);
+                        if !batch_matches.is_empty() {
+                            view.library_model = None;
+                        }
                         view.library_content_matches
                             .get_or_insert_with(BTreeSet::new)
                             .extend(batch_matches);
@@ -7323,115 +7368,85 @@ impl AppWorkspaceView {
         .detach();
     }
 
-    fn build_library_previews_map(&self) -> BTreeMap<PathBuf, TemplatePreviewEntry> {
-        let mut previews = BTreeMap::new();
-        for (path, key_res) in &self.library_preview_keys {
-            let entry = match key_res {
-                Ok(key) => self.library_preview_cache.peek(key),
-                Err(_) => Some(TemplatePreviewEntry::Failed),
-            };
-            if let Some(preview) = entry {
-                previews.insert(path.clone(), preview);
-            }
-        }
-        previews
-    }
-
-    fn build_projected_library_model(&self) -> DocumentLibraryModel {
-        let previews = self.build_library_previews_map();
-        build_document_library_model(
-            &self.library_scanned_roots,
-            &self.state.settings.document_library,
-            &self.state.chrome.document_library,
-            self.library_content_matches.as_ref(),
-            &previews,
-        )
-    }
-
-    fn sync_library_previews(
-        &mut self,
-        visible_paths: &[PathBuf],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.library_preview_cache.drain_gpu_drops(window);
-        if !self.state.chrome.document_library.visible {
-            return;
-        }
-        for path in visible_paths {
-            let Some(Ok(key)) = self.library_preview_keys.get(path).cloned() else {
-                continue;
-            };
-            if self.library_preview_cache.get_and_touch(&key).is_none()
-                && !self.library_preview_cache.is_in_flight(&key)
-                && !self.library_preview_queue.iter().any(|(k, _)| k == &key)
-            {
-                self.library_preview_queue.push_back((key, path.clone()));
-            }
-        }
-        self.pump_library_preview_queue(cx);
-    }
-
-    fn pump_library_preview_queue(&mut self, cx: &mut Context<Self>) {
-        const MAX_CONCURRENT_LIBRARY_PREVIEWS: usize = 4;
-        while self.library_preview_in_flight < MAX_CONCURRENT_LIBRARY_PREVIEWS {
-            let Some((key, path)) = self.library_preview_queue.pop_front() else {
-                break;
-            };
-            if !self.library_preview_cache.mark_in_flight(key.clone()) {
-                continue;
-            }
-            self.library_preview_in_flight += 1;
-            let sandbox = self.state.session.sandbox().clone();
-            let fonts = self.state.session.fonts_arc().clone();
-            let cache_dir = self.state.profile.recent_thumbnails_dir();
-            let weak = cx.entity().downgrade();
-            let bg_key = key.clone();
-            let bg_path = path.clone();
-
-            cx.spawn(async move |_, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let (fresh_key, rgba) = load_or_render_recent_thumbnail(
-                            &bg_path, &bg_key, &cache_dir, &sandbox, &fonts,
-                        )?;
-                        let img = template_thumbnail_into_render_image(rgba)?;
-                        Ok::<_, String>((fresh_key, img))
-                    })
-                    .await;
-
-                cx.update(|app| {
-                    let _ = weak.update(app, |view, cx| {
-                        view.library_preview_in_flight =
-                            view.library_preview_in_flight.saturating_sub(1);
-                        match result {
-                            Ok((fresh_key, img)) => {
-                                if fresh_key != key {
-                                    view.library_preview_cache.clear_in_flight(&key);
-                                    if matches!(
-                                        view.library_preview_keys.get(&path),
-                                        Some(Ok(cur)) if cur == &key
-                                    ) {
-                                        view.library_preview_keys
-                                            .insert(path, Ok(fresh_key.clone()));
-                                    }
-                                }
-                                view.library_preview_cache
-                                    .insert(fresh_key, TemplatePreviewEntry::Ready(img));
-                            }
-                            Err(_) => {
-                                view.library_preview_cache
-                                    .insert(key, TemplatePreviewEntry::Failed);
-                            }
-                        }
-                        view.pump_library_preview_queue(cx);
-                        cx.notify();
-                    });
-                });
+    fn build_projected_library_model(&mut self) -> Rc<DocumentLibraryModel> {
+        self.library_model
+            .get_or_insert_with(|| {
+                Rc::new(build_document_library_model(
+                    &self.library_scanned_roots,
+                    &self.state.settings.document_library,
+                    &self.state.chrome.document_library,
+                    self.library_content_matches.as_ref(),
+                ))
             })
-            .detach();
+            .clone()
+    }
+
+    // Only the virtual list's current range requests images. Each completion triggers
+    // another paint, so scrolling never leaves a queue of obsolete offscreen jobs.
+    fn library_preview(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<TemplatePreviewEntry> {
+        let generation = self.library_scan_generation;
+        let mut previous = None;
+        if let Some((checked, key)) = self.library_preview_keys.get(path) {
+            let entry = key
+                .as_ref()
+                .and_then(|k| self.library_preview_cache.get_and_touch(k));
+            if *checked == generation && (entry.is_some() || key.is_none()) {
+                return entry.or(Some(TemplatePreviewEntry::Failed));
+            }
+            // Keep the last good image on screen while the next scan checks its version.
+            previous = entry;
         }
+        if self.library_preview_in_flight.len() >= 4
+            || !self.library_preview_in_flight.insert(path.to_owned())
+        {
+            return previous;
+        }
+        let sandbox = self.state.session.sandbox().clone();
+        let fonts = self.state.session.fonts_arc().clone();
+        let cache_dir = self.state.profile.recent_thumbnails_dir();
+        let path = path.to_owned();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let bg_path = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let key = probe_template_preview_key(&bg_path, &sandbox)?;
+                    let (fresh_key, rgba) = load_or_render_recent_thumbnail(
+                        &bg_path, &key, &cache_dir, &sandbox, &fonts,
+                    )?;
+                    Ok::<_, String>((fresh_key, template_thumbnail_into_render_image(rgba)?))
+                })
+                .await;
+            cx.update(|app| {
+                let _ = weak.update(app, |view, cx| {
+                    view.library_preview_in_flight.remove(&path);
+                    if generation == view.library_scan_generation {
+                        let key = result
+                            .ok()
+                            .map(|(key, img)| {
+                                view.library_preview_cache
+                                    .insert(key.clone(), TemplatePreviewEntry::Ready(img));
+                                key
+                            })
+                            .or_else(|| {
+                                let (_, key) = view.library_preview_keys.get(&path)?;
+                                key.as_ref()
+                                    .filter(|k| view.library_preview_cache.contains(k))
+                                    .cloned()
+                            });
+                        view.library_preview_keys.insert(path, (generation, key));
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        previous
     }
 
     fn pick_and_add_library_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7506,6 +7521,7 @@ impl AppWorkspaceView {
     fn toggle_library_show_hidden(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let _ = toggle_folder_show_hidden(&mut self.state.settings.document_library, folder);
         let _ = self.state.sync_and_persist_settings();
+        self.library_model = None;
         let model = self.build_projected_library_model();
         self.state
             .chrome
@@ -7517,6 +7533,7 @@ impl AppWorkspaceView {
     fn toggle_library_section_collapsed(&mut self, folder: &Path, cx: &mut Context<Self>) {
         let _ = toggle_folder_collapsed(&mut self.state.settings.document_library, folder);
         let _ = self.state.sync_and_persist_settings();
+        self.library_model = None;
         let model = self.build_projected_library_model();
         self.state
             .chrome
@@ -7784,6 +7801,7 @@ impl AppWorkspaceView {
     fn document_library_hide_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if hide_documents(&mut self.state.settings.document_library, &paths) > 0 {
             let _ = self.state.sync_and_persist_settings();
+            self.library_model = None;
             let model = self.build_projected_library_model();
             self.state
                 .chrome
@@ -7796,6 +7814,7 @@ impl AppWorkspaceView {
     fn document_library_show_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if show_documents(&mut self.state.settings.document_library, &paths) > 0 {
             let _ = self.state.sync_and_persist_settings();
+            self.library_model = None;
             cx.notify();
         }
     }
@@ -8803,12 +8822,18 @@ impl Render for AppWorkspaceView {
         let cat = catalog(self.state.session.locale());
         if self.state.chrome.document_library.visible {
             let search_input = self.ensure_document_library_search_input(window, cx);
-            let library_model = self.build_projected_library_model();
-            self.sync_library_previews(&library_model.visible_paths_order, window, cx);
+            self.library_preview_cache.drain_gpu_drops(window);
+            let model = self.build_projected_library_model();
+            let layout = LibraryLayout::resolve(
+                &mut self.library_layout,
+                model,
+                self.state.settings.document_library.preview_size,
+                f32::from(window.viewport_size().width),
+            );
             let library_view = wrap_help_flex_region(
                 self.build_document_library_element(
                     chrome_tokens,
-                    &library_model,
+                    &layout,
                     &weak,
                     &search_input,
                     cx,
@@ -10351,7 +10376,7 @@ impl AppWorkspaceView {
     fn build_document_library_element(
         &self,
         chrome_tokens: ChromeUiTokens,
-        model: &DocumentLibraryModel,
+        layout: &Rc<LibraryLayout>,
         weak: &gpui_kit::WeakEntity<Self>,
         search_input: &Entity<InputState>,
         cx: &App,
@@ -10378,7 +10403,8 @@ impl AppWorkspaceView {
         render_document_library(
             &DocumentLibraryProps {
                 state: &self.state,
-                model,
+                layout,
+                scroll: &self.library_scroll,
                 search_input,
                 workspace_weak: weak,
                 tokens: chrome_tokens,

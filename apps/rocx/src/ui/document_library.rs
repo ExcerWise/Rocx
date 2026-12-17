@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{LayoutDirection, LogicalStyledExt as _};
+use gpui_kit::base::{
+    LayoutDirection, LogicalStyledExt as _, VirtualListScrollHandle, v_virtual_list,
+};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,18 +27,18 @@ use gpui_kit::{
 use rocx_i18n::{Catalog, catalog};
 
 use crate::document_library::{
-    DocumentLibraryCard, DocumentLibraryModel, DocumentLibrarySearchScope, DocumentLibrarySection,
-    DocumentLibraryState, DocumentLibrarySubsection, context_menu_visibility_actions,
-    library_path_eq,
+    DocumentLibraryCard, DocumentLibraryModel, DocumentLibrarySearchScope, DocumentLibraryState,
+    context_menu_visibility_actions, is_document_hidden, library_path_eq,
 };
 use crate::feature_groups::FeatureGroup;
+use crate::profile::DocumentPreviewSize;
 use crate::state::DocumentWindowState;
 use crate::ui::AppWorkspaceView;
 use crate::ui::dialogs::DIALOG_SCROLLBAR_GUTTER_PX;
 use crate::ui::slot_widgets::{CustomUiDispatcher, lucide_15_icon};
 use crate::ui::start_screen::{
-    PreviewSizeCallback, render_document_card_thumbnail, render_preview_size_selector,
-    render_section_collapse_button,
+    PreviewSizeCallback, format_badge_for_path, render_document_card_thumbnail,
+    render_preview_size_selector, render_section_collapse_button,
 };
 use crate::ui::theme::ChromeUiTokens;
 
@@ -46,6 +48,7 @@ pub type LibraryCardClickCallback = Rc<dyn Fn(PathBuf, Modifiers, usize, &mut Wi
 pub type LibraryPathsCallback = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
 
 /// Callback bundle passed to [`render_document_library`].
+#[derive(Clone)]
 pub struct DocumentLibraryCallbacks {
     pub on_close: CustomUiDispatcher,
     pub on_add_folder: CustomUiDispatcher,
@@ -69,7 +72,8 @@ pub struct DocumentLibraryCallbacks {
 /// Props passed to [`render_document_library`].
 pub struct DocumentLibraryProps<'a> {
     pub state: &'a DocumentWindowState,
-    pub model: &'a DocumentLibraryModel,
+    pub layout: &'a Rc<LibraryLayout>,
+    pub scroll: &'a VirtualListScrollHandle,
     pub search_input: &'a Entity<InputState>,
     pub workspace_weak: &'a WeakEntity<AppWorkspaceView>,
     pub tokens: ChromeUiTokens,
@@ -139,11 +143,7 @@ pub fn render_document_library(props: &DocumentLibraryProps<'_>, cx: &App) -> An
         .into_any_element()
 }
 
-fn render_library_header(
-    props: &DocumentLibraryProps<'_>,
-    cat: &Catalog,
-    cx: &App,
-) -> AnyElement {
+fn render_library_header(props: &DocumentLibraryProps<'_>, cat: &Catalog, cx: &App) -> AnyElement {
     let on_close = Rc::clone(&props.callbacks.on_close);
     let on_add = Rc::clone(&props.callbacks.on_add_folder);
     let on_refresh = Rc::clone(&props.callbacks.on_refresh);
@@ -326,9 +326,7 @@ fn render_library_search_bar(
                 }),
         )
         .when(
-            lib_state.regex_error.is_some()
-                || lib_state.scanning
-                || lib_state.searching_contents,
+            lib_state.regex_error.is_some() || lib_state.scanning || lib_state.searching_contents,
             |col| {
                 let mut status_row = h_flex().flex_row_dir(cx).items_center().gap_3();
                 if let Some(ref err) = lib_state.regex_error {
@@ -363,6 +361,10 @@ fn render_library_search_bar(
                                     .whitespace_nowrap()
                                     .child(cat.translate("documentLibrary.scanning")),
                             )
+                            .child(lucide_15_icon(IconName::Folder))
+                            .child(lib_state.scan_folders.to_string())
+                            .child(lucide_15_icon(IconName::FileText))
+                            .child(lib_state.scan_documents.to_string())
                             .child(
                                 div().w(px(140.0)).child(
                                     Progress::new("doc-lib-scan-progress")
@@ -406,7 +408,10 @@ pub fn format_content_search_percent_label(state: &DocumentLibraryState) -> Opti
     if state.search_progress_total == 0 {
         return None;
     }
-    let pct = state.content_search_progress_percent().round().clamp(0.0, 100.0) as u8;
+    let pct = state
+        .content_search_progress_percent()
+        .round()
+        .clamp(0.0, 100.0) as u8;
     Some(format!("{pct}%"))
 }
 
@@ -438,18 +443,14 @@ fn render_content_search_progress(
                 .child(label.clone()),
         )
         .child(
-            div()
-                .flex_1()
-                .min_w(px(100.0))
-                .max_w(px(260.0))
-                .child(
-                    Progress::new("doc-lib-search-progress")
-                        .small()
-                        .color(cx.theme().primary)
-                        .loading(state.is_content_search_indeterminate())
-                        .value(state.content_search_progress_percent())
-                        .accessibility_label(label),
-                ),
+            div().flex_1().min_w(px(100.0)).max_w(px(260.0)).child(
+                Progress::new("doc-lib-search-progress")
+                    .small()
+                    .color(cx.theme().primary)
+                    .loading(state.is_content_search_indeterminate())
+                    .value(state.content_search_progress_percent())
+                    .accessibility_label(label),
+            ),
         )
         .when_some(percent_label, |row, pct| {
             row.child(
@@ -496,12 +497,7 @@ fn render_library_scroll_body(
         .trim()
         .is_empty();
 
-    let mut inner = v_flex()
-        .size_full()
-        .overflow_y_scrollbar()
-        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
-        .p_6()
-        .gap_6();
+    let mut inner = v_flex().size_full().p(px(24.)).gap_6();
 
     if let Some(ref banner) = props.state.chrome.last_status_banner {
         inner = inner.child(
@@ -520,7 +516,7 @@ fn render_library_scroll_body(
 
     if !has_folders {
         inner = inner.child(render_empty_library_cta(props, cat, cx));
-    } else if props.model.sections.is_empty() && has_query {
+    } else if props.layout.model.sections.is_empty() && has_query {
         if props.state.chrome.document_library.searching_contents {
             inner = inner.child(render_searching_contents_placeholder(
                 &props.state.chrome.document_library,
@@ -543,9 +539,7 @@ fn render_library_scroll_body(
             );
         }
     } else {
-        for (sec_idx, section) in props.model.sections.iter().enumerate() {
-            inner = inner.child(render_library_section(sec_idx, section, props, cat, cx));
-        }
+        inner = inner.child(render_virtual_grid(props));
     }
 
     // Stationary outer wrapper ensures scrollbars never overlap content or scroll outer borders.
@@ -651,6 +645,7 @@ struct FolderHeaderSpec {
     id_prefix: String,
     folder_path: PathBuf,
     title: String,
+    count: usize,
     show_hidden: bool,
     collapsed: bool,
     on_remove: Option<LibraryPathCallback>,
@@ -706,6 +701,12 @@ fn render_folder_section_header(
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate()
                         .child(spec.title),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .child(format!("({})", spec.count)),
                 ),
         )
         .child(
@@ -715,12 +716,15 @@ fn render_folder_section_header(
                 .items_center()
                 .gap_2()
                 .child(
-                    Checkbox::new(SharedString::from(format!("{}-show-hidden", spec.id_prefix)))
-                        .checked(spec.show_hidden)
-                        .label(cat.translate("documentLibrary.showHidden"))
-                        .on_click(move |_, window, cx| {
-                            on_toggle(toggle_path.clone(), window, cx);
-                        }),
+                    Checkbox::new(SharedString::from(format!(
+                        "{}-show-hidden",
+                        spec.id_prefix
+                    )))
+                    .checked(spec.show_hidden)
+                    .label(cat.translate("documentLibrary.showHidden"))
+                    .on_click(move |_, window, cx| {
+                        on_toggle(toggle_path.clone(), window, cx);
+                    }),
                 )
                 .when_some(spec.on_remove, |row, remove_cb| {
                     let rm_path = spec.folder_path.clone();
@@ -739,112 +743,258 @@ fn render_folder_section_header(
         .into_any_element()
 }
 
-fn render_library_section(
-    sec_idx: usize,
-    section: &DocumentLibrarySection,
-    props: &DocumentLibraryProps<'_>,
-    cat: &Catalog,
-    cx: &App,
-) -> AnyElement {
-    let header = render_folder_section_header(
-        FolderHeaderSpec {
-            id_prefix: format!("doc-lib-sec-{sec_idx}"),
-            folder_path: section.root_path.clone(),
-            title: section.title.clone(),
-            show_hidden: section.show_hidden,
-            collapsed: section.collapsed,
-            on_remove: Some(Rc::clone(&props.callbacks.on_remove_folder)),
-        },
-        props,
-        cat,
-        cx,
-    );
-
-    let mut container = v_flex().gap_3().child(header);
-    if section.collapsed {
-        return container.into_any_element();
-    }
-    if section.unavailable {
-        return container
-            .child(render_section_message(
-                cat.translate("documentLibrary.folderUnavailable"),
-                props,
-                cx,
-            ))
-            .into_any_element();
-    }
-    if section.total_unfiltered_docs == 0 {
-        return container
-            .child(render_section_message(
-                cat.translate("documentLibrary.emptyFolder"),
-                props,
-                cx,
-            ))
-            .into_any_element();
-    }
-
-    if !section.direct_items.is_empty() {
-        container = container.child(render_cards_grid(
-            &format!("s{sec_idx}"),
-            &section.direct_items,
-            props,
-            cat,
-            cx,
-        ));
-    }
-
-    for (sub_idx, sub) in section.subsections.iter().enumerate() {
-        container = container.child(render_library_subsection(
-            sec_idx, sub_idx, sub, props, cat, cx,
-        ));
-    }
-
-    container.into_any_element()
+#[derive(Debug)]
+enum LibraryRow {
+    Header(usize, Option<usize>),
+    Message(&'static str),
+    Cards(std::ops::Range<usize>, usize),
 }
 
-fn render_library_subsection(
-    sec_idx: usize,
-    sub_idx: usize,
-    sub: &DocumentLibrarySubsection,
-    props: &DocumentLibraryProps<'_>,
-    cat: &Catalog,
-    cx: &App,
-) -> AnyElement {
-    let header = render_folder_section_header(
-        FolderHeaderSpec {
-            id_prefix: format!("doc-lib-sec-{sec_idx}-sub-{sub_idx}"),
-            folder_path: sub.folder_path.clone(),
-            title: sub.title.clone(),
-            show_hidden: sub.show_hidden,
-            collapsed: sub.collapsed,
-            on_remove: None,
-        },
-        props,
-        cat,
-        cx,
-    );
-
-    let indent_px = (sub.depth.clamp(1, 6) as f32) * 16.0;
-    let mut sub_col = v_flex()
-        .ps(px(indent_px), cx)
-        .border_s(px(2.0), cx)
-        .border_color(props.tokens.ribbon_border)
-        .gap_3()
-        .child(header);
-
-    if !sub.collapsed && !sub.items.is_empty() {
-        sub_col = sub_col.child(render_cards_grid(
-            &format!("s{sec_idx}-sub{sub_idx}"),
-            &sub.items,
-            props,
-            cat,
-            cx,
-        ));
-    }
-    sub_col.into_any_element()
+pub struct LibraryLayout {
+    model: Rc<DocumentLibraryModel>,
+    width: f32,
+    preview: DocumentPreviewSize,
+    rows: Vec<LibraryRow>,
+    sizes: Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>,
 }
 
-fn render_section_message(message: String, props: &DocumentLibraryProps<'_>, cx: &App) -> AnyElement {
+fn indent(depth: usize) -> f32 {
+    depth.min(6) as f32 * 16.0
+}
+
+impl LibraryLayout {
+    pub(super) fn resolve(
+        cached: &mut Option<Rc<Self>>,
+        model: Rc<DocumentLibraryModel>,
+        preview: DocumentPreviewSize,
+        width: f32,
+    ) -> Rc<Self> {
+        if let Some(layout) = cached.as_ref()
+            && Rc::ptr_eq(&layout.model, &model)
+            && layout.preview == preview
+            && layout.width == width
+        {
+            return layout.clone();
+        }
+        let mut rows = Vec::new();
+        let add_cards = |rows: &mut Vec<LibraryRow>, paths: std::ops::Range<usize>, depth| {
+            let available = width - 48.0 - DIALOG_SCROLLBAR_GUTTER_PX - indent(depth);
+            let columns = ((available + 12.0) / (preview.document_card_width_px() + 12.0))
+                .floor()
+                .max(1.0) as usize;
+            for start in paths.clone().step_by(columns) {
+                rows.push(LibraryRow::Cards(
+                    start..paths.end.min(start + columns),
+                    depth,
+                ));
+            }
+        };
+        for (i, section) in model.sections.iter().enumerate() {
+            rows.push(LibraryRow::Header(i, None));
+            if section.collapsed {
+                continue;
+            }
+            if section.unavailable {
+                rows.push(LibraryRow::Message("documentLibrary.folderUnavailable"));
+            } else if section.total_unfiltered_docs == 0 {
+                rows.push(LibraryRow::Message("documentLibrary.emptyFolder"));
+            } else {
+                add_cards(&mut rows, section.direct_items.clone(), 0);
+                for (j, sub) in section.subsections.iter().enumerate() {
+                    rows.push(LibraryRow::Header(i, Some(j)));
+                    add_cards(&mut rows, sub.items.clone(), sub.depth);
+                }
+            }
+        }
+        let sizes = Rc::new(
+            rows.iter()
+                .map(|row| {
+                    let height = match row {
+                        LibraryRow::Header(..) => 52.0,
+                        LibraryRow::Message(_) => 64.0,
+                        LibraryRow::Cards(..) => preview.thumbnail_dimensions_px().1 + 112.0,
+                    };
+                    gpui_kit::size(px(0.), px(height))
+                })
+                .collect(),
+        );
+        let layout = Rc::new(Self {
+            model,
+            width,
+            preview,
+            rows,
+            sizes,
+        });
+        *cached = Some(layout.clone());
+        layout
+    }
+}
+
+fn render_virtual_grid(props: &DocumentLibraryProps<'_>) -> AnyElement {
+    let Some(entity) = props.workspace_weak.upgrade() else {
+        return div().into_any_element();
+    };
+    let layout = props.layout.clone();
+    let callbacks = props.callbacks.clone();
+    let tokens = props.tokens;
+    let weak = props.workspace_weak.clone();
+    let input = props.search_input.clone();
+    let scroll = props.scroll.clone();
+    let list_handle = scroll.clone();
+    let list = v_virtual_list(
+        entity,
+        "doc-lib-grid",
+        layout.sizes.clone(),
+        move |view, range, _window, cx| {
+            let cat = catalog(view.state.session.locale());
+            let mut previews = std::collections::BTreeMap::new();
+            for row in &layout.rows[range.clone()] {
+                if let LibraryRow::Cards(paths, _) = row {
+                    for path in &layout.model.visible_paths_order[paths.clone()] {
+                        if previews.len() < crate::limits::MAX_LIBRARY_PREVIEWS {
+                            previews.insert(path, view.library_preview(path, cx));
+                        }
+                    }
+                }
+            }
+            // Keep version metadata bounded too, including failed probes for unsupported previews.
+            if view.library_preview_keys.len() > crate::limits::MAX_LIBRARY_PREVIEWS * 2 {
+                view.library_preview_keys.retain(|path, (_, key)| {
+                    previews.contains_key(path)
+                        || key
+                            .as_ref()
+                            .is_some_and(|k| view.library_preview_cache.contains(k))
+                });
+            }
+            let props = DocumentLibraryProps {
+                state: &view.state,
+                layout: &layout,
+                scroll: &list_handle,
+                search_input: &input,
+                workspace_weak: &weak,
+                tokens,
+                callbacks: callbacks.clone(),
+            };
+            range
+                .map(|index| match &layout.rows[index] {
+                    LibraryRow::Header(i, sub) => {
+                        let root = &layout.model.sections[*i];
+                        let (folder, title, hidden, collapsed, total, depth) = match sub {
+                            Some(j) => {
+                                let s = &root.subsections[*j];
+                                (
+                                    &s.folder_path,
+                                    &s.title,
+                                    s.show_hidden,
+                                    s.collapsed,
+                                    s.total_unfiltered_docs,
+                                    s.depth,
+                                )
+                            }
+                            None => (
+                                &root.root_path,
+                                &root.title,
+                                root.show_hidden,
+                                root.collapsed,
+                                root.total_unfiltered_docs,
+                                0,
+                            ),
+                        };
+                        let header = render_folder_section_header(
+                            FolderHeaderSpec {
+                                id_prefix: format!("doc-lib-header-{index}"),
+                                folder_path: folder.clone(),
+                                title: title.clone(),
+                                count: total,
+                                show_hidden: hidden,
+                                collapsed,
+                                on_remove: sub
+                                    .is_none()
+                                    .then(|| props.callbacks.on_remove_folder.clone()),
+                            },
+                            &props,
+                            cat,
+                            cx,
+                        );
+                        div()
+                            .w_full()
+                            .ps(px(indent(depth)), cx)
+                            .child(header)
+                            .into_any_element()
+                    }
+                    LibraryRow::Message(key) => {
+                        render_section_message(cat.translate(key), &props, cx)
+                    }
+                    LibraryRow::Cards(paths, depth) => {
+                        let mut row = h_flex()
+                            .flex_row_dir(cx)
+                            .w_full()
+                            .ps(px(indent(*depth)), cx)
+                            .gap(px(12.));
+                        for i in paths.clone() {
+                            let path = &layout.model.visible_paths_order[i];
+                            let item = DocumentLibraryCard {
+                                file_name: path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                format_badge: format_badge_for_path(path),
+                                is_hidden: is_document_hidden(
+                                    &view.state.settings.document_library,
+                                    path,
+                                ),
+                                is_selected: view
+                                    .state
+                                    .chrome
+                                    .document_library
+                                    .selected_paths
+                                    .iter()
+                                    .any(|p| p == path),
+                                preview: previews.remove(path).flatten(),
+                                path: path.clone(),
+                            };
+                            row = row.child(render_library_card(
+                                i.to_string(),
+                                &item,
+                                &props,
+                                cat,
+                                cx,
+                            ));
+                        }
+                        row.into_any_element()
+                    }
+                })
+                .collect::<Vec<_>>()
+        },
+    )
+    .size_full()
+    .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
+    .track_scroll(&scroll);
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .child(list)
+        .child(
+            div().absolute().inset_0().child(
+                Scrollbar::new(&scroll)
+                    .id("doc-lib-scrollbar")
+                    .axis(ScrollbarAxis::Vertical)
+                    .mode(ScrollbarMode::Always)
+                    .viewport_from_layout(),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_section_message(
+    message: String,
+    props: &DocumentLibraryProps<'_>,
+    cx: &App,
+) -> AnyElement {
     div()
         .p_3()
         .rounded_sm()
@@ -856,26 +1006,6 @@ fn render_section_message(message: String, props: &DocumentLibraryProps<'_>, cx:
         .text_color(cx.theme().muted_foreground)
         .child(message)
         .into_any_element()
-}
-
-fn render_cards_grid(
-    grid_id: &str,
-    cards: &[DocumentLibraryCard],
-    props: &DocumentLibraryProps<'_>,
-    cat: &Catalog,
-    cx: &App,
-) -> AnyElement {
-    let mut grid = h_flex().flex_row_dir(cx).flex_wrap().gap_3();
-    for (idx, item) in cards.iter().enumerate() {
-        grid = grid.child(render_library_card(
-            format!("{grid_id}-c{idx}"),
-            item,
-            props,
-            cat,
-            cx,
-        ));
-    }
-    grid.into_any_element()
 }
 
 fn render_library_card(
@@ -932,15 +1062,18 @@ fn render_library_card(
         .bg(card_bg)
         .cursor_pointer()
         .when(item.is_hidden, |el| el.opacity(0.68))
-        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
-            on_click(
-                click_path.clone(),
-                event.modifiers,
-                event.click_count,
-                window,
-                cx,
-            );
-        })
+        .on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                on_click(
+                    click_path.clone(),
+                    event.modifiers,
+                    event.click_count,
+                    window,
+                    cx,
+                );
+            },
+        )
         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
             on_right(right_path.clone(), window, cx);
         })
@@ -1109,6 +1242,62 @@ mod tests {
     }
 
     #[test]
+    fn virtual_rows_cover_each_document_once_and_reflow_on_resize() {
+        use super::{DocumentPreviewSize, LibraryLayout, LibraryRow};
+        use crate::document_library::{
+            ScannedLibraryRoot, ScannedSubfolder, build_document_library_model,
+        };
+        use std::rc::Rc;
+        let root = ScannedLibraryRoot {
+            root_path: "books".into(),
+            unavailable: false,
+            direct_documents: vec!["books/root.txt".into()],
+            subfolders: vec![ScannedSubfolder {
+                relative_label: "notes".into(),
+                folder_path: "books/notes".into(),
+                depth: 1,
+                total_documents: 2050,
+                documents: (0..2050)
+                    .map(|i| PathBuf::from(format!("books/notes/{i}.txt")))
+                    .collect(),
+            }],
+        };
+        let model = Rc::new(build_document_library_model(
+            &[root],
+            &Default::default(),
+            &Default::default(),
+            None,
+        ));
+        assert_eq!(model.sections[0].total_unfiltered_docs, 2051);
+        assert_eq!(model.sections[0].subsections[0].total_unfiltered_docs, 2050);
+        let mut cache = None;
+        let mut layout = |width| {
+            LibraryLayout::resolve(
+                &mut cache,
+                model.clone(),
+                DocumentPreviewSize::Medium,
+                width,
+            )
+        };
+        let wide = layout(1200.);
+        assert!(Rc::ptr_eq(&wide, &layout(1200.)));
+        assert_eq!(wide.sizes.len(), wide.rows.len());
+        let narrow = layout(300.);
+        assert!(wide.rows.len() < narrow.rows.len());
+        assert_eq!(narrow.rows.len(), 2053);
+        for grid in [wide, narrow] {
+            let mut cursor = 0;
+            for row in &grid.rows {
+                if let LibraryRow::Cards(paths, _) = row {
+                    assert_eq!(paths.start, cursor);
+                    cursor = paths.end;
+                }
+            }
+            assert_eq!(cursor, model.visible_paths_order.len());
+        }
+    }
+
+    #[test]
     fn context_menu_spec_controls_create_master_and_hide_show_visibility() {
         let mut state = test_state();
         state
@@ -1119,7 +1308,11 @@ mod tests {
         let a = PathBuf::from("C:\\Docs\\a.docx");
         let b = PathBuf::from("C:\\Docs\\b.docx");
         let c = PathBuf::from("C:\\Docs\\notes.md");
-        state.settings.document_library.hidden_documents.push(b.clone());
+        state
+            .settings
+            .document_library
+            .hidden_documents
+            .push(b.clone());
 
         // Single visible selection: no Create Master Document, Hide only.
         state.chrome.document_library.select_single(a.clone());
