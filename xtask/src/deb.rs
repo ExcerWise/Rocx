@@ -259,4 +259,5 @@ pub fn with_parent_directories(entries: &[TarEntry]) -> Vec<TarEntry> {
 }
 
 #[cfg(test)]
+#[path = "deb/tests.rs"]
 mod tests;

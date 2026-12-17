@@ -110,4 +110,5 @@ fn validate_png_dimensions(payload: &[u8], expected_px: u32) -> Result<(), Strin
 }
 
 #[cfg(test)]
+#[path = "icons/tests.rs"]
 mod tests;
