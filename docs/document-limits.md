@@ -114,6 +114,10 @@ On Android 13+ tablets and large screens (`smallestScreenWidthDp >= 600`, Chrome
 
 The library scans up to 64 configured roots in the background. Folder counts include supported documents in all accessible subfolders, including hidden cards. Search and collapse leave those totals unchanged. The scanner skips symbolic links, Windows directory junctions, dot-prefixed entries and temporary Office lock files.
 
+Removing a discovered subfolder excludes its subtree from that root only. Add it again to restore it. Rocx removes confirmed missing roots and recent files, including pinned files. A permission error or an unavailable drive leaves the entry in place.
+
+Drag documents to a folder heading to move them, or hold Ctrl at drop to copy. Each window remembers up to 32 successful batches while open. Ctrl+Z in the library retries any conflicts left by the last undo. Rocx skips existing destinations and checks file metadata and a SHA-256 digest before undoing a transfer. Closing the window clears the history.
+
 The library uses the same document extensions as **Open**, including `.docm`, `.dotm`, `.wp5` and `.wp6`. There is no fixed document count or folder depth cutoff. Path storage grows with the collection. Rocx builds cards for the visible rows, renders up to four previews concurrently and keeps up to 128 library previews in memory. A file can appear in the library even when its size or contents prevent preview generation or content search.
 
 ## Handling Very Large Documents

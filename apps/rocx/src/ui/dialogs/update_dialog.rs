@@ -480,7 +480,7 @@ fn build_ready_view(
         .child(
             Button::new("update-ready-close")
                 .outline()
-                .label(cat.translate("dialogs.close"))
+                .label(cat.translate("common.close"))
                 .on_click(move |_, window, app| {
                     let _ = weak.update(app, |view, cx| close_active_modal(view, window, cx));
                 }),
@@ -552,7 +552,7 @@ fn build_error_view(
                 .child(
                     Button::new("update-error-close")
                         .primary()
-                        .label(cat.translate("dialogs.close"))
+                        .label(cat.translate("common.close"))
                         .on_click(move |_, window, app| {
                             let _ = weak.update(app, |view, cx| {
                                 if view.state.chrome.active_dialog == ActiveDialog::UpdateCheck {

@@ -87,10 +87,12 @@ use crate::chrome_router::{
     localized_command_error, localized_session_command_error,
 };
 use crate::control_bridge::ControlBridge;
+use crate::document_library::transfers;
 use crate::document_library::{
-    DocumentLibraryModel, DocumentLibrarySearchScope, LibraryTextCache, ScannedLibraryRoot,
-    add_library_folder, build_document_library_model, collect_all_scanned_paths,
-    compile_library_matcher, hide_documents, remove_library_folder, LibraryScanProgress, scan_library_with_progress,
+    DocumentLibraryModel, DocumentLibrarySearchScope, LibraryScanProgress, LibraryTextCache,
+    ScannedLibraryRoot, add_library_folder, build_document_library_model,
+    collect_all_scanned_paths, compile_library_matcher, confirmed_missing, hide_documents,
+    remove_library_folder, remove_library_section, scan_library_with_exclusions,
     search_library_content_batch, show_documents, toggle_folder_collapsed,
     toggle_folder_show_hidden,
 };
@@ -803,6 +805,7 @@ pub struct AppWorkspaceView {
     package_chrome_meta_key: Option<(DocumentId, RevisionId, usize)>,
     package_chrome_meta: CachedPackageChromeMeta,
     filtered_recent_key: Option<(Vec<PathBuf>, bool)>,
+    recent_list_visible: bool,
     filtered_recent_files: Vec<PathBuf>,
     last_canvas_pipeline_key: Option<CanvasPipelineKey>,
     last_workspace_props: Option<DocumentWorkspaceProps>,
@@ -860,6 +863,7 @@ pub struct AppWorkspaceView {
     a11y_announcer: A11yLiveAnnouncer,
     a11y_tracker: WorkspaceA11yAnnouncementTracker,
     backstage_templates_loaded: bool,
+    home_template_language: Option<&'static str>,
     backstage_templates_lang: Option<&'static str>,
     backstage_templates: Vec<PathBuf>,
     backstage_template_keys: BTreeMap<PathBuf, Result<TemplatePreviewKey, String>>,
@@ -879,6 +883,7 @@ pub struct AppWorkspaceView {
     library_layout: Option<Rc<LibraryLayout>>,
     library_scroll: gpui_kit::base::VirtualListScrollHandle,
     library_scan_progress: Arc<LibraryScanProgress>,
+    library_undo: Vec<Vec<transfers::Transfer>>,
     live_preview_ctrl: LivePreviewController,
     live_preview_debounce_task: Option<Task<()>>,
     auto_save_interval_active: Option<crate::profile::AutoSaveInterval>,
@@ -1116,6 +1121,7 @@ impl AppWorkspaceView {
             package_chrome_meta_key: None,
             package_chrome_meta: CachedPackageChromeMeta::default(),
             filtered_recent_key: None,
+            recent_list_visible: false,
             filtered_recent_files: Vec::new(),
             last_canvas_pipeline_key: None,
             last_workspace_props: None,
@@ -1180,6 +1186,7 @@ impl AppWorkspaceView {
             a11y_announcer: A11yLiveAnnouncer::new(),
             a11y_tracker: WorkspaceA11yAnnouncementTracker::new(),
             backstage_templates_loaded: false,
+            home_template_language: None,
             backstage_templates_lang: None,
             backstage_templates: Vec::new(),
             backstage_template_keys: BTreeMap::new(),
@@ -1199,6 +1206,7 @@ impl AppWorkspaceView {
             library_layout: None,
             library_scroll: gpui_kit::base::VirtualListScrollHandle::new(),
             library_scan_progress: Arc::default(),
+            library_undo: Vec::new(),
             live_preview_ctrl: LivePreviewController::default(),
             live_preview_debounce_task: None,
             auto_save_interval_active: None,
@@ -1305,6 +1313,27 @@ impl AppWorkspaceView {
             self.package_chrome_meta_key = Some(key);
         }
         self.package_chrome_meta
+    }
+
+    fn prune_missing_recents(&mut self) {
+        let sandbox = self.state.session.sandbox();
+        let settings = &mut self.state.settings;
+        let missing: BTreeSet<_> = settings
+            .recent_files
+            .iter()
+            .chain(&settings.pinned_recent_files)
+            .filter(|path| confirmed_missing(path, sandbox))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            for path in missing {
+                settings.remove_recent_file(&path);
+                self.recent_preview_keys.remove(&path);
+            }
+            self.filtered_recent_key = None;
+            self.recent_preview_keys_source = None;
+            let _ = self.state.sync_and_persist_settings();
+        }
     }
 
     fn resolve_filtered_recent_files(&mut self) -> Vec<PathBuf> {
@@ -1857,7 +1886,16 @@ impl AppWorkspaceView {
             return;
         }
         self.async_file_dialog_active = true;
-        let default_dir = default_open_dir_for_kind(&self.state, kind);
+        let default_dir =
+            if kind == FileDialogKind::NewFromTemplate && self.state.chrome.start_screen.visible {
+                crate::native_io::confined_templates_dir_for_language(
+                    &self.state.profile,
+                    self.state.session.sandbox(),
+                    self.gallery_language(),
+                )
+            } else {
+                default_open_dir_for_kind(&self.state, kind)
+            };
         let cat = rocx_i18n::catalog(self.state.session.locale());
         let title = open_dialog_title(kind, cat);
         let dialog =
@@ -1999,7 +2037,7 @@ impl AppWorkspaceView {
             return;
         }
         self.async_file_dialog_active = true;
-        let (as_template, target) = match mode {
+        let (as_template, mut target) = match mode {
             SaveDialogMode::ForceDocx => (false, default_docx_save_target(&self.state.session)),
             SaveDialogMode::Template => (
                 true,
@@ -2010,6 +2048,15 @@ impl AppWorkspaceView {
                 default_save_target_for_session(&self.state.session, &self.state.profile, false),
             ),
         };
+        if as_template {
+            target.directory = target.directory.filter(|dir| {
+                crate::native_io::prepare_template_directory(
+                    &self.state.profile,
+                    self.state.session.sandbox(),
+                    dir,
+                )
+            });
+        }
         let title = if as_template {
             "Save As Template"
         } else {
@@ -5228,6 +5275,7 @@ impl AppWorkspaceView {
         self.state.chrome.backstage_open = false;
         self.state.chrome.start_screen.visible = true;
         self.state.chrome.start_screen.selected_category = StartScreenCategory::All;
+        self.home_template_language = None;
         self.backstage_templates_loaded = false;
         self.backstage_templates_lang = None;
         self.recent_preview_keys_source = None;
@@ -6266,8 +6314,22 @@ impl AppWorkspaceView {
         }
     }
 
+    fn gallery_language(&self) -> &'static str {
+        if self.state.chrome.start_screen.visible
+            && self
+                .state
+                .chrome
+                .feature_visibility
+                .is_enabled(FeatureGroup::MultiLanguage)
+            && let Some(tag) = self.home_template_language
+        {
+            return tag;
+        }
+        self.state.effective_template_lang_tag()
+    }
+
     fn ensure_personal_templates_loaded(&mut self) {
-        let lang_tag = self.state.effective_template_lang_tag();
+        let lang_tag = self.gallery_language();
         if !self.backstage_templates_loaded || self.backstage_templates_lang != Some(lang_tag) {
             self.backstage_templates = load_backstage_personal_templates_for_language(
                 &self.state.profile,
@@ -6302,7 +6364,7 @@ impl AppWorkspaceView {
         if !self.state.chrome.backstage_open && !self.state.chrome.start_screen.visible {
             return;
         }
-        let lang_tag = self.state.effective_template_lang_tag();
+        let lang_tag = self.gallery_language();
         for path_opt in self.ordered_backstage_template_paths() {
             match path_opt {
                 Some(path) => {
@@ -6412,6 +6474,11 @@ impl AppWorkspaceView {
     }
 
     fn sync_start_screen_recent_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.state.chrome.start_screen.visible || self.state.chrome.backstage_open;
+        if visible && !self.recent_list_visible {
+            self.prune_missing_recents();
+        }
+        self.recent_list_visible = visible;
         self.recent_preview_cache.drain_gpu_drops(window);
         if !self.state.chrome.start_screen.visible {
             return;
@@ -6515,7 +6582,7 @@ impl AppWorkspaceView {
     }
 
     fn build_backstage_template_cards(&self) -> Vec<BackstageTemplateCard> {
-        let lang_tag = self.state.effective_template_lang_tag();
+        let lang_tag = self.gallery_language();
         let normal_subtitle = catalog(self.state.session.locale()).translate("desktop.fileNew");
         self.ordered_backstage_template_paths()
             .into_iter()
@@ -6545,9 +6612,7 @@ impl AppWorkspaceView {
                     path: None,
                     preview: self
                         .template_preview_cache
-                        .peek(&Self::embedded_normal_preview_key(
-                            self.state.effective_template_lang_tag(),
-                        )),
+                        .peek(&Self::embedded_normal_preview_key(self.gallery_language())),
                 },
             })
             .collect()
@@ -6782,6 +6847,7 @@ impl AppWorkspaceView {
             .and_then(|fmt| fmt.paragraph_style.style_id.as_deref())
             .map(str::to_owned);
         let callbacks = self.build_classic_menu_callbacks(cx);
+        self.prune_missing_recents();
         let filtered_recent = self.resolve_filtered_recent_files();
         let (reviewers, author_colors) = self.review_ui_cache.sync(&self.state.session);
         let build_data = ClassicMenuBuildData::from_workspace(
@@ -7091,6 +7157,10 @@ impl AppWorkspaceView {
     }
 
     fn open_recent_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if confirmed_missing(&path, self.state.session.sandbox()) {
+            self.remove_recent_file(&path, cx);
+            return;
+        }
         self.open_document_path(path, window, cx);
     }
 
@@ -7161,6 +7231,12 @@ impl AppWorkspaceView {
         self.library_scan_generation = self.library_scan_generation.wrapping_add(1);
         let generation = self.library_scan_generation;
         let folders = self.state.settings.document_library.folders.clone();
+        let excluded = self
+            .state
+            .settings
+            .document_library
+            .excluded_subfolders
+            .clone();
         let lib = &mut self.state.chrome.document_library;
         lib.scan_folders = 0;
         lib.scan_documents = 0;
@@ -7214,18 +7290,43 @@ impl AppWorkspaceView {
         let sandbox = self.state.session.sandbox().clone();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let scanned = cx
+            let (scanned, missing) = cx
                 .background_executor()
-                .spawn(async move { scan_library_with_progress(&folders, &sandbox, &progress) })
+                .spawn(async move {
+                    let mut scanned =
+                        scan_library_with_exclusions(&folders, &excluded, &sandbox, &progress);
+                    let mut missing = Vec::new();
+                    scanned.retain(|root| {
+                        if root.unavailable && confirmed_missing(&root.root_path, &sandbox) {
+                            missing.push(root.root_path.clone());
+                            return false;
+                        }
+                        true
+                    });
+                    (scanned, missing)
+                })
                 .await;
             cx.update(|app| {
                 let _ = weak.update(app, |view, cx| {
                     if view.library_scan_generation != generation {
                         return;
                     }
+                    if !missing.is_empty() {
+                        for path in missing {
+                            remove_library_folder(&mut view.state.settings.document_library, &path);
+                        }
+                        let _ = view.state.sync_and_persist_settings();
+                    }
                     view.state.chrome.document_library.scanning = false;
                     view.library_scanned_roots = scanned;
                     view.update_library_search_filter(cx);
+                    if !view.state.chrome.document_library.selected_paths.is_empty() {
+                        let model = view.build_projected_library_model();
+                        view.state
+                            .chrome
+                            .document_library
+                            .prune_selection_to_visible(&model.visible_paths_order);
+                    }
                     cx.notify();
                 });
             });
@@ -7505,9 +7606,17 @@ impl AppWorkspaceView {
         }
     }
 
-    fn remove_library_folder_path(&mut self, folder: &Path, cx: &mut Context<Self>) {
-        if remove_library_folder(&mut self.state.settings.document_library, folder) {
+    fn remove_library_folder_path(&mut self, root: &Path, folder: &Path, cx: &mut Context<Self>) {
+        if remove_library_section(&mut self.state.settings.document_library, root, folder) {
             let _ = self.state.sync_and_persist_settings();
+            if let Some(snapshot) = self
+                .library_scanned_roots
+                .iter_mut()
+                .find(|r| r.root_path == root)
+            {
+                snapshot.exclude_subtree(folder);
+                self.library_model = None;
+            }
             self.trigger_library_folder_scan(cx);
             let model = self.build_projected_library_model();
             self.state
@@ -8252,8 +8361,8 @@ impl AppWorkspaceView {
         let insp_key = (
             doc_id.clone(),
             rev,
-            ordered.start.clone(),
-            ordered.end.clone(),
+            self.state.session.selection().anchor(),
+            self.state.session.selection().focus(),
             locale,
             pending_props,
         );
@@ -8314,7 +8423,15 @@ impl AppWorkspaceView {
         self.sync_image_sidebar_for_selection(doc_id.clone(), rev, window, cx);
         self.sync_table_sidebar_for_caret(doc_id.clone(), rev);
 
-        let active_lang = self.state.effective_template_lang_tag();
+        if !self
+            .state
+            .chrome
+            .feature_visibility
+            .is_enabled(FeatureGroup::MultiLanguage)
+        {
+            self.home_template_language = None;
+        }
+        let active_lang = self.gallery_language();
         if (self.state.chrome.backstage_open
             || self.state.chrome.start_screen.visible
             || self.state.chrome.chrome_mode == ChromeMode::ClassicMenus)
@@ -8970,6 +9087,7 @@ impl Render for AppWorkspaceView {
             root = root.child(render_status_bar(
                 &StatusBarRenderProps {
                     state: &self.state,
+                    enlarged: status_bar::enlarge_for_display(window, cx),
                     model: &status_model,
                     zoom_slider: &self.zoom_slider,
                     focus_handle: Some(&self.status_bar_focus_handle),
@@ -10229,10 +10347,18 @@ impl AppWorkspaceView {
         let w_tpl_size = weak.clone();
         let w_rec_collapse = weak.clone();
         let w_tpl_collapse = weak.clone();
+        let w_lang = weak.clone();
         render_start_screen(
             &StartScreenProps {
                 state: &self.state,
                 model: &model,
+                template_language: self.gallery_language(),
+                on_template_language: Rc::new(move |tag, _, app| {
+                    let _ = w_lang.update(app, |view, cx| {
+                        view.home_template_language = Some(tag);
+                        cx.notify();
+                    });
+                }),
                 search_input,
                 tokens: chrome_tokens,
                 on_new_blank: Rc::new(move |window, app| {
@@ -10425,9 +10551,9 @@ impl AppWorkspaceView {
                             cx.notify();
                         });
                     }),
-                    on_remove_folder: Rc::new(move |folder, _, app| {
+                    on_remove_folder: Rc::new(move |root, folder, _, app| {
                         let _ = w_remove.update(app, |view, cx| {
-                            view.remove_library_folder_path(&folder, cx);
+                            view.remove_library_folder_path(&root, &folder, cx);
                         });
                     }),
                     on_toggle_show_hidden: Rc::new(move |folder, _, app| {
@@ -10523,6 +10649,57 @@ impl AppWorkspaceView {
         )
     }
 
+    fn run_library_transfer(&mut self, action: transfers::Action, cx: &mut Context<Self>) {
+        if self.state.chrome.document_library.transferring {
+            return;
+        }
+        self.state.chrome.document_library.transferring = true;
+        self.state.chrome.last_status_banner = None;
+        let sandbox = self.state.session.sandbox().clone();
+        let open = self.state.session.lifecycle().source_path.clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { transfers::perform(action, &sandbox, open.as_deref()) })
+                .await;
+            cx.update(|app| {
+                let _ = weak.update(app, |view, cx| {
+                    view.state.chrome.document_library.transferring = false;
+                    if !outcome.history.is_empty() {
+                        if view.library_undo.len() >= 32 {
+                            view.library_undo.remove(0);
+                        }
+                        view.library_undo.push(outcome.history);
+                    }
+                    if !outcome.changes.is_empty() {
+                        let settings = &mut view.state.settings;
+                        transfers::update_paths(&mut settings.recent_files, &outcome.changes);
+                        transfers::update_paths(
+                            &mut settings.pinned_recent_files,
+                            &outcome.changes,
+                        );
+                        transfers::update_paths(
+                            &mut settings.document_library.hidden_documents,
+                            &outcome.changes,
+                        );
+                        let _ = view.state.sync_and_persist_settings();
+                    }
+                    let lib = &mut view.state.chrome.document_library;
+                    lib.selected_paths.clear();
+                    lib.anchor_path = None;
+                    view.state.chrome.last_status_banner = outcome
+                        .first_error
+                        .map(|error| format!("⚠ {} · {error}", outcome.failures));
+                    view.trigger_library_folder_scan(cx);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn try_handle_document_library_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -10542,6 +10719,20 @@ impl AppWorkspaceView {
             return false;
         }
         let mods = event.keystroke.modifiers;
+        if event.keystroke.key.eq_ignore_ascii_case("z")
+            && (mods.secondary(cx) || mods.control)
+            && !mods.alt
+            && !mods.shift
+        {
+            if !self.state.chrome.document_library.transferring
+                && let Some(batch) = self.library_undo.pop()
+            {
+                self.run_library_transfer(transfers::Action::Undo(batch), cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return true;
+        }
         let is_select_all = event.keystroke.key.eq_ignore_ascii_case("a")
             && (mods.secondary(cx) || mods.control)
             && !mods.alt

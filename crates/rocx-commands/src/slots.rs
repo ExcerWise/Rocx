@@ -4967,7 +4967,12 @@ fn build_slot_params(
             require_scalar_or_object(slot_id, "multiple", value, false, true, false)
         }
         "paragraph.shading" => require_scalar_or_object(slot_id, "fill", value, false, false, true),
-        "styles.gallery" => require_scalar_or_object(slot_id, "styleId", value, false, false, true),
+        "styles.gallery" => {
+            let mut params =
+                require_scalar_or_object(slot_id, "styleId", value, false, false, true)?;
+            params["wholeParagraphs"] = Value::Bool(true);
+            Ok(params)
+        }
         "insert.table" => object_or_default(
             slot_id,
             value,

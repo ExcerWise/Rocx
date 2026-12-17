@@ -534,8 +534,24 @@ impl StatusBarModel {
 /// Callback executed when clicking the page indicator in the status bar.
 pub type OpenPagesNavCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+// Display bounds are logical pixels. Compare the physical pixel count so
+// rotating a monitor or resizing the window cannot change the threshold.
+fn above_full_hd(width: f32, height: f32, scale: f32) -> bool {
+    let w = (width * scale).round();
+    let h = (height * scale).round();
+    scale > 0.0 && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && w * h > 1920.0 * 1080.0
+}
+
+pub(super) fn enlarge_for_display(window: &Window, cx: &App) -> bool {
+    window.display(cx).is_some_and(|display| {
+        let size = display.bounds().size;
+        above_full_hd(size.width.into(), size.height.into(), window.scale_factor())
+    })
+}
+
 /// Arguments passed to [`render_status_bar`].
 pub struct StatusBarRenderProps<'a> {
+    pub enlarged: bool,
     pub state: &'a DocumentWindowState,
     pub model: &'a StatusBarModel,
     pub zoom_slider: &'a Entity<SliderState>,
@@ -545,6 +561,16 @@ pub struct StatusBarRenderProps<'a> {
     pub on_click_page: OpenPagesNavCallback,
     pub on_edition_action: EditionActionDispatcher,
     pub help_registry: Option<&'a HelpHitRegistry>,
+}
+
+impl StatusBarRenderProps<'_> {
+    fn button_size(&self) -> gpui_kit::component::Size {
+        if self.enlarged {
+            gpui_kit::component::Size::Medium
+        } else {
+            gpui_kit::component::Size::XSmall
+        }
+    }
 }
 
 /// Renders the bottom Status Bar with RTL-aware layout (`Page X of Y`, Word Count, Language, Mode, Zoom).
@@ -569,12 +595,13 @@ pub fn render_status_bar(props: &StatusBarRenderProps<'_>, cx: &App) -> AnyEleme
 
     let left_cluster = h_flex()
         .flex_row_dir(cx)
+        .flex_none()
         .gap_2()
         .items_center()
         .child(
             Button::new("status-bar-page-btn")
                 .label(props.model.page_label.clone())
-                .xsmall()
+                .with_size(props.button_size())
                 .ghost()
                 .tooltip(cat.translate("editor.documentViewport"))
                 .on_click(move |_, window, cx| on_page(window, cx)),
@@ -582,7 +609,7 @@ pub fn render_status_bar(props: &StatusBarRenderProps<'_>, cx: &App) -> AnyEleme
         .child(
             Button::new("status-bar-word-count-btn")
                 .label(props.model.word_count_label.clone())
-                .xsmall()
+                .with_size(props.button_size())
                 .ghost()
                 .disabled(!wc_slot.enabled)
                 .tooltip(if wc_slot.enabled {
@@ -603,7 +630,7 @@ pub fn render_status_bar(props: &StatusBarRenderProps<'_>, cx: &App) -> AnyEleme
                     Button::new("status-bar-language-btn")
                         .icon(lucide_15_icon(IconName::Globe))
                         .label(props.model.language_label.clone())
-                        .xsmall()
+                        .with_size(props.button_size())
                         .ghost()
                         .disabled(!lang_slot.enabled)
                         .tooltip(if lang_slot.enabled {
@@ -633,7 +660,7 @@ pub fn render_status_bar(props: &StatusBarRenderProps<'_>, cx: &App) -> AnyEleme
                     badge.id
                 )))
                 .label(badge.label.clone())
-                .xsmall()
+                .with_size(props.button_size())
                 .ghost()
                 .tooltip(badge.tooltip.clone());
                 if let Some(aid) = action_id {
@@ -648,13 +675,14 @@ pub fn render_status_bar(props: &StatusBarRenderProps<'_>, cx: &App) -> AnyEleme
 
     let right_cluster = h_flex()
         .flex_row_dir(cx)
+        .flex_none()
         .gap_1p5()
         .items_center()
         .child(render_status_bar_view_switcher(props, cat, cx))
         .child(
             Button::new("status-bar-chrome-mode-btn")
                 .label(props.model.chrome_mode_label.clone())
-                .xsmall()
+                .with_size(props.button_size())
                 .outline()
                 .disabled(!mode_slot.enabled)
                 .tooltip(cat.translate("desktop.chromeModeToggle"))
@@ -675,7 +703,14 @@ pub fn render_status_bar(props: &StatusBarRenderProps<'_>, cx: &App) -> AnyEleme
         .justify_between()
         .items_center()
         .px_3()
-        .py_1()
+        .overflow_x_scroll()
+        // The regular content is 1.25 rem plus 0.5 rem of vertical padding.
+        // Leave the separator at one pixel at either size.
+        .when_else(
+            props.enlarged,
+            |bar| bar.py(gpui_kit::rems(0.3125)),
+            |bar| bar.py_1(),
+        )
         .border_t_1()
         .border_color(props.tokens.ribbon_border)
         .bg(props.tokens.status_bar_bg)
@@ -725,7 +760,7 @@ fn render_status_bar_slot_icon_btn(
     let on_slot = Rc::clone(&props.on_slot);
     Button::new(btn_id)
         .icon(lucide_15_icon(slot_icon(slot_id)))
-        .xsmall()
+        .with_size(props.button_size())
         .compact()
         .selected(slot.active)
         .when(slot.active, |b| b.primary())
@@ -833,7 +868,7 @@ fn render_status_bar_zoom_controls(
         .child(
             Button::new("status-bar-zoom-fit-width-btn")
                 .icon(lucide_15_icon(IconName::MoveHorizontal))
-                .xsmall()
+                .with_size(props.button_size())
                 .ghost()
                 .compact()
                 .disabled(!fit_width_slot.enabled)
@@ -846,7 +881,7 @@ fn render_status_bar_zoom_controls(
         .child(
             Button::new("status-bar-zoom-fit-page-btn")
                 .icon(lucide_15_icon(IconName::Maximize2))
-                .xsmall()
+                .with_size(props.button_size())
                 .ghost()
                 .compact()
                 .disabled(!fit_page_slot.enabled)
@@ -859,7 +894,7 @@ fn render_status_bar_zoom_controls(
         .child(
             Button::new("status-bar-zoom-out-btn")
                 .icon(lucide_15_icon(IconName::ZoomOut))
-                .xsmall()
+                .with_size(props.button_size())
                 .ghost()
                 .compact()
                 .disabled(!zoom_out_slot.enabled)
@@ -879,7 +914,7 @@ fn render_status_bar_zoom_controls(
         .child(
             Button::new("status-bar-zoom-in-btn")
                 .icon(lucide_15_icon(IconName::ZoomIn))
-                .xsmall()
+                .with_size(props.button_size())
                 .ghost()
                 .compact()
                 .disabled(!zoom_in_slot.enabled)
@@ -907,7 +942,7 @@ fn render_zoom_preset_dropdown(
     let btn = Button::new("status-bar-zoom-pct-btn")
         .label(props.model.zoom_label.clone())
         .icon(lucide_15_icon(IconName::ChevronDown))
-        .xsmall()
+        .with_size(props.button_size())
         .ghost()
         .disabled(!enabled)
         .tooltip(format!(
@@ -971,7 +1006,7 @@ fn render_track_changes_indicator(props: &StatusBarRenderProps<'_>) -> AnyElemen
     Button::new("status-bar-track-changes-btn")
         .icon(lucide_15_icon(IconName::FilePenLine))
         .label(props.model.track_changes_label.clone())
-        .xsmall()
+        .with_size(props.button_size())
         .outline()
         .selected(true)
         .disabled(!tc_slot.enabled)
@@ -985,6 +1020,18 @@ fn render_track_changes_indicator(props: &StatusBarRenderProps<'_>) -> AnyElemen
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[test]
+    fn status_bar_uses_physical_resolution_independent_of_orientation() {
+        use super::above_full_hd;
+        assert!(!above_full_hd(1920.0, 1080.0, 1.0));
+        assert!(!above_full_hd(720.0, 1280.0, 1.5));
+        assert!(!above_full_hd(1366.0, 768.0, 1.0));
+        assert!(above_full_hd(1920.0, 1080.0, 2.0));
+        assert!(above_full_hd(1440.0, 2560.0, 1.0));
+        assert!(above_full_hd(2560.0, 1080.0, 1.0));
+        assert!(!above_full_hd(2560.0, 1440.0, f32::NAN));
+    }
 
     use rocx_commands::{ChromeMode, CommandRequest, EditorSession, SessionConfig, execute_slot};
     use rocx_contracts::{CommandId, DocumentViewMode, PageSpreadMode, ResourceLimits};

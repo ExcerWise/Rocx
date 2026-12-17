@@ -168,6 +168,8 @@ pub struct StartScreenProps<'a> {
     pub state: &'a DocumentWindowState,
     pub model: &'a StartScreenModel,
     pub search_input: &'a Entity<InputState>,
+    pub template_language: &'static str,
+    pub on_template_language: Rc<dyn Fn(&'static str, &mut Window, &mut App)>,
     pub tokens: ChromeUiTokens,
     pub on_new_blank: CustomUiDispatcher,
     pub on_open_document: CustomUiDispatcher,
@@ -977,6 +979,20 @@ fn render_recent_document_card(
         .into_any_element()
 }
 
+fn template_language_options() -> Vec<(&'static str, String)> {
+    crate::profile::TEMPLATE_LANGUAGE_SUBFOLDERS
+        .iter()
+        .map(|&tag| {
+            let label = match tag {
+                "en-GB" => "English (UK)",
+                "en" => "English (US)",
+                _ => locale_display_name(Locale::from_bcp47(tag)),
+            };
+            (tag, label.to_owned())
+        })
+        .collect()
+}
+
 fn render_templates_strip(props: &StartScreenProps<'_>, cat: &Catalog, cx: &App) -> AnyElement {
     let collapsed = props.state.settings.templates_section_collapsed;
     let on_browse = Rc::clone(&props.on_new_from_template);
@@ -1003,6 +1019,24 @@ fn render_templates_strip(props: &StartScreenProps<'_>, cat: &Catalog, cx: &App)
                         .line_height(gpui_kit::relative(1.35))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(cat.translate("startScreen.templates")),
+                )
+                .when(
+                    props
+                        .state
+                        .chrome
+                        .feature_visibility
+                        .is_enabled(FeatureGroup::MultiLanguage),
+                    |row| {
+                        let change = props.on_template_language.clone();
+                        row.child(render_dropdown_selector(
+                            "home-template-language",
+                            &template_language_options(),
+                            props.template_language,
+                            162.0,
+                            move |tag, window, app| change(tag, window, app),
+                            cx,
+                        ))
+                    },
                 ),
         )
         .child(
@@ -1572,6 +1606,17 @@ const fn _assert_ui_scale_used(_scale: UiScale) {}
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn template_selector_covers_each_folder_with_a_unique_label() {
+        let opts = super::template_language_options();
+        let labels: std::collections::BTreeSet<_> = opts.iter().map(|(_, label)| label).collect();
+        assert_eq!(
+            labels.len(),
+            crate::profile::TEMPLATE_LANGUAGE_SUBFOLDERS.len()
+        );
+        assert!(opts.iter().any(|(tag, _)| *tag == "en-GB"));
+    }
 
     use rocx_commands::PathSandbox;
 

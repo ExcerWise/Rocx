@@ -2191,13 +2191,13 @@ pub(super) fn build_style_editor_footer_with_format(
                 .child(
                     Button::new("style-editor-cancel")
                         .outline()
-                        .label(cat.translate("dialogs.common.cancel"))
+                        .label(cat.translate("common.cancel"))
                         .on_click(move |_, w, a| on_cancel(w, a)),
                 )
                 .child(
                     Button::new("style-editor-ok")
                         .primary()
-                        .label(cat.translate("dialogs.common.ok"))
+                        .label(cat.translate("dialogs.paragraph.ok"))
                         .on_click(move |_, w, a| on_ok(w, a)),
                 ),
         )
@@ -2310,7 +2310,7 @@ pub(super) fn build_active_sub_editor(
         .child(
             Button::new("style-sub-cancel")
                 .outline()
-                .label(cat.translate("dialogs.common.cancel"))
+                .label(cat.translate("common.cancel"))
                 .on_click(move |_, window, app| {
                     let _ = w_cancel.update(app, |view, cx| {
                         let _ = cancel_style_sub_editor(view, target, window, cx);
@@ -2320,7 +2320,7 @@ pub(super) fn build_active_sub_editor(
         .child(
             Button::new("style-sub-ok")
                 .primary()
-                .label(cat.translate("dialogs.common.ok"))
+                .label(cat.translate("dialogs.paragraph.ok"))
                 .on_click(move |_, window, app| {
                     let _ = w_ok.update(app, |view, cx| {
                         let _ = confirm_style_sub_editor(view, target, window, cx);
@@ -2347,12 +2347,12 @@ fn build_font_sub_editor(
 
     items.push(form_grid_pair(
         form_row(
-            cat.translate("dialogs.font.family"),
+            cat.translate("revisions.formattingDetails.fontFamily"),
             input_control_full_width(host, "style_fmt.font_family"),
             cx,
         ),
         form_row(
-            cat.translate("dialogs.font.size"),
+            cat.translate("revisions.formattingDetails.fontSize"),
             render_numeric_stepper(
                 host,
                 weak.clone(),
@@ -2372,7 +2372,7 @@ fn build_font_sub_editor(
 
     items.push(form_grid_pair(
         form_row(
-            cat.translate("dialogs.font.color"),
+            cat.translate("formattingBar.fontColor"),
             input_control_full_width(host, "style_fmt.font_color"),
             cx,
         ),
@@ -2385,19 +2385,19 @@ fn build_font_sub_editor(
     ));
 
     let ul_opts = [
-        ("none".to_owned(), cat.translate("dialogs.font.underlineNone")),
-        ("single".to_owned(), cat.translate("dialogs.font.underlineSingle")),
-        ("double".to_owned(), cat.translate("dialogs.font.underlineDouble")),
-        ("dotted".to_owned(), cat.translate("dialogs.font.underlineDotted")),
-        ("dash".to_owned(), cat.translate("dialogs.font.underlineDashed")),
-        ("wave".to_owned(), cat.translate("dialogs.font.underlineWave")),
+        ("none".to_owned(), cat.translate("revisions.formattingDetails.none")),
+        ("single".to_owned(), cat.translate("revisions.formattingDetails.single")),
+        ("double".to_owned(), cat.translate("revisions.formattingDetails.double")),
+        ("dotted".to_owned(), cat.translate("stylesDialog.fmtBorder.dotted")),
+        ("dash".to_owned(), cat.translate("stylesDialog.fmtBorder.dashed")),
+        ("wave".to_owned(), cat.translate("dialogs.insertShape.presetWave")),
     ];
     let w_ul = weak.clone();
     let hl_opts = build_highlight_options(cat);
     let w_hl = weak.clone();
     items.push(form_grid_pair(
         form_row(
-            cat.translate("dialogs.font.underline"),
+            cat.translate("formattingBar.underline"),
             render_str_dropdown(
                 "style-fmt-ul",
                 &ul_opts,
@@ -2466,7 +2466,7 @@ fn build_font_sub_editor(
                     cx.notify();
                 });
             }))
-            .child(render_checkbox_line("sfmt-strike", cat.translate("dialogs.font.strikethrough"), font.strike, move |c, _, app| {
+            .child(render_checkbox_line("sfmt-strike", cat.translate("formattingBar.strikethrough"), font.strike, move |c, _, app| {
                 let _ = w_s.update(app, |v, cx| {
                     mutate_host_target(v, target, |t| t.format.font.strike = *c);
                     cx.notify();
@@ -2496,7 +2496,7 @@ fn build_font_sub_editor(
                     cx.notify();
                 });
             }))
-            .child(render_checkbox_line("sfmt-sup", cat.translate("dialogs.font.superscript"), font.superscript, move |c, _, app| {
+            .child(render_checkbox_line("sfmt-sup", cat.translate("formattingBar.superscript"), font.superscript, move |c, _, app| {
                 let _ = w_sup.update(app, |v, cx| {
                     mutate_host_target(v, target, |t| {
                         t.format.font.superscript = *c;
@@ -2505,7 +2505,7 @@ fn build_font_sub_editor(
                     cx.notify();
                 });
             }))
-            .child(render_checkbox_line("sfmt-sub", cat.translate("dialogs.font.subscript"), font.subscript, move |c, _, app| {
+            .child(render_checkbox_line("sfmt-sub", cat.translate("formattingBar.subscript"), font.subscript, move |c, _, app| {
                 let _ = w_sub.update(app, |v, cx| {
                     mutate_host_target(v, target, |t| {
                         t.format.font.subscript = *c;
@@ -2525,12 +2525,12 @@ fn build_font_sub_editor(
 
     items.push(form_grid_pair(
         form_row(
-            cat.translate("dialogs.font.characterSpacing"),
+            cat.translate("dialogs.font.letterSpacing"),
             input_control_full_width(host, "style_fmt.spacing"),
             cx,
         ),
         form_row(
-            cat.translate("dialogs.font.scale"),
+            cat.translate("dialogs.font.charScale"),
             input_control_full_width(host, "style_fmt.scale"),
             cx,
         ),
@@ -2543,7 +2543,7 @@ fn build_font_sub_editor(
             cx,
         ),
         form_row(
-            cat.translate("dialogs.font.kerning"),
+            cat.translate("dialogs.font.kerningThreshold"),
             input_control_full_width(host, "style_fmt.kern"),
             cx,
         ),
@@ -2574,10 +2574,10 @@ fn build_para_sub_editor(
     let host = &ws.dialog_host;
     let mut items = Vec::new();
     let align_opts = [
-        ("left".to_owned(), cat.translate("formattingBar.alignLeft")),
-        ("center".to_owned(), cat.translate("formattingBar.alignCenter")),
-        ("right".to_owned(), cat.translate("formattingBar.alignRight")),
-        ("both".to_owned(), cat.translate("formattingBar.alignJustify")),
+        ("left".to_owned(), cat.translate("dialogs.paragraph.alignLeft")),
+        ("center".to_owned(), cat.translate("dialogs.paragraph.alignCenter")),
+        ("right".to_owned(), cat.translate("dialogs.paragraph.alignRight")),
+        ("both".to_owned(), cat.translate("dialogs.paragraph.alignJustify")),
     ];
     let outline_opts = build_outline_options(cat);
     let w_al = weak.clone();
@@ -2603,7 +2603,7 @@ fn build_para_sub_editor(
             cx,
         ),
         form_row(
-            cat.translate("dialogs.paragraph.outlineLevel"),
+            cat.translate("styleInspector.outlineLevel"),
             render_str_dropdown(
                 "sfmt-para-outline",
                 &outline_opts,
@@ -2625,12 +2625,12 @@ fn build_para_sub_editor(
 
     items.push(form_grid_pair(
         form_row(
-            cat.translate("dialogs.paragraph.leftIndent"),
+            cat.translate("revisions.formattingDetails.leftIndent"),
             input_control_full_width(host, "style_fmt.p_left"),
             cx,
         ),
         form_row(
-            cat.translate("dialogs.paragraph.rightIndent"),
+            cat.translate("revisions.formattingDetails.rightIndent"),
             input_control_full_width(host, "style_fmt.p_right"),
             cx,
         ),
@@ -2645,7 +2645,7 @@ fn build_para_sub_editor(
     let w_sp = weak.clone();
     items.push(form_grid_pair(
         form_row(
-            cat.translate("dialogs.paragraph.specialIndent"),
+            cat.translate("dialogs.paragraph.special"),
             render_str_dropdown(
                 "sfmt-para-special",
                 &sp_opts,
@@ -2663,7 +2663,7 @@ fn build_para_sub_editor(
             cx,
         ),
         form_row(
-            cat.translate("dialogs.paragraph.specialBy"),
+            cat.translate("dialogs.paragraph.by"),
             input_control_full_width(host, "style_fmt.p_special"),
             cx,
         ),
@@ -2685,9 +2685,9 @@ fn build_para_sub_editor(
     ));
 
     let lr_opts = [
-        ("multiple".to_owned(), cat.translate("dialogs.paragraph.lineRuleMultiple")),
-        ("atLeast".to_owned(), cat.translate("dialogs.paragraph.lineRuleAtLeast")),
-        ("exact".to_owned(), cat.translate("dialogs.paragraph.lineRuleExact")),
+        ("multiple".to_owned(), cat.translate("dialogs.paragraph.ruleMultiple")),
+        ("atLeast".to_owned(), cat.translate("dialogs.paragraph.ruleAtLeast")),
+        ("exact".to_owned(), cat.translate("dialogs.paragraph.ruleExactly")),
     ];
     let w_lr = weak.clone();
     items.push(form_grid_pair(
@@ -2710,7 +2710,7 @@ fn build_para_sub_editor(
             cx,
         ),
         form_row(
-            cat.translate("dialogs.paragraph.lineValue"),
+            cat.translate("dialogs.paragraph.at"),
             input_control_full_width(host, "style_fmt.p_line"),
             cx,
         ),
@@ -2760,7 +2760,7 @@ fn build_para_sub_editor(
                     cx.notify();
                 });
             }))
-            .child(render_checkbox_line("sfmt-hyp", cat.translate("dialogs.paragraph.suppressHyphens"), para.suppress_auto_hyphens, move |c, _, app| {
+            .child(render_checkbox_line("sfmt-hyp", cat.translate("dialogs.hyphenation.suppressParagraph"), para.suppress_auto_hyphens, move |c, _, app| {
                 let _ = w_hy.update(app, |v, cx| {
                     mutate_host_target(v, target, |t| t.format.para.suppress_auto_hyphens = *c);
                     cx.notify();
@@ -2772,7 +2772,7 @@ fn build_para_sub_editor(
                     cx.notify();
                 });
             }))
-            .child(render_checkbox_line("sfmt-bidi", cat.translate("dialogs.paragraph.rtl"), para.bidi, move |c, _, app| {
+            .child(render_checkbox_line("sfmt-bidi", cat.translate("dialogs.paragraph.directionRtl"), para.bidi, move |c, _, app| {
                 let _ = w_rtl.update(app, |v, cx| {
                     mutate_host_target(v, target, |t| t.format.para.bidi = *c);
                     cx.notify();
@@ -2810,7 +2810,7 @@ fn build_tabs_sub_editor(
         ("bar".to_owned(), cat.translate("dialogs.paragraph.tabAlignBar")),
     ];
     let leaders = [
-        ("none".to_owned(), cat.translate("dialogs.paragraph.tabLeaderNone")),
+        ("none".to_owned(), cat.translate("dialogs.paragraph.tabNone")),
         ("dot".to_owned(), cat.translate("dialogs.paragraph.tabLeaderDot")),
         ("hyphen".to_owned(), cat.translate("dialogs.paragraph.tabLeaderHyphen")),
         ("underscore".to_owned(), cat.translate("dialogs.paragraph.tabLeaderUnderscore")),
@@ -2890,7 +2890,7 @@ fn build_tabs_sub_editor(
                 Button::new("sfmt-tab-set")
                     .small()
                     .primary()
-                    .label(cat.translate("dialogs.paragraph.tabSet"))
+                    .label(cat.translate("dialogs.paragraph.tabAdd"))
                     .on_click(move |_, _, app| {
                         let _ = w_set.update(app, |v, cx| {
                             let c = catalog(v.state.session.locale());
@@ -2931,7 +2931,7 @@ fn build_tabs_sub_editor(
                     .small()
                     .outline()
                     .disabled(fmt.tab_selected_idx.is_none())
-                    .label(cat.translate("dialogs.paragraph.tabClear"))
+                    .label(cat.translate("dialogs.paragraph.tabRemove"))
                     .on_click(move |_, _, app| {
                         let _ = w_clr.update(app, |v, cx| {
                             mutate_host_target(v, target, |t| {
@@ -3324,7 +3324,7 @@ fn build_language_sub_editor(
         language_preset_dropdown_options_with_installed(&lang.lang, &lang.installed_languages, cat);
     let w_pre = weak.clone();
     items.push(form_row(
-        cat.translate("proofing.languagePreset"),
+        cat.translate("styleInspector.language"),
         render_dropdown_index_selector(
             "sfmt-lang-preset",
             &labels,
@@ -3347,13 +3347,13 @@ fn build_language_sub_editor(
     ));
 
     items.push(form_row(
-        cat.translate("proofing.languageTag"),
+        cat.translate("proofing.languagePrimary"),
         input_control_full_width(host, "style_fmt.lang_val"),
         cx,
     ));
     items.push(form_grid_pair(
         form_row(
-            cat.translate("proofing.languageEastAsia"),
+            cat.translate("proofing.eastAsiaLanguage"),
             input_control_full_width(host, "style_fmt.lang_ea"),
             cx,
         ),
@@ -3367,7 +3367,7 @@ fn build_language_sub_editor(
     let w_np = weak.clone();
     items.push(render_checkbox_line(
         "sfmt-lang-noproof",
-        cat.translate("proofing.doNotCheckSpelling"),
+        cat.translate("proofing.doNotCheck"),
         lang.no_proof,
         move |checked, _, app| {
             let _ = w_np.update(app, |v, cx| {
@@ -3441,8 +3441,8 @@ fn build_frame_sub_editor(
     ];
     let hrule_opts = [
         ("auto".to_owned(), cat.translate("stylesDialog.fmtFrame.hRuleAuto")),
-        ("atLeast".to_owned(), cat.translate("dialogs.paragraph.lineRuleAtLeast")),
-        ("exact".to_owned(), cat.translate("dialogs.paragraph.lineRuleExact")),
+        ("atLeast".to_owned(), cat.translate("dialogs.paragraph.ruleAtLeast")),
+        ("exact".to_owned(), cat.translate("dialogs.paragraph.ruleExactly")),
     ];
     let w_wr = weak.clone();
     let w_hr = weak.clone();
@@ -3857,7 +3857,7 @@ fn build_shortcut_sub_editor(
         recorder = recorder.track_focus(focus);
     }
     items.push(form_row(
-        cat.translate("dialogs.settings.keyboardPressShortcut"),
+        cat.translate("dialogs.settings.keyboardShortcutCol"),
         recorder.into_any_element(),
         cx,
     ));
@@ -3883,7 +3883,7 @@ fn build_shortcut_sub_editor(
                     .small()
                     .primary()
                     .disabled(sc.pending_chord.is_none())
-                    .label(cat.translate("dialogs.settings.keyboardAssign"))
+                    .label(cat.translate("dialogs.settings.keyboardReassign"))
                     .on_click(move |_, _, app| {
                         let _ = w_assign.update(app, |v, cx| {
                             mutate_host_target(v, target, |t| {
@@ -3902,7 +3902,7 @@ fn build_shortcut_sub_editor(
                     .small()
                     .outline()
                     .disabled(sc.shortcut.is_none())
-                    .label(cat.translate("dialogs.settings.keyboardReset"))
+                    .label(cat.translate("dialogs.settings.keyboardResetSelected"))
                     .on_click(move |_, _, app| {
                         let _ = w_rm.update(app, |v, cx| {
                             mutate_host_target(v, target, |t| {
@@ -3932,6 +3932,38 @@ mod tests {
         StyleBorderEdgeDraft, StyleBorderPreset, StyleFormatDraft, StyleNumberingMode,
         StyleRunPropInput, StyleSubEditor,
     };
+
+    #[test]
+    fn dialog_literal_labels_resolve_in_every_locale() {
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/dialogs")];
+        let mut keys = std::collections::BTreeSet::new();
+        while let Some(dir) = dirs.pop() {
+            for item in std::fs::read_dir(dir).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let source = std::fs::read_to_string(path).unwrap();
+                    for marker in [concat!(".translate", "("), concat!(".format", "(")] {
+                        for suffix in source.split(marker).skip(1) {
+                            if let Some(literal) = suffix.trim_start().strip_prefix('"')
+                                && let Some((key, _)) = literal.split_once('"')
+                            {
+                                keys.insert(key.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(keys.contains("dialogs.paragraph.ok"));
+        for locale in Locale::ALL {
+            let cat = catalog(locale);
+            for key in &keys {
+                assert!(cat.get(key).is_some_and(|v| !v.is_empty()), "{locale:?}: {key}");
+            }
+        }
+    }
 
     #[test]
     fn format_menu_has_word_eight_items_without_text_effects_and_gates_character_styles() {

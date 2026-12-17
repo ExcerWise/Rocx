@@ -218,7 +218,7 @@ pub(super) fn build_edition_action_dialog(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(cat.translate("common.none"))
+                .child(cat.translate("revisions.formattingDetails.none"))
                 .into_any_element(),
         );
         let w_cancel = weak;

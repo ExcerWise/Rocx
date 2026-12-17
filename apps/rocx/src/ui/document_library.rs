@@ -20,9 +20,9 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, Modifiers,
-    MouseButton, MouseDownEvent, ParentElement as _, SharedString, Styled as _, WeakEntity, Window,
-    div, px, relative,
+    AnyElement, App, AppContext as _, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    Modifiers, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, div, px, relative,
 };
 use rocx_i18n::{Catalog, catalog};
 
@@ -53,7 +53,7 @@ pub struct DocumentLibraryCallbacks {
     pub on_close: CustomUiDispatcher,
     pub on_add_folder: CustomUiDispatcher,
     pub on_refresh: CustomUiDispatcher,
-    pub on_remove_folder: LibraryPathCallback,
+    pub on_remove_folder: Rc<dyn Fn(PathBuf, PathBuf, &mut Window, &mut App)>,
     pub on_toggle_show_hidden: LibraryPathCallback,
     pub on_toggle_collapsed: LibraryPathCallback,
     pub on_clear_search: CustomUiDispatcher,
@@ -182,6 +182,9 @@ fn render_library_header(props: &DocumentLibraryProps<'_>, cat: &Catalog, cx: &A
                         .items_center()
                         .gap_2()
                         .child(lucide_15_icon(IconName::BookOpen).text_color(cx.theme().primary))
+                        .when(props.state.chrome.document_library.transferring, |row| {
+                            row.child(Spinner::new().small())
+                        })
                         .child(
                             div()
                                 .text_lg()
@@ -641,6 +644,40 @@ fn render_empty_library_cta(
         .into_any_element()
 }
 
+struct LibraryDrag {
+    path: PathBuf,
+    workspace: WeakEntity<AppWorkspaceView>,
+}
+
+struct DragLabel {
+    locale: rocx_i18n::Locale,
+    file: String,
+}
+
+impl gpui_kit::Render for DragLabel {
+    fn render(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl IntoElement {
+        let key = if window.modifiers().control {
+            "canvas.dragCopyTooltip"
+        } else {
+            "canvas.dragMoveTooltip"
+        };
+        div()
+            .p_2()
+            .rounded_sm()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(format!(
+                "{} · {}",
+                catalog(self.locale).translate(key),
+                self.file
+            ))
+    }
+}
+
 struct FolderHeaderSpec {
     id_prefix: String,
     folder_path: PathBuf,
@@ -667,7 +704,41 @@ fn render_folder_section_header(
         IconName::FolderOpen
     };
 
+    let folder = spec.folder_path.clone();
+    let target_view = props.workspace_weak.clone();
     h_flex()
+        .id(SharedString::from(format!("{}-drop", spec.id_prefix)))
+        .drag_over::<LibraryDrag>(|style, _, _, app| style.bg(app.theme().primary.opacity(0.18)))
+        .on_drop::<LibraryDrag>(move |drag, window, app| {
+            if drag.workspace.entity_id() != target_view.entity_id() {
+                return;
+            }
+            let copy = window.modifiers().control;
+            let _ = target_view.update(app, |view, cx| {
+                let model = view.build_projected_library_model();
+                let selected = &view.state.chrome.document_library.selected_paths;
+                let files = if selected.contains(&drag.path) {
+                    let mut chosen: std::collections::HashSet<_> = selected.iter().collect();
+                    model
+                        .visible_paths_order
+                        .iter()
+                        .filter(|p| chosen.remove(*p))
+                        .cloned()
+                        .collect()
+                } else {
+                    vec![drag.path.clone()]
+                };
+                window.focus(&view.focus_handle, cx);
+                view.run_library_transfer(
+                    crate::document_library::transfers::Action::Drop {
+                        files,
+                        folder: folder.clone(),
+                        copy,
+                    },
+                    cx,
+                );
+            });
+        })
         .flex_row_dir(cx)
         .w_full()
         .items_center()
@@ -830,6 +901,15 @@ impl LibraryLayout {
     }
 }
 
+fn drag_scroll_step(y: f32, height: f32) -> f32 {
+    let edge = 40.0_f32.min(height / 3.0);
+    if y < 0.0 || y > height {
+        0.0
+    } else {
+        (edge - y).max(0.0) - (edge - (height - y)).max(0.0)
+    }
+}
+
 fn render_virtual_grid(props: &DocumentLibraryProps<'_>) -> AnyElement {
     let Some(entity) = props.workspace_weak.upgrade() else {
         return div().into_any_element();
@@ -908,9 +988,13 @@ fn render_virtual_grid(props: &DocumentLibraryProps<'_>) -> AnyElement {
                                 count: total,
                                 show_hidden: hidden,
                                 collapsed,
-                                on_remove: sub
-                                    .is_none()
-                                    .then(|| props.callbacks.on_remove_folder.clone()),
+                                on_remove: Some({
+                                    let owner = root.root_path.clone();
+                                    let remove = props.callbacks.on_remove_folder.clone();
+                                    Rc::new(move |folder, window, app| {
+                                        remove(owner.clone(), folder, window, app)
+                                    })
+                                }),
                             },
                             &props,
                             cat,
@@ -971,7 +1055,23 @@ fn render_virtual_grid(props: &DocumentLibraryProps<'_>) -> AnyElement {
     .size_full()
     .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
     .track_scroll(&scroll);
+    let drag_scroll = scroll.clone();
     div()
+        .on_drag_move::<LibraryDrag>(move |event, window, _| {
+            let pos = event.event.position;
+            if event.bounds.contains(&pos) {
+                let step = drag_scroll_step(
+                    (pos.y - event.bounds.origin.y).into(),
+                    event.bounds.size.height.into(),
+                );
+                if step != 0.0 {
+                    let mut offset = drag_scroll.offset();
+                    offset.y = (offset.y + px(step)).clamp(-drag_scroll.max_offset().y, px(0.0));
+                    drag_scroll.set_offset(offset);
+                    window.refresh();
+                }
+            }
+        })
         .relative()
         .flex_1()
         .min_h_0()
@@ -1051,6 +1151,11 @@ fn render_library_card(
         cx,
     );
 
+    let drag = LibraryDrag {
+        path: item.path.clone(),
+        workspace: ws_weak.clone(),
+    };
+    let locale = props.state.session.locale();
     let card = v_flex()
         .id(SharedString::from(format!("doc-lib-card-{card_id}")))
         .w(px(preview_size.document_card_width_px()))
@@ -1062,18 +1167,26 @@ fn render_library_card(
         .bg(card_bg)
         .cursor_pointer()
         .when(item.is_hidden, |el| el.opacity(0.68))
-        .on_mouse_down(
-            MouseButton::Left,
-            move |event: &MouseDownEvent, window, cx| {
-                on_click(
-                    click_path.clone(),
-                    event.modifiers,
-                    event.click_count,
-                    window,
-                    cx,
-                );
-            },
-        )
+        .on_drag(drag, move |drag, _, _, app| {
+            app.new(|_| DragLabel {
+                locale,
+                file: drag
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            })
+        })
+        .on_click(move |event, window, cx| {
+            on_click(
+                click_path.clone(),
+                event.modifiers(),
+                event.click_count(),
+                window,
+                cx,
+            );
+        })
         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
             on_right(right_path.clone(), window, cx);
         })
@@ -1229,6 +1342,16 @@ mod tests {
     use crate::feature_groups::FeatureGroup;
     use crate::profile::{DesktopSettings, ProfilePaths};
     use crate::state::DocumentWindowState;
+
+    #[test]
+    fn drag_scrolls_only_near_edges_inside_the_grid() {
+        use super::drag_scroll_step;
+        assert_eq!(drag_scroll_step(5.0, 100.0), -drag_scroll_step(95.0, 100.0));
+        assert!(drag_scroll_step(5.0, 100.0) > 0.0);
+        for y in [-1.0, 50.0, 101.0] {
+            assert_eq!(drag_scroll_step(y, 100.0), 0.0);
+        }
+    }
 
     fn test_state() -> DocumentWindowState {
         let session = EditorSession::new_blank(SessionConfig::default()).expect("blank");

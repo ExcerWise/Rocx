@@ -1040,6 +1040,21 @@ pub fn default_docx_save_target(session: &EditorSession) -> DefaultSaveTarget {
     }
 }
 
+/// Prepare the suggested folder only when opening the native template save dialog.
+pub(crate) fn prepare_template_directory(
+    profile: &ProfilePaths,
+    sandbox: &PathSandbox,
+    dir: &Path,
+) -> bool {
+    if sandbox.is_confined() {
+        return sandbox.resolve_write_path(&dir.join("Normal.dotx")).is_ok()
+            && sandbox.resolve_read_dir(dir).is_ok();
+    }
+    dir.parent() == Some(profile.templates_dir().as_path())
+        && rocx_app_core::profile::ensure_dir_no_symlink(&profile.templates_dir()).is_ok()
+        && rocx_app_core::profile::ensure_dir_no_symlink(dir).is_ok()
+}
+
 /// Computes suggested initial directory, filename, and dialog kind.
 #[must_use]
 pub fn default_save_target_for_session(
@@ -1054,7 +1069,9 @@ pub fn default_save_target_for_session(
             lifecycle.display_name.as_deref(),
         );
         return DefaultSaveTarget {
-            directory: Some(profile.templates_dir()),
+            directory: Some(profile.locale_templates_dir(
+                &rocx_layout::resolve_document_main_language(session.package()),
+            )),
             file_name: format!("{stem}.dotx"),
             kind: FileDialogKind::SaveAsTemplate,
         };
@@ -2341,8 +2358,16 @@ mod tests {
         assert_eq!(tpl_target.file_name, "notes.dotx");
         assert_eq!(
             tpl_target.directory.as_deref(),
-            Some(profile.templates_dir().as_path())
+            Some(profile.locale_templates_dir("en").as_path())
         );
+        md_session
+            .execute_command(CommandRequest::new(
+                CommandId::new("proof.setRunLanguage").unwrap(),
+                json!({"scope":"document", "lang":"de-DE"}),
+            ))
+            .unwrap();
+        let target = default_save_target_for_session(&md_session, &profile, true);
+        assert_eq!(target.directory, Some(profile.locale_templates_dir("de")));
     }
 
     #[test]
@@ -3497,6 +3522,35 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn template_save_prepares_only_an_allowed_language_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = ProfilePaths::from_root(tmp.path().to_owned());
+        let target = profile.locale_templates_dir("de-DE");
+        let denied = PathSandbox::confined(vec![tmp.path().into()], vec![]);
+        assert!(!super::prepare_template_directory(
+            &profile, &denied, &target
+        ));
+        assert!(!target.exists());
+        let unrestricted = PathSandbox::unrestricted();
+        assert!(super::prepare_template_directory(
+            &profile,
+            &unrestricted,
+            &target
+        ));
+        assert!(target.is_dir());
+        assert!(!super::prepare_template_directory(
+            &profile, &denied, &target
+        ));
+        let outside = tmp.path().join("other");
+        assert!(!super::prepare_template_directory(
+            &profile,
+            &unrestricted,
+            &outside
+        ));
+        assert!(!outside.exists());
     }
 
     #[test]

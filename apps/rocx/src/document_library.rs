@@ -2,6 +2,8 @@
 
 //! Document Library model, recursive folder scanner, bounded content search, and selection state.
 
+pub(crate) mod transfers;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read as _;
@@ -41,6 +43,7 @@ pub enum DocumentLibrarySearchScope {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DocumentLibraryState {
     pub visible: bool,
+    pub transferring: bool,
     pub return_to_start_screen: bool,
     pub search_query: String,
     pub search_scope: DocumentLibrarySearchScope,
@@ -209,6 +212,29 @@ pub struct ScannedLibraryRoot {
     pub subfolders: Vec<ScannedSubfolder>,
 }
 
+impl ScannedLibraryRoot {
+    /// Keep unaffected cards and counts visible until the background scan completes.
+    pub(crate) fn exclude_subtree(&mut self, folder: &Path) {
+        let Some(removed) = self
+            .subfolders
+            .iter()
+            .find(|sub| sub.folder_path == folder)
+            .map(|sub| sub.total_documents)
+        else {
+            return;
+        };
+        self.subfolders.retain_mut(|sub| {
+            if sub.folder_path.starts_with(folder) {
+                return false;
+            }
+            if folder.starts_with(&sub.folder_path) {
+                sub.total_documents = sub.total_documents.saturating_sub(removed);
+            }
+            sub.total_documents > 0
+        });
+    }
+}
+
 /// Projected document card in a Document Library section or subsection.
 #[derive(Debug, Clone)]
 pub struct DocumentLibraryCard {
@@ -304,8 +330,81 @@ pub fn is_path_under_root(candidate: &Path, root: &Path) -> bool {
     cand_key.starts_with(&prefix)
 }
 
+/// Only prune paths when the OS reports absence and an accessible directory
+/// confirms the volume is still mounted. Never infer absence from a sandbox denial.
+pub fn confirmed_missing(path: &Path, sandbox: &PathSandbox) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    if sandbox.is_confined() {
+        if !sandbox
+            .read_roots()
+            .iter()
+            .any(|root| path.starts_with(root))
+        {
+            return false;
+        }
+    } else if sandbox.resolve_read_path(path).is_err() {
+        return false;
+    }
+    for ancestor in path.ancestors() {
+        match std::fs::symlink_metadata(ancestor) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) => {
+                return ancestor != path
+                    && meta.is_dir()
+                    && !is_link(&meta)
+                    && sandbox.resolve_read_dir(ancestor).is_ok();
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Remove a section in the context of its configured root, without changing
+/// independently configured roots that cover the same directory.
+pub fn remove_library_section(
+    settings: &mut DocumentLibrarySettings,
+    root: &Path,
+    folder: &Path,
+) -> bool {
+    if library_path_eq(root, folder) {
+        return remove_library_folder(settings, root);
+    }
+    let Ok(relative) = folder.strip_prefix(root) else {
+        return false;
+    };
+    if !folder_list_contains(&settings.folders, root)
+        || !relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        || settings
+            .excluded_subfolders
+            .iter()
+            .any(|(r, sub)| library_path_eq(root, r) && is_path_under_root(relative, sub))
+    {
+        return false;
+    }
+    settings
+        .excluded_subfolders
+        .push((root.to_owned(), relative.to_owned()));
+    true
+}
+
 /// Adds `folder` to `settings.folders` if not already present and within `MAX_DOCUMENT_LIBRARY_FOLDERS`.
 pub fn add_library_folder(settings: &mut DocumentLibrarySettings, folder: PathBuf) -> bool {
+    let before = settings.excluded_subfolders.len();
+    settings
+        .excluded_subfolders
+        .retain(|(root, relative)| !library_path_eq(&root.join(relative), &folder));
+    if before != settings.excluded_subfolders.len() {
+        return true;
+    }
     if settings.folders.len() >= MAX_DOCUMENT_LIBRARY_FOLDERS {
         return false;
     }
@@ -329,6 +428,9 @@ pub fn remove_library_folder(settings: &mut DocumentLibrarySettings, folder: &Pa
     if settings.folders.len() == before {
         return false;
     }
+    settings
+        .excluded_subfolders
+        .retain(|(root, _)| !library_path_eq(root, folder));
     let remaining = settings.folders.clone();
     settings.hidden_documents.retain(|doc| {
         !is_path_under_root(doc, folder) || remaining.iter().any(|r| is_path_under_root(doc, r))
@@ -508,8 +610,22 @@ pub fn scan_library_with_progress(
     sandbox: &PathSandbox,
     progress: &LibraryScanProgress,
 ) -> Vec<ScannedLibraryRoot> {
+    scan_library_with_exclusions(roots, &[], sandbox, progress)
+}
+
+pub fn scan_library_with_exclusions(
+    roots: &[PathBuf],
+    excluded: &[(PathBuf, PathBuf)],
+    sandbox: &PathSandbox,
+    progress: &LibraryScanProgress,
+) -> Vec<ScannedLibraryRoot> {
     let mut out = Vec::new();
     for root in roots {
+        let skipped: HashSet<_> = excluded
+            .iter()
+            .filter(|(owner, _)| library_path_eq(owner, root))
+            .map(|(_, relative)| normalize_library_key(&root.join(relative)))
+            .collect();
         let mut result = ScannedLibraryRoot {
             root_path: root.clone(),
             unavailable: false,
@@ -543,7 +659,9 @@ pub fn scan_library_with_progress(
                 }
                 let path = entry.path();
                 if meta.is_dir() {
-                    if !entry.file_name().to_string_lossy().starts_with('.') {
+                    if !entry.file_name().to_string_lossy().starts_with('.')
+                        && (skipped.is_empty() || !skipped.contains(&normalize_library_key(&path)))
+                    {
                         children.push(path);
                     }
                 } else if meta.is_file()
@@ -1116,6 +1234,77 @@ mod tests {
             settings.hidden_documents.len(),
             MAX_DOCUMENT_LIBRARY_HIDDEN_DOCS
         );
+    }
+
+    #[test]
+    fn missing_paths_require_a_reachable_ancestor_and_sandbox_access() {
+        let tmp = TempDirGuard::new("library_missing");
+        let allowed = tmp.0.join("allowed");
+        std::fs::create_dir_all(&allowed).unwrap();
+        let sandbox = PathSandbox::confined(vec![allowed.clone()], vec![]);
+        assert!(!super::confirmed_missing(&allowed, &sandbox));
+        assert!(super::confirmed_missing(
+            &allowed.join("gone/file.docx"),
+            &PathSandbox::unrestricted()
+        ));
+        assert!(!super::confirmed_missing(&tmp.0.join("outside"), &sandbox));
+        assert!(!super::confirmed_missing(
+            Path::new("relative.docx"),
+            &sandbox
+        ));
+        let present = allowed.join("keep.txt");
+        std::fs::write(&present, b"abc").unwrap();
+        assert!(!super::confirmed_missing(&present, &sandbox));
+        assert!(!super::confirmed_missing(
+            &present.join("invalid"),
+            &sandbox
+        ));
+    }
+
+    #[test]
+    fn excluding_discovered_subtree_survives_reload_and_preserves_independent_roots() {
+        let tmp = TempDirGuard::new("library_exclusion");
+        let root = tmp.0.join("root");
+        let sub = root.join("child");
+        let child = sub.join("nested");
+        std::fs::create_dir_all(&child).unwrap();
+        let doc = child.join("keep.txt");
+        std::fs::write(&doc, b"intact").unwrap();
+        let mut settings = DocumentLibrarySettings::default();
+        add_library_folder(&mut settings, root.clone());
+        add_library_folder(&mut settings, child.clone());
+        assert!(!super::remove_library_section(&mut settings, &root, &tmp.0));
+        assert!(super::remove_library_section(&mut settings, &root, &sub));
+        assert!(!super::remove_library_section(&mut settings, &root, &sub));
+        let mut desktop = crate::profile::DesktopSettings::default();
+        desktop.document_library = settings;
+        let file = tmp.0.join("prefs.json");
+        desktop.save(&file).unwrap();
+        let mut settings = crate::profile::DesktopSettings::load(&file)
+            .unwrap()
+            .document_library;
+        let scan = |s: &DocumentLibrarySettings| {
+            super::scan_library_with_exclusions(
+                &s.folders,
+                &s.excluded_subfolders,
+                &PathSandbox::unrestricted(),
+                &Default::default(),
+            )
+        };
+        let roots = scan(&settings);
+        assert!(roots[0].subfolders.is_empty());
+        assert_eq!(roots[1].direct_documents, vec![doc.clone()]);
+        assert!(add_library_folder(&mut settings, sub.clone()));
+        assert_eq!(settings.folders.len(), 2);
+        let mut snapshot = scan(&settings);
+        assert_eq!(snapshot[0].subfolders[0].total_documents, 1);
+        snapshot[0].exclude_subtree(&child);
+        assert!(snapshot[0].subfolders.is_empty());
+        assert_eq!(snapshot[1].direct_documents, vec![doc.clone()]);
+        assert!(super::remove_library_section(&mut settings, &root, &sub));
+        assert!(remove_library_folder(&mut settings, &root));
+        assert!(settings.excluded_subfolders.is_empty());
+        assert_eq!(std::fs::read(&doc).unwrap(), b"intact");
     }
 
     #[test]

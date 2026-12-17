@@ -234,6 +234,7 @@ pub struct StyleInspectorSummary {
     pub paragraph_style_id: Option<String>,
     pub paragraph_style_name: Option<String>,
     pub character_style_id: Option<String>,
+    pub character_style_name: Option<String>,
     pub inheritance_chain: Vec<String>,
     pub direct_paragraph_overrides: Vec<(String, String)>,
     pub direct_run_overrides: Vec<(String, String)>,
@@ -1091,10 +1092,35 @@ pub fn build_style_inspector_summary_with_cascade(
         ),
     ];
 
+    let selected = rocx_commands::commands::styles::selection_styles(session);
+    let mut paragraph_style_name = paragraph_style_name;
+    let mut paragraph_style_id = effective_p_style_id;
+    let mut inheritance_chain: Vec<String> = inheritance_chain;
+    let mut character_style_id = character_style_id;
+    if let Some(styles) = selected.as_ref() {
+        if styles.mixed_paragraph {
+            paragraph_style_id = None;
+            paragraph_style_name = Some(cat.translate("dialogs.paragraph.mixed"));
+            inheritance_chain.clear();
+        }
+        character_style_id = styles.character.clone();
+    }
+    let character_style_name = if selected.is_some_and(|s| s.mixed_character) {
+        character_style_id = None;
+        Some(cat.translate("dialogs.paragraph.mixed"))
+    } else {
+        character_style_id.as_ref().map(|id| {
+            rocx_store::get_style(pkg, id)
+                .map(|d| d.name)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| id.clone())
+        })
+    };
     StyleInspectorSummary {
-        paragraph_style_id: effective_p_style_id,
+        paragraph_style_id,
         paragraph_style_name,
         character_style_id,
+        character_style_name,
         inheritance_chain,
         direct_paragraph_overrides,
         direct_run_overrides,
@@ -5554,11 +5580,7 @@ pub(crate) fn render_style_inspector_pane_body(
         .or(sum.paragraph_style_id.as_deref())
         .unwrap_or(normal_fallback.as_str())
         .to_owned();
-    let chain_text = if sum.inheritance_chain.is_empty() {
-        p_style_text.clone()
-    } else {
-        sum.inheritance_chain.join(" -> ")
-    };
+    let chain_text = sum.inheritance_chain.join(" → ");
     let clear_slot = slot_state(&props.state.session, "text.clearFormatting");
     let on_clear = Rc::clone(&props.on_clear_direct_formatting);
 
@@ -5576,7 +5598,7 @@ pub(crate) fn render_style_inspector_pane_body(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(cat.translate("formattingBar.groups.styles")),
+                        .child(cat.translate("stylesDialog.kindParagraph")),
                 )
                 .child(
                     div()
@@ -5584,12 +5606,24 @@ pub(crate) fn render_style_inspector_pane_body(
                         .font_weight(FontWeight::MEDIUM)
                         .child(p_style_text),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(chain_text),
-                ),
+                .when(sum.inheritance_chain.len() > 1, |group| {
+                    group.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(chain_text),
+                    )
+                })
+                .when_some(sum.character_style_name.clone(), |group, name| {
+                    group
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(cat.translate("stylesDialog.kindCharacter")),
+                        )
+                        .child(div().text_sm().child(name))
+                }),
         )
         .child(render_inspector_kv_section(
             cat.translate("dialogs.paragraph.title"),
@@ -5853,6 +5887,110 @@ mod tests {
         let target = outline.headings[3].target_paragraph_id;
         jump_caret_to_heading(&mut session, target).expect("jump to Heading 4");
         assert_eq!(session.selection().focus().paragraph_id, target);
+    }
+
+    #[test]
+    fn reversed_partial_gallery_selection_styles_the_whole_paragraph_in_one_undo() {
+        let mut session = test_session_with_doc();
+        let character = StyleDefinition::new(StyleKind::Character, "WholeRun", "Whole Run");
+        session
+            .apply_style_op(
+                StyleOp::CreateStyle(character),
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+        exec(
+            &mut session,
+            "edit.insertText",
+            json!({"text":"first line"}),
+        );
+        let mut anchor = session.ordered_selection().start;
+        let mut focus = anchor.clone();
+        anchor.utf16_offset = 7;
+        focus.utf16_offset = 2;
+        session
+            .set_selection(
+                rocx_commands::DocumentSelection::new(rocx_store::StoryScope::Body, anchor, focus)
+                    .unwrap(),
+            )
+            .unwrap();
+        execute_slot(&mut session, "styles.gallery", Some(json!("WholeRun"))).unwrap();
+        exec(&mut session, "edit.selectAll", json!({}));
+        assert_eq!(
+            build_style_inspector_summary(&session)
+                .character_style_id
+                .as_deref(),
+            Some("WholeRun")
+        );
+        assert!(session.undo().is_some());
+        assert_ne!(
+            build_style_inspector_summary(&session)
+                .character_style_id
+                .as_deref(),
+            Some("WholeRun")
+        );
+        assert!(session.redo().is_some());
+        let bytes = session.package().to_bytes().unwrap();
+        let (pkg, _) = rocx_store::OoxmlPackage::from_bytes(
+            &bytes,
+            &rocx_contracts::ResourceLimits::DEFAULT,
+        )
+        .unwrap();
+        let mut reopened =
+            EditorSession::from_package(pkg, None, SessionConfig::default()).unwrap();
+        exec(&mut reopened, "edit.selectAll", json!({}));
+        assert_eq!(
+            build_style_inspector_summary(&reopened)
+                .character_style_id
+                .as_deref(),
+            Some("WholeRun")
+        );
+    }
+
+    #[test]
+    fn gallery_styles_whole_caret_paragraph_and_inspector_reports_mixed_selection() {
+        let mut session = test_session_with_doc();
+        ensure_heading_style(&mut session, 1);
+        let mut character = StyleDefinition::new(StyleKind::Character, "WholeRun", "Whole Run");
+        character.r_pr = vec![OoxmlProperty::flag("i")];
+        session
+            .apply_style_op(
+                StyleOp::CreateStyle(character),
+                TransactionOptions::interactive(),
+            )
+            .unwrap();
+        exec(
+            &mut session,
+            "edit.insertText",
+            json!({"text":"first line"}),
+        );
+        execute_slot(&mut session, "styles.gallery", Some(json!("WholeRun"))).unwrap();
+        exec(&mut session, "edit.selectAll", json!({}));
+        let summary = build_style_inspector_summary(&session);
+        assert_eq!(summary.character_style_name.as_deref(), Some("Whole Run"));
+        let start = session.ordered_selection().start;
+        session
+            .set_selection(rocx_commands::DocumentSelection::collapsed(
+                rocx_store::StoryScope::Body,
+                start,
+            ))
+            .unwrap();
+        execute_slot(&mut session, "styles.gallery", Some(json!("Heading1"))).unwrap();
+        assert_eq!(
+            build_style_inspector_summary(&session)
+                .paragraph_style_id
+                .as_deref(),
+            Some("Heading1")
+        );
+        exec(&mut session, "edit.splitParagraph", json!({}));
+        execute_slot(&mut session, "styles.gallery", Some(json!("Normal"))).unwrap();
+        exec(&mut session, "edit.selectAll", json!({}));
+        let mixed = build_style_inspector_summary(&session);
+        assert!(mixed.paragraph_style_id.is_none());
+        assert_eq!(
+            mixed.paragraph_style_name,
+            Some(catalog(session.locale()).translate("dialogs.paragraph.mixed"))
+        );
     }
 
     #[test]

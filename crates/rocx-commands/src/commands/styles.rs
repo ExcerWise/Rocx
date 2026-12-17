@@ -669,6 +669,55 @@ fn para_mark_has_non_default_rstyle(para: &OoxmlElement) -> bool {
 
 const MAX_STYLE_ID_LEN: usize = 256;
 
+/// Common style IDs and mixed flags for a text selection. Caret handling
+/// (including pending formatting) remains with the caret resolver.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SelectionStyles {
+    pub paragraph: Option<String>,
+    pub character: Option<String>,
+    pub mixed_paragraph: bool,
+    pub mixed_character: bool,
+}
+
+pub fn selection_styles(session: &EditorSession) -> Option<SelectionStyles> {
+    if session.selection().is_collapsed() {
+        return None;
+    }
+    let story = session.selection().story();
+    let part = story_part(session.package(), story)?;
+    let ordered = session.ordered_selection();
+    let mut result = SelectionStyles::default();
+    let mut first_run = true;
+    for pid in super::formatting::selected_paragraphs(session, story, &ordered).ok()? {
+        let p = find_element_in_part(part, pid)?;
+        let id = find_child_wml(p, "pPr")
+            .and_then(|pr| find_child_wml(pr, "pStyle"))
+            .and_then(|el| el.wml_attr("val"))
+            .unwrap_or("Normal");
+        if let Some(first) = &result.paragraph {
+            result.mixed_paragraph |= first != id;
+        } else {
+            result.paragraph = Some(id.to_owned());
+        }
+    }
+    for (pid, start, end) in selected_run_ranges(session, story, &ordered).ok()? {
+        let p = find_element_in_part(part, pid)?;
+        for run in overlapping_run_elements(p, start, end) {
+            let id = find_child_wml(run, "rPr")
+                .and_then(|pr| find_child_wml(pr, "rStyle"))
+                .and_then(|el| el.wml_attr("val"));
+            if first_run {
+                result.character = id.map(str::to_owned);
+                first_run = false;
+            } else if result.character.as_deref() != id {
+                result.mixed_character = true;
+                return Some(result);
+            }
+        }
+    }
+    Some(result)
+}
+
 fn exec_style_apply(
     session: &mut EditorSession,
     params: &Value,
@@ -683,7 +732,17 @@ fn exec_style_apply(
     let kind = resolve_applicable_style_kind(session, &style_id)?;
     match kind {
         StyleKind::Paragraph => apply_paragraph_style(session, &style_id),
-        StyleKind::Character => apply_character_style(session, &style_id),
+        StyleKind::Character => {
+            let whole = opt_bool(map, "wholeParagraphs")?.unwrap_or(false);
+            if whole
+                && let Some(link) = get_style(session.package(), &style_id).and_then(|def| def.link)
+                && get_style(session.package(), &link)
+                    .is_some_and(|def| def.kind == StyleKind::Paragraph)
+            {
+                return apply_paragraph_style(session, &link);
+            }
+            apply_character_style(session, &style_id, whole)
+        }
         StyleKind::Table | StyleKind::Numbering => Err(CommandError::BadRequest(format!(
             "style `{style_id}` cannot be applied by `style.apply`"
         ))),
@@ -719,6 +778,7 @@ fn apply_paragraph_style(
 fn apply_character_style(
     session: &mut EditorSession,
     style_id: &str,
+    whole_paragraphs: bool,
 ) -> Result<(bool, Value), CommandError> {
     let story = session.selection().story().clone();
     let ordered = session.ordered_selection();
@@ -742,19 +802,21 @@ fn apply_character_style(
         };
         remove_props(&mut next, &["rStyle"]);
         next.push(OoxmlProperty::val("rStyle", style_id));
-        session.transact_story(
-            story,
-            [TreeDocOp::SetParagraphMarkProperties {
-                paragraph_id: ordered.start.paragraph_id,
-                properties: next.clone(),
-            }],
-            TransactionOptions::interactive(),
-        )?;
+        let mut ops = if whole_paragraphs {
+            build_character_style_ops(session, &story, &ordered, style_id, true)?
+        } else {
+            Vec::new()
+        };
+        ops.push(TreeDocOp::SetParagraphMarkProperties {
+            paragraph_id: ordered.start.paragraph_id,
+            properties: next.clone(),
+        });
+        session.transact_story(story, ops, TransactionOptions::interactive())?;
         session.set_pending_run_props(Some(next));
         return Ok((true, json!({ "styleId": style_id, "kind": "character" })));
     }
 
-    let ops = build_character_style_ops(session, &story, &ordered, style_id)?;
+    let ops = build_character_style_ops(session, &story, &ordered, style_id, whole_paragraphs)?;
     let changed = !ops.is_empty();
     if changed {
         session.transact_story(story, ops, TransactionOptions::interactive())?;
@@ -768,11 +830,39 @@ fn build_character_style_ops(
     story: &rocx_store::StoryScope,
     ordered: &crate::selection::OrderedSelection,
     style_id: &str,
+    whole_paragraphs: bool,
 ) -> Result<Vec<TreeDocOp>, CommandError> {
-    let ranges = selected_run_ranges(session, story, ordered)?;
     let part = story_part(session.package(), story)
         .ok_or_else(|| CommandError::BadRequest("active story missing".to_owned()))?;
     let mut ops = Vec::new();
+    let ranges = if whole_paragraphs {
+        let mut spans = Vec::new();
+        for pid in super::formatting::selected_paragraphs(session, story, ordered)? {
+            let Some(para) = find_element_in_part(part, pid) else {
+                continue;
+            };
+            let length = session.project_paragraph_text(para).encode_utf16().count();
+            if length == 0 && !session.selection().is_collapsed() {
+                let mut properties = extract_run_d8_props_at_offset(para, 0);
+                remove_props(&mut properties, &["rStyle"]);
+                properties.push(OoxmlProperty::val("rStyle", style_id));
+                ops.push(TreeDocOp::SetParagraphMarkProperties {
+                    paragraph_id: pid,
+                    properties,
+                });
+            } else {
+                spans.extend(
+                    session
+                        .projected_to_final_ranges(story, pid, 0, length)
+                        .into_iter()
+                        .map(|(start, end)| (pid, start, end)),
+                );
+            }
+        }
+        spans
+    } else {
+        selected_run_ranges(session, story, ordered)?
+    };
     for (pid, start, end) in ranges {
         let Some(para) = find_element_in_part(part, pid) else {
             continue;

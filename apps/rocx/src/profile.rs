@@ -292,6 +292,8 @@ impl DocumentPreviewSize {
 #[serde(default)]
 pub struct DocumentLibrarySettings {
     pub folders: Vec<PathBuf>,
+    /// Configured root and the relative path of a subtree removed from that root.
+    pub excluded_subfolders: Vec<(PathBuf, PathBuf)>,
     pub show_hidden_folders: Vec<PathBuf>,
     pub hidden_documents: Vec<PathBuf>,
     pub collapsed_folders: Vec<PathBuf>,
@@ -706,8 +708,28 @@ fn sanitize_library_path_list(raw: &[PathBuf], cap: usize) -> Vec<PathBuf> {
 pub fn sanitize_document_library_settings(
     raw: &DocumentLibrarySettings,
 ) -> DocumentLibrarySettings {
+    let folders = sanitize_library_path_list(&raw.folders, MAX_DOCUMENT_LIBRARY_FOLDERS);
+    let mut seen = BTreeSet::new();
+    let excluded_subfolders = raw
+        .excluded_subfolders
+        .iter()
+        .filter(|(root, relative)| {
+            folders.contains(root)
+                && !relative.as_os_str().is_empty()
+                && relative
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                && !relative.to_string_lossy().chars().any(char::is_control)
+                && seen.insert((
+                    normalize_library_path_key(root),
+                    normalize_library_path_key(relative),
+                ))
+        })
+        .cloned()
+        .collect();
     DocumentLibrarySettings {
-        folders: sanitize_library_path_list(&raw.folders, MAX_DOCUMENT_LIBRARY_FOLDERS),
+        folders,
+        excluded_subfolders,
         show_hidden_folders: sanitize_library_path_list(
             &raw.show_hidden_folders,
             MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS,
