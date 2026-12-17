@@ -1,4 +1,4 @@
-use super::*;
+use super::{CommandId, ControlErrorCode, Deserialize, RevisionId, Serialize, Value};
 
 /// Parsed and validated JSON batch command script (`version == 1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

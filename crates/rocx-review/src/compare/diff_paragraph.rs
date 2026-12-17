@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, DiffOp, EmitKind, EmitParaRunCtx, EmittedSpanItem, FingerprintCtx, InlineToken,
+    LinkKey, MAX_COMPARE_TOKENS_PER_PARA, MAX_DIFF_EDIT_STEPS, NodeIdAllocator, NodeKind,
+    OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlText, ParaDiffResult, PartId,
+    PropDiffInput, ReviewError, SideCompareCtx, TargetMode, TokenAccumulator, TokenMatchKey,
+    TokenPayload, WmlCtx, XmlNamespace, bounded_myers_diff, build_diffed_prop_container,
+    canonical_rel_attr_sig, clean_prop_children, clone_revised_subtree, elem_fingerprint_with_ctx,
+    format_fingerprint_attr, is_rsid_attr, is_transient_wml_meta, props_equal_with_ctx,
+    remap_relationship_id, text_needs_xml_space_preserve, xml_space_preserve_attr,
+};
 
 pub(crate) fn clone_orig_to_deleted(
     elem: &OoxmlElement,

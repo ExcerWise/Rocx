@@ -93,8 +93,8 @@ use self::ooxml::{
 };
 pub use self::ooxml::{export_document_to_rtf, import_rtf_to_package};
 
-mod rtf;
-use self::rtf::build_rtf_from_package;
+mod rtf_operations;
+use self::rtf_operations::build_rtf_from_package;
 
 mod drawing_extent_twips;
 use self::drawing_extent_twips::{

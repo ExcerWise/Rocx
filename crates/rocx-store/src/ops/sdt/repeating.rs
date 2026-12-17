@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeMap, ContentControlKind, ImpactClass, MAX_SDT_WALK_DEPTH, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex,
+    ResolvedDataBinding, SdtPrBuildArgs, StoreRejection, WmlBuilder, XPathTarget, XmlNamespace,
+    ancestor_sdt_lock, apply_xml_value_to_sdt_element, build_sdt_pr, clone_subtree_fresh_ids,
+    clone_xpath_item_in_part, collect_bound_sdt_ids, collect_subtree_ids, commit_part_to_package,
+    ensure_ns_bindings_if_absent, ensure_part, evaluate_xpath_read, evaluate_xpath_write,
+    extract_sdt_display_text, find_element_indexed, find_sdt_pr, has_revision_ancestor,
+    is_story_part_for_forms, map_store_err, parse_data_binding, parse_prefix_mappings,
+    parse_sdt_form_props, parse_xpath, push_unique_part, remove_xpath_item_in_part,
+    reorder_xpath_items_in_part, replace_element_in_part, resolve_binding_spec,
+    resolve_custom_xml_parts, resolve_sdt_binding_target, sdt_content_index, sdt_has_w15_kind,
+    sdt_own_lock_state, subtree_has_revision_markup,
+};
 
 pub(super) fn write_back_and_refresh_siblings(
     pkg: &mut OoxmlPackage,

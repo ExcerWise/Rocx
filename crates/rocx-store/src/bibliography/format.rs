@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, BibAuthor, BibSource, BibSourceType, CitationStyle, Ordering,
+    author_inline_name, format_inline_authors, format_page_ref, wrap_parens,
+};
 
 pub(super) fn format_inline_ieee(ieee_index: Option<usize>, pages: Option<&str>) -> String {
     let num = ieee_index.unwrap_or(1).max(1);

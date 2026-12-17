@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, CommentAnchorRange, CommentCreateInput, CommentListMarker,
+    CommentMention, CommentReplyInput, CommentRichParagraph, CommentRichSpan, CommentTaskState,
+    ImpactClass, MAX_RICH_COMMENT_PARAGRAPHS, MAX_RICH_COMMENT_SPANS, NodeIdAllocator, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex, REL_TYPE_COMMENTS,
+    REL_TYPE_COMMENTS_EXTENDED, StoreRejection, WmlBuilder, XmlNamespace,
+    anchor_comment_markers_in_story, append_comment_node, build_comment_paragraphs,
+    collect_existing_comment_ids, collect_existing_para_ids_upper, commit_part_to_package,
+    ensure_comments_extended_part, ensure_comments_part, ensure_ns_bindings_if_absent,
+    find_related_part_id, gc_orphan_comment_hyperlinks, is_rpr, is_run_like, is_valid_xml_text,
+    normalize_para_id, push_unique_part, remove_part, resolve_ns_prefix, sanitize_hyperlink_url,
+    sync_comments_metadata_parts, upsert_comment_ex_entry, validate_comment_id,
+    validate_comment_meta_fields, validate_non_empty_xml,
+};
 
 pub(super) fn apply_create_comment(
     pkg: &mut OoxmlPackage,

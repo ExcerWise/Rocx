@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    APP_PROPS_NS, AppPropertiesSummary, Arc, BibSource, CONTENT_TYPE_EXTENDED_PROPERTIES,
+    CONTENT_TYPE_WEB_SETTINGS, CitationStyle, DocStatsAccumulator, ElementMeta, LifecycleSummary,
+    MAX_BIB_SOURCES, MAX_TWIPS_SIGNED, MAX_WEB_DIV_COUNT, MAX_WEB_DIV_DEPTH, NamespaceBinding,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PartId,
+    PrefixTag, REL_TYPE_EXTENDED_PROPERTIES, REL_TYPE_WEB_SETTINGS, StoreRejection, StoryScope,
+    TargetMode, WEB_SETTINGS_MANAGED_CHILDREN, WebDivSpec, WebSettingsSpec, WmlBuilder,
+    XmlNamespace, add_relationship, ensure_part, find_body, map_store_err, push_unique_part,
+    read_app_properties_summary, read_bibliography_from_package, rels_part_for,
+    resolve_root_metadata_part, validate_inline_plain_text, validate_non_empty_xml,
+    write_bibliography_to_package_with_parts,
+};
 
 pub(super) fn apply_upsert_bib_source(
     pkg: &mut OoxmlPackage,

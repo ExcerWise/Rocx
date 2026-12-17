@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, EditSide, EmitKind, EmitParaRunCtx, EmittedSpanItem, FingerprintCtx,
+    InlineCluster, InlineToken, LinkKey, MAX_COMPARE_TOKENS_PER_PARA, MAX_DIFF_EDIT_STEPS,
+    MergeConflictPolicy, MergeContext, MergeStoryParts, NodeIdAllocator, NodeKind, OoxmlAttribute,
+    OoxmlElement, OoxmlNode, ParaEmitState, PropDiffInput, ReviewError, SectPrCtx, SidePropInput,
+    TaggedEditSpan, ThreeWayPropInput, TokenEditSpan, TokenMatchKey, TokenPayload, WmlCtx,
+    XmlNamespace, advance_side_cursor_over_cluster, bounded_myers_diff,
+    build_diffed_prop_container, clean_prop_children, clone_fresh_ids, collect_token_edit_spans,
+    elem_utf16_len, emit_span_nodes, emit_whole_block_replace_conflict, extract_ppr_sect_pr,
+    find_ppr, is_rsid_attr, merge_both_changed_props, node_fingerprint_with_ctx,
+    prop_container_kind, props_equal_with_ctx, sect_pr_signature, sort_prop_children,
+    spans_overlap, strip_rsid_attrs, token_text_slice, tokenize_paragraph, wrap_diff_span_nodes,
+};
 
 pub(super) fn build_inline_clusters(
     edits_o: &[TokenEditSpan],

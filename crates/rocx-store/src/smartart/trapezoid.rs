@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Arc, DspCanvas, DspCardStyle, EmuRect, NodeIdAllocator, OoxmlElement, OoxmlNode, OoxmlText,
+    SmartArtColorPalette, a_elem, build_dsp_color_node, dsp_elem, palette_fill_spec, unprefixed,
+    wrap_emu_label_lines,
+};
 
 impl DspCanvas {
     pub(super) fn new(palette: SmartArtColorPalette) -> Self {

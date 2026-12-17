@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, LifecycleSummary, MAX_TREE_DEPTH, NodeKind, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, PartId, PrivacyScrubOptions, PrivacyScrubReport, StoreRejection,
+    StoryScope, W16CEX_NS, W16SE_NS, XmlNamespace, collect_comment_mailto_rids,
+    collect_comment_part_ids, ensure_part, is_main_comments_part, is_modern_comment_pii_elem_local,
+    map_store_err, prune_people_to_active_authors, push_unique_part, rels_part_for,
+    remove_empty_rels_part, remove_relationship, scrub_app_properties_part, scrub_comments,
+    scrub_core_properties_part, scrub_custom_properties, scrub_media_images, scrub_people_parts,
+    scrub_printer_and_author_settings, scrub_revisions, scrub_rsids,
+};
 
 pub(super) fn scrub_comment_element_attributes(
     elem: Arc<OoxmlElement>,

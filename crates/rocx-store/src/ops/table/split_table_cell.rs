@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BorderAttrsInput, CellSplitContext, HashSet, ImpactClass,
+    MAX_PAGE_SIZE_TWIPS, MAX_SPLIT_DIM, MAX_TABLE_COLS, MAX_TABLE_ROWS, MAX_TWIPS_SIGNED, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId, PartIndex,
+    StoreRejection, TableBorderEdge, TableBorderWrite, TableMatrix, TablePropsArgs,
+    TableRowHeightRule, VMergeKind, WmlBuilder, ancestor_sdt_lock, build_border_elem,
+    build_empty_cell, collect_subtree_ids, commit_part_to_package, enclosing_table_id,
+    find_element_indexed, replace_element_in_part, replace_tbl_grid, require_table_editable,
+    subtree_has_revision_markup, sum_grid_width, update_tbl_pr, update_tr_pr,
+    validate_border_attrs, validate_non_empty_xml, with_tc_w_and_span,
+};
 
 pub(super) fn gcd_usize(mut a: usize, mut b: usize) -> usize {
     while b != 0 {

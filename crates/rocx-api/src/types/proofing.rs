@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BTreeMap, ComplianceConfig, ComplianceDomain, CompliancePackInfo, ComplianceRuleSummary,
+    Deserialize, LanguageToolConfig, NodeId, ProofRuleConfig, Serialize,
+};
 
 /// Classification of a proofing diagnostic returned by [`crate::DocxClient::check_spelling`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

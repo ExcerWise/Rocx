@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    Arc, ArcKind, BrushKind, BrushStyle, Canvas, DEFAULT_METAFILE_H_PX, DEFAULT_METAFILE_W_PX,
+    DiscoveryMode, EMF_SIGNATURE, FontFallbackSpec, FontRegistry, GdiFontStyle, GdiObject,
+    MAX_METAFILE_DIM_PX, MAX_METAFILE_RECORDS, MAX_POLYGON_POINTS, MetafileVm, PaintError,
+    PenStyle, RasterImageData, ShapingOptions, TextDrawParams, WMF_PLACEABLE_MAGIC,
+    decode_ansi_bytes, decode_dib_bitmap, decode_emf, read_le_i16, read_le_u16, read_le_u32,
+    segment_paragraph_runs, shape_run,
+};
 
 // "EMF+" in little-endian
 

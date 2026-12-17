@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    Arc, ElementMeta, FingerprintCtx, MAX_RECURSION_DEPTH, NodeIdAllocator, NodeKind,
+    OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PackageSyncCtx,
+    PartId, PropDiffInput, REL_TYPE_FOOTER, REL_TYPE_HEADER, ReviewError, SideCompareCtx,
+    SideSyncState, TargetMode, WmlCtx, XmlNamespace, add_relationship, clean_prop_children,
+    ensure_part, ensure_raw_part, is_rsid_attr, is_story_xml_part, is_transient_wml_meta,
+    part_name_key, property_order_rank, strip_rsid_attrs,
+};
 
 pub(super) fn hash128_hex(bytes: &[u8]) -> String {
     let mut h1: u64 = 0xcbf2_9ce4_8422_2325;

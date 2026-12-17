@@ -527,13 +527,13 @@ use self::graphic_subtree::{
     resolve_allowlisted_image_mime,
 };
 
-mod drawing;
-use self::drawing::{
+mod drawing_operations;
+use self::drawing_operations::{
     apply_delete_drawing, apply_insert_drawing, apply_replace_drawing_resource,
     apply_resize_drawing, collect_blip_rel_ids, is_dml_named, is_sp_pr_elem,
     rewrite_blips_with_embed, update_picture_xfrm_ext,
 };
-pub(crate) use self::drawing::{
+pub(crate) use self::drawing_operations::{
     collect_drawing_rel_ids, ensure_drawing_ns_bindings, gc_removed_drawing_rel,
     require_editable_drawing,
 };

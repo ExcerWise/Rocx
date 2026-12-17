@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    ActiveColumnPage, BTreeMap, BibliographyStore, BlockBox, BuiltParagraphLines,
+    CollectedCaptionEntry, CollectedTocEntry, Digest, DocGridType, FieldSettlementState,
+    FontFallbackSpec, HeaderFooterCatalog, HyphenationSettings, InlineSpacerKind, LayoutOptions,
+    OoxmlElement, OoxmlNode, PackageMetadata, PageBordersSpec, ParaCommentSpan, PartId,
+    PendingSectionItem, RawNotePr, ResolvedBorderEdge, ResolvedNoteMarks, Script, SectionSpec,
+    Sha256, ShapingOptions, StoryParagraph, StoryTable, StyleCascade, StyleCatalogMeta,
+    TextDirection, TextMeasurer, effective_viewport_width_pt, find_wml_child, hash_enclosing_sdts,
+    wml_attr,
+};
 
 pub(super) fn count_item_note_sites(item: &PendingSectionItem) -> (usize, usize) {
     let mut fn_count = 0usize;

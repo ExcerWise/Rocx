@@ -1,4 +1,4 @@
-use super::*;
+use super::{EquationSymbolCategory, EquationSymbolItem};
 
 impl EquationSymbolCategory {
     #[must_use]

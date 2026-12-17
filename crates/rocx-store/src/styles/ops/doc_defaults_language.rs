@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, ElementMeta, Entry, HashMap, HashSet, MAX_CYCLE_CHECK_STEPS, NodeIdAllocator,
+    NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlProperty, PartId, PrefixTag,
+    StoreRejection, StyleKind, StyleOpSummary, StylePPrPatchRef, TableStylePatch, VecDeque,
+    WmlBuilder, XmlNamespace, adapt_wml_subtree, apply_ppr_patch_to_style,
+    apply_rpr_patch_to_container, apply_tbl_pr_patch, apply_tc_pr_patch, apply_tr_pr_patch,
+    build_num_pr, build_simple_prop_elem, clear_default_for_kind, ensure_part, ensure_styles_part,
+    find_style_elem, find_wml_child, map_store_err, push_unique_part, rels_part_for,
+    remove_wml_attr, replace_style_in_part, sort_property_children, sort_styles_root_children,
+    style_kind_of, styles_part, styles_part_id, subtree_has_revision_markup, upsert_style_shortcut,
+    validate_ncname, validate_non_empty_xml, validate_table_style_patch,
+};
 
 pub(super) fn apply_table_style_containers(
     children: &mut Vec<OoxmlNode>,

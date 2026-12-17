@@ -1,4 +1,21 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, ContentControlValue, DEFAULT_PICTURE_EMU, ImpactClass, MAX_PICTURE_EMU,
+    MIN_PICTURE_EMU, NodeId, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlSignatureProvider, PartId, PartIndex, PicturePartsArgs, PictureSdtValueArgs,
+    REL_TYPE_IMAGE, RelsAttrBuilder, SdtContentUpdate, SdtTypeTag, StoreRejection, TargetMode,
+    WmlBuilder, XmlNamespace, add_relationship, allocate_media_part_id, allocate_unique_doc_pr_id,
+    ancestor_data_bound_sdt_resolvable, ancestor_sdt_lock, bound_xml_string_for_value,
+    build_doc_pr, build_graphic_subtree, build_updated_sdt_content, check_signature_sdt_target,
+    classify_sdt_type, clone_subtree_fresh_ids, collect_drawing_rel_ids, collect_subtree_ids,
+    commit_part_to_package, ensure_drawing_ns_bindings, ensure_ns_bindings_if_absent,
+    ensure_raw_part, find_element_indexed, find_ppr, find_sdt_pr, gc_removed_drawing_rel,
+    has_revision_ancestor, insert_sdt_pr_child_in_schema_order, is_block_level_sdt,
+    is_valid_xml_text, map_store_err, parse_data_binding, push_unique_part, relative_media_target,
+    rels_part_for, remove_unprefixed_attr, replace_element_in_part, resolve_sdt_binding_target,
+    sdt_content_index, sdt_own_lock_state, subtree_has_locked_sdt, subtree_has_revision_markup,
+    unprefixed_attr, upsert_unprefixed_attr, validate_image_payload, validate_inline_plain_text,
+    validate_non_empty_xml, w14_attr, w14_elem, wp_elem, write_back_and_refresh_siblings,
+};
 
 pub(super) fn checkbox_glyph_for(checkbox_elem: &OoxmlElement, checked: bool) -> String {
     let target_kind = if checked {

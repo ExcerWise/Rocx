@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, Deserialize, NodeId, PartId, RevisionChangeId, RevisionKind, Serialize,
+    camel_revision_kind,
+};
 
 /// Single tracked-revision element atom returned inside [`ChangeGroupInfo`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

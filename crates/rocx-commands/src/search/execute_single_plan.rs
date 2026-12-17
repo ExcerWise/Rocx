@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    ADDITIVE_RUN_PROPERTIES, BTreeMap, CaretPosition, CommandError, CommentMatchTarget,
+    CommentReplaceBatch, CommentSpanEdit, DocumentSelection, EditorSession, FindMatch, FindOptions,
+    InternalMatch, MarkupFilter, MarkupViewMode, MatchOutputMeta, NodeId, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, OoxmlProperty, OpenTypeFeatureSettings, ParagraphOffsetMap, PartId,
+    ReplaceBatches, ReplaceFormatSpec, ReplacePlan, RunFormatSnapshot, RunReplaceTarget,
+    SelectionMark, StoreRejection, StoryScope, StyleCascade, TrackedAuthoringEngine,
+    TransactionOptions, TreeDocOp, TreePackageStore, VisibleParagraphMap,
+    apply_paragraph_replace_format_to_plans, apply_run_replace_format, block_del_context_in_part,
+    clamp_final_mark_in_store, extract_run_elem_d8_props, find_element_in_part, list_comments,
+    read_rpr_opentype, read_rpr_variations, run_slices_in_range, scan_with_matcher,
+    validate_comment_text_bounds, validate_story_replacement_text,
+};
 
 pub(super) fn scan_map_matches(
     target: &CommentMatchTarget<'_>,

@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    BORDERLESS_ALIGN_TOL_PT, BaselineLine, CancellationToken, ColumnProfile, DocParagraph, DocRun,
+    DocTable, DocTableCell, DocTableRow, ImportWarning, ImportWarningKind, IoError, LineChunk,
+    MAX_PDF_TABLE_COLS, MAX_PDF_TABLE_GRID, Rgba8, ScannedBand, WhitespaceBandOutcome,
+    WhitespaceTableBand, empty_doc_paragraph,
+};
 
 pub(super) fn scan_aligned_band_rows<'a>(
     lines: &'a [BaselineLine],

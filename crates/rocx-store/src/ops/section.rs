@@ -340,10 +340,10 @@ use self::sect_pr::{
     update_sect_pr, validate_content_box, validate_section_spec,
 };
 
-mod section;
-pub(crate) use self::section::apply_section_op;
+mod section_operations;
+pub(crate) use self::section_operations::apply_section_op;
 
-pub use self::section::{
+pub use self::section_operations::{
     read_first_section_page_number_start, read_section_hf_state, read_section_line_numbering,
     section_anchor_paragraph,
 };

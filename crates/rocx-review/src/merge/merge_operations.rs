@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, BaseBlockStatus, BlockKind, ComparableBlock, DiffOp, EditSide,
+    MAX_COMPARE_BLOCKS, MAX_DIFF_EDIT_STEPS, MergeConflictPolicy, MergeContext, MergeStoryParts,
+    NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart, PartId,
+    REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, ReviewError, SideBlockPlan, SideBlocks, SourceSide,
+    StoryEmitSink, WmlCtx, bounded_myers_diff, build_comparable_block, clone_fresh_ids,
+    emit_merged_base_block, emit_side_deleted_block, emit_side_inserted_block, ensure_part,
+    find_first_para_id_in_node, find_notes_part_id, index_notes_by_id, is_rsid_attr,
+    is_separator_note, match_non_separator_note, merge_root_bindings, pair_hunk_indices,
+    record_block_anchors,
+};
 
 pub(super) fn merge_matched_hf_stories(
     ctx: &mut MergeContext,

@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    BTreeMap, Catalog, CommandId, CommandRequest, EditorSession, StyleKind, TableRegionDraft,
+    TableStyleDialogState, TableStyleRegion, Value, active_table_style_at_caret, cmd_req,
+    extract_band_size_text, json, list_styles, normalize_hex_or_auto, parse_bounded_usize,
+    sanitize_table_style_id, table_region_key,
+};
 
 impl TableStyleDialogState {
     #[must_use]

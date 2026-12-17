@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    ActiveColumnPage, Arc, BTreeMap, BlockBox, BookmarkPageLocation, BorderBox, BorderEdgeKind,
+    BuiltParagraphLines, CollectedCaptionEntry, CollectedIndexEntry, CollectedTaEntry,
+    CollectedTocEntry, FieldSettlementState, InlineSpacerKind, LayoutError, LineBox,
+    MAX_BOOKMARK_TEXT_BYTES, NodeId, OoxmlElement, OoxmlNode, PageLayout, ParagraphBox,
+    ParagraphPageInfo, PositionedProofSpan, PositionedRunKind, ProofChunkSpec, ProofEngine,
+    ProofRunInput, ProofSpan, Rect, ResolvedBorderEdge, ResolvedInlinePiece, RgbColor, Twips,
+    XmlNamespace,
+};
 
 pub(crate) fn border_group_matches(a: &BuiltParagraphLines, b: &BuiltParagraphLines) -> bool {
     let Some(ba) = a.para_style.borders.as_deref() else {

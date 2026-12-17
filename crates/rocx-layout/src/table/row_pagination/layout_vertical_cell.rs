@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    ActiveColumnPage, Arc, BTreeSet, BlockBox, BuiltParagraphLines, CellBlockCursor, CellBoxOrigin,
+    CellBuiltBlock, CellLayoutFlags, CellSpacingOpts, CellVAlign, FieldSettlementState, FloatXSpec,
+    FragRowSlice, MaterializeCellCtx, MaterializeMutState, MaterializePos, ParagraphBox,
+    PreparedTable, Rect, RowFragBuild, RowHeightSpec, ShadingBox, ShadingKind, TableBox,
+    TableCellBox, TableFloatSpec, TableRowBox, VMergeCarryMap, build_col_xs, cell_para_gap,
+    compute_cell_span_in_fragment, compute_separated_cell_rect, cursor_is_start,
+    emit_fragment_border_runs, is_suppressed_hide_mark_para, layout_cell_blocks,
+    push_diagonal_borders, push_separated_cell_borders, record_settled_para_metadata,
+    row_col_xs_and_bounds, row_has_x_offset, take_cell_blocks_within,
+};
 
 pub(super) fn materialize_table_box(
     ap: &ActiveColumnPage,

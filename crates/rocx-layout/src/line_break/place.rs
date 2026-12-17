@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    ActiveColumnPage, BENEATH_TEXT_GAP_PT, BTreeSet, CompatibilityRule, FnAreaTarget,
+    FnEvictionBounds, FnKeyMapsMut, FnOverflowDrainCtx, FnPackTarget, FnReserveUpdate,
+    FootnoteNegotiationState, FootnotePassOutcome, FootnotePos, LayoutError, LayoutPassContext,
+    NoteCatalog, NoteRefSite, PageFnSiteInput, PageMarginOracle, ParagraphPageInfo,
+    ParsedNoteEntry, PassSideOutputs, PendingNoteFrag, VecDeque, apply_resolved_note_separator,
+    apply_warm_or_fresh_key_eviction, band_max_bottom, build_continuation_notice_layout,
+    build_note_queue, clear_col_fn_state_for_page, clear_page_span_fn_state,
+    clear_single_col_fn_state, clear_warm_page_fn_state, collect_all_body_note_sites,
+    derive_note_marks, ensure_overflow_page_budget, first_note_unit_height,
+    is_continuous_stream_mode, pack_page_footnotes_and_record_tags,
+    place_continuous_stream_footnotes, prune_stale_warm_fn_pages, resolve_note_separator_layout,
+    shift_blocks_xy, start_new_page_with_oracle, total_note_queue_height, update_key_fn_reserve,
+};
 
 pub(super) fn drain_overflow_footnote_pages(
     pass: &LayoutPassContext<'_>,

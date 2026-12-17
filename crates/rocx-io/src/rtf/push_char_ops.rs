@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    CodePage, DestKind, FieldState, FootnoteSave, ImportWarningKind, IoError, MAX_IMAGE_BYTES,
+    MAX_RTF_DESTINATIONS, MAX_RTF_TABLE_COLS, MAX_RTF_TABLE_ROWS, RtfBlock, RtfInline, RtfPara,
+    RtfParser, RtfRunProps, RtfTableCell, RtfTableRow, compute_pict_emu, compute_row_col_widths,
+    decode_single_byte, dest_accepts_hex_chars, is_allowed_xml_scalar, mem,
+    parse_hyperlink_field_url, push_rtf_warning, sanitize_hyperlink_url, validate_pict_payload,
+};
 
 impl<'a> RtfParser<'a> {
     pub(super) fn flush_pending_surrogate(&mut self) -> Result<(), IoError> {

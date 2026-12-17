@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, DEFAULT_COL_WIDTH_TWIPS, ImpactClass, InsertTableArgs,
+    MAX_PAGE_SIZE_TWIPS, MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS, NodeId, NodeIdAllocator,
+    NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex, StoreRejection,
+    TableBorderEdge, TableMatrix, VMergeKind, WmlBuilder, ancestor_sdt_lock,
+    clone_subtree_fresh_ids, collect_subtree_ids, commit_part_to_package, find_element_indexed,
+    governing_content_width_twips, is_story_root_elem, parse_i32_bytes, replace_element_in_part,
+    sort_property_children, subtree_has_locked_sdt, subtree_has_revision_markup,
+    validate_non_empty_xml,
+};
 
 pub(crate) fn find_wml_child<'a>(
     elem: &'a OoxmlElement,

@@ -1,4 +1,21 @@
-use super::*;
+use super::{
+    Arc, BIB_NS, BTreeMap, BTreeSet, BookmarkAllocator, CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER,
+    ChapterRemapCtx, EngineError, ExtractedRefs, MAX_MASTER_AGGREGATE_BYTES, MAX_MASTER_SUBDOCS,
+    MAX_WALK_DEPTH, NodeIdAllocator, NodeKind, NoteKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, PartId, REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE,
+    REL_TYPE_COMMENTS_IDS, REL_TYPE_ENDNOTES, REL_TYPE_FOOTER, REL_TYPE_FOOTNOTES, REL_TYPE_HEADER,
+    REL_TYPE_HYPERLINK, REL_TYPE_NUMBERING, REL_TYPE_SUBDOCUMENT, REL_TYPE_THEME, StoreError,
+    TargetMode, WmlBuilder, XmlNamespace, add_relationship, attach_missing_bindings, body_sect_pr,
+    build_body_trailing_sect, build_next_page_sect_paragraph, collect_elem_text,
+    copy_nested_part_graph, copy_payload_relationship, ensure_notes_part_with_separators,
+    ensure_part, ensure_part_rels_binding, field_switch_takes_arg, find_body,
+    gc_unreferenced_main_hf_parts, is_diagram_or_chart_rel_type, is_non_empty_body_block,
+    is_part_targeted, is_payload_relationship_type, map_rej_to_store_err, merge_root_bindings,
+    merge_single_subdoc, next_field_token, node_ends_with_sect_pr, package_expanded_bytes,
+    package_has_subdocs, part_name_exists, part_name_key, rel_target_from_owner,
+    remap_cloned_element, remove_part, remove_relationship, replace_element_in_part,
+    resolve_notes_part_id, styles_part, validate_package_invariants,
+};
 
 /// Merges `others` sequentially into `base`, remapping conflicting IDs/parts and optionally
 /// inserting next-page section breaks between merged chapters.

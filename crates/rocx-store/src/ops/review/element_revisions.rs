@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, CustomXmlResolveState, ElementResolveOut, MergeMode, NodeId, NodeIdAllocator,
+    NodeKind, OoxmlElement, OoxmlNode, OoxmlPart, PrResolveOpts, ResolveRevisionsCfg,
+    RevisionSelection, StoreRejection, TableMatrix, VMergeKind, WmlBuilder, XmlNamespace,
+    build_empty_cell, collect_hoisted_comment_markers, find_tc_pr, is_del_or_movefrom_wrapper,
+    is_ins_or_moveto_wrapper, is_matching_id, is_ppr, is_range_marker_elem, is_rpr, is_run_like,
+    is_skipped_inline, merge_joined_ppr, remove_rows_from_table, repair_vmerge_for_deleted_row,
+    replace_cells_in_tr, replace_tbl_grid, resolve_ppr_node, resolve_pr_change_in_container,
+    resolve_tc_pr_node, resolve_tr_pr_node, restore_deleted_leaf_in_node,
+    restore_unwrapped_deleted_leaves_in_elem, with_tc_w_and_span,
+};
 
 pub(super) fn custom_xml_range_kind(elem: &OoxmlElement) -> Option<(bool, bool)> {
     if elem.namespace != XmlNamespace::Wml {

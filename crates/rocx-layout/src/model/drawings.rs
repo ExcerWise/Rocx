@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Arc, BlockBox, CropRectFraction, DiagramShapeBox, ImageEffectsSpec, InlineAttachmentCard,
+    NodeId, PartId, RgbColor, ShapeEffectsSpec, ShapeFill, ShapeStrokeDash, ShapeSubpath,
+    TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineJoin, TextWarpSpec,
+};
 
 /// Static vector stroke parsed from embedded OOXML InkML (`<inkml:trace>`).
 #[derive(Debug, Clone, PartialEq)]

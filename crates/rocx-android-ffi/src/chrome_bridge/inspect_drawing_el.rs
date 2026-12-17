@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    ASVG_NS, BTreeMap, CropRectFraction, DrawingAttrs, MAX_A11Y_WALK_DEPTH, MarkupViewMode, NodeId,
+    NodeKind, OoxmlElement, OoxmlNode, ParagraphBox, PositionedRun, PositionedRunKind,
+    RevisionKind, StyleDefinition, Value, XmlNamespace, find_wml_child, json, resolve_style_chain,
+};
 
 pub(super) const fn revision_kind_str(kind: RevisionKind) -> &'static str {
     match kind {

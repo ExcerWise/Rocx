@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    BlockBox, CaretPosition, CaretRect, DocumentLayout, FragRef, HitTestResult, HitTestScope,
+    InlineSpacerBox, InlineSpacerKind, LineBox, PageLayout, ParagraphBox, Point, PositionedRun,
+    PositionedRunKind, SelectionRect, VisualCluster, append_para_selection_rects,
+    collect_all_paragraphs_from_blocks, collect_reading_order_paragraphs, find_para_order,
+    hit_test_paragraph, pick_nearest_paragraph,
+};
 
 /// Resolves exact visual caret geometry for `pos` across body, tables, notes, headers, and footers.
 #[must_use]

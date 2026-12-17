@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    BTreeMap, CommentExtThread, CommentExtensibleData, CommentListKind, CommentListMarker,
+    CommentMention, CommentNumberingLevelMap, CommentReaction, CommentRichParagraph,
+    CommentRichSpan, CommentRunStyle, CommentTaskState, InlineExtractState, MAX_COMMENT_PARAS,
+    MAX_COMMENT_REACTIONS, MAX_COMMENT_SCAN_PARTS, MAX_COMMENT_SCAN_VISITED, MAX_COMMENT_SPANS,
+    MAX_INLINE_DEPTH, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId,
+    REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE, REL_TYPE_COMMENTS_IDS,
+    REL_TYPE_HYPERLINK, REL_TYPE_NUMBERING, RichParagraphOut, TargetMode, XmlNamespace,
+    attr_by_local, find_comment_sidecar_part, find_related_part, is_mention_element,
+    is_skipped_in_final_text, is_transparent_generic_inline, part_name_key, sanitize_hyperlink_url,
+};
 
 pub(super) fn read_comments_extended(
     pkg: &OoxmlPackage,

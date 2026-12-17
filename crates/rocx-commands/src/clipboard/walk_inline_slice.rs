@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, ClipBlock, ClipCell, ClipDocument, ClipInline, ClipLink, ClipParagraph,
+    ClipTable, ClipboardPayload, CommandError, EditorSession, EmbeddedObjectKind, InlineSliceCtx,
+    MAX_BLOCK_WALK_DEPTH, MAX_INLINE_DEPTH, MAX_TABLE_COLS, NodeId, NodeKind, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlProperty, OrderedSelection, ParagraphOffsetMap,
+    PartId, PasteMode, RangeExportCtx, StoreRejection, StoryScope, TableCellVerticalAlignment,
+    TargetMode, XmlNamespace, build_payload_from_clip_doc, enforce_payload_pre_bounds,
+    ensure_paste_editable, extract_drawing_image, extract_paragraph_d8, extract_run_elem_d8_props,
+    find_element_in_part, is_skipped_visible_elem, is_valid_xml_text, materialize_clip_document,
+    normalize_hex_color, parse_payload_by_priority, read_embedded_object_summary,
+    resolve_internal_target, run_has_vanish, sanitize_hyperlink_url, selected_paragraphs,
+    story_part,
+};
 
 /// Exports the active selection (text range, table cell range, or selected drawing) into [`ClipboardPayload`].
 pub fn export_selection_to_clipboard(

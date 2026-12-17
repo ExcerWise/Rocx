@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    AdjMap, Arc, BTreeMap, BTreeSet, COLORS_URI_PREFIX, CONTENT_TYPE_DIAGRAM_COLORS,
+    CONTENT_TYPE_DIAGRAM_DATA, CONTENT_TYPE_DIAGRAM_LAYOUT, CONTENT_TYPE_DIAGRAM_QUICK_STYLE,
+    DGM_NS, DOC_MODEL_ID, DSP_NS, ElementMeta, LAYOUT_URI_PREFIX, MAX_SMARTART_DEPTH,
+    MAX_SMARTART_LABEL_CHARS, MAX_SMARTART_NODES, NamespaceBinding, NodeIdAllocator, NodeKind,
+    OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart, OoxmlText, PartId, PrefixTag,
+    QUICK_STYLE_URI, ST_POSITIVE_COORDINATE_MAX, SmartArtColorPalette, SmartArtLayoutKind,
+    SmartArtNode, SmartArtNodeRole, SmartArtSpec, StoreRejection, XmlNamespace, dgm_root_bindings,
+    is_valid_xml_text,
+};
 
 /// Validates hard SmartArt bounds (`MAX_SMARTART_NODES`, `MAX_SMARTART_DEPTH`, `MAX_SMARTART_LABEL_CHARS`),
 /// EMU extents, XML 1.0 safety, and unique non-empty node IDs.

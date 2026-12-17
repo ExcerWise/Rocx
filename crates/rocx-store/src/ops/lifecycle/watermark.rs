@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, CONTENT_TYPE_ENDNOTES, CONTENT_TYPE_FOOTNOTES, DocumentProtectionEdit, HashSet,
+    HeaderFooterKind, HeaderFooterType, LifecycleSummary, NodeId, NodeIdAllocator, NodeKind,
+    NoteKind, OFFICE_VML_NS, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart,
+    PartId, PrefixTag, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, REL_TYPE_IMAGE, StoreRejection,
+    StoryScope, TargetMode, TextWatermarkConfig, WatermarkSpec, WmlBuilder, XmlNamespace,
+    add_relationship, apply_create_hf, build_pict_wrapper, collect_sections, ensure_part,
+    ensure_raw_part, find_hf_ref, is_conventional_mime, is_part_targeted_by_any_rel, is_ppr,
+    map_store_err, part_exists_case_insensitive, part_name_key, push_unique_part, rels_part_for,
+    remove_part, remove_relationship, subtree_has_revision_markup, upsert_settings_element,
+    validate_non_empty_xml,
+};
 
 pub(super) fn is_watermark_shape(elem: &OoxmlElement) -> bool {
     elem.namespace == XmlNamespace::Vml

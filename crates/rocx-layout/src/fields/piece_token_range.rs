@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BookmarkPageLocation, CollectedIndexEntry, CompiledIndexEntry,
+    CompiledIndexGroup, CompiledIndexPageRef, IndexSpec, InlineToken, RawIndexNode,
+    ResolvedInlinePiece, ResolvedRunStyle, split_xe_levels,
+};
 
 pub(super) fn first_resolved_token_style(tokens: &[InlineToken]) -> Option<ResolvedRunStyle> {
     tokens.iter().find_map(|tok| match tok {

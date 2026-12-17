@@ -1,4 +1,4 @@
-use super::*;
+use super::ShapePresetKind;
 
 impl ShapePresetKind {
     /// Returns the exact DrawingML `a:prstGeom/@prst` token.

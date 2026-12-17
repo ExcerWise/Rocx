@@ -89,19 +89,19 @@ pub struct ClassicMenuBarState {
     pub menu_count: usize,
 }
 
-mod classic;
-use self::classic::visible_classic_menu_count;
-pub use self::classic::{
+mod classic_operations;
+use self::classic_operations::visible_classic_menu_count;
+pub use self::classic_operations::{
     all_classic_menu_label_keys, should_activate_trigger_on_click,
     toggle_classic_toolbar_visibility, visible_classic_menus, visible_classic_toolbars,
 };
-pub(crate) use self::classic::{build_classic_popup_menu, resolve_trigger_bottom_px};
+pub(crate) use self::classic_operations::{build_classic_popup_menu, resolve_trigger_bottom_px};
 #[cfg(test)]
-use self::classic::{
+use self::classic_operations::{
     classic_leaf_popup_menu_item, is_checkable_menu_slot, resolve_classic_leaf_row_layout,
 };
 #[cfg(test)]
-pub(crate) use self::classic::{
+pub(crate) use self::classic_operations::{
     classic_menu_scroll_max_height, classic_menu_scroll_max_height_for_scale,
     count_classic_menu_entries,
 };

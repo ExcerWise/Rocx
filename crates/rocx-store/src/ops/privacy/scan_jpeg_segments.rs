@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    BTreeSet, CRC32_TABLE, MAX_PNG_CHUNK_LEN, MAX_TREE_DEPTH, NodeKind, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, PNG_SIGNATURE, PartId, REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED,
+    REL_TYPE_COMMENTS_EXTENSIBLE, REL_TYPE_COMMENTS_IDS, REL_TYPE_CUSTOM_PROPERTIES,
+    REL_TYPE_HYPERLINK, REL_TYPE_PEOPLE, StoreError, StoreRejection, TargetMode, W16CEX_NS,
+    W16SE_NS, XmlNamespace, memchr, part_name_key,
+};
 
 pub(super) const fn build_crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];

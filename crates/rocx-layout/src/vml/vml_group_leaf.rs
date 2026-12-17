@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    Affine, Arc, CompositeTextboxOutput, CropRectFraction, DiagramShapeBox, DrawingBox,
+    DrawingResolveOptions, MAX_DRAWING_EXTENT_PT, MAX_VML_GROUP_CHILDREN, MAX_VML_GROUP_DEPTH,
+    OoxmlElement, OoxmlPackage, PartId, Rect, ResolvedVmlElements, ShapeStrokeDash, TextboxVAlign,
+    VmlGroupCtx, VmlGroupTransform, VmlLeafSizeCtx, VmlResolvedShape, VmlShapetypeCatalog,
+    VmlTextpathCtx, apply_arrowheads_with_specs, apply_shape_rect_transform, attr_ci, attr_str,
+    build_style_extras_if_needed, build_vml_leaf_geometry, build_vml_textpath_blocks,
+    find_primary_vml_element, is_vml_drawable_tag, is_vml_true, is_vml_watermark_shape,
+    parse_css_length_pt, parse_css_props, parse_len_in_unit_space, parse_vml_anchors_with_fallback,
+    parse_vml_arrows, parse_vml_coord_space, parse_vml_frac, parse_vml_rotation_and_flip,
+    parse_vml_textbox, parse_vml_wrap_kind, resolve_vml_fill, resolve_vml_imagedata,
+    resolve_vml_stroke,
+};
 
 pub(super) fn shape_rect_affine(rect: Rect, rot_deg: f64, flip_h: bool, flip_v: bool) -> Affine {
     if rot_deg.abs() <= 1e-6 && !flip_h && !flip_v {

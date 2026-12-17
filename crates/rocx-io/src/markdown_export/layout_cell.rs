@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BlockBox, CanonicalIndex, ExportSession, InlineCollector, InlineRenderContext,
+    InlineRenderMode, IoError, LayoutBlockCtx, ListCounters, MAX_INLINE_DEPTH, MAX_TABLE_COLS,
+    MAX_WALK_DEPTH, MarkdownDocumentBuilder, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, PageFieldValues, PartId, PrevBlockKind, RenderedCell, TableBox, TableCellBox,
+    TableColAlign, TargetMode, XmlNamespace, format_footnote_definition, format_gfm_pipe_table,
+    paragraph_fragment_bounds, part_name_key, render_inline_atoms, render_layout_paragraph,
+    resolve_internal_target, slice_atoms_by_utf16,
+};
 
 pub(super) fn render_layout_table(
     session: &mut ExportSession<'_>,

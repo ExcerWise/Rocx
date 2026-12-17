@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, DEFAULT_HF_MARGIN_TWIPS, HeaderFooterKind, HeaderFooterSlotSummary,
+    HeaderFooterType, ImpactClass, LineNumberRestart, LineNumberingSpec, MAX_TWIPS_SIGNED, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex,
+    SectionBreakType, SectionHeaderFooterSummary, SectionScopeSelector, SectionTarget,
+    SectionTargetEntry, SectionWriteSpec, StoreRejection, TreeDocOp, WmlBuilder, XmlNamespace,
+    ancestor_sdt_lock, body_sect_pr, clone_subtree_fresh_ids, collect_mid_body_section_owners,
+    commit_part_to_package, find_body, find_element_indexed, find_governing_section_owner,
+    find_ppr, is_inside_table, metrics_of_section, parse_i32_bytes, ppr_has_revision_markup,
+    remove_sect_child, remove_wml_attr, replace_element_in_part, sect_child, settings_part_id,
+    subtree_has_revision_markup, update_paragraph_with_ppr_children, update_sect_pr,
+    upsert_sect_child, upsert_wml_attr, validate_content_box, validate_section_spec,
+};
 
 pub(super) fn resolve_section_targets(
     part: &OoxmlPart,

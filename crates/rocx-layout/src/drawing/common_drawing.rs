@@ -1,4 +1,18 @@
-use super::*;
+use super::{
+    Affine, AnchorPlacement, AnchorResolveCtx, Angle60k, Arc, BlockBox, CommonDrawingSpec,
+    CompatibilityProfile, CompatibilityRule, CompositeCtx, CompositeTransform, DiagramShapeBox,
+    DrawingAnchorRelV, DrawingBox, DrawingResolveOptions, DrawingStyleExtras, DrawingWrapKind,
+    DrawingWrapText, EMU_PER_PT, InkStroke, MAX_DRAWING_EXTENT_PT, NodeId, OoxmlElement,
+    OoxmlPackage, ParsedAnchoredDrawing, PartId, Point, Rect, ShapeAppearance, SmartArtResolveCtx,
+    ThemeCatalog, WrapObstacle, attr_bool, attr_opt_i64, find_chart_element_mce, find_child_local,
+    find_descendant_named, parse_blip_effects, parse_blip_opacity, parse_effect_extent,
+    parse_prst_tx_warp, parse_shape_spec, parse_src_rect, resolve_anchor_effective_size,
+    resolve_blip_and_media, resolve_composite_vector_shapes, resolve_coord_h, resolve_coord_v,
+    resolve_dml_txbody_blocks_expanded, resolve_drawing_attachment_card, resolve_extent_dimensions,
+    resolve_ink_strokes_for_container, resolve_linked_textbox_meta, resolve_shape_appearance,
+    resolve_smartart_diagram_shapes, resolve_textbox_blocks_expanded, rotated_aabb,
+    shift_diagram_shapes,
+};
 
 /// Resolves a [`ParsedAnchoredDrawing`] against concrete page/margin/column/line rects.
 pub(crate) fn resolve_anchor_placement(

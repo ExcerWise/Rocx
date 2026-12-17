@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, ComparableBlock, DiffOp, ElementMeta, EmitParaRunCtx,
+    MAX_COMPARE_BLOCKS, MAX_DIFF_EDIT_STEPS, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, PartId, PropDiffInput, REL_TYPE_FOOTER, REL_TYPE_HEADER, ReviewError,
+    SideCompareCtx, TargetMode, WmlCtx, XmlNamespace, align_block_slices, bounded_myers_diff,
+    build_diffed_prop_container, build_marked_row, clean_prop_children, clone_fresh_ids,
+    clone_revised_subtree, diff_matched_row, ensure_part, find_ppr, is_rsid_attr,
+    is_transient_wml_meta, is_unmapped_hf_ref, node_fingerprint, pair_hunk_indices, parse_table,
+    row_cells, row_comparable, sect_pr_semantically_equal, strip_rsid_attrs, wrap_deleted_block,
+    wrap_inserted_block,
+};
 
 pub(super) fn wml_child_val_usize(parent: &OoxmlElement, local: &str) -> Option<usize> {
     parent

@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, CONTENT_TYPE_COMMENTS_EXTENSIBLE, CONTENT_TYPE_COMMENTS_IDS,
+    CONTENT_TYPE_PEOPLE, CommentMention, CommentReaction, CommentTaskState, ElementMeta,
+    MAX_ACTIVE_SCAN_NODES, MAX_VALID_HEX_ID, NamespaceBinding, NodeIdAllocator, NodeKind,
+    OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PrefixTag,
+    REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENSIBLE, REL_TYPE_COMMENTS_IDS, REL_TYPE_PEOPLE,
+    StoreRejection, W16CEX_NS, W16CID_NS, W16SE_NS, XmlNamespace, attr_by_local,
+    collect_existing_para_ids_upper, custom_attr, ensure_ns_bindings_if_absent, ensure_part,
+    ensure_rel_to_part, extract_comment_para_id, find_related_part_id, is_story_xml_part,
+    make_custom_elem, normalize_iso8601_datetime, push_unique_part, rels_part_for, remove_part,
+    resolve_ns_prefix,
+};
 
 pub(super) fn collect_active_comments_meta(pkg: &OoxmlPackage) -> Vec<(String, Option<String>)> {
     let Some(comments_id) = find_related_part_id(pkg, REL_TYPE_COMMENTS, "word/comments.xml")

@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    CommandError, DrawingCrop, DrawingWrap, EMU_PER_PT, EditorSession, FALLBACK_SQUARE_EMU,
+    HistoryGroup, LegacyFormFieldKind, LegacyFormFieldSpec, MAX_DRAWING_EMU, MIN_DRAWING_EMU,
+    NodeId, NodeKind, OoxmlElement, OoxmlNode, StoreRejection, StoryScope, TransactionOptions,
+    TreeDocOp, Value, XmlNamespace, find_element_in_part, fit_image_size_to_bounds_pt, is_xml_safe,
+    json, obj_or_empty, opt_bool, opt_f64, opt_i32, opt_i64, opt_node_id, opt_str, opt_u64,
+    opt_usize, parse_double_opt_str, parse_drawing_position,
+    parse_drawing_wrap_with_default_behind, parse_optional_drawing_anchor,
+    parse_optional_drawing_position, probe_image_natural_size_pt, read_embedded_object_summary,
+    read_image_payload, req_i32, req_i64, req_str, req_usize, resolve_section_content_size_pt,
+    resolve_story_for_sdt, resolve_target_drawing_id, sanitize_hyperlink_url, story_part,
+    story_part_and_id, u32_to_usize,
+};
 
 pub(super) fn exec_legacy_checkbox(
     session: &mut EditorSession,

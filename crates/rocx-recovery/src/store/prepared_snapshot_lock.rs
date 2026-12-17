@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    DocumentId, DocumentLock, InspectedGeneration, MAX_META_JSON_BYTES, ORIGINAL_BACKUP_FILE,
+    ORIGINAL_META_FILE, OoxmlPackage, OriginalBackupMeta, Path, PathBuf, PendingWrite,
+    PreparedSnapshot, RecoverableDraft, RecoveryConfig, RecoveryError, RecoveryRestoreResult,
+    RecoveryStore, RestoredOriginalBackup, RevisionId, SnapshotMeta, StageTempFile,
+    VerifiedOriginalBackup, check_existing_lock_path, collect_doc_subdirs,
+    compute_recovery_dir_bytes, current_epoch_secs, encode_original_meta_checked,
+    encode_snapshot_meta_checked, encode_snapshot_meta_checked_from_meta, ensure_safe_dir, fs,
+    generation_docx_name, generation_meta_name, generation_pair_size, lock_file_path,
+    read_file_bounded, remove_generation_pair, remove_paths, scan_doc_dir, sha256_hex_str,
+    sync_dir_best_effort, validate_existing_safe_dir, validate_format_id, validate_original_meta,
+    validate_source_name, verify_committed_generation, verify_existing_regular_file,
+    verify_staged_docx_file, verify_staged_raw_file,
+};
 
 impl RecoveryStore {
     /// Constructs a [`RecoveryStore`] rooted at `recovery_dir` after validating `config`.

@@ -1,4 +1,23 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeMap, ContentControlKind, ContentControlSummary,
+    ContentControlValue, DataBindingSpec, FormValidationRule, InsertSdtArgs, MAX_INLINE_DEPTH,
+    MAX_SDT_WALK_DEPTH, NodeId, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, OoxmlSignatureProvider, PartId, PartIndex, ResolvedBindingTargets,
+    ResolvedDataBinding, SdtContentUpdate, SdtPropsUpdateArgs, SdtTypeTag, StoreRejection,
+    TreeDocOp, WmlBuilder, XPathTarget, XmlNamespace, apply_duplicate_repeating_section_item,
+    apply_insert_content_control_block, apply_insert_content_control_inline,
+    apply_insert_repeating_section_item, apply_remove_content_control,
+    apply_remove_repeating_section_item, apply_reorder_repeating_section_item,
+    apply_set_content_control_properties, apply_set_content_control_value,
+    build_updated_sdt_content, classify_sdt_type, clear_showing_plc_hdr, elem_utf16_len,
+    evaluate_xpath_targets, find_element_indexed, find_picture_alt_in_elem, find_sdt_pr,
+    is_non_form_gallery_sdt, is_ppr, is_signature_sdt, is_skipped_inline,
+    is_transparent_inline_wrapper, parse_data_binding, parse_prefix_mappings, parse_sdt_form_props,
+    parse_xpath, project_final_paragraph_text, read_placeholder_text, read_sdt_kind_and_meta,
+    resolve_custom_xml_parts, resolve_dropdown_display, sdt_contains_picture_blip,
+    sdt_content_index, set_or_clear_showing_plc_hdr, update_checkbox_pr, update_date_pr_full_date,
+    validate_form_field_value, validate_insert_sdt_args,
+};
 
 pub(super) fn elem_has_block_children(elem: &OoxmlElement) -> bool {
     elem.children

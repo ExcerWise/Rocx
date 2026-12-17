@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    CharGridSpec, CompatibilityProfile, CompatibilityRule, Cow, DEFAULT_FONT_FAMILY,
+    FontFallbackSpec, HyphenationSettings, HyphenationWordOptions, LanguageTag, LayoutError,
+    LineBuildCtx, LineSplitInputs, ParagraphAlignment, PositionedRunKind, ResolvedParagraphStyle,
+    ResolvedRunStyle, Script, ShapedRun, ShapingOptions, SplitTextOutcome, TabStopAlignment,
+    TextAtom, TextMeasurer, UnicodeScript, VerticalAlign, VerticalLayoutMode, VerticalOrientation,
+    VerticalRunOrientation, apply_cjk_and_space_adjustments, cjk_boundary_gap,
+    collect_space_utf16_offsets, contains_rtl_char, effective_line_alignment,
+    extract_hyphenatable_word, line_atoms_trimmed_and_spaces_w, measure_text_spaces_w,
+    measurer_space_pt, resolve_char_run_orientation, scan_linebreaks_for_split,
+    uax50_vertical_orientation,
+};
 
 pub(super) fn should_trigger_auto_hyphen(
     ctx: &LineBuildCtx<'_>,

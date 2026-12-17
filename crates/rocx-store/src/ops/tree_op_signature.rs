@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, ElementMeta, HashSet, MAX_GUARD_DEPTH, NamespaceBinding, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PartId,
+    PartIndex, SdtLockState, StoreRejection, TreeDocOp, XmlNamespace, chart, comments, drawing,
+    fields, formatting, is_valid_xml_text, is_xml_ncname, links, media_ole, review, sdt, section,
+    table, text,
+};
 
 /// Executes one `TreeDocOp` against `pkg` and `target_part`.
 pub(crate) fn apply_tree_op_with_signature_provider(

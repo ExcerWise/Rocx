@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    BTreeMap, BlockBox, CommentThread, EditorSession, InlineSpacerBox, InlineSpacerKind,
+    MAX_INLINE_WALK_DEPTH, MarkupFilter, MarkupViewMode, NodeId, NodeKind, OoxmlElement, OoxmlNode,
+    PageLayout, ParagraphBox, PartId, RevSpan, RevWalkState, XmlNamespace, find_element_in_part,
+};
 
 pub(super) fn select_comment_span_range(
     session: &EditorSession,

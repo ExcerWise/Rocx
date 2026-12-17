@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    BTreeSet, BibAuthor, BibSource, BibSourceType, CitationStyle, CommandError, EditorSession,
+    LifecycleOp, PartUpdateTarget, StoreRejection, StoryScope, TransactionOptions, TreeDocOp,
+    Value, check_target_node_editable, collect_bibliography_sdt_ops, ensure_selection_editable,
+    find_element_in_part, format_bibliography_entries_from_store, is_xml_safe, json,
+    localized_reason, obj_or_empty, opt_bool, opt_node_id, opt_str, opt_usize,
+    read_bibliography_from_package, reject_unknown_keys, req_str, u32_to_usize,
+};
 
 pub(super) fn bib_author_to_json(author: &BibAuthor) -> Value {
     json!({

@@ -261,11 +261,11 @@ impl ObjectNavigatorModel {
     }
 }
 
-mod object_navigator;
+mod object_navigator_operations;
 #[cfg(test)]
-pub(crate) use self::object_navigator::scan_body_field_instructions;
+pub(crate) use self::object_navigator_operations::scan_body_field_instructions;
 
-pub use self::object_navigator::{
+pub use self::object_navigator_operations::{
     collect_object_navigator, compute_heading_word_char_stats, jump_to_navigator_object,
 };
 

@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, FieldEvalCtx, FldCharKind, InlineToken, NumberFormat, PositionedRunKind,
+    ResolvedInlinePiece, ResolvedRunStyle, SimpleFieldInput, derive_initials_from_name,
+    format_numeric_picture,
+};
 
 pub(super) fn evaluate_username_field(
     override_name: Option<&str>,

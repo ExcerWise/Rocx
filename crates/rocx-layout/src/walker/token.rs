@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    Arc, FldCharKind, InlineBreakKind, InlineInheritedState, InlineToken, InlineWalkContext,
+    MAX_INLINE_DEPTH, MarkupViewMode, MceScope, NodeId, NodeKind, OoxmlElement, OoxmlNode,
+    ResolvedRunStyle, RevisionDecoration, RevisionKind, RubyAlign, RubyRunPart, RubyWalkData,
+    block_revision_kind, collect_plain_text_shallow, find_wml_child, on_off_is_true,
+    parse_legacy_ff_data, parse_ruby_pr_elem, pict_has_absolute_shape, rev_author_visible,
+};
 
 impl<'a> InlineWalkContext<'a> {
     pub(super) fn push_tab_token(

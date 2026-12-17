@@ -1,4 +1,4 @@
-use super::*;
+use super::{Arc, CropRectFraction, Deserialize, PartId, RgbColor, Serialize};
 
 /// Pattern preset parsed from `<w:shd w:val="..."/>` for non-solid hatches and stripes.
 #[repr(u8)]

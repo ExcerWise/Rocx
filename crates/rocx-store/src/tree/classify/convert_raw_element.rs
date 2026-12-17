@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, BuildCtx, CONTENT_CONTROL_INVALID_PARENTS, ConvertedAttrs, DrawingParentContext,
+    ElementMeta, HashSet, ImportWarning, ImportWarningKind, NamespaceScope, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlAttributeKind, OoxmlElement, OoxmlNode,
+    OoxmlPart, OoxmlText, PIC_NS, PROPERTY_REVISION_PARENTS, PartId, PrefixTag, RawXmlAttr,
+    RawXmlElement, RawXmlNode, RetainedChild, StoreError, WarningCollector, XmlNamespace,
+    fld_char_attributes_valid, is_valid_xml_text, is_xml_ncname, note_kind_compatible,
+    repaired_children, schema_attribute_value, stays_generic_under, valid_known_kind,
+    validate_drawing_node, validate_qname_attribute_values,
+};
 
 pub(super) fn resolve_drawing_candidate(
     ns: &XmlNamespace,

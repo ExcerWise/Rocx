@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    AbstractNumDef, Arc, BTreeMap, BTreeSet, CompatibilityProfile, CompatibilityRule,
+    MAX_LIST_VALUE, MAX_NUM_STYLE_LINK_HOPS, MAX_STYLE_ID_LEN, MultiLevelType, NumberFormat,
+    NumberingCounterSnapshot, NumberingLevel, NumberingResolver, NumberingSuffix, OoxmlElement,
+    OoxmlPackage, PartId, ResolvedListItem, ResolvedPicBullet, ResolvedRunStyle, StyleCascade,
+    TargetMode, compute_explicit_numbering_tab_stop, compute_numbering_tab_stop,
+    find_numbering_part, format_marker_text, lvl_restart_trigger_ilvl, parse_numbering_root,
+};
 
 impl NumberingResolver {
     /// Parses `word/numbering.xml` (resolved via `REL_TYPE_NUMBERING` or fallback path) and

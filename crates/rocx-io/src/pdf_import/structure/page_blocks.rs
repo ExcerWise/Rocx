@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    BORDERLESS_ALIGN_TOL_PT, BTreeMap, CancellationToken, DocBlock, DocImage, DocParagraph,
+    ExtractedGlyphSpan, ExtractedPage, ImportWarning, ImportWarningKind, IndexedSpan, IoError,
+    MAX_XY_CUT_DEPTH, MIN_COLUMN_GUTTER_PT, PageRegionKind, PageRegionOutput, PendingBlockKind,
+    PositionedBlock, RegionBox, RegionLines, RegionSplitCtx, StructuredDocument, classify_heading,
+    cluster_indexed_spans_into_baseline_lines, cluster_spans_into_lines, collect_heading_tiers,
+    detect_ruled_tables, detect_whitespace_tables_in_lines, merge_region_lines_into_paragraphs,
+};
 
 /// Reconstructs reading-order paragraphs, headings, and image blocks from extracted PDF pages.
 ///

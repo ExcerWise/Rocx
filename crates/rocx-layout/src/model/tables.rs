@@ -1,4 +1,6 @@
-use super::*;
+use super::{
+    Arc, BlockBox, BorderBox, NodeId, PartId, RevisionDecoration, ShadingBox, TextDirection,
+};
 
 /// Laid-out table fragment (forward-extensible for Task 6).
 #[derive(Debug, Clone, PartialEq)]

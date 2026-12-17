@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, Serialize};
 
 /// Page-coordinate bounding rectangle for [`RedactionTarget::PageRect`] (`redact.addRect`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

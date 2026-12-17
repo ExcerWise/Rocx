@@ -1,4 +1,20 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, ImpactClass, MAX_PAGE_SIZE_TWIPS, NodeId, NodeIdAllocator,
+    NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId, PartIndex, RevisionMeta,
+    SetTableCellPropsArgs, SetTableRowPropsArgs, StoreRejection, TableMatrix, TablePropsArgs,
+    TrackedContCellSpec, TrackedTableCellPropertiesSpec, TrackedTablePropertiesSpec,
+    TrackedTableRowPropertiesSpec, VMergeKind, WmlBuilder, XmlNamespace, ancestor_sdt_lock,
+    attach_cell_merge_elem, attach_tc_pr_change, build_merged_anchor_blocks, cell_blocks,
+    clone_subtree_fresh_ids, commit_part_to_package, contains_section_mark,
+    convert_cell_paragraphs_to_del, convert_cell_paragraphs_to_del_with_marks,
+    find_element_indexed, find_tbl_grid, find_tbl_pr, find_tc_pr, find_tr_pr,
+    is_meaningful_cell_block, mutate_row_element_props, mutate_single_cell_props,
+    mutate_tbl_pr_for_args, read_tracking_settings, replace_cells_in_tr, replace_element_in_part,
+    replace_tbl_grid, require_table_editable_for_tracked, sequential_meta, sort_property_children,
+    subtree_has_locked_sdt, sum_grid_width, update_tc_pr, update_tr_pr, validate_cell_props_args,
+    validate_merge_rectangle, validate_row_props_args, validate_table_props_args,
+    with_tc_w_and_span,
+};
 
 pub(super) fn build_tracked_continuation_cell(
     cell: &Arc<OoxmlElement>,

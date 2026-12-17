@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, BookmarkAllocator, CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER,
+    ChapterRemapCtx, ElementMeta, MAX_WALK_DEPTH, MergedSubdocBlocks, NamespaceBinding,
+    NodeIdAllocator, NodeKind, NoteKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, OoxmlText, PackageInvariantCode, PartId, REL_TYPE_CHART, REL_TYPE_DIAGRAM_COLORS,
+    REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING, REL_TYPE_DIAGRAM_LAYOUT,
+    REL_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_FOOTER, REL_TYPE_HEADER, REL_TYPE_HYPERLINK, StoreError,
+    TargetMode, WmlBuilder, XmlNamespace, add_relationship, ensure_part, ensure_raw_part,
+    find_body, is_payload_relationship_type, map_rej_to_store_err, merge_subdoc_bibliography,
+    merge_subdoc_comments, merge_subdoc_notes, merge_subdoc_numbering, merge_subdoc_styles,
+    part_name_key, remap_cloned_element, remove_part, remove_relationship, upsert_sect_child,
+};
 
 pub(super) fn clone_sect_children(
     base_sect: Option<&OoxmlElement>,

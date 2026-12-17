@@ -1,4 +1,19 @@
-use super::*;
+use super::{
+    Arc, AuthorColorIndex, MAX_MCE_DEPTH, MAX_TABLE_CELLS, MAX_TABLE_COLS, MAX_TABLE_ROWS,
+    MarkupCatalog, MarkupFilter, MarkupViewMode, MceContext, MceScope, NodeKind, OoxmlElement,
+    OoxmlNode, ParsedCell, ParsedRow, ParsedTable, PartId, RawCell, RawRow, RevisionKind,
+    RowBuildCtx, RowRevInput, RowRevOutcome, RowStyleTuple, StoryTable, TableLookFlags,
+    TablePassServices, TblWidth, UnwrapCtx, UnwrappedElem, XmlNamespace, block_revision_kind,
+    collect_raw_rows, effective_tbl_pr_ex_for_mode, effective_tbl_pr_for_mode,
+    effective_tc_pr_for_mode, effective_tc_pr_for_mode_arc, effective_tr_pr_for_mode,
+    elem_author_opt, find_tbl_grid, find_tbl_pr, find_wml_child, find_wml_child_arc,
+    infer_framed_table_float_spec, last_wml_child, parse_cell_spacing_elem, parse_margin_container,
+    parse_tbl_p_pr, parse_width_elem, propagate_vmerge_bottom_borders, read_bidi_visual,
+    read_grid_skip, read_is_fixed_layout, read_raw_grid_span, read_row_height, read_table_align,
+    read_table_cell_spacing, read_table_indent, read_table_width, read_tbl_grid,
+    read_tbl_text_attr, read_tr_flag, read_vmerge, resolve_all_cell_borders, resolve_vmerge_groups,
+    rev_author_visible, walk_table_cell_blocks_with_scope_for_mode, wml_attr,
+};
 
 pub(in super::super) fn parse_table_structure(
     story: &StoryTable,

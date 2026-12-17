@@ -1,4 +1,20 @@
-use super::*;
+use super::{
+    AddressBlockArgs, Arc, BTreeMap, BatchEvalRuntime, BatchRecordCtx, GreetingLineArgs,
+    InstrPiece, MAX_MAIL_MERGE_ROWS, MAX_MAIL_MERGE_XML_DEPTH, MAX_MATERIALIZED_BODY_BLOCKS,
+    MailMergeBatchOptions, MailMergeDataset, MailMergeError, MailMergeFieldMapData,
+    MailMergeRecordArtifact, MailMergeSeparateDocxResult, MailMergeSingleDocxResult,
+    MaterializedRecordOutcome, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, OoxmlText, PartId, REL_TYPE_FOOTER, REL_TYPE_HEADER, RawXmlElement, RawXmlNode,
+    TargetMode, WarningCollector, WmlBuilder, append_materialized_runs, build_ooxml_part,
+    build_section_break_paragraph, clone_elem_fresh, clone_node_fresh_and_remap,
+    clone_section_hf_parts_if_needed, collect_element_text, ensure_part,
+    evaluate_batch_field_instr, evaluate_conditional_with_nested, extract_run_rpr,
+    find_first_run_rpr, find_fld_char_type, find_matching_fld_end, is_mail_merge_field_instr,
+    is_mail_merge_keyword, max_bookmark_id_in_part, read_mail_merge_settings,
+    replace_body_children, resolve_instr_pieces, resolve_merge_field_in_record,
+    run_has_fld_char_begin, span_contains_mail_merge_field, split_body_blocks_and_sect_pr,
+    validate_package_invariants, wml_attr_val, write_mail_merge_settings,
+};
 
 pub(super) fn lookup_mapped_column<'a>(
     field_map: &'a [MailMergeFieldMapData],

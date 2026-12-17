@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, CONTENT_TYPE_OLE_OBJECT, EXECUTABLE_BLOCKLIST_EXTENSIONS, ElementMeta,
+    EmbeddedObjectKind, INERT_OLE_ALLOWLIST_EXTENSIONS, ImpactClass, InlineInsertOptions,
+    MACH_O_MAGICS, MAX_EMBEDDED_OBJECT_BYTES, MAX_FILENAME_BYTES, MAX_LABEL_CHARS,
+    MAX_PROG_ID_CHARS, MAX_URL_BYTES, MediaExtMeta, NamespaceBinding, NodeIdAllocator, NodeKind,
+    OLE_OFFICE_NS, OleInsertArgs, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, PartId,
+    PartIndex, PrefixTag, REL_TYPE_OLE_OBJECT, ROCX_EXT_NS, ROCX_MEDIA_EXT_URI, RelsAttrBuilder,
+    ResourceLimits, StoreRejection, TargetMode, WmlBuilder, XmlNamespace, a_elem, add_relationship,
+    allocate_unique_doc_pr_id, commit_part_to_package, ensure_ns_bindings_if_absent,
+    ensure_raw_part, insert_inline_nodes_at_offset, is_valid_xml_text, map_store_err,
+    part_exists_case_insensitive, push_unique_part, relative_media_target, rels_part_for,
+    replace_element_in_part, require_paragraph_editable, sanitize_hyperlink_url, unprefixed_attr,
+};
 
 /// Returns `true` when `bytes` begins with an executable binary or script signature (`MZ`, `ELF`, Mach-O, shebang).
 #[must_use]

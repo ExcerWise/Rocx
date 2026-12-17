@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    BreakOpportunity, CjkLocale, CompatibilityRule, ConsumedLineStep, LayoutError, LineAtom,
+    LineBuildCtx, ResolvedParagraphStyle, ResolvedRunStyle, Script, SplitTextOutcome, TextAtom,
+    TrimmedWidthAcc, UnicodeScript, VerticalLayoutMode, cjk_boundary_gap, effective_run_font_size,
+    initial_line0_cursor_offset, is_ea_opening_punct, is_ea_overflow_punct, is_east_asian_script,
+    is_mid_hangul_word_break, linebreaks, measure_text_advance, note_ref_run_style,
+    note_separator_rule_width, resolve_note_ref_label,
+};
 
 pub(super) fn is_cjk_kinsoku_candidate_char(ch: char) -> bool {
     is_east_asian_script(ch.script())

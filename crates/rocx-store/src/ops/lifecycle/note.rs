@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, ElementMeta, HashSet, LifecycleSummary, MAX_INLINE_DEPTH, NamespaceBinding, NodeId,
+    NodeIdAllocator, NodeKind, NoteKind, NotePosition, NotePropsArgs, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, PartId, PartIndex, PrefixTag, StoreRejection, StoryScope, TargetMode,
+    WmlBuilder, XmlNamespace, add_relationship, ancestor_sdt_lock, clone_subtree_fresh_ids,
+    default_sect_pr, elem_utf16_len, ensure_part, find_body, find_element_indexed, is_ppr, is_rpr,
+    is_skipped_inline, is_transparent_inline_wrapper, map_store_err, note_element_names,
+    note_part_meta, parse_i32_bytes, push_unique_part, rels_part_for, replace_element_in_part,
+    require_paragraph_editable, sdt_content_index, sect_child, split_paragraph_runs_at,
+    subtree_has_revision_markup, update_section_at, update_settings_element_with,
+    upsert_sect_child, validate_inline_plain_text,
+};
 
 pub(crate) fn resolve_notes_part_id(pkg: &OoxmlPackage, note_kind: NoteKind) -> Option<PartId> {
     let main_id = pkg.main_part_id();

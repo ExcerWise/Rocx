@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, BookmarkAllocator, CONTENT_TYPE_COMMENTS,
+    CONTENT_TYPE_COMMENTS_EXTENDED, CONTENT_TYPE_COMMENTS_EXTENSIBLE, CONTENT_TYPE_COMMENTS_IDS,
+    ChapterRemapCtx, CommentParaMaps, ExtractedRefs, MAX_COMMENT_THREAD_DEPTH,
+    MAX_COMMENT_THREAD_ITERS, MAX_WALK_DEPTH, MoveRangeScan, NodeIdAllocator, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, REL_TYPE_COMMENTS,
+    REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE, REL_TYPE_COMMENTS_IDS,
+    ReviewRangeTracker, StoreError, VecDeque, WmlBuilder, adapt_element_fresh,
+    attach_missing_bindings, attr_upper_by_local, collect_elem_para_ids,
+    collect_extracted_refs_from_elem, copy_selected_owner_relationships,
+    ensure_comments_target_part, ensure_numbering_part, ensure_part,
+    insert_abstract_and_num_in_order, insert_abstract_only, is_subdoc_elem, merge_root_bindings,
+    remap_cloned_element, resolve_main_related_part_id, resolve_numbering_part_id,
+};
 
 pub(super) fn add_comment_thread_edge(adj: &mut BTreeMap<String, Vec<String>>, a: &str, b: &str) {
     if a.is_empty() || b.is_empty() || a == b {

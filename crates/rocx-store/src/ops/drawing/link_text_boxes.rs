@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, ImpactClass, MAX_LINKED_TEXTBOX_CHAIN, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex,
+    ShapePresetKind, ShapeStrokeDash, ShapeStylePatch, ShapeTextInsets, ShapeUpdateSpec,
+    ShapeVerticalAnchor, StoreRejection, TxbxChainGraph, ValidatedShapeColors, WmlBuilder,
+    XmlNamespace, a_elem, build_shape_fill_node, build_txbx_content_paragraphs,
+    clone_subtree_fresh_ids, commit_part_to_package, ensure_shape_ns_bindings, is_dml_named,
+    is_ppr, is_valid_xml_text, normalize_rgb_hex, parse_i64_bytes, remove_unprefixed_attr,
+    replace_element_in_part, require_editable_drawing, unprefixed_attr, upsert_unprefixed_attr,
+    validate_insets, validate_stroke_width_emu, wps_elem,
+};
 
 pub(super) fn find_first_wsp(elem: &OoxmlElement) -> Option<&OoxmlElement> {
     let mut stack = vec![elem];

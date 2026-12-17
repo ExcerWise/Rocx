@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    ACCEPTED_RUN_PROPERTIES, BTreeSet, ClipBlock, ClipDocument, ClipInline, ClipLink,
+    ClipParagraph, CommandError, DocumentSelection, EditorSession, MAX_INLINE_DEPTH,
+    MaterializeConfig, NodeId, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlProperty,
+    OrderedSelection, ParagraphOffsetMap, PartId, PasteMode, StoreRejection, StoryScope,
+    TrackedAuthoringConfig, TrackedAuthoringEngine, TrackedDeleteView, TransactionOptions,
+    TreeDocOp, TreePackageStore, XmlNamespace, collect_story_paragraphs,
+    delete_non_collapsed_in_store, extract_run_d8_props_at_offset, find_element_in_part,
+    insert_clip_table, is_skipped_visible_elem, parse_plain_text, project_final_paragraph_text,
+    render_plain_text, story_part, story_part_id, upsert_prop,
+};
 
 pub(super) fn flatten_doc_to_plain(doc: &ClipDocument) -> Result<ClipDocument, CommandError> {
     let plain = render_plain_text(doc)?;

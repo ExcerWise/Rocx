@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    ACCEPTED_RUN_PROPERTIES, ADDITIVE_RUN_PROPERTIES, Arc, BTreeMap, ElementMeta,
+    FontVariationCoord, HashSet, MAX_VARIATION_AXES, NodeIdAllocator, NodeKind, OoxmlAttribute,
+    OoxmlElement, OoxmlNode, OoxmlProperty, OpenTypeFeatureSettings, OpenTypeLigatures,
+    OpenTypeNumForm, OpenTypeNumSpacing, PrefixTag, ROCX_EXT_NS, RunLanguageSpec, StoreRejection,
+    TypographyPrefixes, WmlBuilder, XmlNamespace, find_rpr, is_rpr, is_valid_xml_text,
+    property_order_rank, remove_wml_attr, subtree_has_revision_markup, upsert_wml_attr,
+    validate_ncname, validate_non_empty_xml,
+};
 
 pub(crate) fn validate_properties(
     properties: &[OoxmlProperty],

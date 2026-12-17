@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER, MailMergeError, NodeIdAllocator,
+    NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId,
+    REL_TYPE_FOOTER, REL_TYPE_HEADER, TargetMode, WmlBuilder, add_relationship, ensure_part,
+    parse_i64_bytes, rels_attr_id, wml_attr_val,
+};
 
 pub(super) fn max_bookmark_id_in_part(part: &OoxmlPart) -> i64 {
     let mut max_id = 0i64;

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, PathBuf, Serialize, VersionKind, camel_version_kind};
 
 /// Metadata describing a local profile version snapshot returned by version history operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

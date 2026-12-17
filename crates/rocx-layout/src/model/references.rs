@@ -1,4 +1,4 @@
-use super::*;
+use super::{Arc, DrawingBox, NodeId, PartId};
 
 /// Anchored float placement record (populated in full by Task 8).
 #[derive(Debug, Clone, PartialEq)]

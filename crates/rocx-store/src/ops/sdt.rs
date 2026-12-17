@@ -270,8 +270,8 @@ use self::kind_pr_elem::{
     w14_elem,
 };
 
-mod sdt;
-use self::sdt::{
+mod sdt_operations;
+use self::sdt_operations::{
     apply_insert_content_control_block, apply_insert_content_control_inline,
     build_updated_sdt_content, check_sdt_non_overlapping, check_signature_sdt_target,
     classify_sdt_type, find_sdt_pr, is_block_level_sdt, validate_insert_sdt_args,

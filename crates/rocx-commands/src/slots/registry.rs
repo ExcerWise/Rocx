@@ -1,4 +1,4 @@
-use super::*;
+use super::{ContextKind, SlotDescriptor, SlotDispatchKind, SlotShape, slot};
 
 /// Complete static table of all Phase 1 chrome slots shared by Modern Ribbon and Classic Chrome.
 pub const SLOT_REGISTRY: &[SlotDescriptor] = &[

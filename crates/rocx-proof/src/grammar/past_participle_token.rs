@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    BRAND_MIXED_CASE_ALLOWLIST, FlattenedParagraph, NodeId, ProofCategory, ProofSeverity,
+    ProofSpan, ProofSpanRequest, Range, SpanishQuoteState, WORDY_PHRASES, WordToken,
+    capitalize_first, is_excluded, is_horizontal_whitespace_only, push_span,
+};
 
 pub(super) fn mixed_case_suggestions(word: &str, lower: &str) -> Option<Vec<String>> {
     if word.chars().count() < 2 || !word.chars().all(char::is_alphabetic) {

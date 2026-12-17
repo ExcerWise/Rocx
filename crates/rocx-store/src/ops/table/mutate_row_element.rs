@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, HashSet, ImpactClass, MAX_TWIPS_SIGNED, NodeId, NodeIdAllocator,
+    NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, Ordering, PartId, PartIndex,
+    SetTableCellPropsArgs, SetTableColumnPropsArgs, SetTableRowPropsArgs, SortKeyValue,
+    StoreRejection, TableCellVerticalAlignment, TableMatrix, TableRowHeightRule,
+    TableSortDirection, TableSortSpec, TableSortType, TableWidthUnit, VMergeKind, WmlBuilder,
+    ancestor_sdt_lock, build_cell_margins_elem, build_width_elem, collect_cell_text,
+    commit_part_to_package, find_element_indexed, replace_cells_in_tr, replace_element_in_part,
+    replace_tbl_grid, require_table_editable, row_has_tbl_header, subtree_has_revision_markup,
+    update_cell_paragraphs_h_align, update_tc_pr, update_tr_pr, validate_and_mutate_cells,
+    validate_margins_spec, validate_table_width, with_tc_v_align,
+};
 
 pub(crate) fn validate_row_props_args(
     args: &SetTableRowPropsArgs<'_>,

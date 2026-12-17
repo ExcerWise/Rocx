@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    LossScanState, MAX_WALK_DEPTH, MarkdownLossCategory, MarkdownSaveInspection, MceScope,
+    NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES,
+    XmlNamespace, find_related_or_fallback_part, find_sdt_content, find_wml_child, find_wml_val,
+    has_visible_bottom_border, heading_level_from_style_label, inspect_table_pr, inspect_table_row,
+    is_mono_font, is_omml_elem, is_transparent_block_wrapper, parse_num_pr_element, part_name_key,
+};
 
 /// Inspects `pkg` before saving as Markdown to report unsupported styles and formatting.
 #[must_use]

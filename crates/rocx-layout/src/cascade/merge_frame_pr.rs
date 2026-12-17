@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, BorderEdgeName, BorderEdgeWrite, CNF_ATTRS, CNF_VAL_BITS, DocDefaults,
+    DropCapLayoutSpec, DropCapMode, DropCapSpec, FrameAlign, FrameHAnchor, FrameHeightRule,
+    FrameVAnchor, FrameWrap, LegacyTableFilter, MAX_BORDER_SPACE_PT, MAX_BORDER_WIDTH_PT,
+    MAX_STYLE_ID_LEN, OoxmlElement, OoxmlProperty, RUN_FLAG_CS_LANE_APPLIED, ResolvedBorderEdge,
+    ResolvedFramePr, ResolvedRunStyle, RgbColor, ShadingPattern, ShadingPatternSpec, StyleKind,
+    StyleXmlExtras, TABLE_CONDITION_PRECEDENCE, TOGGLE_BIT_B, TOGGLE_BIT_I, TabEdit,
+    TabStopAlignment, TabStopLeader, TableCellStyleContext, TableStyleRegion, ThemeCatalog,
+    XmlNamespace, find_wml_child, on_off_str, parse_margin_container, parse_positive_u32_attr,
+    parse_twips_measure, parse_w14_text_effects, read_rpr_opentype, read_rpr_variations, set_flag,
+};
 
 pub(super) fn apply_tbl_look_attr(elem: &OoxmlElement, name: &str, target: &mut bool) {
     if let Some(raw) = elem.wml_attr(name) {

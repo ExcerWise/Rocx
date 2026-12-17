@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Angle60k, Arc, BevelPreset3d, CameraPreset3d, EMU_PER_PT, EffectHashSink, EffectRectAlign,
+    GradientStop, LightRig3d, MAX_EFFECT_3D_PT, MAX_EFFECT_CONTOUR_PT, MAX_EFFECT_DIST_PT,
+    MAX_EFFECT_OUTLINE_PT, MAX_EFFECT_RADIUS_PT, MAX_GRADIENT_STOPS, MAX_WARP_ADJ_MAGNITUDE,
+    MaterialPreset3d, OoxmlElement, OoxmlNode, ParsedGradient, Percentage1000, RgbColor,
+    ShapeEffectsSpec, TextBevelSpec, TextEffectsSpec, TextFillEffect, TextGlowEffect,
+    TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineEffect, TextOutlineFill,
+    TextOutlineJoin, TextProps3dEffect, TextReflectionEffect, TextScene3dEffect, TextShadowEffect,
+    TextWarpPreset, TextWarpSpec, ThemeCatalog, ThemeFmtEffectStyle, XmlNamespace,
+    parse_color_element, parse_color_entry,
+};
 
 /// Converts a theme `<a:effectStyle>` into a [`ShapeEffectsSpec`] substituting `phClr`.
 pub(crate) fn shape_effects_from_fmt_style(

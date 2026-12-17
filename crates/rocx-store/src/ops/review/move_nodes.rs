@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, CustomXmlResolveState, ImpactClass, MAX_REVIEW_DEPTH,
+    MergeMode, MoveReplaceCtx, MoveTrackedRangeReq, NodeId, NodeIdAllocator, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex, ResolveRevisionsCfg,
+    RevisionMeta, RevisionSelection, StoreRejection, WmlBuilder, ancestor_sdt_lock,
+    clone_subtree_fresh_ids, collect_subtree_ids, commit_part_to_package, convert_run_to_deleted,
+    elem_utf16_len, find_element_indexed, find_tc_pr, find_tr_pr, is_inline_descent_wrapper,
+    is_ins_or_moveto_wrapper, is_ppr, is_rpr, is_run_like, is_skipped_inline, is_story_xml_part,
+    is_transparent_inline_wrapper, read_tracking_settings, replace_element_in_part,
+    require_paragraph_editable_with_revisions, resolve_element_revisions, sdt_content_index,
+    split_container_at_mode, split_paragraph_runs_at_tracked, subtree_has_locked_sdt,
+    update_field_depth_run, validate_non_empty_xml,
+};
 
 pub(super) fn apply_accept_or_reject_revisions(
     pkg: &mut OoxmlPackage,

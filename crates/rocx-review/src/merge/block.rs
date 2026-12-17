@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    BaseBlockStatus, BlockKind, ComparableBlock, DiffOp, EditSide, EmitParaRunCtx,
+    MergeConflictPolicy, MergeContext, MergeStoryParts, NodeId, NodeIdAllocator, NodeKind,
+    OoxmlElement, OoxmlNode, PartId, ReviewError, SideBlocks, SourceSide, StoryEmitSink,
+    TokenEditSpan, clone_fresh_ids, emit_matched_pair, merge_paragraph_three_way,
+    merge_table_three_way, wrap_deleted_block, wrap_inserted_block,
+};
 
 pub(super) fn emit_merged_base_block(
     ctx: &mut MergeContext,

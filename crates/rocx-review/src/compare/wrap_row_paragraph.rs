@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, BlockKind, ComparableBlock, DiffOp, EmitParaRunCtx, FingerprintCtx,
+    MAX_COMPARE_BLOCKS, MAX_DIFF_EDIT_STEPS, MAX_HUNK_DP_CELLS, MAX_RECURSION_DEPTH,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, ParaDiffResult, ParsedTable, PropDiffInput,
+    ReviewError, SideCompareCtx, bounded_myers_diff, build_diffed_prop_container,
+    clean_prop_children, clone_fresh_ids, clone_orig_to_deleted, clone_revised_subtree,
+    collect_clean_revised_prop_nodes, diff_paragraph, diff_table, elem_fingerprint_with_ctx,
+    sort_prop_children,
+};
 
 pub(super) fn collect_block_text_tokens(
     elem: &OoxmlElement,

@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    BTreeMap, BlockBox, MIN_TABLE_COL_WIDTH_PT, NodeId, NodeKind, OoxmlElement, OoxmlNode,
+    OoxmlPart, TABLE_HOVER_MARGIN_PX, TABLE_INSERTER_SIZE_PX, TableBox, TableColumnBorderHandle,
+    TableDividerSegment, TableHandleKind, TableInserterPill, TableOverlayHandles,
+    TableRowBorderHandle, XmlTableMeta, find_element_in_part, project_final_paragraph_text,
+};
 
 pub(super) fn extract_xml_table_meta(table: &TableBox, part: Option<&OoxmlPart>) -> XmlTableMeta {
     if let Some(p) = part

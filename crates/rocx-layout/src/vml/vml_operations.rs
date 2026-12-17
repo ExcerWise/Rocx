@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, CropRectFraction, GradientStop, LineEndArrowSpec, OoxmlElement, OoxmlNode,
+    OoxmlPackage, PartId, Rect, ResolvedVmlElements, RgbColor, ShapeAppearance, ShapeFill,
+    ShapeStrokeDash, ShapeSubpath, TextOutlineCap, TextOutlineCompound, TextOutlineDash,
+    TextOutlineJoin, VmlDashSpec, VmlFormulaEnv, VmlGeomBuild, VmlLeafSizeCtx, VmlPathParser,
+    any_rel_attr, attr_str, build_vml_arc_geom, build_vml_curve_geom, build_vml_line_geom,
+    build_vml_polyline_geom, build_vml_shape_geom, parse_css_length_pt, parse_vml_color,
+    resolve_rel_target,
+};
 
 pub(super) fn attr_ci<'a>(el: &'a OoxmlElement, local: &str) -> Option<&'a str> {
     attr_str(el, local).or_else(|| {

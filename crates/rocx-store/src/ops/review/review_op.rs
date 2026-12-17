@@ -1,4 +1,21 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, ImpactClass, InsertTableCellTrackedReq, MAX_REVIEW_DEPTH,
+    MoveTrackedRangeReq, NodeId, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlText, PartId, PartIndex, RevisionMeta, StoreRejection,
+    TrackedDelCtx, TrackedParagraphPropsInput, TrackedParagraphTarget, TreeDocOp, WmlBuilder,
+    XmlNamespace, apply_accept_or_reject_revisions, apply_delete_table_cell_tracked,
+    apply_delete_table_row_tracked, apply_delete_tracked_range, apply_insert_table_cell_tracked,
+    apply_insert_table_row_tracked, apply_join_paragraphs_tracked, apply_merge_table_cells_tracked,
+    apply_move_tracked_range, apply_set_paragraph_properties_tracked,
+    apply_set_run_properties_tracked, apply_set_table_cell_properties_tracked,
+    apply_set_table_column_widths_tracked, apply_set_table_properties_tracked,
+    apply_set_table_row_properties_tracked, apply_split_paragraph_tracked, clone_subtree_fresh_ids,
+    collect_subtree_ids, commit_part_to_package, elem_utf16_len, find_rpr,
+    insert_nodes_into_children, is_rpr, is_run_like, is_skipped_inline,
+    is_transparent_inline_wrapper, replace_element_in_part,
+    require_paragraph_editable_with_revisions, sdt_content_index, split_paragraph_runs_at_tracked,
+    update_settings_element_with, validate_inline_plain_text,
+};
 
 /// Applies one tracked-changes or tracking-mode [`TreeDocOp`].
 pub(crate) fn apply_review_op(

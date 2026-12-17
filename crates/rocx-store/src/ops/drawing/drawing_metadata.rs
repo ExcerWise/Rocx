@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, DrawingMetadataArgs, DrawingTransformArgs, ElementMeta,
+    HyperlinkUpdateCtx, ImageColorMode, ImageEffectsSpec, ImpactClass, NamespaceBinding, NodeId,
+    NodeIdAllocator, NodeKind, OPACITY_SCALE_MAX, OoxmlAttribute, OoxmlElement, OoxmlNode,
+    OoxmlPackage, PartId, PartIndex, PrefixTag, ROCX_EXT_NS, ROCX_IMAGE_ADJUST_EXT_URI,
+    RelsAttrBuilder, StoreRejection, XmlNamespace, a_elem, allocate_unique_doc_pr_id,
+    apply_pr_metadata_attrs, commit_part_to_package, ensure_drawing_ns_bindings, is_dml_named,
+    is_sp_pr_elem, is_valid_xml_text, maybe_gc_hyperlink_rel, parse_i64_bytes,
+    replace_element_in_part, require_editable_drawing, sanitize_hyperlink_url, unprefixed_attr,
+    update_cnv_pr_metadata, update_doc_pr_hyperlink, update_ext_lst_decorative,
+    upsert_unprefixed_attr, validate_non_empty_xml, wp_elem,
+};
 
 pub(super) fn apply_set_drawing_metadata(
     pkg: &mut OoxmlPackage,

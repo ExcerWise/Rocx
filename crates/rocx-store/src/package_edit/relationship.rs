@@ -1,4 +1,19 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, CONTENT_TYPE_ACTIVEX_BIN, CONTENT_TYPE_ACTIVEX_XML,
+    CONTENT_TYPE_DIGITAL_SIGNATURE_CERTIFICATE, CONTENT_TYPE_DIGITAL_SIGNATURE_ORIGIN,
+    CONTENT_TYPE_DIGITAL_SIGNATURE_XML, CONTENT_TYPE_NUMBERING, CONTENT_TYPE_RELS,
+    CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, CONTENT_TYPE_VBA_DATA, CONTENT_TYPE_VBA_PROJECT,
+    CT_SETTINGS_SEQUENCE, ContentTypeIndex, ElementMeta, HashSet, MAX_PACKAGE_RELATIONSHIPS,
+    NamespaceBinding, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart,
+    PackageInvariantCode, PackageKind, PartId, PrefixTag, REL_TYPE_ACTIVEX_CONTROL_BINARY,
+    REL_TYPE_CONTROL, REL_TYPE_DIGITAL_SIGNATURE, REL_TYPE_DIGITAL_SIGNATURE_CERTIFICATE,
+    REL_TYPE_DIGITAL_SIGNATURE_ORIGIN, REL_TYPE_NUMBERING, REL_TYPE_SETTINGS, REL_TYPE_STYLES,
+    REL_TYPE_VBA_DATA, REL_TYPE_VBA_PROJECT, REL_TYPE_VBA_PROJECT_SIGNATURE, Relationship,
+    StoreError, TargetMode, XmlNamespace, allocate_relationship_id, append_relationship_node,
+    empty_rels_part, ensure_part, find_part_key_case_insensitive, find_raw_key_case_insensitive,
+    is_rels_part_id, is_valid_xml_text, is_xml_ncname, part_name_key, pkg_err, rels_part_for,
+    remove_part, remove_relationship_nodes, resolve_internal_target, sync_content_types_bytes,
+};
 
 /// Appends a new OPC relationship under `owner` (or `_rels/.rels`) and returns the minted `rId`.
 pub fn add_relationship(

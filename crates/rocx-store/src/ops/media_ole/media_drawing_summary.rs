@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    AppliedOpSummary, BTreeSet, EmbeddedObjectKind, EmbeddedObjectSummary,
+    EmbeddedObjectUpdateSpec, NodeId, NodeIdAllocator, NodeKind, OLE_OFFICE_NS, OoxmlElement,
+    OoxmlPackage, PartId, PartIndex, ROCX_EXT_NS, StoreRejection, TargetMode, UpdateTarget,
+    XmlNamespace, ancestor_sdt_lock, apply_update_local_media_card, apply_update_ole_object,
+    apply_update_online_media_card, check_payload_bounds_and_magic, escape_xml,
+    find_element_in_part, find_element_indexed, format_byte_size_label, has_revision_ancestor,
+    sanitize_online_media_url, subtree_has_revision_markup, url_host_label,
+};
 
 pub(crate) fn apply_update_embedded_object(
     pkg: &mut OoxmlPackage,

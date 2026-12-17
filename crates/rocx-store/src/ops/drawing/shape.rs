@@ -1,4 +1,19 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeMap, BTreeSet, CompressedImageTarget, DrawingCrop, ImpactClass,
+    InlineInsertOptions, NodeId, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PartId, PartIndex, PrefixTag, REL_TYPE_IMAGE,
+    RelsAttrBuilder, ResourceLimits, ST_POSITIVE_COORDINATE_MAX, ShapeInsertArgs, ShapeInsertSpec,
+    ShapeStrokeDash, ShapeTextInsets, ShapeVerticalAnchor, StoreRejection, TargetMode,
+    ValidatedCompressTarget, WPS_NS, WmlBuilder, XmlNamespace, a_elem, add_relationship,
+    allocate_media_part_id, allocate_unique_doc_pr_id, build_anchor_container, build_doc_pr,
+    collect_blip_rel_ids, commit_part_to_package, ensure_drawing_ns_bindings,
+    ensure_ns_bindings_if_absent, ensure_raw_part, find_element_indexed, gc_removed_drawing_rel,
+    insert_inline_nodes_at_offset, is_valid_xml_text, map_store_err, push_unique_part,
+    relative_media_target, rels_part_for, replace_element_in_part, require_editable_drawing,
+    require_paragraph_editable, resolve_allowlisted_image_mime, rewrite_blips_with_embed,
+    unprefixed_attr, update_blip_fill_crop, validate_emu_dimensions, validate_non_empty_xml,
+    validate_position_spec, validate_wrap_spec, wp_elem,
+};
 
 pub(super) fn collect_media_usage_counts(pkg: &OoxmlPackage) -> BTreeMap<PartId, usize> {
     let mut counts: BTreeMap<PartId, usize> = BTreeMap::new();

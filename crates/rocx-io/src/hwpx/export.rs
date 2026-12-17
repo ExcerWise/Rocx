@@ -272,8 +272,8 @@ use self::export_document_hwpx::{
     parse_wml_u32, resolve_rel_target, rgb_to_hex, warn_loss, warn_loss_kind, wml_on_off,
 };
 
-mod export;
-use self::export::{
+mod export_operations;
+use self::export_operations::{
     export_paragraph, export_story_children, index_notes, render_section_xml, split_body_sections,
 };
 

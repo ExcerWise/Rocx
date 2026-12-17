@@ -1,4 +1,19 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, BorderBox, BorderEdgeKind, CompatibilityProfile, CompatibilityRule, DocGridType,
+    FormattingMarkKind, GlyphPositionSlot, JustificationSlot, LEADER_GLYPH_CAP, LayoutError,
+    LineAlignSpec, LineAlignTargets, LineAtom, LineBuildCtx, LineMarkCollector, OmmlParaAlign,
+    ParagraphAlignment, ParagraphComposerMode, PointMarkRef, PositionedRun, PositionedRunExtras,
+    PositionedRunKind, Rect, ResolvedParagraphStyle, ResolvedRunStyle, RgbColor, RunGlyphMarkRef,
+    Script, SegmentOut, ShadingBox, ShadingKind, ShapedRun, SubrunEmitSpec, TabLeaderBox,
+    TabStopLeader, TextMarkOffsets, TextMeasurer, UnderlineStyle, UnmappedBidiMarkRef,
+    VerticalAlign, apply_justification_slots, balanced_space_width_pt, char_grid_slot_advance,
+    cjk_boundary_gap, collect_cjk_grid_utf16_offsets, collect_eligible_word_spaces,
+    collect_hangul_utf16_offsets, collect_space_utf16_offsets, compute_justified_space_extra,
+    compute_subrun_glyph_advance_and_pos, desired_word_spacing_scale, effective_run_font_size,
+    hangul_fixed_width_pt, is_bidi_control_char, justify_inter_glyph_runs, shape_slice,
+    shift_line_horizontal_items, slot_orig_right_x, trimmed_line_content_max,
+    trimmed_line_content_max_ignoring_trailing_tab, trimmed_line_content_min,
+};
 
 pub(super) fn emit_shaped_subruns(
     spec: SubrunEmitSpec<'_>,

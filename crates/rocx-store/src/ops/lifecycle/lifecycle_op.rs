@@ -1,4 +1,20 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, LifecycleOp, LifecycleSummary, MAX_LIST_ORDINAL,
+    MultilevelListLevelSpec, MultilevelListSpec, NodeId, NodeIdAllocator, NotePropsArgs,
+    NumberingDefinitionSummary, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, StoreRejection,
+    StoryScope, StyleNumberingLinks, WmlBuilder, apply_create_hf, apply_delete_bib_source,
+    apply_delete_hf, apply_delete_note, apply_insert_note, apply_link_to_previous,
+    apply_num_pr_updates_to_main, apply_recompute_app_properties_op, apply_set_citation_style,
+    apply_set_core_properties, apply_set_custom_properties, apply_set_default_tab_stop,
+    apply_set_document_protection, apply_set_hyphenation_settings, apply_set_mail_merge_settings,
+    apply_set_mirror_margins, apply_set_note_properties, apply_set_page_background,
+    apply_set_paragraph_composer, apply_set_section_furniture_options, apply_set_watermark,
+    apply_set_web_settings_op, apply_theme, apply_unlink_from_previous, apply_upsert_bib_source,
+    build_multilevel_lvl_element, ensure_numbering_part, ensure_part, find_numbering_part_ref,
+    find_ppr, insert_abstract_and_num_in_order, map_store_err, next_unused_wml_id,
+    push_unique_part, rels_part_for, resolve_style_num_pr, strip_stale_abstract_style_link,
+    upsert_numbering_style_link, upsert_paragraph_style_num_links, validate_multilevel_list_spec,
+};
 
 pub(super) fn apply_define_multilevel_list(
     pkg: &mut OoxmlPackage,

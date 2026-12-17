@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, BidiControlAtom, BidiInfo, BidiVisualRangeInput, BorderBox, BorderEdgeKind,
+    BreakAtom, EmphasisMark, FontKey, FormattingMarkKind, GlyphSynthesis, HiddenAtom,
+    InlineBreakKind, InlineSpacerBox, InlineSpacerKind, LayoutError, LegacyTextEffects, Level,
+    LineAtom, LineBuildCtx, LineMarkCollector, PointMarkRef, PositionedRun, PositionedRunKind,
+    Rect, ResolvedRunStyle, RgbColor, Script, SegByteTarget, SegmentOut, SoftHyphenAtom,
+    SpacerMarkRef, SpanSlice, SubrunEmitSpec, TopLinePunctTargets, UnderlineStyle, VerticalAlign,
+    VerticalLayoutMode, VerticalRunOrientation, VisualEntry, cjk_boundary_gap, emit_shaped_subruns,
+    is_ea_opening_punct, next_immediate_text_atom, note_ref_run_style, note_separator_rule_width,
+    resolve_char_run_orientation, resolve_note_ref_label, shape_slice, shape_slice_with_vertical,
+    shift_drawing_box, shift_run_x, split_by_script, split_vertical_runs_in_slice,
+};
 
 pub(super) fn layout_visual_segment(
     ctx: &LineBuildCtx<'_>,

@@ -1,4 +1,21 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, DrawingInsertArgs, ImpactClass, InlineInsertOptions, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart,
+    PartId, PartIndex, PicturePartsArgs, REL_TYPE_AUDIO, REL_TYPE_DIAGRAM_COLORS,
+    REL_TYPE_DIAGRAM_DATA, REL_TYPE_DIAGRAM_DRAWING, REL_TYPE_DIAGRAM_LAYOUT,
+    REL_TYPE_DIAGRAM_QUICK_STYLE, REL_TYPE_IMAGE, REL_TYPE_MEDIA, REL_TYPE_OLE_OBJECT,
+    REL_TYPE_PACKAGE, REL_TYPE_VIDEO, RelsAttrBuilder, StoreRejection, TargetMode, WmlBuilder,
+    XmlNamespace, a_elem, add_relationship, allocate_media_part_id, allocate_unique_doc_pr_id,
+    ancestor_sdt_lock, build_anchor_container, build_doc_pr, build_graphic_subtree,
+    collect_subtree_ids, commit_part_to_package, ensure_ns_bindings_if_absent, ensure_raw_part,
+    find_element_indexed, has_revision_ancestor, insert_inline_nodes_at_offset,
+    is_part_targeted_by_any_rel, is_rpr, is_run_like, is_valid_xml_text, map_store_err,
+    part_references_rel_id, push_unique_part, relative_media_target, rels_part_for, remove_part,
+    remove_relationship, replace_element_in_part, require_paragraph_editable,
+    subtree_has_revision_markup, unprefixed_attr, upsert_unprefixed_attr, validate_emu_dimensions,
+    validate_image_payload, validate_non_empty_xml, validate_position_spec, validate_wrap_spec,
+    wp_elem,
+};
 
 pub(crate) fn ensure_drawing_ns_bindings(
     part: &OoxmlPart,

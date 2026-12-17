@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, DrawingParentContext, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, PIC_NS,
+    SDT_PR_SEQUENCE, SDT_PR_TYPE_LOCAL_NAMES, XmlNamespace, anchor_attributes_valid, count_kind,
+    demote_drawing_kinds_in_subtree, drawing_kind_legal_parent, drawing_position_valid,
+    effect_extent_attributes_valid, is_wp_effect_extent, non_negative_emu_valid,
+    relationship_attribute_value, schema_attribute_value, signed_coordinate_valid,
+    unsigned_int_attr_valid, valid_drawing_child_structure, wrap_effect_extent_children_valid,
+    wrap_polygon_structure_valid, wrap_text_attributes_valid,
+};
 
 // Scrubbing a dropped relationship happens after parsing. Recheck the
 // blip and its typed parents bottom-up with the same rules as a reload.

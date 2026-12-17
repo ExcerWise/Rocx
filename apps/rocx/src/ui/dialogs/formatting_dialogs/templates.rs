@@ -1,4 +1,4 @@
-use super::*;
+use super::{EquationStructureCategory, EquationTemplateItem};
 
 impl EquationStructureCategory {
     #[must_use]

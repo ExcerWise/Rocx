@@ -1,4 +1,4 @@
-use super::*;
+use super::{BTreeSet, Deserialize, EngineError, Serialize};
 
 /// Compliance rule domain (`1` byte).
 #[repr(u8)]

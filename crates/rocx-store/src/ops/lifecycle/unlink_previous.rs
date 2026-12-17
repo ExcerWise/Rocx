@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, CT_SECTPR_SEQUENCE, ElementMeta, HashSet, HeaderFooterKind, HeaderFooterType,
+    LifecycleSummary, NamespaceBinding, NodeId, NodeIdAllocator, NodeKind, OoxmlAttribute,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex, PrefixTag, REL_TYPE_IMAGE,
+    SectionLocation, StoreError, StoreRejection, StoryScope, TargetMode, WmlBuilder, XmlNamespace,
+    add_relationship, add_relationship_preserving_id, ancestor_sdt_lock, body_sect_pr,
+    clone_subtree_fresh_ids, collect_mid_body_section_owners, ensure_part, find_body,
+    find_element_indexed, find_ppr, part_name_key, rels_part_for, remove_part, remove_relationship,
+    replace_element_in_part, subtree_has_revision_markup, update_paragraph_with_ppr_children,
+    upsert_sect_child, upsert_settings_element,
+};
 
 pub(super) fn dotted_placeholder_pattern(ilvl: u8) -> String {
     let mut out = String::new();

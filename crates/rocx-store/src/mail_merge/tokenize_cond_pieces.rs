@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    AddressBlockArgs, Arc, BatchRecordCtx, CondPart, CondToken, GreetingLineArgs, InstrPiece,
+    MAX_FIELD_ARGS, MAX_INSTR_LEN, MAX_MAIL_MERGE_XML_DEPTH, MailMergeError, MergeFieldArgs,
+    NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlText, WmlBuilder,
+    XmlNamespace, apply_store_switches_to_text, assemble_address_block, assemble_greeting_line,
+    eval_mail_merge_compare, format_merge_field_with_affixes, is_valid_compare_op,
+    parse_store_general_switches, resolve_merge_field_in_record, split_embedded_compare_op,
+    wml_attr_val,
+};
 
 pub(super) fn resolve_instr_pieces(pieces: &[InstrPiece], ctx: &mut BatchRecordCtx<'_>) -> String {
     let mut out = String::new();

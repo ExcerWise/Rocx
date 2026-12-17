@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    ActiveDialog, AppWorkspaceView, Context, Window, catalog, compare_dialog,
+    convert_master_dialog, edition_action_dialog, master_template_dialog, onboarding_dialog,
+    prepare_find_replace_dialog, prepare_formatting_and_insert_dialog,
+    prepare_paste_special_state_on_open, prepare_proofing_dialog, prepare_style_dialog,
+    print_dialog, privacy_dialogs, proofing_templates, protect_dialog, shell_dialogs,
+    sync_input_pair,
+};
 
 pub(super) fn prepare_dialog_state_and_inputs(
     ws: &mut AppWorkspaceView,

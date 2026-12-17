@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, AttachmentCardKind, BrushFillPath, CachedMedia, DARK_CANVAS_PAPER_RGBA, DiagramShapeBox,
+    DisplayCommand, DrawingBox, FidelityDiagnosticKind, FontRegistry, InlineAttachmentCard,
+    MAX_PAINT_MEDIA_CACHE_ENTRIES, OoxmlPackage, PageDisplayList, PaintBrush, PaintCtx, PaintError,
+    PaintFillRule, PaintOptions, PartId, PredecodedMediaCache, PredecodedMediaEntry, Rgba8,
+    SemanticCollector, ShapeFill, ShapeStrokeDash, TargetMode, WordArtWarpContext,
+    adapt_color_for_dark_canvas, adapt_shading_for_dark_canvas, decode_raster_image,
+    fill_positive_rect, looks_like_svg, paint_blocks, paint_diagram_run,
+    paint_embedded_drawing_media, paint_procedural_shape_fill, paint_shape_fill,
+    paint_shape_fill_with_extras, parse_svg_tree, part_name_key, rect_to_closed_path, rgb_to_rgba8,
+    shape_stroke_dash_to_ir,
+};
 
 pub(super) fn paint_diagram_shape_plain_fill(
     shape: &DiagramShapeBox,

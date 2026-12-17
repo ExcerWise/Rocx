@@ -1,4 +1,18 @@
-use super::*;
+use super::{
+    Arc, AuditEventKind, AuthorIdentity, CommandError, DocumentProtectionEdit, EditorMode,
+    EditorSession, EngineError, ExportContext, ExportLossReport, ExportOptions, FormatId,
+    FormatPainterState, ImportOptions, ImportWarning, MAX_MAIL_MERGE_PREVIEW_WINDOW,
+    MailMergeDataset, MailMergePreviewData, MarkupFilter, MarkupViewMode, OoxmlElement,
+    OoxmlPackage, PackageKind, Path, PathBuf, PrivacyAuditReport, PrivacyScrubOptions,
+    PrivacyScrubReport, RevisionChangeId, SandboxPolicy, SandboxedImportResult, SecretCredential,
+    SessionMailMergeState, StoryScope, TrackedAuthoringConfig, TransactionOptions, VersionDocKey,
+    VersionStore, ViewTransition, canonicalize_version_target_path, find_element_in_part,
+    find_element_opt_index, infer_save_format_from_path, inspect_format_export_loss,
+    is_native_editable_format, project_paragraph_for_markup_mode, project_paragraph_text_in_part,
+    project_paragraph_text_opt_index, read_document_protection, read_mail_merge_settings,
+    read_tracking_settings, resolve_extension_hint, store_audit_privacy_metadata,
+    store_scrub_privacy_metadata,
+};
 
 impl EditorSession {
     pub(crate) fn clear_stale_review_ids(&mut self) {

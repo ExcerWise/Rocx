@@ -1,4 +1,18 @@
-use super::*;
+use super::{
+    BTreeSet, BlockDelContext, CommandError, EditorSession, FindFormatFilter, FindOptions,
+    FindScope, HasFindMatch, InternalMatch, MAX_INLINE_DEPTH, MAX_WALK_DEPTH, MarkupFilter,
+    MarkupViewMode, NodeId, NodeKind, OoxmlElement, OoxmlProperty, ParaFormatContext,
+    ReplaceFormatSpec, ReplacePlan, ResolvedParagraphStyle, ResolvedRunStyle, RunReplaceTarget,
+    SearchMatcher, SearchProjContext, SearchWalkState, SelectionMark, StoryScope, StyleCascade,
+    TrackedAuthoringEngine, TransactionOptions, TreeDocOp, TreePackageStore, UnderlineStyle,
+    VisibleParagraphMap, XmlNamespace, block_del_context_in_part, canonical_alignment_wml,
+    collect_story_targets, compute_utf16_prefix_map, extract_paragraph_d8,
+    extract_run_elem_d8_props, find_all_internal, find_element_in_part, is_search_suppressed_elem,
+    list_comments, normalize_color_hex_or_auto, plan_match_in_part,
+    project_paragraph_text_in_context, project_paragraph_text_in_part, remove_props,
+    resolve_para_with_cascade, run_has_vanish, run_slices_in_range, scan_paragraph_matches,
+    step_block_del_context, story_part_and_id, validate_highlight_token, walk_searchable_inline,
+};
 
 pub(super) fn apply_paragraph_replace_format_to_plans(
     store: &mut TreePackageStore,

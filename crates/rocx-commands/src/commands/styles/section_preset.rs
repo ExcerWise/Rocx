@@ -1,4 +1,19 @@
-use super::*;
+use super::{
+    ApplyPresetPlan, BTreeSet, CaretPosition, CommandError, DocumentSelection, EditorSession,
+    LifecycleOp, MAX_STYLE_ID_LEN, NodeId, NodeKind, OoxmlElement, OoxmlNode, OoxmlPart,
+    OoxmlProperty, SECTION_PAGE_PRESETS, SectionBreakType, SelectionMark, StoreRejection,
+    StoryScope, StyleDefinition, StyleKind, StyleOp, StylePatch, THEME_PRESETS,
+    TableStyleConditional, TableStylePatch, ThemeColorSchemeSpec, ThemeFontSchemeSpec,
+    ThemePresetInfo, TransactionOptions, TreeDocOp, TreePackageStore, Value, body_anchor_paragraph,
+    collect_story_paragraphs, ensure_selection_editable, extract_paragraph_d8,
+    extract_run_d8_props_at_offset, extract_run_elem_d8_props, find_child_wml,
+    find_element_in_part, find_new_tail_paragraph_in_part, find_section_page_preset,
+    find_theme_preset, get_style, is_xml_safe, json, list_styles, localized_reason, obj_or_empty,
+    opt_bool, opt_str, opt_u32, overlapping_run_elements, paragraph_has_sect_pr,
+    parse_double_opt_str, parse_opt_border_writes, parse_opt_cell_vertical_align,
+    parse_table_style_region, remove_props, req_str, selected_run_ranges, settings_part_id,
+    story_part, u32_to_usize, usize_to_u32, validate_hex_rgb,
+};
 
 pub(super) fn exec_style_modify_table_style(
     session: &mut EditorSession,

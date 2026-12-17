@@ -1,4 +1,4 @@
-use super::*;
+use super::{BTreeMap, Deserialize, PathBuf, Serialize};
 
 /// Preview snapshot returned inside [`MailMergeStateInfo`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

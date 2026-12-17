@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    ActiveRevisionMark, Arc, BTreeMap, BTreeSet, CommentSummary, MAX_INLINE_DEPTH,
+    MAX_VALID_PARA_ID, MarkupFilter, MarkupParagraphProjection, MarkupViewMode, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPackage, ProjectionState, RevisionKind, StoreError, W16CID_NS,
+    XmlNamespace, collect_comment_anchor_parts, comments_part_of, extract_comment_rich_body,
+    is_cell_or_numbering_revision, is_custom_xml_range_marker, is_custom_xml_range_start,
+    is_property_container, is_property_revision_element, is_transparent_generic_inline,
+    read_comment_numbering_defs, read_comments_extended, read_comments_extensible,
+    read_comments_ids, record_mention_if_absent, resolve_comment_hyperlinks,
+};
 
 /// Lists all comments in `pkg` in authored order.
 #[must_use]

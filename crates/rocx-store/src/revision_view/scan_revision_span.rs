@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    CONTENT_TYPE_COMMENTS, DocumentProtection, DocumentProtectionEdit, EngineError,
+    MAX_INLINE_DEPTH, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart,
+    PASSWORD_ATTRIBUTES, PartId, ProtectionPasswordTuple, ProtectionPasswordVerifier,
+    REL_TYPE_COMMENTS, REL_TYPE_SETTINGS, SecretCredential, TargetMode, TrackingSettings,
+    W16CEX_NS, W16SE_NS, XmlNamespace, resolve_internal_target,
+};
 
 pub(super) fn settings_part_of(pkg: &OoxmlPackage) -> Option<&OoxmlPart> {
     let main_id = pkg.main_part_id();

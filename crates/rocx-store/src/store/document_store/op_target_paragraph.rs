@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    CompressedImageTarget, DocumentProtection, DocumentProtectionEdit, NodeId, OoxmlPackage,
+    PartId, PartIndex, StoreError, StoreRejection, TreeDocOp, governing_section_for_paragraph,
+    read_document_protection, read_tracking_settings, validate_package_invariants, validate_part,
+    validate_part_delta,
+};
 
 pub(super) fn map_store_err_to_rejection(err: StoreError) -> StoreRejection {
     match err {

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, Serialize};
 
 /// Emphasis mark placed over/under (or beside in vertical text) run characters (`w:em`, `1` byte).
 #[repr(u8)]

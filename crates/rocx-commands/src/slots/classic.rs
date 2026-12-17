@@ -1,4 +1,4 @@
-use super::*;
+use super::{ClassicMenu, ClassicMenuItem, ClassicToolbar};
 
 /// Classic Word 2010 top-level dropdown menus (`File`, `Edit`, `View`, `Insert`, `Format`,
 /// `Table`, `Tools`, `Review`, `Window`, `Help`).

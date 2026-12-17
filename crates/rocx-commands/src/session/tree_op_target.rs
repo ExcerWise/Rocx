@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, CommandError, MAX_TEXT_SUMMARY_DEPTH, MasterExpansionState, NodeId,
+    NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId, PredecodedMediaEntry, ProbedMediaInfo,
+    StoreRejection, TreeDocOp, XmlNamespace, decode_raster_image, part_name_key, probe_raster_dpi,
+    probe_svg_dimensions, translate_svg_intrinsic,
+};
 
 pub(crate) fn collect_visible_para_text(children: &[OoxmlNode], depth: usize, out: &mut String) {
     if depth > MAX_TEXT_SUMMARY_DEPTH {

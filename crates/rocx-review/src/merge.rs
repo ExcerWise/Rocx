@@ -393,8 +393,8 @@ mod merge_packages;
 pub use self::merge_packages::merge_packages;
 use self::merge_packages::{elem_utf16_len, is_skipped_comment_anchor_elem};
 
-mod merge;
-use self::merge::{merge_block_slices, merge_matched_hf_stories, merge_matched_notes};
+mod merge_operations;
+use self::merge_operations::{merge_block_slices, merge_matched_hf_stories, merge_matched_notes};
 
 mod block;
 use self::block::{

@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    Arc, InlineAtomInsert, MAX_INLINE_DEPTH, NodeId, NodeIdAllocator, NodeKind, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, PartIndex, StoreRejection, WmlBuilder, XmlNamespace,
+    ancestor_data_bound_sdt_resolvable, ancestor_sdt_lock, find_element_indexed, is_ppr,
+    is_valid_xml_text, paragraph_touches_revision_span, sdt_binding_is_resolvable,
+    sdt_own_lock_state,
+};
 
 /// Converts a UTF-16 offset into a UTF-8 byte index inside `s`, rejecting surrogate splits.
 pub fn utf16_offset_to_byte_offset(s: &str, utf16_offset: usize) -> Result<usize, StoreRejection> {

@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    ATTACH_PARENT_PROCESS, AttachConsole, CLSCTX_INPROC_SERVER, CLSID_SHELL_LINK,
+    COINIT_APARTMENTTHREADED, CloseHandle, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    ComObject, DocumentAssociationSpec, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    GUID, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HRESULT, HWND_BROADCAST, IID_IPERSIST_FILE,
+    IID_IPROPERTY_STORE, IID_ISHELL_LINK_W, InstallError, InstallIdentity, InstallScope, KEY_READ,
+    KEY_WRITE, MAX_PATH, OpenProcess, PCWSTR, PKEY_APP_USER_MODEL_ID,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROPVARIANT, Path, PathBuf, PropertyKey,
+    QueryFullProcessImageNameW, REG_DWORD, REG_EXPAND_SZ, REG_NONE, REG_OPTION_NON_VOLATILE,
+    REG_SZ, RPC_E_CHANGED_MODE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, S_FALSE, S_OK, SHCNE_ASSOCCHANGED,
+    SHCNF_IDLIST, SHChangeNotify, SMTO_ABORTIFHUNG, SendMessageTimeoutW, VT_LPWSTR,
+    WM_SETTINGCHANGE, c_void, fs, zeroed,
+};
 
 /// Attaches to a parent console on Windows if launched from a terminal (`cmd`/`PowerShell`)
 /// when the binary uses `windows_subsystem = "windows"`.

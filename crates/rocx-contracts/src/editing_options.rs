@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, EngineError, Serialize};
 
 /// Pattern matching mode used by Find & Replace (`1` byte).
 #[repr(u8)]

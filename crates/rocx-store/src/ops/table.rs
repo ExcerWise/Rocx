@@ -402,12 +402,12 @@ pub(crate) struct TableMatrix {
     pub(crate) slots: Vec<Vec<Option<GridSlot>>>,
 }
 
-mod table;
-use self::table::{
+mod table_operations;
+use self::table_operations::{
     apply_insert_table, apply_insert_table_row, cell_grid_span, cell_vmerge, default_table_borders,
     default_tbl_look, read_grid_widths, row_grid_before, row_has_tbl_header, validate_col_widths,
 };
-pub(crate) use self::table::{
+pub(crate) use self::table_operations::{
     build_empty_cell, clone_row_for_insert, enclosing_table_id, find_tbl_grid, find_tbl_pr,
     find_tc_pr, find_tr_pr, is_valid_block_container, replace_tbl_grid, require_table_editable,
     sum_grid_width, update_tbl_pr, update_tc_pr, update_tr_pr, with_tc_w_and_span,

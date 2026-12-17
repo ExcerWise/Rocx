@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, EngineError, Serialize};
 
 /// Canonical document canvas view mode (`1` byte).
 #[repr(u8)]

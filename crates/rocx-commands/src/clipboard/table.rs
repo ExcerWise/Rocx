@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    ClipCell, ClipTable, CommandError, GridLayout, MAX_PAGE_SIZE_TWIPS, MAX_TABLE_COLS,
+    MAX_TABLE_ROWS, NodeId, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlProperty,
+    PasteMode, StoreRejection, StoryScope, TablePlacement, TransactionOptions, TreeDocOp,
+    TreePackageStore, find_element_in_part, insert_clip_paragraph, project_final_paragraph_text,
+    split_para_at_cursor, story_part, story_part_id,
+};
 
 pub(super) fn insert_clip_table(
     store: &mut TreePackageStore,

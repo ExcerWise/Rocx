@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, HashSet, ImpactClass, MAX_PAGE_SIZE_TWIPS, MAX_TABLE_COLS,
+    MergeRect, NodeId, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId,
+    PartIndex, RowInfo, StoreRejection, TableMatrix, VMergeKind, WmlBuilder, build_empty_cell,
+    clone_subtree_fresh_ids, collect_subtree_ids, commit_part_to_package, contains_section_mark,
+    find_element_indexed, find_ppr, find_tc_pr, replace_element_in_part, replace_tbl_grid,
+    require_table_editable, sum_grid_width, with_tc_w_and_span,
+};
 
 pub(crate) fn cell_blocks(tc: &OoxmlElement) -> Vec<OoxmlNode> {
     tc.children

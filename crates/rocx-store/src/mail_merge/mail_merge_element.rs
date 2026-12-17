@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, MAX_MAIL_MERGE_CELL_BYTES, MAX_MAIL_MERGE_COLS, MAX_MAIL_MERGE_FIELD_MAPS,
+    MAX_MAIL_MERGE_JSON_DEPTH, MAX_MAIL_MERGE_ROWS, MAX_MAIL_MERGE_SOURCE_BYTES,
+    MAX_MAIL_MERGE_STR_LEN, MailMergeDataType, MailMergeDestination, MailMergeError,
+    MailMergeFieldMapData, MailMergeMainDocType, MailMergeOdso, MailMergeSettings,
+    NamespaceBinding, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode,
+    OoxmlPackage, RawXmlElement, RawXmlNode, ResourceLimits, SettingsEditOutcome, StoreError,
+    WmlBuilder, XmlNamespace, compact_ascii_alnum, is_valid_xml_text, lookup_mapped_column,
+    lookup_record_column, read_xml_bounded, settings_part_id, upsert_settings_element,
+};
 
 /// Validates that `settings` uses valid XML 1.0 text and bounded sizes.
 pub fn validate_mail_merge_settings(settings: &MailMergeSettings) -> Result<(), MailMergeError> {

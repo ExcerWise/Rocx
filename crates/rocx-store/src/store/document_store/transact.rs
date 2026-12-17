@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    Arc, AssertUnwindSafe, BTreeMap, CompositionCheckpoint, DEFAULT_HISTORY_LIMIT, HistoryEntry,
+    HistoryState, ImpactClass, ModelChange, OoxmlPackage, OoxmlSignatureProvider, PartId,
+    PartIndex, RevisionId, SignatureProviderSlot, StoreRejection, StoryHistoryMode,
+    TransactionContext, TransactionOptions, TransactionOrigin, TreeDocOp, TreeDocumentStore,
+    catch_unwind, validate_staged_package,
+};
 
 impl TreeDocumentStore {
     /// Constructs a store targeting the main document part of `pkg`.

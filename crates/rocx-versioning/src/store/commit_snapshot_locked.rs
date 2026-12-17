@@ -1,4 +1,18 @@
-use super::*;
+use super::{
+    BLOBS_DIR_NAME, BTreeMap, BTreeSet, LockedQuotaPlan, OoxmlPackage, OtherDocState, Path,
+    PathBuf, PreparedOtherEviction, RecordOutcome, RestoreResult, SnapshotInput, VersionDocKey,
+    VersionEntry, VersionKind, VersionLock, VersionManifest, VersionStore, VersionStoreConfig,
+    VersioningError, check_lock_exists, collect_eviction_candidates, collect_other_doc_keys,
+    commit_eviction_manifests, delete_entry_locked, find_newest_entry, gc_unreferenced_blobs,
+    generate_version_id, inspect_blob_file, load_manifest_if_present, parse_and_validate_package,
+    prepare_eviction_manifest, prevalidate_manifest_budget, prevalidate_target_doc_paths,
+    prune_per_doc_unpinned, read_file_bounded, release_lock_preserving_existence,
+    release_prepared_evictions, rollback_eviction_manifests, sha256_hex, simulate_quota_evictions,
+    sort_entries_newest_first, sum_candidate_and_other_bytes, sum_dir_blob_files,
+    unique_blob_bytes, update_entry_locked, validate_config, validate_existing_safe_dir,
+    validate_snapshot_input, validate_version_id, validate_version_label,
+    verify_locked_quota_total, write_blob_if_needed, write_manifest,
+};
 
 impl VersionStore {
     /// Validates `config` and constructs a [`VersionStore`].

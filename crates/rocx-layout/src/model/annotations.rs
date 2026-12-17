@@ -1,4 +1,4 @@
-use super::*;
+use super::{Arc, NodeId, ProofSpan, RgbColor, ShadingPatternSpec};
 
 /// Semantic role of a [`BorderBox`].
 #[repr(u8)]

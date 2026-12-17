@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, CancellationToken, ClassicSubsection, Dict, ENCRYPT, EngineError,
+    FALLBACK_CANCEL_STRIDE_BYTES, FallbackDosGuard, FromBytes, ImportOptions, ImportResult,
+    ImportWarning, ImportWarningKind, IoError, LoadPdfError, MAX_CLASSIC_XREF_SCAN_BYTES,
+    MAX_FAILED_FALLBACK_DICT_TOTAL_BYTES, MAX_FALLBACK_DICT_BYTES, MAX_FALLBACK_DICT_FAILURES,
+    MAX_PDF_BYTES, MAX_PDF_IMAGES, MAX_PDF_PAGES, MAX_XREF_CHAIN_HOPS, Name, PAGES,
+    PDF_HEADER_SEARCH_LIMIT, PREV, Pdf, ROOT, SIZE, TYPE, WRONG_PASSWORD_PROBE_A,
+    WRONG_PASSWORD_PROBE_B, XREF_STM, XrefEncryptCheck, build_docx_from_structure,
+    extract_pdf_pages_with_dropped_images, reconstruct_document,
+};
 
 /// Decodes PDF `bytes` structurally into a canonical OOXML package without OCR.
 ///

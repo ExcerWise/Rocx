@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, Serialize, Value};
 
 /// Paper source tray metadata reported by [`crate::DocxClient::list_printers`] (`print.listPrinters`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

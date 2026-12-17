@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    BTreeMap, DocCellMargins, DocCharProps, DocDefaultFonts, DocDocumentProps, DocFrameProps,
+    DocListLevel, DocListTables, DocParaProps, DocSectionProps, DocSectionRange, DocStyleEntry,
+    DocTabStop, DocTableCellProps, FKP_PAGE_SIZE, FcRun, HIGHLIGHT_ICO_NAME, IoError,
+    LEGACY_ICO_RGB, MAX_DOC_STYLES, MAX_DOC_TAB_STOPS, MAX_DOC_TABLE_COLS, decode_utf16_slice,
+    parse_plcf, read_i32_le, read_u16_le, read_u32_le,
+};
 
 pub(super) fn find_fc_run<T>(runs: &[FcRun<T>], fc: u32) -> Option<&T> {
     let idx = runs

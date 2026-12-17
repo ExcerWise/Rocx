@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, CommandError, EditorSession, ExpandedSubdocProjection, LifecycleOp,
+    MAX_MASTER_SUBDOCS, NodeId, NodeKind, OoxmlNode, OoxmlPackage, StoreRejection, StoryScope,
+    TransactionOptions, Value, active_body_block_from_selection, allocate_fresh_subdoc_rel_id,
+    block_first_heading_text, check_master_writable, collapse_expanded_master_package,
+    enabled_state, extract_blocks_to_subdocument_package, init_master_ancestors,
+    insert_boundary_break_in_cloned_pkg, json, list_master_subdocs, load_one_subdoc_with_meta,
+    localized_disabled, merge_subdoc_packages, obj_or_empty, opt_node_id, opt_str,
+    package_expanded_bytes, package_has_subdocs, reject_unknown_keys,
+    resolve_subdoc_write_target_and_uri, serialize_subdoc_entries,
+};
 
 pub(super) fn exec_master_create_subdocument(
     session: &mut EditorSession,

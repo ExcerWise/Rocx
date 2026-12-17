@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    BlockBox, CaretDirection, CaretMoveContext, CaretPosition, CommandError, CompatibilityProfile,
+    DocumentLayout, DocumentSelection, HitTestScope, InlineSpacerKind, LineBox,
+    MAX_PARAGRAPH_WALK_DEPTH, MarkupProj, NodeId, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart,
+    PageLayout, ParagraphBox, PartId, PartIndex, Point, StoryLineEntry, StyleCascade, ThemeCatalog,
+    UnicodeSegmentation, caret_at, find_element_in_part, find_element_with_index, hit_test,
+    project_paragraph_text_indexed,
+};
 
 pub(super) fn normalize_endpoint(
     part: &OoxmlPart,

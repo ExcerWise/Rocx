@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    CellMargins, CellOptions, DotxPackageParts, GeomKind, LocaleTemplateStrings, ParaOptions,
+    RunStyle, ScriptFontProfile, SectOptions, StoreError, TableBordersKind, ThemePalette,
+    assemble_dotx_zip, body_para, build_cell, build_footer_xml, build_multiline_run,
+    build_numbering_xml, build_para, build_row, build_run, build_sect_pr, build_settings_xml,
+    build_styles_xml, build_table, build_theme_xml, geom_for_kind, heading_para, list_para,
+    spacer_para, wrap_document_xml,
+};
 
 pub fn build_modern_resume(
     lang_folder: &str,

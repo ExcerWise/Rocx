@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, AuthorIdentity, BTreeMap, BTreeSet, BaseBlockStatus, CommentEntry, CommentService,
+    ComparableBlock, EditSide, EmitParaRunCtx, ExtractedCommentThread, MAX_AUTHOR_NAME_BYTES,
+    MAX_MERGE_DEPTH, MergeConflictPolicy, MergeContext, MergeStoryParts, MergedThreadPlan, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId, ResolvedThread,
+    ReviewError, SideBlocks, SourceSide, StoryEmitSink, ThreadDedupKey, ThreeWayPropInput,
+    TrackedAuthoringConfig, TreePackageStore, build_marked_row, clone_fresh_ids, diff_matched_row,
+    find_element_in_part, find_first_para_id_in_node, is_inline_unit_atom,
+    is_skipped_comment_anchor_elem, is_valid_xml_text, merge_block_slices, merge_prop_container,
+    record_block_anchors, row_cells,
+};
 
 pub(super) fn emit_marked_side_row(
     ctx: &mut MergeContext,

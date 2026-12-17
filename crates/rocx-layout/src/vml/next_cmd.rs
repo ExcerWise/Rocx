@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BezPath, KurboArc, MAX_VML_PATH_COMMANDS, MAX_VML_POINTS, Point, Rect, ShapePathFillMode,
+    ShapeSubpath, VmlFormulaEnv, VmlPathParser,
+};
 
 impl<'a> VmlPathParser<'a> {
     pub(super) fn new(

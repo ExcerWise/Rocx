@@ -1,4 +1,4 @@
-use super::*;
+use super::{BTreeMap, Deserialize, Serialize};
 
 /// Canonical WordprocessingML direct child property entry (`<w:{local_name} w:...="..."/>`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

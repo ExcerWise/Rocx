@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, CompiledIndexParagraph, ComplexFieldInsertArgs, DEFAULT_TOC_INSTR,
+    ImpactClass, IndexEntrySpec, InsertIndexArgs, NodeId, NodeIdAllocator, NodeKind, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex, StoreRejection, TocEntry, WmlBuilder,
+    allocate_unique_sdt_id, ancestor_sdt_lock, build_toc_content_paragraphs,
+    check_block_subtree_removable, collect_subtree_ids, commit_part_to_package,
+    find_element_indexed, first_seq_identifier, fld_char_run, has_revision_ancestor,
+    insert_complex_field_at, is_paragraph_forms_protected, replace_element_in_part,
+    resolve_block_insertion, sdt_content_index, subtree_has_locked_sdt,
+    subtree_has_revision_markup, tokenize_field_args, validate_inline_plain_text,
+    validate_non_empty_xml, validate_toc_entries, wml_instr_text_elem,
+};
 
 pub(super) fn validate_caption_label(kind: &str, label: &str) -> Result<String, StoreRejection> {
     validate_non_empty_xml(kind, label)?;

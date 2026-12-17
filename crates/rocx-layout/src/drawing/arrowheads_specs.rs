@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Angle60k, Arc, ArtisticImageEffect, BezPath, CompositeTextboxOutput, CropRectFraction,
+    DiagramShapeBox, DrawingBox, DrawingStyleExtras, EMU_PER_PT, GradientStop, ImageEffectsSpec,
+    MAX_DRAWING_EXTENT_PT, MAX_SHAPE_POINTS, OoxmlElement, OoxmlNode, OoxmlPackage, PartId, Rect,
+    ResolvedInlineDrawing, RgbColor, ShapeAppearance, ShapeFill, ShapePathFillMode, ShapeSpec,
+    ShapeStrokeDash, ShapeSubpath, TextOutlineCap, TextOutlineCompound, TextOutlineJoin,
+    ThemeCatalog, XmlNamespace, apply_open_path_arrowheads, apply_shape_rect_transform,
+    attach_ink_strokes_to_extras, attr_opt_i64, attr_str, build_custom_geometry,
+    build_preset_bez_path_with_guides, find_child_local, find_descendant_named,
+    find_svg_blip_rel_id, parse_blip_opacity, parse_line_end_arrow, parse_pct_100k, parse_src_rect,
+    read_drawing_effects, resolve_color_element_rgba, resolve_color_rgba_ex, resolve_rel_target,
+};
 
 pub(crate) fn first_color_of_shape_fill(fill: Option<&ShapeFill>) -> Option<RgbColor> {
     match fill? {

@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    AuthorColorIndex, BTreeMap, BTreeSet, ChangeAtom, ChangeGroup, FNV1A_OFFSET_BASIS, FNV1A_PRIME,
+    MAX_REVIEW_SCAN_NODES, MAX_REVISIONS_PER_DOCUMENT, MAX_SCAN_DEPTH, MAX_SUMMARY_BYTES,
+    MAX_SUMMARY_DEPTH, MarkupCatalog, MarkupFilter, MarkupViewMode, NodeId, NodeKind, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, OpenMoveRange, PartId, PartMoveRanges, ReviewError,
+    RevisionChangeId, RevisionKind, ScanContext, ScannedAtom, ScopeFlags, XmlNamespace,
+};
 
 pub(crate) fn is_atom_visible(atom: &ChangeAtom, filter: &MarkupFilter) -> bool {
     if !filter.is_author_visible(atom.author()) {

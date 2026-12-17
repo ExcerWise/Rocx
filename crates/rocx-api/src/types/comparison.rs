@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    AuthorIdentity, Deserialize, MergeConflictPolicy, PathBuf, Serialize,
+    camel_merge_conflict_policy, default_true,
+};
 
 /// Options controlling document comparison in [`crate::DocxClient::compare_documents`] and
 /// [`crate::DocxClient::compare_version_with_current`].

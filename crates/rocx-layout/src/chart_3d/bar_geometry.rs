@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    AxisScale, AxisStyle, Bar3DGeom, BarGrouping, BezPath, ChartCtx, ChartKind, DiagramShapeBox,
+    FRAC_PI_2, IsoProj, ParsedPlot, ParsedSeries, Point, PointLabelInput, PrismParams, Rect,
+    RgbColor, Shape, ShapeStrokeDash, TAU, View3DSpec, emit_data_label, make_box, push_shape,
+    shade_rgb, theme_series_color,
+};
 
 pub(super) fn quad_path(pts: [Point; 4]) -> BezPath {
     let mut p = BezPath::new();

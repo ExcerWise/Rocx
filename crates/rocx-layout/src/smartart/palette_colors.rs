@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    Affine, Arc, BezPath, DiagramShapeBox, FontFallbackSpec, GlyphPositionSlot, HierLayoutNode,
+    LegacyTextEffects, PaletteColors, Point, PositionedRun, PositionedRunExtras, PositionedRunKind,
+    Rect, RgbColor, RoundedRect, Script, Shape, ShapeStrokeDash, ShapingOptions,
+    SmartArtColorPalette, SmartArtNode, SmartArtNodeRole, SynthCtx, TextMeasurer, ThemeCatalog,
+    UnderlineStyle, VerticalAlign, apply_theme_tint_shade, shift_drawing_style_extras,
+};
 
 /// Shifts a slice of [`DiagramShapeBox`]es by `(dx, dy)` in page points.
 pub(crate) fn shift_diagram_shapes(shapes: &mut [DiagramShapeBox], dx: f64, dy: f64) {

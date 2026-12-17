@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    APP_PROPS_NS, AppPropertiesSummary, Arc, CONTENT_TYPE_CORE_PROPERTIES,
+    CONTENT_TYPE_CUSTOM_PROPERTIES, CORE_PROP_SPECS, CP_NS, CUSTOM_PROP_FMTID, CUSTOM_PROPS_NS,
+    CustomPropertyType, DC_NS, DCMITYPE_NS, DCTERMS_NS, DocumentCoreProperties,
+    DocumentCustomProperty, ElementMeta, LifecycleSummary, MAX_TWIPS_SIGNED, NamespaceBinding,
+    NodeId, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, OoxmlText, ParagraphComposerMode, PartId, PrefixTag, REL_TYPE_CORE_PROPERTIES,
+    REL_TYPE_CUSTOM_PROPERTIES, REL_TYPE_EXTENDED_PROPERTIES, ROCX_EXT_NS,
+    ROCX_PARAGRAPH_COMPOSER_NAME, StoreRejection, StoryScope, TargetMode, VT_NS, XSI_NS,
+    XmlNamespace, add_relationship, collect_elem_text, core_prop_field_index, core_prop_values,
+    ensure_part, map_store_err, push_settings_outcome_parts, push_unique_part, rels_part_for,
+    resolve_root_metadata_part, update_settings_element_with, upsert_settings_element,
+    validate_custom_properties_list,
+};
 
 /// Reads Dublin Core & package core properties from `docProps/core.xml` if present.
 #[must_use]

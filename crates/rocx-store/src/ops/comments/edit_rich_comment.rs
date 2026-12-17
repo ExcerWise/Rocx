@@ -1,4 +1,22 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, CommentAnchorRange, CommentListKind, CommentListMarker, CommentMention,
+    CommentReaction, CommentRichParagraph, CommentRichSpan, CommentTaskState, ElementMeta,
+    ImpactClass, ListKind, NodeId, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex, PrefixTag, REL_TYPE_COMMENTS,
+    REL_TYPE_HYPERLINK, RichCommentBuildCtx, RichCreateInput, RichParaIdAllocator, RichReplyInput,
+    StoreRejection, TargetMode, WmlBuilder, XmlNamespace, add_relationship,
+    anchor_comment_markers_in_story, apply_extensible_mentions_and_task,
+    apply_extensible_mentions_only, build_num_pr, collect_active_package_authors,
+    collect_existing_comment_ids, collect_existing_para_ids_upper, ensure_comment_list_num_id,
+    ensure_comments_extended_part, ensure_comments_part, ensure_ns_bindings_if_absent,
+    extract_comment_para_id, find_related_part_id, normalize_para_id, push_unique_part,
+    rels_part_for, remove_empty_rels_part, remove_reaction_from_extensible, remove_relationship,
+    replace_task_on_extensible, resolve_ns_prefix, sanitize_hyperlink_url,
+    sync_comments_metadata_parts, sync_people_part, update_extensible_entry_for_para,
+    upsert_comment_ex_entry, upsert_reaction_on_extensible, validate_comment_id,
+    validate_comment_meta_fields, validate_non_empty_xml, validate_rich_comment_paragraphs,
+    validate_single_line_xml, validate_task_state,
+};
 
 pub(super) fn build_rich_run_props(
     span: &CommentRichSpan,

@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    ActiveDialog, ActivePanel, Catalog, ChromeActivationResult, ChromeHostCallbacks, ClassicMenu,
+    ClassicMenuItem, ContextKind, DesktopChromeState, DocumentWindowState, EditorSession,
+    HostChromeRouter, HostRequestedAction, OoxmlElement, ProjectedClassicMenuItem,
+    ProjectedRibbonGroup, ProjectedRibbonTab, ProjectedSlot, RibbonDialogLauncherTarget, RibbonTab,
+    SlotState, StoryScope, Value, XmlNamespace, catalog, selection_in_table, slot_descriptor,
+};
 
 /// Maps a Modern Ribbon `group_id` to its associated dialog-launcher slot, if one exists.
 #[must_use]

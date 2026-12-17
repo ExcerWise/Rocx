@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, BreakKind, ComplexFieldState, ExportSession, ImportWarning, ImportWarningKind, InlineAtom,
+    InlineCollector, MAX_INLINE_DEPTH, MceContext, MceScope, NodeKind, OoxmlElement, OoxmlNode,
+    PartId, RunFlags, TargetMode, XmlNamespace, attach_hyperlink_to_atom,
+    collect_plain_text_from_atoms, decode_symbol_char, find_sdt_content, find_wml_child,
+    is_omml_elem, is_skipped_in_final, is_skipped_revision_or_marker, parse_dynamic_page_field,
+    parse_first_field_arg, sanitize_anchor_fragment, sanitize_hyperlink_url,
+    strip_ascii_prefix_ignore_case,
+};
 
 impl<'r, 'e> InlineCollector<'r, 'e> {
     pub(super) fn from_session(

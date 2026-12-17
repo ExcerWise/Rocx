@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, AuthorColorIndex, BidiOverrideDir, InlineInheritedState, InlineToken, InlineWalkContext,
+    MAX_INLINE_DEPTH, MAX_OPEN_COMMENTS, MarkupViewMode, MceScope, NodeId, NodeKind, OoxmlElement,
+    OoxmlNode, ParaChangeMarker, ParaCommentSpan, PositionalTabSpec, ResolvedRunStyle,
+    RevisionDecoration, RevisionKind, XmlNamespace, block_revision_kind,
+    collect_plain_text_shallow, decode_symbol_elem, elem_author_opt, elem_wml_id_opt,
+    find_sdt_content, find_wml_child, first_token_style, is_skipped_non_revision_inline,
+    is_skipped_non_revision_run_child, last_wml_child, parse_sdt_metadata,
+    resolve_hyperlink_target, rev_author_visible, sdt_content_has_drawing,
+};
 
 impl<'a> InlineWalkContext<'a> {
     pub(super) fn elem_author_color(&self, elem: &OoxmlElement) -> AuthorColorIndex {

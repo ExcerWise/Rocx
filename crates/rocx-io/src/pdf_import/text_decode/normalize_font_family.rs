@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    AGL_TABLE, Array, BASE_ENCODING, BASE_FONT, BTreeMap, CodespaceRange, DESCENDANT_FONTS,
+    DIFFERENCES, Deref, Dict, ENCODING, FLAGS, FONT_DESC, FONT_FAMILY, FONT_NAME, FONT_WEIGHT,
+    ITALIC_ANGLE, Name, Object, PDF_FLAG_FIXED_PITCH, PDF_FLAG_FORCE_BOLD, PDF_FLAG_ITALIC,
+    PdfFontMeta, SingleByteEncoding,
+};
 
 pub(super) fn read_code_with_ranges(bytes: &[u8], ranges: &[CodespaceRange]) -> (u32, usize) {
     for len in 1..=4_u8 {

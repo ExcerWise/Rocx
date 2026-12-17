@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Affine, Angle60k, Arc, CompositeCtx, CompositeTextboxOutput, CompositeTransform,
+    DiagramShapeBox, DiagramShapeImage, DmlTextStyleDefaults, DmlTxBodyArgs, DspDrawingResolveCtx,
+    GroupResolvedFill, MAX_COMPOSITE_DEPTH, MAX_COMPOSITE_SHAPES, OoxmlElement, OoxmlNode, PartId,
+    Rect, ShapeStrokeDash, ThemeCatalog, apply_arrowheads_to_geom, attr_bool, attr_opt_i64,
+    attr_str, build_shape_geometry_paths, build_style_extras_if_needed,
+    compute_sp_tree_root_transform, extract_wsp_txbx_runs, find_child_local, find_svg_blip_rel_id,
+    first_color_of_shape_fill, parse_blip_effects, parse_blip_opacity, parse_prst_tx_warp,
+    parse_shape_spec, parse_sp_blip_fill, parse_src_rect, resolve_color_rgba_ex,
+    resolve_dml_txbody_blocks_with_defaults, resolve_drawingml_color, resolve_fill_and_stroke_full,
+    resolve_group_fill_only, resolve_shape_appearance, resolve_textbox_blocks_for_wsp,
+};
 
 pub(super) fn diagram_shapes_union_bounds(shapes: &[DiagramShapeBox]) -> Option<Rect> {
     let mut union: Option<Rect> = None;

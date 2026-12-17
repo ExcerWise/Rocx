@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BookmarkAllocator, ElementMeta, EngineError, ExpandedSubdocProjection,
+    HoistedParaPiece, LifecycleSummary, MAX_MASTER_AGGREGATE_BYTES, MAX_MASTER_SUBDOCS,
+    MAX_WALK_DEPTH, MasterSubDocEntry, MergedSubdocBlocks, NodeId, NodeIdAllocator, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, REL_TYPE_SUBDOCUMENT,
+    RawParaSplitPiece, ReplaceSubdocsCtx, StoreError, StoreRejection, StoryScope, SubdocSlotCtx,
+    SubdocSlotOutcome, WmlBuilder, XmlNamespace, adapt_element_fresh, body_sect_pr,
+    build_body_trailing_sect, build_next_page_sect_paragraph, ensure_part,
+    ensure_part_rels_binding, find_body, gc_unreferenced_main_hf_parts, is_subdoc_elem,
+    list_master_subdocs, map_rej_to_store_err, map_store_err, merge_single_subdoc,
+    package_expanded_bytes, package_has_subdocs, push_unique_part, remove_relationship,
+    replace_element_in_part, validate_ncname, validate_package_invariants,
+};
 
 pub(super) fn clone_ppr_for_split(
     ppr: &OoxmlElement,

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, PathBuf, Serialize};
 
 /// Result returned by [`crate::DocxClient::export_file`] (`file.export`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

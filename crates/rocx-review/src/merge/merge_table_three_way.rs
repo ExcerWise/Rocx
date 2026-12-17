@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, BaseBlockStatus, ComparableBlock, DiffOp, EditSide, EmitParaRunCtx,
+    MAX_COMPARE_BLOCKS, MAX_DIFF_EDIT_STEPS, MergeConflictPolicy, MergeContext, MergeStoryParts,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, ReviewError, SideBlockPlan, SideBlocks,
+    SourceSide, StoryEmitSink, ThreeWayPropInput, bounded_myers_diff, build_diffed_tbl_grid,
+    clean_prop_children, clone_fresh_ids, collect_clean_revised_prop_nodes, collect_row_pair_plan,
+    emit_marked_side_row, emit_merged_base_row, emit_whole_block_replace_conflict,
+    find_first_para_id_in_node, group_prop_nodes_by_key, merge_prop_container,
+    ordered_grid_col_sigs, parse_table, prop_change_local, prop_container_kind,
+    record_block_anchors, row_comparable, sort_prop_children, strip_rsid_attrs,
+    table_grids_compatible,
+};
 
 pub(super) fn merge_both_changed_props(
     ctx: &mut MergeContext,

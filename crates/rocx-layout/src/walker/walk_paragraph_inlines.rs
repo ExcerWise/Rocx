@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, AuthorColorIndex, BTreeMap, BTreeSet, HalfPoints, InlineInheritedState, InlineToken,
+    InlineWalkContext, InlineWalkSource, MarkupFilter, MarkupViewMode, MarkupWalkOptions,
+    MceContext, MceScope, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, ParaBookmarkRefScan,
+    PartId, REL_TYPE_HYPERLINK, ResolvedParagraphStyle, ResolvedRunStyle, RevisionDecoration,
+    RubyAlign, StoryParagraph, StyleCascade, TargetMode, WalkedParagraph, XmlNamespace,
+    block_revision_kind, detect_symbol_encoding, elem_author_opt, last_wml_child,
+    remap_symbol_char, rev_author_visible, sanitize_hyperlink_url,
+};
 
 /// Walks a paragraph element using final-markup semantics (`NoMarkup`).
 #[must_use]

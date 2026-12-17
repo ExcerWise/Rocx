@@ -53,14 +53,14 @@ pub struct CaretResolvedFormatting {
     pub run_style: ResolvedRunStyle,
 }
 
-mod status_bar;
+mod status_bar_operations;
 #[cfg(test)]
-use self::status_bar::above_full_hd;
-pub(super) use self::status_bar::enlarge_for_display;
-pub(crate) use self::status_bar::{
+use self::status_bar_operations::above_full_hd;
+pub(super) use self::status_bar_operations::enlarge_for_display;
+pub(crate) use self::status_bar_operations::{
     active_run_at_caret, find_wml_child, resolve_caret_formatting_with_cascade, story_part_ref,
 };
-pub use self::status_bar::{render_status_bar, resolve_caret_formatting};
+pub use self::status_bar_operations::{render_status_bar, resolve_caret_formatting};
 
 const MAX_RUN_WALK_DEPTH: usize = 256;
 

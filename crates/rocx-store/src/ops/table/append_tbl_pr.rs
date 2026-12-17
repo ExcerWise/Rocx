@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, HashSet, ImpactClass, MAX_PAGE_SIZE_TWIPS, MAX_TWIPS_SIGNED, NodeId,
+    NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId, PartIndex,
+    SetTableLookArgs, StoreRejection, TableBorderEdge, TableBorderWrite,
+    TableCellHorizontalAlignment, TableCellMarginsSpec, TableCellVerticalAlignment,
+    TableFloatingPositionSpec, TableLookSpec, TableWidthUnit, WmlBuilder, ancestor_sdt_lock,
+    build_borders_container, commit_part_to_package, find_element_indexed, is_valid_xml_text,
+    replace_element_in_part, require_table_editable, sort_property_children,
+    subtree_has_revision_markup, update_tbl_pr, update_tc_pr, upsert_wml_attr,
+    validate_table_borders,
+};
 
 pub(super) fn validate_and_mutate_cells<F>(
     pkg: &mut OoxmlPackage,

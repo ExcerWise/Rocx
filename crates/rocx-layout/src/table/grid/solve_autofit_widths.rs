@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    Arc, MAX_PARAGRAPH_SPACING_PT, MIN_COLUMN_PT, MarkupViewMode, NodeKind, OoxmlElement,
+    OoxmlNode, ParsedCell, ParsedRow, ParsedTable, RowHeightSpec, TableAlign, TblWidth, Twips,
+    VMergeKind, attr_twips_f64, effective_tbl_grid_for_mode, find_wml_child, on_off_str,
+    parse_twips_measure, wml_attr,
+};
 
 pub(in super::super) fn resolve_vmerge_groups(
     rows: &mut [ParsedRow],

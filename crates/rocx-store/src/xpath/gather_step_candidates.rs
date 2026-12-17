@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, DS_NS, DataBindingSpec, EvalNode, MAX_PREDICATES_PER_STEP, MAX_XPATH_BYTES,
+    MAX_XPATH_STEPS, MAX_XPATH_VISITED_NODES, NodeIdAllocator, NodeKind, OoxmlAttribute,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PartId, REL_TYPE_CUSTOM_XML,
+    REL_TYPE_CUSTOM_XML_PROPS, StoreRejection, TargetMode, XPathAxis, XPathError, XPathExpr,
+    XPathNodeTest, XPathPredicate, XPathScanner, XPathStep, XPathTarget, XmlNamespace,
+    clone_subtree_fresh_ids, is_valid_xml_text, part_name_key,
+};
 
 /// Normalizes a GUID/UUID string by stripping surrounding `{}` braces and lowercasing ASCII.
 #[must_use]

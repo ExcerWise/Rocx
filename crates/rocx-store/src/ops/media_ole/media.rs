@@ -1,4 +1,25 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, DEFAULT_AUDIO_POSTER_HEIGHT_EMU, DEFAULT_AUDIO_POSTER_WIDTH_EMU,
+    DEFAULT_ONLINE_MEDIA_HEIGHT_EMU, DEFAULT_ONLINE_MEDIA_WIDTH_EMU,
+    DEFAULT_VIDEO_POSTER_HEIGHT_EMU, DEFAULT_VIDEO_POSTER_WIDTH_EMU, DrawingAnchorSpec,
+    EmbeddedMediaSpec, EmbeddedObjectKind, EmbeddedObjectSummary, ImpactClass, InlineInsertOptions,
+    MediaExtMeta, MediaPosterImage, NodeId, NodeIdAllocator, NodeKind, OLE_OFFICE_NS,
+    OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex,
+    PicturePartsArgs, PreparedMediaPayload, REL_TYPE_AUDIO, REL_TYPE_HYPERLINK, REL_TYPE_IMAGE,
+    REL_TYPE_VIDEO, ROCX_EXT_NS, RelsAttrBuilder, StoreRejection, TargetMode, UpdateTarget,
+    WmlBuilder, XmlNamespace, add_relationship, allocate_media_part_id, allocate_numbered_part_id,
+    allocate_unique_doc_pr_id, ancestor_sdt_lock, attach_hlink_click_to_doc_pr,
+    attach_media_ext_to_blip, build_anchor_container, build_doc_pr, build_graphic_subtree,
+    check_raw_memory_budget, collect_drawing_rel_ids, collect_subtree_ids, commit_part_to_package,
+    drawing_has_media_marker, ensure_drawing_ns_bindings, ensure_ns_bindings_if_absent,
+    ensure_raw_part, find_descendant, find_element_indexed, gc_removed_drawing_rel,
+    has_revision_ancestor, insert_inline_nodes_at_offset, is_rpr, is_run_like, map_store_err,
+    poster_backdrop_svg, push_unique_part, relative_media_target, rels_part_for,
+    replace_element_in_part, require_paragraph_editable, rocx_ext_elem, sanitize_online_media_url,
+    subtree_has_revision_markup, unprefixed_attr, url_host_label, validate_emu_dimensions,
+    validate_image_payload, validate_media_filename_and_bytes, validate_optional_label,
+    validate_position_spec, validate_wrap_spec, wp_elem,
+};
 
 pub(super) fn build_media_drawing_node(
     part: &OoxmlPart,

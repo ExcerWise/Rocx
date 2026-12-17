@@ -1,4 +1,18 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, CONTENT_TYPE_COMMENTS, CONTENT_TYPE_COMMENTS_EXTENDED,
+    CommentAnchorRange, CommentCreateInput, CommentReplyInput, ElementMeta, MAX_COMMENT_DEPTH,
+    NamespaceBinding, NodeId, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, PartId, PartIndex, PrefixTag, REL_TYPE_COMMENTS,
+    REL_TYPE_COMMENTS_EXTENDED, RichCreateInput, RichReplyInput, StoreRejection, TargetMode,
+    TreeDocOp, WmlBuilder, XmlNamespace, add_relationship, apply_add_comment_reaction,
+    apply_create_comment, apply_create_rich_comment, apply_delete_comment_thread,
+    apply_edit_comment_text, apply_edit_rich_comment, apply_remove_comment_reaction,
+    apply_reply_to_comment, apply_reply_to_rich_comment, apply_set_comment_done,
+    apply_set_comment_task, commit_part_to_package, elem_utf16_len, ensure_ns_bindings_if_absent,
+    ensure_part, is_ppr, is_skipped_inline, is_transparent_inline_wrapper, is_valid_xml_text,
+    part_name_key, replace_element_in_part, require_paragraph_editable_with_revisions,
+    sdt_content_index, split_paragraph_runs_at_tracked, validate_non_empty_xml,
+};
 
 /// Applies one comment [`TreeDocOp`].
 pub(crate) fn apply_comment_op(

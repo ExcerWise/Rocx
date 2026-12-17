@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    CancellationToken, ContainerFrame, ContainerKind, FALLBACK_CANCEL_STRIDE_BYTES,
+    FallbackDosGuard, IoError, LitTrigger, MAX_ACTIVE_LITERAL_TRIGGERS,
+    MAX_FALLBACK_LITERAL_WORK_BYTES, MAX_FALLBACK_NEST_STEPS, MAX_FALLBACK_NESTED_OBJ_PROBE_BYTES,
+    MAX_FALLBACK_PROBE_BYTES, MAX_HAYRO_OBJECT_NESTING, MIN_FALLBACK_LITERAL_WORK_BYTES,
+    NumTokenState, ObjHeaderStage, VecDeque, is_comment_break, is_pdf_delim_or_ws,
+    is_pdf_objstm_name, is_pdf_ws_byte,
+};
 
 impl<'a> FallbackDosGuard<'a> {
     pub(super) fn new(bytes: &'a [u8], cancel: &'a CancellationToken) -> Self {

@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, BaselineLine, CancellationToken, DetectedTable, DocTable, DocTableCell,
+    DocTableRow, DocTableVMerge, Dsu, EDGE_MATCH_TOL_PT, ExtractedGlyphSpan, ExtractedPage,
+    ExtractedRule, INTERSECT_TOL_PT, ImportWarning, ImportWarningKind, IoError, LineChunk,
+    MAX_PDF_TABLE_COLS, MAX_PDF_TABLE_GRID, MAX_SWEEP_CROSSINGS_PER_RULE, MAX_TOTAL_SWEEP_STEPS,
+    MERGE_GAP_PT, MIN_CELL_EDGE_GAP_PT, MIN_RULE_SEG_LEN_PT, MIN_TABLE_HEIGHT_PT,
+    MIN_TABLE_WIDTH_PT, OrderedF64, Rgba8, RuleComponent, RuleSeg, RuledCellGrid, RuledCellSpec,
+    SNAP_TOL_PT, SweepEvent, WhitespaceBandOutcome, WhitespaceTableBand, empty_doc_paragraph,
+    reconstruct_cell_paragraphs, try_build_whitespace_band,
+};
 
 /// Detects line-ruled tables on `page`, returning detected tables and a per-span consumed mask.
 pub(crate) fn detect_ruled_tables(

@@ -1,4 +1,19 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, CONTENT_TYPE_COMMENTS, CONTENT_TYPE_COMMENTS_EXTENDED, CommentService,
+    EditSide, EmitParaRunCtx, ExtractedCommentThread, MAX_MERGE_DEPTH, MergeConflictPolicy,
+    MergeContext, MergeOptions, MergeOutcome, MergeStats, MergeStoryParts, NodeId, NodeIdAllocator,
+    NodeKind, NoteIdRemap, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, ParaAnchorScanner,
+    PartId, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, ReviewError, RevisionInventory, SideSyncState,
+    WmlCtx, XmlNamespace, alloc_free_num_id, apply_comments_and_conflicts, build_body_sect_pr,
+    clone_fresh_ids, collect_matched_hf_pairs, elem_fingerprint_with_ctx, enable_track_revisions,
+    ensure_part, find_notes_part_id, find_numbering_part_id, flatten_working_package,
+    index_notes_by_id, index_numbering_defs, is_inline_unit_atom, is_story_xml_part,
+    merge_block_slices, merge_matched_hf_stories, merge_matched_notes, merge_root_bindings,
+    part_name_key, read_document_protection, remove_part, resolve_timestamp, sect_pr_signature,
+    semantic_numbering_def_sig, split_story_blocks, strip_rsid_attrs, sync_numbering_from_revised,
+    sync_referenced_notes, sync_styles_from_revised, upsert_settings_element,
+    validate_author_identity, validate_package_invariants,
+};
 
 /// Performs a deterministic 3-way merge of `ours` and `theirs` relative to `base` without mutating
 /// any input package, preserving reviewer attributions, deduplicating convergent edits, resolving

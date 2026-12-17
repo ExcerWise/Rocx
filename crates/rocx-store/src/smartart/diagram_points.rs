@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    AdjMap, BTreeMap, BTreeSet, CONTENT_TYPE_DIAGRAM_DATA, DSP_NS, DspCanvas, DspFillSpec,
+    EMU_PER_PT_F64, EmuRect, MAX_SMARTART_NODES, NodeId, NodeIdAllocator, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, ParsedDataPoints, PartId, REL_TYPE_DIAGRAM_DRAWING, ResourceLimits,
+    SmartArtColorPalette, SmartArtLayoutKind, SmartArtNode, SmartArtNodeRole, TargetMode,
+    WarningCollector, XmlNamespace, a_elem, build_ooxml_part, build_smartart_subtree,
+    extract_pt_label, find_dgm_child, find_element_in_part, is_dgm_elem, parse_i64_bytes,
+    read_xml_bounded, unprefixed,
+};
 
 pub(super) fn record_doc_pr_set_hints(
     pt: &OoxmlElement,

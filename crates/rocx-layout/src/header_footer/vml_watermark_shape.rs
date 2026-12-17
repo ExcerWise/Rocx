@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    AnchorPlacement, Arc, BTreeMap, BlockBox, CachedHfEntry, ExtractedPictureWatermark,
+    ExtractedTextWatermark, ExtractedWatermark, FlowBuildContext, FlowReadEnv, FrameAnchorEntry,
+    FrameVAnchor, HfCacheAccess, HfEvalRef, HfFloatingTableEntry, HfFragmentResult,
+    HfFramePageGeom, HfProofSink, LayoutError, LayoutOptions, NodeId, NoteMarkContext,
+    OoxmlElement, OoxmlNode, OoxmlPackage, ParsedHfAnchor, ParsedHfPart, PartId, Rect, RgbColor,
+    StoryBlock, StoryFragmentOpts, TargetMode, ThemeCatalog, WmAlign, WmRectSpec, WmRel,
+    XmlNamespace, drawing_is_anchored, layout_story_blocks_unbounded_with_frames,
+    parse_anchored_drawing, shift_blocks_xy, shift_drawing_box,
+};
 
 pub(super) fn find_hf_anchor_origin(
     blocks: &[BlockBox],

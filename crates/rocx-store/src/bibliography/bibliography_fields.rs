@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, BIB_NS, BTreeMap, BibAuthor, BibSource, BibSourceType, BibliographyStore,
+    CONTENT_TYPE_CUSTOM_XML_PROPS, CONTENT_TYPE_XML, CitationStyle, DS_NS, ElementMeta,
+    MAX_BIB_AUTHORS, MAX_BIB_FIELD_LEN, MAX_BIB_SOURCES, MAX_BIB_TAG_LEN, NamespaceBinding,
+    NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart,
+    OoxmlText, PartId, PrefixTag, REL_TYPE_CUSTOM_XML, REL_TYPE_CUSTOM_XML_PROPS, StoreError,
+    StoreRejection, TargetMode, XmlNamespace, add_relationship, ensure_part, is_valid_xml_text,
+    part_name_key, rels_part_for, sanitize_hyperlink_url,
+};
 
 pub(super) fn validate_bib_field(label: &str, value: &str) -> Result<(), StoreRejection> {
     if value.len() > MAX_BIB_FIELD_LEN {

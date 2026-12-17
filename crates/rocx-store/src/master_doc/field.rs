@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, ChapterRemapCtx, ElementMeta, EngineError, ExpandedSubdocProjection,
+    FieldInstrToken, MAX_MASTER_SUBDOCS, MAX_WALK_DEPTH, NodeId, NodeIdAllocator, NodeKind,
+    OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlText, REL_TYPE_SUBDOCUMENT,
+    StoreError, TargetMode, WmlBuilder, XmlNamespace, adapt_element_fresh, add_relationship,
+    add_relationship_preserving_id, body_has_r_conflict, ensure_part, ensure_part_rels_binding,
+    find_body, gc_unreferenced_main_hf_parts, make_subdoc_element, map_rej_to_store_err,
+    replace_element_in_part, validate_ncname, validate_package_invariants,
+    validate_subdoc_target_path,
+};
 
 pub(super) fn adapt_existing_elem_wml_attr(
     elem: &OoxmlElement,

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, Serialize};
 
 /// Supported DrawingML preset shape gallery geometries (`ECMA-376 §20.1.10.56` `ST_ShapeType`, `1` byte).
 #[repr(u8)]

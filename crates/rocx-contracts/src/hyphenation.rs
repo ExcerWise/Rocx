@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, EngineError, Serialize};
 
 /// End-of-page / end-of-column hyphenation placement policy (`1` byte).
 #[repr(u8)]

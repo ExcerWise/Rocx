@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, ImpactClass, InlineAtomInsert, InlineInsertOptions, MAX_INLINE_DEPTH,
+    NodeId, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId,
+    PartIndex, StoreRejection, TreeDocOp, WmlBuilder, ancestor_sdt_lock, apply_delete_text,
+    apply_insert_atom, apply_split_paragraph, clone_ppr_without_sect_pr, collect_subtree_ids,
+    commit_part_to_package, elem_utf16_len, find_element_indexed, find_ppr, is_ppr, is_run_like,
+    is_skipped_inline, is_transparent_inline_wrapper, replace_element_in_part, sdt_content_index,
+    split_paragraph_runs_at, subtree_has_locked_sdt, subtree_has_revision_markup,
+    update_field_depth_for_run, validate_inline_plain_text,
+};
 
 pub(crate) fn merge_joined_ppr(
     first: &OoxmlElement,

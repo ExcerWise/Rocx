@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    BTreeMap, EMU_PER_TWIP, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId,
+    REL_TYPE_FOOTNOTES, TargetMode, ThemeCatalog, XmlNamespace, decode_raster_image, part_name_key,
+};
 
 pub(super) fn wml_flag_on(val: Option<&str>) -> bool {
     match val {

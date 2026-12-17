@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    ASVG_NS, Angle60k, Arc, CropRectFraction, GradientStop, GroupResolvedFill,
+    InlineAttachmentCard, MAX_DRAWING_EXTENT_PT, MAX_THEME_SEARCH_NODES, MediaProbeMap,
+    OoxmlElement, OoxmlNode, OoxmlPackage, PX_TO_PT, PartId, Percentage1000, ProbedMediaInfo, Rect,
+    RgbColor, ShapeAppearance, ShapeFill, ShapeStrokeDash, TargetMode, TextMeasurer,
+    TextOutlineCap, TextOutlineCompound, TextOutlineDash, TextOutlineFill, TextOutlineJoin,
+    ThemeCatalog, ThemeFmtFill, ThemeFmtLine, XmlNamespace, attr_emu_pt, attr_opt_i64, attr_str,
+    card_from_summary, emu_i64_to_pt, fallback_ole_summary, find_child_local, find_embedded_rel_id,
+    parse_dml_ln_outline, parse_dml_sp_effects, parse_grad_fill, parse_patt_fill, parse_pct_100k,
+    parse_sp_blip_fill, part_name_key, probe_raster_dimensions, probe_svg_dimensions,
+    read_embedded_object_summary, resolve_color_rgba_ex, shape_effects_from_fmt_style,
+};
 
 /// Resolves an inline `<w:object>` element into an inert [`InlineAttachmentCard`].
 pub(crate) fn resolve_inline_embedded_object(

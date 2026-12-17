@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    BTreeSet, CommandError, CompiledPattern, CompiledRegex, CountTotals, FindFormatFilter,
+    FindMatch, FoldedText, InternalMatch, MAX_INLINE_DEPTH, MAX_WALK_DEPTH, MarkupViewMode,
+    MatchOutputMeta, NodeKind, NoteKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId,
+    REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, RegexSpanMatch, SearchMatcher, SearchProjContext,
+    SearchWalkState, TargetMode, UnicodeSegmentation, VisibleParagraphMap, XmlNamespace,
+    accumulate_visible_text_stats, build_searchable_paragraph, collect_visible_para_text,
+    effective_run_r_style_id, elem_is_del_like, elem_is_ins_like, expand_replacement_template,
+    is_skipped_visible_elem, run_has_vanish,
+};
 
 pub(super) fn push_char_mapped(
     state: &mut SearchWalkState<'_>,

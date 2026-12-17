@@ -1,4 +1,20 @@
-use super::*;
+use super::{
+    ACCEPTED_RUN_PROPERTIES, ADDITIVE_RUN_PROPERTIES, AppliedOpSummary, Arc, BTreeSet,
+    DocLanguageRewriteCtx, ElementMeta, EmphasisMark, FontVariationCoord, ImpactClass,
+    MAX_KERNING_HALF_PT, MAX_VARIATION_AXES, NamespaceBinding, NodeId, NodeIdAllocator, NodeKind,
+    OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlProperty,
+    OpenTypeFeatureSettings, PartId, PartIndex, ROCX_EXT_NS, RubySpec, RunLanguageSpec,
+    RunTypographySpec, SetRunLanguageInput, SetRunTypographyInput, StoreRejection,
+    TypographyPrefixes, W14_TYPO_LOCALS, WmlBuilder, XmlNamespace, build_rocx_font_vars_elem,
+    build_w14_typography_elems, check_inline_range_not_locked, clone_subtree_fresh_ids,
+    commit_part_to_package, elem_utf16_len, find_rpr, is_ppr, is_run_like,
+    is_transparent_inline_wrapper, paragraph_touches_revision_span, paragraph_utf16_len,
+    replace_element_in_part, require_paragraph_editable, resolve_typography_prefixes,
+    rewrite_run_language, rewrite_run_rpr, sdt_content_index, sdt_own_lock_state,
+    sort_property_children, split_paragraph_runs_at, subtree_has_revision_markup,
+    validate_inline_plain_text, validate_non_empty_xml, validate_optional_lang_tag,
+    validate_properties, wrap_run_rpr,
+};
 
 pub(super) fn ensure_root_typography_namespaces(
     part: OoxmlPart,

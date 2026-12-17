@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    BorderBox, BorderEdgeKind, DisplayCommand, FORMAT_CHANGE_TINT_ALPHA, FidelityDiagnosticKind,
+    FidelityDiagnostics, FontVariationCoord, MAX_TAB_LEADER_GLYPHS, MAX_WAVE_HALF_PERIODS,
+    PageDisplayList, PositionedGlyph, PositionedRun, RevisionDecoration, RevisionKind, Rgba8,
+    StrokeDash, TabLeaderBox, UnderlineStyle, VariableGlyphRun, WAVE_AMPLITUDE_PT,
+    WAVE_HALF_PERIOD_PT, adapt_color_for_dark_canvas, author_markup_color, border_rect_to_path,
+    border_style_to_dash, emit_border_stroke, emit_styled_border_geometry, fill_positive_rect,
+    pack_synthesis_flags, rgb_to_rgba8,
+};
 
 pub(super) const fn revision_glyph_color(base: Rgba8, rev: Option<RevisionDecoration>) -> Rgba8 {
     let Some(dec) = rev else {

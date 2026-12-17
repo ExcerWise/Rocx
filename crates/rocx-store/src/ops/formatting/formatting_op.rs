@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, DropCapMode, DropCapSpec, NodeId, NodeIdAllocator, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId, PartIndex, RunLanguageSpec,
+    SetParagraphPropsInput, SetRunLanguageInput, SetRunTypographyInput, SiblingPara,
+    StoreRejection, TreeDocOp, WmlBuilder, XmlNamespace, ancestor_sdt_lock,
+    apply_clear_paragraph_mark_typography, apply_insert_ruby, apply_remove_ruby,
+    apply_set_document_language, apply_set_drop_cap, apply_set_emphasis_mark, apply_set_list_level,
+    apply_set_list_numbering, apply_set_paragraph_borders, apply_set_paragraph_mark_properties,
+    apply_set_paragraph_properties, apply_set_paragraph_tab_stops, apply_set_run_language,
+    apply_set_run_properties, apply_set_run_typography, apply_update_ruby, clone_subtree_fresh_ids,
+    find_ppr, find_rpr, has_revision_ancestor, is_rpr, is_transparent_inline_wrapper,
+    ppr_has_revision_markup, project_final_paragraph_text, sort_property_children,
+    subtree_has_locked_sdt, subtree_has_revision_markup, upsert_wml_attr,
+};
 
 pub(crate) fn apply_formatting_op(
     pkg: &mut OoxmlPackage,

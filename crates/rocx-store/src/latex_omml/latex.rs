@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    ACCENTS, Arc, LATEX_NAMED_COLORS, MATH_FUNCTIONS, MATH_SYMBOLS, MAX_REVERSE_OMML_DEPTH,
+    MAX_REVERSE_OMML_NODES, NARY_OPS, OoxmlElement, OoxmlNode, ReverseCtx, XmlNamespace,
+    ends_with_alpha_macro, is_bare_script_token,
+};
 
 pub(super) fn emit_sub_to_string(el: &OoxmlElement, depth: usize, ctx: &mut ReverseCtx) -> String {
     let mut sub = ReverseCtx {

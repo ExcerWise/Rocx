@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, EngineError, Serialize};
 
 /// Drop cap placement mode (`1` byte, `ECMA-376 §17.3.1.11` `ST_DropCap`).
 #[repr(u8)]

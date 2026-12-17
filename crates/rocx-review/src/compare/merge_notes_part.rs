@@ -1,4 +1,13 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, CONTENT_TYPE_ENDNOTES, CONTENT_TYPE_FOOTNOTES, CONTENT_TYPE_NUMBERING,
+    ElementMeta, EmitParaRunCtx, MAX_RECURSION_DEPTH, NodeIdAllocator, NodeKind, NoteSyncInput,
+    NotesSyncSpec, NumberingMergeState, OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, PackageSyncCtx, PartId, PrefixTag, REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES,
+    REL_TYPE_NUMBERING, ReviewError, SideCompareCtx, SideSyncState, TargetMode, WmlCtx,
+    XmlNamespace, add_relationship, align_block_slices, clone_fresh_ids, clone_revised_subtree,
+    elem_fingerprint_with_ctx, ensure_part, find_notes_part_id, import_styles_from_template,
+    is_rsid_attr, is_transient_wml_meta, merge_root_bindings, relative_target_from,
+};
 
 pub(crate) fn is_separator_note(note: &OoxmlElement) -> bool {
     if let Some(t) = note.wml_attr("type")

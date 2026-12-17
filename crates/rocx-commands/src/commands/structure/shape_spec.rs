@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    ASVG_NS_URI, CommandError, CompressedImageTarget, CropRectFraction, EMU_PER_PT, EditorSession,
+    HistoryGroup, ImageColorMode, ImageCompressPlanOptions, ImageCompressPreview,
+    ImageCompressionFormat, ImageCompressionOptions, ImageCompressionPreset, NodeId, NodeKind,
+    OoxmlElement, OoxmlPackage, OoxmlPart, PaintError, PartId, PartIndex, PlannedCompressionBatch,
+    ShapeInsertSpec, ShapePresetKind, ShapeStrokeDash, ShapeSummary, ShapeTextInsets,
+    ShapeVerticalAnchor, StoreRejection, StoryScope, TargetMode, TransactionOptions, TreeDocOp,
+    Value, XmlNamespace, compress_raster_image, find_element_in_part, is_drawing_editable,
+    is_xml_safe, json, obj_or_empty, opt_bool, opt_f64, opt_i64, opt_node_id, opt_str, opt_u64,
+    opt_usize, parse_optional_drawing_anchor, read_drawing_effects, read_embedded_object_summary,
+    read_shape_summary, reject_media_or_ole_picture_op, reject_unknown_keys,
+    resolve_target_drawing_id, story_part, story_part_and_id, u32_to_usize,
+};
 
 pub(super) fn opt_i16(
     map: &serde_json::Map<String, Value>,

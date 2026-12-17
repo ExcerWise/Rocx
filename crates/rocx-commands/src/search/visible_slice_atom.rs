@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    BTreeSet, BlockBox, CaretPosition, CountTotals, CursorSplitCtx, CursorSplitResult,
+    EditorSession, MAX_INLINE_DEPTH, MAX_WALK_DEPTH, NodeId, NodeKind, NoteKind, OoxmlElement,
+    OoxmlNode, OoxmlPart, ParagraphOffsetMap, SelectionCountResult, UnicodeSegmentation,
+    XmlNamespace, collect_visible_para_text, count_elem_tree, find_element_in_part,
+    is_skipped_visible_elem, is_word_count_skipped_container, resolve_notes_part_for_count,
+    run_has_vanish, selected_paragraphs,
+};
 
 pub(super) fn is_countable_note_element(elem: &OoxmlElement, expected_tag: &str) -> bool {
     if elem.namespace != XmlNamespace::Wml || elem.local_name.as_ref() != expected_tag {

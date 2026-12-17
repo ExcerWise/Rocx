@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, CompareOptions, CompareOutcome, CompareStats, DiffOp,
+    MAX_RECURSION_DEPTH, MyersMove, NodeIdAllocator, NodeKind, OoxmlAttribute, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PackageSyncCtx, PartId, ReviewError,
+    RevisionInventory, SideCompareCtx, SideSyncState, StoryScope, TransactionOptions, TreeDocOp,
+    TreePackageStore, XmlNamespace, allocate_next_revision_id, build_rev_num_id_remap,
+    clone_fresh_ids, collect_matched_hf_pairs, compare_body_part, compare_flat_story_part,
+    compare_matched_notes, ensure_part, read_document_protection, resolve_timestamp,
+    sync_numbering_from_revised, sync_referenced_notes, sync_styles_from_revised,
+    upsert_settings_element, validate_author_identity, validate_package_invariants,
+};
 
 /// Compares `original` against `revised` without mutating either input package and generates
 /// a redlined comparison package with `<w:trackRevisions/>` enabled.

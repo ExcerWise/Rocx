@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, ImpactClass, InsertTableCellTrackedReq, MAX_PAGE_SIZE_TWIPS,
+    NodeId, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, PartId, PartIndex,
+    RevisionMeta, StoreRejection, TableMatrix, VMergeKind, WmlBuilder, XmlNamespace,
+    ancestor_sdt_lock, build_empty_cell, cell_is_tracked_deleted, clone_row_for_insert,
+    clone_subtree_fresh_ids, collect_subtree_ids, commit_part_to_package, contains_section_mark,
+    convert_paragraph_runs_to_del, find_element_indexed, find_tc_pr, find_tr_pr, is_ppr, is_rpr,
+    remove_cells_from_table, remove_rows_from_table, replace_element_in_part, replace_tbl_grid,
+    require_table_editable_for_tracked, row_is_tracked_deleted, sequential_meta,
+    sort_property_children, subtree_has_locked_sdt, update_tc_pr, update_tr_pr, with_tc_w_and_span,
+    wrap_paragraph_runs_in_rev,
+};
 
 pub(super) fn attach_ppr_rpr_rev_marker(
     para: &Arc<OoxmlElement>,

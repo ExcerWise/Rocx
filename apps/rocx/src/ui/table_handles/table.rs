@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    BTreeMap, BlockBox, CaretPosition, CommandError, CommandId, CommandRequest, DocumentLayout,
+    DocumentProtectionEdit, DocumentSelection, DocumentViewMode, EditorSession,
+    MAX_NESTED_TABLE_DEPTH, MAX_TABLE_ROW_HEIGHT_PT, MIN_TABLE_COL_WIDTH_PT,
+    MIN_TABLE_ROW_HEIGHT_PT, NodeId, NodeKind, OoxmlElement, PageLayout, PartId, PartIndex,
+    REL_TYPE_ENDNOTES, REL_TYPE_FOOTNOTES, StoryScope, TABLE_HANDLE_HIT_TOLERANCE_PX,
+    TABLE_HOVER_MARGIN_PX, TABLE_INSERTER_SIZE_PX, TableBox, TableHandleKind, TableInserterPill,
+    TableOverlayHandles, TableResizePreview, find_element_in_part, hit_test_single_table,
+    is_canvas_read_only, is_paragraph_forms_protected, json, nearest_edge_inserter,
+    part_id_to_story_scope, point_in_rect, read_document_protection, read_tracking_settings,
+    snap_pt_to_grid,
+};
 
 /// Returns `true` when global viewer/protection/track-changes state suppresses all table canvas handles.
 #[must_use]

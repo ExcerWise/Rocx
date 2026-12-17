@@ -1,4 +1,19 @@
-use super::*;
+use super::{
+    Arc, BTreeMap, BTreeSet, BibSource, BookmarkAllocator, CONTENT_TYPE_COMMENTS,
+    CONTENT_TYPE_COMMENTS_EXTENDED, CONTENT_TYPE_COMMENTS_EXTENSIBLE, CONTENT_TYPE_COMMENTS_IDS,
+    ChapterRemapCtx, ElementMeta, EngineError, MAX_BIB_SOURCES, MAX_BIB_TAG_LEN, MAX_WALK_DEPTH,
+    NodeIdAllocator, NodeKind, NoteKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId,
+    REL_TYPE_COMMENTS, REL_TYPE_COMMENTS_EXTENDED, REL_TYPE_COMMENTS_EXTENSIBLE,
+    REL_TYPE_COMMENTS_IDS, REL_TYPE_NUMBERING, StoreError, TargetMode, WmlBuilder, XmlNamespace,
+    adapt_element_fresh, adapt_existing_elem_wml_attr, add_relationship, allocate_positive_note_id,
+    attach_missing_bindings, collect_subdoc_bookmarks, copy_owner_relationships,
+    ensure_notes_part_with_separators, ensure_numbering_part, ensure_part,
+    import_styles_from_template, insert_abstract_and_num_in_order, map_rej_to_store_err,
+    merge_root_bindings, next_unused_wml_id, parse_i64_bytes, part_name_key,
+    read_bibliography_from_package, rel_target_from_owner, remap_cloned_element,
+    resolve_notes_part_id, styles_part, truncate_with_suffix,
+    write_bibliography_to_package_with_parts,
+};
 
 pub(super) fn resolve_numbering_part_id(pkg: &OoxmlPackage) -> Option<PartId> {
     let main_id = pkg.main_part_id();

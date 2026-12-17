@@ -1,4 +1,20 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, BlockDelContext, CommandError, CommentMatchTarget, CommentScanContext,
+    DocumentProtectionEdit, EditorSession, FindMatch, FindOptions, FindScope, FormatFieldsRef,
+    HighlightColor, InternalMatch, MAX_CLIPBOARD_BYTES, MAX_COMMENT_AUTHOR_BYTES,
+    MAX_COMMENT_TEXT_BYTES, MAX_FIND_MATCHES, MAX_FIND_PATTERN_BYTES, MAX_STYLE_ID_BYTES,
+    MarkupFilter, MarkupViewMode, NodeId, NodeKind, NoteKind, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, ParaFormatContext, ParagraphAlignment, PartId, REL_TYPE_COMMENTS,
+    REL_TYPE_FOOTER, REL_TYPE_HEADER, ReplaceReport, RgbColor, SearchMatcher, SearchProjContext,
+    SearchWalkState, StoreRejection, StoryScope, TargetMode, VisibleParagraphMap, WordCountStats,
+    build_replace_batches, collect_visible_story_paragraphs_for_mode,
+    commit_replace_all_atomically, compute_selection_counts, compute_utf16_prefix_map,
+    execute_single_comment_replace, execute_single_story_replace, find_element_in_part,
+    find_selected_or_next_match, is_valid_xml_text, is_xml_safe, list_comments, part_name_key,
+    pick_next_match, prepare_comment_updates, push_char_mapped, read_document_protection,
+    resolve_para_for_mode, scan_map_matches, scan_paragraph_matches, story_part_and_id,
+    validate_hex_rgb, walk_searchable_inline, word_count_with_options,
+};
 
 pub(super) const fn default_wrap() -> bool {
     true

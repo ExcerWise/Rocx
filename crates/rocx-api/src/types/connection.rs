@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Arc, AuthorIdentity, Deserialize, Locale, NodeId, PartId, PathBuf, PathSandbox, ResourceLimits,
+    RetryTier, Serialize, SocketAddr, StoryScope, TemplateOpenMode, VersionStore,
+};
 
 /// Execution target of a [`crate::DocxClient`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

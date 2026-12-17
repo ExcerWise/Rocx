@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    AnchorResolveCtx, Cursor, DEFAULT_DPI, DrawingBox, DrawingResolveOptions, DrawingWrapPaddingPt,
+    MAX_DPI_SCAN_CHUNKS, MAX_DRAWING_EXTENT_PT, MAX_IMAGE_ALLOC_BYTES, MAX_IMAGE_BYTES,
+    MAX_IMAGE_DIMENSION_PX, MAX_RASTER_PIXELS, MAX_SVG_BYTES, MAX_SVG_XML_NODES, MAX_VALID_DPI,
+    MIN_VALID_DPI, OoxmlElement, OoxmlNode, OoxmlPackage, PX_TO_PT, ParsedAnchoredDrawing, PartId,
+    ProbedSvg, Rect, ResolvedInlineDrawing, SVG_FUNCIRI_ATTRS, ThemeCatalog, XmlNamespace,
+    anchor_rel_h_span, anchor_rel_v_span, attach_ink_strokes_to_extras, attr_bool, attr_emu_pt,
+    finalize_standalone_geom_and_extras, find_child_local, parse_anchored_vml_pict,
+    parse_inline_content_part_drawing, parse_position_h, parse_position_v, parse_size_rel_h,
+    parse_size_rel_v, parse_wrap_mode, resolve_common_drawing, resolve_inline_vml_pict,
+    rotated_aabb,
+};
 
 /// Returns `true` when `bytes` begins with a JPEG XL codestream or container signature.
 #[must_use]

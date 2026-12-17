@@ -1,4 +1,17 @@
-use super::*;
+use super::{
+    BTreeSet, CommandError, DocumentProtectionEdit, EditorSession, LoadedSubdoc,
+    MAX_MASTER_AGGREGATE_BYTES, MAX_MASTER_SUBDOCS, NodeId, NodeKind, OoxmlElement, OoxmlNode,
+    OoxmlPackage, SectionBreakType, StoreRejection, StoryScope, TransactionOptions, TreeDocOp,
+    TreePackageStore, Value, assemble_master_document, check_master_writable,
+    collapse_expanded_master_package, decode_subdoc_target_to_path, encode_subdoc_target_uri,
+    ensure_docx_extension, extract_blocks_to_subdocument_package, init_master_ancestors,
+    join_decoded_relative_components, json, list_master_subdocs, load_one_subdoc_checked,
+    load_one_subdoc_with_meta, merge_subdocs_into_master_with_spans, obj_or_empty, opt_bool,
+    opt_str, package_expanded_bytes, project_final_paragraph_text, read_document_protection,
+    refresh_all_fields_in_session, reject_unknown_keys, req_str, resolve_subdoc_candidate_path,
+    resolve_write_str, serialize_subdoc_entries, unlock_compiled_export_session,
+    write_document_bytes,
+};
 
 pub(super) fn exec_master_compile_book(
     session: &mut EditorSession,

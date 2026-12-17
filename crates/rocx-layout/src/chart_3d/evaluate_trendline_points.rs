@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    AxisScale, BarGrouping, BezPath, ChartCtx, ChartKind, ChartTextStyle, DiagramShapeBox, IsoProj,
+    MAX_TRENDLINE_SAMPLES, ParsedPlot, ParsedSeries, Point, PointLabelInput, Rect, RgbColor, Shape,
+    ShapeStrokeDash, TrendKind, TrendlineSpec, View3DSpec, compute_value_domain, emit_3d_walls,
+    format_tick_num, make_box, push_shape, push_text_shape, quad_path,
+};
 
 pub(super) fn contour_band_color(t: f64, band_colors: &[RgbColor]) -> RgbColor {
     const CONTOUR_RAMP: [RgbColor; 6] = [

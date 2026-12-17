@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    ACCEPTED_PARAGRAPH_PROPERTIES, AppliedOpSummary, Arc, ImpactClass, NodeIdAllocator, NodeKind,
+    OoxmlElement, OoxmlNode, OoxmlPackage, PartIndex, PrResolveOpts, RevisionSelection,
+    StoreRejection, TcPrResolveOut, TrPrResolveOut, TrackedParagraphPropsInput, WmlBuilder,
+    XmlNamespace, apply_suppress_line_numbers_override, clean_ppr_snapshot_children,
+    clone_subtree_fresh_ids, clone_text_children, commit_part_to_package,
+    filter_prior_without_pr_change, find_ppr, is_del_or_movefrom_wrapper, is_ppr, is_rpr,
+    merged_property_children, preserved_xml_space_attrs, read_tracking_settings,
+    replace_element_in_part, replace_leading_pr, require_paragraph_editable_with_revisions,
+    sort_property_children, validate_properties,
+};
 
 pub(super) fn apply_set_paragraph_properties_tracked(
     pkg: &mut OoxmlPackage,

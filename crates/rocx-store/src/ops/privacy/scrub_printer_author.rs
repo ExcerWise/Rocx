@@ -1,4 +1,18 @@
-use super::*;
+use super::{
+    APP_PROPS_NS, Arc, BTreeSet, MAX_TREE_DEPTH, NodeIdAllocator, NodeKind, OoxmlElement,
+    OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PartAuditStats, PartId, PrivacyAuditReport,
+    REL_TYPE_CORE_PROPERTIES, REL_TYPE_CUSTOM_PROPERTIES, REL_TYPE_EXTENDED_PROPERTIES,
+    REL_TYPE_IMAGE, REL_TYPE_PEOPLE, REL_TYPE_PRINTER_SETTINGS, StoreError, StoreRejection,
+    TargetMode, XmlNamespace, accept_all_revisions_in_part, collect_active_package_authors,
+    collect_comment_part_ids, collect_custom_property_part_ids, collect_modeled_non_rels_ids,
+    collect_people_part_ids, count_comments_across_package, count_custom_props_in_part,
+    count_people_and_comment_pii, count_people_records_in_part, ensure_part, find_any_part_id,
+    find_raw_part_id, image_has_metadata, is_comment_marker, is_comment_rel_type,
+    is_counted_revision_local, is_extra_revision_marker_local, is_rpr, is_run_like, map_store_err,
+    part_name_key, push_unique_part, read_app_properties_summary, read_core_properties,
+    read_tracking_settings, rels_part_for, remove_part, remove_relationship, resolve_root_part_id,
+    scrub_image_metadata_bytes, sync_content_types_bytes, sync_people_part,
+};
 
 pub(super) fn is_rsid_attr(attr: &crate::tree::OoxmlAttribute) -> bool {
     attr.namespace == XmlNamespace::Wml && attr.local_name.starts_with("rsid")

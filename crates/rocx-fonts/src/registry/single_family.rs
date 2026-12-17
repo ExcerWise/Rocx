@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    Arc, AtomicBool, BTreeMap, BTreeSet, BUNDLED_ASSETS, DiscoveryMode, DrawSettings,
+    FaceRegistration, FontCapabilities, FontData, FontDataEntry, FontError, FontKey, FontRef,
+    FontRegistry, FontResolveQuery, FontStyle, FontVariationCoord, FontWeight, GlyphId, KurboPen,
+    LocationRef, MAX_CUSTOM_METRIC_TWINS, MAX_EMBEDDED_FONT_BYTES, MAX_FALLBACK_CHAIN,
+    MAX_OUTLINE_SIZE_PT, MAX_REGISTERED_FACES, MetadataProvider, Mutex, Ordering, ResolvedFace,
+    RwLock, Size, SystemDiscoveryState, SystemFontCache, WordLineMetricsOverride,
+    collect_named_instances, collect_opentype_features, collect_variation_axes, deobfuscate_odttf,
+    extract_sfnt_metadata, generic_bundled_alias, metric_twin_family, normalize_family,
+    run_background_system_registration, select_best_face, word_line_metrics_override,
+};
 
 impl FontRegistry {
     /// Creates a new font registry using the requested [`DiscoveryMode`].

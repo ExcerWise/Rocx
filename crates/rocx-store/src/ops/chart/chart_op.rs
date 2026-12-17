@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeMap, CX_NS, ChartAxisSummary, ChartLegendPos, ChartPlotKind,
+    ChartSeriesSummary, ChartSeriesUpdate, ChartSummary, ChartXmlBuilder, ImpactClass,
+    MAX_CHART_POINTS, MAX_CHART_SCAN_DEPTH, MAX_CHART_SERIES, MAX_MCE_DEPTH, MceContext, MceScope,
+    NodeId, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, PartId,
+    PartIndex, StoreRejection, TargetMode, TreeDocOp, XmlNamespace, ancestor_sdt_lock,
+    apply_set_chart_axis_bounds, apply_set_chart_legend, apply_set_chart_title,
+    apply_set_chart_type, apply_update_chart_series, detach_external_data_rel,
+    ensure_ns_bindings_if_absent, ensure_part, find_element_indexed, has_revision_ancestor,
+    is_valid_xml_text, map_store_err, replace_or_insert_child, resolve_internal_target,
+    subtree_has_revision_markup, unprefixed_attr, validate_non_empty_xml,
+};
 
 pub(super) fn find_child_local<'a>(
     el: &'a OoxmlElement,

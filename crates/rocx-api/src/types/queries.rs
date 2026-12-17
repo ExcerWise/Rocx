@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, MarkupViewMode, NodeId, Serialize, StoryScope, camel_markup_mode};
 
 /// Parameters accepted by [`crate::DocxClient::get_text`] (`doc.getText`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -1,4 +1,21 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, ImpactClass, InsertTableArgs, MAX_TABLE_CELLS, MAX_TABLE_COLS,
+    MAX_TABLE_ROWS, NodeId, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode, OoxmlPackage,
+    OoxmlPart, PartId, PartIndex, SetTableCellPropsArgs, SetTableColumnPropsArgs, SetTableLookArgs,
+    SetTableRowPropsArgs, StoreRejection, TableMatrix, TablePropsArgs, TextTableSeparator,
+    TreeDocOp, WmlBuilder, ancestor_sdt_lock, apply_delete_table_column, apply_delete_table_row,
+    apply_insert_table, apply_insert_table_column, apply_insert_table_row, apply_merge_table_cells,
+    apply_set_table_bidi_visual, apply_set_table_cell_borders, apply_set_table_cell_fill,
+    apply_set_table_cell_properties, apply_set_table_cell_vertical_alignment,
+    apply_set_table_column_properties, apply_set_table_column_widths,
+    apply_set_table_look_and_options, apply_set_table_properties, apply_set_table_row_height,
+    apply_set_table_row_properties, apply_sort_table_rows, apply_split_table_cell,
+    collect_cell_text, collect_subtree_ids, commit_part_to_package, contains_section_mark,
+    default_table_borders, default_tbl_look, find_element_indexed, governing_content_width_twips,
+    is_story_root_elem, is_valid_block_container, is_valid_xml_text, project_final_paragraph_text,
+    replace_element_in_part, require_table_editable, subtree_has_locked_sdt,
+    subtree_has_revision_markup, validate_col_widths,
+};
 
 pub(super) fn push_text_segment(
     run_children: &mut Vec<OoxmlNode>,

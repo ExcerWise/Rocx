@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    BASELINE_CLUSTER_RATIO, BTreeMap, BaselineLine, DocParagraph, DocRun, ExtractedGlyphSpan,
+    IndexedSpan, LineChunk, MAX_HEADING_CHARS, MAX_HEADING_LINES, PendingBlockKind,
+    PendingParagraph, PositionedBlock, RegionLines, TextLine, WORD_SPACE_GAP_RATIO,
+};
 
 pub(crate) fn cluster_indexed_spans_into_baseline_lines(
     spans: &[IndexedSpan<'_>],

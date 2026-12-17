@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    ActiveColumnPage, BorderBox, BorderRunEdges, BuiltParagraphLines, CellBlockCursor,
+    CellBuiltBlock, CellSpacingOpts, CellVAlign, CompatibilityProfile, FragRowSlice,
+    MAX_NESTED_SPLIT_DEPTH, MAX_PARAGRAPH_SPACING_PT, NestedSliceResult, ParsedTable,
+    PreparedTable, Rect, RowFragBuild, RowHeightSpec, RowSliceResult, RowSplitCursor,
+    SlicedCellContent, TakenNestedRow, border_group_matches, cell_para_gap, count_fitting_lines,
+    emit_fragment_borders, emit_table_perimeter_borders, next_para_continues_border_group,
+    para_bottom_border_pad_pt, para_top_border_pad_pt, vertical_para_height_pt,
+};
 
 pub(super) fn row_blocked_by_obstacle(
     ap: &ActiveColumnPage,

@@ -1,4 +1,4 @@
-use super::*;
+use super::{ContextKind, RibbonGroup, RibbonTab};
 
 /// Modern Word Ribbon tabs (`File` backstage, `Home`, `Insert`, `Design`, `Layout`, `References`,
 /// `Review`, `View`, plus contextual `Table` and `Picture`).

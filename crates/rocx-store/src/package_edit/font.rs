@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Arc, CONTENT_TYPE_FONT_TABLE, CONTENT_TYPE_ODTTF, CONTENT_TYPE_TTF, CT_FONT_CHILD_SEQUENCE,
+    ElementMeta, EmbeddedFontAsset, NamespaceBinding, NodeIdAllocator, NodeKind, OoxmlAttribute,
+    OoxmlElement, OoxmlNode, OoxmlPackage, OoxmlPart, OoxmlText, PackageInvariantCode, PartId,
+    PrefixTag, REL_TYPE_FONT, REL_TYPE_FONT_TABLE, SettingsEditOutcome, StoreError, TargetMode,
+    WmlBuilder, XmlNamespace, add_relationship, ensure_part, ensure_raw_part, ensure_settings_part,
+    part_name_key, pkg_err, rels_part_for, remove_part, remove_relationship, settings_part_id,
+    settings_schema_insert_index, validate_package_invariants,
+};
 
 pub(super) fn subtree_uses_rels_ns(elem: &OoxmlElement) -> bool {
     if elem.namespace == XmlNamespace::Rels

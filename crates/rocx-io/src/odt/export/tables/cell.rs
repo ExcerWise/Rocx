@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    BTreeMap, CONDITION_PRECEDENCE, OoxmlElement, PlannedCell, PlannedRow, ResolvedCellMargins,
+    ResolvedTableBox, TableBorderEdge, TableBorderWrite, TableEmitEnv, TableStyleConditional,
+    TableStyleRegion, ThemeCatalog, child_elements, find_wml_child, format_odf_border,
+    parse_wml_i32, parse_wml_u32, resolve_shading_from_map, resolve_wml_color_attr_key,
+    wml_attr_map, wml_on_off,
+};
 
 pub(super) fn active_conditionals_for_cell<'a>(
     row_idx: usize,

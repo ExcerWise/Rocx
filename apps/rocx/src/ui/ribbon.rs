@@ -213,10 +213,10 @@ pub(crate) use self::format_override_entry::{
     nav_scroll_content_padding_right_px, nav_scroll_content_width_px,
 };
 
-mod ribbon;
+mod ribbon_operations;
 #[cfg(test)]
-use self::ribbon::{active_strip_tab_id, selected_ribbon_tab_index};
-pub use self::ribbon::{
+use self::ribbon_operations::{active_strip_tab_id, selected_ribbon_tab_index};
+pub use self::ribbon_operations::{
     build_style_inspector_summary, build_style_inspector_summary_with_cascade,
     render_qat_title_header, render_ribbon_tabs_and_strip,
 };

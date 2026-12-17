@@ -1,4 +1,15 @@
-use super::*;
+use super::{
+    Arc, ArcBytes, BUNDLED_FALLBACK_FAMILIES, CandidateFace, DiscoveryMode, EngineError,
+    FAUX_BOLD_EM_RATIO, FontData, FontError, FontFallbackSpec, FontRef, FontRegistry,
+    FontResolveQuery, FontVariationCoord, FontWeight, GlyphSynthesis, MAX_CHAR_SCALE_PCT,
+    MAX_FALLBACK_CHAIN, MAX_PARAGRAPH_SHAPE_BYTES, MAX_SHAPE_FONT_SIZE_PT, MAX_TRACKING_PT,
+    MetadataProvider, OpenTypeLigatures, OpenTypeNumForm, OpenTypeNumSpacing, ResolvedFace,
+    SMALL_CAPS_SCALE, SYMBOL_FALLBACK_FAMILIES, SYSTEM_ARABIC_FALLBACKS, SYSTEM_EA_FALLBACKS,
+    SYSTEM_HANGUL_FALLBACKS, SYSTEM_HEBREW_FALLBACKS, SYSTEM_SYMBOL_FALLBACKS, Script,
+    ShapedFontSpan, ShapedGlyph, ShapedRun, ShapingOptions, SmallCapsSegment, SubRun,
+    SubRunShapeCtx, SymbolEncoding, TableProvider, detect_symbol_encoding, remap_symbol_char,
+    word_line_metrics_override,
+};
 
 /// Shapes `text` deterministically using `harfrust` with symbol PUA remapping, per-codepoint
 /// fallback splitting, OpenType feature control, and Word line-metric overrides.

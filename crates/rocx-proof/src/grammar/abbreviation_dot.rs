@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    BUILTIN_RULE_METADATA, FlattenedParagraph, MAX_SPANS_PER_PARAGRAPH, ProofRuleMetadata,
+    ProofSpan, ProofSpanRequest, Range, UnicodeSegmentation, WordToken, is_email, is_url,
+    is_word_token,
+};
 
 /// Returns static metadata descriptors for all 14 built-in grammar and style rules.
 #[must_use]

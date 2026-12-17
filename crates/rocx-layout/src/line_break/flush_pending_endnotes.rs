@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    ActiveColumnPage, Arc, BENEATH_TEXT_GAP_PT, BTreeSet, BlockBox, BorderBox, BorderEdgeKind,
+    CompatibilityRule, EndnoteFlushCursor, FieldSettlementState, FnPackTarget, FootnotePassOutcome,
+    LayoutError, LayoutPassContext, NOTE_SEP_HEIGHT_PT, NoteRefSite, NoteSettlementSink, OoxmlNode,
+    ParagraphPageInfo, ParsedNoteEntry, PassSideOutputs, PendingNoteFrag, ResolvedNoteMarks,
+    ResolvedNoteSeparatorLayout, StoryBlock, VecDeque, XmlNamespace, build_note_queue,
+    build_note_separator_rule, collect_sites_in_block, endnote_page_window,
+    ensure_overflow_page_budget, first_note_unit_height, format_page_number_with_chapter,
+    is_continuous_stream_mode, pack_note_queue_into_height, shift_blocks_xy, shift_rect,
+    start_new_page_with_oracle, total_note_queue_height,
+};
 
 pub(super) fn blocks_max_bottom<'a>(blocks: impl Iterator<Item = &'a BlockBox>) -> f64 {
     blocks

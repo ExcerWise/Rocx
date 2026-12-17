@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    CaretDirection, CaretMoveContext, CaretMoveUnit, CaretPosition, CaretRect, CommandError,
+    DocumentLayout, DocumentSelection, HitTestResult, HitTestScope, MarkupFilter, MarkupProj,
+    MarkupViewMode, NodeId, OoxmlPart, OrderedSelection, PartId, PartIndex, Point, SelectionExtras,
+    SelectionRect, StoryScope, UnicodeSegmentation, caret_at, find_element_in_part, hit_test,
+    normalize_endpoint, paragraph_is_rtl, project_paragraph_text_in_part, resolve_logical_forward,
+    selection_rects, step_char, step_document_boundary, step_line, step_paragraph_boundary,
+    step_word,
+};
 
 impl DocumentSelection {
     /// Creates a collapsed caret selection at `pos` inside `story`.

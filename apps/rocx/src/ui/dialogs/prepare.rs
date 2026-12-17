@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    ActiveDialog, AppWorkspaceView, Context, MeasurementSystem, Window, catalog, compliance_dialog,
+    ensure_dialog_input, format_length, formatting_dialogs, languages_overview_dialog,
+    proofing_templates, style_dialogs, sync_input_pair,
+};
 
 pub(super) fn sync_manage_sources_inputs_pair(
     ws: &mut AppWorkspaceView,

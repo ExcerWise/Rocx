@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Arc, BTreeSet, Duration, FaceRegistration, FontError, FontRef, FontRegistry, FontStyle,
+    FontVariationCoord, FontWeight, MetadataProvider, NamedFontInstance, OPENTYPE_FEATURE_CATALOG,
+    OpenTypeFeatureInfo, Ordering, SkrifaStyle, StringId, TableProvider, VariableAxisInfo,
+};
 
 pub(super) fn opentype_feature_name(tag: &[u8; 4]) -> Option<&'static str> {
     OPENTYPE_FEATURE_CATALOG

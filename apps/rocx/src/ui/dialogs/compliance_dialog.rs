@@ -235,12 +235,14 @@ pub(super) use self::compliance::{
 };
 use self::compliance::{build_overview_tab, build_settings_tab};
 
-mod compliance_dialog;
-pub(super) use self::compliance_dialog::{
+mod compliance_dialog_operations;
+pub(super) use self::compliance_dialog_operations::{
     build_compliance_dialog, compliance_domain_filter_options,
     compliance_rule_pack_dropdown_options,
 };
-use self::compliance_dialog::{populate_issue_page_numbers, reveal_selection_in_workspace};
+use self::compliance_dialog_operations::{
+    populate_issue_page_numbers, reveal_selection_in_workspace,
+};
 
 impl ComplianceDialogState {
     /// Initializes Compliance dialog state by inspecting `session`.

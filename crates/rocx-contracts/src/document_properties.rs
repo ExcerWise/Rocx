@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Deserialize, EngineError, MAX_CUSTOM_PROP_NAME_BYTES, Serialize, is_valid_iso_date_prefix,
+    is_valid_xml10_char, sanitize_core_prop_field, validate_core_prop_field,
+};
 
 /// OPC Dublin Core & package core properties stored in `docProps/core.xml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

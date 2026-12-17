@@ -54,9 +54,9 @@ const MAX_VML_SHAPETYPES: usize = 128;
 
 mod next_cmd;
 
-mod vml;
-pub(crate) use self::vml::parse_vml_color_attr;
-use self::vml::{
+mod vml_operations;
+pub(crate) use self::vml_operations::parse_vml_color_attr;
+use self::vml_operations::{
     attr_ci, build_vml_leaf_geometry, find_primary_vml_element, is_vml_drawable_tag, is_vml_false,
     is_vml_true, is_vml_watermark_shape, parse_len_in_unit_space, parse_pair_in_space,
     parse_vml_adj_list, parse_vml_arrows, parse_vml_coord_space, parse_vml_frac, parse_vml_path,
@@ -64,7 +64,7 @@ use self::vml::{
     token_has_css_unit,
 };
 #[cfg(test)]
-use self::vml::{map_vml_arrow_kind, map_vml_dashstyle};
+use self::vml_operations::{map_vml_arrow_kind, map_vml_dashstyle};
 
 mod vml_textpath_blocks;
 #[cfg(test)]

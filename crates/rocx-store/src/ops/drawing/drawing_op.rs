@@ -1,4 +1,21 @@
-use super::*;
+use super::{
+    AppliedOpSummary, Arc, BTreeSet, BarcodeInsertArgs, DrawingInsertArgs, DrawingMetadataArgs,
+    DrawingTransformArgs, ImpactClass, NodeId, NodeIdAllocator, NodeKind, OoxmlElement, OoxmlNode,
+    OoxmlPackage, OoxmlPart, PartId, PartIndex, ShapeInsertArgs, ShapePresetKind, ShapeStrokeDash,
+    ShapeSummary, ShapeTextInsets, ShapeVerticalAnchor, SmartArtInsertArgs, SmartArtPartIds,
+    StoreRejection, TreeDocOp, TxbxChainGraph, WmlBuilder, XmlNamespace,
+    apply_compress_drawing_images, apply_crop_drawing, apply_delete_drawing, apply_insert_barcode,
+    apply_insert_drawing, apply_insert_shape, apply_insert_smartart, apply_link_text_boxes,
+    apply_position_drawing, apply_replace_drawing_resource, apply_resize_drawing,
+    apply_set_drawing_behind_doc, apply_set_drawing_effects, apply_set_drawing_metadata,
+    apply_set_drawing_opacity, apply_set_drawing_wrap, apply_transform_drawing,
+    apply_update_barcode, apply_update_shape_style, apply_update_smartart, build_txbx_content_elem,
+    collect_txbx_graph, commit_part_to_package, find_direct_child, find_element_in_part,
+    find_element_indexed, find_first_wsp, parse_i64_bytes, parse_u32_attr,
+    part_exists_case_insensitive, project_final_paragraph_text, remove_unprefixed_attr,
+    replace_element_in_part, require_editable_drawing, rewrite_wsp_in_drawing, unprefixed_attr,
+    upsert_unprefixed_attr, wps_elem,
+};
 
 pub(super) fn replace_linked_with_standalone_txbx(
     wsp_children: &mut Vec<OoxmlNode>,

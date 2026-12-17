@@ -1,4 +1,4 @@
-use super::*;
+use super::{Deserialize, Serialize};
 
 /// Duplex sheet binding mode for physical printing (`1` byte).
 #[repr(u8)]

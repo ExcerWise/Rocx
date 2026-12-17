@@ -1,4 +1,4 @@
-use super::*;
+use super::{Arc, BlockBox, PartId, RgbColor};
 
 /// Header/footer variant role (Task 7).
 #[repr(u8)]

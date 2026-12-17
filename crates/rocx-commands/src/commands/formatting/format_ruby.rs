@@ -1,4 +1,16 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, CommandError, EditorSession, EmphasisMark, FontVariationCoord,
+    MAX_TWIPS_SIGNED, MAX_VARIATION_AXES, Map, NodeId, NodeKind, OoxmlElement, OoxmlNode,
+    OoxmlProperty, OpenTypeCommandPatch, OpenTypeFeatureSettings, OrderedSelection, RubyAlign,
+    RubySpec, RunPropTarget, StoryScope, TransactionOptions, TreeDocOp, Value, VerticalAlign,
+    apply_paragraph_transform, apply_run_transform, apply_scale_kern_props,
+    collapsed_caret_base_opentype, find_element_in_part, is_run_target_active, is_unit_atom_elem,
+    is_xml_safe, json, obj_or_empty, opt_bool, opt_f64, opt_i32, opt_str, opt_u32,
+    parse_open_type_patch, parse_opt_signed_twips, parse_opt_twips, parse_paragraph_border_edges,
+    project_final_paragraph_text, read_rpr_opentype, reject_unknown_keys, remove_props, req_str,
+    run_slices_in_range, selected_paragraphs, selected_run_ranges, story_part, u32_to_usize,
+    validate_hex_or_auto, validate_highlight_name,
+};
 
 pub(super) fn build_open_type_ops_for_selection(
     session: &EditorSession,
