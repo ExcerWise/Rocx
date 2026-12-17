@@ -112,7 +112,9 @@ On Android 13+ tablets and large screens (`smallestScreenWidthDp >= 600`, Chrome
 
 ## Desktop Document Library
 
-The library scans up to 64 configured roots in the background. Folder counts include supported documents in all accessible subfolders, including hidden cards. Search and collapse leave those totals unchanged. The scanner skips symbolic links, Windows directory junctions, dot-prefixed entries and temporary Office lock files. If configured folders overlap, File Contents search counts and checks each document path once. A match can appear under each folder that includes it.
+The library scans up to 64 configured roots in the background. Folder counts include supported documents in all accessible subfolders, including hidden cards. Search and collapse leave those totals unchanged. The scanner skips symbolic links, Windows directory junctions, dot-prefixed entries and temporary Office lock files.
+
+Filename and File Contents searches start 500 ms after the last edit, including regular expressions. Clearing the search restores the unfiltered list immediately. If configured folders overlap, File Contents search counts and checks each document path once. A match can appear under each folder that includes it.
 
 Removing a discovered subfolder excludes its subtree from that root only. Add it again to restore it. Rocx removes confirmed missing roots and recent files, including pinned files. A permission error or an unavailable drive leaves the entry in place.
 

@@ -262,7 +262,7 @@ fn render_library_search_bar(
     let on_regex = Rc::clone(&props.callbacks.on_toggle_regex);
     let is_filenames = lib_state.search_scope == DocumentLibrarySearchScope::Filenames;
     let is_contents = lib_state.search_scope == DocumentLibrarySearchScope::Contents;
-    let has_query = !lib_state.search_query.trim().is_empty();
+    let has_query = !lib_state.search_input_text().trim().is_empty();
 
     v_flex()
         .gap_2()

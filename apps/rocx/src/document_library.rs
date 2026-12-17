@@ -45,7 +45,9 @@ pub struct DocumentLibraryState {
     pub visible: bool,
     pub transferring: bool,
     pub return_to_start_screen: bool,
+    /// Last applied filter. Typing changes the draft without invalidating the grid.
     pub search_query: String,
+    pub pending_search_query: Option<String>,
     pub search_scope: DocumentLibrarySearchScope,
     pub use_regex: bool,
     pub regex_error: Option<String>,
@@ -60,6 +62,33 @@ pub struct DocumentLibraryState {
 }
 
 impl DocumentLibraryState {
+    pub(crate) fn search_input_text(&self) -> &str {
+        self.pending_search_query
+            .as_deref()
+            .unwrap_or(&self.search_query)
+    }
+
+    /// Keep the previous results until the last edit has settled. Clearing is immediate.
+    pub(crate) fn stage_search_query(&mut self, query: String) -> Option<Duration> {
+        self.reset_content_search_progress();
+        self.regex_error = None;
+        if query.trim().is_empty() {
+            self.pending_search_query = None;
+            self.search_query.clear();
+            return None;
+        }
+        self.pending_search_query = Some(query);
+        Some(Duration::from_millis(500))
+    }
+
+    pub(crate) fn apply_pending_search_query(&mut self) -> bool {
+        let Some(query) = self.pending_search_query.take() else {
+            return false;
+        };
+        self.search_query = query;
+        true
+    }
+
     /// Selects a single document card, resetting multi-selection to `[path]`.
     pub fn select_single(&mut self, path: PathBuf) {
         self.anchor_path = Some(path.clone());
@@ -1652,6 +1681,55 @@ mod tests {
         std::fs::write(&odt_path, odt_bytes).unwrap();
         let (_, odt_body) = extract_document_searchable_text(&odt_path, &sandbox).unwrap();
         assert!(odt_body.contains("OpenDocument searchable phrase"));
+    }
+
+    #[test]
+    fn library_search_waits_for_the_latest_edit_in_both_scopes() {
+        for scope in [
+            DocumentLibrarySearchScope::Filenames,
+            DocumentLibrarySearchScope::Contents,
+        ] {
+            let mut state = DocumentLibraryState {
+                search_scope: scope,
+                search_query: "old".into(),
+                use_regex: true,
+                regex_error: Some("old error".into()),
+                ..Default::default()
+            };
+            if scope == DocumentLibrarySearchScope::Contents {
+                state.begin_content_search(20);
+                state.update_content_search_progress(4, 20);
+            }
+            for edit in ["[", "[ab", "[abc]"] {
+                assert_eq!(
+                    state.stage_search_query(edit.into()),
+                    Some(std::time::Duration::from_millis(500))
+                );
+                assert_eq!(state.search_input_text(), edit);
+                assert_eq!(state.search_query, "old");
+                assert!(state.regex_error.is_none());
+                assert!(!state.searching_contents);
+                assert_eq!(state.search_progress_total, 0);
+            }
+            assert!(state.apply_pending_search_query());
+            assert_eq!(state.search_query, "[abc]");
+            assert!(!state.apply_pending_search_query());
+        }
+    }
+
+    #[test]
+    fn clearing_the_search_cancels_pending_edits_immediately() {
+        for empty in ["", "  "] {
+            let mut state = DocumentLibraryState {
+                search_query: "old".into(),
+                ..Default::default()
+            };
+            assert!(state.stage_search_query("new".into()).is_some());
+            assert_eq!(state.stage_search_query(empty.into()), None);
+            assert!(state.search_input_text().is_empty());
+            assert!(!state.apply_pending_search_query());
+            assert!(state.search_query.is_empty());
+        }
     }
 
     #[test]

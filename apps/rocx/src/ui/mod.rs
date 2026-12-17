@@ -875,6 +875,7 @@ pub struct AppWorkspaceView {
     // Multi-root searches reuse the unique queue prepared by the scan worker.
     library_search_paths: Option<Arc<Vec<PathBuf>>>,
     library_scan_generation: u64,
+    library_search_debounce_task: Option<Task<()>>,
     library_search_generation: u64,
     library_content_matches: Option<BTreeSet<PathBuf>>,
     library_text_cache: Arc<std::sync::Mutex<LibraryTextCache>>,
@@ -1199,6 +1200,7 @@ impl AppWorkspaceView {
             library_scanned_roots: Vec::new(),
             library_search_paths: None,
             library_scan_generation: 0,
+            library_search_debounce_task: None,
             library_search_generation: 0,
             library_content_matches: None,
             library_text_cache: Arc::new(std::sync::Mutex::new(LibraryTextCache::default())),
@@ -7215,15 +7217,38 @@ impl AppWorkspaceView {
         }
         let sub = cx.subscribe_in(&input, window, |view, entity, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
-                view.state.chrome.document_library.search_query =
-                    entity.read(cx).value().to_string();
-                view.update_library_search_filter(cx);
-                cx.notify();
+                let query = entity.read(cx).value().to_string();
+                view.schedule_library_search(query, cx);
             }
         });
         self._chrome_subscriptions.push(sub);
         self.document_library_search_input = Some(input.clone());
         input
+    }
+
+    fn schedule_library_search(&mut self, query: String, cx: &mut Context<Self>) {
+        // Dropping the previous GPUI task cancels its timer. Invalidate in-flight
+        // content batches immediately, even while the old results are still visible.
+        self.library_search_debounce_task = None;
+        self.library_search_generation = self.library_search_generation.wrapping_add(1);
+        let lib = &mut self.state.chrome.document_library;
+        if let Some(delay) = lib.stage_search_query(query) {
+            self.library_search_debounce_task = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(delay).await;
+                cx.update(|app| {
+                    let _ = weak.update(app, |view, cx| {
+                        view.library_search_debounce_task = None;
+                        if view.state.chrome.document_library.apply_pending_search_query() {
+                            view.update_library_search_filter(cx);
+                            cx.notify();
+                        }
+                    });
+                });
+            }));
+        } else {
+            self.update_library_search_filter(cx);
+        }
+        cx.notify();
     }
 
     fn trigger_library_folder_scan(&mut self, cx: &mut Context<Self>) {
@@ -7326,6 +7351,7 @@ impl AppWorkspaceView {
                     view.state.chrome.document_library.scanning = false;
                     view.library_scanned_roots = scanned;
                     view.library_search_paths = search_paths;
+                    view.library_model = None;
                     view.update_library_search_filter(cx);
                     if !view.state.chrome.document_library.selected_paths.is_empty() {
                         let model = view.build_projected_library_model();
@@ -7342,6 +7368,10 @@ impl AppWorkspaceView {
     }
 
     fn update_library_search_filter(&mut self, cx: &mut Context<Self>) {
+        // A scan completion or scope change must not bypass the typing pause.
+        if self.state.chrome.document_library.pending_search_query.is_some() {
+            return;
+        }
         self.library_model = None;
         let lib = &mut self.state.chrome.document_library;
         let query = lib.search_query.clone();
@@ -10579,12 +10609,10 @@ impl AppWorkspaceView {
                     }),
                     on_clear_search: Rc::new(move |window, app| {
                         let _ = w_clear.update(app, |view, cx| {
-                            view.state.chrome.document_library.search_query.clear();
                             search_ent.update(cx, |inp, inp_cx| {
                                 inp.set_value(String::new(), window, inp_cx);
                             });
-                            view.update_library_search_filter(cx);
-                            cx.notify();
+                            view.schedule_library_search(String::new(), cx);
                         });
                     }),
                     on_set_search_scope: Rc::new(move |scope, _, app| {
