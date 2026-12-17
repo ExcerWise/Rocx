@@ -6294,10 +6294,12 @@ dependencies = [
  "gpui-kit",
  "rfd",
  "rocx-contracts",
+ "rocx-i18n",
  "rocx-install",
  "rocx-io",
  "serde",
  "serde_json",
+ "sys-locale",
  "thiserror 2.0.21",
 ]
 

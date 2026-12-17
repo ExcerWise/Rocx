@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn m19_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m19_desktop_keys_are_complete_across_all_locales() {
     const M19_DESKTOP_KEYS: &[&str] = &[
         "dialogs.hyphenation.acrossPageAllow",
         "dialogs.hyphenation.acrossPageMoveLine",
@@ -117,7 +117,7 @@ fn m19_desktop_keys_are_complete_across_all_fourteen_locales() {
         "ribbon.slots.thesaurus",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     assert_m18_tables_sorted(M19_DESKTOP_KEYS);
     for &key in M19_DESKTOP_KEYS {
         assert_m19_key_across_locales(key);
@@ -128,7 +128,7 @@ fn m19_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m20_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m20_desktop_keys_are_complete_across_all_locales() {
     const M20_DESKTOP_KEYS: &[&str] = &[
         "dialogs.merge.baseDocument",
         "dialogs.merge.conflictPolicy",
@@ -199,7 +199,7 @@ fn m20_desktop_keys_are_complete_across_all_fourteen_locales() {
         "toolbar.exportTxt",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     assert_m18_tables_sorted(M20_DESKTOP_KEYS);
     for &key in M20_DESKTOP_KEYS {
         assert_m19_key_across_locales(key);
@@ -241,7 +241,7 @@ fn m20_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn phase4_gap_closure_desktop_keys_exist_sorted_and_localized_across_all_14_locales() {
+fn phase4_gap_closure_desktop_keys_exist_sorted_and_localized_across_all_locales() {
     const PHASE4_GAP_KEYS: &[&str] = &[
         "common.remove",
         "dialogs.font.optionOff",
@@ -339,7 +339,7 @@ fn phase4_gap_closure_desktop_keys_exist_sorted_and_localized_across_all_14_loca
 }
 
 #[test]
-fn editor_mode_menu_keys_exist_and_are_non_empty_across_all_14_locales() {
+fn editor_mode_menu_keys_exist_and_are_non_empty_across_all_locales() {
     const MODE_KEYS: &[&str] = &[
         "editorMode.editing",
         "editorMode.editingDesc",
@@ -357,13 +357,13 @@ fn editor_mode_menu_keys_exist_and_are_non_empty_across_all_14_locales() {
 }
 
 #[test]
-fn file_exit_key_exists_and_is_non_empty_across_all_14_locales() {
+fn file_exit_key_exists_and_is_non_empty_across_all_locales() {
     assert_eq!(catalog(Locale::En).translate("file.exit"), "Exit");
     assert_m19_key_across_locales("file.exit");
 }
 
 #[test]
-fn font_viewer_keys_exist_and_are_non_empty_across_all_14_locales() {
+fn font_viewer_keys_exist_and_are_non_empty_across_all_locales() {
     const KEYS: &[&str] = &[
         "fontViewer.defaultSample",
         "fontViewer.newStyleWithFont",
@@ -387,7 +387,7 @@ fn font_viewer_keys_exist_and_are_non_empty_across_all_14_locales() {
 }
 
 #[test]
-fn help_keys_exist_and_are_localized_across_all_14_locales() {
+fn help_keys_exist_and_are_localized_across_all_locales() {
     const KEYS: &[&str] = &[
         "help.checkForUpdates",
         "help.dialogButton",
@@ -433,7 +433,7 @@ fn help_keys_exist_and_are_localized_across_all_14_locales() {
 }
 
 #[test]
-fn task7_page_sizes_and_template_prompt_keys_exist_across_all_14_locales() {
+fn task7_page_sizes_and_template_prompt_keys_exist_across_all_locales() {
     const TASK7_KEYS: &[&str] = &[
         "dialogs.pageSetup.pageSizes.a6",
         "dialogs.pageSetup.pageSizes.b4",
@@ -480,7 +480,7 @@ fn task7_page_sizes_and_template_prompt_keys_exist_across_all_14_locales() {
 }
 
 #[test]
-fn ui_simplification_and_onboarding_keys_exist_across_all_14_locales() {
+fn ui_simplification_and_onboarding_keys_exist_across_all_locales() {
     const KEYS: &[&str] = &[
         "dialogs.settings.featuresEnableAll",
         "dialogs.settings.featuresEnabledCount",
@@ -595,7 +595,7 @@ fn ui_simplification_and_onboarding_keys_exist_across_all_14_locales() {
 }
 
 #[test]
-fn wave1c_master_document_keys_exist_sorted_and_localized_across_all_14_locales() {
+fn wave1c_master_document_keys_exist_sorted_and_localized_across_all_locales() {
     const WAVE1C_KEYS: &[&str] = &[
         "desktop.masterCreateSubdoc",
         "desktop.masterExpandCollapse",

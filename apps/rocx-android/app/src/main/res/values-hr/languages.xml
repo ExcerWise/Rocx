@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Jezik sučelja</string>
+    <string name="locale_scope">Primijeniti jezik na</string>
+    <string name="locale_selection">Odabrani tekst</string>
+    <string name="locale_document">Cjelokupni dokument</string>
+    <string name="locale_find">Pronađi</string>
+    <string name="locale_title">Jezik</string>
+    <string name="locale_no_proof">Ne provjeravati pravopis ili gramatiku</string>
+    <string name="locale_apply">Primijeni</string>
+    <string name="locale_cancel">Odustani</string>
+</resources>

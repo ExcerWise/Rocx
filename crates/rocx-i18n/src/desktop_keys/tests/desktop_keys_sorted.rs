@@ -38,16 +38,16 @@ fn desktop_keys_are_sorted_unique_and_non_empty() {
 }
 
 #[test]
-fn zoom_desktop_keys_are_localized_across_all_fourteen_locales() {
-    for pair in DESKTOP_LOCALIZED_KEYS.windows(2) {
+fn zoom_desktop_keys_are_localized_across_all_locales() {
+    for pair in localized_keys().windows(2) {
         assert!(
             pair[0].0 < pair[1].0,
-            "DESKTOP_LOCALIZED_KEYS must stay strictly sorted: {:?} >= {:?}",
+            "localized_keys() must stay strictly sorted: {:?} >= {:?}",
             pair[0].0,
             pair[1].0
         );
     }
-    for (key, _) in DESKTOP_LOCALIZED_KEYS {
+    for (key, _) in localized_keys() {
         let en = lookup_desktop_key_for_locale(Locale::En, key).unwrap();
         assert_eq!(lookup_desktop_key(key), Some(en));
         let is_invariant = is_invariant_standard_desktop_key(key);
@@ -57,7 +57,7 @@ fn zoom_desktop_keys_are_localized_across_all_fourteen_locales() {
             assert_eq!(catalog(locale).get(key), Some(localized));
             if is_invariant {
                 assert_eq!(localized, en);
-            } else if locale != Locale::En {
+            } else if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(
                     localized, en,
                     "untranslated English stub for `{key}` in {locale:?}"
@@ -68,7 +68,7 @@ fn zoom_desktop_keys_are_localized_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m12_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m12_desktop_keys_are_complete_across_all_locales() {
     const M12_KEYS: &[&str] = &[
         "design.preset.facet",
         "design.preset.integral",
@@ -144,7 +144,7 @@ fn m12_desktop_keys_are_complete_across_all_fourteen_locales() {
         "zoom.presets",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in M12_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -155,21 +155,21 @@ fn m12_desktop_keys_are_complete_across_all_fourteen_locales() {
     }
     for &key in M12_KEYS {
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing M12 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing M12 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing M12 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing M12 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing M12 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -179,7 +179,7 @@ fn m12_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m13_view_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m13_view_desktop_keys_are_complete_across_all_locales() {
     const M13_KEYS: &[&str] = &[
         "desktop.windowGroup",
         "disabledReason.hideWhitespacePrintSingleOnly",
@@ -204,7 +204,7 @@ fn m13_view_desktop_keys_are_complete_across_all_fourteen_locales() {
         "view.webLayout",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in M13_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -215,21 +215,21 @@ fn m13_view_desktop_keys_are_complete_across_all_fourteen_locales() {
     }
     for &key in M13_KEYS {
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing M13 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing M13 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing M13 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing M13 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing M13 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -237,7 +237,7 @@ fn m13_view_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m13_outline_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m13_outline_desktop_keys_are_complete_across_all_locales() {
     const OUTLINE_KEYS: &[&str] = &[
         "outline.allLevels",
         "outline.bodyText",
@@ -258,7 +258,7 @@ fn m13_outline_desktop_keys_are_complete_across_all_fourteen_locales() {
         "outline.toolbarLabel",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in OUTLINE_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -269,21 +269,21 @@ fn m13_outline_desktop_keys_are_complete_across_all_fourteen_locales() {
     }
     for &key in OUTLINE_KEYS {
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing outline key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing outline key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing outline key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing outline key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing outline key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -291,7 +291,7 @@ fn m13_outline_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m13_task5_read_fullscreen_split_keys_are_complete_across_all_fourteen_locales() {
+fn m13_task5_read_fullscreen_split_keys_are_complete_across_all_locales() {
     const TASK5_KEYS: &[&str] = &[
         "readMode.editDocument",
         "readMode.nextPage",
@@ -301,7 +301,7 @@ fn m13_task5_read_fullscreen_split_keys_are_complete_across_all_fourteen_locales
         "view.splitDividerTooltip",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in TASK5_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -312,21 +312,21 @@ fn m13_task5_read_fullscreen_split_keys_are_complete_across_all_fourteen_locales
     }
     for &key in TASK5_KEYS {
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing Task 5 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing Task 5 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing Task 5 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing Task 5 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing Task 5 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -334,7 +334,7 @@ fn m13_task5_read_fullscreen_split_keys_are_complete_across_all_fourteen_locales
 }
 
 #[test]
-fn m13_task6_print_preview_keys_are_complete_across_all_fourteen_locales() {
+fn m13_task6_print_preview_keys_are_complete_across_all_locales() {
     const TASK6_KEYS: &[&str] = &[
         "printPreview.close",
         "printPreview.exportPdf",
@@ -346,7 +346,7 @@ fn m13_task6_print_preview_keys_are_complete_across_all_fourteen_locales() {
         "printPreview.toolbarLabel",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in TASK6_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -357,21 +357,21 @@ fn m13_task6_print_preview_keys_are_complete_across_all_fourteen_locales() {
     }
     for &key in TASK6_KEYS {
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing Task 6 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing Task 6 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing Task 6 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing Task 6 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing Task 6 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -379,7 +379,7 @@ fn m13_task6_print_preview_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m13_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m13_desktop_keys_are_complete_across_all_locales() {
     const M13_KEYS: &[&str] = &[
         "desktop.windowGroup",
         "disabledReason.hideWhitespacePrintSingleOnly",
@@ -435,7 +435,7 @@ fn m13_desktop_keys_are_complete_across_all_fourteen_locales() {
         "view.webLayout",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in M13_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -452,21 +452,21 @@ fn m13_desktop_keys_are_complete_across_all_fourteen_locales() {
             "missing M13 key `{key}` in DESKTOP_EN_KEYS"
         );
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing M13 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing M13 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing M13 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing M13 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing M13 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -476,7 +476,7 @@ fn m13_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m14_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m14_desktop_keys_are_complete_across_all_locales() {
     const M14_KEYS: &[&str] = &[
         "canvas.dragCopyTooltip",
         "canvas.dragMoveTooltip",
@@ -518,7 +518,7 @@ fn m14_desktop_keys_are_complete_across_all_fourteen_locales() {
         "view.themeSystem",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in M14_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -535,21 +535,21 @@ fn m14_desktop_keys_are_complete_across_all_fourteen_locales() {
             "missing M14 key `{key}` in DESKTOP_EN_KEYS"
         );
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing M14 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing M14 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing M14 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing M14 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing M14 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -559,7 +559,7 @@ fn m14_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m15_initial_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m15_initial_desktop_keys_are_complete_across_all_locales() {
     const M15_INITIAL_KEYS: &[&str] = &[
         "desktop.documentProperties",
         "desktop.goTo",
@@ -569,7 +569,7 @@ fn m15_initial_desktop_keys_are_complete_across_all_fourteen_locales() {
         "view.uiScale",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in M15_INITIAL_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -583,11 +583,11 @@ fn m15_initial_desktop_keys_are_complete_across_all_fourteen_locales() {
             .unwrap_or_else(|| panic!("missing M15 key `{key}` in DESKTOP_EN_KEYS"));
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing M15 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing M15 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -595,7 +595,7 @@ fn m15_initial_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m15_start_screen_keys_are_complete_across_all_fourteen_locales() {
+fn m15_start_screen_keys_are_complete_across_all_locales() {
     const START_SCREEN_KEYS: &[&str] = &[
         "file.startScreen",
         "startScreen.allCategory",
@@ -617,7 +617,7 @@ fn m15_start_screen_keys_are_complete_across_all_fourteen_locales() {
         "startScreen.unpinRecent",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in START_SCREEN_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -631,11 +631,11 @@ fn m15_start_screen_keys_are_complete_across_all_fourteen_locales() {
             .unwrap_or_else(|| panic!("missing Start Screen key `{key}` in DESKTOP_EN_KEYS"));
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing Start Screen key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing Start Screen key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -643,7 +643,7 @@ fn m15_start_screen_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m15_task3_keys_are_complete_across_all_fourteen_locales() {
+fn m15_task3_keys_are_complete_across_all_locales() {
     const TASK3_KEYS: &[&str] = &[
         "equation.fraction",
         "equation.remove",
@@ -660,7 +660,7 @@ fn m15_task3_keys_are_complete_across_all_fourteen_locales() {
         "ribbon.equationTools",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in TASK3_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -674,11 +674,11 @@ fn m15_task3_keys_are_complete_across_all_fourteen_locales() {
             .unwrap_or_else(|| panic!("missing Task 3 key `{key}` in DESKTOP_EN_KEYS"));
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing Task 3 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing Task 3 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -686,7 +686,7 @@ fn m15_task3_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m15_task4_keys_are_complete_across_all_fourteen_locales() {
+fn m15_task4_keys_are_complete_across_all_locales() {
     const TASK4_KEYS: &[&str] = &[
         "paneDock.closePane",
         "paneDock.dock",
@@ -699,7 +699,7 @@ fn m15_task4_keys_are_complete_across_all_fourteen_locales() {
         "paneDock.undockFloating",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in TASK4_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -713,11 +713,11 @@ fn m15_task4_keys_are_complete_across_all_fourteen_locales() {
             .unwrap_or_else(|| panic!("missing Task 4 key `{key}` in DESKTOP_EN_KEYS"));
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing Task 4 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing Task 4 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }

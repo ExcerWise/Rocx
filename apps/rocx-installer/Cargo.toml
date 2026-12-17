@@ -6,6 +6,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+rocx-i18n.workspace = true
+sys-locale.workspace = true
 gpui-kit = { workspace = true }
 rfd = { workspace = true }
 rocx-contracts = { workspace = true }

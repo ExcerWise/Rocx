@@ -76,89 +76,88 @@ impl TextDirection {
     }
 }
 
-/// Supported UI localization catalog identifier (15 Apache-2.0 locales).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
-#[repr(u8)]
-pub enum Locale {
-    /// Arabic (`ar`, RTL).
-    Ar,
-    /// German (`de`, LTR).
-    De,
-    /// English (`en`, LTR, default fallback).
-    #[default]
-    En,
-    /// Spanish (`es`, LTR).
-    Es,
-    /// French (`fr`, LTR).
-    Fr,
-    /// Hebrew (`he`, RTL).
-    He,
-    /// Hindi (`hi`, LTR).
-    Hi,
-    /// Indonesian (`id`, LTR).
-    Id,
-    /// Japanese (`ja`, LTR).
-    Ja,
-    /// Korean (`ko`, LTR).
-    Ko,
-    /// Polish (`pl`, LTR).
-    Pl,
-    /// Portuguese (Brazil) (`pt-BR`, LTR).
-    PtBr,
-    /// Russian (`ru`, LTR).
-    Ru,
-    /// Turkish (`tr`, LTR).
-    Tr,
-    /// Simplified Chinese (`zh-CN`, LTR).
-    ZhCn,
+// Preserve the original variant order for serialized preferences.
+macro_rules! locales {
+    ($($variant:ident $tag:literal $name:literal),+ $(,)?) => {
+        /// Supported UI language.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[repr(u8)]
+        pub enum Locale { $(#[doc = $name] $variant),+ }
+
+        impl Locale {
+            /// All shipped catalogs in stable order.
+            pub const ALL: [Self; 34] = [$(Self::$variant),+];
+            /// Canonical catalog identifier.
+            #[must_use]
+            pub const fn bcp47_tag(self) -> &'static str {
+                match self { $(Self::$variant => $tag),+ }
+            }
+            /// Language name in its own script.
+            #[must_use]
+            pub const fn native_name(self) -> &'static str {
+                match self { $(Self::$variant => $name),+ }
+            }
+            /// Choices sorted by native label.
+            #[must_use]
+            pub fn choices() -> [Self; Self::ALL.len()] {
+                let mut choices=Self::ALL;
+                choices.sort_by_key(|l| l.native_name());
+                choices
+            }
+        }
+
+        const fn raw_locale_json(locale: Locale) -> &'static str {
+            match locale { $(Locale::$variant => include_str!(concat!("../locales/", $tag, ".json"))),+ }
+        }
+    };
+}
+
+locales! {
+    Ar "ar" "العربية",
+    De "de" "Deutsch",
+    En "en" "English",
+    Es "es" "Español",
+    Fr "fr" "Français",
+    He "he" "עברית",
+    Hi "hi" "हिन्दी",
+    Id "id" "Bahasa Indonesia",
+    Ja "ja" "日本語",
+    Ko "ko" "한국어",
+    Pl "pl" "Polski",
+    PtBr "pt-BR" "Português (Brasil)",
+    Ru "ru" "Русский",
+    Tr "tr" "Türkçe",
+    ZhCn "zh-CN" "简体中文",
+    Bg "bg" "Български",
+    Hr "hr" "Hrvatski",
+    Cs "cs" "Čeština",
+    Da "da" "Dansk",
+    Nl "nl" "Nederlands",
+    Et "et" "Eesti",
+    Fi "fi" "Suomi",
+    El "el" "Ελληνικά",
+    Hu "hu" "Magyar",
+    Ga "ga" "Gaeilge",
+    It "it" "Italiano",
+    Lv "lv" "Latviešu",
+    Lt "lt" "Lietuvių",
+    Mt "mt" "Malti",
+    PtPt "pt-PT" "Português (Portugal)",
+    Ro "ro" "Română",
+    Sk "sk" "Slovenčina",
+    Sl "sl" "Slovenščina",
+    Sv "sv" "Svenska",
+}
+
+impl Default for Locale {
+    fn default() -> Self {
+        Self::En
+    }
 }
 
 impl Locale {
-    /// Every shipped locale in deterministic enum order.
-    pub const ALL: [Self; 15] = [
-        Self::Ar,
-        Self::De,
-        Self::En,
-        Self::Es,
-        Self::Fr,
-        Self::He,
-        Self::Hi,
-        Self::Id,
-        Self::Ja,
-        Self::Ko,
-        Self::Pl,
-        Self::PtBr,
-        Self::Ru,
-        Self::Tr,
-        Self::ZhCn,
-    ];
-
-    /// Returns the canonical BCP-47 tag matching the locale catalog filename.
-    #[must_use]
-    pub const fn bcp47_tag(self) -> &'static str {
-        match self {
-            Self::Ar => "ar",
-            Self::De => "de",
-            Self::En => "en",
-            Self::Es => "es",
-            Self::Fr => "fr",
-            Self::He => "he",
-            Self::Hi => "hi",
-            Self::Id => "id",
-            Self::Ja => "ja",
-            Self::Ko => "ko",
-            Self::Pl => "pl",
-            Self::PtBr => "pt-BR",
-            Self::Ru => "ru",
-            Self::Tr => "tr",
-            Self::ZhCn => "zh-CN",
-        }
-    }
-
     /// Normalizes a BCP-47 or POSIX locale tag (supporting optional `.codeset` and `@modifier`
-    /// suffixes) into one of the 15 shipped locales, falling back to [`Locale::En`] for empty,
+    /// suffixes) into one of the shipped locales, falling back to [`Locale::En`] for empty,
     /// malformed, or unsupported tags.
     #[must_use]
     pub fn from_bcp47(tag: &str) -> Self {
@@ -179,7 +178,7 @@ impl Locale {
             return Self::En;
         }
 
-        for subtag in parts {
+        for subtag in parts.clone() {
             if subtag.is_empty()
                 || subtag.len() > 8
                 || !subtag.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -188,6 +187,14 @@ impl Locale {
             }
         }
 
+        if lang.eq_ignore_ascii_case("pt") {
+            let region = parts.find(|s| s.len() != 4);
+            return if region.is_some_and(|r| r.eq_ignore_ascii_case("BR")) {
+                Self::PtBr
+            } else {
+                Self::PtPt
+            };
+        }
         match_primary_language(lang)
     }
 
@@ -371,7 +378,7 @@ impl Catalog {
     pub fn for_locale(locale: Locale) -> &'static Self {
         CATALOGS
             .get(&locale)
-            .expect("all 15 Locale::ALL entries are initialized in CATALOGS")
+            .expect("all Locale::ALL entries are initialized in CATALOGS")
     }
 
     pub(crate) fn from_json_str(locale: Locale, json_src: &str) -> Result<Self, I18nError> {
@@ -494,26 +501,6 @@ impl Catalog {
             return missing_key_result(key);
         };
         interpolate_template(template, self.locale, params, MAX_INTERPOLATED_BYTES)
-    }
-}
-
-const fn raw_locale_json(locale: Locale) -> &'static str {
-    match locale {
-        Locale::Ar => include_str!("../locales/ar.json"),
-        Locale::De => include_str!("../locales/de.json"),
-        Locale::En => include_str!("../locales/en.json"),
-        Locale::Es => include_str!("../locales/es.json"),
-        Locale::Fr => include_str!("../locales/fr.json"),
-        Locale::He => include_str!("../locales/he.json"),
-        Locale::Hi => include_str!("../locales/hi.json"),
-        Locale::Id => include_str!("../locales/id.json"),
-        Locale::Ja => include_str!("../locales/ja.json"),
-        Locale::Ko => include_str!("../locales/ko.json"),
-        Locale::Pl => include_str!("../locales/pl.json"),
-        Locale::PtBr => include_str!("../locales/pt-BR.json"),
-        Locale::Ru => include_str!("../locales/ru.json"),
-        Locale::Tr => include_str!("../locales/tr.json"),
-        Locale::ZhCn => include_str!("../locales/zh-CN.json"),
     }
 }
 

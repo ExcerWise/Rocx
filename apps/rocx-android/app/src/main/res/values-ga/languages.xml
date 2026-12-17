@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Teanga an chomhéadain</string>
+    <string name="locale_scope">Cuir an teanga i bhfeidhm ar</string>
+    <string name="locale_selection">Téacs roghnaithe</string>
+    <string name="locale_document">An cháipéis iomlán</string>
+    <string name="locale_find">Aimsigh</string>
+    <string name="locale_title">Teanga</string>
+    <string name="locale_no_proof">Ná seiceáil litriú ná gramadach</string>
+    <string name="locale_apply">Cuir i bhfeidhm</string>
+    <string name="locale_cancel">Cealaigh</string>
+</resources>

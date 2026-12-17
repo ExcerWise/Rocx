@@ -1,0 +1,11 @@
+name: Localization
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  catalogs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/i18n.py check
+      - run: cargo test --locked -p rocx-i18n

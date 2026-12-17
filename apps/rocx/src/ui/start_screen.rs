@@ -119,6 +119,8 @@ pub struct StartScreenProps<'a> {
     pub state: &'a DocumentWindowState,
     pub model: &'a StartScreenModel,
     pub search_input: &'a Entity<InputState>,
+    /// Independent filter for the settings language selector.
+    pub language_search: &'a Entity<InputState>,
     pub template_language: &'static str,
     pub on_template_language: Rc<dyn Fn(&'static str, &mut Window, &mut App)>,
     pub tokens: ChromeUiTokens,

@@ -314,6 +314,7 @@ impl AppWorkspaceView {
         dispatch_slot: SlotDispatcher,
         weak: &gpui_kit::WeakEntity<Self>,
         search_input: &Entity<InputState>,
+        language_search: &Entity<InputState>,
         cx: &App,
     ) -> AnyElement {
         let template_cards = self.build_backstage_template_cards();
@@ -362,6 +363,7 @@ impl AppWorkspaceView {
                     });
                 }),
                 search_input,
+                language_search,
                 tokens: chrome_tokens,
                 on_new_blank: Rc::new(move |window, app| {
                     let _ = w_new.update(app, |view, cx| {

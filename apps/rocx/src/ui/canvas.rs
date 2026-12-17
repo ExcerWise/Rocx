@@ -320,20 +320,7 @@ impl RulerUnit {
     pub const fn for_locale(locale: Locale) -> Self {
         match locale {
             Locale::En => Self::Inches,
-            Locale::Ar
-            | Locale::De
-            | Locale::Es
-            | Locale::Fr
-            | Locale::He
-            | Locale::Hi
-            | Locale::Id
-            | Locale::Ja
-            | Locale::Ko
-            | Locale::Pl
-            | Locale::PtBr
-            | Locale::Ru
-            | Locale::Tr
-            | Locale::ZhCn => Self::Centimeters,
+            _ => Self::Centimeters,
         }
     }
 

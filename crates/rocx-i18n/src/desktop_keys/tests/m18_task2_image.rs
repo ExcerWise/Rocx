@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn m18_task2_image_keys_exist_across_all_fourteen_locales() {
+fn m18_task2_image_keys_exist_across_all_locales() {
     const TASK2_KEYS: &[&str] = &[
         "dialogs.compressImage.applySelected",
         "dialogs.compressImage.customPpi",
@@ -31,7 +31,7 @@ fn m18_task2_image_keys_exist_across_all_fourteen_locales() {
             let loc = lookup_desktop_key_for_locale(locale, key).expect("locale key present");
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(loc));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -39,7 +39,7 @@ fn m18_task2_image_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn jxl_compression_keys_exist_across_all_fourteen_locales() {
+fn jxl_compression_keys_exist_across_all_locales() {
     const JXL_KEYS: &[&str] = &[
         "dialogs.compressImage.jxlQuality",
         "dialogs.compressImage.jxlRate",
@@ -55,7 +55,7 @@ fn jxl_compression_keys_exist_across_all_fourteen_locales() {
             let loc = lookup_desktop_key_for_locale(locale, key).expect("locale key present");
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(loc));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -63,7 +63,7 @@ fn jxl_compression_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m18_task4_shape_keys_exist_across_all_fourteen_locales() {
+fn m18_task4_shape_keys_exist_across_all_locales() {
     const TASK4_KEYS: &[&str] = &[
         "dialogs.insertShape.catArrows",
         "dialogs.insertShape.catBasic",
@@ -89,7 +89,7 @@ fn m18_task4_shape_keys_exist_across_all_fourteen_locales() {
             let loc = lookup_desktop_key_for_locale(locale, key).expect("locale key present");
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(loc));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -97,7 +97,7 @@ fn m18_task4_shape_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m18_fix1_shape_preset_and_resize_keys_exist_across_all_fourteen_locales() {
+fn m18_fix1_shape_preset_and_resize_keys_exist_across_all_locales() {
     const FIX1_KEYS: &[&str] = &[
         "dialogs.insertShape.presetChevron",
         "dialogs.insertShape.presetCloudCallout",
@@ -142,7 +142,7 @@ fn m18_fix1_shape_preset_and_resize_keys_exist_across_all_fourteen_locales() {
                 .unwrap_or_else(|| panic!("missing `{key}` for {locale:?}"));
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(loc));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -150,7 +150,7 @@ fn m18_fix1_shape_preset_and_resize_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m18_task5_smartart_keys_exist_across_all_fourteen_locales() {
+fn m18_task5_smartart_keys_exist_across_all_locales() {
     const TASK5_KEYS: &[&str] = &[
         "dialogs.smartArt.addChild",
         "dialogs.smartArt.addSibling",
@@ -201,7 +201,7 @@ fn m18_task5_smartart_keys_exist_across_all_fourteen_locales() {
                 .unwrap_or_else(|| panic!("missing `{key}` for {locale:?}"));
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(loc));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -223,7 +223,7 @@ fn phase4_task42_smartart_layout_keys_exist_across_all_locales() {
 }
 
 #[test]
-fn m18_task7_equation_keys_exist_across_all_fourteen_locales() {
+fn m18_task7_equation_keys_exist_across_all_locales() {
     const TASK7_EQ_KEYS: &[&str] = &[
         "dialogs.equation.accentCat",
         "dialogs.equation.arrowsCat",
@@ -279,7 +279,7 @@ fn m18_task7_equation_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m18_task8_barcode_keys_exist_across_all_fourteen_locales() {
+fn m18_task8_barcode_keys_exist_across_all_locales() {
     const TASK8_BARCODE_KEYS: &[&str] = &[
         "dialogs.barcode.backgroundColor",
         "dialogs.barcode.code128",
@@ -330,7 +330,7 @@ fn m18_task8_barcode_keys_exist_across_all_fourteen_locales() {
                 let loc = lookup_desktop_key_for_locale(locale, key)
                     .unwrap_or_else(|| panic!("missing `{key}` for {locale:?}"));
                 assert_eq!(resolved, loc);
-                if locale != Locale::En {
+                if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                     assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
                 }
             }
@@ -339,7 +339,7 @@ fn m18_task8_barcode_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m18_task9_media_ole_keys_exist_across_all_fourteen_locales() {
+fn m18_task9_media_ole_keys_exist_across_all_locales() {
     const TASK9_KEYS: &[&str] = &[
         "desktop.objectSubmenu",
         "dialogs.mediaOle.allowedMediaNote",
@@ -384,7 +384,7 @@ fn m18_task9_media_ole_keys_exist_across_all_fourteen_locales() {
                 .unwrap_or_else(|| panic!("missing `{key}` for {locale:?}"));
             assert_eq!(resolved, loc);
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -392,7 +392,7 @@ fn m18_task9_media_ole_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m18_task11_form_and_navigator_keys_exist_across_all_fourteen_locales() {
+fn m18_task11_form_and_navigator_keys_exist_across_all_locales() {
     const TASK11_KEYS: &[&str] = &[
         "dialogs.contentControl.addItem",
         "dialogs.contentControl.alias",
@@ -473,7 +473,7 @@ fn m18_task11_form_and_navigator_keys_exist_across_all_fourteen_locales() {
                 .unwrap_or_else(|| panic!("missing `{key}` for {locale:?}"));
             assert_eq!(resolved, loc);
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -495,7 +495,7 @@ fn m18_task11_form_and_navigator_keys_exist_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m19_task1_i18n_keys_are_complete_across_all_fourteen_locales() {
+fn m19_task1_i18n_keys_are_complete_across_all_locales() {
     const M19_TASK1_KEYS: &[&str] = &[
         "dialogs.hyphenation.acrossPageAllow",
         "dialogs.hyphenation.acrossPageMoveLine",
@@ -587,7 +587,7 @@ fn m19_task1_i18n_keys_are_complete_across_all_fourteen_locales() {
                 .unwrap_or_else(|| panic!("missing `{key}` for {locale:?}"));
             assert_eq!(resolved, loc);
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -601,7 +601,7 @@ fn m19_task1_i18n_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m19_task9_i18n_keys_are_complete_across_all_fourteen_locales() {
+fn m19_task9_i18n_keys_are_complete_across_all_locales() {
     const M19_TASK9_KEYS: &[&str] = &[
         "dialogs.hyphenation.wordSpacingHeading",
         "dialogs.settings.proofingAllowRemoteWarning",
@@ -665,7 +665,7 @@ fn m19_task9_i18n_keys_are_complete_across_all_fourteen_locales() {
                 .unwrap_or_else(|| panic!("missing `{key}` for {locale:?}"));
             assert_eq!(resolved, loc);
             assert!(!loc.trim().is_empty(), "empty `{key}` for {locale:?}");
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(loc, en, "untranslated `{key}` for {locale:?}");
             }
         }

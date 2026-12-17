@@ -613,7 +613,7 @@ fn toggle_feature_announcements_resolve_without_missing_keys_across_all_15_local
         "view.toggleStyleSpotlight",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for slot in slots {
         let feature_key = toggle_feature_label_key(slot)
             .unwrap_or_else(|| panic!("missing toggle_feature_label_key for slot `{slot}`"));

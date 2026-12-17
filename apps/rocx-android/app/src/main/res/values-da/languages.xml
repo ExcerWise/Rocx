@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Brugerfladesprog</string>
+    <string name="locale_scope">Anvend sprog på</string>
+    <string name="locale_selection">Valder tekst</string>
+    <string name="locale_document">Hele dokumentet</string>
+    <string name="locale_find">Find</string>
+    <string name="locale_title">Sprog</string>
+    <string name="locale_no_proof">Deaktiver stavekontrol og grammatikkontrol</string>
+    <string name="locale_apply">Anvend</string>
+    <string name="locale_cancel">Annuller</string>
+</resources>

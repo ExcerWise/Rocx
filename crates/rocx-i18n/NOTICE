@@ -1,9 +1,12 @@
-# Third-Party Notices (`docx-i18n`)
+# Third-Party Notices (`rocx-i18n`)
 
-The Rust source code in `crates/docx-i18n` is a clean-room implementation under
+The Rust source code in `crates/rocx-i18n` is a clean-room implementation under
 the repository license.
 
-The 14 localization catalog files in `crates/docx-i18n/locales/`:
+The additional EU shared catalogs are translated adaptations of the English catalog.
+Language display names use Unicode CLDR data via Babel.
+
+The 14 localization catalog files in `crates/rocx-i18n/locales/`:
 
 - `ar.json`
 - `de.json`

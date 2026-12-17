@@ -1,30 +1,9 @@
 use crate::Locale;
 
-mod english;
-pub use english::DESKTOP_EN_KEYS;
-
-const fn locale_table_index(locale: Locale) -> usize {
-    match locale {
-        Locale::Ar => 0,
-        Locale::De => 1,
-        Locale::En => 2,
-        Locale::Es => 3,
-        Locale::Fr => 4,
-        Locale::He => 5,
-        Locale::Hi => 6,
-        Locale::Id => 7,
-        Locale::Ja => 8,
-        Locale::Ko => 9,
-        Locale::Pl => 10,
-        Locale::PtBr => 11,
-        Locale::Ru => 12,
-        Locale::Tr => 13,
-        Locale::ZhCn => 14,
-    }
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/desktop.rs"));
 }
-
-mod localized;
-use localized::DESKTOP_LOCALIZED_KEYS;
+pub use generated::DESKTOP_EN_KEYS;
 
 /// Returns the number of desktop-native English keys in [`DESKTOP_EN_KEYS`].
 #[must_use]
@@ -44,11 +23,24 @@ pub fn lookup_desktop_key(key: &str) -> Option<&'static str> {
 /// Looks up a localized desktop-native key for `locale` without allocating.
 #[must_use]
 pub fn lookup_desktop_key_for_locale(locale: Locale, key: &str) -> Option<&'static str> {
-    DESKTOP_LOCALIZED_KEYS
+    let entries = generated::entries(locale.bcp47_tag());
+    entries
         .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
         .ok()
-        .map(|idx| DESKTOP_LOCALIZED_KEYS[idx].1[locale_table_index(locale)])
+        .map(|idx| entries[idx].1)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn desktop_catalogs_have_identical_keys() {
+    for locale in Locale::ALL {
+        let entries = generated::entries(locale.bcp47_tag());
+        assert_eq!(entries.len(), DESKTOP_EN_KEYS.len(), "{locale}");
+        for ((key, value), (english_key, _)) in entries.iter().zip(DESKTOP_EN_KEYS) {
+            assert_eq!(key, english_key, "{locale}");
+            assert!(!value.trim().is_empty(), "{locale}: {key}");
+        }
+    }
+}

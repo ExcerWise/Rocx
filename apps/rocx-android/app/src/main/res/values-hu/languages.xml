@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Kezelőfelület nyelve</string>
+    <string name="locale_scope">Nyelv alkalmazása</string>
+    <string name="locale_selection">A kiválasztott szöveg</string>
+    <string name="locale_document">Az egész dokumentum</string>
+    <string name="locale_find">Keresés</string>
+    <string name="locale_title">Nyelv</string>
+    <string name="locale_no_proof">Ne ellenőrizze az írásmódot vagy a nyelvtanot</string>
+    <string name="locale_apply">Alkalmaz</string>
+    <string name="locale_cancel">Mégse</string>
+</resources>

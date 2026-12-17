@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Kasutajaliidese keel</string>
+    <string name="locale_scope">Rakenda keele</string>
+    <string name="locale_selection">Valitud tekst</string>
+    <string name="locale_document">Kogu dokumendi</string>
+    <string name="locale_find">Otsi</string>
+    <string name="locale_title">Keel</string>
+    <string name="locale_no_proof">Ärvesta õigekirjutuse või грамatika kontroll</string>
+    <string name="locale_apply">Rakenda</string>
+    <string name="locale_cancel">Loobu</string>
+</resources>

@@ -453,7 +453,7 @@ pub(in super::super) fn render_dropdown_index_selector(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_dropdown_menu_with_label(
+pub(in super::super) fn render_dropdown_menu_with_label(
     id: impl Into<gpui_kit::ElementId>,
     current_label: String,
     labels: &[String],

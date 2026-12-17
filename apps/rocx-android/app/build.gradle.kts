@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
@@ -307,7 +308,7 @@ fun registerRocxFreeDeployTask(
         }
 
         val adb = adbExecutable.get().asFile.absolutePath
-        val devicesOutput = java.io.ByteArrayOutputStream()
+        val devicesOutput = ByteArrayOutputStream()
         execOps.exec {
             commandLine(adb, "devices")
             standardOutput = devicesOutput

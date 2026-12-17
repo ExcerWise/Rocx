@@ -281,6 +281,10 @@ pub(super) fn render_start_rail_button(
 ) -> AnyElement {
     Button::new(spec.id)
         .w_full()
+        .flex_none()
+        .h_auto()
+        .min_h(gpui_kit::rems(1.5))
+        .py_1()
         .small()
         .accessibility_label(spec.label.clone())
         .when_else(
@@ -297,13 +301,7 @@ pub(super) fn render_start_rail_button(
                 .ps(px(8.0), cx)
                 .gap_2()
                 .child(lucide_15_icon(spec.icon))
-                .child(
-                    div()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(spec.label),
-                ),
+                .child(div().min_w_0().whitespace_normal().child(spec.label)),
         )
         .on_click(move |_, window, cx| on_click(window, cx))
         .into_any_element()
@@ -335,7 +333,13 @@ pub(super) fn render_start_screen_rail(
     let fg = props.tokens.backstage_rail_fg;
 
     v_flex()
-        .w(px(252.0))
+        // Keep the label budget proportional to the UI font. On narrow
+        // windows reserve space for the document list and wrap rail labels.
+        .w(gpui_kit::rems(17.5))
+        .max_w(gpui_kit::relative(0.45))
+        .flex_none()
+        .id("start-screen-rail")
+        .overflow_y_scroll()
         .h_full()
         .p_4()
         .gap_2()
@@ -520,6 +524,7 @@ pub(super) fn render_start_screen_main(
     };
     let header = h_flex()
         .flex_row_dir(cx)
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_4()
@@ -548,12 +553,14 @@ pub(super) fn render_start_screen_main(
                 .items_center()
                 .gap_2()
                 .w(px(300.0))
+                .max_w_full()
                 .child(lucide_15_icon(IconName::Search).text_color(cx.theme().muted_foreground))
                 .child(Input::new(props.search_input).small().w_full()),
         );
 
     let mut content = v_flex()
         .flex_1()
+        .min_w_0()
         .h_full()
         .p_6()
         .gap_6()

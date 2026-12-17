@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">لغة الواجهة</string>
+    <string name="locale_scope">تطبيق اللغة على</string>
+    <string name="locale_selection">النص المحدد</string>
+    <string name="locale_document">المستند بأكمله</string>
+    <string name="locale_find">العثور</string>
+    <string name="locale_title">لغة</string>
+    <string name="locale_no_proof">لا تحقق من الكتابة أو النحو</string>
+    <string name="locale_apply">تطبيق</string>
+    <string name="locale_cancel">إلغاء الأمر</string>
+</resources>

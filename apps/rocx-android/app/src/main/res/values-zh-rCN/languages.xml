@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">界面语言</string>
+    <string name="locale_scope">语言应用范围</string>
+    <string name="locale_selection">所选文本</string>
+    <string name="locale_document">整篇文档</string>
+    <string name="locale_find">寻找</string>
+    <string name="locale_title">语言</string>
+    <string name="locale_no_proof">不要检查语法或语法。</string>
+    <string name="locale_apply">应用</string>
+    <string name="locale_cancel">取消</string>
+</resources>

@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Gränssnittsspråk</string>
+    <string name="locale_scope">Tillämpa språk på</string>
+    <string name="locale_selection">Markerad text</string>
+    <string name="locale_document">Hela dokumentet</string>
+    <string name="locale_find">Sök</string>
+    <string name="locale_title">Språk</string>
+    <string name="locale_no_proof">Inaktivera stavnings- eller grammatikkontroll</string>
+    <string name="locale_apply">Verkställ</string>
+    <string name="locale_cancel">Avbryt</string>
+</resources>

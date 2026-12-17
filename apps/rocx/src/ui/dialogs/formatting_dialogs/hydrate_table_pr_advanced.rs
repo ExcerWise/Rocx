@@ -297,8 +297,27 @@ pub fn locale_table_formula_formats(lang_tag: &str) -> Vec<(String, String)> {
                 ["#,##0.00", "$#,##0.00", "0%"]
             }
         }
-        Locale::De | Locale::Es => ["#.##0,00", "#.##0,00 €", "0%"],
-        Locale::Fr => ["# ##0,00", "# ##0,00 €", "0%"],
+        Locale::De
+        | Locale::Es
+        | Locale::It
+        | Locale::Nl
+        | Locale::El
+        | Locale::Hr
+        | Locale::Sl => ["#.##0,00", "#.##0,00 €", "0%"],
+        Locale::Cs => ["# ##0,00", "# ##0,00 Kč", "0%"],
+        Locale::Da => ["#.##0,00", "#.##0,00 kr.", "0%"],
+        Locale::Sv => ["# ##0,00", "# ##0,00 kr", "0%"],
+        Locale::Ro => ["#.##0,00", "#.##0,00 lei", "0%"],
+        Locale::Hu => ["# ##0,00", "# ##0,00 Ft", "0%"],
+        Locale::Ga | Locale::Mt => ["#,##0.00", "€#,##0.00", "0%"],
+        Locale::Fr
+        | Locale::PtPt
+        | Locale::Et
+        | Locale::Fi
+        | Locale::Lt
+        | Locale::Lv
+        | Locale::Sk
+        | Locale::Bg => ["# ##0,00", "# ##0,00 €", "0%"],
         Locale::Pl => ["# ##0,00", "# ##0,00 zł", "0%"],
         Locale::PtBr => {
             if region.is_some_and(|r| r.eq_ignore_ascii_case("PT")) {

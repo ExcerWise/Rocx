@@ -32,7 +32,7 @@ fn visible_ribbon_tabs_hide_contextual_tabs_by_default_and_reveal_table_and_pict
 
 #[test]
 fn ribbon_groups_project_every_slot_from_ribbon_tabs_with_localized_labels_across_all_15_locales() {
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     let mut chrome = DesktopChromeState::from_settings(&DesktopSettings::default());
 
     for locale in Locale::ALL {

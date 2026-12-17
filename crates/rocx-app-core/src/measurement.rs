@@ -33,20 +33,7 @@ impl MeasurementSystem {
     pub const fn from_locale(locale: Locale) -> Self {
         match locale {
             Locale::En => Self::Imperial,
-            Locale::Ar
-            | Locale::De
-            | Locale::Es
-            | Locale::Fr
-            | Locale::He
-            | Locale::Hi
-            | Locale::Id
-            | Locale::Ja
-            | Locale::Ko
-            | Locale::Pl
-            | Locale::PtBr
-            | Locale::Ru
-            | Locale::Tr
-            | Locale::ZhCn => Self::Metric,
+            _ => Self::Metric,
         }
     }
 

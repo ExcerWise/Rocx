@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">इंटरफ़ेस भाषा</string>
+    <string name="locale_scope">भाषा लागू करें</string>
+    <string name="locale_selection">चयनित पाठ</string>
+    <string name="locale_document">पूरा दस्तावेज़</string>
+    <string name="locale_find">खोजें</string>
+    <string name="locale_title">भाषा</string>
+    <string name="locale_no_proof">लिखने या व्याकरण की जांच न करें</string>
+    <string name="locale_apply">लागू करें</string>
+    <string name="locale_cancel">रद्द करें</string>
+</resources>

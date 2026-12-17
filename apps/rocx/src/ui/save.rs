@@ -156,6 +156,7 @@ impl AppWorkspaceView {
             dialog_host: dialogs::DialogHost::default(),
             find_input: None,
             start_screen_search_input: None,
+            language_search_input: None,
             document_library_search_input: None,
             nav_tab: NavigationTabKind::Headings,
             find_query: String::new(),

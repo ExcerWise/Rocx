@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Limba interfeței</string>
+    <string name="locale_scope">Aplică limbajul la</string>
+    <string name="locale_selection">Textul selectat</string>
+    <string name="locale_document">Documentul integral</string>
+    <string name="locale_find">Găsire</string>
+    <string name="locale_title">Limbă</string>
+    <string name="locale_no_proof">Nu verificați ortografia sau gramatica</string>
+    <string name="locale_apply">Aplică</string>
+    <string name="locale_cancel">Anulează</string>
+</resources>

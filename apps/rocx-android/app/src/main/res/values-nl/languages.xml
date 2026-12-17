@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Interfacetaal</string>
+    <string name="locale_scope">Pas taal toe op</string>
+    <string name="locale_selection">Geselecteerde tekst</string>
+    <string name="locale_document">Geheel document</string>
+    <string name="locale_find">Zoeken</string>
+    <string name="locale_title">Taal</string>
+    <string name="locale_no_proof">Spelling- of grammaticacontrole uitschakelen</string>
+    <string name="locale_apply">Toepassen</string>
+    <string name="locale_cancel">Annuleren</string>
+</resources>
