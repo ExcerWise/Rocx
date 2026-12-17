@@ -1102,14 +1102,27 @@ fn project_root_subsections(
     (total_docs, subsections)
 }
 
-/// Collects every scanned document path across roots and subfolders in scan order.
+/// One content-search candidate per document, in first-seen scan order.
+/// Overlapping roots retain independent listings, but share the same search hit.
 #[must_use]
 pub fn collect_all_scanned_paths(scanned: &[ScannedLibraryRoot]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
     let mut paths = Vec::new();
     for root in scanned {
-        paths.extend(root.direct_documents.iter().cloned());
-        for sub in &root.subfolders {
-            paths.extend(sub.documents.iter().cloned());
+        let documents = root
+            .direct_documents
+            .iter()
+            .chain(root.subfolders.iter().flat_map(|sub| &sub.documents));
+        for path in documents {
+            // A single traversal never follows links or visits a directory twice.
+            // Avoid building a second index for the common single-root case.
+            #[cfg(windows)]
+            let unique = scanned.len() == 1 || seen.insert(normalize_library_key(path));
+            #[cfg(not(windows))]
+            let unique = scanned.len() == 1 || seen.insert(path);
+            if unique {
+                paths.push(path.clone());
+            }
         }
     }
     paths
@@ -1364,6 +1377,26 @@ mod tests {
             assert!(sub.total_unfiltered_docs > 0);
         }
         assert!(model.visible_paths_order.len() > 2048);
+
+        // Registering universities separately must not enqueue its subtree twice.
+        let nested = section
+            .subsections
+            .iter()
+            .find(|sub| sub.folder_path.ends_with("universities"))
+            .unwrap();
+        let mut overlapping = scan_library_folders(
+            std::slice::from_ref(&nested.folder_path),
+            &PathSandbox::unrestricted(),
+        );
+        let mut combined = scanned;
+        combined.append(&mut overlapping);
+        let queued = collect_all_scanned_paths(&combined);
+        eprintln!(
+            "Content search with overlapping roots: {} paths",
+            queued.len()
+        );
+        assert_eq!(queued.len(), model.visible_paths_order.len());
+        assert_eq!(queued, model.visible_paths_order);
     }
 
     #[test]
@@ -1664,6 +1697,65 @@ mod tests {
         assert_eq!(state.search_progress_total, 0);
         assert_eq!(state.content_search_progress_percent(), 0.0);
         assert!(!state.is_content_search_indeterminate());
+    }
+
+    #[test]
+    fn content_search_counts_each_path_once_across_overlapping_roots() {
+        let tmp = TempDirGuard::new("library_overlap");
+        let parent = tmp.0.join("Docs");
+        let child = parent.join("Reports");
+        let nested = child.join("2026");
+        std::fs::create_dir_all(&nested).unwrap();
+        let a = parent.join("notes.txt");
+        let b = child.join("notes.txt");
+        let c = nested.join("report.txt");
+        for file in [&a, &b, &c] {
+            std::fs::write(file, "forecast").unwrap();
+        }
+        let sandbox = PathSandbox::unrestricted();
+        let matcher = compile_library_matcher("forecast", false).unwrap().unwrap();
+        let cache = std::sync::Mutex::new(LibraryTextCache::default());
+
+        for (roots, expected) in [
+            ([&parent, &child], [&a, &b, &c]),
+            ([&child, &parent], [&b, &c, &a]),
+        ] {
+            let scanned = scan_library_folders(&roots.map(PathBuf::clone), &sandbox);
+            let paths = collect_all_scanned_paths(&scanned);
+            assert_eq!(paths, expected.map(PathBuf::clone));
+            let (cursor, hits) = super::search_library_content_batch(
+                &paths,
+                0,
+                &matcher,
+                &sandbox,
+                &cache,
+                std::time::Duration::MAX,
+            );
+            assert_eq!(cursor, 3);
+            assert_eq!(hits, paths);
+
+            let mut state = DocumentLibraryState::default();
+            state.search_query = "forecast".to_owned();
+            state.search_scope = DocumentLibrarySearchScope::Contents;
+            state.begin_content_search(paths.len());
+            state.update_content_search_progress(cursor, paths.len());
+            assert_eq!(state.search_progress_total, 3);
+            assert_eq!(state.content_search_progress_percent(), 100.0);
+            let matches = hits.into_iter().collect();
+            let model =
+                build_document_library_model(&scanned, &Default::default(), &state, Some(&matches));
+            assert_eq!(model.sections.len(), 2);
+            assert_eq!(model.visible_paths_order.len(), 5);
+        }
+
+        // An independently configured child remains searchable after a parent exclusion.
+        let scanned = super::scan_library_with_exclusions(
+            &[parent.clone(), child],
+            &[(parent, PathBuf::from("Reports"))],
+            &sandbox,
+            &Default::default(),
+        );
+        assert_eq!(collect_all_scanned_paths(&scanned), vec![a, b, c]);
     }
 
     #[test]

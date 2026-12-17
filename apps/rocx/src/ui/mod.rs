@@ -872,6 +872,8 @@ pub struct AppWorkspaceView {
     recent_preview_keys: BTreeMap<PathBuf, Result<TemplatePreviewKey, String>>,
     recent_preview_cache: TemplatePreviewCache,
     library_scanned_roots: Vec<ScannedLibraryRoot>,
+    // Multi-root searches reuse the unique queue prepared by the scan worker.
+    library_search_paths: Option<Arc<Vec<PathBuf>>>,
     library_scan_generation: u64,
     library_search_generation: u64,
     library_content_matches: Option<BTreeSet<PathBuf>>,
@@ -1195,6 +1197,7 @@ impl AppWorkspaceView {
             recent_preview_keys: BTreeMap::new(),
             recent_preview_cache: TemplatePreviewCache::default(),
             library_scanned_roots: Vec::new(),
+            library_search_paths: None,
             library_scan_generation: 0,
             library_search_generation: 0,
             library_content_matches: None,
@@ -7245,6 +7248,7 @@ impl AppWorkspaceView {
         self.library_scanned_roots
             .retain(|root| folders.contains(&root.root_path));
         if self.library_scanned_roots.len() != before {
+            self.library_search_paths = None;
             self.library_model = None;
         }
         if folders.is_empty() {
@@ -7290,7 +7294,7 @@ impl AppWorkspaceView {
         let sandbox = self.state.session.sandbox().clone();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let (scanned, missing) = cx
+            let (scanned, missing, search_paths) = cx
                 .background_executor()
                 .spawn(async move {
                     let mut scanned =
@@ -7303,7 +7307,9 @@ impl AppWorkspaceView {
                         }
                         true
                     });
-                    (scanned, missing)
+                    let search_paths = (scanned.len() > 1)
+                        .then(|| Arc::new(collect_all_scanned_paths(&scanned)));
+                    (scanned, missing, search_paths)
                 })
                 .await;
             cx.update(|app| {
@@ -7319,6 +7325,7 @@ impl AppWorkspaceView {
                     }
                     view.state.chrome.document_library.scanning = false;
                     view.library_scanned_roots = scanned;
+                    view.library_search_paths = search_paths;
                     view.update_library_search_filter(cx);
                     if !view.state.chrome.document_library.selected_paths.is_empty() {
                         let model = view.build_projected_library_model();
@@ -7383,7 +7390,10 @@ impl AppWorkspaceView {
             self.library_content_matches = None;
             return;
         };
-        let mut paths = collect_all_scanned_paths(&self.library_scanned_roots);
+        let mut paths = self
+            .library_search_paths
+            .clone()
+            .unwrap_or_else(|| Arc::new(collect_all_scanned_paths(&self.library_scanned_roots)));
         if paths.is_empty() {
             self.state
                 .chrome
@@ -7615,6 +7625,7 @@ impl AppWorkspaceView {
                 .find(|r| r.root_path == root)
             {
                 snapshot.exclude_subtree(folder);
+                self.library_search_paths = None;
                 self.library_model = None;
             }
             self.trigger_library_folder_scan(cx);
