@@ -17,7 +17,6 @@ use rocx_store::{
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_XML_WALK_NODES: usize = 250_000;
 const MAX_BLOCK_TREE_CHILDREN: usize = 50_000;
 
 /// Exact UTF-8 text and per-glyph UTF-8 byte ranges for one shaped glyph-run display command.
@@ -624,18 +623,27 @@ fn empty_run_semantics(
 
 fn index_part_elements(root: &OoxmlElement) -> BTreeMap<u64, &OoxmlElement> {
     let mut map = BTreeMap::new();
-    let mut stack = vec![root];
-    let mut visited = 0usize;
-    while let Some(elem) = stack.pop() {
-        visited += 1;
-        if visited > MAX_XML_WALK_NODES {
-            break;
+    // The parser bounds the part. Keep only semantic targets and one iterator
+    // per level, so long runs of unrelated nodes cannot hide later paragraphs.
+    let mut stack = Vec::new();
+    let mut next = Some(root);
+    while let Some(elem) = next {
+        if matches!(
+            elem.local_name.as_ref(),
+            "p" | "tr" | "drawing" | "pict" | "object" | "wsp" | "contentPart" | "pic"
+        ) {
+            map.insert(elem.id.0, elem);
         }
-        map.insert(elem.id.0, elem);
-        for child in elem.children.iter().rev() {
-            if let Some(el) = child.as_element() {
-                stack.push(el.as_ref());
+        if !elem.children.is_empty() {
+            stack.push(elem.children.iter());
+        }
+        next = None;
+        while let Some(siblings) = stack.last_mut() {
+            if let Some(child) = siblings.find_map(OoxmlNode::as_element) {
+                next = Some(child.as_ref());
+                break;
             }
+            stack.pop();
         }
     }
     map
@@ -821,6 +829,38 @@ mod tests {
 
         let pkg = OoxmlPackage::new_blank();
         assert!(!super::index_part_elements(&pkg.main_part().root).is_empty());
+    }
+
+    #[test]
+    fn semantic_index_reaches_paragraphs_after_large_non_text_prefix() {
+        use rocx_store::OoxmlNode;
+        let pkg = OoxmlPackage::new_blank();
+        let root = &pkg.main_part().root;
+        let body = root
+            .children
+            .iter()
+            .find_map(OoxmlNode::as_element)
+            .unwrap();
+        let paragraph = body
+            .children
+            .iter()
+            .find_map(OoxmlNode::as_element)
+            .unwrap();
+        let filler = body.children.last().unwrap().clone();
+        // The root precedes these siblings in the walk. Exercise targets
+        // immediately before, at and after the former 250,000-node cutoff.
+        let mut children = vec![filler; 249_997];
+        for id in 249_999..=250_001 {
+            let mut marker = paragraph.clone();
+            std::sync::Arc::make_mut(&mut marker).id = rocx_contracts::NodeId(id);
+            children.push(OoxmlNode::Element(marker));
+        }
+        let expanded = body.clone().with_children(children);
+        let index = super::index_part_elements(&expanded);
+        assert_eq!(
+            index.keys().copied().collect::<Vec<_>>(),
+            [249_999, 250_000, 250_001]
+        );
     }
 
     #[test]

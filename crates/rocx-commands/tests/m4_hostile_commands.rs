@@ -64,11 +64,14 @@ impl Drop for TempDirGuard {
 }
 
 fn new_confined_emoji_session(read_root: PathBuf, write_root: PathBuf) -> EditorSession {
-    let mut session = EditorSession::new_blank(SessionConfig {
+    seeded_emoji_session(SessionConfig {
         sandbox: PathSandbox::confined(vec![read_root], vec![write_root]),
         ..SessionConfig::default()
     })
-    .expect("create confined blank session");
+}
+
+fn seeded_emoji_session(config: SessionConfig) -> EditorSession {
+    let mut session = EditorSession::new_blank(config).expect("create confined blank session");
     let p0 = session.store().body().index().paragraphs()[0];
     let part_id = session.package().main_part_id().clone();
     session
@@ -259,7 +262,15 @@ fn assert_hostile_command_sweep(
     read_dir: &Path,
     write_dir: &Path,
 ) {
-    let mut session = new_confined_emoji_session(read_dir.to_path_buf(), write_dir.to_path_buf());
+    let config = SessionConfig {
+        sandbox: PathSandbox::confined(vec![read_dir.to_path_buf()], vec![write_dir.to_path_buf()]),
+        ..SessionConfig::default()
+    };
+    sweep_with_config(meta, payloads, &config);
+}
+
+fn sweep_with_config(meta: &CommandMeta, payloads: &[Value], config: &SessionConfig) {
+    let mut session = seeded_emoji_session(config.clone());
     let cmd = CommandId::new(meta.id).expect("registry meta id must be valid CommandId");
 
     let _ = session.can_execute(&cmd);
@@ -272,7 +283,7 @@ fn assert_hostile_command_sweep(
 
         if res.is_ok() {
             // Keep baseline bounded across payloads when a command happened to accept large data.
-            session = new_confined_emoji_session(read_dir.to_path_buf(), write_dir.to_path_buf());
+            session = seeded_emoji_session(config.clone());
         }
     }
 }
@@ -294,8 +305,20 @@ fn hostile_params_never_panic() {
     );
 
     let payloads = hostile_object_payloads();
+    // Share the bundled font and codec registries as the host does across
+    // windows. Every command still starts with a fresh document and history.
+    let config = SessionConfig {
+        sandbox: PathSandbox::confined(vec![read_dir.clone()], vec![write_dir.clone()]),
+        font_registry: Some(std::sync::Arc::new(rocx_fonts::FontRegistry::new(
+            rocx_fonts::DiscoveryMode::BundledOnly,
+        ))),
+        format_registry: Some(std::sync::Arc::new(
+            rocx_io::FormatRegistry::with_builtin_codecs(),
+        )),
+        ..SessionConfig::default()
+    };
     for meta in &metas {
-        assert_hostile_command_sweep(meta, &payloads, &read_dir, &write_dir);
+        sweep_with_config(meta, &payloads, &config);
     }
 
     // Exercise explicit mid-surrogate UTF-16 selection offset (`2` inside `"A😀B"`) across commands.

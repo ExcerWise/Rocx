@@ -114,7 +114,7 @@ pub enum WorkerRequest {
         /// Raw untrusted document bytes.
         raw_bytes: Vec<u8>,
         /// Resource limits enforced inside the worker.
-        limits: ResourceLimits,
+        limits: Box<ResourceLimits>,
         /// How `.dotx` templates open.
         template_open_mode: TemplateOpenMode,
         /// `true` when source is global `Normal.dotm`/`Normal.dotx`.

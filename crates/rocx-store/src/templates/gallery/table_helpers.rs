@@ -371,8 +371,7 @@ pub fn text_cell(
 #[must_use]
 pub fn build_banner_block(
     width: u32,
-    bg_hex: &str,
-    accent_bar_hex: Option<&str>,
+    (bg_hex, accent_bar_hex): (&str, Option<&str>),
     kicker: Option<&str>,
     title: &str,
     subtitle: &str,

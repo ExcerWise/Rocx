@@ -77,14 +77,7 @@ impl DocumentImeController {
 
     /// Updates selection within the focus paragraph by UTF-16 range, canceling stale preedit.
     pub fn set_selected_text_range(session: &mut EditorSession, range_utf16: Range<usize>) -> bool {
-        let mut effective_range = range_utf16;
-        if session.ime().is_active() {
-            if let Some(marked) = Self::marked_text_range(session) {
-                effective_range = remap_range_after_ime_cancel(effective_range, &marked);
-            }
-            let _ = exec_ime_command(session, "ime.cancel", json!({}));
-        }
-        apply_paragraph_utf16_range(session, effective_range).is_ok()
+        apply_paragraph_utf16_range(session, range_utf16).is_ok()
     }
 
     /// Returns the currently marked (composing) UTF-16 range inside the paragraph.
@@ -135,25 +128,14 @@ impl DocumentImeController {
         range_utf16: Option<Range<usize>>,
         text: &str,
     ) -> Result<bool, CommandError> {
-        let mut effective_range = range_utf16;
-        if session.ime().is_active() {
-            let marked = Self::marked_text_range(session);
-            let matches_marked = match (&effective_range, &marked) {
-                (None, _) => true,
-                (Some(r), Some(m)) => r == m,
-                (Some(_), None) => false,
-            };
-            if matches_marked {
-                exec_ime_command(session, "ime.commit", json!({ "text": text }))?;
-                return Ok(true);
-            }
-            if let (Some(r), Some(m)) = (&effective_range, &marked) {
-                effective_range = Some(remap_range_after_ime_cancel(r.clone(), m));
-            }
-            exec_ime_command(session, "ime.cancel", json!({}))?;
+        if let Some(marked) = Self::marked_text_range(session)
+            && range_utf16.as_ref().is_none_or(|range| *range == marked)
+        {
+            exec_ime_command(session, "ime.commit", json!({ "text": text }))?;
+            return Ok(true);
         }
 
-        if let Some(range) = effective_range {
+        if let Some(range) = range_utf16 {
             apply_paragraph_utf16_range(session, range)?;
         }
         if text.is_empty() {
@@ -207,23 +189,6 @@ fn exec_ime_command(
     Ok(())
 }
 
-fn remap_utf16_offset_after_ime_cancel(pos: usize, marked: &Range<usize>) -> usize {
-    let m_start = marked.start.min(marked.end);
-    let m_end = marked.start.max(marked.end);
-    if pos <= m_start {
-        pos
-    } else if pos <= m_end {
-        m_start
-    } else {
-        pos - (m_end - m_start)
-    }
-}
-
-fn remap_range_after_ime_cancel(range: Range<usize>, marked: &Range<usize>) -> Range<usize> {
-    remap_utf16_offset_after_ime_cancel(range.start, marked)
-        ..remap_utf16_offset_after_ime_cancel(range.end, marked)
-}
-
 fn insert_multiline_text(session: &mut EditorSession, text: &str) -> Result<(), CommandError> {
     if !text.contains('\n') && !text.contains('\r') {
         let _ = session.execute_command(CommandRequest::new(
@@ -255,43 +220,36 @@ fn apply_paragraph_utf16_range(
     session: &mut EditorSession,
     range_utf16: Range<usize>,
 ) -> Result<(), CommandError> {
-    let text = DocumentImeController::active_paragraph_text(session)
-        .ok_or_else(|| CommandError::BadRequest("active paragraph missing".to_owned()))?;
-    let story = session.selection().story().clone();
-    let focus = session.selection().focus();
-    let lo = u32::try_from(range_utf16.start.min(range_utf16.end)).unwrap_or(u32::MAX);
-    let hi = u32::try_from(range_utf16.start.max(range_utf16.end)).unwrap_or(u32::MAX);
-    let start_u16 = DocumentSelection::snap_to_grapheme(&text, lo, false);
-    let end_u16 = DocumentSelection::snap_to_grapheme(&text, hi, false);
-    let sel = if range_utf16.start > range_utf16.end {
-        DocumentSelection::new(
-            story,
-            CaretPosition {
-                part_id: focus.part_id.clone(),
-                paragraph_id: focus.paragraph_id,
-                utf16_offset: end_u16,
-            },
-            CaretPosition {
-                part_id: focus.part_id,
-                paragraph_id: focus.paragraph_id,
-                utf16_offset: start_u16,
-            },
-        )?
-    } else {
-        DocumentSelection::new(
-            story,
-            CaretPosition {
-                part_id: focus.part_id.clone(),
-                paragraph_id: focus.paragraph_id,
-                utf16_offset: start_u16,
-            },
-            CaretPosition {
-                part_id: focus.part_id,
-                paragraph_id: focus.paragraph_id,
-                utf16_offset: end_u16,
-            },
-        )?
+    let marked = DocumentImeController::marked_text_range(session);
+    if marked.is_some() {
+        exec_ime_command(session, "ime.cancel", json!({}))?;
+    }
+    let restored = session.ordered_selection();
+    let position = |offset: usize| {
+        let mut caret = session.selection().focus();
+        if let Some(span) = &marked {
+            // Cancellation can restore a range spanning multiple paragraphs.
+            // Inside preedit, collapse to the start. The suffix belongs to the end.
+            if offset >= span.end {
+                caret = restored.end.clone();
+                caret.utf16_offset = caret
+                    .utf16_offset
+                    .saturating_add(u32::try_from(offset - span.end).unwrap_or(u32::MAX));
+                return caret;
+            }
+            if offset >= span.start {
+                return restored.start.clone();
+            }
+            caret = restored.start.clone();
+        }
+        caret.utf16_offset = u32::try_from(offset).unwrap_or(u32::MAX);
+        caret
     };
+    let sel = DocumentSelection::new(
+        session.selection().story().clone(),
+        position(range_utf16.start),
+        position(range_utf16.end),
+    )?;
     session.set_selection(sel)
 }
 
@@ -632,6 +590,122 @@ mod tests {
             DocumentImeController::active_paragraph_text(&session).as_deref(),
             Some("ab EF")
         );
+    }
+
+    #[test]
+    fn ime_cancel_maps_suffix_to_restored_second_paragraph() {
+        let mut s = build_ime_test_session(
+            "<w:p><w:r><w:t>abX</w:t></w:r></w:p><w:p><w:r><w:t>Ycd</w:t></w:r></w:p>",
+            "",
+        );
+        let paragraphs = s.store().body().index().paragraphs();
+        let mut start = s.selection().focus();
+        start.paragraph_id = paragraphs[0];
+        start.utf16_offset = 2;
+        let mut end = start.clone();
+        end.paragraph_id = paragraphs[1];
+        end.utf16_offset = 1;
+        s.set_selection(
+            super::DocumentSelection::new(s.selection().story().clone(), end.clone(), start)
+                .unwrap(),
+        )
+        .unwrap();
+        DocumentImeController::replace_and_mark_text_in_range(&mut s, None, "Z", None).unwrap();
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&s).unwrap(),
+            "abZcd"
+        );
+        assert!(DocumentImeController::set_selected_text_range(&mut s, 3..5));
+        assert_eq!(s.selection().anchor(), end);
+        assert_eq!(s.selection().focus().utf16_offset, 3);
+        assert_eq!(
+            DocumentImeController::active_paragraph_text(&s).unwrap(),
+            "Ycd"
+        );
+        assert!(!s.lifecycle().dirty);
+    }
+
+    #[test]
+    fn ime_cancel_preserves_projected_suffix_with_tracking() {
+        let mut s = build_ime_test_session(
+            "<w:p><w:r><w:t>abXXcd</w:t></w:r></w:p>",
+            "<w:trackRevisions/>",
+        );
+        s.set_markup_mode(rocx_contracts::MarkupViewMode::AllMarkup);
+        DocumentImeController::replace_and_mark_text_in_range(&mut s, Some(2..4), "Z", None)
+            .unwrap();
+        let suffix = DocumentImeController::active_paragraph_text(&s)
+            .unwrap()
+            .find("cd")
+            .unwrap();
+        assert!(DocumentImeController::set_selected_text_range(
+            &mut s,
+            suffix..suffix + 2
+        ));
+        assert_eq!(
+            DocumentImeController::selected_text_range(&s)
+                .unwrap()
+                .range,
+            4..6
+        );
+        assert!(!s.lifecycle().dirty);
+    }
+
+    #[test]
+    fn ime_cancel_keeps_prefix_and_collapses_interior_to_restored_start() {
+        for (requested, expected) in [(0..1, 0..1), (2..4, 2..2), (1..5, 1..4)] {
+            let mut s = build_ime_test_session("<w:p><w:r><w:t>abXXcd</w:t></w:r></w:p>", "");
+            DocumentImeController::replace_and_mark_text_in_range(&mut s, Some(2..4), "XYZ", None)
+                .unwrap();
+            assert!(DocumentImeController::set_selected_text_range(
+                &mut s, requested
+            ));
+            assert_eq!(
+                DocumentImeController::selected_text_range(&s)
+                    .unwrap()
+                    .range,
+                expected
+            );
+            assert!(!s.lifecycle().dirty);
+        }
+    }
+
+    #[test]
+    fn ime_cancel_maps_suffix_past_restored_selection() {
+        for original in ["XX", "😀", "a\u{301}"] {
+            let mut s = EditorSession::new_blank(SessionConfig::default()).unwrap();
+            let text = format!("ab{original}cd");
+            DocumentImeController::replace_text_in_range(&mut s, None, &text).unwrap();
+            DocumentImeController::replace_and_mark_text_in_range(&mut s, Some(2..4), "한", None)
+                .unwrap();
+            assert!(DocumentImeController::set_selected_text_range(
+                &mut s,
+                std::ops::Range { start: 5, end: 3 }
+            ));
+            assert_eq!(
+                DocumentImeController::selected_text_range(&s).unwrap(),
+                Utf16SelectionRange {
+                    range: 4..6,
+                    reversed: true
+                }
+            );
+            DocumentImeController::replace_and_mark_text_in_range(&mut s, Some(2..4), "한", None)
+                .unwrap();
+            DocumentImeController::replace_text_in_range(&mut s, Some(3..5), "EF").unwrap();
+            assert_eq!(
+                DocumentImeController::active_paragraph_text(&s).unwrap(),
+                format!("ab{original}EF")
+            );
+            s.execute_command(CommandRequest::new(
+                CommandId::new("edit.undo").unwrap(),
+                json!({}),
+            ))
+            .unwrap();
+            assert_eq!(
+                DocumentImeController::active_paragraph_text(&s).unwrap(),
+                text
+            );
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
@@ -77,6 +78,13 @@ android {
             ?: providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
             ?: ""
 
+    val localProps = Properties().apply {
+        val localPropertiesFile = rootProject.file("local.properties")
+        if (localPropertiesFile.isFile) {
+            localPropertiesFile.inputStream().use { load(it) }
+        }
+    }
+
     val releaseKeystorePath = releaseConfigValue("ROCX_KEYSTORE_PATH")
     val releaseKeystorePassword = releaseConfigValue("ROCX_KEYSTORE_PASSWORD")
     val releaseKeyAlias = releaseConfigValue("ROCX_KEYSTORE_ALIAS")
@@ -85,6 +93,10 @@ android {
         releaseKeystorePassword.isNotBlank() &&
         releaseKeyAlias.isNotBlank() &&
         releaseKeyPassword.isNotBlank()
+    val allowLocalReleaseSigning =
+        providers.gradleProperty("localReleaseSigning").map { it.toBoolean() }.getOrElse(false) ||
+            providers.environmentVariable("ROCX_LOCAL_RELEASE_SIGNING").map { it.toBoolean() }.getOrElse(false) ||
+            localProps.getProperty("localReleaseSigning")?.toBoolean() == true
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -99,8 +111,10 @@ android {
 
     buildTypes {
         release {
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = when {
+                hasReleaseSigning -> signingConfigs.getByName("release")
+                allowLocalReleaseSigning -> signingConfigs.getByName("debug")
+                else -> null
             }
             isMinifyEnabled = true
             proguardFiles(
@@ -255,3 +269,112 @@ if (buildRust) {
         }
     }
 }
+
+val rocxFreeApplicationId = "dev.rocx.app"
+val rocxFreeMainActivity = "dev.rocx.MainActivity"
+val adbExecutable = androidComponents.sdkComponents.adb
+val requestedAndroidDevice = providers.gradleProperty("androidDevice")
+    .orElse(providers.environmentVariable("ANDROID_SERIAL"))
+    .orElse("")
+val launchAfterInstall = providers.gradleProperty("launchApp").map { it.toBoolean() }.getOrElse(true)
+val releaseBuildIsSigned = android.buildTypes.getByName("release").signingConfig != null
+
+fun registerRocxFreeDeployTask(
+    name: String,
+    variantLabel: String,
+    assembleTaskName: String,
+    installTaskName: String,
+    apkRelativePath: String,
+    requireSignedRelease: Boolean,
+) = tasks.register(name) {
+    group = "install"
+    description = "Builds, installs, and launches Rocx Free ($variantLabel) on connected virtual or physical Android devices."
+
+    val targetSerial = requestedAndroidDevice.get().trim()
+    if (!requireSignedRelease || releaseBuildIsSigned) {
+        dependsOn(if (targetSerial.isNotEmpty()) assembleTaskName else installTaskName)
+    }
+
+    val execOps = project.objects.newInstance<InjectedExecOps>().execOps
+    val apkFile = layout.buildDirectory.file(apkRelativePath)
+
+    doLast {
+        if (requireSignedRelease && !releaseBuildIsSigned) {
+            throw GradleException(
+                "Rocx Free release build is unsigned. Pass -PlocalReleaseSigning=true (debug keystore for local devices) " +
+                    "or set ROCX_KEYSTORE_PATH, ROCX_KEYSTORE_PASSWORD, ROCX_KEYSTORE_ALIAS, and ROCX_KEY_PASSWORD."
+            )
+        }
+
+        val adb = adbExecutable.get().asFile.absolutePath
+        val devicesOutput = java.io.ByteArrayOutputStream()
+        execOps.exec {
+            commandLine(adb, "devices")
+            standardOutput = devicesOutput
+        }
+        val onlineDevices = devicesOutput.toString(Charsets.UTF_8.name())
+            .lineSequence()
+            .drop(1)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { line ->
+                val parts = line.split(Regex("\\s+"))
+                if (parts.size >= 2 && parts[1] == "device") parts[0] else null
+            }
+            .toList()
+
+        val targets = if (targetSerial.isNotEmpty()) {
+            if (targetSerial !in onlineDevices) {
+                throw GradleException(
+                    "Requested Android device '$targetSerial' is not online. Connected devices: " +
+                        if (onlineDevices.isEmpty()) "(none)" else onlineDevices.joinToString(", ")
+                )
+            }
+            listOf(targetSerial)
+        } else {
+            if (onlineDevices.isEmpty()) {
+                throw GradleException(
+                    "No online Android virtual or physical devices detected by adb. " +
+                        "Start an emulator or connect a device with USB debugging enabled."
+                )
+            }
+            onlineDevices
+        }
+
+        if (targetSerial.isNotEmpty()) {
+            val apk = apkFile.get().asFile
+            if (!apk.isFile) {
+                throw GradleException("Expected built APK at ${apk.absolutePath}")
+            }
+            execOps.exec {
+                commandLine(adb, "-s", targetSerial, "install", "-r", "-d", apk.absolutePath)
+            }
+        }
+
+        if (launchAfterInstall) {
+            for (serial in targets) {
+                execOps.exec {
+                    commandLine(adb, "-s", serial, "shell", "am", "start", "-n", "$rocxFreeApplicationId/$rocxFreeMainActivity")
+                }
+            }
+        }
+    }
+}
+
+registerRocxFreeDeployTask(
+    name = "deployRocxFreeDebug",
+    variantLabel = "communityDebug",
+    assembleTaskName = "assembleCommunityDebug",
+    installTaskName = "installCommunityDebug",
+    apkRelativePath = "outputs/apk/community/debug/app-community-debug.apk",
+    requireSignedRelease = false,
+)
+
+registerRocxFreeDeployTask(
+    name = "deployRocxFreeRelease",
+    variantLabel = "communityRelease",
+    assembleTaskName = "assembleCommunityRelease",
+    installTaskName = "installCommunityRelease",
+    apkRelativePath = "outputs/apk/community/release/app-community-release.apk",
+    requireSignedRelease = true,
+)

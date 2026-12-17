@@ -274,7 +274,12 @@ impl RecoveryStore {
 
         let lock_existed = if validate_existing_safe_dir(&self.recovery_dir)? {
             let _ = validate_existing_safe_dir(&self.doc_dir(doc_id))?;
-            self.enforce_pre_write_profile_budget(doc_id, &prepared.bytes, &min_meta_bytes)?;
+            self.enforce_pre_write_profile_budget(
+                doc_id,
+                PendingWrite::Snapshot,
+                &prepared.bytes,
+                &min_meta_bytes,
+            )?;
             check_existing_lock_path(&lock_file_path(&self.recovery_dir, doc_id))?
         } else {
             let estimated_total =
@@ -366,7 +371,13 @@ impl RecoveryStore {
         };
         let meta_bytes = encode_snapshot_meta_checked_from_meta(&meta)?;
 
-        self.enforce_pre_write_profile_budget(doc_id, &prepared.bytes, &meta_bytes)?;
+        let _budget = crate::lock::lock_profile_budget(&self.recovery_dir)?;
+        self.enforce_pre_write_profile_budget(
+            doc_id,
+            PendingWrite::Snapshot,
+            &prepared.bytes,
+            &meta_bytes,
+        )?;
 
         ensure_safe_dir(&doc_dir)?;
         let staged_docx = StageTempFile::create_and_write(&doc_dir, "part", &prepared.bytes)?;
@@ -489,7 +500,8 @@ impl RecoveryStore {
 
         let doc_id = lock.doc_id();
         ensure_safe_dir(&self.recovery_dir)?;
-        self.enforce_pre_write_profile_budget(doc_id, bytes, &meta_bytes)?;
+        let _budget = crate::lock::lock_profile_budget(&self.recovery_dir)?;
+        self.enforce_pre_write_profile_budget(doc_id, PendingWrite::Original, bytes, &meta_bytes)?;
 
         let doc_dir = self.doc_dir(doc_id);
         ensure_safe_dir(&doc_dir)?;
@@ -687,12 +699,13 @@ impl RecoveryStore {
     fn enforce_pre_write_profile_budget(
         &self,
         doc_id: &DocumentId,
+        pending: PendingWrite,
         bytes: &[u8],
         meta_bytes: &[u8],
     ) -> Result<(), RecoveryError> {
         let profile_cap = self.config.effective_profile_cap();
         let new_entry_bytes = (bytes.len() as u64).saturating_add(meta_bytes.len() as u64);
-        let other_bytes = compute_recovery_dir_bytes(&self.recovery_dir, Some(doc_id))?;
+        let other_bytes = compute_recovery_dir_bytes(&self.recovery_dir, Some((doc_id, pending)))?;
         let minimum_total = other_bytes.saturating_add(new_entry_bytes);
         if minimum_total > profile_cap {
             return Err(RecoveryError::LimitExceeded(format!(
@@ -717,17 +730,12 @@ impl RecoveryStore {
             if slot.docx_path.is_some() && slot.meta_path.is_some() {
                 committed_desc.push(gen_num);
             } else if gen_num < newest_gen {
-                if let Some(p) = &slot.docx_path {
-                    let _ = fs::remove_file(p);
-                }
-                if let Some(p) = &slot.meta_path {
-                    let _ = fs::remove_file(p);
-                }
+                remove_generation_pair(slot)?;
             }
         }
 
         for &old_gen in committed_desc.iter().skip(max_gens) {
-            remove_generation_pair(&doc_dir, &inventory.generations, old_gen);
+            remove_generation_pair(&inventory.generations[&old_gen])?;
         }
 
         let profile_cap = self.config.effective_profile_cap();
@@ -739,7 +747,7 @@ impl RecoveryStore {
                     break;
                 }
                 let freed = generation_pair_size(&inventory.generations, old_gen);
-                remove_generation_pair(&doc_dir, &inventory.generations, old_gen);
+                remove_generation_pair(&inventory.generations[&old_gen])?;
                 total_now = total_now.saturating_sub(freed);
             }
         }
@@ -1249,9 +1257,26 @@ fn scan_doc_dir(doc_dir: &Path) -> Result<DocDirInventory, RecoveryError> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum PendingWrite {
+    Snapshot,
+    Original,
+}
+
+impl PendingWrite {
+    // Older generations can be pruned for a snapshot. A backup only
+    // replaces the original pair and must leave every generation intact.
+    fn replaces(self, name: &str) -> bool {
+        match self {
+            Self::Snapshot => parse_generation_file(name).is_some(),
+            Self::Original => matches!(name, ORIGINAL_BACKUP_FILE | ORIGINAL_META_FILE),
+        }
+    }
+}
+
 fn compute_recovery_dir_bytes(
     recovery_dir: &Path,
-    excluded_doc: Option<&DocumentId>,
+    pending: Option<(&DocumentId, PendingWrite)>,
 ) -> Result<u64, RecoveryError> {
     if !validate_existing_safe_dir(recovery_dir)? {
         return Ok(0);
@@ -1284,16 +1309,16 @@ fn compute_recovery_dir_bytes(
         if ft.is_file() {
             total = total.saturating_add(dir_entry_len_or_zero(&entry)?);
         } else if ft.is_dir() {
-            if excluded_doc.is_some_and(|doc| entry.file_name().to_str() == Some(doc.as_str())) {
-                continue;
-            }
-            total = total.saturating_add(sum_subdir_file_bytes(&entry_path)?);
+            let write = pending
+                .filter(|(doc, _)| entry.file_name().to_str() == Some(doc.as_str()))
+                .map(|(_, write)| write);
+            total = total.saturating_add(sum_subdir_file_bytes(&entry_path, write)?);
         }
     }
     Ok(total)
 }
 
-fn sum_subdir_file_bytes(dir: &Path) -> Result<u64, RecoveryError> {
+fn sum_subdir_file_bytes(dir: &Path, pending: Option<PendingWrite>) -> Result<u64, RecoveryError> {
     let mut total = 0u64;
     let mut count = 0usize;
     let Some(entries) = read_dir_or_none(dir)? else {
@@ -1319,6 +1344,14 @@ fn sum_subdir_file_bytes(dir: &Path) -> Result<u64, RecoveryError> {
         if is_symlink_by_lstat(&entry.path())? != Some(false) {
             continue;
         }
+        if pending.is_some_and(|write| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| write.replaces(name))
+        }) {
+            continue;
+        }
         total = total.saturating_add(dir_entry_len_or_zero(&entry)?);
     }
     Ok(total)
@@ -1341,22 +1374,15 @@ fn generation_pair_size(generations: &BTreeMap<u64, GenerationSlot>, gen_num: u6
     docx_len.saturating_add(meta_len)
 }
 
-fn remove_generation_pair(
-    doc_dir: &Path,
-    generations: &BTreeMap<u64, GenerationSlot>,
-    gen_num: u64,
-) {
-    if let Some(slot) = generations.get(&gen_num) {
-        if let Some(p) = &slot.docx_path {
-            let _ = fs::remove_file(p);
+fn remove_generation_pair(slot: &GenerationSlot) -> Result<(), RecoveryError> {
+    for path in [&slot.docx_path, &slot.meta_path].into_iter().flatten() {
+        if let Err(err) = fs::remove_file(path)
+            && err.kind() != ErrorKind::NotFound
+        {
+            return Err(err.into());
         }
-        if let Some(p) = &slot.meta_path {
-            let _ = fs::remove_file(p);
-        }
-    } else {
-        let _ = fs::remove_file(doc_dir.join(generation_docx_name(gen_num)));
-        let _ = fs::remove_file(doc_dir.join(generation_meta_name(gen_num)));
     }
+    Ok(())
 }
 
 fn remove_paths(paths: &[PathBuf]) {
@@ -1580,6 +1606,93 @@ mod tests {
 
         store.discard_document(&doc_id).expect("discard");
         assert!(store.scan_recoverable().expect("post-discard").is_empty());
+    }
+
+    #[test]
+    fn profile_cap_counts_retained_files_and_serializes_writers() {
+        let tmp = StoreTempDir::new("shared-budget");
+        let store = RecoveryStore::new(
+            &tmp.0,
+            RecoveryConfig {
+                max_profile_bytes: 8192,
+                ..RecoveryConfig::default()
+            },
+        )
+        .unwrap();
+        let results = std::thread::scope(|scope| {
+            let write = |name| {
+                store.write_original_backup(
+                    &DocumentId::new(name).unwrap(),
+                    &[0; 5000],
+                    "txt",
+                    None,
+                )
+            };
+            let a = scope.spawn(move || write("a"));
+            let b = scope.spawn(move || write("b"));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(RecoveryError::LimitExceeded(_))))
+                .count(),
+            1
+        );
+        let id = DocumentId::new(if results[0].is_ok() { "a" } else { "b" }).unwrap();
+        let size = super::compute_recovery_dir_bytes(&tmp.0, None).unwrap();
+        let spare = 8192 - size;
+        let extra = tmp.0.join(id.as_str()).join("retained.bin");
+        fs::write(&extra, vec![0; spare as usize]).unwrap();
+        store
+            .write_original_backup(&id, &[0; 5000], "txt", None)
+            .unwrap();
+        assert!(matches!(
+            store.write_original_backup(&id, &[0; 5001], "txt", None),
+            Err(RecoveryError::LimitExceeded(_))
+        ));
+        assert_eq!(
+            super::compute_recovery_dir_bytes(&tmp.0, None).unwrap(),
+            8192
+        );
+    }
+
+    #[test]
+    fn profile_cap_accounts_for_original_and_snapshot_in_both_orders() {
+        for original_first in [true, false] {
+            let tmp = StoreTempDir::new("combined-budget");
+            let store = RecoveryStore::new(
+                &tmp.0,
+                RecoveryConfig {
+                    max_profile_bytes: 8192,
+                    ..RecoveryConfig::default()
+                },
+            )
+            .unwrap();
+            let id = DocumentId::new("draft").unwrap();
+            let backup = || store.write_original_backup(&id, &[b'x'; 7500], "txt", None);
+            let snapshot =
+                || store.write_snapshot(&id, RevisionId(1), &OoxmlPackage::new_blank(), None);
+            if original_first {
+                backup().unwrap();
+                backup().unwrap();
+                assert!(matches!(snapshot(), Err(RecoveryError::LimitExceeded(_))));
+                assert_eq!(
+                    store
+                        .read_original_backup(&id)
+                        .unwrap()
+                        .unwrap()
+                        .bytes
+                        .len(),
+                    7500
+                );
+            } else {
+                snapshot().unwrap();
+                assert!(matches!(backup(), Err(RecoveryError::LimitExceeded(_))));
+                store.restore_draft(&id).unwrap();
+            }
+        }
     }
 
     #[test]

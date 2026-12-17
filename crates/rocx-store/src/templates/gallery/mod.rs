@@ -343,6 +343,58 @@ mod tests {
         }
     }
 
+    fn check_template_geometry(pkg: &OoxmlPackage, id: GalleryTemplateId, is_us: bool) {
+        // Check page size & orientation in trailing sectPr.
+        let body = pkg.main_part().root.children[0].as_element().expect("body");
+        let sect = find_wml_child(body, "sectPr").expect("sectPr");
+        let pg_sz = find_wml_child(sect, "pgSz").expect("pgSz");
+        let (exp_w, exp_h, exp_orient) = match id {
+            GalleryTemplateId::EventFlyer if is_us => ("7920", "12240", None),
+            GalleryTemplateId::EventFlyer => ("8391", "11906", None),
+            GalleryTemplateId::ProjectProposal if is_us => ("10440", "15120", None),
+            GalleryTemplateId::ProjectProposal => ("9979", "14173", None),
+            GalleryTemplateId::AwardCertificate if is_us => ("15840", "12240", Some("landscape")),
+            GalleryTemplateId::AwardCertificate => ("16838", "11906", Some("landscape")),
+            _ if is_us => ("12240", "15840", None),
+            _ => ("11906", "16838", None),
+        };
+        assert_eq!(pg_sz.wml_attr("w"), Some(exp_w));
+        assert_eq!(pg_sz.wml_attr("h"), Some(exp_h));
+        assert_eq!(pg_sz.wml_attr("orient"), exp_orient);
+
+        // Check archetype-specific structural features.
+        match id {
+            GalleryTemplateId::AwardCertificate => {
+                assert!(find_wml_child(sect, "pgBorders").is_some());
+            }
+            GalleryTemplateId::Newsletter => {
+                let cols = find_wml_child(sect, "cols").expect("cols");
+                assert_eq!(cols.wml_attr("num"), Some("2"));
+                assert_eq!(cols.wml_attr("sep"), Some("1"));
+            }
+            GalleryTemplateId::ExecutiveReport => {
+                assert!(find_wml_child(sect, "titlePg").is_some());
+                assert!(
+                    pkg.part(&PartId::new("word/header1.xml").unwrap())
+                        .is_some()
+                );
+                assert!(
+                    pkg.part(&PartId::new("word/footer1.xml").unwrap())
+                        .is_some()
+                );
+            }
+            GalleryTemplateId::MeetingMinutes
+            | GalleryTemplateId::EventFlyer
+            | GalleryTemplateId::ProjectProposal => {
+                assert!(
+                    pkg.part(&PartId::new("word/numbering.xml").unwrap())
+                        .is_some()
+                );
+            }
+            _ => {}
+        }
+    }
+
     #[test]
     fn all_160_dotx_templates_build_deterministically_validate_and_instantiate() {
         for tag in GALLERY_LANGUAGE_TAGS {
@@ -393,57 +445,7 @@ mod tests {
                     spec.file_name
                 );
 
-                // Check page size & orientation in trailing sectPr.
-                let body = pkg.main_part().root.children[0].as_element().expect("body");
-                let sect = find_wml_child(body, "sectPr").expect("sectPr");
-                let pg_sz = find_wml_child(sect, "pgSz").expect("pgSz");
-                let (exp_w, exp_h, exp_orient) = match spec.id {
-                    GalleryTemplateId::EventFlyer if is_us => ("7920", "12240", None),
-                    GalleryTemplateId::EventFlyer => ("8391", "11906", None),
-                    GalleryTemplateId::ProjectProposal if is_us => ("10440", "15120", None),
-                    GalleryTemplateId::ProjectProposal => ("9979", "14173", None),
-                    GalleryTemplateId::AwardCertificate if is_us => {
-                        ("15840", "12240", Some("landscape"))
-                    }
-                    GalleryTemplateId::AwardCertificate => ("16838", "11906", Some("landscape")),
-                    _ if is_us => ("12240", "15840", None),
-                    _ => ("11906", "16838", None),
-                };
-                assert_eq!(pg_sz.wml_attr("w"), Some(exp_w));
-                assert_eq!(pg_sz.wml_attr("h"), Some(exp_h));
-                assert_eq!(pg_sz.wml_attr("orient"), exp_orient);
-
-                // Check archetype-specific structural features.
-                match spec.id {
-                    GalleryTemplateId::AwardCertificate => {
-                        assert!(find_wml_child(sect, "pgBorders").is_some());
-                    }
-                    GalleryTemplateId::Newsletter => {
-                        let cols = find_wml_child(sect, "cols").expect("cols");
-                        assert_eq!(cols.wml_attr("num"), Some("2"));
-                        assert_eq!(cols.wml_attr("sep"), Some("1"));
-                    }
-                    GalleryTemplateId::ExecutiveReport => {
-                        assert!(find_wml_child(sect, "titlePg").is_some());
-                        assert!(
-                            pkg.part(&PartId::new("word/header1.xml").unwrap())
-                                .is_some()
-                        );
-                        assert!(
-                            pkg.part(&PartId::new("word/footer1.xml").unwrap())
-                                .is_some()
-                        );
-                    }
-                    GalleryTemplateId::MeetingMinutes
-                    | GalleryTemplateId::EventFlyer
-                    | GalleryTemplateId::ProjectProposal => {
-                        assert!(
-                            pkg.part(&PartId::new("word/numbering.xml").unwrap())
-                                .is_some()
-                        );
-                    }
-                    _ => {}
-                }
+                check_template_geometry(&pkg, spec.id, is_us);
 
                 // Check language and script defaults in word/styles.xml.
                 let styles = pkg

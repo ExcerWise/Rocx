@@ -1926,12 +1926,18 @@ fn jxl_image_exports_cleanly_to_pdf_html_epub_markdown_and_odt() {
 }
 
 #[test]
-#[ignore = "requires local testdata/test-corpus fixtures"]
+#[ignore = "requires local ../rocx-data/test-corpus fixtures"]
 fn smoke_real_corpus_doc_fodt_wpd_fixtures() {
-    let corpus = std::path::Path::new("../../testdata/test-corpus");
-    if !corpus.is_dir() {
-        return;
-    }
+    let corpus = std::env::var_os("ROCX_CORPUS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rocx-data/test-corpus")
+        });
+    assert!(
+        corpus.is_dir(),
+        "missing fixture directory {}",
+        corpus.display()
+    );
     let registry = FormatRegistry::with_builtin_codecs();
     let mut checked = 0usize;
     let mut doc_count = 0usize;
@@ -1982,6 +1988,7 @@ fn smoke_real_corpus_doc_fodt_wpd_fixtures() {
             Err(err) => panic!("failed importing {}: {err}", path.display()),
         }
     }
+    eprintln!("checked doc={doc_count} fodt={fodt_count} wpd={wpd_count}");
     assert!(checked > 0, "expected at least one corpus file");
 }
 
@@ -1996,15 +2003,17 @@ fn digest_nonempty_paragraph_texts(package: &OoxmlPackage) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "requires local testdata/korean fixtures"]
+#[ignore = "requires local ../rocx-data/korean fixtures"]
 fn smoke_real_corpus_korean_hwpx_fixtures() {
-    let corpus = std::path::Path::new("../../testdata/korean");
-    if !corpus.is_dir() {
-        return;
-    }
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rocx-data/korean");
+    assert!(
+        corpus.is_dir(),
+        "missing fixture directory {}",
+        corpus.display()
+    );
 
     let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(corpus)
-        .expect("read testdata/korean")
+        .expect("read ../rocx-data/korean")
         .map(|entry| entry.expect("dir entry").path())
         .filter(|p| {
             p.extension()
@@ -2103,6 +2112,7 @@ fn smoke_real_corpus_korean_hwpx_fixtures() {
         }
     }
 
+    eprintln!("valid hwpx={valid_hwpx_count} hwp5={hwp5_count} rejected={other_rejected_count}");
     assert_eq!(valid_hwpx_count, 6, "expected 6 valid HWPX files");
     assert_eq!(hwp5_count, 2, "expected 2 misnamed HWP v5 files");
     assert_eq!(other_rejected_count, 2, "expected 2 misnamed HTML files");

@@ -74,6 +74,7 @@ pub enum RenderOrTileError {
 /// Snapshot key identifying a `(revision, layout, paint_options)` state for [`PagePaintCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaintCacheKey {
+    media_ptr: Option<usize>,
     revision: RevisionId,
     layout_ptr: usize,
     pages_ptr: usize,
@@ -102,6 +103,10 @@ impl PaintCacheKey {
     ) -> Self {
         Self {
             revision,
+            media_ptr: options
+                .predecoded_media
+                .as_ref()
+                .map(|cache| Arc::as_ptr(cache) as usize),
             layout_ptr: std::ptr::from_ref(layout) as usize,
             pages_ptr: layout.pages.as_ptr() as usize,
             page_count: layout.pages.len(),
@@ -127,6 +132,9 @@ pub struct PagePaintCache {
     last_key: Option<PaintCacheKey>,
     last_ctx: Option<PaintCacheContext>,
     layout_keepalive: Option<Arc<DocumentLayout>>,
+    // Reserve the address while it is a key without keeping decoded images alive.
+    // A weak reference also forces Arc::make_mut to detach on mutation.
+    media_keepalive: Option<std::sync::Weak<rocx_paint_ir::PredecodedMediaCache>>,
     page_ptrs: Vec<usize>,
     pages: Vec<Option<Arc<PageDisplayList>>>,
     hashes: Vec<u64>,
@@ -134,6 +142,7 @@ pub struct PagePaintCache {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PaintCacheContext {
+    media_ptr: Option<usize>,
     style_cache_token: [u8; 32],
     markup_mode: MarkupViewMode,
     markup_filter_hash: u64,
@@ -151,6 +160,7 @@ struct PaintCacheContext {
 impl PaintCacheContext {
     fn from_key(key: PaintCacheKey) -> Self {
         Self {
+            media_ptr: key.media_ptr,
             style_cache_token: key.style_cache_token,
             markup_mode: key.markup_mode,
             markup_filter_hash: key.markup_filter_hash,
@@ -205,6 +215,7 @@ impl PagePaintCache {
 
         self.last_key = Some(key);
         self.last_ctx = Some(ctx);
+        self.media_keepalive = options.predecoded_media.as_ref().map(Arc::downgrade);
         self.page_ptrs = next_ptrs;
         self.pages = next_pages;
         self.hashes = next_hashes;
@@ -279,6 +290,7 @@ impl PagePaintCache {
 
         self.last_key = Some(key);
         self.last_ctx = Some(PaintCacheContext::from_key(key));
+        self.media_keepalive = options.predecoded_media.as_ref().map(Arc::downgrade);
         self.page_ptrs = next_ptrs;
         self.pages = next_pages;
         self.hashes = next_hashes;
@@ -310,13 +322,14 @@ impl PagePaintCache {
         self.last_key = None;
         self.last_ctx = None;
         self.layout_keepalive = None;
+        self.media_keepalive = None;
         self.page_ptrs.clear();
         self.pages.clear();
         self.hashes.clear();
     }
 }
 
-/// Computes a deterministic 64-bit hash over all visual-affecting fields of [`PaintOptions`].
+/// Computes a deterministic 64-bit hash over paint settings. Media identity is tracked separately.
 #[must_use]
 pub fn hash_paint_options(options: &PaintOptions) -> u64 {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -332,6 +345,7 @@ pub fn hash_paint_options(options: &PaintOptions) -> u64 {
         u8::from(options.include_proofing_squiggles),
         u8::from(options.show_formatting_marks),
         u8::from(options.dark_canvas),
+        u8::from(options.strict_predecoded_media),
         pack_visual_aids_flags(&options.visual_aids),
         u8::from(options.show_form_chrome),
         u8::from(options.form_design_mode),
@@ -934,6 +948,50 @@ mod tests {
         assert_ne!(
             hash_paint_options(&with_rect),
             hash_paint_options(&with_preview)
+        );
+    }
+
+    #[test]
+    fn paint_cache_invalidates_for_strict_mode_and_media_replacement() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let revision = session.store().revision();
+        let layout = session.ensure_layout().unwrap().clone();
+        let mut options = PaintOptions::default();
+        let mut cache = PagePaintCache::default();
+        for strict in [false, true, false] {
+            options.strict_predecoded_media = strict;
+            assert!(cache.sync_revision(revision, &layout, &options));
+            assert!(cache.page(0).is_none());
+            cache
+                .ensure_pages_painted(&[0], &layout, session.package(), session.fonts(), &options)
+                .unwrap();
+            assert!(!cache.sync_revision(revision, &layout, &options));
+        }
+        for media in [Some(Arc::default()), Some(Arc::default()), None] {
+            options.predecoded_media = media;
+            assert!(cache.sync_revision(revision, &layout, &options));
+            assert!(cache.page(0).is_none());
+            cache
+                .ensure_painted(
+                    revision,
+                    &layout,
+                    session.package(),
+                    session.fonts(),
+                    &options,
+                )
+                .unwrap();
+            assert!(!cache.sync_revision(revision, &layout, &options));
+        }
+        options.predecoded_media = Some(Arc::default());
+        assert!(cache.sync_revision(revision, &layout, &options));
+        let media = options.predecoded_media.as_mut().unwrap();
+        assert_eq!(Arc::strong_count(media), 1);
+        Arc::make_mut(media).clear();
+        assert!(cache.sync_revision(revision, &layout, &options));
+        cache.clear();
+        assert_eq!(
+            Arc::weak_count(options.predecoded_media.as_ref().unwrap()),
+            0
         );
     }
 

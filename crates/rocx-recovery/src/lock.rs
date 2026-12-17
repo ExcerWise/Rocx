@@ -144,6 +144,22 @@ impl Drop for DocumentLock {
     }
 }
 
+// All writers take their document lock first. Keep a stable, zero-byte
+// lock file outside the document ID namespace for cross-process accounting.
+pub(crate) fn lock_profile_budget(recovery_dir: &Path) -> Result<File, RecoveryError> {
+    let path = recovery_dir.join(".profile.lock");
+    reject_symlink_or_non_file_if_present(&path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    validate_open_regular_file(&file, &path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn acquire_platform_lock(lock_path: &Path, doc_id: &DocumentId) -> Result<File, RecoveryError> {
     #[cfg(windows)]
     {

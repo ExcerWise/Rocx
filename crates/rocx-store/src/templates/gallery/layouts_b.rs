@@ -43,8 +43,7 @@ pub fn build_meeting_minutes(
 
     let mut body = build_banner_block(
         total_w,
-        "0F6A73",
-        Some("14B8A6"),
+        ("0F6A73", Some("14B8A6")),
         Some(&t.header_kicker),
         &t.doc_title,
         &t.meta_date_val,
@@ -726,8 +725,7 @@ pub fn build_event_flyer(
 
     let mut body = build_banner_block(
         total_w,
-        "312E81",
-        Some("E11D48"),
+        ("312E81", Some("E11D48")),
         Some(&t.kicker),
         &t.headline,
         &t.subheadline,
@@ -1176,8 +1174,7 @@ pub fn build_project_proposal(
 
     let mut body = build_banner_block(
         total_w,
-        "065F46",
-        Some("0D9488"),
+        ("065F46", Some("0D9488")),
         Some(&t.kicker),
         &t.doc_title,
         &t.subtitle,

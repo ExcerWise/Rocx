@@ -145,7 +145,7 @@ mod tests {
         let ok_req = WorkerRequest::ImportDocument {
             format: FormatId::PlainText,
             raw_bytes: b"Hello sandbox worker".to_vec(),
-            limits: ResourceLimits::DEFAULT,
+            limits: Box::new(ResourceLimits::DEFAULT),
             template_open_mode: TemplateOpenMode::OpenAsNewDocument,
             is_global_normal: false,
             skip_embedded_media: false,
@@ -161,7 +161,7 @@ mod tests {
         let bad_req = WorkerRequest::ImportDocument {
             format: FormatId::Docx,
             raw_bytes: b"not-a-valid-zip-docx".to_vec(),
-            limits: ResourceLimits::DEFAULT,
+            limits: Box::new(ResourceLimits::DEFAULT),
             template_open_mode: TemplateOpenMode::OpenAsNewDocument,
             is_global_normal: false,
             skip_embedded_media: true,
@@ -191,7 +191,7 @@ mod tests {
         let req_with_token = WorkerRequest::ImportDocument {
             format: FormatId::PlainText,
             raw_bytes: b"Authorized body".to_vec(),
-            limits: ResourceLimits::DEFAULT,
+            limits: Box::new(ResourceLimits::DEFAULT),
             template_open_mode: TemplateOpenMode::OpenAsNewDocument,
             is_global_normal: false,
             skip_embedded_media: false,
@@ -212,7 +212,7 @@ mod tests {
         let denied_req = WorkerRequest::ImportDocument {
             format: FormatId::PlainText,
             raw_bytes: b"Denied body".to_vec(),
-            limits: ResourceLimits::DEFAULT,
+            limits: Box::new(ResourceLimits::DEFAULT),
             template_open_mode: TemplateOpenMode::OpenAsNewDocument,
             is_global_normal: false,
             skip_embedded_media: false,

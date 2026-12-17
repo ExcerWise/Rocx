@@ -90,7 +90,7 @@ pub fn handle_import_with_registry(
             ImportDocumentParams {
                 format,
                 raw_bytes,
-                limits,
+                limits: *limits,
                 template_open_mode,
                 is_global_normal,
                 skip_embedded_media,
@@ -135,7 +135,7 @@ where
                     ImportDocumentParams {
                         format,
                         raw_bytes,
-                        limits,
+                        limits: *limits,
                         template_open_mode,
                         is_global_normal,
                         skip_embedded_media,
@@ -280,7 +280,7 @@ mod tests {
         WorkerRequest::ImportDocument {
             format,
             raw_bytes,
-            limits: ResourceLimits::DEFAULT,
+            limits: Box::new(ResourceLimits::DEFAULT),
             template_open_mode: TemplateOpenMode::OpenAsNewDocument,
             is_global_normal: false,
             skip_embedded_media: false,
@@ -339,7 +339,7 @@ mod tests {
         let req = WorkerRequest::ImportDocument {
             format: FormatId::PlainText,
             raw_bytes: b"Authorized dispatch".to_vec(),
-            limits: ResourceLimits::DEFAULT,
+            limits: Box::new(ResourceLimits::DEFAULT),
             template_open_mode: TemplateOpenMode::OpenAsNewDocument,
             is_global_normal: true,
             skip_embedded_media: true,
@@ -472,7 +472,7 @@ mod tests {
         let edit_req = WorkerRequest::ImportDocument {
             format: FormatId::Dotm,
             raw_bytes: dotm_bytes,
-            limits: ResourceLimits::DEFAULT,
+            limits: Box::new(ResourceLimits::DEFAULT),
             template_open_mode: TemplateOpenMode::EditTemplate,
             is_global_normal: false,
             skip_embedded_media: false,

@@ -14,10 +14,13 @@ Do not use MIT as part of the product name or specification or documentation. On
 
 New or changed features must update the documentation and the help sites in the ..\Rocx-sites repository.
 
-For UI elements that require scrollbars, make sure that the scrollbar is not overlaying/hiding elements, that the scrollbar size is accounted for in calculating canvas sizes. 
+Test data for fidelity testing lives now in ..\rocx-data
+
+For UI elements that require or have scrollbars, make sure that the scrollbar is not overlaying/hiding elements, that the scrollbar size is accounted for in calculating canvas sizes. 
 
 List containers, must not scroll their borders with the contents.
 
 All text labels must be high enough to contain typography ascenders and descenders.
 
 Workspace version is defined once in root Cargo.toml under [workspace.package]. All member crates must inherit it via version.workspace = true, and apps/rocx/assets/macos/Info.plist must stay aligned on releases.
+

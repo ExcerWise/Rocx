@@ -249,7 +249,7 @@ impl SandboxedDocumentLoader {
         let mut req = WorkerRequest::ImportDocument {
             format,
             raw_bytes: bytes.to_vec(),
-            limits: opts.limits,
+            limits: Box::new(opts.limits),
             template_open_mode: opts.template_open_mode,
             is_global_normal: opts.is_global_normal,
             skip_embedded_media: policy.skip_embedded_media,

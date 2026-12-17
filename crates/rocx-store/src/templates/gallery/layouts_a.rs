@@ -708,8 +708,7 @@ pub fn build_executive_report(
     body.push_str(&spacer_para(420, &script));
     body.push_str(&build_banner_block(
         total_w,
-        "1A3C6E",
-        Some("D97706"),
+        ("1A3C6E", Some("D97706")),
         Some(&t.cover_kicker),
         &t.cover_title,
         &t.cover_subtitle,
@@ -1392,8 +1391,7 @@ pub fn build_newsletter(
     let mut body = String::new();
     body.push_str(&build_banner_block(
         total_w,
-        "7A1C32",
-        Some("B45309"),
+        ("7A1C32", Some("B45309")),
         None,
         &t.masthead_title,
         &t.masthead_subtitle,

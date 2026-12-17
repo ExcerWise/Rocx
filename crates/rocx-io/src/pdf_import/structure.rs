@@ -6,7 +6,9 @@ use rocx_contracts::{ImportWarning, ImportWarningKind};
 use rocx_paint_ir::Rgba8;
 
 use crate::pdf_import::collector::{ExtractedGlyphSpan, ExtractedPage};
-use crate::pdf_import::tables::{detect_ruled_tables, detect_whitespace_tables_in_lines};
+use crate::pdf_import::tables::{
+    BORDERLESS_ALIGN_TOL_PT, detect_ruled_tables, detect_whitespace_tables_in_lines,
+};
 use crate::{CancellationToken, IoError};
 
 const MAX_XY_CUT_DEPTH: usize = 16;
@@ -747,10 +749,21 @@ fn try_header_before_columns<'a>(
                 .iter()
                 .map(|s| s.span.x0)
                 .fold(f64::INFINITY, f64::min);
+            let right_edge = b_right
+                .iter()
+                .map(|s| s.span.x1)
+                .fold(f64::NEG_INFINITY, f64::max);
             let intrudes = top.iter().any(|s| {
+                // A wider heading can extend just past the left edge of an
+                // otherwise right-aligned column. Keep the gutter clear.
+                let aligned = b_right.len() >= 2
+                    && b_right_x0 - s.span.x0 <= BORDERLESS_ALIGN_TOL_PT
+                    && (s.span.x1 - right_edge).abs() <= BORDERLESS_ALIGN_TOL_PT
+                    && s.span.x0 - b_left_x1 >= MIN_COLUMN_GUTTER_PT;
                 s.span.x1 > b_left_x1
                     && s.span.x0 < b_right_x0
                     && (s.span.x0 > b_left_x1 || s.span.x1 >= b_right_x0)
+                    && !aligned
             });
             if intrudes {
                 return Some((top.to_vec(), bottom.to_vec()));

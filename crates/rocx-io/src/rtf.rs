@@ -575,7 +575,7 @@ struct RtfParser<'a> {
     total_chars: usize,
     skip_chars: usize,
     pending_high_surrogate: Option<u16>,
-    pending_hex_bytes: Vec<u8>,
+    pending_encoded_bytes: Vec<u8>,
     para_props: RtfParaProps,
     current_para: RtfPara,
     current_cell_paras: Vec<RtfPara>,
@@ -622,7 +622,7 @@ impl<'a> RtfParser<'a> {
             total_chars: 0,
             skip_chars: 0,
             pending_high_surrogate: None,
-            pending_hex_bytes: Vec::new(),
+            pending_encoded_bytes: Vec::new(),
             para_props: RtfParaProps::default(),
             current_para: RtfPara::default(),
             current_cell_paras: Vec::new(),
@@ -656,7 +656,7 @@ impl<'a> RtfParser<'a> {
             self.cancel.check()?;
             self.handle_token(tok)?;
         }
-        self.flush_hex_and_surrogate()?;
+        self.flush_encoded_and_surrogate()?;
         self.flush_text_buf()?;
         if let Some(save) = self.footnote_save.take() {
             self.finish_footnote(save)?;
@@ -687,7 +687,7 @@ impl<'a> RtfParser<'a> {
     }
 
     fn push_group(&mut self) -> Result<(), IoError> {
-        self.flush_hex_and_surrogate()?;
+        self.flush_encoded_and_surrogate()?;
         self.flush_text_buf()?;
         if self.stack.len() > MAX_RTF_NESTING_DEPTH {
             return Err(IoError::LimitExceeded(format!(
@@ -717,7 +717,7 @@ impl<'a> RtfParser<'a> {
     }
 
     fn pop_group(&mut self) -> Result<(), IoError> {
-        self.flush_hex_and_surrogate()?;
+        self.flush_encoded_and_surrogate()?;
         self.flush_text_buf()?;
         self.skip_chars = 0;
 
@@ -1110,7 +1110,7 @@ impl<'a> RtfParser<'a> {
         if name == "u" {
             return self.handle_unicode_escape(param);
         }
-        self.flush_hex_and_surrogate()?;
+        self.flush_encoded_and_surrogate()?;
         self.flush_text_buf()?;
         if self.apply_encoding_or_char_word(name, param)? {
             return Ok(());
@@ -1281,7 +1281,7 @@ impl<'a> RtfParser<'a> {
         ) {
             return Ok(());
         }
-        self.flush_hex_and_surrogate()?;
+        self.flush_encoded_and_surrogate()?;
         let ch = match sym {
             b'\\' => '\\',
             b'{' => '{',
@@ -1295,7 +1295,7 @@ impl<'a> RtfParser<'a> {
     }
 
     fn handle_unicode_escape(&mut self, param: Option<i32>) -> Result<(), IoError> {
-        self.flush_hex_bytes()?;
+        self.flush_encoded_bytes()?;
         let Some(raw) = param else {
             return Ok(());
         };
@@ -1362,14 +1362,18 @@ impl<'a> RtfParser<'a> {
             self.skip_chars -= 1;
             return Ok(());
         }
+        self.queue_encoded_byte(byte)
+    }
+
+    fn queue_encoded_byte(&mut self, byte: u8) -> Result<(), IoError> {
         self.flush_pending_surrogate()?;
-        if self.pending_hex_bytes.len() >= self.limits.max_text_chars.saturating_mul(4) {
+        if self.pending_encoded_bytes.len() >= self.limits.max_text_chars.saturating_mul(4) {
             return Err(IoError::LimitExceeded(format!(
-                "RTF hex buffer exceeds max_text_chars {}",
+                "RTF encoded text buffer exceeds max_text_chars {}",
                 self.limits.max_text_chars
             )));
         }
-        self.pending_hex_bytes.push(byte);
+        self.pending_encoded_bytes.push(byte);
         Ok(())
     }
 
@@ -1386,7 +1390,15 @@ impl<'a> RtfParser<'a> {
             self.skip_chars -= 1;
             return Ok(());
         }
-        self.flush_hex_and_surrogate()?;
+        // Literal and hex-escaped bytes can form a single encoded character.
+        // CP949 trail bytes may even be ASCII letters.
+        if (byte >= 0x80 || !self.pending_encoded_bytes.is_empty())
+            && dest_accepts_hex_chars(dest)
+            && self.effective_codepage() != CodePage::Cp1252
+        {
+            return self.queue_encoded_byte(byte);
+        }
+        self.flush_encoded_and_surrogate()?;
         let ch = if byte < 0x80 {
             byte as char
         } else {
@@ -1427,8 +1439,8 @@ impl<'a> RtfParser<'a> {
         pict.hex_digits.push(byte);
     }
 
-    fn flush_hex_and_surrogate(&mut self) -> Result<(), IoError> {
-        self.flush_hex_bytes()?;
+    fn flush_encoded_and_surrogate(&mut self) -> Result<(), IoError> {
+        self.flush_encoded_bytes()?;
         self.flush_pending_surrogate()
     }
 
@@ -1449,12 +1461,12 @@ impl<'a> RtfParser<'a> {
             .unwrap_or(self.codepage)
     }
 
-    fn flush_hex_bytes(&mut self) -> Result<(), IoError> {
-        if self.pending_hex_bytes.is_empty() {
+    fn flush_encoded_bytes(&mut self) -> Result<(), IoError> {
+        if self.pending_encoded_bytes.is_empty() {
             return Ok(());
         }
         let codepage = self.effective_codepage();
-        let raw = mem::take(&mut self.pending_hex_bytes);
+        let raw = mem::take(&mut self.pending_encoded_bytes);
         let decoded = match codepage {
             CodePage::Utf8 => String::from_utf8_lossy(&raw).into_owned(),
             CodePage::Cp949 => encoding_rs::EUC_KR.decode(&raw).0.into_owned(),
@@ -4125,6 +4137,43 @@ mod tests {
         let reimported = import_rtf_to_package(&exported.bytes, &ImportOptions::default())
             .expect("reimport exported rtf");
         assert_rich_rtf_package_content(&reimported.package, true);
+    }
+
+    #[test]
+    fn rtf_decodes_literal_and_mixed_multibyte_runs_on_first_import() {
+        for (input, expected) in [
+            (r"{\rtf1\ansi\ansicpg65001 Café}".as_bytes(), "Café"),
+            (
+                b"{\\rtf1\\ansi\\ansicpg65001 Caf\xc3\\'a9}".as_slice(),
+                "Café",
+            ),
+            (b"{\\rtf1\\ansi\\ansicpg949 \xc7\xd1\xb1\xdb}", "한글"),
+            (b"{\\rtf1\\ansi\\ansicpg949 \\'c7\xd1\\'b1\xdb}", "한글"),
+            (
+                b"{\\rtf1\\ansi{\\fonttbl{\\f0\\fcharset129 Batang;}}\\f0 \xc7\xd1}",
+                "한",
+            ),
+            (b"{\\rtf1\\ansi\\ansicpg65001 \xc3{\\b X}\xa9}", "�X�"),
+            (b"{\\rtf1\\ansi\\ansicpg1252 Caf\xe9}", "Café"),
+        ] {
+            let result = import_rtf_to_package(input, &ImportOptions::default()).unwrap();
+            assert_eq!(collect_para_texts(&result.package), vec![expected]);
+        }
+    }
+
+    #[test]
+    fn rtf_literal_queue_handles_ascii_trails_and_enforces_the_text_budget() {
+        let input = b"{\\rtf1\\ansi\\ansicpg949 \x81A\\u65?}";
+        let parsed = import_rtf_to_package(input, &ImportOptions::default()).unwrap();
+        assert_eq!(collect_para_texts(&parsed.package), vec!["갂A"]);
+
+        let mut options = ImportOptions::default();
+        options.limits.max_text_chars = 1;
+        let over = b"{\\rtf1\\ansi\\ansicpg65001 \xc3\xa9\xc3\xa9\xc3\xa9}";
+        assert!(matches!(
+            import_rtf_to_package(over, &options),
+            Err(IoError::LimitExceeded(_))
+        ));
     }
 
     #[test]

@@ -9,13 +9,13 @@
 //! Byte-identical saves are reported separately. Encrypted and password-protected files are
 //! skipped.
 //!
-//! The corpus (`testdata/test-corpus`, fetched by `testdata/fetch.ps1`) is not tracked by Git and
+//! The corpus (`../rocx-data/test-corpus`) is not tracked by Git and
 //! holds thousands of files, so the corpus tests are `#[ignore]`d. Run them with:
 //!
 //! `cargo test -p rocx-io --release --test corpus_roundtrip -- --ignored --nocapture`
 //!
 //! Environment variables:
-//! - `ROCX_CORPUS_DIR`: corpus directory (default `testdata/test-corpus`).
+//! - `ROCX_CORPUS_DIR`: corpus directory (default `../rocx-data/test-corpus`).
 //! - `ROCX_CORPUS_FILTER`: only process files whose name contains this substring.
 //! - `ROCX_CORPUS_LIMIT`: process at most this many files per format.
 //! - `ROCX_CORPUS_TRACE`: when set, log every file before processing it, to attribute process
@@ -547,7 +547,7 @@ fn workspace_root() -> PathBuf {
 fn corpus_dir() -> PathBuf {
     std::env::var_os("ROCX_CORPUS_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| workspace_root().join("testdata").join("test-corpus"))
+        .unwrap_or_else(|| workspace_root().join("../rocx-data/test-corpus"))
 }
 
 fn report_dir() -> PathBuf {
@@ -572,14 +572,14 @@ fn assert_corpus_round_trips(format: FormatId) {
     let dir = corpus_dir();
     assert!(
         dir.is_dir(),
-        "corpus directory `{}` not found; fetch it with testdata/fetch.ps1 or set ROCX_CORPUS_DIR",
+        "corpus directory `{}` not found. Set ROCX_CORPUS_DIR to an existing corpus",
         dir.display()
     );
 
     let files = collect_corpus_files(&dir, &format, &CorpusSelection::from_env());
     if files.is_empty() {
         eprintln!(
-            "[corpus] no `{}` files selected in `{}`",
+            "[corpus] {} selected=0 in `{}`",
             format.as_str(),
             dir.display()
         );
@@ -615,55 +615,55 @@ fn assert_corpus_round_trips(format: FormatId) {
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_docx_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Docx);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_dotx_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Dotx);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_odt_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Odt);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_markdown_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Markdown);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_pdf_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Pdf);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_rtf_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Rtf);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_plain_text_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::PlainText);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_html_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Html);
 }
 
 #[test]
-#[ignore = "requires the external corpus in testdata/test-corpus; run with --ignored"]
+#[ignore = "requires the external corpus in ../rocx-data/test-corpus; run with --ignored"]
 fn corpus_epub_files_survive_round_trip() {
     assert_corpus_round_trips(FormatId::Epub);
 }

@@ -633,7 +633,7 @@ fn scrub_dropped_rel_refs(
     if children_changed {
         updated = updated.with_children(next_children);
     }
-    Some(updated)
+    Some(crate::tree::classify::revalidate_repaired_picture(updated))
 }
 
 /// Drops non-root `.rels` parts whose owning part is missing from the package, along with any
@@ -1350,6 +1350,55 @@ mod tests {
             .expect("rId4 preserved");
         assert_eq!(rel.raw_target, "#bookmark");
         assert_eq!(rel.target_mode, TargetMode::Internal);
+    }
+
+    #[test]
+    fn repaired_picture_keeps_its_classification_across_reloads() {
+        use crate::namespaces::{DRAWINGML_NS, PIC_NS, RELS_NS, WP_NS};
+        let ct = format!(
+            r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+        );
+        let root_rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+        );
+        let rels = format!(
+            r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="gone" Type="{RELS_NS}/image" Target="media/missing.png"/><Relationship Id="valid" Type="{RELS_NS}/image" Target="https://example.org/image.png" TargetMode="External"/></Relationships>"#
+        );
+        for link in ["", r#"r:link="valid""#] {
+            let doc = format!(
+                r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:wp="{WP_NS}" xmlns:pic="{PIC_NS}">
+                <w:body><w:p><w:r><w:t>Caption</w:t><w:drawing><wp:inline>
+                <wp:extent cx="1000" cy="1000"/><wp:docPr id="1" name="Photo"/>
+                <a:graphic><a:graphicData uri="{PIC_NS}"><pic:pic>
+                <pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr>
+                <pic:blipFill><a:blip r:embed="gone" {link}/><a:stretch/></pic:blipFill><pic:spPr/>
+                </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:sectPr/></w:body></w:document>"#
+            );
+            let bytes = write_zip_deterministic(&[
+                ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+                ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+                ("word/_rels/document.xml.rels".to_owned(), rels.as_bytes()),
+                ("word/document.xml".to_owned(), doc.as_bytes()),
+            ])
+            .unwrap();
+            let (mut pkg, warnings) =
+                OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+            assert!(!warnings.is_empty());
+            let expected = semantic_digest(&pkg);
+            for _ in 0..2 {
+                pkg.validate_invariants().unwrap();
+                let xml = String::from_utf8(
+                    crate::serialize::serialize_ooxml_part(pkg.main_part()).unwrap(),
+                )
+                .unwrap();
+                assert!(xml.contains("Caption") && !xml.contains("gone"));
+                assert_eq!(xml.contains("valid"), !link.is_empty());
+                (pkg, _) =
+                    OoxmlPackage::from_bytes(&pkg.to_bytes().unwrap(), &ResourceLimits::DEFAULT)
+                        .unwrap();
+                assert!(diff_semantic_digests(&expected, &semantic_digest(&pkg)).is_empty());
+            }
+        }
     }
 
     #[test]

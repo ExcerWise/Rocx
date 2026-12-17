@@ -383,6 +383,13 @@ impl VersionStore {
             && let Some(newest) = find_newest_entry(&manifest)
             && newest.sha256_hex() == sha_hex
         {
+            if newest.byte_len != input.docx_bytes.len() as u64 {
+                return Err(VersioningError::CorruptBlob(
+                    "duplicate snapshot length disagrees with manifest".to_owned(),
+                ));
+            }
+            prevalidate_target_doc_paths(doc_dir, &sha_hex)?;
+            write_blob_if_needed(doc_dir, &sha_hex, input.docx_bytes)?;
             return Ok(RecordOutcome {
                 entry: newest.clone(),
                 deduplicated: true,
@@ -1811,6 +1818,60 @@ mod tests {
             })
             .expect("FIFO prune before manifest budget check must allow save");
         assert_eq!(outcome.pruned_versions, 1);
+    }
+
+    #[test]
+    fn duplicate_auto_save_restores_missing_truncated_and_corrupt_blobs() {
+        let root = TempDirGuard::new("repair-duplicate");
+        let store = VersionStore::new(VersionStoreConfig::with_versions_root(root.path())).unwrap();
+        let key = VersionDocKey::from_stable_id("duplicate").unwrap();
+        let bytes = minimal_docx_bytes("Original");
+        let mut input = SnapshotInput {
+            doc_key: &key,
+            source_display_name: None,
+            author: "Test",
+            label: Some("Pinned"),
+            created_epoch_secs: 1,
+            docx_bytes: &bytes,
+        };
+        let saved = store.save_named_version(&input).unwrap();
+        input.label = None;
+        let blob = root
+            .path()
+            .join(key.as_str())
+            .join("blobs")
+            .join(format!("{}.docx", saved.entry.sha256_hex()));
+        for damaged in [None, Some(vec![1]), Some(vec![0; bytes.len()])] {
+            match damaged {
+                None => fs::remove_file(&blob).unwrap(),
+                Some(data) => fs::write(&blob, data).unwrap(),
+            }
+            let duplicate = store.record_auto_save(&input).unwrap();
+            assert!(duplicate.deduplicated);
+            assert_eq!(duplicate.entry, saved.entry);
+            assert_eq!(
+                store
+                    .load_version_bytes(&key, saved.entry.version_id())
+                    .unwrap(),
+                bytes
+            );
+        }
+        let dir = store.doc_dir(&key);
+        let mut manifest = read_manifest(&dir, &key).unwrap();
+        let path = dir.join(MANIFEST_FILE_NAME);
+        let original_manifest = fs::read(&path).unwrap();
+        manifest.entries[0].byte_len += 1;
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(matches!(
+            store.record_auto_save(&input),
+            Err(VersioningError::CorruptBlob(_))
+        ));
+        assert_eq!(fs::read(&blob).unwrap(), bytes);
+        fs::write(path, original_manifest).unwrap();
+        fs::remove_file(&blob).unwrap();
+        fs::create_dir(&blob).unwrap();
+        assert!(store.record_auto_save(&input).is_err());
+        assert_eq!(store.list_versions(&key).unwrap().len(), 1);
     }
 
     #[test]

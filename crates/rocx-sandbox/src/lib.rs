@@ -262,7 +262,7 @@ mod tests {
             let req = WorkerRequest::ImportDocument {
                 format: FormatId::PlainText,
                 raw_bytes: b"hello".to_vec(),
-                limits: ResourceLimits::DEFAULT,
+                limits: Box::new(ResourceLimits::DEFAULT),
                 template_open_mode: TemplateOpenMode::OpenAsNewDocument,
                 is_global_normal: false,
                 skip_embedded_media: false,

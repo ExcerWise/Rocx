@@ -4477,15 +4477,11 @@ fn slot_context_disabled_reason(
                 return Some("disabledReason.unavailable");
             }
         }
-        "master.splitSubDocument" => {
-            if !active_selection_allows_subdoc_split(session) {
-                return Some("disabledReason.unavailable");
-            }
+        "master.splitSubDocument" if !active_selection_allows_subdoc_split(session) => {
+            return Some("disabledReason.unavailable");
         }
-        "master.toggleLock" => {
-            if active_selection_subdoc_info(session).is_none() {
-                return Some("disabledReason.unavailable");
-            }
+        "master.toggleLock" if active_selection_subdoc_info(session).is_none() => {
+            return Some("disabledReason.unavailable");
         }
         _ => {}
     }

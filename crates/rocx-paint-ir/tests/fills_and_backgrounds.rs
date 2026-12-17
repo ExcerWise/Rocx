@@ -534,9 +534,13 @@ fn task34_vml_primitives_groups_pattern_fill_and_body_wordart_paint_cleanly() {
 }
 
 #[test]
-#[ignore = "requires local testdata/test-corpus fixtures"]
+#[ignore = "requires local ../rocx-data/test-corpus fixtures"]
 fn task34_real_corpus_vml_docx_fixtures_layout_and_paint_cleanly() {
-    let corpus = std::path::Path::new("../../testdata/test-corpus");
+    let corpus = std::env::var_os("ROCX_CORPUS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rocx-data/test-corpus")
+        });
     let fixtures = [
         "WordArt.docx",
         "vml-adjustments.docx",
@@ -554,7 +558,8 @@ fn task34_real_corpus_vml_docx_fixtures_layout_and_paint_cleanly() {
     let fonts = Arc::new(FontRegistry::new(DiscoveryMode::BundledOnly));
     let measurer = ShapedTextMeasurer::new(Arc::clone(&fonts));
     for name in fixtures {
-        let bytes = std::fs::read(corpus.join(name)).expect("read corpus docx");
+        let path = corpus.join(name);
+        let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         let (pkg, _) =
             OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).expect("open corpus docx");
         let layout =

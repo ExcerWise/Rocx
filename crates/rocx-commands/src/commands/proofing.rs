@@ -3641,7 +3641,11 @@ mod tests {
         let after_doc = exec(&mut s, "proof.listLanguageSpans", json!({})).unwrap();
         assert_eq!(after_doc.data["mainLanguage"], "pt-BR");
 
-        // view.toggleLanguageTags command toggles session state.
+    }
+
+    #[test]
+    fn toggle_language_tags_updates_session_and_command_result() {
+        let mut s = EditorSession::new_blank(SessionConfig::default()).unwrap();
         assert!(!s.show_language_tags());
         let toggled = exec(&mut s, "view.toggleLanguageTags", json!({})).unwrap();
         assert_eq!(toggled.data["showLanguageTags"], true);

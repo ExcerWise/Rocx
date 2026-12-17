@@ -5,6 +5,7 @@
 Thumbs.db
 **/testdata/*
 /docs/reviews/*
+/docs/superpowers/*
 /tools/ooxml-validator/bin/
 /tools/ooxml-validator/obj/
 /tools/word-exporter/bin/

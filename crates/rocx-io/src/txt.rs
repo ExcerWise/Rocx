@@ -198,13 +198,17 @@ pub(crate) fn sniff_utf16_without_bom(bytes: &[u8]) -> Option<bool> {
     } else {
         return None;
     };
-    let units = pairs.iter().map(|&pair| {
-        if little_endian {
-            u16::from_le_bytes(pair)
-        } else {
-            u16::from_be_bytes(pair)
-        }
-    });
+    let decode = if little_endian {
+        u16::from_le_bytes
+    } else {
+        u16::from_be_bytes
+    };
+    // Finish a pair split by the sniff window without changing the sample statistics.
+    let mut end = prefix_len;
+    if matches!(decode(*pairs.last()?), 0xd800..=0xdbff) && end < bytes.len() {
+        end += 2;
+    }
+    let units = bytes[..end].as_chunks::<2>().0.iter().copied().map(decode);
     char::decode_utf16(units)
         .all(|r| r.is_ok())
         .then_some(little_endian)
@@ -872,6 +876,50 @@ mod tests {
         let out = export_document_to_plain_text(&export_ctx(&pkg), &ExportOptions::default())
             .expect("out");
         assert_eq!(String::from_utf8(out.bytes).unwrap(), "InSdt\nLiveRow");
+    }
+
+    #[test]
+    fn bomless_utf16_html_uses_the_same_surrogate_boundary() {
+        for le in [true, false] {
+            let content = "a".repeat(2044) + "😀b";
+            let bytes = utf16_with_bom(&format!("<p>{content}</p>"), le);
+            let result =
+                crate::html::import_html_to_package(&bytes[2..], &ImportOptions::default())
+                    .unwrap();
+            let text = export_document_to_plain_text(
+                &export_ctx(&result.package),
+                &ExportOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(text.bytes, content.as_bytes());
+        }
+    }
+
+    #[test]
+    fn bomless_utf16_surrogate_pair_at_sniff_boundary() {
+        for le in [true, false] {
+            for count in [2046, 2047, 2048] {
+                let text = "a".repeat(count) + "😀b";
+                let bytes = utf16_with_bom(&text, le);
+                let raw = &bytes[2..];
+                assert_eq!(super::sniff_utf16_without_bom(raw), Some(le));
+                let imported =
+                    import_plain_text_to_package(raw, &ImportOptions::default()).unwrap();
+                let exported = export_document_to_plain_text(
+                    &export_ctx(&imported.package),
+                    &ExportOptions::default(),
+                )
+                .unwrap();
+                assert_eq!(exported.bytes, text.as_bytes());
+                if count == 2047 {
+                    assert_eq!(super::sniff_utf16_without_bom(&raw[..4096]), None);
+                    assert_eq!(super::sniff_utf16_without_bom(&raw[..4097]), None);
+                    let mut malformed = raw.to_vec();
+                    malformed[4096..4098].fill(0);
+                    assert_eq!(super::sniff_utf16_without_bom(&malformed), None);
+                }
+            }
+        }
     }
 
     #[test]

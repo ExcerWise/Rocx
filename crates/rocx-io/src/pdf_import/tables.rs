@@ -23,7 +23,7 @@ const MIN_CELL_EDGE_GAP_PT: f64 = 4.0;
 const MIN_RULE_SEG_LEN_PT: f64 = 8.0;
 const MIN_TABLE_WIDTH_PT: f64 = 16.0;
 const MIN_TABLE_HEIGHT_PT: f64 = 12.0;
-const BORDERLESS_ALIGN_TOL_PT: f64 = 6.0;
+pub(super) const BORDERLESS_ALIGN_TOL_PT: f64 = 6.0;
 const MAX_SWEEP_CROSSINGS_PER_RULE: usize = 128;
 const MAX_TOTAL_SWEEP_STEPS: usize = 262_144;
 

@@ -1349,7 +1349,8 @@ impl EditorSession {
             self.master_expansion
                 .collapsed_locks
                 .iter()
-                .filter_map(|(k, &v)| v.then(|| k.clone()))
+                .filter(|(_, locked)| **locked)
+                .map(|(key, _)| key.clone())
                 .collect()
         }
     }
@@ -6925,20 +6926,24 @@ fn reconcile_master_expansion_after_body_edit(
     if !master.expanded || master.entries.is_empty() {
         return Ok(());
     }
-    let mut owner_of_before: BTreeMap<NodeId, usize> = BTreeMap::new();
-    let mut leading_of_before: BTreeMap<NodeId, usize> = BTreeMap::new();
-    let mut trailing_of_before: BTreeMap<NodeId, usize> = BTreeMap::new();
-    for (idx, entry) in master.entries.iter().enumerate() {
-        for &bid in &entry.owned_block_ids {
-            owner_of_before.insert(bid, idx);
-        }
-        if let Some(lid) = entry.leading_break_id {
-            leading_of_before.insert(lid, idx);
-        }
-        if let Some(tid) = entry.trailing_break_id {
-            trailing_of_before.insert(tid, idx);
-        }
-    }
+    let owner_of_before: BTreeMap<NodeId, usize> = master
+        .entries
+        .iter()
+        .enumerate()
+        .flat_map(|(idx, entry)| entry.owned_block_ids.iter().map(move |&id| (id, idx)))
+        .collect();
+    let leading_of_before: BTreeMap<NodeId, usize> = master
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| Some((entry.leading_break_id?, idx)))
+        .collect();
+    let trailing_of_before: BTreeMap<NodeId, usize> = master
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, entry)| Some((entry.trailing_break_id?, idx)))
+        .collect();
 
     let after_blocks = capture_body_top_blocks(after_pkg);
     let before_by_id: BTreeMap<NodeId, &Arc<OoxmlElement>> = before_blocks
@@ -6955,38 +6960,28 @@ fn reconcile_master_expansion_after_body_edit(
     let mut modified_owners: BTreeSet<Option<usize>> = BTreeSet::new();
 
     for (bid, b_elem) in before_blocks {
+        let after = after_by_id.get(bid);
+        if after.is_some_and(|elem| Arc::ptr_eq(b_elem, elem) || b_elem.as_ref() == elem.as_ref()) {
+            continue;
+        }
         let is_break = leading_of_before.contains_key(bid) || trailing_of_before.contains_key(bid);
-        if let Some(a_elem) = after_by_id.get(bid) {
-            let changed = !Arc::ptr_eq(b_elem, a_elem) && b_elem.as_ref() != a_elem.as_ref();
-            if changed {
-                if is_break && enforce_guards {
-                    return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
-                        "cannot modify subdocument boundary break".to_owned(),
-                    )));
-                }
-                let owner = owner_of_before.get(bid).copied();
-                modified_owners.insert(owner);
-                if let Some(idx) = owner {
-                    if enforce_guards && master.entries[idx].locked {
-                        return Err(CommandError::Rejected(StoreRejection::DocumentProtected));
-                    }
-                    touched_owners.insert(idx);
-                }
-            }
+        if is_break && enforce_guards {
+            let action = if after.is_some() { "modify" } else { "delete" };
+            return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
+                format!("cannot {action} subdocument boundary break"),
+            )));
+        }
+        let owner = owner_of_before.get(bid).copied();
+        if after.is_some() {
+            modified_owners.insert(owner);
         } else {
-            if is_break && enforce_guards {
-                return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
-                    "cannot delete subdocument boundary break".to_owned(),
-                )));
-            }
-            let owner = owner_of_before.get(bid).copied();
             deleted_owners.insert(owner);
-            if let Some(idx) = owner {
-                if enforce_guards && master.entries[idx].locked {
-                    return Err(CommandError::Rejected(StoreRejection::DocumentProtected));
-                }
-                touched_owners.insert(idx);
+        }
+        if let Some(idx) = owner {
+            if enforce_guards && master.entries[idx].locked {
+                return Err(CommandError::Rejected(StoreRejection::DocumentProtected));
             }
+            touched_owners.insert(idx);
         }
     }
 
@@ -7032,58 +7027,26 @@ fn reconcile_master_expansion_after_body_edit(
         } else {
             None
         };
-        let mut right_owner = None;
-        let mut right_is_trailing_break_of: Option<usize> = None;
-        for j in (i + 1)..after_blocks.len() {
-            let nid = after_blocks[j].0;
-            if let Some(&tk) = trailing_of_before.get(&nid) {
-                right_owner = Some(tk);
-                right_is_trailing_break_of = Some(tk);
-                break;
+        let (right_owner, at_trailing_break) = following_master_owner(
+            &after_blocks[i + 1..],
+            &before_by_id,
+            &owner_of_before,
+            &leading_of_before,
+            &trailing_of_before,
+        );
+        let adjacent_to_break =
+            at_trailing_break || (i > 0 && leading_of_before.contains_key(&after_blocks[i - 1].0));
+        let assigned = match (left_owner, right_owner) {
+            (Some(l), Some(r)) => Some(hint_owner.filter(|&h| h == l || h == r).unwrap_or(l)),
+            (Some(k), None) | (None, Some(k))
+                if adjacent_to_break
+                    || hint_owner == Some(k)
+                    || modified_owners.contains(&Some(k))
+                    || deleted_owners.contains(&Some(k)) =>
+            {
+                Some(k)
             }
-            if leading_of_before.contains_key(&nid) {
-                right_owner = None;
-                break;
-            }
-            if before_by_id.contains_key(&nid) {
-                right_owner = owner_of_before.get(&nid).copied();
-                break;
-            }
-        }
-        let assigned = if left_owner == right_owner {
-            left_owner
-        } else {
-            match (left_owner, right_owner) {
-                (Some(lk), Some(rk)) => Some(
-                    hint_owner
-                        .filter(|&h| h == lk || h == rk)
-                        .unwrap_or(lk),
-                ),
-                (Some(k), None) => {
-                    let prev_is_lead = i > 0 && leading_of_before.contains_key(&after_blocks[i - 1].0);
-                    if prev_is_lead
-                        || hint_owner == Some(k)
-                        || modified_owners.contains(&Some(k))
-                        || deleted_owners.contains(&Some(k))
-                    {
-                        Some(k)
-                    } else {
-                        None
-                    }
-                }
-                (None, Some(k)) => {
-                    if right_is_trailing_break_of == Some(k)
-                        || hint_owner == Some(k)
-                        || modified_owners.contains(&Some(k))
-                        || deleted_owners.contains(&Some(k))
-                    {
-                        Some(k)
-                    } else {
-                        None
-                    }
-                }
-                (None, None) => None,
-            }
+            _ => None,
         };
         after_owners[i] = assigned;
         if let Some(idx) = assigned {
@@ -7102,48 +7065,7 @@ fn reconcile_master_expansion_after_body_edit(
     }
 
     if enforce_guards {
-        for owned in &new_owned {
-            if owned.is_empty() {
-                return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
-                    "cannot delete all blocks of an expanded subdocument".to_owned(),
-                )));
-            }
-        }
-        let mut active_span: Option<usize> = None;
-        let mut finished_spans: BTreeSet<usize> = BTreeSet::new();
-        for (i, owner_opt) in after_owners.iter().enumerate() {
-            if is_break_pos[i] {
-                if let Some(prev) = active_span.take() {
-                    finished_spans.insert(prev);
-                }
-                continue;
-            }
-            match (*owner_opt, active_span) {
-                (Some(idx), Some(cur)) if idx == cur => {}
-                (Some(idx), Some(prev)) => {
-                    finished_spans.insert(prev);
-                    if finished_spans.contains(&idx) {
-                        return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
-                            "cannot interleave blocks across subdocument boundaries".to_owned(),
-                        )));
-                    }
-                    active_span = Some(idx);
-                }
-                (Some(idx), None) => {
-                    if finished_spans.contains(&idx) {
-                        return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
-                            "cannot interleave blocks across subdocument boundaries".to_owned(),
-                        )));
-                    }
-                    active_span = Some(idx);
-                }
-                (None, Some(prev)) => {
-                    finished_spans.insert(prev);
-                    active_span = None;
-                }
-                (None, None) => {}
-            }
-        }
+        validate_expanded_block_owners(&new_owned, &after_owners)?;
     }
 
     for (idx, entry) in master.entries.iter_mut().enumerate() {
@@ -7151,6 +7073,53 @@ fn reconcile_master_expansion_after_body_edit(
         if touched_owners.contains(&idx) && !entry.locked {
             entry.dirty = true;
         }
+    }
+    Ok(())
+}
+
+fn following_master_owner(
+    blocks: &[(NodeId, Arc<OoxmlElement>)],
+    before: &BTreeMap<NodeId, &Arc<OoxmlElement>>,
+    owners: &BTreeMap<NodeId, usize>,
+    leading: &BTreeMap<NodeId, usize>,
+    trailing: &BTreeMap<NodeId, usize>,
+) -> (Option<usize>, bool) {
+    for (id, _) in blocks {
+        if let Some(&owner) = trailing.get(id) {
+            return (Some(owner), true);
+        }
+        if leading.contains_key(id) {
+            break;
+        }
+        if before.contains_key(id) {
+            return (owners.get(id).copied(), false);
+        }
+    }
+    (None, false)
+}
+
+fn validate_expanded_block_owners(
+    owned_blocks: &[Vec<NodeId>],
+    owners: &[Option<usize>],
+) -> Result<(), CommandError> {
+    if owned_blocks.iter().any(Vec::is_empty) {
+        return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
+            "cannot delete all blocks of an expanded subdocument".to_owned(),
+        )));
+    }
+    // A boundary or unowned block ends the current contiguous span.
+    let mut seen = BTreeSet::new();
+    let mut previous = None;
+    for &owner in owners {
+        if owner != previous
+            && let Some(idx) = owner
+            && !seen.insert(idx)
+        {
+            return Err(CommandError::Rejected(StoreRejection::InvalidOperation(
+                "cannot interleave blocks across subdocument boundaries".to_owned(),
+            )));
+        }
+        previous = owner;
     }
     Ok(())
 }
@@ -7422,6 +7391,69 @@ mod tests {
 
     use super::{EditorSession, SessionConfig, compute_package_text_summary};
     use crate::selection::{CaretDirection, CaretMoveUnit, DocumentSelection};
+
+    #[test]
+    fn master_inserts_between_owned_blocks_respect_locks_and_boundaries() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        for _ in 0..2 {
+            session
+                .execute_command(crate::CommandRequest::new(
+                    rocx_contracts::CommandId::new("edit.splitParagraph").unwrap(),
+                    serde_json::json!({}),
+                ))
+                .unwrap();
+        }
+        let pkg = session.package();
+        let blocks = super::capture_body_top_blocks(pkg);
+        let before = [blocks[0].clone(), blocks[2].clone()];
+        let first = blocks[0].0;
+        let inserted = blocks[1].0;
+        let last = blocks[2].0;
+        let mut master = super::MasterExpansionState {
+            expanded: true,
+            entries: vec![super::ExpandedSubdocState {
+                rel_id: "rId1".into(),
+                target_path: "chapter.docx".into(),
+                resolved_path: PathBuf::from("chapter.docx"),
+                locked: true,
+                os_read_only: false,
+                dirty: false,
+                original_package: pkg.clone(),
+                owned_block_ids: vec![first, last],
+                leading_break_id: None,
+                trailing_break_id: None,
+            }],
+            ..Default::default()
+        };
+        assert!(
+            super::reconcile_master_expansion_after_body_edit(
+                &mut master,
+                &before,
+                pkg,
+                None,
+                true
+            )
+            .is_err()
+        );
+        assert!(!master.entries[0].dirty);
+        master.entries[0].locked = false;
+        super::reconcile_master_expansion_after_body_edit(&mut master, &before, pkg, None, true)
+            .unwrap();
+        assert_eq!(master.entries[0].owned_block_ids, [first, inserted, last]);
+        assert!(master.entries[0].dirty);
+
+        master.entries[0].owned_block_ids = vec![first];
+        master.entries[0].trailing_break_id = Some(last);
+        super::reconcile_master_expansion_after_body_edit(&mut master, &before, pkg, None, true)
+            .unwrap();
+        assert_eq!(master.entries[0].owned_block_ids, [first, inserted]);
+
+        assert!(super::validate_expanded_block_owners(&[vec![]], &[]).is_err());
+        assert!(
+            super::validate_expanded_block_owners(&[vec![first, last]], &[Some(0), None, Some(0)])
+                .is_err()
+        );
+    }
 
     fn assert_blank_session_layout_and_hit_test() {
         let mut session =
@@ -9017,6 +9049,93 @@ mod tests {
         assert_eq!(events[1].document_id, session.document_id().as_str());
     }
 
+    fn check_macro_template_session(
+        dir: &std::path::Path,
+        registry: &FormatRegistry,
+        cfg: SessionConfig,
+        vba_id: rocx_contracts::PartId,
+        vba_bytes: Vec<u8>,
+    ) {
+        use rocx_store::{
+            CONTENT_TYPE_VBA_PROJECT, PackageKind, REL_TYPE_VBA_PROJECT, TargetMode,
+            add_relationship, ensure_raw_part, has_vba_macros,
+        };
+        let mut dotm_pkg = OoxmlPackage::new_blank_macro_template();
+        let dotm_main = dotm_pkg.main_part_id().clone();
+        ensure_raw_part(
+            &mut dotm_pkg,
+            vba_id.clone(),
+            CONTENT_TYPE_VBA_PROJECT,
+            vba_bytes.clone(),
+        )
+        .unwrap();
+        let _ = add_relationship(
+            &mut dotm_pkg,
+            Some(&dotm_main),
+            REL_TYPE_VBA_PROJECT,
+            "vbaProject.bin",
+            TargetMode::Internal,
+        )
+        .unwrap();
+        let dotm_path = dir.join("macro_tpl.dotm");
+        let dotm_bytes = dotm_pkg.to_bytes().unwrap();
+        std::fs::write(&dotm_path, &dotm_bytes).unwrap();
+
+        let dotm_new_doc = registry
+            .import_with_auto_detect(&dotm_bytes, Some("dotm"), None, &ImportOptions::default())
+            .unwrap();
+        let tpl_session =
+            EditorSession::from_import_result(dotm_new_doc, Some(dotm_path.clone()), cfg.clone())
+                .unwrap();
+        assert_eq!(tpl_session.lifecycle().opened_format, FormatId::Docx);
+        assert_eq!(tpl_session.package().package_kind(), PackageKind::Document);
+        assert!(!has_vba_macros(tpl_session.package()));
+        assert!(tpl_session.requires_save_as());
+
+        let dotm_edit = registry
+            .import_with_auto_detect(
+                &dotm_bytes,
+                Some("dotm"),
+                None,
+                &ImportOptions {
+                    template_open_mode: rocx_io::TemplateOpenMode::EditTemplate,
+                    ..ImportOptions::default()
+                },
+            )
+            .unwrap();
+        let mut dotm_edit_session =
+            EditorSession::from_import_result(dotm_edit, Some(dotm_path), cfg).unwrap();
+        assert_eq!(dotm_edit_session.lifecycle().opened_format, FormatId::Dotm);
+        assert_eq!(
+            dotm_edit_session.package().package_kind(),
+            PackageKind::MacroTemplate
+        );
+        assert!(!dotm_edit_session.requires_save_as());
+        assert_eq!(
+            dotm_edit_session.package().raw_part(&vba_id),
+            Some(vba_bytes.as_slice())
+        );
+
+        let dotm_as_docx = dir.join("from_dotm.docx");
+        let dotm_save_as_docx = dotm_edit_session
+            .save_to_path_with_format_detailed(&dotm_as_docx, FormatId::Docx, true)
+            .unwrap();
+        assert_eq!(
+            dotm_save_as_docx.stripped_categories,
+            vec!["embeddedObjectsAndMacros".to_owned()]
+        );
+        assert_eq!(dotm_edit_session.lifecycle().opened_format, FormatId::Docx);
+        assert_eq!(
+            dotm_edit_session.package().package_kind(),
+            PackageKind::Document
+        );
+        assert!(!has_vba_macros(dotm_edit_session.package()));
+        assert!(
+            super::inspect_save_loss_categories(&FormatId::Docx, dotm_edit_session.package())
+                .is_empty()
+        );
+    }
+
     #[test]
     fn docm_and_dotm_session_lifecycle_preserves_inert_vba_and_strips_on_save_as_docx() {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -9126,80 +9245,7 @@ mod tests {
         assert_eq!(reopened_docx.package_kind(), PackageKind::Document);
         assert!(!has_vba_macros(&reopened_docx));
 
-        let mut dotm_pkg = OoxmlPackage::new_blank_macro_template();
-        let dotm_main = dotm_pkg.main_part_id().clone();
-        ensure_raw_part(
-            &mut dotm_pkg,
-            vba_id.clone(),
-            CONTENT_TYPE_VBA_PROJECT,
-            vba_bytes.clone(),
-        )
-        .unwrap();
-        let _ = add_relationship(
-            &mut dotm_pkg,
-            Some(&dotm_main),
-            REL_TYPE_VBA_PROJECT,
-            "vbaProject.bin",
-            TargetMode::Internal,
-        )
-        .unwrap();
-        let dotm_path = dir.join("macro_tpl.dotm");
-        let dotm_bytes = dotm_pkg.to_bytes().unwrap();
-        std::fs::write(&dotm_path, &dotm_bytes).unwrap();
-
-        let dotm_new_doc = registry
-            .import_with_auto_detect(&dotm_bytes, Some("dotm"), None, &ImportOptions::default())
-            .unwrap();
-        let tpl_session =
-            EditorSession::from_import_result(dotm_new_doc, Some(dotm_path.clone()), cfg.clone())
-                .unwrap();
-        assert_eq!(tpl_session.lifecycle().opened_format, FormatId::Docx);
-        assert_eq!(tpl_session.package().package_kind(), PackageKind::Document);
-        assert!(!has_vba_macros(tpl_session.package()));
-        assert!(tpl_session.requires_save_as());
-
-        let dotm_edit = registry
-            .import_with_auto_detect(
-                &dotm_bytes,
-                Some("dotm"),
-                None,
-                &ImportOptions {
-                    template_open_mode: rocx_io::TemplateOpenMode::EditTemplate,
-                    ..ImportOptions::default()
-                },
-            )
-            .unwrap();
-        let mut dotm_edit_session =
-            EditorSession::from_import_result(dotm_edit, Some(dotm_path), cfg).unwrap();
-        assert_eq!(dotm_edit_session.lifecycle().opened_format, FormatId::Dotm);
-        assert_eq!(
-            dotm_edit_session.package().package_kind(),
-            PackageKind::MacroTemplate
-        );
-        assert!(!dotm_edit_session.requires_save_as());
-        assert_eq!(
-            dotm_edit_session.package().raw_part(&vba_id),
-            Some(vba_bytes.as_slice())
-        );
-
-        let dotm_as_docx = dir.join("from_dotm.docx");
-        let dotm_save_as_docx = dotm_edit_session
-            .save_to_path_with_format_detailed(&dotm_as_docx, FormatId::Docx, true)
-            .unwrap();
-        assert_eq!(
-            dotm_save_as_docx.stripped_categories,
-            vec!["embeddedObjectsAndMacros".to_owned()]
-        );
-        assert_eq!(dotm_edit_session.lifecycle().opened_format, FormatId::Docx);
-        assert_eq!(
-            dotm_edit_session.package().package_kind(),
-            PackageKind::Document
-        );
-        assert!(!has_vba_macros(dotm_edit_session.package()));
-        assert!(
-            super::inspect_save_loss_categories(&FormatId::Docx, dotm_edit_session.package())
-                .is_empty()
-        );
+        check_macro_template_session(&dir, &registry, cfg, vba_id, vba_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

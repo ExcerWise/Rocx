@@ -934,6 +934,28 @@ fn valid_drawing_child_structure(kind: NodeKind, children: &[OoxmlNode]) -> bool
     }
 }
 
+// Scrubbing a dropped relationship happens after parsing. Recheck the
+// blip and its typed parents bottom-up with the same rules as a reload.
+pub(crate) fn revalidate_repaired_picture(elem: Arc<OoxmlElement>) -> Arc<OoxmlElement> {
+    if matches!(
+        elem.kind,
+        NodeKind::PictureBlip | NodeKind::PictureBlipFill | NodeKind::Picture
+    ) && !validate_picture_subnode(
+        elem.kind,
+        &elem.local_name,
+        &elem.attributes,
+        &elem.children,
+    ) {
+        let children = demote_drawing_kinds_in_subtree(
+            elem.children.to_vec(),
+            &elem.namespace,
+            &elem.local_name,
+        );
+        return elem.with_kind_and_children(NodeKind::Generic, children);
+    }
+    elem
+}
+
 fn validate_picture_subnode(
     kind: NodeKind,
     local_name: &str,

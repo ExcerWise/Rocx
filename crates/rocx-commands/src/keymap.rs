@@ -2066,9 +2066,9 @@ mod tests {
     }
 
     #[test]
-    fn custom_keymap_reassign_sanitization_bounds_and_format_edge_cases() {
+    fn custom_keymap_reassignment_and_sanitization_bounds() {
         use super::{
-            CustomKeymap, MAX_CUSTOM_SHORTCUTS, ShortcutKeyChord, ShortcutOverride, format_chord,
+            CustomKeymap, MAX_CUSTOM_SHORTCUTS, ShortcutKeyChord, ShortcutOverride,
             list_effective_shortcuts, lookup_shortcut_with_overrides, shortcut_action_id,
         };
 
@@ -2246,7 +2246,11 @@ mod tests {
         assert!(!clean.overrides.contains_key("bad.bare"));
         assert_eq!(clean.overrides.len(), MAX_CUSTOM_SHORTCUTS);
 
-        // Format chord covers macOS modifiers and special keys.
+    }
+
+    #[test]
+    fn custom_keymap_chord_formatting_and_word_encoding() {
+        use super::{ShortcutKeyChord, format_chord};
         let mac_all = ShortcutKeyChord {
             modifiers: KeyModifiers {
                 primary: true,

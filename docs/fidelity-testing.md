@@ -48,7 +48,7 @@ cargo run --release -p xtask -- fidelity
 
 Common options:
 
-- `--input <path>`: Fixture file or directory (repeatable; default `fixtures/fidelity` and `testdata` when present). Supports `.docx`, `.dotx` (opened with `--template-mode edit`), `.doc` (`parity` only), and `.odt`. Use `--input testdata --limit 50` for bounded corpus sweeps.
+- `--input <path>`: Fixture file or directory (repeatable; default `fixtures/fidelity` and `testdata` when present). Supports `.docx`, `.dotx` (opened with `--template-mode edit`), `.doc` (`parity` only), and `.odt`. Use `--input ../rocx-data/test-corpus --limit 50` for bounded corpus sweeps. The ignored codec and round-trip tests use `../rocx-data/test-corpus` by default. Set `ROCX_CORPUS_DIR` to select another collection. The Korean smoke test uses `../rocx-data/korean`.
 - `--ext <csv>`: Filter discovered fixtures by extension (`docx,dotx,doc,odt`).
 - `--offset <n>`: Skip the first `<n>` discovered fixtures before `--limit` (useful for chunked corpus sweeps).
 - `--clean-work`: Delete each fixture's `<output>/_work/<slug>` directory immediately after evaluating it.

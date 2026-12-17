@@ -958,7 +958,7 @@ fn exec_master_expand_subdocuments(
 
     let prev_collapsed_locks = session.master_expansion_state().collapsed_locks.clone();
     let mut state_entries = Vec::with_capacity(entries.len());
-    for (span, item) in spans.into_iter().zip(loaded.into_iter()) {
+    for (span, item) in spans.into_iter().zip(loaded) {
         let prot = read_document_protection(&item.pkg);
         let subdoc_protected = prot.enforced && prot.edit != DocumentProtectionEdit::None;
         let locked = prev_collapsed_locks
@@ -20255,25 +20255,25 @@ mod tests {
 
     impl Drop for MasterTestDirGuard {
         fn drop(&mut self) {
-            fn clear_readonly(dir: &std::path::Path) {
-                if let Ok(entries) = std::fs::read_dir(dir) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if let Ok(meta) = std::fs::metadata(&p) {
-                            let mut perms = meta.permissions();
-                            if perms.readonly() {
-                                perms.set_readonly(false);
-                                let _ = std::fs::set_permissions(&p, perms);
-                            }
-                            if meta.is_dir() {
-                                clear_readonly(&p);
-                            }
-                        }
-                    }
-                }
-            }
-            clear_readonly(&self.0);
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct ReadOnlyFixture(std::path::PathBuf, std::fs::Permissions);
+
+    impl ReadOnlyFixture {
+        fn new(path: &std::path::Path) -> Self {
+            let original = std::fs::metadata(path).unwrap().permissions();
+            let mut perms = original.clone();
+            perms.set_readonly(true);
+            std::fs::set_permissions(path, perms).unwrap();
+            Self(path.to_owned(), original)
+        }
+    }
+
+    impl Drop for ReadOnlyFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, self.1.clone());
         }
     }
 
@@ -20499,9 +20499,7 @@ mod tests {
         write_headed_chapter_docx(&ch2_path, "Ch2", &["Ch2 para 2"]);
 
         // Mark ch2.docx OS read-only before expanding.
-        let mut perms = std::fs::metadata(&ch2_path).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&ch2_path, perms).unwrap();
+        let _read_only = ReadOnlyFixture::new(&ch2_path);
 
         let mut session = new_confined_master_session(dir);
         let master_path = dir.join("master.docx");
@@ -21177,9 +21175,7 @@ mod tests {
 
         let ch2_orig_bytes = std::fs::read(&ch2_path).unwrap();
         let ch3_orig_bytes = std::fs::read(&ch3_path).unwrap();
-        let mut perms = std::fs::metadata(&ch3_path).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&ch3_path, perms).unwrap();
+        let _read_only = ReadOnlyFixture::new(&ch3_path);
 
         let mut session = new_confined_master_session(dir);
         let master_path = dir.join("master.docx");
