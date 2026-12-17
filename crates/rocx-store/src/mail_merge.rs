@@ -1022,6 +1022,7 @@ impl MailMergeDataset {
                     "every element of JSON mail merge array must be an object".to_owned(),
                 )
             })?;
+            let first_new = headers.len();
             for key in obj.keys() {
                 if seen_headers.insert(key.clone()) {
                     if headers.len() >= MAX_MAIL_MERGE_COLS {
@@ -1032,6 +1033,9 @@ impl MailMergeDataset {
                     headers.push(key.clone());
                 }
             }
+            // A desktop dependency enables serde_json's preserve_order feature.
+            // Keep earlier columns fixed and order each row's new fields consistently.
+            headers[first_new..].sort_unstable();
         }
         if headers.is_empty() {
             return Err(MailMergeError::InvalidData(
