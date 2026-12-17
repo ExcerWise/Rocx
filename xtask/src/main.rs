@@ -5,6 +5,7 @@ mod dist;
 mod fidelity;
 mod icons;
 mod layers;
+mod source_size;
 
 use std::process::ExitCode;
 
@@ -18,6 +19,15 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("source-size") if args.len() == 1 || (args.len() == 2 && args[1] == "--json") => {
+            match source_size::report(args.len() == 2) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("source-size failed: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("layers") if args.len() == 1 => match layers::run_layers_check() {
             Ok(()) => {
                 println!("layers: OK");
@@ -48,27 +58,31 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("fidelity") => match fidelity::run_fidelity_cli(args[1..].iter().map(String::as_str)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("{err}");
-                ExitCode::FAILURE
+        Some("fidelity") => {
+            match fidelity::run_fidelity_cli(args[1..].iter().map(String::as_str)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
             }
-        },
-        Some("dict-pack") => match dict_pack::run_dict_pack_cli(args[1..].iter().map(String::as_str)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("{err}");
-                ExitCode::FAILURE
+        }
+        Some("dict-pack") => {
+            match dict_pack::run_dict_pack_cli(args[1..].iter().map(String::as_str)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Some(other) => {
             eprintln!("unknown xtask command or extra arguments: `{other}`");
-            eprintln!("usage: cargo xtask <android|layers|dist|fidelity|dict-pack>");
+            eprintln!("usage: cargo xtask <android|layers|source-size|dist|fidelity|dict-pack>");
             ExitCode::FAILURE
         }
         None => {
-            eprintln!("usage: cargo xtask <android|layers|dist|fidelity|dict-pack>");
+            eprintln!("usage: cargo xtask <android|layers|source-size|dist|fidelity|dict-pack>");
             ExitCode::FAILURE
         }
     }

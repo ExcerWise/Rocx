@@ -2,13 +2,16 @@
 
 //! Desktop `gpui_kit` cursor adapter and re-exports over [`rocx_app_core::canvas_interaction`].
 
+#[cfg(test)]
+pub(crate) use rocx_app_core::canvas_interaction::find_hyperlink_in_element_for_test;
+pub(crate) use rocx_app_core::canvas_interaction::find_inline_spacer_in_page;
 #[allow(unused_imports)]
 pub use rocx_app_core::canvas_interaction::{
     CanvasContextMenuSnapshot, CanvasFormClickOutcome, ContextMenuComplianceDiagnostic,
     ContextMenuRuleDiagnostic, DrawingHandleKind, DrawingHit, DrawingSnapGrid, EquationHit,
     HandleCursorKind, HeaderFooterCanvasOverlay, HeaderFooterPill, HeaderFooterPillAction,
-    InlineFormPickerKind, InlineFormPickerState, SafeClickLink, SubDocumentHit,
-    TextBoxCanvasBadge, WHEEL_ZOOM_STEP, active_sdt_for_session, apply_canvas_form_click,
+    InlineFormPickerKind, InlineFormPickerState, SafeClickLink, SubDocumentHit, TextBoxCanvasBadge,
+    WHEEL_ZOOM_STEP, active_sdt_for_session, apply_canvas_form_click,
     apply_inline_form_picker_choice, apply_inline_form_picker_date, build_context_menu_snapshot,
     click_link_at_page_point, commit_drawing_drag, commit_text_move_range,
     compute_header_footer_pill_rects, compute_textbox_badge_geometry, compute_wheel_zoom,
@@ -17,8 +20,8 @@ pub use rocx_app_core::canvas_interaction::{
     expanded_uncropped_drawing_rect, extend_selection_during_drag, extract_visible_textbox_badges,
     handle_header_footer_double_click, hit_test_and_select_at_page_point,
     hit_test_drawing_at_page_point, hit_test_drawing_handle, hit_test_drawing_handle_for_drawing,
-    hit_test_drawing_handle_for_mode, hit_test_equation_at_page_point,
-    hit_test_header_footer_pill, hit_test_scope_for_story, hit_test_sdt_control_at_page_point,
+    hit_test_drawing_handle_for_mode, hit_test_equation_at_page_point, hit_test_header_footer_pill,
+    hit_test_scope_for_story, hit_test_sdt_control_at_page_point,
     hit_test_subdocument_at_page_point, hyperlink_at_page_point, is_canvas_read_only,
     is_comment_authored_by_current_user, is_interactive_form_control_kind,
     is_legacy_form_control_kind, is_page_point_inside_active_selection,
@@ -29,14 +32,11 @@ pub use rocx_app_core::canvas_interaction::{
     selected_drawing_rect, selection_supports_text_move, snap_drawing_drag_delta_with_origin,
     snap_point_to_grid, snap_pt_to_grid, today_iso_date, try_handle_form_tab_key,
 };
-pub(crate) use rocx_app_core::canvas_interaction::find_inline_spacer_in_page;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub use rocx_app_core::canvas_interaction::{
     preview_drawing_drag_snapped, snap_drawing_drag_delta,
 };
-#[cfg(test)]
-pub(crate) use rocx_app_core::canvas_interaction::find_hyperlink_in_element_for_test;
 
 /// Desktop GPUI pointer cursor mapping for [`DrawingHandleKind`].
 pub trait DrawingHandleCursorExt {

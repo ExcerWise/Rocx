@@ -17,15 +17,15 @@ use gpui_kit::{
 };
 use rocx_i18n::{Catalog, Locale, catalog};
 
-use crate::native_io::{NativeIoError, SdiLaunchSpec, execute_new_blank_document, sdi_spec_from_state};
+use crate::native_io::{
+    NativeIoError, SdiLaunchSpec, execute_new_blank_document, sdi_spec_from_state,
+};
 use crate::state::DocumentWindowState;
 use crate::ui::AppWorkspaceView;
 use crate::ui::slot_widgets::lucide_15_icon;
 
 use super::formatting_dialogs::{MasterDocumentDialogState, insert_picked_master_subdocs_batch};
-use super::{
-    DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, fmt_key, info_banner,
-};
+use super::{DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, error_banner, fmt_key, info_banner};
 
 pub(super) const MULTI_OPEN_PROMPT_WIDTH_PX: f32 = 540.0;
 pub(super) const MULTI_OPEN_PROMPT_HEIGHT_PX: f32 = 440.0;

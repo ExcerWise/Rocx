@@ -100,8 +100,7 @@ impl LanguagesOverviewDialogState {
             .to_owned();
         self.detected_languages =
             serde_json::from_value(out.data["detectedLanguages"].clone()).unwrap_or_default();
-        self.foreign_spans =
-            serde_json::from_value(out.data["spans"].clone()).unwrap_or_default();
+        self.foreign_spans = serde_json::from_value(out.data["spans"].clone()).unwrap_or_default();
         populate_span_page_numbers(session, &mut self.foreign_spans);
         self.summaries = build_summaries(
             &self.main_language,
@@ -162,8 +161,8 @@ impl LanguagesOverviewDialogState {
             paragraph_id: pid,
             utf16_offset: span.utf16_end,
         };
-        let sel = DocumentSelection::new(span.story.clone(), anchor, focus)
-            .map_err(|e| e.to_string())?;
+        let sel =
+            DocumentSelection::new(span.story.clone(), anchor, focus).map_err(|e| e.to_string())?;
         session.set_selection(sel).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -189,7 +188,11 @@ impl LanguagesOverviewDialogState {
             ))
             .map_err(|e| e.to_string())?;
         self.error_message = None;
-        self.status_message = Some(fmt_key(cat, "languagesOverview.changedOne", &[("main", &main)]));
+        self.status_message = Some(fmt_key(
+            cat,
+            "languagesOverview.changedOne",
+            &[("main", &main)],
+        ));
         self.refresh_from_session(session);
         Ok(())
     }
@@ -344,8 +347,9 @@ fn reveal_span_in_workspace(
     {
         super::run_on_workspace_window(view, cx, |ws, ws_win, ws_cx| {
             let _ = ws.scroll_to_selection_after_navigation();
-            ws.canvas_view
-                .update(ws_cx, |cv, cv_cx| cv.notify_ime_and_selection(ws_win, cv_cx));
+            ws.canvas_view.update(ws_cx, |cv, cv_cx| {
+                cv.notify_ime_and_selection(ws_win, cv_cx)
+            });
             ws_win.refresh();
             ws_cx.notify();
         });
@@ -444,7 +448,11 @@ fn render_summary_header(
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
-    let mut chips = h_flex().flex_row_dir(cx).flex_wrap().items_center().gap_1p5();
+    let mut chips = h_flex()
+        .flex_row_dir(cx)
+        .flex_wrap()
+        .items_center()
+        .gap_1p5();
     let has_active_filter = st.selected_language_filter.is_some();
     for (idx, sum) in st.summaries.iter().enumerate() {
         chips = chips.child(render_language_chip(
@@ -639,10 +647,7 @@ fn render_span_row(
                     cx.theme().muted_foreground,
                 )
             } else {
-                (
-                    format!("\"{}\"", sp.text_fragment),
-                    cx.theme().foreground,
-                )
+                (format!("\"{}\"", sp.text_fragment), cx.theme().foreground)
             };
             div()
                 .text_xs()
@@ -766,14 +771,8 @@ pub(super) fn build_languages_overview_dialog(
         );
     } else {
         for (idx, sp) in visible_spans.iter().enumerate() {
-            list_inner = list_inner.child(render_span_row(
-                idx,
-                sp,
-                &st.main_language,
-                &weak,
-                cat,
-                cx,
-            ));
+            list_inner =
+                list_inner.child(render_span_row(idx, sp, &st.main_language, &weak, cat, cx));
         }
     }
 

@@ -604,12 +604,12 @@ fn find_and_replace_and_sidepanel_share_distinct_match_mode_icons() {
         );
     }
 
-    let ribbon_src = include_str!("../../ribbon.rs");
+    let ribbon_src = include_str!("../../ribbon/nav_pages_body.rs");
     let strip_start = ribbon_src
         .find("fn render_nav_find_mode_strip")
         .expect("render_nav_find_mode_strip must exist");
     let strip_end = ribbon_src[strip_start..]
-        .find("\nfn ")
+        .find("\n}")
         .map_or(ribbon_src.len(), |off| strip_start + off);
     let strip_body = &ribbon_src[strip_start..strip_end];
     assert!(
@@ -617,12 +617,12 @@ fn find_and_replace_and_sidepanel_share_distinct_match_mode_icons() {
         "Find sidepanel must call find_match_mode_icon"
     );
 
-    let dialog_src = include_str!("../find_replace.rs");
+    let dialog_src = include_str!("replace_dialog.rs");
     let row_start = dialog_src
         .find("fn build_match_mode_row")
         .expect("build_match_mode_row must exist");
     let row_end = dialog_src[row_start..]
-        .find("\nfn ")
+        .find("\n}")
         .map_or(dialog_src.len(), |off| row_start + off);
     let row_body = &dialog_src[row_start..row_end];
     assert!(

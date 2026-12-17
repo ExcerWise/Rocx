@@ -512,422 +512,21 @@ pub struct NumberingResolver {
     restarted_overrides: BTreeSet<(String, u8)>,
 }
 
-impl NumberingResolver {
-    /// Parses `word/numbering.xml` (resolved via `REL_TYPE_NUMBERING` or fallback path) and
-    /// prepares a fresh story counter resolver.
-    #[must_use]
-    pub fn from_package(
-        pkg: &OoxmlPackage,
-        compat: &CompatibilityProfile,
-        cascade: &StyleCascade,
-    ) -> Self {
-        let part = find_numbering_part(pkg);
-        let root = part.map(|p| p.root.as_ref());
-        let mut resolver = Self::from_root(root, compat, cascade);
-        if let Some(p) = part {
-            let valid_rels: BTreeSet<String> = pkg
-                .relationships()
-                .for_owner(Some(&p.part_id))
-                .iter()
-                .filter(|r| r.target_mode == TargetMode::Internal && r.resolved_target.is_some())
-                .map(|r| r.id.clone())
-                .collect();
-            resolver.numbering_part_id = Some(p.part_id.clone());
-            resolver.valid_pic_rel_ids = Some(valid_rels);
-        }
-        resolver
-    }
+mod advance_inherited;
 
-    /// Parses a [`NumberingResolver`] from an optional `w:numbering` root element.
-    #[must_use]
-    pub fn from_root(
-        numbering_root: Option<&OoxmlElement>,
-        compat: &CompatibilityProfile,
-        cascade: &StyleCascade,
-    ) -> Self {
-        let parsed = numbering_root.map(parse_numbering_root).unwrap_or_default();
-        let mut style_links = BTreeMap::new();
-        for (abs_id, def) in &parsed.abstract_nums {
-            if let Some(ref sl) = def.style_link {
-                style_links
-                    .entry(sl.clone())
-                    .or_insert_with(|| abs_id.clone());
-            }
-        }
-        Self {
-            abstract_nums: parsed.abstract_nums,
-            nums: parsed.nums,
-            pic_bullets: parsed.pic_bullets,
-            style_links,
-            numbering_part_id: PartId::new("word/numbering.xml").ok(),
-            valid_pic_rel_ids: None,
-            compat: *compat,
-            cascade: cascade.clone(),
-            counters: BTreeMap::new(),
-            initialized: BTreeMap::new(),
-            restarted_overrides: BTreeSet::new(),
-        }
-    }
+mod lvl_element;
+use self::lvl_element::{
+    compute_explicit_numbering_tab_stop, compute_numbering_tab_stop, find_numbering_part,
+    format_marker_text, lvl_restart_trigger_ilvl, parse_numbering_root,
+};
 
-    /// Resets all running list counters back to initial uninitialized state.
-    pub fn reset(&mut self) {
-        self.counters.clear();
-        self.initialized.clear();
-        self.restarted_overrides.clear();
-    }
-
-    /// Saves a snapshot of current counter state.
-    #[must_use]
-    pub fn snapshot(&self) -> NumberingCounterSnapshot {
-        NumberingCounterSnapshot {
-            counters: self.counters.clone(),
-            initialized: self.initialized.clone(),
-            restarted_overrides: self.restarted_overrides.clone(),
-        }
-    }
-
-    /// Restores counter state from a previous [`NumberingCounterSnapshot`].
-    pub fn restore(&mut self, snapshot: NumberingCounterSnapshot) {
-        self.counters = snapshot.counters;
-        self.initialized = snapshot.initialized;
-        self.restarted_overrides = snapshot.restarted_overrides;
-    }
-
-    /// Returns the [`MultiLevelType`] for `num_id`, following `w:numStyleLink`/`w:styleLink`.
-    #[must_use]
-    pub fn multi_level_type(&self, num_id: &str) -> Option<MultiLevelType> {
-        let num = self.nums.get(num_id)?;
-        let abs = self.follow_style_links(&num.abstract_num_id)?;
-        Some(abs.multi_level_type)
-    }
-
-    /// Resolves `(abstractNumId, NumberingLevel)` for `(num_id, ilvl)`, following
-    /// `w:numStyleLink`/`w:styleLink` delegation, `w:multiLevelType="singleLevel"` fallback,
-    /// and `w:lvlOverride` replacements.
-    #[must_use]
-    pub fn resolve_level(&self, num_id: &str, ilvl: u8) -> Option<(&str, &NumberingLevel)> {
-        self.resolve_level_effective(num_id, ilvl)
-            .map(|(abs_id, lvl, _, _)| (abs_id, lvl))
-    }
-
-    fn resolve_level_effective(
-        &self,
-        num_id: &str,
-        ilvl: u8,
-    ) -> Option<(&str, &NumberingLevel, MultiLevelType, u8)> {
-        if ilvl > 8 || num_id.is_empty() || num_id == "0" || num_id.len() > MAX_STYLE_ID_LEN {
-            return None;
-        }
-        let num = self.nums.get(num_id)?;
-        let abstract_def = self.follow_style_links(&num.abstract_num_id)?;
-        if let Some(ov) = num.overrides.get(&ilvl)
-            && let Some(ref replaced) = ov.level
-        {
-            return Some((
-                &abstract_def.abstract_num_id,
-                replaced,
-                abstract_def.multi_level_type,
-                ilvl,
-            ));
-        }
-        if let Some(level) = abstract_def.levels.get(&ilvl) {
-            return Some((
-                &abstract_def.abstract_num_id,
-                level,
-                abstract_def.multi_level_type,
-                ilvl,
-            ));
-        }
-        if abstract_def.multi_level_type == MultiLevelType::SingleLevel && ilvl > 0 {
-            if let Some(ov0) = num.overrides.get(&0)
-                && let Some(ref replaced0) = ov0.level
-            {
-                return Some((
-                    &abstract_def.abstract_num_id,
-                    replaced0,
-                    MultiLevelType::SingleLevel,
-                    0,
-                ));
-            }
-            if let Some(level0) = abstract_def.levels.get(&0) {
-                return Some((
-                    &abstract_def.abstract_num_id,
-                    level0,
-                    MultiLevelType::SingleLevel,
-                    0,
-                ));
-            }
-        }
-        None
-    }
-
-    /// Advances counters for `(num_id, ilvl)` using document defaults as marker base style.
-    pub fn advance(&mut self, num_id: &str, ilvl: u8) -> Option<ResolvedListItem> {
-        let base_run = self.cascade.doc_defaults_run_style();
-        self.advance_with_inherited(num_id, ilvl, &base_run)
-    }
-
-    /// Advances counters for `(num_id, ilvl)` and resolves the marker run style on top of
-    /// `inherited_mark`.
-    pub fn advance_with_inherited(
-        &mut self,
-        num_id: &str,
-        ilvl: u8,
-        inherited_mark: &ResolvedRunStyle,
-    ) -> Option<ResolvedListItem> {
-        let (abstract_id, level, multi_level_type, eff_ilvl) = {
-            let (abs_id, lvl, mlt, eff) = self.resolve_level_effective(num_id, ilvl)?;
-            (abs_id.to_owned(), lvl.clone(), mlt, eff)
-        };
-
-        let starts = self.effective_starts_for_num(num_id);
-        let formats = self.effective_formats_for_num(num_id);
-        let custom_formats = self.effective_custom_formats_for_num(num_id);
-        let has_start_override = self
-            .nums
-            .get(num_id)
-            .and_then(|n| n.overrides.get(&eff_ilvl))
-            .is_some_and(|ov| ov.start_override.is_some());
-
-        self.ensure_counter_slots(&abstract_id);
-
-        if has_start_override
-            && self.restarted_overrides.insert((num_id.to_owned(), eff_ilvl))
-            && let Some(init) = self.initialized.get_mut(&abstract_id)
-        {
-            init[usize::from(eff_ilvl)] = false;
-        }
-
-        self.restart_deeper_levels(&abstract_id, num_id, eff_ilvl);
-        self.count_skipped_parents(&abstract_id, eff_ilvl, &starts);
-
-        let idx = usize::from(eff_ilvl);
-        let counters_vec = self.counters.get_mut(&abstract_id)?;
-        let init_vec = self.initialized.get_mut(&abstract_id)?;
-        if !init_vec[idx] {
-            counters_vec[idx] = starts[idx];
-            init_vec[idx] = true;
-        } else {
-            counters_vec[idx] = counters_vec[idx].saturating_add(1).min(MAX_LIST_VALUE);
-        }
-
-        let counters_snapshot = *counters_vec;
-        let init_snapshot = *init_vec;
-        let mut expand_counters = counters_snapshot;
-        for (i, is_init) in init_snapshot.iter().enumerate() {
-            if !*is_init {
-                expand_counters[i] = starts[i];
-            }
-        }
-
-        let marker_run_style =
-            self.cascade
-                .resolve_run_with_props(inherited_mark, None, &level.r_pr);
-        let pic_bullet = self.resolve_pic_bullet(&level);
-        let marker_text = if pic_bullet.is_some() || level.vanish {
-            String::new()
-        } else {
-            format_marker_text(
-                &level,
-                &expand_counters,
-                &formats,
-                &custom_formats,
-                &marker_run_style,
-            )
-        };
-        let uses_indent_tab_stop = level.suff == NumberingSuffix::Tab
-            && !self
-                .compat
-                .applies(CompatibilityRule::IgnoreIndentAsNumberingTabStop);
-        let explicit_numbering_tab_stop_pt = compute_explicit_numbering_tab_stop(&level);
-        let numbering_tab_stop_pt = compute_numbering_tab_stop(&level, uses_indent_tab_stop);
-
-        Some(ResolvedListItem {
-            num_id: num_id.to_owned(),
-            abstract_num_id: abstract_id,
-            ilvl: eff_ilvl,
-            num_fmt: level.num_fmt,
-            multi_level_type,
-            marker_text,
-            ordinal: (level.num_fmt != NumberFormat::Bullet
-                && level.num_fmt != NumberFormat::None
-                && pic_bullet.is_none())
-            .then_some(counters_snapshot[idx]),
-            pic_bullet,
-            marker_align: level.lvl_jc,
-            suffix: level.suff,
-            indent: level.indent,
-            uses_indent_tab_stop,
-            numbering_tab_stop_pt,
-            explicit_numbering_tab_stop_pt,
-            marker_run_style,
-            counters: counters_snapshot,
-            p_style: level.p_style,
-        })
-    }
-
-    fn resolve_pic_bullet(&self, level: &NumberingLevel) -> Option<ResolvedPicBullet> {
-        let pb_id = level.pic_bullet_id.as_deref()?;
-        let def = self.pic_bullets.get(pb_id)?;
-        let part_id = self.numbering_part_id.as_ref()?.clone();
-        if let Some(ref valid_rels) = self.valid_pic_rel_ids
-            && !valid_rels.contains(&def.rel_id)
-        {
-            return None;
-        }
-        Some(ResolvedPicBullet {
-            numbering_part_id: part_id,
-            rel_id: Arc::from(def.rel_id.as_str()),
-            width_pt: def.width_pt,
-            height_pt: def.height_pt,
-        })
-    }
-
-    fn follow_style_links<'a>(&'a self, abstract_num_id: &str) -> Option<&'a AbstractNumDef> {
-        let mut current = self.abstract_nums.get(abstract_num_id)?;
-        let mut visited = BTreeSet::new();
-        for _ in 0..MAX_NUM_STYLE_LINK_HOPS {
-            if !visited.insert(current.abstract_num_id.clone()) {
-                return None;
-            }
-            if let Some(ref style_id) = current.num_style_link {
-                current = self.resolve_abstract_by_style_id(style_id)?;
-                continue;
-            }
-            if current.levels.is_empty()
-                && let Some(ref style_id) = current.style_link
-                && let Some(next) = self.resolve_abstract_by_style_id(style_id)
-                && next.abstract_num_id != current.abstract_num_id
-            {
-                current = next;
-                continue;
-            }
-            return Some(current);
-        }
-        None
-    }
-
-    fn resolve_abstract_by_style_id(&self, style_id: &str) -> Option<&AbstractNumDef> {
-        if let Some(linked_num_id) = self.cascade.style_num_id(style_id)
-            && let Some(linked_num) = self.nums.get(linked_num_id)
-            && let Some(abs) = self.abstract_nums.get(&linked_num.abstract_num_id)
-        {
-            return Some(abs);
-        }
-        let mut cur = Some(style_id);
-        let mut seen = BTreeSet::new();
-        for _ in 0..MAX_NUM_STYLE_LINK_HOPS {
-            let sid = cur?;
-            if !seen.insert(sid) {
-                break;
-            }
-            if let Some(abs_id) = self.style_links.get(sid)
-                && let Some(abs) = self.abstract_nums.get(abs_id)
-            {
-                return Some(abs);
-            }
-            cur = self.cascade.style_based_on(sid);
-        }
-        None
-    }
-
-    fn ensure_counter_slots(&mut self, abstract_id: &str) {
-        if !self.counters.contains_key(abstract_id) {
-            self.counters.insert(abstract_id.to_owned(), [0; 9]);
-        }
-        if !self.initialized.contains_key(abstract_id) {
-            self.initialized.insert(abstract_id.to_owned(), [false; 9]);
-        }
-    }
-
-    fn effective_starts_for_num(&self, num_id: &str) -> [u32; 9] {
-        let mut starts = [1u32; 9];
-        let num = self.nums.get(num_id);
-        for (i, slot) in starts.iter_mut().enumerate() {
-            let ilvl = i as u8;
-            if let Some((_, lvl)) = self.resolve_level(num_id, ilvl) {
-                let ov = num.and_then(|n| n.overrides.get(&ilvl));
-                *slot = match ov {
-                    Some(o) if o.level_has_explicit_start => {
-                        o.level.as_ref().map_or(lvl.start, |l| l.start)
-                    }
-                    Some(o) => o.start_override.unwrap_or(lvl.start),
-                    None => lvl.start,
-                };
-            }
-        }
-        starts
-    }
-
-    fn effective_formats_for_num(&self, num_id: &str) -> [NumberFormat; 9] {
-        let mut formats = [NumberFormat::Decimal; 9];
-        for (i, slot) in formats.iter_mut().enumerate() {
-            if let Some((_, lvl)) = self.resolve_level(num_id, i as u8) {
-                *slot = lvl.num_fmt;
-            }
-        }
-        formats
-    }
-
-    fn effective_custom_formats_for_num(&self, num_id: &str) -> [Option<String>; 9] {
-        let mut out: [Option<String>; 9] = Default::default();
-        for (i, slot) in out.iter_mut().enumerate() {
-            if let Some((_, lvl)) = self.resolve_level(num_id, i as u8) {
-                *slot = lvl.num_fmt_custom.clone();
-            }
-        }
-        out
-    }
-
-    fn restart_deeper_levels(&mut self, abstract_id: &str, num_id: &str, ilvl: u8) {
-        let mut triggers = [false; 9];
-        for deeper in (ilvl + 1)..=8 {
-            if let Some((_, deeper_lvl)) = self.resolve_level(num_id, deeper)
-                && let Some(trigger_ilvl) = lvl_restart_trigger_ilvl(deeper, deeper_lvl.lvl_restart)
-                && ilvl <= trigger_ilvl
-            {
-                triggers[usize::from(deeper)] = true;
-            }
-        }
-        if let Some(init_vec) = self.initialized.get_mut(abstract_id) {
-            for (i, should_reset) in triggers.iter().enumerate() {
-                if *should_reset {
-                    init_vec[i] = false;
-                }
-            }
-        }
-    }
-
-    fn count_skipped_parents(&mut self, abstract_id: &str, ilvl: u8, starts: &[u32; 9]) {
-        let Some(counters_vec) = self.counters.get_mut(abstract_id) else {
-            return;
-        };
-        let Some(init_vec) = self.initialized.get_mut(abstract_id) else {
-            return;
-        };
-        for parent in 0..usize::from(ilvl) {
-            if !init_vec[parent] {
-                counters_vec[parent] = starts[parent];
-                init_vec[parent] = true;
-            }
-        }
-    }
-}
-
-fn find_numbering_part(pkg: &OoxmlPackage) -> Option<&rocx_store::OoxmlPart> {
-    let main_id = pkg.main_part_id();
-    for rel in pkg.relationships().for_owner(Some(main_id)) {
-        if rel.rel_type == REL_TYPE_NUMBERING
-            && rel.target_mode == TargetMode::Internal
-            && let Some(target) = &rel.resolved_target
-            && let Some(part) = pkg.part(target)
-        {
-            return Some(part);
-        }
-    }
-    let fallback = PartId::new("word/numbering.xml").ok()?;
-    pkg.part(&fallback)
-}
+mod format;
+#[cfg(test)]
+use self::format::format_korean_counting;
+use self::format::{
+    try_format_basic, try_format_east_asian, try_format_enclosed_or_custom,
+    try_format_regional_and_text,
+};
 
 #[derive(Debug, Default)]
 struct ParsedNumberingRoot {
@@ -936,861 +535,38 @@ struct ParsedNumberingRoot {
     pic_bullets: BTreeMap<String, NumPicBulletDef>,
 }
 
-fn parse_numbering_root(root: &OoxmlElement) -> ParsedNumberingRoot {
-    let mut parsed = ParsedNumberingRoot::default();
-    if !root.is_wml("numbering") {
-        return parsed;
-    }
-
-    for node in &root.children {
-        let Some(elem) = node.as_element() else {
-            continue;
-        };
-        if elem.is_wml("numPicBullet") && parsed.pic_bullets.len() < MAX_NUMBERING_DEFINITIONS {
-            if let Some(pb) = parse_num_pic_bullet(elem) {
-                parsed.pic_bullets.insert(pb.id.clone(), pb);
-            }
-        } else if elem.is_wml("abstractNum")
-            && parsed.abstract_nums.len() < MAX_NUMBERING_DEFINITIONS
-        {
-            if let Some(def) = parse_abstract_num(elem) {
-                parsed.abstract_nums.insert(def.abstract_num_id.clone(), def);
-            }
-        } else if elem.is_wml("num")
-            && parsed.nums.len() < MAX_NUMBERING_DEFINITIONS
-            && let Some(def) = parse_num_def(elem)
-        {
-            parsed.nums.insert(def.num_id.clone(), def);
-        }
-    }
-
-    parsed
-}
-
-fn parse_num_pic_bullet(elem: &OoxmlElement) -> Option<NumPicBulletDef> {
-    let id = elem
-        .wml_attr("numPicBulletId")
-        .or_else(|| attr_str(elem, "numPicBulletId"))?
-        .trim()
-        .to_owned();
-    if id.is_empty() || id.len() > MAX_STYLE_ID_LEN {
-        return None;
-    }
-
-    if let Some(pict) = find_wml_child(elem, "pict")
-        && let Some(imagedata) = find_descendant_named(pict, "imagedata")
-        && let Some(rel_id) = any_rel_attr(imagedata)
-        && !rel_id.is_empty()
-        && rel_id.len() <= MAX_STYLE_ID_LEN
-    {
-        let (width_pt, height_pt) = find_descendant_named(pict, "shape")
-            .or_else(|| find_descendant_named(pict, "rect"))
-            .or_else(|| find_descendant_named(pict, "oval"))
-            .and_then(|s| attr_str(s, "style"))
-            .map(parse_vml_pic_bullet_size)
-            .unwrap_or((None, None));
-        return Some(NumPicBulletDef {
-            id,
-            rel_id: rel_id.to_owned(),
-            width_pt,
-            height_pt,
-        });
-    }
-
-    if let Some(drawing) = find_wml_child(elem, "drawing")
-        && let Some(blip) = find_descendant_named(drawing, "blip")
-        && let Some(rel_id) = find_svg_blip_rel_id(blip)
-            .or_else(|| attr_str(blip, "embed").map(str::to_owned))
-            .filter(|s| !s.is_empty() && s.len() <= MAX_STYLE_ID_LEN)
-    {
-        let extent = find_descendant_named(drawing, "extent");
-        let width_pt = attr_opt_i64(extent, "cx")
-            .filter(|&v| v > 0)
-            .map(|v| emu_i64_to_pt(v).clamp(1.0, MAX_DRAWING_EXTENT_PT));
-        let height_pt = attr_opt_i64(extent, "cy")
-            .filter(|&v| v > 0)
-            .map(|v| emu_i64_to_pt(v).clamp(1.0, MAX_DRAWING_EXTENT_PT));
-        return Some(NumPicBulletDef {
-            id,
-            rel_id,
-            width_pt,
-            height_pt,
-        });
-    }
-
-    None
-}
-
-fn parse_vml_pic_bullet_size(style: &str) -> (Option<f64>, Option<f64>) {
-    let props = parse_css_props(style);
-    let w = props
-        .get("width")
-        .and_then(|v| parse_css_length_pt(v))
-        .filter(|&v| v > 0.0)
-        .map(|v| v.clamp(1.0, MAX_DRAWING_EXTENT_PT));
-    let h = props
-        .get("height")
-        .and_then(|v| parse_css_length_pt(v))
-        .filter(|&v| v > 0.0)
-        .map(|v| v.clamp(1.0, MAX_DRAWING_EXTENT_PT));
-    (w, h)
-}
-
-fn parse_abstract_num(elem: &OoxmlElement) -> Option<AbstractNumDef> {
-    let id = elem.wml_attr("abstractNumId")?.to_owned();
-    if id.is_empty() || id.len() > MAX_STYLE_ID_LEN {
-        return None;
-    }
-    let multi_level_type = find_wml_child(elem, "multiLevelType")
-        .and_then(|e| e.wml_attr("val"))
-        .map_or(MultiLevelType::Multilevel, MultiLevelType::from_wml);
-    let num_style_link = find_wml_child(elem, "numStyleLink")
-        .and_then(|e| e.wml_attr("val"))
-        .filter(|s| !s.is_empty() && s.len() <= MAX_STYLE_ID_LEN)
-        .map(str::to_owned);
-    let style_link = find_wml_child(elem, "styleLink")
-        .and_then(|e| e.wml_attr("val"))
-        .filter(|s| !s.is_empty() && s.len() <= MAX_STYLE_ID_LEN)
-        .map(str::to_owned);
-
-    let mut levels = BTreeMap::new();
-    for node in &elem.children {
-        let Some(child) = node.as_element() else {
-            continue;
-        };
-        if child.is_wml("lvl")
-            && let Some((lvl, _)) = parse_lvl_element(child)
-        {
-            levels.insert(lvl.ilvl, lvl);
-        }
-    }
-
-    Some(AbstractNumDef {
-        abstract_num_id: id,
-        multi_level_type,
-        levels,
-        num_style_link,
-        style_link,
-    })
-}
-
-fn parse_num_def(elem: &OoxmlElement) -> Option<NumDef> {
-    let num_id = elem.wml_attr("numId")?.to_owned();
-    if num_id.is_empty() || num_id.len() > MAX_STYLE_ID_LEN {
-        return None;
-    }
-    let abstract_num_id = find_wml_child(elem, "abstractNumId")
-        .and_then(|e| e.wml_attr("val"))?
-        .to_owned();
-    if abstract_num_id.is_empty() || abstract_num_id.len() > MAX_STYLE_ID_LEN {
-        return None;
-    }
-
-    let mut overrides = BTreeMap::new();
-    for node in &elem.children {
-        let Some(ov_elem) = node.as_element() else {
-            continue;
-        };
-        if !ov_elem.is_wml("lvlOverride") || overrides.len() >= MAX_LVL_OVERRIDES {
-            continue;
-        }
-        let Some(ilvl) = ov_elem
-            .wml_attr("ilvl")
-            .and_then(|v| v.parse::<u8>().ok())
-            .filter(|&v| v <= 8)
-        else {
-            continue;
-        };
-        let start_override = find_wml_child(ov_elem, "startOverride")
-            .and_then(|e| e.wml_attr("val"))
-            .and_then(|v| v.parse::<u32>().ok())
-            .map(|v| v.min(MAX_LIST_VALUE));
-        let (mut level, level_has_explicit_start) =
-            match find_wml_child(ov_elem, "lvl").and_then(parse_lvl_element) {
-                Some((lvl, explicit)) => (Some(lvl), explicit),
-                None => (None, false),
-            };
-        if !level_has_explicit_start
-            && let Some(so) = start_override
-            && let Some(ref mut lvl) = level
-        {
-            lvl.start = so;
-        }
-        overrides.insert(
-            ilvl,
-            LevelOverride {
-                start_override,
-                level,
-                level_has_explicit_start,
-            },
-        );
-    }
-
-    Some(NumDef {
-        num_id,
-        abstract_num_id,
-        overrides,
-    })
-}
-
-fn parse_lvl_element(elem: &OoxmlElement) -> Option<(NumberingLevel, bool)> {
-    let ilvl = elem
-        .wml_attr("ilvl")
-        .and_then(|v| v.parse::<u8>().ok())
-        .filter(|&v| v <= 8)?;
-
-    let explicit_start = find_wml_child(elem, "start")
-        .and_then(|e| e.wml_attr("val"))
-        .and_then(|v| v.parse::<u32>().ok())
-        .map(|v| v.min(MAX_LIST_VALUE));
-    let has_explicit_start = explicit_start.is_some();
-    let start = explicit_start.unwrap_or(1);
-
-    let num_fmt_elem = find_wml_child(elem, "numFmt");
-    let num_fmt = num_fmt_elem
-        .and_then(|e| e.wml_attr("val"))
-        .map_or(NumberFormat::Decimal, NumberFormat::from_wml);
-    let num_fmt_custom = num_fmt_elem
-        .and_then(|e| e.wml_attr("format"))
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(MAX_LVL_TEXT_LENGTH).collect());
-
-    let lvl_text_elem = find_wml_child(elem, "lvlText");
-    let lvl_text_null = lvl_text_elem
-        .and_then(|e| e.wml_attr("null"))
-        .is_some_and(on_off_str);
-    let lvl_text = if lvl_text_null {
-        String::new()
-    } else {
-        lvl_text_elem
-            .and_then(|e| e.wml_attr("val"))
-            .map(|s| s.chars().take(MAX_LVL_TEXT_LENGTH).collect())
-            .unwrap_or_default()
-    };
-
-    let lvl_jc = find_wml_child(elem, "lvlJc")
-        .and_then(|e| e.wml_attr("val"))
-        .map_or(ListMarkerAlign::Left, ListMarkerAlign::from_wml);
-
-    let suff = find_wml_child(elem, "suff")
-        .and_then(|e| e.wml_attr("val"))
-        .map_or(NumberingSuffix::Tab, NumberingSuffix::from_wml);
-
-    let lvl_restart = find_wml_child(elem, "lvlRestart")
-        .and_then(|e| e.wml_attr("val"))
-        .and_then(|v| v.parse::<u32>().ok());
-
-    let is_lgl =
-        find_wml_child(elem, "isLgl").is_some_and(|e| e.wml_attr("val").is_none_or(on_off_str));
-
-    let p_style = find_wml_child(elem, "pStyle")
-        .and_then(|e| e.wml_attr("val"))
-        .filter(|s| !s.is_empty() && s.len() <= MAX_STYLE_ID_LEN)
-        .map(str::to_owned);
-
-    let pic_bullet_id = find_wml_child(elem, "lvlPicBulletId")
-        .and_then(|e| e.wml_attr("val"))
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_STYLE_ID_LEN)
-        .map(str::to_owned);
-
-    let legacy = find_wml_child(elem, "legacy").map(parse_legacy_element);
-
-    let p_pr = find_wml_child(elem, "pPr");
-    let mut indent = parse_level_indent(p_pr);
-    let mut tabs: Vec<ResolvedTabStop> = p_pr
-        .and_then(|p| find_wml_child(p, "tabs"))
-        .map(|t| {
-            parse_tabs_element(t)
-                .into_iter()
-                .filter(|tab| tab.alignment != TabStopAlignment::Clear)
-                .map(|tab| ResolvedTabStop {
-                    position_pt: Twips(tab.position_twips).to_points().value(),
-                    alignment: tab.alignment,
-                    leader: tab.leader,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    if let Some(leg) = legacy
-        && leg.legacy
-    {
-        apply_legacy_fallbacks(leg, suff, &mut indent, &mut tabs);
-    }
-
-    let r_pr = find_wml_child(elem, "rPr")
-        .map(|r| extract_simple_wml_props(r, &["rPrChange"]))
-        .unwrap_or_default();
-    let vanish = r_pr_is_vanish(&r_pr);
-
-    Some((
-        NumberingLevel {
-            ilvl,
-            start,
-            num_fmt,
-            num_fmt_custom,
-            lvl_text,
-            lvl_jc,
-            suff,
-            lvl_restart,
-            is_lgl,
-            p_style,
-            pic_bullet_id,
-            legacy,
-            indent,
-            tabs,
-            r_pr,
-            vanish,
-        },
-        has_explicit_start,
-    ))
-}
-
-fn parse_legacy_element(elem: &OoxmlElement) -> LegacyNumberingSpec {
-    let legacy = elem.wml_attr("legacy").is_some_and(on_off_str);
-    let legacy_space_pt = elem
-        .wml_attr("legacySpace")
-        .and_then(parse_twips_measure)
-        .filter(|&v| v >= 0)
-        .map_or(0.0, |tw| {
-            clamp_pt(Twips(tw).to_points().value()).min(MAX_LEVEL_INDENT_PT)
-        });
-    let legacy_indent_pt = elem
-        .wml_attr("legacyIndent")
-        .and_then(parse_twips_measure)
-        .map_or(0.0, |tw| {
-            clamp_signed_pt(Twips(tw).to_points().value())
-                .clamp(-MAX_LEVEL_INDENT_PT, MAX_LEVEL_INDENT_PT)
-        });
-    LegacyNumberingSpec {
-        legacy,
-        legacy_space_pt,
-        legacy_indent_pt,
-    }
-}
-
-fn apply_legacy_fallbacks(
-    leg: LegacyNumberingSpec,
-    suff: NumberingSuffix,
-    indent: &mut NumberingLevelIndent,
-    tabs: &mut Vec<ResolvedTabStop>,
-) {
-    if !indent.stated_left && !indent.stated_first_line_offset {
-        indent.left_pt = (leg.legacy_indent_pt + leg.legacy_space_pt)
-            .clamp(-MAX_LEVEL_INDENT_PT, MAX_LEVEL_INDENT_PT);
-        indent.stated_left = true;
-        if leg.legacy_space_pt > 0.0 {
-            indent.hanging_pt = leg.legacy_space_pt.min(MAX_LEVEL_INDENT_PT);
-            indent.stated_first_line_offset = true;
-        }
-    }
-    if tabs.is_empty() && suff == NumberingSuffix::Tab && leg.legacy_space_pt > 0.0 {
-        let pos = if indent.stated_left {
-            indent.left_pt
-        } else {
-            (leg.legacy_indent_pt + leg.legacy_space_pt)
-                .clamp(0.0, MAX_LEVEL_INDENT_PT)
-        };
-        if pos > 0.0 {
-            tabs.push(ResolvedTabStop {
-                position_pt: pos,
-                alignment: TabStopAlignment::Left,
-                leader: TabStopLeader::None,
-            });
-        }
-    }
-}
-
-fn parse_level_indent(p_pr: Option<&OoxmlElement>) -> NumberingLevelIndent {
-    let Some(ind) = p_pr.and_then(|p| find_wml_child(p, "ind")) else {
-        return NumberingLevelIndent::default();
-    };
-    let left_raw = ind
-        .wml_attr("left")
-        .or_else(|| ind.wml_attr("start"))
-        .and_then(parse_twips_measure);
-    let right_raw = ind
-        .wml_attr("right")
-        .or_else(|| ind.wml_attr("end"))
-        .and_then(parse_twips_measure);
-    let hanging_raw = ind
-        .wml_attr("hanging")
-        .and_then(parse_twips_measure)
-        .filter(|&v| v >= 0);
-    let first_line_raw = ind.wml_attr("firstLine").and_then(parse_twips_measure);
-
-    NumberingLevelIndent {
-        left_pt: left_raw.map_or(0.0, |tw| {
-            clamp_signed_pt(Twips(tw).to_points().value())
-                .clamp(-MAX_LEVEL_INDENT_PT, MAX_LEVEL_INDENT_PT)
-        }),
-        right_pt: right_raw.map_or(0.0, |tw| {
-            clamp_signed_pt(Twips(tw).to_points().value())
-                .clamp(-MAX_LEVEL_INDENT_PT, MAX_LEVEL_INDENT_PT)
-        }),
-        hanging_pt: hanging_raw.map_or(0.0, |tw| {
-            clamp_pt(Twips(tw).to_points().value()).min(MAX_LEVEL_INDENT_PT)
-        }),
-        first_line_pt: first_line_raw.map_or(0.0, |tw| {
-            clamp_signed_pt(Twips(tw).to_points().value())
-                .clamp(-MAX_LEVEL_INDENT_PT, MAX_LEVEL_INDENT_PT)
-        }),
-        stated_left: left_raw.is_some(),
-        stated_right: right_raw.is_some(),
-        stated_first_line_offset: hanging_raw.is_some() || first_line_raw.is_some(),
-    }
-}
-
-fn r_pr_is_vanish(r_pr: &[OoxmlProperty]) -> bool {
-    let mut vanish = false;
-    for prop in r_pr {
-        if prop.local_name == "vanish" {
-            vanish = prop.attributes.get("val").is_none_or(|v| on_off_str(v));
-        }
-    }
-    vanish
-}
-
-fn lvl_restart_trigger_ilvl(target_ilvl: u8, lvl_restart: Option<u32>) -> Option<u8> {
-    match lvl_restart {
-        Some(0) => None,
-        None => target_ilvl.checked_sub(1),
-        Some(trigger_one_based) => {
-            let trigger = trigger_one_based.saturating_sub(1);
-            if trigger >= u32::from(target_ilvl) {
-                None
-            } else {
-                Some(trigger as u8)
-            }
-        }
-    }
-}
-
-fn format_marker_text(
-    level: &NumberingLevel,
-    counters: &[u32; 9],
-    formats: &[NumberFormat; 9],
-    custom_formats: &[Option<String>; 9],
-    marker_run_style: &ResolvedRunStyle,
-) -> String {
-    if level.vanish {
-        return String::new();
-    }
-    if level.num_fmt == NumberFormat::Bullet && !contains_level_placeholder(&level.lvl_text) {
-        let mapped = remap_bullet_text(&level.lvl_text, marker_run_style.font_family.as_deref());
-        return mapped.chars().take(MAX_MARKER_TEXT_LENGTH).collect();
-    }
-    let effective_formats = if level.is_lgl {
-        let mut out = *formats;
-        for fmt in &mut out {
-            if *fmt != NumberFormat::Bullet && *fmt != NumberFormat::None {
-                *fmt = NumberFormat::Decimal;
-            }
-        }
-        out
-    } else {
-        *formats
-    };
-    let empty_customs: [Option<String>; 9] = Default::default();
-    let effective_customs = if level.is_lgl {
-        &empty_customs
-    } else {
-        custom_formats
-    };
-    expand_lvl_text(
-        &level.lvl_text,
-        counters,
-        &effective_formats,
-        effective_customs,
-    )
-}
-
-fn contains_level_placeholder(lvl_text: &str) -> bool {
-    let bytes = lvl_text.as_bytes();
-    bytes
-        .windows(2)
-        .any(|w| w[0] == b'%' && (b'1'..=b'9').contains(&w[1]))
-}
-
-fn remap_bullet_text(lvl_text: &str, font_family: Option<&str>) -> String {
-    let Some(family) = font_family else {
-        return lvl_text.to_owned();
-    };
-    let Some(encoding) = detect_symbol_encoding(family) else {
-        return lvl_text.to_owned();
-    };
-    lvl_text
-        .chars()
-        .map(|ch| remap_symbol_char(encoding, ch))
-        .collect()
-}
-
-fn expand_lvl_text(
-    lvl_text: &str,
-    counters: &[u32; 9],
-    formats: &[NumberFormat; 9],
-    custom_formats: &[Option<String>; 9],
-) -> String {
-    let mut out = String::new();
-    let mut chars = lvl_text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if out.chars().count() >= MAX_MARKER_TEXT_LENGTH {
-            break;
-        }
-        if ch == '%'
-            && let Some(&next) = chars.peek()
-            && ('1'..='9').contains(&next)
-        {
-            chars.next();
-            let lvl = (next as usize) - ('1' as usize);
-            let fmt = formats[lvl];
-            let piece = if fmt == NumberFormat::Bullet {
-                String::new()
-            } else {
-                fmt.format_value_with_custom(counters[lvl], custom_formats[lvl].as_deref())
-            };
-            for g in piece.chars() {
-                if out.chars().count() >= MAX_MARKER_TEXT_LENGTH {
-                    break;
-                }
-                out.push(g);
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn compute_explicit_numbering_tab_stop(level: &NumberingLevel) -> Option<f64> {
-    if level.suff != NumberingSuffix::Tab {
-        return None;
-    }
-    let explicit_stops = level
-        .tabs
-        .iter()
-        .filter(|t| !matches!(t.alignment, TabStopAlignment::Clear | TabStopAlignment::Bar))
-        .map(|t| t.position_pt);
-
-    if level.indent.hanging_pt > 0.0 {
-        let slot_start = level.indent.left_pt - level.indent.hanging_pt;
-        explicit_stops
-            .filter(|&pos| pos > slot_start)
-            .min_by(f64::total_cmp)
-    } else {
-        explicit_stops.min_by(f64::total_cmp)
-    }
-}
-
-fn compute_numbering_tab_stop(level: &NumberingLevel, uses_indent_tab_stop: bool) -> Option<f64> {
-    if level.suff != NumberingSuffix::Tab {
-        return None;
-    }
-    let explicit_stops = level
-        .tabs
-        .iter()
-        .filter(|t| !matches!(t.alignment, TabStopAlignment::Clear | TabStopAlignment::Bar))
-        .map(|t| t.position_pt);
-
-    if level.indent.hanging_pt > 0.0 {
-        let slot_start = level.indent.left_pt - level.indent.hanging_pt;
-        let nearest_past_slot = explicit_stops
-            .filter(|&pos| pos > slot_start)
-            .min_by(f64::total_cmp);
-        if uses_indent_tab_stop {
-            return Some(match nearest_past_slot {
-                Some(pos) if pos < level.indent.left_pt => pos,
-                _ => level.indent.left_pt,
-            });
-        }
-        return nearest_past_slot;
-    }
-
-    explicit_stops.min_by(f64::total_cmp)
-}
-
-fn format_chicago(value: u32) -> String {
-    const GLYPHS: [&str; 4] = ["*", "†", "‡", "§"];
-    if value == 0 {
-        return GLYPHS[0].to_owned();
-    }
-    let idx = ((value - 1) % 4) as usize;
-    let repeat = (((value - 1) / 4) + 1).min(8) as usize;
-    GLYPHS[idx].repeat(repeat)
-}
-
 const HANGUL_DIGITS: [&str; 10] = ["영", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
 const HANJA_DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
 const SINO_DIGITS: [&str; 10] = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
 
-fn format_ganada(value: u32) -> String {
-    if value == 0 {
-        return String::new();
-    }
-    const L_INDICES: [u32; 14] = [0, 2, 3, 5, 6, 7, 9, 11, 12, 14, 15, 16, 17, 18];
-    const V_INDICES: [u32; 6] = [0, 4, 8, 13, 18, 20];
-    let zero_based = (value - 1) as usize;
-    let l = L_INDICES[zero_based % L_INDICES.len()];
-    let v = V_INDICES[(zero_based / L_INDICES.len()) % V_INDICES.len()];
-    let code = 0xAC00 + (l * 21 + v) * 28;
-    char::from_u32(code).map_or_else(String::new, |ch| ch.to_string())
-}
-
-fn format_chosung(value: u32) -> String {
-    if value == 0 {
-        return String::new();
-    }
-    const JAMO: [&str; 14] = [
-        "ㄱ", "ㄴ", "ㄷ", "ㄹ", "ㅁ", "ㅂ", "ㅅ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
-    ];
-    let zero_based = (value - 1) as usize;
-    let glyph = JAMO[zero_based % JAMO.len()];
-    let repeat = ((zero_based / JAMO.len()) + 1).min(MAX_MARKER_TEXT_LENGTH);
-    glyph.repeat(repeat)
-}
-
-fn format_korean_digits(value: u32, table: &[&str; 10]) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() * 3);
-    for b in digits.bytes() {
-        out.push_str(table[usize::from(b - b'0')]);
-    }
-    out
-}
-
-fn format_korean_under_10000(n: u32) -> String {
-    const PLACES: [(u32, &str); 4] = [(1000, "천"), (100, "백"), (10, "십"), (1, "")];
-    let mut rem = n;
-    let mut out = String::new();
-    for (divisor, unit) in PLACES {
-        let digit = rem / divisor;
-        rem %= divisor;
-        if digit == 0 {
-            continue;
-        }
-        if digit > 1 || divisor == 1 {
-            out.push_str(SINO_DIGITS[digit as usize]);
-        }
-        out.push_str(unit);
-    }
-    out
-}
-
-fn format_korean_counting(value: u32) -> String {
-    if value == 0 {
-        return "영".to_owned();
-    }
-    const MYRIAD_UNITS: [&str; 3] = ["", "만", "억"];
-    let mut rem = value;
-    let mut parts: Vec<String> = Vec::new();
-    for (idx, unit) in MYRIAD_UNITS.iter().enumerate() {
-        if rem == 0 {
-            break;
-        }
-        let chunk = rem % 10_000;
-        rem /= 10_000;
-        if chunk == 0 {
-            continue;
-        }
-        let mut part = if idx == 1 && chunk == 1 {
-            String::new()
-        } else {
-            format_korean_under_10000(chunk)
-        };
-        part.push_str(unit);
-        parts.push(part);
-    }
-    parts.into_iter().rev().collect()
-}
-
-fn format_korean_legal(value: u32) -> String {
-    const NATIVE_ONES: [&str; 10] = [
-        "", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉",
-    ];
-    const NATIVE_TENS: [&str; 10] = [
-        "", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔",
-    ];
-    if value == 0 {
-        return "영".to_owned();
-    }
-    if value >= 100 {
-        return format_korean_counting(value);
-    }
-    let tens = (value / 10) as usize;
-    let ones = (value % 10) as usize;
-    format!("{}{}", NATIVE_TENS[tens], NATIVE_ONES[ones])
-}
-
-fn try_format_basic(fmt: NumberFormat, n: u32) -> Option<String> {
-    Some(match fmt {
-        NumberFormat::Decimal | NumberFormat::DecimalHalfWidth => n.to_string(),
-        NumberFormat::DecimalZero => {
-            if n < 10 {
-                format!("0{n}")
-            } else {
-                n.to_string()
-            }
-        }
-        NumberFormat::UpperRoman => format_upper_roman(n),
-        NumberFormat::LowerRoman => format_upper_roman(n).to_ascii_lowercase(),
-        NumberFormat::UpperLetter => format_upper_letter(n),
-        NumberFormat::LowerLetter => format_upper_letter(n).to_ascii_lowercase(),
-        NumberFormat::Ordinal => format_ordinal(n),
-        NumberFormat::CardinalText => capitalize_first(&cardinal_words(n)),
-        NumberFormat::OrdinalText => format_ordinal_text(n),
-        NumberFormat::Hex => format!("{n:X}"),
-        NumberFormat::Chicago => format_chicago(n),
-        NumberFormat::NumberInDash => format!("- {n} -"),
-        NumberFormat::Bullet | NumberFormat::None => String::new(),
-        _ => return None,
-    })
-}
-
-fn try_format_east_asian(fmt: NumberFormat, n: u32) -> Option<String> {
-    Some(match fmt {
-        NumberFormat::Ganada => format_ganada(n),
-        NumberFormat::Chosung => format_chosung(n),
-        NumberFormat::KoreanDigital => format_korean_digits(n, &HANGUL_DIGITS),
-        NumberFormat::KoreanDigital2 | NumberFormat::TaiwaneseDigital => {
-            format_korean_digits(n, &HANJA_DIGITS)
-        }
-        NumberFormat::KoreanCounting => format_korean_counting(n),
-        NumberFormat::KoreanLegal => format_korean_legal(n),
-        NumberFormat::Aiueo => format_cyclic_repeat(n, &AIUEO_HALF),
-        NumberFormat::AiueoFullWidth => format_cyclic_repeat(n, &AIUEO_FULL),
-        NumberFormat::Iroha => format_cyclic_repeat(n, &IROHA_HALF),
-        NumberFormat::IrohaFullWidth => format_cyclic_repeat(n, &IROHA_FULL),
-        NumberFormat::IdeographDigital => format_korean_digits(n, &IDEOGRAPH_DIGITS),
-        NumberFormat::JapaneseCounting | NumberFormat::JapaneseDigitalTenThousand => {
-            format_cjk_counting(n, &JAPANESE_COUNTING)
-        }
-        NumberFormat::JapaneseLegal => format_cjk_counting(n, &JAPANESE_LEGAL),
-        NumberFormat::ChineseCounting | NumberFormat::ChineseCountingThousand => {
-            format_cjk_counting(n, &CHINESE_SIMPLIFIED)
-        }
-        NumberFormat::ChineseLegalSimplified => format_cjk_counting(n, &CHINESE_LEGAL_SIMPLIFIED),
-        NumberFormat::TaiwaneseCounting | NumberFormat::TaiwaneseCountingThousand => {
-            format_cjk_counting(n, &TAIWANESE_TRADITIONAL)
-        }
-        NumberFormat::IdeographLegalTraditional => {
-            format_cjk_counting(n, &TAIWANESE_LEGAL_TRADITIONAL)
-        }
-        NumberFormat::IdeographTraditional => format_cyclic_wrap(n, &IDEOGRAPH_TRADITIONAL),
-        NumberFormat::IdeographZodiac => format_cyclic_wrap(n, &IDEOGRAPH_ZODIAC),
-        NumberFormat::IdeographZodiacTraditional => format_sexagenary_cycle(n),
-        _ => return None,
-    })
-}
-
-fn try_format_regional_and_text(fmt: NumberFormat, n: u32) -> Option<String> {
-    Some(match fmt {
-        NumberFormat::Hebrew1 => format_hebrew1(n),
-        NumberFormat::Hebrew2 => format_cyclic_repeat(n, &HEBREW_22),
-        NumberFormat::ArabicAlpha => format_cyclic_repeat(n, &ARABIC_ALPHA_28),
-        NumberFormat::ArabicAbjad => format_cyclic_repeat(n, &ARABIC_ABJAD_28),
-        NumberFormat::HindiVowels => format_cyclic_repeat(n, &HINDI_VOWELS),
-        NumberFormat::HindiConsonants => format_cyclic_repeat(n, &HINDI_CONSONANTS),
-        NumberFormat::HindiNumbers => format_korean_digits(n, &HINDI_DIGITS),
-        NumberFormat::HindiCounting => format_hindi_counting(n),
-        NumberFormat::ThaiLetters => format_cyclic_repeat(n, &THAI_CONSONANTS),
-        NumberFormat::ThaiNumbers => format_korean_digits(n, &THAI_DIGITS),
-        NumberFormat::ThaiCounting => format_thai_counting(n),
-        NumberFormat::VietnameseCounting => format_vietnamese_counting(n),
-        NumberFormat::RussianLower => format_cyclic_repeat(n, &RUSSIAN_LOWER),
-        NumberFormat::RussianUpper => format_cyclic_repeat(n, &RUSSIAN_UPPER),
-        NumberFormat::Bulgarian => format_cyclic_repeat(n, &BULGARIAN_LOWER),
-        NumberFormat::BahtText => format!("{}บาทถ้วน", format_thai_counting(n)),
-        NumberFormat::DollarText => format!("{} and 00/100", capitalize_first(&cardinal_words(n))),
-        _ => return None,
-    })
-}
-
-fn try_format_enclosed_or_custom(
-    fmt: NumberFormat,
-    n: u32,
-    custom_format: Option<&str>,
-) -> Option<String> {
-    Some(match fmt {
-        NumberFormat::DecimalFullWidth | NumberFormat::DecimalFullWidth2 => format_fullwidth(n),
-        NumberFormat::DecimalEnclosedCircle => format_enclosed_circle(n, 50),
-        NumberFormat::DecimalEnclosedCircleChinese => format_enclosed_circle(n, 20),
-        NumberFormat::DecimalEnclosedFullstop => format_enclosed_range(n, 0x2488, 20, |v| {
-            format!("{v}.")
-        }),
-        NumberFormat::DecimalEnclosedParen => format_enclosed_range(n, 0x2474, 20, |v| {
-            format!("({v})")
-        }),
-        NumberFormat::IdeographEnclosedCircle => {
-            if (1..=10).contains(&n) {
-                ENCLOSED_IDEOGRAPHS[(n - 1) as usize].to_owned()
-            } else {
-                n.to_string()
-            }
-        }
-        NumberFormat::Custom => match custom_format {
-            Some(spec) => format_custom_value(n, spec),
-            None => n.to_string(),
-        },
-        _ => return None,
-    })
-}
-
-fn format_cyclic_repeat(value: u32, table: &[&str]) -> String {
-    if value == 0 || table.is_empty() {
-        return String::new();
-    }
-    let idx = (value - 1) as usize;
-    let glyph = table[idx % table.len()];
-    let repeat = ((idx / table.len()) + 1).min(MAX_MARKER_TEXT_LENGTH);
-    glyph.repeat(repeat)
-}
-
-fn format_cyclic_wrap(value: u32, table: &[&str]) -> String {
-    if value == 0 || table.is_empty() {
-        return String::new();
-    }
-    table[((value - 1) as usize) % table.len()].to_owned()
-}
-
-fn format_sexagenary_cycle(value: u32) -> String {
-    if value == 0 {
-        return String::new();
-    }
-    let idx = (value - 1) as usize;
-    format!(
-        "{}{}",
-        IDEOGRAPH_TRADITIONAL[idx % IDEOGRAPH_TRADITIONAL.len()],
-        IDEOGRAPH_ZODIAC[idx % IDEOGRAPH_ZODIAC.len()]
-    )
-}
-
 const IDEOGRAPH_DIGITS: [&str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-const IDEOGRAPH_TRADITIONAL: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+const IDEOGRAPH_TRADITIONAL: [&str; 10] =
+    ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
 const IDEOGRAPH_ZODIAC: [&str; 12] = [
     "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥",
 ];
-const ENCLOSED_IDEOGRAPHS: [&str; 10] = ["㊀", "㊁", "㊂", "㊃", "㊄", "㊅", "㊆", "㊇", "㊈", "㊉"];
+const ENCLOSED_IDEOGRAPHS: [&str; 10] =
+    ["㊀", "㊁", "㊂", "㊃", "㊄", "㊅", "㊆", "㊇", "㊈", "㊉"];
 
 const AIUEO_HALF: [&str; 46] = [
-    "ｱ", "ｲ", "ｳ", "ｴ", "ｵ", "ｶ", "ｷ", "ｸ", "ｹ", "ｺ", "ｻ", "ｼ", "ｽ", "ｾ", "ｿ", "ﾀ", "ﾁ", "ﾂ",
-    "ﾃ", "ﾄ", "ﾅ", "ﾆ", "ﾇ", "ﾈ", "ﾉ", "ﾊ", "ﾋ", "ﾌ", "ﾍ", "ﾎ", "ﾏ", "ﾐ", "ﾑ", "ﾒ", "ﾓ", "ﾔ",
-    "ﾕ", "ﾖ", "ﾗ", "ﾘ", "ﾙ", "ﾚ", "ﾛ", "ﾜ", "ｦ", "ﾝ",
+    "ｱ", "ｲ", "ｳ", "ｴ", "ｵ", "ｶ", "ｷ", "ｸ", "ｹ", "ｺ", "ｻ", "ｼ", "ｽ", "ｾ", "ｿ", "ﾀ", "ﾁ", "ﾂ", "ﾃ",
+    "ﾄ", "ﾅ", "ﾆ", "ﾇ", "ﾈ", "ﾉ", "ﾊ", "ﾋ", "ﾌ", "ﾍ", "ﾎ", "ﾏ", "ﾐ", "ﾑ", "ﾒ", "ﾓ", "ﾔ", "ﾕ", "ﾖ",
+    "ﾗ", "ﾘ", "ﾙ", "ﾚ", "ﾛ", "ﾜ", "ｦ", "ﾝ",
 ];
 const AIUEO_FULL: [&str; 46] = [
-    "ア", "イ", "ウ", "エ", "オ", "カ", "キ", "ク", "ケ", "コ", "サ", "シ", "ス", "セ", "ソ", "タ", "チ", "ツ",
-    "テ", "ト", "ナ", "ニ", "ヌ", "ネ", "ノ", "ハ", "ヒ", "フ", "ヘ", "ホ", "マ", "ミ", "ム", "メ", "モ", "ヤ",
-    "ユ", "ヨ", "ラ", "リ", "ル", "レ", "ロ", "ワ", "ヲ", "ン",
+    "ア", "イ", "ウ", "エ", "オ", "カ", "キ", "ク", "ケ", "コ", "サ", "シ", "ス", "セ", "ソ", "タ",
+    "チ", "ツ", "テ", "ト", "ナ", "ニ", "ヌ", "ネ", "ノ", "ハ", "ヒ", "フ", "ヘ", "ホ", "マ", "ミ",
+    "ム", "メ", "モ", "ヤ", "ユ", "ヨ", "ラ", "リ", "ル", "レ", "ロ", "ワ", "ヲ", "ン",
 ];
 const IROHA_HALF: [&str; 47] = [
-    "ｲ", "ﾛ", "ﾊ", "ﾆ", "ﾎ", "ﾍ", "ﾄ", "ﾁ", "ﾘ", "ﾇ", "ﾙ", "ｦ", "ﾜ", "ｶ", "ﾖ", "ﾀ", "ﾚ", "ｿ",
-    "ﾂ", "ﾈ", "ﾅ", "ﾗ", "ﾑ", "ｳ", "ｲ", "ﾉ", "ｵ", "ｸ", "ﾔ", "ﾏ", "ｹ", "ﾌ", "ｺ", "ｴ", "ﾃ", "ｱ",
-    "ｻ", "ｷ", "ﾕ", "ﾒ", "ﾐ", "ｼ", "ｴ", "ﾋ", "ﾓ", "ｾ", "ｽ",
+    "ｲ", "ﾛ", "ﾊ", "ﾆ", "ﾎ", "ﾍ", "ﾄ", "ﾁ", "ﾘ", "ﾇ", "ﾙ", "ｦ", "ﾜ", "ｶ", "ﾖ", "ﾀ", "ﾚ", "ｿ", "ﾂ",
+    "ﾈ", "ﾅ", "ﾗ", "ﾑ", "ｳ", "ｲ", "ﾉ", "ｵ", "ｸ", "ﾔ", "ﾏ", "ｹ", "ﾌ", "ｺ", "ｴ", "ﾃ", "ｱ", "ｻ", "ｷ",
+    "ﾕ", "ﾒ", "ﾐ", "ｼ", "ｴ", "ﾋ", "ﾓ", "ｾ", "ｽ",
 ];
 const IROHA_FULL: [&str; 47] = [
-    "イ", "ロ", "ハ", "ニ", "ホ", "ヘ", "ト", "チ", "リ", "ヌ", "ル", "ヲ", "ワ", "カ", "ヨ", "タ", "レ", "ソ",
-    "ツ", "ネ", "ナ", "ラ", "ム", "ウ", "ヰ", "ノ", "オ", "ク", "ヤ", "マ", "ケ", "フ", "コ", "エ", "テ", "ア",
-    "サ", "キ", "ユ", "メ", "ミ", "シ", "ヱ", "ヒ", "モ", "セ", "ス",
+    "イ", "ロ", "ハ", "ニ", "ホ", "ヘ", "ト", "チ", "リ", "ヌ", "ル", "ヲ", "ワ", "カ", "ヨ", "タ",
+    "レ", "ソ", "ツ", "ネ", "ナ", "ラ", "ム", "ウ", "ヰ", "ノ", "オ", "ク", "ヤ", "マ", "ケ", "フ",
+    "コ", "エ", "テ", "ア", "サ", "キ", "ユ", "メ", "ミ", "シ", "ヱ", "ヒ", "モ", "セ", "ス",
 ];
 
 struct CjkProfile {
@@ -1872,395 +648,150 @@ const TAIWANESE_LEGAL_TRADITIONAL: CjkProfile = CjkProfile {
     use_interior_zero: true,
 };
 
-fn format_cjk_under_10000(n: u32, p: &CjkProfile, allow_omit_ten: bool) -> String {
-    let places = [
-        (1000, p.thousand, p.omit_one_on_higher),
-        (100, p.hundred, p.omit_one_on_higher),
-        (10, p.ten, allow_omit_ten && p.omit_one_on_ten && n < 20),
-        (1, "", false),
-    ];
-    let mut rem = n;
-    let mut out = String::new();
-    let mut pending_zero = false;
-    for (div, unit, omit_one) in places {
-        let d = rem / div;
-        rem %= div;
-        if d == 0 {
-            if p.use_interior_zero && !out.is_empty() {
-                pending_zero = true;
-            }
-            continue;
-        }
-        if pending_zero {
-            out.push_str(p.digits[0]);
-            pending_zero = false;
-        }
-        if d > 1 || !omit_one {
-            out.push_str(p.digits[d as usize]);
-        }
-        out.push_str(unit);
-    }
-    out
-}
-
-fn format_cjk_counting(value: u32, p: &CjkProfile) -> String {
-    if value == 0 {
-        return p.digits[0].to_owned();
-    }
-    if value < 10_000 {
-        return format_cjk_under_10000(value, p, true);
-    }
-    let yi = value / 100_000_000;
-    let wan = (value % 100_000_000) / 10_000;
-    let lo = value % 10_000;
-    let mut out = String::new();
-    if yi > 0 {
-        out.push_str(&format_cjk_under_10000(yi, p, true));
-        out.push_str(p.yi);
-    }
-    if wan > 0 {
-        if yi > 0 && p.use_interior_zero && wan < 1000 {
-            out.push_str(p.digits[0]);
-        }
-        out.push_str(&format_cjk_under_10000(wan, p, yi == 0));
-        out.push_str(p.wan);
-    }
-    if lo > 0 {
-        if p.use_interior_zero && lo < 1000 {
-            out.push_str(p.digits[0]);
-        }
-        out.push_str(&format_cjk_under_10000(lo, p, !p.use_interior_zero));
-    }
-    out
-}
-
 const HEBREW_22: [&str; 22] = [
-    "א", "ב", "ג", "ד", "ה", "ו", "ז", "ח", "ט", "י", "כ", "ל", "מ", "נ", "ס", "ע", "פ", "צ",
-    "ק", "ר", "ש", "ת",
+    "א", "ב", "ג", "ד", "ה", "ו", "ז", "ח", "ט", "י", "כ", "ל", "מ", "נ", "ס", "ע", "פ", "צ", "ק",
+    "ר", "ש", "ת",
 ];
-
-fn format_hebrew1(value: u32) -> String {
-    if value == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let thousands = value / 1000;
-    let rem = value % 1000;
-    if thousands > 0 {
-        out.push_str(&format_hebrew_under_1000(thousands));
-        out.push('\'');
-    }
-    if rem > 0 {
-        out.push_str(&format_hebrew_under_1000(rem));
-    }
-    out
-}
-
-fn format_hebrew_under_1000(value: u32) -> String {
-    const ONES: [&str; 10] = ["", "א", "ב", "ג", "ד", "ה", "ו", "ז", "ח", "ט"];
-    const TENS: [&str; 10] = ["", "י", "כ", "ל", "מ", "נ", "ס", "ע", "פ", "צ"];
-    const HUNDREDS: [&str; 10] = ["", "ק", "ר", "ש", "ת", "תק", "תר", "תש", "תת", "תתק"];
-    let mut n = value;
-    let mut out = String::new();
-    while n >= 1000 {
-        out.push('ת');
-        n -= 400;
-    }
-    let h = (n / 100) as usize;
-    let rem = n % 100;
-    out.push_str(HUNDREDS[h]);
-    if rem == 15 {
-        out.push_str("טו");
-    } else if rem == 16 {
-        out.push_str("טז");
-    } else {
-        out.push_str(TENS[(rem / 10) as usize]);
-        out.push_str(ONES[(rem % 10) as usize]);
-    }
-    out
-}
 
 const ARABIC_ALPHA_28: [&str; 28] = [
-    "أ", "ب", "ت", "ث", "ج", "ح", "خ", "د", "ذ", "ر", "ز", "س", "ش", "ص", "ض", "ط", "ظ", "ع",
-    "غ", "ف", "ق", "ك", "ل", "م", "ن", "ه", "و", "ي",
+    "أ", "ب", "ت", "ث", "ج", "ح", "خ", "د", "ذ", "ر", "ز", "س", "ش", "ص", "ض", "ط", "ظ", "ع", "غ",
+    "ف", "ق", "ك", "ل", "م", "ن", "ه", "و", "ي",
 ];
 const ARABIC_ABJAD_28: [&str; 28] = [
-    "أ", "ب", "ج", "د", "ه", "و", "ز", "ح", "ط", "ي", "ك", "ل", "م", "ن", "س", "ع", "ف", "ص",
-    "ق", "ر", "ش", "ت", "ث", "خ", "ذ", "ض", "ظ", "غ",
+    "أ", "ب", "ج", "د", "ه", "و", "ز", "ح", "ط", "ي", "ك", "ل", "م", "ن", "س", "ع", "ف", "ص", "ق",
+    "ر", "ش", "ت", "ث", "خ", "ذ", "ض", "ظ", "غ",
 ];
 
 const HINDI_VOWELS: [&str; 13] = [
     "अ", "आ", "इ", "ई", "उ", "ऊ", "ऋ", "ए", "ऐ", "ओ", "औ", "अं", "अः",
 ];
 const HINDI_CONSONANTS: [&str; 33] = [
-    "क", "ख", "ग", "घ", "ङ", "च", "छ", "ज", "झ", "ञ", "ट", "ठ", "ड", "ढ", "ण", "त", "थ", "द",
-    "ध", "न", "प", "फ", "ब", "भ", "म", "य", "र", "ल", "व", "श", "ष", "स", "ह",
+    "क", "ख", "ग", "घ", "ङ", "च", "छ", "ज", "झ", "ञ", "ट", "ठ", "ड", "ढ", "ण", "त", "थ", "द", "ध",
+    "न", "प", "फ", "ब", "भ", "म", "य", "र", "ल", "व", "श", "ष", "स", "ह",
 ];
 const HINDI_DIGITS: [&str; 10] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"];
 const HINDI_UNDER_100: [&str; 100] = [
-    "शून्य", "एक", "दो", "तीन", "चार", "पाँच", "छह", "सात", "आठ", "नौ",
-    "दस", "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह", "सोलह", "सत्रह", "अठारह", "उन्नीस",
-    "बीस", "इक्कीस", "बाईस", "तेईस", "चौबीस", "पच्चीस", "छब्बीस", "सत्ताईस", "अट्ठाईस", "उनतीस",
-    "तीस", "इकतीस", "बत्तीस", "तैंतीस", "चौंतीस", "पैंतीस", "छत्तीस", "सैंतीस", "अड़तीस", "उनतालीस",
-    "चालीस", "इकतालीस", "बयालीस", "तैंतालीस", "चवालीस", "पैंतालीस", "छयालीस", "सैंतालीस", "अड़तालीस", "उनचास",
-    "पचास", "इक्यावन", "बावन", "तिरेपन", "चौवन", "पचपन", "छप्पन", "सत्तावन", "अट्ठावन", "उनसठ",
-    "साठ", "इकसठ", "बासठ", "तिरेसठ", "चौंसठ", "पैंसठ", "छियासठ", "सड़सठ", "अड़सठ", "उनहत्तर",
-    "सत्तर", "इकहत्तर", "बहत्तर", "तिहत्तर", "चौहत्तर", "पचहत्तर", "छहत्तर", "सतहत्तर", "अठहत्तर", "उनासी",
-    "अस्सी", "इक्यासी", "बयासी", "तिरासी", "चौरासी", "पचासी", "छियासी", "सत्तासी", "अट्ठासी", "नवासी",
-    "नब्बे", "इक्यानवे", "बानवे", "तिरानवे", "चौरानवे", "पचानवे", "छियानवे", "सत्तानवे", "अट्ठानवे", "निन्यानवे",
+    "शून्य",
+    "एक",
+    "दो",
+    "तीन",
+    "चार",
+    "पाँच",
+    "छह",
+    "सात",
+    "आठ",
+    "नौ",
+    "दस",
+    "ग्यारह",
+    "बारह",
+    "तेरह",
+    "चौदह",
+    "पंद्रह",
+    "सोलह",
+    "सत्रह",
+    "अठारह",
+    "उन्नीस",
+    "बीस",
+    "इक्कीस",
+    "बाईस",
+    "तेईस",
+    "चौबीस",
+    "पच्चीस",
+    "छब्बीस",
+    "सत्ताईस",
+    "अट्ठाईस",
+    "उनतीस",
+    "तीस",
+    "इकतीस",
+    "बत्तीस",
+    "तैंतीस",
+    "चौंतीस",
+    "पैंतीस",
+    "छत्तीस",
+    "सैंतीस",
+    "अड़तीस",
+    "उनतालीस",
+    "चालीस",
+    "इकतालीस",
+    "बयालीस",
+    "तैंतालीस",
+    "चवालीस",
+    "पैंतालीस",
+    "छयालीस",
+    "सैंतालीस",
+    "अड़तालीस",
+    "उनचास",
+    "पचास",
+    "इक्यावन",
+    "बावन",
+    "तिरेपन",
+    "चौवन",
+    "पचपन",
+    "छप्पन",
+    "सत्तावन",
+    "अट्ठावन",
+    "उनसठ",
+    "साठ",
+    "इकसठ",
+    "बासठ",
+    "तिरेसठ",
+    "चौंसठ",
+    "पैंसठ",
+    "छियासठ",
+    "सड़सठ",
+    "अड़सठ",
+    "उनहत्तर",
+    "सत्तर",
+    "इकहत्तर",
+    "बहत्तर",
+    "तिहत्तर",
+    "चौहत्तर",
+    "पचहत्तर",
+    "छहत्तर",
+    "सतहत्तर",
+    "अठहत्तर",
+    "उनासी",
+    "अस्सी",
+    "इक्यासी",
+    "बयासी",
+    "तिरासी",
+    "चौरासी",
+    "पचासी",
+    "छियासी",
+    "सत्तासी",
+    "अट्ठासी",
+    "नवासी",
+    "नब्बे",
+    "इक्यानवे",
+    "बानवे",
+    "तिरानवे",
+    "चौरानवे",
+    "पचानवे",
+    "छियानवे",
+    "सत्तानवे",
+    "अट्ठानवे",
+    "निन्यानवे",
 ];
 
-fn format_hindi_counting(value: u32) -> String {
-    if value < 100 {
-        return HINDI_UNDER_100[value as usize].to_owned();
-    }
-    const UNITS: [(u32, &str); 3] = [(100_000, "लाख"), (1_000, "हज़ार"), (100, "सौ")];
-    let mut rem = value;
-    let mut parts: Vec<String> = Vec::new();
-    for (div, label) in UNITS {
-        let q = rem / div;
-        rem %= div;
-        if q > 0 {
-            parts.push(format!("{} {label}", format_hindi_counting(q)));
-        }
-    }
-    if rem > 0 {
-        parts.push(HINDI_UNDER_100[rem as usize].to_owned());
-    }
-    parts.join(" ")
-}
-
 const THAI_CONSONANTS: [&str; 44] = [
-    "ก", "ข", "ฃ", "ค", "ฅ", "ฆ", "ง", "จ", "ฉ", "ช", "ซ", "ฌ", "ญ", "ฎ", "ฏ", "ฐ", "ฑ", "ฒ",
-    "ณ", "ด", "ต", "ถ", "ท", "ธ", "น", "บ", "ป", "ผ", "ฝ", "พ", "ฟ", "ภ", "ม", "ย", "ร", "ล",
-    "ว", "ศ", "ษ", "ส", "ห", "ฬ", "อ", "ฮ",
+    "ก", "ข", "ฃ", "ค", "ฅ", "ฆ", "ง", "จ", "ฉ", "ช", "ซ", "ฌ", "ญ", "ฎ", "ฏ", "ฐ", "ฑ", "ฒ", "ณ",
+    "ด", "ต", "ถ", "ท", "ธ", "น", "บ", "ป", "ผ", "ฝ", "พ", "ฟ", "ภ", "ม", "ย", "ร", "ล", "ว", "ศ",
+    "ษ", "ส", "ห", "ฬ", "อ", "ฮ",
 ];
 const THAI_DIGITS: [&str; 10] = ["๐", "๑", "๒", "๓", "๔", "๕", "๖", "๗", "๘", "๙"];
 
-fn format_thai_counting(value: u32) -> String {
-    const DIGITS: [&str; 10] = [
-        "", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า",
-    ];
-    const PLACES: [&str; 6] = ["", "สิบ", "ร้อย", "พัน", "หมื่น", "แสน"];
-    if value == 0 {
-        return "ศูนย์".to_owned();
-    }
-    let digits: Vec<usize> = value
-        .to_string()
-        .bytes()
-        .map(|b| usize::from(b - b'0'))
-        .collect();
-    let len = digits.len();
-    let mut out = String::new();
-    for (i, &d) in digits.iter().enumerate() {
-        let pos = len - 1 - i;
-        if d == 0 {
-            continue;
-        }
-        if pos == 0 && d == 1 && len > 1 {
-            out.push_str("เอ็ด");
-        } else if pos == 1 && d == 2 {
-            out.push_str("ยี่");
-        } else if pos == 1 && d == 1 {
-            // Omit "หนึ่ง" before "สิบ".
-        } else {
-            out.push_str(DIGITS[d]);
-        }
-        out.push_str(PLACES[pos.min(PLACES.len() - 1)]);
-    }
-    out
-}
-
-fn format_vietnamese_under_1000(n: u32, force_hundreds: bool) -> String {
-    const DIGITS: [&str; 10] = [
-        "không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín",
-    ];
-    let h = (n / 100) as usize;
-    let t = ((n / 10) % 10) as usize;
-    let o = (n % 10) as usize;
-    let mut parts: Vec<&str> = Vec::new();
-    if h > 0 || force_hundreds {
-        parts.push(DIGITS[h]);
-        parts.push("trăm");
-    }
-    if t == 0 && o > 0 && (h > 0 || force_hundreds) {
-        parts.push("lẻ");
-    } else if t == 1 {
-        parts.push("mười");
-    } else if t >= 2 {
-        parts.push(DIGITS[t]);
-        parts.push("mươi");
-    }
-    if o > 0 {
-        let ones_word = match (t, o) {
-            (2.., 1) => "mốt",
-            (1.., 5) => "lăm",
-            _ => DIGITS[o],
-        };
-        parts.push(ones_word);
-    }
-    parts.join(" ")
-}
-
-fn format_vietnamese_counting(value: u32) -> String {
-    if value == 0 {
-        return "không".to_owned();
-    }
-    let hi = value / 1_000;
-    let lo = value % 1_000;
-    if hi == 0 {
-        return format_vietnamese_under_1000(lo, false);
-    }
-    let mut out = format!("{} nghìn", format_vietnamese_under_1000(hi, false));
-    if lo > 0 {
-        out.push(' ');
-        out.push_str(&format_vietnamese_under_1000(lo, true));
-    }
-    out
-}
-
 const RUSSIAN_LOWER: [&str; 28] = [
-    "а", "б", "в", "г", "д", "е", "ж", "з", "и", "к", "л", "м", "н", "о", "п", "р", "с", "т",
-    "у", "ф", "х", "ц", "ч", "ш", "щ", "э", "ю", "я",
+    "а", "б", "в", "г", "д", "е", "ж", "з", "и", "к", "л", "м", "н", "о", "п", "р", "с", "т", "у",
+    "ф", "х", "ц", "ч", "ш", "щ", "э", "ю", "я",
 ];
 const RUSSIAN_UPPER: [&str; 28] = [
-    "А", "Б", "В", "Г", "Д", "Е", "Ж", "З", "И", "К", "Л", "М", "Н", "О", "П", "Р", "С", "Т",
-    "У", "Ф", "Х", "Ц", "Ч", "Ш", "Щ", "Э", "Ю", "Я",
+    "А", "Б", "В", "Г", "Д", "Е", "Ж", "З", "И", "К", "Л", "М", "Н", "О", "П", "Р", "С", "Т", "У",
+    "Ф", "Х", "Ц", "Ч", "Ш", "Щ", "Э", "Ю", "Я",
 ];
 const BULGARIAN_LOWER: [&str; 30] = [
-    "а", "б", "в", "г", "д", "е", "ж", "з", "и", "й", "к", "л", "м", "н", "о", "п", "р", "с",
-    "т", "у", "ф", "х", "ц", "ч", "ш", "щ", "ъ", "ь", "ю", "я",
+    "а", "б", "в", "г", "д", "е", "ж", "з", "и", "й", "к", "л", "м", "н", "о", "п", "р", "с", "т",
+    "у", "ф", "х", "ц", "ч", "ш", "щ", "ъ", "ь", "ю", "я",
 ];
-
-fn format_fullwidth(value: u32) -> String {
-    value
-        .to_string()
-        .bytes()
-        .filter_map(|b| char::from_u32(0xFF10 + u32::from(b - b'0')))
-        .collect()
-}
-
-fn format_enclosed_circle(value: u32, max_circled: u32) -> String {
-    if value == 0 {
-        return "⓪".to_owned();
-    }
-    if value <= 20 && value <= max_circled {
-        return char::from_u32(0x2460 + value - 1)
-            .map_or_else(|| value.to_string(), |c| c.to_string());
-    }
-    if (21..=35).contains(&value) && value <= max_circled {
-        return char::from_u32(0x3251 + value - 21)
-            .map_or_else(|| value.to_string(), |c| c.to_string());
-    }
-    if (36..=50).contains(&value) && value <= max_circled {
-        return char::from_u32(0x32B1 + value - 36)
-            .map_or_else(|| value.to_string(), |c| c.to_string());
-    }
-    value.to_string()
-}
-
-fn format_enclosed_range(
-    value: u32,
-    base_cp: u32,
-    max_val: u32,
-    fallback: impl FnOnce(u32) -> String,
-) -> String {
-    if (1..=max_val).contains(&value) {
-        char::from_u32(base_cp + value - 1)
-            .map_or_else(|| value.to_string(), |c| c.to_string())
-    } else {
-        fallback(value)
-    }
-}
-
-fn format_custom_value(value: u32, spec: &str) -> String {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        return value.to_string();
-    }
-    if let Some(mapped) = format_custom_sample_sequence(value, trimmed) {
-        return mapped.chars().take(MAX_MARKER_TEXT_LENGTH).collect();
-    }
-    if let Some(formatted) = format_custom_numeric_mask(value, trimmed) {
-        return formatted.chars().take(MAX_MARKER_TEXT_LENGTH).collect();
-    }
-    value.to_string()
-}
-
-fn format_custom_sample_sequence(value: u32, trimmed: &str) -> Option<String> {
-    let direct = match trimmed {
-        "1, 2, 3, ..." => Some(NumberFormat::Decimal.format_value(value)),
-        "I, II, III, ..." => Some(NumberFormat::UpperRoman.format_value(value)),
-        "i, ii, iii, ..." => Some(NumberFormat::LowerRoman.format_value(value)),
-        "A, B, C, ..." => Some(NumberFormat::UpperLetter.format_value(value)),
-        "a, b, c, ..." => Some(NumberFormat::LowerLetter.format_value(value)),
-        "1st, 2nd, 3rd, ..." => Some(NumberFormat::Ordinal.format_value(value)),
-        "One, Two, Three, ..." => Some(NumberFormat::CardinalText.format_value(value)),
-        "First, Second, Third, ..." => Some(NumberFormat::OrdinalText.format_value(value)),
-        _ => None,
-    };
-    if direct.is_some() {
-        return direct;
-    }
-    if trimmed.contains(',')
-        && let Some((first, _)) = trimmed.split_once(',')
-    {
-        let tok = first.trim();
-        if !tok.is_empty() && tok.bytes().all(|b| b.is_ascii_digit()) && tok.starts_with('0') {
-            let width = tok.len().min(16);
-            return Some(format!("{value:0>width$}"));
-        }
-    }
-    None
-}
-
-fn format_custom_numeric_mask(value: u32, spec: &str) -> Option<String> {
-    let first_ph = spec.find(['0', '#'])?;
-    let last_ph = spec.rfind(['0', '#'])?;
-    let prefix = &spec[..first_ph];
-    let core = &spec[first_ph..=last_ph];
-    let suffix = &spec[last_ph + 1..];
-
-    let use_commas = core.contains(',');
-    let (int_pat, frac_pat) = core.split_once('.').unwrap_or((core, ""));
-    let min_int_digits = int_pat.chars().filter(|&c| c == '0').count().min(16);
-    let decimals = frac_pat
-        .chars()
-        .filter(|&c| c == '0' || c == '#')
-        .count()
-        .min(6);
-
-    let mut int_str = if min_int_digits > 0 {
-        format!("{value:0>min_int_digits$}")
-    } else {
-        value.to_string()
-    };
-    if use_commas {
-        int_str = insert_commas_ascii(&int_str);
-    }
-    let mut out = String::with_capacity(prefix.len() + int_str.len() + decimals + suffix.len() + 1);
-    out.push_str(prefix);
-    out.push_str(&int_str);
-    if decimals > 0 {
-        out.push('.');
-        for _ in 0..decimals {
-            out.push('0');
-        }
-    }
-    out.push_str(suffix);
-    Some(out)
-}
-
-fn insert_commas_ascii(digits: &str) -> String {
-    let mut rev = String::with_capacity(digits.len() + digits.len() / 3);
-    for (idx, ch) in digits.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            rev.push(',');
-        }
-        rev.push(ch);
-    }
-    rev.chars().rev().collect()
-}
 
 #[cfg(test)]
 mod tests;

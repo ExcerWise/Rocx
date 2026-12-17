@@ -22,8 +22,8 @@ use crate::updater::{
 };
 
 use super::{
-    DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, dialog_footer_close_only, error_banner, fmt_key,
-    run_on_workspace_window, scrollable_dialog_body,
+    DIALOG_SCROLLBAR_GUTTER_PX, close_active_modal, dialog_footer_close_only, error_banner,
+    fmt_key, run_on_workspace_window, scrollable_dialog_body,
 };
 
 /// Active phase displayed inside [`ActiveDialog::UpdateCheck`].
@@ -127,9 +127,7 @@ pub(super) fn build_update_check_dialog(
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
     match &ws.dialog_host.update.phase {
-        UpdateDialogPhase::Idle | UpdateDialogPhase::Checking => {
-            build_checking_view(weak, cat, cx)
-        }
+        UpdateDialogPhase::Idle | UpdateDialogPhase::Checking => build_checking_view(weak, cat, cx),
         UpdateDialogPhase::UpToDate { current_version } => {
             build_up_to_date_view(current_version, weak, cat, cx)
         }
@@ -175,7 +173,12 @@ fn build_checking_view(
 ) -> (Vec<AnyElement>, AnyElement) {
     let body = vec![scrollable_dialog_body(
         "update-checking-scroll",
-        vec![label_line(cat.translate("update.checking"), false, false, cx)],
+        vec![label_line(
+            cat.translate("update.checking"),
+            false,
+            false,
+            cx,
+        )],
     )];
     let footer = dialog_footer_close_only(cat, cx, move |window, app| {
         let _ = weak.update(app, |view, cx| close_active_modal(view, window, cx));
@@ -271,7 +274,12 @@ fn build_release_notes_box(notes: &str, cat: &Catalog, cx: &App) -> AnyElement {
     v_flex()
         .w_full()
         .gap_1()
-        .child(label_line(cat.translate("update.releaseNotes"), true, false, cx))
+        .child(label_line(
+            cat.translate("update.releaseNotes"),
+            true,
+            false,
+            cx,
+        ))
         .child(
             div()
                 .w_full()

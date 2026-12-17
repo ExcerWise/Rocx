@@ -100,6 +100,14 @@ cargo run -p xtask -- dist
 cargo run --release -p xtask -- fidelity
 ```
 
+### Rust module layout
+
+Run `cargo run -p xtask -- source-size` from a Git checkout to review large modules and inline test suites. Add `--json` for the full file inventory. The report includes untracked Rust files and separates test code and static tables from implementation code.
+
+Keep public imports stable through re-exports when extracting a submodule. Place unit tests for `feature.rs` in `feature/tests.rs`, with shared fixtures there and larger suites under `feature/tests/`. For a crate root or `mod.rs`, put `tests.rs` beside it. Keep integration tests under the crate's `tests/` directory.
+
+Review module entry points above 300 lines and other files above 1,000 lines. These are advisory thresholds. Shared layout state, platform bindings, a single operation enum such as `TreeDocOp`, and tightly coupled test fixtures can exceed them. Keep ordered localization tables and the slot registry in dedicated data files.
+
 ## Releases
 
 Community installers are built manually via separate per-OS `workflow_dispatch` GitHub Actions workflows:

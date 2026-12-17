@@ -9,8 +9,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 use rocx_commands::{CommandRequest, EditorSession};
 use rocx_contracts::CommandId;
@@ -362,8 +362,12 @@ fn render_personal_templates_list(
                         view.dialog_host.master_apply_template.template_path = chosen.clone();
                         view.dialog_host.master_apply_template.validation_error = None;
                         view.dialog_host.master_apply_template.status_summary = None;
-                        view.dialog_host
-                            .set_input_text("master_template.path", &chosen, window, cx);
+                        view.dialog_host.set_input_text(
+                            "master_template.path",
+                            &chosen,
+                            window,
+                            cx,
+                        );
                         cx.notify();
                     });
                 })
@@ -478,12 +482,10 @@ pub(super) fn build_master_apply_template_dialog(
                 .items_center()
                 .gap_2()
                 .w_full()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(input_control_full_width(&ws.dialog_host, "master_template.path")),
-                )
+                .child(div().flex_1().min_w_0().child(input_control_full_width(
+                    &ws.dialog_host,
+                    "master_template.path",
+                )))
                 .child(
                     Button::new("master-tpl-browse-btn")
                         .outline()
@@ -625,12 +627,7 @@ pub(super) fn build_master_apply_template_dialog(
             .disabled(!st.can_apply())
             .on_click(move |_, window, app| {
                 let _ = w_apply.update(app, |view, cx| {
-                    confirm_and_close_dialog(
-                        view,
-                        ActiveDialog::MasterApplyTemplate,
-                        window,
-                        cx,
-                    );
+                    confirm_and_close_dialog(view, ActiveDialog::MasterApplyTemplate, window, cx);
                 });
             }),
         )

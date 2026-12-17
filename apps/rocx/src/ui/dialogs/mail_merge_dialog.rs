@@ -99,10 +99,7 @@ fn default_output_path_for_mode(mode_idx: usize) -> String {
 
 fn doc_type_index(dt: &MailMergeMainDocType) -> usize {
     let wml = dt.as_wml();
-    DOC_TYPES
-        .iter()
-        .position(|(id, _)| *id == wml)
-        .unwrap_or(0)
+    DOC_TYPES.iter().position(|(id, _)| *id == wml).unwrap_or(0)
 }
 
 impl MailMergeDialogState {
@@ -131,10 +128,7 @@ impl MailMergeDialogState {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        self.row_count = data
-            .get("rowCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
+        self.row_count = data.get("rowCount").and_then(Value::as_u64).unwrap_or(0) as usize;
         self.columns = data
             .get("columns")
             .and_then(Value::as_array)
@@ -164,11 +158,7 @@ impl MailMergeDialogState {
                 self.columns
                     .iter()
                     .map(|c| {
-                        let val = obj
-                            .get(c)
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
+                        let val = obj.get(c).and_then(Value::as_str).unwrap_or("").to_owned();
                         (c.clone(), val)
                     })
                     .collect()
@@ -263,12 +253,7 @@ fn label_with_ascenders(text: String, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_preview_row(
-    idx: usize,
-    col_name: &str,
-    value: &str,
-    cx: &App,
-) -> AnyElement {
+fn render_preview_row(idx: usize, col_name: &str, value: &str, cx: &App) -> AnyElement {
     h_flex()
         .id(SharedString::from(format!("mm-prev-row-{idx}")))
         .w_full()
@@ -398,8 +383,15 @@ fn build_data_section(
 
     v_flex()
         .gap_2()
-        .child(section_heading(cat.translate("dialogs.mailMerge.dataSection"), cx))
-        .child(form_row(cat.translate("dialogs.mailMerge.docType"), doc_picker, cx))
+        .child(section_heading(
+            cat.translate("dialogs.mailMerge.dataSection"),
+            cx,
+        ))
+        .child(form_row(
+            cat.translate("dialogs.mailMerge.docType"),
+            doc_picker,
+            cx,
+        ))
         .child(source_controls)
         .into_any_element()
 }
@@ -430,10 +422,7 @@ fn build_fields_section(
         cx,
     );
 
-    let selected_col = st
-        .selected_column_name()
-        .unwrap_or("FirstName")
-        .to_owned();
+    let selected_col = st.selected_column_name().unwrap_or("FirstName").to_owned();
     let w_ins_field = weak.clone();
     let w_ins_addr = weak.clone();
     let w_ins_greet = weak.clone();
@@ -516,8 +505,15 @@ fn build_fields_section(
 
     v_flex()
         .gap_2()
-        .child(section_heading(cat.translate("dialogs.mailMerge.fieldsSection"), cx))
-        .child(form_row(cat.translate("dialogs.mailMerge.columns"), col_picker, cx))
+        .child(section_heading(
+            cat.translate("dialogs.mailMerge.fieldsSection"),
+            cx,
+        ))
+        .child(form_row(
+            cat.translate("dialogs.mailMerge.columns"),
+            col_picker,
+            cx,
+        ))
         .child(buttons)
         .into_any_element()
 }
@@ -538,9 +534,7 @@ fn build_preview_section(
         ],
     );
     let can_prev = st.preview_index.is_some_and(|i| i > 0);
-    let can_next = st
-        .preview_index
-        .is_some_and(|i| i + 1 < st.row_count);
+    let can_next = st.preview_index.is_some_and(|i| i + 1 < st.row_count);
     let prev_idx = st.preview_index.unwrap_or(0).saturating_sub(1);
     let next_idx = st.preview_index.unwrap_or(0).saturating_add(1);
     let w_prev = weak.clone();
@@ -616,7 +610,10 @@ fn build_preview_section(
             .items_center()
             .justify_center()
             .px_3()
-            .child(label_with_ascenders(cat.translate("dialogs.mailMerge.noData"), cx))
+            .child(label_with_ascenders(
+                cat.translate("dialogs.mailMerge.noData"),
+                cx,
+            ))
             .into_any_element()
     } else {
         let pairs = Arc::clone(&st.active_pairs);
@@ -658,7 +655,10 @@ fn build_preview_section(
 
     v_flex()
         .gap_2()
-        .child(section_heading(cat.translate("dialogs.mailMerge.previewSection"), cx))
+        .child(section_heading(
+            cat.translate("dialogs.mailMerge.previewSection"),
+            cx,
+        ))
         .child(nav)
         .child(list_container)
         .into_any_element()
@@ -698,7 +698,10 @@ fn build_execute_section(
 
     v_flex()
         .gap_2()
-        .child(section_heading(cat.translate("dialogs.mailMerge.executeSection"), cx))
+        .child(section_heading(
+            cat.translate("dialogs.mailMerge.executeSection"),
+            cx,
+        ))
         .child(form_row(
             cat.translate("dialogs.mailMerge.outputMode"),
             mode_picker,
@@ -766,8 +769,7 @@ pub(super) fn build_mail_merge_dialog(
                                 let merged = outcome.data["mergedRecords"].as_u64().unwrap_or(0);
                                 let total = outcome.data["totalRecords"].as_u64().unwrap_or(0);
                                 let skipped = outcome.data["skippedRecords"].as_u64().unwrap_or(0);
-                                let summary_cat =
-                                    rocx_i18n::catalog(view.state.session.locale());
+                                let summary_cat = rocx_i18n::catalog(view.state.session.locale());
                                 view.dialog_host.mail_merge.error_message = None;
                                 view.dialog_host.mail_merge.status_message = Some(fmt_key(
                                     summary_cat,

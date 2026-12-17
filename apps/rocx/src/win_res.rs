@@ -191,5 +191,7 @@ pub fn compile_ico_to_res(ico_bytes: &[u8]) -> Result<Vec<u8>, WinResError> {
     Ok(out)
 }
 
+// Both application build scripts also load this module by path.
 #[cfg(test)]
+#[path = "win_res/tests.rs"]
 mod tests;

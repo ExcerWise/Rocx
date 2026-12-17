@@ -113,12 +113,7 @@ impl EditionActionDialogState {
                     .values
                     .get(&field.id)
                     .map_or(field.default_value.as_str(), String::as_str);
-                (
-                    key,
-                    field.id.as_str(),
-                    value,
-                    field.placeholder.as_str(),
-                )
+                (key, field.id.as_str(), value, field.placeholder.as_str())
             })
             .collect()
     }
