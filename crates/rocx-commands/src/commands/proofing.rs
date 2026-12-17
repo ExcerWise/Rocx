@@ -2717,7 +2717,7 @@ mod tests {
 
         let dicts = exec(s, "proof.listDictionaries", json!({})).expect("proof.listDictionaries");
         let packs = dicts.data["packs"].as_array().expect("packs array");
-        assert_eq!(packs.len(), 8);
+        assert_eq!(packs.len(), 26);
         let en_us = packs
             .iter()
             .find(|p| p["language"] == "en-US")

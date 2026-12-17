@@ -1,19 +1,113 @@
 {
-  "en_US.aff.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/en/index.aff",
-    "license": "MIT AND BSD",
-    "upstreamSha256": "8ae1f19d4840d957728ad90555d5a8dff6cc5c046279c95ff0c00fc0a0136c7b",
-    "rawBytes": 3086,
-    "compressedSha256": "6a8314d9a3e85af8f5bfd09676225a51bf7c00bbe54f52abd72a82d5a055ef6d",
-    "compressedBytes": 996
+  "bg_BG.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/bg.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/bg/dict-bg-bg.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "0657bbd6fcfe7ad1893d36c79be8fa3b1f539d0dc0661031d67391a891c5174f",
+    "rawBytes": 84864,
+    "compressedSha256": "e2d391aaaa7dd8886ca327309fd66f057f37afee5a19b1dd5366605498249024",
+    "compressedBytes": 16412
   },
-  "en_US.dic.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/en/index.dic",
-    "license": "MIT AND BSD",
-    "upstreamSha256": "f0b1a234bd178bdd01875b2a392a9647f888b8fe879f79c52aae62c2759b3647",
-    "rawBytes": 551762,
-    "compressedSha256": "c6d4a511b28de6192afd7a5cef9e9bc87fdbdae52e107c94defc7ad9f050f610",
-    "compressedBytes": 191809
+  "bg_BG.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/bg.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/bg/dict-bg-bg.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "25be5cc75a79d2448eece161923c21c9f272d6b7b28e9e593e51e2cd2990f3e8",
+    "rawBytes": 315645,
+    "compressedSha256": "bf9378433d324435349768fcce2ea543f6d22b34ab1fc4b22bd2770f520af04a",
+    "compressedBytes": 74522
+  },
+  "cs_CZ.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/cs.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/cs/dict-cs-cs.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "0a839b1b947e0f1143fa9ad9692831d24174f1f70859b4f1ee4ce99438f245df",
+    "rawBytes": 113257,
+    "compressedSha256": "cb4542177f86a7564ebd93c8884b81b96b16f063dca74b08d0d8f9c0a447ba74",
+    "compressedBytes": 26098
+  },
+  "cs_CZ.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/cs.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/cs/dict-cs-cs.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "b15dce186fa9042efc4c98cf3e239ccbf838ac930253cc7e2514dcad242dfa4e",
+    "rawBytes": 608624,
+    "compressedSha256": "4526c1b133557ee11faa65ecb95b730a0c64169d9f71df45783094e4f5ac76a7",
+    "compressedBytes": 205974
+  },
+  "da_DK.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/da.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/da/dict-da-da.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "3a90ec274493cad3d841d5f1d0868b96d9750efc73ea9d9281986bb9cb2fb791",
+    "rawBytes": 13813,
+    "compressedSha256": "60aec45d3acaeaa64f4b81cf384a88493d1d8dc556fc950d113f22297a630eff",
+    "compressedBytes": 3758
+  },
+  "da_DK.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/da.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/da/dict-da-da.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "c9eba08424e8eaaea2e5cc366ef6e6a96060e3b9423d1857562b037383a406dc",
+    "rawBytes": 127050,
+    "compressedSha256": "16cd885dc757b7c05214ff105f95c7f6a29be2c1246b25b2f8048fedad680c09",
+    "compressedBytes": 48759
+  },
+  "de_DE.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/de.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/de/dict-de-de.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "4a625b6eaaf3e765cfd7f874ed9af40f6339ab77ccfe198584c555196a6bdc43",
+    "rawBytes": 536894,
+    "compressedSha256": "e9084a2021be0599829b68687d9d20c5b802516b1965bd9689d3542a8a280703",
+    "compressedBytes": 100137
+  },
+  "de_DE.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/de.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/de/dict-de-de.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "e7ac13696d6cac47a4b4b68cc92188355d5bbe775c76b1cb38b2ff5fbe21fcd9",
+    "rawBytes": 3075184,
+    "compressedSha256": "272bf710b1d3db45675668d69ebae6484596928d95598be0db35eda6bf338168",
+    "compressedBytes": 926568
+  },
+  "el_GR.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/el.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/el/dict-el-el.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "64896a27a252ee0834949c129a59293d021cf3fc740729ec00db467c40bc21fa",
+    "rawBytes": 809081,
+    "compressedSha256": "1c032a4ec94e11cc938ff6c7e576de1a30892c41f7a396791892f3be16848e30",
+    "compressedBytes": 128805
+  },
+  "el_GR.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/el.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/el/dict-el-el.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "1826a751f4af096c4eb092e5e6ab46450df1d957855bfe20a01e18dac7257dc9",
+    "rawBytes": 3646908,
+    "compressedSha256": "05c8636b0ad80ecdb43873dc735bc3fe59a05888eb73862cf5b7037d6b341e85",
+    "compressedBytes": 812873
   },
   "en_GB.aff.gz": {
     "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/en-GB/index.aff",
@@ -31,37 +125,313 @@
     "compressedSha256": "2b35c1ac0224cc6bab787aabd513d575bf51cc512a7c91c42eb8bfcd6e30ab68",
     "compressedBytes": 191844
   },
-  "fr_FR.aff.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/fr/index.aff",
-    "license": "MPL-2.0",
-    "upstreamSha256": "05a735d34c912e4e381ff08ee7c747923ccf5cf9dca81d8467982fa1ca51c2b7",
-    "rawBytes": 199870,
-    "compressedSha256": "4853bac5f77eb10c54c7d204c86da28882cbc910e2e04c92bfaa3b8c539a90cb",
-    "compressedBytes": 23556
+  "en_US.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/en.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/en/dict-en-en.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "db431973946fd863daeb671ab635d6401d1abdadc66417d5899bfe881752ea00",
+    "rawBytes": 145094,
+    "compressedSha256": "491f46ff99a045233313420b1b4e0c4ad36b7dbb9112bf83327d859f903b392f",
+    "compressedBytes": 43068
   },
-  "fr_FR.dic.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/fr/index.dic",
-    "license": "MPL-2.0",
-    "upstreamSha256": "984e933237bc1224a48f42828233be9b03228260ef67aa8e2bdddcd03a26230d",
-    "rawBytes": 1229133,
-    "compressedSha256": "955d69cc42a442607cb1d416a9f6d81407fd3447fb38e0589a3854ba534afaf8",
-    "compressedBytes": 316249
+  "en_US.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/en.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/en/dict-en-en.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "f31098dc31e17596232cc253aa39212891acf9f3f6bb455035a527a3fdaa7591",
+    "rawBytes": 7907471,
+    "compressedSha256": "86c1eebeb513fb898daab0ab53025f0a13b82d4f434459a519c9229f04ffdf71",
+    "compressedBytes": 2479854
   },
   "es_ES.aff.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/es/index.aff",
-    "license": "MPL-1.1",
-    "upstreamSha256": "892039d59db11d747061b81c3a92a52d48ba0e055b5835af1943cbd3c2fba85b",
-    "rawBytes": 167135,
-    "compressedSha256": "a7de681a592871d7b3f7d295d4c5225f9068fe1e11d6294b0874c198f86e9c13",
-    "compressedBytes": 25689
+    "source": "Rocx-dictionaries/bundled/es.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/es/dict-es-es.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "0da77e257a41c30fc2435b326db2de5d42d1d8b465d004831e0d5a0085367766",
+    "rawBytes": 484249,
+    "compressedSha256": "9a1a363a033be918dcaeb72f471215f8649ac2788544390bb45bcac82ced229b",
+    "compressedBytes": 84042
   },
   "es_ES.dic.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/es/index.dic",
-    "license": "MPL-1.1",
-    "upstreamSha256": "907f786a8ceb3456722b20ad91dd4dbe99c5c16e45015ea63155e36f26b06d2c",
-    "rawBytes": 706202,
-    "compressedSha256": "b1520695841e06ae6a71016f63d4c38ffb3d69fce5ff3956a74ba3705452dd60",
-    "compressedBytes": 207079
+    "source": "Rocx-dictionaries/bundled/es.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/es/dict-es-es.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "2100738fb844204f3dd39099eeb1b6cfced969ff18359a25b3a9042f300dada0",
+    "rawBytes": 1157269,
+    "compressedSha256": "1147c11a1c05c448646f421010a673492ed394b7f48775a1d71d6c555e827365",
+    "compressedBytes": 373527
+  },
+  "et_EE.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/et.aff",
+    "sources": [
+      "https://kaikki.org/dictionary/Estonian/kaikki.org-dictionary-Estonian.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "6ec5702fd4b1c7a0c412ae71bc3efe1c082c30cb762946713352463505542d11",
+    "rawBytes": 148399,
+    "compressedSha256": "f3a776d1245806f1d0a756c3f933ee2017e9d90d8b3cf206d41a6600c4f61e41",
+    "compressedBytes": 29620
+  },
+  "et_EE.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/et.dic",
+    "sources": [
+      "https://kaikki.org/dictionary/Estonian/kaikki.org-dictionary-Estonian.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "927e9e19972522e36db275d0b69244006846b7f8fb73a05179acfc99957e1631",
+    "rawBytes": 134933,
+    "compressedSha256": "5c2e152778832afafa2bc5a2064401eb92ba099acd1698bffd2c2bcd3aac7200",
+    "compressedBytes": 48033
+  },
+  "fi_FI.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/fi.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/fi/dict-fi-fi.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "afaffae8d5be279d500585ac0388d749da696c8966b8efc31c72fd0ef8897791",
+    "rawBytes": 253795,
+    "compressedSha256": "f614cd7642121548a19c85f4a2935ce8e6fb7f922a3596c2f8cc8115bf8d03bc",
+    "compressedBytes": 51802
+  },
+  "fi_FI.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/fi.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/fi/dict-fi-fi.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "ebb8f5e397f53d162cf0a14378beededd05ff57ddd869471a1cb7e4dcd529cb7",
+    "rawBytes": 1673991,
+    "compressedSha256": "2093d88c4dd26d5a87599da45ec2bfe1fd5926c12168570b1c89bbbc4961c6c5",
+    "compressedBytes": 544273
+  },
+  "fr_FR.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/fr.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/fr/dict-fr-fr.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "750ebd1cb3a42bc513b79241f03192917d06b37e9734247396274a26f4fc798b",
+    "rawBytes": 136590,
+    "compressedSha256": "570a6936fdfee5d5b12c24ccb5430467a939b8f946264d0b6b3bf05a40eb9d29",
+    "compressedBytes": 27908
+  },
+  "fr_FR.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/fr.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/fr/dict-fr-fr.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "c2c4c8dce23f140fcf5ca1eeb02ba76376153038ff3190f214539103ca002064",
+    "rawBytes": 4533590,
+    "compressedSha256": "ad1bcd2119649059be8b4635c221327e0512e3ff9bcb815455ed399ece13dc25",
+    "compressedBytes": 1346494
+  },
+  "ga_IE.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/ga.aff",
+    "sources": [
+      "https://kaikki.org/dictionary/Irish/kaikki.org-dictionary-Irish.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "16ebf136ba135701049958ca930ea813cbbe1b521160c8eae8dc11c666fe6e1b",
+    "rawBytes": 70105,
+    "compressedSha256": "73bdb9e16dced8839f8ab8c82ba42ceec30564174b93bdf8cfa6e917037c8972",
+    "compressedBytes": 17235
+  },
+  "ga_IE.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/ga.dic",
+    "sources": [
+      "https://kaikki.org/dictionary/Irish/kaikki.org-dictionary-Irish.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "c0a66b9c287aba9784a384c3f466d25e957f292322646d1d3b36ee2b0e0aa2c0",
+    "rawBytes": 733897,
+    "compressedSha256": "0c6af59b11b5765341dca7fa94312c83809bbdf4640059cd3f7fc5dccc66b9f7",
+    "compressedBytes": 197136
+  },
+  "hr_HR.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/hr.aff",
+    "sources": [
+      "https://kaikki.org/dictionary/Serbo-Croatian/kaikki.org-dictionary-SerboCroatian.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "eb6c14ee9b8bf1bffd938656bbf1c7e954ae78e38c1d68fa3ea76faafda9ab81",
+    "rawBytes": 112438,
+    "compressedSha256": "d535429152b999e0b3a06f66e3e9ccc9cedfa35e71c62438f4ee201ecb3cc323",
+    "compressedBytes": 24168
+  },
+  "hr_HR.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/hr.dic",
+    "sources": [
+      "https://kaikki.org/dictionary/Serbo-Croatian/kaikki.org-dictionary-SerboCroatian.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "5110323a3b1098a95b4cc60f6d7618dc515ed607f54de1ba4d922224f2797b3a",
+    "rawBytes": 654778,
+    "compressedSha256": "5f1aaf073a7a6f94634b688289e093da44a3145dd0e93b3babd4c0833e444af8",
+    "compressedBytes": 173748
+  },
+  "hu_HU.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/hu.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/hu/dict-hu-hu.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "01c647d50663d092ae4f035c6b9f43e663415f57a3e9d70d2123c63e8a842d3f",
+    "rawBytes": 110430,
+    "compressedSha256": "7b998817a407947ebe6037efab3c2629b3036ae4b0aa23c32dab64ea3dbc252a",
+    "compressedBytes": 23504
+  },
+  "hu_HU.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/hu.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/hu/dict-hu-hu.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "222964bbcfa3764dd3bb8849ce8a62c309fcd5cec44251da3f691a8658ef7182",
+    "rawBytes": 506615,
+    "compressedSha256": "ed1481929a64fc653416ddc58bb8efef4aea04b77ad0bcc084dc5eda35f6ae9f",
+    "compressedBytes": 191653
+  },
+  "it_IT.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/it.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/it/dict-it-it.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "c3d8b00f1e896290cc6f1db6665f190295006211e52571498e0e6461e6661eeb",
+    "rawBytes": 86075,
+    "compressedSha256": "81c74b65ddf3ba8bd780a18023f3f12ad80291c2299bfd36c8112bf2d6730576",
+    "compressedBytes": 16735
+  },
+  "it_IT.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/it.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/it/dict-it-it.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "a520594c12a63e5e63e51479593ff9be2ce2f50fcfd95d7f90336397137db992",
+    "rawBytes": 652035,
+    "compressedSha256": "136a9a3ca616227926537c44e66c8a4ac698da838ba49a888a721857d3b4c332",
+    "compressedBytes": 203770
+  },
+  "lt_LT.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/lt.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/lt/dict-lt-lt.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "cd646b6e6d567951719802fb2b226485f26140cf46b0d17dd424f10ea4df5449",
+    "rawBytes": 124868,
+    "compressedSha256": "800ec8ab1e862c656735f4eec9deee04d1933172e6557b0ab82a2dcc4fba37ae",
+    "compressedBytes": 23137
+  },
+  "lt_LT.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/lt.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/lt/dict-lt-lt.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "a3a880864323547fc831cf84afe047f8966b19b2190b1227b72f36215e960f5d",
+    "rawBytes": 399648,
+    "compressedSha256": "ea6c3d2f73fccf022e04ed60d54347b8356d723744d44e9ecce4ae0c0dc54860",
+    "compressedBytes": 86984
+  },
+  "lv_LV.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/lv.aff",
+    "sources": [
+      "https://kaikki.org/dictionary/Latvian/kaikki.org-dictionary-Latvian.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "a11a424b77974b11c7771bca551a624fb109cedd25bbfa81bd80983060e6b12a",
+    "rawBytes": 41818,
+    "compressedSha256": "3014670096cad16e61be62f842b9ae342849fda40c2cd386a7053c6102235960",
+    "compressedBytes": 9305
+  },
+  "lv_LV.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/lv.dic",
+    "sources": [
+      "https://kaikki.org/dictionary/Latvian/kaikki.org-dictionary-Latvian.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "d79c36711031d8011573514da433aa80c4968f5e5645314147179723a93a2ad6",
+    "rawBytes": 235337,
+    "compressedSha256": "71ffd0940e212dc4c36e4be460824a7cd1b5ad09e9f0fcc465a99b7b2799c51a",
+    "compressedBytes": 65909
+  },
+  "mt_MT.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/mt.aff",
+    "sources": [
+      "https://kaikki.org/dictionary/Maltese/kaikki.org-dictionary-Maltese.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "a0c258b59c3e02dcfd0c92e302776d563de70a6d490ed9f5d68c0215cbe77db8",
+    "rawBytes": 44854,
+    "compressedSha256": "44e27143c20b0e252936316568c8cf3b4ac71836e218430bc8c85861b02e3330",
+    "compressedBytes": 11087
+  },
+  "mt_MT.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/mt.dic",
+    "sources": [
+      "https://kaikki.org/dictionary/Maltese/kaikki.org-dictionary-Maltese.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "993a46d83b5dd865277bba1672132e8e2729283bbf8a87df1f9285f3ac2d4278",
+    "rawBytes": 473081,
+    "compressedSha256": "e01d45a04f1c38bd2ffbad3eb68195f4bc5799598baa46886b62e9f99873f4b1",
+    "compressedBytes": 141648
+  },
+  "nl_NL.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/nl.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/nl/dict-nl-nl.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "db8efa86711080e7b36cab79269ffad25ed25848c21899767b6ed77bf3e35df1",
+    "rawBytes": 110501,
+    "compressedSha256": "269c57076feb4f0e704c1b1c461c5ef6807479958c024e50f88aefa7f389feee",
+    "compressedBytes": 27305
+  },
+  "nl_NL.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/nl.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/nl/dict-nl-nl.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "b5973816014ab7a321ef96dd020669789ffb2574bce75d5660adea462310529b",
+    "rawBytes": 2728869,
+    "compressedSha256": "d8f648e0f713546459e7628301014a3db3c185802afc0d24b8b5901fd156cee4",
+    "compressedBytes": 850934
+  },
+  "pl_PL.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/pl.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/pl/dict-pl-pl.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "ab8570f0dda00d945428ce4a51a428b2f865e9668c95a999c143e9cf687db998",
+    "rawBytes": 128222,
+    "compressedSha256": "54959f1ecf23f6e9b92a1fe70d141f1ff84bb48da7f37d2d91a7dde1ef6b1dc4",
+    "compressedBytes": 28330
+  },
+  "pl_PL.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/pl.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/pl/dict-pl-pl.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "6d4b742f3d6887d58712db52b66310dd8cf3c92f67afa2a796c161b7660add21",
+    "rawBytes": 1512917,
+    "compressedSha256": "9ae086522e39d40242968975df496c3d45363b64bf89c60b437d29ebe39fe2ba",
+    "compressedBytes": 451721
   },
   "pt_BR.aff.gz": {
     "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/pt/index.aff",
@@ -79,28 +449,435 @@
     "compressedSha256": "20cfabe7ec239bfe1feec1333d856af743c1d2d43d0ae617e9083c09f51d4b8a",
     "compressedBytes": 1289649
   },
-  "nl_NL.aff.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/nl/index.aff",
-    "license": "BSD-3-Clause",
-    "upstreamSha256": "b430d9cf5f4170d9e5072397927e1402b34aa877d1f4c8fbc00dab6370d87312",
-    "rawBytes": 46732,
-    "compressedSha256": "6bbf24ec3873f21c23b08716ddb61197c27c665271d0d36e206d8c488a8326c5",
-    "compressedBytes": 17040
+  "pt_PT.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/pt.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/pt/dict-pt-pt.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "6bdfcb84a8b95a21024d7dd7d0d635a4a3b438e3f4c2486a57120d24fc568b3f",
+    "rawBytes": 54624,
+    "compressedSha256": "77401aff16590c6f91ea4955187d9fd0b1540608f0aabe2900c23dd940a599bb",
+    "compressedBytes": 11740
   },
-  "nl_NL.dic.gz": {
-    "url": "https://raw.githubusercontent.com/wooorm/dictionaries/8cfea406b505e4d7df52d5a19bce525df98c54ab/dictionaries/nl/index.dic",
-    "license": "BSD-3-Clause",
-    "upstreamSha256": "be192fdc36efd39dde0fb9a5a113143e0a906782e81ed68a74a710edced378d0",
-    "rawBytes": 2489166,
-    "compressedSha256": "2453ed0e53565b1abf5ab745ae139e10fbc903bde1a3f7f8e90ef242ffcfe774",
-    "compressedBytes": 809665
+  "pt_PT.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/pt.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/pt/dict-pt-pt.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "aab65fd50ce52533666c6daf97c5ed807a900fe72e41922f6ee9bf9b493ef0d3",
+    "rawBytes": 914490,
+    "compressedSha256": "f7522839b363669a38c793ac7bf1ee3fd10fae8d4451347b74e79907a46695de",
+    "compressedBytes": 273558
   },
-  "thesaurus_en.dat.gz": {
+  "ro_RO.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/ro.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/ro/dict-ro-ro.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "8290c57aa5f8ef92b8264bc9fb4eb18ccdd90d7a3e7feee00a3ec8c3c1488fd7",
+    "rawBytes": 89297,
+    "compressedSha256": "fd32736f8bb3d6e85d95498ac60674d25afd942c3907fb942b67b3b84f4d43f2",
+    "compressedBytes": 23017
+  },
+  "ro_RO.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/ro.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/ro/dict-ro-ro.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "c2950ff19d51173ced5cbfc120a8f69e53343922d1aa7170f9def30ee0af3472",
+    "rawBytes": 971347,
+    "compressedSha256": "ec9f9a6e86acd72ae06e88c0fa30ae905ff8ef7d89e3819e6a4888eb74eb3da5",
+    "compressedBytes": 299949
+  },
+  "sk_SK.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/sk.aff",
+    "sources": [
+      "https://kaikki.org/dictionary/Slovak/kaikki.org-dictionary-Slovak.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "66fb531fc56b2ae893649004db654791e81bebf7f0fdb6da1881328cf983567a",
+    "rawBytes": 42658,
+    "compressedSha256": "7ba93f0cc6e426f4f3695652b8890a018b4c52779c9f4c93819af711cd9ab1bd",
+    "compressedBytes": 10597
+  },
+  "sk_SK.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/sk.dic",
+    "sources": [
+      "https://kaikki.org/dictionary/Slovak/kaikki.org-dictionary-Slovak.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "48199afef1604d0cce6e13366db3ac7b560a62d73191240242f7327f54d21377",
+    "rawBytes": 180544,
+    "compressedSha256": "92cacbf16f63ead9b4a0468bb210768a9c32dd1c052399e11d2739de344f011f",
+    "compressedBytes": 68970
+  },
+  "sl_SI.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/sl.aff",
+    "sources": [
+      "https://kaikki.org/dictionary/Slovene/kaikki.org-dictionary-Slovene.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "b359b410a90b405af9958609ea0099c34cee6340e283bce8c28ee2f088124b44",
+    "rawBytes": 34085,
+    "compressedSha256": "e9dd7563b47588b223befcb22d7bc5f90c878ad81c0c90194c33451118d036cf",
+    "compressedBytes": 8141
+  },
+  "sl_SI.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/sl.dic",
+    "sources": [
+      "https://kaikki.org/dictionary/Slovene/kaikki.org-dictionary-Slovene.jsonl.gz"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "6b8231162e4ece6661a7948a38bf01393c9bf5dd45ec3e1db5eba03025f4ee14",
+    "rawBytes": 79705,
+    "compressedSha256": "1e506d4cae417eac7a420533b48c69609566ec1d275748cb28333f8d53e7ec71",
+    "compressedBytes": 30288
+  },
+  "sv_SE.aff.gz": {
+    "source": "Rocx-dictionaries/bundled/sv.aff",
+    "sources": [
+      "https://www.reader-dict.com/file/sv/dict-sv-sv.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "4ac3e0ae54aaa2d603d68f318223c890c426bebedee80362e62cfa0a778c89a6",
+    "rawBytes": 61486,
+    "compressedSha256": "e10d6e94cc073d1c0f3a46b5acf5df308ba508ad3d79cf258f9ba70456e1f139",
+    "compressedBytes": 14267
+  },
+  "sv_SE.dic.gz": {
+    "source": "Rocx-dictionaries/bundled/sv.dic",
+    "sources": [
+      "https://www.reader-dict.com/file/sv/dict-sv-sv.df.bz2"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "da0017fb44b66a8cb6022b92f5d6686ade2e0810aef372a0e00d1126b5a049c8",
+    "rawBytes": 1129467,
+    "compressedSha256": "16b74b4d3ca7d04bae7a281516f9c8f0283dd5084b25de4f6f6c958bd2be5475",
+    "compressedBytes": 368288
+  },
+  "thesaurus_bg.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_bg_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "11494a8211a99cec8d7098d7f12793e8669e708e1bcd603aee0ff91ab77116ce",
+    "rawBytes": 1596746,
+    "compressedSha256": "7bb6da4a8a5aad5cd08cc66e35902c16599847b548004ed41a4d112026b6d87e",
+    "compressedBytes": 361524,
+    "normalizedBytes": 1596691
+  },
+  "thesaurus_cs.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_cs_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "9ad1084feae41d356d9104b70aedc670c163989dc76da5597d5f48cae9470fd2",
+    "rawBytes": 378515,
+    "compressedSha256": "e36e8affc7029cf0ff83040beabb0eae2190a870067d47cba66585a67f1344f3",
+    "compressedBytes": 112434,
+    "normalizedBytes": 377948
+  },
+  "thesaurus_da.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_da_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "4d2ca3f8c44b6a5da20d6aebd1836a69a70e0ca899d787b0b12a37655a531889",
+    "rawBytes": 237325,
+    "compressedSha256": "9a014f7439cf9fd55a4e424ef904eae099206169684c8c85cd30e51c56c07785",
+    "compressedBytes": 78397,
+    "normalizedBytes": 237325
+  },
+  "thesaurus_de.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_de_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "0f4ec6d31983fe31439cf2ad549999f90697850b3a3f60717205705edd5aa3a9",
+    "rawBytes": 1082390,
+    "compressedSha256": "1827be02d39d49cf49e91becc236e5f4cb79d6091d5ccd15039950cad7c45b65",
+    "compressedBytes": 360884,
+    "normalizedBytes": 1081916
+  },
+  "thesaurus_el.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_el_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "043625c0483117f49f85e2fade4ab682949996983f053ccb8cf5a332ff8e9e8f",
+    "rawBytes": 463055,
+    "compressedSha256": "378bb13fefb33889286d8d771dba586343826ad4e6d257eb758b5faf87f4df7e",
+    "compressedBytes": 112683,
+    "normalizedBytes": 463055
+  },
+  "thesaurus_en-GB.dat.gz": {
     "url": "https://raw.githubusercontent.com/LibreOffice/dictionaries/79195b017e6d70151337856c59e7d13d311d6630/en/th_en_US_v2.dat",
     "license": "WordNet-2.1 (Princeton BSD-style)",
     "upstreamSha256": "8a3e4637450b7277428da248f0a604b5c92942bc30507220c051181462340f39",
     "normalizedBytes": 11561160,
     "compressedSha256": "eb93e03c0d4082535ed41b3989a65cfd5f88d74f19e001d57e397482ac5f1c6f",
     "compressedBytes": 3457362
+  },
+  "thesaurus_en.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_en_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "b45673848cef27be35d15ac4ac5236f094af121de1cfc7e07e477015d420e1ae",
+    "rawBytes": 8937010,
+    "compressedSha256": "4e63a6c93fd4bd6dcbb7f7aae95ff0e65706494027b9aa0887c71e422fbca166",
+    "compressedBytes": 2728002,
+    "normalizedBytes": 8101661
+  },
+  "thesaurus_es.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_es_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "0cb3ad061146adebfad59d49acd530f915ebd28077212f321a6c6a7ceaa97163",
+    "rawBytes": 2104626,
+    "compressedSha256": "f35a464d19de940d147aa973ba634cd8f058ffc3364e319d585385065656b7ec",
+    "compressedBytes": 690320,
+    "normalizedBytes": 2101270
+  },
+  "thesaurus_et.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_et_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "dc2d367e0cf8dcfe8a54cdaa332928dff347b503cc6465e66249eb5a66e790f9",
+    "rawBytes": 64010,
+    "compressedSha256": "95b99f2999924b19a891f03a5b7f58c4bce7a9cc5c521cc1a0b624a261c60e6b",
+    "compressedBytes": 22758,
+    "normalizedBytes": 63975
+  },
+  "thesaurus_fi.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_fi_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "f07c044d55bcdbd767a206f26380d7d959d9d3f55a1d307e86ccc84c4fb84790",
+    "rawBytes": 1471192,
+    "compressedSha256": "48ad0e643e0d16b4ee067514476d00208c70f1773813a991fc371beb63772ae4",
+    "compressedBytes": 453073,
+    "normalizedBytes": 1458768
+  },
+  "thesaurus_fr.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_fr_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "5801b90be185e68e10ea2a75b30b2693331c6e3122f277edb07469d3b0e9b796",
+    "rawBytes": 3645425,
+    "compressedSha256": "5e1d0a6acd1a0f8c8268d7f48dbc514d991651e85a1228cf068cf0769e124898",
+    "compressedBytes": 1147249,
+    "normalizedBytes": 3628377
+  },
+  "thesaurus_ga.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_ga_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "5978c195eb0819e49220a12cde1e0cc1095289d48aec955023791727c2230417",
+    "rawBytes": 228746,
+    "compressedSha256": "d5203491295265cc76a441c08f05160c06d9cc72c663bc276202c1b3d851bb30",
+    "compressedBytes": 69793,
+    "normalizedBytes": 228746
+  },
+  "thesaurus_hr.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_hr_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "e2b442276450b562d15f45139449d3cefdcfca4b3680d68ff801c33cf4cee8f7",
+    "rawBytes": 100964,
+    "compressedSha256": "376fe278196822c22f97cb119c3207261e441103e14887939a496b6fab916acc",
+    "compressedBytes": 33132,
+    "normalizedBytes": 100964
+  },
+  "thesaurus_hu.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_hu_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "588945fe85f84c0eb794ac78913c899a29802c906265a30fda5747d7f79f2c98",
+    "rawBytes": 518826,
+    "compressedSha256": "f71415ad67e4b2f8f263ef1f00c2ed30bc353109c542c8ef015e206059c0b6d5",
+    "compressedBytes": 184461,
+    "normalizedBytes": 518659
+  },
+  "thesaurus_it.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_it_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "d2c575a2adbb6ecea9eebdf5cde8755ed580c1420385418bb4d997123299e9f3",
+    "rawBytes": 4007965,
+    "compressedSha256": "d4bcf66efb0dbbc415ed35921cb1102846b6cc643c57bc6bd2312dda185d41df",
+    "compressedBytes": 1323860,
+    "normalizedBytes": 4007223
+  },
+  "thesaurus_lt.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_lt_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "8514b440940b168cd7e0d773627b0b4814c026c7584853fb5c70af2223c857d6",
+    "rawBytes": 57462,
+    "compressedSha256": "1940cad72d83db0aeda564e690418382f95b9a7f4726e655d77104520773631c",
+    "compressedBytes": 20888,
+    "normalizedBytes": 57462
+  },
+  "thesaurus_lv.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_lv_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "1fc66fed00ace0ecc0b660ca5cfdfff0193dcb6c69e1e4f063e8fe4371fcbf25",
+    "rawBytes": 82063,
+    "compressedSha256": "7bfa7ab270047e54bb847d6c7154f7455e990f5d915d9fee1cbe6d50dbfe9c93",
+    "compressedBytes": 23212,
+    "normalizedBytes": 82063
+  },
+  "thesaurus_mt.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_mt_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "78d538f8238d238eab193e2c044c63cccd0d5739bd89f3de81ec6c6969d079a6",
+    "rawBytes": 52015,
+    "compressedSha256": "48fb83b93d709959244510578cb3e66aade70d3bb08da1fafc6198707dad4f19",
+    "compressedBytes": 17006,
+    "normalizedBytes": 52015
+  },
+  "thesaurus_nl.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_nl_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "18e385c85acfbbe16042f2bc6f7a228900210d3a94c655425451153378a3832b",
+    "rawBytes": 2370798,
+    "compressedSha256": "e3c1b816a4ba9e99f505e6b9dc582a81f8e7f1aaa98ea7e35185363b37542b99",
+    "compressedBytes": 746957,
+    "normalizedBytes": 2366906
+  },
+  "thesaurus_pl.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_pl_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "1177aff37882f69bb9611e503c3a4fdfe7fa48130b39c14c152bd8756405fb63",
+    "rawBytes": 2098056,
+    "compressedSha256": "4e86d2294b11295c9e871875083d69e84e1a0ae9962a9c67c87e5b473baad623",
+    "compressedBytes": 549342,
+    "normalizedBytes": 2050792
+  },
+  "thesaurus_pt-BR.dat.gz": {
+    "url": "https://raw.githubusercontent.com/LibreOffice/dictionaries/79195b017e6d70151337856c59e7d13d311d6630/pt_BR/th_pt_BR.dat",
+    "license": "LicenseRef-th-pt-BR",
+    "upstreamSha256": "0dae83c0b75e53837ef220431da049c716fa954f99fb77578eebf4e93d261af0",
+    "rawBytes": 15193736,
+    "normalizedBytes": 12942217,
+    "compressedSha256": "8174d6bbf442f82ab9f8f626431dfaf89d29e1672e32fe4633e56d22d54d1d04",
+    "compressedBytes": 3823582
+  },
+  "thesaurus_pt.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_pt_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "e4393f569b248e753938b4c89f90f12af5aae685060119a816c9f9f0ee7a333e",
+    "rawBytes": 1712467,
+    "compressedSha256": "3de034b170600137317de3755ea535808c5e3683ac55f9fc7b37f607af3c3ba9",
+    "compressedBytes": 546961,
+    "normalizedBytes": 1699303
+  },
+  "thesaurus_ro.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_ro_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "3dd68f2638281c169cc26cd80da82ab8eb74b1c48dce8b43e2d903227de7b8b3",
+    "rawBytes": 453707,
+    "compressedSha256": "b92f17293eb73d659feba373517da45db7e0726a68e09641ccee1bc2342bed33",
+    "compressedBytes": 160516,
+    "normalizedBytes": 453707
+  },
+  "thesaurus_sk.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_sk_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "9de271d125c7f3b48399783a679c7e9de46dece3c1092f0de7c8a2640413854f",
+    "rawBytes": 88482,
+    "compressedSha256": "3a7079ea1ed48cd5b39010ee374fd2ef8266083be4434881d09f37e2905d841b",
+    "compressedBytes": 30128,
+    "normalizedBytes": 88482
+  },
+  "thesaurus_sl.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_sl_v2.dat",
+    "sources": [
+      "kaikki.org"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "0cd34fdd6267bf9c5e0d1337d410055d4869f3f4f90cfe00de033d1d45f1b96a",
+    "rawBytes": 18178,
+    "compressedSha256": "9f9733933d22a12717ca48c02f586660a28878a30060b5672d557874185ba5bb",
+    "compressedBytes": 6814,
+    "normalizedBytes": 18178
+  },
+  "thesaurus_sv.dat.gz": {
+    "source": "Rocx-dictionaries/bundled/th_sv_v2.dat",
+    "sources": [
+      "kaikki.org",
+      "reader-dict.com"
+    ],
+    "license": "CC-BY-SA-4.0",
+    "upstreamSha256": "cb2f7d137ffca637b2ced0f4d94e746d5ed796d8f6427b04ac5500cb8c1eb032",
+    "rawBytes": 947460,
+    "compressedSha256": "98c9eb7ed47240005c5a91e478acab300ec91a8a7b11d246d6dc625532937b8a",
+    "compressedBytes": 316184,
+    "normalizedBytes": 947256
   }
 }

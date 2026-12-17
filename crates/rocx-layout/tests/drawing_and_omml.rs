@@ -1720,7 +1720,7 @@ fn drawingml_textbox_proofing_emits_squiggles_for_inline_and_floating_shapes() {
                                     <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
                                 </wps:spPr>
                                 <wps:txbx><w:txbxContent>
-                                    <w:p><w:r><w:t>Helo wrld</w:t></w:r></w:p>
+                                    <w:p><w:r><w:t>Hllo wrld</w:t></w:r></w:p>
                                     <w:p><w:r><w:t>Clean text</w:t></w:r></w:p>
                                 </w:txbxContent></wps:txbx>
                                 <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
@@ -1741,7 +1741,7 @@ fn drawingml_textbox_proofing_emits_squiggles_for_inline_and_floating_shapes() {
                                     <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
                                 </wps:spPr>
                                 <wps:txbx><w:txbxContent>
-                                    <w:p><w:r><w:t>Teh anchor typo</w:t></w:r></w:p>
+                                    <w:p><w:r><w:t>Hte anchor typo</w:t></w:r></w:p>
                                 </w:txbxContent></wps:txbx>
                                 <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
                             </wps:wsp>

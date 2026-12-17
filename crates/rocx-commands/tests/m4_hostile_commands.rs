@@ -5088,7 +5088,7 @@ fn assert_m19_dictionary_bounds_and_roundtrip(read_dir: &Path, write_dir: &Path)
 
     let mut session = new_confined_emoji_session(read_dir.to_path_buf(), write_dir.to_path_buf());
     let list0 = exec_cmd(&mut session, "proof.listDictionaries", json!({})).expect("list");
-    assert_eq!(list0.data["packs"].as_array().unwrap().len(), 8);
+    assert_eq!(list0.data["packs"].as_array().unwrap().len(), 26);
 
     // Valid confined path install & bounded text install + removal + custom word CRUD.
     exec_cmd(
@@ -5530,6 +5530,10 @@ fn assert_m19_hyphenation_thesaurus_and_readonly_bounds(read_dir: &Path, write_d
         ("grand", LanguageTag::parse("fr-FR")),
         ("bueno", LanguageTag::parse("es-ES")),
     ];
+    // The first lookup loads the language. Measure subsequent interactive lookups.
+    for (word, lang) in &queries {
+        assert!(bundled.lookup_thesaurus(word, lang).is_some());
+    }
     let t_start = Instant::now();
     for _ in 0..40 {
         for (word, lang) in &queries {

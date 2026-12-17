@@ -186,6 +186,7 @@ fn resolve_core_binaries(
 }
 
 fn notice_files(repo_root: &Path) -> Vec<(&'static str, PathBuf)> {
+    let proof = repo_root.join("crates/rocx-proof");
     [
         ("LICENSE", repo_root.join("LICENSE")),
         (
@@ -195,15 +196,20 @@ fn notice_files(repo_root: &Path) -> Vec<(&'static str, PathBuf)> {
                 .join("rocx-fonts")
                 .join("NOTICE.md"),
         ),
-        (
-            "NOTICE-proof.md",
-            repo_root
-                .join("crates")
-                .join("rocx-proof")
-                .join("NOTICE.md"),
-        ),
+        ("NOTICE-proof.md", proof.join("NOTICE.md")),
     ]
     .into_iter()
+    .chain(
+        [
+            "assets/sources.json",
+            "licenses/LICENSE-SCOWL.txt",
+            "licenses/LICENSE-VERO-MPL-2.0.txt",
+            "licenses/LICENSE-WordNet.txt",
+            "licenses/LICENSE-th-pt-BR.txt",
+        ]
+        .into_iter()
+        .map(|name| (name, proof.join(name))),
+    )
     .filter(|(_, p)| p.is_file())
     .collect()
 }
@@ -728,6 +734,18 @@ mod tests {
     use rocx_install::{PlatformKind, read_embedded_payload_zip};
 
     use super::{DistOptions, parse_dist_args, run_dist_in_repo};
+
+    #[test]
+    fn packaged_proof_notice_includes_its_local_references() {
+        let files = super::notice_files(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap());
+        let notice = include_str!("../../crates/rocx-proof/NOTICE.md");
+        for link in notice.split("](").skip(1) {
+            let target = link.split_once(')').unwrap().0;
+            if !target.starts_with("https://") {
+                assert!(files.iter().any(|(name, _)| *name == target), "{target}");
+            }
+        }
+    }
 
     #[test]
     fn parses_dist_flags_and_packages_all_three_platforms_with_synthetic_bins() {

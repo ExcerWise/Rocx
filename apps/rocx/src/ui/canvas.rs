@@ -11514,20 +11514,20 @@ mod tests {
         session
             .execute_command(CommandRequest::new(
                 CommandId::new("edit.insertText").unwrap(),
-                json!({ "text": "teh" }),
+                json!({ "text": "tthe" }),
             ))
             .unwrap();
 
         let snap = super::build_context_menu_snapshot(&mut session);
         assert!(snap.in_table);
-        assert_eq!(snap.spelling_word.as_deref(), Some("teh"));
+        assert_eq!(snap.spelling_word.as_deref(), Some("tthe"));
         assert!(!snap.suggestions.is_empty());
 
-        let saved_word = crate::profile::add_and_save_custom_word(&profile, "teh", &mut session)
+        let saved_word = crate::profile::add_and_save_custom_word(&profile, "tthe", &mut session)
             .expect("custom word persisted");
-        assert_eq!(saved_word, "teh");
+        assert_eq!(saved_word, "tthe");
         let dict_disk = std::fs::read_to_string(profile.custom_dictionary_path()).unwrap();
-        assert!(dict_disk.contains("teh"));
+        assert!(dict_disk.contains("tthe"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11683,13 +11683,13 @@ mod tests {
         session
             .execute_command(CommandRequest::new(
                 CommandId::new("edit.insertText").unwrap(),
-                json!({ "text": "teh" }),
+                json!({ "text": "tthe" }),
             ))
             .unwrap();
         *cell.borrow_mut() = super::build_context_menu_snapshot(&mut session);
 
         let observed = deferred_reader.borrow().clone();
-        assert_eq!(observed.spelling_word.as_deref(), Some("teh"));
+        assert_eq!(observed.spelling_word.as_deref(), Some("tthe"));
         assert!(!observed.suggestions.is_empty());
     }
 

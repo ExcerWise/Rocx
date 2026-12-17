@@ -102,14 +102,14 @@ fn step_open_template_edit_emoji_and_ime(session: &mut EditorSession, dotx_path:
     let p0 = session.store().body().index().paragraphs()[0];
     let part_id = session.package().main_part_id().clone();
 
-    // Insert misspelling + surrogate-pair emoji ("Helo" = 0..4, " " = 4..5, "🚀" = 5..7, " world" = 7..13).
+    // Insert misspelling + surrogate-pair emoji ("Hllo" = 0..4, " " = 4..5, "🚀" = 5..7, " world" = 7..13).
     exec(
         session,
         "edit.insertText",
-        json!({ "text": "Helo 🚀 world" }),
+        json!({ "text": "Hllo 🚀 world" }),
     )
     .expect("insert emoji text");
-    assert_eq!(para_text(session, p0), "Helo 🚀 world");
+    assert_eq!(para_text(session, p0), "Hllo 🚀 world");
 
     // Place caret immediately after 2-unit UTF-16 surrogate emoji and insert cleanly.
     session
@@ -124,10 +124,10 @@ fn step_open_template_edit_emoji_and_ime(session: &mut EditorSession, dotx_path:
         .expect("set caret after emoji");
     exec(session, "edit.insertText", json!({ "text": " fast" }))
         .expect("insert after emoji boundary");
-    assert_eq!(para_text(session, p0), "Helo 🚀 fast world");
+    assert_eq!(para_text(session, p0), "Hllo 🚀 fast world");
 
     // Move caret to paragraph end and exercise IME commit + IME cancel.
-    let end_u16 = u32::try_from("Helo 🚀 fast world".encode_utf16().count()).expect("fits u32");
+    let end_u16 = u32::try_from("Hllo 🚀 fast world".encode_utf16().count()).expect("fits u32");
     session
         .set_selection(DocumentSelection::collapsed(
             StoryScope::Body,
@@ -147,7 +147,7 @@ fn step_open_template_edit_emoji_and_ime(session: &mut EditorSession, dotx_path:
     exec(session, "ime.update", json!({ "text": " dropped_preedit" })).expect("ime update cancel");
     exec(session, "ime.cancel", json!({})).expect("ime cancel");
 
-    assert_eq!(para_text(session, p0), "Helo 🚀 fast world 日本語");
+    assert_eq!(para_text(session, p0), "Hllo 🚀 fast world 日本語");
     p0
 }
 
@@ -271,7 +271,7 @@ fn step_format_list_table_and_styles(session: &mut EditorSession, p0: NodeId) ->
 fn step_proofing_clipboard_and_search(session: &mut EditorSession, p0: NodeId, p1: NodeId) {
     let part_id = session.package().main_part_id().clone();
 
-    // Proofing: place caret inside "Helo" (0..4) on p0, check suggestions & replace misspelling.
+    // Proofing: place caret inside "Hllo" (0..4) on p0, check suggestions & replace misspelling.
     session
         .set_selection(DocumentSelection::collapsed(
             StoryScope::Body,
@@ -281,7 +281,7 @@ fn step_proofing_clipboard_and_search(session: &mut EditorSession, p0: NodeId, p
                 utf16_offset: 2,
             },
         ))
-        .expect("caret on Helo");
+        .expect("caret on Hllo");
 
     let proof_all = exec(session, "proof.checkDocument", json!({})).expect("proof.checkDocument");
     let spans = proof_all.data["spans"].as_array().expect("spans array");
@@ -294,7 +294,7 @@ fn step_proofing_clipboard_and_search(session: &mut EditorSession, p0: NodeId, p
         .expect("suggestions array");
     assert!(
         !sugg_list.is_empty(),
-        "expected spelling suggestions for Helo"
+        "expected spelling suggestions for Hllo"
     );
 
     exec(
@@ -307,7 +307,7 @@ fn step_proofing_clipboard_and_search(session: &mut EditorSession, p0: NodeId, p
             "replacement": "Hello"
         }),
     )
-    .expect("replace Helo with Hello");
+    .expect("replace Hllo with Hello");
     assert!(para_text(session, p0).starts_with("Hello 🚀 fast world 日本語"));
 
     // Copy "Hello" from p0, yielding both Word HTML and OOXML fragment.

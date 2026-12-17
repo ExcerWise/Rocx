@@ -634,6 +634,9 @@ pub fn catalog_language_display_name(tag: &str) -> Option<&'static str> {
         "ko-KR" => return Some("한국어"),
         _ => {}
     }
+    if let Some(bundle) = crate::bundled::BUNDLES.iter().find(|b| b.locale == tag) {
+        return Some(bundle.name);
+    }
     for spec in EXTENDED_PACK_CATALOG {
         if spec.kind == PackKind::Dictionary && spec.language == tag {
             return Some(spec.display_name);

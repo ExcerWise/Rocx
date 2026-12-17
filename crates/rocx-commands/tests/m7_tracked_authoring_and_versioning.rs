@@ -644,8 +644,8 @@ fn proofing_and_style_active_state_align_with_all_and_original_markup() {
         r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p>
           <w:del w:id="1" w:author="Bob" w:date="2026-11-22T00:00:00Z"><w:r><w:delText xml:space="preserve">Oldbad </w:delText></w:r></w:del>
           <w:ins w:id="2" w:author="Alice" w:date="2026-11-22T00:00:00Z"><w:r><w:t xml:space="preserve">Added </w:t></w:r></w:ins>
-          <w:r><w:rPr><w:rStyle w:val="EmphasisTag"/></w:rPr><w:t xml:space="preserve">Helo</w:t></w:r>
-          <w:r><w:t xml:space="preserve"> teh plain</w:t></w:r>
+          <w:r><w:rPr><w:rStyle w:val="EmphasisTag"/></w:rPr><w:t xml:space="preserve">Hllo</w:t></w:r>
+          <w:r><w:t xml:space="preserve"> hte plain</w:t></w:r>
         </w:p><w:sectPr/></w:body></w:document>"#
     );
     let bytes = write_zip_deterministic(&[
@@ -675,20 +675,20 @@ fn proofing_and_style_active_state_align_with_all_and_original_markup() {
     .expect("session");
     let p0 = session.store().body().index().paragraphs()[0];
 
-    // AllMarkup projection: "Oldbad "(7) + "Added "(6) + "Helo"(4) + " teh plain"(10)
-    // "Helo" is at projected 13..17; "teh" is at projected 18..21.
+    // AllMarkup projection: "Oldbad "(7) + "Added "(6) + "Hllo"(4) + " hte plain"(10)
+    // "Hllo" is at projected 13..17; "hte" is at projected 18..21.
     select_para_span(&mut session, p0, 14, 14);
     assert!(session.can_execute(&cmd("style.apply")).active);
     let ig =
         exec(&mut session, "proof.ignoreWord", json!({})).expect("ignoreWord at AllMarkup caret");
-    assert_eq!(ig.data["word"], "Helo");
+    assert_eq!(ig.data["word"], "Hllo");
     assert_eq!(ig.data["added"], true);
 
     select_para_span(&mut session, p0, 19, 19);
     assert!(!session.can_execute(&cmd("style.apply")).active);
     let add = exec(&mut session, "proof.addCustomWord", json!({}))
         .expect("addCustomWord at AllMarkup caret");
-    assert_eq!(add.data["word"], "teh");
+    assert_eq!(add.data["word"], "hte");
     assert_eq!(add.data["added"], true);
 
     select_para_span(&mut session, p0, 13, 17);
@@ -696,20 +696,20 @@ fn proofing_and_style_active_state_align_with_all_and_original_markup() {
     select_para_span(&mut session, p0, 17, 27);
     assert!(!session.can_execute(&cmd("style.apply")).active);
 
-    // Original projection hides "Added ": "Oldbad "(7) + "Helo"(4) + " teh plain"(10)
+    // Original projection hides "Added ": "Oldbad "(7) + "Hllo"(4) + " hte plain"(10)
     session.proof_mut().clear_ignored_words();
     session.set_markup_mode(MarkupViewMode::Original);
     select_para_span(&mut session, p0, 8, 8);
     assert!(session.can_execute(&cmd("style.apply")).active);
     let ig_orig =
         exec(&mut session, "proof.ignoreWord", json!({})).expect("ignoreWord in Original");
-    assert_eq!(ig_orig.data["word"], "Helo");
+    assert_eq!(ig_orig.data["word"], "Hllo");
     select_para_span(&mut session, p0, 7, 11);
     assert!(session.can_execute(&cmd("style.apply")).active);
     select_para_span(&mut session, p0, 12, 15);
     assert!(!session.can_execute(&cmd("style.apply")).active);
 
-    // Replace "teh" -> "the" using Original projected coordinates (12..15).
+    // Replace "hte" -> "the" using Original projected coordinates (12..15).
     exec(
         &mut session,
         "proof.replaceMisspelling",
@@ -723,5 +723,5 @@ fn proofing_and_style_active_state_align_with_all_and_original_markup() {
         &MarkupFilter::default(),
     )
     .text;
-    assert_eq!(final_after, "Added Helo the plain");
+    assert_eq!(final_after, "Added Hllo the plain");
 }

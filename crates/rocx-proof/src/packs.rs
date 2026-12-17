@@ -2,79 +2,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rocx_contracts::{DictionaryPackInfo, DictionaryPackSource};
 
 use crate::ProofError;
-use crate::hunspell::{
-    BUNDLED_EN_US_AFF_GZ, BUNDLED_EN_US_DIC_GZ, HunspellDictionary, decompress_bundled_utf8,
-};
+pub use crate::bundled::BUNDLED_SPELL_LOCALES;
+use crate::bundled::{BUNDLES, Bundle};
+use crate::hunspell::{DictionaryProvider, HunspellDictionary};
 use crate::language::LanguageTag;
 use crate::limits::{MAX_DICTIONARY_BYTES, MAX_INSTALLED_DICTIONARIES};
-
-/// Canonical BCP-47 language tags for all 8 bundled offline Hunspell dictionary packs.
-pub const BUNDLED_SPELL_LOCALES: [&str; 8] = [
-    "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "pt-BR", "nl-NL",
-];
-
-const BUNDLED_EN_GB_AFF_GZ: &[u8] = include_bytes!("../assets/en_GB.aff.gz");
-const BUNDLED_EN_GB_DIC_GZ: &[u8] = include_bytes!("../assets/en_GB.dic.gz");
-const BUNDLED_DE_DE_AFF_GZ: &[u8] = include_bytes!("../assets/de_DE.aff.gz");
-const BUNDLED_DE_DE_DIC_GZ: &[u8] = include_bytes!("../assets/de_DE.dic.gz");
-const BUNDLED_FR_FR_AFF_GZ: &[u8] = include_bytes!("../assets/fr_FR.aff.gz");
-const BUNDLED_FR_FR_DIC_GZ: &[u8] = include_bytes!("../assets/fr_FR.dic.gz");
-const BUNDLED_ES_ES_AFF_GZ: &[u8] = include_bytes!("../assets/es_ES.aff.gz");
-const BUNDLED_ES_ES_DIC_GZ: &[u8] = include_bytes!("../assets/es_ES.dic.gz");
-const BUNDLED_IT_IT_AFF_GZ: &[u8] = include_bytes!("../assets/it_IT.aff.gz");
-const BUNDLED_IT_IT_DIC_GZ: &[u8] = include_bytes!("../assets/it_IT.dic.gz");
-const BUNDLED_PT_BR_AFF_GZ: &[u8] = include_bytes!("../assets/pt_BR.aff.gz");
-const BUNDLED_PT_BR_DIC_GZ: &[u8] = include_bytes!("../assets/pt_BR.dic.gz");
-const BUNDLED_NL_NL_AFF_GZ: &[u8] = include_bytes!("../assets/nl_NL.aff.gz");
-const BUNDLED_NL_NL_DIC_GZ: &[u8] = include_bytes!("../assets/nl_NL.dic.gz");
-
-static CACHE_EN_US: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-static CACHE_EN_GB: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-static CACHE_DE_DE: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-static CACHE_FR_FR: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-static CACHE_ES_ES: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-static CACHE_IT_IT: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-static CACHE_PT_BR: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-static CACHE_NL_NL: OnceLock<Option<Arc<HunspellDictionary>>> = OnceLock::new();
-
-fn cached_bundled_pack(
-    slot: &OnceLock<Option<Arc<HunspellDictionary>>>,
-    aff_gz: &[u8],
-    dic_gz: &[u8],
-) -> Option<Arc<HunspellDictionary>> {
-    slot.get_or_init(|| {
-        let aff = decompress_bundled_utf8(aff_gz, MAX_DICTIONARY_BYTES).ok()?;
-        let dic = decompress_bundled_utf8(dic_gz, MAX_DICTIONARY_BYTES).ok()?;
-        HunspellDictionary::from_aff_dic_bytes(&aff, &dic)
-            .ok()
-            .map(Arc::new)
-    })
-    .clone()
-}
-
-pub(crate) fn bundled_pack_for_locale(locale: &str) -> Option<Arc<HunspellDictionary>> {
-    match locale {
-        "en-US" => cached_bundled_pack(&CACHE_EN_US, BUNDLED_EN_US_AFF_GZ, BUNDLED_EN_US_DIC_GZ),
-        "en-GB" => cached_bundled_pack(&CACHE_EN_GB, BUNDLED_EN_GB_AFF_GZ, BUNDLED_EN_GB_DIC_GZ),
-        "de-DE" => cached_bundled_pack(&CACHE_DE_DE, BUNDLED_DE_DE_AFF_GZ, BUNDLED_DE_DE_DIC_GZ),
-        "fr-FR" => cached_bundled_pack(&CACHE_FR_FR, BUNDLED_FR_FR_AFF_GZ, BUNDLED_FR_FR_DIC_GZ),
-        "es-ES" => cached_bundled_pack(&CACHE_ES_ES, BUNDLED_ES_ES_AFF_GZ, BUNDLED_ES_ES_DIC_GZ),
-        "it-IT" => cached_bundled_pack(&CACHE_IT_IT, BUNDLED_IT_IT_AFF_GZ, BUNDLED_IT_IT_DIC_GZ),
-        "pt-BR" => cached_bundled_pack(&CACHE_PT_BR, BUNDLED_PT_BR_AFF_GZ, BUNDLED_PT_BR_DIC_GZ),
-        "nl-NL" => cached_bundled_pack(&CACHE_NL_NL, BUNDLED_NL_NL_AFF_GZ, BUNDLED_NL_NL_DIC_GZ),
-        _ => None,
-    }
-}
 
 /// Registry managing bundled offline Hunspell packs and user-installed dictionary overrides.
 #[derive(Debug, Clone, Default)]
 pub struct DictionaryRegistry {
-    bundled: BTreeMap<String, Arc<HunspellDictionary>>,
+    bundled: BTreeMap<String, &'static Bundle>,
     user: BTreeMap<String, Arc<HunspellDictionary>>,
 }
 
@@ -85,15 +27,10 @@ impl DictionaryRegistry {
         Self::default()
     }
 
-    /// Creates a registry populated with all 8 cached bundled offline Hunspell packs.
+    /// Registers all bundled dictionaries without parsing unused languages.
     #[must_use]
     pub fn with_bundled_packs() -> Self {
-        let mut bundled = BTreeMap::new();
-        for locale in BUNDLED_SPELL_LOCALES {
-            if let Some(dict) = bundled_pack_for_locale(locale) {
-                bundled.insert(locale.to_owned(), dict);
-            }
-        }
+        let bundled = BUNDLES.iter().map(|b| (b.locale.to_owned(), b)).collect();
         Self {
             bundled,
             user: BTreeMap::new(),
@@ -103,14 +40,9 @@ impl DictionaryRegistry {
     /// Creates a registry containing only the bundled `en-US` pack for legacy `ProofEngine::new()`.
     #[must_use]
     pub(crate) fn bundled_en_us_only() -> Self {
-        let mut bundled = BTreeMap::new();
-        if let Some(dict) = bundled_pack_for_locale("en-US") {
-            bundled.insert("en-US".to_owned(), dict);
-        }
-        Self {
-            bundled,
-            user: BTreeMap::new(),
-        }
+        let mut registry = Self::with_bundled_packs();
+        registry.bundled.retain(|lang, _| lang == "en-US");
+        registry
     }
 
     /// Returns the total number of distinct active language packs in this registry.
@@ -130,15 +62,36 @@ impl DictionaryRegistry {
     pub fn get(&self, language: &str) -> Option<&Arc<HunspellDictionary>> {
         self.user
             .get(language)
-            .or_else(|| self.bundled.get(language))
+            .or_else(|| self.bundled.get(language).map(|b| &*b.dictionary))
     }
 
     /// Returns a deterministic sorted map of all active language packs (`User` shadowing `Bundled`).
     #[must_use]
     pub fn active_dictionaries(&self) -> BTreeMap<String, Arc<HunspellDictionary>> {
-        let mut active = self.bundled.clone();
+        let mut active: BTreeMap<_, _> = self
+            .bundled
+            .iter()
+            .map(|(lang, b)| (lang.clone(), Arc::clone(&b.dictionary)))
+            .collect();
         for (lang, dict) in &self.user {
             active.insert(lang.clone(), Arc::clone(dict));
+        }
+        active
+    }
+
+    pub(crate) fn providers(&self) -> BTreeMap<String, Arc<dyn DictionaryProvider>> {
+        let mut active: BTreeMap<_, _> = self
+            .bundled
+            .iter()
+            .map(|(lang, bundle)| {
+                (
+                    lang.clone(),
+                    Arc::new(*bundle) as Arc<dyn DictionaryProvider>,
+                )
+            })
+            .collect();
+        for (lang, dict) in &self.user {
+            active.insert(lang.clone(), dict.clone());
         }
         active
     }
@@ -249,17 +202,19 @@ impl DictionaryRegistry {
         self.all_language_keys()
             .into_iter()
             .filter_map(|lang| {
-                let (source, dict) = if let Some(user_dict) = self.user.get(&lang) {
-                    (DictionaryPackSource::User, user_dict)
+                let (source, word_count) = if let Some(user_dict) = self.user.get(&lang) {
+                    (DictionaryPackSource::User, user_dict.word_count())
                 } else {
-                    let bundled_dict = self.bundled.get(&lang)?;
-                    (DictionaryPackSource::Bundled, bundled_dict)
+                    (
+                        DictionaryPackSource::Bundled,
+                        self.bundled.get(&lang)?.words,
+                    )
                 };
                 let (has_hyphenation, has_thesaurus) = capabilities(&lang);
                 Some(DictionaryPackInfo {
                     language: lang,
                     source,
-                    word_count: dict.word_count(),
+                    word_count,
                     has_hyphenation,
                     has_thesaurus,
                 })
@@ -602,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn bundled_eight_locale_packs_share_oncelock_instances() {
+    fn bundled_eu_packs_share_cached_instances() {
         let reg_a = DictionaryRegistry::with_bundled_packs();
         let reg_b = DictionaryRegistry::with_bundled_packs();
 
@@ -620,7 +575,7 @@ mod tests {
         }
 
         let listed = reg_a.list_packs_with_capabilities(|lang| (lang == "en-US", lang == "de-DE"));
-        assert_eq!(listed.len(), 8);
+        assert_eq!(listed.len(), 26);
         let en_us = listed
             .iter()
             .find(|p| p.language == "en-US")

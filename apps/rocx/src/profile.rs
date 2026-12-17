@@ -2932,8 +2932,8 @@ mod tests {
                 .proof()
                 .list_dictionary_packs()
                 .iter()
-                .any(|p| p.language == "sv-SE"),
-            "failed disk persist must not leave sv-SE installed in memory"
+                .any(|p| p.language == "sv-SE" && p.source == rocx_contracts::DictionaryPackSource::User),
+            "failed disk persist must not leave a Swedish override in memory"
         );
         std::fs::remove_dir_all(&blocked_dic).expect("cleanup blocking dir");
 
@@ -2999,7 +2999,7 @@ mod tests {
                 .proof()
                 .list_dictionary_packs()
                 .iter()
-                .any(|p| p.language == "sv-SE"),
+                .any(|p| p.language == "sv-SE" && p.source == rocx_contracts::DictionaryPackSource::User),
             "failed remove under symlinked dir must preserve in-memory dictionary state"
         );
     }

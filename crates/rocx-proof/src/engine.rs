@@ -113,7 +113,7 @@ impl ProofEngine {
         engine
     }
 
-    /// Creates a proofing engine preloaded with all 8 cached bundled offline Hunspell and hyphenation packs
+    /// Creates a proofing engine with 26 bundled dictionaries and eight hyphenation locales
     /// and all 18 compliance rule packages (compliance disabled until enabled via [`Self::set_compliance_config`]).
     #[must_use]
     pub fn with_bundled_packs() -> Self {
@@ -128,7 +128,7 @@ impl ProofEngine {
         engine
     }
 
-    /// Creates a proofing engine preloaded with all 8 bundled Hunspell packs, 18 compliance packages,
+    /// Creates a proofing engine preloaded with all 26 bundled Hunspell packs, 18 compliance packages,
     /// and all 14 built-in grammar/style rules.
     #[must_use]
     pub fn with_default_packs_and_rules() -> Self {
@@ -179,10 +179,7 @@ impl ProofEngine {
     }
 
     fn sync_dictionaries_from_registry(&mut self) {
-        for (lang, dict) in self.registry.active_dictionaries() {
-            self.dictionaries
-                .insert(lang, dict as Arc<dyn DictionaryProvider>);
-        }
+        self.dictionaries = self.registry.providers();
     }
 
     /// Registers or replaces the [`DictionaryProvider`] for `language`, invalidating cached spans.
@@ -1252,7 +1249,7 @@ mod tests {
     fn ignored_words_are_separate_from_custom_dictionary_and_invalidate_cache() {
         let mut engine = ProofEngine::new();
         let runs = [ProofRunInput {
-            text: "Helo wrld",
+            text: "Hllo wrld",
             lang: Some("en-US"),
             no_proof: false,
         }];
@@ -1260,9 +1257,9 @@ mod tests {
         let before = engine.check_paragraph(NodeId(1), &runs).expect("initial");
         assert_eq!(before.len(), 2);
 
-        assert!(engine.ignore_word("  Helo "));
-        assert!(!engine.ignore_word("HELO"));
-        assert!(engine.ignored_words().contains("helo"));
+        assert!(engine.ignore_word("  Hllo "));
+        assert!(!engine.ignore_word("HLLO"));
+        assert!(engine.ignored_words().contains("hllo"));
         assert!(engine.custom_dictionary().is_empty());
 
         let after_ignore = engine
@@ -1497,7 +1494,7 @@ mod tests {
     fn squiggle_only_check_skips_suggestions_and_upgrades_cleanly_on_full_check_and_suggest_word() {
         let mut engine = ProofEngine::with_bundled_packs();
         let runs = [ProofRunInput {
-            text: "Helo wrld.",
+            text: "Hllo wrld.",
             lang: Some("en-GB"),
             no_proof: false,
         }];
@@ -1513,9 +1510,9 @@ mod tests {
         assert_eq!(full.len(), squiggles.len());
         assert!(full.iter().any(|s| !s.suggestions.is_empty()));
 
-        let direct = engine.suggest_word("Helo", &crate::LanguageTag::parse("en-GB"));
+        let direct = engine.suggest_word("Hllo", &crate::LanguageTag::parse("en-GB"));
         assert!(!direct.is_empty());
-        let cached = engine.suggest_word("Helo", &crate::LanguageTag::parse("en-GB"));
+        let cached = engine.suggest_word("Hllo", &crate::LanguageTag::parse("en-GB"));
         assert_eq!(direct, cached);
 
         engine.clear_cache();

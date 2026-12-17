@@ -3,7 +3,7 @@
 This is a rust language repository and project.
 Create unit tests for every new piece of code, consider edge cases, cover at least 75% of the code with unit tests. All unit tests must pass.
 
-For functionality reference existing similar projects like LibreOffice, Euro-Office and docx-editor (all on Github) - the ultimate reference is Microsoft Word.
+Do not prefix new branches with copilot, codex, gemini, or other LLM specific names. Use feature, bugfix or patch instead. e.g. feature/add-new-document-format or bugfix/memory-issue-when-loading
 
 Always keep the user experience as first priority. Performance and compatibility is most important for the user, the UI/UX must follow.
 

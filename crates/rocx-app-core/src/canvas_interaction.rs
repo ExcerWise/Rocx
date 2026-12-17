@@ -6623,7 +6623,7 @@ mod tests {
         session
             .execute_command(CommandRequest::new(
                 CommandId::new("edit.insertText").unwrap(),
-                json!({ "text": "happy the the teh" }),
+                json!({ "text": "happy the the hte" }),
             ))
             .unwrap();
 
@@ -6664,7 +6664,7 @@ mod tests {
         assert!(!issue.message.is_empty());
         assert!(!issue.suggestions.is_empty());
 
-        // Caret on "teh" (offset 15): populates spelling_word & suggestions.
+        // Caret on "hte" (offset 15): populates spelling_word & suggestions.
         session
             .set_selection(DocumentSelection::collapsed(
                 StoryScope::Body,
@@ -6676,7 +6676,7 @@ mod tests {
             ))
             .unwrap();
         let sp_snap = super::build_context_menu_snapshot(&mut session);
-        assert_eq!(sp_snap.spelling_word.as_deref(), Some("teh"));
+        assert_eq!(sp_snap.spelling_word.as_deref(), Some("hte"));
         assert!(!sp_snap.suggestions.is_empty());
         assert!(sp_snap.grammar_issue.is_none());
     }

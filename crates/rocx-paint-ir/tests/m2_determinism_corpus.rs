@@ -456,7 +456,7 @@ fn assert_painted_primitives(painted_with: &[PageDisplayList]) {
         all_cmds
             .iter()
             .any(|c| matches!(c, DisplayCommand::SpellSquiggle { .. })),
-        "typo 'teh' must emit SpellSquiggle when include_proofing_squiggles=true"
+        "misspelled words must emit SpellSquiggle when include_proofing_squiggles=true"
     );
 }
 
@@ -479,11 +479,11 @@ fn assert_corpus_capabilities(
 }
 
 const EXPECTED_DISPLAY_LIST_HASHES_WITH_SQUIGGLES: [u64; 5] = [
-    0xb297_0b1b_a488_2fcf,
+    0x4da8_5bcb_5ec1_272d,
     0x2a9a_a71b_4146_3b10,
     0xd4b1_f623_1267_5b01,
     0xed29_9555_25ea_4e87,
-    0x3fc1_3ec5_f0e8_6aeb,
+    0xba02_b709_cfc2_e01a,
 ];
 
 const EXPECTED_DISPLAY_LIST_HASHES_NO_SQUIGGLES: [u64; 5] = [

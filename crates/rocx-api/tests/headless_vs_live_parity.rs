@@ -3590,7 +3590,7 @@ fn m19_commands_headless_vs_live_parity_and_sandbox_ssrf_rejection() {
     let _ = lt_handle.join();
 
     assert_eq!(headless_trace, live_trace);
-    assert_eq!(headless_trace.typed_dicts_len, 8);
+    assert_eq!(headless_trace.typed_dicts_len, 26);
     assert!(headless_trace.typed_hyph_enabled);
     assert!(headless_trace.typed_synonym_found);
     assert!(

@@ -522,7 +522,7 @@ mod tests {
         client.apply_style("Normal").expect("apply Normal");
 
         client
-            .insert_text("ZBody alpha alpha teh word")
+            .insert_text("ZBody alpha alpha hte word")
             .expect("insert body");
         client
             .set_selection(SetSelectionParams::at_paragraph(1, 0))
@@ -599,21 +599,21 @@ mod tests {
         let after_replace = client
             .get_text(TextQueryOptions::default())
             .expect("text after replace");
-        assert!(after_replace.text.contains("Body beta beta teh term"));
+        assert!(after_replace.text.contains("Body beta beta hte term"));
 
         let undone = client.undo().expect("undo replace_all");
         assert!(undone.changed);
         let after_undo = client
             .get_text(TextQueryOptions::default())
             .expect("text after undo");
-        assert!(after_undo.text.contains("Body alpha alpha teh term"));
+        assert!(after_undo.text.contains("Body alpha alpha hte term"));
 
         let redone = client.redo().expect("redo replace_all");
         assert!(redone.changed);
         let after_redo = client
             .get_text(TextQueryOptions::default())
             .expect("text after redo");
-        assert!(after_redo.text.contains("Body beta beta teh term"));
+        assert!(after_redo.text.contains("Body beta beta hte term"));
 
         let issues = client.check_spelling().expect("check_spelling");
         assert!(issues.iter().any(|i| {
@@ -760,7 +760,7 @@ mod tests {
                 serde_json::json!({}),
             ))
             .expect("session listDictionaries");
-        assert_eq!(api_dicts.len(), 8);
+        assert_eq!(api_dicts.len(), 26);
         assert_eq!(
             serde_json::to_value(&api_dicts).unwrap(),
             cmd_dicts.data["packs"]

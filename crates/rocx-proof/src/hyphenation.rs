@@ -7,12 +7,14 @@ use crate::hunspell::should_skip_token;
 use crate::language::LanguageTag;
 use crate::limits::{MAX_HYPHEN_PATTERNS_BYTES, MAX_HYPHEN_WORD_CHARS, MAX_INSTALLED_DICTIONARIES};
 use crate::packs::{
-    BUNDLED_SPELL_LOCALES, is_valid_canonical_bcp47, parse_strict_bcp47_tag,
-    read_bounded_utf8_file_labeled, read_sorted_dir_entries, validate_dictionary_dir,
+    is_valid_canonical_bcp47, parse_strict_bcp47_tag, read_bounded_utf8_file_labeled,
+    read_sorted_dir_entries, validate_dictionary_dir,
 };
 
 /// Canonical BCP-47 language tags for all 8 bundled offline Liang hyphenation packs.
-pub const BUNDLED_HYPHEN_LOCALES: [&str; 8] = BUNDLED_SPELL_LOCALES;
+pub const BUNDLED_HYPHEN_LOCALES: [&str; 8] = [
+    "en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "pt-BR", "nl-NL",
+];
 
 const BUNDLED_HYPH_EN_US: &str = include_str!("../assets/hyph_en_US.pat");
 const BUNDLED_HYPH_EN_GB: &str = include_str!("../assets/hyph_en_GB.pat");
@@ -1190,7 +1192,14 @@ man-u-script
         );
 
         let packs = engine.list_dictionary_packs();
-        assert!(packs.iter().all(|p| p.has_hyphenation));
+        for pack in packs {
+            assert_eq!(
+                pack.has_hyphenation,
+                engine
+                    .hyphenator_for(&LanguageTag::parse(&pack.language))
+                    .is_some()
+            );
+        }
 
         assert!(
             engine

@@ -475,7 +475,7 @@ fn field_result_utf16_clamping_and_proofing_after_dynamic_fields() {
                 <w:r><w:fldChar w:fldCharType="separate"/></w:r>
                 <w:r><w:t>?</w:t></w:r>
                 <w:r><w:fldChar w:fldCharType="end"/></w:r>
-                <w:r><w:t xml:space="preserve"> teh</w:t></w:r>
+                <w:r><w:t xml:space="preserve"> hte</w:t></w:r>
             </w:p>
         </w:body></w:document>"#
     );

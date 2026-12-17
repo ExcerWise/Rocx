@@ -7,9 +7,6 @@ use flate2::read::GzDecoder;
 use crate::ProofError;
 use crate::limits::{MAX_DICTIONARY_BYTES, MAX_SUGGESTIONS_PER_WORD};
 
-pub(crate) const BUNDLED_EN_US_AFF_GZ: &[u8] = include_bytes!("../assets/en_US.aff.gz");
-pub(crate) const BUNDLED_EN_US_DIC_GZ: &[u8] = include_bytes!("../assets/en_US.dic.gz");
-
 /// Decompresses a gzip-compressed bundled UTF-8 asset while enforcing a strict uncompressed cap.
 pub(crate) fn decompress_bundled_utf8(
     gz_bytes: &[u8],
@@ -43,7 +40,7 @@ pub trait DictionaryProvider: Send + Sync {
 /// Pure-Rust Hunspell dictionary backed by `spellbook::Dictionary`.
 #[derive(Clone)]
 pub struct HunspellDictionary {
-    inner: spellbook::Dictionary,
+    inner: std::sync::Arc<spellbook::Dictionary>,
     word_count: usize,
 }
 
@@ -59,12 +56,13 @@ impl HunspellDictionary {
     /// Constructs the bundled offline `en_US` dictionary from checked-in compressed assets.
     #[must_use]
     pub fn bundled_en_us() -> Self {
-        let aff = decompress_bundled_utf8(BUNDLED_EN_US_AFF_GZ, MAX_DICTIONARY_BYTES)
-            .expect("bundled en_US Hunspell affix must decompress within resource limits");
-        let dic = decompress_bundled_utf8(BUNDLED_EN_US_DIC_GZ, MAX_DICTIONARY_BYTES)
-            .expect("bundled en_US Hunspell dictionary must decompress within resource limits");
-        Self::from_aff_dic_bytes(&aff, &dic)
-            .expect("bundled en_US Hunspell dictionary must parse within resource limits")
+        crate::bundled::BUNDLES
+            .iter()
+            .find(|pack| pack.locale == "en-US")
+            .expect("bundled English")
+            .dictionary
+            .as_ref()
+            .clone()
     }
 
     /// Parses a Hunspell `.aff` / `.dic` pair while enforcing [`MAX_DICTIONARY_BYTES`].
@@ -83,7 +81,10 @@ impl HunspellDictionary {
             .skip(1)
             .filter(|line| !line.trim().is_empty())
             .count();
-        Ok(Self { inner, word_count })
+        Ok(Self {
+            inner: std::sync::Arc::new(inner),
+            word_count,
+        })
     }
 
     /// Returns an approximate count of stem entries in this dictionary's `.dic` table.

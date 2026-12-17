@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rocx_contracts::{ThesaurusEntry, ThesaurusSense};
 
 use crate::ProofError;
-use crate::hunspell::decompress_bundled_utf8;
+pub use crate::bundled::BUNDLED_THESAURUS_LOCALES;
+use crate::bundled::{BUNDLES, Bundle};
 use crate::language::LanguageTag;
 use crate::limits::{
     MAX_INSTALLED_DICTIONARIES, MAX_THESAURUS_BYTES, MAX_THESAURUS_RAW_IMPORT_BYTES,
@@ -15,40 +16,6 @@ use crate::packs::{
     is_valid_canonical_bcp47, parse_strict_bcp47_tag, read_bounded_utf8_file_labeled,
     read_sorted_dir_entries, validate_dictionary_dir,
 };
-
-/// Canonical BCP-47 primary language tags for all 4 bundled offline MyThes thesaurus packs.
-pub const BUNDLED_THESAURUS_LOCALES: [&str; 4] = ["en", "de", "fr", "es"];
-
-const BUNDLED_THES_EN_GZ: &[u8] = include_bytes!("../assets/thesaurus_en.dat.gz");
-const BUNDLED_THES_DE_GZ: &[u8] = include_bytes!("../assets/thesaurus_de.dat.gz");
-const BUNDLED_THES_FR_GZ: &[u8] = include_bytes!("../assets/thesaurus_fr.dat.gz");
-const BUNDLED_THES_ES_GZ: &[u8] = include_bytes!("../assets/thesaurus_es.dat.gz");
-
-static THES_CACHE_EN: OnceLock<Option<Arc<ThesaurusIndex>>> = OnceLock::new();
-static THES_CACHE_DE: OnceLock<Option<Arc<ThesaurusIndex>>> = OnceLock::new();
-static THES_CACHE_FR: OnceLock<Option<Arc<ThesaurusIndex>>> = OnceLock::new();
-static THES_CACHE_ES: OnceLock<Option<Arc<ThesaurusIndex>>> = OnceLock::new();
-
-fn cached_bundled_thesaurus(
-    slot: &OnceLock<Option<Arc<ThesaurusIndex>>>,
-    gz_bytes: &[u8],
-) -> Option<Arc<ThesaurusIndex>> {
-    slot.get_or_init(|| {
-        let raw = decompress_bundled_utf8(gz_bytes, MAX_THESAURUS_BYTES).ok()?;
-        ThesaurusIndex::from_dat_str(&raw).ok().map(Arc::new)
-    })
-    .clone()
-}
-
-fn bundled_thesaurus_for_locale(locale: &str) -> Option<Arc<ThesaurusIndex>> {
-    match locale {
-        "en" => cached_bundled_thesaurus(&THES_CACHE_EN, BUNDLED_THES_EN_GZ),
-        "de" => cached_bundled_thesaurus(&THES_CACHE_DE, BUNDLED_THES_DE_GZ),
-        "fr" => cached_bundled_thesaurus(&THES_CACHE_FR, BUNDLED_THES_FR_GZ),
-        "es" => cached_bundled_thesaurus(&THES_CACHE_ES, BUNDLED_THES_ES_GZ),
-        _ => None,
-    }
-}
 
 /// Pure-Rust offline MyThes `.dat` thesaurus index for a single locale.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -218,7 +185,9 @@ pub fn normalize_mythes_dat(raw_bytes: &[u8]) -> Result<String, ProofError> {
 }
 
 fn decode_mythes_bytes(raw_bytes: &[u8]) -> Result<String, ProofError> {
-    let bytes = raw_bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw_bytes);
+    let bytes = raw_bytes
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(raw_bytes);
     let first_line = bytes
         .split(|&b| b == b'\n' || b == b'\r')
         .map(trim_ascii_bytes)
@@ -278,7 +247,9 @@ where
     let mut entries: BTreeMap<String, Vec<ThesaurusSense>> = BTreeMap::new();
     while let Some(header_line) = lines.next() {
         let (word_raw, count_raw) = header_line.split_once('|').ok_or_else(|| {
-            ProofError::InvalidDictionary(format!("malformed thesaurus header line `{header_line}`"))
+            ProofError::InvalidDictionary(format!(
+                "malformed thesaurus header line `{header_line}`"
+            ))
         })?;
         let count: usize = count_raw.trim().parse().map_err(|_| {
             ProofError::InvalidDictionary(format!(
@@ -717,10 +688,25 @@ fn ends_with_single_vowel_single_consonant(stem: &str) -> bool {
     is_ascii_consonant(last) && prev_is_vowel && !before_prev_is_vowel
 }
 
-/// Registry managing bundled `OnceLock`-cached MyThes indices and user-installed `.dat` overrides.
+#[derive(Debug, Clone)]
+enum IndexSource {
+    Bundled(&'static Bundle),
+    Registered(Arc<ThesaurusIndex>),
+}
+
+impl IndexSource {
+    fn index(&self) -> &Arc<ThesaurusIndex> {
+        match self {
+            Self::Bundled(bundle) => &bundle.thesaurus,
+            Self::Registered(index) => index,
+        }
+    }
+}
+
+/// Registry of shared offline MyThes indexes and user-installed overrides.
 #[derive(Debug, Clone, Default)]
 pub struct ThesaurusRegistry {
-    bundled: BTreeMap<String, Arc<ThesaurusIndex>>,
+    bundled: BTreeMap<String, IndexSource>,
     user: BTreeMap<String, Arc<ThesaurusIndex>>,
 }
 
@@ -731,15 +717,13 @@ impl ThesaurusRegistry {
         Self::default()
     }
 
-    /// Creates a registry populated with all 4 cached bundled offline MyThes datasets (`en`, `de`, `fr`, `es`).
+    /// Registers all offline thesauri without inflating them until lookup.
     #[must_use]
     pub fn with_bundled_packs() -> Self {
-        let mut bundled = BTreeMap::new();
-        for locale in BUNDLED_THESAURUS_LOCALES {
-            if let Some(index) = bundled_thesaurus_for_locale(locale) {
-                bundled.insert(locale.to_owned(), index);
-            }
-        }
+        let bundled = BUNDLES
+            .iter()
+            .map(|b| (b.thesaurus_key.to_owned(), IndexSource::Bundled(b)))
+            .collect();
         Self {
             bundled,
             user: BTreeMap::new(),
@@ -763,7 +747,7 @@ impl ThesaurusRegistry {
     pub fn get(&self, language: &str) -> Option<&Arc<ThesaurusIndex>> {
         self.user
             .get(language)
-            .or_else(|| self.bundled.get(language))
+            .or_else(|| self.bundled.get(language).map(IndexSource::index))
     }
 
     /// Returns `true` when `language` is installed as a user thesaurus override/pack.
@@ -789,10 +773,10 @@ impl ThesaurusRegistry {
             return Some(user_base.as_ref());
         }
         if let Some(bundled_exact) = self.bundled.get(tag.as_str()) {
-            return Some(bundled_exact.as_ref());
+            return Some(bundled_exact.index().as_ref());
         }
         if let Some(bundled_base) = self.bundled.get(primary) {
-            return Some(bundled_base.as_ref());
+            return Some(bundled_base.index().as_ref());
         }
         if primary == "en"
             && let Some(en_us) = self.get("en-US")
@@ -806,13 +790,13 @@ impl ThesaurusRegistry {
         self.bundled
             .iter()
             .find(|(key, _)| key.starts_with(&prefix))
-            .map(|(_, idx)| idx.as_ref())
+            .map(|(_, idx)| idx.index().as_ref())
     }
 
     /// Returns `true` when a thesaurus index can be resolved for `tag`.
     #[must_use]
     pub fn has_pack(&self, tag: &LanguageTag) -> bool {
-        self.resolve(tag).is_some()
+        self.bundled.contains_key(tag.language()) || self.resolve(tag).is_some()
     }
 
     /// Looks up `query` in the thesaurus resolved for `language`.
@@ -840,7 +824,8 @@ impl ThesaurusRegistry {
                 "installed thesaurus pack count exceeds MAX_INSTALLED_DICTIONARIES ({MAX_INSTALLED_DICTIONARIES})"
             )));
         }
-        self.bundled.insert(tag_str.to_owned(), index);
+        self.bundled
+            .insert(tag_str.to_owned(), IndexSource::Registered(index));
         Ok(())
     }
 
@@ -1060,11 +1045,17 @@ mod tests {
         let adj = fast
             .senses
             .iter()
-            .find(|s| s.part_of_speech == "adj")
+            .find(|s| s.part_of_speech == "adj" && s.synonyms.iter().any(|w| w == "rapid"))
             .expect("fast adj sense");
         assert!(adj.synonyms.iter().any(|s| s == "quick"));
         assert!(adj.synonyms.iter().any(|s| s == "rapid"));
-        assert!(adj.antonyms.iter().any(|a| a == "slow"));
+        // Antonyms are optional in MyThes. Test explicit markers with a fixed fixture.
+        let fixture =
+            ThesaurusIndex::from_dat_str("UTF-8\nfast|1\n(adj)|quick|slow (antonym)\n").unwrap();
+        assert_eq!(
+            fixture.lookup("fast", &en_us).unwrap().senses[0].antonyms,
+            ["slow"]
+        );
         assert!(fast.senses.iter().any(|s| s.part_of_speech == "adv"));
 
         let running = engine
@@ -1129,17 +1120,17 @@ mod tests {
         assert!(
             engine
                 .lookup_thesaurus("veloce", &LanguageTag::parse("it-IT"))
+                .is_some()
+        );
+        assert!(
+            engine
+                .lookup_thesaurus("veloce", &LanguageTag::parse("ja-JP"))
                 .is_none()
         );
-
         for pack in engine.list_dictionary_packs() {
-            let expected = matches!(
-                pack.language.as_str(),
-                "de-DE" | "en-GB" | "en-US" | "es-ES" | "fr-FR"
-            );
-            assert_eq!(
-                pack.has_thesaurus, expected,
-                "unexpected has_thesaurus for {}",
+            assert!(
+                pack.has_thesaurus,
+                "missing thesaurus for {}",
                 pack.language
             );
         }
@@ -1409,7 +1400,10 @@ mod tests {
         let capped_syns = normalize_mythes_dat(many_syns.as_bytes()).expect("syn overflow capped");
         let syns_idx = ThesaurusIndex::from_dat_str(&capped_syns).expect("capped syns parse");
         assert_eq!(
-            syns_idx.lookup("term", &LanguageTag::en_us()).unwrap().senses[0]
+            syns_idx
+                .lookup("term", &LanguageTag::en_us())
+                .unwrap()
+                .senses[0]
                 .synonyms
                 .len(),
             MAX_THESAURUS_SYNONYMS

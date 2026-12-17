@@ -3346,7 +3346,7 @@ mod tests {
         session
             .execute_command(CommandRequest::new(
                 CommandId::new("edit.insertText").unwrap(),
-                json!({ "text": "teh" }),
+                json!({ "text": "hte" }),
             ))
             .expect("insert");
 
@@ -3363,7 +3363,7 @@ mod tests {
         confined_session
             .execute_command(CommandRequest::new(
                 CommandId::new("edit.insertText").unwrap(),
-                json!({ "text": "teh" }),
+                json!({ "text": "hte" }),
             ))
             .expect("insert confined");
         assert!(
@@ -3376,7 +3376,7 @@ mod tests {
         edit_session
             .execute_command(CommandRequest::new(
                 CommandId::new("edit.insertText").unwrap(),
-                json!({ "text": "teh wrld" }),
+                json!({ "text": "hte wrld" }),
             ))
             .expect("insert two misspellings");
         let mut walk = SpellingDialogState::from_session(&mut edit_session);
@@ -3721,7 +3721,7 @@ mod tests {
         session
             .execute_command(super::cmd_req(
                 "edit.insertText",
-                json!({ "text": "The the teh" }),
+                json!({ "text": "The the hte" }),
             ))
             .expect("insert grammar + spelling");
         let mut sp = SpellingDialogState::from_session(&mut session);

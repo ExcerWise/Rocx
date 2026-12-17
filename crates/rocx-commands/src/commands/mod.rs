@@ -929,7 +929,7 @@ mod tests {
         part_id: &rocx_contracts::PartId,
         p0: rocx_contracts::NodeId,
     ) {
-        let ins = exec(session, "edit.insertText", json!({ "text": "Helo world" })).unwrap();
+        let ins = exec(session, "edit.insertText", json!({ "text": "Hllo world" })).unwrap();
         assert!(ins.changed);
         assert_eq!(ins.snapshot.word_count, 2);
         assert_eq!(ins.snapshot.selection.focus().utf16_offset, 10);
@@ -1756,11 +1756,11 @@ mod tests {
         .unwrap();
 
         // R9 + R10 proofing: proof.setRunLanguage and proof.ignoreWord / addCustomWord.
-        exec(&mut session, "edit.insertText", json!({ "text": " Helo" })).unwrap();
+        exec(&mut session, "edit.insertText", json!({ "text": " Hllo" })).unwrap();
         let spans_before = exec(&mut session, "proof.checkDocument", json!({})).unwrap();
         assert_eq!(spans_before.data["spans"].as_array().unwrap().len(), 1);
-        exec(&mut session, "proof.ignoreWord", json!({ "word": "Helo" })).unwrap();
-        assert!(session.proof().ignored_words().contains("helo"));
+        exec(&mut session, "proof.ignoreWord", json!({ "word": "Hllo" })).unwrap();
+        assert!(session.proof().ignored_words().contains("hllo"));
         assert!(session.proof().custom_dictionary().is_empty());
         let spans_after_ignore = exec(&mut session, "proof.checkDocument", json!({})).unwrap();
         assert_eq!(
@@ -2386,17 +2386,17 @@ mod tests {
         )
         .unwrap();
 
-        exec(&mut session, "edit.insertText", json!({ "text": "Helo" })).unwrap();
+        exec(&mut session, "edit.insertText", json!({ "text": "Hllo" })).unwrap();
         let p0 = session.store().body().index().paragraphs()[0];
         let sugg = exec(&mut session, "proof.suggestionsAtCaret", json!({})).unwrap();
         assert!(!sugg.data["suggestions"].as_array().unwrap().is_empty());
         exec(
             &mut session,
             "proof.addCustomWord",
-            json!({ "word": "Helo" }),
+            json!({ "word": "Hllo" }),
         )
         .unwrap();
-        assert!(session.proof().custom_dictionary().contains("helo"));
+        assert!(session.proof().custom_dictionary().contains("hllo"));
 
         let bad_lang = exec(
             &mut session,

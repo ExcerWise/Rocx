@@ -166,6 +166,6 @@ For classified, defense, healthcare, or zero-connectivity tablet fleets without 
    - Provision Ed25519-signed `.rocxlic` seat license files via MDM file push or SAF import (`AndroidAppRuntime::install_license_bytes`), verified offline against embedded public keys.
 3. **Zero-Network Lockdown:**
    - Set `block_external_network = true` in `app_restrictions.xml` to block all outbound network requests (such as optional dictionary pack downloads).
-   - All 26 Latin metric-twin fonts, 8 bundled Hunspell/Liang packs, 4 MyThes thesauri, 18 compliance rule packs, and 15 UI locales run 100% locally on-device.
+   - All 26 Latin metric-twin fonts, 26 spelling dictionaries and thesauri covering all 24 official EU languages (including UK and US English and Brazilian and European Portuguese), 8 hyphenation packs, 18 compliance rule packs, and 15 UI locales run locally on-device.
 4. **Desktop/Server Companion Tooling:**
    - Use desktop/server `rocx-pro-license` and `rocx-pro-cli audit-verify` in your air-gapped administration enclave to issue `.rocxlic` files and verify exported tablet audit logs.

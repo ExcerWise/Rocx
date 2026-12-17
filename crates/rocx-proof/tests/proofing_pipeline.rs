@@ -19,7 +19,7 @@ fn flags_misspelled_word_with_utf16_offsets_and_suggestions() {
         .check_paragraph(
             p1,
             &[ProofRunInput {
-                text: "Helo wurld",
+                text: "Hllo wurld",
                 lang: Some("en-US"),
                 no_proof: false,
             }],
@@ -35,7 +35,7 @@ fn flags_misspelled_word_with_utf16_offsets_and_suggestions() {
     assert_eq!(spans[0].severity, ProofSeverity::Error);
     assert!(
         spans[0].suggestions.iter().any(|s| s == "Hello"),
-        "expected 'Hello' suggestion for 'Helo', got {:?}",
+        "expected 'Hello' suggestion for 'Hllo', got {:?}",
         spans[0].suggestions
     );
 
@@ -53,14 +53,14 @@ fn flags_misspelled_word_with_utf16_offsets_and_suggestions() {
     // Multi-byte UTF-8 and surrogate pairs:
     // "😀 " = 2 UTF-16 code units + 1 space = 3
     // "café " = 4 UTF-16 code units + 1 space = 5 -> offset 8
-    // "Helo" = UTF-16 span 8..12
+    // "Hllo" = UTF-16 span 8..12
     engine.custom_dictionary_mut().add("café");
     let p2 = NodeId(2);
     let unicode_spans = engine
         .check_paragraph(
             p2,
             &[ProofRunInput {
-                text: "😀 café Helo",
+                text: "😀 café Hllo",
                 lang: Some("en-US"),
                 no_proof: false,
             }],
@@ -70,12 +70,12 @@ fn flags_misspelled_word_with_utf16_offsets_and_suggestions() {
     assert_eq!(
         unicode_spans.len(),
         1,
-        "expected only 'Helo' flagged when 'café' is in custom dictionary, got {unicode_spans:?}"
+        "expected only 'Hllo' flagged when 'café' is in custom dictionary, got {unicode_spans:?}"
     );
-    let helo = &unicode_spans[0];
-    assert_eq!(helo.utf16_start, 8);
-    assert_eq!(helo.utf16_end, 12);
-    assert!(helo.suggestions.iter().any(|s| s == "Hello"));
+    let hllo = &unicode_spans[0];
+    assert_eq!(hllo.utf16_start, 8);
+    assert_eq!(hllo.utf16_end, 12);
+    assert!(hllo.suggestions.iter().any(|s| s == "Hello"));
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn extensible_proof_rule_runs_alongside_spellcheck() {
         .check_paragraph(
             p1,
             &[ProofRunInput {
-                text: "Helo the the  world ASAP",
+                text: "Hllo the the  world ASAP",
                 lang: Some("en-US"),
                 no_proof: false,
             }],
@@ -218,7 +218,7 @@ fn paragraph_cache_invalidates_only_dirty_paragraphs() {
     let p2 = NodeId(102);
 
     let runs_p1 = [ProofRunInput {
-        text: "Helo world",
+        text: "Hllo world",
         lang: Some("en-US"),
         no_proof: false,
     }];
@@ -324,17 +324,12 @@ fn enforces_resource_limits_and_error_conversions() {
 }
 
 #[test]
-fn bundled_eight_locale_packs_check_and_suggest_deterministically() {
+fn bundled_eu_packs_check_and_suggest_deterministically() {
     let mut engine = ProofEngine::with_bundled_packs();
     let packs = engine.list_dictionary_packs();
-    assert_eq!(packs.len(), 8);
+    assert_eq!(packs.len(), 26);
     let locales: Vec<&str> = packs.iter().map(|p| p.language.as_str()).collect();
-    assert_eq!(
-        locales,
-        vec![
-            "de-DE", "en-GB", "en-US", "es-ES", "fr-FR", "it-IT", "nl-NL", "pt-BR"
-        ]
-    );
+    assert_eq!(locales, rocx_proof::BUNDLED_SPELL_LOCALES);
     for pack in &packs {
         assert_eq!(pack.source, DictionaryPackSource::Bundled);
         assert!(
@@ -342,12 +337,22 @@ fn bundled_eight_locale_packs_check_and_suggest_deterministically() {
             "pack {} must have words",
             pack.language
         );
-        assert!(pack.has_hyphenation);
-        let expected_thesaurus = matches!(
-            pack.language.as_str(),
-            "de-DE" | "en-GB" | "en-US" | "es-ES" | "fr-FR"
+        assert_eq!(
+            pack.has_hyphenation,
+            matches!(
+                pack.language.as_str(),
+                "de-DE"
+                    | "en-GB"
+                    | "en-US"
+                    | "es-ES"
+                    | "fr-FR"
+                    | "it-IT"
+                    | "nl-NL"
+                    | "pt-BR"
+                    | "pt-PT"
+            )
         );
-        assert_eq!(pack.has_thesaurus, expected_thesaurus);
+        assert!(pack.has_thesaurus);
     }
 
     // Valid words (including affix-inflected forms) across all 8 locales produce zero false positives.
@@ -401,12 +406,13 @@ fn bundled_eight_locale_packs_check_and_suggest_deterministically() {
         "expected no cross-language false positives, got {valid_spans:?}"
     );
 
-    // Misspelled words across all 8 locales (including en-GB 'color'/'colur' vs 'colour').
+    // The two English dictionaries prefer different regional spellings.
     let typo_cases: &[(&str, &str, &str)] = &[
-        ("en-US", "Helo", "Hello"),
+        ("en-US", "Hllo", "Hello"),
         ("en-GB", "colur", "colour"),
-        ("en-GB", "color", "colour"),
-        ("de-DE", "Hauz", "Haus"),
+        ("en-GB", "coluor", "colour"),
+        ("en-US", "coluor", "color"),
+        ("de-DE", "Hauus", "Haus"),
         ("fr-FR", "bonjoru", "bonjour"),
         ("es-ES", "hlao", "hola"),
         ("it-IT", "caio", "ciao"),
@@ -822,7 +828,7 @@ fn proof_rule_config_toggles_categories_and_individual_rules_cleanly() {
         ..Default::default()
     });
     let runs = [ProofRunInput {
-        text: "Helo a apple was written",
+        text: "Hllo a apple was written",
         lang: Some("en-US"),
         no_proof: false,
     }];

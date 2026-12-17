@@ -6,6 +6,7 @@
 use rocx_contracts::EngineError;
 use thiserror::Error;
 
+mod bundled;
 pub mod catalog;
 pub mod compliance;
 pub mod engine;
@@ -136,7 +137,7 @@ mod tests {
                 NodeId(1),
                 &[
                     ProofRunInput {
-                        text: "He",
+                        text: "Hl",
                         lang: Some("en-US"),
                         no_proof: false,
                     },
@@ -175,7 +176,7 @@ mod tests {
                 NodeId(2),
                 &[
                     ProofRunInput {
-                        text: "He",
+                        text: "Hl",
                         lang: Some("en-US"),
                         no_proof: true,
                     },
@@ -199,7 +200,7 @@ mod tests {
             .check_paragraph(
                 NodeId(10),
                 &[ProofRunInput {
-                    text: "teh",
+                    text: "tthe",
                     lang: Some("en-GB"),
                     no_proof: false,
                 }],
@@ -302,7 +303,7 @@ mod tests {
         assert!(dict.check("Hello"));
         assert!(dict.check("world"));
         assert!(dict.check("the"));
-        assert!(!dict.check("Helo"));
+        assert!(!dict.check("Hllo"));
         assert!(matches!(
             EngineError::from(ProofError::Contract(EngineError::InvalidIdentifier(
                 "bad".to_owned()

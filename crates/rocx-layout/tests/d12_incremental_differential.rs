@@ -1208,7 +1208,7 @@ fn incremental_handles_continuous_columns_footnotes_and_proofing() {
         r#"<w:document xmlns:w="{WML_NS}">
             <w:body>
                 <w:p><w:r><w:t>Column one alpha bravo charlie.</w:t></w:r></w:p>
-                <w:p><w:r><w:t>Column two delta teh echo.</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Column two delta hte echo.</w:t></w:r></w:p>
                 <w:p><w:r><w:t>Column three foxtrot golf.</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
                 <w:p><w:pPr><w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr></w:pPr><w:r><w:t>End of balanced cols.</w:t></w:r></w:p>
                 <w:p><w:r><w:t>Following continuous section text.</w:t></w:r></w:p>
@@ -1333,7 +1333,7 @@ fn incremental_handles_continuous_columns_footnotes_and_proofing() {
             [TreeDocOp::InsertText {
                 paragraph_id: p_tail,
                 offset: 0,
-                text: "Helo ".to_owned(),
+                text: "Hllo ".to_owned(),
             }],
             TransactionOptions::interactive(),
         )
@@ -1359,7 +1359,7 @@ fn incremental_handles_continuous_columns_footnotes_and_proofing() {
             .proof_spans
             .iter()
             .any(|s| s.utf16_start == 0),
-        "ProofEngine must flag 'Helo' on incremental run"
+        "ProofEngine must flag 'Hllo' on incremental run"
     );
 
     // Silence unused imports warning cleanly by checking endnotes/tables helper
@@ -1601,7 +1601,7 @@ fn skipped_prefix_page_preserves_note_proof_squiggles() {
         r#"<w:footnotes xmlns:w="{WML_NS}">
             <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
             <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
-            <w:footnote w:id="1"><w:p><w:r><w:t>Helo wrld typo in prefix footnote.</w:t></w:r></w:p></w:footnote>
+            <w:footnote w:id="1"><w:p><w:r><w:t>Hllo wrld typo in prefix footnote.</w:t></w:r></w:p></w:footnote>
         </w:footnotes>"#
     );
     let settings_xml = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
@@ -2715,7 +2715,7 @@ fn d12_drawingml_textbox_proofing_inline_and_floating_match_full_layout() {
                                     <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
                                 </wps:spPr>
                                 <wps:txbx><w:txbxContent>
-                                    <w:p><w:r><w:t>Helo inline</w:t></w:r></w:p>
+                                    <w:p><w:r><w:t>Hllo inline</w:t></w:r></w:p>
                                 </w:txbxContent></wps:txbx>
                                 <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
                             </wps:wsp>
@@ -2735,7 +2735,7 @@ fn d12_drawingml_textbox_proofing_inline_and_floating_match_full_layout() {
                                     <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
                                 </wps:spPr>
                                 <wps:txbx><w:txbxContent>
-                                    <w:p><w:r><w:t>Teh anchor</w:t></w:r></w:p>
+                                    <w:p><w:r><w:t>Hte anchor</w:t></w:r></w:p>
                                 </w:txbxContent></wps:txbx>
                                 <wps:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720"/>
                             </wps:wsp>
