@@ -99,8 +99,47 @@ jobs:
           print(f"Resolved release version: {cargo_version}")
           PY
 
-  build:
+  draft:
     needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Pin the draft while the selected commit is still at the branch tip.
+      - name: Prepare macOS draft before the long builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${RELEASE_VERSION}-macos"
+          existing="$(
+            gh release list --limit 200 --json tagName,isDraft --jq '.[] | "\(.tagName)\t\(.isDraft)"' \
+              | awk -F '\t' -v tag="$TAG" 'BEGIN { state="none" } $1 == tag { state = ($2 == "true" ? "draft" : "published"); exit } END { print state }'
+          )"
+
+          case "$existing" in
+            published)
+              echo "::error::Release $TAG is already published; refusing to overwrite."
+              exit 1
+              ;;
+            draft)
+              target="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+              if [ "$target" != "$GITHUB_SHA" ]; then
+                echo "::error::Draft $TAG targets $target. Review or remove it before building a different commit."
+                exit 1
+              fi
+              ;;
+            none)
+              gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+                --title "Rocx v${RELEASE_VERSION} (macOS)" --notes "Build pending. Verify assets before publishing."
+              ;;
+          esac
+
+  build:
+    needs: draft
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -224,7 +263,7 @@ jobs:
           )
           ls -la release-assets
 
-      - name: Create or update draft GitHub Release
+      - name: Upload assets to the prepared draft
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -268,15 +307,8 @@ jobs:
                 gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md --prerelease=false
               fi
               ;;
-            none)
-              create_args=(--draft --target "$GITHUB_SHA" --title "$TITLE" --notes-file release-notes.md)
-              if [ "$INPUT_PRERELEASE" = "true" ]; then
-                create_args+=(--prerelease)
-              fi
-              gh release create "$TAG" release-assets/* "${create_args[@]}"
-              ;;
             *)
-              echo "Unexpected release state: $existing" >&2
+              echo "::error::Prepared draft $TAG is missing. Start a new workflow run."
               exit 1
               ;;
           esac
