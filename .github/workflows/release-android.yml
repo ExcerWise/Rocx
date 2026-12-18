@@ -164,6 +164,14 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ndk_home" >> "$GITHUB_ENV"
 
+      - name: Install Linux font dependencies for host Rust checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev
+          pkg-config --modversion fontconfig freetype2
+
       - name: Install cargo-ndk
         shell: bash
         run: |
