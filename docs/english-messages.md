@@ -23,11 +23,11 @@ This source inventory includes alerts, validation feedback, disabled-action expl
 
 | English message | Translation key or source |
 | --- | --- |
-| <code>"{name}" could not be opened because the sandboxed loader is unavailable ({detail}).</code> | <code>banners.sandboxLoadUnavailable</code> |
-| <code>"{name}" could not be opened because the sandboxed loader terminated unexpectedly ({detail}).</code> | <code>banners.sandboxLoadCrashed</code> |
-| <code>"{name}" exceeded the sandbox memory limit ({detail}).</code> | <code>banners.sandboxLoadMemory</code> |
-| <code>"{name}" timed out while loading in the sandbox ({detail}).</code> | <code>banners.sandboxLoadTimeout</code> |
-| <code>"{name}" was imported from a lossy format. Use Save As to write a .docx copy without overwriting the source.</code> | <code>banners.lossyImport</code> |
+| <code>"{name}" could not be opened because the loader is unavailable ({detail}).</code> | <code>banners.sandboxLoadUnavailable</code> |
+| <code>"{name}" could not be opened because the loader terminated unexpectedly ({detail}).</code> | <code>banners.sandboxLoadCrashed</code> |
+| <code>"{name}" exceeded the memory limit ({detail}).</code> | <code>banners.sandboxLoadMemory</code> |
+| <code>"{name}" timed out while loading ({detail}).</code> | <code>banners.sandboxLoadTimeout</code> |
+| <code>"{name}" was imported from a lossy format. Use Save As to write a .docx copy without overwriting the original.</code> | <code>banners.lossyImport</code> |
 | <code>A chart keeps at least one series and one category, and up to 255 series and 4,000 categories.</code> | <code>chart.data.fieldErrors.limit</code> |
 | <code>A chart needs at least one series and one category.</code> | <code>chart.errors.empty</code> |
 | <code>A content control locks this text, so this decision would change locked content. Ask the document owner to remove the lock.</code> | <code>review.refusedLockedContent</code> |
@@ -40,7 +40,7 @@ This source inventory includes alerts, validation feedback, disabled-action expl
 | <code>Added "{word}" to custom dictionary.</code> | <code>proofing.customWordSaved</code> |
 | <code>After saving, the open document will update to match the saved Markdown file. Choose "Save as .docx…" to keep all formatting.</code> | <code>markdownSave.continueNote</code> |
 | <code>After saving, the open document will update to match the saved OpenDocument Text file. Choose "Save as .docx…" to keep all formatting.</code> | <code>odtSave.continueNote</code> |
-| <code>All text uses the main language ({main}).</code> | <code>languagesOverview.noForeignSpans</code> |
+| <code>All text uses the same language ({main}).</code> | <code>languagesOverview.noForeignSpans</code> |
 | <code>An error occurred while rendering this component. Please try again or contact support if the problem persists.</code> | <code>errors.errorDescription</code> |
 | <code>An unsaved AutoRecover draft is available.</code> | <code>recovery.backupAvailable</code> |
 | <code>Another compare, a preview, or a document refresh is running. Try again when it ends.</code> | <code>compareDocuments.errors.busy</code> |
@@ -111,14 +111,14 @@ This source inventory includes alerts, validation feedback, disabled-action expl
 | <code>Document protection restrictions and attached template links</code> | <code>odtSave.loss.documentProtectionAndTemplates</code> |
 | <code>Downloading {file} ({downloaded} / {total})…</code> | <code>update.downloading</code> |
 | <code>Downloading {file} ({downloaded})…</code> | <code>update.downloadingUnknownSize</code> |
-| <code>Drop a PNG, JPEG, GIF, or text.</code> | <code>drop.errors.unsupported</code> |
+| <code>Drop a PNG, JPEG, JXL, GIF, or text.</code> | <code>drop.errors.unsupported</code> |
 | <code>Drop onto editable text.</code> | <code>drop.errors.noTarget</code> |
 | <code>Each value must be a number.</code> | <code>chart.errors.notNumber</code> |
 | <code>Embedded OLE objects, ActiveX controls, and VBA macros</code> | <code>exportLoss.loss.embeddedObjectsAndMacros</code><br><code>odtSave.loss.embeddedObjectsAndMacros</code> |
 | <code>Enter a number for each X value.</code> | <code>chart.data.fieldErrors.xNumber</code> |
 | <code>Enter a number, or leave the cell empty.</code> | <code>chart.data.fieldErrors.number</code> |
 | <code>Enter a valid field value before leaving this field.</code> | <code>textFormField.invalidValue</code> |
-| <code>Enter a version name of 1 to 256 bytes without control characters.</code> | <code>versionHistory.labelInvalid</code> |
+| <code>Enter a version name of 1 to 256 characters without control characters.</code> | <code>versionHistory.labelInvalid</code> |
 | <code>Enter positive width and height values.</code> | <code>imageProperties.errors.invalidDimensions</code> |
 | <code>Enter valid horizontal and vertical position values.</code> | <code>imageProperties.errors.invalidPosition</code> |
 | <code>Equations, drawings, text boxes, and content controls</code> | <code>markdownSave.loss.richObjects</code> |
@@ -250,8 +250,8 @@ This source inventory includes alerts, validation feedback, disabled-action expl
 | <code>The editor does not edit the data of this chart type.</code> | <code>chart.errors.unsupportedType</code> |
 | <code>The editor does not support this chart change.</code> | <code>chart.errors.unsupported</code> |
 | <code>The embedded workbook cannot take this change. Give each series a different name, and keep the cells beside the data empty.</code> | <code>chart.errors.workbook</code> |
-| <code>The file could not be read. It may be damaged, or it may be another type of file. Open it in a desktop word processor, save it as .docx, and then try again.</code> | <code>openFailure.reasons.damaged</code> |
-| <code>The file is not a supported PNG, JPEG, or GIF image.</code> | <code>imageInsert.errors.invalidSignature</code> |
+| <code>The file could not be read. It may be damaged, or it may be another type of file. Open it in another application, save it as .docx, and then try again.</code> | <code>openFailure.reasons.damaged</code> |
+| <code>The file is not a supported PNG, JPEG, JXL or GIF image.</code> | <code>imageInsert.errors.invalidSignature</code> |
 | <code>The image could not be inserted.</code> | <code>imageInsert.errors.refused</code> |
 | <code>The image exceeds the maximum allowed size.</code> | <code>imageInsert.errors.oversize</code> |
 | <code>The latest changes have not arrived. Rejoin to load the shared document.</code> | <code>collaboration.status.stalled</code> |
@@ -282,9 +282,9 @@ This source inventory includes alerts, validation feedback, disabled-action expl
 | <code>This document is read-only.</code> | <code>drop.errors.readOnly</code> |
 | <code>This drawing cannot be moved.</code> | <code>imageProperties.positionLocked</code> |
 | <code>This field cannot be changed.</code> | <code>textFormField.unavailable</code> |
-| <code>This file contains content that the editor does not open, for security reasons. Save it again as .docx in a desktop word processor, and then try again.</code> | <code>openFailure.reasons.blocked</code> |
+| <code>This file contains content that the editor does not open, for security reasons. Save it again as .docx in another application, and then try again.</code> | <code>openFailure.reasons.blocked</code> |
 | <code>This file did not open</code> | <code>openFailure.title</code> |
-| <code>This file is not a .docx document. Choose a .docx file, or save this file as .docx in a desktop word processor and then try again.</code> | <code>openFailure.reasons.notDocx</code> |
+| <code>This file is not a .docx document. Choose a .docx file, or save this file as .docx in another application and then try again.</code> | <code>openFailure.reasons.notDocx</code> |
 | <code>This file is too large or too complex to open here. Try a smaller copy, for example one with fewer pages or images.</code> | <code>openFailure.reasons.tooLarge</code> |
 | <code>This folder could not be read or is outside the allowed sandbox.</code> | <code>documentLibrary.folderUnavailable</code> |
 | <code>This image format is not supported for insertion.</code> | <code>imageInsert.errors.unsupportedFormat</code> |
@@ -402,7 +402,7 @@ This source inventory includes alerts, validation feedback, disabled-action expl
 | <code>Opened {count} documents in new editor windows.</code> | <code>dialogs.multiOpenPrompt.openedEditorsBanner</code> |
 | <code>Printable character shortcuts require Ctrl, Alt, or Cmd.</code> | <code>dialogs.settings.keyboardInvalidChord</code> |
 | <code>Privacy metadata removed cleanly.</code> | <code>dialogs.privacy.scrubComplete</code> |
-| <code>Properties cannot exceed 4,096 bytes or contain invalid XML characters.</code> | <code>dialogs.docProps.invalidField</code> |
+| <code>Properties cannot exceed 4,096 characters or contain invalid XML characters.</code> | <code>dialogs.docProps.invalidField</code> |
 | <code>Read-Only</code> | <code>dialogs.masterDocument.badgeReadOnly</code> |
 | <code>Record {current} of {total}</code> | <code>dialogs.mailMerge.recordStatus</code> |
 | <code>Remote servers receive paragraph text over plain HTTP. Use only with trusted servers.</code> | <code>dialogs.settings.proofingAllowRemoteWarning</code> |
@@ -908,7 +908,7 @@ This source inventory includes alerts, validation feedback, disabled-action expl
 | <code>Embedded SVG could not be translated safely: {err}</code> | <code>crates/rocx-sandbox/src/embedded/validate.rs:655</code> |
 | <code>Embedded SVG failed offline validation and was replaced with a placeholder.</code> | <code>crates/rocx-sandbox/src/embedded/validate.rs:605</code> |
 | <code>Embedded SVG failed predecoded command validation: {reason}</code> | <code>crates/rocx-sandbox/src/embedded/validate.rs:617</code> |
-| <code>sandbox worker panicked while decoding document</code> | <code>crates/rocx-sandbox/src/worker_dispatch.rs:66</code> |
+| <code>sandbox failed while decoding document</code> | <code>crates/rocx-sandbox/src/worker_dispatch.rs:66</code> |
 | <code>Stripped unsafe embedded audio/video `{leaf}`: {err}</code> | <code>crates/rocx-sandbox/src/embedded/validate.rs:823</code> |
 | <code>Stripped unsafe embedded object `{leaf}`: {reason}</code> | <code>crates/rocx-sandbox/src/embedded/validate.rs:803</code> |
 
@@ -978,13 +978,13 @@ These details may be included in another error or appear only in logs. Their vis
 | <code>expected an integer value</code> | <code>apps/rocx/src/ui/dialogs/steppers_previews/step.rs:102</code> |
 | <code>expected repeat count in `{...}`</code> | <code>crates/rocx-store/src/ops/form_validation.rs:508</code> |
 | <code>external image link cannot be extracted</code> | <code>crates/rocx-io/src/markdown_export/media_registry.rs:51</code> |
-| <code>failed reading tar header: {err}</code> | <code>apps/rocx/src/updater/download_verify.rs:578</code> |
-| <code>failed reading tar payload: {err}</code> | <code>apps/rocx/src/updater/download_verify.rs:698</code> |
+| <code>failed reading archive header: {err}</code> | <code>apps/rocx/src/updater/download_verify.rs:578</code> |
+| <code>failed reading archive payload: {err}</code> | <code>apps/rocx/src/updater/download_verify.rs:698</code> |
 | <code>failed to apply OS confinement: {0}</code> | <code>crates/rocx-os-sandbox/src/lib.rs:50</code> |
 | <code>failed to apply OS resource limits: {0}</code> | <code>crates/rocx-os-sandbox/src/lib.rs:53</code> |
 | <code>failed to build print PDF: {0}</code> | <code>crates/rocx-print/src/lib.rs:57</code> |
 | <code>failed to launch installer: {0}</code> | <code>apps/rocx/src/updater.rs:171</code> |
-| <code>failed to launch new SDI window: {0}</code> | <code>apps/rocx/src/native_io.rs:484</code> |
+| <code>failed to launch new window: {0}</code> | <code>apps/rocx/src/native_io.rs:484</code> |
 | <code>failed to read package part `{part}`: {reason}</code> | <code>crates/rocx-paint-ir/src/lib.rs:62</code> |
 | <code>failed to spawn confined worker: {0}</code> | <code>crates/rocx-os-sandbox/src/lib.rs:47</code> |
 | <code>failed to submit print job to OS: {0}</code> | <code>crates/rocx-print/src/lib.rs:60</code> |
@@ -1022,7 +1022,7 @@ These details may be included in another error or appear only in logs. Their vis
 | <code>invalid email domain</code> | <code>crates/rocx-store/src/ops/form_validation.rs:85</code> |
 | <code>invalid email local part</code> | <code>crates/rocx-store/src/ops/form_validation.rs:82</code> |
 | <code>invalid font data: {0}</code> | <code>crates/rocx-fonts/src/lib.rs:65</code> |
-| <code>invalid Hunspell dictionary: {0}</code> | <code>crates/rocx-proof/src/lib.rs:79</code> |
+| <code>invalid dictionary: {0}</code> | <code>crates/rocx-proof/src/lib.rs:79</code> |
 | <code>invalid hyphenated postal / ZIP code</code> | <code>crates/rocx-store/src/ops/form_validation.rs:182</code> |
 | <code>invalid identifier: {0}</code> | <code>crates/rocx-contracts/src/errors.rs:19</code> |
 | <code>invalid image payload: {0}</code> | <code>apps/rocx/src/native_io.rs:476</code> |
@@ -1189,7 +1189,7 @@ These details may be included in another error or appear only in logs. Their vis
 | <code>recovery store error: {0}</code> | <code>apps/rocx/src/recovery_bridge.rs:79</code> |
 | <code>recovery verification failed for document `{0}`: {1}</code> | <code>crates/rocx-recovery/src/error.rs:30</code> |
 | <code>referenced image part missing from package</code> | <code>crates/rocx-io/src/markdown_export/media_registry.rs:67</code> |
-| <code>regex complexity exceeds NFA state limit</code> | <code>crates/rocx-store/src/ops/form_validation.rs:549</code> |
+| <code>regex complexity exceeds limit</code> | <code>crates/rocx-store/src/ops/form_validation.rs:549</code> |
 | <code>regex nesting depth exceeds limit</code> | <code>crates/rocx-store/src/ops/form_validation.rs:283</code> |
 | <code>regex pattern length out of range</code> | <code>crates/rocx-store/src/ops/form_validation.rs:675</code> |
 | <code>rejected external relationship `{rel_id}` in `{part}` pointing to `{target}`</code> | <code>crates/rocx-paint-ir/src/lib.rs:70</code> |
