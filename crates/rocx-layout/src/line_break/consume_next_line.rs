@@ -328,6 +328,8 @@ pub(super) fn consume_next_line_atoms(
                         *atom_idx,
                         &txt,
                         (cur_w + boundary_gap, fit_w, avail),
+                        matches!(cur.last(), Some(LineAtom::Text(previous)) if previous.text.ends_with(' '))
+                            && has_visible_content_before_break(&cur),
                     )? {
                         return apply_split_outcome(work, atom_idx, cur, split);
                     }

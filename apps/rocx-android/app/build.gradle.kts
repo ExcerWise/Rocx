@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
@@ -7,6 +8,8 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
+
+val proNativeLibraries = providers.gradleProperty("rocxProJniDir").getOrElse("src/proShared/jniLibs")
 
 android {
     namespace = "dev.rocx"
@@ -56,13 +59,13 @@ android {
         getByName("pro") {
             java.srcDir("src/proShared/kotlin")
             res.srcDir("src/proShared/res")
-            jniLibs.srcDir("src/proShared/jniLibs")
+            jniLibs.srcDir(proNativeLibraries)
             manifest.srcFile("src/proShared/AndroidManifest.xml")
         }
         getByName("proAirgapped") {
             java.srcDir("src/proShared/kotlin")
             res.srcDir("src/proShared/res")
-            jniLibs.srcDir("src/proShared/jniLibs")
+            jniLibs.srcDir(proNativeLibraries)
             manifest.srcFile("src/proShared/AndroidManifest.xml")
         }
         getByName("testPro") {
@@ -138,14 +141,17 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 
     buildFeatures {
         compose = true
         aidl = true
         buildConfig = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -180,7 +186,7 @@ dependencies {
 val buildRust = providers.gradleProperty("buildRust").map { it.toBoolean() }.getOrElse(false)
 val workspaceRoot = rootProject.layout.projectDirectory.dir("../..").asFile
 val communityJniLibsDir = layout.projectDirectory.dir("src/community/jniLibs").asFile
-val proJniLibsDir = layout.projectDirectory.dir("src/proShared/jniLibs").asFile
+val proJniLibsDir = file(proNativeLibraries)
 val kotlinMainDir = layout.projectDirectory.dir("src/main/kotlin").asFile
 
 interface InjectedExecOps {
@@ -197,24 +203,25 @@ fun registerRustBuildTask(name: String, proEdition: Boolean, targetJniLibsDir: F
         val execOps = project.objects.newInstance<InjectedExecOps>().execOps
 
         doLast {
+            val manifest = if (proEdition) {
+                File(workspaceRoot, "../../apps/rocx-pro-android/Cargo.toml").canonicalFile
+            } else File(workspaceRoot, "Cargo.toml")
+            check(manifest.isFile) { "Missing edition manifest: $manifest" }
             val cargoArgs = mutableListOf(
                 "cargo",
                 "ndk",
                 "-t", "arm64-v8a",
                 "-t", "x86_64",
-                "-p", "33",
+                "--platform", "33",
                 "-o", targetJniLibsDir.absolutePath,
                 "build",
-                "--manifest-path", File(workspaceRoot, "Cargo.toml").absolutePath,
-                "-p", "rocx-android-ffi",
-                "--release"
+                "--manifest-path", manifest.absolutePath,
+                "-p", if (proEdition) "rocx-pro-android" else "rocx-android-ffi",
+                "--locked", "--release"
             )
-            if (proEdition) {
-                cargoArgs += listOf("--features", "pro")
-            }
 
             execOps.exec {
-                workingDir = workspaceRoot
+                workingDir = manifest.parentFile
                 commandLine = cargoArgs
             }
 
@@ -253,7 +260,7 @@ val requestedProFlavor = providers.gradleProperty("rustEdition")
     .getOrElse(false) ||
     gradle.startParameter.taskNames.any { it.contains("Pro", ignoreCase = true) }
 
-val buildRustAndroidLibs by tasks.registering {
+tasks.register("buildRustAndroidLibs") {
     group = "build"
     description = "Opt-in Rust cargo-ndk + uniffi-bindgen task (-PbuildRust=true)."
     onlyIf { buildRust }
@@ -307,7 +314,7 @@ fun registerRocxFreeDeployTask(
         }
 
         val adb = adbExecutable.get().asFile.absolutePath
-        val devicesOutput = java.io.ByteArrayOutputStream()
+        val devicesOutput = ByteArrayOutputStream()
         execOps.exec {
             commandLine(adb, "devices")
             standardOutput = devicesOutput

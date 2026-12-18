@@ -169,6 +169,51 @@ pub fn append_embedded_payload(
     Ok(())
 }
 
+// Authenticode stores its certificate table outside the hashed image. Never
+// interpret bytes in that table as an installer footer. This only locates
+// the payload; publisher trust is checked separately by the OS.
+fn certificate_offset(file: &mut File, len: u64) -> Result<Option<u64>, InstallError> {
+    if len < 64 {
+        return Ok(None);
+    }
+    let mut dos = [0; 64];
+    file.read_exact(&mut dos)?;
+    if &dos[..2] != b"MZ" {
+        return Ok(None);
+    }
+    let pe = u64::from(u32::from_le_bytes(dos[60..64].try_into().unwrap()));
+    if pe + 26 > len {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(pe))?;
+    let mut header = [0; 26];
+    file.read_exact(&mut header)?;
+    if &header[..4] != b"PE\0\0" {
+        return Ok(None);
+    }
+    let directory = match u16::from_le_bytes([header[24], header[25]]) {
+        0x10b => 96_u64,
+        0x20b => 112,
+        _ => return Ok(None),
+    };
+    let optional_size = u64::from(u16::from_le_bytes([header[20], header[21]]));
+    if optional_size < directory + 40 || pe + 24 + optional_size > len {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(pe + 24 + directory + 32))?;
+    let mut entry = [0; 8];
+    file.read_exact(&mut entry)?;
+    let start = u64::from(u32::from_le_bytes(entry[..4].try_into().unwrap()));
+    let size = u64::from(u32::from_le_bytes(entry[4..].try_into().unwrap()));
+    if start == 0 && size == 0 {
+        return Ok(None);
+    }
+    if start < pe + 24 + optional_size || start % 8 != 0 || size < 8 || start + size != len {
+        return Err(InstallError::InvalidPayload("invalid PE certificate bounds".into()));
+    }
+    Ok(Some(start))
+}
+
 /// Reads and SHA-256-verifies an embedded payload trailer from `exe_path`, returning `Ok(None)` if absent.
 pub fn read_embedded_payload_zip(exe_path: &Path) -> Result<Option<Vec<u8>>, InstallError> {
     let mut file = File::open(exe_path)?;
@@ -177,9 +222,19 @@ pub fn read_embedded_payload_zip(exe_path: &Path) -> Result<Option<Vec<u8>>, Ins
         return Ok(None);
     }
 
-    file.seek(SeekFrom::End(-(PAYLOAD_FOOTER_LEN as i64)))?;
+    let cert = certificate_offset(&mut file, total_len)?;
+    let mut total_len = cert.unwrap_or(total_len);
     let mut footer = [0u8; PAYLOAD_FOOTER_LEN];
-    file.read_exact(&mut footer)?;
+    for padding in 0..=7 {
+        file.seek(SeekFrom::Start(total_len - PAYLOAD_FOOTER_LEN as u64))?;
+        file.read_exact(&mut footer)?;
+        if &footer[..12] == PAYLOAD_TRAILER_MAGIC || cert.is_none()
+            || padding == 7 || footer[PAYLOAD_FOOTER_LEN - 1] != 0
+        {
+            break;
+        }
+        total_len -= 1;
+    }
 
     if &footer[0..12] != PAYLOAD_TRAILER_MAGIC {
         return Ok(None);
@@ -435,6 +490,8 @@ fn is_executable_payload_rel_path(rel_str: &str) -> bool {
                 | "rocx-pro"
                 | "rocx-cli"
                 | "rocx-pro-cli"
+                | "rocx-pro-mip-bridge"
+                | "rocx-pro-installer"
                 | "rocx-sandbox-worker"
                 | "rocx-installer"
         )

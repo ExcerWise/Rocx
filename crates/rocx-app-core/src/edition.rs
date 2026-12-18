@@ -185,6 +185,16 @@ pub trait EditionHooks: Send + Sync + 'static {
     /// Configures the [`SandboxedDocumentLoader`] used for out-of-process document imports.
     fn configure_sandbox_loader(&self, _loader: &mut SandboxedDocumentLoader) {}
 
+    /// Overrides the template for new documents only.
+    fn mandatory_template(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Initializes a newly created document before interactive editing starts.
+    fn prepare_new_document(&self, _session: &mut EditorSession) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Applies edition-specific runtime policies or proofing extensions to the [`EditorSession`].
     fn configure_session(&self, _session: &mut EditorSession) {}
 

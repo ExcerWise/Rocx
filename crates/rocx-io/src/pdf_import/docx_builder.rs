@@ -81,7 +81,7 @@ impl<'a> DocxBuildState<'a> {
 
     fn append_paragraph(&mut self, para: &DocParagraph) -> Result<(), IoError> {
         let mut out = String::new();
-        self.append_paragraph_into(para, &mut out)?;
+        self.append_paragraph_into(para, &mut out, false)?;
         self.body_xml.push_str(&out);
         Ok(())
     }
@@ -90,13 +90,27 @@ impl<'a> DocxBuildState<'a> {
         &mut self,
         para: &DocParagraph,
         out: &mut String,
+        in_table: bool,
     ) -> Result<(), IoError> {
         let mut ppr = String::new();
         if let Some(level) = para.heading_level {
             let clamped = level.clamp(1, 6);
             let _ = write!(ppr, r#"<w:pStyle w:val="Heading{clamped}"/>"#);
         }
-        if para.heading_level.is_none() && para.space_after_pt > 0.0 {
+        if para.runs.iter().any(|r| r.text.contains('-')) {
+            ppr.push_str("<w:suppressAutoHyphens/>");
+        }
+        // A terminal hyphen followed by another paragraph must remain
+        // distinguishable from a wrapped compound on PDF extraction.
+        if let Some(last) = para.runs.last().filter(|r| r.text.ends_with('-')) {
+            let after = ((1.6 * last.font_size_pt).max(para.space_after_pt) * TWIPS_PER_PT)
+                .round().clamp(0.0, 480.0) as u32;
+            let _ = write!(ppr, r#"<w:spacing w:after="{after}"/>"#);
+        } else if in_table {
+            // Inheriting Normal's extra paragraph spacing can split a single
+            // reconstructed row across pages and reorder text across cells.
+            ppr.push_str(r#"<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>"#);
+        } else if para.heading_level.is_none() && para.space_after_pt > 0.0 {
             let after_twips = (para.space_after_pt * TWIPS_PER_PT)
                 .round()
                 .clamp(0.0, 480.0) as u32;
@@ -141,15 +155,16 @@ impl<'a> DocxBuildState<'a> {
         Ok(())
     }
 
-    fn append_table(&mut self, table: &DocTable, opts: &ImportOptions) -> Result<(), IoError> {
+    fn append_table(&mut self, table: &DocTable, opts: &ImportOptions, page_width_pt: f64) -> Result<(), IoError> {
         if table.col_widths_pt.is_empty() || table.rows.is_empty() {
             return Ok(());
         }
-        let col_twips: Vec<u32> = table
+        let mut col_twips: Vec<u32> = table
             .col_widths_pt
             .iter()
             .map(|&w| (w * TWIPS_PER_PT).round().clamp(120.0, 28_800.0) as u32)
             .collect();
+        fit_short_labels(table, &mut col_twips, page_width_pt, opts)?;
         let total_w: u32 = col_twips.iter().copied().fold(0_u32, u32::saturating_add);
         let borders_xml = build_table_borders_xml(table.ruled, table.border_color);
 
@@ -166,6 +181,10 @@ impl<'a> DocxBuildState<'a> {
             opts.cancel.check()?;
             self.body_xml.push_str("<w:tr>");
             let mut col_cursor = 0_usize;
+            // Each reconstructed row came from one PDF page. Keep adjacent cells
+            // together on reflow, allowing the paginator to split oversized rows.
+            self.body_xml.push_str("<w:trPr><w:cantSplit/></w:trPr>");
+            let dense = row.cells.iter().any(|cell| cell.paragraphs.len() > 1);
             for cell in &row.cells {
                 let span = cell.col_span.max(1);
                 let end_col = col_cursor.saturating_add(span).min(col_twips.len());
@@ -199,7 +218,7 @@ impl<'a> DocxBuildState<'a> {
                 } else {
                     let mut cell_xml = String::new();
                     for para in &cell.paragraphs {
-                        self.append_paragraph_into(para, &mut cell_xml)?;
+                        self.append_paragraph_into(para, &mut cell_xml, dense)?;
                     }
                     self.body_xml.push_str(&cell_xml);
                 }
@@ -300,7 +319,7 @@ pub fn build_docx_from_structure(
         match block {
             DocBlock::Paragraph(para) => state.append_paragraph(para)?,
             DocBlock::Image(img) => state.append_image(img)?,
-            DocBlock::Table(table) => state.append_table(table, opts)?,
+            DocBlock::Table(table) => state.append_table(table, opts, doc.page_width_pt)?,
         }
     }
 
@@ -464,10 +483,46 @@ fn build_doc_rels_xml(image_rels: &[(String, String)]) -> Result<String, IoError
     Ok(xml)
 }
 
+fn fit_short_labels(table: &DocTable, col_twips: &mut [u32], page_width_pt: f64, opts: &ImportOptions) -> Result<(), IoError> {
+    let page = page_width_twips(page_width_pt);
+    let usable = page - 2 * (page / 8).clamp(180, 1_440);
+    let mut spare = col_twips.iter().fold(usable, |left, width| left.saturating_sub(*width));
+    // A tight PDF grid can omit the cell margins that Word adds on both
+    // sides. Reserve enough space for short labels, even across color runs.
+    for row in &table.rows {
+        if spare == 0 { break; }
+        opts.cancel.check()?;
+        let mut column = 0usize;
+        for cell in &row.cells {
+            let Some(width) = col_twips.get_mut(column) else { break };
+            let span = cell.col_span.max(1);
+            column = column.saturating_add(span);
+            if span != 1 || *width >= 960 {
+                continue;
+            }
+            for para in &cell.paragraphs {
+                let letters = para.runs.iter().flat_map(|run| run.text.chars());
+                let count = letters.take(3).take_while(char::is_ascii_alphanumeric).count();
+                if count == 0 || count > 2 || para.runs.iter().map(|r| r.text.len()).sum::<usize>() != count {
+                    continue;
+                }
+                let size = para.runs.iter().map(|r| r.font_size_pt).fold(0.0, f64::max);
+                let desired = ((size * count as f64 + 12.0) * TWIPS_PER_PT).min(960.0) as u32;
+                let growth = spare.min(desired.saturating_sub(*width));
+                *width += growth;
+                spare -= growth;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn page_width_twips(page_width_pt: f64) -> u32 {
+    (page_width_pt * TWIPS_PER_PT).round().clamp(1_440.0, 31_680.0) as u32
+}
+
 fn build_document_xml(body_xml: &str, page_width_pt: f64, page_height_pt: f64) -> String {
-    let pg_w = (page_width_pt * TWIPS_PER_PT)
-        .round()
-        .clamp(1_440.0, 31_680.0) as u32;
+    let pg_w = page_width_twips(page_width_pt);
     let pg_h = (page_height_pt * TWIPS_PER_PT)
         .round()
         .clamp(1_440.0, 31_680.0) as u32;

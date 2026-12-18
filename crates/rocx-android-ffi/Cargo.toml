@@ -16,7 +16,6 @@ required-features = ["bindgen-cli"]
 
 [features]
 default = []
-pro = []
 bindgen-cli = ["uniffi/cli"]
 
 [dependencies]
@@ -44,6 +43,8 @@ uniffi = { workspace = true }
 jni = { workspace = true }
 
 [lints.rust]
+# The private Android manifest compiles the same UniFFI surface with the Pro provider.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pro"))'] }
 unsafe_code = "deny"
 
 [lints.clippy]

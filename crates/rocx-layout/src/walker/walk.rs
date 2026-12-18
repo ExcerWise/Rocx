@@ -720,6 +720,31 @@ impl<'a> InlineWalkContext<'a> {
                 text.push_str(&t.value);
             }
         }
+        if self.multiline_text && text.contains(['\u{2028}', '\t']) {
+            for part in text.split_inclusive(['\u{2028}', '\t']) {
+                let content = part.trim_end_matches(['\u{2028}', '\t']);
+                if !content.is_empty() {
+                    self.push_literal_text(elem, content.to_owned(), run_style, vanish, state);
+                }
+                if part.ends_with('\t') {
+                    self.push_tab_token(elem.id, run_style, vanish, state);
+                } else if part.ends_with('\u{2028}') {
+                    self.push_break_token(elem, run_style, vanish, state.active_rev);
+                }
+            }
+        } else {
+            self.push_literal_text(elem, text, run_style, vanish, state);
+        }
+    }
+
+    fn push_literal_text(
+        &mut self,
+        elem: &OoxmlElement,
+        text: String,
+        run_style: &ResolvedRunStyle,
+        vanish: bool,
+        state: InlineInheritedState<'_>,
+    ) {
         let utf16_len = text.encode_utf16().count() as u32;
         if utf16_len == 0 {
             return;

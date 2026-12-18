@@ -415,14 +415,35 @@ pub(super) fn apply_split_outcome(
     })
 }
 
+fn continues_latin_token(left: char, right: char) -> bool {
+    if left.is_whitespace() || right.is_whitespace() {
+        return false;
+    }
+    (left.is_ascii_uppercase() && right.is_ascii_uppercase())
+        || matches!(right, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '’' | '—')
+        || matches!(left, '(' | '[' | '‘' | '—')
+}
+
+#[cfg(test)]
+#[test]
+fn styling_changes_do_not_split_words_or_attached_punctuation() {
+    for pair in [('A','P'), ('n',','), ('(', 'T'), ('e', '—')] {
+        assert!(continues_latin_token(pair.0, pair.1));
+    }
+    assert!(!continues_latin_token(' ', 'A'));
+    assert!(!continues_latin_token('A', ' '));
+    assert!(!continues_latin_token('-', 'x'));
+}
+
 pub(super) fn peek_cross_atom_kinsoku_split(
     ctx: &LineBuildCtx<'_>,
     work: &[LineAtom],
     atom_idx: usize,
     txt: &TextAtom,
     (used_before, fit_w, avail): (f64, f64, f64),
+    can_move_whole_run: bool,
 ) -> Result<Option<SplitTextOutcome>, LayoutError> {
-    if !is_asian_break_rules_active(ctx) || txt.text.chars().count() < 2 {
+    if txt.text.len() < 2 && !can_move_whole_run {
         return Ok(None);
     }
     let Some(next_txt) = next_immediate_text_atom(&work[atom_idx + 1..]) else {
@@ -434,7 +455,12 @@ pub(super) fn peek_cross_atom_kinsoku_split(
     let Some(next_ch) = next_txt.text.chars().next() else {
         return Ok(None);
     };
-    if !is_kinsoku_break_forbidden(ctx, last_ch, &txt.style, next_ch, &next_txt.style) {
+    // A style transition is not a word boundary. Keep initials with the small
+    // caps that follow and keep closing punctuation with the preceding word.
+    if !continues_latin_token(last_ch, next_ch)
+        && !(is_asian_break_rules_active(ctx)
+            && is_kinsoku_break_forbidden(ctx, last_ch, &txt.style, next_ch, &next_txt.style))
+    {
         return Ok(None);
     }
     let gap = cjk_boundary_gap(
@@ -465,7 +491,12 @@ pub(super) fn peek_cross_atom_kinsoku_split(
     }
     let cur_cands = collect_text_break_candidates(ctx, &txt.text, |_| &txt.style);
     let Some(split_at) = cur_cands.last().copied() else {
-        return Ok(None);
+        return Ok(can_move_whole_run.then(|| SplitTextOutcome {
+            head: None,
+            tail: Some(txt.clone()),
+            synthetic_hyphen: None,
+            had_emergency_break: false,
+        }));
     };
     let head_str = &txt.text[..split_at];
     let tail_str = &txt.text[split_at..];
@@ -503,6 +534,7 @@ pub(super) fn scan_linebreaks_for_split(
     remaining_w: f64,
 ) -> Result<(Option<usize>, Option<usize>), LayoutError> {
     let mut best_fit: Option<usize> = None;
+    let mut whole_word = None;
     let mut overflow_end: Option<usize> = None;
     let wrap_trail = ctx.compat.applies(CompatibilityRule::WrapTrailSpaces);
     let allow_hang = is_overflow_punct_enabled(ctx);
@@ -530,10 +562,21 @@ pub(super) fn scan_linebreaks_for_split(
         };
         if fits {
             best_fit = Some(byte_idx);
+            if txt.text[..byte_idx].ends_with(' ') && !cand.trim_end().ends_with('-') {
+                whole_word = best_fit;
+            }
         } else {
             overflow_end = Some(byte_idx);
             break;
         }
+    }
+    if ctx.para_style.suppress_auto_hyphens()
+        && let Some(end) = best_fit
+        && txt.text[..end].trim_end().ends_with('-')
+    {
+        // Prefer a whole word when a reflowed line would end with an
+        // ambiguous hyphen. Retain the normal fallback for long compounds.
+        best_fit = whole_word.or(best_fit);
     }
     Ok((best_fit, overflow_end))
 }

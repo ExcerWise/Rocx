@@ -143,6 +143,14 @@ pub(super) fn try_build_whitespace_band(
         }
     }
 
+    // Narrow strips of tiny marginal glyphs around a prose block often come
+    // from rotated image credits, not two columns of tabular data.
+    if scanned.cols.len() >= 3 && [0, scanned.cols.len() - 1].into_iter().all(|index| {
+        scanned.rows.iter().filter_map(|(_, cells)| cells.get(index)?.as_ref())
+            .all(|chunk| chunk.x1 - chunk.x0 <= 14.0 && chunk.runs.iter().all(|r| r.font_size_pt < 8.0))
+    }) {
+        return Ok(WhitespaceBandOutcome::RejectedSkipTo(scanned.end_idx));
+    }
     let band_height = (scanned.last_y1 - scanned.first_y0).max(0.0);
     if is_prose_columns_false_positive(&scanned.cols, scanned.total_rows, band_height, page_dims.1)
     {

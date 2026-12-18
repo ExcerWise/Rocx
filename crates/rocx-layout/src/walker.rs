@@ -863,6 +863,7 @@ struct InlineInheritedState<'b> {
 }
 
 struct InlineWalkContext<'a> {
+    multiline_text: bool,
     pkg: &'a OoxmlPackage,
     part_id: &'a PartId,
     cascade: &'a StyleCascade,

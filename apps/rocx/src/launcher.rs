@@ -167,6 +167,11 @@ fn prepare_startup_with_loaded_fonts(
     startup_fonts: Arc<FontRegistry>,
     hooks: &dyn EditionHooks,
 ) -> Result<(StartupLoadResult, WorkspaceRuntime), String> {
+    let mut effective = cli.clone();
+    if cli.open_path.is_none() && let Some(path) = hooks.mandatory_template() {
+        effective.new_from_template = Some(path);
+    }
+    let cli = &effective;
     let format_registry = build_format_registry_with_hooks(hooks);
     let sandbox_loader = build_sandbox_loader_with_hooks(hooks);
     let recovery = init_recovery_runtime(cli, profile);
@@ -188,6 +193,14 @@ fn prepare_startup_with_loaded_fonts(
         }
     };
 
+    if cli.open_path.is_none()
+        && let Err(err) = hooks.prepare_new_document(&mut startup.session)
+    {
+        if let Some(worker) = recovery {
+            worker.shutdown();
+        }
+        return Err(err);
+    }
     hooks.configure_session(&mut startup.session);
 
     let control = match start_control_bridge(cli, profile) {

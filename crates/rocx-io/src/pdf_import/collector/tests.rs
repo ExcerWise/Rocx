@@ -4,6 +4,23 @@ use super::extract_pdf_pages;
 use crate::{ImportOptions, IoError};
 
 #[test]
+fn explicit_space_after_a_hyphen_survives_line_change() {
+    for suffix in ["", " "] {
+        let stream = format!("BT /F1 12 Tf 72 700 Td (left-{suffix}) Tj 0 -14 Td (right) Tj ET");
+        let body = format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len());
+        let pdf = Pdf::new(build_pdf_with_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            &body,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ])).unwrap();
+        let pages = extract_pdf_pages(&pdf, &ImportOptions::default()).unwrap();
+        assert_eq!(pages[0].spans[0].text, format!("left-{suffix}"));
+    }
+}
+
+#[test]
 fn rejects_cyclic_form_xobject_and_records_rules() {
     // 1) Cyclic Form XObject exceeding MAX_PDF_FORM_DEPTH.
     let cyclic_pdf = build_pdf_with_objects(&[

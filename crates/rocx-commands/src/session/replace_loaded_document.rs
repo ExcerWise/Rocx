@@ -159,10 +159,10 @@ impl EditorSession {
 
     /// Returns the active UI text direction (including any explicit `view.direction` override).
     #[must_use]
-    pub const fn direction(&self) -> TextDirection {
+    pub fn direction(&self) -> TextDirection {
         match self.direction_override {
             Some(dir) => dir,
-            None => self.locale.direction(),
+            None => rocx_i18n::catalog(self.locale).effective_direction(),
         }
     }
 
@@ -215,6 +215,31 @@ impl EditorSession {
         }
     }
 
+    fn audit_review_change(&self, id: &str, data: &serde_json::Value) -> Result<(), CommandError> {
+        let (kind, fields): (_, &[&str]) = match id {
+            "redact.applyToDocument" => (AuditEventKind::RedactionApplied, &["appliedCount"]),
+            "privacy.stripMetadata" => (AuditEventKind::PrivacyScrubApplied, &[
+                "clearedCoreFields", "clearedAppFields", "removedCustomProperties",
+                "removedComments", "resolvedRevisions", "strippedRsids", "removedPrinterSettings",
+                "scrubbedImages", "removedPeople",
+            ]),
+            _ => return Ok(()),
+        };
+        let detail = fields.iter().map(|key| {
+            format!("{key}={}", data[*key].as_u64().unwrap_or_default())
+        }).collect::<Vec<_>>().join(",");
+        if !self.policy.require_audit_logging {
+            self.emit_audit_event(kind, detail);
+            return Ok(());
+        }
+        let failed = || CommandError::Engine(EngineError::SecurityViolation(
+            "required review audit could not be recorded".to_owned(),
+        ));
+        self.audit_sink.as_ref().ok_or_else(failed)?.record_required(&AuditEvent {
+            kind, document_id: self.document_id.as_str().to_owned(), detail,
+        }).map_err(|_| failed())
+    }
+
     /// Queries [`CanExecuteState`] for `id` using the built-in [`crate::commands::CommandRegistry`].
     #[must_use]
     pub fn can_execute(&self, id: &CommandId) -> CanExecuteState {
@@ -254,7 +279,13 @@ impl EditorSession {
         F: FnOnce(&mut Self) -> Result<(bool, serde_json::Value), CommandError>,
     {
         let label = format!("command `{command}`");
-        let (changed, data) = self.run_protected_op(&label, f)?;
+        let (changed, data) = self.run_protected_op(&label, |session| {
+            let result = f(session)?;
+            if result.0 {
+                session.audit_review_change(command.as_str(), &result.1)?;
+            }
+            Ok(result)
+        })?;
         Ok(CommandOutcome {
             command,
             revision: self.store.revision(),

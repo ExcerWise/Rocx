@@ -109,6 +109,9 @@ pub(super) fn walk_paragraph_inlines_inner(
     let (block_rev_dec, ppr_change_author) = detect_ppr_and_block_change_author(paragraph, &markup);
 
     let mut ctx = InlineWalkContext {
+        multiline_text: last_wml_child(paragraph, "pPr")
+            .and_then(|props| last_wml_child(props, "pStyle"))
+            .is_some_and(|style| style.wml_attr("val") == Some("RocxTextBlock")),
         pkg,
         part_id,
         cascade,

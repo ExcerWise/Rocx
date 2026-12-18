@@ -309,6 +309,15 @@ impl<'p> PdfExtractDevice<'p> {
     }
 
     fn set_pending_space(&mut self, baseline_y: f64, x0: f64, font_size_pt: f64) {
+        // Keep an explicit space after a hyphen when the next word wraps.
+        // Otherwise reconstruction treats the hyphen as part of a compound.
+        if let Some(last) = self.spans.last_mut()
+            && last.text.ends_with('-')
+            && (last.baseline_y - baseline_y).abs() <= BASELINE_SPAN_RATIO * font_size_pt
+            && (last.x1 - x0).abs() <= 0.25 * font_size_pt
+        {
+            last.text.push(' ');
+        }
         self.pending_space = Some((baseline_y, x0, font_size_pt));
     }
 
