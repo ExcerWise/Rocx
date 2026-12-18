@@ -191,6 +191,8 @@ pub enum FormValidationRule {
         /// Optional custom validation message.
         message: Option<String>,
     },
+    /// Country-specific postal code.
+    PostalCode(crate::PostalCountry),
 }
 
 impl FormValidationRule {
@@ -200,7 +202,7 @@ impl FormValidationRule {
     /// Validates numeric bounds and regex pattern limits.
     pub fn validate(&self) -> Result<(), EngineError> {
         match self {
-            Self::None | Self::Email | Self::Phone | Self::ZipCode => Ok(()),
+            Self::None | Self::Email | Self::Phone | Self::ZipCode | Self::PostalCode(_) => Ok(()),
             Self::NumberRange { min, max } => {
                 if let Some(lo) = *min
                     && !lo.is_finite()

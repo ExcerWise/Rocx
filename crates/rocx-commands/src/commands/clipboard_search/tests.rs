@@ -9,6 +9,46 @@ use crate::limits::MAX_CLIPBOARD_IMAGE_BYTES;
 use crate::selection::DocumentSelection;
 use crate::session::{EditorSession, SessionConfig};
 
+#[test]
+fn postal_control_typing_and_paste() {
+    for paste in [false, true] {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let paragraph_id = session.store().body().index().paragraphs()[0];
+        let part_id = session.package().main_part_id().clone();
+        session.execute_command(CommandRequest::new(CommandId::new("insert.contentControl").unwrap(),json!({"kind":"plainText","inline":true,"validation":{"rule":"zipCode","country":"PT"}}))).unwrap();
+        session
+            .set_selection(DocumentSelection::collapsed(
+                StoryScope::Body,
+                CaretPosition {
+                    part_id,
+                    paragraph_id,
+                    utf16_offset: 0,
+                },
+            ))
+            .unwrap();
+        if paste {
+            session
+                .execute_command(CommandRequest::new(
+                    CommandId::new("edit.paste").unwrap(),
+                    json!({"plainText":"1000001"}),
+                ))
+                .unwrap();
+        } else {
+            for ch in "1000001".chars() {
+                session
+                    .execute_command(CommandRequest::new(
+                        CommandId::new("edit.insertText").unwrap(),
+                        json!({"text":ch.to_string()}),
+                    ))
+                    .unwrap();
+            }
+        }
+        let fields = rocx_store::list_document_content_controls(session.package());
+        assert_eq!(fields[0].current_value, "1000-001", "paste={paste}");
+        assert_eq!(session.ordered_selection().start.utf16_offset, 8);
+    }
+}
+
 const TINY_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,

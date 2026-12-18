@@ -867,6 +867,14 @@ pub(super) fn prepare_content_control_dialog(
     for (key, val, ph) in pairs {
         sync_input_pair(ws, key, &val, ph, window, cx);
     }
+    if let Some(input) = ws.dialog_host.inputs.get("cc.sample") {
+        let example = ws
+            .dialog_host
+            .content_control
+            .postal_country
+            .map_or("", |c| c.details().3);
+        input.update(cx, |field, cx| field.set_placeholder(example, window, cx));
+    }
     Some("cc.alias")
 }
 

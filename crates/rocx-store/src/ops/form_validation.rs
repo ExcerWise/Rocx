@@ -39,6 +39,10 @@ pub fn validate_form_field_value(
         FormValidationRule::None => Ok(()),
         FormValidationRule::Email => validate_email(value.trim()),
         FormValidationRule::Phone => validate_phone(value.trim()),
+        FormValidationRule::PostalCode(country) => country
+            .accepts(value.trim())
+            .then_some(())
+            .ok_or_else(|| format!("{}: {}", country.details().1, country.details().3)),
         FormValidationRule::ZipCode => validate_zip_code(value.trim()),
         FormValidationRule::NumberRange { min, max } => {
             validate_number_range(*min, *max, value.trim())

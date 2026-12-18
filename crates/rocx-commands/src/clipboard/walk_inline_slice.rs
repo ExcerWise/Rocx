@@ -65,7 +65,13 @@ pub(crate) fn import_clipboard_payload_changed(
 ) -> Result<bool, CommandError> {
     enforce_payload_pre_bounds(payload)?;
     ensure_paste_editable(session)?;
-    let doc = parse_payload_by_priority(payload, mode, session.resource_limits())?;
+    let mut doc = parse_payload_by_priority(payload, mode, session.resource_limits())?;
+    if let [ClipBlock::Paragraph(para)] = doc.blocks.as_mut_slice()
+        && let [ClipInline::Run { text, .. }] = para.items.as_mut_slice()
+        && let Some(formatted) = crate::commands::editing::postal_insertion(session, text)
+    {
+        *text = formatted;
+    }
     if doc.blocks.is_empty() {
         return Ok(false);
     }
