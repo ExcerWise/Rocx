@@ -163,7 +163,13 @@ jobs:
 
       - name: Build macOS installers
         shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
         run: |
+          set -euo pipefail
+          trap 'df -h . "$RUNNER_TEMP"' EXIT
+          df -h . "$RUNNER_TEMP"
           cargo run --locked -p xtask -- dist --target-os macos --out-dir dist-raw
 
       - name: Stage and verify artifacts
@@ -187,7 +193,7 @@ jobs:
               echo "Missing artifact listed in SHA256SUMS.txt: $filename" >&2
               exit 1
             fi
-            cp "dist-raw/$filename" "dist-upload/$filename"
+            mv "dist-raw/$filename" "dist-upload/$filename"
           done < dist-upload/SHA256SUMS.txt
 
           (

@@ -624,7 +624,25 @@ where
     unreachable!("loop always returns on final attempt")
 }
 
+fn bundle_bytes(dir: &Path) -> std::io::Result<u64> {
+    let mut total = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        total += if entry.file_type()?.is_dir() {
+            bundle_bytes(&entry.path())?
+        } else {
+            entry.metadata()?.len()
+        };
+    }
+    Ok(total)
+}
+
 fn create_macos_dmg(app_dir: &Path, dmg_path: &Path) -> Result<(), String> {
+    // Leave room for filesystem metadata and the journal when copying the signed app.
+    let bytes =
+        bundle_bytes(app_dir).map_err(|e| format!("measuring {}: {e}", app_dir.display()))?;
+    let size = format!("{}m", bytes.div_ceil(1024 * 1024) + 128);
+    println!("Creating {size} disk image for {bytes} bytes of app files");
     run_with_retry(
         HDIUTIL_MAX_ATTEMPTS,
         HDIUTIL_BASE_RETRY_DELAY,
@@ -633,7 +651,7 @@ fn create_macos_dmg(app_dir: &Path, dmg_path: &Path) -> Result<(), String> {
             let output = match Command::new("hdiutil")
                 .args(["create", "-volname", "Rocx", "-srcfolder"])
                 .arg(app_dir)
-                .args(["-ov", "-format", "UDZO"])
+                .args(["-size", &size, "-ov", "-format", "UDZO"])
                 .arg(dmg_path)
                 .output()
             {

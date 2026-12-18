@@ -203,7 +203,7 @@ fun registerRustBuildTask(name: String, proEdition: Boolean, targetJniLibsDir: F
                 "ndk",
                 "-t", "arm64-v8a",
                 "-t", "x86_64",
-                "-p", "33",
+                "--platform", "33",
                 "-o", targetJniLibsDir.absolutePath,
                 "build",
                 "--manifest-path", File(workspaceRoot, "Cargo.toml").absolutePath,

@@ -176,9 +176,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! command -v cargo-ndk >/dev/null 2>&1; then
-            cargo install --locked cargo-ndk
-          fi
+          cargo install --locked cargo-ndk --version 4.1.2
 
       - name: Run Rust architecture, tests, and clippy checks
         shell: bash
@@ -199,7 +197,7 @@ jobs:
           cargo ndk \
             -t arm64-v8a \
             -t x86_64 \
-            -p 33 \
+            --platform 33 \
             -o apps/rocx-android/app/src/community/jniLibs \
             build \
             --manifest-path Cargo.toml \
@@ -210,7 +208,7 @@ jobs:
           cargo ndk \
             -t arm64-v8a \
             -t x86_64 \
-            -p 33 \
+            --platform 33 \
             -o apps/rocx-android/app/src/proShared/jniLibs \
             build \
             --manifest-path Cargo.toml \
