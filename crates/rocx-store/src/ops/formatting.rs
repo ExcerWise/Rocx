@@ -197,3 +197,5 @@ struct DropCapTxCtx<'a> {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) use root_typography_namespaces::apply_style_typography;

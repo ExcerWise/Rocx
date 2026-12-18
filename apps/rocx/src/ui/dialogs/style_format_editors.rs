@@ -123,6 +123,8 @@ impl StyleSubEditor {
 /// Extended character formatting edited in `Format -> Font...` beyond the quick bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleFontExtDraft {
+    pub typography: rocx_store::StyleTypography,
+    pub typography_dirty: bool,
     pub underline: String,
     pub underline_color: String,
     pub strike: bool,
@@ -142,6 +144,8 @@ pub struct StyleFontExtDraft {
 impl Default for StyleFontExtDraft {
     fn default() -> Self {
         Self {
+            typography: Default::default(),
+            typography_dirty: false,
             underline: "none".to_owned(),
             underline_color: "auto".to_owned(),
             strike: false,
@@ -821,8 +825,6 @@ struct StyleTargetMut<'a> {
 struct QuickFmtSnap<'a> {
     kind: StyleKind,
     style_id: &'a str,
-    bold: bool,
-    italic: bool,
     alignment: &'a str,
     format: &'a StyleFormatDraft,
     err: Option<&'a str>,

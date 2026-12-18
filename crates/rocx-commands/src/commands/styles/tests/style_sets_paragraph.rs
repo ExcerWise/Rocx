@@ -427,6 +427,7 @@ fn style_create_modify_round_trip_tabs_borders_frame_numbering_language_and_shor
                 json!({
                     "styleId": "CalloutStyle",
                     "name": "Callout Style",
+                    "typography":{"features":{"stylistic_sets":5},"axes":[[[119,103,104,116],"650"]]},
                     "kind": "paragraph",
                     "basedOn": "Normal",
                     "pPr": [
@@ -459,6 +460,11 @@ fn style_create_modify_round_trip_tabs_borders_frame_numbering_language_and_shor
             json!({ "styleId": "CalloutStyle" }),
         ))
         .unwrap();
+    assert_eq!(
+        got.data["style"]["typography"]["features"]["stylistic_sets"],
+        5
+    );
+    assert_eq!(got.data["style"]["typography"]["axes"][0][1], "650");
     assert_eq!(got.data["style"]["p_borders"].as_array().unwrap().len(), 2);
     assert_eq!(got.data["style"]["p_tabs"].as_array().unwrap().len(), 1);
     assert!(got.data["style"]["p_num_pr"].is_object());
@@ -489,6 +495,7 @@ fn style_create_modify_round_trip_tabs_borders_frame_numbering_language_and_shor
             CommandId::new("style.modify").unwrap(),
             json!({
                 "styleId": "CalloutStyle",
+                "typography":{"features":{"stylistic_sets":2},"axes":[]},
                 "pNumPr": null,
                 "shortcut": null
             }),
@@ -507,6 +514,11 @@ fn style_create_modify_round_trip_tabs_borders_frame_numbering_language_and_shor
             .len(),
         2
     );
+    assert_eq!(
+        after_mod.data["style"]["typography"]["features"]["stylistic_sets"],
+        2
+    );
+    assert_eq!(after_mod.data["style"]["typography"]["axes"], json!([]));
     assert!(after_mod.data["style"]["p_num_pr"].is_null());
     assert!(after_mod.data["shortcut"].is_null());
 }

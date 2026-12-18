@@ -226,46 +226,40 @@ pub(in super::super) fn sync_style_fmt_inputs(
     };
     match sub {
         StyleSubEditor::Font => {
-            super::super::sync_input_pair(ws, "style_fmt.font_family", &fam, "", window, cx);
-            super::super::sync_input_pair(ws, "style_fmt.font_size", &sz, "11 pt", window, cx);
-            super::super::sync_input_pair(ws, "style_fmt.font_color", &col, "auto", window, cx);
+            let (bold, italic) = mutate_host_target(ws, target, |t| (*t.bold, *t.italic));
+            let f = &fmt.font;
+            let mut st = super::super::formatting_dialogs::FontDialogState {
+                family: fam,
+                size_pt_text: sz,
+                color_hex: col,
+                bold,
+                italic,
+                ligatures: f.typography.features.ligatures,
+                num_form: f.typography.features.num_form,
+                num_spacing: f.typography.features.num_spacing,
+                contextual_alternates: f.typography.features.contextual_alternates,
+                stylistic_sets: f.typography.features.stylistic_sets,
+                variation_values: f.typography.coordinates().unwrap_or_default(),
+                underline: f.underline.clone(),
+                strike: f.strike,
+                double_strike: f.double_strike,
+                all_caps: f.caps,
+                small_caps: f.small_caps,
+                subscript: f.subscript,
+                superscript: f.superscript,
+                letter_spacing_text: f.spacing_pt.clone(),
+                position_text: f.position_pt.clone(),
+                char_scale_pct_text: format!("{}%", f.scale_pct),
+                kerning_min_pt_text: f.kern_pt.clone(),
+                ..Default::default()
+            };
+            st.refresh_capabilities(&mut ws.state.session);
+            super::super::prepare_formatting_dialog::sync_font_inputs(ws, st, window, cx);
             super::super::sync_input_pair(
                 ws,
                 "style_fmt.ul_color",
-                &fmt.font.underline_color,
+                &f.underline_color,
                 "auto",
-                window,
-                cx,
-            );
-            super::super::sync_input_pair(
-                ws,
-                "style_fmt.spacing",
-                &fmt.font.spacing_pt,
-                "0 pt",
-                window,
-                cx,
-            );
-            super::super::sync_input_pair(
-                ws,
-                "style_fmt.scale",
-                &fmt.font.scale_pct,
-                "100",
-                window,
-                cx,
-            );
-            super::super::sync_input_pair(
-                ws,
-                "style_fmt.position",
-                &fmt.font.position_pt,
-                "0 pt",
-                window,
-                cx,
-            );
-            super::super::sync_input_pair(
-                ws,
-                "style_fmt.kern",
-                &fmt.font.kern_pt,
-                "0 pt",
                 window,
                 cx,
             );
@@ -654,7 +648,57 @@ pub(in super::super) fn confirm_style_sub_editor(
     let Some(sub) = active else {
         return false;
     };
+    let font = (sub == StyleSubEditor::Font).then(|| view.dialog_host.font.clone());
     let res = mutate_host_target(view, target, |mut t| {
+        if let Some(st) = font {
+            let st = if st.clear_formatting {
+                t.format.font = StyleFontExtDraft {
+                    typography_dirty: true,
+                    ..Default::default()
+                };
+                Default::default()
+            } else {
+                st
+            };
+            *t.font_family = st.family;
+            *t.font_size_pt = st.size_pt_text;
+            *t.color_hex = st.color_hex;
+            *t.bold = st.bold;
+            *t.italic = st.italic;
+            let f = &mut t.format.font;
+            let typography = rocx_store::StyleTypography {
+                features: rocx_contracts::OpenTypeFeatureSettings {
+                    ligatures: st.ligatures,
+                    num_form: st.num_form,
+                    num_spacing: st.num_spacing,
+                    contextual_alternates: st.contextual_alternates,
+                    stylistic_sets: st.stylistic_sets,
+                },
+                axes: st
+                    .variation_values
+                    .iter()
+                    .map(|c| (c.tag, c.value.to_string()))
+                    .collect(),
+            };
+            f.typography_dirty |= f.typography != typography;
+            f.typography = typography;
+            f.underline = st.underline;
+            f.strike = st.strike;
+            f.double_strike = st.double_strike;
+            f.caps = st.all_caps;
+            f.small_caps = st.small_caps;
+            f.subscript = st.subscript;
+            f.superscript = st.superscript;
+            f.spacing_pt = st.letter_spacing_text;
+            f.position_pt = st.position_text;
+            f.scale_pct = st
+                .char_scale_pct_text
+                .trim()
+                .trim_end_matches('%')
+                .trim()
+                .to_owned();
+            f.kern_pt = st.kerning_min_pt_text;
+        }
         let check = validate_sub_editor_draft(sub, &mut t, cat);
         match check {
             Ok(()) => {

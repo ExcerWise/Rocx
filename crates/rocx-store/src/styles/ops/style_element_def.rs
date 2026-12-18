@@ -617,6 +617,16 @@ pub(super) fn apply_create_style(
         content_type: part.content_type.clone(),
         root: part.root.with_children(sorted),
     };
+    let updated_part = if def.typography == Default::default() {
+        updated_part
+    } else {
+        crate::ops::formatting::apply_style_typography(
+            updated_part,
+            &def.style_id,
+            &def.typography,
+            &mut alloc,
+        )?
+    };
     ensure_part(pkg, updated_part).map_err(map_store_err)?;
 
     let mut touched_parts = vec![styles_id];

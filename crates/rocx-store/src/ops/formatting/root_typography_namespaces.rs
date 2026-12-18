@@ -495,22 +495,27 @@ pub(super) fn validate_set_run_typography(
         )));
     }
     if let Some(vars) = input.variations {
-        if vars.len() > MAX_VARIATION_AXES {
+        validate_axes(vars)?;
+    }
+    Ok(())
+}
+
+fn validate_axes(vars: &[FontVariationCoord]) -> Result<(), StoreRejection> {
+    if vars.len() > MAX_VARIATION_AXES {
+        return Err(StoreRejection::InvalidArgs(format!(
+            "variable font axis count {} exceeds MAX_VARIATION_AXES ({MAX_VARIATION_AXES})",
+            vars.len()
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for coord in vars {
+        FontVariationCoord::new(coord.tag, coord.value)
+            .map_err(|err| StoreRejection::InvalidArgs(err.to_string()))?;
+        if !seen.insert(coord.tag) {
             return Err(StoreRejection::InvalidArgs(format!(
-                "variable font axis count {} exceeds MAX_VARIATION_AXES ({MAX_VARIATION_AXES})",
-                vars.len()
+                "duplicate variation axis tag `{}`",
+                coord.tag_str()
             )));
-        }
-        let mut seen = BTreeSet::new();
-        for coord in vars {
-            FontVariationCoord::new(coord.tag, coord.value)
-                .map_err(|err| StoreRejection::InvalidArgs(err.to_string()))?;
-            if !seen.insert(coord.tag) {
-                return Err(StoreRejection::InvalidArgs(format!(
-                    "duplicate variation axis tag `{}`",
-                    coord.tag_str()
-                )));
-            }
         }
     }
     Ok(())
@@ -782,4 +787,47 @@ pub(super) fn build_ruby_elem(
             OoxmlNode::Element(ruby_base),
         ],
     )
+}
+
+pub(crate) fn apply_style_typography(
+    part: OoxmlPart,
+    id: &str,
+    typography: &crate::StyleTypography,
+    alloc: &mut NodeIdAllocator,
+) -> Result<OoxmlPart, StoreRejection> {
+    let vars = typography.coordinates()?;
+    validate_axes(&vars)?;
+    let prefixes = resolve_typography_prefixes(&part.root);
+    let builder = WmlBuilder::for_part(&part);
+    let mut children = part.root.children.to_vec();
+    for child in &mut children {
+        let Some(style) = child.as_element() else {
+            continue;
+        };
+        if !style.is_wml("style") || style.wml_attr("styleId") != Some(id) {
+            continue;
+        }
+        let spec = RunTypographySpec {
+            opentype: Some(typography.features.sanitized()),
+            variations: Some(&vars),
+            char_scale_pct: None,
+            kerning_min_half_pt: None,
+            prefixes: &prefixes,
+        };
+        let updated = rewrite_run_typography(style, &spec, &builder, alloc)?;
+        *child = OoxmlNode::Element(
+            updated.with_children(sort_property_children("style", updated.children.to_vec())),
+        );
+        break;
+    }
+    let part = OoxmlPart {
+        root: part.root.with_children(children),
+        ..part
+    };
+    Ok(ensure_root_typography_namespaces(
+        part,
+        &prefixes,
+        !typography.features.is_default(),
+        !vars.is_empty(),
+    ))
 }

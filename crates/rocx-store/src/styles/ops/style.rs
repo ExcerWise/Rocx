@@ -294,6 +294,11 @@ pub(super) fn apply_modify_style(
     let updated_style = style_elem.with_children(sorted);
     let dirty_id = updated_style.id;
     let updated_part = replace_style_in_part(&part, style_id, Some(updated_style));
+    let updated_part = if let Some(typo) = &patch.typography {
+        crate::ops::formatting::apply_style_typography(updated_part, style_id, typo, &mut alloc)?
+    } else {
+        updated_part
+    };
     ensure_part(pkg, updated_part).map_err(map_store_err)?;
 
     Ok(StyleOpSummary {

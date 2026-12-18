@@ -68,27 +68,25 @@ pub(in super::super) fn build_border_sub_editor(
         cx,
     ));
 
-    let style_opts = [
-        (
-            "single".to_owned(),
-            cat.translate("stylesDialog.fmtBorder.single"),
+    items.push(form_row(
+        cat.translate("table.borders.styleAriaLabel"),
+        crate::ui::dialogs::formatting_dialogs::border_style_options(
+            "sfmt-border",
+            &b.brush_style,
+            move |val, v, _| {
+                mutate_host_target(v, target, |t| t.format.borders.brush_style = val.to_owned())
+            },
+            cat,
+            cx,
+            weak,
+            [
+                ("dashDotStroked", "Dash Dot".to_owned()),
+                ("triple", "Triple".to_owned()),
+                ("thickThinSmallGap", "Thick Thin".to_owned()),
+            ],
         ),
-        (
-            "double".to_owned(),
-            cat.translate("stylesDialog.fmtBorder.double"),
-        ),
-        (
-            "dotted".to_owned(),
-            cat.translate("stylesDialog.fmtBorder.dotted"),
-        ),
-        (
-            "dashed".to_owned(),
-            cat.translate("stylesDialog.fmtBorder.dashed"),
-        ),
-        ("dashDotStroked".to_owned(), "Dash Dot".to_owned()),
-        ("triple".to_owned(), "Triple".to_owned()),
-        ("thickThinSmallGap".to_owned(), "Thick Thin".to_owned()),
-    ];
+        cx,
+    ));
     let width_opts = [
         ("2".to_owned(), "0.25 pt".to_owned()),
         ("4".to_owned(), "0.5 pt".to_owned()),
@@ -100,29 +98,8 @@ pub(in super::super) fn build_border_sub_editor(
         ("36".to_owned(), "4.5 pt".to_owned()),
         ("48".to_owned(), "6 pt".to_owned()),
     ];
-    let w_st = weak.clone();
     let w_wd = weak.clone();
     items.push(form_grid_pair(
-        form_row(
-            cat.translate("stylesDialog.fmtBorder.brushStyle"),
-            render_str_dropdown(
-                "sfmt-bdr-style",
-                &style_opts,
-                &b.brush_style,
-                160.0,
-                move |next, _, app| {
-                    let next_s = next.to_owned();
-                    let _ = w_st.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| {
-                            t.format.borders.brush_style = next_s;
-                        });
-                        cx.notify();
-                    });
-                },
-                cx,
-            ),
-            cx,
-        ),
         form_row(
             cat.translate("stylesDialog.fmtBorder.brushWidth"),
             render_str_dropdown(
@@ -144,65 +121,73 @@ pub(in super::super) fn build_border_sub_editor(
             ),
             cx,
         ),
-        cx,
-    ));
-
-    items.push(form_grid_pair(
-        form_row(
-            cat.translate("stylesDialog.fmtBorder.brushColor"),
-            input_control_full_width(host, "style_fmt.bdr_color"),
-            cx,
-        ),
         form_row(
             cat.translate("stylesDialog.fmtBorder.paddingPt"),
-            input_control_full_width(host, "style_fmt.bdr_space"),
+            input_control(host, "style_fmt.bdr_space", 98.),
             cx,
         ),
         cx,
     ));
-
+    for (key, label, current, swatches) in [
+        (
+            "style_fmt.bdr_color",
+            "table.borderColor",
+            &b.brush_color,
+            text_color_swatches(),
+        ),
+        (
+            "style_fmt.shd_fill",
+            "desktop.paragraphShading",
+            &b.shading_fill,
+            shading_color_swatches(),
+        ),
+    ] {
+        let select = weak.clone();
+        let more = weak.clone();
+        let initial = current.clone();
+        let selector = crate::ui::dialogs::color_picker::render_dialog_color_selector(
+            key,
+            current,
+            swatches,
+            cat,
+            move |hex, window, app| {
+                let _ = select.update(app, |v, cx| {
+                    apply_style_fmt_input(&mut v.dialog_host, key, hex.clone(), cx);
+                    v.dialog_host.set_input_text(key, &hex, window, cx);
+                });
+            },
+            move |window, app| {
+                let _ = more.update(app, |v, cx| {
+                    let ret = target.to_active_dialog();
+                    v.dialog_host.pending_preserve_dialog = Some(ret);
+                    v.open_color_picker_dialog(
+                        crate::ui::dialogs::color_picker::ColorPickerTarget::DialogField {
+                            return_dialog: ret,
+                            field_key: key,
+                        },
+                        Some(initial.clone()),
+                        window,
+                        cx,
+                    );
+                });
+            },
+            cx,
+        );
+        items.push(form_row(
+            cat.translate(label),
+            h_flex()
+                .flex_row_dir(cx)
+                .gap_1p5()
+                .items_center()
+                .child(selector)
+                .child(input_control(host, key, 98.))
+                .into_any_element(),
+            cx,
+        ));
+    }
     if kind != StyleKind::Character {
         items.push(build_per_edge_border_box(target, b, weak, cat, cx));
     }
-
-    let mut shd_swatches = h_flex().flex_row_dir(cx).flex_wrap().items_center().gap_1();
-    for (idx, sw) in shading_color_swatches().iter().take(6).enumerate() {
-        let w_sw = weak.clone();
-        let hex = sw.payload.to_owned();
-        let active = b.shading_fill.eq_ignore_ascii_case(&hex);
-        shd_swatches = shd_swatches.child(
-            option_pill(
-                SharedString::from(format!("sfmt-shd-{idx}")),
-                cat.translate(sw.label_key),
-                active,
-                cx,
-            )
-            .on_click(move |_, window, app| {
-                let hex_val = hex.clone();
-                let _ = w_sw.update(app, |v, cx| {
-                    mutate_host_target(v, target, |t| {
-                        t.format.borders.shading_fill = hex_val.clone();
-                        t.format.borders.dirty = true;
-                    });
-                    v.dialog_host
-                        .set_input_text("style_fmt.shd_fill", &hex_val, window, cx);
-                    cx.notify();
-                });
-            }),
-        );
-    }
-    items.push(form_row(
-        cat.translate("stylesDialog.fmtBorder.shading"),
-        h_flex()
-            .flex_row_dir(cx)
-            .items_center()
-            .gap_2()
-            .child(input_control(host, "style_fmt.shd_fill", 96.0))
-            .child(shd_swatches)
-            .into_any_element(),
-        cx,
-    ));
-
     items
 }
 

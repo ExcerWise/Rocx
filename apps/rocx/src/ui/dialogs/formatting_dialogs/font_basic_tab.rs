@@ -443,29 +443,7 @@ pub(in super::super) fn build_font_dialog(
     cat: &Catalog,
     cx: &App,
 ) -> (Vec<AnyElement>, AnyElement) {
-    let st = &ws.dialog_host.font;
-    let host = &ws.dialog_host;
-    let mut body = Vec::new();
-    body.extend(error_banner(st.validation_error.as_deref(), cx));
-    body.push(build_font_dialog_tabs(st, weak.clone(), cat, cx));
-
-    let mut tab_body = Vec::new();
-    match st.active_tab {
-        FontDialogTab::Font => build_font_basic_tab_for_target(
-            FontEditorTarget::FontDialog,
-            ws,
-            weak.clone(),
-            cat,
-            cx,
-            &mut tab_body,
-        ),
-        FontDialogTab::AdvancedTypography => {
-            build_font_advanced_typography_tab(host, st, weak.clone(), ws, cat, cx, &mut tab_body);
-        }
-    }
-    body.push(scrollable_tab_panel("font-tab-scroll", tab_body));
-    body.push(render_font_live_preview(st, cat, cx));
-
+    let body = font_body(ws, weak.clone(), cat, cx, Vec::new());
     let w_ok = weak.clone();
     let w_cancel = weak;
     let footer = dialog_footer_ok_cancel(
@@ -650,7 +628,7 @@ pub(super) fn build_font_basic_tab_for_target(
             move |window, app| {
                 let initial = cur_font_color.clone();
                 let _ = w_more_font.update(app, |view, cx| {
-                    let ret = target.return_dialog();
+                    let ret = view.state.chrome.active_dialog;
                     view.dialog_host.pending_preserve_dialog = Some(ret);
                     view.open_color_picker_dialog(
                         ColorPickerTarget::DialogField {
@@ -898,4 +876,43 @@ pub(super) fn build_font_opentype_selectors(
         ),
         cx,
     ));
+}
+
+pub(in super::super) fn font_body(
+    ws: &AppWorkspaceView,
+    weak: WeakEntity<AppWorkspaceView>,
+    cat: &Catalog,
+    cx: &App,
+    extras: Vec<AnyElement>,
+) -> Vec<AnyElement> {
+    let st = &ws.dialog_host.font;
+    let host = &ws.dialog_host;
+    let mut body = Vec::new();
+    body.extend(error_banner(st.validation_error.as_deref(), cx));
+    body.push(build_font_dialog_tabs(st, weak.clone(), cat, cx));
+
+    let mut tab_body = Vec::new();
+    match st.active_tab {
+        FontDialogTab::Font => build_font_basic_tab_for_target(
+            FontEditorTarget::FontDialog,
+            ws,
+            weak.clone(),
+            cat,
+            cx,
+            &mut tab_body,
+        ),
+        FontDialogTab::AdvancedTypography => {
+            build_font_advanced_typography_tab(host, st, weak.clone(), ws, cat, cx, &mut tab_body);
+        }
+    }
+    tab_body.extend(extras);
+    body.push(scrollable_tab_panel("font-tab-scroll", tab_body));
+    body.push(render_font_live_preview(
+        ws.state.session.fonts_arc(),
+        st,
+        cat,
+        cx,
+    ));
+
+    body
 }

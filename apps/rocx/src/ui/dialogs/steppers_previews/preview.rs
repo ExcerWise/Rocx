@@ -651,7 +651,12 @@ pub(crate) fn compute_font_decorations(
 }
 
 /// Renders the live Font dialog preview card.
-pub fn render_font_live_preview(st: &FontDialogState, cat: &Catalog, cx: &App) -> AnyElement {
+pub fn render_font_live_preview(
+    fonts: &rocx_fonts::FontRegistry,
+    st: &FontDialogState,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
     let spec = build_font_preview_spec(st, cat);
     let tokens = DocumentSurfaceTokens::for_surface(cx.theme().is_dark(), false);
     let ink: Hsla = spec.color_rgb.map_or(tokens.caret, |c| rgb(c).into());
@@ -660,56 +665,14 @@ pub fn render_font_live_preview(st: &FontDialogState, cat: &Catalog, cx: &App) -
     } else {
         spec.preview_px
     };
-    let letter_gap = ((spec.letter_spacing_pt as f32) * 0.5).clamp(0.0, 8.0);
-    let weight = if spec.bold {
-        FontWeight::BOLD
-    } else {
-        FontWeight::NORMAL
-    };
-
     let mut sample_box = div()
         .relative()
         .mt(px(spec.baseline_shift_px.max(0.0)))
         .mb(px((-spec.baseline_shift_px).max(0.0)))
         .when_some(spec.highlight_rgb, |d, hl| d.px_1().bg(rgb(hl)));
 
-    if letter_gap > 0.25 {
-        let chars = spec.sample_text.chars().map(|ch| {
-            let s = ch.to_string();
-            let char_px = if spec.small_caps && ch.is_alphabetic() {
-                (draw_px * 0.85).max(8.0)
-            } else {
-                draw_px
-            };
-            let mut el = div()
-                .font_family(SharedString::from(spec.family.clone()))
-                .text_size(px(char_px))
-                .font_weight(weight)
-                .text_color(ink)
-                .child(s);
-            if spec.italic {
-                el = el.italic();
-            }
-            el
-        });
-        sample_box = sample_box.child(h_flex().gap(px(letter_gap)).children(chars));
-    } else {
-        let text_px = if spec.small_caps {
-            (draw_px * 0.85).max(8.0)
-        } else {
-            draw_px
-        };
-        let mut el = div()
-            .font_family(SharedString::from(spec.family.clone()))
-            .text_size(px(text_px))
-            .font_weight(weight)
-            .text_color(ink)
-            .child(spec.sample_text.clone());
-        if spec.italic {
-            el = el.italic();
-        }
-        sample_box = sample_box.child(el);
-    }
+    let opts = typography::options(st, &spec, cat);
+    sample_box = sample_box.child(typography::sample(fonts, &spec, &opts, draw_px, ink));
 
     let has_underline = spec.has_underline;
     let underline_style = spec.underline_style.clone();
@@ -763,6 +726,7 @@ pub fn render_font_live_preview(st: &FontDialogState, cat: &Catalog, cx: &App) -
     let paper = h_flex()
         .w_full()
         .h(px(64.0))
+        .overflow_hidden()
         .items_center()
         .justify_center()
         .child(decorated)
@@ -776,3 +740,5 @@ pub fn render_font_live_preview(st: &FontDialogState, cat: &Catalog, cx: &App) -
         cx,
     )
 }
+
+mod typography;
