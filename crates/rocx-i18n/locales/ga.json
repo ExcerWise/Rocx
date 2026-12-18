@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Tá an cháipéis seo inléite amháin.",
       "noTarget": "Buail ar an téacs ineagarthóireachta.",
-      "unsupported": "Buail PNG, JPEG, GIF, nó téacs."
+      "unsupported": "Scaoil íomhá PNG, JPEG, JXL nó GIF nó téacs anseo."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Ní féidir an pictiúr a ionsá",
       "emptyFile": "Tá an comhad roghnaithe folamh.",
-      "invalidSignature": "Ní thacaítear leis an gcomhad PNG, JPEG, nó GIF íomha.",
+      "invalidSignature": "Ní íomhá PNG, JPEG, JXL nó GIF a dtacaítear léi é an comhad.",
       "unsupportedFormat": "Ní thacaítear leis an bhformáid íomhá seo a chur isteach.",
       "oversize": "Tá an íomhá níos mó ná an méid uasta ceadaithe.",
       "refused": "Níorbh fhéidir an íomhá a ionsá.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Ní raibh an comhad seo oscailte",
     "reasons": {
-      "damaged": "Níorbh fhéidir an comhad a léamh. Seans go bhfuil damáiste déanta dó, nó seans gur cineál comhaid eile é. Oscail é i bpróiseálaí deisce, sábháil é mar .docx, agus bain triail eile as.",
-      "notDocx": "Ní comhad .docx é seo. Roghnaigh comhad . docx, nó an comhad seo a shábháil mar .doct i próiseálaí deisce focal agus ansin bain triail eile as.",
+      "damaged": "Níorbh fhéidir an comhad a léamh. Seans go bhfuil sé damáistithe nó gur cineál eile comhaid é. Oscail an comhad i bhfeidhmchlár eile, sábháil mar .docx é agus bain triail eile as.",
+      "notDocx": "Ní cáipéis .docx í seo. Roghnaigh comhad .docx nó lean na céimeanna seo. Oscail an comhad i bhfeidhmchlár eile, sábháil mar .docx é agus bain triail eile as.",
       "tooLarge": "Tá an comhad seo ró-mhór nó róchasta le hoscailt anseo. Bain triail as cóip níos lú, mar shampla ceann le leathanaigh nó íomhánna níos lú.",
-      "blocked": "Tá ábhar ann nach bhfuil an t-eagarthóir oscailte, ar chúiseanna slándála. Sábháil é arís mar .docx i próiseálaí focal deisce, agus bain triail eile as.",
+      "blocked": "Ní osclaíonn an t-eagarthóir an t-ábhar seo ar chúiseanna slándála. Oscail an comhad i bhfeidhmchlár eile, sábháil mar .docx é agus bain triail eile as.",
       "unknown": "Tharla rud éigin mícheart agus an comhad seo á oscailt. Bain triail eile as. Má leanann an fhadhb, bain triail as cóip eile den chomhad."
     },
     "code": "Cód earráide: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Réamhstóráil seat den scáileán",
     "namedVersion": "Leagan ainmnithe",
     "labelPlaceholder": "Iontráil ainm an leagain…",
-    "labelInvalid": "Iontráil ainm leagain de 1 go 256 beart gan carachtair rialaithe.",
+    "labelInvalid": "Cuir isteach ainm leagain idir 1 agus 256 carachtar gan carachtair rialúcháin.",
     "restoredNotice": "Leagan athchóirithe. Sábháladh seat den scáileán roimh ré."
   }
 }

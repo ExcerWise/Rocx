@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Šis dokumentas yra skaitomas tik.",
       "noTarget": "Įveskite redaguojamą tekstą.",
-      "unsupported": "Sumažinkite A PNG, JPEG, GIFarba tekstą."
+      "unsupported": "Numeskite PNG, JPEG, JXL arba GIF vaizdą arba tekstą."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Neįmanoma įdėti nuotraukos",
       "emptyFile": "Pasirinktas failas yra tuščias.",
-      "invalidSignature": "Failas nėra palaikomas PNG, JPEGarba GIF ir paveikslą.",
+      "invalidSignature": "Failas nėra palaikomas PNG, JPEG, JXL arba GIF vaizdas.",
       "unsupportedFormat": "Šis vaizdo formatas nėra palaikomas įterpimui.",
       "oversize": "Paveikslėlis viršija didžiausią leistą dydį.",
       "refused": "Nuotraukos negalima įvesti.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Šis failas nebuvo atidarytas",
     "reasons": {
-      "damaged": "Failas negalėjo būti perskaityta. gali būti sugadintas, arba tai gali būti kitas failo tipas. Atidarykite jį darbalaukio žodžio procesoriuje, išsaugokite jį kaip .docx, ir tada pabandykite dar kartą.",
-      "notDocx": "Pasirinkite .docx failą arba išsaugokite šį failą kaip .docX darbalaukio žodžio procesoriuje ir tada pabandykite dar kartą.",
+      "damaged": "Nepavyko perskaityti failo. Jis gali būti sugadintas arba kito tipo. Atverkite failą kitoje programoje, įrašykite kaip .docx ir bandykite dar kartą.",
+      "notDocx": "Tai nėra .docx dokumentas. Pasirinkite .docx failą arba atlikite šiuos veiksmus. Atverkite failą kitoje programoje, įrašykite kaip .docx ir bandykite dar kartą.",
       "tooLarge": "Šis failas yra per didelis arba per sudėtingas čia atidaryti. pabandykite mažesnę kopiją, pavyzdžiui, vieną su mažiau puslapių ar vaizdų.",
-      "blocked": "Šis failas turi turinį, kurį redaktorius neatveria, saugumo priežasčių. išsaugoti jį vėl kaip .docx darbalaukio žodžio procesoriuje, ir tada pabandyti dar kartą.",
+      "blocked": "Saugumo sumetimais rengyklė neatveria šio turinio. Atverkite failą kitoje programoje, įrašykite kaip .docx ir bandykite dar kartą.",
       "unknown": "Kai atidarėte šį failą, kažkas buvo neteisinga. bandykite dar kartą. jei problema tęsiasi, bandykite kitą failą kopiją."
     },
     "code": "Klaidų kodas: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Iš anksto atkurti snapshot",
     "namedVersion": "Pavadinta versija",
     "labelPlaceholder": "Įveskite versijos pavadinimą…",
-    "labelInvalid": "Įveskite versijos pavadinimą nuo 1 iki 256 bajtų be kontrolės simbolių.",
+    "labelInvalid": "Įveskite 1–256 ženklų versijos pavadinimą be valdymo ženklų.",
     "restoredNotice": "Atkurta versija. iš anksto atkurtas snapshot buvo išsaugotas."
   }
 }

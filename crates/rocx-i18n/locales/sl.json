@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Ta dokument je samo branje.",
       "noTarget": "Prenesite v urejljivo besedilo.",
-      "unsupported": "Odstranite A PNG, JPEG, GIFali pa besedilo."
+      "unsupported": "Spustite sliko PNG, JPEG, JXL ali GIF ali besedilo."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Ni mogoče vstaviti slike",
       "emptyFile": "Izbrana datoteka je prazna.",
-      "invalidSignature": "Datoteka ni podprta PNG, JPEGali GIF in sliko.",
+      "invalidSignature": "Datoteka ni podprta slika v zapisu PNG, JPEG, JXL ali GIF.",
       "unsupportedFormat": "Ta oblika slike ni podprta za vstavljanje.",
       "oversize": "Slika presega največjo dovoljeno velikost.",
       "refused": "Fotografije ni bilo mogoče vstaviti.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Ta datoteka ni bila odprta",
     "reasons": {
-      "damaged": "Datoteka ni mogoče prebrati. to je lahko poškodovan, ali je lahko druga vrsta datoteke. odprite v namizni besedni procesor, shranite kot .docx, in nato poskusite znova.",
-      "notDocx": "Izberite datoteko .docx, ali shranite to datoteko kot .docX v namiznem besedilnem procesorju in nato poskusite znova.",
+      "damaged": "Datoteke ni bilo mogoče prebrati. Morda je poškodovana ali druge vrste. Odprite datoteko v drugi aplikaciji, jo shranite kot .docx in poskusite znova.",
+      "notDocx": "To ni dokument .docx. Izberite datoteko .docx ali sledite tem korakom. Odprite datoteko v drugi aplikaciji, jo shranite kot .docx in poskusite znova.",
       "tooLarge": "Ta datoteka je preveč velika ali preveč zapletena za odprtje tukaj. poskusite majhno kopijo, na primer eno z manj strani ali slik.",
-      "blocked": "Ta datoteka vsebuje vsebino, ki jo urednik ne odpre, iz varnostnih razlogov. shranite znova kot .docx v namizni besedni procesor, nato pa poskusite znova.",
+      "blocked": "Urejevalnik iz varnostnih razlogov ne odpre te vsebine. Odprite datoteko v drugi aplikaciji, jo shranite kot .docx in poskusite znova.",
       "unknown": "Nekaj se je zgodilo narobe med odprtjem te datoteke. poskusite znova. če se težava nadaljuje, poskusiti še eno kopijo datoteka."
     },
     "code": "Številka napake: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Prednastavitve snapshot",
     "namedVersion": "Nominirana različica",
     "labelPlaceholder": "Vnesite ime različice…",
-    "labelInvalid": "Vnesite ime različice od 1 do 256 bajtov brez kontrolnih znakov.",
+    "labelInvalid": "Vnesite ime različice z 1 do 256 znaki brez kontrolnih znakov.",
     "restoredNotice": "Prejšnji članekPredhodno obnovljeno snapshot je bil shranjen."
   }
 }

@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Tento dokument je čitateľný.",
       "noTarget": "Odstráňte do editovateľného textu.",
-      "unsupported": "Odstrániť A PNG, JPEG, GIFalebo text."
+      "unsupported": "Presuňte sem obrázok PNG, JPEG, JXL alebo GIF alebo text."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Nie je možné vložiť obrázok",
       "emptyFile": "Vybraný súbor je prázdny.",
-      "invalidSignature": "Súbor nie je podporovaný PNG, JPEGalebo GIF a obrázok .",
+      "invalidSignature": "Súbor nie je podporovaný obrázok vo formáte PNG, JPEG, JXL alebo GIF.",
       "unsupportedFormat": "Tento obrazový formát nie je podporovaný pre vloženie.",
       "oversize": "Obrázok presahuje maximálnu povolenú veľkosť.",
       "refused": "Obrázok sa nedalo vložiť.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Tento súbor nebol otvorený",
     "reasons": {
-      "damaged": "Súbor nemohol byť čítaný. môže byť poškodený, alebo to môže byť iný typ súboru. Otvorte ho v desktop word procesor, uložiť ako .docx, a potom skúste znova.",
-      "notDocx": "Tento súbor nie je .docx dokument. vyberte .docX súbor, alebo uložiť tento súbor ako .doc x v desktop word processor a potom skúste znova.",
+      "damaged": "Súbor sa nepodarilo prečítať. Môže byť poškodený alebo iného typu. Otvorte súbor v inej aplikácii, uložte ho ako .docx a skúste to znova.",
+      "notDocx": "Toto nie je dokument .docx. Vyberte súbor .docx alebo postupujte takto. Otvorte súbor v inej aplikácii, uložte ho ako .docx a skúste to znova.",
       "tooLarge": "Tento súbor je príliš veľký alebo príliš zložitý na otvorenie tu. Vyskúšajte menšiu kópiu, napríklad jednu s menej strán alebo obrázkov.",
-      "blocked": "Tento súbor obsahuje obsah, ktorý editor neotvára, z bezpečnostných dôvodov. uložte ho znova ako .docx v desktopovom slovnom procesore, a potom skúste znova.",
+      "blocked": "Editor tento obsah z bezpečnostných dôvodov neotvára. Otvorte súbor v inej aplikácii, uložte ho ako .docx a skúste to znova.",
       "unknown": "Niečo sa nepodarilo pri otvorení tohto súboru. skúste znova. ak problém pokračuje, skúste ďalšiu kópiu súborov."
     },
     "code": "Chýbajúci kód: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Predobraté snapshot",
     "namedVersion": "Názov verzie",
     "labelPlaceholder": "Zadajte názov verzie…",
-    "labelInvalid": "Zadajte názov verzie 1 až 256 bajtov bez ovládacích znakov.",
+    "labelInvalid": "Zadajte názov verzie s dĺžkou 1 až 256 znakov bez riadiacich znakov.",
     "restoredNotice": "Znovu obnovená verzia. pred obnovením sa zachránil snapshot."
   }
 }

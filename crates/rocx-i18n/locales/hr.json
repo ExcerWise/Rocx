@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Ovaj dokument je samo čitan.",
       "noTarget": "Slijedeći članakSlijede tekst koji se može urediti.",
-      "unsupported": "Izbacivanje A PNG, JPEG, GIFIli u tekstu."
+      "unsupported": "Ispustite sliku PNG, JPEG, JXL ili GIF ili tekst."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Ne mogu staviti sliku",
       "emptyFile": "Izabrana datoteka je prazna.",
-      "invalidSignature": "Podaci nisu podržani PNG, JPEGili GIF i sliku .",
+      "invalidSignature": "Datoteka nije podržana slika u formatu PNG, JPEG, JXL ili GIF.",
       "unsupportedFormat": "Ovaj format slike nije podržan za uvođenje.",
       "oversize": "Fotografija prelazi maksimalnu dozvoljenu veličinu.",
       "refused": "Fotografija se nije mogla unijeti.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Ova datoteka nije otvorena",
     "reasons": {
-      "damaged": "To može biti oštećeno, ili to može biti drugi tip datoteke. Otvorite ga u desktop riječi procesor, sačuvajte ga kao .docx, a zatim pokušajte ponovno.",
-      "notDocx": "Izaberite .docx datoteku, ili sačuvajte ovaj datoteka kao .docX u procesoru za desktop riječi, a zatim pokušajte ponovno.",
+      "damaged": "Datoteku nije moguće pročitati. Možda je oštećena ili je druge vrste. Otvorite datoteku u drugoj aplikaciji, spremite je kao .docx i pokušajte ponovno.",
+      "notDocx": "Ovo nije dokument .docx. Odaberite datoteku .docx ili slijedite ove korake. Otvorite datoteku u drugoj aplikaciji, spremite je kao .docx i pokušajte ponovno.",
       "tooLarge": "Ovaj datoteka je prevelika ili prekomjerna da se otvori ovdje. isprobajte manju kopiju, na primjer jednu s manje stranica ili slika.",
-      "blocked": "Ovaj datoteka sadrži sadržaj koji urednik ne otvara, iz sigurnosnih razloga. sačuvati ga ponovno kao .docx u desktop riječi procesor, a zatim pokušati ponovno.",
+      "blocked": "Uređivač iz sigurnosnih razloga ne otvara ovaj sadržaj. Otvorite datoteku u drugoj aplikaciji, spremite je kao .docx i pokušajte ponovno.",
       "unknown": "Nešto se pogriješilo prilikom otvaranja ove datoteke. pokušajte ponovno. ako se problem nastavlja, pokušajte još jednu kopiju datoteka."
     },
     "code": "Kod pogreške: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Sljedeći članakSnapshot",
     "namedVersion": "Nazivna verzija",
     "labelPlaceholder": "Upišite ime verzije…",
-    "labelInvalid": "Upišite ime verzije od 1 do 256 bajtova bez kontrolnih znakova.",
+    "labelInvalid": "Unesite naziv verzije od 1 do 256 znakova bez kontrolnih znakova.",
     "restoredNotice": "Pre-restaurirani snapshot je sačuvana."
   }
 }

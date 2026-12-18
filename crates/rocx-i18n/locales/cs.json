@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Tento dokument je čtený pouze.",
       "noTarget": "Přejděte do editovatelného textu.",
-      "unsupported": "Odstranit A PNG, JPEG, GIFA nebo text."
+      "unsupported": "Přetáhněte obrázek PNG, JPEG, JXL nebo GIF nebo text."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Fotku nelze vložit",
       "emptyFile": "Vybraný soubor je prázdný.",
-      "invalidSignature": "Soubor není podporován PNG, JPEGnebo GIF a obrazu.",
+      "invalidSignature": "Soubor není podporovaným obrázkem ve formátu PNG, JPEG, JXL nebo GIF.",
       "unsupportedFormat": "Tento obrazový formát není podporován pro vložení.",
       "oversize": "Obrázek překračuje maximální povolenou velikost.",
       "refused": "Obrázek nelze vložit.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Tento soubor nebyl otevřen",
     "reasons": {
-      "damaged": "Soubor by nemohl být čten. To může být poškozen, nebo to může být jiný typ souboru. Otevřete ho v desktopovém slovním procesoru, uložte ho jako .docx, a pak zkuste znovu.",
-      "notDocx": "Tento soubor není dokument .docx. Vyberte soubor .docX, nebo uložit tento soubor jako .doc x v desktopovém slovním procesoru a pak zkuste znovu.",
+      "damaged": "Soubor nelze přečíst. Může být poškozený nebo jiného typu. Otevřete soubor v jiné aplikaci, uložte ho jako .docx a zkuste to znovu.",
+      "notDocx": "Toto není dokument .docx. Vyberte soubor .docx nebo postupujte následovně. Otevřete soubor v jiné aplikaci, uložte ho jako .docx a zkuste to znovu.",
       "tooLarge": "Tento soubor je příliš velký nebo příliš složitý k otevření zde. Vyzkoušejte menší kopii, například jednu s méně stránek nebo obrázků.",
-      "blocked": "Tento soubor obsahuje obsah, který editor neotevírá, z bezpečnostních důvodů. uložte ho znovu jako .docx v desktopovém slovním procesoru, a pak zkuste znovu.",
+      "blocked": "Editor tento obsah z bezpečnostních důvodů neotevře. Otevřete soubor v jiné aplikaci, uložte ho jako .docx a zkuste to znovu.",
       "unknown": "Něco se při otevření tohoto souboru nepodařilo. zkuste znovu. pokud problém pokračuje, zkusi další kopii souborů."
     },
     "code": "Chybový kód: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Předběžný snapshot",
     "namedVersion": "Název verze",
     "labelPlaceholder": "Zadejte název verze…",
-    "labelInvalid": "Zadejte název verze 1 až 256 bytů bez ovládání znaků.",
+    "labelInvalid": "Zadejte název verze o délce 1 až 256 znaků bez řídicích znaků.",
     "restoredNotice": "Záchranka byla zachráněna.Snapshot byl zachráněn."
   }
 }

@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Dette dokument er kun læst.",
       "noTarget": "Gå til redigerbar tekst.",
-      "unsupported": "Drop A PNG, JPEG, GIFEller i tekst."
+      "unsupported": "Slip et PNG, JPEG, JXL eller GIF-billede eller tekst."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Kan ikke indsætte billedet",
       "emptyFile": "Den valgte fil er tom.",
-      "invalidSignature": "Filen er ikke støttet PNG, JPEGeller GIF Billed af.",
+      "invalidSignature": "Filen er ikke et understøttet billede i formatet PNG, JPEG, JXL eller GIF.",
       "unsupportedFormat": "Dette billedformat understøttes ikke til indsættelse.",
       "oversize": "Billedet overstiger den maksimale tilladte størrelse.",
       "refused": "Billedet kunne ikke indsættes.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Filen åbnede ikke",
     "reasons": {
-      "damaged": "Filen kan ikke læses. Det kan være beskadiget, eller det kan være en anden type fil. Åbn det i en desktop ordprocessor, gem det som .docx, og prøv igen.",
-      "notDocx": "Denne fil er ikke et .docx-dokument.Vælg en .docX-fil, eller gem denne fil som .doc x i en skrivebordsprocessor og prøv igen.",
+      "damaged": "Filen kunne ikke læses. Den kan være beskadiget eller af en anden type. Åbn filen i et andet program, gem den som .docx, og prøv igen.",
+      "notDocx": "Dette er ikke et .docx-dokument. Vælg en .docx-fil, eller følg disse trin. Åbn filen i et andet program, gem den som .docx, og prøv igen.",
       "tooLarge": "Denne fil er for stor eller for kompleks at åbne her. Prøv en mindre kopi, for eksempel en med færre sider eller billeder.",
-      "blocked": "Denne fil indeholder indhold, som redaktøren ikke åbner, af sikkerhedsmæssige grunde. gem den igen som .docx i en skrivebordsprocessor, og prøv derefter igen.",
+      "blocked": "Af sikkerhedshensyn åbner editoren ikke dette indhold. Åbn filen i et andet program, gem den som .docx, og prøv igen.",
       "unknown": "Noget gik galt, mens du åbnede denne fil. Prøv igen. Hvis problemet fortsætter, prøv en anden kopi af filen."
     },
     "code": "Fejlskode er: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Forhåndsoptagelse snapshot",
     "namedVersion": "Navnede versioner",
     "labelPlaceholder": "Indtast en version navn…",
-    "labelInvalid": "Indtast en versionnavne på 1 til 256 byte uden kontrollerede tegn.",
+    "labelInvalid": "Angiv et versionsnavn på 1 til 256 tegn uden kontroltegn.",
     "restoredNotice": "En forhåndsoprettet snapshot blev reddet."
   }
 }

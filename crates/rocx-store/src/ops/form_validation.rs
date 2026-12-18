@@ -550,7 +550,7 @@ impl NfaCompiler {
 
     fn push(&mut self, inst: NfaInst) -> Result<usize, String> {
         if self.insts.len() >= MAX_NFA_STATES {
-            return Err("regex complexity exceeds NFA state limit".to_owned());
+            return Err("regex complexity exceeds limit".to_owned());
         }
         let idx = self.insts.len();
         self.insts.push(inst);

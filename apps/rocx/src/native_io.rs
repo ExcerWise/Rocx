@@ -481,7 +481,7 @@ pub enum NativeIoError {
     Command(String),
     #[error("sandboxed document load failed: {}", .0.detail)]
     SandboxLoadFailed(PendingSandboxRetry),
-    #[error("failed to launch new SDI window: {0}")]
+    #[error("failed to launch new window: {0}")]
     SpawnFailed(String),
 }
 

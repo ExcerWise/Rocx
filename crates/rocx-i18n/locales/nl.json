@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Dit document wordt alleen gelezen.",
       "noTarget": "Ga naar bewerkbaar tekst.",
-      "unsupported": "Gooi A PNG, JPEG, GIFOf de tekst."
+      "unsupported": "Zet hier een afbeelding (PNG, JPEG, JXL of GIF) of tekst neer."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Kan de foto niet invoeren",
       "emptyFile": "Het geselecteerde bestand is leeg.",
-      "invalidSignature": "Het bestand is niet ondersteund PNG, JPEGOf GIF Het beeld.",
+      "invalidSignature": "Het bestand is geen ondersteunde afbeelding in de indeling PNG, JPEG, JXL of GIF.",
       "unsupportedFormat": "Dit beeldformaat is niet ondersteund voor inschrijving.",
       "oversize": "De afbeelding overschrijdt de maximale toegestane grootte.",
       "refused": "De afbeelding kon niet worden ingebouwd.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Dit bestand is niet geopend",
     "reasons": {
-      "damaged": "Het bestand kan niet worden gelezen. het kan beschadigd zijn, of het kan een ander type bestand zijn. Open het in een desktop wordprocessor, bewaar het als .docx, en probeer dan weer.",
-      "notDocx": "Selecteer een .docx-bestand, of bewaar dit bestand als .docX in een desktop wordprocessor en probeer dan weer.",
+      "damaged": "Kan het bestand niet lezen. Het is mogelijk beschadigd of van een ander type. Open het bestand in een andere toepassing, sla het op als .docx en probeer het opnieuw.",
+      "notDocx": "Dit is geen .docx-document. Kies een .docx-bestand of volg deze stappen. Open het bestand in een andere toepassing, sla het op als .docx en probeer het opnieuw.",
       "tooLarge": "Dit bestand is te groot of te complex om hier te openen. probeer een kleinere kopie, bijvoorbeeld een met minder pagina's of afbeeldingen.",
-      "blocked": "Deze bestand bevat inhoud die de editor niet opent, om veiligheidsredenen. bewaar het opnieuw als .docx in een desktop wordprocessor, en probeer dan opnieuw.",
+      "blocked": "Om veiligheidsredenen opent de editor deze inhoud niet. Open het bestand in een andere toepassing, sla het op als .docx en probeer het opnieuw.",
       "unknown": "Er is iets mis gegaan tijdens het openen van deze bestand. probeer het opnieuw. als het probleem voortgaat, probeer dan een andere kopie van de bestand te maken."
     },
     "code": "De foutcode: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Voorherstel van snapshot",
     "namedVersion": "Naam versie",
     "labelPlaceholder": "Voer een versienaam in…",
-    "labelInvalid": "Voer een versienaam van 1 tot 256 byten in zonder controle tekens.",
+    "labelInvalid": "Voer een versienaam van 1 tot 256 tekens in zonder stuurtekens.",
     "restoredNotice": "Versie hersteld. een pre-restore snapshot is gered."
   }
 }

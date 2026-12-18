@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Šis dokuments ir tikai lasāms.",
       "noTarget": "Ielieciet rediģējamu tekstu.",
-      "unsupported": "Atbrīvojiet A PNG, JPEG, GIFVai arī teksts."
+      "unsupported": "Nometiet šeit PNG, JPEG, JXL vai GIF attēlu vai tekstu."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Nevar ievietot attēlu",
       "emptyFile": "Izvēlētais fails ir tukšs.",
-      "invalidSignature": "Fails nav atbalstīts PNG, JPEGvai GIF attēls ir.",
+      "invalidSignature": "Fails nav atbalstīts PNG, JPEG, JXL vai GIF attēls.",
       "unsupportedFormat": "Šis attēla formāts netiek atbalstīts iekļaušanai.",
       "oversize": "Attēls pārsniedz maksimālo pieļaujamo izmēru.",
       "refused": "Attēlu nevarēja ievietot.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Šis fails nav atvērts",
     "reasons": {
-      "damaged": "Failu nevar lasīt. tas var tikt bojāts, vai tas var būt cita veida failu. atvērt to desktop vārda procesorā, saglabāt to kā .docx, un tad mēģiniet vēlreiz.",
-      "notDocx": "Izvēlieties .docx failu, vai saglabāt šo failu kā .docX desktop vārda procesorā un pēc tam mēģiniet vēlreiz.",
+      "damaged": "Neizdevās nolasīt failu. Tas var būt bojāts vai cita veida. Atveriet failu citā lietotnē, saglabājiet to kā .docx un mēģiniet vēlreiz.",
+      "notDocx": "Šis nav .docx dokuments. Izvēlieties .docx failu vai veiciet tālāk norādītās darbības. Atveriet failu citā lietotnē, saglabājiet to kā .docx un mēģiniet vēlreiz.",
       "tooLarge": "Šis fails ir pārāk liels vai pārāk sarežģīts, lai atvērtu šeit. mēģiniet mazāku kopiju, piemēram, vienu ar mazāk lapām vai attēliem.",
-      "blocked": "Šis fails satur saturu, ko redaktors neatver, drošības iemeslu dēļ. glabāt to atkal kā .docx desktop vārda procesorā, un tad mēģiniet atkal.",
+      "blocked": "Drošības apsvērumu dēļ redaktors neatver šo saturu. Atveriet failu citā lietotnē, saglabājiet to kā .docx un mēģiniet vēlreiz.",
       "unknown": "Atverot šo failu, kaut kas nepareizs. mēģiniet vēlreiz. ja problēma turpinās, mēģināt vēl vienu faila kopiju."
     },
     "code": "Kļūdas kods: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Pirms atjaunošanas snapshot",
     "namedVersion": "Nosaukta versija",
     "labelPlaceholder": "Ievadiet versijas nosaukumu…",
-    "labelInvalid": "Ievadiet versijas nosaukumu no 1 līdz 256 bitu bez kontroles rakstzīmēm.",
+    "labelInvalid": "Ievadiet versijas nosaukumu ar 1–256 rakstzīmēm bez vadības rakstzīmēm.",
     "restoredNotice": "Versija atjaunota. iepriekš atjaunots snapshot tika glabāts."
   }
 }

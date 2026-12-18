@@ -676,10 +676,10 @@
   "openFailure": {
     "title": "Nie udało się otworzyć tego pliku",
     "reasons": {
-      "damaged": "Nie udało się odczytać pliku. Może być uszkodzony albo mieć inny format. Otwórz go w edytorze tekstu na komputerze, zapisz jako .docx i spróbuj ponownie.",
-      "notDocx": "Ten plik nie jest dokumentem .docx. Wybierz plik .docx albo zapisz ten plik jako .docx w edytorze tekstu na komputerze i spróbuj ponownie.",
+      "damaged": "Nie udało się odczytać pliku. Może być uszkodzony lub innego typu. Otwórz plik w innej aplikacji, zapisz go jako .docx i spróbuj ponownie.",
+      "notDocx": "To nie jest dokument .docx. Wybierz plik .docx lub wykonaj następujące czynności. Otwórz plik w innej aplikacji, zapisz go jako .docx i spróbuj ponownie.",
       "tooLarge": "Ten plik jest zbyt duży lub zbyt złożony, aby go tu otworzyć. Spróbuj mniejszej kopii, na przykład z mniejszą liczbą stron lub obrazów.",
-      "blocked": "Ten plik zawiera treść, której edytor nie otwiera ze względów bezpieczeństwa. Zapisz go ponownie jako .docx w edytorze tekstu na komputerze i spróbuj ponownie.",
+      "blocked": "Ze względów bezpieczeństwa edytor nie otwiera tej zawartości. Otwórz plik w innej aplikacji, zapisz go jako .docx i spróbuj ponownie.",
       "unknown": "Podczas otwierania tego pliku wystąpił błąd. Spróbuj ponownie. Jeśli problem nie ustąpi, spróbuj innej kopii pliku."
     },
     "code": "Kod błędu: {code}"
@@ -969,14 +969,14 @@
     "errors": {
       "readOnly": "Ten dokument jest tylko do odczytu.",
       "noTarget": "Upuść element na edytowalny tekst.",
-      "unsupported": "Upuść obraz PNG, JPEG, GIF lub tekst."
+      "unsupported": "Upuść obraz PNG, JPEG, JXL lub GIF lub tekst."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Nie można wstawić obrazu",
       "emptyFile": "Wybrany plik jest pusty.",
-      "invalidSignature": "Plik nie jest obsługiwanym obrazem PNG, JPEG ani GIF.",
+      "invalidSignature": "Plik nie jest obsługiwanym obrazem w formacie PNG, JPEG, JXL lub GIF.",
       "oversize": "Obraz przekracza maksymalny dozwolony rozmiar.",
       "refused": "Nie można wstawić obrazu.",
       "unsupportedFormat": "Ten format obrazu nie jest obsługiwany przy wstawianiu.",
@@ -1493,7 +1493,7 @@
     "preRestore": "Migawka sprzed przywrócenia",
     "namedVersion": "Nazwana wersja",
     "labelPlaceholder": "Wpisz nazwę wersji…",
-    "labelInvalid": "Wpisz nazwę wersji o długości od 1 do 256 bajtów bez znaków sterujących.",
+    "labelInvalid": "Wprowadź nazwę wersji o długości od 1 do 256 znaków bez znaków sterujących.",
     "restoredNotice": "Przywrócono wersję. Zapisano migawkę sprzed przywrócenia."
   }
 }

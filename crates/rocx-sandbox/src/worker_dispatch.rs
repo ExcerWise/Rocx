@@ -63,7 +63,7 @@ fn import_document_with_registry(
             panicked: false,
         }),
         Err(_) => WorkerResponse::Err(WorkerErrorPayload {
-            message: "sandbox worker panicked while decoding document".to_owned(),
+            message: "sandbox failed while decoding document".to_owned(),
             panicked: true,
         }),
     }

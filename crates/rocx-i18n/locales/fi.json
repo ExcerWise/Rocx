@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Tämä asiakirja on vain luettavaa.",
       "noTarget": "Lataa muokattava teksti.",
-      "unsupported": "Hävitä A PNG, JPEG, GIFTai tekstiä."
+      "unsupported": "Pudota kuva (PNG, JPEG, JXL tai GIF) tai tekstiä."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Kuvaa ei voi sisällyttää",
       "emptyFile": "Valittu tiedosto on tyhjä.",
-      "invalidSignature": "Tiedosto ei ole tuettu PNG, JPEGtai GIF ja kuvaa.",
+      "invalidSignature": "Tiedosto ei ole tuettu kuva (PNG, JPEG, JXL tai GIF).",
       "unsupportedFormat": "Tätä kuvaa ei tueta sisällyttämiseen.",
       "oversize": "Kuva ylittää sallitun enimmäismäärän.",
       "refused": "Kuvaa ei voitu sisällyttää.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Tämä tiedosto ei ole avattu",
     "reasons": {
-      "damaged": "Tiedosto ei voinut lukea. se voi olla vahingoittunut, tai se voi on toinen tiedostotyyppi. Avaa se työpöydän sana prosessori, tallentaa se .docx, ja sitten yrittää uudelleen.",
-      "notDocx": "Tämä tiedosto ei ole .docx-tiedosto.Valitse .docX-tiede tai tallenna tämä tiedosto .docxin työpöydän sanaprosessoriin ja yritä sitten uudelleen.",
+      "damaged": "Tiedostoa ei voitu lukea. Se voi olla vioittunut tai erityyppinen. Avaa tiedosto toisessa sovelluksessa, tallenna se .docx-muodossa ja yritä uudelleen.",
+      "notDocx": "Tämä ei ole .docx-asiakirja. Valitse .docx-tiedosto tai toimi seuraavasti. Avaa tiedosto toisessa sovelluksessa, tallenna se .docx-muodossa ja yritä uudelleen.",
       "tooLarge": "Tämä tiedosto on liian suuri tai liian monimutkainen avaamaan täällä. Yritä pienempi kopio, esimerkiksi yksi, jossa on vähemmän sivuja tai kuvia.",
-      "blocked": "Tämä tiedosto sisältää sisältöä, jota toimittaja ei avaa, turvallisuussyistä. tallentaa se uudelleen .docx työpöydän sanaprosessori, ja sitten kokeilla uudelleen.",
+      "blocked": "Muokkain ei avaa tätä sisältöä turvallisuussyistä. Avaa tiedosto toisessa sovelluksessa, tallenna se .docx-muodossa ja yritä uudelleen.",
       "unknown": "Jotain meni väärin tämän tiedoston avaamisen aikana. Yritä uudelleen. Jos ongelma jatkuu, yritä toinen kopio tiedostosta."
     },
     "code": "Virhe koodi: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Ennaltaehkäisevä snapshot",
     "namedVersion": "Nimetty versio",
     "labelPlaceholder": "Kirjoita version nimi…",
-    "labelInvalid": "Kirjoita 1–256 bytin version nimi ilman ohjauskuvia.",
+    "labelInvalid": "Anna versiolle 1–256 merkin pituinen nimi ilman ohjausmerkkejä.",
     "restoredNotice": "Palautettu versio. etukäteen palautettu snapshot on tallennettu."
   }
 }

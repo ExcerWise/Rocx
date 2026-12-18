@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "See dokument on loetav ainult.",
       "noTarget": "Lülitage redigeeritava teksti juurde.",
-      "unsupported": "Jääb A PNG, JPEG, GIFVõi siis tekst."
+      "unsupported": "Lohistage siia pilt (PNG, JPEG, JXL või GIF) või tekst."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Pilti ei saa lisada",
       "emptyFile": "Valitud fail on tühja.",
-      "invalidSignature": "Fail ei ole toetatud PNG, JPEGvõi GIF ja pilt.",
+      "invalidSignature": "Fail pole toetatud vormingus PNG, JPEG, JXL või GIF pilt.",
       "unsupportedFormat": "See pildi vorming ei toeta sisestamist.",
       "oversize": "Pilt ületab lubatud suuruse.",
       "refused": "Kujutist ei saanud sisestada.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "See fail ei avatud",
     "reasons": {
-      "damaged": "Faili ei saa lugeda. see võib kahjustada või see võib olla teine faili tüüp. avage see töölaua sõna protsessor, salvestada see .docx, ja proovige uuesti.",
-      "notDocx": "See faili ei ole .docx dokument. vali .docX faili või salvestage see faili .docks töölaua sõna protsessor ja proovige uuesti.",
+      "damaged": "Faili ei saanud lugeda. See võib olla kahjustatud või teist tüüpi. Avage fail teises rakenduses, salvestage see .docx-vormingus ja proovige uuesti.",
+      "notDocx": "See pole .docx-dokument. Valige .docx-fail või järgige neid juhiseid. Avage fail teises rakenduses, salvestage see .docx-vormingus ja proovige uuesti.",
       "tooLarge": "See fail on siin avamiseks liiga suur või liiga keeruline. proovige väiksemat koopiat, näiteks ühe vähem lehte või pilte.",
-      "blocked": "See fail sisaldab sisu, mida redaktor ei avata, turvalisuse tagajärjel. salvestada see uuesti .docx tööriistaprotsessor, ja proovige uuesti.",
+      "blocked": "Turvalisuse huvides ei ava redaktor seda sisu. Avage fail teises rakenduses, salvestage see .docx-vormingus ja proovige uuesti.",
       "unknown": "Selle faili avamise ajal läks midagi valesti. proovige uuesti. kui probleem jätkub, proovite faili uut koopiat."
     },
     "code": "Viga kood : {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Ettevalmistatud snapshot",
     "namedVersion": "Nimetatud versioon",
     "labelPlaceholder": "Sisestage versiooni nimi…",
-    "labelInvalid": "Sisestage versiooni nimi 1 kuni 256 byti ilma kontrollimärkideta.",
+    "labelInvalid": "Sisestage 1–256 märgi pikkune versiooninimi ilma juhtmärkideta.",
     "restoredNotice": "Versioon taastati. eelnevalt taastatud snapshot on salvestatud."
   }
 }

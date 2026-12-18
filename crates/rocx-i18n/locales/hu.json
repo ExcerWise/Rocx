@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Ez a dokumentum csak olvasható.",
       "noTarget": "Töltse ki a szerkeszthető szöveget.",
-      "unsupported": "Lépés A PNG, JPEG, GIFVagy a szöveg."
+      "unsupported": "Húzzon ide egy képet (PNG, JPEG, JXL vagy GIF) vagy szöveget."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "A képet nem lehet beadni",
       "emptyFile": "A kiválasztott fájl üres.",
-      "invalidSignature": "A fájl nem támogatott PNG, JPEGvagy GIF A kép.",
+      "invalidSignature": "A fájl nem támogatott formátumú kép (PNG, JPEG, JXL vagy GIF).",
       "unsupportedFormat": "Ez a képformátum nem támogatja a beillesztést.",
       "oversize": "A kép meghaladja a megengedett maximális méretét.",
       "refused": "A képet nem lehetett beírni.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Ez a fájl nem nyitott meg",
     "reasons": {
-      "damaged": "A fájl nem olvasható. Ez károsodhat, vagy ez lehet egy másik típusú fájlt. Nyissa meg egy asztali szófeldolgozó, mentse azt .docx, majd próbálja meg újra.",
-      "notDocx": "Ez a fájl nem .docx dokumentum. Válasszon egy .docX fájlt, vagy mentse ezt a fát, mint .doc x egy asztali szófeldolgozóban, majd próbálja meg újra.",
+      "damaged": "A fájl nem olvasható. Lehet, hogy sérült vagy más típusú. Nyissa meg a fájlt egy másik alkalmazásban, mentse .docx formátumban, majd próbálja újra.",
+      "notDocx": "Ez nem .docx dokumentum. Válasszon .docx fájlt, vagy kövesse az alábbi lépéseket. Nyissa meg a fájlt egy másik alkalmazásban, mentse .docx formátumban, majd próbálja újra.",
       "tooLarge": "Ez a fájl túl nagy vagy túl bonyolult, hogy itt nyissa meg. Próbálja ki egy kisebb másolatot, például egy kevesebb oldal vagy kép.",
-      "blocked": "Ez a fájl olyan tartalmat tartalmaz, amelyet a szerkesztő nem nyit, biztonsági okokból. mentse újra .docx egy asztali szófeldolgozóban, majd próbálja meg újra.",
+      "blocked": "A szerkesztő biztonsági okokból nem nyitja meg ezt a tartalmat. Nyissa meg a fájlt egy másik alkalmazásban, mentse .docx formátumban, majd próbálja újra.",
       "unknown": "Valami rosszul ment, amikor megnyitotta ezt a fájlt. Próbálja meg újra. Ha a probléma folytatódik, próbálja meg a fátyol másolatát."
     },
     "code": "A hiba kód: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Előreállított snapshot",
     "namedVersion": "Nevezett verzió",
     "labelPlaceholder": "Írja be a verzió nevét…",
-    "labelInvalid": "Írja be a verzió nevét 1 és 256 bajt között vezérlő karakterek nélkül.",
+    "labelInvalid": "Adjon meg egy 1–256 karakteres verziónevet vezérlőkarakterek nélkül.",
     "restoredNotice": "Visszaállított verzió. egy pre-restore snapshot mentett."
   }
 }

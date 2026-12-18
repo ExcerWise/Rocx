@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Detta dokument är endast läst.",
       "noTarget": "Gå till redigerbar text.",
-      "unsupported": "Hämta A PNG, JPEG, GIFEller texten ."
+      "unsupported": "Släpp en bild (PNG, JPEG, JXL eller GIF) eller text här."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Kan inte lägga in bilden",
       "emptyFile": "Den valda filen är tom.",
-      "invalidSignature": "Filen är inte en stödd PNG, JPEGeller GIF Bilden är.",
+      "invalidSignature": "Filen är inte en bild i ett format som stöds (PNG, JPEG, JXL eller GIF).",
       "unsupportedFormat": "Detta bildformat stöds inte för insättning.",
       "oversize": "Bilden överstiger den maximala tillåtna storleken.",
       "refused": "Bilden kunde inte sättas in.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Den här filen öppnades inte",
     "reasons": {
-      "damaged": "Filen kan inte läsas. det kan skadas, eller det kan vara en annan typ av fil. Öppna den i en skrivbordssvarprocessor, spara den som .docx, och försök sedan igen.",
-      "notDocx": "Välj en .docx-fil, eller spara den här filen som .docX i en skrivbordssvarprocessor och försök sedan igen.",
+      "damaged": "Det gick inte att läsa filen. Den kan vara skadad eller av en annan typ. Öppna filen i ett annat program, spara den som .docx och försök igen.",
+      "notDocx": "Det här är inget .docx-dokument. Välj en .docx-fil eller följ dessa steg. Öppna filen i ett annat program, spara den som .docx och försök igen.",
       "tooLarge": "Denna fil är för stor eller för komplex att öppna här. Försök en mindre kopia, till exempel en med färre sidor eller bilder.",
-      "blocked": "Den här filen innehåller innehåll som redaktören inte öppnar, av säkerhetsskäl. spara den igen som .docx i en skrivbordssvarprocessor, och försök sedan igen.",
+      "blocked": "Av säkerhetsskäl öppnar redigeraren inte det här innehållet. Öppna filen i ett annat program, spara den som .docx och försök igen.",
       "unknown": "Något gick fel när du öppnar den här filen. försök igen. om problemet fortsätter, försök en annan kopia av filen"
     },
     "code": "Fel koden är: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Föregående Snapshot",
     "namedVersion": "Namngivna version",
     "labelPlaceholder": "Skriv in ett versionnamn…",
-    "labelInvalid": "Ange ett versionnamn på 1 till 256 byter utan kontrollkaraktärer.",
+    "labelInvalid": "Ange ett versionsnamn på 1 till 256 tecken utan styrtecken.",
     "restoredNotice": "En pre-restore snapshot räddades."
   }
 }

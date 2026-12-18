@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Questo documento è solo letto.",
       "noTarget": "Inserisci il testo edilizzabile.",
-      "unsupported": "Smettere a PNG, JPEG, GIFo il testo."
+      "unsupported": "Trascina qui un’immagine PNG, JPEG, JXL o GIF o del testo."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Non è possibile inserire la foto",
       "emptyFile": "Il file selezionato è vuoto.",
-      "invalidSignature": "Il file non è supportato PNG, JPEGo GIF di immagine.",
+      "invalidSignature": "Il file non è un’immagine supportata in formato PNG, JPEG, JXL o GIF.",
       "unsupportedFormat": "Questo formato immagine non è supportato per l'inserimento.",
       "oversize": "L'immagine supera la dimensione massima consentita.",
       "refused": "L’immagine non poteva essere inserita.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Questo file non è stato aperto",
     "reasons": {
-      "damaged": "Il file non può essere letto. può essere danneggiato, o può essere un altro tipo di file. Apri in un desktop word processor, salva come .docx, e poi prova di nuovo.",
-      "notDocx": "Questo file non è un documento .docx. Selezionare un file .docX, o salvare questo file come .doc x in un processore di parola desktop e poi provare di nuovo.",
+      "damaged": "Impossibile leggere il file. Potrebbe essere danneggiato o di un altro tipo. Apri il file in un’altra applicazione, salvalo come .docx e riprova.",
+      "notDocx": "Questo non è un documento .docx. Scegli un file .docx o segui questi passaggi. Apri il file in un’altra applicazione, salvalo come .docx e riprova.",
       "tooLarge": "Questo file è troppo grande o troppo complesso per aprire qui. Prova una copia più piccola, ad esempio una con meno pagine o immagini.",
-      "blocked": "Questo file contiene contenuti che l'editore non apre, per motivi di sicurezza. salvare di nuovo come .docx in un processore di parola desktop, e poi provare di nuovo.",
+      "blocked": "Per motivi di sicurezza l’editor non apre questo contenuto. Apri il file in un’altra applicazione, salvalo come .docx e riprova.",
       "unknown": "Qualcosa è andato male durante l'apertura di questo file. prova di nuovo. se il problema continua, prova un'altra copia del file."
     },
     "code": "Codice di errore: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Ripristino di snapshot",
     "namedVersion": "Versione nominata",
     "labelPlaceholder": "Inserisci un nome di versione…",
-    "labelInvalid": "Inserisci un nome di versione da 1 a 256 byte senza caratteri di controllo.",
+    "labelInvalid": "Inserisci un nome di versione da 1 a 256 caratteri senza caratteri di controllo.",
     "restoredNotice": "Versione ripristinata. un snapshot pre-restore è stato salvato."
   }
 }

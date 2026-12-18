@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Este documento es de solo lectura.",
       "noTarget": "Suelta el elemento sobre texto editable.",
-      "unsupported": "Suelta una imagen PNG, JPEG, GIF o texto."
+      "unsupported": "Suelte una imagen PNG, JPEG, JXL o GIF o texto."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "No se puede insertar la imagen",
       "emptyFile": "El archivo seleccionado está vacío.",
-      "invalidSignature": "El archivo no es una imagen PNG, JPEG o GIF compatible.",
+      "invalidSignature": "El archivo no es una imagen compatible en formato PNG, JPEG, JXL o GIF.",
       "unsupportedFormat": "No se admite insertar este formato de imagen.",
       "oversize": "La imagen supera el tamaño máximo permitido.",
       "refused": "No se pudo insertar la imagen.",
@@ -999,10 +999,10 @@
   "openFailure": {
     "title": "No se pudo abrir este archivo",
     "reasons": {
-      "damaged": "No se pudo leer el archivo. Puede estar dañado o ser de otro tipo. Ábrelo en un procesador de textos de escritorio, guárdalo como .docx y vuelve a intentarlo.",
-      "notDocx": "Este archivo no es un documento .docx. Elige un archivo .docx, o guarda este archivo como .docx en un procesador de textos de escritorio y vuelve a intentarlo.",
+      "damaged": "No se pudo leer el archivo. Puede estar dañado o ser de otro tipo. Abra el archivo en otra aplicación, guárdelo como .docx e inténtelo de nuevo.",
+      "notDocx": "No es un documento .docx. Elija un archivo .docx o siga estos pasos. Abra el archivo en otra aplicación, guárdelo como .docx e inténtelo de nuevo.",
       "tooLarge": "Este archivo es demasiado grande o complejo para abrirlo aquí. Prueba con una copia más pequeña, por ejemplo con menos páginas o imágenes.",
-      "blocked": "Este archivo tiene contenido que el editor no abre por motivos de seguridad. Guárdalo de nuevo como .docx en un procesador de textos de escritorio y vuelve a intentarlo.",
+      "blocked": "Por seguridad, el editor no abre este contenido. Abra el archivo en otra aplicación, guárdelo como .docx e inténtelo de nuevo.",
       "unknown": "Algo salió mal al abrir este archivo. Vuelve a intentarlo. Si el problema continúa, prueba con otra copia del archivo."
     },
     "code": "Código de error: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Instantánea previa a la restauración",
     "namedVersion": "Versión con nombre",
     "labelPlaceholder": "Escriba un nombre de versión…",
-    "labelInvalid": "Escriba un nombre de versión de 1 a 256 bytes sin caracteres de control.",
+    "labelInvalid": "Introduzca un nombre de versión de 1 a 256 caracteres sin caracteres de control.",
     "restoredNotice": "Versión restaurada. Se guardó una instantánea previa a la restauración."
   }
 }

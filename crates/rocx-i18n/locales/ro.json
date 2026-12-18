@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Acest document este doar citit.",
       "noTarget": "Scrieți textul editabil.",
-      "unsupported": "Drop A PNG, JPEG, GIFsau în text."
+      "unsupported": "Plasați aici o imagine PNG, JPEG, JXL sau GIF sau text."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Nu poți introduce imaginea",
       "emptyFile": "Fișierul selectat este gol.",
-      "invalidSignature": "Fișierul nu este un suport PNG, JPEGsau GIF Imaginea .",
+      "invalidSignature": "Fișierul nu este o imagine acceptată în format PNG, JPEG, JXL sau GIF.",
       "unsupportedFormat": "Acest format de imagine nu este susținut pentru inserție.",
       "oversize": "Imaginea depășește dimensiunea maximă permisă.",
       "refused": "Imaginea nu poate fi introdusă.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Acest fișier nu a fost deschis",
     "reasons": {
-      "damaged": "Fișierul nu poate fi citit. poate fi deteriorat, sau poate fi un alt tip de fișier. deschide-l într-un procesor de cuvânt desktop, salva-l ca .docx, și apoi încerca din nou.",
-      "notDocx": "Selectați un fișier .docx, sau salvați acest fișer ca .docX într-un procesor de cuvânt desktop și apoi încercați din nou.",
+      "damaged": "Fișierul nu a putut fi citit. Este posibil să fie deteriorat sau de alt tip. Deschideți fișierul în altă aplicație, salvați-l ca .docx și încercați din nou.",
+      "notDocx": "Acesta nu este un document .docx. Alegeți un fișier .docx sau urmați acești pași. Deschideți fișierul în altă aplicație, salvați-l ca .docx și încercați din nou.",
       "tooLarge": "Acest fișier este prea mare sau prea complex pentru a se deschide aici. încercați o copie mai mică, de exemplu, o cu mai puține pagini sau imagini.",
-      "blocked": "Acest fișier conține conținut pe care editorul nu îl deschide, din motive de securitate. salvează-l din nou ca .docx într-un procesor de cuvânt desktop, apoi încercați din nou.",
+      "blocked": "Din motive de securitate, editorul nu deschide acest conținut. Deschideți fișierul în altă aplicație, salvați-l ca .docx și încercați din nou.",
       "unknown": "Ceva a fost greșit în timp ce deschideți acest fișier. încercați din nou. dacă problema continuă, încercaţi o altă copie a fișiera."
     },
     "code": "Cod de eroare: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Recuperare snapshot",
     "namedVersion": "Versiune numită",
     "labelPlaceholder": "Introduceți un nume versiune…",
-    "labelInvalid": "Introduceți un nume de versiune de la 1 la 256 de byte fără caractere de control.",
+    "labelInvalid": "Introduceți un nume de versiune de la 1 la 256 de caractere, fără caractere de control.",
     "restoredNotice": "Versiune restaurată. un snapshot pre-restaurat a fost salvat."
   }
 }

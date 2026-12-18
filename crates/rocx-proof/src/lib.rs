@@ -76,7 +76,7 @@ pub enum ProofError {
     #[error(transparent)]
     Contract(#[from] EngineError),
     /// Malformed Hunspell `.aff` or `.dic` input.
-    #[error("invalid Hunspell dictionary: {0}")]
+    #[error("invalid dictionary: {0}")]
     InvalidDictionary(String),
     /// Malformed or unsafe compliance rule package JSON.
     #[error("invalid compliance rule package: {0}")]

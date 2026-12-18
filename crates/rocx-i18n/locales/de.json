@@ -676,10 +676,10 @@
   "openFailure": {
     "title": "Diese Datei konnte nicht geöffnet werden",
     "reasons": {
-      "damaged": "Die Datei konnte nicht gelesen werden. Sie ist möglicherweise beschädigt oder hat ein anderes Format. Öffnen Sie sie in einer Desktop-Textverarbeitung, speichern Sie sie als .docx und versuchen Sie es dann erneut.",
-      "notDocx": "Diese Datei ist kein .docx-Dokument. Wählen Sie eine .docx-Datei aus, oder speichern Sie diese Datei in einer Desktop-Textverarbeitung als .docx und versuchen Sie es dann erneut.",
+      "damaged": "Die Datei konnte nicht gelesen werden. Sie ist möglicherweise beschädigt oder hat einen anderen Dateityp. Öffnen Sie die Datei in einer anderen Anwendung, speichern Sie sie als .docx und versuchen Sie es erneut.",
+      "notDocx": "Dies ist kein .docx-Dokument. Wählen Sie eine .docx-Datei oder gehen Sie wie folgt vor. Öffnen Sie die Datei in einer anderen Anwendung, speichern Sie sie als .docx und versuchen Sie es erneut.",
       "tooLarge": "Diese Datei ist zu groß oder zu komplex, um sie hier zu öffnen. Versuchen Sie es mit einer kleineren Kopie, zum Beispiel mit weniger Seiten oder Bildern.",
-      "blocked": "Diese Datei enthält Inhalte, die der Editor aus Sicherheitsgründen nicht öffnet. Speichern Sie sie in einer Desktop-Textverarbeitung erneut als .docx und versuchen Sie es dann erneut.",
+      "blocked": "Der Editor öffnet diesen Inhalt aus Sicherheitsgründen nicht. Öffnen Sie die Datei in einer anderen Anwendung, speichern Sie sie als .docx und versuchen Sie es erneut.",
       "unknown": "Beim Öffnen dieser Datei ist ein Fehler aufgetreten. Versuchen Sie es erneut. Wenn das Problem weiterhin besteht, versuchen Sie es mit einer anderen Kopie der Datei."
     },
     "code": "Fehlercode: {code}"
@@ -969,14 +969,14 @@
     "errors": {
       "readOnly": "Dieses Dokument ist schreibgeschützt.",
       "noTarget": "Ziehen Sie das Element auf bearbeitbaren Text.",
-      "unsupported": "Ziehen Sie ein PNG-, JPEG- oder GIF-Bild oder Text hierher."
+      "unsupported": "Legen Sie hier ein Bild (PNG, JPEG, JXL oder GIF) oder Text ab."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Das Bild kann nicht eingefügt werden",
       "emptyFile": "Die ausgewählte Datei ist leer.",
-      "invalidSignature": "Die Datei ist kein unterstütztes PNG-, JPEG- oder GIF-Bild.",
+      "invalidSignature": "Die Datei ist kein unterstütztes Bild im Format PNG, JPEG, JXL oder GIF.",
       "oversize": "Das Bild überschreitet die maximal zulässige Größe.",
       "refused": "Das Bild konnte nicht eingefügt werden.",
       "unsupportedFormat": "Dieses Bildformat wird beim Einfügen nicht unterstützt.",
@@ -1493,7 +1493,7 @@
     "preRestore": "Sicherung vor Wiederherstellung",
     "namedVersion": "Benannte Version",
     "labelPlaceholder": "Versionsnamen eingeben…",
-    "labelInvalid": "Geben Sie einen Versionsnamen mit 1 bis 256 Byte ohne Steuerzeichen ein.",
+    "labelInvalid": "Geben Sie einen Versionsnamen mit 1 bis 256 Zeichen ohne Steuerzeichen ein.",
     "restoredNotice": "Version wiederhergestellt; eine Sicherung vor der Wiederherstellung wurde gespeichert."
   }
 }

@@ -794,14 +794,14 @@
     "errors": {
       "readOnly": "Dan id-dokument jinqara biss.",
       "noTarget": "Qabża fuq test editjabbli.",
-      "unsupported": "Qtar a PNG, JPEG, GIF, jew test."
+      "unsupported": "Itlaq immaġni PNG, JPEG, JXL jew GIF jew test hawn."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Ma nistax daħħal l-istampa",
       "emptyFile": "Il-fajl magħżul huwa vojt.",
-      "invalidSignature": "Il-fajl mhuwiex appoġġat PNG, JPEG, jew GIF immaġni.",
+      "invalidSignature": "Il-fajl mhuwiex immaġni PNG, JPEG, JXL jew GIF appoġġjata.",
       "unsupportedFormat": "Dan il-format tal-immaġni mhuwiex appoġġat għall-inserzjoni.",
       "oversize": "L-immaġni taqbeż id-daqs massimu permess.",
       "refused": "L-istampa ma setgħetx tiddaħħal.",
@@ -1008,10 +1008,10 @@
   "openFailure": {
     "title": "Dan il-fajl ma kienx miftuħ",
     "reasons": {
-      "damaged": "Il-file ma jistax jiġi qra. Jista' ikun ħsara, jew jista' ikun tip ieħor ta' file. Iftgħohu f'word processor desktop, iħaffdhu bħala .docx, u mbagħad il-ipprova għal darb' أخرى.",
-      "notDocx": "Dan il-file mhux dokument .docx. Ogħol file .docx, jew iħaffdha dan il-file bħala .docx f'word processor desktop u mbagħad il-ipprova għal darb' أخرى.",
+      "damaged": "Il-fajl ma setax jinqara. Jista’ jkun bil-ħsara jew ta’ tip ieħor. Iftaħ il-fajl f’applikazzjoni oħra, issejvjah bħala .docx u erġa’ pprova.",
+      "notDocx": "Dan mhuwiex dokument .docx. Agħżel fajl .docx jew segwi dawn il-passi. Iftaħ il-fajl f’applikazzjoni oħra, issejvjah bħala .docx u erġa’ pprova.",
       "tooLarge": "Dan il-file huwa kbir an-niss o kkompliċi an-niss biex jiġi l-iftitħar hawn. Ipprova' xi kopja iżgħar, għal mifħhom waħda b'hemm an-niss jew immaġġi.",
-      "blocked": "Dan il-file jeħoloq kontenut li l-editor ma jiftaħx, għal raġunijiet ta' sikurezza. Iħaffdhu għal darb' أخرى bħala .docx f'word processor desktop, u mbagħad il-ipprova għal darb' أخرى.",
+      "blocked": "Għal raġunijiet ta’ sigurtà l-editur ma jiftaħx dan il-kontenut. Iftaħ il-fajl f’applikazzjoni oħra, issejvjah bħala .docx u erġa’ pprova.",
       "unknown": "Is-seħħ jiġri waqt l-iftitħar ta' dan il-file. Ipprova għal darb' أخرى. Jekk il-problema tkun qawma, ipprova' xi kopja oħra tal-file."
     },
     "code": "Kodiċi tal-iżball: {code}"
@@ -1493,7 +1493,7 @@
     "preRestore": "Deskrizzjoni ta' qabel il-ħżin mill-ġdid",
     "namedVersion": "Verżjoni msemmija",
     "labelPlaceholder": "Daħħal isem tal-verżjoni…",
-    "labelInvalid": "Iddika l-isem ta' verżjoni minn 1 saħħan għal 256 bytes mingħajr minn karatteri ta' kontroll.",
+    "labelInvalid": "Daħħal isem tal-verżjoni ta’ bejn 1 u 256 karattru mingħajr karattri ta’ kontroll.",
     "restoredNotice": "Verżjoni restawrata. A stampa ta 'qabel il-ħażna ġiet salvata."
   }
 }
