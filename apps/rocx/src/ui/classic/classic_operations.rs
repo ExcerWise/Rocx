@@ -178,7 +178,7 @@ pub(crate) fn classic_menu_scroll_max_height_for_scale(
 }
 
 /// Counts top-level items and separators rendered by [`build_classic_popup_menu`],
-/// including injected File/View entries and `PopupMenu::separator()` deduplication.
+/// including injected File/View/Tools entries and `PopupMenu::separator()` deduplication.
 pub(crate) fn count_classic_menu_entries(
     menu_def: &ProjectedClassicMenu,
     data: &ClassicMenuBuildData,
@@ -221,6 +221,10 @@ pub(crate) fn count_classic_menu_entries(
         }
     }
 
+    if menu_def.id == "tools" && !data.edition_tools.is_empty() {
+        item_count += data.edition_tools.len();
+        separator_count += 1;
+    }
     if menu_def.id == "view" {
         if !prev_was_separator {
             separator_count += 1;
@@ -271,6 +275,17 @@ pub(crate) fn build_classic_popup_menu(
             popup = popup.max_h(px(max_h)).scrollable(true);
         }
         let menu_id = menu_def.id;
+        if menu_id == "tools" && !data.edition_tools.is_empty() {
+            for (label, dispatch) in &data.edition_tools {
+                let dispatch = Rc::clone(dispatch);
+                popup = popup.item(
+                    classic_leaf_popup_menu_item(label.clone(), None, data.scrollbar_gutter_px)
+                        .icon(lucide_15_icon(IconName::FileText))
+                        .on_click(move |_, win, app| dispatch(win, app)),
+                );
+            }
+            popup = popup.separator();
+        }
         popup =
             append_projected_menu_items(popup, menu_id, &menu_def.items, &data, window, menu_cx);
         if menu_id == "view" {

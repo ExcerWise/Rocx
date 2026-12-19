@@ -207,6 +207,12 @@ pub trait EditionHooks: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Returns the subset of interactive actions also offered in the Classic Tools menu.
+    /// The desktop resolves the action ID against live UI actions again on activation.
+    fn tools_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
+        Vec::new()
+    }
+
     /// Returns compact status bar badges for the active document/session (empty for default builds).
     fn status_badges(
         &self,
