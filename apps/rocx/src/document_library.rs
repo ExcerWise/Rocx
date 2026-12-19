@@ -52,6 +52,8 @@ pub struct DocumentLibraryState {
     pub use_regex: bool,
     pub regex_error: Option<String>,
     pub selected_paths: Vec<PathBuf>,
+    /// None means unrestricted. An empty set is an active filter with no matches.
+    pub edition_filter: Option<BTreeSet<PathBuf>>,
     pub anchor_path: Option<PathBuf>,
     pub scan_documents: usize,
     pub scan_folders: usize,

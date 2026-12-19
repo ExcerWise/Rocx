@@ -72,7 +72,17 @@ impl AppWorkspaceView {
             cx.notify();
             return;
         };
-        self.close_backstage(window, cx);
+        if !self.state.chrome.document_library.visible
+            && self
+                .state
+                .edition_hooks
+                .library_action(&self.state.session)
+                .is_some_and(|action| action.id == action_id)
+        {
+            self.open_document_library(window, cx);
+        } else {
+            self.close_backstage(window, cx);
+        }
         self.dialog_host.edition_action.open(descriptor);
         self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
     }
@@ -89,6 +99,14 @@ impl AppWorkspaceView {
             &mut dialog_state,
         );
         self.dialog_host.edition_action = dialog_state;
+        if res.is_ok() && self.state.chrome.document_library.visible {
+            self.library_model = None;
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .prune_selection_to_visible(&model.visible_paths_order);
+        }
         if let Ok(outcome) = res
             && let Some(bytes) = outcome.updated_docx_bytes
         {
@@ -207,6 +225,16 @@ impl AppWorkspaceView {
         self.state.chrome.start_screen.visible = false;
         self.state.chrome.document_library.visible = true;
         self.state.chrome.document_library.return_to_start_screen = from_start;
+        if self
+            .state
+            .chrome
+            .document_library
+            .edition_filter
+            .take()
+            .is_some()
+        {
+            self.library_model = None;
+        }
         self.state.chrome.document_library.selected_paths.clear();
         self.state.chrome.document_library.anchor_path = None;
         if !self.state.chrome.document_library.scanning {

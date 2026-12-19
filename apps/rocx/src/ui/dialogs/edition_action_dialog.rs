@@ -143,6 +143,7 @@ impl EditionActionDialogState {
         hooks: &dyn EditionHooks,
         session: &mut rocx_commands::EditorSession,
         profile: &ProfilePaths,
+        library: Option<&mut crate::document_library::DocumentLibraryState>,
     ) -> Result<EditionActionOutcome, String> {
         let action_id = match self.validate() {
             Ok(id) => id.to_owned(),
@@ -153,14 +154,20 @@ impl EditionActionDialogState {
                 return Err(err);
             }
         };
-        let res = hooks.execute_ui_action(
-            &action_id,
-            EditionActionContext {
-                session,
-                profile,
-                values: &self.values,
-            },
-        );
+        let ctx = EditionActionContext {
+            session,
+            profile,
+            values: &self.values,
+        };
+        let res = if let Some(lib) = library
+            && hooks
+                .library_action(ctx.session)
+                .is_some_and(|action| action.id == action_id)
+        {
+            hooks.execute_library_action(ctx, &lib.selected_paths, &mut lib.edition_filter)
+        } else {
+            hooks.execute_ui_action(&action_id, ctx)
+        };
         match res {
             Ok(outcome) => {
                 self.validation_error = None;
@@ -185,7 +192,13 @@ pub(crate) fn execute_edition_action_state(
 ) -> Result<EditionActionOutcome, String> {
     let hooks = std::sync::Arc::clone(&state.edition_hooks);
     let profile = state.profile.clone();
-    let outcome = dialog.execute(hooks.as_ref(), &mut state.session, &profile)?;
+    let lib = &mut state.chrome.document_library;
+    let outcome = dialog.execute(
+        hooks.as_ref(),
+        &mut state.session,
+        &profile,
+        lib.visible.then_some(lib),
+    )?;
     state.chrome.last_status_banner = Some(outcome.status_message.clone());
     Ok(outcome)
 }
@@ -306,7 +319,13 @@ pub(super) fn build_edition_action_dialog(
     }
 
     if !st.result_details.is_empty() {
-        fields_col = fields_col.child(section_heading("Details", cx));
+        let heading = ws
+            .state
+            .edition_hooks
+            .library_action(&ws.state.session)
+            .filter(|entry| entry.id == action.id)
+            .map_or("Details", |entry| entry.details);
+        fields_col = fields_col.child(section_heading(heading, cx));
         let mut details_box = v_flex()
             .w_full()
             .p_2()

@@ -594,7 +594,10 @@ pub(super) fn project_folder_paths(
     order: &mut Vec<PathBuf>,
 ) -> (usize, std::ops::Range<usize>, usize) {
     let start = order.len();
-    if filter.hidden.is_empty() && filter.state.search_query.trim().is_empty() {
+    if filter.hidden.is_empty()
+        && filter.state.search_query.trim().is_empty()
+        && filter.state.edition_filter.is_none()
+    {
         if !collapsed {
             order.extend_from_slice(docs);
         }
@@ -628,6 +631,14 @@ pub(super) fn matches_active_filter(
     file_name: &str,
     filter: &ProjectionFilter<'_>,
 ) -> bool {
+    if filter
+        .state
+        .edition_filter
+        .as_ref()
+        .is_some_and(|paths| !paths.contains(path))
+    {
+        return false;
+    }
     if filter.state.search_query.trim().is_empty() {
         return true;
     }
@@ -650,6 +661,7 @@ pub fn build_document_library_model(
     content_matches: Option<&BTreeSet<PathBuf>>,
 ) -> DocumentLibraryModel {
     let has_query = !state.search_query.trim().is_empty();
+    let filtered = has_query || state.edition_filter.is_some();
     let compiled_filename = if state.search_scope == DocumentLibrarySearchScope::Filenames {
         compile_library_matcher(&state.search_query, state.use_regex)
             .ok()
@@ -693,12 +705,12 @@ pub fn build_document_library_model(
             root,
             settings,
             root_collapsed,
-            has_query,
+            filtered,
             &filter,
             &mut visible_paths_order,
         );
 
-        if has_query && direct_matches == 0 && subsections.is_empty() {
+        if filtered && direct_matches == 0 && subsections.is_empty() {
             continue;
         }
         sections.push(DocumentLibrarySection {

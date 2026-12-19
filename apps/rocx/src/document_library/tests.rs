@@ -415,6 +415,18 @@ fn model_projection_handles_show_hidden_and_filename_or_content_regex_search() {
     hits.insert(f_visible.clone());
     let model_content = build_document_library_model(&scanned, &settings, &state, Some(&hits));
     assert_eq!(model_content.visible_paths_order, vec![f_visible]);
+    state.edition_filter = Some(BTreeSet::from([f_hidden.clone()]));
+    let intersection = build_document_library_model(&scanned, &settings, &state, Some(&hits));
+    assert!(intersection.sections.is_empty());
+    state.search_query.clear();
+    let filtered = build_document_library_model(&scanned, &settings, &state, None);
+    assert_eq!(filtered.visible_paths_order, vec![f_hidden]);
+    state.edition_filter = Some(BTreeSet::new());
+    assert!(
+        build_document_library_model(&scanned, &settings, &state, None)
+            .sections
+            .is_empty()
+    );
 }
 
 #[test]

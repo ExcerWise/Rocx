@@ -3,8 +3,8 @@
 //! Open-core edition extension hooks allowing derivative editions to customize startup,
 //! fonts, codecs, session policies, and optional UI actions without forking the core app.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use rocx_commands::EditorSession;
 use rocx_contracts::{EditionInfo, SecurityProviders};
@@ -13,6 +13,16 @@ use rocx_io::FormatRegistry;
 use rocx_sandbox::SandboxedDocumentLoader;
 
 use crate::profile::ProfilePaths;
+
+/// A shortcut to an edition action that uses the current library selection.
+pub struct EditionLibraryAction {
+    /// Corresponding action in the edition menu.
+    pub id: &'static str,
+    /// Localized short label for the library toolbar.
+    pub label: &'static str,
+    /// Localized heading for results in the action dialog.
+    pub details: &'static str,
+}
 
 /// High-level grouping for optional edition-supplied Backstage or menu actions.
 #[repr(u8)]
@@ -211,6 +221,21 @@ pub trait EditionHooks: Send + Sync + 'static {
     /// The desktop resolves the action ID against live UI actions again on activation.
     fn tools_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
         Vec::new()
+    }
+
+    /// Returns an optional action for the document library toolbar.
+    fn library_action(&self, _session: &EditorSession) -> Option<EditionLibraryAction> {
+        None
+    }
+
+    /// Runs a library action. The optional path filter narrows the existing folder scan.
+    fn execute_library_action(
+        &self,
+        _ctx: EditionActionContext<'_>,
+        _selected: &[PathBuf],
+        _filter: &mut Option<BTreeSet<PathBuf>>,
+    ) -> Result<EditionActionOutcome, String> {
+        Err("library action is not supported in this build".to_owned())
     }
 
     /// Returns compact status bar badges for the active document/session (empty for default builds).

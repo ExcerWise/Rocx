@@ -22,6 +22,30 @@ struct FakeActionHooks {
 }
 
 impl EditionHooks for FakeActionHooks {
+    fn library_action(
+        &self,
+        _: &EditorSession,
+    ) -> Option<rocx_app_core::edition::EditionLibraryAction> {
+        Some(rocx_app_core::edition::EditionLibraryAction {
+            id: "test.library",
+            label: "Library",
+            details: "Details",
+        })
+    }
+
+    fn execute_library_action(
+        &self,
+        _: EditionActionContext<'_>,
+        selected: &[std::path::PathBuf],
+        filter: &mut Option<std::collections::BTreeSet<std::path::PathBuf>>,
+    ) -> Result<EditionActionOutcome, String> {
+        *filter = Some(selected.iter().cloned().collect());
+        Ok(EditionActionOutcome {
+            status_message: "Filtered".into(),
+            ..Default::default()
+        })
+    }
+
     fn ui_actions(
         &self,
         _session: &EditorSession,
@@ -127,6 +151,7 @@ fn open_validate_text_slots_and_execute_roundtrip() {
             &FakeActionHooks { should_fail: false },
             &mut session,
             &profile,
+            None,
         )
         .unwrap_err();
     assert!(err.contains("Output"));
@@ -140,6 +165,7 @@ fn open_validate_text_slots_and_execute_roundtrip() {
             &FakeActionHooks { should_fail: false },
             &mut session,
             &profile,
+            None,
         )
         .expect("action succeeds");
     assert_eq!(outcome.status_message, "ran test.action -> /tmp/test.pdf");
@@ -152,6 +178,7 @@ fn open_validate_text_slots_and_execute_roundtrip() {
             &FakeActionHooks { should_fail: true },
             &mut session,
             &profile,
+            None,
         )
         .unwrap_err();
     assert_eq!(hook_err, "backend failed");
@@ -206,4 +233,17 @@ fn execute_edition_action_state_updates_window_status_banner() {
         state.chrome.last_status_banner.as_deref(),
         Some(outcome.status_message.as_str())
     );
+    let mut descriptor = sample_descriptor();
+    descriptor.id = "test.library".into();
+    dialog.open(descriptor);
+    dialog.set_text_slot(0, "ok.pdf".to_owned());
+    state.chrome.document_library.visible = true;
+    state.chrome.document_library.selected_paths = vec!["a.docx".into(), "b.docx".into()];
+    execute_edition_action_state(&mut state, &mut dialog).expect("library action");
+    let library = &state.chrome.document_library;
+    assert_eq!(
+        library.edition_filter,
+        Some(library.selected_paths.iter().cloned().collect())
+    );
+    assert_eq!(dialog.result_message.as_deref(), Some("Filtered"));
 }
