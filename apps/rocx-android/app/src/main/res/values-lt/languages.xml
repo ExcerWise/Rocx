@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Sąsajos kalba</string>
+    <string name="locale_scope">Taikyti kalbą prie</string>
+    <string name="locale_selection">Pasirinktas tekstas</string>
+    <string name="locale_document">Visas dokumentas</string>
+    <string name="locale_find">Rasti</string>
+    <string name="locale_title">Kalba</string>
+    <string name="locale_no_proof">Nepatikrinti rašymo ar gramatikos</string>
+    <string name="locale_apply">Taikyti</string>
+    <string name="locale_cancel">Atšaukti</string>
+</resources>

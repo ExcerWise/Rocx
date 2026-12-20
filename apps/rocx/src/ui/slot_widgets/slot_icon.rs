@@ -215,23 +215,7 @@ pub const fn page_color_swatches() -> &'static [ColorSwatch] {
 /// Returns localized display name for any supported UI locale.
 #[must_use]
 pub const fn locale_display_name(locale: Locale) -> &'static str {
-    match locale {
-        Locale::Ar => "العربية",
-        Locale::De => "Deutsch",
-        Locale::En => "English",
-        Locale::Es => "Español",
-        Locale::Fr => "Français",
-        Locale::He => "עברית",
-        Locale::Hi => "हिन्दी",
-        Locale::Id => "Bahasa Indonesia",
-        Locale::Ja => "日本語",
-        Locale::Ko => "한국어",
-        Locale::Pl => "Polski",
-        Locale::PtBr => "Português (Brasil)",
-        Locale::Ru => "Русский",
-        Locale::Tr => "Türkçe",
-        Locale::ZhCn => "简体中文",
-    }
+    locale.native_name()
 }
 
 /// Extracts declared font names from `word/fontTable.xml` in `pkg` (if present).

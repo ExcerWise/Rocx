@@ -30,12 +30,7 @@ fn classify(path: &str, source: &str) -> (&'static str, Option<usize>) {
         .lines()
         .take(5)
         .any(|line| line.contains("@generated"))
-        || matches!(
-            path,
-            "crates/rocx-i18n/src/desktop_keys/english.rs"
-                | "crates/rocx-i18n/src/desktop_keys/localized.rs"
-                | "crates/rocx-commands/src/slots/registry.rs"
-        )
+        || matches!(path, "crates/rocx-commands/src/slots/registry.rs")
     {
         ("data", None)
     } else if path.ends_with("/mod.rs") {

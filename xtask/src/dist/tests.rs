@@ -112,6 +112,12 @@ fn parses_dist_flags_and_packages_all_three_platforms_with_synthetic_bins() {
             .is_file()
     );
 
+    let sample = temp.join("size-check");
+    std::fs::create_dir_all(sample.join("Contents")).unwrap();
+    std::fs::write(sample.join("root"), b"abc").unwrap();
+    std::fs::write(sample.join("Contents/app"), b"12345").unwrap();
+    assert_eq!(super::bundle_bytes(&sample).unwrap(), 8);
+
     let _ = std::fs::remove_dir_all(&temp);
 }
 

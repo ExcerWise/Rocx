@@ -111,7 +111,10 @@ impl StyleFormatDraft {
         Self {
             base_r_pr: def.r_pr.clone(),
             base_p_pr: def.p_pr.clone(),
-            font: parse_font_ext_from_r_pr(&def.r_pr),
+            font: StyleFontExtDraft {
+                typography: def.typography.clone(),
+                ..parse_font_ext_from_r_pr(&def.r_pr)
+            },
             para: parse_para_ext_from_p_pr(&def.p_pr),
             tabs,
             tabs_dirty: false,
@@ -495,6 +498,9 @@ impl StyleFormatDraft {
         obj: &mut Map<String, Value>,
         is_create: bool,
     ) -> Result<(), String> {
+        if self.font.typography_dirty || (is_create && self.font.typography != Default::default()) {
+            obj.insert("typography".into(), json!(self.font.typography));
+        }
         if kind != StyleKind::Character
             && (self.borders.dirty
                 || (is_create && self.borders.preset_kind(kind) != StyleBorderPreset::None))

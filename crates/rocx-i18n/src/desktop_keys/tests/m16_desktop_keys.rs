@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn m16_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m16_desktop_keys_are_complete_across_all_locales() {
     const M16_KEYS: &[&str] = &[
         "composer.greedy",
         "composer.mode",
@@ -111,7 +111,7 @@ fn m16_desktop_keys_are_complete_across_all_fourteen_locales() {
         "tableStyleRegion.wholeTable",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in M16_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -128,21 +128,21 @@ fn m16_desktop_keys_are_complete_across_all_fourteen_locales() {
             "missing M16 key `{key}` in DESKTOP_EN_KEYS"
         );
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing M16 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing M16 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing M16 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing M16 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing M16 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -152,7 +152,7 @@ fn m16_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m17_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m17_desktop_keys_are_complete_across_all_locales() {
     const M17_KEYS: &[&str] = &[
         "desktop.applyConcordance",
         "desktop.bibliography",
@@ -404,7 +404,7 @@ fn m17_desktop_keys_are_complete_across_all_fourteen_locales() {
         "ribbon.groups.index",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     for pair in M17_KEYS.windows(2) {
         assert!(
             pair[0] < pair[1],
@@ -421,21 +421,21 @@ fn m17_desktop_keys_are_complete_across_all_fourteen_locales() {
             "missing M17 key `{key}` in DESKTOP_EN_KEYS"
         );
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing M17 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing M17 key `{key}` in localized_keys()"
         );
         let en = lookup_desktop_key(key)
             .unwrap_or_else(|| panic!("missing M17 key `{key}` in DESKTOP_EN_KEYS"));
         assert!(!en.trim().is_empty(), "empty English value for `{key}`");
         for locale in Locale::ALL {
             let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-                panic!("missing M17 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
+                panic!("missing M17 key `{key}` in localized_keys() for {locale:?}")
             });
             assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
             assert_eq!(catalog(locale).get(key), Some(localized));
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
             }
         }
@@ -450,7 +450,7 @@ fn m17_desktop_keys_are_complete_across_all_fourteen_locales() {
 }
 
 #[test]
-fn m18_desktop_keys_are_complete_across_all_fourteen_locales() {
+fn m18_desktop_keys_are_complete_across_all_locales() {
     const M18_DESKTOP_KEYS: &[&str] = &[
         "desktop.objectSubmenu",
         "dialogs.barcode.backgroundColor",
@@ -715,7 +715,7 @@ fn m18_desktop_keys_are_complete_across_all_fourteen_locales() {
         "shape.pane.noOutline",
     ];
 
-    assert_eq!(Locale::ALL.len(), 15);
+    assert_eq!(Locale::ALL.len(), 34);
     assert_eq!(M18_DESKTOP_KEYS.len(), 250);
     assert_m18_tables_sorted(M18_DESKTOP_KEYS);
     assert_m18_tables_sorted(M18_CATALOG_EXTRA_KEYS);

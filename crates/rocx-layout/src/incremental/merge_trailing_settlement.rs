@@ -224,6 +224,10 @@ pub(super) fn hash_form_validation_rule(
         rocx_contracts::FormValidationRule::None => h.update([1]),
         rocx_contracts::FormValidationRule::Email => h.update([2]),
         rocx_contracts::FormValidationRule::Phone => h.update([3]),
+        rocx_contracts::FormValidationRule::PostalCode(c) => {
+            h.update([7]);
+            h.update(c.details().0.as_bytes());
+        }
         rocx_contracts::FormValidationRule::ZipCode => h.update([4]),
         rocx_contracts::FormValidationRule::NumberRange { min, max } => {
             h.update([5]);

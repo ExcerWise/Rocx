@@ -1,8 +1,7 @@
 use crate::{Locale, catalog};
 
 use super::{
-    DESKTOP_EN_KEYS, DESKTOP_LOCALIZED_KEYS, desktop_key_count, lookup_desktop_key,
-    lookup_desktop_key_for_locale,
+    DESKTOP_EN_KEYS, desktop_key_count, lookup_desktop_key, lookup_desktop_key_for_locale,
 };
 
 fn is_invariant_standard_desktop_key(key: &str) -> bool {
@@ -21,10 +20,10 @@ fn assert_m18_tables_sorted(keys: &[&str]) {
             pair[1].0
         );
     }
-    for pair in DESKTOP_LOCALIZED_KEYS.windows(2) {
+    for pair in localized_keys().windows(2) {
         assert!(
             pair[0].0 < pair[1].0,
-            "DESKTOP_LOCALIZED_KEYS out of ASCII order: {:?} >= {:?}",
+            "localized_keys() out of ASCII order: {:?} >= {:?}",
             pair[0].0,
             pair[1].0
         );
@@ -51,10 +50,10 @@ fn assert_m18_key_across_locales(key: &str) {
     assert!(!en.trim().is_empty(), "empty English value for `{key}`");
     let is_invariant_standard = is_invariant_standard_desktop_key(key);
     assert!(
-        DESKTOP_LOCALIZED_KEYS
+        localized_keys()
             .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
             .is_ok(),
-        "missing M18 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+        "missing M18 key `{key}` in localized_keys()"
     );
     for locale in Locale::ALL {
         assert_m18_locale_entry(locale, key, en, is_invariant_standard);
@@ -66,16 +65,15 @@ fn assert_m18_locale_entry(locale: Locale, key: &str, en: &str, is_invariant_sta
         .get(key)
         .unwrap_or_else(|| panic!("missing `{key}` in catalog for {locale:?}"));
     assert!(!resolved.trim().is_empty(), "empty `{key}` for {locale:?}");
-    let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-        panic!("missing M18 key `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
-    });
+    let localized = lookup_desktop_key_for_locale(locale, key)
+        .unwrap_or_else(|| panic!("missing M18 key `{key}` in localized_keys() for {locale:?}"));
     assert!(!localized.trim().is_empty(), "empty `{key}` for {locale:?}");
     assert_eq!(resolved, localized);
     if is_invariant_standard {
         assert_eq!(resolved, en);
         return;
     }
-    if locale != Locale::En {
+    if locale != Locale::En && !crate::tests::shared_term(locale, key) {
         assert_ne!(localized, en, "untranslated `{key}` for {locale:?}");
     }
     assert_m18_rtl_script(locale, key, localized);
@@ -105,10 +103,10 @@ fn assert_m18_catalog_extra_key(key: &str) {
         .is_ok()
     {
         assert!(
-            DESKTOP_LOCALIZED_KEYS
+            localized_keys()
                 .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
                 .is_ok(),
-            "missing M18 desktop key `{key}` in DESKTOP_LOCALIZED_KEYS"
+            "missing M18 desktop key `{key}` in localized_keys()"
         );
     }
     for locale in Locale::ALL {
@@ -116,7 +114,7 @@ fn assert_m18_catalog_extra_key(key: &str) {
             .get(key)
             .unwrap_or_else(|| panic!("missing M18 catalog key `{key}` in {locale:?}"));
         assert!(!loc.trim().is_empty(), "empty `{key}` in {locale:?}");
-        if locale != Locale::En {
+        if locale != Locale::En && !crate::tests::shared_term(locale, key) {
             assert_ne!(loc, en, "untranslated `{key}` in {locale:?}");
         }
         assert_m18_rtl_script(locale, key, loc);
@@ -171,10 +169,10 @@ fn assert_m19_key_across_locales(key: &str) {
         "missing M19 key `{key}` in DESKTOP_EN_KEYS"
     );
     assert!(
-        DESKTOP_LOCALIZED_KEYS
+        localized_keys()
             .binary_search_by_key(&key, |(entry_key, _)| *entry_key)
             .is_ok(),
-        "missing M19 key `{key}` in DESKTOP_LOCALIZED_KEYS"
+        "missing M19 key `{key}` in localized_keys()"
     );
     let en = lookup_desktop_key(key).unwrap_or_else(|| panic!("missing M19 EN key `{key}`"));
     assert!(!en.trim().is_empty(), "empty M19 EN value for `{key}`");
@@ -182,15 +180,14 @@ fn assert_m19_key_across_locales(key: &str) {
         let resolved = catalog(locale)
             .get(key)
             .unwrap_or_else(|| panic!("missing M19 `{key}` in catalog for {locale:?}"));
-        let localized = lookup_desktop_key_for_locale(locale, key).unwrap_or_else(|| {
-            panic!("missing M19 `{key}` in DESKTOP_LOCALIZED_KEYS for {locale:?}")
-        });
+        let localized = lookup_desktop_key_for_locale(locale, key)
+            .unwrap_or_else(|| panic!("missing M19 `{key}` in localized_keys() for {locale:?}"));
         assert_eq!(resolved, localized);
         assert!(
             !localized.trim().is_empty(),
             "empty M19 `{key}` for {locale:?}"
         );
-        if locale != Locale::En {
+        if locale != Locale::En && !crate::tests::shared_term(locale, key) {
             assert_ne!(localized, en, "untranslated M19 `{key}` for {locale:?}");
         }
         assert_m18_rtl_script(locale, key, localized);
@@ -259,3 +256,7 @@ mod m16_desktop_keys;
 mod m18_task2_image;
 mod m19_desktop_keys;
 mod master_conversion_keys;
+
+fn localized_keys() -> &'static [(&'static str, &'static str)] {
+    super::generated::entries(Locale::En.bcp47_tag())
+}

@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Lingwa tal-interfaċċa</string>
+    <string name="locale_scope">Applika l-lingwa</string>
+    <string name="locale_selection">Test magħżul</string>
+    <string name="locale_document">Dokument sħiħ</string>
+    <string name="locale_find">Sib</string>
+    <string name="locale_title">Lingwa</string>
+    <string name="locale_no_proof">Tiċċekkjax l-ortografija jew il-grammatika</string>
+    <string name="locale_apply">Applika</string>
+    <string name="locale_cancel">Ikkanċella</string>
+</resources>

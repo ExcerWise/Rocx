@@ -536,7 +536,11 @@ pub(super) fn parse_rocx_form_validation_attrs(elem: &OoxmlElement, out: &mut Sd
     let rule = match elem.attr(&XmlNamespace::None, "rule") {
         Some("email") => Some(FormValidationRule::Email),
         Some("phone") => Some(FormValidationRule::Phone),
-        Some("zipCode") => Some(FormValidationRule::ZipCode),
+        Some("zipCode") => Some(
+            elem.attr(&XmlNamespace::None, "country")
+                .and_then(rocx_contracts::PostalCountry::parse)
+                .map_or(FormValidationRule::ZipCode, FormValidationRule::PostalCode),
+        ),
         Some("numberRange") => {
             let min = elem
                 .attr(&XmlNamespace::None, "min")

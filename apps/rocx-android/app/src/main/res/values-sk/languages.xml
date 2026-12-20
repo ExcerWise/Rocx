@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Jazyk rozhrania</string>
+    <string name="locale_scope">Použiť jazyk na</string>
+    <string name="locale_selection">Vybraný text</string>
+    <string name="locale_document">Celý dokument</string>
+    <string name="locale_find">Nájsť</string>
+    <string name="locale_title">Jazyk</string>
+    <string name="locale_no_proof">Nekontrolovať pravopis ani gramatiku</string>
+    <string name="locale_apply">Použiť</string>
+    <string name="locale_cancel">Zrušiť</string>
+</resources>

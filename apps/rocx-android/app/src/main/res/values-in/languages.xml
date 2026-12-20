@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Interface Bahasa</string>
+    <string name="locale_scope">Terapkan bahasa ke</string>
+    <string name="locale_selection">Teks terpilih</string>
+    <string name="locale_document">Seluruh dokumen</string>
+    <string name="locale_find">Temukan</string>
+    <string name="locale_title">Bahasa</string>
+    <string name="locale_no_proof">Jangan memeriksa spelling atau grammar</string>
+    <string name="locale_apply">Terapkan</string>
+    <string name="locale_cancel">Batal</string>
+</resources>

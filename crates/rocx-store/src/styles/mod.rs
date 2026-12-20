@@ -5,7 +5,7 @@ pub mod ops;
 
 pub use model::{
     LatentStyleException, LatentStylesSpec, MAX_STYLE_CHAIN_DEPTH, StyleDefinition, StyleKind,
-    StyleNumPr, TableStyleConditional, TableStyleRegion, get_style, list_styles,
+    StyleNumPr, StyleTypography, TableStyleConditional, TableStyleRegion, get_style, list_styles,
     read_latent_styles, resolve_style_chain, validate_frame_pr_property,
 };
 pub use ops::{

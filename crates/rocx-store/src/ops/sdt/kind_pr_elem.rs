@@ -479,6 +479,10 @@ pub(super) fn build_form_validation_elem(
         FormValidationRule::None => attrs.push(unprefixed_attr("rule", "none")),
         FormValidationRule::Email => attrs.push(unprefixed_attr("rule", "email")),
         FormValidationRule::Phone => attrs.push(unprefixed_attr("rule", "phone")),
+        FormValidationRule::PostalCode(c) => {
+            attrs.push(unprefixed_attr("rule", "zipCode"));
+            attrs.push(unprefixed_attr("country", c.details().0));
+        }
         FormValidationRule::ZipCode => attrs.push(unprefixed_attr("rule", "zipCode")),
         FormValidationRule::NumberRange { min, max } => {
             attrs.push(unprefixed_attr("rule", "numberRange"));

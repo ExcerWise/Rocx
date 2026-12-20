@@ -390,21 +390,52 @@ pub(super) fn render_start_screen_settings_panel(
         cx,
     ));
 
-    let locale_opts: Vec<(Locale, String)> = Locale::ALL
+    let query = props.language_search.read(cx).value().trim().to_lowercase();
+    let locale_opts: Vec<(Locale, String)> = Locale::choices()
         .iter()
-        .map(|&loc| (loc, locale_display_name(loc).to_owned()))
+        .filter_map(|&loc| {
+            let native = locale_display_name(loc);
+            let translated = cat.translate(&format!("languageName.{}", loc.bcp47_tag()));
+            let label = if native.to_lowercase() == translated.to_lowercase() {
+                native.to_owned()
+            } else {
+                format!("{native} ({translated})")
+            };
+            (label.to_lowercase().contains(&query)
+                || loc.bcp47_tag().to_lowercase().contains(&query))
+            .then_some((loc, label))
+        })
         .collect();
     let d_locale = Rc::clone(&props.on_slot);
-    let locale_row = h_flex().flex_row_dir(cx).child(render_dropdown_selector(
-        "start-settings-locale-dd",
-        &locale_opts,
-        active_locale,
-        220.0,
-        move |loc, window, cx| {
-            d_locale("view.setLocale", Some(json!(loc.bcp47_tag())), window, cx);
-        },
-        cx,
-    ));
+    let locale_row = v_flex()
+        .gap_1()
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .gap_1()
+                .items_center()
+                .child(lucide_15_icon(IconName::Search))
+                .child(Input::new(props.language_search).small().w_full()),
+        )
+        .child(crate::ui::dialogs::render_dropdown_menu_with_label(
+            "start-settings-locale-dd",
+            active_locale.native_name().to_owned(),
+            &locale_opts
+                .iter()
+                .map(|(_, label)| label.clone())
+                .collect::<Vec<_>>(),
+            locale_opts
+                .iter()
+                .position(|(loc, _)| *loc == active_locale),
+            locale_opts.is_empty(),
+            250.0,
+            move |index, window, cx| {
+                if let Some((loc, _)) = locale_opts.get(index) {
+                    d_locale("view.setLocale", Some(json!(loc.bcp47_tag())), window, cx);
+                }
+            },
+            cx,
+        ));
 
     let qat_controls = render_settings_qat_controls(props, cat, cx);
     let classic_tb_controls = render_settings_classic_toolbar_controls(props, cat, cx);
@@ -464,6 +495,8 @@ pub(super) fn render_start_screen_settings_panel(
                 .flex_row_dir(cx)
                 .items_center()
                 .justify_between()
+                .flex_wrap()
+                .gap_2()
                 .child(
                     div()
                         .text_base()

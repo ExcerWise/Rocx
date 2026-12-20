@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Γλώσσα περιβάλλοντος</string>
+    <string name="locale_scope">Εφαρμογή γλώσσας σε</string>
+    <string name="locale_selection">Επιλεγμένο κείμενο</string>
+    <string name="locale_document">Ολόκληρο το έγγραφο</string>
+    <string name="locale_find">Εύρεση</string>
+    <string name="locale_title">Γλώσσα</string>
+    <string name="locale_no_proof">Μην ελέγχετε την ορθογραφία ή τη γραμματική</string>
+    <string name="locale_apply">Εφαρμογή</string>
+    <string name="locale_cancel">Ακύρωση</string>
+</resources>

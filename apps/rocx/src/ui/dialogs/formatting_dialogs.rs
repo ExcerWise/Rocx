@@ -202,7 +202,6 @@ use self::hydrate_table_pr_advanced::{
 };
 
 mod font_basic_tab;
-pub(super) use self::font_basic_tab::build_font_dialog;
 use self::font_basic_tab::{
     append_equation_snippet, barcode_default_emu, barcode_default_payload,
     build_font_basic_tab_for_target, canonical_or_normalized, compute_relative_subdoc_path,
@@ -215,8 +214,11 @@ pub(crate) use self::font_basic_tab::{
     apply_manage_sources_input, apply_picked_media_ole_file, apply_picked_watermark_image,
     bib_source_type_label,
 };
+pub(super) use self::font_basic_tab::{build_font_dialog, font_body};
 
 mod font_toggle_row;
+pub(super) use self::font_toggle_row::border_style_options;
+use self::font_toggle_row::render_border_style_pills;
 #[cfg(test)]
 pub(crate) use self::font_toggle_row::{
     border_style_stroke_pattern, line_stroke_geometry, underline_stroke_pattern,
@@ -224,7 +226,7 @@ pub(crate) use self::font_toggle_row::{
 use self::font_toggle_row::{
     build_font_effects_row, build_font_stylistic_sets_grid, build_font_toggle_row,
     build_font_variable_axes_section, build_underline_selector, painted_stroke_option_pill,
-    render_border_style_pills, render_border_width_preset_dropdown,
+    render_border_width_preset_dropdown,
 };
 pub(crate) use self::font_toggle_row::{
     insert_table_border_preset_icon, shape_dash_stroke_pattern, tab_leader_stroke_pattern,
@@ -470,13 +472,6 @@ impl FontEditorTarget {
         match self {
             Self::FontDialog => "font-clear-fmt",
             Self::ParagraphFont => "para-font-clear-fmt",
-        }
-    }
-
-    const fn return_dialog(self) -> ActiveDialog {
-        match self {
-            Self::FontDialog => ActiveDialog::Font,
-            Self::ParagraphFont => ActiveDialog::Paragraph,
         }
     }
 

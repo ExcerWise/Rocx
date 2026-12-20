@@ -126,41 +126,40 @@ class IsolatedSandboxService : Service() {
     }
 
     private val isolationProbeBinder: Binder? by lazy {
-        if (!BuildConfig.DEBUG) {
-            null
-        } else {
-            object : Binder() {
-                override fun onTransact(
-                    code: Int,
-                    data: Parcel,
-                    reply: Parcel?,
-                    flags: Int,
-                ): Boolean {
-                    if (code != PROBE_TRANSACTION_CODE || reply == null) {
-                        return super.onTransact(code, data, reply, flags)
-                    }
-                    data.enforceInterface(PROBE_INTERFACE_DESCRIPTOR)
-                    val canaryPath = data.readString().orEmpty()
-                    val socketHost = data.readString().orEmpty()
-                    val socketPort = data.readInt()
+        if (BuildConfig.DEBUG) createIsolationProbeBinder() else null
+    }
 
-                    val isIsolated = Process.isIsolated()
-                    val uid = Process.myUid()
-                    val (fileBlocked, fileDetail) = probeCanaryFileReadBlocked(canaryPath)
-                    val (socketBlocked, socketDetail) = probeOutboundSocketBlocked(socketHost, socketPort)
-
-                    reply.writeNoException()
-                    reply.writeInt(if (isIsolated) 1 else 0)
-                    reply.writeInt(uid)
-                    reply.writeInt(if (fileBlocked) 1 else 0)
-                    reply.writeString(fileDetail)
-                    reply.writeInt(if (socketBlocked) 1 else 0)
-                    reply.writeString(socketDetail)
-                    return true
+    private fun createIsolationProbeBinder(): Binder =
+        object : Binder() {
+            override fun onTransact(
+                code: Int,
+                data: Parcel,
+                reply: Parcel?,
+                flags: Int,
+            ): Boolean {
+                if (code != PROBE_TRANSACTION_CODE || reply == null) {
+                    return super.onTransact(code, data, reply, flags)
                 }
+                data.enforceInterface(PROBE_INTERFACE_DESCRIPTOR)
+                val canaryPath = data.readString().orEmpty()
+                val socketHost = data.readString().orEmpty()
+                val socketPort = data.readInt()
+
+                val isIsolated = Process.isIsolated()
+                val uid = Process.myUid()
+                val (fileBlocked, fileDetail) = probeCanaryFileReadBlocked(canaryPath)
+                val (socketBlocked, socketDetail) = probeOutboundSocketBlocked(socketHost, socketPort)
+
+                reply.writeNoException()
+                reply.writeInt(if (isIsolated) 1 else 0)
+                reply.writeInt(uid)
+                reply.writeInt(if (fileBlocked) 1 else 0)
+                reply.writeString(fileDetail)
+                reply.writeInt(if (socketBlocked) 1 else 0)
+                reply.writeString(socketDetail)
+                return true
             }
         }
-    }
 
     override fun onBind(intent: Intent?): IBinder {
         if (BuildConfig.DEBUG && intent?.action == ACTION_ISOLATION_PROBE) {

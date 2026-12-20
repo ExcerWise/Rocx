@@ -20,35 +20,7 @@ pub(super) fn prepare_formatting_and_insert_dialog(
                 fresh.refresh_capabilities(&mut ws.state.session);
                 fresh
             };
-            sync_input_pair(ws, "font.family", &st.family, "Calibri", window, cx);
-            sync_input_pair(ws, "font.size", &st.size_pt_text, "11 pt", window, cx);
-            sync_input_pair(
-                ws,
-                "font.letter_spacing",
-                &st.letter_spacing_text,
-                "0 pt",
-                window,
-                cx,
-            );
-            sync_input_pair(ws, "font.position", &st.position_text, "0 pt", window, cx);
-            sync_input_pair(ws, "font.color", &st.color_hex, "auto", window, cx);
-            sync_input_pair(
-                ws,
-                "font.char_scale",
-                &st.char_scale_pct_text,
-                "100%",
-                window,
-                cx,
-            );
-            sync_input_pair(
-                ws,
-                "font.kerning_min",
-                &st.kerning_min_pt_text,
-                "0 pt",
-                window,
-                cx,
-            );
-            ws.dialog_host.font = st;
+            sync_font_inputs(ws, st, window, cx);
             Some("font.family")
         }
         ActiveDialog::Paragraph | ActiveDialog::Tabs => {
@@ -895,6 +867,14 @@ pub(super) fn prepare_content_control_dialog(
     for (key, val, ph) in pairs {
         sync_input_pair(ws, key, &val, ph, window, cx);
     }
+    if let Some(input) = ws.dialog_host.inputs.get("cc.sample") {
+        let example = ws
+            .dialog_host
+            .content_control
+            .postal_country
+            .map_or("", |c| c.details().3);
+        input.update(cx, |field, cx| field.set_placeholder(example, window, cx));
+    }
     Some("cc.alias")
 }
 
@@ -921,4 +901,41 @@ pub(super) fn apply_content_control_input(
         "cc.sample" => st.sample_value = val,
         _ => {}
     }
+}
+
+pub(super) fn sync_font_inputs(
+    ws: &mut AppWorkspaceView,
+    st: formatting_dialogs::FontDialogState,
+    window: &mut Window,
+    cx: &mut Context<AppWorkspaceView>,
+) {
+    sync_input_pair(ws, "font.family", &st.family, "Calibri", window, cx);
+    sync_input_pair(ws, "font.size", &st.size_pt_text, "11 pt", window, cx);
+    sync_input_pair(
+        ws,
+        "font.letter_spacing",
+        &st.letter_spacing_text,
+        "0 pt",
+        window,
+        cx,
+    );
+    sync_input_pair(ws, "font.position", &st.position_text, "0 pt", window, cx);
+    sync_input_pair(ws, "font.color", &st.color_hex, "auto", window, cx);
+    sync_input_pair(
+        ws,
+        "font.char_scale",
+        &st.char_scale_pct_text,
+        "100%",
+        window,
+        cx,
+    );
+    sync_input_pair(
+        ws,
+        "font.kerning_min",
+        &st.kerning_min_pt_text,
+        "0 pt",
+        window,
+        cx,
+    );
+    ws.dialog_host.font = st;
 }

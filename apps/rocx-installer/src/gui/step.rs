@@ -1,5 +1,22 @@
 use super::*;
 
+fn messages() -> &'static rocx_i18n::Catalog {
+    static LOCALE: std::sync::LazyLock<rocx_i18n::Locale> = std::sync::LazyLock::new(|| {
+        rocx_i18n::Locale::from_bcp47(&sys_locale::get_locale().unwrap_or_default())
+    });
+    rocx_i18n::catalog(*LOCALE)
+}
+
+fn label(key: &'static str) -> &'static str {
+    messages().get(key).unwrap_or(key)
+}
+
+fn message(key: &'static str, params: &[(&str, &str)]) -> String {
+    messages()
+        .format(key, params)
+        .unwrap_or_else(|_| label(key).to_owned())
+}
+
 impl InstallerWizardView {
     pub(super) fn new(identity: InstallIdentity, cx: &mut Context<Self>) -> Self {
         let engine = InstallEngine::new(identity, NativeBackend::default());
@@ -49,10 +66,10 @@ impl InstallerWizardView {
             });
 
         let subtitle = match self.state.step {
-            WizardStep::Welcome => "Setup & Document Type Registration",
-            WizardStep::Options => "Installation Scope & Location",
-            WizardStep::Associations => "Optional Document-Type Associations",
-            WizardStep::Result => "Setup Summary",
+            WizardStep::Welcome => label("installer.welcome"),
+            WizardStep::Options => label("installer.options"),
+            WizardStep::Associations => label("installer.associations"),
+            WizardStep::Result => label("installer.summary"),
         };
 
         h_flex()
@@ -70,7 +87,10 @@ impl InstallerWizardView {
                             div()
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("Rocx Installer v{}", env!("CARGO_PKG_VERSION"))),
+                                .child(message(
+                                    "installer.title",
+                                    &[("version", &env!("CARGO_PKG_VERSION").to_string())],
+                                )),
                         )
                         .child(
                             div()
@@ -93,13 +113,15 @@ impl InstallerWizardView {
         let status_line = if let Some(ref st) = self.state.existing_status
             && st.installed
         {
-            format!(
-                "Existing installation detected at {} (version {}).",
-                st.install_dir.display(),
-                st.installed_version.as_deref().unwrap_or("unknown")
+            message(
+                "installer.detected",
+                &[
+                    ("path", &st.install_dir.display().to_string()),
+                    ("version", st.installed_version.as_deref().unwrap_or("?")),
+                ],
             )
         } else {
-            "Rocx is not currently installed for this scope.".to_owned()
+            label("installer.absent").to_owned()
         };
 
         let content = v_flex()
@@ -113,11 +135,11 @@ impl InstallerWizardView {
             .child(action_card(
                 "act-install",
                 if installed {
-                    "Upgrade / Reinstall Rocx"
+                    label("installer.upgrade")
                 } else {
-                    "Install Rocx"
+                    label("installer.install")
                 },
-                "Install the Rocx editor, CLI (`rocx-cli`), and sandbox worker, and choose optional document types.",
+                label("installer.installDetail"),
                 self.state.action == WizardAction::InstallOrUpgrade,
                 cx.listener(|this, _, _, cx| {
                     this.state.set_action(WizardAction::InstallOrUpgrade);
@@ -127,8 +149,8 @@ impl InstallerWizardView {
             ))
             .child(action_card(
                 "act-assoc",
-                "Modify Document-Type Associations",
-                "Register or clear supported formats (.docx, .dotx, .odt, .md, .pdf, ...) without reinstalling binaries.",
+                label("installer.modify"),
+                label("installer.modifyDetail"),
                 self.state.action == WizardAction::ModifyAssociations,
                 cx.listener(|this, _, _, cx| {
                     this.state.set_action(WizardAction::ModifyAssociations);
@@ -138,8 +160,8 @@ impl InstallerWizardView {
             ))
             .child(action_card(
                 "act-uninstall",
-                "Uninstall Rocx",
-                "Remove Rocx binaries, shortcuts, PATH entry, and Rocx-owned file associations.",
+                label("installer.uninstall"),
+                label("installer.uninstallDetail"),
                 self.state.action == WizardAction::Uninstall,
                 cx.listener(|this, _, _, cx| {
                     this.state.set_action(WizardAction::Uninstall);
@@ -162,7 +184,7 @@ impl InstallerWizardView {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Installation Scope"),
+                    .child(label("installer.scope")),
             )
             .child(
                 h_flex()
@@ -170,7 +192,7 @@ impl InstallerWizardView {
                     .child(
                         pill_btn(
                             "scope-user",
-                            "Per-User (Recommended)",
+                            label("installer.user"),
                             self.state.scope == InstallScope::User,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -181,7 +203,7 @@ impl InstallerWizardView {
                     .child(
                         pill_btn(
                             "scope-system",
-                            "System-Wide (All Users)",
+                            label("installer.system"),
                             self.state.scope == InstallScope::System,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -194,7 +216,7 @@ impl InstallerWizardView {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Installation Directory"),
+                    .child(label("installer.directory")),
             )
             .child(
                 h_flex()
@@ -217,7 +239,7 @@ impl InstallerWizardView {
                     .child(
                         Button::new("browse-dir")
                             .outline()
-                            .label("Browse...")
+                            .label(label("installer.browse"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let start = this.state.effective_install_dir().clone();
                                 if let Some(picked) =
@@ -233,7 +255,7 @@ impl InstallerWizardView {
         if is_uninstall {
             body = body.child(
                 Checkbox::new("chk-purge")
-                    .label("Also delete user profile data (Normal.dotx, settings, recovery)")
+                    .label(label("installer.deleteProfile"))
                     .checked(self.state.purge_profile)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.purge_profile = !this.state.purge_profile;
@@ -244,7 +266,7 @@ impl InstallerWizardView {
             body = body
                 .child(
                     Checkbox::new("chk-path")
-                        .label("Add rocx-cli to PATH")
+                        .label(label("installer.path"))
                         .checked(self.state.add_to_path)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.add_to_path = !this.state.add_to_path;
@@ -253,7 +275,7 @@ impl InstallerWizardView {
                 )
                 .child(
                     Checkbox::new("chk-desktop")
-                        .label("Create Desktop shortcut")
+                        .label(label("installer.shortcut"))
                         .checked(self.state.desktop_shortcut)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.state.desktop_shortcut = !this.state.desktop_shortcut;
@@ -274,7 +296,7 @@ impl InstallerWizardView {
             .child(
                 pill_btn(
                     "pre-rec",
-                    "Recommended (.docx, .dotx)",
+                    label("dialogs.settings.assocPresetRecommended"),
                     active_preset == Some(AssociationPreset::Recommended),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -285,7 +307,7 @@ impl InstallerWizardView {
             .child(
                 pill_btn(
                     "pre-office",
-                    "Office & Rich Text",
+                    label("dialogs.settings.assocPresetOffice"),
                     active_preset == Some(AssociationPreset::Office),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -296,7 +318,10 @@ impl InstallerWizardView {
             .child(
                 pill_btn(
                     "pre-all",
-                    format!("All Supported ({})", ASSOCIATION_CATALOG.len()),
+                    message(
+                        "installer.all",
+                        &[("count", &ASSOCIATION_CATALOG.len().to_string())],
+                    ),
                     active_preset == Some(AssociationPreset::All),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -307,7 +332,7 @@ impl InstallerWizardView {
             .child(
                 pill_btn(
                     "pre-none",
-                    "None",
+                    label("dialogs.settings.assocPresetNone"),
                     active_preset == Some(AssociationPreset::None),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -323,7 +348,7 @@ impl InstallerWizardView {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
-                    .child(group.display_name()),
+                    .child(label(group.label_key())),
             );
             for spec in ASSOCIATION_CATALOG.iter().filter(|s| s.group == group) {
                 let fmt = spec.format.clone();
@@ -364,7 +389,7 @@ impl InstallerWizardView {
                     .flex_shrink_0()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Select optional document types to open with Rocx (can be changed anytime in Settings):"),
+                    .child(label("installer.choose")),
             )
             .child(presets)
             .child(associations_list_frame(
@@ -385,18 +410,18 @@ impl InstallerWizardView {
                     .border_1()
                     .border_color(theme.danger)
                     .text_sm()
-                    .child(format!("Setup failed: {err}")),
+                    .child(message("installer.failed", &[("err", &err.to_string())])),
             );
             return scrollable_step_body("installer-result-error-scroll", err_col)
                 .into_any_element();
         }
 
         let Some(ref report) = self.state.last_report else {
-            return div().child("Completed.").into_any_element();
+            return div().child(label("installer.completed")).into_any_element();
         };
 
         let formats_str = if report.registered_formats.is_empty() {
-            "None".to_owned()
+            label("dialogs.settings.assocPresetNone").to_owned()
         } else {
             report.registered_formats.join(", ")
         };
@@ -407,18 +432,16 @@ impl InstallerWizardView {
                 div()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Setup completed successfully."),
+                    .child(label("installer.success")),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!("Location: {}", report.install_dir.display())),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!("Registered document formats: {formats_str}")),
-            );
+            .child(div().text_sm().child(message(
+                "installer.location",
+                &[("path", &report.install_dir.display().to_string())],
+            )))
+            .child(div().text_sm().child(message(
+                "installer.registered",
+                &[("formats_str", &formats_str.to_string())],
+            )));
 
         for note in &report.notes {
             col = col.child(
@@ -439,7 +462,7 @@ impl InstallerWizardView {
                 actions = actions.child(
                     Button::new("launch-rocx")
                         .primary()
-                        .label("Launch Rocx")
+                        .label(label("installer.launch"))
                         .on_click(move |_, _, cx| {
                             let _ = Command::new(&exe).spawn();
                             cx.quit();
@@ -453,7 +476,7 @@ impl InstallerWizardView {
             actions = actions.child(
                 Button::new("open-win-defaults")
                     .outline()
-                    .label("Open Windows Default Apps")
+                    .label(label("dialogs.settings.assocOpenOsDefaults"))
                     .on_click(cx.listener(|this, _, _, _| {
                         let _ = this.engine.open_os_default_apps_settings(this.state.scope);
                     })),
@@ -489,7 +512,7 @@ impl InstallerWizardView {
         row = row.child(
             Button::new("wiz-back")
                 .outline()
-                .label("Back")
+                .label(label("installer.back"))
                 .disabled(!can_back)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.state.go_back();
@@ -502,24 +525,24 @@ impl InstallerWizardView {
             right = right.child(
                 Button::new("wiz-finish")
                     .primary()
-                    .label("Close")
+                    .label(label("installer.close"))
                     .on_click(|_, _, cx| cx.quit()),
             );
         } else {
             let next_label = if self.state.next_step_kind() == WizardStep::Result {
                 match self.state.action {
-                    WizardAction::InstallOrUpgrade => "Install",
-                    WizardAction::ModifyAssociations => "Apply Associations",
-                    WizardAction::Uninstall => "Uninstall",
+                    WizardAction::InstallOrUpgrade => label("installer.installButton"),
+                    WizardAction::ModifyAssociations => label("dialogs.settings.assocApply"),
+                    WizardAction::Uninstall => label("installer.uninstallButton"),
                 }
             } else {
-                "Next"
+                label("installer.next")
             };
             right = right
                 .child(
                     Button::new("wiz-cancel")
                         .outline()
-                        .label("Cancel")
+                        .label(label("installer.cancel"))
                         .on_click(|_, _, cx| cx.quit()),
                 )
                 .child(

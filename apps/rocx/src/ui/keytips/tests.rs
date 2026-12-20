@@ -441,15 +441,15 @@ fn classic_mnemonic_render_plan_keeps_inline_and_suffix_parens_ltr_under_rtl_loc
         }
     );
 
-    // Fallback English labels (e.g. classicMenu.file in RTL) use Inline LTR flex.
+    // The Arabic File label uses the same suffix badge as Review.
     let ar_file = catalog(Locale::Ar).translate("classicMenu.file");
     assert_eq!(
         plan_classic_mnemonic_render("file", &ar_file, true),
-        ClassicMnemonicRenderPlan::Inline {
-            prefix: String::new(),
-            mnemonic: "F".to_owned(),
-            suffix: "ile".to_owned(),
-            ltr_flex: true,
+        ClassicMnemonicRenderPlan::SuffixBadge {
+            clean: ar_file,
+            suffix_char: 'F',
+            outer_locale_dir: true,
+            badge_ltr_flex: true,
         }
     );
 }

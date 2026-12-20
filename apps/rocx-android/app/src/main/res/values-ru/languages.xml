@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Интерфейс язык</string>
+    <string name="locale_scope">Применить язык к</string>
+    <string name="locale_selection">Выделенный текст</string>
+    <string name="locale_document">Весь документ</string>
+    <string name="locale_find">Найти</string>
+    <string name="locale_title">Язык</string>
+    <string name="locale_no_proof">Не проверяйте грамматику или грамму</string>
+    <string name="locale_apply">Применить</string>
+    <string name="locale_cancel">Отмена</string>
+</resources>

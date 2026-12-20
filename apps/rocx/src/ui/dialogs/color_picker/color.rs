@@ -241,7 +241,17 @@ pub(crate) fn confirm_color_picker_dialog(
             return_dialog,
             field_key,
         } => {
-            apply_hex_to_dialog_field(&mut view.dialog_host, field_key, &hex);
+            if field_key.starts_with("style_fmt.") {
+                super::super::style_format_editors::apply_style_fmt_input(
+                    &mut view.dialog_host,
+                    field_key,
+                    hex.clone(),
+                    cx,
+                );
+            } else {
+                apply_hex_to_dialog_field(&mut view.dialog_host, field_key, &hex);
+            }
+            view.dialog_host.set_input_text(field_key, &hex, window, cx);
             view.dialog_host.pending_preserve_dialog = Some(return_dialog);
             view.state.chrome.active_dialog = return_dialog;
             view.sync_active_dialog_to_window(window, cx);

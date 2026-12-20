@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Käyttöliittymän kieli</string>
+    <string name="locale_scope">Sovella kielelle</string>
+    <string name="locale_selection">Valittu teksti</string>
+    <string name="locale_document">Koko asiakirja</string>
+    <string name="locale_find">Etsi</string>
+    <string name="locale_title">Kieli</string>
+    <string name="locale_no_proof">Älä tarkista oikeinkirjoitusta tai kielioppia</string>
+    <string name="locale_apply">Käytä</string>
+    <string name="locale_cancel">Peruuta</string>
+</resources>

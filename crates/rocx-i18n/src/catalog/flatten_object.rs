@@ -30,37 +30,21 @@ pub(super) fn strip_posix_suffixes(trimmed: &str) -> Option<&str> {
 }
 
 pub(super) fn match_primary_language(lang: &str) -> Locale {
-    if lang.eq_ignore_ascii_case("ar") {
-        Locale::Ar
-    } else if lang.eq_ignore_ascii_case("de") {
-        Locale::De
-    } else if lang.eq_ignore_ascii_case("es") {
-        Locale::Es
-    } else if lang.eq_ignore_ascii_case("fr") {
-        Locale::Fr
-    } else if lang.eq_ignore_ascii_case("he") || lang.eq_ignore_ascii_case("iw") {
-        Locale::He
-    } else if lang.eq_ignore_ascii_case("hi") {
-        Locale::Hi
-    } else if lang.eq_ignore_ascii_case("id") || lang.eq_ignore_ascii_case("in") {
-        Locale::Id
-    } else if lang.eq_ignore_ascii_case("ja") {
-        Locale::Ja
-    } else if lang.eq_ignore_ascii_case("ko") {
-        Locale::Ko
-    } else if lang.eq_ignore_ascii_case("pl") {
-        Locale::Pl
-    } else if lang.eq_ignore_ascii_case("pt") {
-        Locale::PtBr
-    } else if lang.eq_ignore_ascii_case("ru") {
-        Locale::Ru
-    } else if lang.eq_ignore_ascii_case("tr") {
-        Locale::Tr
-    } else if lang.eq_ignore_ascii_case("zh") {
-        Locale::ZhCn
-    } else {
-        Locale::En
+    if lang.eq_ignore_ascii_case("iw") {
+        return Locale::He;
     }
+    if lang.eq_ignore_ascii_case("in") {
+        return Locale::Id;
+    }
+    Locale::ALL
+        .into_iter()
+        .find(|l| {
+            l.bcp47_tag()
+                .split('-')
+                .next()
+                .is_some_and(|code| code.eq_ignore_ascii_case(lang))
+        })
+        .unwrap_or_default()
 }
 
 pub(super) fn flatten_overlay_object(
@@ -436,7 +420,40 @@ pub(super) fn cldr_plural_category(locale: Locale, count: i64) -> &'static str {
             }
         }
         Locale::Id | Locale::Ja | Locale::Ko | Locale::ZhCn => "other",
-        Locale::De | Locale::En | Locale::Es | Locale::Tr => {
+        Locale::Cs | Locale::Sk if (2..=4).contains(&n) => "few",
+        Locale::Ga => match n {
+            1 => "one",
+            2 => "two",
+            3..=6 => "few",
+            7..=10 => "many",
+            _ => "other",
+        },
+        Locale::Mt => match n {
+            1 => "one",
+            2 => "two",
+            0 => "few",
+            _ => match n % 100 {
+                3..=10 => "few",
+                11..=19 => "many",
+                _ => "other",
+            },
+        },
+        Locale::Sl => match n % 100 {
+            1 => "one",
+            2 => "two",
+            3 | 4 => "few",
+            _ => "other",
+        },
+        Locale::Ro if n != 1 && (n == 0 || (1..=19).contains(&(n % 100))) => "few",
+        Locale::Hr | Locale::Lt | Locale::Lv => match (n % 10, n % 100) {
+            (0, _) | (_, 11..=19) if locale == Locale::Lv => "zero",
+            (_, 11..=19) => "other",
+            (1, _) => "one",
+            (2..=4, _) if locale == Locale::Hr => "few",
+            (2..=9, _) if locale == Locale::Lt => "few",
+            _ => "other",
+        },
+        _ => {
             if n == 1 {
                 "one"
             } else {

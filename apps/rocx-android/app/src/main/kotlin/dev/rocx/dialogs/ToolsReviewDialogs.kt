@@ -1,5 +1,9 @@
 package dev.rocx.dialogs
 
+import androidx.compose.ui.res.stringResource
+import dev.rocx.R
+import java.util.Locale
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -583,30 +587,41 @@ private fun LanguageAndLocaleDialog(
 ) {
     val scope = rememberCoroutineScope()
     var selectedTag by remember { mutableStateOf(state.activeLocaleTag.ifBlank { "en-US" }) }
-    var scopeMode by remember { mutableStateOf("selection") }
+    var scopeMode by remember { mutableStateOf("interface") }
     var noProof by remember { mutableStateOf(false) }
-    var syncAppUiLocale by remember { mutableStateOf(true) }
+    var languageQuery by remember { mutableStateOf("") }
+    val displayLocale = Locale.forLanguageTag(state.activeLocaleTag)
+    val languages = state.supportedLocales.associateWith { tag ->
+        val locale = Locale.forLanguageTag(tag)
+        val native = locale.getDisplayName(locale)
+        val translated = locale.getDisplayName(displayLocale)
+        if (native.equals(translated, ignoreCase = true)) native else "$native ($translated)"
+    }
+    val filtered = languages.keys.filter { tag ->
+        tag.contains(languageQuery.trim(), ignoreCase = true) ||
+            languages.getValue(tag).contains(languageQuery.trim(), ignoreCase = true)
+    }.sortedBy { languages.getValue(it) }
     var status by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
     TabletDialogFrame(
-        title = "Language & Locale",
-        subtitle = "Set proofing language for text and synchronize app UI locale",
+        title = stringResource(R.string.locale_title),
+        dismissLabel = stringResource(R.string.locale_cancel),
         onDismiss = onDismiss,
-        confirmLabel = "Apply",
+        confirmLabel = stringResource(R.string.locale_apply),
         statusMessage = status,
         isErrorStatus = isError,
         onConfirm = {
-            scope.launch {
+            if (scopeMode == "interface") {
+                callbacks.onLocaleSelected(selectedTag)
+                onDismiss()
+            } else scope.launch {
                 val payload = JsonPayloadBuilder.obj(
                     "lang" to selectedTag,
                     "scope" to scopeMode,
                     "noProof" to noProof,
                 )
                 dispatchCommand("proof.setRunLanguage", payload).onSuccess {
-                    if (syncAppUiLocale) {
-                        callbacks.onLocaleSelected(selectedTag)
-                    }
                     onDismiss()
                 }.onFailure { err ->
                     isError = true
@@ -615,19 +630,26 @@ private fun LanguageAndLocaleDialog(
             }
         },
     ) {
-        DialogSectionLabel("Scope")
+        DialogSectionLabel(stringResource(R.string.locale_scope))
+        DialogChipButton(stringResource(R.string.locale_interface), scopeMode == "interface", { scopeMode = "interface" })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DialogChipButton("Selection", scopeMode == "selection", { scopeMode = "selection" })
-            DialogChipButton("Whole Document", scopeMode == "document", { scopeMode = "document" })
+            DialogChipButton(stringResource(R.string.locale_selection), scopeMode == "selection", { scopeMode = "selection" })
+            DialogChipButton(stringResource(R.string.locale_document), scopeMode == "document", { scopeMode = "document" })
         }
 
-        DialogSectionLabel("Supported Languages (BCP-47)")
+        OutlinedTextField(
+            value = languageQuery,
+            onValueChange = { languageQuery = it },
+            label = { Text(stringResource(R.string.locale_find)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         StationaryBorderedLazyList(
             height = 190.dp,
-            emptyText = "No locales available.",
-            isEmpty = state.supportedLocales.isEmpty(),
+            emptyText = "—",
+            isEmpty = filtered.isEmpty(),
         ) {
-            items(state.supportedLocales, key = { it }) { tag ->
+            items(filtered, key = { it }) { tag ->
                 val isSelected = tag.equals(selectedTag, ignoreCase = true)
                 Row(
                     modifier = Modifier
@@ -638,7 +660,7 @@ private fun LanguageAndLocaleDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = tag,
+                        text = languages.getValue(tag),
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             lineHeight = 24.sp,
@@ -647,7 +669,7 @@ private fun LanguageAndLocaleDialog(
                     )
                     if (isSelected) {
                         Text(
-                            text = "Selected",
+                            text = "✓",
                             style = MaterialTheme.typography.labelMedium.copy(lineHeight = 18.sp),
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -657,13 +679,9 @@ private fun LanguageAndLocaleDialog(
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (scopeMode != "interface") Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = noProof, onCheckedChange = { noProof = it })
-            DialogRowLabel("Do not check spelling or grammar")
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = syncAppUiLocale, onCheckedChange = { syncAppUiLocale = it })
-            DialogRowLabel("Also apply locale & RTL layout to app interface")
+            DialogRowLabel(stringResource(R.string.locale_no_proof))
         }
     }
 }

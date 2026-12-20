@@ -506,6 +506,7 @@ pub struct AppWorkspaceView {
     zoom_slider: Entity<SliderState>,
     find_input: Option<Entity<InputState>>,
     start_screen_search_input: Option<Entity<InputState>>,
+    language_search_input: Option<Entity<InputState>>,
     document_library_search_input: Option<Entity<InputState>>,
     nav_tab: NavigationTabKind,
     find_query: String,

@@ -275,7 +275,7 @@ pub(super) fn render_slot_dropdown(
                 .collect(),
         ),
         "view.setLocale" => {
-            let options = Locale::ALL
+            let options = Locale::choices()
                 .iter()
                 .map(|loc| {
                     (

@@ -749,10 +749,10 @@
   "openFailure": {
     "title": "File ini tidak dapat dibuka",
     "reasons": {
-      "damaged": "File tidak dapat dibaca. File mungkin rusak, atau merupakan jenis file lain. Buka di pengolah kata desktop, simpan sebagai .docx, lalu coba lagi.",
-      "notDocx": "File ini bukan dokumen .docx. Pilih file .docx, atau simpan file ini sebagai .docx di pengolah kata desktop, lalu coba lagi.",
+      "damaged": "Berkas tidak dapat dibaca. Berkas mungkin rusak atau jenisnya berbeda. Buka berkas di aplikasi lain, simpan sebagai .docx, lalu coba lagi.",
+      "notDocx": "Ini bukan dokumen .docx. Pilih berkas .docx atau ikuti langkah berikut. Buka berkas di aplikasi lain, simpan sebagai .docx, lalu coba lagi.",
       "tooLarge": "File ini terlalu besar atau terlalu rumit untuk dibuka di sini. Coba salinan yang lebih kecil, misalnya dengan lebih sedikit halaman atau gambar.",
-      "blocked": "File ini berisi konten yang tidak dibuka editor demi keamanan. Simpan lagi sebagai .docx di pengolah kata desktop, lalu coba lagi.",
+      "blocked": "Demi keamanan, editor tidak membuka konten ini. Buka berkas di aplikasi lain, simpan sebagai .docx, lalu coba lagi.",
       "unknown": "Terjadi kesalahan saat membuka file ini. Coba lagi. Jika masalah berlanjut, coba salinan lain dari file ini."
     },
     "code": "Kode kesalahan: {code}"
@@ -969,14 +969,14 @@
     "errors": {
       "readOnly": "Dokumen ini hanya bisa dibaca.",
       "noTarget": "Lepaskan pada teks yang dapat diedit.",
-      "unsupported": "Lepaskan gambar PNG, JPEG, GIF, atau teks."
+      "unsupported": "Letakkan gambar PNG, JPEG, JXL atau GIF atau teks di sini."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Gambar tidak dapat disisipkan",
       "emptyFile": "File yang dipilih kosong.",
-      "invalidSignature": "File tersebut bukan gambar PNG, JPEG, atau GIF yang didukung.",
+      "invalidSignature": "Berkas ini bukan gambar PNG, JPEG, JXL atau GIF yang didukung.",
       "oversize": "Gambar melebihi ukuran maksimum yang diizinkan.",
       "refused": "Gambar tidak dapat disisipkan.",
       "unsupportedFormat": "Format gambar ini tidak didukung untuk penyisipan.",
@@ -1493,7 +1493,7 @@
     "preRestore": "Cuplikan sebelum pemulihan",
     "namedVersion": "Versi bernama",
     "labelPlaceholder": "Masukkan nama versi…",
-    "labelInvalid": "Masukkan nama versi sepanjang 1 hingga 256 byte tanpa karakter kontrol.",
+    "labelInvalid": "Masukkan nama versi sepanjang 1 hingga 256 karakter tanpa karakter kontrol.",
     "restoredNotice": "Versi dipulihkan. Cuplikan sebelum pemulihan telah disimpan."
   }
 }

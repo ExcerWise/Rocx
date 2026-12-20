@@ -81,10 +81,12 @@ mod shape_presets;
 pub use self::shape_presets::{ShapePresetKind, ShapeStrokeDash};
 
 mod diagrams;
+mod postal;
 pub use self::diagrams::{
     BarcodeSymbology, FormValidationRule, QrErrorCorrection, SmartArtColorPalette,
     SmartArtLayoutKind,
 };
+pub use postal::PostalCountry;
 
 mod hyphenation;
 pub use self::hyphenation::{HyphenationAcrossPageRule, HyphenationSettings, WordSpacingControl};

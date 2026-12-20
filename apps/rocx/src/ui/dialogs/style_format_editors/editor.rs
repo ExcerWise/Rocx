@@ -99,8 +99,6 @@ pub(in super::super) fn build_active_sub_editor(
             QuickFmtSnap {
                 kind: s.kind,
                 style_id: s.style_id.as_str(),
-                bold: s.bold,
-                italic: s.italic,
                 alignment: s.alignment.as_str(),
                 format: &s.format,
                 err: s.validation_error.as_deref(),
@@ -111,8 +109,6 @@ pub(in super::super) fn build_active_sub_editor(
             QuickFmtSnap {
                 kind: s.kind,
                 style_id: s.style_id.as_str(),
-                bold: s.bold,
-                italic: s.italic,
                 alignment: s.alignment.as_str(),
                 format: &s.format,
                 err: s.validation_error.as_deref(),
@@ -159,18 +155,22 @@ pub(in super::super) fn build_active_sub_editor(
         ),
     };
 
-    let scroll = v_flex()
-        .id("style-sub-editor-scroll")
-        .flex_1()
-        .min_h(px(0.0))
-        .max_h(px(480.0))
-        .w_full()
-        .overflow_y_scrollbar()
-        .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
-        .gap_2()
-        .children(items)
-        .into_any_element();
-    body.push(scroll);
+    if sub == StyleSubEditor::Font {
+        body.extend(items);
+    } else {
+        let scroll = v_flex()
+            .id("style-sub-editor-scroll")
+            .flex_1()
+            .min_h(px(0.0))
+            .max_h(px(480.0))
+            .w_full()
+            .overflow_y_scrollbar()
+            .pr(px(DIALOG_SCROLLBAR_GUTTER_PX))
+            .gap_2()
+            .children(items)
+            .into_any_element();
+        body.push(scroll);
+    }
 
     let w_cancel = weak.clone();
     let w_ok = weak;
@@ -211,290 +211,55 @@ pub(super) fn build_font_sub_editor(
     cat: &Catalog,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let bold = snap.bold;
-    let italic = snap.italic;
     let font = &snap.format.font;
     let host = &ws.dialog_host;
     let mut items = Vec::new();
-
-    items.push(form_grid_pair(
-        form_row(
-            cat.translate("revisions.formattingDetails.fontFamily"),
-            input_control_full_width(host, "style_fmt.font_family"),
-            cx,
-        ),
-        form_row(
-            cat.translate("revisions.formattingDetails.fontSize"),
-            render_numeric_stepper(
-                host,
-                weak.clone(),
-                NumericStepperConfig {
-                    key: "style_fmt.font_size",
-                    kind: StepperValueKind::FontSizePt,
-                    system: MeasurementSystem::Metric,
-                    width_px: 150.0,
-                    cat,
-                },
+    if host.font.active_tab == super::super::formatting_dialogs::FontDialogTab::Font {
+        let w_hid = weak.clone();
+        let w_hl = weak.clone();
+        let hl_opts = build_highlight_options(cat);
+        items.push(form_grid_pair(
+            form_row(
+                cat.translate("stylesDialog.fmtFont.underlineColor"),
+                input_control_full_width(host, "style_fmt.ul_color"),
+                cx,
+            ),
+            form_row(
+                cat.translate("stylesDialog.fmtFont.highlight"),
+                render_str_dropdown(
+                    "style-fmt-hl",
+                    &hl_opts,
+                    &font.highlight,
+                    160.0,
+                    move |next, _, app| {
+                        let next_s = next.to_owned();
+                        let _ = w_hl.update(app, |view, cx| {
+                            mutate_host_target(view, target, |t| {
+                                t.format.font.highlight = next_s;
+                            });
+                            cx.notify();
+                        });
+                    },
+                    cx,
+                ),
                 cx,
             ),
             cx,
-        ),
-        cx,
-    ));
+        ));
 
-    items.push(form_grid_pair(
-        form_row(
-            cat.translate("formattingBar.fontColor"),
-            input_control_full_width(host, "style_fmt.font_color"),
-            cx,
-        ),
-        form_row(
-            cat.translate("stylesDialog.fmtFont.underlineColor"),
-            input_control_full_width(host, "style_fmt.ul_color"),
-            cx,
-        ),
-        cx,
-    ));
-
-    let ul_opts = [
-        (
-            "none".to_owned(),
-            cat.translate("revisions.formattingDetails.none"),
-        ),
-        (
-            "single".to_owned(),
-            cat.translate("revisions.formattingDetails.single"),
-        ),
-        (
-            "double".to_owned(),
-            cat.translate("revisions.formattingDetails.double"),
-        ),
-        (
-            "dotted".to_owned(),
-            cat.translate("stylesDialog.fmtBorder.dotted"),
-        ),
-        (
-            "dash".to_owned(),
-            cat.translate("stylesDialog.fmtBorder.dashed"),
-        ),
-        (
-            "wave".to_owned(),
-            cat.translate("dialogs.insertShape.presetWave"),
-        ),
-    ];
-    let w_ul = weak.clone();
-    let hl_opts = build_highlight_options(cat);
-    let w_hl = weak.clone();
-    items.push(form_grid_pair(
-        form_row(
-            cat.translate("formattingBar.underline"),
-            render_str_dropdown(
-                "style-fmt-ul",
-                &ul_opts,
-                &font.underline,
-                160.0,
-                move |next, _, app| {
-                    let next_s = next.to_owned();
-                    let _ = w_ul.update(app, |view, cx| {
-                        mutate_host_target(view, target, |t| {
-                            t.format.font.underline = next_s;
-                        });
-                        cx.notify();
-                    });
-                },
-                cx,
-            ),
-            cx,
-        ),
-        form_row(
-            cat.translate("stylesDialog.fmtFont.highlight"),
-            render_str_dropdown(
-                "style-fmt-hl",
-                &hl_opts,
-                &font.highlight,
-                160.0,
-                move |next, _, app| {
-                    let next_s = next.to_owned();
-                    let _ = w_hl.update(app, |view, cx| {
-                        mutate_host_target(view, target, |t| {
-                            t.format.font.highlight = next_s;
-                        });
-                        cx.notify();
-                    });
-                },
-                cx,
-            ),
-            cx,
-        ),
-        cx,
-    ));
-
-    let w_b = weak.clone();
-    let w_i = weak.clone();
-    let w_s = weak.clone();
-    let w_ds = weak.clone();
-    let w_cap = weak.clone();
-    let w_sc = weak.clone();
-    let w_sup = weak.clone();
-    let w_sub = weak.clone();
-    let w_hid = weak.clone();
-
-    items.push(
-        h_flex()
-            .flex_row_dir(cx)
-            .flex_wrap()
-            .gap_3()
-            .child(render_checkbox_line(
-                "sfmt-bold",
-                cat.translate("formattingBar.bold"),
-                bold,
-                move |c, _, app| {
-                    let _ = w_b.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| *t.bold = *c);
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-ital",
-                cat.translate("formattingBar.italic"),
-                italic,
-                move |c, _, app| {
-                    let _ = w_i.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| *t.italic = *c);
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-strike",
-                cat.translate("formattingBar.strikethrough"),
-                font.strike,
-                move |c, _, app| {
-                    let _ = w_s.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| t.format.font.strike = *c);
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-dstrike",
-                cat.translate("dialogs.font.doubleStrike"),
-                font.double_strike,
-                move |c, _, app| {
-                    let _ = w_ds.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| t.format.font.double_strike = *c);
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-caps",
-                cat.translate("dialogs.font.allCaps"),
-                font.caps,
-                move |c, _, app| {
-                    let _ = w_cap.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| {
-                            t.format.font.caps = *c;
-                            if *c {
-                                t.format.font.small_caps = false;
-                            }
-                        });
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-scaps",
-                cat.translate("dialogs.font.smallCaps"),
-                font.small_caps,
-                move |c, _, app| {
-                    let _ = w_sc.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| {
-                            t.format.font.small_caps = *c;
-                            if *c {
-                                t.format.font.caps = false;
-                            }
-                        });
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-sup",
-                cat.translate("formattingBar.superscript"),
-                font.superscript,
-                move |c, _, app| {
-                    let _ = w_sup.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| {
-                            t.format.font.superscript = *c;
-                            if *c {
-                                t.format.font.subscript = false;
-                            }
-                        });
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-sub",
-                cat.translate("formattingBar.subscript"),
-                font.subscript,
-                move |c, _, app| {
-                    let _ = w_sub.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| {
-                            t.format.font.subscript = *c;
-                            if *c {
-                                t.format.font.superscript = false;
-                            }
-                        });
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(render_checkbox_line(
-                "sfmt-hid",
-                cat.translate("stylesDialog.fmtFont.hidden"),
-                font.hidden,
-                move |c, _, app| {
-                    let _ = w_hid.update(app, |v, cx| {
-                        mutate_host_target(v, target, |t| t.format.font.hidden = *c);
-                        cx.notify();
-                    });
-                },
-            ))
-            .into_any_element(),
-    );
-
-    items.push(form_grid_pair(
-        form_row(
-            cat.translate("dialogs.font.letterSpacing"),
-            input_control_full_width(host, "style_fmt.spacing"),
-            cx,
-        ),
-        form_row(
-            cat.translate("dialogs.font.charScale"),
-            input_control_full_width(host, "style_fmt.scale"),
-            cx,
-        ),
-        cx,
-    ));
-    items.push(form_grid_pair(
-        form_row(
-            cat.translate("dialogs.font.position"),
-            input_control_full_width(host, "style_fmt.position"),
-            cx,
-        ),
-        form_row(
-            cat.translate("dialogs.font.kerningThreshold"),
-            input_control_full_width(host, "style_fmt.kern"),
-            cx,
-        ),
-        cx,
-    ));
-
-    let _ = text_color_swatches();
-    items
+        items.push(render_checkbox_line(
+            "sfmt-hid",
+            cat.translate("stylesDialog.fmtFont.hidden"),
+            font.hidden,
+            move |c, _, app| {
+                let _ = w_hid.update(app, |v, cx| {
+                    mutate_host_target(v, target, |t| t.format.font.hidden = *c);
+                    cx.notify();
+                });
+            },
+        ));
+    }
+    super::super::formatting_dialogs::font_body(ws, weak.clone(), cat, cx, items)
 }
 
 pub(super) fn build_highlight_options(cat: &Catalog) -> Vec<(String, String)> {

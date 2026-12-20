@@ -676,10 +676,10 @@
   "openFailure": {
     "title": "Não foi possível abrir este arquivo",
     "reasons": {
-      "damaged": "Não foi possível ler o arquivo. Ele pode estar danificado ou ser de outro tipo. Abra-o em um processador de texto para desktop, salve-o como .docx e tente de novo.",
-      "notDocx": "Este arquivo não é um documento .docx. Escolha um arquivo .docx ou salve este arquivo como .docx em um processador de texto para desktop e tente de novo.",
+      "damaged": "Não foi possível ler o arquivo. Ele pode estar danificado ou ser de outro tipo. Abra o arquivo em outro aplicativo, salve-o como .docx e tente novamente.",
+      "notDocx": "Este não é um documento .docx. Escolha um arquivo .docx ou siga estas etapas. Abra o arquivo em outro aplicativo, salve-o como .docx e tente novamente.",
       "tooLarge": "Este arquivo é grande ou complexo demais para abrir aqui. Tente uma cópia menor, por exemplo com menos páginas ou imagens.",
-      "blocked": "Este arquivo tem conteúdo que o editor não abre por motivos de segurança. Salve-o novamente como .docx em um processador de texto para desktop e tente de novo.",
+      "blocked": "Por segurança, o editor não abre este conteúdo. Abra o arquivo em outro aplicativo, salve-o como .docx e tente novamente.",
       "unknown": "Algo deu errado ao abrir este arquivo. Tente de novo. Se o problema continuar, tente outra cópia do arquivo."
     },
     "code": "Código de erro: {code}"
@@ -969,14 +969,14 @@
     "errors": {
       "readOnly": "Este documento é somente leitura.",
       "noTarget": "Solte sobre um texto editável.",
-      "unsupported": "Solte uma imagem PNG, JPEG, GIF ou um texto."
+      "unsupported": "Solte uma imagem PNG, JPEG, JXL ou GIF ou texto."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Não é possível inserir a imagem",
       "emptyFile": "O arquivo selecionado está vazio.",
-      "invalidSignature": "O arquivo não é uma imagem PNG, JPEG ou GIF compatível.",
+      "invalidSignature": "O arquivo não é uma imagem compatível no formato PNG, JPEG, JXL ou GIF.",
       "oversize": "A imagem excede o tamanho máximo permitido.",
       "refused": "Não foi possível inserir a imagem.",
       "unsupportedFormat": "Este formato de imagem não é compatível para inserção.",
@@ -1493,7 +1493,7 @@
     "preRestore": "Instantâneo pré-restauração",
     "namedVersion": "Versão nomeada",
     "labelPlaceholder": "Digite um nome de versão…",
-    "labelInvalid": "Digite um nome de versão de 1 a 256 bytes sem caracteres de controle.",
+    "labelInvalid": "Digite um nome de versão de 1 a 256 caracteres sem caracteres de controle.",
     "restoredNotice": "Versão restaurada. Um instantâneo pré-restauração foi salvo."
   }
 }

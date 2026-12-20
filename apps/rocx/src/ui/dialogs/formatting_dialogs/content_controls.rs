@@ -133,6 +133,7 @@ pub struct ContentControlDialogState {
     pub picture_alt: String,
     pub initial_picture_alt: String,
     pub required: bool,
+    pub postal_country: Option<rocx_contracts::PostalCountry>,
     pub validation_kind: ContentControlValidationKind,
     pub val_min_text: String,
     pub val_max_text: String,
@@ -163,6 +164,7 @@ impl Default for ContentControlDialogState {
             picture_alt: String::new(),
             initial_picture_alt: String::new(),
             required: false,
+            postal_country: None,
             validation_kind: ContentControlValidationKind::None,
             val_min_text: String::new(),
             val_max_text: String::new(),
@@ -227,7 +229,12 @@ impl ContentControlDialogState {
     }
 
     pub(super) fn populate_validation_rule(&mut self, rule: Option<&FormValidationRule>) {
+        self.postal_country = None;
         match rule {
+            Some(FormValidationRule::PostalCode(c)) => {
+                self.postal_country = Some(*c);
+                self.validation_kind = ContentControlValidationKind::ZipCode;
+            }
             None | Some(FormValidationRule::None) => {
                 self.validation_kind = ContentControlValidationKind::None;
             }
@@ -259,7 +266,9 @@ impl ContentControlDialogState {
             ContentControlValidationKind::None => FormValidationRule::None,
             ContentControlValidationKind::Email => FormValidationRule::Email,
             ContentControlValidationKind::Phone => FormValidationRule::Phone,
-            ContentControlValidationKind::ZipCode => FormValidationRule::ZipCode,
+            ContentControlValidationKind::ZipCode => self
+                .postal_country
+                .map_or(FormValidationRule::ZipCode, FormValidationRule::PostalCode),
             ContentControlValidationKind::NumberRange => {
                 let min = parse_opt_finite_f64(&self.val_min_text, "min")?;
                 let max = parse_opt_finite_f64(&self.val_max_text, "max")?;

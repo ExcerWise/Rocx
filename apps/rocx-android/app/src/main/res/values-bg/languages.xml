@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Език на интерфейса</string>
+    <string name="locale_scope">Приложи езика към</string>
+    <string name="locale_selection">Избран текст</string>
+    <string name="locale_document">Целият документ</string>
+    <string name="locale_find">Търси</string>
+    <string name="locale_title">Език</string>
+    <string name="locale_no_proof">Не проверявай правопис или граматика</string>
+    <string name="locale_apply">Приложи</string>
+    <string name="locale_cancel">Отказ</string>
+</resources>

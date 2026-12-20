@@ -248,12 +248,29 @@ impl Render for AppWorkspaceView {
                 ));
             }
             let search_input = self.ensure_start_screen_search_input(window, cx);
+            let language_search = self
+                .language_search_input
+                .get_or_insert_with(|| {
+                    let input = cx.new(|cx| InputState::new(window, cx));
+                    self._chrome_subscriptions.push(cx.subscribe_in(
+                        &input,
+                        window,
+                        |_, _, event: &InputEvent, _, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                cx.notify();
+                            }
+                        },
+                    ));
+                    input
+                })
+                .clone();
             let start_hub = wrap_help_flex_region(
                 self.build_start_screen_element(
                     chrome_tokens,
                     dispatch_slot,
                     &weak,
                     &search_input,
+                    &language_search,
                     cx,
                 ),
                 help_reg.as_ref(),

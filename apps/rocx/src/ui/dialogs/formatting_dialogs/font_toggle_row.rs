@@ -607,6 +607,20 @@ pub(super) fn render_border_style_pills(
     cx: &App,
     weak: &WeakEntity<AppWorkspaceView>,
 ) -> AnyElement {
+    border_style_options(id_prefix, selected_style, on_select, cat, cx, weak, [])
+}
+
+pub(in super::super) fn border_style_options(
+    id_prefix: &str,
+    selected_style: &str,
+    on_select: impl Fn(&'static str, &mut AppWorkspaceView, &mut Context<AppWorkspaceView>)
+    + Clone
+    + 'static,
+    cat: &Catalog,
+    cx: &App,
+    weak: &WeakEntity<AppWorkspaceView>,
+    extra: impl IntoIterator<Item = (&'static str, String)>,
+) -> AnyElement {
     let styles = [
         ("single", cat.translate("table.borderStyles.single")),
         ("double", cat.translate("table.borderStyles.double")),
@@ -615,7 +629,7 @@ pub(super) fn render_border_style_pills(
         ("thick", cat.translate("table.borderStyles.thick")),
     ];
     let mut row = h_flex().flex_row_dir(cx).flex_wrap().gap_1p5();
-    for (val, label) in styles {
+    for (val, label) in styles.into_iter().chain(extra) {
         let w = weak.clone();
         let cb = on_select.clone();
         row = row.child(

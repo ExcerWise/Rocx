@@ -325,6 +325,7 @@ pub(super) fn validation_rule_to_json(rule: &FormValidationRule) -> Value {
         FormValidationRule::None => json!("none"),
         FormValidationRule::Email => json!("email"),
         FormValidationRule::Phone => json!("phone"),
+        FormValidationRule::PostalCode(c) => json!({"rule":"zipCode","country":c.details().0}),
         FormValidationRule::ZipCode => json!("zipCode"),
         FormValidationRule::NumberRange { min, max } => {
             json!({ "rule": "numberRange", "min": min, "max": max })
@@ -789,9 +790,18 @@ pub(super) fn build_cc_validation_section(
         &rule_opts,
         st.validation_kind,
         220.0,
-        move |rule, _, app| {
+        move |rule, window, app| {
             let _ = w_rule.update(app, |view, cx| {
                 view.dialog_host.content_control.validation_kind = rule;
+                if let Some(input) = view.dialog_host.inputs.get("cc.sample") {
+                    let example = view
+                        .dialog_host
+                        .content_control
+                        .postal_country
+                        .filter(|_| rule == ContentControlValidationKind::ZipCode)
+                        .map_or("", |c| c.details().3);
+                    input.update(cx, |field, cx| field.set_placeholder(example, window, cx));
+                }
                 view.dialog_host.content_control.validation_error = None;
                 cx.notify();
             });
@@ -804,6 +814,45 @@ pub(super) fn build_cc_validation_section(
         cx,
     ));
     match st.validation_kind {
+        ContentControlValidationKind::ZipCode => {
+            let mut countries = vec![(None, cat.translate("dialogs.contentControl.international"))];
+            for country in rocx_contracts::PostalCountry::ALL {
+                let (code, _, _, example) = country.details();
+                let name = cat.translate(&format!("dialogs.contentControl.postal.{code}"));
+                countries.push((Some(country), format!("{name} ({code})  {example}")));
+            }
+            let w_country = weak.clone();
+            let selector = render_dropdown_selector(
+                "cc-country-dd",
+                &countries,
+                st.postal_country,
+                280.0,
+                move |country, window, app| {
+                    let _ = w_country.update(app, |view, cx| {
+                        let host = &mut view.dialog_host;
+                        host.content_control.postal_country = country;
+                        host.content_control.validation_error = None;
+                        if let Some(input) = host.inputs.get("cc.sample") {
+                            let example = country.map_or("", |c| c.details().3);
+                            input
+                                .update(cx, |field, cx| field.set_placeholder(example, window, cx));
+                        }
+                        if let Some(c) = country {
+                            let sample = c.format(&host.content_control.sample_value);
+                            host.content_control.sample_value = sample.clone();
+                            host.set_input_text("cc.sample", &sample, window, cx);
+                        }
+                        cx.notify();
+                    });
+                },
+                cx,
+            );
+            body.push(form_row(
+                cat.translate("dialogs.contentControl.postalCountry"),
+                selector,
+                cx,
+            ));
+        }
         ContentControlValidationKind::NumberRange => {
             body.push(form_grid_pair(
                 form_row(
@@ -868,7 +917,19 @@ pub(super) fn build_cc_validation_section(
     ));
     if st.validation_kind != ContentControlValidationKind::None {
         if let Some(err) = st.live_validation_error() {
-            body.extend(error_banner(Some(err.as_str()), cx));
+            let message = if st.validation_kind == ContentControlValidationKind::ZipCode
+                && let Some(c) = st.postal_country
+                && !st.sample_value.trim().is_empty()
+            {
+                format!(
+                    "{} · {}",
+                    cat.translate("dialogs.contentControl.postalExample"),
+                    c.details().3
+                )
+            } else {
+                err
+            };
+            body.extend(error_banner(Some(message.as_str()), cx));
         } else {
             body.extend(info_banner(
                 Some(&cat.translate("dialogs.contentControl.previewValid")),

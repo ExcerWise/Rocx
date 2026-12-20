@@ -187,6 +187,7 @@ use self::text_optional_props::{
     exec_insert_hard_break, exec_insert_page_break, exec_insert_tab, exec_insert_text,
     exec_split_paragraph, insert_text_with_optional_props,
 };
+pub(crate) use text_optional_props::postal_insertion;
 
 mod move_range;
 pub(crate) use self::move_range::extract_d8_from_rpr;

@@ -390,7 +390,14 @@ pub(super) fn parse_form_validation_rule_value(
                 "none" => FormValidationRule::None,
                 "email" => FormValidationRule::Email,
                 "phone" => FormValidationRule::Phone,
-                "zipCode" | "zip" => FormValidationRule::ZipCode,
+                "zipCode" | "zip" => match opt_str(obj, "country")? {
+                    None => FormValidationRule::ZipCode,
+                    Some(code) => FormValidationRule::PostalCode(
+                        rocx_contracts::PostalCountry::parse(code).ok_or_else(|| {
+                            CommandError::BadRequest(format!("Unsupported postal country {code}"))
+                        })?,
+                    ),
+                },
                 "numberRange" => FormValidationRule::NumberRange {
                     min: opt_f64(obj, "min")?,
                     max: opt_f64(obj, "max")?,

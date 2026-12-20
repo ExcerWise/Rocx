@@ -39,6 +39,10 @@ pub fn validate_form_field_value(
         FormValidationRule::None => Ok(()),
         FormValidationRule::Email => validate_email(value.trim()),
         FormValidationRule::Phone => validate_phone(value.trim()),
+        FormValidationRule::PostalCode(country) => country
+            .accepts(value.trim())
+            .then_some(())
+            .ok_or_else(|| format!("{}: {}", country.details().1, country.details().3)),
         FormValidationRule::ZipCode => validate_zip_code(value.trim()),
         FormValidationRule::NumberRange { min, max } => {
             validate_number_range(*min, *max, value.trim())
@@ -546,7 +550,7 @@ impl NfaCompiler {
 
     fn push(&mut self, inst: NfaInst) -> Result<usize, String> {
         if self.insts.len() >= MAX_NFA_STATES {
-            return Err("regex complexity exceeds NFA state limit".to_owned());
+            return Err("regex complexity exceeds limit".to_owned());
         }
         let idx = self.insts.len();
         self.insts.push(inst);

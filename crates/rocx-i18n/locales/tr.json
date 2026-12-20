@@ -679,10 +679,10 @@
   "openFailure": {
     "title": "Bu dosya açılamadı",
     "reasons": {
-      "damaged": "Dosya okunamadı. Dosya bozuk olabilir veya başka bir dosya türü olabilir. Bir masaüstü kelime işlemcide açın, .docx olarak kaydedin ve tekrar deneyin.",
-      "notDocx": "Bu dosya bir .docx belgesi değil. Bir .docx dosyası seçin veya bu dosyayı bir masaüstü kelime işlemcide .docx olarak kaydedip tekrar deneyin.",
+      "damaged": "Dosya okunamadı. Hasarlı veya başka bir türde olabilir. Dosyayı başka bir uygulamada açın, .docx olarak kaydedin ve yeniden deneyin.",
+      "notDocx": "Bu bir .docx belgesi değil. Bir .docx dosyası seçin veya şu adımları izleyin. Dosyayı başka bir uygulamada açın, .docx olarak kaydedin ve yeniden deneyin.",
       "tooLarge": "Bu dosya burada açılamayacak kadar büyük veya karmaşık. Daha küçük bir kopya deneyin; örneğin daha az sayfa veya görsel içeren bir kopya.",
-      "blocked": "Bu dosya, düzenleyicinin güvenlik nedeniyle açmadığı içerik barındırıyor. Bir masaüstü kelime işlemcide yeniden .docx olarak kaydedin ve tekrar deneyin.",
+      "blocked": "Düzenleyici güvenlik nedeniyle bu içeriği açmıyor. Dosyayı başka bir uygulamada açın, .docx olarak kaydedin ve yeniden deneyin.",
       "unknown": "Bu dosya açılırken bir sorun oluştu. Tekrar deneyin. Sorun devam ederse dosyanın başka bir kopyasını deneyin."
     },
     "code": "Hata kodu: {code}"
@@ -969,14 +969,14 @@
     "errors": {
       "readOnly": "Bu belge salt okunurdur.",
       "noTarget": "Düzenlenebilir metnin üzerine bırakın.",
-      "unsupported": "PNG, JPEG, GIF görseli veya metin bırakın."
+      "unsupported": "Buraya PNG, JPEG, JXL veya GIF biçiminde bir resim ya da metin bırakın."
     }
   },
   "imageInsert": {
     "errors": {
       "title": "Resim eklenemiyor",
       "emptyFile": "Seçilen dosya boş.",
-      "invalidSignature": "Dosya desteklenen bir PNG, JPEG veya GIF görüntüsü değil.",
+      "invalidSignature": "Dosya desteklenen bir PNG, JPEG, JXL veya GIF resmi değil.",
       "oversize": "Görüntü izin verilen en büyük boyutu aşıyor.",
       "refused": "Görüntü eklenemedi.",
       "unsupportedFormat": "Bu görüntü biçimi ekleme için desteklenmiyor.",
@@ -1493,7 +1493,7 @@
     "preRestore": "Geri yükleme öncesi anlık görüntü",
     "namedVersion": "Adlandırılmış sürüm",
     "labelPlaceholder": "Sürüm adı girin…",
-    "labelInvalid": "Denetim karakterleri olmadan 1 ile 256 bayt arasında bir sürüm adı girin.",
+    "labelInvalid": "Kontrol karakterleri içermeyen 1 ila 256 karakter uzunluğunda bir sürüm adı girin.",
     "restoredNotice": "Sürüm geri yüklendi. Geri yükleme öncesi anlık görüntü kaydedildi."
   }
 }

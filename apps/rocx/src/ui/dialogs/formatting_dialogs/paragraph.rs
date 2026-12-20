@@ -38,7 +38,12 @@ pub(in super::super) fn build_paragraph_dialog(
                 cx,
                 &mut tab_body,
             );
-            tab_body.push(render_font_live_preview(&st.font, cat, cx));
+            tab_body.push(render_font_live_preview(
+                ws.state.session.fonts_arc(),
+                &st.font,
+                cat,
+                cx,
+            ));
         }
         ParagraphDialogTab::Tabs => {
             build_paragraph_tabs_tab(ws, weak.clone(), cat, cx, &mut tab_body);

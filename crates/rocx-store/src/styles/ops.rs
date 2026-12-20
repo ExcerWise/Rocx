@@ -59,6 +59,9 @@ pub struct StylePatch {
     pub p_pr: Option<Vec<OoxmlProperty>>,
     /// `None` keeps existing `<w:rPr>`; `Some(props)` replaces simple run properties.
     pub r_pr: Option<Vec<OoxmlProperty>>,
+    /// None preserves existing typography extensions.
+    #[serde(default)]
+    pub typography: Option<crate::StyleTypography>,
     /// `None` keeps existing `<w:pBdr>`; `Some(edges)` replaces it (empty removes `<w:pBdr>`).
     pub p_borders: Option<Vec<BorderEdgeWrite>>,
     /// `None` keeps existing `<w:tabs>`; `Some(stops)` replaces it (empty removes `<w:tabs>`).

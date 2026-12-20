@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Jezik vmesnika</string>
+    <string name="locale_scope">Poglobite jezik na</string>
+    <string name="locale_selection">Izbran tekst</string>
+    <string name="locale_document">Celoten dokument</string>
+    <string name="locale_find">Najdi</string>
+    <string name="locale_title">Jezik</string>
+    <string name="locale_no_proof">Ne preverjajte pravopisnih napak ali gramatike</string>
+    <string name="locale_apply">Uporabi</string>
+    <string name="locale_cancel">Prekliči</string>
+</resources>

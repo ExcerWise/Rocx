@@ -470,6 +470,9 @@ pub(super) fn render_simple_option_dropdown(
     }
 
     btn.dropdown_menu(move |mut menu: PopupMenu, _, _| {
+        if options.len() > 12 {
+            menu = menu.scrollable(true).max_h(px(360.0));
+        }
         for (opt_label, payload, checked) in &options {
             let d = Rc::clone(&menu_dispatch);
             let val = payload.clone();

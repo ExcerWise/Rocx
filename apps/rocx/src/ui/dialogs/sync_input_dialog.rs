@@ -338,6 +338,22 @@ pub(super) fn sync_input_to_dialog_state(
             h.media_ole.display_label = val;
             h.media_ole.validation_error = None;
         }
+        "cc.sample"
+            if h.content_control.validation_kind
+                == formatting_dialogs::ContentControlValidationKind::ZipCode
+                && h.content_control.postal_country.is_some() =>
+        {
+            let formatted = h
+                .content_control
+                .postal_country
+                .map(|c| c.format(&val))
+                .unwrap_or_else(|| val.clone());
+            if formatted != val {
+                h.set_input_text("cc.sample", &formatted, window, cx);
+            }
+            apply_content_control_input(&mut h.content_control, "cc.sample", formatted);
+            h.content_control.validation_error = None;
+        }
         k if k.starts_with("cc.") => {
             apply_content_control_input(&mut h.content_control, k, val);
             h.content_control.validation_error = None;

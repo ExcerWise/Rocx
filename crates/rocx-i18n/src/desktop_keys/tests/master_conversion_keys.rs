@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn master_conversion_keys_exist_sorted_and_localized_across_all_14_locales() {
+fn master_conversion_keys_exist_sorted_and_localized_across_all_locales() {
     const MASTER_CONVERSION_KEYS: &[&str] = &[
         "dialogs.convertMaster.addSplit",
         "dialogs.convertMaster.allPages",
@@ -194,7 +194,7 @@ fn master_conversion_keys_exist_sorted_and_localized_across_all_14_locales() {
 }
 
 #[test]
-fn multi_open_prompt_keys_exist_sorted_and_localized_across_all_14_locales() {
+fn multi_open_prompt_keys_exist_sorted_and_localized_across_all_locales() {
     const MULTI_OPEN_PROMPT_KEYS: &[&str] = &[
         "dialogs.multiOpenPrompt.createMasterButton",
         "dialogs.multiOpenPrompt.createdMasterBanner",
@@ -274,7 +274,7 @@ fn multi_open_prompt_keys_exist_sorted_and_localized_across_all_14_locales() {
 }
 
 #[test]
-fn master_template_batch_keys_exist_sorted_and_localized_across_all_14_locales() {
+fn master_template_batch_keys_exist_sorted_and_localized_across_all_locales() {
     const MASTER_TEMPLATE_KEYS: &[&str] = &[
         "desktop.masterApplyTemplateToAll",
         "dialogs.masterDocument.applyTemplate",

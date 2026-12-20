@@ -170,7 +170,9 @@ pub fn validate_frame_pr_property(prop: &OoxmlProperty) -> Result<(), StoreRejec
         match k.as_str() {
             "w" | "h" | "hSpace" | "vSpace" => {
                 let n = v.parse::<u32>().map_err(|_| {
-                    StoreRejection::InvalidArgs(format!("invalid non-negative integer for `framePr/@{k}`"))
+                    StoreRejection::InvalidArgs(format!(
+                        "invalid non-negative integer for `framePr/@{k}`"
+                    ))
                 })?;
                 if n > 31_680 {
                     return Err(StoreRejection::InvalidArgs(format!(
@@ -180,7 +182,9 @@ pub fn validate_frame_pr_property(prop: &OoxmlProperty) -> Result<(), StoreRejec
             }
             "x" | "y" => {
                 let n = v.parse::<i32>().map_err(|_| {
-                    StoreRejection::InvalidArgs(format!("invalid signed integer for `framePr/@{k}`"))
+                    StoreRejection::InvalidArgs(format!(
+                        "invalid signed integer for `framePr/@{k}`"
+                    ))
                 })?;
                 if !(-31_680..=31_680).contains(&n) {
                     return Err(StoreRejection::InvalidArgs(format!(
@@ -189,24 +193,52 @@ pub fn validate_frame_pr_property(prop: &OoxmlProperty) -> Result<(), StoreRejec
                 }
             }
             "hRule" if !matches!(v.as_str(), "auto" | "atLeast" | "exact") => {
-                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@hRule`: `{v}`")));
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "invalid `framePr/@hRule`: `{v}`"
+                )));
             }
-            "wrap" if !matches!(v.as_str(), "auto" | "around" | "notBeside" | "none" | "through" | "tight") => {
-                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@wrap`: `{v}`")));
+            "wrap"
+                if !matches!(
+                    v.as_str(),
+                    "auto" | "around" | "notBeside" | "none" | "through" | "tight"
+                ) =>
+            {
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "invalid `framePr/@wrap`: `{v}`"
+                )));
             }
             "hAnchor" | "vAnchor" if !matches!(v.as_str(), "text" | "margin" | "page") => {
-                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@{k}`: `{v}`")));
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "invalid `framePr/@{k}`: `{v}`"
+                )));
             }
-            "xAlign" if !matches!(v.as_str(), "left" | "center" | "right" | "inside" | "outside") => {
-                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@xAlign`: `{v}`")));
+            "xAlign"
+                if !matches!(
+                    v.as_str(),
+                    "left" | "center" | "right" | "inside" | "outside"
+                ) =>
+            {
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "invalid `framePr/@xAlign`: `{v}`"
+                )));
             }
-            "yAlign" if !matches!(v.as_str(), "inline" | "top" | "center" | "bottom" | "inside" | "outside") => {
-                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@yAlign`: `{v}`")));
+            "yAlign"
+                if !matches!(
+                    v.as_str(),
+                    "inline" | "top" | "center" | "bottom" | "inside" | "outside"
+                ) =>
+            {
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "invalid `framePr/@yAlign`: `{v}`"
+                )));
             }
             "anchorLock" if !matches!(v.as_str(), "0" | "1" | "true" | "false" | "on" | "off") => {
-                return Err(StoreRejection::InvalidArgs(format!("invalid `framePr/@anchorLock`: `{v}`")));
+                return Err(StoreRejection::InvalidArgs(format!(
+                    "invalid `framePr/@anchorLock`: `{v}`"
+                )));
             }
-            "dropCap" | "lines" | "hRule" | "wrap" | "hAnchor" | "vAnchor" | "xAlign" | "yAlign" | "anchorLock" => {}
+            "dropCap" | "lines" | "hRule" | "wrap" | "hAnchor" | "vAnchor" | "xAlign"
+            | "yAlign" | "anchorLock" => {}
             other => {
                 return Err(StoreRejection::InvalidArgs(format!(
                     "unsupported `framePr` attribute `{other}`"
@@ -215,6 +247,31 @@ pub fn validate_frame_pr_property(prop: &OoxmlProperty) -> Result<(), StoreRejec
         }
     }
     Ok(())
+}
+
+/// Extension properties on a style's run properties.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StyleTypography {
+    /// Word 2010 typography settings.
+    pub features: rocx_contracts::OpenTypeFeatureSettings,
+    /// Axis tags and decimal coordinates, preserving equality of style definitions.
+    pub axes: Vec<([u8; 4], String)>,
+}
+
+impl StyleTypography {
+    /// Convert stored decimal coordinates for shaping and validation.
+    pub fn coordinates(&self) -> Result<Vec<rocx_contracts::FontVariationCoord>, StoreRejection> {
+        self.axes
+            .iter()
+            .map(|(tag, value)| {
+                let value = value
+                    .parse()
+                    .map_err(|_| StoreRejection::InvalidArgs("Invalid axis coordinate".into()))?;
+                rocx_contracts::FontVariationCoord::new(*tag, value)
+                    .map_err(|e| StoreRejection::InvalidArgs(e.to_string()))
+            })
+            .collect()
+    }
 }
 
 /// Read/write representation of one `<w:style>` definition in `word/styles.xml`.
@@ -248,6 +305,9 @@ pub struct StyleDefinition {
     pub p_pr: Vec<OoxmlProperty>,
     /// Run formatting properties (`w:rPr`).
     pub r_pr: Vec<OoxmlProperty>,
+    /// OpenType and variable font extensions.
+    #[serde(default)]
+    pub typography: StyleTypography,
     /// Paragraph borders (`w:pPr/w:pBdr`).
     pub p_borders: Vec<BorderEdgeWrite>,
     /// Paragraph tab stops (`w:pPr/w:tabs`).
@@ -710,6 +770,15 @@ pub(crate) fn parse_style_element(elem: &OoxmlElement) -> Option<StyleDefinition
         semi_hidden: wml_child_on_off(elem, "semiHidden"),
         unhide_when_used: wml_child_on_off(elem, "unhideWhenUsed"),
         p_pr: parse_simple_wml_properties(ppr, &["pBdr", "tabs", "numPr", "pPrChange"]),
+        typography: rpr
+            .map(|r| StyleTypography {
+                features: crate::read_rpr_opentype(r),
+                axes: crate::read_rpr_variations(r)
+                    .into_iter()
+                    .map(|c| (c.tag, c.value.to_string()))
+                    .collect(),
+            })
+            .unwrap_or_default(),
         r_pr: parse_simple_wml_properties(rpr, &["rPrChange"]),
         p_borders: parse_p_borders(ppr),
         p_tabs: parse_p_tabs(ppr),
@@ -765,7 +834,8 @@ fn parse_opt_wml_bool_attr(elem: &OoxmlElement, attr: &str) -> Option<bool> {
 }
 
 fn parse_opt_wml_u32_attr(elem: &OoxmlElement, attr: &str) -> Option<u32> {
-    elem.wml_attr(attr).and_then(|v| v.trim().parse::<u32>().ok())
+    elem.wml_attr(attr)
+        .and_then(|v| v.trim().parse::<u32>().ok())
 }
 
 /// Reads `<w:latentStyles>` from `word/styles.xml`, if present.

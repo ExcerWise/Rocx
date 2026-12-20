@@ -575,7 +575,7 @@ pub(super) fn read_tar_header_block<R: Read>(
     while read_total < buf.len() {
         let n = reader
             .read(&mut buf[read_total..])
-            .map_err(|err| UpdateError::Parse(format!("failed reading tar header: {err}")))?;
+            .map_err(|err| UpdateError::Parse(format!("failed reading archive header: {err}")))?;
         if n == 0 {
             if read_total == 0 {
                 return Ok(false);
@@ -695,7 +695,7 @@ pub(super) fn write_tar_regular_file<R: Read>(
         let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
         let n = reader
             .read(&mut buf[..want])
-            .map_err(|err| UpdateError::Parse(format!("failed reading tar payload: {err}")))?;
+            .map_err(|err| UpdateError::Parse(format!("failed reading archive payload: {err}")))?;
         if n == 0 {
             return Err(UpdateError::Parse("truncated tar file payload".to_owned()));
         }

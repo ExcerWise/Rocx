@@ -12,6 +12,21 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("i18n") => {
+            let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/i18n.py");
+            match std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+                .arg(script)
+                .args(&args[1..])
+                .status()
+            {
+                Ok(status) if status.success() => ExitCode::SUCCESS,
+                Ok(_) => ExitCode::FAILURE,
+                Err(error) => {
+                    eprintln!("Could not run Python 3: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("android") => match android::run_android_cli(args[1..].iter().map(String::as_str)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

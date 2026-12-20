@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">インターフェイス言語</string>
+    <string name="locale_scope">言語の適用対象</string>
+    <string name="locale_selection">選択したテキスト</string>
+    <string name="locale_document">文書全体</string>
+    <string name="locale_find">検索</string>
+    <string name="locale_title">言語</string>
+    <string name="locale_no_proof">文字や文法をチェックしないでください。</string>
+    <string name="locale_apply">適用</string>
+    <string name="locale_cancel">キャンセル</string>
+</resources>

@@ -628,6 +628,16 @@ pub(super) fn apply_set_content_control_value(
 
     let pr_pair = find_sdt_pr(&sdt);
     let sdt_type = classify_sdt_type(pr_pair.map(|(_, e)| e));
+    let formatted;
+    let value = if let ContentControlValue::Text(text) = value
+        && let Some(rocx_contracts::FormValidationRule::PostalCode(country)) =
+            super::parse_sdt_form_props(&sdt).validation
+    {
+        formatted = ContentControlValue::Text(country.format(text));
+        &formatted
+    } else {
+        value
+    };
     if let ContentControlValue::PictureAltText(alt_text) = value {
         if !matches!(sdt_type, SdtTypeTag::Picture) {
             return Err(StoreRejection::InvalidOperation(

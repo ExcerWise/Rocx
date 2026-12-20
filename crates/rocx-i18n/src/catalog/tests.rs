@@ -20,10 +20,13 @@ fn partial_null_entries_fall_back_to_english_and_desktop_keys() {
     assert_eq!(cat.get("_dir"), None);
     assert_eq!(cat.get("toolbar.open"), Some("Open"));
     assert_eq!(cat.get("toolbar.save"), Some("Enregistrer personnalisé"));
-    assert_eq!(cat.get("desktop.chromeModeModern"), Some("Modern Ribbon"));
+    assert_eq!(
+        cat.get("desktop.chromeModeModern"),
+        catalog(Locale::Fr).get("desktop.chromeModeModern")
+    );
     assert_eq!(
         cat.translate("desktop.chromeModeClassic"),
-        "Classic Menus & Toolbars"
+        catalog(Locale::Fr).translate("desktop.chromeModeClassic")
     );
 }
 
@@ -318,5 +321,65 @@ fn odt_save_and_export_keys_resolve_cleanly_across_all_locales() {
             "formatted odtSave.body missing name in locale {}",
             locale.bcp47_tag()
         );
+    }
+}
+
+#[test]
+fn eu_region_matching_and_persistence() {
+    for (tag, locale) in [
+        ("pt", Locale::PtPt),
+        ("pt_PT.UTF-8", Locale::PtPt),
+        ("pt-BR", Locale::PtBr),
+        ("pt-Latn-BR", Locale::PtBr),
+        ("nl-BE", Locale::Nl),
+        ("sv-FI", Locale::Sv),
+        ("ga-IE", Locale::Ga),
+    ] {
+        assert_eq!(Locale::from_bcp47(tag), locale);
+    }
+    assert_eq!(serde_json::to_string(&Locale::PtBr).unwrap(), r#""PtBr""#);
+    for locale in Locale::choices() {
+        let saved = serde_json::to_string(&locale).unwrap();
+        assert_eq!(serde_json::from_str::<Locale>(&saved).unwrap(), locale);
+        assert!(!locale.native_name().is_empty());
+    }
+}
+
+#[test]
+fn eu_integer_plural_categories() {
+    for (locale, count, category) in [
+        (Locale::Ga, 7, "many"),
+        (Locale::Sl, 102, "two"),
+        (Locale::Mt, 0, "few"),
+        (Locale::Hr, 12, "other"),
+        (Locale::Lv, 11, "zero"),
+        (Locale::Lt, 22, "few"),
+        (Locale::Ro, 101, "few"),
+        (Locale::Sk, 3, "few"),
+        (Locale::PtPt, 0, "other"),
+        (Locale::PtBr, 0, "one"),
+    ] {
+        assert_eq!(cldr_plural_category(locale, count), category);
+    }
+}
+
+#[test]
+fn shipped_plural_messages_render_at_category_boundaries() {
+    for locale in Locale::ALL {
+        let messages = catalog(locale);
+        for key in catalog(Locale::En).keys() {
+            if !catalog(Locale::En).get(key).unwrap().contains(", plural,") {
+                continue;
+            }
+            for number in ["0", "1", "2", "3", "5", "7", "11", "21", "101", "102"] {
+                let output = messages
+                    .format(key, &[("count", number), ("total", number)])
+                    .unwrap();
+                assert!(
+                    !output.trim().is_empty() && !output.contains(['{', '}', '#']),
+                    "{locale} {key} {number}: {output}"
+                );
+            }
+        }
     }
 }

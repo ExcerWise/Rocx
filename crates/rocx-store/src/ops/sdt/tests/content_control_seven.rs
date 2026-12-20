@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn postal_control_round_trip() {
+    use rocx_contracts::{FormValidationRule, PostalCountry};
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let doc = format!(r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p/></w:body></w:document>"#);
+    let mut store = TreeDocumentStore::new(pkg_with_settings(&doc, &settings));
+    let anchor_id = store.index().paragraphs()[0];
+    for (rule, raw, expected) in [
+        (
+            FormValidationRule::PostalCode(PostalCountry::PT),
+            "1000001",
+            "1000-001",
+        ),
+        (
+            FormValidationRule::PostalCode(PostalCountry::NL),
+            "1012ab",
+            "1012 AB",
+        ),
+        (FormValidationRule::ZipCode, "1012ab", "1012ab"),
+    ] {
+        let sdt_id = store
+            .transact([TreeDocOp::InsertContentControl {
+                anchor_id,
+                range: None,
+                kind: ContentControlKind::PlainText,
+                alias: None,
+                tag: None,
+                lock: None,
+                insert_after: true,
+                placeholder: None,
+                tab_index: None,
+                required: true,
+                validation: Some(rule.clone()),
+            }])
+            .unwrap()
+            .created_nodes[0];
+        store
+            .transact([TreeDocOp::SetContentControlValue {
+                sdt_id,
+                value: ContentControlValue::Text(raw.into()),
+            }])
+            .unwrap();
+        let control = crate::ops::sdt::list_document_content_controls(store.package())
+            .into_iter()
+            .find(|c| c.sdt_id == sdt_id)
+            .unwrap();
+        assert_eq!(control.validation, Some(rule));
+        assert_eq!(control.current_value, expected);
+        assert_eq!(control.validation_error, None);
+    }
+}
+
+#[test]
 fn content_control_all_seven_kinds_validation_and_table_order_round_trip() {
     use std::time::Instant;
 

@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">שפת האינטראקציה</string>
+    <string name="locale_scope">החל שפה על</string>
+    <string name="locale_selection">טקסט נבחר</string>
+    <string name="locale_document">המסמך כולו</string>
+    <string name="locale_find">מצא</string>
+    <string name="locale_title">שפה</string>
+    <string name="locale_no_proof">אל תבדקו את השפה או את הגרפיקה</string>
+    <string name="locale_apply">החלה</string>
+    <string name="locale_cancel">ביטול</string>
+</resources>

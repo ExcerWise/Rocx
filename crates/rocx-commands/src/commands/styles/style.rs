@@ -561,6 +561,7 @@ pub(super) fn exec_style_create(
     if let Some(p_pr) = parse_opt_prop_list(map, "pPr", "p_pr")? {
         def.p_pr = p_pr;
     }
+    def.typography = parse_style_typography(map)?.unwrap_or_default();
     if let Some(r_pr) = parse_opt_prop_list(map, "rPr", "r_pr")? {
         def.r_pr = r_pr;
     }
@@ -625,6 +626,7 @@ pub(super) fn exec_style_modify(
         unhide_when_used: opt_bool(map, "unhideWhenUsed")?,
         p_pr: parse_opt_prop_list(map, "pPr", "p_pr")?,
         r_pr: parse_opt_prop_list(map, "rPr", "r_pr")?,
+        typography: parse_style_typography(map)?,
         p_borders: parse_opt_style_borders(map)?,
         p_tabs: parse_opt_style_tabs(map)?,
         p_num_pr: parse_opt_style_num_pr(map)?,
@@ -758,4 +760,15 @@ pub(super) fn parse_opt_border_writes(
     let parsed: Vec<TableBorderWrite> = serde_json::from_value(raw.clone())
         .map_err(|e| CommandError::BadRequest(format!("invalid {key}: {e}")))?;
     Ok(Some(parsed))
+}
+
+fn parse_style_typography(
+    map: &serde_json::Map<String, Value>,
+) -> Result<Option<rocx_store::StyleTypography>, CommandError> {
+    map.get("typography")
+        .map(|raw| {
+            serde_json::from_value(raw.clone())
+                .map_err(|e| CommandError::BadRequest(format!("invalid typography: {e}")))
+        })
+        .transpose()
 }

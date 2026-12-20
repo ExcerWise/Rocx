@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Interface Língua</string>
+    <string name="locale_scope">Aplicar idioma a</string>
+    <string name="locale_selection">Texto selecionado</string>
+    <string name="locale_document">Documento inteiro</string>
+    <string name="locale_find">Encontre</string>
+    <string name="locale_title">Língua</string>
+    <string name="locale_no_proof">Não confira a linguagem ou a gramática</string>
+    <string name="locale_apply">Aplicar</string>
+    <string name="locale_cancel">Cancelar</string>
+</resources>

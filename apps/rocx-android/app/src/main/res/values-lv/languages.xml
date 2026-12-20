@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">Saskarnes valoda</string>
+    <string name="locale_scope">Pārbaudīt valodu</string>
+    <string name="locale_selection">Izvēlēts teksts</string>
+    <string name="locale_document">Visā dokumentā</string>
+    <string name="locale_find">Atrast</string>
+    <string name="locale_title">Valoda</string>
+    <string name="locale_no_proof">Neaprobežot gramatiku vai ortogrāfiju</string>
+    <string name="locale_apply">Lietot</string>
+    <string name="locale_cancel">Atcelt</string>
+</resources>

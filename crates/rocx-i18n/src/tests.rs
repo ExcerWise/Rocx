@@ -40,8 +40,8 @@ fn extract_placeholder_vars(template: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn all_fifteen_locales_parse_with_zero_missing_keys_and_matching_placeholders() {
-    assert_eq!(Locale::ALL.len(), 15);
+fn all_locales_parse_with_zero_missing_keys_and_matching_placeholders() {
+    assert_eq!(Locale::ALL.len(), 34);
     assert_eq!(desktop_key_count(), DESKTOP_EN_KEYS.len());
 
     let en = catalog(Locale::En);
@@ -247,7 +247,7 @@ fn m7_review_compare_and_version_history_keys_are_localized() {
                 .get(key)
                 .unwrap_or_else(|| panic!("missing `{key}` in {locale:?}"));
             assert!(!val.trim().is_empty(), "empty `{key}` in {locale:?}");
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(
                     val, en_val,
                     "untranslated English stub for `{key}` in {locale:?}"
@@ -278,7 +278,7 @@ fn m8_compare_and_version_dialog_keys_are_localized() {
                 .get(key)
                 .unwrap_or_else(|| panic!("missing `{key}` in {locale:?}"));
             assert!(!val.trim().is_empty(), "empty `{key}` in {locale:?}");
-            if locale != Locale::En {
+            if locale != Locale::En && !crate::tests::shared_term(locale, key) {
                 assert_ne!(
                     val, en_val,
                     "untranslated English stub for `{key}` in {locale:?}"
@@ -415,4 +415,34 @@ fn runtime_locale_overlay_applies_to_translate_format_and_effective_direction() 
     assert!(runtime_locale_overlay(Locale::Fr).is_none());
     assert_eq!(base.effective_direction(), TextDirection::Ltr);
     assert_eq!(base.translate(&plain_key), original);
+}
+
+// Product names, units and cognates can be spelled identically. Match both
+// the specific message and language, so a new English copy still fails.
+pub(crate) fn shared_term(locale: Locale, key: &str) -> bool {
+    use std::collections::BTreeMap;
+    use std::sync::LazyLock;
+    static TERMS: LazyLock<BTreeMap<String, Vec<String>>> =
+        LazyLock::new(|| serde_json::from_str(include_str!("../shared-terms.json")).unwrap());
+    if key.starts_with("languageName.") {
+        return true;
+    }
+    TERMS
+        .get(key)
+        .is_some_and(|tags| tags.iter().any(|tag| tag == locale.bcp47_tag()))
+}
+
+#[test]
+fn page_setup_and_template_commands_are_translated() {
+    let english = catalog(Locale::En);
+    for locale in Locale::ALL.into_iter().filter(|loc| *loc != Locale::En) {
+        for key in [
+            "dialogs.pageSetup.columnsSection",
+            "dialogs.pageSetup.margins",
+            "desktop.fileNewFromTemplate",
+        ] {
+            let text = catalog(locale).get(key).expect("registered message");
+            assert_ne!(Some(text), english.get(key), "{locale}: {key}");
+        }
+    }
 }

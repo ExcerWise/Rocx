@@ -466,9 +466,9 @@ pub(super) use self::dropdown_menu_label::{
     input_control_full_width_disabled, option_pill, option_pill_with_icon,
     option_pill_with_icon_and_mnemonic, option_pill_with_mnemonic,
     radio_horizontal_for_narrow_pane, render_checkbox_line, render_checkbox_line_disabled,
-    render_dropdown_index_selector, render_dropdown_selector, render_dropdown_selector_disabled,
-    render_radio_selector, render_radio_selector_with_disabled, render_radio_selector_with_icons,
-    section_heading, vertical_align_icon,
+    render_dropdown_index_selector, render_dropdown_menu_with_label, render_dropdown_selector,
+    render_dropdown_selector_disabled, render_radio_selector, render_radio_selector_with_disabled,
+    render_radio_selector_with_icons, section_heading, vertical_align_icon,
 };
 #[cfg(test)]
 pub(super) use self::dropdown_menu_label::{

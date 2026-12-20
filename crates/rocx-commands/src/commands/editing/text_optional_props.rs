@@ -109,6 +109,65 @@ pub(super) fn resolve_insert_run_props(
     Ok(merge_pending_run_props(Some(&base), Some(extra)))
 }
 
+/// Compute the actual inserted text before calculating caret and undo offsets.
+pub(crate) fn postal_insertion(session: &EditorSession, text: &str) -> Option<String> {
+    use rocx_store::{inline_sdt_at_utf16, inline_sdt_start_utf16, parse_sdt_form_props};
+    if text.is_empty() || text.len() > 32 || !text.is_ascii() {
+        return None;
+    }
+    let story = session.selection().story();
+    let index = session.store().body().index();
+    if matches!(story, StoryScope::Body) && index.content_controls().is_empty() {
+        return None;
+    }
+    let ordered = session.ordered_selection();
+    let start = &ordered.start;
+    if start.paragraph_id != ordered.end.paragraph_id {
+        return None;
+    }
+    let para = session.find_part_element(&start.part_id, start.paragraph_id)?;
+    let offset = session.projected_to_final_caret(
+        story,
+        start.paragraph_id,
+        u32_to_usize(start.utf16_offset),
+    );
+    let (id, base) = if let Some(id) = inline_sdt_at_utf16(para, offset) {
+        (id, inline_sdt_start_utf16(para, id)?)
+    } else if matches!(story, StoryScope::Body) {
+        let mut id = start.paragraph_id;
+        loop {
+            id = index.parent_of(id)?;
+            if index.content_controls().contains(&id) {
+                break (id, 0);
+            }
+        }
+    } else {
+        (super::super::structure::active_sdt_id(session)?, 0)
+    };
+    let control = session.find_part_element(&start.part_id, id)?;
+    let Some(rocx_contracts::FormValidationRule::PostalCode(country)) =
+        parse_sdt_form_props(control).validation
+    else {
+        return None;
+    };
+    let pos = offset.checked_sub(base)?;
+    if pos > 8 {
+        return None;
+    }
+    let end = session.projected_to_final_caret(
+        story,
+        start.paragraph_id,
+        u32_to_usize(ordered.end.utf16_offset),
+    );
+    let current = project_final_paragraph_text(para);
+    let mut units = current.encode_utf16().skip(base);
+    let before = String::from_utf16(&units.by_ref().take(pos).collect::<Vec<_>>()).ok()?;
+    let next = units
+        .nth(end.checked_sub(offset)?)
+        .and_then(|u| char::from_u32(u.into()));
+    Some(country.format_insert(&before, text, next))
+}
+
 pub(super) fn insert_text_with_optional_props(
     session: &mut EditorSession,
     text: &str,
@@ -124,6 +183,8 @@ pub(super) fn insert_text_with_optional_props(
         return Ok((false, ordered.start.utf16_offset));
     }
 
+    let formatted = postal_insertion(session, text);
+    let text = formatted.as_deref().unwrap_or(text);
     let text_utf16 = text.encode_utf16().count();
     let pending = resolve_insert_run_props(session, &story, &ordered, text_utf16, extra_rpr)?;
     let (pending_opentype, pending_variations) = if text_utf16 > 0 {

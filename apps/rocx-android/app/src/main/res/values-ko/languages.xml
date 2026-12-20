@@ -1,0 +1,11 @@
+<resources>
+    <string name="locale_interface">인터페이스 언어</string>
+    <string name="locale_scope">언어 적용 대상</string>
+    <string name="locale_selection">선택한 텍스트</string>
+    <string name="locale_document">문서 전체</string>
+    <string name="locale_find">찾기</string>
+    <string name="locale_title">언어</string>
+    <string name="locale_no_proof">글쓰기 또는 문법을 확인하지 마십시오.</string>
+    <string name="locale_apply">적용</string>
+    <string name="locale_cancel">취소</string>
+</resources>
