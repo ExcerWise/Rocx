@@ -32,9 +32,11 @@ use crate::ui::splash::open_splash_and_handoff;
 use crate::ui::{AppWorkspaceView, WorkspaceRuntime, request_close_all_windows_or_quit};
 
 pub use rocx_app_core::edition::{
-    CommunityHooks, EditionActionCategory, EditionActionContext, EditionActionDescriptor,
-    EditionActionField, EditionActionOutcome, EditionFieldKind, EditionHooks,
-    EditionLicensePrompt, EditionSelectOption, EditionStatusBadge,
+    CommunityHooks, EditionActionCategory, EditionActionChrome, EditionActionCommand,
+    EditionActionContext, EditionActionDescriptor, EditionActionField, EditionActionMenu,
+    EditionActionOutcome, EditionActionResult, EditionActionResultItem, EditionFieldKind,
+    EditionHooks, EditionLicensePrompt, EditionResultAction, EditionSelectOption,
+    EditionStatusBadge,
 };
 
 actions!(rocx_app, [Quit]);

@@ -128,6 +128,32 @@ fn sample_descriptor() -> EditionActionDescriptor {
 }
 
 #[test]
+fn long_questionnaire_maps_every_input_and_clears_previous_answers() {
+    let mut form = sample_descriptor();
+    let field = form.fields[0].clone();
+    form.fields = (0..16)
+        .map(|index| EditionActionField {
+            id: format!("input-{index}"),
+            ..field.clone()
+        })
+        .collect();
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(form);
+    for index in 0..16 {
+        dialog.set_text_slot(index, format!("value-{index}"));
+    }
+    let bindings = dialog.text_slot_bindings();
+    assert_eq!(bindings.len(), 16);
+    for (index, (key, id, value, _)) in bindings.into_iter().enumerate() {
+        assert_eq!(key, format!("edition.field.{index}"));
+        assert_eq!(id, format!("input-{index}"));
+        assert_eq!(value, format!("value-{index}"));
+    }
+    dialog.open(sample_descriptor());
+    assert!(!dialog.values.contains_key("input-15"));
+}
+
+#[test]
 fn open_validate_text_slots_and_execute_roundtrip() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -246,4 +272,215 @@ fn execute_edition_action_state_updates_window_status_banner() {
         Some(library.selected_paths.iter().cloned().collect())
     );
     assert_eq!(dialog.result_message.as_deref(), Some("Filtered"));
+}
+
+#[test]
+fn chrome_field_visibility_and_icon_mapping() {
+    use super::{action_chrome_icon, active_operation_value, should_render_field};
+    use crate::launcher::{EditionActionChrome, EditionActionCommand, EditionActionMenu};
+
+    let chrome = EditionActionChrome {
+        operation_field_id: "mode".to_owned(),
+        date_fields: vec!["due".to_owned()],
+        menus: vec![EditionActionMenu {
+            id: "org".to_owned(),
+            label: "Organize".to_owned(),
+            items: vec![
+                EditionActionCommand {
+                    value: "a".to_owned(),
+                    label: "Mode A".to_owned(),
+                    toolbar_label: Some("A".to_owned()),
+                    icon: "search".to_owned(),
+                    separator_before: false,
+                    run_immediately: false,
+                    visible_fields: vec!["output".to_owned()],
+                    submit_label: Some("Run A".to_owned()),
+                },
+                EditionActionCommand {
+                    value: "b".to_owned(),
+                    label: "Mode B".to_owned(),
+                    toolbar_label: None,
+                    icon: "unknown".to_owned(),
+                    separator_before: true,
+                    run_immediately: true,
+                    visible_fields: Vec::new(),
+                    submit_label: None,
+                },
+            ],
+        }],
+    };
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(sample_descriptor());
+    assert_eq!(active_operation_value(&chrome, &dialog), "a");
+    let cmd_a = chrome.find_command("a").unwrap();
+    assert!(!should_render_field("mode", Some(&chrome), Some(cmd_a)));
+    assert!(should_render_field("output", Some(&chrome), Some(cmd_a)));
+    assert!(!should_render_field("secret", Some(&chrome), Some(cmd_a)));
+    assert!(should_render_field("secret", None, None));
+
+    dialog.set_value("mode", "b".to_owned());
+    assert_eq!(active_operation_value(&chrome, &dialog), "b");
+    let cmd_b = chrome.find_command("b").unwrap();
+    assert!(!should_render_field("output", Some(&chrome), Some(cmd_b)));
+    // Text slot indices remain stable across visibility filtering.
+    assert_eq!(dialog.text_slot_bindings()[1].1, "secret");
+
+    assert_eq!(
+        action_chrome_icon("search"),
+        gpui_kit::assets::IconName::Search
+    );
+    assert_eq!(
+        action_chrome_icon("rename"),
+        gpui_kit::assets::IconName::Pencil
+    );
+    assert_eq!(
+        action_chrome_icon("nonexistent"),
+        gpui_kit::assets::IconName::CircleDot
+    );
+    assert!(chrome.is_date_field("due"));
+    assert!(!chrome.is_date_field("output"));
+}
+
+#[test]
+fn refresh_descriptor_updates_select_options_and_resets_removed_value() {
+    let mut dialog = EditionActionDialogState::default();
+    dialog.open(sample_descriptor());
+    dialog.set_value("mode", "b".to_owned());
+    dialog.set_value("output", "keep.pdf".to_owned());
+    dialog.result_message = Some("Done".to_owned());
+
+    let mut refreshed = sample_descriptor();
+    let mode_field = refreshed
+        .fields
+        .iter_mut()
+        .find(|f| f.id == "mode")
+        .unwrap();
+    mode_field.kind = EditionFieldKind::Select {
+        options: vec![EditionSelectOption {
+            value: "a".to_owned(),
+            label: "Mode A".to_owned(),
+        }],
+    };
+    dialog.refresh_descriptor(refreshed);
+    assert_eq!(dialog.values.get("mode").map(String::as_str), Some("a"));
+    assert_eq!(
+        dialog.values.get("output").map(String::as_str),
+        Some("keep.pdf")
+    );
+    assert_eq!(dialog.result_message.as_deref(), Some("Done"));
+}
+
+#[test]
+fn result_items_support_selection_category_filtering_and_row_actions() {
+    use crate::launcher::{EditionActionResult, EditionActionResultItem, EditionResultAction};
+
+    struct RichHooks {
+        fail_row: bool,
+    }
+    impl EditionHooks for RichHooks {
+        fn ui_actions(
+            &self,
+            _session: &EditorSession,
+            _profile: &ProfilePaths,
+        ) -> Vec<EditionActionDescriptor> {
+            vec![sample_descriptor()]
+        }
+        fn execute_ui_action_result(
+            &self,
+            _action_id: &str,
+            ctx: EditionActionContext<'_>,
+        ) -> Result<EditionActionResult, String> {
+            if self.fail_row && ctx.values.get("op").map(String::as_str) == Some("jump") {
+                return Err("outdated finding".to_owned());
+            }
+            let op = ctx.values.get("op").cloned().unwrap_or_default();
+            let items = vec![
+                EditionActionResultItem {
+                    id: "0-1".to_owned(),
+                    badge: "WARNING".to_owned(),
+                    tone: "warning".to_owned(),
+                    title: "style.heading-level".to_owned(),
+                    location: "word/document.xml · ¶1".to_owned(),
+                    message: "Skipped heading".to_owned(),
+                    evidence: Some("Intro".to_owned()),
+                    category: Some("style".to_owned()),
+                    category_label: Some("Styles".to_owned()),
+                    actions: vec![EditionResultAction {
+                        label: "Jump to".to_owned(),
+                        values: BTreeMap::from([("op".to_owned(), "jump".to_owned())]),
+                        primary: false,
+                        reveal_selection: true,
+                        jump_to_page: None,
+                    }],
+                },
+                EditionActionResultItem {
+                    id: "0-2".to_owned(),
+                    badge: "INFO".to_owned(),
+                    tone: "info".to_owned(),
+                    title: "privacy.metadata".to_owned(),
+                    location: "Document".to_owned(),
+                    message: "Review metadata".to_owned(),
+                    evidence: None,
+                    category: Some("privacy".to_owned()),
+                    category_label: Some("Privacy".to_owned()),
+                    actions: Vec::new(),
+                },
+            ];
+            Ok(EditionActionResult {
+                outcome: EditionActionOutcome {
+                    status_message: format!("ok:{op}"),
+                    details: Vec::new(),
+                    updated_docx_bytes: None,
+                },
+                items,
+            })
+        }
+    }
+
+    let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-ea-rich"));
+    let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+    let mut dialog = EditionActionDialogState::default();
+    let mut desc = sample_descriptor();
+    desc.fields.clear();
+    dialog.open(desc);
+    dialog.execute(&RichHooks { fail_row: false }, &mut session, &profile, None).unwrap();
+    assert_eq!(dialog.result_items.len(), 2);
+    assert_eq!(
+        dialog.result_category_summaries(),
+        vec![
+            ("style".to_owned(), "Styles".to_owned(), 1),
+            ("privacy".to_owned(), "Privacy".to_owned(), 1),
+        ]
+    );
+    dialog.toggle_result_category("style");
+    assert_eq!(dialog.visible_result_items().len(), 1);
+    dialog.toggle_result_category("style");
+    assert_eq!(dialog.visible_result_items().len(), 2);
+    dialog.select_result_item("missing");
+    assert!(dialog.selected_result_id.is_none());
+    dialog.select_result_item("0-1");
+    assert_eq!(dialog.selected_result_id.as_deref(), Some("0-1"));
+
+    // Row action merges overrides without mutating base dialog values.
+    let overrides = BTreeMap::from([("op".to_owned(), "jump".to_owned())]);
+    let out = dialog
+        .execute_result_action("0-2", &overrides, &RichHooks { fail_row: false }, &mut session, &profile)
+        .unwrap();
+    assert_eq!(out.status_message, "ok:jump");
+    assert_eq!(dialog.selected_result_id.as_deref(), Some("0-2"));
+    assert!(!dialog.values.contains_key("op"));
+
+    // Row action error keeps existing list visible so user can inspect again or pick another item.
+    assert!(
+        dialog
+            .execute_result_action("0-1", &overrides, &RichHooks { fail_row: true }, &mut session, &profile)
+            .is_err()
+    );
+    assert_eq!(dialog.validation_error.as_deref(), Some("outdated finding"));
+    assert_eq!(dialog.result_items.len(), 2);
+
+    // Primary execution error clears stale rows.
+    dialog.clear_results_on_error("blocked".to_owned());
+    assert!(dialog.result_items.is_empty());
+    assert!(dialog.selected_result_id.is_none());
 }

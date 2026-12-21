@@ -95,6 +95,76 @@ pub struct EditionActionDescriptor {
     pub fields: Vec<EditionActionField>,
 }
 
+/// Single command entry shown in a dialog menu bar and optionally pinned to its toolbar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionActionCommand {
+    /// Value written into [`EditionActionChrome::operation_field_id`] when selected.
+    pub value: String,
+    /// Full label shown in the menu and as the active mode heading.
+    pub label: String,
+    /// Optional concise label that pins this command to the dialog toolbar.
+    pub toolbar_label: Option<String>,
+    /// Semantic icon key resolved by the desktop renderer (for example `"search"` or `"save"`).
+    pub icon: String,
+    /// Insert a visual separator before this item in its dropdown menu.
+    pub separator_before: bool,
+    /// Execute immediately when chosen from the menu or toolbar (for zero-input actions).
+    pub run_immediately: bool,
+    /// Field IDs visible when this command is active.
+    pub visible_fields: Vec<String>,
+    /// Optional contextual label for the primary submit button.
+    pub submit_label: Option<String>,
+}
+
+/// Logical group of commands rendered as one dropdown menu inside the action dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionActionMenu {
+    /// Stable menu element identifier suffix.
+    pub id: String,
+    /// Short top-level menu bar title (for example `"Organize"`).
+    pub label: String,
+    /// Ordered commands inside this dropdown menu.
+    pub items: Vec<EditionActionCommand>,
+}
+
+/// Optional in-dialog menu bar, toolbar, and per-mode field visibility configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionActionChrome {
+    /// Identifier of the [`EditionActionField`] updated when a menu/toolbar command is picked.
+    pub operation_field_id: String,
+    /// Ordered menus rendered across the dialog menu bar.
+    pub menus: Vec<EditionActionMenu>,
+    /// Field IDs backed by a calendar date picker (`YYYY-MM-DD`) in addition to raw text.
+    pub date_fields: Vec<String>,
+}
+
+impl EditionActionChrome {
+    /// Finds the command matching `value`, if present in any menu.
+    #[must_use]
+    pub fn find_command(&self, value: &str) -> Option<&EditionActionCommand> {
+        self.menus
+            .iter()
+            .flat_map(|menu| menu.items.iter())
+            .find(|item| item.value == value)
+    }
+
+    /// Returns all commands pinned to the toolbar in menu declaration order.
+    #[must_use]
+    pub fn toolbar_commands(&self) -> Vec<&EditionActionCommand> {
+        self.menus
+            .iter()
+            .flat_map(|menu| menu.items.iter())
+            .filter(|item| item.toolbar_label.is_some())
+            .collect()
+    }
+
+    /// Returns `true` when `field_id` should render with a calendar date picker (`YYYY-MM-DD`).
+    #[must_use]
+    pub fn is_date_field(&self, field_id: &str) -> bool {
+        self.date_fields.iter().any(|id| id == field_id)
+    }
+}
+
 /// Compact indicator chip contributed to the status bar by [`EditionHooks`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditionStatusBadge {
@@ -127,6 +197,55 @@ pub struct EditionActionOutcome {
     pub details: Vec<String>,
     /// Optional updated `.docx`/`.dotx` package bytes to reload into the active session.
     pub updated_docx_bytes: Option<Vec<u8>>,
+}
+
+/// Optional row-level follow-up action rendered on an [`EditionActionResultItem`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionResultAction {
+    /// Button label (for example `"Jump to"` or `"Apply Heading1"`).
+    pub label: String,
+    /// Field overrides merged into dialog values when executing this action.
+    pub values: BTreeMap<String, String>,
+    /// Render with primary emphasis instead of outline style.
+    pub primary: bool,
+    /// Scroll the workspace viewport to reveal the active editor selection after success.
+    pub reveal_selection: bool,
+    /// Optional one-based page number to jump to directly after executing.
+    pub jump_to_page: Option<usize>,
+}
+
+/// Structured selectable row rendered in the edition action dialog's results list.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionActionResultItem {
+    /// Stable identifier within the current result set (for row selection tracking).
+    pub id: String,
+    /// Short uppercase badge text (for example `"WARNING"`, `"ERROR"`, `"INFO"`, `"SKIP"`).
+    pub badge: String,
+    /// Semantic badge tone key (`"error"`, `"warning"`, `"info"`, or `"muted"`).
+    pub tone: String,
+    /// Primary row title (for example a rule identifier).
+    pub title: String,
+    /// Right-aligned location label (for example story/paragraph or page).
+    pub location: String,
+    /// Main explanatory message line.
+    pub message: String,
+    /// Optional quoted passage excerpt or evidence snippet.
+    pub evidence: Option<String>,
+    /// Optional category key used to build summary filter chips.
+    pub category: Option<String>,
+    /// Optional display label for [`Self::category`].
+    pub category_label: Option<String>,
+    /// Optional row-level action buttons (for example `"Jump to"` or `"Apply Heading1"`).
+    pub actions: Vec<EditionResultAction>,
+}
+
+/// Combined outcome and optional structured result rows returned by [`EditionHooks::execute_ui_action_result`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditionActionResult {
+    /// Standard outcome summary, detail lines, and optional updated document bytes.
+    pub outcome: EditionActionOutcome,
+    /// Optional structured, selectable rows rendered instead of plain `details` text lines.
+    pub items: Vec<EditionActionResultItem>,
 }
 
 /// Optional activation prompt descriptor returned by [`EditionHooks::about_license_prompt`]
@@ -217,6 +336,26 @@ pub trait EditionHooks: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Populate document-specific fields once, when the desktop opens the form.
+    fn prepare_ui_action(&self, _session: &EditorSession, _action: &mut EditionActionDescriptor) {}
+
+    /// Localized heading for a form's result section.
+    fn action_details_heading(&self, session: &EditorSession, id: &str) -> &'static str {
+        self.library_action(session)
+            .filter(|entry| entry.id == id)
+            .map_or("Details", |entry| entry.details)
+    }
+
+    /// Optional in-dialog menu bar and toolbar chrome for multi-operation action forms.
+    fn action_chrome(&self, _session: &EditorSession, _id: &str) -> Option<EditionActionChrome> {
+        None
+    }
+
+    /// Returns `true` when opening `id` should run the action immediately to populate results.
+    fn auto_run_ui_action(&self, _session: &EditorSession, _id: &str) -> bool {
+        false
+    }
+
     /// Returns the subset of interactive actions also offered in the Classic Tools menu.
     /// The desktop resolves the action ID against live UI actions again on activation.
     fn tools_menu_actions(&self, _session: &EditorSession) -> Vec<EditionActionDescriptor> {
@@ -254,6 +393,18 @@ pub trait EditionHooks: Send + Sync + 'static {
         _ctx: EditionActionContext<'_>,
     ) -> Result<EditionActionOutcome, String> {
         Err("edition action is not supported in this build".to_owned())
+    }
+
+    /// Executes an interactive action and optionally returns structured, selectable result rows.
+    fn execute_ui_action_result(
+        &self,
+        action_id: &str,
+        ctx: EditionActionContext<'_>,
+    ) -> Result<EditionActionResult, String> {
+        Ok(EditionActionResult {
+            outcome: self.execute_ui_action(action_id, ctx)?,
+            items: Vec::new(),
+        })
     }
 }
 

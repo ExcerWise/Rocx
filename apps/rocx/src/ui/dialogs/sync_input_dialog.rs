@@ -684,14 +684,15 @@ pub(super) fn sync_input_to_dialog_state(
                 val,
             );
         }
-        "edition.field.0" => h.edition_action.set_text_slot(0, val),
-        "edition.field.1" => h.edition_action.set_text_slot(1, val),
-        "edition.field.2" => h.edition_action.set_text_slot(2, val),
-        "edition.field.3" => h.edition_action.set_text_slot(3, val),
-        "edition.field.4" => h.edition_action.set_text_slot(4, val),
-        "edition.field.5" => h.edition_action.set_text_slot(5, val),
-        "edition.field.6" => h.edition_action.set_text_slot(6, val),
-        "edition.field.7" => h.edition_action.set_text_slot(7, val),
+        k if k.starts_with("edition.field.") => {
+            if let Some(slot) = edition_action_dialog::EDITION_ACTION_INPUT_KEYS
+                .iter()
+                .position(|&input| input == k)
+            {
+                h.edition_action.set_text_slot(slot, val);
+                cx.notify();
+            }
+        }
         "about.license_paste" => {
             h.about.license_paste_text = val;
             h.about.error_message = None;

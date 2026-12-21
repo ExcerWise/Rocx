@@ -70,6 +70,8 @@ pub(crate) struct DialogHost {
     pub(crate) workspace_window_handle: Option<AnyWindowHandle>,
     pub(crate) workspace_window_bounds: Option<Bounds<gpui_kit::Pixels>>,
     pub(crate) inputs: BTreeMap<&'static str, Entity<InputState>>,
+    pub(crate) date_pickers:
+        BTreeMap<String, Entity<gpui_kit::component::date_picker::DatePickerState>>,
     pub(crate) _subs: Vec<Subscription>,
     pub(crate) pending_gpu_drops: Vec<Arc<RenderImage>>,
     pub(crate) syncing_image_dimensions: bool,
