@@ -204,7 +204,7 @@ fn signed_mobile_license_limits_actions_and_preserves_managed_policy_after_resta
     let license = |expiry| serde_json::to_vec(&sign_license_file(LicenseClaims {
         schema_version: 1, license_id: "ROCX-MOBILE-0001".into(), customer: "Mobile".into(),
         seats: 1, modules: vec!["pro.enterprise-policy".into()],
-        issued_at_utc: "2025-01-01T00:00:00Z".into(), expires_at_utc: expiry,
+        issued_at_utc: "2025-01-01T00:00:00Z".into(), expires_at_utc: expiry, tier: None,
     }, "test", &key).unwrap()).unwrap();
     let runtime = start();
     assert!(runtime.install_license_bytes(license(Some("2025-02-01T00:00:00Z".into()))).is_err());
