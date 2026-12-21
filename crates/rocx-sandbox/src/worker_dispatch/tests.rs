@@ -71,7 +71,7 @@ fn handle_import_with_registry_contains_codec_panics() {
     match resp {
         WorkerResponse::Err(err) => {
             assert!(err.panicked);
-            assert!(err.message.contains("panicked"));
+            assert_eq!(err.message, "sandbox failed while decoding document");
         }
         other => panic!("expected panicked Err payload, got {other:?}"),
     }

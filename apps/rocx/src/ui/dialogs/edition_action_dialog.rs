@@ -959,6 +959,8 @@ fn render_detail_line(line: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+const ISO_DATE_FORMAT: &str = "%Y-%m-%d";
+
 fn ensure_date_picker(
     ws: &mut AppWorkspaceView,
     field_id: &str,
@@ -967,12 +969,12 @@ fn ensure_date_picker(
     cx: &mut Context<AppWorkspaceView>,
 ) {
     if !ws.dialog_host.date_pickers.contains_key(field_id) {
-        let picker = cx.new(|p_cx| DatePickerState::new(window, p_cx).date_format("%Y-%m-%d"));
+        let picker = cx.new(|p_cx| DatePickerState::new(window, p_cx).date_format(ISO_DATE_FORMAT));
         let fid = field_id.to_owned();
         let sub = cx.subscribe_in(&picker, window, move |view, _, ev: &DatePickerEvent, _, view_cx| {
             let DatePickerEvent::Change(dt) = ev;
             let formatted = dt
-                .format("%Y-%m-%d")
+                .format(ISO_DATE_FORMAT)
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             view.dialog_host
