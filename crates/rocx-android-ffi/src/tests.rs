@@ -56,10 +56,22 @@ fn unique_temp_dir(label: &str) -> std::path::PathBuf {
 #[test]
 fn runtime_document_editing_ime_and_render_work() {
     let dir = unique_temp_dir("edit");
+    #[cfg(not(feature = "pro"))]
     let runtime = AndroidAppRuntime::new(
         dir.to_string_lossy().into_owned(),
         Box::<TestTransport>::default(),
         None,
+    )
+    .expect("runtime initializes");
+    #[cfg(feature = "pro")]
+    let runtime = AndroidAppRuntime::new_with_hooks(
+        dir.to_string_lossy().into_owned(),
+        Box::<TestTransport>::default(),
+        None,
+        Arc::new(
+            rocx_pro_core::ProEditionHooks::from_license_startup()
+                .with_license_path(dir.join("license.rocxlic")),
+        ),
     )
     .expect("runtime initializes");
 
