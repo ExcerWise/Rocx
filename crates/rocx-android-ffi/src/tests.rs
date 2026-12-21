@@ -14,7 +14,10 @@ use super::{
 use crate::bitmap_jni::copy_rgba_tile_into_slice;
 use crate::error::AndroidFfiError;
 
-struct TestTransport;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Default)]
+struct TestTransport(Arc<AtomicUsize>);
 
 impl AndroidSandboxTransport for TestTransport {
     fn execute_request(
@@ -25,6 +28,7 @@ impl AndroidSandboxTransport for TestTransport {
         _max_memory_bytes: u64,
         _max_response_bytes: u64,
     ) -> Result<Vec<u8>, AndroidFfiError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
         process_worker_frame(request_frame)
     }
 }
@@ -52,10 +56,22 @@ fn unique_temp_dir(label: &str) -> std::path::PathBuf {
 #[test]
 fn runtime_document_editing_ime_and_render_work() {
     let dir = unique_temp_dir("edit");
+    #[cfg(not(feature = "pro"))]
     let runtime = AndroidAppRuntime::new(
         dir.to_string_lossy().into_owned(),
-        Box::new(TestTransport),
+        Box::<TestTransport>::default(),
         None,
+    )
+    .expect("runtime initializes");
+    #[cfg(feature = "pro")]
+    let runtime = AndroidAppRuntime::new_with_hooks(
+        dir.to_string_lossy().into_owned(),
+        Box::<TestTransport>::default(),
+        None,
+        Arc::new(
+            rocx_pro_core::ProEditionHooks::from_license_startup()
+                .with_license_path(dir.join("license.rocxlic")),
+        ),
     )
     .expect("runtime initializes");
 
@@ -72,7 +88,7 @@ fn runtime_document_editing_ime_and_render_work() {
     {
         assert_eq!(edition.id, "pro");
         assert!(!edition.is_community);
-        assert!(!runtime.about_info_lines().is_empty());
+        assert!(runtime.about_info_lines().is_empty());
         assert!(runtime.about_license_prompt().is_some());
         assert!(runtime.install_license_bytes(b"lic".to_vec()).is_err());
     }
@@ -102,16 +118,15 @@ fn runtime_document_editing_ime_and_render_work() {
     #[cfg(feature = "pro")]
     {
         assert!(
-            !runtime
+            runtime
                 .status_badges(Arc::clone(&blank))
                 .expect("badges")
                 .is_empty()
         );
-        assert_eq!(runtime.ui_actions(&blank).expect("ui_actions").len(), 5);
-        let out = runtime
-            .execute_ui_action(&blank, "pro.audit_summary".to_owned(), "{}".to_owned())
-            .expect("audit summary");
-        assert!(out.status_message.contains("Compliance summary"));
+        assert!(runtime.ui_actions(&blank).expect("ui_actions").is_empty());
+        for action in ["pro.signing.sign_document", "pro.crypto.encrypt_export"] {
+            assert!(runtime.execute_ui_action(&blank, action.to_owned(), "{}".to_owned()).is_err());
+        }
     }
     assert!(!blank.page_metrics().expect("metrics").is_empty());
 
@@ -196,10 +211,11 @@ fn runtime_document_editing_ime_and_render_work() {
 #[test]
 fn runtime_policy_save_export_recovery_and_reopen_work() {
     let dir = unique_temp_dir("policy");
+    let requests = Arc::new(AtomicUsize::new(0));
     let events = Arc::new(Mutex::new(Vec::new()));
     let runtime = AndroidAppRuntime::new(
         dir.to_string_lossy().into_owned(),
-        Box::new(TestTransport),
+        Box::new(TestTransport(Arc::clone(&requests))),
         Some(Box::new(TestAuditSink {
             events: Arc::clone(&events),
         })),
@@ -258,6 +274,7 @@ fn runtime_policy_save_export_recovery_and_reopen_work() {
             false,
         )
         .expect("reopen via sandbox transport");
+    assert!(requests.load(Ordering::Relaxed) > 0, "Android transport was bypassed");
     assert_eq!(
         reopened
             .active_paragraph_text()
@@ -271,7 +288,7 @@ fn runtime_policy_save_export_recovery_and_reopen_work() {
 
 #[test]
 fn process_worker_frame_and_validation_errors_are_enforced() {
-    let err = AndroidAppRuntime::new(String::new(), Box::new(TestTransport), None)
+    let err = AndroidAppRuntime::new(String::new(), Box::<TestTransport>::default(), None)
         .err()
         .expect("empty files_dir rejected");
     assert!(matches!(err, AndroidFfiError::InvalidInput { .. }));
@@ -316,7 +333,7 @@ fn phase2_runtime_and_document_handle_exports_work_end_to_end() {
     let dir = unique_temp_dir("phase2");
     let runtime = AndroidAppRuntime::new(
         dir.to_string_lossy().into_owned(),
-        Box::new(TestTransport),
+        Box::<TestTransport>::default(),
         None,
     )
     .expect("runtime");

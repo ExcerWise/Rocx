@@ -22,6 +22,83 @@ fn make_span(text: &str, x0: f64, x1: f64, y: f64, fs: f64, bold: bool) -> Extra
 }
 
 #[test]
+fn tiny_margin_credits_do_not_create_a_borderless_table() {
+    let mut spans = Vec::new();
+    for y in [100.0, 115.0, 130.0] {
+        spans.push(make_span("L", 70.0, 74.0, y, 5.5, false));
+        spans.push(make_span("center text", 110.0, 270.0, y, 10.0, false));
+        spans.push(make_span("AR", 400.0, 408.0, y, 5.5, false));
+    }
+    let page = ExtractedPage {
+        page_index: 0, width_pt: 612.0, height_pt: 792.0, spans,
+        rules: vec![], images: vec![],
+    };
+    let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
+    assert!(!doc.blocks.iter().any(|b| matches!(b, DocBlock::Table(_))));
+}
+
+#[test]
+fn narrow_code_columns_do_not_reorder_entries() {
+    let mut spans = Vec::new();
+    for (y, code, name) in [(100.0, "A,B", "First entry"), (116.0, "C,D", "Second entry")] {
+        spans.push(make_span(code, 72.0, 90.0, y, 10.0, false));
+        spans.push(make_span(name, 132.0, 272.0, y, 10.0, false));
+    }
+    let page = ExtractedPage {
+        page_index: 0, width_pt: 612.0, height_pt: 792.0, spans,
+        rules: vec![], images: vec![],
+    };
+    let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
+    let text = doc.blocks.iter().filter_map(|block| match block {
+        DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+        _ => None,
+    }).collect::<Vec<_>>().join(" ");
+    assert_eq!(text, "A,B First entry C,D Second entry");
+}
+
+#[test]
+fn isolated_margin_labels_stay_with_their_entries() {
+    let page = ExtractedPage {
+        page_index: 0, width_pt: 612.0, height_pt: 792.0,
+        spans: vec![
+            make_span("A", 72.0, 76.0, 100.0, 6.0, false),
+            make_span("First", 112.0, 152.0, 105.0, 11.0, false),
+            make_span("B", 72.0, 76.0, 118.0, 6.0, false),
+            make_span("Second", 112.0, 162.0, 123.0, 11.0, false),
+            make_span("C", 72.0, 76.0, 136.0, 6.0, false),
+            make_span("Third", 112.0, 152.0, 141.0, 11.0, false),
+        ],
+        rules: vec![], images: vec![],
+    };
+    let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
+    let text = doc.blocks.iter().filter_map(|block| match block {
+        DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+        _ => None,
+    }).collect::<Vec<_>>().join(" ");
+    assert_eq!(text, "A First B Second C Third");
+}
+
+#[test]
+fn centered_lines_between_left_aligned_paragraphs_are_not_columns() {
+    let page = ExtractedPage {
+        page_index: 0, width_pt: 612.0, height_pt: 792.0,
+        spans: vec![
+            make_span("Before", 72.0, 130.0, 100.0, 12.0, false),
+            make_span("Middle", 260.0, 330.0, 116.0, 12.0, false),
+            make_span("Center", 260.0, 330.0, 132.0, 12.0, false),
+            make_span("After", 72.0, 130.0, 148.0, 12.0, false),
+        ],
+        rules: vec![], images: vec![],
+    };
+    let doc = reconstruct_document(&[page], &CancellationToken::new()).unwrap();
+    let text = doc.blocks.iter().filter_map(|block| match block {
+        DocBlock::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+        _ => None,
+    }).collect::<Vec<_>>().join(" ");
+    assert_eq!(text, "Before Middle Center After");
+}
+
+#[test]
 fn preserves_two_column_reading_order_and_reconstructs_word_spaces() {
     let page = ExtractedPage {
         page_index: 0,

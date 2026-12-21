@@ -419,6 +419,26 @@ pub(super) fn apply_split_outcome(
     })
 }
 
+fn continues_latin_token(left: char, right: char) -> bool {
+    if left.is_whitespace() || right.is_whitespace() {
+        return false;
+    }
+    (left.is_ascii_uppercase() && right.is_ascii_uppercase())
+        || matches!(right, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '’' | '—')
+        || matches!(left, '(' | '[' | '‘' | '—')
+}
+
+#[cfg(test)]
+#[test]
+fn styling_changes_do_not_split_words_or_attached_punctuation() {
+    for pair in [('A', 'P'), ('n', ','), ('(', 'T'), ('e', '—')] {
+        assert!(continues_latin_token(pair.0, pair.1));
+    }
+    assert!(!continues_latin_token(' ', 'A'));
+    assert!(!continues_latin_token('A', ' '));
+    assert!(!continues_latin_token('-', 'x'));
+}
+
 fn is_cross_atom_break_forbidden(
     ctx: &LineBuildCtx<'_>,
     prev_text: &str,
@@ -432,6 +452,9 @@ fn is_cross_atom_break_forbidden(
     let Some(next_ch) = next_text.chars().next() else {
         return false;
     };
+    if continues_latin_token(last_ch, next_ch) {
+        return true;
+    }
     if is_asian_break_rules_active(ctx)
         && is_kinsoku_break_forbidden(ctx, last_ch, prev_style, next_ch, next_style)
     {
@@ -621,6 +644,7 @@ pub(super) fn scan_linebreaks_for_split(
     remaining_w: f64,
 ) -> Result<(Option<usize>, Option<usize>), LayoutError> {
     let mut best_fit: Option<usize> = None;
+    let mut whole_word = None;
     let mut overflow_end: Option<usize> = None;
     let wrap_trail = ctx.compat.applies(CompatibilityRule::WrapTrailSpaces);
     let allow_hang = is_overflow_punct_enabled(ctx);
@@ -648,10 +672,21 @@ pub(super) fn scan_linebreaks_for_split(
         };
         if fits {
             best_fit = Some(byte_idx);
+            if txt.text[..byte_idx].ends_with(' ') && !cand.trim_end().ends_with('-') {
+                whole_word = best_fit;
+            }
         } else {
             overflow_end = Some(byte_idx);
             break;
         }
+    }
+    if ctx.para_style.suppress_auto_hyphens()
+        && let Some(end) = best_fit
+        && txt.text[..end].trim_end().ends_with('-')
+    {
+        // Prefer a whole word when a reflowed line would end with an
+        // ambiguous hyphen. Retain the normal fallback for long compounds.
+        best_fit = whole_word.or(best_fit);
     }
     Ok((best_fit, overflow_end))
 }

@@ -157,3 +157,72 @@ fn custom_edition_hooks_configure_security_providers_on_registry_and_session() {
     hooks.configure_security_providers(session.security_providers_mut());
     assert!(session.security_providers().crypto().is_supported());
 }
+
+#[test]
+fn action_chrome_lookup_and_toolbar_filtering() {
+    use super::{EditionActionChrome, EditionActionCommand, EditionActionMenu};
+
+    let hooks = CommunityHooks;
+    let session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    assert!(hooks.action_chrome(&session, "any").is_none());
+
+    let chrome = EditionActionChrome {
+        operation_field_id: "operation".to_owned(),
+        date_fields: vec!["due".to_owned()],
+        menus: vec![EditionActionMenu {
+            id: "main".to_owned(),
+            label: "Organize".to_owned(),
+            items: vec![
+                EditionActionCommand {
+                    value: "list".to_owned(),
+                    label: "Overview".to_owned(),
+                    toolbar_label: Some("Overview".to_owned()),
+                    icon: "list".to_owned(),
+                    separator_before: false,
+                    run_immediately: true,
+                    visible_fields: Vec::new(),
+                    submit_label: Some("Refresh".to_owned()),
+                },
+                EditionActionCommand {
+                    value: "save".to_owned(),
+                    label: "Save".to_owned(),
+                    toolbar_label: None,
+                    icon: "save".to_owned(),
+                    separator_before: true,
+                    run_immediately: false,
+                    visible_fields: vec!["collection".to_owned()],
+                    submit_label: None,
+                },
+            ],
+        }],
+    };
+    assert_eq!(
+        chrome.find_command("save").map(|c| c.label.as_str()),
+        Some("Save")
+    );
+    assert!(chrome.find_command("missing").is_none());
+    let tb = chrome.toolbar_commands();
+    assert_eq!(tb.len(), 1);
+    assert_eq!(tb[0].value, "list");
+    assert!(chrome.is_date_field("due"));
+    assert!(!chrome.is_date_field("owner"));
+}
+
+#[test]
+fn execute_ui_action_result_defaults_to_empty_items_and_no_auto_run() {
+    let hooks = CommunityHooks;
+    let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-ed-res-test"));
+    assert!(!hooks.auto_run_ui_action(&session, "any"));
+    let err = hooks
+        .execute_ui_action_result(
+            "any",
+            EditionActionContext {
+                session: &mut session,
+                profile: &profile,
+                values: &BTreeMap::new(),
+            },
+        )
+        .unwrap_err();
+    assert!(err.contains("not supported"));
+}

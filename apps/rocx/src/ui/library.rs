@@ -60,7 +60,7 @@ impl AppWorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(descriptor) = self
+        let Some(mut descriptor) = self
             .state
             .edition_hooks
             .ui_actions(&self.state.session, &self.state.profile)
@@ -72,9 +72,75 @@ impl AppWorkspaceView {
             cx.notify();
             return;
         };
-        self.close_backstage(window, cx);
+        if !self.state.chrome.document_library.visible
+            && self
+                .state
+                .edition_hooks
+                .library_action(&self.state.session)
+                .is_some_and(|action| action.id == action_id)
+        {
+            self.open_document_library(window, cx);
+        } else {
+            self.close_backstage(window, cx);
+        }
+        self.state
+            .edition_hooks
+            .prepare_ui_action(&self.state.session, &mut descriptor);
         self.dialog_host.edition_action.open(descriptor);
+        if self
+            .state
+            .edition_hooks
+            .auto_run_ui_action(&self.state.session, action_id)
+        {
+            let mut dialog_state = self.dialog_host.edition_action.clone();
+            let _ = crate::ui::dialogs::edition_action_dialog::execute_edition_action_state(
+                &mut self.state,
+                &mut dialog_state,
+            );
+            self.dialog_host.edition_action = dialog_state;
+        }
         self.open_dialog_for_kind(ActiveDialog::EditionAction, window, cx);
+    }
+
+    /// Executes a row-level action button on an [`ActiveDialog::EditionAction`] result item.
+    pub(crate) fn execute_edition_result_action(
+        &mut self,
+        item_id: &str,
+        action: &crate::launcher::EditionResultAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut dialog_state = self.dialog_host.edition_action.clone();
+        let res = crate::ui::dialogs::edition_action_dialog::execute_edition_result_action_state(
+            &mut self.state,
+            &mut dialog_state,
+            item_id,
+            &action.values,
+        );
+        self.dialog_host.edition_action = dialog_state;
+        if let Ok(outcome) = res {
+            self.state.sync_chrome_from_session();
+            if let Some(page) = action.jump_to_page {
+                crate::ui::dialogs::edition_action_dialog::jump_to_result_page_in_workspace(
+                    self, page, window, cx,
+                );
+            } else if action.reveal_selection {
+                crate::ui::dialogs::edition_action_dialog::reveal_result_selection_in_workspace(
+                    self, window, cx,
+                );
+            } else if outcome.updated_docx_bytes.is_none() {
+                self.invalidate_document_caches();
+                if let Some(ws_handle) = self.dialog_host.workspace_window_handle
+                    && ws_handle != window.window_handle()
+                {
+                    crate::ui::dialogs::run_on_workspace_window(self, cx, |_, ws_win, ws_cx| {
+                        ws_win.refresh();
+                        ws_cx.notify();
+                    });
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Executes the active [`ActiveDialog::EditionAction`] form against [`EditionHooks`].
@@ -89,6 +155,35 @@ impl AppWorkspaceView {
             &mut dialog_state,
         );
         self.dialog_host.edition_action = dialog_state;
+        if res.is_ok()
+            && let Some(action_id) = self
+                .dialog_host
+                .edition_action
+                .action
+                .as_ref()
+                .map(|a| a.id.clone())
+            && let Some(mut refreshed) = self
+                .state
+                .edition_hooks
+                .ui_actions(&self.state.session, &self.state.profile)
+                .into_iter()
+                .find(|a| a.id == action_id)
+        {
+            self.state
+                .edition_hooks
+                .prepare_ui_action(&self.state.session, &mut refreshed);
+            self.dialog_host
+                .edition_action
+                .refresh_descriptor(refreshed);
+        }
+        if res.is_ok() && self.state.chrome.document_library.visible {
+            self.library_model = None;
+            let model = self.build_projected_library_model();
+            self.state
+                .chrome
+                .document_library
+                .prune_selection_to_visible(&model.visible_paths_order);
+        }
         if let Ok(outcome) = res
             && let Some(bytes) = outcome.updated_docx_bytes
         {
@@ -207,6 +302,16 @@ impl AppWorkspaceView {
         self.state.chrome.start_screen.visible = false;
         self.state.chrome.document_library.visible = true;
         self.state.chrome.document_library.return_to_start_screen = from_start;
+        if self
+            .state
+            .chrome
+            .document_library
+            .edition_filter
+            .take()
+            .is_some()
+        {
+            self.library_model = None;
+        }
         self.state.chrome.document_library.selected_paths.clear();
         self.state.chrome.document_library.anchor_path = None;
         if !self.state.chrome.document_library.scanning {

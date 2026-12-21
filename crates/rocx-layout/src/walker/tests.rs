@@ -46,8 +46,9 @@ fn build_walker_pkg(doc_xml: &str) -> OoxmlPackage {
 fn walk_paragraph_inlines_for_mode_aligns_with_store_projection_and_filters() {
     let doc = format!(
         r#"<w:document xmlns:w="{WML_NS}"><w:body><w:p>
+                <w:pPr><w:pStyle w:val="RocxTextBlock"/></w:pPr>
                 <w:commentRangeStart w:id="7"/>
-                <w:r><w:t>😀</w:t><w:tab/></w:r>
+                <w:r><w:t xml:space="preserve">😀&#x2028;row&#x9;end</w:t><w:tab/></w:r>
                 <w:ins w:id="1" w:author="Alice"><w:r><w:t xml:space="preserve">new </w:t></w:r></w:ins>
                 <w:del w:id="2" w:author="Bob"><w:r><w:delText xml:space="preserve">old </w:delText></w:r></w:del>
                 <w:moveFrom w:id="3" w:author="Bob"><w:r><w:delText>mv0</w:delText></w:r></w:moveFrom>
@@ -114,6 +115,8 @@ fn walk_paragraph_inlines_for_mode_aligns_with_store_projection_and_filters() {
                 },
                 &mut open_comments,
             );
+            assert!(walked.tokens.iter().any(|t| matches!(t, InlineToken::Break { utf16_start: 2, .. })));
+            assert!(walked.tokens.iter().any(|t| matches!(t, InlineToken::Tab { utf16_start: 6, .. })));
             let projected = project_paragraph_for_markup_mode(para, mode, filter);
             assert_eq!(
                 walked.total_utf16_len as usize,

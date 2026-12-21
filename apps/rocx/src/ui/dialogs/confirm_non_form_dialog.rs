@@ -595,9 +595,7 @@ pub(super) fn set_dialog_error_on_host(
             h.multi_open_prompt.validation_error = Some(err);
         }
         ActiveDialog::EditionAction => {
-            h.edition_action.validation_error = Some(err);
-            h.edition_action.result_message = None;
-            h.edition_action.result_details.clear();
+            h.edition_action.clear_results_on_error(err);
         }
         _ => return Some(err),
     }

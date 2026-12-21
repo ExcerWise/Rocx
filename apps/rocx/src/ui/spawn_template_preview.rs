@@ -720,7 +720,7 @@ impl AppWorkspaceView {
         self.prune_missing_recents();
         let filtered_recent = self.resolve_filtered_recent_files();
         let (reviewers, author_colors) = self.review_ui_cache.sync(&self.state.session);
-        let build_data = ClassicMenuBuildData::from_workspace(
+        let mut build_data = ClassicMenuBuildData::from_workspace(
             ClassicMenuWorkspaceInputs {
                 state: &self.state,
                 styles: &self.style_catalog,
@@ -732,6 +732,23 @@ impl AppWorkspaceView {
             },
             callbacks,
         );
+        if menu.id == "tools" {
+            for action in self
+                .state
+                .edition_hooks
+                .tools_menu_actions(&self.state.session)
+            {
+                let weak = cx.weak_entity();
+                build_data.edition_tools.push((
+                    action.label,
+                    Rc::new(move |window, app| {
+                        let _ = weak.update(app, |view, cx| {
+                            view.open_edition_action(&action.id, window, cx);
+                        });
+                    }),
+                ));
+            }
+        }
         let canvas_focus = self.canvas_view.read(cx).focus_handle(cx);
         let trigger_bottom_px = self.classic_menu.trigger_bottom_px(idx);
         self.classic_menu.clear_popup();

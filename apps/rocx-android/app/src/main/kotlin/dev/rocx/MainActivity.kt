@@ -299,7 +299,7 @@ class MainActivity : ComponentActivity() {
 
         val initializedRuntime = runCatching {
             AndroidAppRuntime(
-                filesDir = filesDir.absolutePath,
+                filesDir = filesDir.canonicalPath,
                 transport = AndroidSandboxTransportImpl(applicationContext),
                 auditSink = editionIntegration.auditSink(),
             )

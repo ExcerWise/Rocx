@@ -747,6 +747,21 @@ fn classic_menu_entry_count_and_scrollbar_gutter_cover_tall_menus() {
     let menus = HostChromeRouter::project_classic_menus(&state.session, &state.chrome);
     let view_menu = menus.iter().find(|m| m.id == "view").expect("view menu");
     let (view_items, view_seps) = super::count_classic_menu_entries(view_menu, &data);
+    let tools = menus.iter().find(|m| m.id == "tools").expect("tools menu");
+    let (tools_items, tools_seps) = super::count_classic_menu_entries(tools, &data);
+    assert!(data.edition_tools.is_empty());
+    let mut extended = data.clone();
+    extended
+        .edition_tools
+        .push(("Extra tool".into(), std::rc::Rc::new(|_, _| {})));
+    assert_eq!(
+        super::count_classic_menu_entries(tools, &extended),
+        (tools_items + 1, tools_seps + 1)
+    );
+    assert_eq!(
+        super::count_classic_menu_entries(view_menu, &extended),
+        (view_items, view_seps)
+    );
     assert!(view_items > 10);
     assert!(view_seps >= 1);
     assert!(

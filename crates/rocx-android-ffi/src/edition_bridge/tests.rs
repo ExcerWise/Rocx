@@ -91,7 +91,23 @@ fn community_hooks_expose_community_metadata_and_no_pro_actions() {
 }
 
 #[cfg(feature = "pro")]
-mod pro_tests {
+#[test]
+fn pro_android_rejects_unsigned_license_and_restarts_in_fallback() {
+    let path = std::env::temp_dir().join(format!("rocx-android-license-{}", std::process::id()));
+    let profile = rocx_app_core::profile::ProfilePaths::from_root(path.clone());
+    let hooks = build_edition_hooks();
+    hooks.on_startup(&profile).unwrap();
+    assert!(hooks.about_license_prompt(&profile).is_some());
+    let fake = br#"{"edition":"pro","licensee":"test","key":"ROCX-PRO-12345678"}"#;
+    assert!(hooks.install_license_bytes(&profile, fake).is_err());
+    let restarted = build_edition_hooks();
+    restarted.on_startup(&profile).unwrap();
+    assert!(restarted.about_license_prompt(&profile).is_some());
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[cfg(feature = "pro")]
+mod legacy_provider_fixture_tests {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -101,7 +117,9 @@ mod pro_tests {
     use rocx_commands::{AuditEvent, AuditSink, EditorSession, SessionConfig, SessionPolicy};
     use rocx_store::read_document_protection;
 
-    use super::build_edition_hooks;
+    fn build_edition_hooks() -> Arc<dyn rocx_app_core::edition::EditionHooks> {
+        Arc::new(super::super::pro_impl::AndroidProHooks)
+    }
 
     struct CaptureSink(Arc<Mutex<Vec<AuditEvent>>>);
     impl AuditSink for CaptureSink {

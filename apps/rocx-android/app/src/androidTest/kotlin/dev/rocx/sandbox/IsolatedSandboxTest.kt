@@ -29,6 +29,84 @@ import uniffi.rocx_android.AndroidSandboxTransport
 class IsolatedSandboxTest {
 
     @Test
+    fun proRuntimeRequiresSignedLicenseAcrossRestarts() {
+        org.junit.Assume.assumeTrue(dev.rocx.BuildConfig.IS_PRO)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "license-" + java.util.UUID.randomUUID())
+        val transport = object : AndroidSandboxTransport {
+            override fun executeRequest(
+                requestFrame: ByteArray,
+                extraArgs: List<String>,
+                wallTimeoutMs: ULong,
+                maxMemoryBytes: ULong,
+                maxResponseBytes: ULong,
+            ): ByteArray = error("No document imports expected")
+        }
+        repeat(2) {
+            AndroidAppRuntime(root.absolutePath, transport, null).use { runtime ->
+                assertEquals("pro", runtime.editionInfo().id)
+                assertNotNull(runtime.aboutLicensePrompt())
+                val unsigned = """{"edition":"pro","licensee":"test","key":"ROCX-PRO-12345678"}"""
+                assertThrows(AndroidFfiException::class.java) {
+                    runtime.installLicenseBytes(unsigned.toByteArray())
+                }
+                runtime.newBlankDocument().use { document ->
+                    assertTrue(runtime.uiActions(document).isEmpty())
+                    assertThrows(AndroidFfiException::class.java) {
+                        runtime.executeUiAction(document, "pro.signing.sign_document", "{}")
+                    }
+                }
+            }
+        }
+    }
+
+
+    @Test
+    fun signedIssuerLicenseSurvivesRestartAndEnablesDocumentProtection() {
+        org.junit.Assume.assumeTrue(dev.rocx.BuildConfig.IS_PRO && dev.rocx.BuildConfig.DEBUG)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir.canonicalFile, "protected-" + java.util.UUID.randomUUID())
+        val transport = AndroidSandboxTransportImpl(context)
+        val variable = "ROCX_PRO_LICENSE_PUBKEY_HEX"
+        val previous = System.getenv(variable)
+        // Debug-only issuer fixture signed with the RFC 8032 test vector.
+        val license = """{"claims":{"schemaVersion":1,"licenseId":"android-test","customer":"Android instrumented test","seats":1,"modules":["*"],"issuedAtUtc":"2025-01-01T00:00:00Z","expiresAtUtc":null},"keyId":"rocx-lic-key-1","signatureB64":"JQFXIozfZHeOyBN+khawgex6oebdTIiX+tIUTNuU7QQQy9wQgCeKwem33tO+4UStk6hAFfL+9sxiHrIUdPQPAA=="}"""
+        try {
+            android.system.Os.setenv(variable, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", true)
+            AndroidAppRuntime(root.absolutePath, transport, null).use {
+                it.installLicenseBytes(license.toByteArray())
+            }
+            AndroidAppRuntime(root.absolutePath, transport, null).use { runtime ->
+                runtime.newBlankDocument().use { document ->
+                    val encrypted = File(root, "encrypted.docx")
+                    val values = org.json.JSONObject().put("format", "docx")
+                        .put("password", "Fixture#2026").put("confirm_password", "Fixture#2026")
+                        .put("output_path", encrypted.absolutePath)
+                    runtime.executeUiAction(document, "pro.crypto.encrypt_with_password", values.toString())
+                    assertEquals("d0cf11e0a1b11ae1", encrypted.readBytes().take(8).joinToString("") { "%02x".format(it) })
+                    val bundle = InstrumentationRegistry.getArguments().getString("fixtureP12")
+                    if (bundle != null) {
+                        val key = File(root, "fixture.p12")
+                        key.writeBytes(android.util.Base64.decode(bundle, android.util.Base64.DEFAULT))
+                        val signed = File(root, "signed.docx")
+                        values.remove("confirm_password")
+                        values.put("output_path", signed.absolutePath).put("cert_path", key.absolutePath)
+                            .put("sig_alg", "rsa-pkcs1-sha256").put("digest_alg", "sha256")
+                        runtime.executeUiAction(document, "pro.signing.sign_document", values.toString())
+                        java.util.zip.ZipFile(signed).use { assertNotNull(it.getEntry("_xmlsignatures/sig1.xml")) }
+                        signed.copyTo(File(context.cacheDir, "fixture-signed.docx"), overwrite = true)
+                        encrypted.copyTo(File(context.cacheDir, "fixture-encrypted.docx"), overwrite = true)
+                    }
+                }
+            }
+        } finally {
+            if (previous == null) android.system.Os.unsetenv(variable) else android.system.Os.setenv(variable, previous, true)
+            transport.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun isolatedServiceManifestDeclaresIsolatedNonExportedProcess() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val info = context.packageManager.getServiceInfo(

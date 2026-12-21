@@ -177,9 +177,9 @@ pub(crate) use self::consume_next_line::{
 
 mod kinsoku_start_forbidden;
 use self::kinsoku_start_forbidden::{
-    apply_split_outcome, atom_fits_with_overflow_punct, atom_has_visible_width,
-    line_atoms_trimmed_and_spaces_w, measure_text_spaces_w, next_immediate_text_atom,
-    peek_cross_atom_kinsoku_split, resolve_line_top_punct_bonus, scan_linebreaks_for_split,
+    apply_split_outcome, atom_fits_with_overflow_punct, line_atoms_trimmed_and_spaces_w,
+    measure_text_spaces_w, next_immediate_text_atom, peek_cross_atom_kinsoku_split,
+    resolve_line_top_punct_bonus, scan_linebreaks_for_split,
 };
 pub(crate) use self::kinsoku_start_forbidden::{
     collect_text_break_candidates, is_overflow_punct_enabled,

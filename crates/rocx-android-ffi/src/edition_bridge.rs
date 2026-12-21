@@ -90,7 +90,7 @@ pub(crate) fn build_edition_hooks() -> Arc<dyn EditionHooks> {
 /// Builds the active [`EditionHooks`] implementation for the compiled Android edition.
 #[cfg(feature = "pro")]
 pub(crate) fn build_edition_hooks() -> Arc<dyn EditionHooks> {
-    Arc::new(AndroidProHooks)
+    Arc::new(rocx_pro_core::ProEditionHooks::from_license_startup())
 }
 
 pub(crate) fn convert_license_prompt(prompt: EditionLicensePrompt) -> AndroidEditionLicensePrompt {
@@ -183,11 +183,9 @@ pub(crate) fn parse_action_values_json(
     Ok(out)
 }
 
-#[cfg(feature = "pro")]
+// Preserve the historical behavior as a test-only fixture.
+#[cfg(all(test, feature = "pro"))]
 mod pro_impl;
-
-#[cfg(feature = "pro")]
-pub(crate) use pro_impl::AndroidProHooks;
 
 #[cfg(test)]
 mod tests;

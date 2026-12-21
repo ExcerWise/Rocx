@@ -11,6 +11,37 @@ use crate::{
     ImportOptions, IoError,
 };
 
+#[test]
+fn multiline_text_preserves_separators_and_respects_limits() {
+    let text = "a\tb & <x>\n\n".repeat(210_048) + "literal\u{2028}separator\nlast\n";
+    let loaded = import_plain_text_to_package(text.as_bytes(), &ImportOptions::default()).unwrap();
+    let out = export_document_to_plain_text(&export_ctx(&loaded.package), &ExportOptions::default()).unwrap();
+    assert!(loaded.warnings.iter().any(|w| w.message.contains("multiline paragraphs")));
+    assert_eq!(out.bytes.len(), text.len());
+    assert!(out.bytes == text.as_bytes());
+    for limits in [
+        ResourceLimits { max_xml_nodes: 100, ..ResourceLimits::DEFAULT },
+        ResourceLimits { max_text_chars: 100, ..ResourceLimits::DEFAULT },
+        ResourceLimits { max_part_bytes: text.len(), ..ResourceLimits::DEFAULT },
+    ] {
+        let opts = ImportOptions { limits, ..ImportOptions::default() };
+        assert!(matches!(import_plain_text_to_package(text.as_bytes(), &opts), Err(IoError::LimitExceeded(_))));
+    }
+}
+
+#[test]
+fn text_preflight_counts_tabs_and_empty_lines_before_xml_allocation() {
+    let limits = ResourceLimits { max_xml_nodes: 9, ..ResourceLimits::DEFAULT };
+    let token = CancellationToken::new();
+    let blank = super::build_body_paragraphs_xml("\n\n\n\n", &limits, &token).unwrap();
+    assert_eq!(blank.matches("<w:p/>").count(), 5);
+    assert!(super::build_body_paragraphs_xml("a\tb", &limits, &token).is_ok());
+    for (text, line) in [("a\tb\tc", 1), ("a\nb\nc", 3)] {
+        let err = super::build_body_paragraphs_xml(text, &limits, &token).unwrap_err();
+        assert!(matches!(err, IoError::LimitExceeded(ref msg) if msg.contains(&format!("line {line}."))));
+    }
+}
+
 fn export_ctx(package: &OoxmlPackage) -> ExportContext<'_> {
     ExportContext {
         package,

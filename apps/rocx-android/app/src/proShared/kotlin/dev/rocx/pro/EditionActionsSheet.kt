@@ -1,8 +1,6 @@
 package dev.rocx.pro
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
+import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -66,8 +64,7 @@ import uniffi.rocx_android.AndroidEditionActionOutcome
 
 /**
  * Dynamic Material 3 bottom sheet rendering Pro edition actions (`runtime.uiActions(doc)`),
- * supporting text/secret/checkbox/select fields, KeyChain alias picking and PKCS#12 validation
- * on `pro.sign_x509`, SHA-256 audit chain verification & SAF JSONL export on `pro.audit_summary`,
+ * with PKCS#12 document signing, managed export and audit verification,
  * and document reload propagation when `outcome.reloadedDocument` is true.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -82,7 +79,6 @@ fun EditionActionsSheet(
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -95,13 +91,17 @@ fun EditionActionsSheet(
     var isErrorStatus by remember { mutableStateOf(false) }
     var outcomeDetails by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    var selectedKeyChainAlias by remember { mutableStateOf<String?>(null) }
+    var stagedOutput by remember { mutableStateOf<File?>(null) }
     var pendingPkcs12Bytes by remember { mutableStateOf<ByteArray?>(null) }
     var pkcs12Password by remember { mutableStateOf("") }
     var showPkcs12PasswordPrompt by remember { mutableStateOf(false) }
     var auditCheck by remember { mutableStateOf(editionIntegration.verifyAuditChain()) }
 
     fun seedFieldDefaults(descriptor: AndroidEditionActionDescriptor?) {
+        pendingPkcs12Bytes?.fill(0)
+        pendingPkcs12Bytes = null
+        pkcs12Password = ""
+        showPkcs12PasswordPrompt = false
         fieldValues.clear()
         descriptor?.fields?.forEach { field ->
             fieldValues[field.id] = field.defaultValue
@@ -127,6 +127,34 @@ fun EditionActionsSheet(
     }
 
     val selectedAction = actions.firstOrNull { it.id == selectedActionId }
+
+    val saveOutput = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val file = stagedOutput ?: return@rememberLauncherForActivityResult
+        stagedOutput = null
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    if (uri != null) {
+                        val destination = context.contentResolver.openOutputStream(uri, "wt")
+                            ?: throw java.io.IOException("Unable to open destination")
+                        destination.use { out -> file.inputStream().use { it.copyTo(out) } }
+                    }
+                    Result.success(Unit)
+                } catch (e: java.io.IOException) {
+                    Result.failure<Unit>(e)
+                } catch (e: SecurityException) {
+                    Result.failure<Unit>(e)
+                } finally {
+                    file.delete()
+                }
+            }.onFailure { error ->
+                isErrorStatus = true
+                statusMessage = error.message ?: "Export failed"
+            }
+        }
+    }
 
     val exportAuditLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-ndjson"),
@@ -156,12 +184,11 @@ fun EditionActionsSheet(
     }
 
     fun applyPkcs12Summary(summary: Pkcs12BundleSummary, bytes: ByteArray, password: CharArray) {
-        selectedKeyChainAlias = null
-        fieldValues["signer_name"] = summary.commonName
-        fieldValues["certificate_pem"] = summary.certificatePem
+        fieldValues["cert_path"] = "Selected PKCS#12"
+        fieldValues["password"] = String(password)
         showPkcs12PasswordPrompt = false
         pendingPkcs12Bytes = bytes
-        pkcs12Password = String(password)
+        pkcs12Password = ""
         isErrorStatus = false
         statusMessage = "Loaded PKCS#12 credential (${summary.commonName}, ${summary.keyAlgorithm})."
     }
@@ -173,7 +200,11 @@ fun EditionActionsSheet(
         scope.launch {
             val loadedBytes = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val bytes = input.readNBytes(4 * 1024 * 1024 + 1)
+                        require(bytes.size <= 4 * 1024 * 1024) { "PKCS#12 exceeds 4 MiB" }
+                        bytes
+                    }
                         ?: error("Unable to read selected PKCS#12 file")
                 }
             }
@@ -303,39 +334,6 @@ fun EditionActionsSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
-                                enabled = activity != null && !isSubmitting,
-                                onClick = {
-                                    val hostActivity = activity ?: return@OutlinedButton
-                                    KeyChainSigner.choosePrivateKeyAlias(
-                                        activity = hostActivity,
-                                        preselectedAlias = selectedKeyChainAlias,
-                                    ) { alias ->
-                                        if (alias.isNullOrBlank()) return@choosePrivateKeyAlias
-                                        scope.launch {
-                                            val summaryRes = withContext(Dispatchers.IO) {
-                                                KeyChainSigner.loadCertificateSummary(context, alias)
-                                            }
-                                            summaryRes.onSuccess { summary ->
-                                                selectedKeyChainAlias = summary.alias
-                                                pendingPkcs12Bytes = null
-                                                showPkcs12PasswordPrompt = false
-                                                fieldValues["signer_name"] = summary.commonName
-                                                fieldValues["certificate_pem"] = summary.certificatePem
-                                                isErrorStatus = false
-                                                statusMessage = "Selected KeyChain alias '${summary.alias}' (${summary.keyAlgorithm})."
-                                            }.onFailure { err ->
-                                                isErrorStatus = true
-                                                statusMessage = "KeyChain lookup failed: ${err.message}"
-                                            }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.heightIn(min = 40.dp),
-                            ) {
-                                AscenderSafeText("Choose Device Certificate (KeyChain)", fontSize = 13.sp)
-                            }
-
-                            OutlinedButton(
                                 enabled = !isSubmitting,
                                 onClick = {
                                     pkcs12PickerLauncher.launch(
@@ -432,6 +430,9 @@ fun EditionActionsSheet(
                     }
 
                     selectedAction.fields.forEach { field ->
+                        if (selectedAction.id == ACTION_SIGN_X509 && field.id in setOf("cert_path", "password", "key_path")) {
+                            return@forEach
+                        }
                         DynamicActionFieldInput(
                             field = field,
                             value = fieldValues[field.id] ?: field.defaultValue,
@@ -498,58 +499,47 @@ fun EditionActionsSheet(
                         field.required && (fieldValues[field.id] ?: field.defaultValue).isBlank()
                     }
                     Button(
-                        enabled = !isSubmitting && !missingRequired,
+                        enabled = !isSubmitting && !missingRequired && stagedOutput == null && !showPkcs12PasswordPrompt,
                         onClick = {
                             isSubmitting = true
                             scope.launch {
-                                val payloadJson = buildActionValuesJson(selectedAction.fields, fieldValues)
+                                val values = fieldValues.toMutableMap()
+                                val credential = if (selectedAction.id == ACTION_SIGN_X509) pendingPkcs12Bytes else null
+                                val outputName = values["output_path"]?.takeIf { it.isNotBlank() }?.let { File(it).name }
                                 val execResult = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        val outcome: AndroidEditionActionOutcome = runtime.executeUiAction(
-                                            doc = doc,
-                                            actionId = selectedAction.id,
-                                            valuesJson = payloadJson,
-                                        )
-                                        val augmentedDetails = outcome.details.toMutableList()
-                                        if (selectedAction.id == ACTION_SIGN_X509) {
-                                            val digestAlg = (fieldValues["digest_algorithm"] ?: "sha256")
-                                            val alias = selectedKeyChainAlias
-                                            val pkcs12 = pendingPkcs12Bytes
-                                            if (alias != null) {
-                                                val docBytes = doc.saveToBytes("docx")
-                                                KeyChainSigner.signWithAlias(
-                                                    context = context,
-                                                    alias = alias,
-                                                    payload = docBytes,
-                                                    digestAlgorithm = digestAlg,
-                                                ).onSuccess { sig ->
-                                                    augmentedDetails += "KeyChain hardware signature ($alias): ${sig.algorithm}"
-                                                    augmentedDetails += "Signature digest: ${sig.payloadSha256Hex}"
-                                                    augmentedDetails += "Signature length: ${sig.signatureBytes.size} bytes"
-                                                }.onFailure { err ->
-                                                    augmentedDetails += "KeyChain signature skipped: ${err.message}"
-                                                }
-                                            } else if (pkcs12 != null) {
-                                                val docBytes = doc.saveToBytes("docx")
-                                                KeyChainSigner.signWithPkcs12(
-                                                    bytes = pkcs12,
-                                                    password = pkcs12Password.toCharArray(),
-                                                    payload = docBytes,
-                                                    digestAlgorithm = digestAlg,
-                                                ).onSuccess { sig ->
-                                                    augmentedDetails += "PKCS#12 signature: ${sig.algorithm}"
-                                                    augmentedDetails += "Signature digest: ${sig.payloadSha256Hex}"
-                                                    augmentedDetails += "Signature length: ${sig.signatureBytes.size} bytes"
-                                                }.onFailure { err ->
-                                                    augmentedDetails += "PKCS#12 signature skipped: ${err.message}"
-                                                }
-                                            }
+                                        val output = outputName?.let {
+                                            val extension = it.substringAfterLast('.', "").lowercase()
+                                            require(extension.matches(Regex("[a-z0-9]{1,8}"))) { "Enter a filename with an extension" }
+                                            File(context.filesDir.canonicalFile, "export-${java.util.UUID.randomUUID()}.$extension")
                                         }
-                                        outcome.copy(details = augmentedDetails)
+                                        if (output != null) values["output_path"] = output.absolutePath
+                                        val key = credential?.let { File.createTempFile("rocx-", ".p12", context.filesDir.canonicalFile) }
+                                        try {
+                                            if (key != null && credential != null) {
+                                                key.writeBytes(credential)
+                                                values["cert_path"] = key.absolutePath
+                                            }
+                                            val outcome: AndroidEditionActionOutcome = runtime.executeUiAction(
+                                                doc = doc,
+                                                actionId = selectedAction.id,
+                                                valuesJson = buildActionValuesJson(selectedAction.fields, values),
+                                            )
+                                            outcome to output?.takeIf { it.isFile }
+                                        } catch (failure: Throwable) {
+                                            output?.delete()
+                                            throw failure
+                                        } finally {
+                                            key?.delete()
+                                        }
                                     }
                                 }
 
-                                execResult.onSuccess { outcome ->
+                                execResult.onSuccess { (outcome, output) ->
+                                    if (output != null && outputName != null) {
+                                        stagedOutput = output
+                                        saveOutput.launch(outputName)
+                                    }
                                     isErrorStatus = false
                                     statusMessage = outcome.statusMessage
                                     outcomeDetails = outcome.details
@@ -705,11 +695,5 @@ private fun buildActionValuesJson(
     append('}')
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-private const val ACTION_SIGN_X509 = "pro.sign_x509"
-private const val ACTION_AUDIT_SUMMARY = "pro.audit_summary"
+private const val ACTION_SIGN_X509 = "pro.signing.sign_document"
+private const val ACTION_AUDIT_SUMMARY = "pro.policy.governance_status"

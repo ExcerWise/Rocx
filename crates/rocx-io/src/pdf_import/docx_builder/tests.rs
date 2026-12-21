@@ -20,6 +20,67 @@ fn collect_para_texts(root: &OoxmlElement) -> Vec<String> {
 }
 
 #[test]
+fn terminal_hyphen_retains_a_paragraph_gap() {
+    let opts = ImportOptions::default();
+    let mut state = super::DocxBuildState::new(&opts, &[]);
+    let run = DocRun {
+        text: "reference-".into(), font_family: "Arial".into(), font_size_pt: 10.0,
+        bold: false, italic: false, color: Rgba8::BLACK,
+    };
+    let para = DocParagraph {
+        heading_level: None, runs: vec![run], align: None, indent_left_pt: 0.0, space_after_pt: 0.0,
+    };
+    state.append_paragraph(&para).unwrap();
+    assert!(state.body_xml.contains("<w:suppressAutoHyphens/>"));
+    assert!(state.body_xml.contains(r#"<w:spacing w:after="320"/>"#));
+}
+
+#[test]
+fn narrow_cells_fit_short_labels_across_color_runs() {
+    use crate::pdf_import::structure::{DocTable, DocTableCell, DocTableRow};
+    let run = DocRun {
+        text: "A".into(), font_family: "Times New Roman".into(), font_size_pt: 18.0,
+        bold: false, italic: false, color: Rgba8::BLACK,
+    };
+    let para = DocParagraph {
+        heading_level: None, runs: vec![run.clone(), DocRun { text: "B".into(), color: Rgba8::WHITE, ..run }],
+        align: None, indent_left_pt: 0.0, space_after_pt: 0.0,
+    };
+    let table = DocTable {
+        ruled: true, border_color: Rgba8::BLACK, col_widths_pt: vec![21.5, 80.0],
+        rows: vec![DocTableRow { cells: vec![DocTableCell {
+            col_span: 1, v_merge: None, paragraphs: vec![para],
+        }] }],
+    };
+    let opts = ImportOptions::default();
+    let mut state = super::DocxBuildState::new(&opts, &[]);
+    state.append_table(&table, &opts, 612.0).unwrap();
+    let mut constrained = [430, 1600];
+    super::fit_short_labels(&table, &mut constrained, 120.0, &opts).unwrap();
+    assert_eq!(constrained, [430, 1600]);
+    assert!(state.body_xml.contains(r#"<w:gridCol w:w="960"/><w:gridCol w:w="1600"/>"#));
+}
+
+#[test]
+fn multi_paragraph_table_rows_keep_their_cell_reading_order_on_reflow() {
+    use crate::pdf_import::structure::{DocTable, DocTableCell, DocTableRow};
+    let para = DocParagraph {
+        heading_level: None, runs: vec![], align: None, indent_left_pt: 0.0, space_after_pt: 6.0,
+    };
+    let table = DocTable {
+        ruled: true, border_color: Rgba8::BLACK, col_widths_pt: vec![150.0],
+        rows: vec![DocTableRow { cells: vec![DocTableCell {
+            col_span: 1, v_merge: None, paragraphs: vec![para.clone(), para],
+        }] }],
+    };
+    let opts = ImportOptions::default();
+    let mut state = super::DocxBuildState::new(&opts, &[]);
+    state.append_table(&table, &opts, 612.0).unwrap();
+    assert!(state.body_xml.contains("<w:cantSplit/>"));
+    assert_eq!(state.body_xml.matches(r#"w:after="0""#).count(), 2);
+}
+
+#[test]
 fn sanitizes_control_characters_in_font_family_and_basefont() {
     let doc = StructuredDocument {
         page_width_pt: 612.0,

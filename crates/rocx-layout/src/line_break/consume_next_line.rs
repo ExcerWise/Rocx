@@ -3,7 +3,7 @@ use super::{
     InlineBreakKind, LayoutError, LineAtom, LineBox, LineBuildCtx, LineSplitInputs,
     LogicalLineSpec, MAX_PARAGRAPH_LINES, ParagraphComposerMode, ResolvedRunStyle, Script, TabAtom,
     TabStopAlignment, UnicodeScript, apply_split_outcome, atom_fits_with_overflow_punct,
-    atom_has_visible_width, cjk_boundary_gap, compute_list_marker_metrics, compute_marker_pen_next,
+    cjk_boundary_gap, compute_list_marker_metrics, compute_marker_pen_next,
     compute_pic_bullet_size_pt, line_available_width, line_start_rel,
     line_visual_horizontal_bounds, linebreaks, materialize_line_boxes,
     materialize_line_boxes_with_start, measure_text_advance, note_ref_run_style,
@@ -328,7 +328,7 @@ pub(super) fn consume_next_line_atoms(
                         *atom_idx,
                         &txt,
                         (cur_w + boundary_gap, fit_w, avail),
-                        cur.iter().any(atom_has_visible_width),
+                        has_visible_content_before_break(&cur),
                         prev_text_end.as_ref(),
                     )? {
                         return apply_split_outcome(work, atom_idx, cur, split);

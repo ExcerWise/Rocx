@@ -679,6 +679,25 @@ pub(super) fn columns_overlap_vertically(
     left: &[IndexedSpan<'_>],
     right: &[IndexedSpan<'_>],
 ) -> bool {
+    // A narrow strip of isolated row labels belongs with the adjacent text.
+    // Reading it as a prose column moves all markers before their entries.
+    // Narrow label columns and short identifiers belong with adjacent rows.
+    let width = |side: &[IndexedSpan<'_>]| {
+        let start = side.iter().map(|s| s.span.x0).fold(f64::INFINITY, f64::min);
+        let end = side.iter().map(|s| s.span.x1).fold(f64::NEG_INFINITY, f64::max);
+        end - start
+    };
+    let (a, b) = (width(left), width(right));
+    if a.min(b) < 72.0 && a.max(b) > 2.0 * a.min(b) {
+        return false;
+    }
+    let marker_x = left[0].span.x0;
+    if left.iter().all(|item| {
+        (item.span.x0 - marker_x).abs() <= 2.0 && item.span.text.chars().count() == 1
+    }) && right.iter().any(|item| item.span.text.chars().count() > 1)
+    {
+        return false;
+    }
     if count_distinct_baselines(left) < 2 || count_distinct_baselines(right) < 2 {
         return false;
     }
@@ -686,7 +705,24 @@ pub(super) fn columns_overlap_vertically(
     let (ry0, ry1) = span_y_extent(right);
     let overlap = ly1.min(ry1) - ly0.max(ry0);
     let min_height = (ly1 - ly0).min(ry1 - ry0).max(1.0);
-    overlap >= 12.0 && (overlap / min_height) >= 0.25
+    if overlap < 12.0 || overlap / min_height < 0.25 {
+        return false;
+    }
+    // A centered block between left-aligned lines overlaps their combined
+    // extent. Require ink on both sides of the gutter at some common height.
+    let mut bands: Vec<_> = left.iter().map(|item| (item.span, true))
+        .chain(right.iter().map(|item| (item.span, false)))
+        .collect();
+    bands.sort_unstable_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
+    let mut bottom = [f64::NEG_INFINITY; 2];
+    for (span, side) in bands {
+        if span.y0 < bottom[usize::from(!side)] {
+            return true;
+        }
+        let edge = &mut bottom[usize::from(side)];
+        *edge = edge.max(span.y1);
+    }
+    false
 }
 
 pub(super) fn count_distinct_baselines(spans: &[IndexedSpan<'_>]) -> usize {

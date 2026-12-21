@@ -21,6 +21,41 @@ fn temp_root(label: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn signed_setup_reads_only_the_payload_before_the_certificate_table() {
+    let root = temp_root("authenticode");
+    std::fs::create_dir_all(&root).unwrap();
+    let stub = root.join("stub.exe");
+    let payload = root.join("payload.zip");
+    let exe = root.join("setup.exe");
+    std::fs::write(&payload, b"example").unwrap();
+    for (magic, directory) in [(0x10b_u16, 96), (0x20b, 112)] {
+        let mut pe = vec![0; 512];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60] = 64;
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[84] = 240;
+        pe[88..90].copy_from_slice(&magic.to_le_bytes());
+        pe[88 + directory - 4] = 16;
+        std::fs::write(&stub, pe).unwrap();
+        append_embedded_payload(&stub, &payload, &exe).unwrap();
+        let mut image = std::fs::read(&exe).unwrap();
+        let offset = image.len().next_multiple_of(8);
+        image.resize(offset + 64, 0);
+        let entry = 88 + directory + 32;
+        image[entry..entry+4].copy_from_slice(&(offset as u32).to_le_bytes());
+        image[entry+4] = 64;
+        image[offset+12..offset+24].copy_from_slice(super::PAYLOAD_TRAILER_MAGIC);
+        std::fs::write(&exe, &image).unwrap();
+        assert_eq!(read_embedded_payload_zip(&exe).unwrap().unwrap(), b"example");
+        image[512] ^= 1;
+        std::fs::write(&exe, &image).unwrap();
+        assert!(read_embedded_payload_zip(&exe).is_err());
+    }
+    assert!(super::is_executable_payload_rel_path("rocx-pro-mip-bridge"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn packs_embeds_verifies_and_extracts_payload() {
     let root = temp_root("roundtrip");
     let src_dir = root.join("src");

@@ -25,6 +25,9 @@ impl SessionPolicy {
     #[must_use]
     pub fn is_command_blocked(&self, command_id: &str) -> bool {
         let candidate = command_id.trim();
+        if self.locked_watermark.is_some() && candidate.eq_ignore_ascii_case("insert.watermark") {
+            return true;
+        }
         !candidate.is_empty()
             && self
                 .disabled_commands
@@ -87,4 +90,9 @@ pub struct AuditEvent {
 pub trait AuditSink: Send + Sync {
     /// Records one [`AuditEvent`]. Implementations must never panic.
     fn record(&self, event: &AuditEvent);
+
+    /// Confirms durable recording. Best-effort sinks cannot satisfy required logging.
+    fn record_required(&self, _event: &AuditEvent) -> Result<(), String> {
+        Err("audit sink cannot confirm persistence".to_owned())
+    }
 }

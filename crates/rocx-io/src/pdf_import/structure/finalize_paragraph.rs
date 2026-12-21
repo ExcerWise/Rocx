@@ -461,6 +461,9 @@ pub(super) fn should_break_paragraph(
         .max(next.dominant_font_size)
         .max(1.0);
     let delta = next.baseline_y - prev.baseline_y;
+    if delta > 2.0 * max_fs && prev.runs.last().is_some_and(|r| r.text.ends_with('-')) {
+        return true;
+    }
     if delta < -0.5 * max_fs || delta > (typical_pitch * 1.35).max(max_fs * 1.65) {
         return true;
     }
@@ -484,7 +487,16 @@ pub(super) fn should_break_paragraph(
 
 pub(super) fn starts_with_list_marker(line: &TextLine) -> bool {
     let text = line.runs.first().map_or("", |r| r.text.trim_start());
-    text.starts_with("• ")
+    let numbered = text.strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .is_some_and(|(number, tail)| {
+            let numeric = (1..=3).contains(&number.len())
+                && number.bytes().all(|b| b.is_ascii_digit());
+            let alphabetic = number.len() == 1 && number.as_bytes()[0].is_ascii_alphabetic();
+            (numeric || alphabetic)
+                && (tail.is_empty() || tail.starts_with(char::is_whitespace))
+        });
+    numbered || text.starts_with("• ")
         || text.starts_with("- ")
         || text.starts_with("* ")
         || text.starts_with("\u{25AA} ")
@@ -492,7 +504,7 @@ pub(super) fn starts_with_list_marker(line: &TextLine) -> bool {
 }
 
 pub(super) fn ends_without_join_space(text: &str) -> bool {
-    if text.ends_with(char::is_whitespace) {
+    if text.ends_with(char::is_whitespace) || text.ends_with(['(', '[', '‘', '“', '—']) {
         return true;
     }
     // Line breaks after hyphenated words or `/` in URLs/compounds (`and/or`) omit the join space,
@@ -517,7 +529,9 @@ pub(super) fn finalize_paragraph(
         if line_idx > 0 {
             let needs_space = runs
                 .last()
-                .is_some_and(|r| !ends_without_join_space(&r.text));
+                .is_some_and(|r| !ends_without_join_space(&r.text)
+                    || (r.text.ends_with('“') && line.runs.first().is_some_and(|next| next.text.starts_with('‘'))))
+                && !line.runs.first().is_some_and(|r| r.text.starts_with([',', '.', ';', ':', ')', ']', '’', '”', '—']));
             if needs_space && let Some(last) = runs.last_mut() {
                 last.text.push(' ');
                 text_preview.push(' ');

@@ -143,6 +143,29 @@ pub(super) fn render_library_header(
                         .flex_row_dir(cx)
                         .items_center()
                         .gap_2()
+                        .when_some(
+                            props
+                                .state
+                                .edition_hooks
+                                .library_action(&props.state.session),
+                            |row, action| {
+                                let weak = props.workspace_weak.clone();
+                                let filtered =
+                                    props.state.chrome.document_library.edition_filter.is_some();
+                                row.child(
+                                    Button::new("doc-lib-edition")
+                                        .label(action.label)
+                                        .small()
+                                        .when(filtered, |button| button.primary())
+                                        .when(!filtered, |button| button.outline())
+                                        .on_click(move |_, window, app| {
+                                            let _ = weak.update(app, |view, cx| {
+                                                view.open_edition_action(action.id, window, cx);
+                                            });
+                                        }),
+                                )
+                            },
+                        )
                         .child(
                             Button::new("doc-lib-refresh")
                                 .icon(lucide_15_icon(IconName::RefreshCw))
@@ -406,13 +429,8 @@ pub(super) fn render_library_scroll_body(
     cx: &App,
 ) -> AnyElement {
     let has_folders = !props.state.settings.document_library.folders.is_empty();
-    let has_query = !props
-        .state
-        .chrome
-        .document_library
-        .search_query
-        .trim()
-        .is_empty();
+    let library = &props.state.chrome.document_library;
+    let has_query = !library.search_query.trim().is_empty() || library.edition_filter.is_some();
 
     let mut inner = v_flex().size_full().p(px(24.)).gap_6();
 

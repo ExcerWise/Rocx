@@ -294,13 +294,16 @@ pub(in super::super) fn build_convert_master_prompt_dialog(
                 .label(cat.translate("dialogs.convertMasterPrompt.notNow"))
                 .on_click(move |_, window, app| {
                     let _ = w_not_now.update(app, |view, cx| {
-                        let _ = view
+                        if let Err(err) = view
                             .dialog_host
                             .convert_master_prompt
                             .persist_suppression_if_checked(
                                 &mut view.state.settings,
                                 &view.state.profile,
-                            );
+                            )
+                        {
+                            view.state.chrome.last_status_banner = Some(err.to_string());
+                        }
                         close_active_modal(view, window, cx);
                     });
                 }),
@@ -313,13 +316,16 @@ pub(in super::super) fn build_convert_master_prompt_dialog(
                 .label(cat.translate("dialogs.convertMasterPrompt.convertButton"))
                 .on_click(move |_, window, app| {
                     let _ = w_convert.update(app, |view, cx| {
-                        let _ = view
+                        if let Err(err) = view
                             .dialog_host
                             .convert_master_prompt
                             .persist_suppression_if_checked(
                                 &mut view.state.settings,
                                 &view.state.profile,
-                            );
+                            )
+                        {
+                            view.state.chrome.last_status_banner = Some(err.to_string());
+                        }
                         close_active_modal(view, window, cx);
                         run_on_workspace_window(view, cx, |ws, ws_win, ws_cx| {
                             ws.open_dialog_for_kind(

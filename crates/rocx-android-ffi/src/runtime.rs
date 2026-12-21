@@ -108,7 +108,11 @@ impl AndroidAppRuntime {
     /// Creates a fresh blank `.docx` document session configured with runtime registries and policy.
     pub fn new_blank_document(&self) -> Result<Arc<AndroidDocumentHandle>, AndroidFfiError> {
         let cfg = self.build_session_config();
+        if self.hooks.mandatory_template().is_some() {
+            return Err(AndroidFfiError::invalid_input("managed template required for new documents"));
+        }
         let mut session = EditorSession::new_blank(cfg)?;
+        self.hooks.prepare_new_document(&mut session).map_err(AndroidFfiError::internal)?;
         self.apply_runtime_policies(&mut session)?;
         Ok(Arc::new(AndroidDocumentHandle::new(session)))
     }
@@ -386,12 +390,25 @@ impl AndroidAppRuntime {
 
     fn apply_runtime_policies(&self, session: &mut EditorSession) -> Result<(), AndroidFfiError> {
         self.hooks.configure_session(session);
+        // Edition hooks can install a desktop process loader. Android must use
+        // the isolated service transport configured by the same hooks above.
+        session.set_sandbox_loader(Arc::clone(&self.loader));
         let guard = self
             .state
             .lock()
             .map_err(|_| AndroidFfiError::internal("runtime state mutex poisoned"))?;
-        session.set_policy(guard.policy.clone());
-        session.set_audit_sink(guard.audit_sink.clone());
+        // Mobile restrictions can tighten the managed policy but cannot clear it.
+        let mut effective = session.policy().clone();
+        if !effective.require_audit_logging {
+            session.set_audit_sink(guard.audit_sink.clone());
+        }
+        effective.disabled_commands.extend(guard.policy.disabled_commands.iter().cloned());
+        effective.disabled_export_formats.extend(guard.policy.disabled_export_formats.iter().cloned());
+        effective.block_external_network |= guard.policy.block_external_network;
+        effective.require_audit_logging |= guard.policy.require_audit_logging;
+        effective.locked_watermark = effective.locked_watermark.or_else(|| guard.policy.locked_watermark.clone());
+        effective.mandatory_template_path = effective.mandatory_template_path.or_else(|| guard.policy.mandatory_template_path.clone());
+        session.set_policy(effective);
         Ok(())
     }
 
