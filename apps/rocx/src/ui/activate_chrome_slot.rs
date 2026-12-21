@@ -553,6 +553,7 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.clear_live_preview(cx);
+        self.dismiss_keyboard_chrome_mode(window, cx);
         self.state.chrome.ribbon_flyout_tab = None;
         if self.try_handle_immediate_chrome_slot(slot_id, &value, window, cx) {
             return;

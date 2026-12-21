@@ -748,3 +748,23 @@ fn launch_master_subdoc_sdi_sets_open_path_and_reports_errors() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn dialog_close_focus_target_returns_to_workspace_root_for_full_window_overlays() {
+    let mut chrome = DesktopChromeState::from_settings(&DesktopSettings::default());
+    chrome.start_screen.visible = false;
+    chrome.document_library.visible = false;
+    chrome.backstage_open = false;
+    assert!(!super::super::dialogs::dialog_close_returns_to_workspace_root(&chrome));
+
+    chrome.start_screen.visible = true;
+    assert!(super::super::dialogs::dialog_close_returns_to_workspace_root(&chrome));
+
+    chrome.start_screen.visible = false;
+    chrome.document_library.visible = true;
+    assert!(super::super::dialogs::dialog_close_returns_to_workspace_root(&chrome));
+
+    chrome.document_library.visible = false;
+    chrome.backstage_open = true;
+    assert!(super::super::dialogs::dialog_close_returns_to_workspace_root(&chrome));
+}

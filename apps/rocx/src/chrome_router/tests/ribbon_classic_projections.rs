@@ -94,9 +94,11 @@ fn ribbon_and_classic_projections_include_review_with_full_parity() {
         .position(|id| *id == "references")
         .unwrap();
     let rev_pos = ribbon_ids.iter().position(|id| *id == "review").unwrap();
+    let tools_tab_pos = ribbon_ids.iter().position(|id| *id == "tools").unwrap();
     let view_pos = ribbon_ids.iter().position(|id| *id == "view").unwrap();
     assert_eq!(rev_pos, ref_pos + 1);
-    assert_eq!(view_pos, rev_pos + 1);
+    assert_eq!(tools_tab_pos, rev_pos + 1);
+    assert_eq!(view_pos, tools_tab_pos + 1);
 
     let menus = HostChromeRouter::project_classic_menus(&state.session, &state.chrome);
     let menu_ids: Vec<&str> = menus.iter().map(|m| m.id).collect();

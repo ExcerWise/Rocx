@@ -1,7 +1,8 @@
 use super::{ContextKind, RibbonGroup, RibbonTab};
 
 /// Modern Word Ribbon tabs (`File` backstage, `Home`, `Insert`, `Design`, `Layout`, `References`,
-/// `Review`, `View`, plus contextual `Table` and `Picture`).
+/// `Review`, `Tools`, `View`, plus contextual `Table`, `Picture`, `Header & Footer`, `Equation`,
+/// and `Shape`).
 pub const RIBBON_TABS: &[RibbonTab] = &[
     RibbonTab {
         id: "file",
@@ -29,7 +30,6 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                 "file.exportPdf",
                 "file.exportMulti",
                 "file.print",
-                "file.updateAttachedTemplate",
                 "file.properties",
                 "file.documentLibrary",
                 "app.settings",
@@ -298,21 +298,6 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
         context: None,
         groups: &[
             RibbonGroup {
-                id: "review.proofing",
-                label_key: "ribbon.groups.proofing",
-                slots: &[
-                    "tools.spelling",
-                    "tools.compliance",
-                    "tools.thesaurus",
-                    "tools.wordCount",
-                    "tools.language",
-                    "tools.languagesOverview",
-                    "tools.dictionaries",
-                    "tools.fontViewer",
-                    "tools.mailMerge",
-                ],
-            },
-            RibbonGroup {
                 id: "review.comments",
                 label_key: "ribbon.groups.comments",
                 slots: &[
@@ -363,6 +348,48 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
         ],
     },
     RibbonTab {
+        id: "tools",
+        label_key: "classicMenu.tools",
+        is_backstage: false,
+        context: None,
+        groups: &[
+            RibbonGroup {
+                id: "tools.proofing",
+                label_key: "ribbon.groups.proofing",
+                slots: &[
+                    "tools.spelling",
+                    "tools.compliance",
+                    "tools.thesaurus",
+                    "tools.wordCount",
+                    "tools.language",
+                    "tools.languagesOverview",
+                    "tools.dictionaries",
+                ],
+            },
+            RibbonGroup {
+                id: "tools.utilities",
+                label_key: "classicMenu.tools",
+                slots: &[
+                    "tools.fontViewer",
+                    "tools.mailMerge",
+                    "layout.hyphenation",
+                    "fields.updateAll",
+                    "bibliography.manageSources",
+                ],
+            },
+            RibbonGroup {
+                id: "tools.master",
+                label_key: "desktop.masterDocument",
+                slots: &["master.manage", "master.convertToMaster"],
+            },
+            RibbonGroup {
+                id: "tools.settings",
+                label_key: "dialogs.settings.dialogTitle",
+                slots: &["file.updateAttachedTemplate", "app.settings"],
+            },
+        ],
+    },
+    RibbonTab {
         id: "view",
         label_key: "ribbon.view",
         is_backstage: false,
@@ -399,9 +426,6 @@ pub const RIBBON_TABS: &[RibbonTab] = &[
                     "view.paragraphMarks",
                     "view.hideWhitespace",
                     "view.navigationPane",
-                    "tools.spelling",
-                    "tools.language",
-                    "tools.wordCount",
                 ],
             },
             RibbonGroup {

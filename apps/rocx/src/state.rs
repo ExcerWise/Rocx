@@ -44,9 +44,6 @@ use rocx_contracts::PrintPreviewGrid;
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ActivePanel {
-    /// No side panel open.
-    #[default]
-    None = 0,
     /// Document outline / heading navigation pane.
     Navigation = 1,
     /// Document styles gallery & management pane.
@@ -63,6 +60,10 @@ pub enum ActivePanel {
     ImageSettings = 7,
     /// Contextual table settings pane when caret/selection is inside a table.
     TableSettings = 8,
+    /// No side panel open (also absorbs unknown/edition-specific variants from shared `settings.json`).
+    #[default]
+    #[serde(other)]
+    None = 0,
 }
 
 /// Active modal dialog owned by the desktop window.
@@ -254,6 +255,17 @@ pub enum PendingLifecycleAction {
     LaunchDownloadedUpdate { installer_path: PathBuf },
 }
 
+/// Active right-hand section displayed inside the File Backstage view (`<= 1` byte).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BackstageSection {
+    /// Default Backstage overview showing templates and recent documents.
+    #[default]
+    Overview = 0,
+    /// Dedicated Export section grouping single-format, batch, and edition exports.
+    Export = 1,
+}
+
 /// Active pane receiving keyboard/scroll focus in Word-style Split View (`<= 1` byte).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -304,6 +316,7 @@ pub struct DesktopChromeState {
     pub print_preview: PrintPreviewWorkspaceState,
     pub active_ribbon_tab: &'static str,
     pub backstage_open: bool,
+    pub backstage_section: BackstageSection,
     pub start_screen: StartScreenState,
     pub document_library: DocumentLibraryState,
     pub pane_layout: PaneDockLayout,
@@ -428,6 +441,7 @@ impl DesktopChromeState {
             },
             active_ribbon_tab: "home",
             backstage_open: false,
+            backstage_section: BackstageSection::Overview,
             start_screen: StartScreenState::default(),
             document_library: DocumentLibraryState::default(),
             pane_layout,

@@ -82,11 +82,44 @@ impl AppWorkspaceView {
             || self.state.chrome.start_screen.visible
             || self.state.chrome.document_library.visible
             || self.state.chrome.active_dialog != ActiveDialog::None
+            || self.async_file_dialog_active
             || self.state.chrome.backstage_open
             || matches!(
                 self.state.session.view_mode(),
                 DocumentViewMode::PrintPreview | DocumentViewMode::ReadMode
             )
+    }
+
+    pub(crate) fn dismiss_keyboard_chrome_mode(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut changed = self.alt_tracker.is_clean_alt_held();
+        self.alt_tracker.on_pointer_down();
+        if self.keytips.reset() {
+            changed = true;
+        }
+        if self.classic_menu.open_popup.is_none()
+            && (self.classic_menu.bar.focused_menu.is_some()
+                || self.classic_menu.live_focused_trigger(window).is_some())
+        {
+            let had_trigger_focus = self.classic_menu.live_focused_trigger(window).is_some();
+            self.classic_menu.clear_popup();
+            if had_trigger_focus
+                && self.dialog_host.workspace_window_handle == Some(window.window_handle())
+            {
+                let target = if dialogs::dialog_close_returns_to_workspace_root(&self.state.chrome)
+                {
+                    self.focus_handle.clone()
+                } else {
+                    self.canvas_view.read(cx).focus_handle(cx)
+                };
+                window.focus(&target, cx);
+            }
+            changed = true;
+        }
+        changed
     }
 
     pub(super) fn handle_root_modifiers_changed(
@@ -95,7 +128,8 @@ impl AppWorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let suppressed = self.is_keyboard_chrome_overlay_suppressed()
+        let suppressed = !window.is_window_active()
+            || self.is_keyboard_chrome_overlay_suppressed()
             || self.classic_menu.bar.active_menu.is_some();
         let prev_held = self.alt_tracker.is_clean_alt_held();
         let tr = self.alt_tracker.on_modifiers_changed(
@@ -116,7 +150,8 @@ impl AppWorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let suppressed = self.is_keyboard_chrome_overlay_suppressed()
+        let suppressed = !window.is_window_active()
+            || self.is_keyboard_chrome_overlay_suppressed()
             || self.classic_menu.bar.active_menu.is_some();
         if self.alt_tracker.on_key_up(&event.keystroke.key, suppressed) {
             self.handle_lone_alt_release(window, cx);

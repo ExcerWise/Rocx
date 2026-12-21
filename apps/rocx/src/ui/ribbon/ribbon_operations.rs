@@ -350,11 +350,137 @@ pub fn render_qat_title_header(props: &QatHeaderProps<'_>, cx: &App) -> AnyEleme
         .into_any_element()
 }
 
+/// Maps an [`EditionActionCategory`] to its standard Lucide icon across Ribbon and Backstage.
+#[must_use]
+pub(crate) const fn edition_action_icon(category: EditionActionCategory) -> IconName {
+    match category {
+        EditionActionCategory::Export => IconName::FileOutput,
+        EditionActionCategory::Security => IconName::ShieldCheck,
+        EditionActionCategory::Governance => IconName::Tag,
+    }
+}
+
+/// Collects edition-supplied tool actions shown on the `Tools` ribbon tab: all non-Export
+/// `ui_actions` combined with `tools_menu_actions`, deduplicated by action ID in insertion order.
+#[must_use]
+pub(crate) fn collect_ribbon_tools_edition_actions(
+    state: &DocumentWindowState,
+) -> Vec<EditionActionDescriptor> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for action in state
+        .edition_hooks
+        .ui_actions(&state.session, &state.profile)
+    {
+        if action.category != EditionActionCategory::Export && seen.insert(action.id.clone()) {
+            out.push(action);
+        }
+    }
+    for action in state.edition_hooks.tools_menu_actions(&state.session) {
+        if seen.insert(action.id.clone()) {
+            out.push(action);
+        }
+    }
+    out
+}
+
+pub(super) fn render_edition_tools_ribbon_group(
+    edition_name: &'static str,
+    actions: &[EditionActionDescriptor],
+    on_edition_action: &EditionActionDispatcher,
+    tokens: ChromeUiTokens,
+    cx: &App,
+) -> AnyElement {
+    let (top_count, _) = split_slots_into_two_rows(actions.len());
+    let (top_slice, bottom_slice) = actions.split_at(top_count);
+    let render_slice = |slice: &[EditionActionDescriptor]| {
+        slice
+            .iter()
+            .map(|action| {
+                let aid = action.id.clone();
+                let on_ed = Rc::clone(on_edition_action);
+                Button::new(SharedString::from(format!("ribbon-edition-tool-{aid}")))
+                    .icon(lucide_15_icon(edition_action_icon(action.category)))
+                    .label(action.label.clone())
+                    .h(px(RIBBON_ICON_BUTTON_PX))
+                    .px_1p5()
+                    .text_xs()
+                    .ghost()
+                    .tooltip(action.label.clone())
+                    .on_click(move |_, window, cx| on_ed(aid.clone(), window, cx))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let controls_child: AnyElement = if bottom_slice.is_empty() {
+        h_flex()
+            .flex_row_dir(cx)
+            .gap_1()
+            .items_center()
+            .children(render_slice(top_slice))
+            .into_any_element()
+    } else {
+        v_flex()
+            .gap_0p5()
+            .items_start()
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .gap_1()
+                    .items_center()
+                    .children(render_slice(top_slice)),
+            )
+            .child(
+                h_flex()
+                    .flex_row_dir(cx)
+                    .gap_1()
+                    .items_center()
+                    .children(render_slice(bottom_slice)),
+            )
+            .into_any_element()
+    };
+
+    let controls = h_flex()
+        .flex_row_dir(cx)
+        .gap_1()
+        .items_center()
+        .min_h(px(RIBBON_TALL_BUTTON_PX))
+        .child(controls_child);
+
+    let footer = h_flex()
+        .flex_row_dir(cx)
+        .justify_center()
+        .items_center()
+        .child(
+            div()
+                .text_size(px(11.0))
+                .line_height(gpui_kit::relative(1.35))
+                .text_color(cx.theme().muted_foreground)
+                .child(edition_name),
+        );
+
+    v_flex()
+        .id("ribbon-group-tools-edition")
+        .flex_none()
+        .justify_between()
+        .px_1p5()
+        .py_0p5()
+        .pe(px(8.0), cx)
+        .gap_1()
+        .border_e(px(1.0), cx)
+        .border_color(tokens.ribbon_border)
+        .child(controls)
+        .child(footer)
+        .into_any_element()
+}
+
 pub(super) fn render_ribbon_groups_strip(
     id: &'static str,
     tab: Option<&ProjectedRibbonTab>,
     slot_ctx: &SlotRenderContext<'_>,
     tab_keytips: Option<(&'static str, &str)>,
+    edition_tools: Option<(&'static str, &[EditionActionDescriptor], &EditionActionDispatcher)>,
     tokens: ChromeUiTokens,
     cx: &App,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -385,6 +511,18 @@ pub(super) fn render_ribbon_groups_strip(
                 group.label.clone(),
             ));
         }
+        if tab.id == "tools"
+            && let Some((edition_name, actions, on_edition_action)) = edition_tools
+            && !actions.is_empty()
+        {
+            groups_row = groups_row.child(render_edition_tools_ribbon_group(
+                edition_name,
+                actions,
+                on_edition_action,
+                tokens,
+                cx,
+            ));
+        }
     }
     groups_row
 }
@@ -393,6 +531,7 @@ pub(super) fn render_ribbon_flyout_overlay(
     tab: &ProjectedRibbonTab,
     slot_ctx: &SlotRenderContext<'_>,
     tab_keytips: Option<(&'static str, &str)>,
+    edition_tools: Option<(&'static str, &[EditionActionDescriptor], &EditionActionDispatcher)>,
     tokens: ChromeUiTokens,
     tab_bounds: Bounds<Pixels>,
     cx: &App,
@@ -402,6 +541,7 @@ pub(super) fn render_ribbon_flyout_overlay(
         Some(tab),
         slot_ctx,
         tab_keytips,
+        edition_tools,
         tokens,
         cx,
     )
@@ -619,6 +759,19 @@ pub fn render_ribbon_tabs_and_strip(props: &RibbonRenderProps<'_>, cx: &App) -> 
         None
     };
 
+    let show_tools_strip = active_tab.as_ref().is_some_and(|t| t.id == "tools")
+        || flyout_tab.as_ref().is_some_and(|t| t.id == "tools");
+    let ribbon_edition_tools = if show_tools_strip {
+        collect_ribbon_tools_edition_actions(props.state)
+    } else {
+        Vec::new()
+    };
+    let edition_tools_arg = (!ribbon_edition_tools.is_empty()).then_some((
+        props.state.edition_display_name,
+        ribbon_edition_tools.as_slice(),
+        &props.on_edition_action,
+    ));
+
     let tab_bounds_cell = Rc::clone(&props.tab_bar_bounds);
     let recorded_bounds = props.tab_bar_bounds.get();
 
@@ -713,6 +866,7 @@ pub fn render_ribbon_tabs_and_strip(props: &RibbonRenderProps<'_>, cx: &App) -> 
                 active_tab.as_ref(),
                 &slot_ctx,
                 tab_keytips,
+                edition_tools_arg,
                 props.tokens,
                 cx,
             ))
@@ -722,6 +876,7 @@ pub fn render_ribbon_tabs_and_strip(props: &RibbonRenderProps<'_>, cx: &App) -> 
                 &tab,
                 &slot_ctx,
                 tab_keytips,
+                edition_tools_arg,
                 props.tokens,
                 recorded_bounds,
                 cx,

@@ -1,32 +1,222 @@
 use super::*;
 
-/// Renders the full-pane File Backstage overlay (`Esc` or Back closes, personal templates, recent files).
+/// Fixed width in logical pixels of the File Backstage left navigation rail.
+pub(crate) const BACKSTAGE_RAIL_WIDTH_PX: f32 = 256.0;
+/// Base horizontal padding in logical pixels inside the File Backstage left rail.
+pub(crate) const BACKSTAGE_RAIL_PAD_X_PX: f32 = 12.0;
+/// Base horizontal padding in logical pixels inside the File Backstage right content panel.
+pub(crate) const BACKSTAGE_PANEL_PAD_X_PX: f32 = 24.0;
+
+const BACKSTAGE_EXPORT_PRIMARY_SLOT: (&str, &str) = ("file.exportPdf", "toolbar.exportPdf");
+const BACKSTAGE_EXPORT_MULTI_FORMAT_SLOTS: &[(&str, &str)] = &[
+    ("file.exportOdt", "toolbar.exportOdt"),
+    ("file.exportFodt", "toolbar.exportFodt"),
+    ("file.exportMarkdown", "toolbar.exportMarkdown"),
+    ("file.exportRtf", "toolbar.exportRtf"),
+    ("file.exportHtml", "toolbar.exportHtml"),
+    ("file.exportEpub", "toolbar.exportEpub"),
+    ("file.exportHwpx", "toolbar.exportHwpx"),
+    ("file.exportTxt", "toolbar.exportTxt"),
+];
+
+/// Returns ordered `(slot_id, label_key)` pairs displayed in the File Backstage Export view.
+#[must_use]
+pub(crate) fn collect_backstage_export_format_slots(
+    show_multi_export: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut slots = Vec::with_capacity(1 + BACKSTAGE_EXPORT_MULTI_FORMAT_SLOTS.len());
+    slots.push(BACKSTAGE_EXPORT_PRIMARY_SLOT);
+    if show_multi_export {
+        slots.extend_from_slice(BACKSTAGE_EXPORT_MULTI_FORMAT_SLOTS);
+    }
+    slots
+}
+
+/// Collects edition-supplied actions belonging in the File Backstage Export section (`Export` only).
+#[must_use]
+pub(crate) fn collect_backstage_export_edition_actions(
+    state: &DocumentWindowState,
+) -> Vec<EditionActionDescriptor> {
+    state
+        .edition_hooks
+        .ui_actions(&state.session, &state.profile)
+        .into_iter()
+        .filter(|action| action.category == EditionActionCategory::Export)
+        .collect()
+}
+
+/// Toggles between File Backstage `Overview` and `Export` sections when clicking the rail Export entry.
+#[must_use]
+pub(crate) const fn toggle_backstage_export_section(current: BackstageSection) -> BackstageSection {
+    match current {
+        BackstageSection::Overview => BackstageSection::Export,
+        BackstageSection::Export => BackstageSection::Overview,
+    }
+}
+
+struct BackstageRailItemSpec {
+    id: SharedString,
+    icon: IconName,
+    label: String,
+    tooltip: Option<String>,
+    shortcut: Option<String>,
+    trailing_chevron: bool,
+    selected: bool,
+    enabled: bool,
+    fg: gpui_kit::Hsla,
+}
+
+fn render_backstage_rail_button(
+    spec: BackstageRailItemSpec,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let is_rtl = LayoutDirection::global(cx).is_rtl();
+    let leading = h_flex()
+        .flex_row_dir(cx)
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_flex_start()
+        .gap_2p5()
+        .child(div().flex_none().child(lucide_15_icon(spec.icon)))
+        .child(
+            div()
+                .min_w_0()
+                .line_height(gpui_kit::relative(1.35))
+                .truncate()
+                .child(spec.label.clone()),
+        );
+
+    let row = h_flex()
+        .flex_row_dir(cx)
+        .flex_1()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(leading)
+        .when_some(spec.shortcut, |r, sc| {
+            r.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .line_height(gpui_kit::relative(1.35))
+                    .text_color(spec.fg.opacity(0.72))
+                    .child(sc),
+            )
+        })
+        .when(spec.trailing_chevron, |r| {
+            r.child(
+                div()
+                    .flex_none()
+                    .text_color(spec.fg.opacity(0.78))
+                    .child(lucide_15_icon(if is_rtl {
+                        IconName::ChevronLeft
+                    } else {
+                        IconName::ChevronRight
+                    })),
+            )
+        });
+
+    Button::new(spec.id)
+        .w_full()
+        .flex_none()
+        .h_auto()
+        .min_h(px(30.0))
+        .px_2p5()
+        .py_1()
+        .small()
+        .ghost()
+        .selected(spec.selected)
+        .disabled(!spec.enabled)
+        .accessibility_label(spec.label)
+        .text_color(spec.fg)
+        .when_some(spec.tooltip, |btn, tip| btn.tooltip(tip))
+        .child(row)
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .into_any_element()
+}
+
+fn render_backstage_rail_divider(cx: &App) -> AnyElement {
+    div()
+        .flex_none()
+        .h(px(1.0))
+        .w_full()
+        .my_1()
+        .bg(cx.theme().border.opacity(0.3))
+        .into_any_element()
+}
+
+fn render_backstage_slot_button(
+    props: &BackstageProps<'_>,
+    cat: &Catalog,
+    slot_id: &'static str,
+    label_key: &'static str,
+    cx: &App,
+) -> AnyElement {
+    let st = crate::chrome_router::HostChromeRouter::slot_state(
+        &props.state.session,
+        &props.state.chrome,
+        slot_id,
+    );
+    let shortcut = crate::keymap_bridge::shortcut_label_for_slot(
+        slot_id,
+        &props.state.settings.custom_shortcuts,
+    );
+    let dispatch = Rc::clone(&props.on_slot);
+    let raw_label = cat.translate(label_key);
+    let label_text = if crate::chrome_router::slot_opens_dialog_in_menu(slot_id) {
+        crate::chrome_router::ensure_menu_ellipsis(raw_label.clone())
+    } else {
+        raw_label.clone()
+    };
+    let tooltip = if st.enabled {
+        raw_label.clone()
+    } else {
+        st.disabled_reason
+    };
+    let btn = render_backstage_rail_button(
+        BackstageRailItemSpec {
+            id: SharedString::from(format!("backstage-{slot_id}")),
+            icon: crate::ui::slot_widgets::slot_icon(slot_id),
+            label: label_text,
+            tooltip: Some(tooltip),
+            shortcut,
+            trailing_chevron: false,
+            selected: false,
+            enabled: st.enabled,
+            fg: props.tokens.backstage_rail_fg,
+        },
+        move |window, cx| dispatch(slot_id, None, window, cx),
+        cx,
+    );
+    wrap_help_target(
+        btn,
+        props.help_registry,
+        HelpTarget::Slot(slot_id),
+        HELP_PRIORITY_CONTROL,
+        raw_label,
+    )
+}
+
+/// Renders the full-pane File Backstage overlay (`Esc` or Back closes, personal templates, recent files, and Export view).
 #[must_use]
 pub fn render_file_backstage(props: &BackstageProps<'_>, cx: &App) -> AnyElement {
     let cat = catalog(props.state.session.locale());
     let rail = render_backstage_rail(props, cat, cx);
 
-    let recent_files = filter_recent_files_for_sandbox(
-        &props.state.settings.recent_files,
-        props.state.session.sandbox(),
-    );
-
-    let show_templates = props
-        .state
-        .chrome
-        .feature_visibility
-        .is_enabled(FeatureGroup::StylesAndTemplates);
-    let templates_section =
-        show_templates.then(|| render_backstage_templates_section(props, cat, cx));
-    let recent_section = render_backstage_recent_section(props, &recent_files, cat, cx);
-
     let is_dark = should_use_dark_branding(cx);
     let header = h_flex()
+        .flex_none()
+        .w_full()
         .flex_row_dir(cx)
         .items_center()
         .justify_between()
         .gap_4()
-        .pb_3()
+        .px_6()
+        .py_4()
         .border_b_1()
         .border_color(props.tokens.ribbon_border)
         .when_some(render_brand_logo(is_dark, 320, 128, cx), |row, logo| {
@@ -40,21 +230,64 @@ pub fn render_file_backstage(props: &BackstageProps<'_>, cx: &App) -> AnyElement
         .child(
             div()
                 .text_lg()
+                .line_height(gpui_kit::relative(1.35))
                 .font_weight(FontWeight::BOLD)
                 .truncate()
                 .child(props.state.window_title()),
         );
 
+    let content_inner = match props.state.chrome.backstage_section {
+        BackstageSection::Overview => {
+            let recent_files = filter_recent_files_for_sandbox(
+                &props.state.settings.recent_files,
+                props.state.session.sandbox(),
+            );
+            let show_templates = props
+                .state
+                .chrome
+                .feature_visibility
+                .is_enabled(FeatureGroup::StylesAndTemplates);
+            let templates_section =
+                show_templates.then(|| render_backstage_templates_section(props, cat, cx));
+            let recent_section = render_backstage_recent_section(props, &recent_files, cat, cx);
+            v_flex()
+                .w_full()
+                .ps(px(BACKSTAGE_PANEL_PAD_X_PX), cx)
+                .pe(
+                    px(nav_scroll_content_padding_right_px(BACKSTAGE_PANEL_PAD_X_PX)),
+                    cx,
+                )
+                .py_5()
+                .gap_6()
+                .when_some(templates_section, |panel, tpl| panel.child(tpl))
+                .child(recent_section)
+        }
+        BackstageSection::Export => v_flex()
+            .w_full()
+            .ps(px(BACKSTAGE_PANEL_PAD_X_PX), cx)
+            .pe(
+                px(nav_scroll_content_padding_right_px(BACKSTAGE_PANEL_PAD_X_PX)),
+                cx,
+            )
+            .py_5()
+            .gap_6()
+            .child(render_backstage_export_section(props, cat, cx)),
+    };
+
     let right_panel = v_flex()
         .flex_1()
+        .min_w_0()
         .h_full()
-        .p_6()
-        .gap_6()
-        .overflow_y_scrollbar()
         .bg(props.tokens.backstage_panel_bg)
         .child(header)
-        .when_some(templates_section, |panel, tpl| panel.child(tpl))
-        .child(recent_section);
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scrollbar()
+                .child(content_inner),
+        );
 
     h_flex()
         .id("rocx-file-backstage")
@@ -72,245 +305,542 @@ pub(super) fn render_backstage_rail(
     cat: &Catalog,
     cx: &App,
 ) -> AnyElement {
+    let fg = props.tokens.backstage_rail_fg;
+    let is_rtl = LayoutDirection::global(cx).is_rtl();
+    let vis = props.state.chrome.feature_visibility;
+    let show_templates = vis.is_enabled(FeatureGroup::StylesAndTemplates);
+    let active_section = props.state.chrome.backstage_section;
+
     let on_close = Rc::clone(&props.on_close);
     let on_start_screen = Rc::clone(&props.on_open_start_screen);
     let on_new_blank = Rc::clone(&props.on_new_blank);
     let on_save_tpl = Rc::clone(&props.on_save_as_template);
     let on_new_win = Rc::clone(&props.on_new_window);
+    let on_select_section = Rc::clone(&props.on_select_section);
     let on_about = Rc::clone(&props.on_about);
 
-    let slot_btn = |slot_id: &'static str, label_key: &'static str| {
-        let st = crate::chrome_router::HostChromeRouter::slot_state(
-            &props.state.session,
-            &props.state.chrome,
-            slot_id,
-        );
-        let shortcut = crate::keymap_bridge::shortcut_label_for_slot(
-            slot_id,
-            &props.state.settings.custom_shortcuts,
-        );
-        let dispatch = Rc::clone(&props.on_slot);
-        let label_text = if crate::chrome_router::slot_opens_dialog_in_menu(slot_id) {
-            crate::chrome_router::ensure_menu_ellipsis(cat.translate(label_key))
-        } else {
-            cat.translate(label_key)
-        };
-        let mut row = h_flex()
-            .flex_row_dir(cx)
-            .flex_1()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(div().truncate().child(label_text.clone()));
-        if let Some(sc) = shortcut {
-            row = row.child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(props.tokens.backstage_rail_fg.opacity(0.72))
-                    .child(sc),
-            );
-        }
-        let btn = Button::new(SharedString::from(format!("backstage-{slot_id}")))
-            .icon(lucide_15_icon(crate::ui::slot_widgets::slot_icon(slot_id)))
-            .small()
-            .ghost()
-            .w_full()
-            .justify_start()
-            .disabled(!st.enabled)
-            .tooltip(if st.enabled {
-                cat.translate(label_key)
+    let close_btn = render_backstage_rail_button(
+        BackstageRailItemSpec {
+            id: SharedString::from("backstage-close-btn"),
+            icon: if is_rtl {
+                IconName::ChevronRight
             } else {
-                st.disabled_reason
-            })
-            .text_color(props.tokens.backstage_rail_fg)
-            .child(row)
-            .on_click(move |_, window, cx| dispatch(slot_id, None, window, cx))
-            .into_any_element();
-        wrap_help_target(
-            btn,
-            props.help_registry,
-            HelpTarget::Slot(slot_id),
-            HELP_PRIORITY_CONTROL,
-            cat.translate(label_key),
-        )
-    };
+                IconName::ChevronLeft
+            },
+            label: cat.translate("common.close"),
+            tooltip: Some(cat.translate("common.close")),
+            shortcut: None,
+            trailing_chevron: false,
+            selected: false,
+            enabled: true,
+            fg,
+        },
+        move |window, cx| on_close(window, cx),
+        cx,
+    );
 
-    let vis = props.state.chrome.feature_visibility;
-    let show_templates = vis.is_enabled(FeatureGroup::StylesAndTemplates);
-    let show_multi_export = vis.is_enabled(FeatureGroup::MultiFormatExport);
-    let edition_actions = props
-        .state
-        .edition_hooks
-        .ui_actions(&props.state.session, &props.state.profile);
+    let start_label = cat.translate("file.startScreen");
+    let start_btn = wrap_help_target(
+        render_backstage_rail_button(
+            BackstageRailItemSpec {
+                id: SharedString::from("backstage-file.startScreen"),
+                icon: IconName::House,
+                label: start_label.clone(),
+                tooltip: Some(start_label.clone()),
+                shortcut: None,
+                trailing_chevron: false,
+                selected: false,
+                enabled: true,
+                fg,
+            },
+            move |window, cx| on_start_screen(window, cx),
+            cx,
+        ),
+        props.help_registry,
+        HelpTarget::Slot("file.startScreen"),
+        HELP_PRIORITY_CONTROL,
+        start_label,
+    );
+
+    let new_label = cat.translate("desktop.fileNew");
+    let new_shortcut = crate::keymap_bridge::shortcut_label_for_slot(
+        "file.new",
+        &props.state.settings.custom_shortcuts,
+    );
+    let new_btn = wrap_help_target(
+        render_backstage_rail_button(
+            BackstageRailItemSpec {
+                id: SharedString::from("backstage-new-blank"),
+                icon: IconName::FilePlus,
+                label: new_label.clone(),
+                tooltip: Some(new_label.clone()),
+                shortcut: new_shortcut,
+                trailing_chevron: false,
+                selected: false,
+                enabled: true,
+                fg,
+            },
+            move |window, cx| on_new_blank(window, cx),
+            cx,
+        ),
+        props.help_registry,
+        HelpTarget::Slot("file.new"),
+        HELP_PRIORITY_CONTROL,
+        new_label,
+    );
+
+    let new_window_label = cat.translate("desktop.newWindow");
+    let new_window_btn = wrap_help_target(
+        render_backstage_rail_button(
+            BackstageRailItemSpec {
+                id: SharedString::from("backstage-new-window"),
+                icon: IconName::AppWindow,
+                label: new_window_label.clone(),
+                tooltip: Some(new_window_label.clone()),
+                shortcut: None,
+                trailing_chevron: false,
+                selected: false,
+                enabled: true,
+                fg,
+            },
+            move |window, cx| on_new_win(window, cx),
+            cx,
+        ),
+        props.help_registry,
+        HelpTarget::Slot("window.newWindow"),
+        HELP_PRIORITY_CONTROL,
+        new_window_label,
+    );
+
+    let save_tpl_label = cat.translate("desktop.saveAsTemplate");
+    let save_tpl_btn = render_backstage_rail_button(
+        BackstageRailItemSpec {
+            id: SharedString::from("backstage-save-template"),
+            icon: IconName::LayoutTemplate,
+            label: save_tpl_label.clone(),
+            tooltip: Some(save_tpl_label),
+            shortcut: None,
+            trailing_chevron: false,
+            selected: false,
+            enabled: true,
+            fg,
+        },
+        move |window, cx| on_save_tpl(window, cx),
+        cx,
+    );
+
+    let export_label = cat.translate("toolbar.export");
+    let next_export_section = toggle_backstage_export_section(active_section);
+    let export_btn = render_backstage_rail_button(
+        BackstageRailItemSpec {
+            id: SharedString::from("backstage-export-section"),
+            icon: IconName::FileOutput,
+            label: export_label.clone(),
+            tooltip: Some(export_label),
+            shortcut: None,
+            trailing_chevron: true,
+            selected: active_section == BackstageSection::Export,
+            enabled: true,
+            fg,
+        },
+        move |window, cx| on_select_section(next_export_section, window, cx),
+        cx,
+    );
+
+    let about_label = cat.translate("desktop.about");
+    let about_btn = wrap_help_target(
+        render_backstage_rail_button(
+            BackstageRailItemSpec {
+                id: SharedString::from("backstage-about"),
+                icon: IconName::Info,
+                label: about_label.clone(),
+                tooltip: Some(about_label.clone()),
+                shortcut: None,
+                trailing_chevron: false,
+                selected: false,
+                enabled: true,
+                fg,
+            },
+            move |window, cx| on_about(window, cx),
+            cx,
+        ),
+        props.help_registry,
+        HelpTarget::Slot("help.about"),
+        HELP_PRIORITY_CONTROL,
+        about_label,
+    );
+
+    let rail_items = v_flex()
+        .w_full()
+        .ps(px(BACKSTAGE_RAIL_PAD_X_PX), cx)
+        .pe(
+            px(nav_scroll_content_padding_right_px(BACKSTAGE_RAIL_PAD_X_PX)),
+            cx,
+        )
+        .py_2()
+        .gap_1()
+        .child(start_btn)
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "file.documentLibrary",
+            "file.documentLibrary",
+            cx,
+        ))
+        .child(new_btn)
+        .when(show_templates, |rail| {
+            rail.child(render_backstage_slot_button(
+                props,
+                cat,
+                "file.newFromTemplate",
+                "desktop.fileNewFromTemplate",
+                cx,
+            ))
+        })
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "file.open",
+            "toolbar.open",
+            cx,
+        ))
+        .child(new_window_btn)
+        .child(render_backstage_rail_divider(cx))
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "file.save",
+            "toolbar.save",
+            cx,
+        ))
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "file.saveAs",
+            "desktop.fileSaveAs",
+            cx,
+        ))
+        .when(show_templates, |rail| rail.child(save_tpl_btn))
+        .child(export_btn)
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "file.print",
+            "toolbar.print",
+            cx,
+        ))
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "file.properties",
+            "desktop.documentProperties",
+            cx,
+        ))
+        .child(render_backstage_rail_divider(cx))
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "app.settings",
+            "desktop.settings",
+            cx,
+        ))
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "help.onlineHelp",
+            "help.onlineHelp",
+            cx,
+        ))
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "help.howTo",
+            "help.howTo",
+            cx,
+        ))
+        .when(props.state.chrome.updates_enabled, |rail| {
+            rail.child(render_backstage_slot_button(
+                props,
+                cat,
+                "help.checkForUpdates",
+                "help.checkForUpdates",
+                cx,
+            ))
+        })
+        .child(about_btn)
+        .child(render_backstage_rail_divider(cx))
+        .child(render_backstage_slot_button(
+            props,
+            cat,
+            "file.exit",
+            "file.exit",
+            cx,
+        ));
 
     v_flex()
-        .w(px(230.0))
+        .id("backstage-rail")
+        .flex_none()
+        .w(px(BACKSTAGE_RAIL_WIDTH_PX))
         .h_full()
-        .p_3()
-        .gap_1p5()
-        .overflow_y_scrollbar()
         .bg(props.tokens.backstage_rail_bg)
-        .text_color(props.tokens.backstage_rail_fg)
+        .text_color(fg)
+        .border_e(px(1.0), cx)
+        .border_color(props.tokens.ribbon_border)
         .child(
-            Button::new("backstage-close-btn")
-                .icon(lucide_15_icon(if LayoutDirection::global(cx).is_rtl() {
+            div()
+                .flex_none()
+                .w_full()
+                .ps(px(BACKSTAGE_RAIL_PAD_X_PX), cx)
+                .pe(
+                    px(nav_scroll_content_padding_right_px(BACKSTAGE_RAIL_PAD_X_PX)),
+                    cx,
+                )
+                .pt_3()
+                .pb_2()
+                .border_b_1()
+                .border_color(cx.theme().border.opacity(0.3))
+                .child(close_btn),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scrollbar()
+                .child(rail_items),
+        )
+        .into_any_element()
+}
+
+fn render_backstage_export_slot_card(
+    props: &BackstageProps<'_>,
+    cat: &Catalog,
+    slot_id: &'static str,
+    label_key: &'static str,
+    cx: &App,
+) -> AnyElement {
+    let st = crate::chrome_router::HostChromeRouter::slot_state(
+        &props.state.session,
+        &props.state.chrome,
+        slot_id,
+    );
+    let dispatch = Rc::clone(&props.on_slot);
+    let raw_label = cat.translate(label_key);
+    let label_text = if crate::chrome_router::slot_opens_dialog_in_menu(slot_id) {
+        crate::chrome_router::ensure_menu_ellipsis(raw_label.clone())
+    } else {
+        raw_label.clone()
+    };
+    let tooltip = if st.enabled {
+        raw_label.clone()
+    } else {
+        st.disabled_reason
+    };
+    let btn = Button::new(SharedString::from(format!("backstage-{slot_id}")))
+        .w(px(270.0))
+        .h_auto()
+        .min_h(px(40.0))
+        .px_3()
+        .py_2()
+        .outline()
+        .disabled(!st.enabled)
+        .accessibility_label(label_text.clone())
+        .tooltip(tooltip)
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_flex_start()
+                .gap_2p5()
+                .child(
+                    div()
+                        .flex_none()
+                        .child(lucide_15_icon(crate::ui::slot_widgets::slot_icon(slot_id))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .line_height(gpui_kit::relative(1.35))
+                        .truncate()
+                        .child(label_text),
+                ),
+        )
+        .on_click(move |_, window, cx| dispatch(slot_id, None, window, cx))
+        .into_any_element();
+    wrap_help_target(
+        btn,
+        props.help_registry,
+        HelpTarget::Slot(slot_id),
+        HELP_PRIORITY_CONTROL,
+        raw_label,
+    )
+}
+
+pub(super) fn render_backstage_export_section(
+    props: &BackstageProps<'_>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let show_multi_export = props
+        .state
+        .chrome
+        .feature_visibility
+        .is_enabled(FeatureGroup::MultiFormatExport);
+    let format_slots = collect_backstage_export_format_slots(show_multi_export);
+    let edition_exports = collect_backstage_export_edition_actions(props.state);
+    let on_back = Rc::clone(&props.on_select_section);
+    let is_rtl = LayoutDirection::global(cx).is_rtl();
+
+    let header = h_flex()
+        .flex_row_dir(cx)
+        .items_center()
+        .gap_3()
+        .child(
+            Button::new("backstage-export-back")
+                .icon(lucide_15_icon(if is_rtl {
                     IconName::ChevronRight
                 } else {
                     IconName::ChevronLeft
                 }))
-                .label(cat.translate("common.close"))
+                .label(cat.translate("compliance.tabOverview"))
                 .small()
-                .ghost()
-                .text_color(props.tokens.backstage_rail_fg)
-                .on_click(move |_, window, cx| on_close(window, cx)),
-        )
-        .child(div().h(px(1.0)).w_full().bg(cx.theme().border.opacity(0.3)))
-        .child(
-            Button::new("backstage-file.startScreen")
-                .icon(lucide_15_icon(IconName::House))
-                .label(cat.translate("file.startScreen"))
-                .small()
-                .ghost()
-                .text_color(props.tokens.backstage_rail_fg)
-                .on_click(move |_, window, cx| on_start_screen(window, cx)),
+                .outline()
+                .on_click(move |_, window, cx| on_back(BackstageSection::Overview, window, cx)),
         )
         .child(
-            Button::new("backstage-new-blank")
-                .icon(lucide_15_icon(IconName::FilePlus))
-                .label(cat.translate("desktop.fileNew"))
-                .small()
-                .ghost()
-                .text_color(props.tokens.backstage_rail_fg)
-                .on_click(move |_, window, cx| on_new_blank(window, cx)),
+            div()
+                .text_base()
+                .line_height(gpui_kit::relative(1.35))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(cat.translate("toolbar.export")),
+        );
+
+    let mut format_grid = h_flex().flex_row_dir(cx).flex_wrap().gap_3();
+    for (slot_id, label_key) in format_slots {
+        format_grid = format_grid.child(render_backstage_export_slot_card(
+            props, cat, slot_id, label_key, cx,
+        ));
+    }
+
+    let formats_block = v_flex()
+        .gap_2p5()
+        .child(
+            div()
+                .text_sm()
+                .line_height(gpui_kit::relative(1.35))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(cat.translate("dialogs.batchExport.formatsHeading")),
         )
-        .when(show_templates, |rail| {
-            rail.child(slot_btn(
-                "file.newFromTemplate",
-                "desktop.fileNewFromTemplate",
+        .child(format_grid);
+
+    let batch_block = show_multi_export.then(|| {
+        v_flex()
+            .gap_2p5()
+            .child(
+                div()
+                    .text_sm()
+                    .line_height(gpui_kit::relative(1.35))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(cat.translate("dialogs.batchExport.title")),
+            )
+            .child(h_flex().flex_row_dir(cx).flex_wrap().gap_3().child(
+                render_backstage_export_slot_card(
+                    props,
+                    cat,
+                    "file.exportMulti",
+                    "dialogs.batchExport.title",
+                    cx,
+                ),
             ))
-        })
-        .child(slot_btn("file.open", "toolbar.open"))
-        .child(slot_btn("file.save", "toolbar.save"))
-        .child(slot_btn("file.saveAs", "desktop.fileSaveAs"))
-        .when(show_templates, |rail| {
-            rail.child(
-                Button::new("backstage-save-template")
-                    .icon(lucide_15_icon(IconName::LayoutTemplate))
-                    .label(cat.translate("desktop.saveAsTemplate"))
-                    .small()
-                    .ghost()
-                    .text_color(props.tokens.backstage_rail_fg)
-                    .on_click(move |_, window, cx| on_save_tpl(window, cx)),
-            )
-        })
-        .when(show_multi_export, |rail| {
-            rail.child(slot_btn("file.exportMarkdown", "toolbar.exportMarkdown"))
-                .child(slot_btn("file.exportOdt", "toolbar.exportOdt"))
-                .child(slot_btn("file.exportFodt", "toolbar.exportFodt"))
-                .child(slot_btn("file.exportHwpx", "toolbar.exportHwpx"))
-                .child(slot_btn("file.exportRtf", "toolbar.exportRtf"))
-                .child(slot_btn("file.exportTxt", "toolbar.exportTxt"))
-                .child(slot_btn("file.exportHtml", "toolbar.exportHtml"))
-                .child(slot_btn("file.exportEpub", "toolbar.exportEpub"))
-        })
-        .child(slot_btn("file.exportPdf", "toolbar.exportPdf"))
-        .child(div().h(px(1.0)).w_full().bg(cx.theme().border.opacity(0.3)))
-        .when(show_multi_export, |rail| {
-            rail.child(slot_btn("file.exportMulti", "file.exportMulti"))
-        })
-        .child(slot_btn("file.print", "toolbar.print"))
-        .when(show_templates, |rail| {
-            let st = slot_state(&props.state.session, "file.updateAttachedTemplate");
-            let dispatch = Rc::clone(&props.on_slot);
-            let payload = backstage_update_template_payload(
-                &props.state.profile,
-                props.state.session.sandbox(),
-            );
-            rail.child(
-                Button::new("backstage-file.updateAttachedTemplate")
-                    .icon(lucide_15_icon(crate::ui::slot_widgets::slot_icon(
-                        "file.updateAttachedTemplate",
-                    )))
-                    .label(cat.translate("desktop.updateTemplate"))
-                    .small()
-                    .ghost()
-                    .disabled(!st.enabled)
-                    .tooltip(if st.enabled {
-                        cat.translate("desktop.updateTemplate")
+    });
+
+    let edition_block = (!edition_exports.is_empty()).then(|| {
+        let mut cards = h_flex().flex_row_dir(cx).flex_wrap().gap_3();
+        for action in edition_exports {
+            let aid = action.id;
+            let on_ed = Rc::clone(&props.on_edition_action);
+            let label = action.label;
+            let description = action.description;
+            cards = cards.child(
+                Button::new(SharedString::from(format!("backstage-edition-{aid}")))
+                    .w(px(270.0))
+                    .h_auto()
+                    .min_h(px(40.0))
+                    .px_3()
+                    .py_2()
+                    .outline()
+                    .accessibility_label(label.clone())
+                    .tooltip(if description.is_empty() {
+                        label.clone()
                     } else {
-                        st.disabled_reason
+                        description.clone()
                     })
-                    .text_color(props.tokens.backstage_rail_fg)
-                    .on_click(move |_, window, cx| {
-                        dispatch(
-                            "file.updateAttachedTemplate",
-                            Some(payload.clone()),
-                            window,
-                            cx,
-                        );
-                    }),
+                    .child(
+                        h_flex()
+                            .flex_row_dir(cx)
+                            .flex_1()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_flex_start()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .child(lucide_15_icon(edition_action_icon(action.category))),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .line_height(gpui_kit::relative(1.35))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .truncate()
+                                            .child(label),
+                                    )
+                                    .when(!description.is_empty(), |col| {
+                                        col.child(
+                                            div()
+                                                .text_xs()
+                                                .line_height(gpui_kit::relative(1.35))
+                                                .text_color(cx.theme().muted_foreground)
+                                                .truncate()
+                                                .child(description),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .on_click(move |_, window, cx| on_ed(aid.clone(), window, cx)),
+            );
+        }
+        v_flex()
+            .gap_2p5()
+            .child(
+                div()
+                    .text_sm()
+                    .line_height(gpui_kit::relative(1.35))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(props.state.edition_display_name),
             )
-        })
-        .child(
-            Button::new("backstage-new-window")
-                .icon(lucide_15_icon(IconName::AppWindow))
-                .label(cat.translate("desktop.newWindow"))
-                .small()
-                .ghost()
-                .text_color(props.tokens.backstage_rail_fg)
-                .on_click(move |_, window, cx| on_new_win(window, cx)),
-        )
-        .child(slot_btn("file.properties", "desktop.documentProperties"))
-        .child(slot_btn("file.documentLibrary", "file.documentLibrary"))
-        .when(!edition_actions.is_empty(), |rail| {
-            let mut r = rail.child(div().h(px(1.0)).w_full().bg(cx.theme().border.opacity(0.3)));
-            for action in edition_actions {
-                let icon = match action.category {
-                    EditionActionCategory::Export => IconName::FileOutput,
-                    EditionActionCategory::Security => IconName::ShieldCheck,
-                    EditionActionCategory::Governance => IconName::Tag,
-                };
-                let aid = action.id;
-                let on_ed = Rc::clone(&props.on_edition_action);
-                r = r.child(
-                    Button::new(SharedString::from(format!("backstage-edition-{aid}")))
-                        .icon(lucide_15_icon(icon))
-                        .label(action.label)
-                        .small()
-                        .ghost()
-                        .w_full()
-                        .justify_start()
-                        .text_color(props.tokens.backstage_rail_fg)
-                        .on_click(move |_, window, cx| on_ed(aid.clone(), window, cx)),
-                );
-            }
-            r
-        })
-        .child(slot_btn("app.settings", "desktop.settings"))
-        .child(slot_btn("help.onlineHelp", "help.onlineHelp"))
-        .child(slot_btn("help.howTo", "help.howTo"))
-        .when(props.state.chrome.updates_enabled, |rail| {
-            rail.child(slot_btn("help.checkForUpdates", "help.checkForUpdates"))
-        })
-        .child(wrap_help_target(
-            Button::new("backstage-about")
-                .icon(lucide_15_icon(IconName::Info))
-                .label(cat.translate("desktop.about"))
-                .small()
-                .ghost()
-                .text_color(props.tokens.backstage_rail_fg)
-                .on_click(move |_, window, cx| on_about(window, cx))
-                .into_any_element(),
-            props.help_registry,
-            HelpTarget::Slot("help.about"),
-            HELP_PRIORITY_CONTROL,
-            cat.translate("desktop.about"),
-        ))
-        .child(div().h(px(1.0)).w_full().bg(cx.theme().border.opacity(0.3)))
-        .child(slot_btn("file.exit", "file.exit"))
+            .child(cards)
+    });
+
+    v_flex()
+        .id("backstage-export-section-panel")
+        .w_full()
+        .gap_6()
+        .child(header)
+        .child(formats_block)
+        .when_some(batch_block, |col, b| col.child(b))
+        .when_some(edition_block, |col, e| col.child(e))
         .into_any_element()
 }
 
@@ -547,11 +1077,19 @@ pub(super) fn render_backstage_recent_section(
                 .child(
                     v_flex()
                         .gap_0p5()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(
+                            div()
+                                .text_sm()
+                                .line_height(gpui_kit::relative(1.35))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .child(name),
+                        )
                         .when(!parent_dir.is_empty(), |col| {
                             col.child(
                                 div()
                                     .text_xs()
+                                    .line_height(gpui_kit::relative(1.35))
                                     .text_color(cx.theme().muted_foreground)
                                     .truncate()
                                     .child(parent_dir),

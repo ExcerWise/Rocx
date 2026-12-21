@@ -3,6 +3,8 @@
 //! Ribbon `Alt` KeyTips, Classic Menu `&` Mnemonics, lone-`Alt` tracking (`AltGr`/IME-safe),
 //! and `F6` / `Shift+F6` workspace landmark traversal (`L4`, `L7`).
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -112,7 +114,7 @@ use self::editing_keys::{FILE_SLOT_KEYTIPS, HOME_SLOT_KEYTIPS, INSERT_SLOT_KEYTI
 mod document_keys;
 use self::document_keys::{
     DESIGN_SLOT_KEYTIPS, LAYOUT_SLOT_KEYTIPS, REFERENCES_SLOT_KEYTIPS, REVIEW_SLOT_KEYTIPS,
-    VIEW_SLOT_KEYTIPS,
+    TOOLS_SLOT_KEYTIPS, VIEW_SLOT_KEYTIPS,
 };
 
 mod contextual_keys;
@@ -173,11 +175,18 @@ pub struct AltModifierTransition {
     pub lone_alt_released: bool,
 }
 
+/// Duration during which a synthetic `Alt` (`VK_MENU`) press/release pair injected by
+/// `gpui-pre-windows`'s `WindowsWindow::activate()` is ignored after programmatic window
+/// reactivation (for example, returning to the workspace window when a modal dialog closes).
+pub const SYNTHETIC_ACTIVATION_ALT_WINDOW: Duration = Duration::from_millis(300);
+
 /// Tracks lone `Alt` press/release while rejecting `Alt+<key>`, `Alt+Mouse`, Windows `AltGr`, and IME.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AltPressTracker {
     alt_down: bool,
     other_input_while_alt: bool,
+    ignore_synthetic_alt_until: Option<Instant>,
+    synthetic_alt_pressed: bool,
 }
 
 impl AltPressTracker {
@@ -187,10 +196,50 @@ impl AltPressTracker {
         self.alt_down && !self.other_input_while_alt
     }
 
-    /// Cancels any pending lone-`Alt` press (e.g. on mouse click, modal dialog, or IME preedit).
+    /// Cancels any pending lone-`Alt` press (e.g. on modal dialog, shortcut, or IME preedit).
     pub fn cancel(&mut self) {
         self.alt_down = false;
         self.other_input_while_alt = false;
+        self.synthetic_alt_pressed = false;
+    }
+
+    /// Arms a short suppression window to ignore a synthetic `Alt` press/release injected by
+    /// `WindowsWindow::activate()` (`SendInput([VK_MENU down, VK_MENU up])`) on dialog close.
+    pub fn ignore_synthetic_alt(&mut self) {
+        self.ignore_synthetic_alt_at(Instant::now());
+    }
+
+    /// Testable variant of [`Self::ignore_synthetic_alt`] accepting an explicit timestamp.
+    pub fn ignore_synthetic_alt_at(&mut self, now: Instant) {
+        self.ignore_synthetic_alt_until = Some(now + SYNTHETIC_ACTIVATION_ALT_WINDOW);
+        self.synthetic_alt_pressed = false;
+        if self.alt_down {
+            self.other_input_while_alt = true;
+        }
+    }
+
+    /// Clears any in-flight lone-`Alt` press when the workspace window loses activation.
+    pub fn on_window_deactivated(&mut self) {
+        self.cancel();
+    }
+
+    /// Syncs `Alt` state when the workspace window regains activation without allowing a
+    /// pre-held `Alt` (e.g. `Alt+F4`, `Alt+C`, or `Alt+Tab`) to fire a lone-`Alt` release.
+    pub fn on_window_activated(&mut self, modifiers: &Modifiers, platform: KeyPlatform) {
+        if modifiers.alt || is_windows_alt_gr_modifiers(modifiers, platform) {
+            self.alt_down = true;
+            self.other_input_while_alt = true;
+            self.synthetic_alt_pressed = false;
+        } else {
+            self.cancel();
+        }
+    }
+
+    /// Invalidates a pending lone-`Alt` release when pointer input occurs while `Alt` is held.
+    pub fn on_pointer_down(&mut self) {
+        if self.alt_down {
+            self.other_input_while_alt = true;
+        }
     }
 
     /// Updates state on any `KeyDownEvent`, invalidating lone-`Alt` if a non-`Alt` key is pressed.
@@ -207,11 +256,35 @@ impl AltPressTracker {
         platform: KeyPlatform,
         suppressed: bool,
     ) -> AltModifierTransition {
-        if suppressed || is_windows_alt_gr_modifiers(modifiers, platform) {
+        self.on_modifiers_changed_at(modifiers, platform, suppressed, Instant::now())
+    }
+
+    /// Testable variant of [`Self::on_modifiers_changed`] accepting an explicit timestamp.
+    pub fn on_modifiers_changed_at(
+        &mut self,
+        modifiers: &Modifiers,
+        platform: KeyPlatform,
+        suppressed: bool,
+        now: Instant,
+    ) -> AltModifierTransition {
+        let ignoring_synthetic = self
+            .ignore_synthetic_alt_until
+            .is_some_and(|deadline| now <= deadline);
+        if !ignoring_synthetic {
+            self.ignore_synthetic_alt_until = None;
+            self.synthetic_alt_pressed = false;
+        }
+        if suppressed || ignoring_synthetic || is_windows_alt_gr_modifiers(modifiers, platform) {
             if modifiers.alt {
                 self.alt_down = true;
                 self.other_input_while_alt = true;
+                if ignoring_synthetic && !suppressed {
+                    self.synthetic_alt_pressed = true;
+                }
             } else {
+                if ignoring_synthetic && self.synthetic_alt_pressed {
+                    self.ignore_synthetic_alt_until = None;
+                }
                 self.cancel();
             }
             return AltModifierTransition::default();
@@ -245,10 +318,22 @@ impl AltPressTracker {
 
     /// Fallback lone-`Alt` detection for backends emitting `KeyUpEvent` for standalone `Alt`.
     pub fn on_key_up(&mut self, key: &str, suppressed: bool) -> bool {
+        self.on_key_up_at(key, suppressed, Instant::now())
+    }
+
+    /// Testable variant of [`Self::on_key_up`] accepting an explicit timestamp.
+    pub fn on_key_up_at(&mut self, key: &str, suppressed: bool, now: Instant) -> bool {
         if !is_standalone_alt_key(key) {
             return false;
         }
-        let clean = self.alt_down && !self.other_input_while_alt && !suppressed;
+        let ignoring_synthetic = self
+            .ignore_synthetic_alt_until
+            .is_some_and(|deadline| now <= deadline);
+        if !ignoring_synthetic || self.synthetic_alt_pressed {
+            self.ignore_synthetic_alt_until = None;
+        }
+        let clean =
+            self.alt_down && !self.other_input_while_alt && !suppressed && !ignoring_synthetic;
         self.cancel();
         clean
     }

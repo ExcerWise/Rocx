@@ -147,38 +147,6 @@ pub(super) const REFERENCES_SLOT_KEYTIPS: &[KeyTipEntry] = &[
 
 pub(super) const REVIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[
     KeyTipEntry {
-        code: "S",
-        target: "tools.spelling",
-    },
-    KeyTipEntry {
-        code: "Q",
-        target: "tools.compliance",
-    },
-    KeyTipEntry {
-        code: "Z",
-        target: "tools.languagesOverview",
-    },
-    KeyTipEntry {
-        code: "T",
-        target: "tools.thesaurus",
-    },
-    KeyTipEntry {
-        code: "Y",
-        target: "tools.dictionaries",
-    },
-    KeyTipEntry {
-        code: "F",
-        target: "tools.fontViewer",
-    },
-    KeyTipEntry {
-        code: "W",
-        target: "tools.wordCount",
-    },
-    KeyTipEntry {
-        code: "L",
-        target: "tools.language",
-    },
-    KeyTipEntry {
         code: "C",
         target: "comment.new",
     },
@@ -274,9 +242,72 @@ pub(super) const REVIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         code: "ES",
         target: "version.save_named",
     },
+];
+
+pub(super) const TOOLS_SLOT_KEYTIPS: &[KeyTipEntry] = &[
+    KeyTipEntry {
+        code: "S",
+        target: "tools.spelling",
+    },
+    KeyTipEntry {
+        code: "Q",
+        target: "tools.compliance",
+    },
+    KeyTipEntry {
+        code: "T",
+        target: "tools.thesaurus",
+    },
+    KeyTipEntry {
+        code: "W",
+        target: "tools.wordCount",
+    },
+    KeyTipEntry {
+        code: "L",
+        target: "tools.language",
+    },
+    KeyTipEntry {
+        code: "Z",
+        target: "tools.languagesOverview",
+    },
+    KeyTipEntry {
+        code: "Y",
+        target: "tools.dictionaries",
+    },
+    KeyTipEntry {
+        code: "F",
+        target: "tools.fontViewer",
+    },
     KeyTipEntry {
         code: "X",
         target: "tools.mailMerge",
+    },
+    KeyTipEntry {
+        code: "H",
+        target: "layout.hyphenation",
+    },
+    KeyTipEntry {
+        code: "U",
+        target: "fields.updateAll",
+    },
+    KeyTipEntry {
+        code: "B",
+        target: "bibliography.manageSources",
+    },
+    KeyTipEntry {
+        code: "M",
+        target: "master.manage",
+    },
+    KeyTipEntry {
+        code: "C",
+        target: "master.convertToMaster",
+    },
+    KeyTipEntry {
+        code: "A",
+        target: "file.updateAttachedTemplate",
+    },
+    KeyTipEntry {
+        code: "G",
+        target: "app.settings",
     },
 ];
 
@@ -364,18 +395,6 @@ pub(super) const VIEW_SLOT_KEYTIPS: &[KeyTipEntry] = &[
     KeyTipEntry {
         code: "N",
         target: "view.navigationPane",
-    },
-    KeyTipEntry {
-        code: "TS",
-        target: "tools.spelling",
-    },
-    KeyTipEntry {
-        code: "TL",
-        target: "tools.language",
-    },
-    KeyTipEntry {
-        code: "TW",
-        target: "tools.wordCount",
     },
     KeyTipEntry {
         code: "AT",

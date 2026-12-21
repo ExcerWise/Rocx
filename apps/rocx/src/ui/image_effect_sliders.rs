@@ -496,6 +496,9 @@ impl AppWorkspaceView {
     }
 
     pub(super) fn open_start_screen_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keytips.reset();
+        self.alt_tracker.cancel();
+        self.classic_menu.clear_popup();
         self.state.chrome.backstage_open = false;
         self.state.chrome.start_screen.visible = true;
         self.state.chrome.start_screen.selected_category = StartScreenCategory::All;

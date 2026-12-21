@@ -618,24 +618,30 @@ fn backstage_open_close_focus_transitions_focus_root_on_open_and_canvas_on_close
     let mut chrome = DesktopChromeState::from_settings(&DesktopSettings::default());
     let mut loaded = true;
 
-    // Clicking File opens Backstage and requests root focus so Esc arrives reliably.
+    // Clicking File opens Backstage on Overview and requests root focus so Esc arrives reliably.
+    chrome.backstage_section = crate::state::BackstageSection::Export;
     let on_open = select_ribbon_tab_state(&mut chrome, "file", &mut loaded);
     assert!(chrome.backstage_open);
+    assert_eq!(chrome.backstage_section, crate::state::BackstageSection::Overview);
     assert!(!loaded);
     assert_eq!(on_open, Some(BackstageFocusTarget::WorkspaceRoot));
 
-    // Pressing Esc closes Backstage and restores canvas focus.
+    // Pressing Esc from Export closes Backstage, resets section to Overview, and restores canvas focus.
+    chrome.backstage_section = crate::state::BackstageSection::Export;
     let (handled_esc, on_esc) = handle_workspace_escape_state(&mut chrome);
     assert!(handled_esc);
     assert!(!chrome.backstage_open);
+    assert_eq!(chrome.backstage_section, crate::state::BackstageSection::Overview);
     assert_eq!(on_esc, Some(BackstageFocusTarget::Canvas));
 
-    // Re-open via File, then close by selecting another Ribbon tab -> restores canvas focus.
+    // Re-open via File, switch to Export, then close by selecting Tools tab -> resets section and restores canvas focus.
     let _ = select_ribbon_tab_state(&mut chrome, "file", &mut loaded);
     assert!(chrome.backstage_open);
-    let on_tab_click = select_ribbon_tab_state(&mut chrome, "insert", &mut loaded);
+    chrome.backstage_section = crate::state::BackstageSection::Export;
+    let on_tab_click = select_ribbon_tab_state(&mut chrome, "tools", &mut loaded);
     assert!(!chrome.backstage_open);
-    assert_eq!(chrome.active_ribbon_tab, "insert");
+    assert_eq!(chrome.backstage_section, crate::state::BackstageSection::Overview);
+    assert_eq!(chrome.active_ribbon_tab, "tools");
     assert_eq!(on_tab_click, Some(BackstageFocusTarget::Canvas));
 
     // Selecting another tab when Backstage is already closed returns no forced focus switch.

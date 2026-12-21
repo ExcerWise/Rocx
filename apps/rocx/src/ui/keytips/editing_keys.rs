@@ -70,10 +70,6 @@ pub(super) const FILE_SLOT_KEYTIPS: &[KeyTipEntry] = &[
         target: "file.print",
     },
     KeyTipEntry {
-        code: "U",
-        target: "file.updateAttachedTemplate",
-    },
-    KeyTipEntry {
         code: "I",
         target: "file.properties",
     },

@@ -13,6 +13,8 @@ impl AppWorkspaceView {
             persist_and_close_dialog_window(self, window, cx);
             return;
         }
+        self.dismiss_keyboard_chrome_mode(window, cx);
+        self.classic_menu.clear_popup();
         if self.dialog_host.dialog_window_handle.is_some() {
             persist_and_close_dialog_window(self, window, cx);
         }

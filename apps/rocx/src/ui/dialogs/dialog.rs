@@ -320,25 +320,54 @@ pub(in super::super) fn run_on_workspace_window<F>(
     });
 }
 
+/// Returns `true` when closing a modal dialog should focus the workspace root rather than
+/// the document canvas (because a full-window overlay is currently displayed instead of the canvas).
+#[must_use]
+pub(crate) const fn dialog_close_returns_to_workspace_root(
+    chrome: &crate::state::DesktopChromeState,
+) -> bool {
+    chrome.start_screen.visible || chrome.document_library.visible || chrome.backstage_open
+}
+
 pub(super) fn focus_workspace_canvas_deferred(
-    ws: &AppWorkspaceView,
+    ws: &mut AppWorkspaceView,
     current_window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<AppWorkspaceView>,
 ) {
-    let canvas_focus = ws.canvas_view.read(cx).focus_handle(cx);
+    let target_focus = if dialog_close_returns_to_workspace_root(&ws.state.chrome) {
+        ws.focus_handle.clone()
+    } else {
+        ws.canvas_view.read(cx).focus_handle(cx)
+    };
+    ws.keytips.reset();
+    ws.classic_menu.clear_popup();
     if let Some(ws_handle) = ws.dialog_host.workspace_window_handle {
         if ws_handle == current_window.window_handle() {
-            current_window.focus(&canvas_focus, cx);
+            ws.alt_tracker.cancel();
+            current_window.focus(&target_focus, cx);
         } else {
+            let weak = cx.entity().downgrade();
             cx.defer(move |app| {
                 let _ = ws_handle.update(app, |_, win, app| {
+                    let _ = weak.update(app, |view, view_cx| {
+                        // `gpui-pre-windows`'s `WindowsWindow::activate()` calls
+                        // `SendInput([VK_MENU down, VK_MENU up])` to work around Win32
+                        // `SetForegroundWindow` rules. Suppress that synthetic Alt pair so
+                        // closing a dialog does not leave Ribbon KeyTips or Classic Menus active.
+                        #[cfg(target_os = "windows")]
+                        view.alt_tracker.ignore_synthetic_alt();
+                        view.keytips.reset();
+                        view.classic_menu.clear_popup();
+                        view_cx.notify();
+                    });
                     win.activate_window();
-                    win.focus(&canvas_focus, app);
+                    win.focus(&target_focus, app);
                 });
             });
         }
     } else {
-        current_window.focus(&canvas_focus, cx);
+        ws.alt_tracker.cancel();
+        current_window.focus(&target_focus, cx);
     }
 }
 

@@ -277,17 +277,23 @@ fn m19_slots_and_ctrl_f7_shortcut_have_dual_chrome_parity() {
         }
     }
 
-    let review_tab = RIBBON_TABS
+    let tools_tab = RIBBON_TABS
         .iter()
-        .find(|t| t.id == "review")
-        .expect("review tab");
-    let review_proofing = review_tab
+        .find(|t| t.id == "tools")
+        .expect("tools tab");
+    let tools_proofing = tools_tab
         .groups
         .iter()
-        .find(|g| g.id == "review.proofing")
-        .expect("review.proofing group");
-    assert!(review_proofing.slots.contains(&"tools.thesaurus"));
-    assert!(review_proofing.slots.contains(&"tools.dictionaries"));
+        .find(|g| g.id == "tools.proofing")
+        .expect("tools.proofing group");
+    assert!(tools_proofing.slots.contains(&"tools.thesaurus"));
+    assert!(tools_proofing.slots.contains(&"tools.dictionaries"));
+    let tools_utilities = tools_tab
+        .groups
+        .iter()
+        .find(|g| g.id == "tools.utilities")
+        .expect("tools.utilities group");
+    assert!(tools_utilities.slots.contains(&"layout.hyphenation"));
 
     let layout_tab = RIBBON_TABS
         .iter()
@@ -630,12 +636,12 @@ fn tools_font_viewer_slot_is_registered_in_tools_menu_and_ribbon() {
     assert_eq!(desc.shape, super::super::SlotShape::Icon);
     assert_eq!(desc.command_id(), None);
 
-    let review_tab = RIBBON_TABS
+    let tools_tab = RIBBON_TABS
         .iter()
-        .find(|t| t.id == "review")
-        .expect("ribbon review tab");
+        .find(|t| t.id == "tools")
+        .expect("ribbon tools tab");
     assert!(
-        review_tab
+        tools_tab
             .groups
             .iter()
             .flat_map(|g| g.slots.iter())

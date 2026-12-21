@@ -17,6 +17,8 @@ impl AppWorkspaceView {
         {
             return;
         }
+        self.dismiss_keyboard_chrome_mode(window, cx);
+        self.classic_menu.clear_popup();
         self.state.chrome.ribbon_flyout_tab = None;
         self.mini_toolbar.dismiss();
         self.pending_mini_toolbar_show = false;
@@ -66,6 +68,13 @@ impl AppWorkspaceView {
             .ui_actions(&self.state.session, &self.state.profile)
             .into_iter()
             .find(|a| a.id == action_id)
+            .or_else(|| {
+                self.state
+                    .edition_hooks
+                    .tools_menu_actions(&self.state.session)
+                    .into_iter()
+                    .find(|a| a.id == action_id)
+            })
         else {
             self.state.chrome.last_status_banner =
                 Some(format!("Action '{action_id}' is not available."));
@@ -298,6 +307,9 @@ impl AppWorkspaceView {
 
     pub(crate) fn open_document_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_backstage(window, cx);
+        self.keytips.reset();
+        self.alt_tracker.cancel();
+        self.classic_menu.clear_popup();
         let from_start = self.state.chrome.start_screen.visible;
         self.state.chrome.start_screen.visible = false;
         self.state.chrome.document_library.visible = true;

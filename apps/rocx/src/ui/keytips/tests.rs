@@ -1,15 +1,16 @@
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use gpui_kit::Modifiers;
 use rocx_commands::{DEFAULT_QAT_SLOTS, KeyPlatform, RIBBON_TABS, slot_descriptor};
 use rocx_i18n::Locale;
 
 use super::{
-    AltPressTracker, KeyTipLayer, KeyTipState, KeyTipStepOutcome, WorkspaceFocusRegion,
-    WorkspaceRegionAvailability, classic_menu_index_for_mnemonic, classic_menu_mnemonic,
-    cycle_workspace_region, parse_mnemonic, qat_keytip_entries, resolve_classic_menu_label,
-    resolve_keytip_step, ribbon_slot_keytip, tab_keytip_code, tab_keytip_entries,
-    tab_slot_keytip_entries, workspace_landmark_announcement,
+    AltPressTracker, KeyTipLayer, KeyTipState, KeyTipStepOutcome, SYNTHETIC_ACTIVATION_ALT_WINDOW,
+    WorkspaceFocusRegion, WorkspaceRegionAvailability, classic_menu_index_for_mnemonic,
+    classic_menu_mnemonic, cycle_workspace_region, parse_mnemonic, qat_keytip_entries,
+    resolve_classic_menu_label, resolve_keytip_step, ribbon_slot_keytip, tab_keytip_code,
+    tab_keytip_entries, tab_slot_keytip_entries, workspace_landmark_announcement,
 };
 use crate::profile::DesktopSettings;
 use crate::state::{ActiveDialog, ActivePanel, DesktopChromeState};
@@ -267,6 +268,172 @@ fn alt_press_tracker_rejects_asymmetric_ctrl_alt_shift_alt_and_suppressed_releas
     assert!(!mid_ime.alt_held);
     let end_ime = tracker.on_modifiers_changed(&none, KeyPlatform::Windows, false);
     assert!(!end_ime.lone_alt_released);
+}
+
+#[test]
+fn alt_press_tracker_ignores_synthetic_activation_alt_and_rearms_immediately() {
+    let mut tracker = AltPressTracker::default();
+    let alt_only = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let none = Modifiers::default();
+    let t0 = Instant::now();
+
+    // Closing a modal dialog arms the synthetic-Alt guard before `win.activate_window()`.
+    tracker.ignore_synthetic_alt_at(t0);
+
+    // `WM_ACTIVATE` initial modifier sync while window is not yet marked active must NOT disarm the guard.
+    let wm_act = tracker.on_modifiers_changed_at(
+        &none,
+        KeyPlatform::Windows,
+        true,
+        t0 + Duration::from_millis(1),
+    );
+    assert!(!wm_act.alt_held && !wm_act.lone_alt_released);
+    tracker.on_window_activated(&none, KeyPlatform::Windows);
+
+    // `WindowsWindow::activate()` injects `SendInput([VK_MENU down, VK_MENU up])`.
+    let synth_down = tracker.on_modifiers_changed_at(
+        &alt_only,
+        KeyPlatform::Windows,
+        false,
+        t0 + Duration::from_millis(5),
+    );
+    assert!(!synth_down.alt_held);
+    assert!(!synth_down.lone_alt_released);
+    assert!(!tracker.is_clean_alt_held());
+
+    let synth_up = tracker.on_modifiers_changed_at(
+        &none,
+        KeyPlatform::Windows,
+        false,
+        t0 + Duration::from_millis(6),
+    );
+    assert!(!synth_up.alt_held);
+    assert!(!synth_up.lone_alt_released);
+
+    // Once the synthetic pair has been consumed, a genuine user Alt tap works immediately.
+    let real_down = tracker.on_modifiers_changed_at(
+        &alt_only,
+        KeyPlatform::Windows,
+        false,
+        t0 + Duration::from_millis(20),
+    );
+    assert!(real_down.alt_held);
+    assert!(!real_down.lone_alt_released);
+
+    let real_up = tracker.on_modifiers_changed_at(
+        &none,
+        KeyPlatform::Windows,
+        false,
+        t0 + Duration::from_millis(60),
+    );
+    assert!(!real_up.alt_held);
+    assert!(real_up.lone_alt_released);
+}
+
+#[test]
+fn alt_press_tracker_synthetic_guard_expires_and_survives_suppressed_alt_release() {
+    let mut tracker = AltPressTracker::default();
+    let alt_only = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let none = Modifiers::default();
+    let t0 = Instant::now();
+
+    // Dialog closed with `Alt+C` / `Alt+F4`: physical Alt down+up during inactive/suppressed phase
+    // must NOT disarm the guard before the subsequent synthetic `SendInput` Alt pair arrives.
+    tracker.ignore_synthetic_alt_at(t0);
+    let _ = tracker.on_modifiers_changed_at(
+        &alt_only,
+        KeyPlatform::Windows,
+        true,
+        t0 + Duration::from_millis(1),
+    );
+    let _ = tracker.on_modifiers_changed_at(
+        &none,
+        KeyPlatform::Windows,
+        true,
+        t0 + Duration::from_millis(2),
+    );
+    let synth_down = tracker.on_modifiers_changed_at(
+        &alt_only,
+        KeyPlatform::Windows,
+        false,
+        t0 + Duration::from_millis(10),
+    );
+    assert!(!synth_down.alt_held && !synth_down.lone_alt_released);
+    let synth_up = tracker.on_modifiers_changed_at(
+        &none,
+        KeyPlatform::Windows,
+        false,
+        t0 + Duration::from_millis(11),
+    );
+    assert!(!synth_up.alt_held && !synth_up.lone_alt_released);
+
+    // If no synthetic Alt arrives, the guard expires cleanly after `SYNTHETIC_ACTIVATION_ALT_WINDOW`.
+    let t1 = t0 + Duration::from_secs(1);
+    tracker.ignore_synthetic_alt_at(t1);
+    let after_expiry = t1 + SYNTHETIC_ACTIVATION_ALT_WINDOW + Duration::from_millis(1);
+    let down =
+        tracker.on_modifiers_changed_at(&alt_only, KeyPlatform::Windows, false, after_expiry);
+    assert!(down.alt_held);
+    let up = tracker.on_modifiers_changed_at(
+        &none,
+        KeyPlatform::Windows,
+        false,
+        after_expiry + Duration::from_millis(10),
+    );
+    assert!(up.lone_alt_released);
+
+    // KeyUp fallback also respects the synthetic guard and ignores non-Alt keys.
+    let t2 = after_expiry + Duration::from_secs(1);
+    tracker.ignore_synthetic_alt_at(t2);
+    let _ = tracker.on_modifiers_changed_at(
+        &alt_only,
+        KeyPlatform::Windows,
+        false,
+        t2 + Duration::from_millis(2),
+    );
+    assert!(!tracker.on_key_up_at("escape", false, t2 + Duration::from_millis(3)));
+    assert!(!tracker.on_key_up_at("alt", false, t2 + Duration::from_millis(4)));
+}
+
+#[test]
+fn alt_press_tracker_window_deactivation_activation_and_pointer_down() {
+    let mut tracker = AltPressTracker::default();
+    let alt_only = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    let none = Modifiers::default();
+
+    // Alt held on workspace -> dialog opens (window deactivates) -> Alt released in dialog ->
+    // window reactivates: must NOT trigger lone-Alt release.
+    let d1 = tracker.on_modifiers_changed(&alt_only, KeyPlatform::Windows, false);
+    assert!(d1.alt_held);
+    tracker.on_window_deactivated();
+    assert!(!tracker.is_clean_alt_held());
+    tracker.on_window_activated(&none, KeyPlatform::Windows);
+    let u1 = tracker.on_modifiers_changed(&none, KeyPlatform::Windows, false);
+    assert!(!u1.lone_alt_released);
+
+    // Returning to workspace while Alt is already held (e.g. `Alt+Tab` or `Alt+F4` closing dialog)
+    // taints Alt so releasing it does NOT trigger KeyTips or Classic menu focus.
+    tracker.on_window_activated(&alt_only, KeyPlatform::Windows);
+    assert!(!tracker.is_clean_alt_held());
+    let u2 = tracker.on_modifiers_changed(&none, KeyPlatform::Windows, false);
+    assert!(!u2.lone_alt_released);
+
+    // `Alt+Click` invalidates lone-Alt release.
+    let d3 = tracker.on_modifiers_changed(&alt_only, KeyPlatform::Windows, false);
+    assert!(d3.alt_held);
+    tracker.on_pointer_down();
+    assert!(!tracker.is_clean_alt_held());
+    let u3 = tracker.on_modifiers_changed(&none, KeyPlatform::Windows, false);
+    assert!(!u3.lone_alt_released);
 }
 
 #[test]
@@ -688,7 +855,11 @@ fn m18_form_keytips_and_insert_picture_equation_shape_have_zero_collisions() {
 
 #[test]
 fn m19_proofing_keytips_are_prefix_free_and_activate_slots() {
-    for entries in [super::LAYOUT_SLOT_KEYTIPS, super::REVIEW_SLOT_KEYTIPS] {
+    for entries in [
+        super::LAYOUT_SLOT_KEYTIPS,
+        super::REVIEW_SLOT_KEYTIPS,
+        super::TOOLS_SLOT_KEYTIPS,
+    ] {
         for (i, a) in entries.iter().enumerate() {
             for (j, b) in entries.iter().enumerate() {
                 if i == j {
@@ -705,11 +876,17 @@ fn m19_proofing_keytips_are_prefix_free_and_activate_slots() {
         }
     }
     let qat = Vec::new();
-    let tabs = vec!["layout", "review"];
+    let tabs = vec!["layout", "review", "tools"];
+    assert_eq!(tab_keytip_code("tools"), Some("T"));
     for &(tab_id, code, expected_slot) in &[
         ("layout", "H", "layout.hyphenation"),
-        ("review", "T", "tools.thesaurus"),
-        ("review", "Y", "tools.dictionaries"),
+        ("tools", "S", "tools.spelling"),
+        ("tools", "T", "tools.thesaurus"),
+        ("tools", "Y", "tools.dictionaries"),
+        ("tools", "H", "layout.hyphenation"),
+        ("tools", "A", "file.updateAttachedTemplate"),
+        ("tools", "G", "app.settings"),
+        ("tools", "M", "master.manage"),
     ] {
         assert_eq!(ribbon_slot_keytip(tab_id, expected_slot), Some(code));
         let tab_code = tab_keytip_code(tab_id).unwrap();

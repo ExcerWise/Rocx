@@ -110,6 +110,7 @@ impl AppWorkspaceView {
         {
             let w_tab = args.weak.clone();
             let w_styles = args.weak.clone();
+            let w_edition_ribbon = args.weak.clone();
             let live_preview_cb = Self::live_preview_dispatcher_for_weak(args.weak);
             root.child(
                 div()
@@ -145,6 +146,11 @@ impl AppWorkspaceView {
                             )),
                             help_registry: help_reg.as_ref(),
                             on_open_master_subdoc: Rc::clone(&on_open_master_subdoc),
+                            on_edition_action: Rc::new(move |action_id, window, app| {
+                                let _ = w_edition_ribbon.update(app, |view, cx| {
+                                    view.open_edition_action(&action_id, window, cx);
+                                });
+                            }),
                         },
                         cx,
                     )),
@@ -227,6 +233,7 @@ impl AppWorkspaceView {
         let w_tpl_size = weak.clone();
         let w_tpl_collapse = weak.clone();
         let w_rec_collapse = weak.clone();
+        let w_bs_section = weak.clone();
         let w_edition_bs = weak.clone();
         let template_cards = self.build_backstage_template_cards();
         let help_reg = self.help_registry_if_active();
@@ -295,6 +302,12 @@ impl AppWorkspaceView {
                 on_toggle_recent_collapsed: Rc::new(move |_, app| {
                     let _ = w_rec_collapse.update(app, |view, cx| {
                         view.toggle_recent_section_collapsed(cx);
+                    });
+                }),
+                on_select_section: Rc::new(move |section, _, app| {
+                    let _ = w_bs_section.update(app, |view, cx| {
+                        view.state.chrome.backstage_section = section;
+                        cx.notify();
                     });
                 }),
                 on_edition_action: Rc::new(move |action_id, window, app| {

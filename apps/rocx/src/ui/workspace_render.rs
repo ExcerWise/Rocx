@@ -69,24 +69,27 @@ impl Render for AppWorkspaceView {
             .on_key_down(cx.listener(Self::handle_root_key_down))
             .on_key_up(cx.listener(Self::handle_root_key_up))
             .on_modifiers_changed(cx.listener(Self::handle_root_modifiers_changed))
-            .when(
-                self.state.chrome.ribbon_flyout_tab.is_some() || self.keytips.active,
-                |root| {
-                    root.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|view, _, _, cx| {
-                            view.alt_tracker.cancel();
-                            let mut changed = view.state.chrome.ribbon_flyout_tab.take().is_some();
-                            if view.keytips.reset() {
-                                changed = true;
-                            }
-                            if changed {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                },
-            )
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+                let prev_held = view.alt_tracker.is_clean_alt_held();
+                view.alt_tracker.on_pointer_down();
+                let mut changed = prev_held != view.alt_tracker.is_clean_alt_held();
+                if view.keytips.reset() {
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }))
+            .when(self.state.chrome.ribbon_flyout_tab.is_some(), |root| {
+                root.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        if view.state.chrome.ribbon_flyout_tab.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
             .when(self.ruler_drag.is_some(), |root| {
                 let cursor = if self.ruler_drag.is_some_and(|d| d.handle.is_vertical()) {
                     CursorStyle::ResizeUpDown

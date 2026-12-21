@@ -224,18 +224,31 @@ fn assert_review_chrome_parity(state: &DocumentWindowState) {
         .iter()
         .position(|t| t.id == "review")
         .expect("review tab");
+    let tools_idx = tabs
+        .iter()
+        .position(|t| t.id == "tools")
+        .expect("tools tab");
     let view_idx = tabs.iter().position(|t| t.id == "view").expect("view tab");
-    assert!(ref_idx < review_idx && review_idx < view_idx);
+    assert!(ref_idx < review_idx && review_idx < tools_idx && tools_idx < view_idx);
     let group_ids: Vec<&str> = tabs[review_idx].groups.iter().map(|g| g.id).collect();
     assert_eq!(
         group_ids,
         vec![
-            "review.proofing",
             "review.comments",
             "review.tracking",
             "review.changes",
             "review.compare",
             "review.history",
+        ]
+    );
+    let tools_group_ids: Vec<&str> = tabs[tools_idx].groups.iter().map(|g| g.id).collect();
+    assert_eq!(
+        tools_group_ids,
+        vec![
+            "tools.proofing",
+            "tools.utilities",
+            "tools.master",
+            "tools.settings",
         ]
     );
 

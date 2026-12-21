@@ -550,6 +550,26 @@ fn settings_roundtrips_and_sanitizes_dual_dock_and_detached_bounds() {
     assert!(bounds.x_px >= 0.0);
     assert!((bounds.width_px - MAX_PANE_WIDTH_PX).abs() < 1e-4);
     assert!((DEFAULT_PANE_WIDTH_PX - 280.0).abs() < 1e-4);
+
+    // Unknown/edition-specific panel variants (e.g. Rocx Pro `EditionSidePanel`) degrade
+    // gracefully to `ActivePanel::None` instead of failing profile startup.
+    std::fs::write(
+        &path,
+        r#"{
+          "left_panel": "Navigation",
+          "right_panel": "EditionSidePanel",
+          "detached_panel": "FutureEditionPanel"
+        }"#,
+    )
+    .expect("write shared-profile json");
+    let shared = DesktopSettings::load(&path).expect("load shared-profile settings");
+    assert_eq!(shared.left_panel, ActivePanel::Navigation);
+    assert_eq!(shared.right_panel, ActivePanel::None);
+    assert_eq!(shared.detached_panel, ActivePanel::None);
+
+    // Non-string panel values remain rejected as invalid JSON data.
+    std::fs::write(&path, r#"{ "right_panel": 42 }"#).expect("write malformed panel json");
+    assert!(DesktopSettings::load(&path).is_err());
 }
 
 #[test]

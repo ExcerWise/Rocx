@@ -281,22 +281,6 @@ pub(super) const REFERENCES_MASTER_LAYOUT: &[RibbonItemSpec] = &[
     RibbonItemSpec::Slot("master.convertToMaster"),
 ];
 
-pub(super) const REVIEW_PROOFING_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
-    top: &[
-        RibbonItemSpec::Slot("tools.spelling"),
-        RibbonItemSpec::Slot("tools.compliance"),
-        RibbonItemSpec::Slot("tools.thesaurus"),
-        RibbonItemSpec::Slot("tools.wordCount"),
-    ],
-    bottom: &[
-        RibbonItemSpec::Slot("tools.language"),
-        RibbonItemSpec::Slot("tools.languagesOverview"),
-        RibbonItemSpec::Slot("tools.dictionaries"),
-        RibbonItemSpec::Slot("tools.fontViewer"),
-        RibbonItemSpec::Slot("tools.mailMerge"),
-    ],
-}];
-
 pub(super) const REVIEW_COMMENTS_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     top: &[
         RibbonItemSpec::Slot("comment.new"),
@@ -378,6 +362,42 @@ pub(super) const REVIEW_HISTORY_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::Tw
     bottom: &[RibbonItemSpec::Slot("version.save_named")],
 }];
 
+pub(super) const TOOLS_PROOFING_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
+    top: &[
+        RibbonItemSpec::Slot("tools.spelling"),
+        RibbonItemSpec::Slot("tools.compliance"),
+        RibbonItemSpec::Slot("tools.thesaurus"),
+        RibbonItemSpec::Slot("tools.wordCount"),
+    ],
+    bottom: &[
+        RibbonItemSpec::Slot("tools.language"),
+        RibbonItemSpec::Slot("tools.languagesOverview"),
+        RibbonItemSpec::Slot("tools.dictionaries"),
+    ],
+}];
+
+pub(super) const TOOLS_UTILITIES_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
+    top: &[
+        RibbonItemSpec::Slot("tools.fontViewer"),
+        RibbonItemSpec::Slot("tools.mailMerge"),
+        RibbonItemSpec::Slot("layout.hyphenation"),
+    ],
+    bottom: &[
+        RibbonItemSpec::Slot("fields.updateAll"),
+        RibbonItemSpec::Slot("bibliography.manageSources"),
+    ],
+}];
+
+pub(super) const TOOLS_MASTER_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
+    top: &[RibbonItemSpec::Slot("master.manage")],
+    bottom: &[RibbonItemSpec::Slot("master.convertToMaster")],
+}];
+
+pub(super) const TOOLS_SETTINGS_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
+    top: &[RibbonItemSpec::Slot("file.updateAttachedTemplate")],
+    bottom: &[RibbonItemSpec::Slot("app.settings")],
+}];
+
 pub(super) const VIEW_VIEWS_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     top: &[
         RibbonItemSpec::Slot("view.printLayout"),
@@ -402,13 +422,6 @@ pub(super) const VIEW_GRID_DROPDOWN_ITEMS: &[RibbonMenuEntry] = &[
     RibbonMenuEntry::Slot("view.boundaries"),
 ];
 
-pub(super) const VIEW_PROOFING_DROPDOWN_ITEMS: &[RibbonMenuEntry] = &[
-    RibbonMenuEntry::Slot("tools.spelling"),
-    RibbonMenuEntry::Slot("tools.language"),
-    RibbonMenuEntry::Slot("tools.languagesOverview"),
-    RibbonMenuEntry::Slot("tools.wordCount"),
-];
-
 pub(super) const VIEW_SHOW_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows {
     top: &[
         RibbonItemSpec::Slot("view.ruler"),
@@ -427,13 +440,6 @@ pub(super) const VIEW_SHOW_LAYOUT: &[RibbonItemSpec] = &[RibbonItemSpec::TwoRows
         RibbonItemSpec::Slot("view.styleSpotlight"),
         RibbonItemSpec::Slot("view.languageTags"),
         RibbonItemSpec::Slot("view.hideWhitespace"),
-        RibbonItemSpec::CompactDropdown {
-            id: "view-proofing",
-            label_key: "ribbon.groups.proofing",
-            icon: IconName::SpellCheck,
-            primary_slot: Some("tools.spelling"),
-            items: VIEW_PROOFING_DROPDOWN_ITEMS,
-        },
     ],
 }];
 

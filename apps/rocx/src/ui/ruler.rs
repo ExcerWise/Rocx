@@ -178,8 +178,44 @@ impl AppWorkspaceView {
         self.close_guard_registered = true;
         self.help_activation_sub =
             Some(cx.observe_window_activation(window, move |view, win, cx| {
-                if !win.is_window_active() && view.help_pick.cancel() {
-                    cx.notify();
+                if !win.is_window_active() {
+                    let mut changed = view.help_pick.cancel();
+                    if view.alt_tracker.is_clean_alt_held() {
+                        changed = true;
+                    }
+                    view.alt_tracker.on_window_deactivated();
+                    if view.keytips.reset() {
+                        changed = true;
+                    }
+                    if view.classic_menu.open_popup.is_some()
+                        || view.classic_menu.bar.focused_or_active_index().is_some()
+                        || view.classic_menu.live_focused_trigger(win).is_some()
+                    {
+                        let had_trigger_focus =
+                            view.classic_menu.live_focused_trigger(win).is_some();
+                        view.classic_menu.clear_popup();
+                        if had_trigger_focus {
+                            let target = if dialogs::dialog_close_returns_to_workspace_root(
+                                &view.state.chrome,
+                            ) {
+                                view.focus_handle.clone()
+                            } else {
+                                view.canvas_view.read(cx).focus_handle(cx)
+                            };
+                            win.focus(&target, cx);
+                        }
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                } else {
+                    let prev_held = view.alt_tracker.is_clean_alt_held();
+                    view.alt_tracker
+                        .on_window_activated(&win.modifiers(), current_key_platform());
+                    if prev_held != view.alt_tracker.is_clean_alt_held() {
+                        cx.notify();
+                    }
                 }
             }));
         if self.state.chrome.active_dialog != self.dialog_host.mounted_dialog {

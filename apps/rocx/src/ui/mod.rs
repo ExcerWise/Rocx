@@ -120,8 +120,8 @@ use crate::recovery_bridge::{
     restore_draft_as_untitled_in_sandbox, scan_recoverable_drafts_in_sandbox,
 };
 use crate::state::{
-    ActiveDialog, ActivePanel, DesktopChromeState, DocumentWindowState, ExportLossMode,
-    MarkdownSaveMode, OdtSaveMode, PendingLifecycleAction, SplitPaneFocus,
+    ActiveDialog, ActivePanel, BackstageSection, DesktopChromeState, DocumentWindowState,
+    ExportLossMode, MarkdownSaveMode, OdtSaveMode, PendingLifecycleAction, SplitPaneFocus,
 };
 use crate::tile_cache::{
     PagePaintCache, PlannerPageBounds, RenderOrTileError, ScheduledTile, ThumbnailCache,

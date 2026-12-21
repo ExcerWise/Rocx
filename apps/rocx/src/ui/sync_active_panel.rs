@@ -260,11 +260,13 @@ pub(super) fn set_backstage_open_state(
 ) -> Option<BackstageFocusTarget> {
     if open {
         chrome.backstage_open = true;
+        chrome.backstage_section = BackstageSection::Overview;
         chrome.ribbon_flyout_tab = None;
         *backstage_templates_loaded = false;
         Some(BackstageFocusTarget::WorkspaceRoot)
     } else if chrome.backstage_open {
         chrome.backstage_open = false;
+        chrome.backstage_section = BackstageSection::Overview;
         Some(BackstageFocusTarget::Canvas)
     } else {
         None
@@ -422,6 +424,7 @@ pub(crate) fn handle_workspace_escape_state(
     }
     if chrome.backstage_open {
         chrome.backstage_open = false;
+        chrome.backstage_section = BackstageSection::Overview;
         return (true, Some(BackstageFocusTarget::Canvas));
     }
     if chrome.document_library.visible {

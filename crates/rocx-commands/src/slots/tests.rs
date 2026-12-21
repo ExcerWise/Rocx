@@ -286,25 +286,87 @@ fn verify_review_chrome_structure_and_i18n()
         .iter()
         .position(|t| t.id == "review")
         .expect("review tab in RIBBON_TABS");
+    let tools_tab_idx = RIBBON_TABS
+        .iter()
+        .position(|t| t.id == "tools")
+        .expect("tools tab in RIBBON_TABS");
     let view_idx = RIBBON_TABS
         .iter()
         .position(|t| t.id == "view")
         .expect("view tab");
     assert_eq!(review_tab_idx, ref_idx + 1);
-    assert_eq!(view_idx, review_tab_idx + 1);
+    assert_eq!(tools_tab_idx, review_tab_idx + 1);
+    assert_eq!(view_idx, tools_tab_idx + 1);
 
     let review_tab = &RIBBON_TABS[review_tab_idx];
     let group_ids: Vec<&str> = review_tab.groups.iter().map(|g| g.id).collect();
     assert_eq!(
         group_ids,
         vec![
-            "review.proofing",
             "review.comments",
             "review.tracking",
             "review.changes",
             "review.compare",
             "review.history",
         ]
+    );
+
+    let tools_tab = &RIBBON_TABS[tools_tab_idx];
+    let tools_group_ids: Vec<&str> = tools_tab.groups.iter().map(|g| g.id).collect();
+    assert_eq!(
+        tools_group_ids,
+        vec![
+            "tools.proofing",
+            "tools.utilities",
+            "tools.master",
+            "tools.settings",
+        ]
+    );
+    let tools_ribbon_slots: Vec<&'static str> = tools_tab
+        .groups
+        .iter()
+        .flat_map(|g| g.slots.iter().copied())
+        .collect();
+    let classic_tools_menu = CLASSIC_MENUS
+        .iter()
+        .find(|m| m.id == "tools")
+        .expect("classic tools menu");
+    let mut classic_tools_slots = Vec::new();
+    let mut classic_tools_labels = Vec::new();
+    collect_menu_slots_and_labels(
+        classic_tools_menu.items,
+        &mut classic_tools_slots,
+        &mut classic_tools_labels,
+    );
+    for slot_id in &classic_tools_slots {
+        assert!(
+            tools_ribbon_slots.contains(slot_id),
+            "Tools ribbon tab missing Classic Tools menu slot `{slot_id}`"
+        );
+    }
+    let file_tab = RIBBON_TABS
+        .iter()
+        .find(|t| t.id == "file")
+        .expect("file tab");
+    assert!(
+        !file_tab
+            .groups
+            .iter()
+            .flat_map(|g| g.slots.iter())
+            .any(|s| *s == "file.updateAttachedTemplate"),
+        "file.updateAttachedTemplate belongs on Tools tab, not File backstage"
+    );
+    let view_show_group = RIBBON_TABS[view_idx]
+        .groups
+        .iter()
+        .find(|g| g.id == "view.show")
+        .expect("view.show group");
+    assert!(
+        !view_show_group
+            .slots
+            .iter()
+            .any(|s| s.starts_with("tools.")),
+        "view.show must not duplicate tools.* slots"
     );
 
     let tools_idx = CLASSIC_MENUS

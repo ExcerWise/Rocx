@@ -402,7 +402,8 @@ use self::dialog::{
     should_bypass_dialog_shortcuts,
 };
 pub(crate) use self::dialog::{
-    dialog_is_resizable, dialog_persistence_key, persist_and_close_dialog_window,
+    dialog_close_returns_to_workspace_root, dialog_is_resizable, dialog_persistence_key,
+    persist_and_close_dialog_window,
 };
 pub(super) use self::dialog::{run_on_workspace_window, sync_input_pair};
 

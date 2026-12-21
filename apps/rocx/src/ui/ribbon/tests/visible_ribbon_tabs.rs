@@ -670,3 +670,183 @@ fn side_pane_logical_divider_edges_mirror_cleanly_for_rtl() {
         Some(super::super::SidePaneLogicalDividerEdge::Start)
     );
 }
+
+struct MockEditionToolsHooks;
+
+impl crate::launcher::EditionHooks for MockEditionToolsHooks {
+    fn ui_actions(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+    ) -> Vec<crate::launcher::EditionActionDescriptor> {
+        vec![
+            crate::launcher::EditionActionDescriptor {
+                id: "pro.exportPdfA".to_owned(),
+                label: "Export PDF/A".to_owned(),
+                description: "Archival PDF/A export".to_owned(),
+                category: crate::launcher::EditionActionCategory::Export,
+                submit_label: "Export".to_owned(),
+                fields: Vec::new(),
+            },
+            crate::launcher::EditionActionDescriptor {
+                id: "pro.signDocument".to_owned(),
+                label: "Digital Signature".to_owned(),
+                description: "Sign document".to_owned(),
+                category: crate::launcher::EditionActionCategory::Security,
+                submit_label: "Sign".to_owned(),
+                fields: Vec::new(),
+            },
+            crate::launcher::EditionActionDescriptor {
+                id: "pro.classifyDocument".to_owned(),
+                label: "Sensitivity Label".to_owned(),
+                description: "Apply label".to_owned(),
+                category: crate::launcher::EditionActionCategory::Governance,
+                submit_label: "Apply".to_owned(),
+                fields: Vec::new(),
+            },
+        ]
+    }
+
+    fn tools_menu_actions(
+        &self,
+        _session: &EditorSession,
+    ) -> Vec<crate::launcher::EditionActionDescriptor> {
+        vec![
+            crate::launcher::EditionActionDescriptor {
+                id: "pro.signDocument".to_owned(),
+                label: "Digital Signature (duplicate)".to_owned(),
+                description: String::new(),
+                category: crate::launcher::EditionActionCategory::Security,
+                submit_label: "Sign".to_owned(),
+                fields: Vec::new(),
+            },
+            crate::launcher::EditionActionDescriptor {
+                id: "pro.smartAssembly".to_owned(),
+                label: "Smart Document Assembly".to_owned(),
+                description: "Assemble from clauses".to_owned(),
+                category: crate::launcher::EditionActionCategory::Governance,
+                submit_label: "Open".to_owned(),
+                fields: Vec::new(),
+            },
+        ]
+    }
+}
+
+#[test]
+fn tools_ribbon_tab_edition_actions_and_backstage_export_partitioning() {
+    use std::sync::Arc;
+
+    use crate::launcher::EditionActionCategory;
+    use crate::state::DocumentWindowState;
+
+    let session = test_session_with_doc();
+    let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-edition-split-test"));
+    let mut state = DocumentWindowState::from_startup(
+        session,
+        profile,
+        DesktopSettings::default(),
+        rocx_store::TemplateUpdateOutcome::NoAttachedTemplate,
+        false,
+    );
+
+    // Community hooks expose neither backstage exports nor tools ribbon edition actions.
+    assert!(super::super::collect_backstage_export_edition_actions(&state).is_empty());
+    assert!(super::super::collect_ribbon_tools_edition_actions(&state).is_empty());
+
+    state.edition_hooks = Arc::new(MockEditionToolsHooks);
+
+    let export_actions = super::super::collect_backstage_export_edition_actions(&state);
+    let export_ids: Vec<&str> = export_actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(export_ids, vec!["pro.exportPdfA"]);
+
+    let tools_actions = super::super::collect_ribbon_tools_edition_actions(&state);
+    let tools_ids: Vec<&str> = tools_actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(
+        tools_ids,
+        vec![
+            "pro.signDocument",
+            "pro.classifyDocument",
+            "pro.smartAssembly",
+        ]
+    );
+    assert_eq!(tools_actions[0].label, "Digital Signature");
+
+    let export_icon = super::super::edition_action_icon(EditionActionCategory::Export);
+    let sec_icon = super::super::edition_action_icon(EditionActionCategory::Security);
+    let gov_icon = super::super::edition_action_icon(EditionActionCategory::Governance);
+    assert_ne!(export_icon, sec_icon);
+    assert_ne!(sec_icon, gov_icon);
+    assert_ne!(export_icon, gov_icon);
+}
+
+#[test]
+fn backstage_export_format_slots_section_toggles_gutters_and_tools_launchers() {
+    use crate::chrome_router::ribbon_group_dialog_launcher;
+    use crate::state::BackstageSection;
+
+    let pdf_only = super::super::collect_backstage_export_format_slots(false);
+    assert_eq!(pdf_only, vec![("file.exportPdf", "toolbar.exportPdf")]);
+
+    let all_formats = super::super::collect_backstage_export_format_slots(true);
+    assert_eq!(all_formats.len(), 9);
+    assert_eq!(all_formats[0], ("file.exportPdf", "toolbar.exportPdf"));
+    for &(slot_id, label_key) in &all_formats {
+        assert!(
+            rocx_commands::slot_descriptor(slot_id).is_some(),
+            "missing slot descriptor for `{slot_id}`"
+        );
+        for locale in Locale::ALL {
+            let label = catalog(locale).translate(label_key);
+            assert!(
+                !label.starts_with("??") && !label.trim().is_empty(),
+                "missing translation `{label_key}` in `{}`",
+                locale.bcp47_tag()
+            );
+        }
+    }
+
+    assert_eq!(
+        super::super::toggle_backstage_export_section(BackstageSection::Overview),
+        BackstageSection::Export
+    );
+    assert_eq!(
+        super::super::toggle_backstage_export_section(BackstageSection::Export),
+        BackstageSection::Overview
+    );
+
+    const {
+        assert!(super::super::BACKSTAGE_RAIL_WIDTH_PX >= 240.0);
+    }
+    assert!(
+        super::super::nav_scroll_content_padding_right_px(super::super::BACKSTAGE_RAIL_PAD_X_PX)
+            >= super::super::BACKSTAGE_RAIL_PAD_X_PX + super::super::NAV_SCROLLBAR_GUTTER_PX
+    );
+    assert!(
+        super::super::nav_scroll_content_padding_right_px(super::super::BACKSTAGE_PANEL_PAD_X_PX)
+            >= super::super::BACKSTAGE_PANEL_PAD_X_PX + super::super::NAV_SCROLLBAR_GUTTER_PX
+    );
+
+    let session = test_session_with_doc();
+    let chrome = DesktopChromeState::from_settings(&DesktopSettings::default());
+    let tabs = visible_ribbon_tabs(&session, &chrome);
+    let ids: Vec<&str> = tabs.iter().map(|t| t.id).collect();
+    let rev_idx = ids.iter().position(|id| *id == "review").unwrap();
+    let tools_idx = ids.iter().position(|id| *id == "tools").unwrap();
+    let view_idx = ids.iter().position(|id| *id == "view").unwrap();
+    assert_eq!(tools_idx, rev_idx + 1);
+    assert_eq!(view_idx, tools_idx + 1);
+
+    assert!(ribbon_group_dialog_launcher("review.proofing").is_none());
+    assert_eq!(
+        ribbon_group_dialog_launcher("tools.proofing").map(|t| t.slot_id),
+        Some("tools.spelling")
+    );
+    assert_eq!(
+        ribbon_group_dialog_launcher("tools.master").map(|t| t.slot_id),
+        Some("master.manage")
+    );
+    assert_eq!(
+        ribbon_group_dialog_launcher("tools.settings").map(|t| t.slot_id),
+        Some("app.settings")
+    );
+}

@@ -53,13 +53,15 @@ use crate::chrome_router::{
     ProjectedRibbonTab, ProjectedSlot, RibbonTabHeader,
 };
 use crate::feature_groups::FeatureGroup;
-use crate::launcher::{EditionActionCategory, EditionActionDispatcher};
+use crate::launcher::{EditionActionCategory, EditionActionDescriptor, EditionActionDispatcher};
 use crate::limits::MAX_RECENT_FILES;
 use crate::native_io::{
     confined_templates_dir, scan_personal_templates, scan_personal_templates_for_language,
 };
 use crate::profile::ProfilePaths;
-use crate::state::{ActiveDialog, ActivePanel, DesktopChromeState, DocumentWindowState};
+use crate::state::{
+    ActiveDialog, ActivePanel, BackstageSection, DesktopChromeState, DocumentWindowState,
+};
 use crate::ui::help::{
     HELP_PRIORITY_CONTAINER, HELP_PRIORITY_CONTROL, HelpHitRegistry, HelpTarget, wrap_help_target,
 };
@@ -118,6 +120,8 @@ pub type IndexCallback = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub type StylesFilterCallback = Rc<dyn Fn(StylesPaneFilter, &mut Window, &mut App)>;
 /// Callback executing a registered engine command directly from a side pane action.
 pub type PaneCommandDispatcher = Rc<dyn Fn(&'static str, Value, &mut Window, &mut App)>;
+/// Callback switching the active File Backstage section (`Overview` vs `Export`).
+pub type BackstageSectionCallback = Rc<dyn Fn(BackstageSection, &mut Window, &mut App)>;
 
 /// Active family / view filter tab inside the Styles side pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -215,7 +219,10 @@ pub(crate) use self::format_override_entry::{
 
 mod ribbon_operations;
 #[cfg(test)]
-use self::ribbon_operations::{active_strip_tab_id, selected_ribbon_tab_index};
+use self::ribbon_operations::{
+    active_strip_tab_id, collect_ribbon_tools_edition_actions, selected_ribbon_tab_index,
+};
+pub(crate) use self::ribbon_operations::edition_action_icon;
 pub use self::ribbon_operations::{
     build_style_inspector_summary, build_style_inspector_summary_with_cascade,
     render_qat_title_header, render_ribbon_tabs_and_strip,
@@ -226,15 +233,20 @@ mod ribbon_group;
 use self::ribbon_group::collect_spec_referenced_slots;
 use self::ribbon_group::render_ribbon_group;
 #[cfg(test)]
-pub(crate) use self::ribbon_group::{
-    grouped_dropdown_state, ribbon_launcher_icon, split_slots_into_two_rows,
-};
+pub(crate) use self::ribbon_group::{grouped_dropdown_state, ribbon_launcher_icon};
+pub(crate) use self::ribbon_group::split_slots_into_two_rows;
 pub use self::ribbon_group::{
     render_full_screen_exit_pill, render_read_mode_top_bar, ribbon_group_layout_spec,
 };
 
 mod backstage_rail;
 use self::backstage_rail::format_heading_stats;
+#[cfg(test)]
+pub(crate) use self::backstage_rail::{
+    BACKSTAGE_PANEL_PAD_X_PX, BACKSTAGE_RAIL_PAD_X_PX, BACKSTAGE_RAIL_WIDTH_PX,
+    collect_backstage_export_edition_actions, collect_backstage_export_format_slots,
+    toggle_backstage_export_section,
+};
 pub use self::backstage_rail::{
     format_recent_menu_entry, render_active_side_pane, render_file_backstage,
 };
@@ -347,6 +359,7 @@ pub struct RibbonRenderProps<'a> {
     pub on_open_color_picker: Option<crate::ui::dialogs::color_picker::ColorPickerDispatcher>,
     pub help_registry: Option<&'a HelpHitRegistry>,
     pub on_open_master_subdoc: MasterSubDocOpenCallback,
+    pub on_edition_action: EditionActionDispatcher,
 }
 
 /// Props for the slim Read / Viewer Mode top navigation bar (`L7`).
@@ -408,8 +421,9 @@ use self::tab_layouts::{
     REFERENCES_CAPTIONS_LAYOUT, REFERENCES_CITATIONS_LAYOUT, REFERENCES_FOOTNOTES_LAYOUT,
     REFERENCES_INDEX_LAYOUT, REFERENCES_MASTER_LAYOUT, REFERENCES_TOC_LAYOUT,
     REVIEW_CHANGES_LAYOUT, REVIEW_COMMENTS_LAYOUT, REVIEW_COMPARE_LAYOUT, REVIEW_HISTORY_LAYOUT,
-    REVIEW_PROOFING_LAYOUT, REVIEW_TRACKING_LAYOUT, VIEW_APPEARANCE_LAYOUT, VIEW_SHOW_LAYOUT,
-    VIEW_VIEWS_LAYOUT, VIEW_WINDOW_LAYOUT, VIEW_ZOOM_LAYOUT,
+    REVIEW_TRACKING_LAYOUT, TOOLS_MASTER_LAYOUT, TOOLS_PROOFING_LAYOUT, TOOLS_SETTINGS_LAYOUT,
+    TOOLS_UTILITIES_LAYOUT, VIEW_APPEARANCE_LAYOUT, VIEW_SHOW_LAYOUT, VIEW_VIEWS_LAYOUT,
+    VIEW_WINDOW_LAYOUT, VIEW_ZOOM_LAYOUT,
 };
 
 mod contextual_layouts;
@@ -468,6 +482,7 @@ pub struct BackstageProps<'a> {
     pub on_set_templates_preview_size: PreviewSizeCallback,
     pub on_toggle_templates_collapsed: CustomUiDispatcher,
     pub on_toggle_recent_collapsed: CustomUiDispatcher,
+    pub on_select_section: BackstageSectionCallback,
     pub on_edition_action: EditionActionDispatcher,
     pub help_registry: Option<&'a HelpHitRegistry>,
 }

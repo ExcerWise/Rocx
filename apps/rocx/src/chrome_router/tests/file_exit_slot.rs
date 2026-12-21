@@ -401,19 +401,27 @@ fn feature_visibility_prunes_ribbon_and_classic_menus() {
         !tab_ids.contains(&"references"),
         "References tab must prune when Scientific/LargeDocuments are off"
     );
-    let review_tab = tabs
+    assert!(
+        !tab_ids.contains(&"review"),
+        "Review tab has only Reviewing slots and must prune in minimal mode"
+    );
+    let tools_tab = tabs
         .iter()
-        .find(|t| t.id == "review")
-        .expect("Review tab keeps core proofing (spelling/thesaurus/wordCount)");
-    let review_slot_ids: Vec<&'static str> = review_tab
+        .find(|t| t.id == "tools")
+        .expect("Tools tab keeps core proofing, utilities, and settings");
+    let tools_slot_ids: Vec<&'static str> = tools_tab
         .groups
         .iter()
         .flat_map(|g| g.slots.iter().map(|s| s.descriptor.id))
         .collect();
-    assert!(review_slot_ids.contains(&"tools.spelling"));
-    assert!(!review_slot_ids.contains(&"review.track_changes"));
-    assert!(!review_slot_ids.contains(&"tools.language"));
-    assert!(!review_slot_ids.contains(&"review.protectDocument"));
+    assert!(tools_slot_ids.contains(&"tools.spelling"));
+    assert!(tools_slot_ids.contains(&"tools.thesaurus"));
+    assert!(tools_slot_ids.contains(&"tools.wordCount"));
+    assert!(tools_slot_ids.contains(&"app.settings"));
+    assert!(!tools_slot_ids.contains(&"tools.language"));
+    assert!(!tools_slot_ids.contains(&"file.updateAttachedTemplate"));
+    assert!(!tools_slot_ids.contains(&"master.manage"));
+    assert!(!tools_slot_ids.contains(&"bibliography.manageSources"));
     assert_eq!(
         HostChromeRouter::visible_ribbon_tab_ids_for_chrome(&state.session, &state.chrome),
         tab_ids
