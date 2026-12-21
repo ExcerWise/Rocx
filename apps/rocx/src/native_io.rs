@@ -455,6 +455,7 @@ pub struct DefaultSaveTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdiLaunchSpec {
     pub profile_dir: PathBuf,
+    pub workspace: Option<PathBuf>,
     pub open_path: Option<PathBuf>,
     pub open_as_copy: Option<PathBuf>,
     pub new_from_template: Option<PathBuf>,

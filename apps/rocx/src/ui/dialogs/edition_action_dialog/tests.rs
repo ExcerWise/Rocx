@@ -68,6 +68,7 @@ impl EditionHooks for FakeActionHooks {
             status_message: format!("ran {action_id} -> {out}"),
             details: vec![format!("flag={flag}")],
             updated_docx_bytes: None,
+            spawn_workspace_path: None,
         })
     }
 }
@@ -431,6 +432,7 @@ fn result_items_support_selection_category_filtering_and_row_actions() {
                     status_message: format!("ok:{op}"),
                     details: Vec::new(),
                     updated_docx_bytes: None,
+                    spawn_workspace_path: None,
                 },
                 items,
             })

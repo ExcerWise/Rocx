@@ -132,7 +132,7 @@ pub(crate) use self::keyboard_command_table::{
 mod settings_features_tab;
 use self::settings_features_tab::{
     build_settings_features_tab, build_settings_file_associations_tab, build_settings_keyboard_tab,
-    install_identity_for_display_name,
+    install_identity_for_display_name, install_identity_for_edition,
 };
 
 mod dialog;

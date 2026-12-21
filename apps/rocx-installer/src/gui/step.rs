@@ -26,7 +26,11 @@ enum WorkerMessage {
 }
 
 impl InstallerWizardView {
-    pub(super) fn new(identity: InstallIdentity, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        identity: InstallIdentity,
+        post_install_hook: Option<PostInstallHook>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let engine = Arc::new(InstallEngine::new(identity, NativeBackend::default()));
         let state = InstallerWizardState::from_engine(&engine);
         let is_dark = cx.theme().is_dark();
@@ -34,6 +38,7 @@ impl InstallerWizardView {
         Self {
             state,
             engine,
+            post_install_hook,
             cached_logo,
             progress_task: None,
         }
@@ -62,6 +67,7 @@ impl InstallerWizardView {
         self.state.begin_progress(initial_message);
 
         let engine = Arc::clone(&self.engine);
+        let post_install_hook = self.post_install_hook.clone();
         let scope = self.state.scope;
         let custom_dir = self.state.custom_dir.clone();
         let associations = self.state.associations.clone();
@@ -95,7 +101,13 @@ impl InstallerWizardView {
                                 },
                                 &mut send_progress,
                             )
-                            .map_err(|e| e.to_string()),
+                            .map_err(|e| e.to_string())
+                            .and_then(|report| {
+                                if let Some(hook) = post_install_hook {
+                                    hook(scope)?;
+                                }
+                                Ok(report)
+                            }),
                         Err(e) => Err(e.to_string()),
                     }
                 }

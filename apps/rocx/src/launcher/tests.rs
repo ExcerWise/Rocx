@@ -310,6 +310,7 @@ fn decode_open_urls_batch_and_sdi_specs_filter_and_preserve_context() {
 
     let base = super::SdiLaunchSpec {
         profile_dir: std::path::PathBuf::from("/tmp/prof"),
+        workspace: Some(std::path::PathBuf::from("/tmp/client.workspace")),
         open_path: None,
         open_as_copy: None,
         new_from_template: Some(std::path::PathBuf::from("/tmp/tpl.dotx")),
@@ -322,6 +323,10 @@ fn decode_open_urls_batch_and_sdi_specs_filter_and_preserve_context() {
     };
     let specs = super::sdi_specs_for_paths(&base, &paths);
     assert_eq!(specs.len(), 2);
+    assert_eq!(
+        specs[0].workspace,
+        Some(std::path::PathBuf::from("/tmp/client.workspace"))
+    );
     assert_eq!(
         specs[0].open_path,
         Some(std::path::PathBuf::from("/tmp/Letter One.docx"))

@@ -240,6 +240,25 @@ pub struct EditionActionOutcome {
     pub details: Vec<String>,
     /// Optional updated `.docx`/`.dotx` package bytes to reload into the active session.
     pub updated_docx_bytes: Option<Vec<u8>>,
+    /// Optional `.workspace` file path requested to launch in a new SDI window.
+    pub spawn_workspace_path: Option<PathBuf>,
+}
+
+/// Generic workspace configuration supplied by [`EditionHooks::resolve_workspace_startup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionWorkspaceContext {
+    /// Path to the `.workspace` definition file backing this window.
+    pub workspace_path: PathBuf,
+    /// Stable opaque identifier used to isolate per-workspace caches and storage.
+    pub workspace_id: String,
+    /// Human-readable workspace name for window chrome and status badges.
+    pub display_name: String,
+    /// Sparse JSON settings overrides merged over global `settings.json`.
+    pub settings_overrides: serde_json::Map<String, serde_json::Value>,
+    /// Workspace-specific serialized document library settings (`None` starts empty).
+    pub document_library: Option<serde_json::Value>,
+    /// Isolated thumbnail disk cache directory owned by this workspace.
+    pub thumbnails_dir: PathBuf,
 }
 
 /// Optional row-level follow-up action rendered on an [`EditionActionResultItem`].
@@ -640,6 +659,35 @@ pub trait EditionHooks: Send + Sync + 'static {
 
     /// Validates an extra Document Properties field before persisting to `docProps/custom.xml`.
     fn validate_document_property_extra(&self, _key: &str, _value: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Resolves and activates a workspace definition for startup when launched with `--workspace`.
+    fn resolve_workspace_startup(
+        &self,
+        _profile: &ProfilePaths,
+        _workspace_path: &Path,
+    ) -> Result<Option<EditionWorkspaceContext>, String> {
+        Ok(None)
+    }
+
+    /// Persists sparse workspace settings overrides and workspace-specific document library state.
+    fn persist_workspace_settings(
+        &self,
+        _profile: &ProfilePaths,
+        _workspace_path: &Path,
+        _settings_overrides: &serde_json::Map<String, serde_json::Value>,
+        _document_library: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Clears all sparse settings overrides for the active workspace, reverting to global defaults.
+    fn reset_workspace_settings(
+        &self,
+        _profile: &ProfilePaths,
+        _workspace_path: &Path,
+    ) -> Result<(), String> {
         Ok(())
     }
 }

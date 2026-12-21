@@ -855,5 +855,84 @@ pub struct StartupLoadResult {
     pub sandbox_active: bool,
 }
 
+/// Settings keys that always remain global or are persisted separately per workspace.
+pub const WORKSPACE_EXCLUDED_SETTING_KEYS: &[&str] = &[
+    "document_library",
+    "dismissed_update_version",
+    "dialog_positions",
+    "recent_files",
+    "pinned_recent_files",
+];
+
+/// Merges sparse workspace `overrides` and optional workspace `doc_library` onto `global`
+/// settings, returning a sanitized effective [`DesktopSettings`] without mutating `global`.
+///
+/// Each workspace owns its own `document_library`; when `doc_library` is `None`, the workspace
+/// starts with an empty [`DocumentLibrarySettings`] rather than inheriting global folders.
+#[must_use]
+pub fn merge_workspace_settings(
+    global: &DesktopSettings,
+    overrides: &serde_json::Map<String, serde_json::Value>,
+    doc_library: Option<&serde_json::Value>,
+) -> DesktopSettings {
+    let mut base = match serde_json::to_value(global) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => return global.clone(),
+    };
+    for (key, value) in overrides {
+        if !WORKSPACE_EXCLUDED_SETTING_KEYS.contains(&key.as_str()) && base.contains_key(key) {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+    let library_value = doc_library
+        .cloned()
+        .unwrap_or_else(|| serde_json::to_value(DocumentLibrarySettings::default()).unwrap_or_default());
+    base.insert("document_library".to_owned(), library_value);
+
+    let mut merged: DesktopSettings = serde_json::from_value(serde_json::Value::Object(base))
+        .unwrap_or_else(|_| {
+            let mut fallback = global.clone();
+            fallback.document_library = doc_library
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            fallback
+        });
+    merged.sanitize_proofing_settings();
+    merged.sanitize_pane_fields();
+    merged.qat_slots = sanitize_qat_slots(&merged.qat_slots);
+    merged.toolbar_layouts = sanitize_toolbar_layouts(&merged.toolbar_layouts);
+    merged.classic_toolbar_rows =
+        crate::ui::classic::sanitize_classic_toolbar_rows(&merged.classic_toolbar_rows);
+    merged
+}
+
+/// Computes the sparse workspace settings override map comparing `effective` against
+/// `global_baseline`, preserving explicit overrides from `prior_overrides` that remain unchanged.
+#[must_use]
+pub fn diff_workspace_settings(
+    global_baseline: &DesktopSettings,
+    effective: &DesktopSettings,
+    prior_overrides: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let (Ok(serde_json::Value::Object(base)), Ok(serde_json::Value::Object(curr))) = (
+        serde_json::to_value(global_baseline),
+        serde_json::to_value(effective),
+    ) else {
+        return prior_overrides.clone();
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in curr {
+        if WORKSPACE_EXCLUDED_SETTING_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        let differs_from_global = base.get(&key) != Some(&value);
+        let retained_override = prior_overrides.get(&key) == Some(&value);
+        if differs_from_global || retained_override {
+            out.insert(key, value);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests;

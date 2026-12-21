@@ -627,6 +627,7 @@ pub fn sdi_spec_from_state(state: &DocumentWindowState) -> SdiLaunchSpec {
     let sandbox = state.session.sandbox();
     SdiLaunchSpec {
         profile_dir: state.profile.root().to_path_buf(),
+        workspace: state.active_workspace_path().map(Path::to_path_buf),
         open_path: None,
         open_as_copy: None,
         new_from_template: None,
@@ -646,6 +647,12 @@ pub fn build_sdi_args(spec: &SdiLaunchSpec) -> Vec<OsString> {
     if !spec.profile_dir.as_os_str().is_empty() {
         args.push(OsString::from("--profile-dir"));
         args.push(spec.profile_dir.as_os_str().to_os_string());
+    }
+    if let Some(ws) = &spec.workspace
+        && !ws.as_os_str().is_empty()
+    {
+        args.push(OsString::from("--workspace"));
+        args.push(ws.as_os_str().to_os_string());
     }
     if let Some(locale) = spec.locale {
         args.push(OsString::from("--locale"));

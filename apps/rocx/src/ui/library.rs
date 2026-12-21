@@ -307,9 +307,20 @@ impl AppWorkspaceView {
                 .document_library
                 .prune_selection_to_visible(&model.visible_paths_order);
         }
-        if let Ok(outcome) = res
-            && let Some(bytes) = outcome.updated_docx_bytes
-        {
+        if let Ok(outcome) = res {
+            if let Some(ws_path) = outcome.spawn_workspace_path.as_ref() {
+                let mut spec = crate::native_io::sdi_spec_from_state(&self.state);
+                spec.workspace = Some(ws_path.clone());
+                spec.open_path = None;
+                spec.open_as_copy = None;
+                spec.new_from_template = None;
+                spec.edit_template = false;
+                if let Err(err) = crate::native_io::spawn_sdi_window(&spec) {
+                    self.state.chrome.last_status_banner =
+                        Some(format!("Unable to open workspace window: {err}"));
+                }
+            }
+            if let Some(bytes) = outcome.updated_docx_bytes {
             match OoxmlPackage::from_bytes(&bytes, &rocx_contracts::ResourceLimits::DEFAULT) {
                 Ok((pkg, _warnings)) => {
                     let source_path = self.state.session.lifecycle().source_path.clone();
@@ -354,6 +365,7 @@ impl AppWorkspaceView {
                     self.dialog_host.edition_action.validation_error =
                         Some(format!("Updated document bytes invalid: {err}"));
                 }
+            }
             }
         }
         cx.notify();
@@ -894,7 +906,7 @@ impl AppWorkspaceView {
         }
         let sandbox = self.state.session.sandbox().clone();
         let fonts = self.state.session.fonts_arc().clone();
-        let cache_dir = self.state.profile.recent_thumbnails_dir();
+        let cache_dir = self.state.effective_library_thumbnails_dir();
         let path = path.to_owned();
         let weak = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {

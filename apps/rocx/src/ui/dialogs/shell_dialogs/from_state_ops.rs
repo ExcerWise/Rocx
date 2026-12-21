@@ -45,7 +45,7 @@ impl SettingsDialogState {
         let composer_editable = CommandId::new("doc.setParagraphComposer")
             .is_ok_and(|id| session.can_execute(&id).enabled);
         let lt_cfg = session.proof().languagetool_config().clone();
-        let assoc_identity = install_identity_for_display_name(state.edition_display_name);
+        let assoc_identity = install_identity_for_edition(state.edition_hooks.edition());
         let file_associations = query_current_user_associations(
             assoc_identity,
             std::env::current_exe().ok().as_deref(),
@@ -128,7 +128,37 @@ impl SettingsDialogState {
         self.file_associations_error = None;
     }
 
+    /// Registers or clears the selected OS document-type associations for `edition`.
+    pub fn apply_file_associations_for_edition(
+        &mut self,
+        edition: rocx_contracts::EditionInfo,
+        cat: &Catalog,
+    ) {
+        let identity = install_identity_for_edition(edition);
+        let exe = std::env::current_exe().ok();
+        match apply_current_user_associations(
+            identity,
+            exe.as_deref(),
+            self.file_associations.clone(),
+        ) {
+            Ok(report) => {
+                let count = report.registered_formats.len().to_string();
+                self.file_associations_status = Some(fmt_key(
+                    cat,
+                    "dialogs.settings.assocAppliedStatus",
+                    &[("count", count.as_str())],
+                ));
+                self.file_associations_error = None;
+            }
+            Err(err) => {
+                self.file_associations_status = None;
+                self.file_associations_error = Some(err.to_string());
+            }
+        }
+    }
+
     /// Registers or clears the selected OS document-type associations for `edition_display_name`.
+    #[allow(dead_code)]
     pub fn apply_file_associations(&mut self, edition_display_name: &str, cat: &Catalog) {
         let identity = install_identity_for_display_name(edition_display_name);
         let exe = std::env::current_exe().ok();

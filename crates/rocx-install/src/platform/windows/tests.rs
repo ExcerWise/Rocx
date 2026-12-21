@@ -17,6 +17,7 @@ fn create_windows_lnk_emits_valid_shell_link_header() {
     create_windows_lnk(
         &lnk,
         &target,
+        Some("--workspace \"C:\\test.workspace\""),
         &root,
         "Rocx Document Editor",
         "dev.hefaistos68.rocx",

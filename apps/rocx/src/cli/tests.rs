@@ -44,6 +44,7 @@ fn parses_valid_desktop_cli_flags_and_rejects_bad_ports_and_traversal_ids() {
             chrome_mode: Some(ChromeMode::ClassicMenus),
             locale: Some(Locale::Ar),
             profile_dir: Some(PathBuf::from("C:\\tmp\\profile")),
+            workspace: None,
             control_port: Some(7981),
             control_instance: Some("win-1.main".to_owned()),
             automation_read_roots: vec![PathBuf::from("C:\\tmp\\ro")],
@@ -216,5 +217,24 @@ fn ignores_macos_psn_decodes_file_uris_and_supports_multi_file_launch() {
     assert_eq!(super::decode_file_uri("https://example.com/a.docx"), None);
     assert_eq!(super::decode_file_uri("file:///bad%00path.docx"), None);
     assert!(parse_cli_args(args(&["rocx", "file:///bad%ZZ.docx"])).is_err());
-    assert!(std::mem::size_of::<CliArgs>() <= 256);
+    assert!(std::mem::size_of::<CliArgs>() <= 320);
+}
+
+#[test]
+fn parses_workspace_flag_and_positional_workspace_file() {
+    let flagged = parse_cli_args(args(&["rocx", "--workspace", "client.workspace", "doc.docx"]))
+        .expect("parse --workspace with doc");
+    assert_eq!(flagged.workspace, Some(PathBuf::from("client.workspace")));
+    assert_eq!(flagged.open_path, Some(PathBuf::from("doc.docx")));
+
+    let positional =
+        parse_cli_args(args(&["rocx", "Legal.WORKSPACE"])).expect("parse positional .workspace");
+    assert_eq!(positional.workspace, Some(PathBuf::from("Legal.WORKSPACE")));
+    assert_eq!(positional.open_path, None);
+
+    let with_doc = parse_cli_args(args(&["rocx", "ws.workspace", "brief.docx"]))
+        .expect("parse positional .workspace + doc");
+    assert_eq!(with_doc.workspace, Some(PathBuf::from("ws.workspace")));
+    assert_eq!(with_doc.open_path, Some(PathBuf::from("brief.docx")));
+    assert!(with_doc.extra_open_paths.is_empty());
 }

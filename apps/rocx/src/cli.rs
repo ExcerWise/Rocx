@@ -27,6 +27,8 @@ pub struct CliArgs {
     pub locale: Option<Locale>,
     /// Optional override for the per-user profile root directory (`--profile-dir <dir>`).
     pub profile_dir: Option<PathBuf>,
+    /// Optional workspace definition file path (`--workspace <path>` or positional `.workspace`).
+    pub workspace: Option<PathBuf>,
     /// Optional loopback `127.0.0.1` control TCP port (`--control <port>`).
     pub control_port: Option<u16>,
     /// Optional control instance identifier (`--control-instance <id>`).
@@ -150,6 +152,7 @@ where
         }
     }
 
+    promote_positional_workspace(&mut out);
     validate_flag_combinations(&out)?;
     Ok(out)
 }
@@ -180,6 +183,7 @@ where
             out.locale = Some(parse_locale_flag(&raw)?);
         }
         "--profile-dir" => out.profile_dir = Some(next_path_value("--profile-dir", iter)?),
+        "--workspace" => out.workspace = Some(next_path_value("--workspace", iter)?),
         "--control" => {
             let raw = next_flag_value("--control", iter)?;
             out.control_port = Some(raw.parse::<u16>().map_err(|_| CliError::InvalidValue {
@@ -370,6 +374,23 @@ fn assign_positional_path(out: &mut CliArgs, raw: String) -> Result<(), CliError
         out.extra_open_paths.push(path);
     }
     Ok(())
+}
+
+fn promote_positional_workspace(out: &mut CliArgs) {
+    if out.workspace.is_some() {
+        return;
+    }
+    let is_ws = out
+        .open_path
+        .as_ref()
+        .and_then(|p| p.extension())
+        .is_some_and(|e| e.eq_ignore_ascii_case("workspace"));
+    if is_ws {
+        out.workspace = out.open_path.take();
+        if !out.extra_open_paths.is_empty() {
+            out.open_path = Some(out.extra_open_paths.remove(0));
+        }
+    }
 }
 
 fn validate_flag_combinations(out: &CliArgs) -> Result<(), CliError> {

@@ -310,6 +310,22 @@ pub(super) fn build_settings_keyboard_tab(
     rows
 }
 
+pub(super) fn install_identity_for_edition(
+    edition: rocx_contracts::EditionInfo,
+) -> InstallIdentity {
+    let mut id = InstallIdentity::community(env!("CARGO_PKG_VERSION"));
+    id.edition = edition;
+    if edition.id != rocx_contracts::EditionInfo::COMMUNITY.id {
+        let slug = edition.display_name.to_ascii_lowercase().replace(' ', "-");
+        id.bundle_id = format!("dev.hefaistos68.{slug}");
+        id.prog_id_prefix = edition.display_name.replace(' ', "");
+        id.app_folder_name = edition.display_name.to_owned();
+        id.registered_app_name = edition.display_name.to_owned();
+    }
+    id
+}
+
+#[allow(dead_code)]
 pub(super) fn install_identity_for_display_name(display_name: &str) -> InstallIdentity {
     let mut id = InstallIdentity::community(env!("CARGO_PKG_VERSION"));
     if display_name != rocx_contracts::EditionInfo::COMMUNITY.display_name {
@@ -444,11 +460,11 @@ pub(super) fn build_assoc_action_row(
             .label(cat.translate("dialogs.settings.assocApply"))
             .on_click(move |_, _, app| {
                 let _ = w_apply.update(app, |view, cx| {
-                    let display_name = view.state.edition_display_name;
+                    let edition = view.state.edition_hooks.edition();
                     let c = catalog(view.state.session.locale());
                     view.dialog_host
                         .settings
-                        .apply_file_associations(display_name, c);
+                        .apply_file_associations_for_edition(edition, c);
                     cx.notify();
                 });
             }),
@@ -464,7 +480,7 @@ pub(super) fn build_assoc_action_row(
                 .on_click(move |_, _, app| {
                     let _ = w_win.update(app, |view, _| {
                         let identity =
-                            install_identity_for_display_name(view.state.edition_display_name);
+                            install_identity_for_edition(view.state.edition_hooks.edition());
                         let _ = open_current_user_default_apps_settings(identity);
                     });
                 }),

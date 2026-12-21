@@ -583,6 +583,21 @@ impl AssociationSelection {
     }
 }
 
+/// Edition-specific non-document file association (e.g., workspace profile files).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraFileAssociation {
+    /// File extension without leading dot (e.g. `"workspace"`).
+    pub extension: &'static str,
+    /// Windows ProgID suffix (`<prog_id_prefix>.<prog_id_suffix>`).
+    pub prog_id_suffix: &'static str,
+    /// MIME type identifier (e.g. `"application/vnd.excerwise.rocx-workspace+json"`).
+    pub mime_type: &'static str,
+    /// Human-readable file type name.
+    pub display_name: &'static str,
+    /// CLI argument prefix placed before the opened file path (e.g. `"--workspace"`).
+    pub open_arg_prefix: &'static str,
+}
+
 /// Edition-parameterized installation identity enabling Community (`Rocx`) and derivative editions
 /// (such as `Rocx Pro` with WiX v4) to share the same installer engine without forking.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -609,6 +624,8 @@ pub struct InstallIdentity {
     pub registered_app_name: String,
     /// Short desktop entry comment / capabilities description.
     pub description: String,
+    /// Optional edition-specific non-document file associations (empty for Community).
+    pub extra_associations: Vec<ExtraFileAssociation>,
 }
 
 impl InstallIdentity {
@@ -627,6 +644,7 @@ impl InstallIdentity {
             installer_binary_name: "rocx-installer".to_owned(),
             registered_app_name: "Rocx".to_owned(),
             description: "Native Rust document editor with lossless OOXML fidelity".to_owned(),
+            extra_associations: Vec::new(),
         }
     }
 

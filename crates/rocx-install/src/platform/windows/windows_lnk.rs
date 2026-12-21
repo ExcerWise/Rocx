@@ -21,6 +21,32 @@ pub fn attach_parent_console_if_present() {
     }
 }
 
+/// Resolves a per-user Windows Known Folder (e.g. `FOLDERID_Desktop`, `FOLDERID_Programs`)
+/// via `SHGetKnownFolderPath` so OneDrive Known Folder Move redirects are respected.
+pub(crate) fn resolve_user_known_folder(folder_id: &GUID) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut raw) };
+    if hr < 0 || raw.is_null() {
+        if !raw.is_null() {
+            unsafe { CoTaskMemFree(raw.cast()) };
+        }
+        return None;
+    }
+    let mut len = 0usize;
+    let path = unsafe {
+        while *raw.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(raw, len);
+        let out = PathBuf::from(String::from_utf16_lossy(slice));
+        CoTaskMemFree(raw.cast());
+        out
+    };
+    Some(path)
+}
+
 pub(super) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -387,9 +413,56 @@ pub(super) unsafe fn property_store_commit(obj: *mut ComObject) -> HRESULT {
     unsafe { func(obj) }
 }
 
-pub(super) fn create_windows_lnk(
+pub(super) fn register_extra_association(
+    root: HKEY,
+    identity: &InstallIdentity,
+    extra: &crate::catalog::ExtraFileAssociation,
+    desktop_exe: &Path,
+) -> Result<(), InstallError> {
+    let prog_id = format!("{}.{}", identity.prog_id_prefix, extra.prog_id_suffix);
+    let base = format!("Software\\Classes\\{prog_id}");
+    let exe_str = desktop_exe.to_string_lossy();
+    let icon_val = format!("{exe_str},0");
+    let cmd = if extra.open_arg_prefix.is_empty() {
+        format!("\"{exe_str}\" -- \"%1\"")
+    } else {
+        format!("\"{exe_str}\" {} \"%1\"", extra.open_arg_prefix)
+    };
+    reg_set_sz(root, &base, None, extra.display_name)?;
+    reg_set_sz(root, &base, Some("FriendlyTypeName"), extra.display_name)?;
+    reg_set_sz(root, &format!("{base}\\DefaultIcon"), None, &icon_val)?;
+    reg_set_sz(root, &format!("{base}\\shell\\open\\command"), None, &cmd)?;
+
+    let dotted = format!(".{}", extra.extension);
+    reg_set_sz(root, &format!("Software\\Classes\\{dotted}"), None, &prog_id)?;
+    reg_set_empty_none(
+        root,
+        &format!("Software\\Classes\\{dotted}\\OpenWithProgids"),
+        &prog_id,
+    )?;
+    Ok(())
+}
+
+pub(super) fn unregister_extra_association(
+    root: HKEY,
+    identity: &InstallIdentity,
+    extra: &crate::catalog::ExtraFileAssociation,
+) -> Result<(), InstallError> {
+    let prog_id = format!("{}.{}", identity.prog_id_prefix, extra.prog_id_suffix);
+    let dotted = format!(".{}", extra.extension);
+    reg_delete_value(
+        root,
+        &format!("Software\\Classes\\{dotted}\\OpenWithProgids"),
+        &prog_id,
+    );
+    reg_delete_tree(root, &format!("Software\\Classes\\{prog_id}"))?;
+    Ok(())
+}
+
+pub(crate) fn create_windows_lnk(
     lnk_path: &Path,
     target_exe: &Path,
+    arguments: Option<&str>,
     working_dir: &Path,
     description: &str,
     app_user_model_id: &str,
@@ -409,6 +482,7 @@ pub(super) fn create_windows_lnk(
     let res = create_windows_lnk_inner(
         lnk_path,
         target_exe,
+        arguments,
         working_dir,
         description,
         app_user_model_id,
@@ -422,6 +496,7 @@ pub(super) fn create_windows_lnk(
 pub(super) fn create_windows_lnk_inner(
     lnk_path: &Path,
     target_exe: &Path,
+    arguments: Option<&str>,
     working_dir: &Path,
     description: &str,
     app_user_model_id: &str,
@@ -444,6 +519,7 @@ pub(super) fn create_windows_lnk_inner(
 
     let shell_link = shell_link_raw.cast::<ComObject>();
     let target_w = to_wide(&target_exe.to_string_lossy());
+    let args_w = arguments.map(to_wide);
     let work_w = to_wide(&working_dir.to_string_lossy());
     let desc_w = to_wide(description);
     let lnk_w = to_wide(&lnk_path.to_string_lossy());
@@ -451,6 +527,12 @@ pub(super) fn create_windows_lnk_inner(
 
     let outcome = (|| -> Result<(), InstallError> {
         let mut h = unsafe { shell_link_call_str(shell_link, 20, target_w.as_ptr()) };
+        if h >= 0
+            && let Some(args_buf) = args_w.as_deref()
+        {
+            // IShellLinkW::SetArguments is vtable slot 11.
+            h = unsafe { shell_link_call_str(shell_link, 11, args_buf.as_ptr()) };
+        }
         if h >= 0 {
             h = unsafe { shell_link_call_str(shell_link, 9, work_w.as_ptr()) };
         }

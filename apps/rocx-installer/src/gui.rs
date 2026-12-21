@@ -387,9 +387,13 @@ impl InstallerWizardState {
     }
 }
 
+/// Optional callback run on the installer worker thread right after a successful install/upgrade.
+pub type PostInstallHook = Arc<dyn Fn(InstallScope) -> Result<(), String> + Send + Sync>;
+
 struct InstallerWizardView {
     state: InstallerWizardState,
     engine: Arc<InstallEngine<NativeBackend>>,
+    post_install_hook: Option<PostInstallHook>,
     cached_logo: Option<(bool, Arc<RenderImage>)>,
     progress_task: Option<Task<()>>,
 }
@@ -580,8 +584,11 @@ fn rasterize_logo(is_dark: bool, cx: &App) -> Option<Arc<RenderImage>> {
         .ok()
 }
 
-/// Launches the interactive `gpui-kit` setup wizard using `identity`.
-pub fn run_installer_gui_with_identity(identity: InstallIdentity) {
+/// Launches the interactive `gpui-kit` setup wizard using `identity` and an optional post-install hook.
+pub fn run_installer_gui_with_identity_and_hook(
+    identity: InstallIdentity,
+    post_install_hook: Option<PostInstallHook>,
+) {
     let title = format!("{} Setup", identity.edition.display_name);
     let bin_name = identity.installer_binary_name.clone();
     gpui_kit::application()
@@ -599,8 +606,9 @@ pub fn run_installer_gui_with_identity(identity: InstallIdentity) {
                 Bounds::centered(None, size(px(WIZARD_WIDTH_PX), px(WIZARD_HEIGHT_PX)), cx);
             let options = wizard_window_options(title.clone(), bounds);
             let view_identity = identity.clone();
+            let hook = post_install_hook.clone();
             if let Err(err) = gpui_kit::open_window(options, cx, move |_, cx| {
-                cx.new(|cx| InstallerWizardView::new(view_identity, cx))
+                cx.new(|cx| InstallerWizardView::new(view_identity, hook, cx))
             }) {
                 eprintln!("{bin_name}: failed to open wizard window: {err}");
                 cx.quit();
@@ -608,6 +616,11 @@ pub fn run_installer_gui_with_identity(identity: InstallIdentity) {
             }
             cx.activate(true);
         });
+}
+
+/// Launches the interactive `gpui-kit` setup wizard using `identity`.
+pub fn run_installer_gui_with_identity(identity: InstallIdentity) {
+    run_installer_gui_with_identity_and_hook(identity, None);
 }
 
 /// Launches the interactive `gpui-kit` Rocx setup wizard.

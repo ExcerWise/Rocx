@@ -729,11 +729,29 @@ impl BannerDismissals {
     }
 }
 
+/// Active process-bound workspace context attached to one SDI window.
+#[derive(Debug, Clone)]
+pub struct ActiveWorkspaceState {
+    /// Path to the `.workspace` definition file backing this window.
+    pub path: PathBuf,
+    /// Stable opaque identifier isolating per-workspace caches and storage.
+    pub id: String,
+    /// Display name shown in window title hints, status badges, and Settings.
+    pub display_name: String,
+    /// Isolated thumbnail cache directory owned by this workspace.
+    pub thumbnails_dir: PathBuf,
+    /// Snapshot of global `settings.json` captured at startup for sparse diffing and reset.
+    pub global_baseline: DesktopSettings,
+    /// Current sparse override map persisted in the `.workspace` JSON file.
+    pub current_overrides: serde_json::Map<String, Value>,
+}
+
 /// Root state for one SDI `Rocx` window.
 pub struct DocumentWindowState {
     pub session: EditorSession,
     pub profile: ProfilePaths,
     pub settings: DesktopSettings,
+    pub active_workspace: Option<ActiveWorkspaceState>,
     pub chrome: DesktopChromeState,
     pub template_update: TemplateUpdateOutcome,
     pub dismissed_banners: BannerDismissals,

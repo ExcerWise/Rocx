@@ -40,7 +40,7 @@ pub use rocx_app_core::edition::{
     EditionSidePanelDescriptor, EditionSidePanelDragItem, EditionSidePanelEffect,
     EditionSidePanelItemAction, EditionSidePanelListItem, EditionSidePanelOutcome,
     EditionSidePanelSection, EditionSidePanelSectionKind, EditionSidePanelToolbarItem,
-    EditionStatusBadge,
+    EditionStatusBadge, EditionWorkspaceContext,
 };
 
 actions!(rocx_app, [Quit]);
@@ -138,15 +138,74 @@ pub fn prepare_startup_with_runtime(
     prepare_startup_with_arc_fonts(cli, profile, settings, startup_fonts, &CommunityHooks)
 }
 
+fn resolve_workspace_for_launch(
+    cli: &CliArgs,
+    profile: &ProfilePaths,
+    global_settings: &DesktopSettings,
+    hooks: &dyn EditionHooks,
+) -> (
+    DesktopSettings,
+    Option<crate::state::ActiveWorkspaceState>,
+    Option<String>,
+) {
+    let Some(ws_path) = cli.workspace.as_deref() else {
+        return (global_settings.clone(), None, None);
+    };
+    match hooks.resolve_workspace_startup(profile, ws_path) {
+        Ok(Some(ctx)) => {
+            let effective = crate::profile::merge_workspace_settings(
+                global_settings,
+                &ctx.settings_overrides,
+                ctx.document_library.as_ref(),
+            );
+            let active = crate::state::ActiveWorkspaceState {
+                path: ctx.workspace_path,
+                id: ctx.workspace_id,
+                display_name: ctx.display_name,
+                thumbnails_dir: ctx.thumbnails_dir,
+                global_baseline: global_settings.clone(),
+                current_overrides: ctx.settings_overrides,
+            };
+            (effective, Some(active), None)
+        }
+        Ok(None) => (
+            global_settings.clone(),
+            None,
+            Some(format!(
+                "Workspace `{}` is not supported in this edition; using global settings.",
+                ws_path.display()
+            )),
+        ),
+        Err(err) => (
+            global_settings.clone(),
+            None,
+            Some(format!(
+                "Unable to open workspace `{}`: {err}. Using global settings.",
+                ws_path.display()
+            )),
+        ),
+    }
+}
+
 /// Runs [`EditionHooks`] startup, font registration, session loading, and runtime initialization.
 pub fn prepare_startup_with_hooks(
+    cli: &CliArgs,
+    profile: &ProfilePaths,
+    settings: &DesktopSettings,
+    font_registry: FontRegistry,
+    hooks: &dyn EditionHooks,
+) -> Result<(StartupLoadResult, WorkspaceRuntime), String> {
+    hooks.on_startup(profile)?;
+    prepare_startup_with_hooks_after_init(cli, profile, settings, font_registry, hooks)
+}
+
+fn prepare_startup_with_hooks_after_init(
     cli: &CliArgs,
     profile: &ProfilePaths,
     settings: &DesktopSettings,
     mut font_registry: FontRegistry,
     hooks: &dyn EditionHooks,
 ) -> Result<(StartupLoadResult, WorkspaceRuntime), String> {
-    hooks.on_startup(profile)?;
     hooks.register_fonts(&mut font_registry);
     let startup_fonts = Arc::new(font_registry);
     if cli.open_path.is_none() && cli.new_from_template.is_none() {
@@ -288,11 +347,13 @@ fn launch_startup_window(
 fn run_headless_probe(
     cli: &CliArgs,
     profile: ProfilePaths,
-    settings: DesktopSettings,
+    global_settings: DesktopSettings,
     hooks: Arc<dyn EditionHooks>,
     edition: EditionInfo,
 ) -> Result<(), String> {
     hooks.on_startup(&profile)?;
+    let (settings, active_ws, _ws_notice) =
+        resolve_workspace_for_launch(cli, &profile, &global_settings, hooks.as_ref());
     let mut fonts = FontRegistry::new(DiscoveryMode::BundledOnly);
     hooks.register_fonts(&mut fonts);
     let format_registry = build_format_registry_with_hooks(hooks.as_ref());
@@ -308,7 +369,7 @@ fn run_headless_probe(
     )
     .map_err(|err| format!("failed to open startup session: {err}"))?;
     hooks.configure_session(&mut startup.session);
-    let window_state = DocumentWindowState::from_startup(
+    let mut window_state = DocumentWindowState::from_startup(
         startup.session,
         profile,
         settings,
@@ -317,6 +378,9 @@ fn run_headless_probe(
     )
     .with_edition(edition)
     .with_edition_hooks(hooks);
+    if let Some(ws) = active_ws {
+        window_state = window_state.with_active_workspace(ws);
+    }
     println!(
         "rocx probe: format={} dirty={} requires_save_as={} edition={}",
         window_state.session.lifecycle().opened_format.as_str(),
@@ -395,8 +459,14 @@ pub fn run_desktop_app(config: DesktopAppConfig) {
         return;
     }
 
+    if let Err(err) = config.hooks.on_startup(&profile) {
+        eprintln!("{}: {err}", edition.binary_name);
+        std::process::exit(1);
+    }
+    let (settings, active_ws, ws_notice) =
+        resolve_workspace_for_launch(&cli, &profile, &settings, config.hooks.as_ref());
     let startup_fonts = FontRegistry::new(DiscoveryMode::BundledAndSystem);
-    let (startup, runtime) = match prepare_startup_with_hooks(
+    let (startup, runtime) = match prepare_startup_with_hooks_after_init(
         &cli,
         &profile,
         &settings,
@@ -419,6 +489,12 @@ pub fn run_desktop_app(config: DesktopAppConfig) {
     )
     .with_edition(edition)
     .with_edition_hooks(Arc::clone(&config.hooks));
+    if let Some(ws) = active_ws {
+        window_state = window_state.with_active_workspace(ws);
+    }
+    if let Some(notice) = ws_notice {
+        window_state.chrome.last_status_banner = Some(notice);
+    }
     window_state.check_updates_on_startup =
         window_state.chrome.updates_enabled && cli.should_check_updates_on_startup();
     window_state.chrome.start_screen.visible =

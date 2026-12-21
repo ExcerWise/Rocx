@@ -45,6 +45,56 @@ pub(in super::super) fn build_settings_dialog(
     };
 
     let mut body = Vec::new();
+    if let Some(ws_state) = &ws.state.active_workspace {
+        let override_count = ws_state.current_overrides.len();
+        let w_reset = weak.clone();
+        body.push(
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .justify_between()
+                .w_full()
+                .px_3()
+                .py_1p5()
+                .mb_2()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().secondary)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "Workspace: {} ({override_count} override(s) active)",
+                            ws_state.display_name
+                        )),
+                )
+                .child(
+                    Button::new("settings-workspace-reset-global")
+                        .outline()
+                        .xsmall()
+                        .label("Reset to Global")
+                        .on_click(move |_, _, app| {
+                            let _ = w_reset.update(app, |view, cx| {
+                                match view.state.reset_active_workspace_overrides() {
+                                    Ok(()) => {
+                                        view.dialog_host.settings =
+                                            SettingsDialogState::from_state(&view.state);
+                                        view.state.chrome.last_status_banner =
+                                            Some("Workspace settings reset to global defaults.".to_owned());
+                                    }
+                                    Err(err) => {
+                                        view.dialog_host.settings.validation_error = Some(err);
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }),
+                )
+                .into_any_element(),
+        );
+    }
     body.extend(error_banner(st.validation_error.as_deref(), cx));
     body.push(
         h_flex()

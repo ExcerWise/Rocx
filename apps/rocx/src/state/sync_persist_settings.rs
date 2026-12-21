@@ -33,6 +33,7 @@ impl DocumentWindowState {
             session,
             profile,
             settings,
+            active_workspace: None,
             chrome,
             template_update,
             dismissed_banners: BannerDismissals::default(),
@@ -53,6 +54,91 @@ impl DocumentWindowState {
         state.sync_chrome_from_session();
         sync_session_review_panes_to_docks(&mut state.session, &state.chrome.pane_layout);
         state
+    }
+
+    /// Returns the active `.workspace` file path, if this window is bound to a workspace.
+    #[must_use]
+    pub fn active_workspace_path(&self) -> Option<&Path> {
+        self.active_workspace.as_ref().map(|ws| ws.path.as_path())
+    }
+
+    /// Returns the display name of the active workspace, if any.
+    #[must_use]
+    pub fn active_workspace_name(&self) -> Option<&str> {
+        self.active_workspace
+            .as_ref()
+            .map(|ws| ws.display_name.as_str())
+    }
+
+    /// Returns the disk thumbnail cache directory for Document Library cards, isolated per active
+    /// workspace when bound to one.
+    #[must_use]
+    pub fn effective_library_thumbnails_dir(&self) -> PathBuf {
+        self.active_workspace
+            .as_ref()
+            .map_or_else(|| self.profile.recent_thumbnails_dir(), |ws| ws.thumbnails_dir.clone())
+    }
+
+    /// Attaches an active workspace context and its global baseline settings to this window.
+    #[must_use]
+    pub fn with_active_workspace(
+        mut self,
+        ws: super::ActiveWorkspaceState,
+    ) -> Self {
+        self.active_workspace = Some(ws);
+        self
+    }
+
+    /// Resets all workspace-specific settings overrides back to the global baseline while
+    /// preserving the workspace's own Document Library configuration.
+    pub fn reset_active_workspace_overrides(&mut self) -> Result<(), String> {
+        let Some(ws) = self.active_workspace.as_mut() else {
+            return Ok(());
+        };
+        self.edition_hooks
+            .reset_workspace_settings(&self.profile, &ws.path)?;
+        ws.current_overrides.clear();
+        let doc_library = self.settings.document_library.clone();
+        self.settings = ws.global_baseline.clone();
+        self.settings.document_library = doc_library;
+        self.session.set_chrome_mode(self.settings.chrome_mode);
+        self.session.set_locale(self.settings.locale);
+        self.session.set_view_mode(self.settings.view_mode);
+        self.session
+            .set_page_spread_mode(self.settings.page_spread_mode);
+        self.session
+            .set_hide_whitespace(self.settings.hide_whitespace);
+        self.session
+            .set_ui_theme_preference(self.settings.ui_theme_preference);
+        self.session.set_dark_canvas(self.settings.dark_canvas);
+        self.session
+            .set_show_gridlines(self.settings.show_gridlines);
+        self.session.set_snap_to_grid(self.settings.snap_to_grid);
+        self.session
+            .set_show_baseline_grid(self.settings.show_baseline_grid);
+        self.session
+            .set_show_boundaries(self.settings.show_boundaries);
+        let _ = self.session.set_grid_config(self.settings.grid_config);
+        let _ = self.session.set_ui_scale(self.settings.ui_scale);
+        self.session
+            .set_show_style_spotlight(self.settings.show_style_spotlight);
+        self.session
+            .set_show_language_tags(self.settings.show_language_tags);
+        self.session
+            .set_ribbon_collapsed(self.settings.ribbon_collapsed);
+        crate::profile::sync_profile_proofing_settings(&self.settings, &mut self.session);
+        self.chrome.show_ruler = self.settings.show_ruler;
+        self.chrome.show_paragraph_marks = self.settings.show_paragraph_marks;
+        self.chrome.qat_slots = sanitize_qat_slots(&self.settings.qat_slots);
+        self.chrome.toolbar_layouts = sanitize_toolbar_layouts(&self.settings.toolbar_layouts);
+        self.chrome.classic_toolbar_rows =
+            crate::ui::classic::sanitize_classic_toolbar_rows(&self.settings.classic_toolbar_rows);
+        self.chrome.show_classic_standard_toolbar = self.settings.show_classic_standard_toolbar;
+        self.chrome.show_classic_formatting_toolbar = self.settings.show_classic_formatting_toolbar;
+        self.chrome.show_classic_reviewing_toolbar = self.settings.show_classic_reviewing_toolbar;
+        self.chrome.feature_visibility = self.settings.feature_visibility;
+        self.sync_chrome_from_session();
+        Ok(())
     }
 
     /// Resolves the active UI language subfolder tag (`"en-GB"`, `"en"`, `"de"`, ...) for templates.
@@ -778,6 +864,20 @@ impl DocumentWindowState {
         self.settings.qat_slots = self.chrome.qat_slots.clone();
         self.settings.toolbar_layouts = self.chrome.toolbar_layouts.clone();
         self.settings.feature_visibility = self.chrome.feature_visibility;
+
+        if let Some(ws) = self.active_workspace.as_mut() {
+            let overrides = crate::profile::diff_workspace_settings(
+                &ws.global_baseline,
+                &self.settings,
+                &ws.current_overrides,
+            );
+            let doc_lib = serde_json::to_value(&self.settings.document_library).ok();
+            self.edition_hooks
+                .persist_workspace_settings(&self.profile, &ws.path, &overrides, doc_lib.as_ref())
+                .map_err(|err| ProfileError::Io(std::io::Error::other(err)))?;
+            ws.current_overrides = overrides;
+            return Ok(());
+        }
 
         let settings_path = self.profile.settings_path();
         let sandbox = self.session.sandbox();
