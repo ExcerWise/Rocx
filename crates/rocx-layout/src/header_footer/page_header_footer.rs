@@ -7,9 +7,10 @@ use super::{
     REL_TYPE_HEADER, Rect, ResolvePageHfArgs, SectionSpec, StoryBlock, TargetMode, ThemeCatalog,
     WatermarkBox, XmlNamespace, blocks_have_fields, collect_hf_anchored_drawings,
     collect_hf_table_anchored_drawings, effective_page_lr_margins, extract_watermarks_from_para,
-    find_hf_anchor_origin, layout_hf_part, merge_hf_box_rect, on_off_str,
-    push_shifted_hf_frame_anchors, resolve_anchor_placement, resolve_wm_rect, settings_part_id,
-    shift_blocks_xy, shift_hf_floating_tables, walk_story_blocks_with_package_for_mode, wml_attr,
+    find_hf_anchor_origin, layout_hf_part, layout_hf_textbox_content, merge_hf_box_rect, on_off_str,
+    parse_anchored_drawing, push_shifted_hf_frame_anchors, resolve_anchor_placement,
+    resolve_wm_rect, settings_part_id, shift_blocks_xy, shift_hf_floating_tables,
+    walk_story_blocks_with_package_for_mode, wml_attr,
 };
 
 /// Reads `<w:evenAndOddHeaders/>` from `word/settings.xml`.
@@ -512,8 +513,36 @@ pub(crate) fn resolve_page_header_footer(
                         in_header_footer: true,
                     },
                 };
-                let (placement, obs_opt) =
-                    resolve_anchor_placement(&hf_anchor.parsed, ctx, read.compat);
+                let reparsed = hf_anchor.drawing_el.as_deref().and_then(|drawing_el| {
+                    let mut layout_tbx = |txbx_content: &rocx_store::OoxmlElement,
+                                          params: crate::drawing::TextboxLayoutParams|
+                     -> Vec<BlockBox> {
+                        layout_hf_textbox_content(
+                            txbx_content,
+                            pid,
+                            params,
+                            args.page_info,
+                            args.settlement,
+                            args.is_pass_two,
+                            read,
+                        )
+                    };
+                    parse_anchored_drawing(
+                        drawing_el,
+                        pid,
+                        Some(read.pkg),
+                        read.theme,
+                        crate::drawing::DrawingResolveOptions {
+                            measurer: Some(read.measurer),
+                            layout_tbx: Some(&mut layout_tbx),
+                            preprobed_media: read.options.preprobed_media,
+                            strict_sandbox_media: read.options.strict_sandbox_media,
+                            ..crate::drawing::DrawingResolveOptions::default()
+                        },
+                    )
+                });
+                let parsed_ref = reparsed.as_ref().unwrap_or(&hf_anchor.parsed);
+                let (placement, obs_opt) = resolve_anchor_placement(parsed_ref, ctx, read.compat);
                 watermark_anchors.push(placement);
                 if hf_anchors_wrap && let Some(obs) = obs_opt {
                     wrap_obstacles.push(obs);

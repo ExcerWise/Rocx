@@ -137,7 +137,7 @@ pub(super) fn can_continue_next_column_on_page(
 
 pub(super) fn transition_section_page(
     pages_in_prog: &mut Vec<ActiveColumnPage>,
-    prev_spec: &SectionSpec,
+    _prev_spec: &SectionSpec,
     sec_spec: &SectionSpec,
     sec_idx: usize,
     sec_page_idx: &mut usize,
@@ -218,7 +218,7 @@ pub(super) fn transition_section_page(
                     .count();
                 start_new_page_with_oracle(
                     pages_in_prog,
-                    prev_spec,
+                    sec_spec,
                     filler_sec_idx,
                     filler_sec_page,
                     *page_num_counter,

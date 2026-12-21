@@ -599,3 +599,48 @@ fn write_embedded_fonts_double_save_removes_orphaned_odttf_parts_and_rels() {
         "replaced relationship must be removed"
     );
 }
+
+#[test]
+fn remove_part_scrubs_dangling_ole_and_av_relationship_elements() {
+    use crate::namespaces::{DRAWINGML_NS, OLE_OFFICE_NS, RELS_NS, VML_NS};
+    use crate::opc::{REL_TYPE_AUDIO, REL_TYPE_IMAGE, REL_TYPE_OLE_OBJECT};
+
+    let ct = format!(
+        r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/><Default Extension="png" ContentType="image/png"/><Default Extension="mp3" ContentType="audio/mpeg"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_IMAGE}" Target="media/preview.png"/><Relationship Id="rId2" Type="{REL_TYPE_OLE_OBJECT}" Target="embeddings/oleObject1.bin"/><Relationship Id="rId3" Type="{REL_TYPE_AUDIO}" Target="media/clip.mp3"/></Relationships>"#
+    );
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}" xmlns:v="{VML_NS}" xmlns:o="{OLE_OFFICE_NS}" xmlns:a="{DRAWINGML_NS}"><w:body><w:p><w:r><w:object><v:shape id="_x0000_i1025"><v:imagedata r:id="rId1"/></v:shape><o:OLEObject Type="Embed" ProgID="Package" ShapeID="_x0000_i1025" r:id="rId2"/></w:object></w:r><w:r><a:audioFile r:link="rId3"/></w:r></w:p></w:body></w:document>"#
+    );
+    let bytes = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc.as_bytes()),
+        ("word/media/preview.png".to_owned(), b"pngdata"),
+        ("word/embeddings/oleObject1.bin".to_owned(), b"oledata"),
+        ("word/media/clip.mp3".to_owned(), b"mp3data"),
+    ])
+    .unwrap();
+
+    let (mut pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+    let ole_id = PartId::new("word/embeddings/oleObject1.bin").unwrap();
+    let audio_id = PartId::new("word/media/clip.mp3").unwrap();
+
+    assert!(remove_part(&mut pkg, &ole_id).unwrap());
+    assert!(remove_part(&mut pkg, &audio_id).unwrap());
+    validate_package_invariants(&pkg).expect("invariants valid after scrubbing OLE/AV");
+
+    let doc_xml =
+        String::from_utf8(crate::serialize_ooxml_part(pkg.main_part()).unwrap()).unwrap();
+    assert!(!doc_xml.contains("OLEObject"), "dangling o:OLEObject must be removed: {doc_xml}");
+    assert!(!doc_xml.contains("rId2"), "dangling OLE r:id must be removed: {doc_xml}");
+    assert!(!doc_xml.contains("audioFile"), "dangling a:audioFile must be removed: {doc_xml}");
+    assert!(!doc_xml.contains("rId3"), "dangling audio r:link must be removed: {doc_xml}");
+    assert!(doc_xml.contains("imagedata") && doc_xml.contains("rId1"), "preview image must remain: {doc_xml}");
+}

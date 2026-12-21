@@ -238,6 +238,29 @@ pub(super) fn parse_hyperlink_field(args: &[String]) -> FieldKind {
     FieldKind::Hyperlink { target }
 }
 
+fn token_has_body_content(tok: &InlineToken) -> bool {
+    match tok {
+        InlineToken::Text { text, .. } => !text.is_empty(),
+        InlineToken::BookmarkStart { .. }
+        | InlineToken::BookmarkEnd { .. }
+        | InlineToken::BidiControl { .. }
+        | InlineToken::FldChar { .. }
+        | InlineToken::InstrText { .. } => false,
+        _ => true,
+    }
+}
+
+fn token_starts_post_field_content(tok: &InlineToken) -> bool {
+    token_has_body_content(tok)
+        || matches!(
+            tok,
+            InlineToken::FldChar {
+                kind: FldCharKind::Begin,
+                ..
+            }
+        )
+}
+
 pub(super) fn detect_field_regions<T>(
     para_tokens: &[&[InlineToken]],
     mut make_region: impl FnMut(&str, usize, usize) -> Option<T>,
@@ -247,7 +270,7 @@ pub(super) fn detect_field_regions<T>(
     let mut over_depth = 0usize;
 
     for (p_idx, tokens) in para_tokens.iter().enumerate() {
-        for tok in *tokens {
+        for (tok_idx, tok) in tokens.iter().enumerate() {
             match tok {
                 InlineToken::FldSimple { instr, .. } => {
                     if over_depth == 0
@@ -275,10 +298,24 @@ pub(super) fn detect_field_regions<T>(
                     FldCharKind::End => {
                         if over_depth > 0 {
                             over_depth -= 1;
-                        } else if let Some((start_idx, instr, _)) = stack.pop()
-                            && let Some(r) = make_region(&instr, start_idx, p_idx)
-                        {
-                            regions.push(r);
+                        } else if let Some((start_idx, instr, _)) = stack.pop() {
+                            // Word frequently places a multi-paragraph TOC/TOA closing
+                            // `fldChar="end"` at the start of the following heading paragraph.
+                            // Exclude that paragraph from the replaced region when all body
+                            // content on `p_idx` comes after the closing marker.
+                            let end_idx = if p_idx > start_idx
+                                && !tokens[..tok_idx].iter().any(token_has_body_content)
+                                && tokens[tok_idx + 1..]
+                                    .iter()
+                                    .any(token_starts_post_field_content)
+                            {
+                                p_idx - 1
+                            } else {
+                                p_idx
+                            };
+                            if let Some(r) = make_region(&instr, start_idx, end_idx) {
+                                regions.push(r);
+                            }
                         }
                     }
                 },
@@ -559,7 +596,9 @@ pub(super) fn resolve_token_slice(
                 ..
             } => {
                 *idx += 1;
-                break;
+                if depth > 0 {
+                    break;
+                }
             }
             InlineToken::FldChar {
                 kind: FldCharKind::Begin,

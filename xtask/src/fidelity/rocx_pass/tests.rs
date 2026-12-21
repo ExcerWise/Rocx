@@ -13,6 +13,7 @@ fn dummy_req<'a>(ext: &'a str) -> RocxPassRequest<'a> {
         work_dir: Path::new("work"),
         log_dir: Path::new("logs"),
         timeout: Duration::from_secs(30),
+        default_paper: None,
     }
 }
 
@@ -42,6 +43,19 @@ fn pdf_export_args_omits_from_for_doc_and_keeps_for_docx_and_dotx() {
         .position(|a| a == "--template-mode")
         .unwrap();
     assert_eq!(dotx_args[t_idx + 1], "edit");
+
+    let mut word_req = dummy_req("docx");
+    word_req.default_paper = Some("letter");
+    let word_args: Vec<String> =
+        pdf_export_args(&word_req, Path::new("in.bin"), Path::new("out.pdf"))
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+    let p_idx = word_args
+        .iter()
+        .position(|a| a == "--default-paper")
+        .unwrap();
+    assert_eq!(word_args[p_idx + 1], "letter");
 }
 
 #[test]
@@ -61,4 +75,28 @@ fn unix_locale_maps_us_ca_to_letter_and_others_to_a4() {
     assert_eq!(paper_from_unix_locale("en_CA"), "letter");
     assert_eq!(paper_from_unix_locale("de_DE.UTF-8"), "a4");
     assert_eq!(paper_from_unix_locale(""), "a4");
+}
+
+#[test]
+fn normalize_lexical_path_resolves_parent_and_current_segments() {
+    use super::normalize_lexical_path;
+    use std::path::PathBuf;
+
+    let with_parent = PathBuf::from("a").join("b").join("..").join(".").join("c.docx");
+    assert_eq!(
+        normalize_lexical_path(&with_parent),
+        PathBuf::from("a").join("c.docx")
+    );
+
+    let nested = PathBuf::from("root")
+        .join("sub1")
+        .join("sub2")
+        .join("..")
+        .join("..")
+        .join("rocx-data")
+        .join("doc.docx");
+    assert_eq!(
+        normalize_lexical_path(&nested),
+        PathBuf::from("root").join("rocx-data").join("doc.docx")
+    );
 }

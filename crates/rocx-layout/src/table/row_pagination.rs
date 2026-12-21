@@ -16,7 +16,10 @@ use super::{ParaCommentSpan, TablePassServices};
 use crate::LayoutError;
 use crate::cascade::effective_p_pr_for_mode;
 use crate::compat::{CompatibilityProfile, CompatibilityRule};
-use crate::drawing::{DrawingWrapKind, DrawingWrapPaddingPt, DrawingWrapText, WrapObstacle};
+use crate::drawing::{
+    AnchorResolveCtx, DrawingWrapKind, DrawingWrapPaddingPt, DrawingWrapText, WrapObstacle,
+    resolve_anchor_placement,
+};
 use crate::fields::{
     FieldEvalCtx, FieldSettlementState, ResolvedInlinePiece,
     resolve_paragraph_tokens_with_citation_positions,
@@ -27,13 +30,14 @@ use crate::line_break::{
     ParagraphBorderSuppression, PrewalkedParagraph, advance_column_or_page_cursor,
     advance_paragraph_marker, at_column_top, border_group_matches,
     build_paragraph_decorations_with_suppression, build_paragraph_lines,
-    compute_inter_paragraph_gap, count_fitting_lines, default_page_info, extract_outline_level,
-    find_wml_child, measure_pieces_min_max_width, next_para_continues_border_group,
-    para_bottom_border_pad_pt, para_top_border_pad_pt, record_settled_para_metadata,
-    translate_line_box, wml_attr,
+    compute_inter_paragraph_gap, count_fitting_lines, default_page_info,
+    effective_para_style_for_page, extract_outline_level, find_wml_child,
+    measure_pieces_min_max_width, next_para_continues_border_group, para_bottom_border_pad_pt,
+    para_top_border_pad_pt, record_settled_para_metadata, translate_line_box, wml_attr,
 };
 use crate::model::{
-    BlockBox, BorderBox, ParagraphBox, ShadingBox, ShadingKind, TableBox, TableCellBox, TableRowBox,
+    AnchorPlacement, BlockBox, BorderBox, ParagraphBox, ShadingBox, ShadingKind, TableBox,
+    TableCellBox, TableRowBox,
 };
 use crate::numbering::ResolvedListItem;
 use crate::walker::{
@@ -208,7 +212,10 @@ use self::layout_vertical_cell::{
 };
 
 mod layout_cell_blocks;
-use self::layout_cell_blocks::{build_col_xs, compute_cell_span_in_fragment, layout_cell_blocks};
+use self::layout_cell_blocks::{
+    build_col_xs, compute_cell_span_in_fragment, layout_cell_blocks,
+    resolve_cell_paragraph_floating_anchors,
+};
 
 #[derive(Clone, Copy)]
 struct CellBuildFlags {
@@ -301,6 +308,7 @@ struct MaterializeCellCtx<'a> {
     col_xs: &'a [f64],
     row_col_xs: &'a [Vec<f64>],
     pos: MaterializePos,
+    compat: &'a CompatibilityProfile,
 }
 
 type VMergeCarryMap = BTreeMap<(usize, usize), (usize, CellBlockCursor)>;
@@ -310,6 +318,7 @@ struct MaterializeMutState<'a> {
     vmerge_carries: Option<&'a mut VMergeCarryMap>,
     shadings: Vec<ShadingBox>,
     extra_borders: Vec<BorderBox>,
+    floating_anchors: &'a mut Vec<AnchorPlacement>,
     settlement: &'a mut FieldSettlementState,
 }
 
@@ -319,6 +328,8 @@ struct CellBoxOrigin {
     x1: f64,
     cell_x0: f64,
     cell_x1: f64,
+    cell_y0: f64,
+    cell_y1: f64,
     y0: f64,
     max_y1: f64,
 }

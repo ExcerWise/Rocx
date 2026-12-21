@@ -1,12 +1,75 @@
 use super::{
-    ActiveColumnPage, Arc, BlockBox, BuiltParagraphLines, CellBoxOrigin, CellBuiltBlock,
-    CellLayoutFlags, CellParaPos, CellVAlign, FieldSettlementState, MAX_PARAGRAPH_SPACING_PT,
-    ParagraphBorderSuppression, ParagraphBox, Rect, RowFragBuild, border_group_matches,
-    build_paragraph_decorations_with_suppression, cell_para_gap, is_suppressed_hide_mark_para,
+    ActiveColumnPage, AnchorPlacement, AnchorResolveCtx, Arc, BlockBox, BuiltParagraphLines,
+    CellBoxOrigin, CellBuiltBlock, CellLayoutFlags, CellParaPos, CellVAlign, CompatibilityProfile,
+    FieldSettlementState, MAX_PARAGRAPH_SPACING_PT, ParagraphBorderSuppression, ParagraphBox, Rect,
+    RowFragBuild, border_group_matches, build_paragraph_decorations_with_suppression,
+    cell_para_gap, effective_para_style_for_page, is_suppressed_hide_mark_para,
     layout_vertical_cell_blocks, materialize_cell_nested_table, next_para_continues_border_group,
-    para_top_border_pad_pt, record_settled_para_metadata, translate_line_box,
-    vertical_para_height_pt,
+    para_top_border_pad_pt, record_settled_para_metadata, resolve_anchor_placement,
+    translate_line_box, vertical_para_height_pt,
 };
+
+pub(super) fn resolve_cell_paragraph_floating_anchors(
+    ap: &ActiveColumnPage,
+    p: &BuiltParagraphLines,
+    origin: CellBoxOrigin,
+    para_y0: f64,
+    compat: &CompatibilityProfile,
+    out_anchors: &mut Vec<AnchorPlacement>,
+) {
+    if p.floating_anchors.is_empty() {
+        return;
+    }
+    let col = &ap.spec.columns[ap.cur_col_idx];
+    let col_x0 = ap.spec.margin_left_pt + col.x_offset_pt;
+    let col_w = col.width_pt;
+    let page_rect = Rect::new(0.0, 0.0, ap.spec.width_pt, ap.spec.height_pt);
+    let margin_rect = Rect::new(
+        ap.spec.margin_left_pt,
+        ap.raw_eff_top_pt,
+        ap.spec.width_pt - ap.spec.margin_right_pt,
+        ap.raw_eff_bottom_pt,
+    );
+    let cell_rect = Rect::new(
+        origin.cell_x0,
+        origin.cell_y0,
+        origin.cell_x1,
+        origin.cell_y1,
+    );
+    let eff_style = effective_para_style_for_page(
+        &p.para_style,
+        ap.display_page_number.is_multiple_of(2),
+    );
+    for parsed in &p.floating_anchors {
+        let ctx = if parsed.layout_in_cell {
+            AnchorResolveCtx {
+                page_rect: cell_rect,
+                margin_rect: cell_rect,
+                col_rect: Rect::new(origin.x0, origin.cell_y0, origin.x1, origin.cell_y1),
+                anchor_para_y_pt: para_y0,
+                anchor_line_y_pt: para_y0,
+                anchor_char_x_pt: origin.x0 + eff_style.indent_left_pt,
+                page_index: ap.page_index,
+                mirror_margins: ap.spec.mirror_margins,
+                in_header_footer: false,
+            }
+        } else {
+            AnchorResolveCtx {
+                page_rect,
+                margin_rect,
+                col_rect: Rect::new(col_x0, ap.col_top_pt(), col_x0 + col_w, ap.col_bottom_pt()),
+                anchor_para_y_pt: para_y0,
+                anchor_line_y_pt: para_y0,
+                anchor_char_x_pt: origin.x0 + eff_style.indent_left_pt,
+                page_index: ap.page_index,
+                mirror_margins: ap.spec.mirror_margins,
+                in_header_footer: false,
+            }
+        };
+        let (placement, _) = resolve_anchor_placement(parsed, ctx, compat);
+        out_anchors.push(placement);
+    }
+}
 
 pub(super) fn effective_band_text_direction(
     first_p: &BuiltParagraphLines,
@@ -32,10 +95,20 @@ pub(super) fn layout_cell_blocks(
     blocks: &[CellBuiltBlock],
     origin: CellBoxOrigin,
     flags: CellLayoutFlags,
+    compat: &CompatibilityProfile,
+    floating_anchors: &mut Vec<AnchorPlacement>,
     settlement: &mut FieldSettlementState,
 ) -> Vec<BlockBox> {
     if cell_is_pure_vertical(blocks, flags) {
-        return layout_vertical_cell_blocks(ap, blocks, origin, flags, settlement);
+        return layout_vertical_cell_blocks(
+            ap,
+            blocks,
+            origin,
+            flags,
+            compat,
+            floating_anchors,
+            settlement,
+        );
     }
     let mut out: Vec<BlockBox> = Vec::with_capacity(blocks.len());
     let mut cur_y = origin.y0;
@@ -82,6 +155,8 @@ pub(super) fn layout_cell_blocks(
                         &blocks[band_start..idx],
                         band_origin,
                         band_flags,
+                        compat,
+                        floating_anchors,
                         settlement,
                     ));
                 }
@@ -140,6 +215,14 @@ pub(super) fn layout_cell_blocks(
                 let emitted = !flags.clip_exact || frag_y0 < origin.max_y1;
                 if emitted {
                     out.push(BlockBox::Paragraph(Arc::new(para_box)));
+                    resolve_cell_paragraph_floating_anchors(
+                        ap,
+                        p,
+                        origin,
+                        frag_y0,
+                        compat,
+                        floating_anchors,
+                    );
                     if flags.record_settlement
                         && !settlement.paragraph_pages.contains_key(&p.paragraph_id)
                     {
@@ -156,8 +239,16 @@ pub(super) fn layout_cell_blocks(
                 if let Some(pr) = prev_para {
                     cur_y += pr.para_style.space_after_pt;
                 }
-                let nested_box =
-                    materialize_cell_nested_table(ap, nt, origin, cur_y, flags, settlement);
+                let nested_box = materialize_cell_nested_table(
+                    ap,
+                    nt,
+                    origin,
+                    cur_y,
+                    flags,
+                    compat,
+                    floating_anchors,
+                    settlement,
+                );
                 cur_y = nested_box.rect.y1;
                 prev_para = None;
                 out.push(BlockBox::Table(Arc::new(nested_box)));

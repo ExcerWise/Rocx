@@ -594,6 +594,9 @@ impl FormatRegistry {
                 Some(FormatId::PlainText)
             }
             Some(FormatId::Html) if is_valid_html_bytes(bytes) => Some(FormatId::Html),
+            Some(FormatId::Doc) if sniff_html_doc_magic(bytes) && is_valid_html_bytes(bytes) => {
+                Some(FormatId::Html)
+            }
             Some(custom @ FormatId::Custom(_)) => Some(custom),
             _ => None,
         }
@@ -832,6 +835,27 @@ fn is_valid_plain_text_bytes(bytes: &[u8]) -> bool {
 
 fn is_valid_html_bytes(bytes: &[u8]) -> bool {
     crate::html::is_plausible_html_bytes(bytes)
+}
+
+fn sniff_html_doc_magic(bytes: &[u8]) -> bool {
+    let trimmed = bytes
+        .strip_prefix(UTF8_BOM)
+        .unwrap_or(bytes)
+        .trim_ascii_start();
+    let starts_ci = |prefix: &[u8]| {
+        trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+    };
+    if starts_ci(b"<!doctype html") {
+        return trimmed
+            .get(b"<!doctype html".len())
+            .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
+    }
+    if starts_ci(b"<html") {
+        return trimmed
+            .get(b"<html".len())
+            .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>');
+    }
+    false
 }
 
 #[cfg(test)]

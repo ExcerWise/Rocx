@@ -421,3 +421,52 @@ fn sanitize_handles_tiff_bounds_and_native_svg_brushes() {
         Some(PredecodedMediaEntry::Svg { commands, .. }) if commands.iter().any(|c| matches!(c, DisplayCommand::FillPathBrush(_)))
     ));
 }
+
+#[test]
+fn stripping_executable_or_oversized_ole_scrubs_dangling_ole_object_ref() {
+    use rocx_contracts::ResourceLimits;
+    use rocx_store::{
+        CONTENT_TYPE_DOCUMENT_MAIN, CONTENT_TYPE_RELS, OLE_OFFICE_NS, OPC_CONTENT_TYPES_NS,
+        OPC_RELS_NS, OoxmlPackage, REL_TYPE_IMAGE, REL_TYPE_OFFICE_DOCUMENT, REL_TYPE_OLE_OBJECT,
+        RELS_NS, VML_NS, WML_NS, serialize_ooxml_part, write_zip_deterministic,
+    };
+
+    let ct = format!(
+        r#"<Types xmlns="{OPC_CONTENT_TYPES_NS}"><Default Extension="rels" ContentType="{CONTENT_TYPE_RELS}"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{CONTENT_TYPE_DOCUMENT_MAIN}"/></Types>"#
+    );
+    let root_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_OFFICE_DOCUMENT}" Target="word/document.xml"/></Relationships>"#
+    );
+    let doc_rels = format!(
+        r#"<Relationships xmlns="{OPC_RELS_NS}"><Relationship Id="rId1" Type="{REL_TYPE_IMAGE}" Target="media/preview.png"/><Relationship Id="rId2" Type="{REL_TYPE_OLE_OBJECT}" Target="embeddings/oleObject1.bin"/></Relationships>"#
+    );
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}" xmlns:v="{VML_NS}" xmlns:o="{OLE_OFFICE_NS}"><w:body><w:p><w:r><w:object><v:shape id="_x0000_i1025"><v:imagedata r:id="rId1"/></v:shape><o:OLEObject Type="Embed" ProgID="Package" ShapeID="_x0000_i1025" r:id="rId2"/></w:object></w:r></w:p></w:body></w:document>"#
+    );
+    let bytes = write_zip_deterministic(&[
+        ("[Content_Types].xml".to_owned(), ct.as_bytes()),
+        ("_rels/.rels".to_owned(), root_rels.as_bytes()),
+        ("word/_rels/document.xml.rels".to_owned(), doc_rels.as_bytes()),
+        ("word/document.xml".to_owned(), doc.as_bytes()),
+        ("word/media/preview.png".to_owned(), b"pngdata"),
+        // Executable MZ header triggers validate_or_strip_ole.
+        ("word/embeddings/oleObject1.bin".to_owned(), b"MZ\x90\x00bad"),
+    ])
+    .unwrap();
+
+    let (mut pkg, _) = OoxmlPackage::from_bytes(&bytes, &ResourceLimits::DEFAULT).unwrap();
+    let mut warnings = Vec::new();
+    super::sanitize_embedded_elements(&mut pkg, false, &mut warnings);
+
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.message.contains("Stripped unsafe embedded object"))
+    );
+    let ole_id = PartId::new("word/embeddings/oleObject1.bin").unwrap();
+    assert!(pkg.raw_part(&ole_id).is_none());
+    let doc_xml = String::from_utf8(serialize_ooxml_part(pkg.main_part()).unwrap()).unwrap();
+    assert!(!doc_xml.contains("OLEObject"), "dangling o:OLEObject must be scrubbed: {doc_xml}");
+    assert!(!doc_xml.contains("rId2"), "dangling OLE rId2 must be scrubbed: {doc_xml}");
+    assert!(doc_xml.contains("imagedata") && doc_xml.contains("rId1"));
+}

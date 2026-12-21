@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::errors::{PackageInvariantCode, StoreError, WarningCollector};
 use crate::mce::{MceContext, validate_part_mce};
 use crate::namespaces::{
-    OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlConformance, WML_NS, XmlNamespace,
+    OLE_OFFICE_NS, OPC_CONTENT_TYPES_NS, OPC_RELS_NS, OoxmlConformance, WML_NS, XmlNamespace,
 };
 use crate::opc::{
     CONTENT_TYPE_RELS, CONTENT_TYPE_SETTINGS, CONTENT_TYPE_STYLES, ContentTypeIndex,
@@ -573,8 +573,8 @@ fn partition_zip_entries(
 }
 
 fn is_required_rel_element(elem: &OoxmlElement) -> bool {
-    elem.namespace == XmlNamespace::Wml
-        && matches!(
+    if elem.namespace == XmlNamespace::Wml {
+        return matches!(
             elem.local_name.as_ref(),
             "headerReference"
                 | "footerReference"
@@ -585,7 +585,20 @@ fn is_required_rel_element(elem: &OoxmlElement) -> bool {
                 | "embedBold"
                 | "embedItalic"
                 | "embedBoldItalic"
+        );
+    }
+    if elem.namespace.as_str() == OLE_OFFICE_NS && elem.local_name.as_ref() == "OLEObject" {
+        return true;
+    }
+    if elem.namespace == XmlNamespace::DrawingMl
+        && matches!(
+            elem.local_name.as_ref(),
+            "audioFile" | "videoFile" | "wavAudioFile"
         )
+    {
+        return true;
+    }
+    elem.local_name.as_ref() == "media"
 }
 
 fn has_dropped_rel_attr(elem: &OoxmlElement, dropped_ids: &HashSet<String>) -> bool {
@@ -594,7 +607,7 @@ fn has_dropped_rel_attr(elem: &OoxmlElement, dropped_ids: &HashSet<String>) -> b
         .any(|a| a.namespace == XmlNamespace::Rels && dropped_ids.contains(a.value.as_ref()))
 }
 
-fn scrub_dropped_rel_refs(
+pub(crate) fn scrub_dropped_rel_refs(
     elem: &Arc<OoxmlElement>,
     dropped_ids: &HashSet<String>,
 ) -> Option<Arc<OoxmlElement>> {

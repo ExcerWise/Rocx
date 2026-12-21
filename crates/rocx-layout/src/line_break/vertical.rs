@@ -684,6 +684,7 @@ pub(crate) fn start_new_page_with_oracle(
         raw_eff_bottom_pt: res.effective_bottom_pt,
         col_bottom_limits: res.col_bottom_limits,
         is_blank_filler,
+        is_virtual: false,
         cur_col_idx: 0,
         cursor_y: res.effective_top_pt,
         cursor_v_x,

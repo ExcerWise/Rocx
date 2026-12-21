@@ -65,6 +65,29 @@ pub(super) fn collect_hf_table_anchored_drawings(
     }
 }
 
+fn hf_drawing_needs_rich_layout(el: &OoxmlElement) -> bool {
+    let mut stack = vec![el];
+    let mut visited = 0usize;
+    while let Some(node) = stack.pop() {
+        visited += 1;
+        if visited > 4_096 {
+            break;
+        }
+        if matches!(
+            node.local_name.as_ref(),
+            "txbx" | "txBody" | "textbox" | "chart" | "relIds" | "wgp" | "wpc" | "wsp"
+        ) {
+            return true;
+        }
+        for child in &node.children {
+            if let OoxmlNode::Element(ce) = child {
+                stack.push(ce);
+            }
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_hf_anchored_drawings(
     pkg: &OoxmlPackage,
@@ -112,9 +135,11 @@ pub(super) fn collect_hf_anchored_drawings(
                     ..crate::drawing::DrawingResolveOptions::default()
                 },
             ) {
+                let drawing_el = hf_drawing_needs_rich_layout(el).then(|| Arc::new(el.clone()));
                 out.push(ParsedHfAnchor {
                     para_id,
                     in_table_cell,
+                    drawing_el,
                     parsed,
                 });
             }

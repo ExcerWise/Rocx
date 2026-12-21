@@ -694,3 +694,34 @@ fn empty_num_fmt_none_marker_does_not_emit_phantom_suffix_tab() {
         hello_run.x_pt
     );
 }
+
+#[test]
+fn odd_page_blank_filler_uses_incoming_section_page_dimensions() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    // Section 0: Portrait (5953 x 8391 twips). Section 1: oddPage Landscape (8391 x 5953 twips).
+    // Section 0 occupies page 1 (odd), so Word inserts a blank even filler on page 2 with Section 1's landscape dimensions.
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:sectPr><w:pgSz w:w="5953" w:h="8391"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:pPr><w:r><w:t>Portrait Sec 1</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Landscape Sec 2</w:t></w:r></w:p>
+                <w:sectPr><w:type w:val="oddPage"/><w:pgSz w:orient="landscape" w:w="8391" w:h="5953"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>
+            </w:body></w:document>"#
+    );
+    let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+    let measurer = bundled_measurer();
+    let layout = layout_document_full(&pkg, &measurer, None, &LayoutOptions::default())
+        .expect("oddPage landscape filler layout");
+    assert_eq!(layout.pages.len(), 3);
+    assert!(layout.pages[0].height_pt > layout.pages[0].width_pt);
+    assert!(layout.pages[1].is_blank_filler);
+    assert!(
+        layout.pages[1].width_pt > layout.pages[1].height_pt,
+        "blank parity filler must use incoming landscape dimensions, got {}x{}",
+        layout.pages[1].width_pt,
+        layout.pages[1].height_pt
+    );
+    assert!(layout.pages[2].width_pt > layout.pages[2].height_pt);
+}

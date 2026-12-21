@@ -406,10 +406,11 @@ pub(crate) fn run_layout_pass(
         let mut b_idx = 0usize;
         while b_idx < sec.blocks.len() {
             if let Some(toc_reg) = sec_tocs.iter().find(|r| r.start_para_idx == b_idx) {
+                let region_end = toc_reg.end_para_idx.min(sec.blocks.len().saturating_sub(1));
+                let mut preserve_cached = false;
                 if let Some(PrewalkedBlock::Paragraph(anchor_para)) = sec.blocks.get(b_idx)
                     && pass.is_pass_two
                 {
-                    let region_end = toc_reg.end_para_idx.min(sec.blocks.len().saturating_sub(1));
                     let cached_styles = collect_cached_toc_style_overrides(
                         &sec.blocks[toc_reg.start_para_idx..=region_end],
                     );
@@ -421,34 +422,45 @@ pub(crate) fn run_layout_pass(
                         sec.spec.grid_pitch_pt,
                         &pass,
                     )?;
-                    for s in synths {
-                        let s_arc = Arc::new(s);
-                        if let Some(h) = hooks.as_deref_mut() {
-                            h.record_toc_synth_item(crate::incremental::TocSynthRecordArgs {
+                    if synths.is_empty()
+                        && field_region_has_cached_text(
+                            &sec.blocks[toc_reg.start_para_idx..=region_end],
+                        )
+                    {
+                        preserve_cached = true;
+                    } else {
+                        for s in synths {
+                            let s_arc = Arc::new(s);
+                            if let Some(h) = hooks.as_deref_mut() {
+                                h.record_toc_synth_item(crate::incremental::TocSynthRecordArgs {
+                                    section_index: sec.section_index,
+                                    col_width: sec_col_width,
+                                    grid_pitch_pt: sec.spec.grid_pitch_pt,
+                                    anchor_para,
+                                    cached_styles: &cached_styles,
+                                    toc_spec: &toc_reg.spec,
+                                    pass: &pass,
+                                    built: &s_arc,
+                                });
+                            }
+                            built_items.push(PendingSectionItem::Paragraph {
                                 section_index: sec.section_index,
-                                col_width: sec_col_width,
-                                grid_pitch_pt: sec.spec.grid_pitch_pt,
-                                anchor_para,
-                                cached_styles: &cached_styles,
-                                toc_spec: &toc_reg.spec,
-                                pass: &pass,
-                                built: &s_arc,
+                                para: s_arc,
                             });
                         }
-                        built_items.push(PendingSectionItem::Paragraph {
-                            section_index: sec.section_index,
-                            para: s_arc,
-                        });
                     }
                 }
-                b_idx = toc_reg.end_para_idx + 1;
-                continue;
+                if !preserve_cached {
+                    b_idx = toc_reg.end_para_idx + 1;
+                    continue;
+                }
             }
             if let Some(toa_reg) = sec_toas.iter().find(|r| r.start_para_idx == b_idx) {
+                let region_end = toa_reg.end_para_idx.min(sec.blocks.len().saturating_sub(1));
+                let mut preserve_cached = false;
                 if let Some(PrewalkedBlock::Paragraph(anchor_para)) = sec.blocks.get(b_idx)
                     && pass.is_pass_two
                 {
-                    let region_end = toa_reg.end_para_idx.min(sec.blocks.len().saturating_sub(1));
                     let cached_styles = collect_cached_toc_style_overrides(
                         &sec.blocks[toa_reg.start_para_idx..=region_end],
                     );
@@ -460,28 +472,38 @@ pub(crate) fn run_layout_pass(
                         sec.spec.grid_pitch_pt,
                         &pass,
                     )?;
-                    for s in synths {
-                        let s_arc = Arc::new(s);
-                        if let Some(h) = hooks.as_deref_mut() {
-                            h.record_toa_synth_item(crate::incremental::ToaSynthRecordArgs {
+                    if synths.is_empty()
+                        && field_region_has_cached_text(
+                            &sec.blocks[toa_reg.start_para_idx..=region_end],
+                        )
+                    {
+                        preserve_cached = true;
+                    } else {
+                        for s in synths {
+                            let s_arc = Arc::new(s);
+                            if let Some(h) = hooks.as_deref_mut() {
+                                h.record_toa_synth_item(crate::incremental::ToaSynthRecordArgs {
+                                    section_index: sec.section_index,
+                                    col_width: sec_col_width,
+                                    grid_pitch_pt: sec.spec.grid_pitch_pt,
+                                    anchor_para,
+                                    cached_styles: &cached_styles,
+                                    toa_spec: &toa_reg.spec,
+                                    pass: &pass,
+                                    built: &s_arc,
+                                });
+                            }
+                            built_items.push(PendingSectionItem::Paragraph {
                                 section_index: sec.section_index,
-                                col_width: sec_col_width,
-                                grid_pitch_pt: sec.spec.grid_pitch_pt,
-                                anchor_para,
-                                cached_styles: &cached_styles,
-                                toa_spec: &toa_reg.spec,
-                                pass: &pass,
-                                built: &s_arc,
+                                para: s_arc,
                             });
                         }
-                        built_items.push(PendingSectionItem::Paragraph {
-                            section_index: sec.section_index,
-                            para: s_arc,
-                        });
                     }
                 }
-                b_idx = toa_reg.end_para_idx + 1;
-                continue;
+                if !preserve_cached {
+                    b_idx = toa_reg.end_para_idx + 1;
+                    continue;
+                }
             }
 
             if let Some(blk) = sec.blocks.get(b_idx) {
@@ -828,4 +850,50 @@ pub(super) fn build_synthesized_toc_row(
     })?;
     built.is_toc_synthesized = true;
     Ok(built)
+}
+
+pub(super) fn field_region_has_cached_text(blocks: &[PrewalkedBlock]) -> bool {
+    use crate::walker::{FldCharKind, InlineToken};
+
+    let mut depth = 0usize;
+    let mut seen_outer_sep = false;
+    for blk in blocks {
+        let PrewalkedBlock::Paragraph(p) = blk else {
+            continue;
+        };
+        for tok in &p.walked.tokens {
+            match tok {
+                InlineToken::FldSimple { cached_tokens, .. } if depth == 0 => {
+                    if cached_tokens.iter().any(|ct| {
+                        matches!(ct, InlineToken::Text { text, .. } if !text.trim().is_empty())
+                    }) {
+                        return true;
+                    }
+                }
+                InlineToken::FldChar {
+                    kind: FldCharKind::Begin,
+                    ..
+                } => {
+                    depth += 1;
+                }
+                InlineToken::FldChar {
+                    kind: FldCharKind::Separate,
+                    ..
+                } if depth == 1 => {
+                    seen_outer_sep = true;
+                }
+                InlineToken::FldChar {
+                    kind: FldCharKind::End,
+                    ..
+                } => {
+                    depth = depth.saturating_sub(1);
+                }
+                InlineToken::Text { text, .. } if seen_outer_sep && !text.trim().is_empty() => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }

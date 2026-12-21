@@ -112,9 +112,6 @@ pub(super) fn extract_core_properties_ooxml(root: &OoxmlElement, meta: &mut Pack
             continue;
         };
         let val = collect_ooxml_text(elem).trim().to_owned();
-        if val.is_empty() {
-            continue;
-        }
         match elem.local_name.as_ref() {
             "title" => meta.title = Some(val),
             "creator" => meta.author = Some(val),
@@ -122,10 +119,10 @@ pub(super) fn extract_core_properties_ooxml(root: &OoxmlElement, meta: &mut Pack
             "keywords" => meta.keywords = Some(val),
             "lastModifiedBy" => meta.last_saved_by = Some(val),
             "description" => meta.comments = Some(val),
-            "created" => meta.created = Some(val),
-            "modified" => meta.modified = Some(val),
-            "lastPrinted" => meta.last_printed = Some(val),
-            "revision" => meta.revision = Some(val),
+            "created" if !val.is_empty() => meta.created = Some(val),
+            "modified" if !val.is_empty() => meta.modified = Some(val),
+            "lastPrinted" if !val.is_empty() => meta.last_printed = Some(val),
+            "revision" if !val.is_empty() => meta.revision = Some(val),
             _ => {}
         }
     }
@@ -190,9 +187,6 @@ pub(super) fn extract_core_properties(root: &RawXmlElement, meta: &mut PackageMe
             continue;
         };
         let val = collect_raw_text(elem).trim().to_owned();
-        if val.is_empty() {
-            continue;
-        }
         match elem.local_name.as_ref() {
             "title" => meta.title = Some(val),
             "creator" => meta.author = Some(val),
@@ -200,10 +194,10 @@ pub(super) fn extract_core_properties(root: &RawXmlElement, meta: &mut PackageMe
             "keywords" => meta.keywords = Some(val),
             "lastModifiedBy" => meta.last_saved_by = Some(val),
             "description" => meta.comments = Some(val),
-            "created" => meta.created = Some(val),
-            "modified" => meta.modified = Some(val),
-            "lastPrinted" => meta.last_printed = Some(val),
-            "revision" => meta.revision = Some(val),
+            "created" if !val.is_empty() => meta.created = Some(val),
+            "modified" if !val.is_empty() => meta.modified = Some(val),
+            "lastPrinted" if !val.is_empty() => meta.last_printed = Some(val),
+            "revision" if !val.is_empty() => meta.revision = Some(val),
             _ => {}
         }
     }
@@ -364,10 +358,11 @@ pub(super) fn parse_num_format_switches(args: &[String]) -> (Option<NumberFormat
 pub(super) fn strip_trailing_eq_preserve_switches(rest: &str) -> &str {
     let trimmed = rest.trim();
     for pat in [r"\* MERGEFORMAT", r"\* CHARFORMAT"] {
-        if trimmed.len() >= pat.len()
-            && trimmed[trimmed.len() - pat.len()..].eq_ignore_ascii_case(pat)
+        if let Some(split_at) = trimmed.len().checked_sub(pat.len())
+            && trimmed.is_char_boundary(split_at)
+            && trimmed[split_at..].eq_ignore_ascii_case(pat)
         {
-            return trimmed[..trimmed.len() - pat.len()].trim_end();
+            return trimmed[..split_at].trim_end();
         }
     }
     trimmed

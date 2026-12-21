@@ -604,7 +604,7 @@ pub(super) fn prepare_first_frag_and_maybe_reflow(
         let ap = active_page_mut(pages)?;
         let is_top = at_column_or_drop_cap_pair_top(Some(ap));
         let gap =
-            compute_inter_paragraph_gap(ap.last_para_in_col.as_deref(), p, is_top, fixed_spacing).0;
+            compute_inter_paragraph_gap_for_page(ap, p, is_top, fixed_spacing, compat).0;
         *first_anchors_ck = Some(resolve_p_anchors_with_checkpoint(ap, p, gap, compat));
     }
     if p.reflow.atoms.is_empty() {
@@ -619,11 +619,12 @@ pub(super) fn prepare_first_frag_and_maybe_reflow(
         let col_x0 = ap.spec.margin_left_pt + ap.spec.columns[col_idx].x_offset_pt;
         let col_w = ap.spec.columns[col_idx].width_pt;
         let is_top = at_column_or_drop_cap_pair_top(Some(ap));
-        let gap = compute_inter_paragraph_gap(
-            ap.last_para_in_col.as_deref(),
+        let gap = compute_inter_paragraph_gap_for_page(
+            ap,
             p,
             is_top,
             cursor.fixed_spacing,
+            compat,
         )
         .0;
         has_active_wrap_overlap(col_x0, col_w, ap.cursor_y + gap, &ap.wrap_obstacles)

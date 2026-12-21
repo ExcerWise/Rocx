@@ -530,7 +530,7 @@ pub(super) fn render_standalone_html5(bundle: &HtmlExportBundle) -> Result<Strin
     let mut out = format!(
         "<!DOCTYPE html>\n<html lang=\"{esc_lang}\">\n<head>\n<meta charset=\"utf-8\"/>\n<title>{esc_title}</title>\n"
     );
-    if let Some(author) = &bundle.author {
+    if let Some(author) = bundle.author.as_deref().filter(|s| !s.is_empty()) {
         let _ = writeln!(
             out,
             "<meta name=\"author\" content=\"{}\"/>",

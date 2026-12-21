@@ -16,6 +16,7 @@ namespace Rocx.OoxmlValidator
     internal static class Program
     {
         private const int MaxReportedErrors = 200;
+        private const int MaxSignatureBuckets = 50_000;
 
         /// <summary>
         /// Entry point supporting one-shot (&lt;docx-path&gt; [--version ...]) and persistent (--serve [--version ...]) modes.
@@ -243,29 +244,115 @@ namespace Rocx.OoxmlValidator
         private static ValidationReport ValidatePackage(string filePath, FileFormatVersions version)
         {
             using WordprocessingDocument document = WordprocessingDocument.Open(filePath, false);
-            OpenXmlValidator validator = new OpenXmlValidator(version);
+            OpenXmlValidator validator = new OpenXmlValidator(version)
+            {
+                MaxNumberOfErrors = 0,
+            };
             List<ValidationErrorEntry> entries = new List<ValidationErrorEntry>();
+            Dictionary<(string Id, string Part, string Path), SignatureAccumulator> buckets =
+                new Dictionary<(string Id, string Part, string Path), SignatureAccumulator>();
             int totalErrors = 0;
+            bool truncated = false;
 
             foreach (ValidationErrorInfo error in validator.Validate(document))
             {
                 totalErrors++;
 
+                string id = error.Id ?? string.Empty;
+                string partUri = error.Part?.Uri?.ToString() ?? string.Empty;
+                string xpath = error.Path?.XPath ?? string.Empty;
+                string description = error.Description ?? string.Empty;
+
                 if (entries.Count < MaxReportedErrors)
                 {
-                    string partUri = error.Part?.Uri?.ToString() ?? string.Empty;
-                    string xpath = error.Path?.XPath ?? string.Empty;
-                    string description = error.Description ?? string.Empty;
-
-                    entries.Add(new ValidationErrorEntry(
-                        error.Id ?? string.Empty,
-                        partUri,
-                        xpath,
-                        description));
+                    entries.Add(new ValidationErrorEntry(id, partUri, xpath, description));
                 }
+
+                RecordSignatureBucket(buckets, (id, partUri, xpath), description, ref truncated);
             }
 
-            return new ValidationReport(totalErrors == 0, totalErrors, entries);
+            List<ValidationSignatureCount> signatures = BuildSignatureList(buckets);
+
+            return new ValidationReport(totalErrors == 0, totalErrors, entries, truncated, signatures);
+        }
+
+        /// <summary>
+        /// Increments or registers a unique validation signature bucket up to <see cref="MaxSignatureBuckets"/>.
+        /// </summary>
+        /// <param name="buckets">Map from signature key to accumulator.</param>
+        /// <param name="key">Tuple of validator rule ID, part URI, and XPath.</param>
+        /// <param name="description">Representative diagnostic message for the signature.</param>
+        /// <param name="truncated">Set to true if distinct signatures exceed <see cref="MaxSignatureBuckets"/>.</param>
+        private static void RecordSignatureBucket(
+            Dictionary<(string Id, string Part, string Path), SignatureAccumulator> buckets,
+            (string Id, string Part, string Path) key,
+            string description,
+            ref bool truncated)
+        {
+            if (buckets.TryGetValue(key, out SignatureAccumulator? existing))
+            {
+                existing.Count++;
+
+                return;
+            }
+
+            if (buckets.Count >= MaxSignatureBuckets)
+            {
+                truncated = true;
+
+                return;
+            }
+
+            buckets.Add(key, new SignatureAccumulator(description));
+        }
+
+        /// <summary>
+        /// Materializes accumulated signature counts into a serializable report list.
+        /// </summary>
+        /// <param name="buckets">Map of signature buckets collected during validation.</param>
+        /// <returns>List of signature count entries.</returns>
+        private static List<ValidationSignatureCount> BuildSignatureList(
+            Dictionary<(string Id, string Part, string Path), SignatureAccumulator> buckets)
+        {
+            List<ValidationSignatureCount> signatures = new List<ValidationSignatureCount>(buckets.Count);
+
+            foreach (KeyValuePair<(string Id, string Part, string Path), SignatureAccumulator> pair in buckets)
+            {
+                signatures.Add(new ValidationSignatureCount(
+                    pair.Key.Id,
+                    pair.Key.Part,
+                    pair.Key.Path,
+                    pair.Value.Count,
+                    pair.Value.SampleDescription));
+            }
+
+            return signatures;
+        }
+
+        /// <summary>
+        /// Mutable accumulator for per-signature validation error counts.
+        /// </summary>
+        private sealed class SignatureAccumulator
+        {
+            /// <summary>
+            /// Initializes a new <see cref="SignatureAccumulator"/> with count 1.
+            /// </summary>
+            /// <param name="sampleDescription">First observed diagnostic description.</param>
+            public SignatureAccumulator(string sampleDescription)
+            {
+                Count             = 1;
+                SampleDescription = sampleDescription;
+            }
+
+            /// <summary>
+            /// Gets or sets the number of matching validation errors.
+            /// </summary>
+            public int Count { get; set; }
+
+            /// <summary>
+            /// Gets the representative diagnostic description.
+            /// </summary>
+            public string SampleDescription { get; }
         }
     }
 
@@ -280,11 +367,20 @@ namespace Rocx.OoxmlValidator
         /// <param name="valid">True when zero schema errors were found.</param>
         /// <param name="errorCount">Total number of schema validation errors.</param>
         /// <param name="errors">Bounded list of schema error details.</param>
-        public ValidationReport(bool valid, int errorCount, List<ValidationErrorEntry> errors)
+        /// <param name="truncated">True when unique signature buckets reached the safety cap.</param>
+        /// <param name="signatureCounts">Grouped signature counts for exact multiset diffing.</param>
+        public ValidationReport(
+            bool valid,
+            int errorCount,
+            List<ValidationErrorEntry> errors,
+            bool truncated,
+            List<ValidationSignatureCount> signatureCounts)
         {
-            Valid = valid;
-            ErrorCount = errorCount;
-            Errors = errors;
+            Valid           = valid;
+            ErrorCount      = errorCount;
+            Errors          = errors;
+            Truncated       = truncated;
+            SignatureCounts = signatureCounts;
         }
 
         /// <summary>
@@ -304,6 +400,76 @@ namespace Rocx.OoxmlValidator
         /// </summary>
         [JsonPropertyName("errors")]
         public List<ValidationErrorEntry> Errors { get; }
+
+        /// <summary>
+        /// Gets a value indicating whether unique signature buckets were truncated.
+        /// </summary>
+        [JsonPropertyName("truncated")]
+        public bool Truncated { get; }
+
+        /// <summary>
+        /// Gets the grouped signature counts for multiset diffing.
+        /// </summary>
+        [JsonPropertyName("signature_counts")]
+        public List<ValidationSignatureCount> SignatureCounts { get; }
+    }
+
+    /// <summary>
+    /// Aggregated schema violation signature count for one `(id, part, path)` tuple.
+    /// </summary>
+    internal sealed class ValidationSignatureCount
+    {
+        /// <summary>
+        /// Initializes a new <see cref="ValidationSignatureCount"/> instance.
+        /// </summary>
+        /// <param name="id">Validator rule identifier.</param>
+        /// <param name="part">OPC part URI containing the violation.</param>
+        /// <param name="path">XPath to the violating element or attribute.</param>
+        /// <param name="count">Number of occurrences observed.</param>
+        /// <param name="sampleDescription">Representative diagnostic message.</param>
+        public ValidationSignatureCount(
+            string id,
+            string part,
+            string path,
+            int count,
+            string sampleDescription)
+        {
+            Id                = id;
+            Part              = part;
+            Path              = path;
+            Count             = count;
+            SampleDescription = sampleDescription;
+        }
+
+        /// <summary>
+        /// Gets the validator rule identifier.
+        /// </summary>
+        [JsonPropertyName("id")]
+        public string Id { get; }
+
+        /// <summary>
+        /// Gets the OPC part URI containing the violation.
+        /// </summary>
+        [JsonPropertyName("part")]
+        public string Part { get; }
+
+        /// <summary>
+        /// Gets the XPath to the violating node.
+        /// </summary>
+        [JsonPropertyName("path")]
+        public string Path { get; }
+
+        /// <summary>
+        /// Gets the occurrence count for this signature.
+        /// </summary>
+        [JsonPropertyName("count")]
+        public int Count { get; }
+
+        /// <summary>
+        /// Gets a representative diagnostic description.
+        /// </summary>
+        [JsonPropertyName("sample_description")]
+        public string SampleDescription { get; }
     }
 
     /// <summary>

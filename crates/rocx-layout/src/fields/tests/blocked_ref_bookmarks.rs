@@ -732,3 +732,222 @@ fn package_metadata_extracts_modeled_and_raw_doc_props_with_sanitization() {
         assert_eq!(meta.get_property("blank"), None);
     }
 }
+
+#[test]
+fn empty_core_subject_clears_cached_field_placeholder_text() {
+    use rocx_store::WML_NS;
+
+    use crate::tests::{ExtraTestPart, build_test_pkg_extra};
+
+    let core_xml = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+        r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+        r#"<dc:title></dc:title><dc:subject></dc:subject></cp:coreProperties>"#,
+    );
+    let doc = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{WML_NS}"><w:body><w:p/><w:sectPr/></w:body></w:document>"#
+    );
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="{WML_NS}"/>"#
+    );
+    let settings = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{WML_NS}"/>"#
+    );
+    let pkg = build_test_pkg_extra(
+        &doc,
+        &styles,
+        &settings,
+        None,
+        None,
+        &[ExtraTestPart {
+            part_path: "docProps/core.xml",
+            content_type: "application/vnd.openxmlformats-package.core-properties+xml",
+            rel_id: "rId10",
+            rel_type:
+                "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
+            target: "../docProps/core.xml",
+            xml: core_xml,
+        }],
+    );
+    let meta = PackageMetadata::from_package(&pkg);
+    assert_eq!(meta.get_property("SUBJECT"), Some(""));
+    assert_eq!(meta.get_property("TITLE"), Some(""));
+    assert_eq!(meta.get_property("AUTHOR"), None);
+
+    let style = ResolvedRunStyle::default();
+    let cached_placeholder = vec![InlineToken::Text {
+        node_id: NodeId(2),
+        text: "Design Description".to_owned(),
+        utf16_start: 0,
+        utf16_len: 18,
+        style: style.clone(),
+        hyperlink: None,
+        vanish: false,
+        bidi_dir: None,
+        revision_decoration: None,
+    }];
+    let settlement = FieldSettlementState::default();
+    let opts = crate::line_break::LayoutOptions::default();
+    let mut rt = FieldEvalRuntime::default();
+
+    let subj_text = pieces_plain_text(&eval_single_walked(
+        vec![InlineToken::FldSimple {
+            node_id: NodeId(1),
+            instr: " SUBJECT \\* MERGEFORMAT ".to_owned(),
+            cached_tokens: cached_placeholder.clone(),
+            utf16_start: 0,
+            cached_utf16_len: 18,
+            style: style.clone(),
+            hyperlink: None,
+            revision_decoration: None,
+        }],
+        &meta,
+        &settlement,
+        &mut rt,
+        &opts,
+        None,
+        None,
+    ));
+    assert!(
+        subj_text.is_empty(),
+        "explicit empty <dc:subject/> must suppress cached placeholder, got `{subj_text}`"
+    );
+
+    let auth_text = pieces_plain_text(&eval_single_walked(
+        vec![InlineToken::FldSimple {
+            node_id: NodeId(3),
+            instr: " AUTHOR ".to_owned(),
+            cached_tokens: cached_placeholder,
+            utf16_start: 0,
+            cached_utf16_len: 18,
+            style,
+            hyperlink: None,
+            revision_decoration: None,
+        }],
+        &meta,
+        &settlement,
+        &mut rt,
+        &opts,
+        None,
+        None,
+    ));
+    assert_eq!(auth_text, "Design Description");
+}
+
+#[test]
+fn cross_paragraph_toc_end_marker_preserves_following_heading_paragraph() {
+    let style = ResolvedRunStyle::default();
+    let p0 = vec![
+        InlineToken::FldChar {
+            node_id: NodeId(1),
+            kind: FldCharKind::Begin,
+            utf16_offset: 0,
+            legacy_form: None,
+            style: style.clone(),
+        },
+        InlineToken::InstrText {
+            text: " TOC \\o \"1-3\" ".to_owned(),
+            style: style.clone(),
+        },
+        InlineToken::FldChar {
+            node_id: NodeId(2),
+            kind: FldCharKind::Separate,
+            utf16_offset: 0,
+            legacy_form: None,
+            style: style.clone(),
+        },
+        InlineToken::Text {
+            node_id: NodeId(3),
+            text: "Introduction".to_owned(),
+            utf16_start: 0,
+            utf16_len: 12,
+            style: style.clone(),
+            hyperlink: None,
+            vanish: false,
+            bidi_dir: None,
+            revision_decoration: None,
+        },
+    ];
+    let p1_heading = vec![
+        InlineToken::FldChar {
+            node_id: NodeId(4),
+            kind: FldCharKind::End,
+            utf16_offset: 0,
+            legacy_form: None,
+            style: style.clone(),
+        },
+        InlineToken::BookmarkStart {
+            id: "0".to_owned(),
+            name: "_Toc1".to_owned(),
+            utf16_offset: 0,
+        },
+        InlineToken::Text {
+            node_id: NodeId(5),
+            text: "Introduction".to_owned(),
+            utf16_start: 0,
+            utf16_len: 12,
+            style: style.clone(),
+            hyperlink: None,
+            vanish: false,
+            bidi_dir: None,
+            revision_decoration: None,
+        },
+    ];
+    let regions = detect_toc_regions(&[&p0, &p1_heading]);
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].start_para_idx, 0);
+    assert_eq!(
+        regions[0].end_para_idx, 0,
+        "heading paragraph starting with TOC fldChar=end must not be swallowed into TOC region"
+    );
+
+    // Top-level token resolution must skip the unmatched closing fldChar=end and keep "Introduction".
+    let settlement = FieldSettlementState::default();
+    let meta = PackageMetadata::default();
+    let opts = crate::line_break::LayoutOptions::default();
+    let mut rt = FieldEvalRuntime::default();
+    let text = pieces_plain_text(&eval_single_walked(
+        p1_heading,
+        &meta,
+        &settlement,
+        &mut rt,
+        &opts,
+        None,
+        None,
+    ));
+    assert_eq!(text, "Introduction");
+
+    // When the closing paragraph has no trailing body content, it stays inside the TOC region.
+    let p1_end_only = vec![InlineToken::FldChar {
+        node_id: NodeId(6),
+        kind: FldCharKind::End,
+        utf16_offset: 0,
+        legacy_form: None,
+        style,
+    }];
+    let regions_end_only = detect_toc_regions(&[&p0, &p1_end_only]);
+    assert_eq!(regions_end_only.len(), 1);
+    assert_eq!(regions_end_only[0].end_para_idx, 1);
+}
+
+#[test]
+fn eq_field_preserve_switch_stripping_handles_multibyte_utf8_without_panic() {
+    // Length crafted so `len - r"\* MERGEFORMAT".len()` lands inside a 3-byte Japanese char `'が'`.
+    let multibyte = r#"EQ \o\ad(あいうえおかきくけこさしすせそたが,テスト) "#;
+    assert!(matches!(
+        parse_field_instruction(multibyte),
+        FieldKind::Eq { .. }
+    ));
+
+    // When a trailing `\* MERGEFORMAT` or `\* CHARFORMAT` is actually present after multibyte UTF-8, strip it cleanly.
+    let with_merge = r#"EQ \o(が,て) \* MERGEFORMAT"#;
+    assert_eq!(
+        parse_field_instruction(with_merge),
+        parse_field_instruction(r#"EQ \o(が,て)"#)
+    );
+    let with_char = r#"EQ \f(あ,い) \* charformat"#;
+    assert_eq!(
+        parse_field_instruction(with_char),
+        parse_field_instruction(r#"EQ \f(あ,い)"#)
+    );
+}

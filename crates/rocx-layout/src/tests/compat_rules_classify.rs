@@ -324,6 +324,49 @@ fn contextual_spacing_collapses_matching_adjacent_styles() {
 }
 
 #[test]
+fn paragraph_following_table_preserves_space_before() {
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:tbl>
+                    <w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+                    <w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+                <w:p>
+                    <w:pPr><w:spacing w:before="240" w:after="0"/></w:pPr>
+                    <w:r><w:t>After Table</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+    );
+    let styles = format!(
+        r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+    let measurer = bundled_measurer();
+    let layout =
+        crate::layout_document_full(&pkg, &measurer, None, &crate::LayoutOptions::default())
+            .expect("layout");
+    let blocks = &layout.pages[0].columns[0].blocks;
+    assert_eq!(blocks.len(), 2);
+    let tbl_y1 = blocks[0].rect().y1;
+    let crate::BlockBox::Paragraph(after_p) = &blocks[1] else {
+        panic!("expected paragraph after table");
+    };
+    assert!(
+        (after_p.space_before_collapsed_pt - 12.0).abs() < 1e-4,
+        "paragraph after table must preserve 12pt space_before, got {}",
+        after_p.space_before_collapsed_pt
+    );
+    assert!(
+        (after_p.content_rect.y0 - tbl_y1 - 12.0).abs() < 0.25,
+        "paragraph after table must sit 12pt below table bottom (tbl_y1={tbl_y1}, p_y0={})",
+        after_p.content_rect.y0
+    );
+}
+
+#[test]
 fn hidden_vanish_runs_produce_zero_width_and_preserve_utf16_mapping() {
     let doc = format!(
         r#"<w:document xmlns:w="{WML_NS}"><w:body>
@@ -772,4 +815,51 @@ fn resolved_run_style_cascades_w14_opentype_and_stays_under_96_bytes() {
     let typo_paras = collect_paragraphs(&layout_typo, 0);
     let first_run = &typo_paras[0].lines[0].runs[0];
     assert_eq!(first_run.variation_coords(), &[expected_var][..]);
+}
+
+#[test]
+fn page_one_first_paragraph_applies_space_before_while_overflow_page_suppresses_it() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+                </w:style>
+            </w:styles>"#
+    );
+    let settings = format!(
+        r#"<w:settings xmlns:w="{WML_NS}"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#
+    );
+    // Short page (h=3000 twips = 150pt, top/bottom margins 720 twips = 36pt -> 78pt printable).
+    // P0 on page 1 has space_before=24pt (480 twips); filler paragraphs push P_overflow (space_before=24pt) to page 2 top.
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:pPr><w:spacing w:before="480" w:after="0"/></w:pPr><w:r><w:t>Page one title</w:t></w:r></w:p>
+                <w:p><w:pPr><w:spacing w:before="0" w:after="400"/></w:pPr><w:r><w:t>Filler line</w:t></w:r></w:p>
+                <w:p><w:pPr><w:spacing w:before="480" w:after="0"/></w:pPr><w:r><w:t>Page two overflow</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="3000"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+    );
+    let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+    let measurer = bundled_measurer();
+    let layout =
+        crate::layout_document_full(&pkg, &measurer, None, &crate::LayoutOptions::default())
+            .expect("page 1 space_before layout");
+    assert_eq!(layout.pages.len(), 2);
+    let p0 = collect_paragraphs(&layout, 0)[0];
+    assert!(
+        (p0.space_before_collapsed_pt - 24.0).abs() < 0.1,
+        "page 1 first paragraph must apply space_before=24pt, got {}",
+        p0.space_before_collapsed_pt
+    );
+    assert!(
+        (p0.rect.y0 - (36.0 + 24.0)).abs() < 0.5,
+        "page 1 first paragraph must start at top_margin + 24pt = 60pt, got {}",
+        p0.rect.y0
+    );
+    let p_overflow = collect_paragraphs(&layout, 1)[0];
+    assert!(
+        p_overflow.space_before_collapsed_pt.abs() < 0.01,
+        "natural overflow paragraph at page 2 top must suppress space_before, got {}",
+        p_overflow.space_before_collapsed_pt
+    );
 }

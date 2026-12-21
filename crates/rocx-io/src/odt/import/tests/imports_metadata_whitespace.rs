@@ -445,15 +445,15 @@ fn imports_master_pages_headers_footers_and_footnotes_endnotes() {
     assert!(settings_xml.contains("<w:evenAndOddHeaders/>"));
     assert!(settings_xml.contains("<w:footnotePr>"));
     assert!(settings_xml.contains("<w:endnotePr>"));
-    assert!(doc_xml.contains(r#"<w:tab w:leader="dot" w:pos="4320" w:val="center"/>"#));
+    assert!(doc_xml.contains(r#"<w:tab w:val="center" w:leader="dot" w:pos="4320"/>"#));
     assert!(doc_xml.contains(r#"w:orient="landscape""#));
     assert!(doc_xml.contains("<w:titlePg/>"));
     assert!(doc_xml.contains(r#"<w:cols w:num="2""#));
-    assert!(fn_xml.contains(r#"w:id="-1" w:type="separator""#));
-    assert!(fn_xml.contains(r#"w:id="0" w:type="continuationSeparator""#));
+    assert!(fn_xml.contains(r#"w:type="separator" w:id="-1""#));
+    assert!(fn_xml.contains(r#"w:type="continuationSeparator" w:id="0""#));
     assert!(fn_xml.contains("<w:footnoteRef/>"));
-    assert!(en_xml.contains(r#"w:id="-1" w:type="separator""#));
-    assert!(en_xml.contains(r#"w:id="0" w:type="continuationSeparator""#));
+    assert!(en_xml.contains(r#"w:type="separator" w:id="-1""#));
+    assert!(en_xml.contains(r#"w:type="continuationSeparator" w:id="0""#));
     assert!(en_xml.contains("<w:endnoteRef/>"));
     assert!(
         res.package

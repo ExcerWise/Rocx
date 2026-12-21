@@ -85,6 +85,24 @@ fn parse_pg_sz_honors_explicit_dimensions_when_orient_mismatches() {
 }
 
 #[test]
+fn parse_pg_sz_clamps_oversized_dimensions_to_word_22_inch_limit() {
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p><w:r><w:t>Oversized page</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="65534" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+    );
+    let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let pkg = build_test_pkg(&doc, &styles, &settings, None, None);
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    assert!((layout.pages[0].width_pt - 1584.0).abs() < 0.1);
+    assert!((layout.pages[0].height_pt - 841.9).abs() < 0.2);
+}
+
+#[test]
 fn parse_pg_mar_and_pg_sz_accept_decimal_twips_and_pt_units() {
     let doc = format!(
         r#"<w:document xmlns:w="{WML_NS}"><w:body>

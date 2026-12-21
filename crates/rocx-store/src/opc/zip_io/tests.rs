@@ -323,3 +323,43 @@ fn write_zip_deterministic_keeps_large_compressible_entry_readable_under_default
     assert_eq!(entry.bytes.len(), payload.len());
     assert_eq!(entry.bytes, payload);
 }
+
+fn patch_crc32_in_zip(bytes: &mut [u8], patched_crc: u32) {
+    let crc_le = patched_crc.to_le_bytes();
+    assert_eq!(&bytes[0..4], b"PK\x03\x04", "expected local file header");
+    bytes[14..18].copy_from_slice(&crc_le);
+
+    let cd_pos = bytes
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02")
+        .expect("central directory header");
+    bytes[cd_pos + 16..cd_pos + 20].copy_from_slice(&crc_le);
+}
+
+#[test]
+fn zip_reader_accepts_exact_length_entry_with_stale_or_zero_crc32() {
+    let payload = b"\x89PNG\r\n\x1a\nfake-png-payload-bytes";
+    for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+        let mut zip_bytes = build_single_entry_zip("word/media/image1.png", payload, method);
+        patch_crc32_in_zip(&mut zip_bytes, 0);
+        let pkg = read_zip_bounded(&zip_bytes, &ResourceLimits::DEFAULT)
+            .expect("exact-length entry with zero CRC-32 must open");
+        assert_eq!(pkg.get("word/media/image1.png").unwrap().bytes, payload);
+
+        let mut stale = build_single_entry_zip("word/media/image1.png", payload, method);
+        patch_crc32_in_zip(&mut stale, 0xDEAD_BEEF);
+        let pkg2 = read_zip_bounded(&stale, &ResourceLimits::DEFAULT)
+            .expect("exact-length entry with stale CRC-32 must open");
+        assert_eq!(pkg2.get("word/media/image1.png").unwrap().bytes, payload);
+    }
+
+    // Mismatched declared uncompressed size + bad CRC-32 must still fail.
+    let mut bad_size =
+        build_single_entry_zip("word/media/image1.png", payload, CompressionMethod::Deflated);
+    patch_uncompressed_size_in_zip(&mut bad_size, payload.len() as u32, (payload.len() + 10) as u32);
+    patch_crc32_in_zip(&mut bad_size, 0xDEAD_BEEF);
+    assert!(matches!(
+        read_zip_bounded(&bad_size, &ResourceLimits::DEFAULT),
+        Err(StoreError::Io(_))
+    ));
+}

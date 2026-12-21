@@ -537,11 +537,11 @@ pub(super) fn ordered_unique_attributes<'a>(
             )));
         }
     }
-    // Word's VML parser processes attributes sequentially (`style` before `from`/`to`).
-    if *elem_ns == XmlNamespace::Vml {
-        return Ok(attrs.iter().collect());
-    }
-    Ok(refs)
+    // Microsoft Word's streaming XML parsers across multiple OOXML namespaces (e.g. VML `style`
+    // before `from`/`to`, ChartEx `cx:lvl` `ptCount` before `formatCode`, and WML sequential
+    // properties) are attribute-order sensitive. Keep authored order after duplicate validation.
+    let _ = elem_ns;
+    Ok(attrs.iter().collect())
 }
 
 pub(super) fn controlled_attribute_value(

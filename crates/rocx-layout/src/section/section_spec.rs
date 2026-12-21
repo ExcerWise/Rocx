@@ -592,11 +592,13 @@ pub(super) fn apply_view_mode_section_overrides(
 }
 
 pub(super) fn parse_pg_sz(el: &OoxmlElement, width_pt: &mut f64, height_pt: &mut f64) {
+    // Microsoft Word Page Setup caps paper dimensions at 22 inches (31,680 twips = 1,584 pt).
+    const MAX_WORD_PAGE_DIM_PT: f64 = 1584.0;
     if let Some(w) = attr_signed_twips_f64(el, "w") {
-        *width_pt = w.max(72.0);
+        *width_pt = w.clamp(72.0, MAX_WORD_PAGE_DIM_PT);
     }
     if let Some(h) = attr_signed_twips_f64(el, "h") {
-        *height_pt = h.max(72.0);
+        *height_pt = h.clamp(72.0, MAX_WORD_PAGE_DIM_PT);
     }
 }
 

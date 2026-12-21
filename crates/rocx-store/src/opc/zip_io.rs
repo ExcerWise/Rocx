@@ -169,17 +169,23 @@ fn read_entry_bounded<R: Read>(
     let mut limited = reader.take((stream_cap as u64).saturating_add(1));
 
     if let Err(err) = limited.read_to_end(&mut out) {
-        if err.kind() == ErrorKind::InvalidData
-            && err
-                .to_string()
-                .contains("larger than its declared uncompressed size")
-        {
-            return Err(StoreError::Contract(EngineError::ResourceLimitExceeded(
-                format!(
-                    "ZIP entry `{}` expanded past declared uncompressed size",
-                    part_id.as_str()
-                ),
-            )));
+        if err.kind() == ErrorKind::InvalidData {
+            let msg = err.to_string();
+            if msg.contains("larger than its declared uncompressed size") {
+                return Err(StoreError::Contract(EngineError::ResourceLimitExceeded(
+                    format!(
+                        "ZIP entry `{}` expanded past declared uncompressed size",
+                        part_id.as_str()
+                    ),
+                )));
+            }
+            // Some third-party DOCX producers leave a stale or zero CRC-32 in the ZIP
+            // header while writing an otherwise intact stream (e.g. embedded PNGs). Word
+            // opens these packages; accept when the stream cleanly reached EOF at the
+            // exact declared uncompressed size within bounds, then re-save with a valid CRC.
+            if msg == "Invalid checksum" && out.len() == declared_size && out.len() <= stream_cap {
+                return Ok(out);
+            }
         }
         return Err(StoreError::Io(err.to_string()));
     }

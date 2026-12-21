@@ -205,7 +205,7 @@ fn codec_metadata_and_hangul_latin_formatted_runs() {
             r#"<w:sz w:val="28"/>"#,
             "<w:b/>",
             "<w:i/>",
-            r#"<w:u w:color="1F4E79" w:val="single"/>"#,
+            r#"<w:u w:val="single" w:color="1F4E79"/>"#,
             "<w:strike/>",
             r#"<w:vertAlign w:val="superscript"/>"#,
             r#"<w:color w:val="1F4E79"/>"#,
@@ -342,11 +342,11 @@ fn imports_multisection_headers_footers_footnotes_lists_links_and_bookmarks() {
         &[
             "<w:pPr><w:sectPr>",
             r#"w:orient="landscape""#,
-            r#"<w:cols w:equalWidth="1" w:num="2" w:space="360"/>"#,
-            r#"<w:headerReference r:id="#,
+            r#"<w:cols w:num="2" w:space="360" w:equalWidth="1"/>"#,
+            r#"<w:headerReference w:type="default" r:id="#,
             r#"w:type="default""#,
             r#"w:type="even""#,
-            r#"<w:footerReference r:id="#,
+            r#"<w:footerReference w:type="default" r:id="#,
             r#"<w:bookmarkStart w:id="1" w:name="bm_start"/>"#,
             r#"<w:bookmarkEnd w:id="1"/>"#,
             r#"<w:footnoteReference w:id="1"/>"#,
@@ -698,7 +698,7 @@ fn handles_bindata_fallback_image_in_header_and_unsupported_media_ext() {
     res.package.validate_invariants().expect("valid invariants");
     let doc_xml = part_xml(&res.package, "word/document.xml");
     assert!(doc_xml.contains("<w:titlePg/>"));
-    assert!(doc_xml.contains(r#"<w:headerReference r:id="rId1" w:type="first"/>"#));
+    assert!(doc_xml.contains(r#"<w:headerReference w:type="first" r:id="rId1"/>"#));
     let hdr1 = part_xml(&res.package, "word/header1.xml");
     assert!(hdr1.contains("<w:drawing>"));
     assert!(
@@ -757,12 +757,12 @@ fn style_zero_char_type_still_emits_normal_and_skips_paragraph_pstyle() {
     let styles_xml = part_xml(&res.package, "word/styles.xml");
     assert!(
             styles_xml.contains(
-                r#"<w:style w:default="1" w:styleId="Normal" w:type="paragraph"><w:name w:val="Normal"/></w:style>"#
+                r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#
             ),
             "expected synthetic default Normal paragraph style in {styles_xml}"
         );
     assert!(
-        styles_xml.contains(r#"<w:style w:styleId="Normal_1" w:type="character">"#),
+        styles_xml.contains(r#"<w:style w:type="character" w:styleId="Normal_1">"#),
         "expected character style 0 mapped without colliding with Normal in {styles_xml}"
     );
 

@@ -221,6 +221,32 @@ fn detect_format_sniffs_rtf_and_validates_txt_html_hints() {
         registry.detect_format(&[0x80, 0x81, 0xFF], Some("html"), None),
         None
     );
+
+    // HTML documents saved with a `.doc` extension (common web/Word HTML export) sniff as Html.
+    assert_eq!(
+        registry.detect_format(
+            b"<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\"><html><body>Hi</body></html>",
+            Some("doc"),
+            None
+        ),
+        Some(FormatId::Html)
+    );
+    assert_eq!(
+        registry.detect_format(
+            b"\xEF\xBB\xBF  <html xmlns:w=\"urn:schemas-microsoft-com:office:word\"><body>Hi</body></html>",
+            Some(".DOC"),
+            None
+        ),
+        Some(FormatId::Html)
+    );
+    assert_eq!(
+        registry.detect_format(b"plain text disguised as doc", Some("doc"), None),
+        None
+    );
+    assert_eq!(
+        registry.detect_format(b"<?xml version=\"1.0\"?><w:wordDocument/>", Some("doc"), None),
+        None
+    );
 }
 
 #[test]

@@ -691,6 +691,7 @@ pub(crate) struct VmlResolvedShape {
     pub unrotated_w: f64,
     pub unrotated_h: f64,
     pub behind_doc: bool,
+    pub layout_in_cell: bool,
     pub rel_h: DrawingAnchorRelH,
     pub coord_h: AnchorPosCoordH,
     pub rel_v: DrawingAnchorRelV,

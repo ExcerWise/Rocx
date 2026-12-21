@@ -725,3 +725,71 @@ fn nested_floating_tables_align_to_enclosing_cell_regardless_of_horz_anchor() {
     assert!((nested[2].rect.x1 - cell_x1).abs() < 0.2);
     assert!((nested[3].rect.x0 - cell_x0).abs() < 0.2);
 }
+
+#[test]
+fn table_cell_floating_vml_anchors_resolve_relative_to_cell_when_allowincell_default() {
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word">
+            <w:body>
+                <w:tbl>
+                    <w:tblPr><w:tblW w:w="10080" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+                    <w:tblGrid><w:gridCol w:w="5040"/><w:gridCol w:w="5040"/></w:tblGrid>
+                    <w:tr>
+                        <w:trPr><w:trHeight w:hRule="exact" w:val="2000"/></w:trPr>
+                        <w:tc>
+                            <w:tcPr><w:tcW w:w="5040" w:type="dxa"/></w:tcPr>
+                            <w:p><w:r><w:pict>
+                                <v:rect id="c0" style="position:absolute;margin-left:36pt;margin-top:6pt;width:120pt;height:20pt;mso-position-horizontal-relative:page" filled="f" stroked="f">
+                                    <v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>CellZero</w:t></w:r></w:p></w:txbxContent></v:textbox>
+                                </v:rect>
+                            </w:pict></w:r></w:p>
+                        </w:tc>
+                        <w:tc>
+                            <w:tcPr><w:tcW w:w="5040" w:type="dxa"/></w:tcPr>
+                            <w:p>
+                                <w:r><w:pict>
+                                    <v:rect id="c1" style="position:absolute;margin-left:36pt;margin-top:6pt;width:120pt;height:20pt;mso-position-horizontal-relative:page" filled="f" stroked="f">
+                                        <v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>CellOne</w:t></w:r></w:p></w:txbxContent></v:textbox>
+                                    </v:rect>
+                                </w:pict></w:r>
+                                <w:r><w:pict>
+                                    <v:rect id="c1_page" o:allowincell="f" style="position:absolute;margin-left:10pt;margin-top:6pt;width:80pt;height:20pt;mso-position-horizontal-relative:page" filled="f" stroked="f">
+                                        <v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>PageAnchored</w:t></w:r></w:p></w:txbxContent></v:textbox>
+                                    </v:rect>
+                                </w:pict></w:r>
+                            </w:p>
+                        </w:tc>
+                    </w:tr>
+                </w:tbl>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body>
+        </w:document>"#
+    );
+    let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+    let measurer = crate::tests::bundled_measurer();
+    let layout =
+        crate::layout_document_full(&pkg, &measurer, None, &crate::LayoutOptions::default())
+            .expect("table cell floating VML layout");
+    let anchors = &layout.pages[0].floating_anchors;
+    assert_eq!(anchors.len(), 3, "expected 3 floating anchors from table cells");
+    let tables = collect_tables(&layout);
+    let col0_x0 = tables[0].1.rows[0].cells[0].rect.x0;
+    let col1_x0 = tables[0].1.rows[0].cells[1].rect.x0;
+    assert!(
+        (anchors[0].rect.x0 - (col0_x0 + 36.0)).abs() < 0.5,
+        "col0 VML anchor must offset from cell 0 ({col0_x0}+36), got {}",
+        anchors[0].rect.x0
+    );
+    assert!(
+        (anchors[1].rect.x0 - (col1_x0 + 36.0)).abs() < 0.5,
+        "col1 VML anchor must offset from cell 1 ({col1_x0}+36), got {}",
+        anchors[1].rect.x0
+    );
+    assert!(
+        (anchors[2].rect.x0 - 10.0).abs() < 0.5,
+        "o:allowincell='f' anchor must offset from page x=0 (10pt), got {}",
+        anchors[2].rect.x0
+    );
+}

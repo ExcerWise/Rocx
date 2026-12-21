@@ -432,16 +432,23 @@ pub(super) fn compute_inter_paragraph_gap_for_page(
     fixed_spacing: bool,
     compat: &CompatibilityProfile,
 ) -> (f64, f64, bool) {
-    if at_col_top
-        && ap.after_explicit_page_break
-        && matches!(compat.mode_class(), CompatibilityModeClass::Legacy)
-        && !compat.applies(CompatibilityRule::SuppressSpaceBeforeAfterPageBreak)
-    {
-        let curr_before = curr
-            .para_style
-            .space_before_pt
-            .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
-        return (curr_before, curr_before, false);
+    if at_col_top {
+        // Microsoft Word preserves `space_before` on the very first paragraph of page 1
+        // across all compatibility modes (`compat=12`, `compat=15`, and omitted settings).
+        let keep_doc_start = !ap.is_virtual
+            && ap.page_index == 0
+            && ap.cur_col_idx == 0
+            && ap.committed_bands.is_empty();
+        let keep_after_break = ap.after_explicit_page_break
+            && matches!(compat.mode_class(), CompatibilityModeClass::Legacy)
+            && !compat.applies(CompatibilityRule::SuppressSpaceBeforeAfterPageBreak);
+        if keep_doc_start || keep_after_break {
+            let curr_before = curr
+                .para_style
+                .space_before_pt
+                .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+            return (curr_before, curr_before, false);
+        }
     }
     compute_inter_paragraph_gap(
         ap.last_para_in_col.as_deref(),
@@ -457,10 +464,19 @@ pub(crate) fn compute_inter_paragraph_gap(
     at_col_top: bool,
     fixed_spacing: bool,
 ) -> (f64, f64, bool) {
-    if at_col_top || prev.is_none() {
+    if at_col_top {
         return (0.0, 0.0, false);
     }
-    let prev_p = prev.expect("prev present");
+    let curr_before = curr
+        .para_style
+        .space_before_pt
+        .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
+    let Some(prev_p) = prev else {
+        if curr.run_in_from_prev_x.is_some() {
+            return (0.0, 0.0, false);
+        }
+        return (curr_before, curr_before, false);
+    };
     if prev_p.para_style.has_spec_vanish_mark() || curr.run_in_from_prev_x.is_some() {
         return (0.0, 0.0, false);
     }
@@ -470,10 +486,6 @@ pub(crate) fn compute_inter_paragraph_gap(
     let prev_after = prev_p
         .para_style
         .space_after_pt
-        .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
-    let curr_before = curr
-        .para_style
-        .space_before_pt
         .clamp(0.0, MAX_PARAGRAPH_SPACING_PT);
     let gap = if fixed_spacing {
         prev_after + curr_before

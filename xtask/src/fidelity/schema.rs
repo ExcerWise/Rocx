@@ -24,12 +24,26 @@ pub struct SchemaErrorEntry {
     pub description: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaSignatureCount {
+    pub id: String,
+    pub part: String,
+    pub path: String,
+    pub count: usize,
+    #[serde(default)]
+    pub sample_description: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ValidatorJsonReport {
     #[allow(dead_code)]
     pub valid: bool,
     pub error_count: usize,
     pub errors: Vec<SchemaErrorEntry>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub signature_counts: Vec<SchemaSignatureCount>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -387,19 +401,14 @@ fn validate_ooxml_pair(
         }
     };
 
-    let (new_errors, sample_new_errors) = diff_schema_errors(&orig_rep.errors, &rt_rep.errors);
-    let adjusted_new = if rt_rep.error_count > orig_rep.error_count {
-        new_errors.max(rt_rep.error_count - orig_rep.error_count)
-    } else {
-        new_errors
-    };
+    let (new_errors, sample_new_errors, note) = diff_validator_reports(&orig_rep, &rt_rep);
 
     SchemaCheckResult {
         available: true,
-        note: None,
+        note,
         original_errors: orig_rep.error_count,
         roundtrip_errors: rt_rep.error_count,
-        new_errors: adjusted_new,
+        new_errors,
         sample_new_errors,
     }
 }
@@ -435,6 +444,72 @@ fn normalize_schema_rule_id(id: &str) -> &str {
         | "Sch_InvalidElementContentExpectingComplex" => "Sch_ElementContent",
         other => other,
     }
+}
+
+/// Computes newly introduced schema errors from two [`ValidatorJsonReport`] snapshots,
+/// preferring exact full-package `signature_counts` multisets when emitted by `OoxmlValidator`.
+pub fn diff_validator_reports(
+    orig: &ValidatorJsonReport,
+    rt: &ValidatorJsonReport,
+) -> (usize, Vec<SchemaErrorEntry>, Option<String>) {
+    if !orig.signature_counts.is_empty() || !rt.signature_counts.is_empty() {
+        let mut orig_counts: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
+        for sig in &orig.signature_counts {
+            *orig_counts
+                .entry((
+                    normalize_schema_rule_id(&sig.id),
+                    sig.part.as_str(),
+                    sig.path.as_str(),
+                ))
+                .or_insert(0) += sig.count;
+        }
+
+        let mut new_count = 0usize;
+        let mut samples = Vec::new();
+        for sig in &rt.signature_counts {
+            let key = (
+                normalize_schema_rule_id(&sig.id),
+                sig.part.as_str(),
+                sig.path.as_str(),
+            );
+            let matched = orig_counts.get_mut(&key).map_or(0, |avail| {
+                let take = (*avail).min(sig.count);
+                *avail -= take;
+                take
+            });
+            let added = sig.count.saturating_sub(matched);
+            if added > 0 {
+                new_count += added;
+                if samples.len() < 25 {
+                    samples.push(SchemaErrorEntry {
+                        id: sig.id.clone(),
+                        part: sig.part.clone(),
+                        path: sig.path.clone(),
+                        description: sig.sample_description.clone(),
+                    });
+                }
+            }
+        }
+        let adjusted = if rt.error_count > orig.error_count {
+            new_count.max(rt.error_count - orig.error_count)
+        } else {
+            new_count
+        };
+        let note = if orig.truncated || rt.truncated {
+            Some("validator signature list truncated at safety cap".to_owned())
+        } else {
+            None
+        };
+        return (adjusted, samples, note);
+    }
+
+    let (new_errors, sample_new_errors) = diff_schema_errors(&orig.errors, &rt.errors);
+    let adjusted_new = if rt.error_count > orig.error_count {
+        new_errors.max(rt.error_count - orig.error_count)
+    } else {
+        new_errors
+    };
+    (adjusted_new, sample_new_errors, None)
 }
 
 /// Computes newly introduced schema errors using `(normalized_id, part, path)` multiset subtraction.

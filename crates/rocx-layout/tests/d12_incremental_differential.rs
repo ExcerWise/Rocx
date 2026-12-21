@@ -2468,7 +2468,7 @@ fn non_spliced_pass1_field_shift_reconciles_footnote_reserves() {
         <w:p><w:r><w:t>Extra trailing line on page one keeping page count stable at two pages.</w:t></w:r></w:p>
     "#;
     let doc_b = format!(
-        r#"<w:document xmlns:w="{WML_NS}"><w:body>{body_b}<w:sectPr><w:pgSz w:w="12240" w:h="5400"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440"/></w:sectPr></w:body></w:document>"#
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>{body_b}<w:sectPr><w:pgSz w:w="12240" w:h="5640"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440"/></w:sectPr></w:body></w:document>"#
     );
     let fn_xml_b = format!(
         r#"<w:footnotes xmlns:w="{WML_NS}">

@@ -1,10 +1,11 @@
 use rocx_store::{
-    CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER, REL_TYPE_FOOTER, REL_TYPE_HEADER, VML_NS, WML_NS,
+    CONTENT_TYPE_FOOTER, CONTENT_TYPE_HEADER, DRAWINGML_NS, REL_TYPE_FOOTER, REL_TYPE_HEADER,
+    RELS_NS, VML_NS, WML_NS, WP_NS, WPS_NS,
 };
 
 use super::{normalize_degrees, parse_opacity, parse_vml_color};
 use crate::line_break::{LayoutOptions, layout_document_full};
-use crate::model::HeaderFooterRole;
+use crate::model::{BlockBox, HeaderFooterRole};
 use crate::tests::{ExtraTestPart, build_test_pkg_extra, bundled_measurer};
 use crate::theme::RgbColor;
 
@@ -349,5 +350,107 @@ fn header_wrap_top_and_bottom_pushes_header_flow_below_logo_while_wrap_none_does
         tb_body_y0 > none_body_y0 + 40.0 && tb_body_y0 >= tb_page.headers[0].rect.y1 - 0.5,
         "body top ({tb_body_y0}) must expand below shifted header ({}) vs wrapNone ({none_body_y0})",
         tb_page.headers[0].rect.y1
+    );
+}
+
+#[test]
+fn footer_floating_wps_textbox_lays_out_text_and_dynamic_fields() {
+    let ftr_xml = format!(
+        r#"<w:ftr xmlns:w="{WML_NS}" xmlns:wp="{WP_NS}" xmlns:a="{DRAWINGML_NS}" xmlns:wps="{WPS_NS}">
+                <w:p>
+                    <w:r>
+                        <w:drawing>
+                            <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">
+                                <wp:simplePos x="0" y="0"/>
+                                <wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH>
+                                <wp:positionV relativeFrom="page"><wp:posOffset>9601200</wp:posOffset></wp:positionV>
+                                <wp:extent cx="7560310" cy="266700"/>
+                                <wp:wrapNone/>
+                                <wp:docPr id="1" name="ClassificationBanner"/>
+                                <a:graphic>
+                                    <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                                        <wps:wsp>
+                                            <wps:cNvSpPr txBox="1"/>
+                                            <wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="7560310" cy="266700"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                                            <wps:txbx>
+                                                <w:txbxContent>
+                                                    <w:p>
+                                                        <w:r><w:t xml:space="preserve">Classification: Restricted - p</w:t></w:r>
+                                                        <w:fldSimple w:instr=" PAGE "><w:r><w:t>0</w:t></w:r></w:fldSimple>
+                                                    </w:p>
+                                                </w:txbxContent>
+                                            </wps:txbx>
+                                            <wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"/>
+                                        </wps:wsp>
+                                    </a:graphicData>
+                                </a:graphic>
+                            </wp:anchor>
+                        </w:drawing>
+                    </w:r>
+                </w:p>
+            </w:ftr>"#
+    );
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}" xmlns:r="{RELS_NS}">
+                <w:body>
+                    <w:p><w:r><w:t>Page one body</w:t></w:r></w:p>
+                    <w:sectPr>
+                        <w:footerReference w:type="default" r:id="rIdF1"/>
+                        <w:pgSz w:w="11906" w:h="16838"/>
+                        <w:pgMar w:top="1440" w:right="1134" w:bottom="1440" w:left="1134" w:header="708" w:footer="708"/>
+                    </w:sectPr>
+                </w:body>
+            </w:document>"#
+    );
+    let styles = format!(
+        r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let pkg = build_test_pkg_extra(
+        &doc,
+        &styles,
+        &settings,
+        None,
+        None,
+        &[ExtraTestPart {
+            part_path: "word/footer1.xml",
+            content_type: CONTENT_TYPE_FOOTER,
+            rel_id: "rIdF1",
+            rel_type: REL_TYPE_FOOTER,
+            target: "footer1.xml",
+            xml: &ftr_xml,
+        }],
+    );
+    let measurer = bundled_measurer();
+    let layout =
+        layout_document_full(&pkg, &measurer, None, &LayoutOptions::default()).expect("layout");
+    assert_eq!(layout.pages.len(), 1);
+    let page = &layout.pages[0];
+    assert_eq!(page.floating_anchors.len(), 1);
+    let db = page.floating_anchors[0]
+        .drawing
+        .as_ref()
+        .expect("footer textbox drawing");
+    assert_eq!(db.textbox_blocks.len(), 1);
+    let BlockBox::Paragraph(tb_para) = &db.textbox_blocks[0] else {
+        panic!("expected paragraph block inside footer textbox");
+    };
+    assert_eq!(tb_para.lines.len(), 1);
+    let runs = &tb_para.lines[0].runs;
+    assert!(
+        runs.iter()
+            .any(|r| r.kind == crate::model::PositionedRunKind::Text && !r.glyphs.is_empty()),
+        "footer textbox must contain shaped text glyphs"
+    );
+    let page_field_text = runs
+        .iter()
+        .find(|r| r.kind == crate::model::PositionedRunKind::FieldResult)
+        .and_then(|r| r.extras.as_deref())
+        .and_then(|e| e.synthetic_text.as_deref())
+        .map(String::as_str);
+    assert_eq!(
+        page_field_text,
+        Some("1"),
+        "PAGE field inside footer floating textbox must evaluate to current page number"
     );
 }

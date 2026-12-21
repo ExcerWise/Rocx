@@ -20,7 +20,7 @@ fn paragraph_tabs_replaces_and_validates_tab_stops() {
         String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap()).unwrap();
     assert!(
             xml.contains(
-                r#"<w:tabs><w:tab w:pos="720" w:val="clear"/><w:tab w:leader="dot" w:pos="1440" w:val="center"/></w:tabs>"#
+                r#"<w:tabs><w:tab w:val="clear" w:pos="720"/><w:tab w:val="center" w:leader="dot" w:pos="1440"/></w:tabs>"#
             ),
             "unexpected tabs xml: {xml}"
         );
@@ -46,7 +46,7 @@ fn paragraph_tabs_replaces_and_validates_tab_stops() {
     .unwrap();
     let xml_num =
         String::from_utf8(serialize_ooxml_part(session.package().main_part()).unwrap()).unwrap();
-    assert!(xml_num.contains(r#"<w:tab w:leader="middleDot" w:pos="2160" w:val="num"/>"#));
+    assert!(xml_num.contains(r#"<w:tab w:val="num" w:leader="middleDot" w:pos="2160"/>"#));
 
     // Out-of-range twips trigger CommandError::Rejected.
     let err = session

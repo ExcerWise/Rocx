@@ -253,27 +253,41 @@ namespace Rocx.WordExporter
 
                 try
                 {
-                    RunExportWithBusyRetry(fullInput, fullOutput);
                     exportCount++;
+                    RunExportWithBusyRetry(fullInput, fullOutput);
                 }
-                catch (COMException ex) when (IsTransientComBusy(ex) || (reusedInstance && IsRpcDisconnected(ex)))
+                catch (COMException ex) when (IsRecoverableWordFault(ex, reusedInstance))
+                {
+                    RetryOnFreshWordInstance(fullInput, fullOutput);
+                }
+                catch (IOException) when (reusedInstance)
+                {
+                    RetryOnFreshWordInstance(fullInput, fullOutput);
+                }
+                catch (COMException ex) when (IsRpcDisconnected(ex) || IsPoisonedWordState(ex))
                 {
                     ShutdownInstance();
-                    EnsureStarted();
 
-                    try
-                    {
-                        RunExportWithBusyRetry(fullInput, fullOutput);
-                        exportCount++;
-                    }
-                    catch (COMException retryEx) when (IsRpcDisconnected(retryEx))
-                    {
-                        ShutdownInstance();
-
-                        throw;
-                    }
+                    throw;
                 }
-                catch (COMException ex) when (IsRpcDisconnected(ex))
+            }
+
+            /// <summary>
+            /// Recycles the Word COM process and retries the export once on a clean instance.
+            /// </summary>
+            /// <param name="fullInput">Full path to source document.</param>
+            /// <param name="fullOutput">Full path to destination PDF.</param>
+            private void RetryOnFreshWordInstance(string fullInput, string fullOutput)
+            {
+                ShutdownInstance();
+                EnsureStarted();
+
+                try
+                {
+                    exportCount++;
+                    RunExportWithBusyRetry(fullInput, fullOutput);
+                }
+                catch (COMException retryEx) when (IsRpcDisconnected(retryEx) || IsPoisonedWordState(retryEx))
                 {
                     ShutdownInstance();
 
@@ -394,13 +408,43 @@ namespace Rocx.WordExporter
                 }
             }
 
+            /// <summary>
+            /// Returns true when a Word COM failure should recycle the Word instance and retry once.
+            /// </summary>
+            /// <param name="ex">The COM exception thrown during export.</param>
+            /// <param name="reusedInstance">Whether the failing Word instance had already handled earlier exports.</param>
+            /// <returns>True if recycling Word and retrying is warranted.</returns>
+            private static bool IsRecoverableWordFault(COMException ex, bool reusedInstance)
+            {
+                return IsTransientComBusy(ex)
+                    || (reusedInstance && (IsRpcDisconnected(ex) || IsPoisonedWordState(ex)));
+            }
+
             private static bool IsRpcDisconnected(COMException ex)
             {
                 int hr = ex.HResult;
 
                 return hr == unchecked((int)0x800706BA)
+                    || hr == unchecked((int)0x800706BE)
                     || hr == unchecked((int)0x80010108)
                     || hr == unchecked((int)0x80010105);
+            }
+
+            /// <summary>
+            /// Detects Word COM error messages indicating memory, font cache, or global template poisoning.
+            /// </summary>
+            /// <param name="ex">The COM exception to inspect.</param>
+            /// <returns>True when the active Word instance is poisoned and must be restarted.</returns>
+            private static bool IsPoisonedWordState(COMException ex)
+            {
+                string msg = ex.Message ?? string.Empty;
+
+                return msg.Contains("not enough memory", StringComparison.OrdinalIgnoreCase)
+                    || msg.Contains("insufficient memory", StringComparison.OrdinalIgnoreCase)
+                    || msg.Contains("cannot display the requested font", StringComparison.OrdinalIgnoreCase)
+                    || msg.Contains("NORMAL.DOTM", StringComparison.OrdinalIgnoreCase)
+                    || msg.Contains("Command failed", StringComparison.OrdinalIgnoreCase)
+                    || ex.HResult == unchecked((int)0x800A13E9);
             }
 
             private static bool IsTransientComBusy(COMException ex)

@@ -130,7 +130,7 @@ fn vml_attribute_order_preserved_with_roundtrip_fingerprint() {
 }
 
 #[test]
-fn duplicate_vml_attribute_rejected_and_non_vml_attributes_sorted() {
+fn duplicate_attribute_rejected_and_authored_attribute_order_preserved() {
     use std::sync::Arc;
 
     use rocx_contracts::NodeId;
@@ -170,7 +170,7 @@ fn duplicate_vml_attribute_rejected_and_non_vml_attributes_sorted() {
         Err(StoreError::Xml(_))
     ));
 
-    let non_vml_xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p w:rsidP="001" w:rsidR="002" w:rsidRDefault="003"><w:r><w:rPr><w:rFonts w:hAnsi="Arial" w:eastAsia="SimSun" w:ascii="Arial"/></w:rPr><w:t>hi</w:t></w:r></w:p></w:body></w:document>"#;
+    let non_vml_xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p w:rsidP="001" w:rsidR="002" w:rsidRDefault="003"><w:pPr><w:ind w:firstLineChars="200" w:firstLine="420"/></w:pPr><w:r><w:rPr><w:rFonts w:hAnsi="Arial" w:eastAsia="SimSun" w:ascii="Arial"/></w:rPr><w:t>hi</w:t></w:r></w:p></w:body></w:document>"#;
     let raw = read_xml_bounded(non_vml_xml.as_bytes(), &ResourceLimits::DEFAULT).expect("raw xml");
     let mut warnings = WarningCollector::new(32);
     let part = build_ooxml_part(
@@ -182,10 +182,32 @@ fn duplicate_vml_attribute_rejected_and_non_vml_attributes_sorted() {
     .unwrap();
     let bytes = serialize_ooxml_part(&part).expect("serialize");
     let s = std::str::from_utf8(&bytes).expect("utf8");
-    let ascii_pos = s.find(r#"w:ascii="Arial""#).unwrap();
-    let east_pos = s.find(r#"w:eastAsia="SimSun""#).unwrap();
     let hansi_pos = s.find(r#"w:hAnsi="Arial""#).unwrap();
-    assert!(ascii_pos < east_pos && east_pos < hansi_pos);
+    let east_pos = s.find(r#"w:eastAsia="SimSun""#).unwrap();
+    let ascii_pos = s.find(r#"w:ascii="Arial""#).unwrap();
+    assert!(hansi_pos < east_pos && east_pos < ascii_pos);
+    let flc_pos = s.find(r#"w:firstLineChars="200""#).unwrap();
+    let fl_pos = s.find(r#"w:firstLine="420""#).unwrap();
+    assert!(flc_pos < fl_pos);
+
+    // ChartEx `<cx:lvl ptCount="5" formatCode="General">` must keep `ptCount` before `formatCode`.
+    let chart_ex_xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chartData><cx:data id="0"><cx:numDim type="size"><cx:lvl ptCount="5" formatCode="General"/></cx:numDim></cx:data></cx:chartData></cx:chartSpace>"#;
+    let raw_cx = read_xml_bounded(chart_ex_xml.as_bytes(), &ResourceLimits::DEFAULT).expect("cx");
+    let part_cx = build_ooxml_part(
+        PartId::new("word/charts/chartEx1.xml").unwrap(),
+        "application/xml",
+        &raw_cx,
+        &mut warnings,
+    )
+    .unwrap();
+    let bytes_cx = serialize_ooxml_part(&part_cx).expect("serialize cx");
+    let s_cx = std::str::from_utf8(&bytes_cx).expect("utf8 cx");
+    let pt_pos = s_cx.find(r#"ptCount="5""#).unwrap();
+    let fmt_pos = s_cx.find(r#"formatCode="General""#).unwrap();
+    assert!(
+        pt_pos < fmt_pos,
+        "ChartEx cx:lvl must preserve ptCount before formatCode: {s_cx}"
+    );
 }
 
 #[test]

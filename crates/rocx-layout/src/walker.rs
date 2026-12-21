@@ -658,6 +658,45 @@ impl<'a> BlockWalkCtx<'a> {
                     child_scope.as_ref(),
                 );
             }
+            NodeKind::Generic if elem.is_wml("p") => {
+                self.walk_paragraph_element(elem, block_rev, allow_del_text, child_scope.as_ref());
+            }
+            NodeKind::Generic if elem.is_wml("bookmarkStart") => {
+                if let (Some(id), Some(name)) = (elem.wml_attr("id"), elem.wml_attr("name")) {
+                    self.pending_bm_starts
+                        .push((id.to_owned(), name.to_owned()));
+                }
+            }
+            NodeKind::Generic if elem.is_wml("bookmarkEnd") => {
+                if let Some(id) = elem.wml_attr("id") {
+                    if let Some(StoryBlock::Paragraph(last_p)) = self.blocks.last_mut() {
+                        last_p.trailing_block_bookmark_ends.push(id.to_owned());
+                    } else {
+                        self.pending_bm_ends.push(id.to_owned());
+                    }
+                }
+            }
+            NodeKind::Generic if elem.is_wml("tbl") => {
+                self.blocks.push(StoryBlock::Table(StoryTable {
+                    part_id: self.part_id.clone(),
+                    element: Arc::clone(elem),
+                    enclosing_block_rev: block_rev.cloned(),
+                    block_allow_del_text: allow_del_text,
+                    mce_scope: child_scope.into_owned(),
+                }));
+            }
+            NodeKind::Generic if elem.is_wml("subDoc") => {
+                self.push_subdoc(elem);
+            }
+            NodeKind::Generic if elem.is_wml("sdt") => {
+                self.walk_content_control_block(
+                    elem,
+                    depth,
+                    block_rev,
+                    allow_del_text,
+                    child_scope.as_ref(),
+                );
+            }
             NodeKind::Generic if is_transparent_block_wrapper(elem) => {
                 self.walk_children(
                     &elem.children,

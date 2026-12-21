@@ -416,6 +416,8 @@ pub fn is_unopenable_source_error(err: &str) -> bool {
         "The password is incorrect",
         "password is incorrect",
         "requires a password",
+        "blocked by your File Block settings",
+        "File Block settings in the Trust Center",
         "This command is not available",
         "Command failed",
     ]
@@ -538,6 +540,8 @@ fn run_single_case(
     };
 
     let case_rocx_dir = case_dir.join("rocx");
+    // Microsoft Word always defaults omitted `<w:pgSz>` to US Letter regardless of OS metric locale.
+    let default_paper = matches!(ctx.engine.kind, EngineKind::Word).then_some("letter");
     let rocx_out = match execute_rocx_pass(&RocxPassRequest {
         rocx_cli: ctx.rocx_cli,
         input: &ctx.fixture.path,
@@ -546,6 +550,7 @@ fn run_single_case(
         work_dir: &case_rocx_dir,
         log_dir: ctx.log_dir,
         timeout: ctx.timeout,
+        default_paper,
     }) {
         RocxPassOutcome::Produced(path) => path,
         RocxPassOutcome::Skipped(reason) => {

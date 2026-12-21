@@ -1,13 +1,15 @@
 use super::{
-    ActiveColumnPage, Arc, BTreeSet, BlockBox, BuiltParagraphLines, CellBlockCursor, CellBoxOrigin,
-    CellBuiltBlock, CellLayoutFlags, CellSpacingOpts, CellVAlign, FieldSettlementState, FloatXSpec,
-    FragRowSlice, MaterializeCellCtx, MaterializeMutState, MaterializePos, ParagraphBox,
-    PreparedTable, Rect, RowFragBuild, RowHeightSpec, ShadingBox, ShadingKind, TableBox,
-    TableCellBox, TableFloatSpec, TableRowBox, VMergeCarryMap, build_col_xs, cell_para_gap,
-    compute_cell_span_in_fragment, compute_separated_cell_rect, cursor_is_start,
-    emit_fragment_border_runs, is_suppressed_hide_mark_para, layout_cell_blocks,
-    push_diagonal_borders, push_separated_cell_borders, record_settled_para_metadata,
-    row_col_xs_and_bounds, row_has_x_offset, take_cell_blocks_within,
+    ActiveColumnPage, AnchorPlacement, Arc, BTreeSet, BlockBox, BuiltParagraphLines,
+    CellBlockCursor, CellBoxOrigin, CellBuiltBlock, CellLayoutFlags, CellSpacingOpts, CellVAlign,
+    CompatibilityProfile, FieldSettlementState, FloatXSpec, FragRowSlice, MaterializeCellCtx,
+    MaterializeMutState, MaterializePos, ParagraphBox, PreparedTable, Rect, RowFragBuild,
+    RowHeightSpec, ShadingBox, ShadingKind, TableBox, TableCellBox, TableFloatSpec, TableRowBox,
+    VMergeCarryMap, build_col_xs, cell_para_gap, compute_cell_span_in_fragment,
+    compute_separated_cell_rect, cursor_is_start, emit_fragment_border_runs,
+    is_suppressed_hide_mark_para, layout_cell_blocks, push_diagonal_borders,
+    push_separated_cell_borders, record_settled_para_metadata,
+    resolve_cell_paragraph_floating_anchors, row_col_xs_and_bounds, row_has_x_offset,
+    take_cell_blocks_within,
 };
 
 pub(super) fn materialize_table_box(
@@ -15,7 +17,9 @@ pub(super) fn materialize_table_box(
     table: &PreparedTable,
     frag_rows: &[RowFragBuild],
     pos: MaterializePos,
+    compat: &CompatibilityProfile,
     vmerge_carries: Option<&mut VMergeCarryMap>,
+    floating_anchors: &mut Vec<AnchorPlacement>,
     settlement: &mut FieldSettlementState,
 ) -> TableBox {
     let table_x0 = pos.x0;
@@ -69,12 +73,14 @@ pub(super) fn materialize_table_box(
         col_xs: &col_xs,
         row_col_xs: &row_col_xs,
         pos,
+        compat,
     };
     let mut mstate = MaterializeMutState {
         resumed_anchors: BTreeSet::new(),
         vmerge_carries,
         shadings: Vec::new(),
         extra_borders: Vec::new(),
+        floating_anchors,
         settlement,
     };
 
@@ -280,6 +286,8 @@ pub(super) fn materialize_single_cell(
             x1: content_x1,
             cell_x0: cx0,
             cell_x1: cx1,
+            cell_y0: cy0,
+            cell_y1: cy1,
             y0: content_y0,
             max_y1: (cy1 - cell.margins.bottom).max(content_y0),
         },
@@ -294,6 +302,8 @@ pub(super) fn materialize_single_cell(
             text_direction: cell.text_direction,
             v_align: effective_valign,
         },
+        ctx.compat,
+        mstate.floating_anchors,
         mstate.settlement,
     );
 
@@ -529,6 +539,8 @@ pub(super) fn take_and_layout_carried_vmerge(
             x1: content_x1,
             cell_x0: cx0,
             cell_x1: cx1,
+            cell_y0: row_y0,
+            cell_y1: span_y1,
             y0: row_y0 + valign_dy,
             max_y1: (span_y1 - anchor_cell.margins.bottom).max(row_y0 + valign_dy),
         },
@@ -543,6 +555,8 @@ pub(super) fn take_and_layout_carried_vmerge(
             text_direction: anchor_cell.text_direction,
             v_align: anchor_cell.v_align,
         },
+        ctx.compat,
+        mstate.floating_anchors,
         mstate.settlement,
     )
 }
@@ -590,6 +604,8 @@ pub(super) fn layout_vertical_cell_blocks(
     blocks: &[CellBuiltBlock],
     origin: CellBoxOrigin,
     flags: CellLayoutFlags,
+    compat: &CompatibilityProfile,
+    floating_anchors: &mut Vec<AnchorPlacement>,
     settlement: &mut FieldSettlementState,
 ) -> Vec<BlockBox> {
     let mut out: Vec<BlockBox> = Vec::with_capacity(blocks.len());
@@ -740,6 +756,14 @@ pub(super) fn layout_vertical_cell_blocks(
             (pb, x_cursor)
         };
         out.push(BlockBox::Paragraph(Arc::new(para_box)));
+        resolve_cell_paragraph_floating_anchors(
+            ap,
+            p,
+            origin,
+            origin.y0,
+            compat,
+            floating_anchors,
+        );
         if flags.record_settlement && !settlement.paragraph_pages.contains_key(&p.paragraph_id) {
             record_settled_para_metadata(Some(ap), p, flags.collect_tc, settlement);
         }
@@ -757,6 +781,8 @@ pub(super) fn materialize_cell_nested_table(
     origin: CellBoxOrigin,
     cur_y: f64,
     flags: CellLayoutFlags,
+    compat: &CompatibilityProfile,
+    floating_anchors: &mut Vec<AnchorPlacement>,
     settlement: &mut FieldSettlementState,
 ) -> TableBox {
     let nested_x0 = match nt.parsed.float_spec {
@@ -783,7 +809,9 @@ pub(super) fn materialize_cell_nested_table(
             allow_same_style_space: nt.allow_space_of_same_style_in_table,
             collect_tc: flags.collect_tc,
         },
+        compat,
         None,
+        floating_anchors,
         settlement,
     )
 }

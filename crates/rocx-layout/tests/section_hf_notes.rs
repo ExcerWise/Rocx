@@ -251,7 +251,8 @@ fn section_breaks_switch_orientation_margins_and_even_odd_parity() {
 
     assert_eq!(layout.pages.len(), 6);
     assert_page_geo(&layout.pages[0], 1, false, 0, (612.0, 792.0), (108.0, 54.0));
-    assert_page_geo(&layout.pages[1], 2, true, 0, (612.0, 792.0), (54.0, 108.0));
+    // Word gives blank even/odd parity filler pages the incoming section's page dimensions.
+    assert_page_geo(&layout.pages[1], 2, true, 0, (792.0, 612.0), (54.0, 108.0));
     assert_page_geo(&layout.pages[2], 3, false, 1, (792.0, 612.0), (108.0, 54.0));
     assert_eq!(layout.pages[2].section_page_index, 0);
     assert_page_geo(&layout.pages[3], 4, false, 2, (612.0, 792.0), (54.0, 108.0));

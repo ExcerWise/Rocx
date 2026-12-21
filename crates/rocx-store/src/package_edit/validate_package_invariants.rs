@@ -800,6 +800,16 @@ pub fn remove_part(pkg: &mut OoxmlPackage, part_id: &PartId) -> Result<bool, Sto
             let updated_rels = remove_relationship_nodes(rels_part, &ids);
             next_parts.insert(actual_rels_id, updated_rels);
         }
+        if let Some(owner_part_id) = owner.as_ref() {
+            let owner_key = part_name_key(owner_part_id.as_str());
+            if let Some(actual_owner_id) = find_part_key_case_insensitive(&next_parts, &owner_key)
+                && let Some(owner_part) = next_parts.get_mut(&actual_owner_id)
+                && let Some(updated_root) =
+                    crate::package::scrub_dropped_rel_refs(&owner_part.root, &ids)
+            {
+                owner_part.root = updated_root;
+            }
+        }
     }
 
     ct_removed |= next_ct.remove_override(actual_id.as_str());

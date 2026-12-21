@@ -582,6 +582,7 @@ fn handles_doc_ole2_exemption_and_skips_doc_noop_dirty() {
         work_dir: &dir.0.join("w1"),
         log_dir: &dir.0.join("logs"),
         timeout: Duration::from_secs(5),
+        default_paper: None,
     });
     assert!(matches!(noop, RocxPassOutcome::Skipped(_)));
 
@@ -593,6 +594,7 @@ fn handles_doc_ole2_exemption_and_skips_doc_noop_dirty() {
         work_dir: &dir.0.join("w2"),
         log_dir: &dir.0.join("logs"),
         timeout: Duration::from_secs(5),
+        default_paper: None,
     });
     assert!(matches!(dirty, RocxPassOutcome::Skipped(_)));
 }
@@ -698,4 +700,247 @@ fn resumes_from_results_jsonl_and_caps_large_html_and_diff_budget() {
     assert!(super::super::is_unopenable_source_error(
         "Office has detected a problem with this file. To help protect your computer this file cannot be opened."
     ));
+    assert!(super::super::is_unopenable_source_error(
+        "You are attempting to open a file type that is blocked by your File Block settings in the Trust Center."
+    ));
+}
+
+#[test]
+fn page_sizes_match_is_independent_of_page_count_mismatch() {
+    let page = RgbaImage::from_pixel(1240, 1754, Rgba([255, 255, 255, 255]));
+    let dir = TempDirGuard::new("page_size_indep");
+    let opts = VisualCompareOptions {
+        dpi: 150,
+        ssim_floor: 0.98,
+        worst_tile_ssim_floor: 0.70,
+        max_x_shift_pt: 6.0,
+        save_all_diffs: false,
+        diff_dir: &dir.0.join("diffs"),
+        report_root: &dir.0,
+    };
+    let cmp = compare_rendered_pages(
+        &[page.clone(), page.clone()],
+        std::slice::from_ref(&page),
+        &["p1".to_owned(), "p2".to_owned()],
+        &["p1".to_owned()],
+        &opts,
+    )
+    .expect("compare mismatched page count");
+    assert!(!cmp.page_count_match);
+    assert!(
+        cmp.page_sizes_match,
+        "matching dimensions on compared pages must keep page_sizes_match true"
+    );
+
+    let letter = RgbaImage::from_pixel(1275, 1650, Rgba([255, 255, 255, 255]));
+    let cmp_diff_size = compare_rendered_pages(
+        &[page.clone(), page],
+        &[letter],
+        &["p1".to_owned(), "p2".to_owned()],
+        &["p1".to_owned()],
+        &opts,
+    )
+    .expect("compare mismatched page size");
+    assert!(!cmp_diff_size.page_count_match);
+    assert!(!cmp_diff_size.page_sizes_match);
+}
+
+#[test]
+fn compare_zip_parts_ignores_dropped_orphaned_rels_but_flags_owned_rels() {
+    let orig = make_zip(&[
+        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
+        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        (
+            "word/_rels/document.xml.rels",
+            CompressionMethod::Deflated,
+            b"<Relationships/>",
+        ),
+        // Orphaned: word/comments.xml does not exist in orig.
+        (
+            "word/_rels/comments.xml.rels",
+            CompressionMethod::Deflated,
+            b"<Relationships/>",
+        ),
+    ]);
+    let rt_clean = make_zip(&[
+        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
+        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        (
+            "word/_rels/document.xml.rels",
+            CompressionMethod::Deflated,
+            b"<Relationships/>",
+        ),
+    ]);
+    let rep = compare_zip_parts(&orig, &rt_clean).expect("compare clean");
+    assert!(
+        rep.missing_parts.is_empty(),
+        "dropping orphaned comments.xml.rels should not fail missing_parts: {:?}",
+        rep.missing_parts
+    );
+
+    let rt_missing_doc_rels = make_zip(&[
+        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
+        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+    ]);
+    let rep_bad = compare_zip_parts(&orig, &rt_missing_doc_rels).expect("compare missing owned");
+    assert_eq!(rep_bad.missing_parts, vec!["word/_rels/document.xml.rels"]);
+}
+
+#[test]
+fn compare_zip_parts_ignores_sanitized_ole_embeddings_but_flags_valid_ones() {
+    use super::super::structural::is_expected_sanitized_ole;
+
+    let ole_magic = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1valid-ole-payload";
+    let pe_magic = b"MZ\x90\x00\x03\x00\x00\x00fake-pe";
+    let orig = make_zip(&[
+        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
+        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        ("word/embeddings/valid.bin", CompressionMethod::Deflated, ole_magic),
+        ("word/embeddings/empty.bin", CompressionMethod::Deflated, b""),
+        ("word/embeddings/payload.bin", CompressionMethod::Deflated, pe_magic),
+        ("word/embeddings/script.bat", CompressionMethod::Deflated, b"@echo hi"),
+    ]);
+    let rt_sanitized = make_zip(&[
+        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
+        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+        ("word/embeddings/valid.bin", CompressionMethod::Deflated, ole_magic),
+    ]);
+    let rep_ok = compare_zip_parts(&orig, &rt_sanitized).expect("compare sanitized");
+    assert!(
+        rep_ok.missing_parts.is_empty(),
+        "policy-sanitized embeddings should not fail missing_parts: {:?}",
+        rep_ok.missing_parts
+    );
+
+    let rt_dropped_valid = make_zip(&[
+        ("[Content_Types].xml", CompressionMethod::Deflated, b"<Types/>"),
+        ("word/document.xml", CompressionMethod::Deflated, b"<w:document/>"),
+    ]);
+    let rep_bad = compare_zip_parts(&orig, &rt_dropped_valid).expect("compare dropped valid");
+    assert_eq!(rep_bad.missing_parts, vec!["word/embeddings/valid.bin"]);
+    assert_eq!(rep_bad.lost_extension_parts, vec!["word/embeddings/valid.bin"]);
+
+    // Oversized OLE embedding (> MAX_EMBEDDED_OBJECT_BYTES) is exempted; non-embedding parts are not.
+    let oversized = vec![0xAAu8; rocx_store::MAX_EMBEDDED_OBJECT_BYTES + 1];
+    assert!(is_expected_sanitized_ole("word/embeddings/big.bin", &oversized));
+    assert!(!is_expected_sanitized_ole("word/embeddings/small.bin", ole_magic));
+    assert!(!is_expected_sanitized_ole("word/media/empty.png", b""));
+}
+
+#[test]
+fn diff_validator_reports_uses_signature_counts_without_200_error_truncation_false_positives() {
+    use super::super::schema::{
+        SchemaSignatureCount, ValidatorJsonReport, diff_validator_reports,
+    };
+
+    // Original had 250 errors: 200 in styles.xml (in `errors`) and 50 in document.xml (only in `signature_counts`).
+    // Roundtrip fixed styles.xml, leaving only the 50 pre-existing document.xml errors.
+    let orig = ValidatorJsonReport {
+        valid: false,
+        error_count: 250,
+        errors: vec![SchemaErrorEntry {
+            id: "Sch_UnexpectedElementContentExpectingComplex".to_owned(),
+            part: "/word/styles.xml".to_owned(),
+            path: "/w:styles[1]".to_owned(),
+            description: "style order".to_owned(),
+        }],
+        truncated: false,
+        signature_counts: vec![
+            SchemaSignatureCount {
+                id: "Sch_UnexpectedElementContentExpectingComplex".to_owned(),
+                part: "/word/styles.xml".to_owned(),
+                path: "/w:styles[1]".to_owned(),
+                count: 200,
+                sample_description: "style order".to_owned(),
+            },
+            SchemaSignatureCount {
+                id: "Sch_AttributeUnionFailedEx".to_owned(),
+                part: "/word/document.xml".to_owned(),
+                path: "/w:document[1]/w:body[1]/w:p[1]".to_owned(),
+                count: 50,
+                sample_description: "hash color".to_owned(),
+            },
+        ],
+    };
+    let rt_cleaned = ValidatorJsonReport {
+        valid: false,
+        error_count: 50,
+        errors: vec![SchemaErrorEntry {
+            id: "Sch_AttributeUnionFailedEx".to_owned(),
+            part: "/word/document.xml".to_owned(),
+            path: "/w:document[1]/w:body[1]/w:p[1]".to_owned(),
+            description: "hash color".to_owned(),
+        }],
+        truncated: false,
+        signature_counts: vec![SchemaSignatureCount {
+            id: "Sch_AttributeUnionFailedEx".to_owned(),
+            part: "/word/document.xml".to_owned(),
+            path: "/w:document[1]/w:body[1]/w:p[1]".to_owned(),
+            count: 50,
+            sample_description: "hash color".to_owned(),
+        }],
+    };
+    let (new_cnt, samples, note) = diff_validator_reports(&orig, &rt_cleaned);
+    assert_eq!(new_cnt, 0);
+    assert!(samples.is_empty());
+    assert!(note.is_none());
+
+    // Genuine new error in roundtrip is still caught.
+    let mut rt_regressed = rt_cleaned;
+    rt_regressed.error_count = 51;
+    rt_regressed.signature_counts.push(SchemaSignatureCount {
+        id: "Sch_MissRequiredAttribute".to_owned(),
+        part: "/word/document.xml".to_owned(),
+        path: "/w:document[1]/w:body[1]/w:p[9]".to_owned(),
+        count: 1,
+        sample_description: "missing val".to_owned(),
+    });
+    let (reg_cnt, reg_samples, _) = diff_validator_reports(&orig, &rt_regressed);
+    assert_eq!(reg_cnt, 1);
+    assert_eq!(reg_samples.len(), 1);
+    assert_eq!(reg_samples[0].id, "Sch_MissRequiredAttribute");
+}
+
+#[test]
+fn baseline_render_suspect_allows_isolated_blank_page_when_other_pages_render() {
+    let dir = TempDirGuard::new("baseline_render_suspect");
+    let blank = RgbaImage::from_pixel(32, 32, Rgba([255, 255, 255, 255]));
+    let mut inked = blank.clone();
+    for y in 4..16 {
+        for x in 4..20 {
+            inked.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+    }
+    let opts = VisualCompareOptions {
+        dpi: 72,
+        ssim_floor: 0.99,
+        worst_tile_ssim_floor: 0.70,
+        max_x_shift_pt: 2.0,
+        save_all_diffs: false,
+        diff_dir: &dir.0,
+        report_root: &dir.0,
+    };
+
+    // Multi-page doc where page 1 renders visibly and page 2 has white-colored footer text.
+    let mixed = compare_rendered_pages(
+        &[inked.clone(), blank.clone()],
+        &[inked.clone(), blank.clone()],
+        &["Visible body".to_owned(), "White footer".to_owned()],
+        &["Visible body".to_owned(), "White footer".to_owned()],
+        &opts,
+    )
+    .expect("mixed compare");
+    assert!(mixed.baseline_has_blank_page);
+    assert!(!mixed.baseline_render_suspect);
+
+    // Multi-page doc where every text-bearing page is blank still triggers suspect render.
+    let all_blank = compare_rendered_pages(
+        &[blank.clone(), blank.clone()],
+        &[blank.clone(), blank.clone()],
+        &["Missing page 1".to_owned(), "Missing page 2".to_owned()],
+        &["Missing page 1".to_owned(), "Missing page 2".to_owned()],
+        &opts,
+    )
+    .expect("all blank compare");
+    assert!(all_blank.baseline_render_suspect);
 }

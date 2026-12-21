@@ -118,6 +118,28 @@ pub fn parse_word_response(line: &str) -> Result<WordExportResponse, String> {
         .map_err(|err| format!("invalid WordExporter response JSON: {err}"))
 }
 
+/// Returns `true` when a Word COM error indicates a poisoned/crashed Word instance that must be recycled.
+pub fn is_poisoned_word_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    [
+        "not enough memory or disk space",
+        "insufficient memory or disk space",
+        "cannot display the requested font",
+        "normal.dotm",
+        "the remote procedure call failed",
+        "0x800706be",
+        "the rpc server is unavailable",
+        "0x800706ba",
+        "0x80010108",
+        "0x80010105",
+        "0x800a13e9",
+        "missing or empty pdf",
+        "command failed",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 /// Shared runtime holding reusable long-lived engine sessions across fixtures.
 #[derive(Default)]
 pub struct EngineRuntime {
@@ -179,42 +201,55 @@ impl WordSession {
         out_pdf: &Path,
         timeout: Duration,
     ) -> Result<(), EngineError> {
-        self.ensure_started(timeout)?;
-
         let abs_in = absolutize_path(input);
         let abs_out = absolutize_path(out_pdf);
         let line = format_word_request_json(&abs_in, &abs_out)?;
 
-        let result = self.send_and_await(&line, timeout);
-        match result {
-            Ok(resp) => {
-                if let Some(pid) = resp.word_pid
-                    && let Some(w) = &mut self.worker
-                {
-                    w.word_pid = Some(pid);
-                }
-                if !resp.ok {
-                    return Err(EngineError::CommandFailed {
-                        exit_code: 1,
-                        stderr: resp
+        for attempt in 0..2 {
+            let reused = self.worker.is_some();
+            self.ensure_started(timeout)?;
+
+            match self.send_and_await(&line, timeout) {
+                Ok(resp) => {
+                    if let Some(pid) = resp.word_pid
+                        && let Some(w) = &mut self.worker
+                    {
+                        w.word_pid = Some(pid);
+                    }
+                    if !resp.ok {
+                        let detail = resp
                             .error
-                            .unwrap_or_else(|| "Word export failed".to_owned()),
-                        stdout: String::new(),
-                    });
+                            .unwrap_or_else(|| "Word export failed".to_owned());
+                        if is_poisoned_word_error(&detail) {
+                            self.force_reset();
+                            let always_retry = detail.to_ascii_lowercase().contains("normal.dotm");
+                            if attempt == 0 && (reused || always_retry) {
+                                continue;
+                            }
+                        }
+                        return Err(EngineError::CommandFailed {
+                            exit_code: 1,
+                            stderr: detail,
+                            stdout: String::new(),
+                        });
+                    }
+                    if !abs_out.is_file()
+                        || fs::metadata(&abs_out).map(|m| m.len()).unwrap_or(0) == 0
+                    {
+                        return Err(EngineError::OutputMissing(format!(
+                            "Word produced missing or empty PDF at {}",
+                            abs_out.display()
+                        )));
+                    }
+                    return Ok(());
                 }
-                if !abs_out.is_file() || fs::metadata(&abs_out).map(|m| m.len()).unwrap_or(0) == 0 {
-                    return Err(EngineError::OutputMissing(format!(
-                        "Word produced missing or empty PDF at {}",
-                        abs_out.display()
-                    )));
+                Err(err) => {
+                    self.force_reset();
+                    return Err(err);
                 }
-                Ok(())
-            }
-            Err(err) => {
-                self.force_reset();
-                Err(err)
             }
         }
+        unreachable!("Word export retry loop always returns on attempt 0 or 1")
     }
 
     fn ensure_started(&mut self, timeout: Duration) -> Result<(), EngineError> {

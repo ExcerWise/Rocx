@@ -825,3 +825,74 @@ fn walks_all_eight_gallery_and_repeating_section_sdt_kinds() {
         }
     }
 }
+
+#[test]
+fn demoted_generic_paragraph_with_bare_text_still_walks_all_runs() {
+    let doc = format!(
+        r#"<w:document xmlns:w="{WML_NS}">
+                <w:body>
+                    <w:p>
+                        <w:r><w:t>AA</w:t></w:r>
+                        <w:bookmarkStart w:id="0" w:name="B1"/>
+                        <w:r><w:t>A</w:t></w:r>
+                        B
+                        <w:r><w:t>BB</w:t></w:r>
+                        <w:bookmarkEnd w:id="0"/>
+                        <w:r><w:t>CCCDDD</w:t></w:r>
+                    </w:p>
+                    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+                </w:body>
+            </w:document>"#
+    );
+    let styles = format!(r#"<w:styles xmlns:w="{WML_NS}"/>"#);
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let pkg = crate::tests::build_test_pkg(&doc, &styles, &settings, None, None);
+    let body = pkg
+        .main_part()
+        .root
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("body"))
+        .unwrap();
+    // Confirm rocx-store demoted the malformed `<w:p>` to Generic due to bare `"B"`.
+    let p_el = body
+        .children
+        .iter()
+        .filter_map(OoxmlNode::as_element)
+        .find(|e| e.is_wml("p"))
+        .unwrap();
+    assert_eq!(p_el.kind, rocx_store::NodeKind::Generic);
+
+    let (blocks, _) = super::walk_story_blocks(pkg.main_part_id(), body);
+    assert_eq!(
+        blocks.len(),
+        1,
+        "demoted Generic <w:p> must still walk as a StoryBlock::Paragraph"
+    );
+    let StoryBlock::Paragraph(sp) = &blocks[0] else {
+        panic!("expected paragraph");
+    };
+    let cascade = crate::StyleCascade::from_package(
+        &pkg,
+        &crate::ThemeCatalog::default(),
+        &crate::CompatibilityProfile::default(),
+    );
+    let para_style = cascade.resolve_paragraph(None, sp.p_pr.as_deref(), None);
+    let walked = super::walk_paragraph_inlines(
+        &pkg,
+        pkg.main_part_id(),
+        &cascade,
+        &para_style,
+        &sp.element,
+    );
+    let text: String = walked
+        .tokens
+        .iter()
+        .filter_map(|t| match t {
+            super::InlineToken::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "AAABBCCCDDD");
+}

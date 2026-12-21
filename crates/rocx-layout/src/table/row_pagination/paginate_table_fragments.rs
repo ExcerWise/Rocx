@@ -271,6 +271,7 @@ pub(crate) fn paginate_table_across_pages(
                 y0,
                 cursor.fixed_spacing,
                 cursor.collect_tc,
+                compat,
                 settlement,
             );
             let rect = Rect::new(x0, y0, x0 + table.table_width_pt, y0 + total_h);
@@ -414,6 +415,7 @@ pub(super) fn emit_whole_table_on_page(
     y0: f64,
     fixed_spacing: bool,
     collect_tc: bool,
+    compat: &CompatibilityProfile,
     settlement: &mut FieldSettlementState,
 ) {
     let slices: Vec<RowFragBuild> = (0..table.parsed.rows.len())
@@ -425,6 +427,7 @@ pub(super) fn emit_whole_table_on_page(
             cell_slices: None,
         })
         .collect();
+    let mut cell_anchors = Vec::new();
     let table_box = materialize_table_box(
         ap,
         table,
@@ -436,9 +439,12 @@ pub(super) fn emit_whole_table_on_page(
             allow_same_style_space: table.allow_space_of_same_style_in_table,
             collect_tc,
         },
+        compat,
         None,
+        &mut cell_anchors,
         settlement,
     );
+    ap.floating_anchors.extend(cell_anchors);
     ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
 }
 
@@ -777,6 +783,7 @@ pub(super) fn paginate_table_fragments(
 
         if placed_body_on_this_page {
             let ap = pages.last_mut().expect("active page");
+            let mut cell_anchors = Vec::new();
             let table_box = materialize_table_box(
                 ap,
                 table,
@@ -788,9 +795,12 @@ pub(super) fn paginate_table_fragments(
                     allow_same_style_space: table.allow_space_of_same_style_in_table,
                     collect_tc: cursor.collect_tc,
                 },
+                compat,
                 Some(&mut vmerge_carries),
+                &mut cell_anchors,
                 settlement,
             );
+            ap.floating_anchors.extend(cell_anchors);
             let rect = table_box.rect;
             ap.col_blocks[ap.cur_col_idx].push(BlockBox::Table(Arc::new(table_box)));
             if let Some(fp) = float_spec {

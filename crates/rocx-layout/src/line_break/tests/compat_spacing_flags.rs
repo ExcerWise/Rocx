@@ -449,3 +449,95 @@ fn clear_and_prune_warm_fn_state_clears_col_reserves_and_caps() {
     assert!(fn_neg.page_reserves_pt.is_empty());
     assert!(fn_neg.page_max_body_y_pt.is_empty());
 }
+
+#[test]
+fn cross_run_uax14_prevents_orphaned_closing_punct_and_keeps_parenthesized_spans_intact() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{WML_NS}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:style></w:styles>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let measurer = bundled_measurer();
+
+    // Case 1: `stdio (` + `rocx-mcp` (styled) + `), exposed` — sweeping widths across the
+    // exact boundary must break at `-` or before `(`, never orphaning `)` at line start or `(` at line end.
+    let text1 = "Alpha beta gamma delta epsilon (rocx-mcp), exposed";
+    let mut saw_hyphen_split = false;
+    for pg_w in (4200..=5600).step_by(80) {
+        let doc1 = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:r><w:t xml:space="preserve">Alpha beta gamma delta epsilon (</w:t></w:r>
+                    <w:r><w:rPr><w:b/></w:rPr><w:t>rocx-mcp</w:t></w:r>
+                    <w:r><w:t xml:space="preserve">), exposed</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="{pg_w}" w:h="7200"/><w:pgMar w:top="360" w:right="720" w:bottom="360" w:left="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let l1 = layout_document_full(
+            &crate::tests::build_test_pkg(&doc1, &styles, &settings, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("layout case 1");
+        let BlockBox::Paragraph(p1) = &l1.pages[0].columns[0].blocks[0] else {
+            panic!("expected p1");
+        };
+        if p1.lines.len() >= 2 {
+            let split = p1.lines[1].utf16_start as usize;
+            let l1_end = text1[..split].trim_end();
+            let l2_start = &text1[split..];
+            assert_ne!(
+                l2_start.chars().next(),
+                Some(')'),
+                "pg_w={pg_w}: must never orphan `)` at start of line 2 (l1=`{l1_end}`, l2=`{l2_start}`)"
+            );
+            assert_ne!(
+                l1_end.chars().next_back(),
+                Some('('),
+                "pg_w={pg_w}: must never strand `(` at end of line 1 (l1=`{l1_end}`, l2=`{l2_start}`)"
+            );
+            if l1_end.ends_with("rocx-") && l2_start.starts_with("mcp),") {
+                saw_hyphen_split = true;
+            }
+        }
+    }
+    assert!(
+        saw_hyphen_split,
+        "width sweep should exercise breaking `(rocx-mcp),` at the hyphen"
+    );
+
+    // Case 2: unbreakable styled word + `, world` — sweeping widths must never orphan `,`.
+    let text2 = "Alpha beta gamma delta epsilon hello, world";
+    for pg_w in (3800..=5200).step_by(80) {
+        let doc2 = format!(
+            r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:r><w:t xml:space="preserve">Alpha beta gamma delta epsilon </w:t></w:r>
+                    <w:r><w:rPr><w:b/></w:rPr><w:t>hello</w:t></w:r>
+                    <w:r><w:t xml:space="preserve">, world</w:t></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="{pg_w}" w:h="7200"/><w:pgMar w:top="360" w:right="720" w:bottom="360" w:left="720"/></w:sectPr>
+            </w:body></w:document>"#
+        );
+        let l2 = layout_document_full(
+            &crate::tests::build_test_pkg(&doc2, &styles, &settings, None, None),
+            &measurer,
+            None,
+            &LayoutOptions::default(),
+        )
+        .expect("layout case 2");
+        let BlockBox::Paragraph(p2) = &l2.pages[0].columns[0].blocks[0] else {
+            panic!("expected p2");
+        };
+        if p2.lines.len() >= 2 {
+            let split = p2.lines[1].utf16_start as usize;
+            assert_ne!(
+                text2[split..].chars().next(),
+                Some(','),
+                "pg_w={pg_w}: must never orphan `,` at start of line 2 (l2=`{}`)",
+                &text2[split..]
+            );
+        }
+    }
+}

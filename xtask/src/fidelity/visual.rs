@@ -550,14 +550,23 @@ pub(crate) fn compare_rendered_pages_with_budget(
     mut remaining_diff_budget: Option<&mut usize>,
 ) -> Result<VisualComparison, String> {
     let baseline_has_blank_page = base_pages.iter().any(is_blank_page);
-    let baseline_render_suspect = base_pages.iter().enumerate().any(|(idx, img)| {
-        is_blank_page(img)
-            && !base_texts
-                .get(idx)
-                .map(|s| s.trim())
-                .unwrap_or("")
-                .is_empty()
-    });
+    let mut nonempty_text_pages = 0usize;
+    let mut blank_nonempty_text_pages = 0usize;
+    for (idx, img) in base_pages.iter().enumerate() {
+        let has_text = !base_texts
+            .get(idx)
+            .map(|s| s.trim())
+            .unwrap_or("")
+            .is_empty();
+        if has_text {
+            nonempty_text_pages += 1;
+            if is_blank_page(img) {
+                blank_nonempty_text_pages += 1;
+            }
+        }
+    }
+    let baseline_render_suspect =
+        nonempty_text_pages > 0 && blank_nonempty_text_pages == nonempty_text_pages;
     let page_count_match = base_pages.len() == rt_pages.len();
     let common = base_pages.len().min(rt_pages.len());
 
@@ -567,7 +576,7 @@ pub(crate) fn compare_rendered_pages_with_budget(
     let mut max_pixel_diff_pct: f64 = 0.0;
     let mut min_text_similarity: f64 = if common == 0 { 0.0 } else { 1.0 };
     let mut all_text_match = page_count_match;
-    let mut page_sizes_match = page_count_match;
+    let mut page_sizes_match = common > 0;
     let mut zero_text_pages = 0usize;
 
     for idx in 0..common {

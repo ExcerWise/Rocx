@@ -119,7 +119,7 @@ fn verify_table_row_height_roundtrip_and_undo(s: &mut EditorSession) {
         String::from_utf8(rocx_store::serialize_ooxml_part(s.package().main_part()).unwrap())
             .unwrap();
     assert!(
-        xml_exact.contains(r#"<w:trHeight w:hRule="exact" w:val="720"/>"#),
+        xml_exact.contains(r#"<w:trHeight w:val="720" w:hRule="exact"/>"#),
         "{xml_exact}"
     );
 
@@ -133,7 +133,7 @@ fn verify_table_row_height_roundtrip_and_undo(s: &mut EditorSession) {
         String::from_utf8(rocx_store::serialize_ooxml_part(s.package().main_part()).unwrap())
             .unwrap();
     assert!(
-        xml_at_least.contains(r#"<w:trHeight w:hRule="atLeast" w:val="900"/>"#),
+        xml_at_least.contains(r#"<w:trHeight w:val="900" w:hRule="atLeast"/>"#),
         "{xml_at_least}"
     );
 
@@ -147,7 +147,7 @@ fn verify_table_row_height_roundtrip_and_undo(s: &mut EditorSession) {
         String::from_utf8(rocx_store::serialize_ooxml_part(s.package().main_part()).unwrap())
             .unwrap();
     assert!(
-        xml_auto.contains(r#"<w:trHeight w:hRule="auto" w:val="480"/>"#),
+        xml_auto.contains(r#"<w:trHeight w:val="480" w:hRule="auto"/>"#),
         "{xml_auto}"
     );
     assert!(exec(s, "table.rowHeight", json!({})).is_err());

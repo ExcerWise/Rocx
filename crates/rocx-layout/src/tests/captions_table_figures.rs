@@ -603,3 +603,102 @@ fn positional_tab_aligns_right_center_and_dot_leader() {
         "expected center-aligned ptab midpoint near 306pt, got {mid_x}"
     );
 }
+
+#[test]
+fn empty_synthesized_toc_preserves_cached_entries_when_no_headings_match() {
+    let styles = format!(
+        r#"<w:styles xmlns:w="{WML_NS}">
+                <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+                    <w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr>
+                </w:style>
+                <w:style w:type="paragraph" w:styleId="TOC1">
+                    <w:name w:val="toc 1"/>
+                    <w:basedOn w:val="Normal"/>
+                </w:style>
+            </w:styles>"#
+    );
+    let settings = format!(r#"<w:settings xmlns:w="{WML_NS}"/>"#);
+    let measurer = bundled_measurer();
+
+    // Multi-paragraph TOC with cached text and zero headings in the document.
+    let doc_multi = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                    <w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r>
+                    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                </w:p>
+                <w:p>
+                    <w:pPr><w:pStyle w:val="TOC1"/></w:pPr>
+                    <w:r><w:t>Cached Appendix Entry</w:t></w:r>
+                    <w:r><w:tab/></w:r>
+                    <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                    <w:r><w:instrText xml:space="preserve"> PAGEREF _MissingTocBm \h </w:instrText></w:r>
+                    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                    <w:r><w:t>48</w:t></w:r>
+                    <w:r><w:fldChar w:fldCharType="end"/></w:r>
+                </w:p>
+                <w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+    );
+    let pkg_multi = build_test_pkg(&doc_multi, &styles, &settings, None, None);
+    let lay_multi =
+        crate::layout_document_full(&pkg_multi, &measurer, None, &crate::LayoutOptions::default())
+            .expect("cached multi-para TOC layout");
+    let has_visible_run = collect_paragraphs(&lay_multi, 0)
+        .iter()
+        .any(|p| p.lines.iter().any(|l| !l.runs.is_empty()));
+    assert!(
+        has_visible_run,
+        "cached TOC paragraphs must not be wiped when 0 headings match"
+    );
+
+    // Single-paragraph Table of Figures (`TOC \c "Figure"`) with cached text and 0 captions.
+    let doc_tof = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                    <w:r><w:instrText xml:space="preserve"> TOC \h \z \c "Figure" </w:instrText></w:r>
+                    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                    <w:r><w:t>Figure 1 - Cached caption</w:t></w:r>
+                    <w:r><w:fldChar w:fldCharType="end"/></w:r>
+                </w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+    );
+    let pkg_tof = build_test_pkg(&doc_tof, &styles, &settings, None, None);
+    let lay_tof =
+        crate::layout_document_full(&pkg_tof, &measurer, None, &crate::LayoutOptions::default())
+            .expect("cached TOF layout");
+    let tof_has_runs = collect_paragraphs(&lay_tof, 0)
+        .iter()
+        .any(|p| p.lines.iter().any(|l| !l.runs.is_empty()));
+    assert!(
+        tof_has_runs,
+        "cached Table of Figures entry must be preserved when 0 captions exist"
+    );
+
+    // Uncached empty TOC (`separate` immediately followed by `end`) still produces 0 TOC paragraphs.
+    let doc_empty = format!(
+        r#"<w:document xmlns:w="{WML_NS}"><w:body>
+                <w:p>
+                    <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+                    <w:r><w:instrText xml:space="preserve"> TOC \o "1-3" </w:instrText></w:r>
+                    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                    <w:r><w:fldChar w:fldCharType="end"/></w:r>
+                </w:p>
+                <w:p><w:r><w:t>After</w:t></w:r></w:p>
+                <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+            </w:body></w:document>"#
+    );
+    let pkg_empty = build_test_pkg(&doc_empty, &styles, &settings, None, None);
+    let lay_empty =
+        crate::layout_document_full(&pkg_empty, &measurer, None, &crate::LayoutOptions::default())
+            .expect("empty uncached TOC layout");
+    assert_eq!(
+        collect_paragraphs(&lay_empty, 0).len(),
+        1,
+        "uncached empty TOC must not emit a spurious blank paragraph"
+    );
+}

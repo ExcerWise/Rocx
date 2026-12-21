@@ -308,11 +308,15 @@ pub(crate) fn collect_text_break_candidates<'a>(
 }
 
 pub(super) fn next_immediate_text_atom(atoms: &[LineAtom]) -> Option<&TextAtom> {
-    for atom in atoms {
+    next_immediate_text_atom_with_idx(atoms).map(|(_, t)| t)
+}
+
+fn next_immediate_text_atom_with_idx(atoms: &[LineAtom]) -> Option<(usize, &TextAtom)> {
+    for (idx, atom) in atoms.iter().enumerate() {
         match atom {
             LineAtom::Hidden(_) | LineAtom::SoftHyphen(_) | LineAtom::BidiControl(_) => continue,
             LineAtom::Text(nt) if nt.text.is_empty() => continue,
-            LineAtom::Text(nt) => return Some(nt),
+            LineAtom::Text(nt) => return Some((idx, nt)),
             _ => return None,
         }
     }
@@ -415,86 +419,200 @@ pub(super) fn apply_split_outcome(
     })
 }
 
+fn is_cross_atom_break_forbidden(
+    ctx: &LineBuildCtx<'_>,
+    prev_text: &str,
+    prev_style: &ResolvedRunStyle,
+    next_text: &str,
+    next_style: &ResolvedRunStyle,
+) -> bool {
+    let Some(last_ch) = prev_text.chars().next_back() else {
+        return false;
+    };
+    let Some(next_ch) = next_text.chars().next() else {
+        return false;
+    };
+    if is_asian_break_rules_active(ctx)
+        && is_kinsoku_break_forbidden(ctx, last_ch, prev_style, next_ch, next_style)
+    {
+        return true;
+    }
+    if last_ch.is_whitespace() || next_ch.is_whitespace() {
+        return false;
+    }
+    if !is_asian_break_rules_active(ctx)
+        && is_cjk_kinsoku_candidate_char(last_ch)
+        && is_cjk_kinsoku_candidate_char(next_ch)
+        && !is_kinsoku_break_forbidden(ctx, last_ch, prev_style, next_ch, next_style)
+    {
+        return false;
+    }
+    let left_start = prev_text
+        .char_indices()
+        .rev()
+        .nth(3)
+        .map_or(0, |(idx, _)| idx);
+    let left = &prev_text[left_start..];
+    let right_end = next_text
+        .char_indices()
+        .nth(4)
+        .map_or(next_text.len(), |(idx, _)| idx);
+    let right = &next_text[..right_end];
+    let boundary = left.len();
+    let mut joined = String::with_capacity(boundary + right.len());
+    joined.push_str(left);
+    joined.push_str(right);
+    if !linebreaks(&joined).any(|(b, _)| b == boundary) {
+        return true;
+    }
+    let word97 = ctx
+        .compat
+        .applies(CompatibilityRule::UseWord97LineBreakRules);
+    ctx.para_style.word_wrap() && !word97 && is_mid_hangul_word_break(&joined, boundary)
+}
+
 pub(super) fn peek_cross_atom_kinsoku_split(
     ctx: &LineBuildCtx<'_>,
     work: &[LineAtom],
     atom_idx: usize,
     txt: &TextAtom,
     (used_before, fit_w, avail): (f64, f64, f64),
+    cur_has_visible: bool,
+    prev_text_end: Option<&(char, ResolvedRunStyle)>,
 ) -> Result<Option<SplitTextOutcome>, LayoutError> {
-    if !is_asian_break_rules_active(ctx) || txt.text.chars().count() < 2 {
+    if txt.text.is_empty() {
         return Ok(None);
     }
-    let Some(next_txt) = next_immediate_text_atom(&work[atom_idx + 1..]) else {
-        return Ok(None);
-    };
-    let Some(last_ch) = txt.text.chars().next_back() else {
-        return Ok(None);
-    };
-    let Some(next_ch) = next_txt.text.chars().next() else {
-        return Ok(None);
-    };
-    if !is_kinsoku_break_forbidden(ctx, last_ch, &txt.style, next_ch, &next_txt.style) {
+    let wrap_trail = ctx.compat.applies(CompatibilityRule::WrapTrailSpaces);
+    let mut chain_w = 0.0;
+    let mut prev_t: &TextAtom = txt;
+    let mut scan_idx = atom_idx + 1;
+    let mut glued_steps = 0usize;
+    let mut fits_glued = true;
+
+    while glued_steps < 8 {
+        let Some((rel_next, next_txt)) = next_immediate_text_atom_with_idx(&work[scan_idx..])
+        else {
+            break;
+        };
+        if !is_cross_atom_break_forbidden(
+            ctx,
+            &prev_t.text,
+            &prev_t.style,
+            &next_txt.text,
+            &next_txt.style,
+        ) {
+            break;
+        }
+        let Some(last_ch) = prev_t.text.chars().next_back() else {
+            break;
+        };
+        let Some(next_ch) = next_txt.text.chars().next() else {
+            break;
+        };
+        let gap = cjk_boundary_gap(
+            last_ch,
+            &prev_t.style,
+            next_ch,
+            &next_txt.style,
+            ctx.para_style,
+            ctx.compat,
+            ctx.char_grid.grid_type,
+        );
+        let next_cands = collect_text_break_candidates(ctx, &next_txt.text, |_| &next_txt.style);
+        let next_first_end = next_cands.first().copied().unwrap_or(next_txt.text.len());
+        let next_first_raw = &next_txt.text[..next_first_end];
+        let next_first_slice = if wrap_trail {
+            next_first_raw
+        } else {
+            next_first_raw.trim_end_matches(' ')
+        };
+        let next_first_w = measure_text_advance(ctx, next_first_slice, &next_txt.style)?;
+        let candidate_used = used_before + fit_w + chain_w + gap;
+        let next_fits = candidate_used + next_first_w <= avail + 1e-6
+            || (next_first_end == next_txt.text.len()
+                && atom_fits_with_overflow_punct(
+                    ctx,
+                    next_txt,
+                    candidate_used,
+                    next_first_w,
+                    avail,
+                )?);
+        if !next_fits {
+            fits_glued = false;
+            break;
+        }
+        if !next_cands.is_empty() {
+            break;
+        }
+        let next_full_w = measure_text_advance(ctx, &next_txt.text, &next_txt.style)?;
+        chain_w += gap + next_full_w;
+        prev_t = next_txt;
+        scan_idx += rel_next + 1;
+        glued_steps += 1;
+    }
+
+    if fits_glued {
         return Ok(None);
     }
-    let gap = cjk_boundary_gap(
-        last_ch,
-        &txt.style,
-        next_ch,
-        &next_txt.style,
-        ctx.para_style,
-        ctx.compat,
-        ctx.char_grid.grid_type,
-    );
-    let rem_after = (avail - used_before - fit_w - gap).max(0.0);
-    let next_cands = collect_text_break_candidates(ctx, &next_txt.text, |_| &next_txt.style);
-    let next_first_end = next_cands.first().copied().unwrap_or(next_txt.text.len());
-    let next_first_slice = &next_txt.text[..next_first_end];
-    let next_first_w = measure_text_advance(ctx, next_first_slice, &next_txt.style)?;
-    let next_fits = next_first_w <= rem_after + 1e-6
-        || (next_first_end == next_txt.text.len()
-            && atom_fits_with_overflow_punct(
-                ctx,
-                next_txt,
-                used_before + fit_w + gap,
-                next_first_w,
-                avail,
-            )?);
-    if next_fits {
-        return Ok(None);
-    }
+
     let cur_cands = collect_text_break_candidates(ctx, &txt.text, |_| &txt.style);
-    let Some(split_at) = cur_cands.last().copied() else {
-        return Ok(None);
-    };
-    let head_str = &txt.text[..split_at];
-    let tail_str = &txt.text[split_at..];
-    let head_u16 = head_str.encode_utf16().count() as u32;
-    let tail_u16 = tail_str.encode_utf16().count() as u32;
-    Ok(Some(SplitTextOutcome {
-        head: Some(TextAtom {
-            node_id: txt.node_id,
-            text: head_str.to_owned(),
-            utf16_start: txt.utf16_start,
-            utf16_len: head_u16.min(txt.utf16_len),
-            style: txt.style.clone(),
-            hyperlink: txt.hyperlink.clone(),
-            kind: txt.kind,
-            revision_decoration: txt.revision_decoration,
-        }),
-        synthetic_hyphen: None,
-        tail: Some(TextAtom {
-            node_id: txt.node_id,
-            text: tail_str.to_owned(),
-            utf16_start: txt.utf16_start.saturating_add(head_u16),
-            utf16_len: tail_u16,
-            style: txt.style.clone(),
-            hyperlink: txt.hyperlink.clone(),
-            kind: txt.kind,
-            revision_decoration: txt.revision_decoration,
-        }),
-        had_emergency_break: false,
-    }))
+    if let Some(split_at) = cur_cands.last().copied() {
+        let head_str = &txt.text[..split_at];
+        let tail_str = &txt.text[split_at..];
+        let head_u16 = head_str.encode_utf16().count() as u32;
+        let tail_u16 = tail_str.encode_utf16().count() as u32;
+        return Ok(Some(SplitTextOutcome {
+            head: Some(TextAtom {
+                node_id: txt.node_id,
+                text: head_str.to_owned(),
+                utf16_start: txt.utf16_start,
+                utf16_len: head_u16.min(txt.utf16_len),
+                style: txt.style.clone(),
+                hyperlink: txt.hyperlink.clone(),
+                kind: txt.kind,
+                revision_decoration: txt.revision_decoration,
+            }),
+            synthetic_hyphen: None,
+            tail: Some(TextAtom {
+                node_id: txt.node_id,
+                text: tail_str.to_owned(),
+                utf16_start: txt.utf16_start.saturating_add(head_u16),
+                utf16_len: tail_u16,
+                style: txt.style.clone(),
+                hyperlink: txt.hyperlink.clone(),
+                kind: txt.kind,
+                revision_decoration: txt.revision_decoration,
+            }),
+            had_emergency_break: false,
+        }));
+    }
+
+    if cur_has_visible {
+        let can_break_before = match prev_text_end {
+            None => true,
+            Some((pc, ps)) => {
+                let mut buf = [0u8; 4];
+                !is_cross_atom_break_forbidden(
+                    ctx,
+                    pc.encode_utf8(&mut buf),
+                    ps,
+                    &txt.text,
+                    &txt.style,
+                )
+            }
+        };
+        if can_break_before {
+            return Ok(Some(SplitTextOutcome {
+                head: None,
+                synthetic_hyphen: None,
+                tail: Some(txt.clone()),
+                had_emergency_break: false,
+            }));
+        }
+    }
+
+    Ok(None)
 }
 
 pub(super) fn scan_linebreaks_for_split(

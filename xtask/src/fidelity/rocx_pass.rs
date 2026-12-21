@@ -73,6 +73,8 @@ pub struct RocxPassRequest<'a> {
     pub work_dir: &'a Path,
     pub log_dir: &'a Path,
     pub timeout: Duration,
+    /// Optional fallback paper size (`"letter"` or `"a4"`) when sections omit `w:pgSz`.
+    pub default_paper: Option<&'a str>,
 }
 
 /// Executes the Rocx pass (`noop`, `dirty`, or `parity`) for `req`.
@@ -240,7 +242,7 @@ fn pdf_export_args(req: &RocxPassRequest<'_>, abs_in: &Path, out_pdf: &Path) -> 
         OsString::from("--markup-mode"),
         OsString::from("all"),
         OsString::from("--default-paper"),
-        OsString::from(host_default_paper()),
+        OsString::from(req.default_paper.unwrap_or_else(|| host_default_paper())),
     ]);
     if req.ext == "dotx" {
         args.push(OsString::from("--template-mode"));
@@ -297,12 +299,32 @@ fn first_non_empty<'a>(primary: &'a str, fallback: &'a str) -> &'a str {
 }
 
 fn absolutize(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_path_buf();
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    normalize_lexical_path(&joined)
+}
+
+pub(crate) fn normalize_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
     }
-    env::current_dir()
-        .map(|cwd| cwd.join(path))
-        .unwrap_or_else(|_| path.to_path_buf())
+    out
 }
 
 fn host_default_paper() -> &'static str {

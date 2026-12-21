@@ -96,30 +96,30 @@ pub(super) fn write_rtf_list_tables(cat: &RtfExportCatalog<'_>, out: &mut String
 }
 
 pub(super) fn write_rtf_info(meta: &PackageMetadata, out: &mut String) {
-    if meta.title.is_none()
-        && meta.author.is_none()
-        && meta.subject.is_none()
-        && meta.keywords.is_none()
-    {
+    let title = meta.title.as_deref().filter(|s| !s.is_empty());
+    let author = meta.author.as_deref().filter(|s| !s.is_empty());
+    let subject = meta.subject.as_deref().filter(|s| !s.is_empty());
+    let keywords = meta.keywords.as_deref().filter(|s| !s.is_empty());
+    if title.is_none() && author.is_none() && subject.is_none() && keywords.is_none() {
         return;
     }
     out.push_str("{\\info");
-    if let Some(t) = &meta.title {
+    if let Some(t) = title {
         out.push_str("{\\title ");
         push_rtf_escaped_text(t, out);
         out.push('}');
     }
-    if let Some(a) = &meta.author {
+    if let Some(a) = author {
         out.push_str("{\\author ");
         push_rtf_escaped_text(a, out);
         out.push('}');
     }
-    if let Some(s) = &meta.subject {
+    if let Some(s) = subject {
         out.push_str("{\\subject ");
         push_rtf_escaped_text(s, out);
         out.push('}');
     }
-    if let Some(k) = &meta.keywords {
+    if let Some(k) = keywords {
         out.push_str("{\\keywords ");
         push_rtf_escaped_text(k, out);
         out.push('}');

@@ -410,7 +410,7 @@ fn r6_set_run_properties_accepts_and_preserves_rstyle_and_tab_alignment_num() {
     .unwrap();
     assert!(xml.contains(r#"<w:rStyle w:val="Emphasis"/>"#));
     assert!(xml.contains(r#"<w:b/>"#));
-    assert!(xml.contains(r#"<w:tab w:pos="1440" w:val="num"/>"#));
+    assert!(xml.contains(r#"<w:tab w:val="num" w:pos="1440"/>"#));
 }
 
 #[test]

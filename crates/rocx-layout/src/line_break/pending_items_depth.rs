@@ -1,14 +1,15 @@
 use super::{
-    ActiveColumnPage, Arc, BTreeMap, BTreeSet, BuildParagraphInput, CharGridSpec,
+    ActiveColumnPage, Arc, BTreeMap, BTreeSet, BlockBox, BuildParagraphInput, CharGridSpec,
     CompatibilityRule, DocumentFieldDeps, FieldEvalCtx, FieldEvalRuntime, FieldSettlementState,
-    FlowBuildContext, HeaderFooterCatalog, HfFramePageGeom, HfUnboundedStoryResult, InlineToken,
-    LayoutError, LayoutOptions, LineSpacingRule, MAX_TABLE_DEPTH, MarkupFilter, MarkupViewMode,
-    NodeId, NodeKind, NumberFormat, NumberingResolver, OoxmlElement, OoxmlNode, OoxmlPackage,
-    PackageMetadata, PaginationCursor, ParagraphPageInfo, ParagraphProofRun, PendingSectionItem,
-    PrewalkedBlock, PrewalkedSection, ResolvedInlinePiece, ResolvedParagraphStyle, SectionSpec,
-    StoryBlock, StoryFragmentOpts, StoryTable, TablePassServices, TextDirection,
-    UnboundedStoryResult, VerticalLayoutMode, WalkedParagraph, advance_paragraph_marker,
-    build_paragraph_lines, collect_ref_targets_from_tokens, collect_style_catalog_meta,
+    FlowBuildContext, FlowReadEnv, HeaderFooterCatalog, HfFramePageGeom, HfUnboundedStoryResult,
+    InlineToken, LayoutError, LayoutOptions, LineSpacingRule, MAX_TABLE_DEPTH, MarkupFilter,
+    MarkupViewMode, NodeId, NodeKind, NoteMarkContext, NumberFormat, NumberingResolver,
+    OoxmlElement, OoxmlNode, OoxmlPackage, PackageMetadata, PaginationCursor, ParagraphPageInfo,
+    ParagraphProofRun, PartId, PendingSectionItem, PrewalkedBlock, PrewalkedSection,
+    ResolvedInlinePiece, ResolvedParagraphStyle, SectionSpec, StoryBlock, StoryFragmentOpts,
+    StoryTable, TablePassServices, TextDirection, UnboundedStoryResult, VerticalLayoutMode,
+    WalkedParagraph, advance_paragraph_marker, build_paragraph_lines,
+    collect_ref_targets_from_tokens, collect_style_catalog_meta,
     collect_table_cells_with_scope_for_scan, compute_blocked_ref_bookmarks,
     drop_cap_ref_body_line_h, hf_frame_group_end, paginate_subdocument_item,
     paginate_table_across_pages, place_hf_floating_table, place_hf_frame_group,
@@ -522,6 +523,48 @@ pub(crate) fn layout_story_blocks_unbounded_with_frames(
         frame_anchors: out.frame_anchors,
         float_tables: out.float_tables,
     })
+}
+
+/// Lays out `<w:txbxContent>` blocks for floating shapes anchored in headers or footers.
+pub(crate) fn layout_hf_textbox_content(
+    txbx_content: &OoxmlElement,
+    part_id: &PartId,
+    params: crate::drawing::TextboxLayoutParams,
+    page_info: &ParagraphPageInfo,
+    settlement: &FieldSettlementState,
+    is_pass_two: bool,
+    read: FlowReadEnv<'_>,
+) -> Vec<BlockBox> {
+    let (story_blocks, _) = crate::walker::walk_story_blocks_for_mode(
+        part_id,
+        txbx_content,
+        read.options.markup_mode,
+        &read.options.markup_filter,
+    );
+    let mut local_proof = Vec::new();
+    let mut flow_ctx = FlowBuildContext {
+        read,
+        proof_chunks: &mut local_proof,
+        comment_spans: None,
+    };
+    layout_story_blocks_unbounded_with_depth(
+        &story_blocks,
+        StoryFragmentOpts {
+            part_id,
+            col_width: params.inner_w,
+            page_info,
+            settlement,
+            is_pass_two,
+            note_ctx: NoteMarkContext::default(),
+            vertical_mode: params.vert_mode,
+            font_scale: params.font_scale,
+            ln_spc_reduction: params.ln_spc_reduction,
+        },
+        &mut flow_ctx,
+        params.next_depth,
+        None,
+    )
+    .map_or_else(|_| Vec::new(), |out| out.blocks)
 }
 
 pub(super) fn layout_story_blocks_unbounded_with_depth(

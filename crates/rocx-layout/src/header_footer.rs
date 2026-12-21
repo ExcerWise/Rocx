@@ -24,7 +24,7 @@ use crate::fields::{FieldSettlementState, ParagraphPageInfo};
 use crate::limits::MAX_HEADER_FOOTER_PARTS;
 use crate::line_break::{
     FlowBuildContext, FlowReadEnv, FrameAnchorEntry, HfFloatingTableEntry, HfFramePageGeom,
-    LayoutOptions, NoteMarkContext, ProofChunkSpec, StoryFragmentOpts,
+    LayoutOptions, NoteMarkContext, ProofChunkSpec, StoryFragmentOpts, layout_hf_textbox_content,
     layout_story_blocks_unbounded_with_frames,
 };
 use crate::model::{
@@ -94,6 +94,7 @@ pub(crate) enum ExtractedWatermark {
 pub(crate) struct ParsedHfAnchor {
     pub(crate) para_id: NodeId,
     pub(crate) in_table_cell: bool,
+    pub(crate) drawing_el: Option<Arc<OoxmlElement>>,
     pub(crate) parsed: ParsedAnchoredDrawing,
 }
 

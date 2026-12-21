@@ -3,7 +3,8 @@ use std::io::{Cursor, Read};
 
 use rocx_contracts::ResourceLimits;
 use rocx_store::{
-    OoxmlPackage, canonical_ooxml_hash, diff_semantic_digests, semantic_digest,
+    EXECUTABLE_BLOCKLIST_EXTENSIONS, MAX_EMBEDDED_OBJECT_BYTES, OoxmlPackage, canonical_ooxml_hash,
+    diff_semantic_digests, has_executable_magic_bytes, semantic_digest,
     validate_package_invariants,
 };
 use serde::{Deserialize, Serialize};
@@ -64,16 +65,19 @@ pub fn compare_zip_parts(orig_bytes: &[u8], rt_bytes: &[u8]) -> Result<ZipRetent
     let mut changed_media_parts = Vec::new();
     let mut lost_extension_parts = Vec::new();
 
-    for (name, orig_hash) in &orig_map {
+    for (name, orig_entry) in &orig_map {
         match rt_map.get(name) {
             None => {
+                if is_orphaned_orig_rels(name, &orig_map) || orig_entry.expected_sanitized_ole {
+                    continue;
+                }
                 missing_parts.push(name.clone());
                 if is_extension_part(name) {
                     lost_extension_parts.push(name.clone());
                 }
             }
-            Some(rt_hash) => {
-                if is_media_part(name) && orig_hash != rt_hash {
+            Some(rt_entry) => {
+                if is_media_part(name) && orig_entry.sha256 != rt_entry.sha256 {
                     changed_media_parts.push(name.clone());
                 }
             }
@@ -96,7 +100,12 @@ pub fn compare_zip_parts(orig_bytes: &[u8], rt_bytes: &[u8]) -> Result<ZipRetent
     })
 }
 
-fn hash_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, [u8; 32]>, String> {
+struct ZipEntrySummary {
+    sha256: [u8; 32],
+    expected_sanitized_ole: bool,
+}
+
+fn hash_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, ZipEntrySummary>, String> {
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|err| format!("open zip failed: {err}"))?;
     let mut map = BTreeMap::new();
@@ -115,10 +124,70 @@ fn hash_zip_entries(bytes: &[u8]) -> Result<BTreeMap<String, [u8; 32]>, String> 
         entry
             .read_to_end(&mut buf)
             .map_err(|err| format!("read zip bytes `{name}`: {err}"))?;
-        let digest: [u8; 32] = Sha256::digest(&buf).into();
-        map.insert(name, digest);
+        let expected_sanitized_ole = is_expected_sanitized_ole(&name, &buf);
+        let sha256: [u8; 32] = Sha256::digest(&buf).into();
+        map.insert(
+            name,
+            ZipEntrySummary {
+                sha256,
+                expected_sanitized_ole,
+            },
+        );
     }
     Ok(map)
+}
+
+/// Returns true when `rocx-sandbox`'s OLE security policy unconditionally strips this embedding
+/// part on import (empty payload, > `MAX_EMBEDDED_OBJECT_BYTES`, executable magic bytes, or
+/// blocklisted executable/script extension).
+pub(crate) fn is_expected_sanitized_ole(name: &str, bytes: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if !lower.starts_with("word/embeddings/") {
+        return false;
+    }
+    if bytes.is_empty()
+        || bytes.len() > MAX_EMBEDDED_OBJECT_BYTES
+        || has_executable_magic_bytes(bytes)
+    {
+        return true;
+    }
+    let leaf = lower.rsplit_once('/').map_or(lower.as_str(), |(_, f)| f);
+    let ext = leaf.rsplit_once('.').map_or("", |(_, e)| e);
+    EXECUTABLE_BLOCKLIST_EXTENSIONS.contains(&ext)
+}
+
+fn is_orphaned_orig_rels(name: &str, orig_map: &BTreeMap<String, ZipEntrySummary>) -> bool {
+    let Some(owner) = rels_owner_path(name) else {
+        return false;
+    };
+    !orig_map
+        .keys()
+        .any(|existing| existing.eq_ignore_ascii_case(&owner))
+}
+
+fn rels_owner_path(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    if lower == "_rels/.rels" || !lower.ends_with(".rels") {
+        return None;
+    }
+    if let Some(idx) = lower.rfind("/_rels/") {
+        let dir = &name[..idx];
+        let file_rels = &name[idx + "/_rels/".len()..];
+        let owner_file = &file_rels[..file_rels.len() - ".rels".len()];
+        if owner_file.is_empty() {
+            return None;
+        }
+        return Some(format!("{dir}/{owner_file}"));
+    }
+    if lower.starts_with("_rels/") {
+        let file_rels = &name["_rels/".len()..];
+        let owner_file = &file_rels[..file_rels.len() - ".rels".len()];
+        if owner_file.is_empty() {
+            return None;
+        }
+        return Some(owner_file.to_owned());
+    }
+    None
 }
 
 fn is_media_part(name: &str) -> bool {

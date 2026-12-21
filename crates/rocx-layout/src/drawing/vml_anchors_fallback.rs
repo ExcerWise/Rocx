@@ -571,7 +571,7 @@ pub(super) fn parse_anchored_vml_pict<'a, 'b>(
         coord_v: vml.coord_v,
         behind_doc: vml.behind_doc,
         allow_overlap: true,
-        layout_in_cell: false,
+        layout_in_cell: vml.layout_in_cell,
         wrap_kind: vml.wrap_kind,
         wrap_text: DrawingWrapText::BothSides,
         wrap_dist: DrawingWrapPaddingPt::default(),
