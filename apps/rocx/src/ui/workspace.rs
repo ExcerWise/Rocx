@@ -64,6 +64,13 @@ impl AppWorkspaceView {
         });
         let help_reg = self.help_registry_if_active();
         let mini_overlay = if self.mini_toolbar.visible {
+            let mini_font_size_input = self.ensure_and_sync_font_size_input(
+                true,
+                overlay_args.caret_formatting.font_size_pt,
+                window,
+                cx,
+            );
+            let on_set_border_style = Self::make_border_style_setter(&overlay_args.weak);
             let w_styles = overlay_args.weak.clone();
             let live_preview_cb = Self::live_preview_dispatcher_for_weak(&overlay_args.weak);
             Some(render_floating_mini_toolbar(
@@ -73,6 +80,8 @@ impl AppWorkspaceView {
                     fonts: &self.font_catalog,
                     styles: &self.style_catalog,
                     caret_formatting: overlay_args.caret_formatting,
+                    font_size_input: Some(&mini_font_size_input),
+                    on_set_border_style: Some(on_set_border_style),
                     reviewers: self.review_ui_cache.reviewers(),
                     author_colors: self.review_ui_cache.author_colors(),
                     tokens: overlay_args.chrome_tokens,

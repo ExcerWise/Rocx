@@ -122,6 +122,13 @@ pub(super) fn execute_canvas_command_on_workspace(
     if req.command.as_str() == "edit.paste" && !inject_os_clipboard_if_needed(ws, &mut req, cx) {
         return false;
     }
+    let is_zoom = super::viewport_geometry::is_zoom_command_id(req.command.as_str());
+    let zoom_before = ws.state.session.zoom();
+    let zoom_anchors = if is_zoom {
+        ws.capture_zoom_anchors()
+    } else {
+        (None, None)
+    };
     let outcome = match ws.state.session.execute_command(req.clone()) {
         Ok(outcome) => outcome,
         Err(err) => {
@@ -153,7 +160,11 @@ pub(super) fn execute_canvas_command_on_workspace(
         ws.state.sync_chrome_from_session();
         ws.invalidate_document_caches();
     }
-    if outcome.changed
+    if is_zoom {
+        if (ws.state.session.zoom() - zoom_before).abs() > f64::EPSILON {
+            ws.restore_zoom_anchors(zoom_anchors);
+        }
+    } else if outcome.changed
         || matches!(
             req.command.as_str(),
             "edit.moveCaret" | "form.nextField" | "form.prevField"

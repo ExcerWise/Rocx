@@ -220,12 +220,13 @@ mod font_toggle_row;
 pub(super) use self::font_toggle_row::border_style_options;
 use self::font_toggle_row::render_border_style_pills;
 #[cfg(test)]
-pub(crate) use self::font_toggle_row::{
-    border_style_stroke_pattern, line_stroke_geometry, underline_stroke_pattern,
+pub(crate) use self::font_toggle_row::{line_stroke_geometry, underline_stroke_pattern};
+pub(in crate::ui) use self::font_toggle_row::{
+    border_style_stroke_pattern, painted_stroke_option_pill,
 };
 use self::font_toggle_row::{
     build_font_effects_row, build_font_stylistic_sets_grid, build_font_toggle_row,
-    build_font_variable_axes_section, build_underline_selector, painted_stroke_option_pill,
+    build_font_variable_axes_section, build_underline_selector,
     render_border_width_preset_dropdown,
 };
 pub(crate) use self::font_toggle_row::{

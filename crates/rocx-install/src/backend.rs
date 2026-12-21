@@ -110,12 +110,62 @@ pub struct UninstallOptions {
 /// Structured progress event emitted during installation or uninstallation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallProgressEvent {
-    /// Zero-based step index.
+    /// One-based step index.
     pub step: u8,
     /// Total number of steps.
     pub total_steps: u8,
     /// Human-readable phase summary.
     pub message: String,
+    /// Optional active item detail (for example a relative file path).
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Optional number of items completed in the current step.
+    #[serde(default)]
+    pub items_done: Option<u64>,
+    /// Optional total number of items in the current step.
+    #[serde(default)]
+    pub items_total: Option<u64>,
+}
+
+impl InstallProgressEvent {
+    /// Creates a phase-level progress event with no item breakdown.
+    #[must_use]
+    pub fn phase(step: u8, total_steps: u8, message: impl Into<String>) -> Self {
+        Self {
+            step,
+            total_steps,
+            message: message.into(),
+            detail: None,
+            items_done: None,
+            items_total: None,
+        }
+    }
+
+    /// Attaches intra-phase item progress and detail text to this event.
+    #[must_use]
+    pub fn with_item_progress(mut self, done: u64, total: u64, detail: impl Into<String>) -> Self {
+        self.items_done = Some(done);
+        self.items_total = Some(total);
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// Computes combined phase and intra-phase progress clamped to `0.0..=1.0`.
+    #[must_use]
+    pub fn fraction(&self) -> f32 {
+        if self.total_steps == 0 {
+            return 0.0;
+        }
+        let total_steps = f32::from(self.total_steps);
+        let phase_base = f32::from(self.step.saturating_sub(1)) / total_steps;
+        let intra = match (self.items_done, self.items_total) {
+            (Some(done), Some(total)) if total > 0 => {
+                (done.min(total) as f32 / total as f32) / total_steps
+            }
+            _ => 0.0,
+        };
+        (phase_base + intra).clamp(0.0, 1.0)
+    }
 }
 
 /// Outcome returned by [`SystemBackend::apply_associations`].
@@ -277,4 +327,73 @@ pub trait SystemBackend: Send + Sync {
 
     /// Schedules deletion of the currently running installer binary after process exit.
     fn schedule_self_delete(&self, path: &Path) -> Result<(), InstallError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InstallProgressEvent;
+
+    #[test]
+    fn progress_event_phase_and_item_helpers_set_fields() {
+        let ev = InstallProgressEvent::phase(2, 5, "Installing files")
+            .with_item_progress(3, 6, "bin/rocx.exe");
+        assert_eq!(ev.step, 2);
+        assert_eq!(ev.total_steps, 5);
+        assert_eq!(ev.message, "Installing files");
+        assert_eq!(ev.items_done, Some(3));
+        assert_eq!(ev.items_total, Some(6));
+        assert_eq!(ev.detail.as_deref(), Some("bin/rocx.exe"));
+    }
+
+    #[test]
+    fn progress_event_fraction_combines_phase_and_intra_phase_progress() {
+        let start = InstallProgressEvent::phase(1, 5, "Preparing");
+        assert!((start.fraction() - 0.0).abs() < 1e-6);
+
+        let mid_step_one = InstallProgressEvent::phase(1, 5, "Extracting")
+            .with_item_progress(2, 4, "a.exe");
+        assert!((mid_step_one.fraction() - 0.1).abs() < 1e-6);
+
+        let mid_step_two = InstallProgressEvent::phase(2, 5, "Installing")
+            .with_item_progress(1, 2, "b.exe");
+        assert!((mid_step_two.fraction() - 0.3).abs() < 1e-6);
+
+        let complete = InstallProgressEvent::phase(5, 5, "Done")
+            .with_item_progress(1, 1, "manifest.json");
+        assert!((complete.fraction() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn progress_event_fraction_handles_edge_cases() {
+        let zero_steps = InstallProgressEvent::phase(1, 0, "Unknown")
+            .with_item_progress(1, 1, "x");
+        assert_eq!(zero_steps.fraction(), 0.0);
+
+        let zero_step = InstallProgressEvent::phase(0, 4, "Init");
+        assert_eq!(zero_step.fraction(), 0.0);
+
+        let zero_total = InstallProgressEvent::phase(2, 4, "Copy")
+            .with_item_progress(5, 0, "x");
+        assert!((zero_total.fraction() - 0.25).abs() < 1e-6);
+
+        let overflow_done = InstallProgressEvent::phase(2, 4, "Copy")
+            .with_item_progress(99, 10, "x");
+        assert!((overflow_done.fraction() - 0.5).abs() < 1e-6);
+
+        let past_last_step = InstallProgressEvent::phase(9, 4, "Done");
+        assert_eq!(past_last_step.fraction(), 1.0);
+    }
+
+    #[test]
+    fn progress_event_serde_defaults_optional_fields() {
+        let legacy_json = r#"{"step":2,"total_steps":4,"message":"Working"}"#;
+        let parsed: InstallProgressEvent =
+            serde_json::from_str(legacy_json).expect("deserialize legacy progress event");
+        assert_eq!(parsed.step, 2);
+        assert_eq!(parsed.total_steps, 4);
+        assert_eq!(parsed.message, "Working");
+        assert_eq!(parsed.detail, None);
+        assert_eq!(parsed.items_done, None);
+        assert_eq!(parsed.items_total, None);
+    }
 }

@@ -1,5 +1,6 @@
 //! Desktop window state, active panels, modal dialog selectors, and dirty-close guards.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,15 +9,16 @@ use rocx_commands::{
     QAT_CUSTOMIZABLE_SLOTS, sanitize_qat_slots,
 };
 use rocx_contracts::{
-    CommandId, DocumentViewMode, EditorMode, GridConfig, PageSpreadMode, PaneDockSide,
+    CommandId, DocumentViewMode, EditorMode, GridConfig, NodeId, PageSpreadMode, PaneDockSide,
     SplitViewMode, UiScale, UiThemePreference,
 };
 use rocx_i18n::catalog;
+use rocx_layout::HighlightColor;
 use rocx_recovery::{DocumentId, RecoveryHandle};
 use rocx_sandbox::{RetryTier, SandboxFailureKind};
-use rocx_store::TemplateUpdateOutcome;
+use rocx_store::{StoryScope, TemplateUpdateOutcome};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::document_library::DocumentLibraryState;
 use crate::feature_groups::{FeatureGroup, FeatureVisibility};
@@ -285,6 +287,190 @@ impl SplitPaneFocus {
     }
 }
 
+/// Caret/selection location signature used to trigger caret-driven toolbar color overrides
+/// only when the user moves the caret or changes the selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaretColorSignature {
+    pub doc_id: DocumentId,
+    pub story: StoryScope,
+    pub anchor_paragraph_id: NodeId,
+    pub anchor_utf16_offset: u32,
+    pub focus_paragraph_id: NodeId,
+    pub focus_utf16_offset: u32,
+    pub is_collapsed: bool,
+}
+
+/// Ephemeral (non-persisted) session state tracking visual selection feedback and
+/// last-chosen payload for toolbar color split/dropdown buttons.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ToolbarColorFeedback {
+    slots: BTreeMap<&'static str, Option<u32>>,
+    last_selection_payload: BTreeMap<&'static str, Value>,
+    last_caret_signature: Option<CaretColorSignature>,
+}
+
+impl ToolbarColorFeedback {
+    /// Returns `true` when `slot_id` participates in toolbar color feedback tracking.
+    #[must_use]
+    pub fn is_color_slot(slot_id: &str) -> bool {
+        matches!(
+            slot_id,
+            "text.color"
+                | "text.highlight"
+                | "paragraph.shading"
+                | "table.cellFill"
+                | "shape.fillColor"
+                | "shape.outlineColor"
+                | "design.pageColor"
+        )
+    }
+
+    /// Returns the currently displayed RGB (`0xRRGGBB`) feedback fill for `slot_id`, if any.
+    #[must_use]
+    pub fn active_color(&self, slot_id: &str) -> Option<u32> {
+        self.slots.get(slot_id).copied().flatten()
+    }
+
+    /// Returns the last user-selected wire payload for `slot_id` during this session.
+    #[must_use]
+    pub fn last_payload(&self, slot_id: &str) -> Option<&Value> {
+        self.last_selection_payload.get(slot_id)
+    }
+
+    /// Records a user color selection (swatch click, `"More Colors..."`, or slot activation).
+    pub fn record_user_pick(&mut self, slot_id: &'static str, value: &Value) {
+        if !Self::is_color_slot(slot_id) {
+            return;
+        }
+        let rgb = parse_color_param_to_rgb(slot_id, value);
+        self.slots.insert(slot_id, rgb);
+        if rgb.is_some() {
+            self.last_selection_payload.insert(slot_id, value.clone());
+        } else {
+            self.last_selection_payload.remove(slot_id);
+        }
+    }
+
+    /// Updates caret-driven slots (`text.color`, `text.highlight`, `paragraph.shading`)
+    /// only when `signature` differs from the previously observed caret/selection location.
+    pub fn sync_from_caret(
+        &mut self,
+        signature: CaretColorSignature,
+        text_color: Option<u32>,
+        highlight_color: Option<u32>,
+        shading_color: Option<u32>,
+    ) {
+        if self.last_caret_signature.as_ref() == Some(&signature) {
+            return;
+        }
+        self.last_caret_signature = Some(signature);
+        self.slots.insert("text.color", text_color);
+        self.slots.insert("text.highlight", highlight_color);
+        self.slots.insert("paragraph.shading", shading_color);
+    }
+
+    /// Clears all ephemeral feedback (on document switch or new document).
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.last_selection_payload.clear();
+        self.last_caret_signature = None;
+    }
+}
+
+/// Converts a [`HighlightColor`] token into a 24-bit RGB (`0xRRGGBB`) value.
+#[must_use]
+pub const fn highlight_color_to_rgb(color: HighlightColor) -> Option<u32> {
+    match color.to_rgb() {
+        Some(c) => Some(((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32)),
+        None => None,
+    }
+}
+
+/// Converts a WML `ST_HighlightColor` string into a 24-bit RGB (`0xRRGGBB`) value.
+#[must_use]
+pub fn highlight_name_to_rgb(name: &str) -> Option<u32> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "none" | "clear" | "auto" | "" => None,
+        "black" => Some(0x000000),
+        "blue" => Some(0x0000FF),
+        "cyan" => Some(0x00FFFF),
+        "green" => Some(0x00FF00),
+        "magenta" => Some(0xFF00FF),
+        "red" => Some(0xFF0000),
+        "yellow" => Some(0xFFFF00),
+        "white" => Some(0xFFFFFF),
+        "darkblue" => Some(0x000080),
+        "darkcyan" => Some(0x008080),
+        "darkgreen" => Some(0x008000),
+        "darkmagenta" => Some(0x800080),
+        "darkred" => Some(0x800000),
+        "darkyellow" => Some(0x808000),
+        "darkgray" | "darkgrey" => Some(0x808080),
+        "lightgray" | "lightgrey" => Some(0xD3D3D3),
+        _ => rgb_hex_str_to_u24(name),
+    }
+}
+
+/// Parses a `#RRGGBB` / `RRGGBB` string into 24-bit RGB, returning `None` for `"auto"`, `"none"`, `"clear"`, or invalid inputs.
+#[must_use]
+pub fn rgb_hex_str_to_u24(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("clear")
+    {
+        return None;
+    }
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// Extracts a 24-bit RGB color from a slot activation payload, returning `None` for clear/auto/none.
+#[must_use]
+pub fn parse_color_param_to_rgb(slot_id: &str, value: &Value) -> Option<u32> {
+    let raw_str = match value {
+        Value::String(s) => Some(s.as_str()),
+        Value::Object(map) => ["color", "fill", "fillHex", "strokeHex", "val"]
+            .into_iter()
+            .find_map(|k| map.get(k).and_then(Value::as_str)),
+        _ => None,
+    }?;
+    if slot_id == "text.highlight" {
+        highlight_name_to_rgb(raw_str)
+    } else {
+        rgb_hex_str_to_u24(raw_str)
+    }
+}
+
+/// Computes a contrast-aware foreground (`#111827` on light backgrounds, `#FFFFFF` on dark)
+/// using WCAG 2.1 relative luminance.
+#[must_use]
+pub fn contrast_foreground_for_rgb(rgb_u24: u32) -> gpui_kit::Hsla {
+    let srgb_to_linear = |channel: u8| -> f64 {
+        let c = f64::from(channel) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let r = srgb_to_linear(((rgb_u24 >> 16) & 0xFF) as u8);
+    let g = srgb_to_linear(((rgb_u24 >> 8) & 0xFF) as u8);
+    let b = srgb_to_linear((rgb_u24 & 0xFF) as u8);
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let contrast_white = 1.05 / (luminance + 0.05);
+    let contrast_dark = (luminance + 0.05) / (0.009_134 + 0.05);
+    if contrast_dark >= contrast_white {
+        gpui_kit::rgb(0x111827).into()
+    } else {
+        gpui_kit::rgb(0xFFFFFF).into()
+    }
+}
+
 /// UI chrome toggle and panel state synchronized with `DesktopSettings` and `EditorSession`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopChromeState {
@@ -328,6 +514,7 @@ pub struct DesktopChromeState {
     pub show_classic_standard_toolbar: bool,
     pub show_classic_formatting_toolbar: bool,
     pub show_classic_reviewing_toolbar: bool,
+    pub classic_toolbar_rows: Vec<Vec<String>>,
     pub toolbar_layouts: ToolbarLayouts,
     pub last_status_banner: Option<String>,
     pub pending_recovery_drafts: Vec<PendingRecoveryDraft>,
@@ -336,6 +523,8 @@ pub struct DesktopChromeState {
     pub show_redaction_preview: bool,
     pub feature_visibility: FeatureVisibility,
     pub updates_enabled: bool,
+    pub toolbar_color_feedback: ToolbarColorFeedback,
+    pub active_border_style: &'static str,
 }
 
 impl DesktopChromeState {
@@ -453,6 +642,9 @@ impl DesktopChromeState {
             show_classic_standard_toolbar: settings.show_classic_standard_toolbar,
             show_classic_formatting_toolbar: settings.show_classic_formatting_toolbar,
             show_classic_reviewing_toolbar: settings.show_classic_reviewing_toolbar,
+            classic_toolbar_rows: crate::ui::classic::sanitize_classic_toolbar_rows(
+                &settings.classic_toolbar_rows,
+            ),
             toolbar_layouts,
             last_status_banner: None,
             pending_recovery_drafts: Vec::new(),
@@ -461,6 +653,8 @@ impl DesktopChromeState {
             show_redaction_preview: false,
             feature_visibility: settings.feature_visibility,
             updates_enabled: true,
+            toolbar_color_feedback: ToolbarColorFeedback::default(),
+            active_border_style: "single",
         }
     }
 

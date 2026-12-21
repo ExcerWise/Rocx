@@ -20,7 +20,7 @@ use crate::manifest::{
     INSTALL_MANIFEST_FILENAME, InstallManifest, InstallScope, InstalledFileRecord,
     MANIFEST_SCHEMA_VERSION,
 };
-use crate::payload::{extract_payload_verified, validate_relative_payload_path};
+use crate::payload::{extract_payload_verified_with_progress, validate_relative_payload_path};
 
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -200,12 +200,19 @@ impl<B: SystemBackend> InstallEngine<B> {
         progress: &mut dyn FnMut(InstallProgressEvent),
     ) -> Result<InstallReport, InstallError> {
         let install_dir = &paths.install_dir;
-        let mut files =
-            extract_payload_verified(&opts.payload, staging_dir, self.self_exe_path.as_deref())?;
+        let mut files = extract_payload_verified_with_progress(
+            &opts.payload,
+            staging_dir,
+            self.self_exe_path.as_deref(),
+            1,
+            5,
+            progress,
+        )?;
         self.ensure_installer_in_staging(staging_dir, &mut files)?;
 
         emit_progress(progress, 2, 5, "Installing application files");
-        let replaced = commit_staged_files(staging_dir, install_dir, backup_dir, &files)?;
+        let replaced =
+            commit_staged_files(staging_dir, install_dir, backup_dir, &files, progress)?;
 
         let apply_result = (|| -> Result<InstallReport, InstallError> {
             emit_progress(progress, 3, 5, "Creating shortcuts and CLI links");
@@ -330,6 +337,17 @@ impl<B: SystemBackend> InstallEngine<B> {
         &self,
         opts: &ModifyAssociationsOptions,
     ) -> Result<InstallReport, InstallError> {
+        self.modify_associations_with_progress(opts, &mut |_| {})
+    }
+
+    /// Updates document-type registrations without reinstalling binaries, emitting progress events.
+    pub fn modify_associations_with_progress(
+        &self,
+        opts: &ModifyAssociationsOptions,
+        progress: &mut dyn FnMut(InstallProgressEvent),
+    ) -> Result<InstallReport, InstallError> {
+        let total_steps = 3u8;
+        emit_progress(progress, 1, total_steps, "Checking installation");
         let paths = self.resolve_paths(opts.scope, opts.install_dir.as_deref())?;
         let install_dir = &paths.install_dir;
         let desktop_exe = match opts.desktop_exe_override {
@@ -372,6 +390,28 @@ impl<B: SystemBackend> InstallEngine<B> {
             .map(|m| &m.previous_handlers)
             .unwrap_or(&empty_prev);
 
+        if format_ids.is_empty() {
+            emit_progress(
+                progress,
+                2,
+                total_steps,
+                "Clearing document type associations",
+            );
+        } else {
+            progress(
+                InstallProgressEvent::phase(
+                    2,
+                    total_steps,
+                    "Updating document type associations",
+                )
+                .with_item_progress(
+                    format_ids.len() as u64,
+                    format_ids.len() as u64,
+                    format_ids.join(", "),
+                ),
+            );
+        }
+
         let outcome = self.backend.apply_associations(
             &self.identity,
             opts.scope,
@@ -381,6 +421,7 @@ impl<B: SystemBackend> InstallEngine<B> {
             prev_handlers,
         )?;
 
+        emit_progress(progress, 3, total_steps, "Writing installation manifest");
         if let Some(ref mut m) = manifest {
             m.registered_formats = format_ids.clone();
             m.previous_handlers = outcome.previous_handlers;
@@ -458,7 +499,7 @@ impl<B: SystemBackend> InstallEngine<B> {
 
         emit_progress(progress, 3, 4, "Deleting installed files");
         let files_removed =
-            self.delete_installed_files(install_dir, manifest.as_ref(), &manifest_path)?;
+            self.delete_installed_files(install_dir, manifest.as_ref(), &manifest_path, progress)?;
 
         emit_progress(progress, 4, 4, "Finalizing uninstall");
         let mut notes = Vec::new();
@@ -491,6 +532,7 @@ impl<B: SystemBackend> InstallEngine<B> {
         install_dir: &Path,
         manifest: Option<&InstallManifest>,
         manifest_path: &Path,
+        progress: &mut dyn FnMut(InstallProgressEvent),
     ) -> Result<usize, InstallError> {
         let mut removed = 0usize;
         let canonical_self = self
@@ -499,7 +541,12 @@ impl<B: SystemBackend> InstallEngine<B> {
             .and_then(|p| fs::canonicalize(p).ok());
 
         if let Some(m) = manifest {
-            for rec in &m.installed_files {
+            let total = m.installed_files.len() as u64;
+            for (idx, rec) in m.installed_files.iter().enumerate() {
+                progress(
+                    InstallProgressEvent::phase(3, 4, "Deleting installed files")
+                        .with_item_progress((idx + 1) as u64, total, rec.relative_path.clone()),
+                );
                 let rel = validate_relative_payload_path(&rec.relative_path)?;
                 let target = install_dir.join(&rel);
                 if remove_file_or_schedule_self(&self.backend, &target, canonical_self.as_deref())?
@@ -513,6 +560,7 @@ impl<B: SystemBackend> InstallEngine<B> {
                 &self.identity,
                 install_dir,
                 canonical_self.as_deref(),
+                progress,
             )?;
         }
 
@@ -536,11 +584,7 @@ fn emit_progress(
     total_steps: u8,
     message: impl Into<String>,
 ) {
-    cb(InstallProgressEvent {
-        step,
-        total_steps,
-        message: message.into(),
-    });
+    cb(InstallProgressEvent::phase(step, total_steps, message));
 }
 
 fn ensure_no_running_processes<B: SystemBackend>(
@@ -606,10 +650,19 @@ fn commit_staged_files(
     install_dir: &Path,
     backup_dir: &Path,
     files: &[InstalledFileRecord],
+    progress: &mut dyn FnMut(InstallProgressEvent),
 ) -> Result<Vec<PathBuf>, InstallError> {
     fs::create_dir_all(install_dir)?;
+    let total = files.len() as u64;
     let mut replaced = Vec::new();
-    for rec in files {
+    for (idx, rec) in files.iter().enumerate() {
+        progress(
+            InstallProgressEvent::phase(2, 5, "Installing application files").with_item_progress(
+                (idx + 1) as u64,
+                total,
+                rec.relative_path.clone(),
+            ),
+        );
         let rel = validate_relative_payload_path(&rec.relative_path)?;
         let src = staging_dir.join(&rel);
         let dst = install_dir.join(&rel);
@@ -697,6 +750,7 @@ fn remove_known_binaries<B: SystemBackend>(
     identity: &InstallIdentity,
     install_dir: &Path,
     canonical_self: Option<&Path>,
+    progress: &mut dyn FnMut(InstallProgressEvent),
 ) -> Result<usize, InstallError> {
     let win = backend.platform() == PlatformKind::Windows;
     let names = [
@@ -705,8 +759,13 @@ fn remove_known_binaries<B: SystemBackend>(
         identity.worker_exe_name(win),
         identity.installer_exe_name(win),
     ];
+    let total = names.len() as u64;
     let mut count = 0usize;
-    for name in names {
+    for (idx, name) in names.into_iter().enumerate() {
+        progress(
+            InstallProgressEvent::phase(3, 4, "Deleting installed files")
+                .with_item_progress((idx + 1) as u64, total, name.clone()),
+        );
         let candidate = install_dir.join(name);
         if remove_file_or_schedule_self(backend, &candidate, canonical_self)? {
             count += 1;
@@ -738,4 +797,310 @@ fn set_exec_perm(path: &Path) -> Result<(), InstallError> {
 #[cfg(not(unix))]
 fn set_exec_perm(_path: &Path) -> Result<(), InstallError> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::catalog::{AssociationPreset, AssociationSelection};
+    use crate::payload::{
+        PayloadPackEntry, PayloadSource, append_embedded_payload, pack_payload_zip,
+    };
+    use crate::platform::mock::MockBackend;
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rocx-engine-progress-{label}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn assert_monotonic_fractions(events: &[InstallProgressEvent]) {
+        assert!(!events.is_empty());
+        let mut prev = 0.0f32;
+        for ev in events {
+            let f = ev.fraction();
+            assert!(
+                (0.0..=1.0).contains(&f),
+                "fraction out of range: {f} for {ev:?}"
+            );
+            assert!(
+                f + 1e-6 >= prev,
+                "fraction regressed from {prev} to {f} at {ev:?}"
+            );
+            prev = f;
+        }
+    }
+
+    #[test]
+    fn install_from_directory_emits_per_file_progress_for_copy_and_commit() {
+        let root = temp_root("dir");
+        let payload_dir = root.join("payload");
+        fs::create_dir_all(payload_dir.join("sub")).unwrap();
+        fs::write(payload_dir.join("rocx.exe"), b"rocx").unwrap();
+        fs::write(payload_dir.join("rocx-cli.exe"), b"cli").unwrap();
+        fs::write(payload_dir.join("sub").join("readme.txt"), b"hi").unwrap();
+
+        let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+        let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
+
+        let mut events = Vec::new();
+        engine
+            .install(
+                &InstallOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    associations: AssociationSelection::from_preset(AssociationPreset::Recommended),
+                    add_to_path: false,
+                    desktop_shortcut: false,
+                    payload: PayloadSource::Directory(payload_dir),
+                    dry_run: false,
+                },
+                &mut |ev| events.push(ev),
+            )
+            .expect("install succeeds");
+
+        assert_monotonic_fractions(&events);
+
+        let step1_files: Vec<_> = events
+            .iter()
+            .filter(|e| e.step == 1 && e.items_total == Some(3))
+            .filter_map(|e| e.detail.as_deref())
+            .collect();
+        assert_eq!(
+            step1_files,
+            vec!["rocx-cli.exe", "rocx.exe", "sub/readme.txt"]
+        );
+
+        let step2_files: Vec<_> = events
+            .iter()
+            .filter(|e| e.step == 2 && e.items_total.is_some())
+            .filter_map(|e| e.detail.as_deref())
+            .collect();
+        for expected in ["rocx-cli.exe", "rocx.exe", "sub/readme.txt"] {
+            assert!(
+                step2_files.contains(&expected),
+                "expected {expected} in step2_files: {step2_files:?}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_from_embedded_zip_emits_per_file_extraction_progress() {
+        let root = temp_root("embedded");
+        let src_a = root.join("rocx.exe");
+        let src_b = root.join("LICENSE");
+        fs::write(&src_a, b"bin").unwrap();
+        fs::write(&src_b, b"lic").unwrap();
+        let zip_path = root.join("payload.zip");
+        pack_payload_zip(
+            &[
+                PayloadPackEntry {
+                    relative_path: "rocx.exe".to_owned(),
+                    source_path: src_a,
+                    executable: true,
+                },
+                PayloadPackEntry {
+                    relative_path: "docs/LICENSE".to_owned(),
+                    source_path: src_b,
+                    executable: false,
+                },
+            ],
+            &zip_path,
+        )
+        .unwrap();
+
+        let stub = root.join("stub.exe");
+        let bundled = root.join("setup.exe");
+        fs::write(&stub, b"stub").unwrap();
+        append_embedded_payload(&stub, &zip_path, &bundled).unwrap();
+
+        let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+        let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend)
+            .with_self_exe(Some(bundled));
+
+        let mut events = Vec::new();
+        engine
+            .install(
+                &InstallOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    associations: AssociationSelection::empty(),
+                    add_to_path: false,
+                    desktop_shortcut: false,
+                    payload: PayloadSource::EmbeddedSelf,
+                    dry_run: false,
+                },
+                &mut |ev| events.push(ev),
+            )
+            .expect("embedded install succeeds");
+
+        assert_monotonic_fractions(&events);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.step == 1 && e.message.contains("Verifying"))
+        );
+        let extracted: Vec<_> = events
+            .iter()
+            .filter(|e| e.step == 1 && e.items_total == Some(2))
+            .filter_map(|e| e.detail.as_deref())
+            .collect();
+        assert_eq!(extracted, vec!["rocx.exe", "docs/LICENSE"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn modify_associations_with_progress_emits_steps_for_set_and_clear() {
+        let root = temp_root("assoc");
+        let payload_dir = root.join("payload");
+        fs::create_dir_all(&payload_dir).unwrap();
+        fs::write(payload_dir.join("rocx.exe"), b"rocx").unwrap();
+
+        let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+        let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
+        engine
+            .install(
+                &InstallOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    associations: AssociationSelection::empty(),
+                    add_to_path: false,
+                    desktop_shortcut: false,
+                    payload: PayloadSource::Directory(payload_dir),
+                    dry_run: false,
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+
+        let mut set_events = Vec::new();
+        engine
+            .modify_associations_with_progress(
+                &ModifyAssociationsOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    desktop_exe_override: None,
+                    associations: AssociationSelection::parse_cli_spec("docx,pdf").unwrap(),
+                    dry_run: false,
+                },
+                &mut |ev| set_events.push(ev),
+            )
+            .unwrap();
+        assert_monotonic_fractions(&set_events);
+        let mut set_steps: Vec<u8> = set_events.iter().map(|e| e.step).collect();
+        set_steps.dedup();
+        assert_eq!(set_steps, vec![1, 2, 3]);
+        assert!(set_events.iter().any(|e| {
+            e.step == 2
+                && e.items_done == Some(2)
+                && e.items_total == Some(2)
+                && e.detail.as_deref() == Some("docx, pdf")
+        }));
+
+        let mut clear_events = Vec::new();
+        engine
+            .modify_associations_with_progress(
+                &ModifyAssociationsOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    desktop_exe_override: None,
+                    associations: AssociationSelection::empty(),
+                    dry_run: false,
+                },
+                &mut |ev| clear_events.push(ev),
+            )
+            .unwrap();
+        assert_monotonic_fractions(&clear_events);
+        assert!(clear_events
+            .iter()
+            .any(|e| e.step == 2 && e.message.contains("Clearing")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn uninstall_emits_per_file_progress_with_and_without_manifest() {
+        let root = temp_root("uninstall");
+        let payload_dir = root.join("payload");
+        fs::create_dir_all(&payload_dir).unwrap();
+        fs::write(payload_dir.join("rocx.exe"), b"rocx").unwrap();
+        fs::write(payload_dir.join("rocx-cli.exe"), b"cli").unwrap();
+
+        let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+        let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
+        engine
+            .install(
+                &InstallOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    associations: AssociationSelection::empty(),
+                    add_to_path: false,
+                    desktop_shortcut: false,
+                    payload: PayloadSource::Directory(payload_dir),
+                    dry_run: false,
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+
+        let mut events = Vec::new();
+        engine
+            .uninstall(
+                &UninstallOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    purge_profile: false,
+                    dry_run: false,
+                },
+                &mut |ev| events.push(ev),
+            )
+            .unwrap();
+
+        assert_monotonic_fractions(&events);
+        let deleted: Vec<_> = events
+            .iter()
+            .filter(|e| e.step == 3 && e.items_total.is_some())
+            .filter_map(|e| e.detail.as_deref())
+            .collect();
+        for expected in ["rocx-cli.exe", "rocx.exe"] {
+            assert!(
+                deleted.contains(&expected),
+                "expected {expected} in deleted: {deleted:?}"
+            );
+        }
+
+        // Fallback branch without manifest.
+        let paths = engine.resolve_paths(InstallScope::User, None).unwrap();
+        fs::create_dir_all(&paths.install_dir).unwrap();
+        fs::write(paths.install_dir.join("rocx.exe"), b"rocx").unwrap();
+
+        let mut fallback_events = Vec::new();
+        engine
+            .uninstall(
+                &UninstallOptions {
+                    scope: InstallScope::User,
+                    install_dir: None,
+                    purge_profile: false,
+                    dry_run: false,
+                },
+                &mut |ev| fallback_events.push(ev),
+            )
+            .unwrap();
+
+        assert_monotonic_fractions(&fallback_events);
+        assert!(fallback_events
+            .iter()
+            .any(|e| e.step == 3 && e.items_total == Some(4) && e.detail.as_deref() == Some("rocx.exe")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

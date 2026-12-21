@@ -495,12 +495,15 @@ pub(super) fn append_view_toolbars_submenu(
     let std_label = data.toolbar_standard_label.clone();
     let fmt_label = data.toolbar_formatting_label.clone();
     let rev_label = data.toolbar_reviewing_label.clone();
+    let reset_label = data.toolbar_reset_positions_label.clone();
     let on_toggle = Rc::clone(&data.on_toggle_toolbar);
+    let on_reset = Rc::clone(&data.on_reset_toolbar_rows);
     menu.separator()
         .submenu(data.toolbars_label.clone(), window, cx, move |sub, _, _| {
             let toggle_std = Rc::clone(&on_toggle);
             let toggle_fmt = Rc::clone(&on_toggle);
             let toggle_rev = Rc::clone(&on_toggle);
+            let reset_cb = Rc::clone(&on_reset);
             let mut popup = sub
                 .item(
                     PopupMenuItem::new(std_label.clone())
@@ -526,6 +529,12 @@ pub(super) fn append_view_toolbars_submenu(
                 );
             }
             popup
+                .separator()
+                .item(PopupMenuItem::new(reset_label.clone()).on_click(
+                    move |_, win, app| {
+                        reset_cb(win, app);
+                    },
+                ))
         })
 }
 
@@ -635,22 +644,135 @@ pub fn render_classic_chrome(
         .bg(props.tokens.ribbon_strip_bg)
         .child(menu_bar);
 
-    for tb in &toolbars {
-        let row = render_classic_toolbar_row(
-            tb,
-            props.slot_ctx,
-            props.tokens,
-            &vis,
-            props.toolbar_custom,
-            cx,
-        );
-        container = container.child(wrap_help_target(
-            row,
-            props.help_registry,
-            HelpTarget::ClassicToolbar(tb.id),
-            HELP_PRIORITY_CONTAINER,
-            tb.label.clone(),
-        ));
+    if let Some(tr) = props.toolbar_rows {
+        if let Ok(mut guard) = tr.row_bounds.try_borrow_mut() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = tr.bar_bounds.try_borrow_mut() {
+            guard.clear();
+        }
+    }
+    let active_row_drop = props
+        .toolbar_rows
+        .and_then(|tr| tr.drag_state.as_ref())
+        .filter(|d| d.active)
+        .and_then(|d| d.target);
+
+    let sanitized_rows = sanitize_classic_toolbar_rows(&props.state.chrome.classic_toolbar_rows);
+    let mut visible_rows: Vec<(usize, Vec<&ProjectedClassicToolbar>)> = Vec::new();
+    for (row_idx, row_ids) in sanitized_rows.iter().enumerate() {
+        let row_tbs: Vec<&ProjectedClassicToolbar> = row_ids
+            .iter()
+            .filter_map(|id| toolbars.iter().find(|tb| tb.id == id.as_str()))
+            .collect();
+        if !row_tbs.is_empty() {
+            visible_rows.push((row_idx, row_tbs));
+        }
+    }
+
+    for (render_idx, (row_idx, row_tbs)) in visible_rows.iter().enumerate() {
+        if active_row_drop == Some(ToolbarDropTarget::InsertNewRow { row_idx: *row_idx }) {
+            container = container.child(
+                div()
+                    .w_full()
+                    .h(px(2.0))
+                    .bg(cx.theme().primary),
+            );
+        }
+
+        let is_solo = row_tbs.len() == 1;
+        let mut dock_row = h_flex()
+            .id(SharedString::from(format!("classic-toolbar-row-{row_idx}")))
+            .relative()
+            .flex_row_dir(cx)
+            .flex_wrap()
+            .w_full()
+            .items_center()
+            .bg(props.tokens.ribbon_strip_bg)
+            .border_b_1()
+            .border_color(props.tokens.ribbon_border);
+
+        for (col_idx, tb) in row_tbs.iter().enumerate() {
+            if active_row_drop
+                == Some(ToolbarDropTarget::InsertInRow {
+                    row_idx: *row_idx,
+                    col_idx,
+                })
+            {
+                dock_row = dock_row.child(render_toolbar_drop_bar(cx));
+            }
+            if col_idx > 0 {
+                dock_row = dock_row.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.0))
+                        .h(px(18.0))
+                        .mx(px(2.0))
+                        .bg(props.tokens.ribbon_border),
+                );
+            }
+            let seg = super::toolbar::render_classic_toolbar_segment(
+                tb,
+                *row_idx,
+                col_idx,
+                is_solo,
+                props.slot_ctx,
+                props.tokens,
+                &vis,
+                props.toolbar_custom,
+                props.toolbar_rows,
+                cx,
+            );
+            dock_row = dock_row.child(wrap_help_target(
+                seg,
+                props.help_registry,
+                HelpTarget::ClassicToolbar(tb.id),
+                HELP_PRIORITY_CONTAINER,
+                tb.label.clone(),
+            ));
+        }
+
+        if active_row_drop
+            == Some(ToolbarDropTarget::InsertInRow {
+                row_idx: *row_idx,
+                col_idx: row_tbs.len(),
+            })
+        {
+            dock_row = dock_row.child(render_toolbar_drop_bar(cx));
+        }
+
+        if let Some(tr) = props.toolbar_rows {
+            let row_bounds_rc = Rc::clone(&tr.row_bounds);
+            let r_idx = *row_idx;
+            dock_row = dock_row.child(
+                canvas(
+                    move |bounds, _, _| {
+                        if let Ok(mut guard) = row_bounds_rc.try_borrow_mut() {
+                            guard.push((r_idx, bounds));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+
+        container = container.child(dock_row);
+
+        if render_idx + 1 == visible_rows.len()
+            && matches!(
+                active_row_drop,
+                Some(ToolbarDropTarget::InsertNewRow { row_idx: r }) if r > *row_idx
+            )
+        {
+            container = container.child(
+                div()
+                    .w_full()
+                    .h(px(2.0))
+                    .bg(cx.theme().primary),
+            );
+        }
     }
     if !is_canvas_read_only(&props.state.session)
         && props.state.session.view_mode() != DocumentViewMode::Outline

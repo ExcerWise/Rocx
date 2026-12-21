@@ -8,13 +8,14 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, DismissEvent, FontWeight,
+    Anchor, AnyElement, App, ClickEvent, Context, DismissEvent, Entity, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled as _, Window, div, px, rgb,
 };
@@ -89,6 +90,14 @@ pub(crate) use self::presets::{
     render_crop_mode_pill, should_attach_slot_dropdown_menu, should_dropdown_scroll,
 };
 
+mod borders_menu;
+use self::borders_menu::render_borders_dropdown;
+pub use self::borders_menu::{
+    BORDER_STYLE_OPTIONS, BorderTargetIcon, border_target_payload, border_targets_for_context,
+    normalize_border_style,
+};
+pub(in crate::ui) use self::borders_menu::paint_border_target_icon;
+
 mod dropdown;
 #[cfg(test)]
 use self::dropdown::color_swatch_preview_target;
@@ -100,6 +109,7 @@ pub use self::styles_more_dropdown::{
     editor_mode_icon, editor_mode_menu_options, editor_mode_menu_options_filtered,
     render_editor_mode_menu, ui_theme_icon, ui_theme_presets,
 };
+pub(crate) use self::styles_more_dropdown::format_font_size_value;
 #[cfg(test)]
 pub(crate) use self::styles_more_dropdown::{
     format_master_subdoc_menu_entry, master_subdoc_menu_scroll_params,
@@ -167,6 +177,11 @@ pub struct SlotRenderContext<'a> {
     pub active_font_scheme: Option<&'static str>,
     pub current_font_family: &'a str,
     pub current_font_size_pt: f32,
+    pub font_size_input: Option<&'a Entity<InputState>>,
+    pub active_slot_colors: Option<&'a crate::state::ToolbarColorFeedback>,
+    pub in_table: bool,
+    pub active_border_style: &'static str,
+    pub on_set_border_style: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
     pub current_line_spacing_multiple: f64,
     pub current_zoom: f64,
     pub markup_mode: MarkupViewMode,
@@ -185,6 +200,15 @@ pub struct SlotRenderContext<'a> {
     pub on_live_preview: Option<LivePreviewDispatcher>,
     pub on_open_color_picker: Option<ColorPickerDispatcher>,
     pub help_registry: Option<&'a HelpHitRegistry>,
+}
+
+impl SlotRenderContext<'_> {
+    /// Returns the active RGB (`0xRRGGBB`) feedback color for `slot_id`, if any.
+    #[must_use]
+    pub fn active_slot_color(&self, slot_id: &str) -> Option<u32> {
+        self.active_slot_colors
+            .and_then(|fb| fb.active_color(slot_id))
+    }
 }
 
 /// Color swatch tuple: `(payload_value, i18n_color_key, preview_rgb_u24)`.

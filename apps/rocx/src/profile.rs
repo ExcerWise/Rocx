@@ -264,7 +264,103 @@ impl DocumentPreviewSize {
     }
 }
 
-/// Persisted Document Library configuration (`folders`, per-folder `Show Hidden`, hidden documents, collapsed folders, and preview size).
+/// Field used to order documents within each Document Library section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentLibrarySortField {
+    #[default]
+    Filename,
+    Date,
+    Size,
+    Status,
+    Tags,
+}
+
+impl DocumentLibrarySortField {
+    /// Sort fields available in every edition.
+    pub const ALL_BASIC: [Self; 3] = [Self::Filename, Self::Date, Self::Size];
+    /// Sort fields available when the edition provides document Status and Tags metadata.
+    pub const ALL_WITH_PRO: [Self; 5] = [
+        Self::Filename,
+        Self::Date,
+        Self::Size,
+        Self::Status,
+        Self::Tags,
+    ];
+
+    /// Localization catalog key for this sort field label.
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Filename => "documentLibrary.sort.filename",
+            Self::Date => "documentLibrary.sort.date",
+            Self::Size => "documentLibrary.sort.size",
+            Self::Status => "documentLibrary.sort.status",
+            Self::Tags => "documentLibrary.sort.tags",
+        }
+    }
+
+    /// Stable lowercase suffix used to construct element IDs for sort controls.
+    #[must_use]
+    pub const fn id_suffix(self) -> &'static str {
+        match self {
+            Self::Filename => "filename",
+            Self::Date => "date",
+            Self::Size => "size",
+            Self::Status => "status",
+            Self::Tags => "tags",
+        }
+    }
+
+    /// Falls back to [`Self::Filename`] for edition-only fields when unsupported.
+    #[must_use]
+    pub const fn effective_for_edition(self, supports_status_tags: bool) -> Self {
+        match self {
+            Self::Status | Self::Tags if !supports_status_tags => Self::Filename,
+            other => other,
+        }
+    }
+}
+
+/// Sort direction used within each Document Library section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentLibrarySortDirection {
+    #[default]
+    Ascending,
+    Descending,
+}
+
+impl DocumentLibrarySortDirection {
+    /// Localization catalog key for this sort direction tooltip/label.
+    #[must_use]
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Ascending => "documentLibrary.sort.ascending",
+            Self::Descending => "documentLibrary.sort.descending",
+        }
+    }
+
+    /// Stable lowercase suffix used to construct element IDs for direction controls.
+    #[must_use]
+    pub const fn id_suffix(self) -> &'static str {
+        match self {
+            Self::Ascending => "asc",
+            Self::Descending => "desc",
+        }
+    }
+
+    /// Flips between ascending and descending sort order.
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
+        }
+    }
+}
+
+/// Persisted Document Library configuration (`folders`, per-folder `Show Hidden`, hidden documents, collapsed folders, preview size, and sort order).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocumentLibrarySettings {
@@ -275,6 +371,10 @@ pub struct DocumentLibrarySettings {
     pub hidden_documents: Vec<PathBuf>,
     pub collapsed_folders: Vec<PathBuf>,
     pub preview_size: DocumentPreviewSize,
+    #[serde(default)]
+    pub sort_field: DocumentLibrarySortField,
+    #[serde(default)]
+    pub sort_direction: DocumentLibrarySortDirection,
 }
 
 /// Persisted top-left position and monitor UUID for a floating native dialog window.
@@ -366,6 +466,8 @@ pub struct DesktopSettings {
     pub show_classic_standard_toolbar: bool,
     pub show_classic_formatting_toolbar: bool,
     pub show_classic_reviewing_toolbar: bool,
+    #[serde(default = "crate::ui::classic::default_classic_toolbar_rows")]
+    pub classic_toolbar_rows: Vec<Vec<String>>,
     pub reviewer_author: Option<String>,
     pub recent_files: Vec<PathBuf>,
     pub pinned_recent_files: Vec<PathBuf>,
@@ -453,6 +555,7 @@ impl Default for DesktopSettings {
             show_classic_standard_toolbar: true,
             show_classic_formatting_toolbar: true,
             show_classic_reviewing_toolbar: false,
+            classic_toolbar_rows: crate::ui::classic::default_classic_toolbar_rows(),
             reviewer_author: None,
             recent_files: Vec::new(),
             pinned_recent_files: Vec::new(),
@@ -572,6 +675,8 @@ impl DesktopSettings {
                     &mut parsed.qat_slots,
                     &mut parsed.toolbar_layouts,
                 );
+                parsed.classic_toolbar_rows =
+                    crate::ui::classic::sanitize_classic_toolbar_rows(&parsed.classic_toolbar_rows);
                 parsed.sanitize_pane_fields();
                 parsed.sanitize_proofing_settings();
                 parsed.document_library =
@@ -598,6 +703,8 @@ impl DesktopSettings {
         sanitized.qat_slots = sanitize_qat_slots(&sanitized.qat_slots);
         sanitized.custom_shortcuts = sanitized.custom_shortcuts.sanitized();
         sanitized.toolbar_layouts = sanitize_toolbar_layouts(&sanitized.toolbar_layouts);
+        sanitized.classic_toolbar_rows =
+            crate::ui::classic::sanitize_classic_toolbar_rows(&sanitized.classic_toolbar_rows);
         sync_qat_into_toolbar_layouts(&sanitized.qat_slots, &mut sanitized.toolbar_layouts);
         sanitized.sanitize_pane_fields();
         sanitized.sanitize_proofing_settings();

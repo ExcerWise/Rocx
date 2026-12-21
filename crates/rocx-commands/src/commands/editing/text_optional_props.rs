@@ -312,10 +312,26 @@ pub(super) fn exec_insert_text(
     let map = obj_or_empty(params)?;
     let text = req_str(map, "text")?;
     let replace_selection = opt_bool(map, "replaceSelection")?.unwrap_or(true);
+    let ime_active = session.ime().active().is_some();
+    let should_check_ordinal =
+        !ime_active && is_single_ordinal_trigger(text) && postal_insertion(session, text).is_none();
     let (changed, next_proj) =
         insert_text_with_optional_props(session, text, replace_selection, None)?;
     if !changed {
         return Ok((false, json!({})));
+    }
+    if should_check_ordinal {
+        let story = session.selection().story().clone();
+        let caret = session.selection().focus();
+        let after_final = session.projected_to_final_caret(
+            &story,
+            caret.paragraph_id,
+            u32_to_usize(caret.utf16_offset),
+        );
+        let trigger_len = text.encode_utf16().count();
+        if let Some(token_end_final) = after_final.checked_sub(trigger_len) {
+            try_auto_superscript_preceding_ordinal(session, caret.paragraph_id, token_end_final);
+        }
     }
     Ok((true, json!({ "utf16Offset": next_proj })))
 }
@@ -601,74 +617,75 @@ pub(super) fn exec_split_paragraph(
     let mode = session.markup_mode();
     let filter = session.markup_filter().clone();
 
-    let new_para = session.with_atomic_package_undo(story.clone(), selection_before, |store| {
-        let (split_para, split_off) = if !is_collapsed {
-            delete_non_collapsed_in_store(
+    let (split_para_id, split_off_final, new_para) =
+        session.with_atomic_package_undo(story.clone(), selection_before, |store| {
+            let (split_para, split_off) = if !is_collapsed {
+                delete_non_collapsed_in_store(
+                    store,
+                    &story,
+                    &ordered,
+                    TrackedDeleteView {
+                        mode,
+                        filter: &filter,
+                        tracked: tracked.as_ref(),
+                    },
+                )?
+            } else {
+                let p = ordered.start.paragraph_id;
+                let proj_off = u32_to_usize(ordered.start.utf16_offset);
+                let f = story_part(store.package(), &story)
+                    .and_then(|part| find_element_in_part(part, p).map(|para| (part, para)))
+                    .map_or(proj_off, |(part, para)| {
+                        ParagraphOffsetMap::build_in_part(part, para, mode, &filter)
+                            .proj_to_final_insert(proj_off)
+                    });
+                (p, f)
+            };
+
+            let effective_tail_style_id = resolve_split_tail_style_id(
                 store,
                 &story,
-                &ordered,
-                TrackedDeleteView {
-                    mode,
-                    filter: &filter,
-                    tracked: tracked.as_ref(),
-                },
-            )?
-        } else {
-            let p = ordered.start.paragraph_id;
-            let proj_off = u32_to_usize(ordered.start.utf16_offset);
-            let f = story_part(store.package(), &story)
-                .and_then(|part| find_element_in_part(part, p).map(|para| (part, para)))
-                .map_or(proj_off, |(part, para)| {
-                    ParagraphOffsetMap::build_in_part(part, para, mode, &filter)
-                        .proj_to_final_insert(proj_off)
-                });
-            (p, f)
-        };
+                split_para,
+                split_off,
+                mode,
+                &filter,
+                tail_style_id,
+            );
 
-        let effective_tail_style_id = resolve_split_tail_style_id(
-            store,
-            &story,
-            split_para,
-            split_off,
-            mode,
-            &filter,
-            tail_style_id,
-        );
-
-        let created_tail = if let Some(cfg) = tracked.as_ref() {
-            TrackedAuthoringEngine::split_paragraph(store, &part_id, split_para, split_off, cfg)?;
-            let tail_id = find_paragraph_after_in_store(store, &story, split_para);
-            if let Some(style_id) = effective_tail_style_id.as_deref()
-                && let Some(part) = story_part(store.package(), &story)
-                && let Some(tail_elem) = find_element_in_part(part, tail_id)
-            {
-                let mut props = super::super::formatting::extract_paragraph_d8(tail_elem);
-                super::super::formatting::remove_props(&mut props, &["pStyle"]);
-                props.push(OoxmlProperty::val("pStyle", style_id));
-                TrackedAuthoringEngine::set_paragraph_properties(
-                    store, &part_id, tail_id, props, cfg,
+            let created_tail = if let Some(cfg) = tracked.as_ref() {
+                TrackedAuthoringEngine::split_paragraph(store, &part_id, split_para, split_off, cfg)?;
+                let tail_id = find_paragraph_after_in_store(store, &story, split_para);
+                if let Some(style_id) = effective_tail_style_id.as_deref()
+                    && let Some(part) = story_part(store.package(), &story)
+                    && let Some(tail_elem) = find_element_in_part(part, tail_id)
+                {
+                    let mut props = super::super::formatting::extract_paragraph_d8(tail_elem);
+                    super::super::formatting::remove_props(&mut props, &["pStyle"]);
+                    props.push(OoxmlProperty::val("pStyle", style_id));
+                    TrackedAuthoringEngine::set_paragraph_properties(
+                        store, &part_id, tail_id, props, cfg,
+                    )?;
+                }
+                tail_id
+            } else {
+                let change = store.transact_story(
+                    story.clone(),
+                    [TreeDocOp::SplitParagraph {
+                        paragraph_id: split_para,
+                        offset: split_off,
+                        tail_style_id: effective_tail_style_id,
+                    }],
+                    TransactionOptions::with_history(false),
                 )?;
-            }
-            tail_id
-        } else {
-            let change = store.transact_story(
-                story.clone(),
-                [TreeDocOp::SplitParagraph {
-                    paragraph_id: split_para,
-                    offset: split_off,
-                    tail_style_id: effective_tail_style_id,
-                }],
-                TransactionOptions::with_history(false),
-            )?;
-            find_created_in_store(store, &story, &change.created_nodes, split_para)
-        };
-        let mark = SelectionMark {
-            paragraph_id: created_tail,
-            start: 0,
-            end: 0,
-        };
-        Ok((created_tail, Some(mark)))
-    })?;
+                find_created_in_store(store, &story, &change.created_nodes, split_para)
+            };
+            let mark = SelectionMark {
+                paragraph_id: created_tail,
+                start: 0,
+                end: 0,
+            };
+            Ok(((split_para, split_off, created_tail), Some(mark)))
+        })?;
 
     session.set_pending_run_props(None);
     session.set_selection(DocumentSelection::collapsed(
@@ -679,6 +696,7 @@ pub(super) fn exec_split_paragraph(
             utf16_offset: 0,
         },
     ))?;
+    try_auto_superscript_preceding_ordinal(session, split_para_id, split_off_final);
     Ok((true, json!({ "paragraphId": new_para.0 })))
 }
 
@@ -718,20 +736,40 @@ pub(super) fn exec_insert_tab(
     session: &mut EditorSession,
     _params: &Value,
 ) -> Result<(bool, Value), CommandError> {
-    exec_inline_atom(session, |paragraph_id, offset| TreeDocOp::InsertTab {
+    let target_para = session.ordered_selection().start.paragraph_id;
+    let insert_offset = session.projected_to_final_caret(
+        session.selection().story(),
+        target_para,
+        u32_to_usize(session.ordered_selection().start.utf16_offset),
+    );
+    let result = exec_inline_atom(session, |paragraph_id, offset| TreeDocOp::InsertTab {
         paragraph_id,
         offset,
-    })
+    })?;
+    if result.0 {
+        try_auto_superscript_preceding_ordinal(session, target_para, insert_offset);
+    }
+    Ok(result)
 }
 
 pub(super) fn exec_insert_hard_break(
     session: &mut EditorSession,
     _params: &Value,
 ) -> Result<(bool, Value), CommandError> {
-    exec_inline_atom(session, |paragraph_id, offset| TreeDocOp::InsertHardBreak {
+    let target_para = session.ordered_selection().start.paragraph_id;
+    let insert_offset = session.projected_to_final_caret(
+        session.selection().story(),
+        target_para,
+        u32_to_usize(session.ordered_selection().start.utf16_offset),
+    );
+    let result = exec_inline_atom(session, |paragraph_id, offset| TreeDocOp::InsertHardBreak {
         paragraph_id,
         offset,
-    })
+    })?;
+    if result.0 {
+        try_auto_superscript_preceding_ordinal(session, target_para, insert_offset);
+    }
+    Ok(result)
 }
 
 pub(super) fn exec_insert_page_break(
@@ -787,4 +825,474 @@ where
         },
     ))?;
     Ok((true, json!({ "utf16Offset": clamped_u32 })))
+}
+
+fn is_single_ordinal_trigger(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (
+            Some(
+                ' ' | '\u{00A0}'
+                    | '.'
+                    | ','
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
+                    | ')'
+                    | ']'
+                    | '}'
+                    | '"'
+                    | '\''
+                    | '”'
+                    | '’'
+            ),
+            None
+        )
+    )
+}
+
+fn utf16_to_byte_offset(text: &str, target_utf16: usize) -> Option<usize> {
+    let mut seen_u16 = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if seen_u16 == target_utf16 {
+            return Some(byte_idx);
+        }
+        seen_u16 = seen_u16.saturating_add(ch.len_utf16());
+        if seen_u16 > target_utf16 {
+            return None;
+        }
+    }
+    (seen_u16 == target_utf16).then_some(text.len())
+}
+
+fn byte_to_utf16_offset(text: &str, target_byte: usize) -> usize {
+    text[..target_byte.min(text.len())]
+        .chars()
+        .map(char::len_utf16)
+        .sum()
+}
+
+/// Formats the suffix of a valid ordinal immediately preceding `token_end_utf16` as superscript
+/// in a separate atomic undo entry so the first undo reverts only the superscript.
+fn try_auto_superscript_preceding_ordinal(
+    session: &mut EditorSession,
+    paragraph_id: NodeId,
+    token_end_utf16: usize,
+) {
+    use rocx_layout::{
+        MarkupWalkOptions, VerticalAlign, resolve_document_main_language,
+        walk_paragraph_inlines_for_mode, walker::InlineToken,
+    };
+    use rocx_proof::ordinals::{
+        leading_ascii_digits_len, ordinal_superscript_suffix_byte_range, trailing_token_start,
+    };
+
+    if token_end_utf16 == 0 {
+        return;
+    }
+    let story = session.selection().story().clone();
+    let (part_id, ops) = {
+        let Some((part_id, part)) = super::story_part_and_id(session.package(), &story) else {
+            return;
+        };
+        let Some(para) = find_element_in_part(part, paragraph_id) else {
+            return;
+        };
+        let full_text = project_final_paragraph_text(para);
+        let Some(prefix_byte_end) = utf16_to_byte_offset(&full_text, token_end_utf16) else {
+            return;
+        };
+        let text_before = &full_text[..prefix_byte_end];
+
+        // Fast exit for normal non-ordinal words before building the style cascade.
+        let token_start = trailing_token_start(text_before);
+        let token = &text_before[token_start..];
+        let digit_len = leading_ascii_digits_len(token);
+        if digit_len == 0 || digit_len >= token.len() {
+            return;
+        }
+        let probe_start_u16 = byte_to_utf16_offset(text_before, token_start + digit_len);
+        let probe_end_u16 = token_end_utf16;
+
+        let cascade = super::super::formatting::build_cascade(session);
+        let para_style = super::super::formatting::resolve_para_with_cascade(&cascade, para);
+        let mut no_comments = Vec::new();
+        let walked = walk_paragraph_inlines_for_mode(
+            session.package(),
+            &part_id,
+            &cascade,
+            &para_style,
+            para,
+            MarkupWalkOptions {
+                mode: MarkupViewMode::NoMarkup,
+                filter: session.markup_filter(),
+                catalog: None,
+                enclosing_block_rev: None,
+                block_allow_del_text: false,
+            },
+            &mut no_comments,
+        );
+
+        let mut run_lang: Option<String> = None;
+        for tok in &walked.tokens {
+            if let InlineToken::Text {
+                utf16_start,
+                utf16_len,
+                style,
+                vanish: false,
+                ..
+            } = tok
+            {
+                let start = u32_to_usize(*utf16_start);
+                let end = start.saturating_add(u32_to_usize(*utf16_len));
+                if end <= probe_start_u16 || start >= probe_end_u16 {
+                    continue;
+                }
+                if style.no_proof() || style.vertical_align == VerticalAlign::Superscript {
+                    return;
+                }
+                if run_lang.is_none()
+                    && let Some(lang) = style.lang.as_deref()
+                {
+                    run_lang = Some(lang.to_owned());
+                }
+            }
+        }
+
+        let lang = run_lang
+            .or_else(|| {
+                para_style
+                    .default_run_style
+                    .lang
+                    .as_deref()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| resolve_document_main_language(session.package()));
+
+        let Some((suf_byte_start, suf_byte_end)) =
+            ordinal_superscript_suffix_byte_range(text_before, &lang)
+        else {
+            return;
+        };
+        let suffix_start_u16 = byte_to_utf16_offset(text_before, suf_byte_start);
+        let suffix_end_u16 = byte_to_utf16_offset(text_before, suf_byte_end);
+        if suffix_start_u16 >= suffix_end_u16 {
+            return;
+        }
+
+        let slices =
+            super::super::formatting::run_slices_in_range(para, suffix_start_u16, suffix_end_u16);
+        if slices.is_empty() {
+            return;
+        }
+        let ops: Vec<(usize, usize, Vec<OoxmlProperty>)> = slices
+            .into_iter()
+            .map(|(s, e, run)| {
+                let mut props = super::super::formatting::extract_run_elem_d8_props(run);
+                super::super::formatting::remove_props(&mut props, &["vertAlign"]);
+                props.push(OoxmlProperty::val("vertAlign", "superscript"));
+                (s, e, props)
+            })
+            .collect();
+        (part_id, ops)
+    };
+
+    let tracked = session.tracked_authoring_config_opt();
+    let selection_before = Some(session.final_selection_mark());
+    let selection_after = selection_before;
+    let _ = session.with_atomic_package_undo(story.clone(), selection_before, |store| {
+        for (start, end, properties) in ops {
+            if let Some(cfg) = tracked.as_ref() {
+                TrackedAuthoringEngine::set_run_properties(
+                    store,
+                    &part_id,
+                    paragraph_id,
+                    start,
+                    end,
+                    properties,
+                    cfg,
+                )?;
+            } else {
+                store.transact_story(
+                    story.clone(),
+                    [TreeDocOp::SetRunProperties {
+                        paragraph_id,
+                        start,
+                        end,
+                        properties,
+                    }],
+                    TransactionOptions::with_history(false),
+                )?;
+            }
+        }
+        Ok(((), selection_after))
+    });
+    session.set_pending_run_props(None);
+}
+
+#[cfg(test)]
+mod ordinal_superscript_tests {
+    use rocx_contracts::CommandId;
+    use rocx_layout::{
+        MarkupWalkOptions, VerticalAlign, walk_paragraph_inlines_for_mode, walker::InlineToken,
+    };
+    use rocx_store::{OoxmlPackage, project_final_paragraph_text};
+    use serde_json::json;
+
+    use crate::commands::CommandRequest;
+    use crate::session::{EditorSession, SessionConfig};
+
+    fn cmd(name: &str) -> CommandId {
+        CommandId::new(name).expect("valid command id")
+    }
+
+    fn exec(session: &mut EditorSession, name: &str, params: serde_json::Value) {
+        session
+            .execute_command(CommandRequest::new(cmd(name), params))
+            .unwrap_or_else(|e| panic!("{name} failed: {e}"));
+    }
+
+    fn blank_session() -> EditorSession {
+        EditorSession::from_package(OoxmlPackage::new_blank(), None, SessionConfig::default())
+            .expect("session")
+    }
+
+    fn type_chars(session: &mut EditorSession, s: &str) {
+        for ch in s.chars() {
+            exec(session, "edit.insertText", json!({ "text": ch.to_string() }));
+        }
+    }
+
+    fn first_para_tokens(
+        session: &EditorSession,
+        para_idx: usize,
+    ) -> Vec<(String, VerticalAlign, bool, Option<String>, f32)> {
+        let part_id = session.package().main_part_id().clone();
+        let part = session.package().main_part();
+        let pid = session.store().body().index().paragraphs()[para_idx];
+        let para = rocx_store::ops::find_element_in_part(part, pid).expect("para");
+        let cascade = super::super::super::formatting::build_cascade(session);
+        let para_style = super::super::super::formatting::resolve_para_with_cascade(&cascade, para);
+        let mut no_comments = Vec::new();
+        let walked = walk_paragraph_inlines_for_mode(
+            session.package(),
+            &part_id,
+            &cascade,
+            &para_style,
+            para,
+            MarkupWalkOptions {
+                mode: rocx_contracts::MarkupViewMode::NoMarkup,
+                filter: session.markup_filter(),
+                catalog: None,
+                enclosing_block_rev: None,
+                block_allow_del_text: false,
+            },
+            &mut no_comments,
+        );
+        walked
+            .tokens
+            .into_iter()
+            .filter_map(|tok| match tok {
+                InlineToken::Text { text, style, vanish: false, .. } => Some((
+                    text,
+                    style.vertical_align,
+                    style.is_bold(),
+                    style.font_family.as_deref().map(str::to_owned),
+                    style.font_size_pt,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn para_text(session: &EditorSession, para_idx: usize) -> String {
+        let part = session.package().main_part();
+        let pid = session.store().body().index().paragraphs()[para_idx];
+        let para = rocx_store::ops::find_element_in_part(part, pid).expect("para");
+        project_final_paragraph_text(para)
+    }
+
+    fn range_vertical_aligns(session: &EditorSession, para_idx: usize) -> Vec<(String, VerticalAlign)> {
+        first_para_tokens(session, para_idx)
+            .into_iter()
+            .map(|(t, va, _, _, _)| (t, va))
+            .collect()
+    }
+
+    #[test]
+    fn typing_english_ordinal_superscripts_suffix_preserves_props_and_separates_undo() {
+        let mut s = blank_session();
+        exec(&mut s, "text.bold", json!({ "value": true }));
+        exec(&mut s, "text.fontFamily", json!({ "family": "Georgia" }));
+        exec(&mut s, "text.fontSize", json!({ "sizePt": 14.0 }));
+        type_chars(&mut s, "1st ");
+        type_chars(&mut s, "x");
+
+        assert_eq!(para_text(&s, 0), "1st x");
+        let toks = first_para_tokens(&s, 0);
+        // "st" is superscript and preserves bold/font/size; "1", " ", "x" are baseline.
+        let mut saw_sup_st = false;
+        let mut saw_base_space = false;
+        let mut saw_base_x = false;
+        for (text, va, bold, font, size) in &toks {
+            assert!(*bold, "bold must be preserved on {text:?}");
+            assert_eq!(font.as_deref(), Some("Georgia"), "font must be preserved on {text:?}");
+            assert_eq!(*size, 14.0, "size must be preserved on {text:?}");
+            if text == "st" {
+                assert_eq!(*va, VerticalAlign::Superscript);
+                saw_sup_st = true;
+            }
+            if text.contains(' ') {
+                assert_eq!(*va, VerticalAlign::Baseline);
+                saw_base_space = true;
+            }
+            if text.contains('x') {
+                assert_eq!(*va, VerticalAlign::Baseline);
+                saw_base_x = true;
+            }
+        }
+        assert!(saw_sup_st, "tokens: {toks:?}");
+        assert!(saw_base_space, "tokens: {toks:?}");
+        assert!(saw_base_x, "tokens: {toks:?}");
+        assert!(s.pending_run_props().is_none());
+
+        // Separate undo check on fresh session: first undo reverts ONLY superscript; second reverts space.
+        let mut u = blank_session();
+        type_chars(&mut u, "1st ");
+        assert!(
+            range_vertical_aligns(&u, 0)
+                .iter()
+                .any(|(t, va)| t == "st" && *va == VerticalAlign::Superscript)
+        );
+        exec(&mut u, "edit.undo", json!({}));
+        assert_eq!(para_text(&u, 0), "1st ");
+        assert!(
+            range_vertical_aligns(&u, 0)
+                .iter()
+                .all(|(_, va)| *va == VerticalAlign::Baseline)
+        );
+        exec(&mut u, "edit.undo", json!({}));
+        assert_eq!(para_text(&u, 0), "1st");
+    }
+
+    #[test]
+    fn multi_char_paste_and_non_superscript_languages_do_not_superscript() {
+        // Multi-char paste does NOT auto-superscript.
+        let mut pasted = blank_session();
+        exec(&mut pasted, "edit.insertText", json!({ "text": "1st " }));
+        assert!(
+            range_vertical_aligns(&pasted, 0)
+                .iter()
+                .all(|(_, va)| *va == VerticalAlign::Baseline)
+        );
+
+        // Spanish `1a ` does NOT auto-superscript.
+        let mut es = blank_session();
+        exec(&mut es, "proof.setRunLanguage", json!({ "lang": "es-ES", "scope": "document" }));
+        type_chars(&mut es, "1a ");
+        assert!(
+            range_vertical_aligns(&es, 0)
+                .iter()
+                .all(|(_, va)| *va == VerticalAlign::Baseline)
+        );
+
+        // German `1. ` does NOT auto-superscript.
+        let mut de = blank_session();
+        exec(&mut de, "proof.setRunLanguage", json!({ "lang": "de-DE", "scope": "document" }));
+        type_chars(&mut de, "1. ");
+        assert!(
+            range_vertical_aligns(&de, 0)
+                .iter()
+                .all(|(_, va)| *va == VerticalAlign::Baseline)
+        );
+
+        // noProof run does NOT auto-superscript.
+        let mut np = blank_session();
+        type_chars(&mut np, "1st");
+        exec(&mut np, "edit.selectAll", json!({}));
+        exec(&mut np, "proof.setRunLanguage", json!({ "noProof": true }));
+        exec(&mut np, "edit.moveCaret", json!({ "unit": "document", "direction": "end" }));
+        exec(&mut np, "edit.insertText", json!({ "text": " " }));
+        assert!(
+            range_vertical_aligns(&np, 0)
+                .iter()
+                .all(|(_, va)| *va == VerticalAlign::Baseline)
+        );
+    }
+
+    #[test]
+    fn french_ordinals_and_punctuation_tab_break_split_and_track_changes_work() {
+        // French `1er ` and `2ème ` superscript `er` and `ème`.
+        let mut fr = blank_session();
+        type_chars(&mut fr, "1er");
+        exec(&mut fr, "edit.selectAll", json!({}));
+        exec(&mut fr, "proof.setRunLanguage", json!({ "lang": "fr-FR" }));
+        exec(&mut fr, "edit.moveCaret", json!({ "unit": "document", "direction": "end" }));
+        exec(&mut fr, "edit.insertText", json!({ "text": " " }));
+        assert!(
+            range_vertical_aligns(&fr, 0)
+                .iter()
+                .any(|(t, va)| t == "er" && *va == VerticalAlign::Superscript),
+            "tokens: {:?}",
+            range_vertical_aligns(&fr, 0)
+        );
+
+        let mut fr2 = blank_session();
+        type_chars(&mut fr2, "2ème");
+        exec(&mut fr2, "edit.selectAll", json!({}));
+        exec(&mut fr2, "proof.setRunLanguage", json!({ "lang": "fr-FR" }));
+        exec(&mut fr2, "edit.moveCaret", json!({ "unit": "document", "direction": "end" }));
+        exec(&mut fr2, "edit.insertText", json!({ "text": "," }));
+        assert!(
+            range_vertical_aligns(&fr2, 0)
+                .iter()
+                .any(|(t, va)| t == "ème" && *va == VerticalAlign::Superscript),
+            "tokens: {:?}",
+            range_vertical_aligns(&fr2, 0)
+        );
+
+        // splitParagraph triggers superscript on preceding paragraph.
+        let mut sp = blank_session();
+        type_chars(&mut sp, "1st");
+        exec(&mut sp, "edit.splitParagraph", json!({}));
+        assert!(
+            range_vertical_aligns(&sp, 0)
+                .iter()
+                .any(|(t, va)| t == "st" && *va == VerticalAlign::Superscript)
+        );
+
+        // insertTab triggers superscript.
+        let mut tb = blank_session();
+        type_chars(&mut tb, "2nd");
+        exec(&mut tb, "edit.insertTab", json!({}));
+        assert!(
+            range_vertical_aligns(&tb, 0)
+                .iter()
+                .any(|(t, va)| t == "nd" && *va == VerticalAlign::Superscript)
+        );
+
+        // insertHardBreak triggers superscript.
+        let mut hb = blank_session();
+        type_chars(&mut hb, "3rd");
+        exec(&mut hb, "edit.insertHardBreak", json!({}));
+        assert!(
+            range_vertical_aligns(&hb, 0)
+                .iter()
+                .any(|(t, va)| t == "rd" && *va == VerticalAlign::Superscript)
+        );
+
+        // Track changes enabled still superscripts `st` (tracked runs may split `"s"` and `"t"`).
+        let mut tc = blank_session();
+        exec(&mut tc, "review.toggleTrackChanges", json!({}));
+        type_chars(&mut tc, "1st ");
+        let tc_aligns = range_vertical_aligns(&tc, 0);
+        let sup_text: String = tc_aligns
+            .iter()
+            .filter(|(_, va)| *va == VerticalAlign::Superscript)
+            .map(|(t, _)| t.as_str())
+            .collect();
+        assert_eq!(sup_text, "st", "tracked tokens: {tc_aligns:?}");
+    }
 }

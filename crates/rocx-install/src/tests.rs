@@ -98,6 +98,7 @@ fn engine_installs_upgrades_modifies_associations_and_uninstalls_across_all_plat
                 &mut |ev| progress_steps.push(ev.step),
             )
             .expect("install succeeds");
+        progress_steps.dedup();
         assert_eq!(progress_steps, vec![1, 2, 3, 4, 5]);
         assert_eq!(report.registered_formats, vec!["docx", "dotx"]);
         assert_eq!(

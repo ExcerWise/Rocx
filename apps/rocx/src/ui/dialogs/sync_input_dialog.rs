@@ -671,6 +671,18 @@ pub(super) fn sync_input_to_dialog_state(
             h.mail_merge.error_message = None;
             cx.notify();
         }
+        "mail_merge.odbc_conn" => {
+            h.mail_merge.odbc_conn = val;
+            h.mail_merge.error_message = None;
+            h.mail_merge.status_message = None;
+            cx.notify();
+        }
+        "mail_merge.odbc_query" => {
+            h.mail_merge.odbc_query = val;
+            h.mail_merge.error_message = None;
+            h.mail_merge.status_message = None;
+            cx.notify();
+        }
         "master_template.path" => {
             h.master_apply_template.template_path = val;
             h.master_apply_template.validation_error = None;

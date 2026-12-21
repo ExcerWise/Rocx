@@ -105,6 +105,13 @@ impl AppWorkspaceView {
                     cx.notify();
                 });
             });
+        let font_size_input = self.ensure_and_sync_font_size_input(
+            false,
+            args.caret_formatting.font_size_pt,
+            window,
+            cx,
+        );
+        let on_set_border_style = Self::make_border_style_setter(args.weak);
         if self.state.chrome.chrome_mode == ChromeMode::ModernRibbon
             || self.state.chrome.backstage_open
         {
@@ -125,6 +132,8 @@ impl AppWorkspaceView {
                             fonts: &self.font_catalog,
                             styles: &self.style_catalog,
                             caret_formatting: args.caret_formatting,
+                            font_size_input: Some(&font_size_input),
+                            on_set_border_style: Some(on_set_border_style),
                             reviewers: self.review_ui_cache.reviewers(),
                             author_colors: self.review_ui_cache.author_colors(),
                             package_meta,
@@ -175,6 +184,11 @@ impl AppWorkspaceView {
                 active_font_scheme: package_meta.active_font_scheme,
                 current_font_family: &args.caret_formatting.font_family,
                 current_font_size_pt: args.caret_formatting.font_size_pt,
+                font_size_input: Some(&font_size_input),
+                active_slot_colors: Some(&self.state.chrome.toolbar_color_feedback),
+                in_table: crate::chrome_router::selection_in_table(&self.state.session),
+                active_border_style: self.state.chrome.active_border_style,
+                on_set_border_style: Some(on_set_border_style),
                 current_line_spacing_multiple:
                     crate::ui::slot_widgets::line_spacing_multiple_from_style(
                         args.caret_formatting.paragraph_style.line_spacing,
@@ -199,6 +213,7 @@ impl AppWorkspaceView {
                 on_open_color_picker: Some(Self::color_picker_dispatcher_for_weak(args.weak)),
                 help_registry: help_reg.as_ref(),
             };
+            let toolbar_rows_cb = self.build_classic_toolbar_row_callbacks(args.weak);
             root.child(render_classic_chrome(
                 &ClassicChromeProps {
                     state: &self.state,
@@ -207,6 +222,7 @@ impl AppWorkspaceView {
                     tokens: args.chrome_tokens,
                     show_mnemonics,
                     toolbar_custom: Some(&toolbar_custom),
+                    toolbar_rows: Some(&toolbar_rows_cb),
                     help_registry: help_reg.as_ref(),
                     on_open_master_subdoc,
                 },
@@ -541,6 +557,8 @@ impl AppWorkspaceView {
         let w_hide = weak.clone();
         let w_show = weak.clone();
         let w_lib_size = weak.clone();
+        let w_sort_field = weak.clone();
+        let w_sort_dir = weak.clone();
         let search_ent = search_input.clone();
 
         render_document_library(
@@ -656,6 +674,16 @@ impl AppWorkspaceView {
                     on_set_preview_size: Rc::new(move |size, _, app| {
                         let _ = w_lib_size.update(app, |view, cx| {
                             view.set_document_library_preview_size(size, cx);
+                        });
+                    }),
+                    on_set_sort_field: Rc::new(move |field, _, app| {
+                        let _ = w_sort_field.update(app, |view, cx| {
+                            view.set_document_library_sort_field(field, cx);
+                        });
+                    }),
+                    on_toggle_sort_direction: Rc::new(move |_, app| {
+                        let _ = w_sort_dir.update(app, |view, cx| {
+                            view.toggle_document_library_sort_direction(cx);
                         });
                     }),
                 },
@@ -777,5 +805,115 @@ impl AppWorkspaceView {
             return true;
         }
         false
+    }
+
+    pub(super) fn make_border_style_setter(
+        weak: &gpui_kit::WeakEntity<Self>,
+    ) -> Rc<dyn Fn(&'static str, &mut Window, &mut App)> {
+        let w = weak.clone();
+        Rc::new(move |style, _, app| {
+            let _ = w.update(app, |view, cx| {
+                view.state.chrome.active_border_style =
+                    crate::ui::slot_widgets::normalize_border_style(style);
+                cx.notify();
+            });
+        })
+    }
+
+    pub(super) fn ensure_and_sync_font_size_input(
+        &mut self,
+        is_mini: bool,
+        current_pt: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let slot = if is_mini {
+            &mut self.mini_font_size_input
+        } else {
+            &mut self.font_size_input
+        };
+        let input = if let Some(existing) = slot.clone() {
+            existing
+        } else {
+            let created = cx.new(|cx| InputState::new(window, cx));
+            let sub = cx.subscribe_in(
+                &created,
+                window,
+                |view, entity, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        if view.syncing_font_size_input {
+                            return;
+                        }
+                        let raw = entity.read(cx).value().to_string();
+                        view.commit_font_size_input(entity, &raw, true, window, cx);
+                    }
+                    InputEvent::Blur => {
+                        if view.syncing_font_size_input {
+                            return;
+                        }
+                        let raw = entity.read(cx).value().to_string();
+                        view.commit_font_size_input(entity, &raw, false, window, cx);
+                    }
+                    _ => {}
+                },
+            );
+            self._chrome_subscriptions.push(sub);
+            *slot = Some(created.clone());
+            created
+        };
+
+        if !input.read(cx).focus_handle(cx).is_focused(window) {
+            let formatted = crate::ui::slot_widgets::format_font_size_value(current_pt);
+            if input.read(cx).value().as_ref() != formatted.as_str() {
+                self.syncing_font_size_input = true;
+                input.update(cx, |state, cx| state.set_value(formatted, window, cx));
+                self.syncing_font_size_input = false;
+            }
+            self.last_font_size_input_pt = Some(current_pt);
+        }
+        input
+    }
+
+    fn commit_font_size_input(
+        &mut self,
+        entity: &Entity<InputState>,
+        raw: &str,
+        return_focus_to_canvas: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_pt = self
+            .caret_cache
+            .formatting()
+            .map_or(11.0, |f| f.font_size_pt);
+        match rocx_app_core::measurement::parse_font_size_pt(raw) {
+            Ok(pt) => {
+                let formatted = crate::ui::slot_widgets::format_font_size_value(pt as f32);
+                self.syncing_font_size_input = true;
+                entity.update(cx, |state, cx| state.set_value(formatted, window, cx));
+                self.syncing_font_size_input = false;
+                self.last_font_size_input_pt = Some(pt as f32);
+                self.activate_chrome_slot("font.size", Some(json!(pt)), window, cx);
+                if return_focus_to_canvas {
+                    let canvas_focus = self.canvas_view.read(cx).focus_handle(cx);
+                    window.focus(&canvas_focus, cx);
+                }
+            }
+            Err(_) => {
+                let reverted = crate::ui::slot_widgets::format_font_size_value(current_pt);
+                self.syncing_font_size_input = true;
+                entity.update(cx, |state, cx| state.set_value(reverted, window, cx));
+                self.syncing_font_size_input = false;
+                self.state.chrome.last_status_banner = Some(
+                    catalog(self.state.session.locale())
+                        .translate("dialogs.validation.invalidNumber"),
+                );
+                if return_focus_to_canvas {
+                    let canvas_focus = self.canvas_view.read(cx).focus_handle(cx);
+                    window.focus(&canvas_focus, cx);
+                }
+                cx.notify();
+            }
+        }
     }
 }

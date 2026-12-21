@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use rocx_contracts::EngineError;
 use rocx_store::{
     LifecycleOp, MAX_MAIL_MERGE_ROWS, MAX_MAIL_MERGE_SOURCE_BYTES, MailMergeBatchOptions,
     MailMergeDataSourceKind, MailMergeDataType, MailMergeDataset, MailMergeDestination,
@@ -10,8 +11,207 @@ use rocx_store::{
     TransactionOptions, TreeDocOp, materialize_mail_merge_separate_docx,
     materialize_mail_merge_single_docx, read_mail_merge_settings,
 };
+#[cfg(feature = "odbc")]
+use rocx_store::{MAX_MAIL_MERGE_CELL_BYTES, MAX_MAIL_MERGE_COLS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+const MAX_ODBC_QUERY_BYTES: usize = 4_096;
+const FORBIDDEN_ODBC_KEYWORDS: &[&str] = &[
+    "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE",
+    "TRUNCATE", "INTO",
+];
+
+/// Returns `true` when this build enables the opt-in `odbc` Cargo feature.
+#[must_use]
+pub const fn odbc_feature_enabled() -> bool {
+    cfg!(feature = "odbc")
+}
+
+/// Validates that an ODBC query is a single bounded read-only `SELECT` statement.
+pub fn validate_odbc_select_query(query: &str) -> Result<(), String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Err("ODBC query must not be empty".to_owned());
+    }
+    if trimmed.len() > MAX_ODBC_QUERY_BYTES {
+        return Err(format!(
+            "ODBC query length {} exceeds maximum {MAX_ODBC_QUERY_BYTES} bytes",
+            trimmed.len()
+        ));
+    }
+    if trimmed.contains(';') || trimmed.contains("--") || trimmed.contains("/*") {
+        return Err(
+            "ODBC query must be a single SELECT statement without `;`, `--`, or `/*`".to_owned(),
+        );
+    }
+    let starts_with_select = trimmed
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("SELECT"))
+        && trimmed
+            .as_bytes()
+            .get(6)
+            .is_some_and(u8::is_ascii_whitespace);
+    if !starts_with_select {
+        return Err("ODBC query must start with `SELECT` followed by whitespace".to_owned());
+    }
+
+    let mut chars = trimmed.chars().peekable();
+    let mut in_single_quote = false;
+    let mut token = String::new();
+    while let Some(ch) = chars.next() {
+        if in_single_quote {
+            if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                } else {
+                    in_single_quote = false;
+                }
+            }
+            continue;
+        }
+        if ch == '\'' {
+            if !token.is_empty() {
+                check_odbc_token(&token)?;
+                token.clear();
+            }
+            in_single_quote = true;
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            token.push(ch.to_ascii_uppercase());
+        } else if !token.is_empty() {
+            check_odbc_token(&token)?;
+            token.clear();
+        }
+    }
+    if in_single_quote {
+        return Err("ODBC query contains an unterminated string literal".to_owned());
+    }
+    if !token.is_empty() {
+        check_odbc_token(&token)?;
+    }
+    Ok(())
+}
+
+fn check_odbc_token(upper_token: &str) -> Result<(), String> {
+    if FORBIDDEN_ODBC_KEYWORDS.contains(&upper_token) {
+        return Err(format!(
+            "ODBC query contains forbidden keyword `{upper_token}`"
+        ));
+    }
+    Ok(())
+}
+
+fn check_odbc_policy(session: &EditorSession) -> Result<(), CommandError> {
+    if session.policy().block_external_network {
+        return Err(CommandError::Engine(EngineError::SecurityViolation(
+            "ODBC connections are blocked by session policy (`block_external_network`)".to_owned(),
+        )));
+    }
+    Ok(())
+}
+
+fn odbc_disabled_error() -> CommandError {
+    CommandError::BadRequest(
+        "ODBC support is disabled in this build; rebuild with `--features odbc` to enable opt-in ODBC data sources"
+            .to_owned(),
+    )
+}
+
+#[cfg(feature = "odbc")]
+fn test_odbc_connection_impl(connection_string: &str) -> Result<String, CommandError> {
+    use odbc_api::{ConnectionOptions, Environment};
+
+    let env = Environment::new()
+        .map_err(|err| CommandError::InternalError(format!("ODBC environment error: {err}")))?;
+    let _conn = env
+        .connect_with_connection_string(connection_string, ConnectionOptions::default())
+        .map_err(|err| CommandError::BadRequest(format!("ODBC connection failed: {err}")))?;
+    Ok("ODBC connection succeeded".to_owned())
+}
+
+#[cfg(not(feature = "odbc"))]
+fn test_odbc_connection_impl(_connection_string: &str) -> Result<String, CommandError> {
+    Err(odbc_disabled_error())
+}
+
+#[cfg(feature = "odbc")]
+fn load_odbc_dataset(
+    connection_string: &str,
+    query: &str,
+    limits: &rocx_contracts::ResourceLimits,
+) -> Result<MailMergeDataset, CommandError> {
+    use odbc_api::{ConnectionOptions, Cursor as _, Environment, buffers::TextRowSet};
+
+    let env = Environment::new()
+        .map_err(|err| CommandError::InternalError(format!("ODBC environment error: {err}")))?;
+    let conn = env
+        .connect_with_connection_string(connection_string, ConnectionOptions::default())
+        .map_err(|err| CommandError::BadRequest(format!("ODBC connection failed: {err}")))?;
+    let mut cursor = conn
+        .execute(query, (), None)
+        .map_err(|err| CommandError::BadRequest(format!("ODBC query failed: {err}")))?
+        .ok_or_else(|| {
+            CommandError::BadRequest("ODBC query returned no result set".to_owned())
+        })?;
+    let col_names = cursor
+        .column_names()
+        .map_err(|err| CommandError::BadRequest(format!("ODBC column metadata error: {err}")))?;
+    let mut headers = Vec::new();
+    for name_res in col_names {
+        let name = name_res
+            .map_err(|err| CommandError::BadRequest(format!("ODBC column name error: {err}")))?;
+        headers.push(name);
+        if headers.len() > MAX_MAIL_MERGE_COLS {
+            return Err(CommandError::Io(rocx_io::IoError::LimitExceeded(format!(
+                "ODBC column count exceeds maximum {MAX_MAIL_MERGE_COLS}"
+            ))));
+        }
+    }
+    let mut buffers = TextRowSet::for_cursor(64, &mut cursor, Some(MAX_MAIL_MERGE_CELL_BYTES))
+        .map_err(|err| {
+            CommandError::Io(rocx_io::IoError::LimitExceeded(format!(
+                "ODBC buffer allocation failed: {err}"
+            )))
+        })?;
+    let mut row_set = cursor
+        .bind_buffer(&mut buffers)
+        .map_err(|err| CommandError::BadRequest(format!("ODBC buffer bind failed: {err}")))?;
+    let mut rows = Vec::new();
+    while let Some(batch) = row_set
+        .fetch()
+        .map_err(|err| CommandError::BadRequest(format!("ODBC fetch failed: {err}")))?
+    {
+        for r in 0..batch.num_rows() {
+            if rows.len() >= MAX_MAIL_MERGE_ROWS {
+                return Err(CommandError::Io(rocx_io::IoError::LimitExceeded(format!(
+                    "ODBC row count exceeds maximum {MAX_MAIL_MERGE_ROWS}"
+                ))));
+            }
+            let mut row = Vec::with_capacity(headers.len());
+            for c in 0..headers.len() {
+                let cell = batch
+                    .at(c, r)
+                    .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                    .unwrap_or_default();
+                row.push(cell);
+            }
+            rows.push(row);
+        }
+    }
+    MailMergeDataset::from_records(headers, rows, MailMergeDataSourceKind::Odbc, limits)
+        .map_err(map_mail_merge_err)
+}
+
+#[cfg(not(feature = "odbc"))]
+fn load_odbc_dataset(
+    _connection_string: &str,
+    _query: &str,
+    _limits: &rocx_contracts::ResourceLimits,
+) -> Result<MailMergeDataset, CommandError> {
+    Err(odbc_disabled_error())
+}
 
 use crate::commands::{
     CanExecuteState, RegisteredCommand, check_selection_editable, enabled_state,
@@ -84,6 +284,14 @@ pub(super) fn register(entries: &mut BTreeMap<&'static str, RegisteredCommand>) 
         false,
         can_exec_always,
         exec_load_data_source,
+    );
+    register_cmd(
+        entries,
+        "mailMerge.testOdbcConnection",
+        false,
+        false,
+        can_exec_always,
+        exec_test_odbc_connection,
     );
     register_cmd(
         entries,
@@ -184,6 +392,8 @@ fn build_state_json(session: &mut EditorSession) -> Value {
         "previewRecordIndex": st.preview_record,
         "previewSkipped": preview_skipped,
         "preview": preview_rows,
+        "odbcEnabled": odbc_feature_enabled(),
+        "odbcBlockedByPolicy": session.policy().block_external_network,
     })
 }
 
@@ -278,7 +488,25 @@ fn exec_load_data_source(
             .unwrap_or("")
             .to_ascii_lowercase();
         let format = opt_str(map, "format")?.map(str::to_ascii_lowercase);
-        let dataset = match format.as_deref().unwrap_or(ext.as_str()) {
+        let fmt = format.as_deref().unwrap_or(ext.as_str());
+        if fmt == "xlsx" {
+            let requested_sheet = opt_str(map, "sheet")?;
+            let sheets =
+                MailMergeDataset::list_xlsx_sheets(&bytes, &limits).map_err(map_mail_merge_err)?;
+            let dataset = MailMergeDataset::parse_xlsx(&bytes, requested_sheet, &limits)
+                .map_err(map_mail_merge_err)?;
+            let active_sheet = requested_sheet
+                .map(str::to_owned)
+                .or_else(|| sheets.first().cloned());
+            session.set_mail_merge_dataset(dataset, Some(resolved.to_string_lossy().into_owned()));
+            let mut state = build_state_json(session);
+            if let Some(obj) = state.as_object_mut() {
+                obj.insert("sheets".to_owned(), json!(sheets));
+                obj.insert("activeSheet".to_owned(), json!(active_sheet));
+            }
+            return Ok((false, state));
+        }
+        let dataset = match fmt {
             "json" => MailMergeDataset::parse_json(&bytes, &limits),
             "csv" | "tsv" | "txt" | "" => MailMergeDataset::parse_csv(&bytes, delim, &limits),
             other => {
@@ -289,6 +517,24 @@ fn exec_load_data_source(
         }
         .map_err(map_mail_merge_err)?;
         session.set_mail_merge_dataset(dataset, Some(resolved.to_string_lossy().into_owned()));
+        return Ok((false, build_state_json(session)));
+    }
+
+    if let Some(odbc_val) = map.get("odbc") {
+        let odbc_obj = odbc_val.as_object().ok_or_else(|| {
+            CommandError::BadRequest("`odbc` parameter must be an object".to_owned())
+        })?;
+        check_odbc_policy(session)?;
+        let conn_str = req_str(odbc_obj, "connectionString")?.trim();
+        if conn_str.is_empty() {
+            return Err(CommandError::BadRequest(
+                "`odbc.connectionString` must not be empty".to_owned(),
+            ));
+        }
+        let query = req_str(odbc_obj, "query")?.trim();
+        validate_odbc_select_query(query).map_err(CommandError::BadRequest)?;
+        let dataset = load_odbc_dataset(conn_str, query, &limits)?;
+        session.set_mail_merge_dataset(dataset, None);
         return Ok((false, build_state_json(session)));
     }
 
@@ -349,7 +595,30 @@ fn exec_load_data_source(
     }
 
     Err(CommandError::BadRequest(
-        "mailMerge.loadDataSource requires `path`, `inline`, `table`, or `clear: true`".to_owned(),
+        "mailMerge.loadDataSource requires `path`, `inline`, `table`, `odbc`, or `clear: true`"
+            .to_owned(),
+    ))
+}
+
+fn exec_test_odbc_connection(
+    session: &mut EditorSession,
+    params: &Value,
+) -> Result<(bool, Value), CommandError> {
+    let map = obj_or_empty(params)?;
+    check_odbc_policy(session)?;
+    let conn_str = req_str(map, "connectionString")?.trim();
+    if conn_str.is_empty() {
+        return Err(CommandError::BadRequest(
+            "`connectionString` must not be empty".to_owned(),
+        ));
+    }
+    let message = test_odbc_connection_impl(conn_str)?;
+    Ok((
+        false,
+        json!({
+            "ok": true,
+            "message": message,
+        }),
     ))
 }
 

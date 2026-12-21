@@ -869,3 +869,68 @@ fn master_subdoc_menu_entry_formats_resolved_path() {
         (Some(280.0), 16.0)
     );
 }
+
+#[test]
+fn borders_menu_targets_and_payloads_match_context_and_styles() {
+    use super::{
+        BORDER_STYLE_OPTIONS, BorderTargetIcon, border_target_payload, border_targets_for_context,
+        format_font_size_value, normalize_border_style,
+    };
+
+    let para_targets = border_targets_for_context(false);
+    assert!(!para_targets.contains(&BorderTargetIcon::Inside));
+    assert_eq!(para_targets.len(), 6);
+    assert_eq!(
+        para_targets,
+        vec![
+            BorderTargetIcon::Top,
+            BorderTargetIcon::Bottom,
+            BorderTargetIcon::Left,
+            BorderTargetIcon::Right,
+            BorderTargetIcon::Outside,
+            BorderTargetIcon::None,
+        ]
+    );
+
+    let table_targets = border_targets_for_context(true);
+    assert!(table_targets.contains(&BorderTargetIcon::Inside));
+    assert_eq!(table_targets.len(), 7);
+
+    assert_eq!(normalize_border_style("unknown"), "single");
+    for &(style, key) in BORDER_STYLE_OPTIONS {
+        assert_eq!(normalize_border_style(style), style);
+        assert!(key.starts_with("table.borderStyles."));
+
+        let p_outside = border_target_payload(BorderTargetIcon::Outside, false, style);
+        let p_edges = p_outside["edges"].as_array().unwrap();
+        assert_eq!(p_edges.len(), 4);
+        assert!(p_edges.iter().all(|e| e["val"] == style));
+
+        let t_inside = border_target_payload(BorderTargetIcon::Inside, true, style);
+        let t_borders = t_inside["borders"].as_array().unwrap();
+        assert_eq!(t_borders.len(), 2);
+        assert_eq!(t_borders[0]["edge"], "insideH");
+        assert_eq!(t_borders[1]["edge"], "insideV");
+        assert!(t_borders.iter().all(|b| b["val"] == style));
+    }
+
+    let p_none = border_target_payload(BorderTargetIcon::None, false, "dashed");
+    assert_eq!(p_none["edges"].as_array().unwrap().len(), 0);
+
+    let t_none = border_target_payload(BorderTargetIcon::None, true, "thick");
+    let t_none_borders = t_none["borders"].as_array().unwrap();
+    assert_eq!(t_none_borders.len(), 6);
+    assert!(t_none_borders.iter().all(|b| b["val"] == "none" && b["sizeEighthsPt"] == 0));
+
+    let t_top = border_target_payload(BorderTargetIcon::Top, true, "thick");
+    assert_eq!(t_top["borders"][0]["edge"], "top");
+    assert_eq!(t_top["borders"][0]["val"], "thick");
+    assert_eq!(t_top["borders"][0]["sizeEighthsPt"], 12);
+
+    assert_eq!(format_font_size_value(11.0), "11");
+    assert_eq!(format_font_size_value(283.4646), "283.5");
+    assert_eq!(format_font_size_value(150.0), "150");
+    assert_eq!(format_font_size_value(f32::NAN), "11");
+    assert_eq!(format_font_size_value(2000.0), "1638");
+    assert_eq!(format_font_size_value(0.2), "1");
+}

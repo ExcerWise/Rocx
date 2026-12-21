@@ -141,13 +141,248 @@ fn csv_rfc4180_and_json_parsing_respects_bounds() {
         MailMergeDataset::parse_csv(csv.as_bytes(), None, &tight),
         Err(MailMergeError::LimitExceeded(_))
     ));
+    let single_obj =
+        MailMergeDataset::parse_json(br#"{"First Name":"Ada","active":true,"score":42}"#, &ResourceLimits::DEFAULT)
+            .unwrap();
+    assert_eq!(single_obj.source_kind, MailMergeDataSourceKind::Json);
+    assert_eq!(single_obj.rows.len(), 1);
+    assert_eq!(single_obj.headers, vec!["First Name", "active", "score"]);
+    assert_eq!(single_obj.rows[0], vec!["Ada", "true", "42"]);
+
     assert!(matches!(
-        MailMergeDataset::parse_json(br#"{"not":"an_array"}"#, &ResourceLimits::DEFAULT),
+        MailMergeDataset::parse_json(br#"{"a":{"nested":1}}"#, &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+    assert!(matches!(
+        MailMergeDataset::parse_json(br#"{"a":[1,2]}"#, &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+    assert!(matches!(
+        MailMergeDataset::parse_json(br#"{}"#, &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+    assert!(matches!(
+        MailMergeDataset::parse_json(br#"42"#, &ResourceLimits::DEFAULT),
         Err(MailMergeError::InvalidData(_))
     ));
     assert!(matches!(
         MailMergeDataset::parse_json(br#"[{"a":{"nested":1}}]"#, &ResourceLimits::DEFAULT),
         Err(MailMergeError::InvalidData(_))
+    ));
+}
+
+fn build_test_xlsx(entries: &[(&str, &str)]) -> Vec<u8> {
+    let owned: Vec<(String, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), v.as_bytes()))
+        .collect();
+    write_zip_deterministic(&owned).unwrap()
+}
+
+#[test]
+fn mail_merge_source_kind_serde_names_include_xlsx_and_odbc() {
+    assert_eq!(
+        serde_json::to_string(&MailMergeDataSourceKind::Xlsx).unwrap(),
+        r#""xlsx""#
+    );
+    assert_eq!(
+        serde_json::to_string(&MailMergeDataSourceKind::Odbc).unwrap(),
+        r#""odbc""#
+    );
+    assert_eq!(
+        serde_json::from_str::<MailMergeDataSourceKind>(r#""xlsx""#).unwrap(),
+        MailMergeDataSourceKind::Xlsx
+    );
+    assert_eq!(
+        serde_json::from_str::<MailMergeDataSourceKind>(r#""odbc""#).unwrap(),
+        MailMergeDataSourceKind::Odbc
+    );
+}
+
+#[test]
+fn xlsx_parsing_covers_types_sparse_refs_multi_sheet_and_limits() {
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="People" sheetId="1" r:id="rId1"/>
+    <sheet name="Orders" sheetId="2" r:id="rId2"/>
+    <sheet name="Empty" sheetId="3" r:id="rId3"/>
+  </sheets>
+</workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+</Relationships>"#;
+    let shared = r#"<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="4" uniqueCount="4">
+  <si><t>Full Name</t></si>
+  <si><r><t>Ada </t></r><r><t>Lovelace &amp; Co</t></r><rPh sb="0" eb="1"><t>IGNORED</t></rPh></si>
+  <si><t>Status</t></si>
+  <si><t>Région</t></si>
+</sst>"#;
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="inlineStr"><is><t>Active</t></is></c>
+      <c r="C1" t="s"><v>2</v></c>
+      <c r="D1" t="inlineStr"><is><r><t>Score</t></r></is></c>
+      <c r="E1" t="s"><v>3</v></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="s"><v>1</v></c>
+      <c r="B2" t="b"><v>1</v></c>
+      <c r="C2" t="str"><v>VIP</v></c>
+      <c r="D2"><v>98.5</v></c>
+      <c r="E2" t="inlineStr"><is><t>Zürich</t></is></c>
+      <c r="F2" t="inlineStr"><is><t>TruncatedExtra</t></is></c>
+    </row>
+    <row r="3"></row>
+    <row r="4">
+      <c r="A4" t="inlineStr"><is><t>Grace</t></is></c>
+      <c r="B4" t="b"><v>0</v></c>
+      <c r="D4"><v>42</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+    let sheet2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Order ID</t></is></c><c r="C1" t="inlineStr"><is><t>Paid</t></is></c></row>
+    <row r="2"><c r="A2" t="str"><v>ORD-100</v></c><c r="C2" t="b"><v>true</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    let sheet3 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#;
+
+    let xlsx_bytes = build_test_xlsx(&[
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", rels),
+        ("xl/sharedStrings.xml", shared),
+        ("xl/worksheets/sheet1.xml", sheet1),
+        ("xl/worksheets/sheet2.xml", sheet2),
+        ("xl/worksheets/sheet3.xml", sheet3),
+    ]);
+
+    let sheets = MailMergeDataset::list_xlsx_sheets(&xlsx_bytes, &ResourceLimits::DEFAULT).unwrap();
+    assert_eq!(sheets, vec!["People", "Orders", "Empty"]);
+
+    let ds1 = MailMergeDataset::parse_xlsx(&xlsx_bytes, None, &ResourceLimits::DEFAULT).unwrap();
+    assert_eq!(ds1.source_kind, MailMergeDataSourceKind::Xlsx);
+    assert_eq!(
+        ds1.headers,
+        vec!["Full Name", "Active", "Status", "Score", "Région"]
+    );
+    assert_eq!(ds1.rows.len(), 2);
+    assert_eq!(
+        ds1.rows[0],
+        vec!["Ada Lovelace & Co", "true", "VIP", "98.5", "Zürich"]
+    );
+    assert_eq!(ds1.rows[1], vec!["Grace", "false", "", "42", ""]);
+
+    let ds2 =
+        MailMergeDataset::parse_xlsx(&xlsx_bytes, Some("Orders"), &ResourceLimits::DEFAULT)
+            .unwrap();
+    assert_eq!(ds2.headers, vec!["Order ID", "", "Paid"]);
+    assert_eq!(ds2.rows, vec![vec!["ORD-100", "", "true"]]);
+
+    assert!(matches!(
+        MailMergeDataset::parse_xlsx(&xlsx_bytes, Some("Missing"), &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+    assert!(matches!(
+        MailMergeDataset::parse_xlsx(&xlsx_bytes, Some("Empty"), &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+    assert!(matches!(
+        MailMergeDataset::parse_xlsx(b"not a zip file", None, &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+    assert!(matches!(
+        MailMergeDataset::list_xlsx_sheets(b"not a zip file", &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+}
+
+#[test]
+fn xlsx_without_shared_strings_handles_aa_column_and_rejects_external_rel_and_zip_bomb() {
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Only" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#;
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="AA1" t="inlineStr"><is><t>ColAA</t></is></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>Ada</t></is></c><c r="AA2"><v>7</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    let bytes = build_test_xlsx(&[
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", rels),
+        ("xl/worksheets/sheet1.xml", sheet1),
+    ]);
+    let ds = MailMergeDataset::parse_xlsx(&bytes, None, &ResourceLimits::DEFAULT).unwrap();
+    assert_eq!(ds.headers.len(), 27);
+    assert_eq!(ds.headers[0], "Name");
+    assert_eq!(ds.headers[26], "ColAA");
+    assert_eq!(ds.rows[0][26], "7");
+
+    // External relationship must be rejected
+    let ext_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" TargetMode="External" Target="https://example.com/evil.xml"/>
+</Relationships>"#;
+    let ext_bytes = build_test_xlsx(&[
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", ext_rels),
+    ]);
+    assert!(matches!(
+        MailMergeDataset::parse_xlsx(&ext_bytes, None, &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+
+    // Traversal relationship must be rejected
+    let trav_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Target="../../etc/passwd"/>
+</Relationships>"#;
+    let trav_bytes = build_test_xlsx(&[
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", trav_rels),
+    ]);
+    assert!(matches!(
+        MailMergeDataset::parse_xlsx(&trav_bytes, None, &ResourceLimits::DEFAULT),
+        Err(MailMergeError::InvalidData(_))
+    ));
+
+    // Compression ratio zip-bomb check
+    let repetitive = format!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{}</t></is></c></row></sheetData></worksheet>"#,
+        "A".repeat(20_000)
+    );
+    let bomb_bytes = build_test_xlsx(&[
+        ("xl/workbook.xml", workbook),
+        ("xl/_rels/workbook.xml.rels", rels),
+        ("xl/worksheets/sheet1.xml", &repetitive),
+    ]);
+    let tight_ratio = ResourceLimits {
+        inflate_ratio_floor_bytes: 1_024,
+        max_inflate_ratio: 2,
+        ..ResourceLimits::DEFAULT
+    };
+    assert!(matches!(
+        MailMergeDataset::parse_xlsx(&bomb_bytes, None, &tight_ratio),
+        Err(MailMergeError::LimitExceeded(_))
     ));
 }
 

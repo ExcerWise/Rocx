@@ -735,15 +735,41 @@ impl AppWorkspaceView {
         let insp_needs_sync = self.state.chrome.is_panel_open(ActivePanel::StyleInspector)
             && self.inspector_key.as_ref() != Some(&insp_key);
 
-        let (style_picks, inspector_summary) = {
+        let (style_picks, inspector_summary, caret_colors) = {
             let (cascade, caret_fmt) = self.caret_cache.sync(&self.state.session);
             let picks = style_needs_sync
                 .then(|| collect_style_quick_picks_with_cascade(&self.state.session, cascade));
             let insp = insp_needs_sync.then(|| {
                 build_style_inspector_summary_with_cascade(&self.state.session, caret_fmt)
             });
-            (picks, insp)
+            let text_rgb = caret_fmt
+                .run_style
+                .color
+                .map(|c| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b));
+            let highlight_rgb = crate::state::highlight_color_to_rgb(caret_fmt.run_style.highlight);
+            let shading_rgb = caret_fmt
+                .paragraph_style
+                .shading_color
+                .or(caret_fmt.run_style.shading_color)
+                .map(|c| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b));
+            (picks, insp, (text_rgb, highlight_rgb, shading_rgb))
         };
+        let sel = self.state.session.selection();
+        let caret_sig = crate::state::CaretColorSignature {
+            doc_id: doc_id.clone(),
+            story: sel.story().clone(),
+            anchor_paragraph_id: sel.anchor().paragraph_id,
+            anchor_utf16_offset: sel.anchor().utf16_offset,
+            focus_paragraph_id: sel.focus().paragraph_id,
+            focus_utf16_offset: sel.focus().utf16_offset,
+            is_collapsed: sel.is_collapsed(),
+        };
+        self.state.chrome.toolbar_color_feedback.sync_from_caret(
+            caret_sig,
+            caret_colors.0,
+            caret_colors.1,
+            caret_colors.2,
+        );
         if let Some(picks) = style_picks {
             self.style_catalog = picks;
             self.style_catalog_key = Some(rev_key.clone());

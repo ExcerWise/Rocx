@@ -347,6 +347,8 @@ pub struct RibbonRenderProps<'a> {
     pub fonts: &'a Arc<[String]>,
     pub styles: &'a [StyleQuickPick],
     pub caret_formatting: &'a CaretResolvedFormatting,
+    pub font_size_input: Option<&'a Entity<InputState>>,
+    pub on_set_border_style: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
     pub reviewers: &'a [String],
     pub author_colors: &'a BTreeMap<String, AuthorColorIndex>,
     pub package_meta: CachedPackageChromeMeta,

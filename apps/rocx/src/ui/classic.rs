@@ -116,7 +116,14 @@ use self::append::{
 };
 
 mod toolbar;
-use self::toolbar::{append_customizable_toolbar_slots, render_classic_toolbar_row};
+use self::toolbar::append_customizable_toolbar_slots;
+pub use self::toolbar::render_classic_toolbar_drag_badge;
+
+mod toolbar_rows;
+pub use self::toolbar_rows::{
+    ClassicToolbarDragState, DEFAULT_CLASSIC_TOOLBAR_IDS, ToolbarDropTarget, apply_toolbar_move,
+    compute_toolbar_drop_target, default_classic_toolbar_rows, sanitize_classic_toolbar_rows,
+};
 
 impl Default for ClassicMenuBarState {
     fn default() -> Self {
@@ -387,6 +394,15 @@ impl ClassicMenuHostState {
     }
 }
 
+/// Callbacks and bounds buffers for dragging Classic toolbar bars across dock rows.
+#[derive(Clone)]
+pub struct ClassicToolbarRowCallbacks {
+    pub drag_state: Option<ClassicToolbarDragState>,
+    pub row_bounds: Rc<std::cell::RefCell<Vec<(usize, Bounds<Pixels>)>>>,
+    pub bar_bounds: Rc<std::cell::RefCell<Vec<(usize, usize, String, Bounds<Pixels>)>>>,
+    pub on_start_drag: Rc<dyn Fn(&'static str, gpui_kit::Point<Pixels>, &mut Window, &mut App)>,
+}
+
 /// Inputs passed into `render_classic_chrome` for Mode 2 rendering.
 pub struct ClassicChromeProps<'a> {
     pub state: &'a DocumentWindowState,
@@ -395,6 +411,7 @@ pub struct ClassicChromeProps<'a> {
     pub tokens: ChromeUiTokens,
     pub show_mnemonics: bool,
     pub toolbar_custom: Option<&'a ToolbarCustomizeCallbacks>,
+    pub toolbar_rows: Option<&'a ClassicToolbarRowCallbacks>,
     pub help_registry: Option<&'a HelpHitRegistry>,
     pub on_open_master_subdoc: MasterSubDocOpenCallback,
 }
@@ -425,6 +442,7 @@ pub(crate) struct ClassicMenuBuildData {
     pub toolbar_standard_label: String,
     pub toolbar_formatting_label: String,
     pub toolbar_reviewing_label: String,
+    pub toolbar_reset_positions_label: String,
     pub recent_label: String,
     pub save_template_label: String,
     pub browse_label: String,
@@ -438,6 +456,7 @@ pub(crate) struct ClassicMenuBuildData {
     pub on_open_recent: PathCallback,
     pub on_new_from_template_path: PathCallback,
     pub on_toggle_toolbar: ToolbarToggleCallback,
+    pub on_reset_toolbar_rows: CustomUiDispatcher,
     pub on_open_color_picker: Option<crate::ui::dialogs::color_picker::ColorPickerDispatcher>,
 }
 
@@ -502,6 +521,7 @@ impl ClassicMenuBuildData {
             toolbar_standard_label: cat.translate("classicMenu.toolbarStandard"),
             toolbar_formatting_label: cat.translate("classicMenu.toolbarFormatting"),
             toolbar_reviewing_label: cat.translate("classicToolbar.reviewing"),
+            toolbar_reset_positions_label: cat.translate("classicMenu.resetToolbarPositions"),
             recent_label: cat.translate("desktop.recentFiles"),
             save_template_label: cat.translate("desktop.saveAsTemplate"),
             browse_label: cat.translate("desktop.browse"),
@@ -515,6 +535,7 @@ impl ClassicMenuBuildData {
             on_open_recent: callbacks.on_open_recent,
             on_new_from_template_path: callbacks.on_new_from_template_path,
             on_toggle_toolbar: callbacks.on_toggle_toolbar,
+            on_reset_toolbar_rows: callbacks.on_reset_toolbar_rows,
             on_open_color_picker: callbacks.on_open_color_picker,
         }
     }
@@ -527,6 +548,7 @@ pub(crate) struct ClassicMenuCallbacks {
     pub on_open_recent: PathCallback,
     pub on_new_from_template_path: PathCallback,
     pub on_toggle_toolbar: ToolbarToggleCallback,
+    pub on_reset_toolbar_rows: CustomUiDispatcher,
     pub on_open_color_picker: Option<crate::ui::dialogs::color_picker::ColorPickerDispatcher>,
 }
 

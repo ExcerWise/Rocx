@@ -3,11 +3,17 @@
 //! assembly helpers, and deterministic `.docx` batch materialization.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read};
 use std::sync::Arc;
 
+use quick_xml::XmlVersion;
+use quick_xml::encoding::DecodingReader;
+use quick_xml::events::{BytesRef, BytesStart, Event};
+use quick_xml::reader::Reader as XmlReader;
 use rocx_contracts::{PartId, ResourceLimits};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use zip::ZipArchive;
 
 use crate::errors::{StoreError, WarningCollector};
 use crate::field_switches::{
@@ -53,6 +59,9 @@ pub const MAX_MAIL_MERGE_PREVIEW_WINDOW: usize = 256;
 const MAX_MATERIALIZED_BODY_BLOCKS: usize = 500_000;
 const MAX_INSTR_LEN: usize = 8_192;
 const MAX_FIELD_ARGS: usize = 128;
+const MAX_XLSX_SHEETS: usize = 256;
+const MAX_XLSX_SHARED_STRINGS: usize = 500_000;
+const MAX_XLSX_ENTRY_BYTES: usize = 128 * 1024 * 1024;
 
 /// Errors returned by offline Mail Merge dataset parsing, validation, or batch execution.
 #[derive(Debug, Error)]
@@ -384,8 +393,12 @@ pub enum MailMergeDataSourceKind {
     /// Delimited text (`CSV` / `TSV`).
     #[default]
     Csv,
-    /// JSON array of flat objects.
+    /// JSON array of flat objects (or a single flat object).
     Json,
+    /// Excel OpenXML workbook worksheet (`.xlsx`).
+    Xlsx,
+    /// Explicit user-initiated read-only ODBC query.
+    Odbc,
     /// Explicit caller-supplied in-memory table.
     InMemory,
 }
@@ -494,7 +507,7 @@ impl MailMergeDataset {
         Self::from_records(headers, parsed_rows, MailMergeDataSourceKind::Csv, limits)
     }
 
-    /// Parses a bounded JSON array-of-objects byte slice into a [`MailMergeDataset`].
+    /// Parses a bounded JSON array-of-objects (or single flat object) byte slice into a [`MailMergeDataset`].
     pub fn parse_json(bytes: &[u8], limits: &ResourceLimits) -> Result<Self, MailMergeError> {
         check_source_byte_budget(bytes.len(), limits)?;
         let raw_text = std::str::from_utf8(bytes).map_err(|_| {
@@ -504,20 +517,25 @@ impl MailMergeDataset {
         let value: serde_json::Value = serde_json::from_str(text)
             .map_err(|err| MailMergeError::InvalidData(format!("invalid JSON dataset: {err}")))?;
         check_json_depth(&value, 0)?;
-        let arr = value.as_array().ok_or_else(|| {
-            MailMergeError::InvalidData(
-                "JSON mail merge dataset must be a top-level array of objects".to_owned(),
-            )
-        })?;
-        if arr.len() > MAX_MAIL_MERGE_ROWS {
+        let items: &[serde_json::Value] = match &value {
+            serde_json::Value::Array(arr) => arr.as_slice(),
+            serde_json::Value::Object(_) => std::slice::from_ref(&value),
+            _ => {
+                return Err(MailMergeError::InvalidData(
+                    "JSON mail merge dataset must be a top-level array of objects or a single object"
+                        .to_owned(),
+                ));
+            }
+        };
+        if items.len() > MAX_MAIL_MERGE_ROWS {
             return Err(MailMergeError::LimitExceeded(format!(
                 "JSON row count {} exceeds maximum {MAX_MAIL_MERGE_ROWS}",
-                arr.len()
+                items.len()
             )));
         }
         let mut headers = Vec::new();
         let mut seen_headers = BTreeSet::new();
-        for item in arr {
+        for item in items {
             let obj = item.as_object().ok_or_else(|| {
                 MailMergeError::InvalidData(
                     "every element of JSON mail merge array must be an object".to_owned(),
@@ -543,8 +561,8 @@ impl MailMergeDataset {
                 "JSON mail merge dataset has no columns".to_owned(),
             ));
         }
-        let mut rows = Vec::with_capacity(arr.len());
-        for item in arr {
+        let mut rows = Vec::with_capacity(items.len());
+        for item in items {
             let obj = item.as_object().expect("checked object above");
             let mut row = Vec::with_capacity(headers.len());
             for col in &headers {
@@ -566,6 +584,78 @@ impl MailMergeDataset {
             rows.push(row);
         }
         Self::from_records(headers, rows, MailMergeDataSourceKind::Json, limits)
+    }
+
+    /// Lists worksheet names from an `.xlsx` workbook byte slice in workbook order.
+    pub fn list_xlsx_sheets(
+        bytes: &[u8],
+        limits: &ResourceLimits,
+    ) -> Result<Vec<String>, MailMergeError> {
+        check_source_byte_budget(bytes.len(), limits)?;
+        let mut archive = open_xlsx_archive(bytes, limits)?;
+        let mut total_decompressed = 0usize;
+        let sheets = read_xlsx_workbook_sheets(&mut archive, limits, &mut total_decompressed)?;
+        Ok(sheets.into_iter().map(|s| s.name).collect())
+    }
+
+    /// Parses a bounded `.xlsx` worksheet into a [`MailMergeDataset`].
+    ///
+    /// When `sheet_name` is `None`, the first worksheet declared in `xl/workbook.xml` is loaded.
+    /// Row 1 (first non-empty row) provides column headers; subsequent non-empty rows are padded or
+    /// truncated to the header width and validated via [`Self::from_records`].
+    pub fn parse_xlsx(
+        bytes: &[u8],
+        sheet_name: Option<&str>,
+        limits: &ResourceLimits,
+    ) -> Result<Self, MailMergeError> {
+        check_source_byte_budget(bytes.len(), limits)?;
+        let mut archive = open_xlsx_archive(bytes, limits)?;
+        let mut total_decompressed = 0usize;
+        let sheets = read_xlsx_workbook_sheets(&mut archive, limits, &mut total_decompressed)?;
+        if sheets.is_empty() {
+            return Err(MailMergeError::InvalidData(
+                "XLSX workbook contains no worksheets".to_owned(),
+            ));
+        }
+        let target_sheet = match sheet_name {
+            Some(wanted) => sheets
+                .iter()
+                .find(|s| s.name == wanted)
+                .ok_or_else(|| {
+                    MailMergeError::InvalidData(format!(
+                        "worksheet `{wanted}` not found in XLSX workbook"
+                    ))
+                })?,
+            None => &sheets[0],
+        };
+        let sheet_path = resolve_xlsx_sheet_path(
+            &mut archive,
+            &target_sheet.rel_id,
+            limits,
+            &mut total_decompressed,
+        )?;
+        let shared_strings = match read_xlsx_entry_opt(
+            &mut archive,
+            "xl/sharedStrings.xml",
+            limits,
+            &mut total_decompressed,
+        )? {
+            Some(ss_bytes) => parse_xlsx_shared_strings(&ss_bytes, limits)?,
+            None => Vec::new(),
+        };
+        let sheet_bytes = read_xlsx_entry_opt(
+            &mut archive,
+            &sheet_path,
+            limits,
+            &mut total_decompressed,
+        )?
+        .ok_or_else(|| {
+            MailMergeError::InvalidData(format!(
+                "XLSX worksheet part `{sheet_path}` is missing from archive"
+            ))
+        })?;
+        let (headers, rows) = parse_xlsx_worksheet(&sheet_bytes, &shared_strings, limits)?;
+        Self::from_records(headers, rows, MailMergeDataSourceKind::Xlsx, limits)
     }
 
     /// Converts row `row_idx` into a column-keyed map.
@@ -750,6 +840,708 @@ enum CondPart<'a> {
 struct CondToken<'a> {
     parts: Vec<CondPart<'a>>,
     was_quoted: bool,
+}
+
+struct XlsxSheetMeta {
+    name: String,
+    rel_id: String,
+}
+
+fn open_xlsx_archive<'a>(
+    bytes: &'a [u8],
+    limits: &ResourceLimits,
+) -> Result<ZipArchive<Cursor<&'a [u8]>>, MailMergeError> {
+    let archive = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|err| MailMergeError::InvalidData(format!("invalid XLSX ZIP archive: {err}")))?;
+    if archive.len() > limits.max_package_entries {
+        return Err(MailMergeError::LimitExceeded(format!(
+            "XLSX archive entry count {} exceeds maximum {}",
+            archive.len(),
+            limits.max_package_entries
+        )));
+    }
+    Ok(archive)
+}
+
+fn normalize_xlsx_zip_path(raw: &str) -> String {
+    raw.replace('\\', "/")
+        .trim_start_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn read_xlsx_entry_opt(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    target: &str,
+    limits: &ResourceLimits,
+    total_decompressed: &mut usize,
+) -> Result<Option<Vec<u8>>, MailMergeError> {
+    let wanted = normalize_xlsx_zip_path(target);
+    let mut found_idx = None;
+    for idx in 0..archive.len() {
+        let entry = archive.by_index_raw(idx).map_err(|err| {
+            MailMergeError::InvalidData(format!("invalid XLSX archive entry: {err}"))
+        })?;
+        let raw_name = entry.name().map_err(|err| {
+            MailMergeError::InvalidData(format!("invalid XLSX archive entry name: {err}"))
+        })?;
+        if normalize_xlsx_zip_path(&raw_name) == wanted {
+            found_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(idx) = found_idx else {
+        return Ok(None);
+    };
+    let entry = archive
+        .by_index(idx)
+        .map_err(|err| MailMergeError::InvalidData(format!("unable to open XLSX entry `{target}`: {err}")))?;
+    let entry_name = entry
+        .name()
+        .map_err(|err| {
+            MailMergeError::InvalidData(format!("invalid XLSX archive entry name: {err}"))
+        })?
+        .into_owned();
+    let compressed = entry.compressed_size();
+    let remaining = limits.max_package_bytes.saturating_sub(*total_decompressed);
+    let entry_cap = limits
+        .max_part_bytes
+        .min(MAX_XLSX_ENTRY_BYTES)
+        .min(remaining);
+    let take_limit = u64::try_from(entry_cap.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut buf = Vec::new();
+    entry
+        .take(take_limit)
+        .read_to_end(&mut buf)
+        .map_err(|err| {
+            MailMergeError::InvalidData(format!("failed reading XLSX entry `{entry_name}`: {err}"))
+        })?;
+    if buf.len() > entry_cap {
+        return Err(MailMergeError::LimitExceeded(format!(
+            "XLSX entry `{entry_name}` exceeds decompressed size limit {entry_cap} bytes"
+        )));
+    }
+    if buf.len() > limits.inflate_ratio_floor_bytes {
+        let eff_compressed = usize::try_from(compressed.max(1)).unwrap_or(usize::MAX);
+        let max_allowed = eff_compressed.saturating_mul(limits.max_inflate_ratio.max(1));
+        if buf.len() > max_allowed {
+            return Err(MailMergeError::LimitExceeded(format!(
+                "XLSX entry `{entry_name}` inflation ratio exceeds limit {}x",
+                limits.max_inflate_ratio
+            )));
+        }
+    }
+    *total_decompressed = total_decompressed.saturating_add(buf.len());
+    Ok(Some(buf))
+}
+
+fn resolve_opc_rel_target(base_dir: &str, raw_target: &str) -> Result<String, MailMergeError> {
+    let cleaned = raw_target.replace('\\', "/");
+    let combined = if let Some(abs) = cleaned.strip_prefix('/') {
+        abs.to_owned()
+    } else if base_dir.is_empty() {
+        cleaned
+    } else {
+        format!("{base_dir}/{cleaned}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(MailMergeError::InvalidData(format!(
+                        "XLSX relationship target `{raw_target}` escapes archive root"
+                    )));
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Err(MailMergeError::InvalidData(format!(
+            "XLSX relationship target `{raw_target}` is empty"
+        )));
+    }
+    Ok(parts.join("/"))
+}
+
+fn read_xlsx_workbook_sheets(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    limits: &ResourceLimits,
+    total_decompressed: &mut usize,
+) -> Result<Vec<XlsxSheetMeta>, MailMergeError> {
+    let wb_bytes = read_xlsx_entry_opt(archive, "xl/workbook.xml", limits, total_decompressed)?
+        .ok_or_else(|| {
+            MailMergeError::InvalidData("missing `xl/workbook.xml` in XLSX archive".to_owned())
+        })?;
+    let root = read_xml_bounded(&wb_bytes, limits).map_err(|err| {
+        MailMergeError::InvalidData(format!("invalid `xl/workbook.xml`: {err}"))
+    })?;
+    let mut sheets = Vec::new();
+    for node in &root.children {
+        let RawXmlNode::Element(el) = node else {
+            continue;
+        };
+        if el.local_name.as_ref() != "sheets" {
+            continue;
+        }
+        for child in &el.children {
+            let RawXmlNode::Element(sh) = child else {
+                continue;
+            };
+            if sh.local_name.as_ref() != "sheet" {
+                continue;
+            }
+            if sheets.len() >= MAX_XLSX_SHEETS {
+                return Err(MailMergeError::LimitExceeded(format!(
+                    "XLSX workbook sheet count exceeds maximum {MAX_XLSX_SHEETS}"
+                )));
+            }
+            let name = sh
+                .attributes
+                .iter()
+                .find(|a| a.local_name.as_ref() == "name")
+                .map(|a| a.value.as_ref())
+                .unwrap_or("")
+                .to_owned();
+            let rel_id = sh
+                .attributes
+                .iter()
+                .find(|a| {
+                    a.local_name.as_ref() == "id"
+                        && (a.namespace == XmlNamespace::Rels
+                            || a.prefix.as_deref() == Some("r")
+                            || a.namespace == XmlNamespace::None)
+                })
+                .map(|a| a.value.as_ref())
+                .unwrap_or("")
+                .to_owned();
+            if !name.is_empty() && !rel_id.is_empty() {
+                sheets.push(XlsxSheetMeta { name, rel_id });
+            }
+        }
+    }
+    Ok(sheets)
+}
+
+fn resolve_xlsx_sheet_path(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    rel_id: &str,
+    limits: &ResourceLimits,
+    total_decompressed: &mut usize,
+) -> Result<String, MailMergeError> {
+    let rels_bytes = read_xlsx_entry_opt(
+        archive,
+        "xl/_rels/workbook.xml.rels",
+        limits,
+        total_decompressed,
+    )?
+    .ok_or_else(|| {
+        MailMergeError::InvalidData("missing `xl/_rels/workbook.xml.rels` in XLSX archive".to_owned())
+    })?;
+    let root = read_xml_bounded(&rels_bytes, limits).map_err(|err| {
+        MailMergeError::InvalidData(format!("invalid `xl/_rels/workbook.xml.rels`: {err}"))
+    })?;
+    for node in &root.children {
+        let RawXmlNode::Element(rel) = node else {
+            continue;
+        };
+        if rel.local_name.as_ref() != "Relationship" {
+            continue;
+        }
+        let id = rel
+            .attributes
+            .iter()
+            .find(|a| a.local_name.as_ref() == "Id")
+            .map(|a| a.value.as_ref());
+        if id != Some(rel_id) {
+            continue;
+        }
+        let target_mode = rel
+            .attributes
+            .iter()
+            .find(|a| a.local_name.as_ref() == "TargetMode")
+            .map(|a| a.value.as_ref());
+        if target_mode.is_some_and(|m| m.eq_ignore_ascii_case("external")) {
+            return Err(MailMergeError::InvalidData(format!(
+                "external worksheet relationship `{rel_id}` is not allowed"
+            )));
+        }
+        let target = rel
+            .attributes
+            .iter()
+            .find(|a| a.local_name.as_ref() == "Target")
+            .map(|a| a.value.as_ref())
+            .ok_or_else(|| {
+                MailMergeError::InvalidData(format!(
+                    "missing Target attribute for worksheet relationship `{rel_id}`"
+                ))
+            })?;
+        return resolve_opc_rel_target("xl", target);
+    }
+    Err(MailMergeError::InvalidData(format!(
+        "worksheet relationship `{rel_id}` not found in `xl/_rels/workbook.xml.rels`"
+    )))
+}
+
+fn xml_local_name<'a>(tag: &'a BytesStart<'_>) -> &'a str {
+    let raw = tag.name().into_inner();
+    raw.rsplit_once(':').map_or(raw, |(_, local)| local)
+}
+
+fn xml_attr_value(tag: &BytesStart<'_>, wanted: &str) -> Result<Option<String>, MailMergeError> {
+    for attr_res in tag.attributes() {
+        let attr = attr_res
+            .map_err(|err| MailMergeError::InvalidData(format!("malformed XLSX XML attribute: {err}")))?;
+        if attr.key.as_ref() == wanted {
+            let val = attr
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|err| {
+                    MailMergeError::InvalidData(format!("invalid XLSX XML attribute value: {err}"))
+                })?;
+            return Ok(Some(val.into_owned()));
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_xlsx_general_ref(r: &BytesRef<'_>) -> Result<char, MailMergeError> {
+    let name: &str = r;
+    match name {
+        "amp" => Ok('&'),
+        "lt" => Ok('<'),
+        "gt" => Ok('>'),
+        "quot" => Ok('"'),
+        "apos" => Ok('\''),
+        _ if r.is_char_ref() => r
+            .resolve_char_ref()
+            .map_err(|err| MailMergeError::InvalidData(format!("invalid character ref: {err}")))?
+            .ok_or_else(|| MailMergeError::InvalidData("forbidden XML entity reference".to_owned())),
+        _ => Err(MailMergeError::InvalidData(format!(
+            "forbidden XML entity reference `&{name};`"
+        ))),
+    }
+}
+
+fn push_bounded_cell_text(
+    target: &mut String,
+    chunk: &str,
+    total_chars: &mut usize,
+    total_bytes: &mut usize,
+    limits: &ResourceLimits,
+) -> Result<(), MailMergeError> {
+    if target.len().saturating_add(chunk.len()) > MAX_MAIL_MERGE_CELL_BYTES {
+        return Err(MailMergeError::LimitExceeded(format!(
+            "XLSX cell text exceeds maximum {MAX_MAIL_MERGE_CELL_BYTES} bytes"
+        )));
+    }
+    *total_chars = total_chars.saturating_add(chunk.chars().count());
+    *total_bytes = total_bytes.saturating_add(chunk.len());
+    if *total_chars > limits.max_text_chars.max(1)
+        || *total_bytes > limits.max_memory_bytes.max(1024)
+    {
+        return Err(MailMergeError::LimitExceeded(
+            "XLSX text exceeds configured ResourceLimits".to_owned(),
+        ));
+    }
+    target.push_str(chunk);
+    Ok(())
+}
+
+fn check_xlsx_xml_limits(
+    depth: usize,
+    nodes: &mut usize,
+    max_depth: usize,
+    max_nodes: usize,
+) -> Result<(), MailMergeError> {
+    if depth > max_depth {
+        return Err(MailMergeError::LimitExceeded(format!(
+            "XLSX XML depth {depth} exceeds maximum {max_depth}"
+        )));
+    }
+    *nodes = nodes.saturating_add(1);
+    if *nodes > max_nodes {
+        return Err(MailMergeError::LimitExceeded(format!(
+            "XLSX XML node count {} exceeds maximum {max_nodes}",
+            *nodes
+        )));
+    }
+    Ok(())
+}
+
+fn parse_xlsx_shared_strings(
+    bytes: &[u8],
+    limits: &ResourceLimits,
+) -> Result<Vec<String>, MailMergeError> {
+    let decoder = DecodingReader::new(Cursor::new(bytes));
+    let mut reader = XmlReader::from_reader(decoder);
+    reader.config_mut().check_comments = true;
+
+    let max_depth = limits.max_xml_depth.min(MAX_MAIL_MERGE_XML_DEPTH);
+    let max_nodes = limits.max_xml_nodes.max(1);
+    let mut depth = 0usize;
+    let mut nodes = 0usize;
+    let mut total_chars = 0usize;
+    let mut total_bytes = 0usize;
+    let mut in_si = false;
+    let mut rph_depth = 0usize;
+    let mut in_t = false;
+    let mut current = String::new();
+    let mut strings = Vec::new();
+    let mut buf = Vec::new();
+
+    loop {
+        buf.clear();
+        let ev = reader
+            .read_event_into(&mut buf)
+            .map_err(|err| MailMergeError::InvalidData(format!("invalid `xl/sharedStrings.xml`: {err}")))?;
+        match ev {
+            Event::DocType(_) => {
+                return Err(MailMergeError::InvalidData(
+                    "DTD is forbidden in XLSX XML".to_owned(),
+                ));
+            }
+            Event::Start(tag) => {
+                depth = depth.saturating_add(1);
+                check_xlsx_xml_limits(depth, &mut nodes, max_depth, max_nodes)?;
+                match xml_local_name(&tag) {
+                    "si" => {
+                        in_si = true;
+                        rph_depth = 0;
+                        current.clear();
+                    }
+                    "rPh" if in_si => rph_depth = rph_depth.saturating_add(1),
+                    "t" if in_si && rph_depth == 0 => in_t = true,
+                    _ => {}
+                }
+            }
+            Event::Empty(tag) => {
+                check_xlsx_xml_limits(depth.saturating_add(1), &mut nodes, max_depth, max_nodes)?;
+                if xml_local_name(&tag) == "si" {
+                    if strings.len() >= MAX_XLSX_SHARED_STRINGS {
+                        return Err(MailMergeError::LimitExceeded(format!(
+                            "XLSX shared strings count exceeds maximum {MAX_XLSX_SHARED_STRINGS}"
+                        )));
+                    }
+                    strings.push(String::new());
+                }
+            }
+            Event::End(tag) => {
+                let raw = tag.name().into_inner();
+                let local = raw.rsplit_once(':').map_or(raw, |(_, l)| l);
+                match local {
+                    "t" => in_t = false,
+                    "rPh" if rph_depth > 0 => rph_depth -= 1,
+                    "si" if in_si => {
+                        if strings.len() >= MAX_XLSX_SHARED_STRINGS {
+                            return Err(MailMergeError::LimitExceeded(format!(
+                                "XLSX shared strings count exceeds maximum {MAX_XLSX_SHARED_STRINGS}"
+                            )));
+                        }
+                        strings.push(std::mem::take(&mut current));
+                        in_si = false;
+                        in_t = false;
+                        rph_depth = 0;
+                    }
+                    _ => {}
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Event::Text(t) if in_t => {
+                let text = t.xml10_content();
+                push_bounded_cell_text(
+                    &mut current,
+                    &text,
+                    &mut total_chars,
+                    &mut total_bytes,
+                    limits,
+                )?;
+            }
+            Event::CData(c) if in_t => {
+                let text = c.xml10_content();
+                push_bounded_cell_text(
+                    &mut current,
+                    &text,
+                    &mut total_chars,
+                    &mut total_bytes,
+                    limits,
+                )?;
+            }
+            Event::GeneralRef(r) if in_t => {
+                let ch = resolve_xlsx_general_ref(&r)?;
+                let mut utf8 = [0u8; 4];
+                push_bounded_cell_text(
+                    &mut current,
+                    ch.encode_utf8(&mut utf8),
+                    &mut total_chars,
+                    &mut total_bytes,
+                    limits,
+                )?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(strings)
+}
+
+fn parse_xlsx_col_index(cell_ref: &str) -> Option<usize> {
+    let mut col = 0usize;
+    let mut saw_letter = false;
+    for b in cell_ref.bytes() {
+        let digit = match b {
+            b'A'..=b'Z' => usize::from(b - b'A' + 1),
+            b'a'..=b'z' => usize::from(b - b'a' + 1),
+            _ => break,
+        };
+        saw_letter = true;
+        col = col.checked_mul(26)?.checked_add(digit)?;
+    }
+    if saw_letter { col.checked_sub(1) } else { None }
+}
+
+fn finalize_xlsx_cell_value(
+    cell_type: &str,
+    raw_value: &str,
+    inline_text: &str,
+    shared_strings: &[String],
+) -> Result<String, MailMergeError> {
+    match cell_type {
+        "s" => {
+            let trimmed = raw_value.trim();
+            if trimmed.is_empty() {
+                return Ok(String::new());
+            }
+            let idx = trimmed.parse::<usize>().map_err(|_| {
+                MailMergeError::InvalidData(format!("invalid XLSX shared string index `{trimmed}`"))
+            })?;
+            shared_strings.get(idx).cloned().ok_or_else(|| {
+                MailMergeError::InvalidData(format!(
+                    "XLSX shared string index {idx} out of range (len {})",
+                    shared_strings.len()
+                ))
+            })
+        }
+        "inlineStr" => Ok(inline_text.to_owned()),
+        "b" => {
+            let trimmed = raw_value.trim();
+            if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+                Ok("true".to_owned())
+            } else if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+                Ok("false".to_owned())
+            } else {
+                Ok(trimmed.to_owned())
+            }
+        }
+        _ => Ok(raw_value.to_owned()),
+    }
+}
+
+fn store_xlsx_row_cell(
+    row: &mut Vec<String>,
+    col_idx: usize,
+    value: String,
+    header_len: Option<usize>,
+) -> Result<(), MailMergeError> {
+    if let Some(max_cols) = header_len {
+        if col_idx >= max_cols {
+            return Ok(());
+        }
+    } else if col_idx >= MAX_MAIL_MERGE_COLS {
+        return Err(MailMergeError::LimitExceeded(format!(
+            "XLSX column index {} exceeds maximum {MAX_MAIL_MERGE_COLS}",
+            col_idx + 1
+        )));
+    }
+    if row.len() <= col_idx {
+        row.resize(col_idx + 1, String::new());
+    }
+    row[col_idx] = value;
+    Ok(())
+}
+
+fn parse_xlsx_worksheet(
+    bytes: &[u8],
+    shared_strings: &[String],
+    limits: &ResourceLimits,
+) -> Result<(Vec<String>, Vec<Vec<String>>), MailMergeError> {
+    let decoder = DecodingReader::new(Cursor::new(bytes));
+    let mut reader = XmlReader::from_reader(decoder);
+    reader.config_mut().check_comments = true;
+
+    let max_depth = limits.max_xml_depth.min(MAX_MAIL_MERGE_XML_DEPTH);
+    let max_nodes = limits.max_xml_nodes.max(1);
+    let mut depth = 0usize;
+    let mut nodes = 0usize;
+    let mut total_chars = 0usize;
+    let mut total_bytes = 0usize;
+
+    let mut headers: Option<Vec<String>> = None;
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut in_row = false;
+    let mut current_row: Vec<String> = Vec::new();
+    let mut next_col = 0usize;
+    let mut in_cell = false;
+    let mut cell_col = 0usize;
+    let mut cell_type = String::new();
+    let mut in_v = false;
+    let mut in_is = false;
+    let mut rph_depth = 0usize;
+    let mut in_inline_t = false;
+    let mut raw_value = String::new();
+    let mut inline_text = String::new();
+    let mut buf = Vec::new();
+
+    loop {
+        buf.clear();
+        let ev = reader
+            .read_event_into(&mut buf)
+            .map_err(|err| MailMergeError::InvalidData(format!("invalid XLSX worksheet XML: {err}")))?;
+        match ev {
+            Event::DocType(_) => {
+                return Err(MailMergeError::InvalidData(
+                    "DTD is forbidden in XLSX XML".to_owned(),
+                ));
+            }
+            Event::Start(tag) => {
+                depth = depth.saturating_add(1);
+                check_xlsx_xml_limits(depth, &mut nodes, max_depth, max_nodes)?;
+                match xml_local_name(&tag) {
+                    "row" => {
+                        in_row = true;
+                        current_row.clear();
+                        next_col = 0;
+                    }
+                    "c" if in_row => {
+                        in_cell = true;
+                        let col = xml_attr_value(&tag, "r")?
+                            .and_then(|r| parse_xlsx_col_index(&r))
+                            .unwrap_or(next_col);
+                        cell_col = col;
+                        next_col = col.saturating_add(1);
+                        cell_type = xml_attr_value(&tag, "t")?.unwrap_or_default();
+                        raw_value.clear();
+                        inline_text.clear();
+                        in_v = false;
+                        in_is = false;
+                        rph_depth = 0;
+                        in_inline_t = false;
+                    }
+                    "v" if in_cell => in_v = true,
+                    "is" if in_cell => {
+                        in_is = true;
+                        rph_depth = 0;
+                    }
+                    "rPh" if in_is => rph_depth = rph_depth.saturating_add(1),
+                    "t" if in_is && rph_depth == 0 => in_inline_t = true,
+                    _ => {}
+                }
+            }
+            Event::Empty(tag) => {
+                check_xlsx_xml_limits(depth.saturating_add(1), &mut nodes, max_depth, max_nodes)?;
+                if in_row && xml_local_name(&tag) == "c" {
+                    let col = xml_attr_value(&tag, "r")?
+                        .and_then(|r| parse_xlsx_col_index(&r))
+                        .unwrap_or(next_col);
+                    next_col = col.saturating_add(1);
+                }
+            }
+            Event::End(tag) => {
+                let raw = tag.name().into_inner();
+                let local = raw.rsplit_once(':').map_or(raw, |(_, l)| l);
+                match local {
+                    "v" => in_v = false,
+                    "t" => in_inline_t = false,
+                    "rPh" if rph_depth > 0 => rph_depth -= 1,
+                    "is" => in_is = false,
+                    "c" if in_cell => {
+                        let val = finalize_xlsx_cell_value(
+                            &cell_type,
+                            &raw_value,
+                            &inline_text,
+                            shared_strings,
+                        )?;
+                        let header_len = headers.as_ref().map(Vec::len);
+                        store_xlsx_row_cell(&mut current_row, cell_col, val, header_len)?;
+                        in_cell = false;
+                    }
+                    "row" if in_row => {
+                        in_row = false;
+                        let has_content = current_row.iter().any(|c| !c.is_empty());
+                        if !has_content {
+                            current_row.clear();
+                        } else if let Some(ref hdrs) = headers {
+                            if rows.len() >= MAX_MAIL_MERGE_ROWS {
+                                return Err(MailMergeError::LimitExceeded(format!(
+                                    "XLSX row count exceeds maximum {MAX_MAIL_MERGE_ROWS}"
+                                )));
+                            }
+                            let mut row = std::mem::take(&mut current_row);
+                            row.resize(hdrs.len(), String::new());
+                            rows.push(row);
+                        } else {
+                            headers = Some(std::mem::take(&mut current_row));
+                        }
+                    }
+                    _ => {}
+                }
+                depth = depth.saturating_sub(1);
+            }
+            Event::Text(t) if in_v || in_inline_t => {
+                let text = t.xml10_content();
+                let target = if in_v {
+                    &mut raw_value
+                } else {
+                    &mut inline_text
+                };
+                push_bounded_cell_text(
+                    target,
+                    &text,
+                    &mut total_chars,
+                    &mut total_bytes,
+                    limits,
+                )?;
+            }
+            Event::CData(c) if in_v || in_inline_t => {
+                let text = c.xml10_content();
+                let target = if in_v {
+                    &mut raw_value
+                } else {
+                    &mut inline_text
+                };
+                push_bounded_cell_text(
+                    target,
+                    &text,
+                    &mut total_chars,
+                    &mut total_bytes,
+                    limits,
+                )?;
+            }
+            Event::GeneralRef(r) if in_v || in_inline_t => {
+                let ch = resolve_xlsx_general_ref(&r)?;
+                let mut utf8 = [0u8; 4];
+                let target = if in_v {
+                    &mut raw_value
+                } else {
+                    &mut inline_text
+                };
+                push_bounded_cell_text(
+                    target,
+                    ch.encode_utf8(&mut utf8),
+                    &mut total_chars,
+                    &mut total_bytes,
+                    limits,
+                )?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    let headers = headers.ok_or_else(|| {
+        MailMergeError::InvalidData("XLSX worksheet contains no header row".to_owned())
+    })?;
+    Ok((headers, rows))
 }
 
 #[cfg(test)]

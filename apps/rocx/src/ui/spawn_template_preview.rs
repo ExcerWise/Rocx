@@ -777,6 +777,7 @@ impl AppWorkspaceView {
         let w_rec = cx.weak_entity();
         let w_tpl_path = cx.weak_entity();
         let w_tb = cx.weak_entity();
+        let w_tb_reset = cx.weak_entity();
         let color_picker_cb = Self::color_picker_dispatcher_for_weak(&cx.weak_entity());
         ClassicMenuCallbacks {
             on_slot: Rc::new(move |slot_id, value, window, app| {
@@ -802,6 +803,13 @@ impl AppWorkspaceView {
             on_toggle_toolbar: Rc::new(move |kind, _window, app| {
                 let _ = w_tb.update(app, |view, cx| {
                     toggle_classic_toolbar_visibility(&mut view.state, kind);
+                    cx.notify();
+                });
+            }),
+            on_reset_toolbar_rows: Rc::new(move |_window, app| {
+                let _ = w_tb_reset.update(app, |view, cx| {
+                    view.state.chrome.classic_toolbar_rows = default_classic_toolbar_rows();
+                    let _ = view.state.sync_and_persist_settings();
                     cx.notify();
                 });
             }),

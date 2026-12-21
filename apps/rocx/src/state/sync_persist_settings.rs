@@ -762,6 +762,9 @@ impl DocumentWindowState {
         self.settings.show_classic_standard_toolbar = self.chrome.show_classic_standard_toolbar;
         self.settings.show_classic_formatting_toolbar = self.chrome.show_classic_formatting_toolbar;
         self.settings.show_classic_reviewing_toolbar = self.chrome.show_classic_reviewing_toolbar;
+        self.chrome.classic_toolbar_rows =
+            crate::ui::classic::sanitize_classic_toolbar_rows(&self.chrome.classic_toolbar_rows);
+        self.settings.classic_toolbar_rows = self.chrome.classic_toolbar_rows.clone();
         self.chrome.toolbar_layouts = sanitize_toolbar_layouts(&self.chrome.toolbar_layouts);
         sync_qat_into_toolbar_layouts(&self.chrome.qat_slots, &mut self.chrome.toolbar_layouts);
         self.settings.qat_slots = self.chrome.qat_slots.clone();

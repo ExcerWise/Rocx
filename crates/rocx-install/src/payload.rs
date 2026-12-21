@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::backend::InstallProgressEvent;
 use crate::error::InstallError;
 use crate::manifest::InstalledFileRecord;
 
@@ -297,16 +298,39 @@ pub fn extract_payload_verified(
     staging_dir: &Path,
     self_exe_path: Option<&Path>,
 ) -> Result<Vec<InstalledFileRecord>, InstallError> {
+    extract_payload_verified_with_progress(source, staging_dir, self_exe_path, 1, 1, &mut |_| {})
+}
+
+/// Extracts and verifies `source` into `staging_dir`, emitting per-file [`InstallProgressEvent`]s.
+pub fn extract_payload_verified_with_progress(
+    source: &PayloadSource,
+    staging_dir: &Path,
+    self_exe_path: Option<&Path>,
+    step: u8,
+    total_steps: u8,
+    progress: &mut dyn FnMut(InstallProgressEvent),
+) -> Result<Vec<InstalledFileRecord>, InstallError> {
     fs::create_dir_all(staging_dir)?;
     match source {
         PayloadSource::EmbeddedSelf => {
             let exe = self_exe_path.ok_or_else(|| {
                 InstallError::InvalidPayload("current executable path unavailable".to_owned())
             })?;
+            progress(InstallProgressEvent::phase(
+                step,
+                total_steps,
+                "Verifying embedded payload",
+            ));
             let zip_bytes = read_embedded_payload_zip(exe)?.ok_or_else(|| {
                 InstallError::InvalidPayload("no embedded payload present in executable".to_owned())
             })?;
-            extract_zip_reader(Cursor::new(zip_bytes), staging_dir)
+            extract_zip_reader(
+                Cursor::new(zip_bytes),
+                staging_dir,
+                step,
+                total_steps,
+                progress,
+            )
         }
         PayloadSource::ZipFile(path) => {
             let meta = fs::symlink_metadata(path)?;
@@ -323,15 +347,20 @@ pub fn extract_payload_verified(
                 )));
             }
             let file = File::open(path)?;
-            extract_zip_reader(file, staging_dir)
+            extract_zip_reader(file, staging_dir, step, total_steps, progress)
         }
-        PayloadSource::Directory(dir) => copy_directory_payload(dir, dir, staging_dir),
+        PayloadSource::Directory(dir) => {
+            copy_directory_payload_with_progress(dir, dir, staging_dir, step, total_steps, progress)
+        }
     }
 }
 
 fn extract_zip_reader<R: Read + Seek>(
     reader: R,
     staging_dir: &Path,
+    step: u8,
+    total_steps: u8,
+    progress: &mut dyn FnMut(InstallProgressEvent),
 ) -> Result<Vec<InstalledFileRecord>, InstallError> {
     let mut archive =
         ZipArchive::new(reader).map_err(|e| InstallError::InvalidPayload(e.to_string()))?;
@@ -342,7 +371,18 @@ fn extract_zip_reader<R: Read + Seek>(
         )));
     }
 
+    let mut total_files = 0u64;
+    for i in 0..archive.len() {
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| InstallError::InvalidPayload(e.to_string()))?;
+        if !entry.is_dir() {
+            total_files += 1;
+        }
+    }
+
     let mut records = Vec::with_capacity(archive.len());
+    let mut done = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -365,6 +405,12 @@ fn extract_zip_reader<R: Read + Seek>(
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
+
+        done += 1;
+        progress(
+            InstallProgressEvent::phase(step, total_steps, "Extracting application files")
+                .with_item_progress(done, total_files, rel_str.clone()),
+        );
 
         let executable = entry.unix_mode().is_some_and(|mode| (mode & 0o111) != 0)
             || is_executable_payload_rel_path(&rel_str);
@@ -393,10 +439,22 @@ fn extract_zip_reader<R: Read + Seek>(
     Ok(records)
 }
 
+#[allow(dead_code)]
 fn copy_directory_payload(
     base_dir: &Path,
     current_dir: &Path,
     staging_dir: &Path,
+) -> Result<Vec<InstalledFileRecord>, InstallError> {
+    copy_directory_payload_with_progress(base_dir, current_dir, staging_dir, 1, 1, &mut |_| {})
+}
+
+fn copy_directory_payload_with_progress(
+    base_dir: &Path,
+    current_dir: &Path,
+    staging_dir: &Path,
+    step: u8,
+    total_steps: u8,
+    progress: &mut dyn FnMut(InstallProgressEvent),
 ) -> Result<Vec<InstalledFileRecord>, InstallError> {
     let meta = fs::symlink_metadata(current_dir)?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -405,52 +463,24 @@ fn copy_directory_payload(
             current_dir.display()
         )));
     }
-    let mut records = Vec::new();
-    collect_dir_entries(base_dir, current_dir, staging_dir, &mut records)?;
-    if records.is_empty() {
+    let mut entries = Vec::new();
+    collect_dir_file_paths(base_dir, current_dir, &mut entries)?;
+    if entries.is_empty() {
         return Err(InstallError::InvalidPayload(format!(
             "payload directory `{}` contains no files",
             base_dir.display()
         )));
     }
-    records.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-    Ok(records)
-}
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-fn collect_dir_entries(
-    base_dir: &Path,
-    current_dir: &Path,
-    staging_dir: &Path,
-    records: &mut Vec<InstalledFileRecord>,
-) -> Result<(), InstallError> {
-    for entry_res in fs::read_dir(current_dir)? {
-        let entry = entry_res?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
-            return Err(InstallError::UnsafePath(format!(
-                "symlink `{}` forbidden inside payload directory",
-                path.display()
-            )));
-        }
-        if meta.is_dir() {
-            collect_dir_entries(base_dir, &path, staging_dir, records)?;
-            continue;
-        }
-        if records.len() >= MAX_PAYLOAD_FILES {
-            return Err(InstallError::InvalidPayload(format!(
-                "payload file count exceeds {MAX_PAYLOAD_FILES}"
-            )));
-        }
-        let rel = path
-            .strip_prefix(base_dir)
-            .map_err(|e| InstallError::InvalidPayload(e.to_string()))?;
-        let rel_str = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
+    let total = entries.len() as u64;
+    let mut records = Vec::with_capacity(entries.len());
+    for (idx, (rel_str, path, meta)) in entries.into_iter().enumerate() {
         let clean_rel = validate_relative_payload_path(&rel_str)?;
+        progress(
+            InstallProgressEvent::phase(step, total_steps, "Copying application files")
+                .with_item_progress((idx + 1) as u64, total, rel_str.clone()),
+        );
         let bytes = fs::read(&path)?;
         if bytes.len() as u64 > MAX_SINGLE_FILE_BYTES {
             return Err(InstallError::InvalidPayload(format!(
@@ -470,6 +500,43 @@ fn collect_dir_entries(
             sha256_hex: hex::encode(Sha256::digest(&bytes)),
             executable,
         });
+    }
+    Ok(records)
+}
+
+fn collect_dir_file_paths(
+    base_dir: &Path,
+    current_dir: &Path,
+    files: &mut Vec<(String, PathBuf, fs::Metadata)>,
+) -> Result<(), InstallError> {
+    for entry_res in fs::read_dir(current_dir)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(InstallError::UnsafePath(format!(
+                "symlink `{}` forbidden inside payload directory",
+                path.display()
+            )));
+        }
+        if meta.is_dir() {
+            collect_dir_file_paths(base_dir, &path, files)?;
+            continue;
+        }
+        if files.len() >= MAX_PAYLOAD_FILES {
+            return Err(InstallError::InvalidPayload(format!(
+                "payload file count exceeds {MAX_PAYLOAD_FILES}"
+            )));
+        }
+        let rel = path
+            .strip_prefix(base_dir)
+            .map_err(|e| InstallError::InvalidPayload(e.to_string()))?;
+        let rel_str = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        files.push((rel_str, path, meta));
     }
     Ok(())
 }

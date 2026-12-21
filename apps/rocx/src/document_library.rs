@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use rocx_app_core::edition::EditionLibraryDocumentMeta;
 use rocx_commands::PathSandbox;
 use rocx_commands::regex_engine::CompiledRegex;
 use rocx_contracts::{FindMatchMode, ResourceLimits};
@@ -26,7 +27,9 @@ use crate::limits::{
     MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS, MAX_LIBRARY_CONTENT_SCAN_BYTES,
     MAX_LIBRARY_TEXT_CACHE_BYTES, MAX_LIBRARY_TEXT_CACHE_ENTRIES,
 };
-use crate::profile::DocumentLibrarySettings;
+use crate::profile::{
+    DocumentLibrarySettings, DocumentLibrarySortDirection, DocumentLibrarySortField,
+};
 use crate::ui::template_previews::{
     TemplatePreviewEntry, TemplatePreviewKey, probe_template_preview_key,
 };
@@ -54,6 +57,8 @@ pub struct DocumentLibraryState {
     pub selected_paths: Vec<PathBuf>,
     /// None means unrestricted. An empty set is an active filter with no matches.
     pub edition_filter: Option<BTreeSet<PathBuf>>,
+    /// Edition-supplied per-document metadata used for Status and Tags sorting.
+    pub edition_metadata: BTreeMap<PathBuf, EditionLibraryDocumentMeta>,
     pub anchor_path: Option<PathBuf>,
     pub scan_documents: usize,
     pub scan_folders: usize,
@@ -234,6 +239,13 @@ pub struct ScannedSubfolder {
     pub total_documents: usize,
 }
 
+/// File metadata captured during library scanning without extra filesystem syscalls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScannedLibraryDocumentMeta {
+    pub modified_secs: Option<i64>,
+    pub byte_len: Option<u64>,
+}
+
 /// Scanned state for one user-added root folder in the Document Library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScannedLibraryRoot {
@@ -241,6 +253,7 @@ pub struct ScannedLibraryRoot {
     pub unavailable: bool,
     pub direct_documents: Vec<PathBuf>,
     pub subfolders: Vec<ScannedSubfolder>,
+    pub document_meta: BTreeMap<PathBuf, ScannedLibraryDocumentMeta>,
 }
 
 impl ScannedLibraryRoot {
@@ -314,14 +327,14 @@ pub struct DocumentLibraryModel {
 mod scan_library_exclusions;
 use self::scan_library_exclusions::is_link;
 pub use self::scan_library_exclusions::{
-    add_library_folder, build_document_library_model, collect_all_scanned_paths,
-    compile_library_matcher, confirmed_missing, context_menu_visibility_actions,
-    extract_document_searchable_text, hide_documents, is_document_hidden, is_folder_collapsed,
-    is_folder_showing_hidden, is_path_under_root, is_supported_library_document, library_path_eq,
-    matcher_matches_text, normalize_library_key, remove_library_folder, remove_library_section,
-    scan_library_folders, scan_library_with_exclusions, scan_library_with_progress,
-    search_library_content_batch, show_documents, toggle_folder_collapsed,
-    toggle_folder_show_hidden,
+    add_library_folder, build_document_library_model, build_document_library_model_with_sort,
+    collect_all_scanned_paths, compile_library_matcher, confirmed_missing,
+    context_menu_visibility_actions, extract_document_searchable_text, hide_documents,
+    is_document_hidden, is_folder_collapsed, is_folder_showing_hidden, is_path_under_root,
+    is_supported_library_document, library_path_eq, matcher_matches_text, normalize_library_key,
+    remove_library_folder, remove_library_section, scan_library_folders,
+    scan_library_with_exclusions, scan_library_with_progress, search_library_content_batch,
+    show_documents, sort_library_paths, toggle_folder_collapsed, toggle_folder_show_hidden,
 };
 
 /// Shared with the UI so the walker never has to enqueue one event per file.
@@ -383,6 +396,9 @@ struct ProjectionFilter<'a> {
     state: &'a DocumentLibraryState,
     filename_matcher: Option<&'a CompiledRegex>,
     content_matches: Option<&'a BTreeSet<PathBuf>>,
+    sort_field: DocumentLibrarySortField,
+    sort_direction: DocumentLibrarySortDirection,
+    supports_status_tags: bool,
 }
 
 #[cfg(test)]

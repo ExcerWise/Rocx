@@ -1,9 +1,10 @@
 use rocx_i18n::Locale;
 
 use super::{
-    LengthUnit, MeasurementError, MeasurementSystem, eval_angle_deg, eval_integer_usize,
-    eval_length_pt, eval_percent, eval_scalar, format_angle_deg, format_length, format_num_trim,
-    format_percent, split_measurement_list,
+    LengthUnit, MAX_FONT_SIZE_PT, MIN_FONT_SIZE_PT, MeasurementError, MeasurementSystem,
+    eval_angle_deg, eval_integer_usize, eval_length_pt, eval_percent, eval_scalar,
+    format_angle_deg, format_length, format_num_trim, format_percent, parse_font_size_pt,
+    split_measurement_list,
 };
 
 fn assert_close(actual: f64, expected: f64) {
@@ -315,4 +316,27 @@ fn length_unit_step_points_and_inference_cover_all_units_and_modifiers() {
         LengthUnit::infer_from_text("10", LengthUnit::Cm),
         LengthUnit::Cm
     );
+}
+
+#[test]
+fn parse_font_size_pt_handles_units_decimals_expressions_and_bounds() {
+    assert_close(parse_font_size_pt("10cm").unwrap(), 283.5);
+    assert_close(parse_font_size_pt(" 200 px ").unwrap(), 150.0);
+    assert_close(parse_font_size_pt("1in").unwrap(), 72.0);
+    assert_close(parse_font_size_pt("12pt").unwrap(), 12.0);
+    assert_close(parse_font_size_pt("14,5").unwrap(), 14.5);
+    assert_close(parse_font_size_pt("12pt + 4px").unwrap(), 15.0);
+    assert_close(parse_font_size_pt("1pc").unwrap(), 12.0);
+    assert_close(parse_font_size_pt("25.4mm").unwrap(), 72.0);
+    assert_close(parse_font_size_pt("200twip").unwrap(), 10.0);
+    assert_close(parse_font_size_pt("1").unwrap(), MIN_FONT_SIZE_PT);
+    assert_close(parse_font_size_pt("1638").unwrap(), MAX_FONT_SIZE_PT);
+    assert_close(parse_font_size_pt("0.995").unwrap(), MIN_FONT_SIZE_PT);
+    assert_close(parse_font_size_pt("1638.005").unwrap(), MAX_FONT_SIZE_PT);
+    assert_eq!(parse_font_size_pt("0.5"), Err(MeasurementError::InvalidSyntax));
+    assert_eq!(parse_font_size_pt("1639"), Err(MeasurementError::InvalidSyntax));
+    assert_eq!(parse_font_size_pt(""), Err(MeasurementError::Empty));
+    assert_eq!(parse_font_size_pt("abc"), Err(MeasurementError::InvalidSyntax));
+    assert_eq!(parse_font_size_pt("12foo"), Err(MeasurementError::UnknownUnit));
+    assert_eq!(parse_font_size_pt("1 / 0"), Err(MeasurementError::DivisionByZero));
 }

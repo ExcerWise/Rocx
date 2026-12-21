@@ -24,6 +24,15 @@ pub struct EditionLibraryAction {
     pub details: &'static str,
 }
 
+/// Edition-supplied document library metadata used for optional sorting columns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditionLibraryDocumentMeta {
+    /// Optional trimmed status label for the document.
+    pub status: Option<String>,
+    /// Sorted list of tags assigned to the document.
+    pub tags: Vec<String>,
+}
+
 /// High-level grouping for optional edition-supplied Backstage or menu actions.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -367,6 +376,22 @@ pub trait EditionHooks: Send + Sync + 'static {
         None
     }
 
+    /// Returns true when this edition provides per-document library Status and Tags metadata
+    /// for sorting.
+    fn supports_library_status_tags_sort(&self, _session: &EditorSession) -> bool {
+        false
+    }
+
+    /// Fetches Status and Tags metadata for the given library document paths.
+    fn library_document_metadata(
+        &self,
+        _session: &EditorSession,
+        _profile: &ProfilePaths,
+        _paths: &[PathBuf],
+    ) -> BTreeMap<PathBuf, EditionLibraryDocumentMeta> {
+        BTreeMap::new()
+    }
+
     /// Runs a library action. The optional path filter narrows the existing folder scan.
     fn execute_library_action(
         &self,
@@ -416,3 +441,31 @@ impl EditionHooks for CommunityHooks {}
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod library_meta_tests {
+    use std::path::PathBuf;
+
+    use rocx_commands::{EditorSession, SessionConfig};
+
+    use super::{CommunityHooks, EditionHooks, EditionLibraryDocumentMeta};
+    use crate::profile::ProfilePaths;
+
+    #[test]
+    fn community_hooks_disable_library_status_tags_sort_and_return_empty_metadata() {
+        let hooks = CommunityHooks;
+        let session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+        let profile = ProfilePaths::from_root(std::env::temp_dir().join("rocx-lib-meta-test"));
+        let paths = [PathBuf::from("a.docx")];
+
+        assert!(!hooks.supports_library_status_tags_sort(&session));
+        assert!(hooks.library_document_metadata(&session, &profile, &paths).is_empty());
+        assert_eq!(
+            EditionLibraryDocumentMeta::default(),
+            EditionLibraryDocumentMeta {
+                status: None,
+                tags: Vec::new(),
+            }
+        );
+    }
+}

@@ -552,12 +552,77 @@ pub(super) fn exec_text_font_family(
     Ok((true, json!({ "family": family })))
 }
 
+pub(super) fn parse_font_size_str_pt(raw: &str) -> Result<f64, CommandError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CommandError::BadRequest(
+            "font size string must not be empty".to_owned(),
+        ));
+    }
+    let unit_start = trimmed
+        .rfind(|c: char| !c.is_ascii_alphabetic())
+        .map_or(trimmed.len(), |idx| idx + 1);
+    let num_part = trimmed[..unit_start].trim().replace(',', ".");
+    let unit_part = trimmed[unit_start..].trim().to_ascii_lowercase();
+    let val = num_part.parse::<f64>().map_err(|_| {
+        CommandError::BadRequest(format!("invalid font size `{trimmed}`"))
+    })?;
+    if !val.is_finite() {
+        return Err(CommandError::BadRequest(
+            "font size must be finite".to_owned(),
+        ));
+    }
+    let factor = match unit_part.as_str() {
+        "" | "pt" | "pts" | "point" | "points" => 1.0,
+        "px" | "pixel" | "pixels" => 72.0 / 96.0,
+        "cm" | "centimeter" | "centimeters" | "centimetre" | "centimetres" => 72.0 / 2.54,
+        "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => 72.0 / 25.4,
+        "in" | "inch" | "inches" => 72.0,
+        "pc" | "pica" | "picas" => 12.0,
+        "twip" | "twips" | "dxa" => 0.05,
+        other => {
+            return Err(CommandError::BadRequest(format!(
+                "unsupported font size unit `{other}`"
+            )));
+        }
+    };
+    let pt = val * factor;
+    if !pt.is_finite() || !(1.0 - 1e-2..=1638.0 + 1e-2).contains(&pt) {
+        return Err(CommandError::BadRequest(
+            "font size must be within 1.0..=1638.0 pt".to_owned(),
+        ));
+    }
+    Ok(pt.clamp(1.0, 1638.0))
+}
+
+fn opt_font_size_value_pt(
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<f64>, CommandError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let v = n.as_f64().ok_or_else(|| {
+                CommandError::BadRequest(format!("invalid numeric `{key}`"))
+            })?;
+            Ok(Some(v))
+        }
+        Some(Value::String(s)) => parse_font_size_str_pt(s).map(Some),
+        Some(_) => Err(CommandError::BadRequest(format!(
+            "`{key}` must be a number or unit string"
+        ))),
+    }
+}
+
 pub(super) fn exec_text_font_size(
     session: &mut EditorSession,
     params: &Value,
 ) -> Result<(bool, Value), CommandError> {
     let map = obj_or_empty(params)?;
-    let raw_pt = opt_f64(map, "sizePt")?.or(opt_f64(map, "size")?);
+    let raw_pt = match opt_font_size_value_pt(map, "sizePt")? {
+        Some(pt) => Some(pt),
+        None => opt_font_size_value_pt(map, "size")?,
+    };
     let half_points: Option<u32> = match raw_pt {
         None => None,
         Some(pt) => {
@@ -799,4 +864,50 @@ pub(super) fn exec_paragraph_borders(
         .collect();
     session.transact_story(story, ops, TransactionOptions::interactive())?;
     Ok((true, json!({})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SessionConfig, execute_slot};
+
+    #[test]
+    fn parse_font_size_str_pt_supports_units_and_rejects_invalid() {
+        assert!((parse_font_size_str_pt("10cm").unwrap() - (720.0 / 2.54)).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("200px").unwrap() - 150.0).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("1in").unwrap() - 72.0).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("12pt").unwrap() - 12.0).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("14,5").unwrap() - 14.5).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("25.4 mm").unwrap() - 72.0).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("1pc").unwrap() - 12.0).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("200 twip").unwrap() - 10.0).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("0.995").unwrap() - 1.0).abs() < 1e-6);
+        assert!((parse_font_size_str_pt("1638.005").unwrap() - 1638.0).abs() < 1e-6);
+        assert!(parse_font_size_str_pt("").is_err());
+        assert!(parse_font_size_str_pt("abc").is_err());
+        assert!(parse_font_size_str_pt("12foo").is_err());
+        assert!(parse_font_size_str_pt("0.5pt").is_err());
+        assert!(parse_font_size_str_pt("2000pt").is_err());
+    }
+
+    #[test]
+    fn exec_text_font_size_and_slot_accept_numbers_and_unit_strings() {
+        let mut session = EditorSession::new_blank(SessionConfig::default()).expect("blank");
+
+        let (_, out_num) = exec_text_font_size(&mut session, &json!({ "sizePt": 14.5 })).unwrap();
+        assert_eq!(out_num["halfPoints"], json!(29));
+
+        let (_, out_cm) = exec_text_font_size(&mut session, &json!({ "sizePt": "10cm" })).unwrap();
+        assert_eq!(out_cm["halfPoints"], json!(567));
+
+        let (_, out_px) = exec_text_font_size(&mut session, &json!({ "sizePt": "200px" })).unwrap();
+        assert_eq!(out_px["halfPoints"], json!(300));
+
+        let out_slot = execute_slot(&mut session, "font.size", Some(json!("1in"))).unwrap();
+        assert_eq!(out_slot.data["halfPoints"], json!(144));
+
+        assert!(exec_text_font_size(&mut session, &json!({ "sizePt": "invalid" })).is_err());
+        assert!(exec_text_font_size(&mut session, &json!({ "sizePt": true })).is_err());
+        assert!(exec_text_font_size(&mut session, &json!({ "sizePt": 2000.0 })).is_err());
+    }
 }

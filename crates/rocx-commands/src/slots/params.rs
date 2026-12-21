@@ -347,7 +347,7 @@ pub(super) fn build_slot_params(
         }
         "format.ruby" => require_scalar_or_object(slot_id, "rubyText", value, false, false, true),
         "font.family" => require_scalar_or_object(slot_id, "family", value, false, false, true),
-        "font.size" => require_scalar_or_object(slot_id, "sizePt", value, false, true, false),
+        "font.size" => require_scalar_or_object(slot_id, "sizePt", value, false, true, true),
         "paragraph.alignLeft" => Ok(json!({ "align": "left" })),
         "paragraph.alignCenter" => Ok(json!({ "align": "center" })),
         "paragraph.alignRight" => Ok(json!({ "align": "right" })),

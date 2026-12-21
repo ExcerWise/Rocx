@@ -373,8 +373,8 @@ const CONCORDANCE_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
 }];
 
 const MAIL_MERGE_DATA_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {
-    label: "Mail Merge Data Sources (CSV, TSV, JSON)",
-    extensions: &["csv", "tsv", "json", "txt"],
+    label: "Mail Merge Data Sources (CSV, TSV, JSON, Excel)",
+    extensions: &["csv", "tsv", "json", "xlsx", "txt"],
 }];
 
 const OLE_FILTERS: &[FileFilterSpec] = &[FileFilterSpec {

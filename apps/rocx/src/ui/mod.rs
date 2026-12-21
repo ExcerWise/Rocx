@@ -90,7 +90,7 @@ use crate::control_bridge::ControlBridge;
 use crate::document_library::transfers;
 use crate::document_library::{
     DocumentLibraryModel, DocumentLibrarySearchScope, LibraryScanProgress, LibraryTextCache,
-    ScannedLibraryRoot, add_library_folder, build_document_library_model,
+    ScannedLibraryRoot, add_library_folder,
     collect_all_scanned_paths, compile_library_matcher, confirmed_missing, hide_documents,
     remove_library_folder, remove_library_section, scan_library_with_exclusions,
     search_library_content_batch, show_documents, toggle_folder_collapsed,
@@ -152,8 +152,10 @@ pub use crate::ui::canvas::{
 use crate::ui::canvas_interaction::hit_test_subdocument_at_page_point;
 use crate::ui::classic::{
     ClassicChromeProps, ClassicMenuBuildData, ClassicMenuCallbacks, ClassicMenuHostState,
-    ClassicMenuWorkspaceInputs, MenuBarNavOutcome, build_classic_popup_menu, render_classic_chrome,
-    toggle_classic_toolbar_visibility,
+    ClassicMenuWorkspaceInputs, ClassicToolbarDragState, ClassicToolbarRowCallbacks,
+    MenuBarNavOutcome, apply_toolbar_move, build_classic_popup_menu,
+    compute_toolbar_drop_target, default_classic_toolbar_rows, render_classic_chrome,
+    render_classic_toolbar_drag_badge, toggle_classic_toolbar_visibility,
 };
 use crate::ui::document_library::{
     DocumentLibraryCallbacks, DocumentLibraryProps, LibraryLayout, render_document_library,
@@ -464,6 +466,9 @@ pub struct AppWorkspaceView {
     detached_pane_drag: Option<DetachedPaneDragState>,
     toolbar_drag: Option<ToolbarDragState>,
     toolbar_item_bounds: ToolbarItemBoundsMap,
+    classic_toolbar_drag: Option<ClassicToolbarDragState>,
+    classic_toolbar_row_bounds: Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>,
+    classic_toolbar_bar_bounds: Rc<RefCell<Vec<(usize, usize, String, Bounds<Pixels>)>>>,
     external_drag_active: bool,
     last_synced_full_screen: bool,
     last_applied_theme: Option<UiThemePreference>,
@@ -504,6 +509,10 @@ pub struct AppWorkspaceView {
     control_poller_started: bool,
     async_file_dialog_active: bool,
     zoom_slider: Entity<SliderState>,
+    font_size_input: Option<Entity<InputState>>,
+    mini_font_size_input: Option<Entity<InputState>>,
+    syncing_font_size_input: bool,
+    last_font_size_input_pt: Option<f32>,
     find_input: Option<Entity<InputState>>,
     start_screen_search_input: Option<Entity<InputState>>,
     language_search_input: Option<Entity<InputState>>,

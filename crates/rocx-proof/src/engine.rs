@@ -24,6 +24,7 @@ use crate::limits::{
     MAX_IGNORED_COMPLIANCE_OCCURRENCES, MAX_PROOF_CACHE_ENTRIES, MAX_PROOF_PARAGRAPH_CHARS,
     MAX_SPANS_PER_PARAGRAPH, MAX_SUGGESTIONS_PER_WORD,
 };
+use crate::ordinals::{OrdinalCheck, check_ordinal_token};
 use crate::packs::DictionaryRegistry;
 use crate::rules::{
     DoubleSpaceRule, FlattenedParagraph, ProofCategory, ProofRule, ProofSeverity, ProofSpan,
@@ -195,9 +196,40 @@ impl ProofEngine {
     ) {
         let (chunk_start, chunk_end) = chunk_range;
         let chunk = &flattened.text[chunk_start..chunk_end];
-        let trimmed = chunk.trim_matches(is_wrapper_punctuation);
+        let after_leading = chunk.trim_start_matches(is_wrapper_punctuation);
+        let leading_len = chunk.len() - after_leading.len();
+        let trimmed = after_leading.trim_end_matches(is_wrapper_punctuation);
         if trimmed.is_empty() || should_skip_token(trimmed) {
             return;
+        }
+
+        // Check chunk-level trimmed token before `split_word_bound_indices` so
+        // colon/hyphen ordinals (e.g. `1:a`, `1-й`, `2-lea`) are evaluated as one unit.
+        let trimmed_start = chunk_start + leading_len;
+        let trimmed_end = trimmed_start + trimmed.len();
+        if !flattened.overlaps_no_proof(trimmed_start..trimmed_end)
+            && let Some(lang) = flattened.language_at_byte(trimmed_start)
+        {
+            match check_ordinal_token(trimmed, lang.as_str()) {
+                OrdinalCheck::ValidOrdinal => return,
+                OrdinalCheck::InvalidOrdinal { suggestion } => {
+                    if !self.is_exempt_word(trimmed) && spans.len() < MAX_SPANS_PER_PARAGRAPH {
+                        spans.push(ProofSpan {
+                            paragraph_id,
+                            utf16_start: flattened.utf16_at_byte(trimmed_start),
+                            utf16_end: flattened.utf16_at_byte(trimmed_end),
+                            category: ProofCategory::Spelling,
+                            severity: ProofSeverity::Error,
+                            code: "spelling.unknown_word".to_owned(),
+                            message: format!("Invalid ordinal \"{trimmed}\""),
+                            suggestions: vec![suggestion],
+                            compliance: None,
+                        });
+                    }
+                    return;
+                }
+                OrdinalCheck::NotOrdinal => {}
+            }
         }
 
         for (rel_start, token) in chunk.split_word_bound_indices() {
@@ -213,16 +245,31 @@ impl ProofEngine {
             if flattened.overlaps_no_proof(word_start..word_end) {
                 continue;
             }
-            if self.custom_dictionary.contains(token)
-                || self.managed_custom_dictionary.contains(token)
-                || self.ignored_words.contains(token)
-            {
+            if self.is_exempt_word(token) {
                 continue;
             }
 
             let Some(lang) = flattened.language_at_byte(word_start) else {
                 continue;
             };
+            match check_ordinal_token(token, lang.as_str()) {
+                OrdinalCheck::ValidOrdinal => continue,
+                OrdinalCheck::InvalidOrdinal { suggestion } => {
+                    spans.push(ProofSpan {
+                        paragraph_id,
+                        utf16_start: flattened.utf16_at_byte(word_start),
+                        utf16_end: flattened.utf16_at_byte(word_end),
+                        category: ProofCategory::Spelling,
+                        severity: ProofSeverity::Error,
+                        code: "spelling.unknown_word".to_owned(),
+                        message: format!("Invalid ordinal \"{token}\""),
+                        suggestions: vec![suggestion],
+                        compliance: None,
+                    });
+                    continue;
+                }
+                OrdinalCheck::NotOrdinal => {}
+            }
             let Some((_, dict)) = self.resolve_dictionary_with_key(lang) else {
                 continue;
             };
@@ -250,6 +297,12 @@ impl ProofEngine {
                 compliance: None,
             });
         }
+    }
+
+    fn is_exempt_word(&self, token: &str) -> bool {
+        self.custom_dictionary.contains(token)
+            || self.managed_custom_dictionary.contains(token)
+            || self.ignored_words.contains(token)
     }
 }
 

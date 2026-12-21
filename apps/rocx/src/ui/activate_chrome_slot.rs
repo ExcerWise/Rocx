@@ -581,6 +581,14 @@ impl AppWorkspaceView {
             }
         }
 
+        let is_zoom = crate::ui::canvas::is_zoom_chrome_slot(slot_id);
+        let zoom_before = self.state.session.zoom();
+        let zoom_anchors = if is_zoom {
+            self.capture_zoom_anchors()
+        } else {
+            (None, None)
+        };
+        let prepared_for_feedback = prepared_value.clone();
         let preload_style_id = Self::extract_preload_style_id(slot_id, prepared_value.as_ref());
         let mut callbacks = WindowChromeCallbacks::default();
         let res = HostChromeRouter::activate_slot(
@@ -590,6 +598,15 @@ impl AppWorkspaceView {
             &mut callbacks,
         );
         self.state.chrome.chrome_mode = self.state.session.chrome_mode();
+        if matches!(res, ChromeActivationResult::Executed { .. })
+            && crate::state::ToolbarColorFeedback::is_color_slot(slot_id)
+            && let Some(ref val) = prepared_for_feedback
+        {
+            self.state
+                .chrome
+                .toolbar_color_feedback
+                .record_user_pick(slot_id, val);
+        }
 
         let should_invalidate = apply_comment_slot_activation(
             &mut self.state,
@@ -604,7 +621,124 @@ impl AppWorkspaceView {
         }
         self.open_dialog_from_chrome_result(&res, preload_style_id, window, cx);
         self.finalize_chrome_activation(slot_id, &res, should_invalidate, window, cx);
+        if is_zoom && (self.state.session.zoom() - zoom_before).abs() > f64::EPSILON {
+            self.restore_zoom_anchors(zoom_anchors);
+        }
         cx.notify();
+    }
+
+    fn resolve_scroll_viewport_metrics(
+        handle: &ScrollHandle,
+    ) -> Option<((f64, f64), (f64, f64), (f64, f64))> {
+        let bounds = handle.bounds();
+        let raw_w = f64::from(f32::from(bounds.size.width));
+        let raw_h = f64::from(f32::from(bounds.size.height));
+        if !raw_w.is_finite() || !raw_h.is_finite() || raw_w <= 1.0 || raw_h <= 1.0 {
+            return None;
+        }
+        let origin = (
+            f64::from(f32::from(bounds.origin.x)),
+            f64::from(f32::from(bounds.origin.y)),
+        );
+        let vp_size = external_drop_overlay::subtract_scrollbar_dimensions(raw_w, raw_h);
+        let offset = handle.offset();
+        let scroll_offset = (
+            f64::from(f32::from(offset.x)),
+            f64::from(f32::from(offset.y)),
+        );
+        Some((origin, scroll_offset, vp_size))
+    }
+
+    /// Captures viewport-center zoom anchors for the primary pane (and split pane if active).
+    pub(crate) fn capture_zoom_anchors(
+        &mut self,
+    ) -> (
+        Option<crate::ui::canvas::ZoomCenterAnchor>,
+        Option<crate::ui::canvas::ZoomCenterAnchor>,
+    ) {
+        let _ = self.state.session.ensure_layout();
+        let Some(layout) = self.state.session.cached_layout().cloned() else {
+            return (None, None);
+        };
+        let zoom = self.state.session.zoom();
+        let scale = self.last_os_scale;
+        let config = self.viewport_layout_config();
+        let primary = Self::resolve_scroll_viewport_metrics(&self.scroll_handle).and_then(
+            |(origin, scroll_offset, vp_size)| {
+                let geom = DocumentViewportGeometry::from_layout_with_config(
+                    &layout, vp_size.0, zoom, scale, config,
+                );
+                crate::ui::canvas::capture_viewport_center_anchor(
+                    &geom,
+                    origin,
+                    scroll_offset,
+                    vp_size,
+                )
+            },
+        );
+        let secondary = if is_split_view_rendered(&self.state.session) {
+            Self::resolve_scroll_viewport_metrics(&self.split_scroll_handle).and_then(
+                |(origin, scroll_offset, vp_size)| {
+                    let geom = DocumentViewportGeometry::from_layout_with_config(
+                        &layout, vp_size.0, zoom, scale, config,
+                    );
+                    crate::ui::canvas::capture_viewport_center_anchor(
+                        &geom,
+                        origin,
+                        scroll_offset,
+                        vp_size,
+                    )
+                },
+            )
+        } else {
+            None
+        };
+        (primary, secondary)
+    }
+
+    /// Restores scroll offsets after a zoom change so captured viewport centers stay stationary.
+    pub(crate) fn restore_zoom_anchors(
+        &mut self,
+        anchors: (
+            Option<crate::ui::canvas::ZoomCenterAnchor>,
+            Option<crate::ui::canvas::ZoomCenterAnchor>,
+        ),
+    ) {
+        if anchors.0.is_none() && anchors.1.is_none() {
+            return;
+        }
+        let _ = self.state.session.ensure_layout();
+        let Some(layout) = self.state.session.cached_layout().cloned() else {
+            return;
+        };
+        let zoom = self.state.session.zoom();
+        let scale = self.last_os_scale;
+        let config = self.viewport_layout_config();
+        if let Some(anchor) = anchors.0
+            && let Some((_, _, vp_size)) =
+                Self::resolve_scroll_viewport_metrics(&self.scroll_handle)
+        {
+            let geom = DocumentViewportGeometry::from_layout_with_config(
+                &layout, vp_size.0, zoom, scale, config,
+            );
+            let (sx, sy) =
+                crate::ui::canvas::solve_centered_scroll_offset(&geom, &anchor, vp_size);
+            self.scroll_handle
+                .set_offset(point(px(-(sx as f32)), px(-(sy as f32))));
+        }
+        if let Some(anchor) = anchors.1
+            && is_split_view_rendered(&self.state.session)
+            && let Some((_, _, vp_size)) =
+                Self::resolve_scroll_viewport_metrics(&self.split_scroll_handle)
+        {
+            let geom = DocumentViewportGeometry::from_layout_with_config(
+                &layout, vp_size.0, zoom, scale, config,
+            );
+            let (sx, sy) =
+                crate::ui::canvas::solve_centered_scroll_offset(&geom, &anchor, vp_size);
+            self.split_scroll_handle
+                .set_offset(point(px(-(sx as f32)), px(-(sy as f32))));
+        }
     }
 
     pub(super) fn try_handle_immediate_chrome_slot(

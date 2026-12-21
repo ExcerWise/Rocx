@@ -506,50 +506,94 @@ pub(super) fn build_border_edge_toggles(
         .flex_row_dir(cx)
         .flex_wrap()
         .gap_2()
-        .child(render_checkbox_line(
-            SharedString::from(format!("{pfx}-top")),
-            cat.translate("dialogs.pageSetup.top"),
-            st.top,
-            move |v, _, app| {
-                let _ = w1.update(app, |view, cx| {
-                    target.update_borders(view, |b| b.top = *v);
-                    cx.notify();
-                });
-            },
-        ))
-        .child(render_checkbox_line(
-            SharedString::from(format!("{pfx}-bot")),
-            cat.translate("dialogs.pageSetup.bottom"),
-            st.bottom,
-            move |v, _, app| {
-                let _ = w2.update(app, |view, cx| {
-                    target.update_borders(view, |b| b.bottom = *v);
-                    cx.notify();
-                });
-            },
-        ))
-        .child(render_checkbox_line(
-            SharedString::from(format!("{pfx}-left")),
-            cat.translate("dialogs.pageSetup.left"),
-            st.left,
-            move |v, _, app| {
-                let _ = w3.update(app, |view, cx| {
-                    target.update_borders(view, |b| b.left = *v);
-                    cx.notify();
-                });
-            },
-        ))
-        .child(render_checkbox_line(
-            SharedString::from(format!("{pfx}-right")),
-            cat.translate("dialogs.pageSetup.right"),
-            st.right,
-            move |v, _, app| {
-                let _ = w4.update(app, |view, cx| {
-                    target.update_borders(view, |b| b.right = *v);
-                    cx.notify();
-                });
-            },
-        ))
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_1()
+                .child(crate::ui::slot_widgets::paint_border_target_icon(
+                    crate::ui::slot_widgets::BorderTargetIcon::Top,
+                    cx.theme().foreground,
+                    cx.theme().muted_foreground,
+                ))
+                .child(render_checkbox_line(
+                    SharedString::from(format!("{pfx}-top")),
+                    cat.translate("dialogs.pageSetup.top"),
+                    st.top,
+                    move |v, _, app| {
+                        let _ = w1.update(app, |view, cx| {
+                            target.update_borders(view, |b| b.top = *v);
+                            cx.notify();
+                        });
+                    },
+                )),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_1()
+                .child(crate::ui::slot_widgets::paint_border_target_icon(
+                    crate::ui::slot_widgets::BorderTargetIcon::Bottom,
+                    cx.theme().foreground,
+                    cx.theme().muted_foreground,
+                ))
+                .child(render_checkbox_line(
+                    SharedString::from(format!("{pfx}-bot")),
+                    cat.translate("dialogs.pageSetup.bottom"),
+                    st.bottom,
+                    move |v, _, app| {
+                        let _ = w2.update(app, |view, cx| {
+                            target.update_borders(view, |b| b.bottom = *v);
+                            cx.notify();
+                        });
+                    },
+                )),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_1()
+                .child(crate::ui::slot_widgets::paint_border_target_icon(
+                    crate::ui::slot_widgets::BorderTargetIcon::Left,
+                    cx.theme().foreground,
+                    cx.theme().muted_foreground,
+                ))
+                .child(render_checkbox_line(
+                    SharedString::from(format!("{pfx}-left")),
+                    cat.translate("dialogs.pageSetup.left"),
+                    st.left,
+                    move |v, _, app| {
+                        let _ = w3.update(app, |view, cx| {
+                            target.update_borders(view, |b| b.left = *v);
+                            cx.notify();
+                        });
+                    },
+                )),
+        )
+        .child(
+            h_flex()
+                .flex_row_dir(cx)
+                .items_center()
+                .gap_1()
+                .child(crate::ui::slot_widgets::paint_border_target_icon(
+                    crate::ui::slot_widgets::BorderTargetIcon::Right,
+                    cx.theme().foreground,
+                    cx.theme().muted_foreground,
+                ))
+                .child(render_checkbox_line(
+                    SharedString::from(format!("{pfx}-right")),
+                    cat.translate("dialogs.pageSetup.right"),
+                    st.right,
+                    move |v, _, app| {
+                        let _ = w4.update(app, |view, cx| {
+                            target.update_borders(view, |b| b.right = *v);
+                            cx.notify();
+                        });
+                    },
+                )),
+        )
         .into_any_element()
 }
 

@@ -521,6 +521,7 @@ fn classic_menu_build_data_tracks_manage_styles_slot_parity() {
         on_open_recent: std::rc::Rc::new(|_, _, _| {}),
         on_new_from_template_path: std::rc::Rc::new(|_, _, _| {}),
         on_toggle_toolbar: std::rc::Rc::new(|_, _, _| {}),
+        on_reset_toolbar_rows: std::rc::Rc::new(|_, _| {}),
         on_open_color_picker: None,
     };
     let expected_enabled =
@@ -729,6 +730,7 @@ fn classic_menu_entry_count_and_scrollbar_gutter_cover_tall_menus() {
         on_open_recent: std::rc::Rc::new(|_, _, _| {}),
         on_new_from_template_path: std::rc::Rc::new(|_, _, _| {}),
         on_toggle_toolbar: std::rc::Rc::new(|_, _, _| {}),
+        on_reset_toolbar_rows: std::rc::Rc::new(|_, _| {}),
         on_open_color_picker: None,
     };
     let data = super::ClassicMenuBuildData::from_workspace(

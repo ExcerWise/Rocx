@@ -16,6 +16,7 @@ pub mod hyphenation;
 pub mod language;
 pub mod languagetool;
 pub mod limits;
+pub mod ordinals;
 pub mod packs;
 pub mod rules;
 pub mod thesaurus;
@@ -59,6 +60,7 @@ pub use limits::{
     MAX_THESAURUS_BYTES, MAX_THESAURUS_RAW_IMPORT_BYTES, MAX_THESAURUS_SENSES,
     MAX_THESAURUS_SYNONYMS,
 };
+pub use ordinals::{OrdinalCheck, check_ordinal_token, ordinal_superscript_suffix_byte_range};
 pub use packs::{BUNDLED_SPELL_LOCALES, DictionaryRegistry, parse_strict_bcp47_tag};
 pub use rules::{
     ComplianceSpanMeta, DoubleSpaceRule, ProofCategory, ProofRule, ProofRuleMetadata,

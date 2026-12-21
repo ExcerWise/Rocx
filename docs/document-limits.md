@@ -88,6 +88,12 @@ Rocx implements Microsoft Word-parity Master Document workflows while enforcing 
 3. **Local URI resolution only (no remote UNC/network targets):** Resolves relative paths, `%XX` percent-encoded filenames (such as `%20`), and local `file:///` (`localhost`) URIs; remote UNC shares (`\\server\share`), non-local hosts, and HTTP/HTTPS/SMB or other network URI schemes are rejected.
 4. **Scale & depth-1 recursion limits:** Bounded to `MAX_MASTER_SUBDOCS` (`64` chapters), `MAX_MASTER_AGGREGATE_BYTES` (`64 MiB` aggregate expanded payload for in-memory `Expand` / `Compile Book`), `MAX_SUBDOC_TARGET_LEN` (`1,024` UTF-8 bytes per target), and a strict depth-1 recursion limit (nested subdocuments and cyclic self/ancestor references are rejected). Converting a larger document (`Tools -> Convert to Master Document…`) splits oversized source files into smaller subdocuments that each fit within per-package `ResourceLimits::DEFAULT` bounds.
 
+## Mail Merge Datasources & Security Boundaries
+
+- Supported local sources: RFC 4180 CSV/TSV/TXT, JSON (array of flat objects or single flat object), and Excel `.xlsx` workbooks (parsed in pure Rust with worksheet selection, bounded XML depth/nodes, and ZIP inflation-ratio guards).
+- Bounds: up to `50,000` rows, `256` columns, `32 KiB` per cell, and `32 MiB` source payload (`ResourceLimits`).
+- ODBC support is guarded by the opt-in `odbc` Cargo feature (`--features odbc`, disabled by default), read-only `SELECT`-only query validation (`<= 4,096` bytes, rejecting DDL/DML and comments), and `SessionPolicy::block_external_network`. Stored `<w:mailMerge>` metadata in opened `.docx` files never triggers automatic database connections.
+
 ## Sandboxed Loader Resource Tiers
 
 All untrusted files are parsed inside an isolated `rocx-sandbox-worker` process before loading into memory:

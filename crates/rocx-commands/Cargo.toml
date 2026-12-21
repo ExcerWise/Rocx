@@ -5,9 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+odbc = ["dep:odbc-api"]
+
 [dependencies]
 base64 = { workspace = true }
 getrandom = { workspace = true }
+odbc-api = { version = "11", optional = true }
 rocx-contracts = { workspace = true }
 rocx-control-key = { workspace = true }
 rocx-fonts = { workspace = true }

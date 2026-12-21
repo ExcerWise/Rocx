@@ -493,7 +493,9 @@ impl AppWorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if is_escape_key(&event.keystroke.key) {
-            if self.toolbar_drag.take().is_some() {
+            if self.toolbar_drag.take().is_some()
+                || self.classic_toolbar_drag.take().is_some()
+            {
                 cx.stop_propagation();
                 window.prevent_default();
                 cx.notify();
@@ -674,6 +676,80 @@ impl AppWorkspaceView {
             drag.source_index,
             drag.hover_index,
         );
+        cx.notify();
+    }
+
+    pub(super) fn build_classic_toolbar_row_callbacks(
+        &self,
+        weak: &gpui_kit::WeakEntity<Self>,
+    ) -> ClassicToolbarRowCallbacks {
+        let w_start = weak.clone();
+        ClassicToolbarRowCallbacks {
+            drag_state: self.classic_toolbar_drag.clone(),
+            row_bounds: Rc::clone(&self.classic_toolbar_row_bounds),
+            bar_bounds: Rc::clone(&self.classic_toolbar_bar_bounds),
+            on_start_drag: Rc::new(move |tb_id, pos, _, app| {
+                let _ = w_start.update(app, |view, cx| {
+                    view.start_classic_toolbar_drag(tb_id, pos, cx);
+                });
+            }),
+        }
+    }
+
+    pub(super) fn start_classic_toolbar_drag(
+        &mut self,
+        toolbar_id: &'static str,
+        pointer_pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.alt_tracker.is_clean_alt_held() {
+            return;
+        }
+        self.classic_toolbar_drag = Some(ClassicToolbarDragState::pending(toolbar_id, pointer_pos));
+        cx.notify();
+    }
+
+    pub(super) fn update_classic_toolbar_drag(
+        &mut self,
+        pointer_pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ref mut drag) = self.classic_toolbar_drag else {
+            return;
+        };
+        let was_active = drag.active;
+        let is_active = drag.update_pointer(pointer_pos);
+        if is_active {
+            if let (Ok(rows), Ok(bars)) = (
+                self.classic_toolbar_row_bounds.try_borrow(),
+                self.classic_toolbar_bar_bounds.try_borrow(),
+            ) {
+                drag.target =
+                    compute_toolbar_drop_target(&rows, &bars, pointer_pos, drag.toolbar_id);
+            }
+            cx.notify();
+        } else if was_active {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_classic_toolbar_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.classic_toolbar_drag.take() else {
+            return;
+        };
+        if drag.active
+            && let Some(target) = drag.target
+        {
+            let next_rows = apply_toolbar_move(
+                &self.state.chrome.classic_toolbar_rows,
+                drag.toolbar_id,
+                target,
+            );
+            if next_rows != self.state.chrome.classic_toolbar_rows {
+                self.state.chrome.classic_toolbar_rows = next_rows;
+                let _ = self.state.sync_and_persist_settings();
+            }
+        }
         cx.notify();
     }
 

@@ -513,7 +513,7 @@ pub(crate) fn tab_leader_stroke_pattern(val: &str) -> Option<LineStrokePattern> 
     }
 }
 
-pub(crate) fn border_style_stroke_pattern(val: &str) -> LineStrokePattern {
+pub(in crate::ui) fn border_style_stroke_pattern(val: &str) -> LineStrokePattern {
     match val {
         "double" => LineStrokePattern::Double,
         "dashed" => LineStrokePattern::Dashed,
@@ -540,7 +540,7 @@ pub(crate) const fn insert_table_border_preset_icon(preset: InsertTableBorderPre
     }
 }
 
-pub(super) fn paint_line_stroke_pattern(pattern: LineStrokePattern, color: Hsla) -> AnyElement {
+pub(in crate::ui) fn paint_line_stroke_pattern(pattern: LineStrokePattern, color: Hsla) -> AnyElement {
     let geom = line_stroke_geometry(pattern);
     canvas(
         |_, _, _| {},
@@ -568,7 +568,7 @@ pub(super) fn paint_line_stroke_pattern(pattern: LineStrokePattern, color: Hsla)
     .into_any_element()
 }
 
-pub(super) fn painted_stroke_option_pill(
+pub(in crate::ui) fn painted_stroke_option_pill(
     id: impl Into<gpui_kit::ElementId>,
     pattern: LineStrokePattern,
     tooltip_label: impl Into<SharedString>,

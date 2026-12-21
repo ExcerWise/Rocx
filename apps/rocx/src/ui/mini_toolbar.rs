@@ -13,11 +13,13 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Point, Role, Size, StatefulInteractiveElement as _, Styled as _, canvas, div, point, px, size,
+    AnyElement, App, Bounds, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Point, Role, Size, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, point, px, size,
 };
 use rocx_commands::{EditorSession, slot_state};
 use rocx_contracts::{AuthorColorIndex, DocumentViewMode};
@@ -212,24 +214,36 @@ fn finite_nonneg(val: f32) -> f32 {
 
 #[must_use]
 fn step_font_size_pt(current_pt: f32, increase: bool) -> f32 {
+    let min_pt = rocx_app_core::measurement::MIN_FONT_SIZE_PT as f32;
+    let max_pt = rocx_app_core::measurement::MAX_FONT_SIZE_PT as f32;
     let safe_cur = if current_pt.is_finite() && current_pt > 0.0 {
-        current_pt
+        current_pt.clamp(min_pt, max_pt)
     } else {
         11.0
     };
     if increase {
-        MINI_FONT_SIZE_STEPS
-            .iter()
-            .copied()
-            .find(|&step| step > safe_cur + 0.05)
-            .unwrap_or_else(|| (safe_cur + 2.0).min(72.0))
+        if safe_cur < 8.0 - 0.05 {
+            (safe_cur + 1.0).min(8.0)
+        } else if safe_cur >= 72.0 - 0.05 {
+            (safe_cur + 10.0).min(max_pt)
+        } else {
+            MINI_FONT_SIZE_STEPS
+                .iter()
+                .copied()
+                .find(|&step| step > safe_cur + 0.05)
+                .unwrap_or_else(|| (safe_cur + 10.0).min(max_pt))
+        }
+    } else if safe_cur <= 8.0 + 0.05 {
+        (safe_cur - 1.0).max(min_pt)
+    } else if safe_cur > 72.0 + 0.05 {
+        (safe_cur - 10.0).max(72.0)
     } else {
         MINI_FONT_SIZE_STEPS
             .iter()
             .rev()
             .copied()
             .find(|&step| step < safe_cur - 0.05)
-            .unwrap_or_else(|| (safe_cur - 2.0).max(8.0))
+            .unwrap_or_else(|| (safe_cur - 1.0).max(min_pt))
     }
 }
 
@@ -240,6 +254,8 @@ pub struct MiniToolbarProps<'a> {
     pub fonts: &'a Arc<[String]>,
     pub styles: &'a [StyleQuickPick],
     pub caret_formatting: &'a CaretResolvedFormatting,
+    pub font_size_input: Option<&'a Entity<InputState>>,
+    pub on_set_border_style: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
     pub reviewers: &'a [String],
     pub author_colors: &'a BTreeMap<String, AuthorColorIndex>,
     pub tokens: ChromeUiTokens,
@@ -266,6 +282,11 @@ fn build_mini_slot_ctx<'a>(props: &'a MiniToolbarProps<'a>) -> SlotRenderContext
         active_font_scheme,
         current_font_family: &props.caret_formatting.font_family,
         current_font_size_pt: props.caret_formatting.font_size_pt,
+        font_size_input: props.font_size_input,
+        active_slot_colors: Some(&props.state.chrome.toolbar_color_feedback),
+        in_table: crate::chrome_router::selection_in_table(&props.state.session),
+        active_border_style: props.state.chrome.active_border_style,
+        on_set_border_style: props.on_set_border_style.clone(),
         current_line_spacing_multiple: crate::ui::slot_widgets::line_spacing_multiple_from_style(
             props.caret_formatting.paragraph_style.line_spacing,
         ),

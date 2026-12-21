@@ -27,7 +27,11 @@ pub(super) fn render_slot_color_split(
         "text.highlight" => highlight_color_swatches(),
         _ => shading_color_swatches(),
     };
-    let default_val = default_param_for_slot(slot_id);
+    let default_val = ctx
+        .active_slot_colors
+        .and_then(|fb| fb.last_payload(slot_id).cloned())
+        .or_else(|| default_param_for_slot(slot_id));
+    let active_rgb = ctx.active_slot_color(slot_id);
     let primary_dispatch = Rc::clone(&ctx.on_slot);
     let primary_preview = ctx.on_live_preview.clone();
     let menu_dispatch = Rc::clone(&ctx.on_slot);
@@ -38,13 +42,25 @@ pub(super) fn render_slot_color_split(
     let elem_id = format!("{}-split-{slot_id}", ctx.id_prefix);
     let inner_id = format!("{}-btn-{slot_id}", ctx.id_prefix);
 
+    let icon = if let Some(rgb_u24) = active_rgb {
+        lucide_15_icon(slot_icon(slot_id))
+            .text_color(crate::state::contrast_foreground_for_rgb(rgb_u24))
+    } else {
+        lucide_15_icon(slot_icon(slot_id))
+    };
     let inner_btn = Button::new(SharedString::from(inner_id))
-        .icon(lucide_15_icon(slot_icon(slot_id)))
+        .icon(icon)
         .tooltip(tip)
         .disabled(!slot.state.enabled)
         .when(ctx.compact, |b| b.large())
         .when(!ctx.compact, |b| b.small())
         .ghost()
+        .when_some(active_rgb, |b, rgb_u24| {
+            b.bg(rgb(rgb_u24))
+                .border_1()
+                .border_color(crate::state::contrast_foreground_for_rgb(rgb_u24).opacity(0.28))
+                .text_color(crate::state::contrast_foreground_for_rgb(rgb_u24))
+        })
         .on_click(move |_, window, cx| {
             clear_live_preview_now(primary_preview.as_ref(), window, cx);
             primary_dispatch(slot_id, default_val.clone(), window, cx);
@@ -170,15 +186,7 @@ pub(super) fn render_slot_dropdown(
                 dispatch(slot_id, Some(json!(next)), window, app);
             })
         }
-        "paragraph.borders" => render_simple_option_dropdown(
-            slot,
-            ctx,
-            slot.label.clone(),
-            paragraph_border_presets(cat)
-                .into_iter()
-                .map(|(l, v)| (l, v, false))
-                .collect(),
-        ),
+        "paragraph.borders" | "table.cellBorders" => render_borders_dropdown(slot, ctx, cat),
         "layout.margins" => render_simple_option_dropdown(
             slot,
             ctx,
@@ -228,15 +236,6 @@ pub(super) fn render_slot_dropdown(
                 )
             })
             .collect(),
-        ),
-        "table.cellBorders" => render_simple_option_dropdown(
-            slot,
-            ctx,
-            slot.label.clone(),
-            table_border_presets(cat)
-                .into_iter()
-                .map(|(l, v)| (l, v, false))
-                .collect(),
         ),
         "table.cellAlign" => render_simple_option_dropdown(
             slot,
@@ -311,7 +310,31 @@ pub(super) fn render_page_color_dropdown(
     ctx: &SlotRenderContext<'_>,
     cat: &Catalog,
 ) -> AnyElement {
-    let btn = design_dropdown_button(slot, ctx);
+    let active_rgb = ctx.active_slot_color("design.pageColor");
+    let icon = if let Some(rgb_u24) = active_rgb {
+        lucide_15_icon(slot_icon(slot.descriptor.id))
+            .text_color(crate::state::contrast_foreground_for_rgb(rgb_u24))
+    } else {
+        lucide_15_icon(slot_icon(slot.descriptor.id))
+    };
+    let btn = style_ribbon_dropdown_button(
+        Button::new(SharedString::from(format!(
+            "{}-dd-{}",
+            ctx.id_prefix, slot.descriptor.id
+        )))
+        .label(slot.label.clone())
+        .icon(icon)
+        .tooltip(slot_tooltip_text(slot))
+        .disabled(!slot.state.enabled),
+        ctx.compact,
+    )
+    .when_some(active_rgb, |b, rgb_u24| {
+        let fg = crate::state::contrast_foreground_for_rgb(rgb_u24);
+        b.bg(rgb(rgb_u24))
+            .border_1()
+            .border_color(fg.opacity(0.28))
+            .text_color(fg)
+    });
     if !should_attach_slot_dropdown_menu(slot) {
         return btn.into_any_element();
     }

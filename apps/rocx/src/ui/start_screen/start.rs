@@ -1,6 +1,44 @@
 use super::*;
 
-/// Renders a compact `Preview size: Small | Medium | Large` segmented control row.
+/// Renders a crisp vector grid icon representing a preview size preset (`3x3`, `2x2`, `1x1`).
+fn render_preview_size_grid_icon(preset: DocumentPreviewSize, color: Hsla) -> AnyElement {
+    let (grid, tile_px, gap_px, radius_px) = match preset {
+        DocumentPreviewSize::Small => (3usize, 3.0_f32, 2.0_f32, 0.5_f32),
+        DocumentPreviewSize::Medium => (2usize, 5.5_f32, 2.0_f32, 1.0_f32),
+        DocumentPreviewSize::Large => (1usize, 13.0_f32, 0.0_f32, 1.5_f32),
+    };
+    let icon_side = 13.0_f32;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let ox = bounds.origin.x + (bounds.size.width - px(icon_side)) * 0.5;
+            let oy = bounds.origin.y + (bounds.size.height - px(icon_side)) * 0.5;
+            let radii = Corners::all(px(radius_px));
+            for row in 0..grid {
+                for col in 0..grid {
+                    let x = ox + px(col as f32 * (tile_px + gap_px));
+                    let y = oy + px(row as f32 * (tile_px + gap_px));
+                    window.paint_quad(gpui_kit::PaintQuad {
+                        bounds: gpui_kit::Bounds::new(
+                            gpui_kit::point(x, y),
+                            gpui_kit::size(px(tile_px), px(tile_px)),
+                        ),
+                        corner_radii: radii,
+                        background: color.into(),
+                        border_widths: gpui_kit::Edges::default(),
+                        border_color: gpui_kit::transparent_black(),
+                        border_style: gpui_kit::BorderStyle::Solid,
+                    });
+                }
+            }
+        },
+    )
+    .size(px(icon_side))
+    .flex_shrink_0()
+    .into_any_element()
+}
+
+/// Renders a compact `Preview size: [3x3] [2x2] [1x1]` segmented icon control row.
 #[must_use]
 pub(crate) fn render_preview_size_selector(
     id_prefix: &'static str,
@@ -12,14 +50,26 @@ pub(crate) fn render_preview_size_selector(
     let mut buttons = h_flex().flex_row_dir(cx).items_center().gap_1();
     for preset in DocumentPreviewSize::ALL {
         let cb = Rc::clone(&on_select);
+        let label = cat.translate(preset.label_key());
+        let is_active = preset == active;
+        let icon_color = if is_active {
+            cx.theme().primary_foreground
+        } else {
+            cx.theme().foreground
+        };
         let btn = Button::new(SharedString::from(format!(
             "{id_prefix}-{}",
             preset.id_suffix()
         )))
-        .label(cat.translate(preset.label_key()))
         .small()
+        .w(px(28.0))
+        .h(px(24.0))
+        .p_0()
+        .tooltip(label.clone())
+        .accessibility_label(label)
+        .child(render_preview_size_grid_icon(preset, icon_color))
         .on_click(move |_, window, cx| cb(preset, window, cx));
-        buttons = buttons.child(if preset == active {
+        buttons = buttons.child(if is_active {
             btn.primary()
         } else {
             btn.outline()

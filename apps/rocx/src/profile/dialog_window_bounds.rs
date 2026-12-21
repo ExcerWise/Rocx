@@ -303,6 +303,8 @@ pub fn sanitize_document_library_settings(
             MAX_DOCUMENT_LIBRARY_SHOW_HIDDEN_SECTIONS,
         ),
         preview_size: raw.preview_size,
+        sort_field: raw.sort_field,
+        sort_direction: raw.sort_direction,
     }
 }
 

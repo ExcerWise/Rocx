@@ -167,8 +167,18 @@ fn floating_mini_toolbar_clamps_to_viewport_and_suppresses_in_readonly_or_collap
 
     assert_eq!(step_font_size_pt(11.0, true), 12.0);
     assert_eq!(step_font_size_pt(11.0, false), 10.0);
-    assert_eq!(step_font_size_pt(72.0, true), 72.0);
-    assert_eq!(step_font_size_pt(8.0, false), 8.0);
+    assert_eq!(step_font_size_pt(72.0, true), 82.0);
+    assert_eq!(step_font_size_pt(8.0, false), 7.0);
+    assert_eq!(step_font_size_pt(7.0, false), 6.0);
+    assert_eq!(step_font_size_pt(1.0, false), 1.0);
+    assert_eq!(step_font_size_pt(1.5, false), 1.0);
+    assert_eq!(step_font_size_pt(4.0, true), 5.0);
+    assert_eq!(step_font_size_pt(7.5, true), 8.0);
+    assert_eq!(step_font_size_pt(150.0, true), 160.0);
+    assert_eq!(step_font_size_pt(150.0, false), 140.0);
+    assert_eq!(step_font_size_pt(78.0, false), 72.0);
+    assert_eq!(step_font_size_pt(1635.0, true), 1638.0);
+    assert_eq!(step_font_size_pt(1638.0, true), 1638.0);
     assert_eq!(step_font_size_pt(f32::NAN, true), 12.0);
 }
 

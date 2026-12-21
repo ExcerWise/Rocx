@@ -7,14 +7,16 @@ use gpui_kit::{
 };
 use rocx_install::platform::mock::MockBackend;
 use rocx_install::{
-    AssociationPreset, InstallEngine, InstallIdentity, InstallScope, PayloadSource, PlatformKind,
+    AssociationPreset, InstallEngine, InstallIdentity, InstallProgressEvent, InstallReport,
+    InstallScope, PayloadSource, PlatformKind,
 };
 use rocx_io::FormatId;
 
 use super::{
-    InstallerWizardState, WIZARD_HEIGHT_PX, WIZARD_MIN_HEIGHT_PX, WIZARD_MIN_WIDTH_PX,
-    WIZARD_SCROLLBAR_GUTTER_PX, WIZARD_WIDTH_PX, WizardAction, WizardStep, associations_list_frame,
-    associations_list_viewport, scrollable_step_body, wizard_body_slot, wizard_window_options,
+    InstallerWizardState, MAX_PROGRESS_LOG_LINES, WIZARD_HEIGHT_PX, WIZARD_MIN_HEIGHT_PX,
+    WIZARD_MIN_WIDTH_PX, WIZARD_SCROLLBAR_GUTTER_PX, WIZARD_WIDTH_PX, WizardAction, WizardStep,
+    associations_list_frame, associations_list_viewport, progress_log_viewport,
+    scrollable_step_body, wizard_body_slot, wizard_window_options,
 };
 
 #[test]
@@ -159,5 +161,115 @@ fn wizard_window_options_enables_resize_with_sane_minimum_bounds() {
     assert_eq!(
         opts.titlebar.and_then(|tb| tb.title),
         Some("Rocx Setup".into())
+    );
+}
+
+#[test]
+fn progress_state_transitions_cover_begin_apply_and_finish() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("rocx-installer-progress-test-{nanos}"));
+    let backend = MockBackend::new(PlatformKind::Windows, root.join("os"));
+    let engine = InstallEngine::new(InstallIdentity::community("0.1.0"), backend);
+    let mut state = InstallerWizardState::from_engine(&engine);
+
+    state.begin_progress("Verifying installer payload...");
+    assert_eq!(state.step, WizardStep::Progress);
+    assert!(state.in_progress);
+    assert_eq!(state.progress_fraction, 0.0);
+    assert_eq!(state.progress_step, 0);
+    assert_eq!(state.progress_total_steps, 0);
+    assert_eq!(state.progress_message, "Verifying installer payload...");
+    assert_eq!(state.progress_detail, None);
+    assert_eq!(state.progress_log, vec!["Verifying installer payload..."]);
+
+    // go_back must be ignored while in_progress.
+    state.go_back();
+    assert_eq!(state.step, WizardStep::Progress);
+
+    let ev1 = InstallProgressEvent::phase(1, 5, "Extracting application files")
+        .with_item_progress(1, 2, "rocx.exe");
+    state.apply_progress(&ev1);
+    assert_eq!(state.progress_step, 1);
+    assert_eq!(state.progress_total_steps, 5);
+    assert!((state.progress_fraction - 0.1).abs() < 1e-6);
+    assert_eq!(state.progress_detail.as_deref(), Some("rocx.exe"));
+    assert_eq!(
+        state.progress_log.last().map(String::as_str),
+        Some("[1/5] Extracting application files - rocx.exe")
+    );
+
+    // Duplicate consecutive events do not duplicate log lines.
+    state.apply_progress(&ev1);
+    assert_eq!(state.progress_log.len(), 2);
+
+    // Lower fraction event must not regress displayed fraction.
+    let ev_lower = InstallProgressEvent::phase(1, 5, "Preparing");
+    state.apply_progress(&ev_lower);
+    assert!((state.progress_fraction - 0.1).abs() < 1e-6);
+    assert_eq!(state.progress_detail, None);
+
+    let report = InstallReport {
+        platform: PlatformKind::Windows,
+        scope: InstallScope::User,
+        dry_run: false,
+        install_dir: root.join("Rocx"),
+        files_affected: 2,
+        registered_formats: vec!["docx".to_owned()],
+        requires_os_default_apps_confirmation: false,
+        notes: Vec::new(),
+    };
+    state.finish_progress(Ok(report.clone()), None);
+    assert_eq!(state.step, WizardStep::Result);
+    assert!(!state.in_progress);
+    assert_eq!(state.progress_fraction, 1.0);
+    assert_eq!(state.progress_detail, None);
+    assert_eq!(state.last_report, Some(report));
+    assert_eq!(state.last_error, None);
+    assert_eq!(state.progress_log.last().map(String::as_str), Some("Completed."));
+
+    // Error completion path.
+    state.begin_progress("Removing Rocx...");
+    state.finish_progress(Err("permission denied".to_owned()), None);
+    assert_eq!(state.step, WizardStep::Result);
+    assert!(!state.in_progress);
+    assert_eq!(state.last_report, None);
+    assert_eq!(state.last_error.as_deref(), Some("permission denied"));
+    assert_eq!(
+        state.progress_log.last().map(String::as_str),
+        Some("Failed: permission denied")
+    );
+
+    // Log stays bounded at MAX_PROGRESS_LOG_LINES.
+    state.begin_progress("Start");
+    for i in 0..(MAX_PROGRESS_LOG_LINES + 20) {
+        let ev = InstallProgressEvent::phase(1, 1, "Copy")
+            .with_item_progress(i as u64, (MAX_PROGRESS_LOG_LINES + 20) as u64, format!("f{i}"));
+        state.apply_progress(&ev);
+    }
+    assert_eq!(state.progress_log.len(), MAX_PROGRESS_LOG_LINES);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn progress_log_viewport_has_no_border_and_reserves_scrollbar_gutter() {
+    let mut viewport = progress_log_viewport(div());
+    let style = viewport.style();
+    assert!(
+        style.border_widths.top.is_none()
+            && style.border_widths.right.is_none()
+            && style.border_widths.bottom.is_none()
+            && style.border_widths.left.is_none(),
+        "progress log viewport must not carry borders that scroll with contents"
+    );
+    assert_eq!(style.flex_grow, Some(1.0));
+    assert_eq!(style.min_size.height, Some(Length::from(px(0.0))));
+    assert_eq!(
+        style.padding.right,
+        Some(px(WIZARD_SCROLLBAR_GUTTER_PX).into()),
+        "progress log viewport must reserve right scrollbar gutter"
     );
 }

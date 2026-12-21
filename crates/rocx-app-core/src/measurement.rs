@@ -676,9 +676,31 @@ fn resolve_no_units(_unit: &str) -> Result<f64, MeasurementError> {
     Err(MeasurementError::UnknownUnit)
 }
 
+/// Minimum accepted font size in typographic points.
+pub const MIN_FONT_SIZE_PT: f64 = 1.0;
+
+/// Maximum accepted font size in typographic points.
+pub const MAX_FONT_SIZE_PT: f64 = 1638.0;
+
 /// Evaluates a mixed-unit length arithmetic expression into canonical typographic points (`pt`).
 pub fn eval_length_pt(raw: &str, default_unit: LengthUnit) -> Result<f64, MeasurementError> {
     eval_with(raw, default_unit.points_per_unit(), resolve_length_factor)
+}
+
+/// Parses a unit-aware font size expression (e.g. `"10cm"`, `"200px"`, `"14,5"`, `"12pt"`)
+/// into canonical typographic points clamped to `1.0..=1638.0` and snapped to half-points.
+pub fn parse_font_size_pt(raw: &str) -> Result<f64, MeasurementError> {
+    const BOUND_EPS_PT: f64 = 1e-2;
+    let trimmed = raw.trim();
+    let pt = eval_length_pt(trimmed, LengthUnit::Pt)?;
+    if !pt.is_finite() {
+        return Err(MeasurementError::NotFinite);
+    }
+    if !(MIN_FONT_SIZE_PT - BOUND_EPS_PT..=MAX_FONT_SIZE_PT + BOUND_EPS_PT).contains(&pt) {
+        return Err(MeasurementError::InvalidSyntax);
+    }
+    let clamped = pt.clamp(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT);
+    Ok((clamped * 2.0).round() / 2.0)
 }
 
 /// Evaluates an angle arithmetic expression (`°`, `deg`, `rad`) into degrees.

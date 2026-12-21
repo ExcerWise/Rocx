@@ -5,25 +5,27 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use gpui_kit::assets::AllAssets as KitAssets;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, AssetSource, Bounds, Context, DevicePixels, Div, FontWeight,
     Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels,
     Render, RenderImage, Result as GpuiResult, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, SvgRenderer, SvgSize, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, img, px, size,
+    Styled as _, StyledImage as _, SvgRenderer, SvgSize, Task, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, px, relative, size,
 };
 use rocx_install::{
     ASSOCIATION_CATALOG, AssociationGroup, AssociationPreset, AssociationSelection, InstallEngine,
-    InstallIdentity, InstallOptions, InstallReport, InstallScope, InstallStatus,
-    ModifyAssociationsOptions, NativeBackend, PayloadSource, PlatformKind, SystemBackend,
-    UninstallOptions,
+    InstallIdentity, InstallOptions, InstallProgressEvent, InstallReport, InstallScope,
+    InstallStatus, ModifyAssociationsOptions, NativeBackend, PayloadSource, PlatformKind,
+    SystemBackend, UninstallOptions,
 };
 use rocx_io::FormatId;
 
@@ -39,6 +41,7 @@ const WIZARD_HEIGHT_PX: f32 = 590.0;
 const WIZARD_MIN_WIDTH_PX: f32 = 640.0;
 const WIZARD_MIN_HEIGHT_PX: f32 = 480.0;
 const WIZARD_SCROLLBAR_GUTTER_PX: f32 = 18.0;
+const MAX_PROGRESS_LOG_LINES: usize = 512;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct InstallerAssets;
@@ -72,6 +75,7 @@ pub enum WizardStep {
     Welcome,
     Options,
     Associations,
+    Progress,
     Result,
 }
 
@@ -90,6 +94,13 @@ pub struct InstallerWizardState {
     pub associations: AssociationSelection,
     pub last_report: Option<InstallReport>,
     pub last_error: Option<String>,
+    pub in_progress: bool,
+    pub progress_fraction: f32,
+    pub progress_step: u8,
+    pub progress_total_steps: u8,
+    pub progress_message: String,
+    pub progress_detail: Option<String>,
+    pub progress_log: Vec<String>,
 }
 
 impl InstallerWizardState {
@@ -127,6 +138,13 @@ impl InstallerWizardState {
             },
             last_report: None,
             last_error: None,
+            in_progress: false,
+            progress_fraction: 0.0,
+            progress_step: 0,
+            progress_total_steps: 0,
+            progress_message: String::new(),
+            progress_detail: None,
+            progress_log: Vec::new(),
         }
     }
 
@@ -174,21 +192,110 @@ impl InstallerWizardState {
             (WizardStep::Welcome, _) => WizardStep::Options,
             (WizardStep::Options, WizardAction::Uninstall) => WizardStep::Result,
             (WizardStep::Options, _) => WizardStep::Associations,
-            (WizardStep::Associations, _) | (WizardStep::Result, _) => WizardStep::Result,
+            (WizardStep::Associations, _)
+            | (WizardStep::Progress, _)
+            | (WizardStep::Result, _) => WizardStep::Result,
         }
     }
 
     /// Moves backward one step.
     pub fn go_back(&mut self) {
+        if self.in_progress {
+            return;
+        }
         self.last_error = None;
         self.step = match (self.step, self.action) {
             (WizardStep::Options, _) => WizardStep::Welcome,
             (WizardStep::Associations, WizardAction::ModifyAssociations) => WizardStep::Welcome,
             (WizardStep::Associations, _) => WizardStep::Options,
+            (WizardStep::Progress, _) => WizardStep::Progress,
             (WizardStep::Result, WizardAction::Uninstall) => WizardStep::Options,
             (WizardStep::Result, _) => WizardStep::Associations,
             (WizardStep::Welcome, _) => WizardStep::Welcome,
         };
+    }
+
+    /// Transitions into `WizardStep::Progress` and resets live progress tracking.
+    pub fn begin_progress(&mut self, initial_message: impl Into<String>) {
+        let msg = initial_message.into();
+        self.in_progress = true;
+        self.progress_fraction = 0.0;
+        self.progress_step = 0;
+        self.progress_total_steps = 0;
+        self.progress_message = msg.clone();
+        self.progress_detail = None;
+        self.progress_log.clear();
+        if !msg.is_empty() {
+            self.progress_log.push(msg);
+        }
+        self.last_report = None;
+        self.last_error = None;
+        self.step = WizardStep::Progress;
+    }
+
+    /// Incorporates a streamed [`InstallProgressEvent`] into live progress state and log.
+    pub fn apply_progress(&mut self, event: &InstallProgressEvent) {
+        self.progress_fraction = self.progress_fraction.max(event.fraction()).clamp(0.0, 1.0);
+        self.progress_step = event.step;
+        self.progress_total_steps = event.total_steps;
+        self.progress_message = event.message.clone();
+        self.progress_detail = event.detail.clone();
+
+        let line = match event.detail.as_deref() {
+            Some(detail) if !detail.is_empty() && event.total_steps > 0 => {
+                format!(
+                    "[{}/{}] {} - {detail}",
+                    event.step, event.total_steps, event.message
+                )
+            }
+            Some(detail) if !detail.is_empty() => format!("{} - {detail}", event.message),
+            _ if event.total_steps > 0 => {
+                format!("[{}/{}] {}", event.step, event.total_steps, event.message)
+            }
+            _ => event.message.clone(),
+        };
+        if !line.is_empty() && self.progress_log.last() != Some(&line) {
+            if self.progress_log.len() >= MAX_PROGRESS_LOG_LINES {
+                self.progress_log.remove(0);
+            }
+            self.progress_log.push(line);
+        }
+    }
+
+    /// Finalizes background execution and transitions to `WizardStep::Result`.
+    pub fn finish_progress(
+        &mut self,
+        outcome: Result<InstallReport, String>,
+        updated_status: Option<InstallStatus>,
+    ) {
+        self.in_progress = false;
+        self.progress_detail = None;
+        match outcome {
+            Ok(report) => {
+                self.progress_fraction = 1.0;
+                self.progress_message = "Completed.".to_owned();
+                if self.progress_log.len() >= MAX_PROGRESS_LOG_LINES {
+                    self.progress_log.remove(0);
+                }
+                self.progress_log.push("Completed.".to_owned());
+                self.last_report = Some(report);
+                self.last_error = None;
+                if updated_status.is_some() {
+                    self.existing_status = updated_status;
+                }
+            }
+            Err(err) => {
+                let line = format!("Failed: {err}");
+                self.progress_message = line.clone();
+                if self.progress_log.len() >= MAX_PROGRESS_LOG_LINES {
+                    self.progress_log.remove(0);
+                }
+                self.progress_log.push(line);
+                self.last_report = None;
+                self.last_error = Some(err);
+            }
+        }
+        self.step = WizardStep::Result;
     }
 
     /// Builds [`InstallOptions`] from current state and `payload`.
@@ -234,7 +341,14 @@ impl InstallerWizardState {
         engine: &InstallEngine<B>,
         payload: Option<PayloadSource>,
     ) {
-        self.last_error = None;
+        let initial_message = match self.action {
+            WizardAction::InstallOrUpgrade => "Verifying installer payload...",
+            WizardAction::ModifyAssociations => "Updating document type associations...",
+            WizardAction::Uninstall => "Removing Rocx...",
+        };
+        self.begin_progress(initial_message);
+
+        let mut events = Vec::new();
         let outcome = match self.action {
             WizardAction::InstallOrUpgrade => {
                 let src = match payload {
@@ -242,38 +356,42 @@ impl InstallerWizardState {
                     None => resolve_payload_source(None),
                 };
                 match src {
-                    Ok(p) => engine.install(&self.build_install_options(p), &mut |_| {}),
-                    Err(e) => Err(e),
+                    Ok(p) => engine
+                        .install(&self.build_install_options(p), &mut |ev| events.push(ev))
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
                 }
             }
-            WizardAction::ModifyAssociations => {
-                engine.modify_associations(&self.build_modify_options())
-            }
-            WizardAction::Uninstall => {
-                engine.uninstall(&self.build_uninstall_options(), &mut |_| {})
-            }
+            WizardAction::ModifyAssociations => engine
+                .modify_associations_with_progress(&self.build_modify_options(), &mut |ev| {
+                    events.push(ev)
+                })
+                .map_err(|e| e.to_string()),
+            WizardAction::Uninstall => engine
+                .uninstall(&self.build_uninstall_options(), &mut |ev| events.push(ev))
+                .map_err(|e| e.to_string()),
         };
 
-        match outcome {
-            Ok(report) => {
-                self.last_report = Some(report);
-                self.existing_status = engine
-                    .query_status(self.scope, self.custom_dir.as_deref(), None)
-                    .ok();
-            }
-            Err(err) => {
-                self.last_report = None;
-                self.last_error = Some(err.to_string());
-            }
+        for ev in &events {
+            self.apply_progress(ev);
         }
-        self.step = WizardStep::Result;
+
+        let updated_status = if outcome.is_ok() {
+            engine
+                .query_status(self.scope, self.custom_dir.as_deref(), None)
+                .ok()
+        } else {
+            None
+        };
+        self.finish_progress(outcome, updated_status);
     }
 }
 
 struct InstallerWizardView {
     state: InstallerWizardState,
-    engine: InstallEngine<NativeBackend>,
+    engine: Arc<InstallEngine<NativeBackend>>,
     cached_logo: Option<(bool, Arc<RenderImage>)>,
+    progress_task: Option<Task<()>>,
 }
 
 mod step;
@@ -285,6 +403,7 @@ impl Render for InstallerWizardView {
             WizardStep::Welcome => self.render_welcome_step(cx),
             WizardStep::Options => self.render_options_step(cx),
             WizardStep::Associations => self.render_associations_step(cx),
+            WizardStep::Progress => self.render_progress_step(cx),
             WizardStep::Result => self.render_result_step(cx),
         };
         let footer = self.render_footer(cx);
@@ -341,6 +460,21 @@ fn associations_list_viewport(
         .child(list)
         .overflow_y_scrollbar()
         .id("installer-assoc-list-scroll")
+}
+
+fn progress_log_viewport(
+    log: impl IntoElement,
+) -> impl gpui_kit::ParentElement + gpui_kit::Styled + IntoElement {
+    v_flex()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .min_w_0()
+        .p_3()
+        .pr(px(WIZARD_SCROLLBAR_GUTTER_PX))
+        .child(log)
+        .overflow_y_scrollbar()
+        .id("installer-progress-log-scroll")
 }
 
 fn associations_list_frame(viewport: impl IntoElement, border: Hsla, bg: Hsla) -> Div {

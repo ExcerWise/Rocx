@@ -374,3 +374,251 @@ fn mail_merge_separate_outputs_enforce_sandbox_even_with_zero_emitted_records() 
         );
     }
 }
+
+fn build_command_test_xlsx() -> Vec<u8> {
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Contacts" sheetId="1" r:id="rId1"/>
+    <sheet name="Invoices" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#;
+    let sheet1 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>City</t></is></c></row>
+    <row r="2"><c r="A2" t="inlineStr"><is><t>Ada</t></is></c><c r="B2" t="inlineStr"><is><t>London</t></is></c></row>
+    <row r="3"><c r="A3" t="inlineStr"><is><t>Grace</t></is></c><c r="B3" t="inlineStr"><is><t>New York</t></is></c></row>
+  </sheetData>
+</worksheet>"#;
+    let sheet2 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Invoice</t></is></c><c r="B1" t="inlineStr"><is><t>Total</t></is></c></row>
+    <row r="2"><c r="A2" t="str"><v>INV-1</v></c><c r="B2"><v>250</v></c></row>
+  </sheetData>
+</worksheet>"#;
+    rocx_store::write_zip_deterministic(&[
+        ("xl/workbook.xml".to_owned(), workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels".to_owned(), rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml".to_owned(), sheet1.as_bytes()),
+        ("xl/worksheets/sheet2.xml".to_owned(), sheet2.as_bytes()),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn mail_merge_load_xlsx_lists_and_selects_sheets() {
+    let dir = TempDirGuard::new("xlsx");
+    let xlsx_path = dir.path().join("contacts.xlsx");
+    std::fs::write(&xlsx_path, build_command_test_xlsx()).unwrap();
+
+    let mut session = EditorSession::new_blank(SessionConfig {
+        sandbox: PathSandbox::confined(
+            vec![dir.path().to_path_buf()],
+            vec![dir.path().to_path_buf()],
+        ),
+        ..SessionConfig::default()
+    })
+    .unwrap();
+
+    // Default loads first sheet
+    let loaded = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.loadDataSource").unwrap(),
+            json!({ "path": xlsx_path.to_string_lossy() }),
+        ))
+        .unwrap();
+    assert_eq!(loaded.data["sourceKind"], "xlsx");
+    assert_eq!(loaded.data["rowCount"], 2);
+    assert_eq!(loaded.data["sheets"], json!(["Contacts", "Invoices"]));
+    assert_eq!(loaded.data["activeSheet"], "Contacts");
+    assert_eq!(loaded.data["columns"], json!(["Name", "City"]));
+
+    // Explicit second sheet selection
+    let loaded_inv = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.loadDataSource").unwrap(),
+            json!({
+                "path": xlsx_path.to_string_lossy(),
+                "format": "xlsx",
+                "sheet": "Invoices",
+            }),
+        ))
+        .unwrap();
+    assert_eq!(loaded_inv.data["activeSheet"], "Invoices");
+    assert_eq!(loaded_inv.data["rowCount"], 1);
+    assert_eq!(loaded_inv.data["preview"]["activeRow"]["Invoice"], "INV-1");
+    assert_eq!(loaded_inv.data["preview"]["activeRow"]["Total"], "250");
+
+    // Missing sheet fails cleanly
+    let err = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.loadDataSource").unwrap(),
+            json!({ "path": xlsx_path.to_string_lossy(), "sheet": "NoSuchSheet" }),
+        ))
+        .unwrap_err();
+    assert!(matches!(err, crate::error::CommandError::BadRequest(_)));
+}
+
+#[test]
+fn validate_odbc_select_query_allows_safe_selects_and_blocks_mutations() {
+    use super::validate_odbc_select_query;
+
+    assert!(validate_odbc_select_query("SELECT * FROM customers").is_ok());
+    assert!(
+        validate_odbc_select_query(
+            "  select\n\tcol1, update_date from orders where note = 'delete me' "
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_odbc_select_query(
+            "SELECT name FROM users WHERE bio = 'O''Brien DROP TABLE users'"
+        )
+        .is_ok()
+    );
+
+    let too_long = format!("SELECT {} FROM t", "a".repeat(4_100));
+    for bad in [
+        "",
+        "   ",
+        too_long.as_str(),
+        "SELECTED col FROM t",
+        "SELECT a FROM t; DROP TABLE t",
+        "SELECT a FROM t -- comment",
+        "SELECT /* comment */ a FROM t",
+        "DELETE FROM customers",
+        "SELECT a INTO backup FROM t",
+        "SELECT a FROM t WHERE x = 'unterminated",
+        "SELECT a FROM t UNION INSERT INTO x VALUES (1)",
+        "SELECT a FROM t WHERE UPDATE = 1",
+        "SELECT a FROM t WHERE DROP = 1",
+        "SELECT a FROM t WHERE ALTER = 1",
+        "SELECT a FROM t WHERE CREATE = 1",
+        "SELECT a FROM t WHERE EXEC = 1",
+        "SELECT a FROM t WHERE EXECUTE = 1",
+        "SELECT a FROM t WHERE GRANT = 1",
+        "SELECT a FROM t WHERE REVOKE = 1",
+        "SELECT a FROM t WHERE TRUNCATE = 1",
+    ] {
+        assert!(
+            validate_odbc_select_query(bad).is_err(),
+            "expected query to be rejected: {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn odbc_commands_enforce_policy_validation_and_opt_in_feature_gate() {
+    use super::odbc_feature_enabled;
+    use crate::policy::SessionPolicy;
+
+    let mut session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    let st = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.getState").unwrap(),
+            json!({}),
+        ))
+        .unwrap();
+    assert_eq!(st.data["odbcEnabled"], odbc_feature_enabled());
+    assert_eq!(st.data["odbcBlockedByPolicy"], false);
+
+    // Empty connection string rejected
+    let err_empty = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.testOdbcConnection").unwrap(),
+            json!({ "connectionString": "   " }),
+        ))
+        .unwrap_err();
+    assert!(matches!(err_empty, crate::error::CommandError::BadRequest(_)));
+
+    // Unsafe query rejected
+    let err_sql = session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.loadDataSource").unwrap(),
+            json!({
+                "odbc": {
+                    "connectionString": "DSN=Demo",
+                    "query": "DELETE FROM users",
+                }
+            }),
+        ))
+        .unwrap_err();
+    assert!(matches!(err_sql, crate::error::CommandError::BadRequest(_)));
+
+    // When opt-in odbc feature is disabled, return clear actionable error
+    if !odbc_feature_enabled() {
+        let err_test = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("mailMerge.testOdbcConnection").unwrap(),
+                json!({ "connectionString": "DSN=Demo" }),
+            ))
+            .unwrap_err();
+        assert!(
+            matches!(err_test, crate::error::CommandError::BadRequest(ref m) if m.contains("odbc")),
+            "unexpected error: {err_test:?}"
+        );
+        let err_load = session
+            .execute_command(CommandRequest::new(
+                CommandId::new("mailMerge.loadDataSource").unwrap(),
+                json!({
+                    "odbc": {
+                        "connectionString": "DSN=Demo",
+                        "query": "SELECT Name FROM Contacts",
+                    }
+                }),
+            ))
+            .unwrap_err();
+        assert!(
+            matches!(err_load, crate::error::CommandError::BadRequest(ref m) if m.contains("odbc")),
+            "unexpected error: {err_load:?}"
+        );
+    }
+
+    // Policy block rejects ODBC before any connection attempt
+    let mut blocked_session = EditorSession::new_blank(SessionConfig::default()).unwrap();
+    blocked_session.set_policy(SessionPolicy {
+        block_external_network: true,
+        ..SessionPolicy::default()
+    });
+    let blocked_state = blocked_session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.getState").unwrap(),
+            json!({}),
+        ))
+        .unwrap();
+    assert_eq!(blocked_state.data["odbcBlockedByPolicy"], true);
+
+    let err_blocked_test = blocked_session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.testOdbcConnection").unwrap(),
+            json!({ "connectionString": "DSN=Demo" }),
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        err_blocked_test,
+        crate::error::CommandError::Engine(rocx_contracts::EngineError::SecurityViolation(_))
+    ));
+    let err_blocked_load = blocked_session
+        .execute_command(CommandRequest::new(
+            CommandId::new("mailMerge.loadDataSource").unwrap(),
+            json!({
+                "odbc": {
+                    "connectionString": "DSN=Demo",
+                    "query": "SELECT Name FROM Contacts",
+                }
+            }),
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        err_blocked_load,
+        crate::error::CommandError::Engine(rocx_contracts::EngineError::SecurityViolation(_))
+    ));
+}

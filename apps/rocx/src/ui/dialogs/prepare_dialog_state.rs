@@ -376,8 +376,21 @@ pub(super) fn prepare_dialog_state_and_inputs(
             ws.dialog_host.mail_merge.error_message = None;
             ws.dialog_host.mail_merge.status_message = None;
             let out_path = ws.dialog_host.mail_merge.output_path.clone();
+            let odbc_conn = ws.dialog_host.mail_merge.odbc_conn.clone();
+            let odbc_query = ws.dialog_host.mail_merge.odbc_query.clone();
             let ph = cat.translate("dialogs.mailMerge.outputPath");
+            let conn_ph = cat.translate("dialogs.mailMerge.odbcConn");
+            let query_ph = cat.translate("dialogs.mailMerge.odbcQuery");
             sync_input_pair(ws, "mail_merge.output_path", &out_path, &ph, window, cx);
+            sync_input_pair(ws, "mail_merge.odbc_conn", &odbc_conn, &conn_ph, window, cx);
+            sync_input_pair(
+                ws,
+                "mail_merge.odbc_query",
+                &odbc_query,
+                &query_ph,
+                window,
+                cx,
+            );
             Some("mail_merge.output_path")
         }
         ActiveDialog::About => {

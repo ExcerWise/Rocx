@@ -365,6 +365,75 @@ impl AppWorkspaceView {
         .detach();
     }
 
+    pub(crate) fn open_native_folder_dialog_for_mail_merge(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.async_file_dialog_active {
+            return;
+        }
+        self.async_file_dialog_active = true;
+        let cat = rocx_i18n::catalog(self.state.session.locale());
+        let title = cat.translate("dialogs.mailMerge.pickOutputFolder");
+        let current_raw = self.dialog_host.mail_merge.output_path.trim();
+        let current_path = (!current_raw.is_empty()).then(|| Path::new(current_raw));
+        let initial_dir = current_path.and_then(|p| {
+            if p.is_dir() {
+                Some(p.to_path_buf())
+            } else {
+                p.parent()
+                    .filter(|parent| parent.is_dir())
+                    .map(Path::to_path_buf)
+            }
+        });
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title(&title)
+            .set_parent(window);
+        if let Some(dir) = initial_dir.as_deref().filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let fut = dialog.pick_folder();
+        let win_handle = window.window_handle();
+        let weak = cx.entity().downgrade();
+
+        cx.spawn(async move |_, cx| {
+            let picked = fut.await;
+            cx.update(|app| {
+                if let Some(view_entity) = weak.upgrade() {
+                    view_entity.update(app, |view, _| {
+                        view.async_file_dialog_active = false;
+                    });
+                }
+                if let Some(path) = picked.map(|h| h.path().to_path_buf()) {
+                    let _ = win_handle.update(app, |_, window, app| {
+                        if let Some(view_entity) = weak.upgrade() {
+                            view_entity.update(app, |view, cx| {
+                                let mode_id = view.dialog_host.mail_merge.output_mode_str();
+                                let next_path =
+                                    dialogs::mail_merge_dialog::apply_picked_output_folder(
+                                        &view.dialog_host.mail_merge.output_path,
+                                        mode_id,
+                                        &path,
+                                    );
+                                view.dialog_host.mail_merge.output_path = next_path.clone();
+                                view.dialog_host.mail_merge.error_message = None;
+                                view.dialog_host.set_input_text(
+                                    "mail_merge.output_path",
+                                    &next_path,
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                            });
+                        }
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn open_native_save_dialog(
         &mut self,
         as_template: bool,

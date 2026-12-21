@@ -380,28 +380,102 @@ pub(super) fn render_hover_preview_option_dropdown(
     .into_any_element()
 }
 
+/// Formats a font size in points cleanly for editable combobox display (`"283.5"` or `"150"`).
+#[must_use]
+pub(crate) fn format_font_size_value(pt: f32) -> String {
+    let safe = if pt.is_finite() && pt > 0.0 {
+        pt.clamp(
+            rocx_app_core::measurement::MIN_FONT_SIZE_PT as f32,
+            rocx_app_core::measurement::MAX_FONT_SIZE_PT as f32,
+        )
+    } else {
+        11.0
+    };
+    let rounded = (safe * 2.0).round() / 2.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{:.0}", rounded)
+    } else {
+        format!("{rounded:.1}")
+    }
+}
+
 pub(super) fn render_font_size_dropdown(
     slot: &ProjectedSlot,
     ctx: &SlotRenderContext<'_>,
 ) -> AnyElement {
-    let rounded = (ctx.current_font_size_pt * 2.0).round() / 2.0;
-    let label = if (rounded - rounded.round()).abs() < 0.05 {
-        format!("{:.0} pt", rounded)
-    } else {
-        format!("{rounded:.1} pt")
-    };
+    let cur = ctx.current_font_size_pt;
+    let slot_id = slot.descriptor.id;
     let options: Vec<(String, Value, bool)> = FONT_SIZE_PRESETS
         .iter()
         .map(|sz| {
             let text = format!("{sz:.0} pt");
-            let is_cur = (*sz - ctx.current_font_size_pt).abs() < 0.25;
+            let is_cur = (*sz - cur).abs() < 0.25;
             (text, json!(sz), is_cur)
         })
         .collect();
-    let el = render_simple_option_dropdown(slot, ctx, label, options);
+
+    let el = if let Some(input) = ctx.font_size_input {
+        let enabled = slot.state.enabled;
+        let tip = slot_tooltip_text(slot);
+        let menu_dispatch = Rc::clone(&ctx.on_slot);
+        let chevron_id = format!("{}-dd-{slot_id}", ctx.id_prefix);
+        let combo_id = format!("{}-combo-{slot_id}", ctx.id_prefix);
+        let chevron_btn = Button::new(SharedString::from(chevron_id))
+            .icon(lucide_15_icon(IconName::ChevronDown))
+            .tooltip(tip.clone())
+            .disabled(!enabled)
+            .xsmall()
+            .ghost()
+            .w(px(18.0))
+            .h(px(if ctx.compact { 24.0 } else { 24.0 }));
+        let chevron_el = if should_attach_slot_dropdown_menu(slot) {
+            chevron_btn
+                .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                    menu = menu.scrollable(true).max_h(px(360.0));
+                    for (opt_label, payload, checked) in &options {
+                        let d = Rc::clone(&menu_dispatch);
+                        let val = payload.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(opt_label.clone())
+                                .checked(*checked)
+                                .on_click(move |_, window, cx| {
+                                    d(slot_id, Some(val.clone()), window, cx);
+                                }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element()
+        } else {
+            chevron_btn.into_any_element()
+        };
+        let input_el = Input::new(input)
+            .xsmall()
+            .appearance(false)
+            .w(px(if ctx.compact { 44.0 } else { 52.0 }))
+            .disabled(!enabled);
+        h_flex()
+            .id(SharedString::from(combo_id))
+            .items_center()
+            .h(px(if ctx.compact {
+                26.0
+            } else {
+                RIBBON_ICON_BUTTON_PX
+            }))
+            .rounded_sm()
+            .border_1()
+            .border_color(ctx.tokens.ribbon_border)
+            .bg(ctx.tokens.ribbon_group_bg)
+            .pl_1()
+            .child(input_el)
+            .child(chevron_el)
+            .into_any_element()
+    } else {
+        let label = format!("{} pt", format_font_size_value(cur));
+        render_simple_option_dropdown(slot, ctx, label, options)
+    };
+
     let dispatch = Rc::clone(&ctx.on_slot);
-    let cur = ctx.current_font_size_pt;
-    let slot_id = slot.descriptor.id;
     wrap_dropdown_preset_scroll(slot, ctx, el, move |step, window, app| {
         let next = step_preset_f32(FONT_SIZE_PRESETS, cur, step);
         dispatch(slot_id, Some(json!(next)), window, app);

@@ -131,6 +131,7 @@ pub(super) fn render_library_header(
                 .flex_row_dir(cx)
                 .items_center()
                 .gap_3()
+                .child(render_library_sort_controls(props, cat, cx))
                 .child(render_preview_size_selector(
                     "doc-lib-preview-size",
                     props.state.settings.document_library.preview_size,
@@ -183,6 +184,84 @@ pub(super) fn render_library_header(
                                 .on_click(move |_, window, cx| on_add(window, cx)),
                         ),
                 ),
+        )
+        .into_any_element()
+}
+
+pub(super) fn render_library_sort_controls(
+    props: &DocumentLibraryProps<'_>,
+    cat: &Catalog,
+    cx: &App,
+) -> AnyElement {
+    let supports_status_tags = props
+        .state
+        .edition_hooks
+        .supports_library_status_tags_sort(&props.state.session);
+    let fields: &'static [DocumentLibrarySortField] = if supports_status_tags {
+        &DocumentLibrarySortField::ALL_WITH_PRO
+    } else {
+        &DocumentLibrarySortField::ALL_BASIC
+    };
+    let active_field = props
+        .state
+        .settings
+        .document_library
+        .sort_field
+        .effective_for_edition(supports_status_tags);
+    let direction = props.state.settings.document_library.sort_direction;
+    let labels: Vec<String> = fields
+        .iter()
+        .map(|field| cat.translate(field.label_key()))
+        .collect();
+    let selected_idx = fields.iter().position(|field| *field == active_field);
+    let on_set_sort_field = Rc::clone(&props.callbacks.on_set_sort_field);
+    let on_toggle_direction = Rc::clone(&props.callbacks.on_toggle_sort_direction);
+    let (dir_icon, dir_tip_key) = match direction {
+        DocumentLibrarySortDirection::Ascending => (
+            IconName::ArrowUpNarrowWide,
+            DocumentLibrarySortDirection::Ascending.label_key(),
+        ),
+        DocumentLibrarySortDirection::Descending => (
+            IconName::ArrowDownWideNarrow,
+            DocumentLibrarySortDirection::Descending.label_key(),
+        ),
+    };
+    let dir_tip = cat.translate(dir_tip_key);
+
+    h_flex()
+        .flex_row_dir(cx)
+        .items_center()
+        .gap_1p5()
+        .child(
+            div()
+                .text_xs()
+                .line_height(relative(1.35))
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_nowrap()
+                .child(cat.translate("documentLibrary.sort.label")),
+        )
+        .child(render_dropdown_menu_with_label(
+            "doc-lib-sort-field",
+            cat.translate(active_field.label_key()),
+            &labels,
+            selected_idx,
+            false,
+            108.0,
+            move |idx, window, cx| {
+                if let Some(&field) = fields.get(idx) {
+                    on_set_sort_field(field, window, cx);
+                }
+            },
+            cx,
+        ))
+        .child(
+            Button::new("doc-lib-sort-direction")
+                .icon(lucide_15_icon(dir_icon))
+                .small()
+                .outline()
+                .tooltip(dir_tip.clone())
+                .accessibility_label(dir_tip)
+                .on_click(move |_, window, cx| on_toggle_direction(window, cx)),
         )
         .into_any_element()
 }

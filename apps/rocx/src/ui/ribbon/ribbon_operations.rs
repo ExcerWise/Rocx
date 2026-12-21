@@ -711,6 +711,11 @@ pub fn render_ribbon_tabs_and_strip(props: &RibbonRenderProps<'_>, cx: &App) -> 
         active_font_scheme: props.package_meta.active_font_scheme,
         current_font_family: &caret_fmt.font_family,
         current_font_size_pt: caret_fmt.font_size_pt,
+        font_size_input: props.font_size_input,
+        active_slot_colors: Some(&props.state.chrome.toolbar_color_feedback),
+        in_table: crate::chrome_router::selection_in_table(&props.state.session),
+        active_border_style: props.state.chrome.active_border_style,
+        on_set_border_style: props.on_set_border_style.clone(),
         current_line_spacing_multiple: crate::ui::slot_widgets::line_spacing_multiple_from_style(
             caret_fmt.paragraph_style.line_spacing,
         ),

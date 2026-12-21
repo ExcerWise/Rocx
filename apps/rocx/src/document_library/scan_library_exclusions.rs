@@ -298,12 +298,163 @@ pub(super) fn is_readable_non_symlink_dir(dir: &Path, sandbox: &PathSandbox) -> 
 }
 
 pub(super) fn sort_paths_by_filename(paths: &mut [PathBuf]) {
-    paths.sort_by_cached_key(|path| {
-        path.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase()
+    paths.sort_by_cached_key(|path| lowercase_filename(path));
+}
+
+pub(super) fn lowercase_filename(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+pub(super) fn scanned_meta_from_fs(meta: &std::fs::Metadata) -> ScannedLibraryDocumentMeta {
+    let modified_secs = meta.modified().ok().and_then(|mtime| {
+        match mtime.duration_since(std::time::UNIX_EPOCH) {
+            Ok(dur) => i64::try_from(dur.as_secs()).ok(),
+            Err(err) => i64::try_from(err.duration().as_secs())
+                .ok()
+                .map(i64::saturating_neg),
+        }
     });
+    ScannedLibraryDocumentMeta {
+        modified_secs,
+        byte_len: Some(meta.len()),
+    }
+}
+
+enum SortKeyValue {
+    Filename,
+    Date(Option<i64>),
+    Size(Option<u64>),
+    Status(Option<String>),
+    Tags(Option<String>),
+}
+
+fn normalized_status(meta: Option<&EditionLibraryDocumentMeta>) -> Option<String> {
+    meta?.status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn normalized_tags_key(meta: Option<&EditionLibraryDocumentMeta>) -> Option<String> {
+    let mut tags: Vec<String> = meta?
+        .tags
+        .iter()
+        .map(|tag| tag.trim().to_lowercase())
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    if tags.is_empty() {
+        return None;
+    }
+    tags.sort();
+    Some(tags.join(", "))
+}
+
+fn build_sort_key_value(
+    field: DocumentLibrarySortField,
+    path: &Path,
+    file_meta: &BTreeMap<PathBuf, ScannedLibraryDocumentMeta>,
+    edition_meta: &BTreeMap<PathBuf, EditionLibraryDocumentMeta>,
+) -> SortKeyValue {
+    match field {
+        DocumentLibrarySortField::Filename => SortKeyValue::Filename,
+        DocumentLibrarySortField::Date => {
+            SortKeyValue::Date(file_meta.get(path).and_then(|m| m.modified_secs))
+        }
+        DocumentLibrarySortField::Size => {
+            SortKeyValue::Size(file_meta.get(path).and_then(|m| m.byte_len))
+        }
+        DocumentLibrarySortField::Status => {
+            SortKeyValue::Status(normalized_status(edition_meta.get(path)))
+        }
+        DocumentLibrarySortField::Tags => {
+            SortKeyValue::Tags(normalized_tags_key(edition_meta.get(path)))
+        }
+    }
+}
+
+fn apply_direction(
+    ord: std::cmp::Ordering,
+    direction: DocumentLibrarySortDirection,
+) -> std::cmp::Ordering {
+    match direction {
+        DocumentLibrarySortDirection::Ascending => ord,
+        DocumentLibrarySortDirection::Descending => ord.reverse(),
+    }
+}
+
+fn cmp_opt_missing_last<T: Ord>(
+    a: Option<&T>,
+    b: Option<&T>,
+    direction: DocumentLibrarySortDirection,
+) -> std::cmp::Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => apply_direction(x.cmp(y), direction),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
+fn cmp_sort_value(
+    a: &SortKeyValue,
+    b: &SortKeyValue,
+    direction: DocumentLibrarySortDirection,
+) -> std::cmp::Ordering {
+    match (a, b) {
+        (SortKeyValue::Date(x), SortKeyValue::Date(y)) => {
+            cmp_opt_missing_last(x.as_ref(), y.as_ref(), direction)
+        }
+        (SortKeyValue::Size(x), SortKeyValue::Size(y)) => {
+            cmp_opt_missing_last(x.as_ref(), y.as_ref(), direction)
+        }
+        (SortKeyValue::Status(x), SortKeyValue::Status(y))
+        | (SortKeyValue::Tags(x), SortKeyValue::Tags(y)) => {
+            cmp_opt_missing_last(x.as_ref(), y.as_ref(), direction)
+        }
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+/// Sorts document paths in place using `field`, `direction`, and available metadata.
+///
+/// Missing (`None` or empty) values for `Date`, `Size`, `Status`, and `Tags` always sort last
+/// regardless of direction. `Status` and `Tags` fall back to `Filename` when
+/// `supports_status_tags` is `false`.
+pub fn sort_library_paths(
+    paths: &mut [PathBuf],
+    field: DocumentLibrarySortField,
+    direction: DocumentLibrarySortDirection,
+    supports_status_tags: bool,
+    file_meta: &BTreeMap<PathBuf, ScannedLibraryDocumentMeta>,
+    edition_meta: &BTreeMap<PathBuf, EditionLibraryDocumentMeta>,
+) {
+    if paths.len() <= 1 {
+        return;
+    }
+    let effective = field.effective_for_edition(supports_status_tags);
+    let mut keyed: Vec<(PathBuf, String, SortKeyValue)> = paths
+        .iter()
+        .map(|path| {
+            let name = lowercase_filename(path);
+            let value = build_sort_key_value(effective, path, file_meta, edition_meta);
+            (path.clone(), name, value)
+        })
+        .collect();
+    keyed.sort_by(|(pa, na, va), (pb, nb, vb)| {
+        let primary = if effective == DocumentLibrarySortField::Filename {
+            apply_direction(na.cmp(nb), direction)
+        } else {
+            cmp_sort_value(va, vb, direction).then_with(|| na.cmp(nb))
+        };
+        primary.then_with(|| pa.cmp(pb))
+    });
+    for (dst, (src, _, _)) in paths.iter_mut().zip(keyed) {
+        *dst = src;
+    }
 }
 
 pub(super) fn is_link(meta: &std::fs::Metadata) -> bool {
@@ -347,6 +498,7 @@ pub fn scan_library_with_exclusions(
             unavailable: false,
             direct_documents: Vec::new(),
             subfolders: Vec::new(),
+            document_meta: BTreeMap::new(),
         };
         let mut pending = vec![(root.clone(), 0usize)];
         let mut ancestors: Vec<usize> = Vec::new();
@@ -384,6 +536,9 @@ pub fn scan_library_with_exclusions(
                     && is_supported_library_document(&path)
                     && (!sandbox.is_confined() || sandbox.resolve_read_path(&path).is_ok())
                 {
+                    result
+                        .document_meta
+                        .insert(path.clone(), scanned_meta_from_fs(&meta));
                     files.push(path);
                     progress.documents.fetch_add(1, Ordering::Relaxed);
                 }
@@ -591,37 +746,50 @@ pub(super) fn project_folder_paths(
     show_hidden: bool,
     collapsed: bool,
     filter: &ProjectionFilter<'_>,
+    file_meta: &BTreeMap<PathBuf, ScannedLibraryDocumentMeta>,
     order: &mut Vec<PathBuf>,
 ) -> (usize, std::ops::Range<usize>, usize) {
     let start = order.len();
-    if filter.hidden.is_empty()
+    let (hidden_count, matches) = if filter.hidden.is_empty()
         && filter.state.search_query.trim().is_empty()
         && filter.state.edition_filter.is_none()
     {
         if !collapsed {
             order.extend_from_slice(docs);
         }
-        return (0, start..order.len(), docs.len());
-    }
-    let mut hidden_count = 0;
-    let mut matches = 0;
-    for path in docs {
-        if !filter.hidden.is_empty() && filter.hidden.contains(&normalize_library_key(path)) {
-            hidden_count += 1;
-            if !show_hidden {
-                continue;
+        (0, docs.len())
+    } else {
+        let mut hidden_count = 0;
+        let mut matches = 0;
+        for path in docs {
+            if !filter.hidden.is_empty() && filter.hidden.contains(&normalize_library_key(path)) {
+                hidden_count += 1;
+                if !show_hidden {
+                    continue;
+                }
+            }
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if matches_active_filter(path, name, filter) {
+                matches += 1;
+                if !collapsed {
+                    order.push(path.clone());
+                }
             }
         }
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        if matches_active_filter(path, name, filter) {
-            matches += 1;
-            if !collapsed {
-                order.push(path.clone());
-            }
-        }
+        (hidden_count, matches)
+    };
+    if !collapsed && order.len().saturating_sub(start) > 1 {
+        sort_library_paths(
+            &mut order[start..],
+            filter.sort_field,
+            filter.sort_direction,
+            filter.supports_status_tags,
+            file_meta,
+            &filter.state.edition_metadata,
+        );
     }
     (hidden_count, start..order.len(), matches)
 }
@@ -660,6 +828,18 @@ pub fn build_document_library_model(
     state: &DocumentLibraryState,
     content_matches: Option<&BTreeSet<PathBuf>>,
 ) -> DocumentLibraryModel {
+    build_document_library_model_with_sort(scanned, settings, state, content_matches, false)
+}
+
+/// Projects the current filter, folder, and sort state into a compact ordered list.
+#[must_use]
+pub fn build_document_library_model_with_sort(
+    scanned: &[ScannedLibraryRoot],
+    settings: &DocumentLibrarySettings,
+    state: &DocumentLibraryState,
+    content_matches: Option<&BTreeSet<PathBuf>>,
+    supports_status_tags: bool,
+) -> DocumentLibraryModel {
     let has_query = !state.search_query.trim().is_empty();
     let filtered = has_query || state.edition_filter.is_some();
     let compiled_filename = if state.search_scope == DocumentLibrarySearchScope::Filenames {
@@ -686,6 +866,9 @@ pub fn build_document_library_model(
         state,
         filename_matcher: compiled_filename.as_ref(),
         content_matches,
+        sort_field: settings.sort_field,
+        sort_direction: settings.sort_direction,
+        supports_status_tags,
     };
 
     let mut sections = Vec::new();
@@ -698,6 +881,7 @@ pub fn build_document_library_model(
             root_show_hidden,
             root_collapsed,
             &filter,
+            &root.document_meta,
             &mut visible_paths_order,
         );
 
@@ -758,6 +942,7 @@ pub(super) fn project_root_subsections(
             sub_show_hidden,
             root_collapsed || sub_collapsed,
             filter,
+            &root.document_meta,
             visible_paths_order,
         );
         if has_query && matches == 0 {
@@ -805,4 +990,378 @@ pub fn collect_all_scanned_paths(scanned: &[ScannedLibraryRoot]) -> Vec<PathBuf>
         }
     }
     paths
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use rocx_app_core::edition::EditionLibraryDocumentMeta;
+    use rocx_commands::PathSandbox;
+
+    use super::{
+        build_document_library_model, build_document_library_model_with_sort,
+        scan_library_folders, sort_library_paths,
+    };
+    use crate::document_library::{
+        DocumentLibraryState, ScannedLibraryDocumentMeta, ScannedLibraryRoot, ScannedSubfolder,
+    };
+    use crate::profile::{
+        DocumentLibrarySettings, DocumentLibrarySortDirection, DocumentLibrarySortField,
+    };
+
+    fn names(paths: &[PathBuf]) -> Vec<&str> {
+        paths
+            .iter()
+            .filter_map(|p| p.file_name().and_then(|s| s.to_str()))
+            .collect()
+    }
+
+    #[test]
+    fn sort_filename_asc_desc_case_insensitive_with_path_tiebreaker() {
+        let mut paths = vec![
+            PathBuf::from("z/Beta.docx"),
+            PathBuf::from("a/alpha.docx"),
+            PathBuf::from("b/Report.docx"),
+            PathBuf::from("a/report.docx"),
+        ];
+        let file_meta = BTreeMap::new();
+        let edition_meta = BTreeMap::new();
+
+        sort_library_paths(
+            &mut paths,
+            DocumentLibrarySortField::Filename,
+            DocumentLibrarySortDirection::Ascending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("a/alpha.docx"),
+                PathBuf::from("z/Beta.docx"),
+                PathBuf::from("a/report.docx"),
+                PathBuf::from("b/Report.docx"),
+            ]
+        );
+
+        sort_library_paths(
+            &mut paths,
+            DocumentLibrarySortField::Filename,
+            DocumentLibrarySortDirection::Descending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("a/report.docx"),
+                PathBuf::from("b/Report.docx"),
+                PathBuf::from("z/Beta.docx"),
+                PathBuf::from("a/alpha.docx"),
+            ]
+        );
+    }
+
+    #[test]
+    fn sort_date_and_size_keep_missing_last_in_both_directions() {
+        let a = PathBuf::from("a.docx");
+        let b = PathBuf::from("b.docx");
+        let c = PathBuf::from("c.docx");
+        let d = PathBuf::from("d.docx");
+        let mut file_meta = BTreeMap::new();
+        file_meta.insert(
+            a.clone(),
+            ScannedLibraryDocumentMeta {
+                modified_secs: Some(200),
+                byte_len: Some(300),
+            },
+        );
+        file_meta.insert(
+            b.clone(),
+            ScannedLibraryDocumentMeta {
+                modified_secs: Some(100),
+                byte_len: Some(100),
+            },
+        );
+        file_meta.insert(
+            c.clone(),
+            ScannedLibraryDocumentMeta {
+                modified_secs: Some(200),
+                byte_len: Some(100),
+            },
+        );
+        let edition_meta = BTreeMap::new();
+
+        let mut date_paths = vec![d.clone(), c.clone(), a.clone(), b.clone()];
+        sort_library_paths(
+            &mut date_paths,
+            DocumentLibrarySortField::Date,
+            DocumentLibrarySortDirection::Ascending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&date_paths), vec!["b.docx", "a.docx", "c.docx", "d.docx"]);
+
+        sort_library_paths(
+            &mut date_paths,
+            DocumentLibrarySortField::Date,
+            DocumentLibrarySortDirection::Descending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&date_paths), vec!["a.docx", "c.docx", "b.docx", "d.docx"]);
+
+        let mut size_paths = vec![d.clone(), a.clone(), c.clone(), b.clone()];
+        sort_library_paths(
+            &mut size_paths,
+            DocumentLibrarySortField::Size,
+            DocumentLibrarySortDirection::Ascending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&size_paths), vec!["b.docx", "c.docx", "a.docx", "d.docx"]);
+
+        sort_library_paths(
+            &mut size_paths,
+            DocumentLibrarySortField::Size,
+            DocumentLibrarySortDirection::Descending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&size_paths), vec!["a.docx", "b.docx", "c.docx", "d.docx"]);
+    }
+
+    #[test]
+    fn sort_status_and_tags_normalize_keep_empty_last_and_fallback_when_unsupported() {
+        let a = PathBuf::from("a.docx");
+        let b = PathBuf::from("b.docx");
+        let c = PathBuf::from("c.docx");
+        let d = PathBuf::from("d.docx");
+        let file_meta = BTreeMap::new();
+        let mut edition_meta = BTreeMap::new();
+        edition_meta.insert(
+            a.clone(),
+            EditionLibraryDocumentMeta {
+                status: Some("  Review ".to_owned()),
+                tags: vec![" Zeta ".to_owned(), "alpha".to_owned()],
+            },
+        );
+        edition_meta.insert(
+            b.clone(),
+            EditionLibraryDocumentMeta {
+                status: Some("draft".to_owned()),
+                tags: vec!["beta".to_owned()],
+            },
+        );
+        edition_meta.insert(
+            c.clone(),
+            EditionLibraryDocumentMeta {
+                status: Some("   ".to_owned()),
+                tags: vec!["  ".to_owned()],
+            },
+        );
+        edition_meta.insert(
+            d.clone(),
+            EditionLibraryDocumentMeta {
+                status: Some("review".to_owned()),
+                tags: vec!["alpha".to_owned(), "zeta".to_owned()],
+            },
+        );
+
+        let mut status_paths = vec![c.clone(), d.clone(), b.clone(), a.clone()];
+        sort_library_paths(
+            &mut status_paths,
+            DocumentLibrarySortField::Status,
+            DocumentLibrarySortDirection::Ascending,
+            true,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&status_paths), vec!["b.docx", "a.docx", "d.docx", "c.docx"]);
+
+        sort_library_paths(
+            &mut status_paths,
+            DocumentLibrarySortField::Status,
+            DocumentLibrarySortDirection::Descending,
+            true,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&status_paths), vec!["a.docx", "d.docx", "b.docx", "c.docx"]);
+
+        let mut tag_paths = vec![c.clone(), b.clone(), d.clone(), a.clone()];
+        sort_library_paths(
+            &mut tag_paths,
+            DocumentLibrarySortField::Tags,
+            DocumentLibrarySortDirection::Ascending,
+            true,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&tag_paths), vec!["a.docx", "d.docx", "b.docx", "c.docx"]);
+
+        sort_library_paths(
+            &mut tag_paths,
+            DocumentLibrarySortField::Tags,
+            DocumentLibrarySortDirection::Descending,
+            true,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&tag_paths), vec!["b.docx", "a.docx", "d.docx", "c.docx"]);
+
+        // Community fallback: Status and Tags fall back to Filename ordering.
+        sort_library_paths(
+            &mut status_paths,
+            DocumentLibrarySortField::Status,
+            DocumentLibrarySortDirection::Ascending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&status_paths), vec!["a.docx", "b.docx", "c.docx", "d.docx"]);
+
+        sort_library_paths(
+            &mut tag_paths,
+            DocumentLibrarySortField::Tags,
+            DocumentLibrarySortDirection::Descending,
+            false,
+            &file_meta,
+            &edition_meta,
+        );
+        assert_eq!(names(&tag_paths), vec!["d.docx", "c.docx", "b.docx", "a.docx"]);
+    }
+
+    #[test]
+    fn build_model_sorts_direct_and_subfolder_documents_and_respects_edition_support() {
+        let a = PathBuf::from("root/a.docx");
+        let b = PathBuf::from("root/b.docx");
+        let sa = PathBuf::from("root/sub/sa.docx");
+        let sb = PathBuf::from("root/sub/sb.docx");
+        let mut document_meta = BTreeMap::new();
+        document_meta.insert(
+            a.clone(),
+            ScannedLibraryDocumentMeta {
+                modified_secs: Some(10),
+                byte_len: Some(10),
+            },
+        );
+        document_meta.insert(
+            b.clone(),
+            ScannedLibraryDocumentMeta {
+                modified_secs: Some(20),
+                byte_len: Some(20),
+            },
+        );
+        let root = ScannedLibraryRoot {
+            root_path: PathBuf::from("root"),
+            unavailable: false,
+            direct_documents: vec![a.clone(), b.clone()],
+            subfolders: vec![ScannedSubfolder {
+                folder_path: PathBuf::from("root/sub"),
+                relative_label: "sub".to_owned(),
+                depth: 1,
+                documents: vec![sa.clone(), sb.clone()],
+                total_documents: 2,
+            }],
+            document_meta,
+        };
+        let mut state = DocumentLibraryState::default();
+        state.edition_metadata.insert(
+            sa.clone(),
+            EditionLibraryDocumentMeta {
+                status: Some("z-last".to_owned()),
+                tags: Vec::new(),
+            },
+        );
+        state.edition_metadata.insert(
+            sb.clone(),
+            EditionLibraryDocumentMeta {
+                status: Some("a-first".to_owned()),
+                tags: Vec::new(),
+            },
+        );
+
+        let settings = DocumentLibrarySettings {
+            sort_field: DocumentLibrarySortField::Status,
+            sort_direction: DocumentLibrarySortDirection::Ascending,
+            ..Default::default()
+        };
+        // Community fallback ignores Status and orders by Filename.
+        let community = build_document_library_model(&[root.clone()], &settings, &state, None);
+        assert_eq!(names(&community.visible_paths_order), vec!["a.docx", "b.docx", "sa.docx", "sb.docx"]);
+
+        // Pro sorts by Status and keeps missing values last.
+        let pro = build_document_library_model_with_sort(&[root], &settings, &state, None, true);
+        assert_eq!(names(&pro.visible_paths_order), vec!["a.docx", "b.docx", "sb.docx", "sa.docx"]);
+    }
+
+    #[test]
+    fn document_library_settings_serde_defaults_and_enum_helpers() {
+        let parsed: DocumentLibrarySettings = serde_json::from_str("{}").expect("empty json");
+        assert_eq!(parsed.sort_field, DocumentLibrarySortField::Filename);
+        assert_eq!(
+            parsed.sort_direction,
+            DocumentLibrarySortDirection::Ascending
+        );
+
+        let json = serde_json::to_string(&DocumentLibrarySettings {
+            sort_field: DocumentLibrarySortField::Tags,
+            sort_direction: DocumentLibrarySortDirection::Descending,
+            ..Default::default()
+        })
+        .expect("serialize");
+        assert!(json.contains("\"sort_field\":\"tags\""));
+        assert!(json.contains("\"sort_direction\":\"descending\""));
+        let roundtrip: DocumentLibrarySettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(roundtrip.sort_field, DocumentLibrarySortField::Tags);
+        assert_eq!(
+            roundtrip.sort_direction,
+            DocumentLibrarySortDirection::Descending
+        );
+
+        assert_eq!(DocumentLibrarySortField::ALL_BASIC.len(), 3);
+        assert_eq!(DocumentLibrarySortField::ALL_WITH_PRO.len(), 5);
+        assert_eq!(
+            DocumentLibrarySortDirection::Ascending.toggle(),
+            DocumentLibrarySortDirection::Descending
+        );
+        assert_eq!(
+            DocumentLibrarySortDirection::Descending.toggle(),
+            DocumentLibrarySortDirection::Ascending
+        );
+        for field in DocumentLibrarySortField::ALL_WITH_PRO {
+            assert!(field.label_key().starts_with("documentLibrary.sort."));
+            assert!(!field.id_suffix().is_empty());
+        }
+    }
+
+    #[test]
+    fn scan_captures_modified_secs_and_byte_len_without_extra_calls() {
+        let dir = std::env::temp_dir().join(format!(
+            "rocx_scan_meta_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let file = dir.join("note.txt");
+        std::fs::write(&file, b"hello world").expect("write");
+
+        let roots = scan_library_folders(std::slice::from_ref(&dir), &PathSandbox::unrestricted());
+        let meta = roots[0].document_meta.get(&file).expect("meta captured");
+        assert_eq!(meta.byte_len, Some(11));
+        assert!(meta.modified_secs.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -53,6 +53,7 @@ fn virtual_rows_cover_each_document_once_and_reflow_on_resize() {
                 .map(|i| PathBuf::from(format!("books/notes/{i}.txt")))
                 .collect(),
         }],
+        document_meta: Default::default(),
     };
     let model = Rc::new(build_document_library_model(
         &[root],

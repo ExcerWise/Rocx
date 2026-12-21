@@ -448,6 +448,8 @@ mod viewport_geometry;
 use self::viewport_geometry::PreparedPageMetrics;
 pub use self::viewport_geometry::{
     DocumentViewportGeometry, PageViewportRect, RulerSectionColumn, ViewportLayoutConfig,
+    ZoomCenterAnchor, capture_viewport_center_anchor, is_zoom_chrome_slot, is_zoom_command_id,
+    solve_centered_scroll_offset,
 };
 
 /// Multi-column geometry and OOXML `<w:cols>` metadata on the active section band.

@@ -31,10 +31,12 @@ use crate::document_library::{
     context_menu_visibility_actions, is_document_hidden, library_path_eq,
 };
 use crate::feature_groups::FeatureGroup;
-use crate::profile::DocumentPreviewSize;
+use crate::profile::{
+    DocumentLibrarySortDirection, DocumentLibrarySortField, DocumentPreviewSize,
+};
 use crate::state::DocumentWindowState;
 use crate::ui::AppWorkspaceView;
-use crate::ui::dialogs::DIALOG_SCROLLBAR_GUTTER_PX;
+use crate::ui::dialogs::{DIALOG_SCROLLBAR_GUTTER_PX, render_dropdown_menu_with_label};
 use crate::ui::slot_widgets::{CustomUiDispatcher, lucide_15_icon};
 use crate::ui::start_screen::{
     PreviewSizeCallback, format_badge_for_path, render_document_card_thumbnail,
@@ -46,6 +48,7 @@ pub type LibraryPathCallback = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 pub type LibrarySearchScopeCallback = Rc<dyn Fn(DocumentLibrarySearchScope, &mut Window, &mut App)>;
 pub type LibraryCardClickCallback = Rc<dyn Fn(PathBuf, Modifiers, usize, &mut Window, &mut App)>;
 pub type LibraryPathsCallback = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
+pub type LibrarySortFieldCallback = Rc<dyn Fn(DocumentLibrarySortField, &mut Window, &mut App)>;
 
 /// Callback bundle passed to [`render_document_library`].
 #[derive(Clone)]
@@ -67,6 +70,8 @@ pub struct DocumentLibraryCallbacks {
     pub on_context_hide: LibraryPathsCallback,
     pub on_context_show: LibraryPathsCallback,
     pub on_set_preview_size: PreviewSizeCallback,
+    pub on_set_sort_field: LibrarySortFieldCallback,
+    pub on_toggle_sort_direction: CustomUiDispatcher,
 }
 
 /// Props passed to [`render_document_library`].

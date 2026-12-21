@@ -132,6 +132,7 @@ impl AppWorkspaceView {
         self.table_pane_model = None;
         self.table_caret_tracker = TableCaretPanelTracker::default();
         self.state.chrome.image_crop_mode = false;
+        self.state.chrome.toolbar_color_feedback.clear();
         self.opacity_drag_history_group = None;
         self.state.chrome.outline_view.clear_collapsed();
         self.outline_editing_node_id = None;

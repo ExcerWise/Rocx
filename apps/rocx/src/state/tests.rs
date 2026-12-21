@@ -686,3 +686,112 @@ fn reorder_visible_toolbar_slot_maps_visible_indices_past_hidden_slots_and_persi
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn toolbar_color_feedback_lifecycle_and_contrast_helpers() {
+    use super::{
+        CaretColorSignature, ToolbarColorFeedback, contrast_foreground_for_rgb,
+        highlight_color_to_rgb, highlight_name_to_rgb, parse_color_param_to_rgb,
+        rgb_hex_str_to_u24,
+    };
+    use rocx_contracts::NodeId;
+    use rocx_layout::HighlightColor;
+    use rocx_recovery::DocumentId;
+    use rocx_store::StoryScope;
+    use serde_json::json;
+
+    assert!(ToolbarColorFeedback::is_color_slot("text.color"));
+    assert!(ToolbarColorFeedback::is_color_slot("text.highlight"));
+    assert!(ToolbarColorFeedback::is_color_slot("paragraph.shading"));
+    assert!(ToolbarColorFeedback::is_color_slot("table.cellFill"));
+    assert!(ToolbarColorFeedback::is_color_slot("shape.fillColor"));
+    assert!(ToolbarColorFeedback::is_color_slot("shape.outlineColor"));
+    assert!(ToolbarColorFeedback::is_color_slot("design.pageColor"));
+    assert!(!ToolbarColorFeedback::is_color_slot("text.bold"));
+
+    assert_eq!(rgb_hex_str_to_u24("#FF00AA"), Some(0xFF00AA));
+    assert_eq!(rgb_hex_str_to_u24("1f4e79"), Some(0x1F4E79));
+    assert_eq!(rgb_hex_str_to_u24("auto"), None);
+    assert_eq!(rgb_hex_str_to_u24("none"), None);
+    assert_eq!(rgb_hex_str_to_u24("clear"), None);
+    assert_eq!(rgb_hex_str_to_u24("nothex"), None);
+
+    assert_eq!(highlight_color_to_rgb(HighlightColor::None), None);
+    assert_eq!(highlight_color_to_rgb(HighlightColor::Yellow), Some(0xFFFF00));
+    assert_eq!(highlight_name_to_rgb("yellow"), Some(0xFFFF00));
+    assert_eq!(highlight_name_to_rgb("darkBlue"), Some(0x000080));
+    assert_eq!(highlight_name_to_rgb("none"), None);
+
+    assert_eq!(
+        parse_color_param_to_rgb("text.color", &json!("C00000")),
+        Some(0xC00000)
+    );
+    assert_eq!(
+        parse_color_param_to_rgb("text.color", &json!({ "color": "#112233" })),
+        Some(0x112233)
+    );
+    assert_eq!(
+        parse_color_param_to_rgb("text.highlight", &json!("cyan")),
+        Some(0x00FFFF)
+    );
+    assert_eq!(
+        parse_color_param_to_rgb("paragraph.shading", &json!("clear")),
+        None
+    );
+
+    let dark_bg_fg: gpui_kit::Hsla = gpui_kit::rgb(0xFFFFFF).into();
+    let light_bg_fg: gpui_kit::Hsla = gpui_kit::rgb(0x111827).into();
+    assert_eq!(contrast_foreground_for_rgb(0x000000), dark_bg_fg);
+    assert_eq!(contrast_foreground_for_rgb(0x1F4E79), dark_bg_fg);
+    assert_eq!(contrast_foreground_for_rgb(0xFFFFFF), light_bg_fg);
+    assert_eq!(contrast_foreground_for_rgb(0xFFFF00), light_bg_fg);
+
+    let mut fb = ToolbarColorFeedback::default();
+    let doc_id = DocumentId::new("doc-color-fb").unwrap();
+    let sig1 = CaretColorSignature {
+        doc_id: doc_id.clone(),
+        story: StoryScope::Body,
+        anchor_paragraph_id: NodeId(1),
+        anchor_utf16_offset: 0,
+        focus_paragraph_id: NodeId(1),
+        focus_utf16_offset: 0,
+        is_collapsed: true,
+    };
+    fb.sync_from_caret(sig1.clone(), Some(0x111111), None, None);
+    assert_eq!(fb.active_color("text.color"), Some(0x111111));
+
+    // User picks red while caret stays stationary -> stays visible across repeated sync.
+    fb.record_user_pick("text.color", &json!("FF0000"));
+    fb.sync_from_caret(sig1, Some(0x111111), None, None);
+    assert_eq!(fb.active_color("text.color"), Some(0xFF0000));
+    assert_eq!(fb.last_payload("text.color"), Some(&json!("FF0000")));
+
+    // Non-color slot is ignored.
+    fb.record_user_pick("text.bold", &json!(true));
+    assert_eq!(fb.active_color("text.bold"), None);
+
+    // Moving caret to a new location overrides caret-driven slots.
+    let sig2 = CaretColorSignature {
+        doc_id,
+        story: StoryScope::Body,
+        anchor_paragraph_id: NodeId(1),
+        anchor_utf16_offset: 5,
+        focus_paragraph_id: NodeId(1),
+        focus_utf16_offset: 5,
+        is_collapsed: true,
+    };
+    fb.sync_from_caret(sig2, Some(0x0000FF), Some(0xFFFF00), Some(0xD9E1F2));
+    assert_eq!(fb.active_color("text.color"), Some(0x0000FF));
+    assert_eq!(fb.active_color("text.highlight"), Some(0xFFFF00));
+    assert_eq!(fb.active_color("paragraph.shading"), Some(0xD9E1F2));
+
+    // Clearing removes color + payload feedback (e.g. document switch).
+    fb.record_user_pick("text.highlight", &json!("none"));
+    assert_eq!(fb.active_color("text.highlight"), None);
+    assert_eq!(fb.last_payload("text.highlight"), None);
+
+    fb.clear();
+    assert_eq!(fb.active_color("text.color"), None);
+    assert_eq!(fb.active_color("paragraph.shading"), None);
+    assert_eq!(fb.last_payload("text.color"), None);
+}

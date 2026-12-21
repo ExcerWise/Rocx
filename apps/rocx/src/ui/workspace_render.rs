@@ -199,6 +199,28 @@ impl Render for AppWorkspaceView {
                             view.finish_toolbar_drag(cx);
                         }),
                     )
+            })
+            .when(self.classic_toolbar_drag.is_some(), |root| {
+                let active = self
+                    .classic_toolbar_drag
+                    .as_ref()
+                    .is_some_and(|d| d.active);
+                root.when(active, |r| r.cursor(CursorStyle::ClosedHand))
+                    .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _window, cx| {
+                        view.update_classic_toolbar_drag(event.position, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, _event: &MouseUpEvent, _window, cx| {
+                            view.finish_classic_toolbar_drag(cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|view, _event: &MouseUpEvent, _window, cx| {
+                            view.finish_classic_toolbar_drag(cx);
+                        }),
+                    )
             });
 
         self.help_hit_registry.clear();
@@ -403,6 +425,16 @@ impl Render for AppWorkspaceView {
 
         if let Some(ref drag) = self.toolbar_drag {
             root = root.child(render_toolbar_drag_badge(
+                drag,
+                self.state.session.locale(),
+                cx,
+            ));
+        }
+
+        if let Some(ref drag) = self.classic_toolbar_drag
+            && drag.active
+        {
+            root = root.child(render_classic_toolbar_drag_badge(
                 drag,
                 self.state.session.locale(),
                 cx,

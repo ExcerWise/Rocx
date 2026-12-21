@@ -41,6 +41,8 @@ impl AppWorkspaceView {
             };
             let target_zoom = f64::from(raw_pct.clamp(20.0, 600.0)) / 100.0;
             if (view.state.session.zoom() - target_zoom).abs() >= 0.005 {
+                let zoom_before = view.state.session.zoom();
+                let anchors = view.capture_zoom_anchors();
                 let mut cb = WindowChromeCallbacks::default();
                 let _ = HostChromeRouter::activate_slot(
                     &mut view.state,
@@ -48,6 +50,9 @@ impl AppWorkspaceView {
                     Some(json!(target_zoom)),
                     &mut cb,
                 );
+                if (view.state.session.zoom() - zoom_before).abs() > f64::EPSILON {
+                    view.restore_zoom_anchors(anchors);
+                }
                 cx.notify();
             }
         });
@@ -117,6 +122,9 @@ impl AppWorkspaceView {
             detached_pane_drag: None,
             toolbar_drag: None,
             toolbar_item_bounds: Rc::new(RefCell::new(BTreeMap::new())),
+            classic_toolbar_drag: None,
+            classic_toolbar_row_bounds: Rc::new(RefCell::new(Vec::new())),
+            classic_toolbar_bar_bounds: Rc::new(RefCell::new(Vec::new())),
             external_drag_active: false,
             last_synced_full_screen,
             last_applied_theme: None,
@@ -153,6 +161,10 @@ impl AppWorkspaceView {
             control_poller_started: false,
             async_file_dialog_active: false,
             zoom_slider,
+            font_size_input: None,
+            mini_font_size_input: None,
+            syncing_font_size_input: false,
+            last_font_size_input_pt: None,
             dialog_host: dialogs::DialogHost::default(),
             find_input: None,
             start_screen_search_input: None,

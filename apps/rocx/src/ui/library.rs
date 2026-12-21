@@ -186,6 +186,7 @@ impl AppWorkspaceView {
                 .refresh_descriptor(refreshed);
         }
         if res.is_ok() && self.state.chrome.document_library.visible {
+            self.refresh_library_edition_metadata();
             self.library_model = None;
             let model = self.build_projected_library_model();
             self.state
@@ -434,6 +435,7 @@ impl AppWorkspaceView {
             self.library_preview_keys.clear();
             self.library_search_generation = self.library_search_generation.wrapping_add(1);
             self.library_content_matches = None;
+            lib.edition_metadata.clear();
             lib.reset_content_search_progress();
             return;
         }
@@ -505,6 +507,7 @@ impl AppWorkspaceView {
                     view.state.chrome.document_library.scanning = false;
                     view.library_scanned_roots = scanned;
                     view.library_search_paths = search_paths;
+                    view.refresh_library_edition_metadata();
                     view.library_model = None;
                     view.update_library_search_filter(cx);
                     if !view.state.chrome.document_library.selected_paths.is_empty() {
@@ -669,15 +672,85 @@ impl AppWorkspaceView {
         .detach();
     }
 
+    pub(super) fn refresh_library_edition_metadata(&mut self) {
+        if !self
+            .state
+            .edition_hooks
+            .supports_library_status_tags_sort(&self.state.session)
+        {
+            self.state
+                .chrome
+                .document_library
+                .edition_metadata
+                .clear();
+            return;
+        }
+        let collected;
+        let paths: &[PathBuf] = if let Some(ref cached) = self.library_search_paths {
+            cached.as_slice()
+        } else {
+            collected = collect_all_scanned_paths(&self.library_scanned_roots);
+            &collected
+        };
+        self.state.chrome.document_library.edition_metadata = if paths.is_empty() {
+            std::collections::BTreeMap::new()
+        } else {
+            self.state.edition_hooks.library_document_metadata(
+                &self.state.session,
+                &self.state.profile,
+                paths,
+            )
+        };
+    }
+
+    pub(super) fn set_document_library_sort_field(
+        &mut self,
+        field: crate::profile::DocumentLibrarySortField,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.settings.document_library.sort_field != field {
+            self.state.settings.document_library.sort_field = field;
+            self.library_model = None;
+            let _ = self.state.sync_and_persist_settings();
+            if !self.state.chrome.document_library.selected_paths.is_empty() {
+                let model = self.build_projected_library_model();
+                self.state
+                    .chrome
+                    .document_library
+                    .prune_selection_to_visible(&model.visible_paths_order);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_document_library_sort_direction(&mut self, cx: &mut Context<Self>) {
+        self.state.settings.document_library.sort_direction = self
+            .state
+            .settings
+            .document_library
+            .sort_direction
+            .toggle();
+        self.library_model = None;
+        let _ = self.state.sync_and_persist_settings();
+        cx.notify();
+    }
+
     pub(super) fn build_projected_library_model(&mut self) -> Rc<DocumentLibraryModel> {
+        let supports_status_tags = self
+            .state
+            .edition_hooks
+            .supports_library_status_tags_sort(&self.state.session);
         self.library_model
             .get_or_insert_with(|| {
-                Rc::new(build_document_library_model(
-                    &self.library_scanned_roots,
-                    &self.state.settings.document_library,
-                    &self.state.chrome.document_library,
-                    self.library_content_matches.as_ref(),
-                ))
+                Rc::new(
+                    crate::document_library::build_document_library_model_with_sort(
+                        &self.library_scanned_roots,
+                        &self.state.settings.document_library,
+                        &self.state.chrome.document_library,
+                        self.library_content_matches.as_ref(),
+                        supports_status_tags,
+                    ),
+                )
             })
             .clone()
     }
